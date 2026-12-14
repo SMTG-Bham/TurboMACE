@@ -2556,11 +2556,22 @@ struct CConv : COp {
       // (fp32 at most 7104 of 7168 bytes, fp64 22528 of 28800 at RB=8, four warps).
       // One thread resolves the row address before all channels use it.
       o << "#define SB " << (packed64 ? 128 : (h16_jit || paired) ? 74 : 64) << "\n";
-      o << R"SRC(  struct __align__(16) Edge { const fp* row; long long e; int sender; fp t, ih; int pad; };
+      // Align the two spline parameters together at byte 16 and stage
+      // each paired receiver record beside its sixteen harmonics. The
+      // 74 records still occupy 7104 bytes in the existing allocation.
+      if (paired)
+        o << R"SRC(  struct __align__(16) Edge { const fp* row; long long e; fp t, ih; int sender; int pad; };
+  struct Record { Edge edge; float4 y[4]; };
+  static_assert(sizeof(Record) == 96, "paired receiver record");
+  Record* records = reinterpret_cast<Record*>(smraw);
+)SRC";
+      else
+        o << R"SRC(  struct __align__(16) Edge { const fp* row; long long e; int sender; fp t, ih; int pad; };
   static_assert(sizeof(Edge) == (sizeof(fp) == 4 ? 32 : 48), "record alignment");
   fp* sy = reinterpret_cast<fp*>(smraw);
   Edge* edge = reinterpret_cast<Edge*>(sy + SB * NY);
-  long long eb = row_ptr[n] + chunk, ee = row_ptr[n + 1];
+)SRC";
+      o << R"SRC(  long long eb = row_ptr[n] + chunk, ee = row_ptr[n + 1];
   if (J == 2 && N <= 1280) {
     const long long first = eb - chunk, mid = first + (ee - first + 1) / 2;
     if (chunk) eb = mid;
@@ -2582,28 +2593,31 @@ struct CConv : COp {
         t_ = v.x;
         ih_ = v.y;
       } else if (!sp.locate_q(species[s_], species_r[n], r[e], q, t_, ih_)) q = -1;
-      edge[u] = {q < 0 ? nullptr : sp.table + q * 4 * sp.n_out, e, s_, t_, ih_, 0};
+      )SRC" << (paired ? "records[u].edge" : "edge[u]") << R"SRC( = {q < 0 ? nullptr : sp.table + q * 4 * sp.n_out, e, )SRC"
+        << (paired ? "t_, ih_, s_" : "s_, t_, ih_") << R"SRC(, 0};
     }
     constexpr int V = NY * sizeof(fp) / 16;
     for (int k = u; k < nb * V; k += blockDim.x) {
       const int i = k / V;
       const long long e = eb + (long long)(i0 + i) * J;
-      reinterpret_cast<float4*>(sy)[k] = reinterpret_cast<const float4*>(Y)[e * V + k % V];
+      )SRC" << (paired ? "records[i].y[k % V]" : "reinterpret_cast<float4*>(sy)[k]")
+        << R"SRC( = reinterpret_cast<const float4*>(Y)[e * V + k % V];
     }
     __syncthreads();
   for (int i = 0; i < nb; ++i) {
-    const fp* row = edge[i].row;
+    const Edge& entry = )SRC" << (paired ? "records[i].edge" : "edge[i]") << R"SRC(;
+    const fp* row = entry.row;
     if (!row) continue;
-    const long long e = edge[i].e;
-    const long long s = edge[i].sender;
-    const fp t = edge[i].t, ih = edge[i].ih;
+    const long long e = entry.e;
+    const long long s = entry.sender;
+    const fp t = entry.t, ih = entry.ih;
     fp gyl[NYP];
 #pragma unroll
     for (int k = 0; k < NYP; ++k) gyl[k] = 0;
     fp grp = 0;
     GZ_DECL
     if (u < UC) {
-      const fp* Ye = sy + i * NY;
+      const fp* Ye = )SRC" << (paired ? "reinterpret_cast<const fp*>(records[i].y)" : "sy + i * NY") << R"SRC(;
 )SRC";
     } else if (sb) {  // edge records of SB edges at a time in shared memory, read by every thread from there
       o << "#define SB " << sb << "\n";

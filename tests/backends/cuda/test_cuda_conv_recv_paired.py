@@ -21,6 +21,9 @@ from turbomace.neighbors import build_graph
 model = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=sys.argv[2])
 atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 9
 del atoms[71]
+# Include multiple element pairs at similar distances on the mixed path.
+if sys.argv[2] == "mixed":
+    atoms.numbers[::5] = 6
 atoms.rattle(.03, seed=42)
 graph, *_ = build_graph([atoms], model.r_max + 1.2, model.species_of)
 # Enough rows for one block per receiver on B200 and two staging windows with dead skin edges.
