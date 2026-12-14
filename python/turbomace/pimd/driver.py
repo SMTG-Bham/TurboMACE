@@ -1409,15 +1409,21 @@ class _Run:
             self.Wv.copy_(out[2])
         self._tock("forces", t0)
 
-    def _probe(self):
-        """0-d tensor that is non-finite when the last evaluation (model or bias) gave a non-finite value or a
-        runaway force (above ``RUNAWAY_FORCE``)."""
+    def _model_probe(self):
+        """One scalar for the model checks, available before evaluating a host bias."""
         import torch
 
         runaway = torch.where(self.F.abs().amax() > RUNAWAY_FORCE, float("nan"), 0.0)
         x = self.E.sum() + self.F.sum() + runaway
+        return x if self.Wv is None else x + self.Wv.sum()
+
+    def _probe(self):
+        """Non-finite on a failed model or bias evaluation."""
+        x = self._model_probe()
         if self.bias is not None:
             x = x + self.B.sum() + self.Fb.sum()
+            if self.Sb is not None:
+                x = x + self.Sb.sum()
         return x
 
     # ------------------------------------------------------------------ timing
@@ -1564,6 +1570,10 @@ class _Run:
         bad_atom |= (self.F.abs() > RUNAWAY_FORCE).any(-1).any(0)
         bad = st.walker_sum(bad_atom.to(torch.float64)) > 0
         bad |= ~torch.isfinite(self.E).all(0) | ~torch.isfinite(self.B)
+        if self.Wv is not None:
+            bad |= ~torch.isfinite(self.Wv).all(dim=(0, 2, 3))
+        if self.Sb is not None:
+            bad |= ~torch.isfinite(self.Sb).all(dim=(1, 2))
         self.syncs += 1
         return torch.nonzero(bad).flatten().tolist() if bool(bad.any()) else []
 
@@ -1909,22 +1919,19 @@ class _Run:
         st = self.state
         p = self.plan
         bound_t = self.forces.skin_bound(st)
-        if not (p["g"] > 0.0 and p["b"] + 2.0 * p["g"] < self.skin):  # no safe prediction: check first
-            bound = float(bound_t)
+        rebuild = self.skin == 0.0
+        if not rebuild and not (p["g"] > 0.0 and p["b"] + 2.0 * p["g"] < self.skin):
+            rebuild = not float(bound_t) < self.skin
             self.syncs += 1
-            self._evaluate(bound >= self.skin)
-            bound_t = torch.zeros_like(bound_t) if bound >= self.skin else bound_t
-        else:
-            self._evaluate(False)
         while True:
-            x = self.E.sum() + self.F.sum()
+            self._evaluate(rebuild)
+            x = self._model_probe()
             host = torch.cat([st.centroid().reshape(-1), torch.stack([x, bound_t])]).cpu().numpy()
             self.syncs += 1
-            if host[-1] < self.skin:
+            if rebuild or host[-1] < self.skin:
                 break
-            self._evaluate(True)  # the list was stale for these positions: rebuild and evaluate again
-            bound_t = torch.zeros_like(bound_t)
-        if host[-1] > 0.0:
+            rebuild = True  # stale prediction, one corrective evaluation at the same positions
+        if not rebuild and host[-1] > 0.0:
             self._after_sync(n, float(host[-1]))
         self._bias_eval(n, self._checkpoint_due(n), centroids=host[:-2].reshape(st.A, 3))
         st.step = n

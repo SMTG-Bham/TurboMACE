@@ -13,7 +13,7 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import HarmonicTrap, NaNLater, OOMOnce, state_from
+from support.pimd_helpers import HarmonicTrap, NaNLater, OOMOnce, RunawayLater, state_from
 from turbomace import units
 from turbomace.pimd import PILE, DistanceRestraint, PlumedBias, pimd, read_colvar
 from turbomace.pimd.plumed import parse_input, plumed_kernel, validate_input
@@ -255,6 +255,27 @@ r: RESTRAINT ARG=d1 AT={at} KAPPA={kappa}
 """)
         paths.append(p)
     return paths
+
+
+@needs_plumed
+def test_zero_skin_and_runaway_host_bias(tmp_path):
+    class BoundedTrap(HarmonicTrap):
+        def compute_torch(self, *args, **kwargs):
+            assert self.calls < 4, "neighbour rebuild loop"
+            return super().compute_torch(*args, **kwargs)
+
+    paths = _write_inputs(tmp_path, [1., 1.], 1.)
+    model = BoundedTrap(1.)
+    kw = dict(beads=2, steps=3, seed=1)
+    ref = pimd(pair(), model, skin=0., bias=PlumedBias(paths[0]), **kw)
+    assert model.calls == 4
+    other = pair()
+    other.numbers[0] = 2
+    good, failed = pimd([pair(), other], RunawayLater(after=1), bias=PlumedBias(paths), **kw)
+    assert failed.failed and failed.steps == 0 and not good.failed
+    np.testing.assert_allclose(good.beads, ref.beads, atol=1e-12, rtol=0)
+    assert len(read_colvar(paths[1].parent / "COLVAR")) == 1
+    assert len(read_colvar(paths[0].parent / "COLVAR")) == 4
 
 
 @needs_plumed

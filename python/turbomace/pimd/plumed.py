@@ -416,7 +416,7 @@ class PlumedBias(CentroidBias):
             strain[w] = ctx.virial  # PLUMED's virial is +dB/dstrain, the engine's convention
         self.pending = int(step)
         self.bad = [w for w in range(state.W) if not (np.isfinite(energy[w]) and np.isfinite(
-            forces[state.offsets[w]:state.offsets[w + 1]]).all())]  # walkers whose bias is not finite
+            forces[state.offsets[w]:state.offsets[w + 1]]).all() and np.isfinite(strain[w]).all())]
         dev = state.device
         return (torch.as_tensor(energy, device=dev), torch.as_tensor(forces, device=dev),
                 torch.as_tensor(strain, device=dev))
