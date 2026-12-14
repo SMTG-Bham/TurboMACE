@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Features
+
+- MACEField models run over domains (`md`/`relax` with `domains=`) and in LAMMPS (`pair_style turbomace`) on CUDA,
+  with the structure's field applied on every rank; polar models still refuse a nonzero field under `domains=` (#641).
+
 ### Performance
 
 - CUDA domain decomposition stores each rank's edges instead of a counts-only graph when every rank has room
@@ -18,6 +23,8 @@
 
 ### Documentation
 
+- Quantum thermal bath guide: a liquid-water check against path integrals, with when QTB and adQTB drift and how to
+  set the adaptation's segment length for liquids (#532).
 - `MaskedMTK`: with two or three active axes, nothing restores the cell's shape in an ideal gas (and only weakly in a
   liquid), so one axis can collapse and the neighbour list's periodic images grow without bound; the docstring says
   so and suggests one active axis or `IsotropicMTK` (#742).
