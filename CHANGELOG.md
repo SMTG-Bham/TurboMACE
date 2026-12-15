@@ -481,6 +481,9 @@
   The CUDA cases keep the `cuda` marker and the host build (`TM_TABLE_DEVICE=0`).
 - The CUDA cases of `tests/interfaces/test_atom_virials.py` carry the `cuda` marker. They were chosen by
   `_core.has_cuda` without it, so `-m "not cuda"` ran them on a CUDA machine and `-m cuda` never selected them.
+- The PIMD temperature-ladder exchange test compares the acceptance with its exact value for the trap (a Monte
+  Carlo average over the exact Gaussian modes) from equilibrated walkers, and a new test replays every attempt the
+  driver makes (pairs, mapped paths, energies, decisions and counters) (#736).
 
 ## 0.1.1 (2026-12-12)
 
