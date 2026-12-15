@@ -111,12 +111,16 @@ def _fresh_small(model, atoms, stress):
 
 
 def _prepared(model, ref, pos, cell, stress, volume, index):
-    """Submit an already prepared graph and collect its host outputs synchronously."""
+    """Submit device-resident topology and collect host outputs synchronously."""
     rec = model._skin_rec
     td = model._topo_dev
     io = model._cuda_io
     ver, n = ref["version"], len(pos)
-    if (rec is None or td is None or td[0] != ver or model._prepared != (ver, n, ref.n_edges(), 1)
+    # A prepared graph owns reordered integer images. The direct variant
+    # owns its original edge tensors and always supplies their addresses.
+    direct = ref.get("direct") if model._prepared is None else None
+    e = ref.n_edges()
+    if (rec is None or td is None or td[0] != ver or (direct is None and model._prepared != (ver, n, e, 1))
             or rec["key"] != (n, stress) or rec["index"] != index
             or rec["in_host"] is not io._in_host or rec["out_host"] is not io._out_host
             or (env_get("TM_CG_LEAN") or "").strip() == "0"):
@@ -129,9 +133,14 @@ def _prepared(model, ref, pos, cell, stress, volume, index):
     device = rec["d_out"]
     if rec["outs"][0] == device and getattr(_core, "_packed_host_output", False):
         device = 0  # The engine can write directly into the pinned output slots.
+    if direct is None:
+        snd = rcv = sh = 0
+    else:
+        snd, rcv, sh = (a.data_ptr() for a in ref["dev"])
+        ver = direct
     try:
-        model.engine.compute_io(n, model._prepared[2], 1, rec["d_pos"], td[1].data_ptr(), td[2].data_ptr(),
-                                0, 0, 0, ver, True, stress, *rec["outs"], _raw_stream(torch, index),
+        model.engine.compute_io(n, e, 1, rec["d_pos"], td[1].data_ptr(), td[2].data_ptr(),
+                                snd, rcv, sh, ver, True, stress, *rec["outs"], _raw_stream(torch, index),
                                 rec["in_ptr"], rec["d_pos"], rec["in_bytes"], rec["out_ptr"], device,
                                 rec["out_bytes"], static, rec["d_cell"], True)
     except RuntimeError:
@@ -145,6 +154,55 @@ def _prepared(model, ref, pos, cell, stress, volume, index):
     return out
 
 
+def _rebuild(model, nl, old, atoms, stress):
+    """Keep device metadata across a full search on an unchanged periodic cell."""
+    from .neighbors import _SkinRecord, _cuda_nl_core, _device_lists_on, next_graph_version
+
+    n = len(atoms)
+    td = getattr(model, "_topo_dev", None)
+    if (n > 1024 or old["cinv"] is None or old["cinv"] is False
+            or td is None or td[0] != old["version"] or "dev" not in old
+            or not atoms.pbc.all() or not _same_flags(atoms.pbc, old["pbc"])
+            or not _same_flags(atoms.numbers, old["numbers"]) or not _device_lists_on()):
+        return None
+    index = model._cuda_index()
+    if td[1].device.index != index or torch.cuda.current_device() != index:
+        return None
+
+    # Only the search table and the all-zero system vector survive. The
+    # search key also includes the cutoff, so changing skin rebuilds bins.
+    prep = old.get("search_prep", {}).copy()
+    pos = atoms.positions.copy(order="C")
+    dev = td[1].device
+    xyz = torch.from_numpy(pos).to(dev, non_blocking=True)
+    if "system" not in prep:
+        prep["system"] = torch.zeros(n, dtype=torch.int64, device=dev)
+    edges = _cuda_nl_core(xyz, old["cell"][None], old["pbc"][None], nl.cutoff + nl.skin,
+                          prep["system"], trusted_system=True, prep=prep)
+    if not len(edges[0]):
+        return None
+    version = next_graph_version()
+    ref = _SkinRecord(n=n, numbers=old["numbers"], pbc=old["pbc"], cell=old["cell"],
+                      cinv=old["cinv"], frac=pos @ old["cinv"], pos=pos,
+                      species=old["species"], system=old["system"], dev=edges,
+                      version=version, search_prep=prep)
+    nl._ref = ref
+    nl.n_builds = 1
+    nl.version = next_graph_version()
+    # A later change of layout can promote this same list to an engine-
+    # owned graph. Its preparation must never alias the direct version.
+    ref["direct"] = next_graph_version()
+    model._prepared = None
+    model._prepared_counts = False
+    model._graph_cache.clear()
+    model._topo_dev = (version, td[1], td[2])
+    volume = model._auto_volume
+    result = _prepared(model, ref, pos, ref["cell"], stress, volume, index)
+    if result is None:
+        result = model._compute_skin_cuda(atoms, ref, ref["cell"], ref["pbc"], pos, stress, False, {}, volume)
+    return result
+
+
 def _run(model, atoms, stress):
     nl = getattr(model, "_auto_nl", None)
     pos, cell, pbc = atoms.positions, atoms.cell.array, atoms.pbc
@@ -154,7 +212,7 @@ def _run(model, atoms, stress):
         # The same sufficient fixed-cell test as SkinGraphBuilder. It
         # checks every coordinate. Use the complete strain test otherwise.
         small = (fixed and pos.flags.c_contiguous and _same_flags(atoms.numbers, ref["numbers"])
-                 and _same_flags(pbc, ref["pbc"]) and _core._skin_small_motion(pos, ref["pos"], nl.skin))
+                 and _same_flags(pbc, ref["pbc"]) and _core._skin_fixed_motion(pos, ref["pos"], nl.skin))
         if small or nl.reusable(atoms):
             model._auto_hits += 1
             volume = model._auto_volume if fixed else None
@@ -172,8 +230,15 @@ def _run(model, atoms, stress):
     width = _build_width(model, atoms, nl)
     if width is None:
         return _fresh_small(model, atoms, stress) if len(atoms) < 128 else None
+    old = ref if nl is not None and fixed else None
     nl = SkinGraphBuilder(model.r_max, model.species_of, skin=width, backend="cuda")
     nl.device_lists = len(atoms)
+    if old is not None:
+        result = _rebuild(model, nl, old, atoms, stress)
+        if result is not None:
+            model._auto_hits = 0
+            model._auto_nl = nl
+            return result
     with torch.cuda.device(model._cuda_index()):
         topology = nl.topology(atoms)
         volume = stress_volume(cell, pbc)

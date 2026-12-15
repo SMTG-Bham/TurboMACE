@@ -126,9 +126,11 @@ force or stress is returned for a new geometry.
 Automatic neighbour-list reuse uses the same cutoff and displacement
 and strain checks as explicit list reuse. A position sample can inform the
 padding width. Only a check covering every position, the cell, periodicity
-and atomic numbers can authorise reuse. At a fixed cell, component changes
-below one quarter of the padding imply a displacement norm below half the
-padding. Larger changes go through the full bound. Summation order can
+and atomic numbers can authorise reuse. At a fixed cell, the fast check tests each
+squared displacement against one quarter of the squared padding, with
+a margin for rounding. Borderline cases go through the ordinary bound.
+Rebuilt lists receive new graph versions, including when device tensors
+are passed directly. Summation order can
 differ from `skin=0`, so compare within the precision tolerance.
 
 [Automatic cell recognition](guide/compute.md#automatic-cell-recognition)

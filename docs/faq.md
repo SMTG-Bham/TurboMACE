@@ -18,7 +18,8 @@ control and add `skin=0` for a fresh neighbour search.
 
 No. On eligible B200 calls TurboMACE can keep a neighbour list and verify
 it against the new structure. It recomputes the forces using the new
-geometry. Set `skin=0` to disable list reuse or choose a positive width.
+geometry. A rebuild can keep the bin table on the GPU while replacing
+the neighbour indices and periodic images. Set `skin=0` to disable list reuse or choose a positive width.
 See [automatic neighbour-list reuse](guide/compute.md#automatic-neighbour-list-reuse).
 
 ## My device is missing

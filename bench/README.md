@@ -1,5 +1,11 @@
 # Reproducible benchmarks
 
+Compare [complete NVE integrations](baselines/b200-drivers-893.md)
+separately from [fixed-cell calls](baselines/b200-fixed-880.md) and
+[large trajectory replay](baselines/b200-large-final-893.md).
+Report first and subsequent integrations independently and preserve
+all rebuilds in the timed sequence.
+
 See [the B200 trajectory study](baselines/b200-trajectory-880.md) for
 physical MD replay, independent structures, the moving and first-call
 matrices, and mace-torch validation. Report mean time including rebuilds

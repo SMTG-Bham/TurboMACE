@@ -296,3 +296,76 @@ def test_automatic_width_responds_to_short_lived_lists(model):
     a.positions[:, 0] += 2.
     _compare(model, a)
     assert model._auto_nl is None
+
+
+def test_fixed_cell_rebuild_keeps_only_invariant_inputs(model, monkeypatch):
+    import torch
+
+    from turbomace import _auto_skin
+
+    # Hold the skin constant so every deliberate jump expires this list.
+    monkeypatch.setattr(_auto_skin, "_build_width", lambda *args: .12)
+    monkeypatch.delenv("TM_CG_LEAN", raising=False)
+    monkeypatch.delenv("TM_ASE_DEVICE_LIST", raising=False)
+    a = _atoms()
+    a.cell[1, 0] = 1.25
+    model.compute(a)
+    old = model._auto_nl._ref
+    species = model._topo_dev[1]
+    a.positions[-1] += a.cell[1]
+    model.compute(a)
+    ref = model._auto_nl._ref
+    assert ref["direct"] != ref["version"] != old["version"]
+    assert model._topo_dev[1] is species
+    assert ref["dev"][2] is not old["dev"][2]
+    table = ref["search_prep"]["search"][-1]
+    # A different CUDA stream may use the completed search table. Edges
+    # still come from a new search, including shifts for wrapped atoms.
+    with torch.cuda.stream(torch.cuda.Stream()):
+        a.positions[-1, 0] -= .15
+        model.compute(a)
+        again = model._auto_nl._ref
+        assert again["search_prep"]["search"][-1] is table
+        assert again["version"] != ref["version"]
+        assert again["direct"] != ref["direct"]
+        a.positions[0, 0] += .001
+        _compare(model, a)
+    # Replacing the engine graph and changing output layout must stay safe.
+    _compare(model, a)
+    _compare(model, a, stress=False)
+    _compare(model, a)
+    monkeypatch.setattr(_auto_skin, "_build_width", lambda *args: .36)
+    a.positions[-1, 0] += .14
+    _compare(model, a)
+    assert model._auto_nl._ref["search_prep"]["search"][-1] is not table
+    for change in ("cell", "species", "flags"):
+        if change == "cell":
+            a.set_cell(a.cell.array * .92, scale_atoms=True)
+        elif change == "species":
+            a.numbers[-1] = 6
+        else:
+            a.pbc[2] = False
+        _compare(model, a)
+        assert "search_prep" not in model._auto_nl._ref
+
+
+def test_fixed_cell_rebuild_invalid_geometry(model, monkeypatch):
+    from turbomace import _auto_skin
+
+    monkeypatch.setattr(_auto_skin, "_build_width", lambda *args: .12)
+    a = _atoms()
+    model.compute(a)
+    a.positions[-1, 0] += .15
+    model.compute(a)
+    assert "direct" in model._auto_nl._ref
+    valid = a.positions.copy()
+    a.positions[-1] = a.positions[-2]
+    with pytest.raises(RuntimeError, match="coincident"):
+        model.compute(a)
+    assert model._auto_nl is None
+    a.positions[:] = valid
+    _compare(model, a)
+    a.positions[-1, 0] = np.nan
+    with pytest.raises(RuntimeError, match="nonfinite"):
+        model.compute(a)
+    assert model._auto_nl is None

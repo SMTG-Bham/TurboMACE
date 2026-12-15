@@ -516,6 +516,20 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     for (size_t i = 0; i < count; ++i) ok &= std::abs(p[i] - q[i]) < limit;
     return ok != 0;
   }, nb::arg("positions").noconvert(), nb::arg("reference").noconvert(), nb::arg("skin"));
+  // Test the actual Verlet bound for fixed cells before falling back to
+  // SkinGraphBuilder.reusable. Leave near-boundary cases to that test.
+  m.def("_skin_fixed_motion", [](SkinPositions pos, SkinPositions ref, double skin) {
+    if (pos.shape(0) != ref.shape(0) || !(skin > 0.0 && skin < 1e150)) return false;
+    const double *p = pos.data(), *q = ref.data();
+    if ((reinterpret_cast<uintptr_t>(p) | reinterpret_cast<uintptr_t>(q)) % alignof(double)) return false;
+    const double limit = (0.25 - 1e-12) * skin * skin;
+    int ok = 1;
+    for (size_t i = 0; i < 3 * pos.shape(0); i += 3) {
+      const double x = p[i] - q[i], y = p[i + 1] - q[i + 1], z = p[i + 2] - q[i + 2];
+      ok &= x * x + y * y + z * z < limit;
+    }
+    return ok != 0;
+  }, nb::arg("positions").noconvert(), nb::arg("reference").noconvert(), nb::arg("skin"));
   m.def("neighbor_list", [](F64 pos, F64 cell, std::vector<bool> pbc, double cutoff) {
     if (pos.ndim() != 2 || pos.shape(1) != 3)
       throw nb::value_error("neighbour list: positions must have shape [N, 3]");

@@ -329,6 +329,15 @@ neighbour list and measures a different scope.
 
 ### Trajectory replay
 
+Time complete integrations separately from replay. The
+[B200 driver comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-drivers-893.md)
+uses the same ASE integrator for both calculators and shows native MD
+separately. Include integrator setup and distinguish the first run after
+loading from subsequent runs. For host calls, the
+[fixed-cell rebuild measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-fixed-880.md)
+and [large trajectory results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-large-final-893.md)
+report total call time including list changes.
+
 The [B200 trajectory comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-trajectory-880.md)
 includes force calls on identical MD frames. Compare total wall time over
 the whole sequence so neighbour rebuilds count. For small perturbations

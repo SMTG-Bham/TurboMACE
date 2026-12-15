@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Speed up fixed-cell displacement checks and reuse CUDA search metadata
+  when eligible automatic neighbour lists expire on SM100 (#880).
+- Measure replay on physical trajectories and compare complete NVE runs
+  through ASE and the native MD driver (#893).
+
 - Reuse packed host buffers for validated CUDA list hits and adapt the
   padding on short-lived small-system lists (#880).
 - Recognise unequal ASE repeats, slab motifs and repeating defects on

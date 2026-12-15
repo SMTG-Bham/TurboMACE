@@ -310,7 +310,14 @@ build a list padded by 0.04 to 0.32 Å. For 128–1,024 atoms in a fixed
 cell, an expired list that served 1–11 reuse calls can double its padding
 up to 1 Å when the next input is related. Each reuse still checks every
 atom. A matching graph, device, output layout and staging buffers let
-the model submit and collect a force call synchronously. Energies, forces and requested stresses are recalculated
+the model submit and collect a force call synchronously.
+
+For up to 1,024 atoms with an unchanged, fully periodic cell and unchanged
+species, a rebuild can reuse the CUDA search table and system indices on
+the same device. A new search still generates fresh edges and image
+offsets. A change in padding invalidates the table. The rebuilt list
+can supply device tensors directly to the engine. Other calls retain
+the ordinary list preparation path. Energies, forces and requested stresses are recalculated
 from the current coordinates. The list takes extra memory and may add work
 when inputs change rapidly. Use `skin=0` for unrelated structures or a
 positive skin to manage the width explicitly.

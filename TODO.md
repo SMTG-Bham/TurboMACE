@@ -11,8 +11,10 @@
 
 - Measure break-even times for more vacancy densities and surface
   orientations. Retain independent motion as a negative control (#877).
-- Reduce rebuild costs on thermal Si and compare larger trajectories with
-  the validated fixed-cell padding policy (#880).
+- Investigate timing spikes on multi-element rebuilds and retest the
+  SM100 results on more devices (#880).
+- Validate omitted-pair checks on diffusion, image crossings and long
+  trajectories before considering automatic activation (#796).
 
 - Qualify direct periodic basis strain preparation on additional cell
   layouts and GPU models before broadening the SM100 check (#877).

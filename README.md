@@ -161,6 +161,7 @@ paths also work on distorted crystals with no repeated motif.
 
 On B200, repeated `model.compute(atoms)` force calls on a single moving
 MP-0 or MPA-0 structure can reuse a checked neighbour list automatically.
+On small fixed periodic cells the GPU can also retain search metadata across rebuilds.
 Use `skin=0` to disable list reuse. See the [eligibility rules](docs/guide/compute.md#automatic-neighbour-list-reuse).
 
 On B200, ordinary `model.compute(atoms)` also checks for an
