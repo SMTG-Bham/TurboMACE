@@ -4563,6 +4563,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       int l = 0;
       return f && cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f) == CUDA_SUCCESS && l > limit;
     };
+    // scalar-input kernels: fp64 receivers keep an 8-byte stack frame with NVRTC 13 on SM100 at 96 registers (a
+    // 32-bit value stored once before the channel-group loop and loaded once in it, outside the edge loop, #842); a
+    // frame that small is no register spill, so it neither drops the kernels nor removes the forward's launch bounds
+    auto l0_spills = [&](CUfunction f) { return spills(f, sizeof(fp) == 8 ? 16 : 0); };
     // K-form receivers (#748) that spill or cannot launch their block: without launch bounds, then the previous
     // generator
     // (TM_RECV_SPILL_OK=1: a spill is accepted, for measurements; TM_DEBUG: each attempt's registers)
@@ -4682,7 +4686,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       mod.reset();
       return;
     }
-    if (built && !wm && (spills(jit_fwd_l0) || spills(jit_recv_l0)) && !l0_bounds_off &&
+    if (built && !wm && (l0_spills(jit_fwd_l0) || l0_spills(jit_recv_l0)) && !l0_bounds_off &&
         (l0_bounds(false) > 0 || l0_bounds(true) > 0)) {
       l0_bounds_off = true;
       if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: scalar-input kernels spill under launch bounds: compiled without\n");
@@ -4709,12 +4713,12 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: paired forward spills, using the general kernel\n");
       jit_fwd_pair = nullptr;
     }
-    if (!wm && (spills(jit_fwd_l0) || spills(jit_recv_l0))) {  // a scalar-input kernel spilt: the general kernels
+    if (!wm && (l0_spills(jit_fwd_l0) || l0_spills(jit_recv_l0))) {  // a scalar-input kernel spilt: the general kernels
       if (env_flag("TM_DEBUG"))
         fprintf(stderr, "conv: scalar-input kernels spill (forward %d, receiver %d registers): general kernels\n",
                 jit_fwd_l0 ? regs_of(jit_fwd_l0) : 0, jit_recv_l0 ? regs_of(jit_recv_l0) : 0);
-      if (spills(jit_fwd_l0)) jit_fwd_l0 = nullptr;
-      if (spills(jit_recv_l0)) jit_recv_l0 = nullptr;
+      if (l0_spills(jit_fwd_l0)) jit_fwd_l0 = nullptr;
+      if (l0_spills(jit_recv_l0)) jit_recv_l0 = nullptr;
     }
     static const int min_regs = int(env_int("TM_CONV_SPLIT_REGS", 0));
     const CUfunction one[3] = {f_fwd, f_recv, f_send};
