@@ -143,11 +143,16 @@ void node_columns(const Irreps* ir, int64_t width, int64_t N, const std::vector<
                   std::vector<int64_t>& base, std::vector<int64_t>& stride);
 
 // Build the internal graph (species-sorted nodes, receiver-sorted edges,
-// transpose CSR) from user-ordered arrays. Shared by all backends.
+// transpose CSR) from user-ordered arrays. Shared by all backends. `order` (optional, a permutation of the atoms):
+// within each species the nodes follow it instead of the input order.
 void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
                       std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E,
                       int64_t S, const int32_t* species, const int32_t* system,
-                      const int32_t* sender, const int32_t* receiver);
+                      const int32_t* sender, const int32_t* receiver, const int64_t* order = nullptr);
+
+// The atoms along a Morton curve of their positions (10 bits per axis over the bounding box of all atoms), grouped
+// by system; equal keys keep the input order. Empty for no atoms or no positions.
+std::vector<int64_t> morton_order(int64_t N, const int32_t* system, const double* pos);
 
 // build_graph_host with the nodes sorted by (class, species) instead of species alone, as the halo contract needs
 // (owned rows first, ghosts last). key[i] = species[i] + n_elements * class(i) for n_classes classes; the caller
@@ -282,6 +287,11 @@ class Engine {
   // cells [S,3,3] (float64, row vectors) for the next compute calls that use integer image shifts (an
   // engine-owned graph, or compute_images); nullptr clears. The caller keeps the array alive meanwhile.
   void set_image_cells(const double* cells) { image_cells = cells; }
+  // positions [N,3] (float64, caller order) for the next prepare_graph: the nodes of its graph follow a Morton
+  // curve within each system and species (TM_MORTON); nullptr clears. compute() uses its own positions.
+  void set_order_positions(const double* positions) { order_pos_ = positions; }
+  // false: graphs keep the caller's atom order within each species (the LAMMPS glue: LAMMPS sorts its atoms itself)
+  void set_spatial_order(bool on) { spatial_order_ = on; }
   // the version of the graph prepare_graph built, or -1 (none, or replaced by a call with edge arrays)
   int64_t owned_version() const { return owned ? graph_version : -1; }
   int64_t graph_edges() const { return g.E; }  // edges of the cached graph
@@ -513,6 +523,8 @@ class Engine {
   size_t first_conv_ = size_t(-1);  // index of the first "conv" op (set by add_op), or -1
   Graph g;
   int64_t graph_version = -1;
+  const double* order_pos_ = nullptr;  // positions for the spatial node order of the next graph build
+  bool spatial_order_ = true;
   std::vector<int64_t> node_perm, node_inv;  // internal <- user, user <- internal
   std::vector<int64_t> edge_perm;            // internal edge -> user edge
   std::vector<double> g_vec;                 // dE/dvec per internal edge

@@ -129,7 +129,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_GRAPH_PREP=0` | Read image-index width in a separate synchronisation during CUDA graph preparation. |
 | `TM_GRAPH_SCRATCH=0` | Reallocate CUDA graph-build scratch on each rebuild. |
 | `TM_IO_VIEWS=0` | Recreate staging views for packed CUDA transfers on every call. |
-| `TM_MORTON=0/1`, `TM_MORTON_MIN=n` | Control Morton ordering for CUDA graphs. By default it starts at 16,384 atoms. A value of 1 forces ordering and 0 keeps input order. Per-atom outputs still follow caller order. |
+| `TM_MORTON=0/1`, `TM_MORTON_MIN=n` | Control Morton ordering of CPU and CUDA graphs without a halo. By default ordering starts at 3,072 atoms on the CPU and 16,384 on CUDA, counted over the whole batch. `TM_MORTON_MIN` changes that number for both. A value of 1 forces ordering and 0 keeps input order, which a continued CPU MD run needs to repeat an unbroken one bit for bit. Per-atom outputs still follow caller order. |
 | `TM_NL_EXTENT_KERNEL=0` | Use torch operations to measure open-axis extents of device-only batches up to 4096 atoms. |
 | `TM_NL_EXTENT_MB=0` | Use torch operations for open-axis extents of larger device-only batches. |
 | `TM_NL_FUSE_SMALL=0` | Disable the fused small-system CUDA neighbour search. |
