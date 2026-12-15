@@ -42,6 +42,28 @@ The restricted form was not tested with `DistributedDataParallel` hooks or highe
 
 The example weights the two mean-squared losses equally. Choose weights appropriate to the units and scales of your targets. Reference atomic energies are fixed by default. Enable `train_e0=True` to fit them. Weights can be frozen individually with `requires_grad_(False)`.
 
+## Fit the readouts in one solve
+
+With every other weight fixed, the energy is affine in the final linear readouts: for MACE, the first layer's scalar readout and the last linear map of the non-linear one (144 weights in MACE-OMAT-0 medium). `turbomace.readout_fit` evaluates the energies, forces and their exact derivatives with respect to those weights once. It then solves a ridge regression for every penalty from one SVD and writes the result into a copy of the program:
+
+```python
+from turbomace.readout_fit import apply_fit, readout_features, ridge_path
+
+train = readout_features(program, train_structures, device="cuda")  # E, F, dE/dw, dF/dw
+valid = readout_features(program, valid_structures, device="cuda")
+fits = ridge_path(train, train_energies, train_forces, lambdas=[10.0 ** k for k in range(-10, 2)])
+best = min(fits, key=lambda fit: score(fit.predict(valid)))  # your validation criterion
+apply_fit(program, best, train).save("refit.tmace")
+```
+
+- **Stress.** `readout_features(..., stress=True)` also caches stresses and their derivatives, for `ridge_path(..., stresses=...)`.
+- **Readouts are found from the data flow.** `readout_weights(program)` lists the weights of the `linear` maps whose output only the energy sum reads; it excludes any map feeding an activation, another layer or a shared path. A multi-head program takes `head=`, and the fit changes only that head's readouts and offsets.
+- **Objective.** The fit minimises energy and force-component mean-squared errors, each divided by its own count, plus `lambda |d|^2`. It also fits one unpenalised energy offset per element. Only the combinations of offsets that the training compositions determine are fitted: a single stoichiometry fixes only their composition-weighted sum. `fit.null_directions` lists the undetermined directions. `apply_fit` writes the minimum-norm offsets into `e0`.
+- **Exactness.** Predictions from the cached features equal the exported program on the engine to rounding (2e-12 eV in fp64).
+- **Results.** On rMD17 ethanol, malonaldehyde and uracil (64 frames to fit, 32 to validate), MACE-OMAT-0 medium's test errors fall from 48–67 meV and 262–314 meV/Å with an offset only to 11–22 meV and 50–66 meV/Å. That beats Adam on the same weights (21–29 meV, 66–79 meV/Å).
+- **Cost.** Features take 6–8 s per molecule on a B200, and each solve takes milliseconds. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/readout-ridge-2026-12-15.md) (`turbomace bench readout-ridge`).
+- **Limits.** Small penalties give large weight changes: |d| ≈ 460 for ethanol, against weights of order 1. Check force stability and out-of-distribution geometries before running dynamics with the result. Full fine-tuning reaches lower errors; this is a fast baseline or a starting point.
+
 ## Choose a device and derivative
 
 - CPU and CUDA are tested in float64 and float32. Move `net` and every input to the same device. Floating inputs must match the model dtype.

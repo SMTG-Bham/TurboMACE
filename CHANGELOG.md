@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `turbomace.readout_fit` fits a program's final linear readouts to energies and forces by ridge regression.
+  The exact derivatives are cached once, one SVD serves every penalty, and the offsets are fitted only where the
+  data identify them. The result is exported into a copy of the program. On rMD17 molecules it halves the test error
+  of Adam on the same 144 weights of MACE-OMAT-0 medium (#803).
+
 - Recreate the five A100 benchmark structures with `bench.compare_native --case`
   and control the warm-up duration and first engine with `--burn` and `--first` (#807).
 

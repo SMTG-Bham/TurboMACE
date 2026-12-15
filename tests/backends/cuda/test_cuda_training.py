@@ -85,3 +85,17 @@ def test_cuda_training_path_refusals():
         net(*dev_args)
     with pytest.raises(TypeError, match="positions must be float32"):
         TrainableProgram(program).to("cuda", torch.float32)(*dev_args)
+
+
+def test_cuda_readout_features_match_the_cpu():
+    """turbomace.readout_fit's energies, forces and their readout derivatives on CUDA equal the CPU's (fp64)."""
+    from support.model_cases import variant_export
+    from turbomace.readout_fit import readout_features
+
+    program = variant_export("nonlinear_mixed")
+    structures = sample_structures()
+    cpu = readout_features(program, structures, batch_size=2)
+    gpu = readout_features(program, structures, batch_size=2, device="cuda")
+    for name in ("energy", "forces", "phi", "jac"):
+        a, b = getattr(cpu, name), getattr(gpu, name)
+        np.testing.assert_allclose(b, a, rtol=0, atol=1e-11 * max(1.0, np.abs(a).max()), err_msg=name)
