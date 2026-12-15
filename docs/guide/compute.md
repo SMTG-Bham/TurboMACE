@@ -93,6 +93,14 @@ For MPA-0, the engine can share the edge traversal between density and repulsion
 when there are 32–64 edges per atom on average. This applies at 64–768 atoms in
 fp32 or mixed and 384–768 in fp64. All three precisions can also use the shared
 traversal at 1,536–4,096 atoms with automatic convolution settings.
+
+On B200, the shared density and repulsion pass can use two warps per receiver
+on small MPA-0 graphs. With 32–64 edges per atom on average, the two-warp
+schedule applies from 64 to 2,048 atoms in fp32, 64 to 1,024 in mixed precision
+and three to four atoms per streaming multiprocessor in fp64. The fp32 and
+mixed paths can share the convolution lookup cache. The engine selects this
+schedule only for full graphs with automatic fusion settings.
+
 From 2,048 to 32,768 atoms, eligible fp32 and fp64 forward convolutions on A100
 process a group of 32 channels across up to 128 receivers at a time. This works with
 moving atoms. It requires neither repeated geometry nor a change to the neighbour skin.

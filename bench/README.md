@@ -221,6 +221,8 @@ On A100, compare with `TM_STATIC_IO=0` to check the transfer cost and `TM_LIN_SM
 to check complete tiles. Both controls can change other work, so also compare unmodified builds.
 
 For [A100 single calls](baselines/a100-small-2026-12-15.md), compare 255, 256 and 257 atoms in mixed precision.
+For the [B200 MPA-0 comparison](baselines/b200-native-2026-12-15.md), test both sides of 1,024 mixed and 2,048 fp32 atoms and three to four fp64 rows per SM. Include a row over 256 neighbours and check the fallback with an explicit convolution order.
+
 For MPA-0 density on A100, compare both sides of 1,536 and 4,096 atoms, with mean
 degree inside and outside 32–64. Set `TM_CONV_ORDER=1` in a separate process to
 keep ordered convolution with the previous density dispatch at these sizes. Also

@@ -1427,7 +1427,7 @@ struct CEdgeSum : COp {
     return {E.loc_q.p, reinterpret_cast<ZLoc2*>(E.loc_t.p), E.loc_o.p,
             reinterpret_cast<ZLoc2*>(E.loc_ot.p), int(E.loc_q.n)};
   }
-  bool two_warps = false;  // this call's paired density and ZBL launch on SM80
+  bool two_warps = false;  // this call's paired density and ZBL launch on SM80 or SM100
   bool zdv_act = false;  // (dv of the active edges only: the backward fused too)
   // this op's forward will launch k_edge_sum2 for both columns (CEdgeSum::forward's choice)
   bool pair_fwd_now(CudaEngineImpl& E);
@@ -1836,16 +1836,19 @@ struct CZbl : COp {
   }
   // TM_ZBL_ES: the TM_EDGE_SUM2 pair (its first op) that runs after this op and before every reader of its output,
   // on warp-kernel sizes or on moderate-degree SM80 and SM100 graphs.
-  bool fuse_medium = false, sm80_pair = false;
+  bool fuse_medium = false, sm80_pair = false, sm100_pair = false;
   void prepare(CudaEngineImpl& E) override {
     const bool automatic = !std::getenv("TM_ZBL_BLOCK") && !env_flag("TM_DETERMINISTIC");
     // Preserve the original dispatch for explicit fusion or precision controls.
     fuse_medium = automatic && E.sm100;
-    sm80_pair = automatic && E.sm80 &&
+    const bool pair_auto = automatic &&
                 !std::getenv("TM_ZBL_ES") && !std::getenv("TM_ZBL_BWD_ES") && !std::getenv("TM_EDGE_SUM2") &&
                 !std::getenv("TM_ZBL_DV") && !std::getenv("TM_ZBL_DV_WARP") && !std::getenv("TM_ZBL_SKIP") &&
                 !std::getenv("TM_ZBL_FAST") && !std::getenv("TM_ZBL_F32") && !std::getenv("TM_ZBL_TABLE") &&
                 !std::getenv("TM_NODE_DIV");
+    sm80_pair = pair_auto && E.sm80;
+    sm100_pair = pair_auto && E.sm100 && !std::getenv("TM_CONV_LOC") &&
+                 !std::getenv("TM_CONV_ORDER") && !std::getenv("TM_FUSE");
   }
   // Keep the small-graph policy and all explicit tuning overrides.
   // The wider density launch requires one complete, untiled view.
@@ -1898,7 +1901,12 @@ struct CZbl : COp {
     if (CEdgeSum* es = es_target(E)) {  // (TM_ZBL_ES: that op's launch computes this op's output)
       static const bool bwd_on = env_on("TM_ZBL_BWD_ES");
       es->zreq = true;
-      es->two_warps = sm80_pair && use_block(E.gv.N);
+      // A second warp overlaps the two halves of a shell. With enough
+      // receivers the existing single-warp launch fills the device.
+      const bool short_pair = sm100_pair && E.gv.N == E.g.N && !E.geo_tiled && !E.repeated_weights &&
+                              (sizeof(fp) == 4 ? E.gv.N <= (E.mixed ? 1024 : 2048)
+                                               : E.gv.N <= 4LL * E.n_sm);
+      es->two_warps = (sm80_pair || short_pair) && use_block(E.gv.N);
       es->zout = out;
       es->zp = z;
       es->zo = E.val(out).data.p;
@@ -1907,7 +1915,8 @@ struct CZbl : COp {
       es->zdv_act = es->zbl_bwd;
       es_now = es;
       if (es->two_warps && env_flag("TM_DEBUG"))
-        fprintf(stderr, "zbl: two warps per density pair on SM80, N=%lld\n", (long long)E.gv.N);
+        fprintf(stderr, "zbl: two warps per density pair on %s, N=%lld\n", E.sm100 ? "SM100" : "SM80",
+                (long long)E.gv.N);
       static bool said = false;
       if (!said && env_flag("TM_DEBUG")) fprintf(stderr, "zbl: the forward in the edge_sum pair's launch (TM_ZBL_ES)\n");
       said = true;

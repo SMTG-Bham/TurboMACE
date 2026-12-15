@@ -46,6 +46,8 @@ On B200, the mixed linear kernel uses the layer dimensions and atom count to est
 
 For mixed precision on B200, large calls can read precomputed spline locations directly. If the graph needs wider indices or the workspace cannot hold the records, the engine can select a different kernel.
 
+On smaller MPA-0 graphs, B200 can split a neighbour list across two warps per receiver. Increasing the atom count or widening the skin can change the schedule. See the [density and repulsion settings](reference/configuration.md).
+
 A repeated unit can contain more than 511 distinct displacement magnitudes
 in total. Each axis has its own limit of 511 nonzero values. The coordinates
 still need to produce exactly matching vectors. Small differences from decimal

@@ -1,4 +1,4 @@
-"""SM80 fused density locations, including skin slots and long individual rows."""
+"""SM80 and SM100 fused density locations, including skin slots and long individual rows."""
 
 import os
 import numpy as np
@@ -22,6 +22,7 @@ m = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=sys.argv[2])
 out = {}
 for n, cutoff in ((63, 6.45), (64, 6.45), (65, 6.45), (512, 6.66), (512, 6.80),
                   (513, 6.45), (768, 6.45), (769, 6.45),
+                  (1024, 6.45), (1025, 6.45), (2048, 6.45), (2049, 6.45),
                   (1535, 6.45), (1536, 6.45), (4096, 6.45), (4097, 6.45), (4097, 6.8), (64, 6.45)):
     print("LOC CASE", n, cutoff, file=sys.stderr, flush=True)
     count = 512 if n == 513 else n
@@ -61,8 +62,9 @@ np.savez(sys.argv[1], **out)
 @pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
 def test_density_conv_locations(tmp_path, precision):
     import torch
-    if torch.cuda.get_device_capability() != (8, 0) or not os.getenv("TM_REPEATED_MPA0"):
-        pytest.skip("requires SM80 and TM_REPEATED_MPA0 pointing to the exported MPA-0 model")
+    arch = torch.cuda.get_device_capability()
+    if arch not in ((8, 0), (10, 0)) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM80 or SM100 and TM_REPEATED_MPA0 pointing to the exported MPA-0 model")
     remove = ("TM_ZBL_BLOCK", "TM_ZBL_ES", "TM_ZBL_BWD_ES", "TM_EDGE_SUM2", "TM_ZBL_DV",
               "TM_ZBL_DV_WARP", "TM_ZBL_SKIP", "TM_ZBL_FAST", "TM_ZBL_F32", "TM_ZBL_TABLE", "TM_NODE_DIV",
               "TM_CONV_LOC", "TM_CONV_ORDER", "TM_FUSE", "TM_CONV_BASIS", "TM_CONV_BASIS_MIN",
@@ -71,11 +73,11 @@ def test_density_conv_locations(tmp_path, precision):
         env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **switches}, remove=remove)
         child = run_python(_RUN, tmp_path / f"{tag}.npz", precision, cwd=ROOT, env=env)
         cases = child.stderr.split("LOC CASE ")[1:]
-        assert len(cases) == 14
+        assert len(cases) == 18
         for case in cases:
             n, cutoff = case.splitlines()[0].split()
             n, cutoff = int(n), float(cutoff)
-            if precision == "fp64":
+            if precision == "fp64" and arch == (8, 0):
                 paired = 384 <= n <= 768 and cutoff < 6.80
                 if tag == "auto":
                     paired = paired or 1536 <= n <= 4096
@@ -83,6 +85,13 @@ def test_density_conv_locations(tmp_path, precision):
             active = (tag == "auto" and precision != "fp64" and (
                 (64 <= n <= 768 and cutoff < 6.80) or 1536 <= n <= 4096
             ))
+            if arch == (10, 0):
+                sms = torch.cuda.get_device_properties(0).multi_processor_count
+                eligible = (3 * sms <= n <= 4 * sms if precision == "fp64" else
+                            64 <= n <= (1024 if precision == "mixed" else 2048))
+                paired = tag == "auto" and eligible and cutoff < 6.80
+                assert ("two warps per density pair on SM100" in case) == paired, (n, cutoff)
+                active = paired and precision != "fp64"
             # Below the first-layer basis threshold the first convolution
             # already filled the location cache. Only density backward reads it.
             writes = active and n >= (300 if precision == "mixed" else 200)

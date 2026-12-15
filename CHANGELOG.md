@@ -12,6 +12,7 @@
   on eligible A100 graphs of 2,048–32,768 atoms (#787).
 
 - Reuse density spline lookups within eligible A100 fp32 and mixed MPA-0 calls (#807).
+- Let two warps share the density and ZBL pass on smaller B200 graphs and reuse fp32 and mixed spline locations within each call (#807).
 
 - On A100, process density and ZBL repulsion together using two warps per receiver for eligible MPA-0 calls through 768 atoms and from 1,536 to 4,096 atoms (#807, #810).
 

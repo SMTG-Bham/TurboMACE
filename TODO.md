@@ -1,5 +1,7 @@
 ## Small CUDA graphs
 
+- Remeasure B200 density scheduling near four rows per SM on other SM100 configurations (#807).
+
 - Repeat the [fp32 tile and host transfer measurements](bench/baselines/cuda-small-fp32-2026-12-15.md) on idle A100 and B200
   nodes. Check uneven species counts, especially partial 64-row ranges near 512 atoms (#808).
 
