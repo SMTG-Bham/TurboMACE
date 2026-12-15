@@ -13,6 +13,7 @@ MLP exactly (no splines) and is much slower than the engine: it is for training 
 
 from __future__ import annotations
 
+import operator
 import re
 from copy import deepcopy
 from typing import Dict, Optional
@@ -34,6 +35,10 @@ _FIXED_ROLES = {"conv": re.compile(r"cg_(idx|val)\d+"), "symcon": re.compile(r"(
 # non-linear blocks' (mace-torch's trainable beta and alpha) are always parameters; the density blocks' constants
 # 1 and 1 only with train_density_norm=True
 _ATTR_WEIGHTS = {"node_div": ("a", "b")}
+# program tensors indexed by an atom's element (or an edge end's), by op and role: with ``elements`` only the rows of
+# those elements are parameters (#801). Every other tensor is shared by all elements and stays whole.
+_ELEMENT_ROLES = {"embed": re.compile(r"table"), "radial": re.compile(r"g\d+_(src|tgt)"),
+                  "elem_linear": re.compile(r"w\d+"), "symcon": re.compile(r"w\d+"), "energy": re.compile(r"e0")}
 
 
 def _nonlinear_node_divs(program: Program) -> set:
@@ -67,6 +72,12 @@ class TrainableProgram(torch.nn.Module):
         Whether the constants ``a = b = 1`` of the density blocks' normalisation ``1 / (a rho + b)`` are parameters
         (default ``False``: they are fixed, as in mace-torch, which does not train them). The non-linear blocks'
         ``a`` and ``b`` (mace-torch's ``beta`` and ``alpha``) are always parameters.
+    elements : sequence of int, optional
+        Atomic numbers of the training data (the union over every structure, chosen once). Only these elements' rows
+        of the per-element weights (embedding, element-dependent linears and symmetric-contraction weights, pair
+        embeddings, ``e0``) are parameters, and the module runs on species renumbered to them; the other rows stay
+        the program's, and :meth:`to_program` returns the full program. A graph with another element is refused.
+        Default: every element is trained.
 
     Attributes
     ----------
@@ -81,13 +92,22 @@ class TrainableProgram(torch.nn.Module):
         Parameter key -> ``(op index, attribute)`` for the weights stored as op attributes: ``a`` and ``b`` of each
         non-linear block's ``node_div`` op, and of the density blocks' with ``train_density_norm=True`` (the
         density normalisation ``1 / (a rho + b)``; key ``"node_div_<index>_a"``).
+    active_numbers : list of int or None
+        The selected elements (``elements``), sorted, or ``None``.
+    element_shapes : dict of str to tuple
+        Parameter key -> program shape of each weight held as the selected rows only. Such a parameter has the
+        selected elements' rows (``e0``: their entries, per head) in place of all of them.
+    element_rows : torch.Tensor
+        Buffer (with ``elements``): the model element index of each selected element, saved in ``state_dict()``. A
+        state with other rows is refused on loading.
 
     Raises
     ------
     NotImplementedError
         If the program has ops this path does not evaluate (the long-range ops of polar models).
     ValueError
-        If a model with a dispersion correction is given.
+        If a model with a dispersion correction is given, or ``elements`` is empty or names an element the model
+        lacks.
 
     Notes
     -----
@@ -102,7 +122,7 @@ class TrainableProgram(torch.nn.Module):
     ``train_density_norm=True``.
     """
 
-    def __init__(self, program, *, train_e0: bool = False, train_density_norm: bool = False):
+    def __init__(self, program, *, train_e0: bool = False, train_density_norm: bool = False, elements=None):
         super().__init__()
         if not isinstance(program, Program):
             if getattr(program, "dispersion", None) is not None:
@@ -137,6 +157,7 @@ class TrainableProgram(torch.nn.Module):
             self.tensor_names[key] = name
             self.weights[key] = torch.nn.Parameter(torch.tensor(np.asarray(program.tensors[name]),
                                                                 dtype=torch.float64))
+        self._compact(program, elements)
         self.attr_names: Dict[str, tuple] = {}
         nonlinear = _nonlinear_node_divs(program)
         for index, op in enumerate(program.ops):
@@ -150,21 +171,102 @@ class TrainableProgram(torch.nn.Module):
                 self.attr_names[key] = (index, attr)
                 self.weights[key] = torch.nn.Parameter(torch.tensor(float(op.attrs[attr]), dtype=torch.float64))
 
+    def _compact(self, program, elements):
+        """Keep only the rows of ``elements`` of the element-indexed weights (#801).
+
+        The executor then runs a compact program: those tensors (trainable or not) and the per-element op
+        attributes (radial transform radii, ZBL charges and radii) cut to the selected elements, on species
+        renumbered to them. :meth:`to_program` puts the rows back into the full tensors.
+        """
+        self._base = program  # the program the executor runs
+        self.element_shapes: Dict[str, tuple] = {}  # key -> program shape of each compact weight
+        self.active_numbers = None
+        if elements is None:
+            return
+        numbers = [int(z) for z in program.meta["atomic_numbers"]]
+        wanted = sorted({operator.index(z) for z in elements})
+        missing = [z for z in wanted if z not in numbers]
+        if not wanted or missing:
+            raise ValueError(f"elements must be atomic numbers of the model ({numbers}); not in it: {missing}"
+                             if missing else "elements must name at least one atomic number")
+        rows = [numbers.index(z) for z in wanted]
+        n_el = len(numbers)
+        self._n_elements, self._rows = n_el, np.asarray(rows)
+        self._e0 = {op.params["e0"] for op in program.ops if op.op == "energy" and "e0" in op.params}
+        roles: Dict[str, set] = {}
+        for op in program.ops:
+            pattern = _ELEMENT_ROLES.get(op.op)
+            agnostic = op.op == "symcon" and op.attrs.get("agnostic")
+            for role, name in op.params.items():
+                roles.setdefault(name, set()).add(pattern is not None and not agnostic
+                                                  and pattern.fullmatch(role) is not None)
+        tensors = dict(program.tensors)
+        for name, kinds in roles.items():
+            if True not in kinds:
+                continue
+            if kinds != {True}:  # read per element by one op and as a whole by another
+                raise ValueError(f"program tensor {name} is element-indexed in one op and shared in another; "
+                                 "elements= cannot select its rows")
+            full = np.asarray(program.tensors[name])
+            if name in self._e0:  # per element, or per head and element (heads first)
+                if full.size % n_el:
+                    raise ValueError(f"program tensor {name} has {full.size} entries for {n_el} elements")
+                part = full.reshape(-1, n_el)[:, rows]
+                tensors[name] = np.ascontiguousarray(part.reshape(-1) if full.ndim == 1 else part)
+            elif full.ndim == 0 or full.shape[0] != n_el:
+                raise ValueError(f"program tensor {name} has shape {full.shape}, not one row per element ({n_el})")
+            else:
+                tensors[name] = np.ascontiguousarray(full[rows])
+        for key, name in self.tensor_names.items():
+            if tensors[name] is not program.tensors[name]:
+                self.element_shapes[key] = tuple(np.asarray(program.tensors[name]).shape)
+                self.weights[key] = torch.nn.Parameter(torch.tensor(tensors[name], dtype=torch.float64))
+
+        def cut(values, what):
+            values = list(values)
+            if len(values) != n_el:
+                raise ValueError(f"{what} has {len(values)} entries for {n_el} elements")
+            return [values[i] for i in rows]
+        ops = []
+        for op in program.ops:
+            attrs = op.attrs
+            transform = attrs.get("transform") if op.op in ("radial", "edge_mlp") else None
+            if transform is not None and transform.get("type", "none") != "none":
+                attrs = dict(attrs, transform=dict(transform, radii=cut(transform["radii"], "transform radii")))
+            if op.op == "zbl":
+                attrs = dict(attrs, Z=cut(attrs["Z"], "ZBL Z"), radii=cut(attrs["radii"], "ZBL radii"))
+            ops.append(op if attrs is op.attrs else Op(op.op, op.inputs, op.output, attrs, op.params))
+        self._base = Program(program.meta, ops, tensors)
+        self.register_buffer("element_rows", torch.tensor(rows, dtype=torch.long))
+        index = torch.full((n_el,), -1, dtype=torch.long)
+        index[self.element_rows] = torch.arange(len(rows))
+        self.register_buffer("element_index", index, persistent=False)  # model element -> compact row, or -1
+        self.active_numbers = wanted
+        self._register_load_state_dict_pre_hook(self._check_rows)
+
+    def _check_rows(self, state_dict, prefix, *args):
+        stored = state_dict.get(prefix + "element_rows")
+        if stored is not None and not torch.equal(stored.cpu(), self.element_rows.cpu()):
+            numbers = self.program.meta["atomic_numbers"]
+            raise ValueError(f"the state was trained on the elements {[numbers[i] for i in stored.tolist()]}, "
+                             f"this module selects {self.active_numbers}")
+
     # ------------------------------------------------------------------
     def _tensors(self) -> Dict[str, torch.Tensor]:
         return {name: self.weights[key] for key, name in self.tensor_names.items()}
 
     def _program(self) -> Program:
         """The program with the attribute weights replaced by the parameters (ops copied where they change)."""
+        base = self._base
         if not self.attr_names:
-            return self.program
-        ops = list(self.program.ops)
+            return base
+        ops = list(base.ops)
         for key, (index, attr) in self.attr_names.items():
             op = ops[index]
-            if op is self.program.ops[index]:
+            if op is base.ops[index]:
                 op = ops[index] = Op(op.op, op.inputs, op.output, dict(op.attrs), op.params)
             op.attrs[attr] = self.weights[key]
-        return Program(self.program.meta, ops, self.program.tensors)
+        return Program(base.meta, ops, base.tensors)
 
     def forward(self, positions, species, system, sender, receiver, shifts, n_systems: int, *,
                 features: Optional[dict] = None) -> torch.Tensor:
@@ -221,6 +323,16 @@ class TrainableProgram(torch.nn.Module):
                 or receiver.shape != (e,):
             raise ValueError("expected positions (N, 3), species and system (N,), sender and receiver (E,) and "
                              "shifts (E, 3)")
+        species = species.long()
+        if self.active_numbers is not None:  # renumber to the compact rows
+            compact = self.element_index[species]
+            if bool((compact < 0).any()):
+                numbers = self.program.meta["atomic_numbers"]
+                present = sorted({numbers[i] for i in torch.unique(species).tolist()})
+                raise ValueError(f"the graph has elements {present}; this module trains only "
+                                 f"{self.active_numbers} (elements=): build it with the union of the elements of "
+                                 "every structure")
+            species = compact
         program = self.program
         batch = system.long()
         batch_np = batch.cpu().numpy()
@@ -234,7 +346,7 @@ class TrainableProgram(torch.nn.Module):
                                consts=self._consts.get(key))
         self._consts[key] = ex.consts
         edge_index = torch.stack([sender.long(), receiver.long()])
-        return ex.energy(positions, species.long(), edge_index, shifts, batch, n_systems)
+        return ex.energy(positions, species, edge_index, shifts, batch, n_systems)
 
     def energy_forces(self, positions, species, system, sender, receiver, shifts, n_systems: int, *,
                       features: Optional[dict] = None, create_graph: bool = True):
@@ -264,7 +376,16 @@ class TrainableProgram(torch.nn.Module):
         """
         tensors = dict(self.program.tensors)
         for key, name in self.tensor_names.items():
-            tensors[name] = np.ascontiguousarray(self.weights[key].detach().cpu().numpy().astype(np.float64))
+            value = self.weights[key].detach().cpu().numpy().astype(np.float64)
+            if key in self.element_shapes:  # the trained rows into a copy of the full tensor
+                full = np.array(self.program.tensors[name], dtype=np.float64)
+                if name in self._e0:
+                    view = full.reshape(-1, self._n_elements)
+                    view[:, self._rows] = value.reshape(view.shape[0], -1)
+                else:
+                    full[self._rows] = value
+                value = full
+            tensors[name] = np.ascontiguousarray(value)
         out = Program(deepcopy(self.program.meta), deepcopy(self.program.ops), tensors)
         for key, (index, attr) in self.attr_names.items():
             out.ops[index].attrs[attr] = float(self.weights[key].detach())

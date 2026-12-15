@@ -639,3 +639,105 @@ def test_centred_energy_mse_refusals():
         with pytest.raises(ValueError, match="differ in composition"):
             centred_energy_mse(e, e, species=args[1], system=args[2])
 
+
+
+# elements= (#801): the variants span H, C and O; the data below has H and O only
+COMPACT = {"residual": ({}, None), "nonlinear_mixed": ({}, None), "agnesi_zbl": ({}, None),
+           "att_mixed": ({}, None), "agnostic": ({}, None), "soft_transform": ({}, None), "embedding": ({}, "features"),
+           "bias_readout_multihead": (dict(heads="all"), "heads")}
+
+
+def _compact_case(name):
+    export_kw, extra = COMPACT[name]
+    program = variant_export(name, **export_kw)
+    structures = sample_structures(zs=(1, 8))
+    features = None
+    if extra == "features":
+        features = {k: np.asarray(v)[: len(structures)] for k, v in FEATURES.items()}
+    elif extra == "heads":
+        features = {"head": ["b", "a", "c"][: len(structures)]}
+    return program, structures, features
+
+
+def _adam_steps(net, batches, steps=3):
+    opt = torch.optim.Adam(net.parameters(), lr=1e-3)
+    for step in range(steps):
+        args, features = batches[step % len(batches)]
+        opt.zero_grad(set_to_none=True)
+        _loss(net, args, features, seed=step).backward()
+        opt.step()
+    return net
+
+
+@pytest.mark.parametrize("name", list(COMPACT))
+def test_compact_element_rows_train_like_the_dense_module(name):
+    """With ``elements=`` only the rows of the data's elements are parameters: energies, forces and every weight
+    gradient equal the dense module's (whose gradient on the other rows is zero), Adam steps give the same exported
+    program, the other rows come back bit for bit and the engine reloads it."""
+    program, structures, features = _compact_case(name)
+    dense = TrainableProgram(program, train_e0=True)
+    compact = TrainableProgram(program, train_e0=True, elements=[8, 1, 8])
+    assert compact.active_numbers == [1, 8] and compact.element_rows.tolist() == [0, 2]
+    assert sum(p.numel() for p in compact.parameters()) < sum(p.numel() for p in dense.parameters())
+    assert compact.element_shapes, name
+    _, _, args = _graph(program, structures)
+    e_d, f_d = dense.energy_forces(*args, features=features)
+    e_c, f_c = compact.energy_forces(*args, features=features)
+    torch.testing.assert_close(e_c, e_d, rtol=1e-13, atol=1e-12)
+    torch.testing.assert_close(f_c, f_d, rtol=1e-13, atol=1e-12)
+    _loss(dense, args, features).backward()
+    _loss(compact, args, features).backward()
+    e0 = {op.params["e0"] for op in program.ops if op.op == "energy"}
+
+    def by_element(key, a):  # the module's view: (heads, element, rest) for e0, (1, element, rest) otherwise
+        return a.reshape(-1, 3, 1) if compact.tensor_names[key] in e0 else a.reshape(1, 3, -1)
+    for key, p in compact.weights.items():
+        g = dense.weights[key].grad
+        if key in compact.element_shapes:
+            g = by_element(key, g)
+            assert float(g[:, 1].abs().max()) == 0.0, key  # carbon rows: no gradient from H/O data
+            g = g[:, [0, 2]]
+        _same_gradient(p.grad, g.reshape(p.shape), key)
+    # a selected element absent from some steps keeps its Adam moments, as in the dense module
+    _, _, only_h = _graph(program, [structures[0][[a.number == 1 for a in structures[0]]] or structures[0]])
+    hf = None if features is None else {k: v[:1] for k, v in features.items()}
+    batches = [(args, features), (only_h, hf)]
+    out_d = _adam_steps(TrainableProgram(program, train_e0=True), batches).to_program()
+    out_c = _adam_steps(TrainableProgram(program, train_e0=True, elements=[1, 8]), batches).to_program()
+    for tensor, value in out_c.tensors.items():
+        np.testing.assert_allclose(value, out_d.tensors[tensor], rtol=0, atol=1e-13, err_msg=tensor)
+    for key in compact.element_shapes:  # the carbon rows are the program's, bit for bit
+        tensor = compact.tensor_names[key]
+        np.testing.assert_array_equal(by_element(key, np.asarray(out_c.tensors[tensor]))[:, 1],
+                                      by_element(key, np.asarray(program.tensors[tensor]))[:, 1])
+    tm, g, _ = _graph(out_c, structures)
+    ref = tm.compute_graph(g, features=features)
+    e, f = TrainableProgram(out_c).energy_forces(*args, features=features)
+    _close(ref["energy"], ref["forces"], e, f, np.bincount(g.system))
+
+
+def test_compact_element_rows_policy():
+    """A graph with an element outside ``elements`` is refused, as are elements the model lacks; the selection is in
+    the state dict and a state trained on other elements is refused; float32 works."""
+    program, structures, _ = _compact_case("residual")
+    net = TrainableProgram(program, elements=[1, 8])
+    _, _, mixed = _graph(program, sample_structures())  # has carbon
+    with pytest.raises(ValueError, match="trains only"):
+        net(*mixed)
+    for bad in ([2], []):
+        with pytest.raises(ValueError, match="elements"):
+            TrainableProgram(program, elements=bad)
+    state = net.state_dict()
+    assert state["element_rows"].tolist() == [0, 2] and not any(k.startswith("_template") for k in state)
+    again = TrainableProgram(program, elements=[8, 1])
+    again.load_state_dict(state)
+    with pytest.raises(ValueError, match="trained on the elements"):
+        TrainableProgram(program, elements=[1, 6]).load_state_dict(state)
+    with pytest.raises(RuntimeError):
+        TrainableProgram(program).load_state_dict(state)
+    _, _, args = _graph(program, structures)
+    def to32(a):
+        return tuple(x.to(torch.float32) if torch.is_tensor(x) and x.is_floating_point() else x for x in a)
+    e32 = net.to(torch.float32)(*to32(args))
+    ref32 = TrainableProgram(program).to(torch.float32)(*to32(args))
+    torch.testing.assert_close(e32, ref32, rtol=1e-6, atol=1e-5)
