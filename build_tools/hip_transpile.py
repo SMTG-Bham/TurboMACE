@@ -199,6 +199,9 @@ def adapt(name: str, source: str) -> str:
                       "    const bool joined = false;")
         source = region(source, "          if (loc.q) {\n            if (single) return k_edge_sum2_zbl",
                         "          if (single) return k_edge_sum2_zbl<false, false, false, true, true, true>;", "")
+        # The independent-grid writer uses the same warp-local ranking.
+        source = region(source, "      if (second && loc.q) {",
+                        "        auto kernel = density_kernel<false>(E, packed, loc);", "      {\n")
         # Preserve the qualified full-graph exact allocation even when the CUDA
         # A/B variable TM_REX_VIEW is set in the caller's environment.
         source = once(source, _function(source, "bool rex_view_on()"),

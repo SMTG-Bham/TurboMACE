@@ -20,6 +20,8 @@ TurboMACE divides the virial by the volume of the supplied cell. For an open axi
 
 ## The first calculation is slow
 
+On B200, the first mixed calculation for MP-0 and MPA-0 medium can skip a compilation retry. The largest saving occurs when both the CUDA and TurboMACE caches are empty.
+
 A later call can also pay a one-time capture cost. Eligible medium-sized mixed CUDA graphs on B200 wait for four calls with a matching key before capture. For a timing comparison, warm up past the capture step and compare with `TM_GRAPH=0` in a fresh process.
 
 A CUDA model may also need CPU time to prepare the first layer. For large MPA-0 weight matrices an OpenMP build can divide the work by element. Keep the thread count within your CPU allocation.
@@ -64,7 +66,7 @@ by default.
 
 On B200, the mixed linear kernel uses the layer dimensions and atom count to estimate how many tiles can run concurrently. Forcing `TM_MX_BN=128` can bypass the fixed-dimension kernel even when the automatic tile width is also 128.
 
-For mixed precision on B200, large calls can read precomputed spline locations directly. If the graph needs wider indices or the workspace cannot hold the records, the engine can select a different kernel.
+For mixed precision on B200, large calls can read precomputed spline locations directly. The ordered forward kernel also uses fp32 spline coefficients, so results can differ slightly from an explicitly selected compact table (`TM_MX_H16=2`). If the graph needs wider indices or the workspace cannot hold the records, the engine can select a different kernel.
 
 On eligible B200 calls, the packed density pass also fills existing
 convolution buffers. This adds no persistent storage per edge.
@@ -77,7 +79,7 @@ fp32 and mixed precision or 64 bytes in fp64. This copy counts toward the
 spline budget and uses at most
 1 MiB. The original columns remain available to smaller calls.
 
-The B200 density contraction uses one thread per channel. Its 128-channel
+The B200 density contraction uses one thread per channel in all three precisions. Its 128-channel
 specialisation can run even on an odd number of atoms because each block
 handles one atom. It works independently of how the neighbour list is split.
 
@@ -110,9 +112,11 @@ This override leaves the receiver and first-layer basis schedules in place. It a
 ## Why can an ASE call take longer after several small displacements?
 
 The default CUDA calculator may build a second, shorter list on the 16th
-eligible call. Further calls can recover that cost if the positions
-remain close and the cell stays fixed. For short sequences of dense
-structures, compare an explicit `skin=0.5` to keep the ordinary list.
+eligible call for 4,096 to 65,536 atoms or on the 256th for 512 to 1,023
+atoms on B200. Further calls can recover that cost if the positions
+remain close and the cell stays fixed. For short sequences, set the outer
+skin explicitly to keep just the ordinary list. Use `skin=1.0` below
+1,024 atoms and `skin=0.5` above that range.
 
 ## Why does a periodic cell still run the full graph?
 
@@ -133,11 +137,19 @@ before the first call. CUDA still uses only active elements for the first-layer 
 
 If you set `TM_GRID_STEPS=2`, the B200 device builder can use a smaller
 grid than the host builder for single-element fp64 MPA-0 medium. Unset
-it on both runs for a direct comparison. Rounding differences can remain.
+it on both runs for a direct comparison. The same applies to the optional
+fixed interval budget (`TM_GRID_STEPS=3`) in all three B200 precisions.
+Check that both runs use the same export. An experimental split MPA-0
+file lets B200 choose a separate grid for the last convolution in all
+three precisions.
+Rounding differences can remain.
 
 The B200 density kernel uses the set of elements prepared by the model.
 Once that set grows, a one-element input can still take the general path.
 Declare the same `elements` in both runs when comparing timing.
+For large B200 fp64 calls, check the number of atoms per element too.
+A partial 64-row segment can prevent the grouped linear kernel from
+sharing the density scale across output channels.
 
 ## My calculation runs out of GPU memory
 

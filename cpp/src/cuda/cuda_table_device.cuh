@@ -17,6 +17,7 @@
 // exp/sin/tanh/pow round differently from glibc's, so the table values differ at rounding level, and a segment whose
 // sampled error lies within that rounding of spline_tol can choose another interval count. The host build stays the
 // fallback. TM_GRID_STEPS=2 also tests an intermediate single-pair grid on SM100 for fp64 MPA-0 (#807).
+// Mode 3 tries a fixed interval budget and a nonuniform distance map on SM100.
 // tests/backends/cuda/test_cuda_table_device.py compares the two builds.
 
 struct TbBasis {
@@ -494,7 +495,8 @@ struct TbMlp {
 // notices; `h.table` stays empty) and writes the coefficients into `table` in the device layout (planes: the fp64
 // [a, b | c, d] planes of TM_SPLINE_PLANES). Returns false, with nothing changed, when it does not apply (splines off).
 template <class T>
-bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes, int& prefix, int64_t& pitch) {
+bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes, int& prefix, int64_t& pitch,
+                             bool allow_fixed) {
   const Options& opt = E.opt;
   if (!opt.spline) return false;
   const bool store_float = std::is_same_v<T, float>;
@@ -689,7 +691,56 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
     flush();
     CK(cudaMemcpy(err.data(), dterr.p, size_t(nt) * sizeof(double), cudaMemcpyDeviceToHost));
   };
-  {
+  // Fit a piecewise-linear distance-to-row map using the existing segment
+  // offsets and inverse spacings. No extra lookup or transform at inference.
+  // Probe at 32 intervals per segment. Cubic Hermite derivative error is
+  // O(h^3), so cube-root scaling predicts the minimum counts. Reserve 5.5%
+  // for estimation and coefficient rounding. Spend spare rows in proportion
+  // to the estimated error at uniform spacing, concentrating them where the
+  // radial function changes fastest. Only measured errors can accept the map.
+  auto fixed_grid = [&] {
+    // The optional split export gives the final convolution its own grid.
+    // Fit and validate each table independently, including coefficient rounding.
+    const bool split = no == 514 || no == 1280;
+    const int rows = split && no == 1280 ? 1536 : 1792;
+    if (!allow_fixed || !E.sm100 || P != 1 || (!split && no != 1794) || h.transform != TRANSFORM_AGNESI ||
+        tol != 1e-7 || rmin != 0.4 || r_max != 6.0 || opt.spline_mem_budget < rows * 4 * no * int64_t(sizeof(T)) ||
+        env_int("TM_GRID_STEPS", 1) != 3) return false;
+    std::vector<Task> tasks;
+    for (int i = 0; i < NS; ++i)
+      if (i * SL + SL > rmin) tasks.push_back({i, 32, 0});
+    std::vector<double> errors;
+    seg_errs(tasks, errors);
+    int remaining = rows - (NS - int(tasks.size())) * n_start;
+    double weight = 0;
+    for (size_t i = 0; i < tasks.size(); ++i) {
+      const double need = std::ceil(32 * std::cbrt(errors[i] / tol) * 1.055);
+      if (!std::isfinite(need) || need > remaining) return false;
+      const int n = tasks[i].n = std::max(n_start, int32_t(need));
+      remaining -= n;
+      weight += double(n) * n * n;
+    }
+    if (remaining < 0 || weight == 0) return false;
+    double cumulative = 0;
+    int assigned = 0;
+    for (Task& task : tasks) {
+      const double n = task.n;
+      cumulative += n * n * n;
+      const int target = int(std::round(cumulative * remaining / weight));
+      task.n += target - assigned;
+      assigned = target;
+    }
+    seg_errs(tasks, errors);
+    for (double e : errors)
+      if (!(e <= tol)) return false;
+    for (size_t i = 0; i < tasks.size(); ++i) {
+      nseg[tasks[i].sgi] = tasks[i].n;
+      gerr[tasks[i].sgi] = errors[i];
+    }
+    return true;
+  };
+  const bool fixed = fixed_grid();
+  if (!fixed) {
     std::vector<int32_t> cur(size_t(NG * NS), n_start);
     std::vector<int64_t> active;
     for (int64_t gs = 0; gs < NG * NS; ++gs)
@@ -934,6 +985,9 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
             ms_since(t_fill0), (long long)cap);
   }
   if (!std::isfinite(stored_err)) throw std::runtime_error("radial spline storage produced nonfinite values or derivatives");
+  if (fixed && stored_err > tol) return false;
+  if (fixed && env_flag("TM_DEBUG"))
+    fprintf(stderr, "spline (device): fixed single-pair grid on SM100, %lld intervals\n", (long long)h.n_int);
   last_err = std::max(last_err, stored_err);
   int capped_count = 0;
   for (int sgi = 0; sgi < NS; ++sgi) {
@@ -965,4 +1019,18 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
             (long long)P, double(rows_all) / double(P), per_pair ? " (mean, per-pair grids)" : "", (long long)no,
             stored_err, bytes / 1048576.0);
   return true;
+}
+
+template <class T>
+bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes, int& prefix, int64_t& pitch) {
+  if (!E.opt.spline) return false;
+  const int original_prefix = prefix;
+  const int64_t original_pitch = pitch;
+  if (try_build_tables_device(E, h, last_err, table, planes, prefix, pitch, true)) return true;
+  // Rounding the proposed coefficients exceeded the tolerance. Release all
+  // temporary storage before repeating the standard search and budget check.
+  table = DBuf<T>();
+  prefix = original_prefix;
+  pitch = original_pitch;
+  return try_build_tables_device(E, h, last_err, table, planes, prefix, pitch, false);
 }

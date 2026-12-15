@@ -1620,9 +1620,10 @@ class SkinGraphBuilder:
     def _ase_inner(self, atoms, ref, cell, pos):
         """An optional shorter CUDA list for dense, nearly stationary ASE workloads.
 
-        Keep the original list as fallback. Try once after sixteen calls on one
-        outer list. A failed attempt or subsequent move ends the trial until
-        the outer list is rebuilt. Each graph has a distinct engine version.
+        Keep the original list as fallback. Try once on call 16 of a large outer
+        list or call 256 of a medium one on SM100. A failed attempt or a move
+        beyond the inner skin ends the trial until the outer list is rebuilt.
+        Each graph has a distinct engine version.
         """
         if not self._auto or "dev" not in ref or not pos.flags.c_contiguous:
             return ref
@@ -1633,7 +1634,8 @@ class SkinGraphBuilder:
             if not state and ref.n_edges() < 64 * len(pos):
                 ref["inner"] = None
                 return ref
-            if state < 15:
+            # Smaller lists need longer reuse to amortise a new GPU search.
+            if state < (255 if len(pos) < AUTO_SKIN_ATOMS else 15):
                 ref["inner"] = state + 1
                 return ref
         from . import _core
@@ -1656,6 +1658,8 @@ class SkinGraphBuilder:
         device = ref["dev"][0].device
         if (device.index != torch.cuda.current_device()
                 or torch.cuda.mem_get_info(device)[0] < (512 << 20) + 96 * ref.n_edges()):
+            return ref
+        if len(pos) < AUTO_SKIN_ATOMS and torch.cuda.get_device_capability(device) != (10, 0):
             return ref
         try:
             dev = _cuda_nl_device(atoms, self.cutoff + skin)

@@ -33,13 +33,33 @@ the sampled value and radial derivative checks at the requested tolerance.
 The stored coefficients are checked as usual. Interpolation on a different
 grid can change energy, force and stress results even in deterministic mode.
 
+For the same B200 table in fp32, mixed or fp64, `TM_GRID_STEPS=3` tries
+a fixed total of 1,792 intervals at the default tolerance of 1e-7 over
+0.4 to 6 Å. The local spacing varies between segments. Both the interpolation
+estimate and the sampled error of the stored coefficients must pass. If
+either exceeds the tolerance, or the proposed table does not fit, the
+builder runs the ordinary search with its existing memory and warning rules.
+This is a sampled check. Changing the grid can change the outputs.
+
+For a split MPA-0 medium export, B200 checks each table separately
+with `TM_GRID_STEPS=3` in fp32, mixed and fp64. A table that misses the
+sampled tolerance after rounding falls back to the adaptive search.
+The two tables can select different intervals
+for the same distance. Compare energy, forces and stress against the
+original model with `radial="exact"`. Expect small interpolation differences.
+
+On B200 the fp64 linear kernels can share the result of a double-precision
+division across lanes that scale the same row. This preserves the
+normalisation formula and the order of the matrix products.
+
 ## Shorter ASE neighbour lists
 
 The CUDA calculator's optional 0.1 Å inner skin limits each Cartesian
 component of displacement to less than 0.025 Å at fixed cell. The change
 in pair distance is below 2 × √3 × 0.025 Å, which leaves every omitted
 pair beyond the cutoff. Different lists can change floating-point summation
-order. Deterministic mode disables this optimisation.
+order. The same checks apply to the SM100 trial at 512 to 1,023 atoms.
+Deterministic mode disables this optimisation.
 
 ## Repeated environments
 
@@ -139,7 +159,7 @@ each edge. The repulsion cutoff, spline evaluation and reduction order
 remain the same. The general lookup resumes if the element set expands.
 
 The 128-channel B200 density tree uses the block index directly as the atom
-index. Threads still sum the density gradient in the same warp and block
+index in fp32, mixed and fp64. Threads still sum the density gradient in the same warp and block
 order. This does not change the reproducibility limits of atomic reductions
 elsewhere in the model.
 
@@ -200,8 +220,13 @@ reduces the radial derivative in the slot for the constant spherical harmonic.
 The CUDA replay test compares deterministic results with one channel per thread
 and ungrouped basis edges, and checks floating-point atomics separately.
 
-The automatic mixed schedule on SM100 keeps the midpoint polynomial and compact
-coefficients. For padded MPA-0 tables the compact scale is computed only from
+On B200, skipping the initial compilation attempt leaves the mixed kernel arithmetic unchanged. The deterministic startup checks compare all outputs byte for byte.
+
+On SM100 the large ordered mixed forward kernel evaluates the original fp32 cubic
+in place of the compact midpoint polynomial. This changes rounding without changing
+the spline grid or tolerance. Deterministic calls keep compact coefficients.
+Compare against exact fp64 with the mixed error bounds.
+For padded MPA-0 tables the compact scale is computed only from
 the logical columns. The fp64 linear schedule may switch from cuBLAS to a grouped kernel
 for 16,385–32,768 atoms. Its reduction order can change the last bits. To compare
 with the earlier size limit, set `TM_LIN_BIG_N=16384` before loading the model.
@@ -222,7 +247,7 @@ and two close-contact cells, A100): relative force and stress errors and energy 
 The plain float32 rows are for comparison; the mixed rows were measured with `TM_MX_K32=0 TM_MX_H16=0` (the
 linears' rows scaled per 16-wide K chunk, the float32 spline table everywhere). Mixed precision's defaults are
 `TM_MX_K32=1` (the linears' rows scaled per 32-wide K chunk) and `TM_MX_H16=2` (the layer convolutions'
-forward reads a compact radial spline table with the quadratic and cubic terms in fp16; `=1` also its K-form receivers;
+forward generally reads a compact radial spline table with the quadratic and cubic terms in fp16, with the SM100 exception above; `=1` also its K-form receivers;
 see the configuration reference). With these defaults the largest force error on Si 64-32,768 atoms and BaTiO₃ (no
 close contacts) is 3.6 × 10⁻⁶ eV/Å (MACE-MP-0; 3.0 × 10⁻⁶ with `TM_MX_K32=0 TM_MX_H16=0`) and 3.1 × 10⁻⁶ eV/Å
 (MACE-MPA-0), stress 1.7 × 10⁻⁶ and 9.9 × 10⁻⁷ relative, energy 1.1 × 10⁻⁷ eV/atom. For comparison, symmetrix `float32-mixed` against its own fp64 on those structures: MACE-MP-0 forces 5.0 × 10⁻⁶ eV/Å at most, stress 1.9 × 10⁻⁶, energy 1.2 × 10⁻⁷ eV/atom; MACE-MPA-0 5.7 × 10⁻⁶ eV/Å, 3.8 × 10⁻⁶, 4.2 × 10⁻⁸ eV/atom. Plain fp32 and fp64 results are unchanged by the mode. `TM_LIN_TC=0`

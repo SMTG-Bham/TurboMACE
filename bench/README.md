@@ -83,7 +83,10 @@ which needs a unique `name`. Useful fields: `model.variant`/`model.seed`, `struc
 `structure.seed`, `scope`, `batch`, `threads`, `outputs`, `radial`, `precision`, `cache`, `warmup`, `samples`,
 `iterations`. Local model paths are relative to the configuration file. `--timeout` limits each isolated worker.
 
-For dense ASE runs use at least 30 warm-ups to include the shorter list
+For [512 to 1,023 atoms on B200](baselines/b200-ase-medium-2026-12-15.md)
+compare auto with `skin=1.0` after 330 warm-ups. Time the 256th eligible
+call separately and measure the full sequence including both searches.
+For 4,096 to 65,536 atoms use at least 30 warm-ups to include the shorter list
 in steady-state timings. Separately time sequences from the first call
 and compare with `skin=0.5`. See the [B200 controls](baselines/b200-ase-inner-2026-12-15.md).
 
@@ -218,6 +221,16 @@ python -m bench.compare_native --tmace mpa0.tmace --json mpa0-si.json --fixture 
     --precision mixed --output bench/results/native.json
 ```
 
+To recreate the five [archived structures](baselines/a100-fixtures-b200-2026-12-15.md)
+without an NPZ, replace `--fixture si4.npz` with `--case si512`. Other choices are
+`si64`, `si4096`, `si32768` and `bto20480`. Match the JSON export to the species.
+The JSON result includes the initial geometry SHA-256 over positions, atomic numbers
+and cell, following the A100 archive convention. Periodicity is checked separately in tests.
+
+For the B200 replay, use `--burn 0.6 --rounds 3` and run twice in fresh processes,
+once with `--first tm` (the default) and once with `--first sym`. This reverses
+the initial warm-up and timing order. Write each result to a distinct file.
+
 Use `fp32`, `fp64` or `mixed` (Symmetrix `float32-mixed`). Native calls update a resident TurboMACE
 graph with a 0.012 Å skin and use the public `MACEFoundation` evaluator with its default settings.
 Use `--mode ase` separately for both calculators. Three preflight frames start at the fixture geometry
@@ -244,6 +257,9 @@ set `TM_REPEATED_MPA0` to the original MPA-0 medium export and run
 `tests/backends/cuda/test_cuda_single_pair_grid.py`. Compare the default
 fp64 grid with `TM_GRID_STEPS=2` on single-element cells. Include
 both load orders and measure model preparation separately.
+For [the fixed grid](baselines/b200-fixed-grid-2026-12-15.md), compare
+the default with `TM_GRID_STEPS=3` in all three precisions. Verify
+the interval count with `TM_DEBUG=1` in a separate untimed run.
 
 For [MPA-0 radial grids](baselines/b200-spline-shells-2026-12-15.md),
 run `turbomace bench spline-shells mp0_medium.tmace mpa0.tmace` to measure
@@ -251,7 +267,17 @@ row counts by neighbour shell on CPU. For a separate large-system experiment
 use `turbomace bench split-radial mpa0.tmace mpa0-large.tmace`. Compare the
 two files on the same GPU with moving positions and check each against the
 original exact radial model. The alternative grid changes interpolation
-and slows small graphs. Keep the original model for general use.
+and can slow small graphs. Keep the original model for general use.
+
+On B200, benchmark the split file in fp64, fp32 and mixed with `TM_GRID_STEPS=3`.
+See the [fp32 and mixed comparisons](baselines/b200-split-float-2026-12-15.md).
+Check for `independent convolution grid on SM100` with `TM_DEBUG=1`
+on an eligible graph. Use the default reduction mode to exercise the
+two-warp path on Si 512. Time the original file separately with
+`TM_GRID_STEPS` unset. Include the paired [basis and grid measurements](baselines/b200-independent-2026-12-15.md).
+For the [fp64 reciprocal comparison](baselines/b200-reciprocal-2026-12-15.md),
+keep the model and grid mode fixed between builds. Use both process orders
+and include a cell below the 4,096-atom threshold.
 
 For the [B200 density and repulsion comparison](baselines/b200-density-pair-2026-12-15.md),
 run `tests/backends/cuda/test_cuda_density_fusions.py` with the original
@@ -286,6 +312,8 @@ For the [B200 density tree](baselines/b200-density-2026-12-15.md), alternate
 build order on MPA-0, keep the perturbed positions identical, and time the
 complete call. Profile the forward and backward tree kernels separately.
 Run the density tests with `TM_REPEATED_MPA0` set to the exported model.
+For [fp64](baselines/b200-density-fp64-2026-12-15.md), repeat with
+`TM_TEST_DENSITY_LARGE=1` to check graph resizing across 4,096 atoms.
 
 For the [B200 MPA-0 comparison](baselines/b200-native-2026-12-15.md), test both sides of 1,024 mixed and 2,048 fp32 atoms and three to four fp64 rows per SM. Include a row over 256 neighbours and check the fallback with an explicit convolution order.
 
@@ -339,6 +367,16 @@ on both sides of 64 directed edges per atom. Use separate processes. Set
 `TM_REPEATED_MPA0` to the absolute path to the exported MPA-0 model and run
 `python -m pytest -q tests/backends/cuda/test_cuda_mixed_density.py` on A100 or B200.
 See the [compressed silicon results](baselines/mixed-crossover-2026-12-15.md).
+
+For [mixed B200 startup](baselines/b200-mixed-startup-2026-12-15.md), alternate builds
+with new CUDA and TurboMACE cache directories per pair and build. Use separate
+processes to compare empty and populated caches. Check `TM_PROFILE=1` logs
+for a second compilation of the same convolution.
+
+For the [ordered B200 mixed forward](baselines/b200-mixed-forward-2026-12-15.md),
+run `tests/backends/cuda/test_cuda_sm100_mixed_forward.py` with `TM_REPEATED_MP0`
+and `TM_REPEATED_MPA0` set to exported checkpoints. Profile `conv_fwd_jit_mixed`
+and compare whole calls with both build orders.
 
 For B200 mixed precision, check register use and spills as well as wall time. For [wide mixed linears](baselines/b200-mixed-linear-2026-12-15.md), use both model families and compare deterministic results on partial row tiles. Include the MPA-0 [receiver and forward comparison](baselines/b200-mpa-2026-12-15.md) with moving positions and the original spline tolerance. The ordered forward kernel targets three 128-thread blocks per SM. Include fp64 oxide cases to measure the atomic receiver. See the [B200 receiver and mixed results](baselines/b200-receiver-mixed.md).
 

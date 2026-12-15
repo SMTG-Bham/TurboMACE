@@ -37,10 +37,14 @@ CUDA falls back to ordinary computation without a retained skin list.
 
 ## ASE calculator lists
 
-`TurboMACECalculator(model, skin="auto")` keeps a 0.5 Å outer skin on CUDA from
-1,024 atoms. With 4,096 to 65,536 atoms and at least 64 neighbours per atom
-on average in the outer list, it may build a second list with a 0.1 Å skin.
-On the 16th eligible call it checks that the cell still matches and every
+`TurboMACECalculator(model, skin="auto")` keeps a 1.0 Å outer skin below
+1,024 atoms on CUDA and 0.5 Å from 1,024 onwards. If the outer list has
+at least 64 neighbours per atom on average, the calculator may try a
+second list with a 0.1 Å skin. It tries once per outer list, on the 16th
+eligible call for 4,096 to 65,536 atoms or the 256th for 512 to 1,023
+atoms on B200 (SM100). Other sizes keep the outer list.
+
+At that point the calculator checks that the cell still matches and every
 Cartesian position component differs by less than 0.025 Å from the outer
 reference. A new GPU search uses the current positions. The calculator
 keeps the shorter list only if it removes at least 15% of the edges and
@@ -108,6 +112,16 @@ traversal at 1,536–4,096 atoms with automatic convolution settings.
 On B200, set `TM_GRID_STEPS=2` before preparing an fp64 MPA-0 medium
 model to try a smaller spline table for a single element pair. Check the
 warm timing on your material. Diamond carbon took slightly longer.
+For the same single-element model in fp32, mixed or fp64, set
+`TM_GRID_STEPS=3` to try 1,792 intervals with more rows where the
+radial functions vary quickly. This accepts the original export.
+With a separate MPA-0 medium file from `turbomace bench split-radial`,
+the same setting also fits the last convolution independently in fp32, mixed and fp64.
+For eligible full graphs from 64 atoms in fp32 and mixed or 512 in fp64,
+the density pass can prepare the second grid's
+interpolation indices while evaluating density on the first grid.
+On 64 to 511 atoms, the fp32 and mixed paths can do this even with a
+longer neighbour list averaging up to 96 edges per atom.
 A larger set of elements can require different grids. For comparisons over
 several materials, specify the same `elements` when loading each model.
 
@@ -138,8 +152,13 @@ The standard export remains the default.
 
 The B200 symmetric contraction can apply density normalisation with one block
 per atom when all 128 channels fit exactly. Each thread handles one channel,
-so this mapping works for any atom count in fp32 and mixed precision. It
+so this mapping works for any atom count in fp32, mixed and fp64. It
 requires the fused density tree kernel. Fused readout uses its own mapping.
+
+For B200 fp64 views of 4,096 atoms or more, the linear layer can compute
+one density reciprocal per output row within a warp. This applies to
+complete 64-row segments with 128 output channels and either a 64-channel
+input or multiple 128-channel inputs. Other shapes use the existing path.
 
 On B200, the shared density and repulsion pass can use two warps per receiver
 on small MPA-0 graphs. With 32–64 edges per atom on average, the two-warp
@@ -162,7 +181,8 @@ Mixed precision uses the same fp32 accumulators here. The engine chooses this pa
 With 128 channels, three to four atoms per SM and 32 to 64 edges per atom on average, the B200 fp32 forward pass can pair channels when ordered spline records and the atomic backward path are available. Explicit split settings retain the general path.
 Above four and through six atoms per SM, eligible fp32 and mixed forward convolutions divide the neighbours among four warps. This can change the rounding of the sum. For comparisons using a single warp, set `TM_FWD_J=1` before loading the model.
 For fp64 on B200, eligible 128-channel convolutions stage 24 edges per warp when the spline rows use the expected two-plane layout and the block fits in 64 KiB of shared memory. Other layouts retain the general lookup.
-Large mixed and fp32 calls can read ordered spline records directly. The engine falls back to a general kernel when the records are unavailable.
+On B200, automatic tuning can compile the second mixed convolution of MP-0 and MPA-0 medium in one pass. This reduces the initial wait when no compiled kernel is cached.
+Large mixed and fp32 calls can read ordered spline records directly. From 24 atoms per streaming multiprocessor, an eligible mixed forward convolution with 128 channels and a single warp per channel group reads the existing fp32 spline table. Smaller mixed calls, deterministic reductions and explicit `TM_CONV_ATOMIC` settings keep the compact coefficients on this path. The engine falls back to a general kernel when the records are unavailable.
 Smaller calls with a single system can return geometry errors with the energy reduction. Invalid positions and shifts still raise on the call that supplied them, including during graph replay.
 For a single system, a synchronous graph replay with static input and output buffers can write energy, forces and virial to mapped host memory. This applies on A100 through 768 atoms in fp32, mixed and fp64 and on B200 through 1,280 atoms in all three precisions. Changing host positions are copied on every call. TurboMACE checks the stream, device pointers and static I/O setting before reusing launch arguments. Calls that need device results keep the device buffers. The host arrays are ready when the call returns.
 Keep the same device graph and update the positions between calls. Changing the topology

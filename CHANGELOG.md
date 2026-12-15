@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Recreate the five A100 benchmark structures with `bench.compare_native --case`
+  and control the warm-up duration and first engine with `--burn` and `--first` (#807).
+
+- Share the fp64 density reciprocal across output channels on full B200
+  matrix tiles for eligible calls from 4,096 atoms (#807).
+
+- Specialise the first convolution for large single-element B200 graphs
+  and combine fp64 reverse reductions. Support independent spline grids in all three precisions
+  for experimental split MPA-0 medium exports with `TM_GRID_STEPS=3` (#807).
+
+- Reuse shorter neighbour lists in dense, nearly stationary CUDA ASE
+  calculations with 512 to 1,023 atoms on B200 after 256 eligible calls (#807).
+
+- Add an optional fixed interval budget for single-pair MPA-0 medium spline
+  tables on B200 in fp32, mixed and fp64 (`TM_GRID_STEPS=3`, #807).
+
+- Avoid a second compilation on the first mixed calculation for eligible B200
+  models such as MP-0 and MPA-0 medium (#807).
+
+- Extend one-block-per-atom density contraction to 128-channel fp64 models on B200 (#807).
+
+- Reuse fp32 spline coefficients and pair channel sums for large ordered mixed
+  forward convolutions on B200. This can change mixed rounding (#807).
+
 - Register `turbomace bench spline-shells` and `turbomace bench split-radial`
   for the MPA-0 radial grid experiments (#807).
 

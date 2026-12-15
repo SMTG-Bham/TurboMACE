@@ -52,9 +52,11 @@ timings because profiling disables CUDA graph replay.
 
 ## Repeated calls through ASE
 
-For a dense fixed cell, compare `skin="auto"` with `skin=0.5`. Time the
-full sequence including both list builds, then compare warm calls after
-at least 30 steps. Also test moving frames that leave the
+For dense fixed cells, time the full sequence including both list builds
+before comparing warm calls. For 512 to 1,023 atoms on B200, compare
+`skin="auto"` with `skin=1.0` after 330 warm-ups. See the
+[measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-ase-medium-2026-12-15.md).
+For 4,096 to 65,536 atoms on CUDA, use `skin=0.5` and at least 30 warm-ups. Also test moving frames that leave the
 [shorter list](guide/compute.md#ase-calculator-lists).
 
 ## Single-call timing on A100
@@ -90,6 +92,16 @@ reduced single-call wall time by 0.77–1.17% for MP-0 and MPA-0 on two silicon
 cells and one oxide. Compare builds with the same automatic settings because
 explicit tuning can change several kernels at once.
 
+To reproduce the [B200 first-call timings](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-mixed-startup-2026-12-15.md),
+start a fresh process with separate empty directories for `CUDA_CACHE_PATH`
+and `TM_KERNEL_CACHE`. Repeat in another process with the same directories
+to measure a cache hit. Time subsequent calls separately.
+
+For the [B200 mixed forward comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-mixed-forward-2026-12-15.md),
+use moving inputs and leave `TM_MX_H16` unset in both builds. Measure on either
+side of 24 atoms per streaming multiprocessor. Setting the variable explicitly
+also changes the kernel schedule.
+
 The backward convolution has a separate threshold. At four to twelve atoms per streaming
 multiprocessor, two blocks per receiver can reduce repeated loads of gradient rows.
 On a 108-SM A100, this range covers 432–1,296 atoms. Check the average neighbour count
@@ -101,6 +113,11 @@ On A100 the changes together reduced the time for a 512-atom silicon cell by 4.2
 with MP-0 and 3.7% with MPA-0. The neighbouring 511- and 513-atom cells benefited less.
 
 ## Single-call timing on B200
+
+The [B200 replay of the five A100 structures](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-fixtures-b200-2026-12-15.md)
+uses moving inputs and default Symmetrix calculator settings. With matching exports,
+run `python -m bench.compare_native` with `--case si512 --burn 0.6 --rounds 3`
+and repeat with `--first sym`. Use `--mode ase` to time the calculator separately.
 
 For [first-call measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-prepare-2026-12-15.md),
 record the number of OpenMP threads and the state of the CUDA kernel
@@ -114,6 +131,25 @@ from warm calls. On B200 the [single-pair grid study](https://github.com/SMTG-Bh
 reduced the silicon table from 2,248 to 1,541 intervals. Compare with
 `TM_GRID_STEPS=2` and the default in fresh processes. The smaller grid
 improved the first call. Warm diamond carbon calls were slightly slower.
+
+The [fixed grid measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-fixed-grid-2026-12-15.md)
+use `TM_GRID_STEPS=3` with the original MPA-0 medium export. This reduces
+the silicon table to 1,792 intervals in all three precisions. Compare on
+moving coordinates with the same graph and outputs. Small graphs can be
+slower even when the table takes less memory.
+
+On full single-element B200 graphs with at least 4,096 atoms, the first
+convolution can skip sender species lookups. In fp64 the reverse pass can
+combine the radial and harmonic reductions. Time the [independent grid
+experiment](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-independent-2026-12-15.md)
+separately because it also changes the model export and table preparation.
+For [fp32 and mixed precision](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-split-float-2026-12-15.md),
+measure both the first call and warm calls on moving frames. Compare the
+two builds with the same split file before comparing to the original model.
+
+For [B200 fp64 density scaling](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-reciprocal-2026-12-15.md),
+include calls below and above 4,096 atoms and check complete and partial
+species groups. Compare both matrix kernel time and the whole call.
 
 The [B200 comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-native-2026-12-15.md) times native calls on moving coordinates. It separates the cost of switching from MP-0 to MPA-0 from the time each engine takes on the same model.
 
@@ -150,7 +186,8 @@ compare the two builds separately for the standard and experimental split
 exports. Compare like exports to isolate the effect of the kernel changes.
 
 The [density contraction measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-density-2026-12-15.md)
-use both model loading orders. The change in full-call time was usually below
+cover fp32 and mixed. The [fp64 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-density-fp64-2026-12-15.md)
+use separate processes for each build. The change in full-call time was usually below
 1%, so compare paired runs on the same GPU and check the kernel times separately.
 
 For [MPA-0](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-mpa-2026-12-15.md), check the complete call alongside forward and backward convolution times. Use changing coordinates and report whether the spline budget permitted aligned receiver rows.

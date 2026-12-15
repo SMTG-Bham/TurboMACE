@@ -1,10 +1,39 @@
+## MPA-0 convolution
+
+- Repeat the [five archived inputs](bench/baselines/a100-fixtures-b200-2026-12-15.md)
+  on an A100 80 GB with both initial orders. Compare the standard and split exports
+  against the same Symmetrix version before enabling any SM80 grid changes (#807).
+
+- Check the [B200 fp64 density scaling](bench/baselines/b200-reciprocal-2026-12-15.md)
+  on an idle GPU before expanding the choice of matrix shapes (#807).
+
+- Repeat the [single-element basis and split-grid study](bench/baselines/b200-independent-2026-12-15.md)
+  on idle hardware. Check changed element sets and small systems before
+  considering an automatic split of the standard MPA-0 export (#807).
+
+- Check how long the shorter [B200 calculator list](bench/baselines/b200-ase-medium-2026-12-15.md)
+  pays off on SM80 before extending the 512 to 1,023 atom trial (#807).
+
+- Separate spline and density costs in future A100 profiles. The [fp64 density
+  results](bench/baselines/b200-density-fp64-2026-12-15.md) cover B200 only.
+
+- Measure the remaining MP-0 to MPA-0 time difference on A100 with identical
+  moving frames and a matched Symmetrix run (#807). The [B200 mixed forward
+  change](bench/baselines/b200-mixed-forward-2026-12-15.md) only affects SM100.
+
 ## CUDA first calls
+
+- Check the [mixed compilation retry](bench/baselines/b200-mixed-startup-2026-12-15.md)
+  on A100 before changing the CUDA 12.6 launch bounds (#807).
 
 - Compare the [B200 first-call changes](bench/baselines/b200-prepare-2026-12-15.md)
   on A100. Check host thread counts and PCIe transfer times before enabling
   the partial basis copy or shared knot lookup on SM80 (#807).
 
 ## Single-pair spline grids
+
+- Recheck [fixed grids](bench/baselines/b200-fixed-grid-2026-12-15.md) on
+  isolated devices, particularly small mixed calls, before considering a default (#807).
 
 - Check the [B200 fp64 search](bench/baselines/b200-grid-2026-12-15.md)
   on A100 before extending it to SM80. For fp32 and mixed, include the
@@ -75,7 +104,7 @@
   alongside the [location reuse results](bench/baselines/b200-density-locations-2026-12-15.md)
   on an idle B200, including multi-element cells and long neighbour lists (#807).
 - Repeat the [B200 density and repulsion checks](bench/baselines/b200-density-pair-2026-12-15.md)
-  on an idle device. Qualify the split export on A100 before extending dispatch (#807).
+  on an idle device. Qualify the split export in all three precisions on A100 before extending dispatch (#807).
 - Recheck the [single-element density timings](bench/baselines/b200-single-density-2026-12-15.md)
   on isolated B200 and A100 devices before extending the schedule (#807).
 - Check the [B200 column packing](bench/baselines/b200-density-columns-2026-12-15.md) crossover on A100 before extending the dispatch (#807).

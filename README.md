@@ -105,6 +105,9 @@ See [A100 single-call measurements](docs/performance.md#single-call-timing-on-a1
 
 On NVIDIA B200, a reusable CUDA graph can reduce the cost of mixed-precision calls. Use `model.device_graph` to keep the topology on the device and update positions within the neighbour skin. The engine selects the linear and convolution kernels automatically. Eligible 128-channel mixed linear layers can use fixed matrix dimensions on large graphs. See [single-call measurements](docs/performance.md#single-call-timing-on-b200).
 
+The [CUDA comparison guide](bench/README.md#warm-cuda-calls-against-a-matching-symmetrix-export)
+includes reproducible silicon and BaTiO₃ inputs for timing both engines on the same GPU.
+
 CUDA can restrict fixed-cell fp64 MP-0 and MPA-0 relaxations to the neighbourhood of a small set of mobile atoms. For finite displacements, request `coloring=True` in `Phonons` or `Vibrations` to group independent force calculations. For very large ASE structures, the default CUDA calculator can count neighbours before allocating edges. See the [large-system guide](docs/guide/large-systems.md) for the optional forward offload and its memory cost.
 
 On one A100-80GB, fp32 MACE-OMAT-0 medium evaluated energy, forces and stress for 40,000 SrTiO₃ atoms at 547,000 atom-steps/s on a prepared graph and 508,000 including neighbour construction. The full call was 2.03× the rate of Symmetrix-XL 0.2.0 through ASE. In a 100-step LAMMPS run, TurboMACE reached 507,000 atom-steps/s, 1.94× the same comparator. See the [benchmark protocols](https://turbomace.readthedocs.io/en/latest/performance.html#typical-speed).
@@ -126,11 +129,14 @@ On small MPA-0 graphs, two warps can share density and repulsion work and reuse 
 CUDA 13 can pair independent fp32 operations in the forward convolution, the receiver, first-layer basis kernels and grouped matrix products with complete tiles.
 Eligible 128-channel fp32 products can handle partial row tiles and use small matrix kernels through 1,024 atoms. For eligible fp32 and mixed calls with more than four and at most six atoms per streaming multiprocessor, four warps share the forward sum over neighbours.
 The first interaction can also specialise partially filled fp32 tiles and mixed products with fixed channel dimensions. The fp64 receiver reuses intermediate values when evaluating spline derivatives. The fp64 path supports specialised grouped products with partial rows and reads paired spline coefficients directly in eligible forward convolutions.
-Large mixed calls can read compact spline rows in the order the kernel visits the edges. Eligible fp64 calls also combine radial and angular derivative writes into a single warp instruction.
+For MP-0 and MPA-0 medium, B200 can skip a [second CUDA compilation](bench/baselines/b200-mixed-startup-2026-12-15.md) on the first mixed calculation.
+On B200, large mixed calls can reuse the receiver's fp32 spline table for the ordered forward convolution. Eligible fp64 calls also combine radial and angular derivative writes into a single warp instruction.
 On B200, MPA-0 calls with packed density tables can use fixed column indices and the default repulsion settings in fp32, mixed and fp64 calculations with one or more elements. On eligible calls with at least 4,096 atoms, convolution can reuse the spline locations computed in that pass. The [experimental split export](bench/README.md#warm-cuda-calls-against-a-matching-symmetrix-export) also supports fused density and repulsion for eligible medium cells.
 On B200, fitting the first convolution can copy just the columns it uses to the host. Large MPA-0 models can prepare independent element matrices in parallel with OpenMP.
 For single-element MPA-0 medium in fp64, B200 users can opt into [smaller spline tables](docs/accuracy.md#changing-composition-on-cuda) with `TM_GRID_STEPS=2`.
-On B200, MPA-0 can also process a full row of 128 channels in one block during the symmetric contraction in fp32 and mixed precision.
+For the same model in fp32, mixed or fp64, `TM_GRID_STEPS=3` tries a fixed 1,792-interval grid on B200. [Measure it on your workload](bench/baselines/b200-fixed-grid-2026-12-15.md) before adopting it.
+For the [experimental split export](bench/README.md#warm-cuda-calls-against-a-matching-symmetrix-export), this option also enables a separate B200 grid for the last convolution in fp32, mixed and fp64. The standard export stays unchanged. On B200, large fp64 calculations can share density normalisation factors across channels in the linear layers.
+On B200, MPA-0 can also process a full row of 128 channels in one block during the symmetric contraction in fp32, mixed and fp64.
 For larger MPA-0 calls, it can read both density splines from one record per interval (32 bytes in fp32 or mixed, 64 bytes in fp64). With one prepared element, the density kernel can also skip per-edge species lookups.
 See the [single-call timings](docs/performance.md#single-call-timing-on-b200) for silicon and BaTiO₃.
 
@@ -149,6 +155,7 @@ Use `repeated=False` to keep the full graph. For moving structures on CPU or CUD
 
 For dense, nearly stationary structures, the CUDA ASE calculator can use a
 [shorter neighbour list](docs/guide/compute.md#ase-calculator-lists) while retaining its outer list as a fallback.
+On B200 this includes 512 to 1,023 atoms after 256 eligible calls.
 
 For short CPU fp64 runs on multi-element systems, set `TM_TABLE_REACH=1` before
 loading a model to build spline segments on demand. See the
