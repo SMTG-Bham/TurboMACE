@@ -10,7 +10,7 @@
 
 - Reuse density spline lookups within eligible A100 fp32 and mixed MPA-0 calls (#807).
 
-- On A100, process density and ZBL repulsion together using two warps per receiver for eligible MPA-0 calls through 768 atoms (#807).
+- On A100, process density and ZBL repulsion together using two warps per receiver for eligible MPA-0 calls through 768 atoms and from 1,536 to 4,096 atoms (#807, #810).
 
 - On A100, tune forward and receiver splits for medium fp32 and fp64 graphs and
   reuse input fragments in 128-channel mixed products. Extend automatic CUDA graph

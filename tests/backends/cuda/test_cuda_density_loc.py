@@ -21,7 +21,8 @@ from turbomace.neighbors import build_graph
 m = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=sys.argv[2])
 out = {}
 for n, cutoff in ((63, 6.45), (64, 6.45), (65, 6.45), (512, 6.66), (512, 6.80),
-                  (513, 6.45), (768, 6.45), (769, 6.45), (64, 6.45)):
+                  (513, 6.45), (768, 6.45), (769, 6.45),
+                  (1535, 6.45), (1536, 6.45), (4096, 6.45), (4097, 6.45), (4097, 6.8), (64, 6.45)):
     print("LOC CASE", n, cutoff, file=sys.stderr, flush=True)
     count = 512 if n == 513 else n
     reps = (2, 2, (count + 31) // 32) if count <= 65 else (4, 4, (count + 127) // 128)
@@ -41,7 +42,7 @@ for n, cutoff in ((63, 6.45), (64, 6.45), (65, 6.45), (512, 6.66), (512, 6.80),
     elif cutoff == 6.66:
         assert 32 <= degree.mean() <= 64 < degree.max()
     elif cutoff == 6.80:
-        assert degree.mean() > 64
+        assert 64 < degree.mean() <= 100
     else:
         assert 32 <= degree.mean() <= 64
     d = m.device_graph(g, repeated=False)
@@ -70,16 +71,23 @@ def test_density_conv_locations(tmp_path, precision):
         env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **switches}, remove=remove)
         child = run_python(_RUN, tmp_path / f"{tag}.npz", precision, cwd=ROOT, env=env)
         cases = child.stderr.split("LOC CASE ")[1:]
-        active = tag == "auto" and precision != "fp64"
-        # Below the first-layer basis threshold (200 fp32, 300 mixed), the
-        # first convolution already filled the location cache. Only density
-        # backward reads it there. Larger eligible cases also write it.
-        for action, expected in (
-            ("writes", [False, False, False, True, False, True, True, False, False]),
-            ("reads", [False, True, True, True, False, True, True, False, True]),
-        ):
-            got = [f"density {action} convolution locations" in part for part in cases]
-            assert got == (expected if active else [False] * len(expected)), (tag, action, got)
+        assert len(cases) == 14
+        for case in cases:
+            n, cutoff = case.splitlines()[0].split()
+            n, cutoff = int(n), float(cutoff)
+            if precision == "fp64":
+                paired = 384 <= n <= 768 and cutoff < 6.80
+                if tag == "auto":
+                    paired = paired or 1536 <= n <= 4096
+                assert ("two warps per density pair on SM80" in case) == paired, (n, cutoff)
+            active = (tag == "auto" and precision != "fp64" and (
+                (64 <= n <= 768 and cutoff < 6.80) or 1536 <= n <= 4096
+            ))
+            # Below the first-layer basis threshold the first convolution
+            # already filled the location cache. Only density backward reads it.
+            writes = active and n >= (300 if precision == "mixed" else 200)
+            assert ("density writes convolution locations" in case) == writes, (n, cutoff)
+            assert ("density reads convolution locations" in case) == active, (n, cutoff)
     with np.load(tmp_path / "auto.npz") as got, np.load(tmp_path / "reference.npz") as ref:
         assert got.files == ref.files and got.files
         for key in got.files:

@@ -217,6 +217,11 @@ On A100, compare with `TM_STATIC_IO=0` to check the transfer cost and `TM_LIN_SM
 to check complete tiles. Both controls can change other work, so also compare unmodified builds.
 
 For [A100 single calls](baselines/a100-small-2026-12-15.md), compare 255, 256 and 257 atoms in mixed precision.
+For MPA-0 density on A100, compare both sides of 1,536 and 4,096 atoms, with mean
+degree inside and outside 32–64. Set `TM_CONV_ORDER=1` in a separate process to
+keep ordered convolution with the previous density dispatch at these sizes. Also
+check a close contact, changing frames and energy-only calls.
+
 Check the A100 forward schedule at 2,047, 2,048, 2,049 and 4,091 atoms. Compare
 automatic fp32 and fp64 with an explicit `TM_FWD_CPT=1` in a fresh process. Check the
 same initial coordinates after intervening position updates and topology changes.

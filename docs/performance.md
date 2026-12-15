@@ -43,6 +43,13 @@ timings because profiling disables CUDA graph replay.
 
 ## Single-call timing on A100
 
+The [combined A100 results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-combined-2026-12-15.md)
+compare moving inputs against Symmetrix and include a separate check against the
+main branch at `40a7e123`. The [convolution trials](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-trials-2026-12-15.md)
+isolate the effect of grouping channels and sharing density lookups. For example, on
+MPA-0 fp64 the channel schedule alone reduced Si 32,768 time from 49.43 to 47.52 ms.
+These are shared-node measurements. Recheck small differences on an idle GPU.
+
 The [native A100 comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-native-2026-12-15.md)
 covers both medium models, three precisions and five systems. It includes an isolated comparison of density and repulsion fusion at 512 atoms. Each pair uses the same GPU,
 input frames and outputs. Compare runtime ratios within a row. A faster MP-0 result does

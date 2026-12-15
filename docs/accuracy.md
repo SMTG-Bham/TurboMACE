@@ -66,7 +66,7 @@ keeps both previous A100 schedules. The spline tolerance is unchanged.
 A100 forward warp counts and receiver block counts can change the reduction order in fp32 and fp64. Eligible fp32
 and mixed atomic receivers reuse intermediate values when evaluating a cubic and its
 derivative. Both changes can affect rounding. With no explicit atomic override, deterministic mode keeps the original order.
-The small A100 density pass can share per-edge spline indices and interpolation
+The A100 fp32 and mixed density pass can share per-edge spline indices and interpolation
 coordinates with the convolution. It preserves the original index as the tie-breaker
 for equal rows. Lists longer than 256 edges keep their input order.
 A100 density and ZBL fusion retains the forward reduction order. The fused backward pass can change gradient rounding.

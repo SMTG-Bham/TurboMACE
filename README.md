@@ -92,7 +92,8 @@ On A100 and B200, complete 128-channel fp32 matrix tiles can reduce the cost of 
 Synchronous fp32 and mixed replays can return energy, forces and virial directly to pinned
 host memory for one system of up to 768 atoms.
 On A100, eligible fp32 and mixed calls can reuse a CUDA graph through 4,096 atoms.
-Eligible A100 calls also combine MPA-0 density and repulsion through 768 atoms.
+Eligible A100 calls can combine MPA-0 density and repulsion for small graphs
+and for graphs of 1,536–4,096 atoms. The average neighbour count also matters.
 For eligible fp32 and fp64 graphs with 2,048–32,768 atoms, nearby receivers
 process the same group of channels together to improve reuse of spline data.
 Use a resident topology and update the positions between calls.

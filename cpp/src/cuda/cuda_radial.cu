@@ -1847,6 +1847,17 @@ struct CZbl : COp {
                 !std::getenv("TM_ZBL_FAST") && !std::getenv("TM_ZBL_F32") && !std::getenv("TM_ZBL_TABLE") &&
                 !std::getenv("TM_NODE_DIV");
   }
+  // Keep the small-graph policy and all explicit tuning overrides.
+  // The wider density launch requires one complete, untiled view.
+  bool sm80_extended(CudaEngineImpl& E) const {
+    if (!sm80_pair || E.gv.N <= 768 || E.gv.N != E.g.N || E.geo_tiled || E.repeated_weights ||
+        E.halo.on || E.alch || E.active_tile_rows || E.checkpoint)
+      return false;
+    const bool in_range = E.gv.N >= 1536 && E.gv.N <= 4096;
+    constexpr int64_t degree_limit = 64;
+    return in_range && E.gv.E >= 32 * E.gv.N && E.gv.E <= degree_limit * E.gv.N &&
+           !std::getenv("TM_CONV_LOC") && !std::getenv("TM_CONV_ORDER") && !std::getenv("TM_FUSE");
+  }
   CEdgeSum* es_now = nullptr;
   CEdgeSum* es_target(CudaEngineImpl& E) {
     static const bool on = env_on("TM_ZBL_ES");
@@ -1861,7 +1872,7 @@ struct CZbl : COp {
                        !E.active_tile_rows && !E.checkpoint;
     const bool medium = ((fuse_medium && E.gv.N >= min_nodes) || small) &&
                         E.gv.E >= 32 * E.gv.N && E.gv.E <= 64 * E.gv.N;
-    if (!on || E.alch || E.gv.N == 0 || (use_block(E.gv.N) && !medium)) return nullptr;
+    if (!on || E.alch || E.gv.N == 0 || (use_block(E.gv.N) && !medium && !sm80_extended(E))) return nullptr;
     int me = -1, first_reader = int(E.ops.size());
     for (int i = 0; i < int(E.ops.size()); ++i) {
       if (E.ops[size_t(i)].get() == this) me = i;

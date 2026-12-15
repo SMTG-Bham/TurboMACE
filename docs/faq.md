@@ -33,7 +33,7 @@ graph capture. Warm up on the same topology before measuring steady-state latenc
 For larger fp32 and fp64 calls, the forward pass can schedule the same 32 channels
 across nearby receivers. This depends on the number of atoms and the convolution shape.
 It works on disordered structures as well as crystals.
-An A100 can also evaluate density and repulsion together for MPA-0. Dense graphs can use separate kernels.
+An A100 can also evaluate density and repulsion together for MPA-0. The shared pass requires 32–64 edges per atom on average. Raising the skin can take a graph outside that range.
 Across all three precisions, the backward convolution can change how it divides neighbours
 among blocks as the graph grows. Two cells with the same atom count can therefore run
 different kernels if their neighbour counts differ. See [A100 timing](performance.md#single-call-timing-on-a100).
