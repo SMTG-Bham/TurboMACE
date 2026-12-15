@@ -326,3 +326,38 @@ def test_passthrough_energy_bias_in_a_one_bead_run(tmp_path):
     np.testing.assert_allclose(col["re.bias"], 0.5 * U_K * (col["e"] - U0) ** 2, rtol=1e-12, atol=1e-15)
     np.testing.assert_allclose(col["re.bias"], res.log["bias"], rtol=1e-12, atol=1e-15)
     np.testing.assert_allclose(col["e"], res.log["potential"], rtol=1e-12, atol=1e-15)
+
+
+class _EnergyBiasedTrap(HarmonicTrap):
+    """The trap with ``k (U - U0)^2 / 2`` added to each system's energy: forces and dE/dstrain scaled by
+    ``1 + k (U - U0)`` (the reference for an ENERGY restraint applied by PLUMED)."""
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
+                      forces=True, virial=True, **kw):
+        out = super().compute_torch(positions, species, system, sender, receiver, shifts, n_systems, version,
+                                    forces=forces, virial=virial, **kw)
+        u = out["energy"]
+        s = 1.0 + U_K * (u - U0)
+        out = dict(out, energy=u + 0.5 * U_K * (u - U0) ** 2, forces=out["forces"] * s[system.long()][:, None])
+        if "dE_dstrain" in out:
+            out["dE_dstrain"] = out["dE_dstrain"] * s[:, None, None]
+        return out
+
+
+def test_passthrough_energy_bias_under_a_barostat_follows_the_biased_potential(tmp_path):
+    """One bead, a barostat and a periodic cell: PLUMED's ENERGY restraint gives the trajectory, cells and energies
+    of an unbiased run on the potential U + k (U - U0)^2 / 2, so the bias's force and its strain derivative (from
+    the model's, which the driver passes under a barostat) are both right."""
+    from turbomace.pimd import PILE, CentroidBarostat
+
+    pos = 3.0 + 0.3 * np.arange(3)[:, None] * np.ones(3)
+    box = [Atoms("H3", positions=pos, cell=np.eye(3) * 6.0, pbc=True)]
+    kw = dict(beads=1, temperature=300.0, timestep=0.5, seed=5, thermostat=PILE(tau=20.0), log_interval=1,
+              init="free", steps=40, barostat=CentroidBarostat(pressure=0.5, compressibility=1.0, tau=100.0))
+    ref, = pimd(box, _EnergyBiasedTrap(1.0, centre=(3.0, 3.0, 3.0)), **kw)
+    run, = pimd(box, HarmonicTrap(1.0, centre=(3.0, 3.0, 3.0)),
+                bias=PlumedBias(energy_input(tmp_path / "w0"), policy="passthrough"), **kw)
+    assert np.ptp(ref.log["volume"]) > 1e-3 and np.ptp(run.log["bias"]) > 1e-3
+    np.testing.assert_allclose(run.beads, ref.beads, rtol=0, atol=1e-10)
+    np.testing.assert_allclose(run.log["volume"], ref.log["volume"], rtol=1e-10)
+    np.testing.assert_allclose(run.log["potential"] + run.log["bias"], ref.log["potential"], rtol=1e-10)
