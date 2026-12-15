@@ -1,26 +1,22 @@
 # Issue 772 · Sparse deterministic CUDA sender reduction
 
-This benchmark patch targets the SM100 sender signature in `31cf8ec7`. The runs below used `a7a562f0`. It exercises the actual CUDA receiver backward, including spline weights, CG products, angular and radial derivatives, forces and virial. The patch is deliberately separate from the engine. It reduced the sender workspace but slowed full calls and fixed-cell MD.
+The [OMAT measurements](measurements.md) compare the deterministic planner, recomputation, fusion request, default atomic scheduling and three grouped variants on B200. Reducing sender workspace slowed full force calls and NVE. These patches are for isolated experiments only. Nothing in this directory activates a production option.
 
-## Reproduce in an isolated checkout
+## Reproduce in isolated checkouts
 
-Use two isolated builds of `31cf8ec7` with the same CUDA toolkit, architecture 100,
-compiler settings and Python environment. This revision contains the scripts and the
-patch. Only patch application was checked on this revision. Build the control unchanged.
-From the root of the other checkout, run the following before rebuilding CUDA.
-
-```sh
-p=scripts/experiments/group8_772/native.patch
-git apply --check "$p" && git apply "$p"
-```
-
-To reproduce the measured revision instead, use `a7a562f0` for both builds. Supply
-the patch from `31cf8ec7` and replace `k_conv_gh_sum<4, false>` with
-`k_conv_gh_sum<4>` in that copy before applying it. The additional template argument
-selects the same non-resuming sum after the signature change.
+Use three builds of `9c9a3748` with the same CUDA 13.3 toolkit, architecture 100,
+compiler settings and Python environment. Copy this directory into each before
+building. Leave the control engine unchanged. In the other two builds apply
+`git apply scripts/experiments/group8_772/native.patch`. In the four-receiver
+build only, follow with `git apply scripts/experiments/group8_772/four.patch`.
+The latter keeps the switch names but stages four receivers per block and
+raises the maximum retained fraction to 75%. For either grouped build set
+`TM_BENCH_GROUP8_PAIR=1` to use the existing paired fp32 receiver FMA generator
+for eligible grouped kernels. Use `TM_DEBUG=1` for registers, local bytes and
+resident block counts.
 
 Run the commands below from the root of the checkout containing the scripts.
-Set `MODEL` to an MP-0 medium export and `BASE` and `NEW` to the two staged Python
+Set `MODEL` to an OMAT medium export and `BASE` and `NEW` to the control and eight-receiver staged Python
 package roots. Only the patched build recognises `TM_BENCH_GROUP8` and the extra
 memory fields. Run each mode in a fresh process.
 
@@ -47,7 +43,38 @@ PYTHONPATH="$NEW:$PWD" TM_DETERMINISTIC=1 TM_BENCH_GROUP8=1 python "$driver/dyna
 PYTHONPATH="$BASE:$PWD" TM_DETERMINISTIC=1 python "$driver/dynamics.py" "$MODEL" build/772/edge.npy
 ```
 
-The validation cases include repeated images, incomplete receiver groups, a moving 0.35 Å skin, low locality, tiles and sender chunks. The driver rebuilds with permuted edge IDs and restores the old graph. It checks bitwise determinism on each repeated call and after restoring the original graph. The comparison script checks exact energies and scaled fp32 tolerances for forces and the strain derivative. Repeat validation with MPA-0. The benchmark cases without a skin keep the same geometry. The rebuild column measures a fresh device graph and force call from the same host graph, excluding the host neighbor search.
+The validation cases include repeated images, incomplete receiver groups, a moving 0.35 Å skin, low locality, tiles and sender chunks. The driver rebuilds with permuted edge IDs and restores the old graph. It checks bitwise determinism on each repeated call and after restoring the original graph. The comparison script checks exact energies and scaled fp32 tolerances for forces and the strain derivative. Repeat validation with MP-0 and MPA-0. The benchmark cases without a skin keep the same geometry. The rebuild column measures a fresh device graph and force call from the same host graph, excluding the host neighbor search.
+
+For the complete native matrix, set `AL` to a periodic liquid Al snapshot and
+`FOUR` to the four-receiver staged package root. Repeat in reverse order. Use a
+fresh package directory without an editable installation shadowing it.
+
+```sh
+for arm in rows group pair atomic recompute fuse four; do
+    (
+        unset TM_CONV_GHBUF TM_CONV_FUSE TM_BENCH_GROUP8_PAIR
+        package="$BASE"
+        mode=edge
+        case "$arm" in
+            atomic) mode=atomic ;;
+            recompute) export TM_CONV_GHBUF=0 ;;
+            fuse) export TM_CONV_FUSE=1 ;;
+            group) package="$NEW"; mode=group ;;
+            pair) package="$NEW"; mode=group; export TM_BENCH_GROUP8_PAIR=1 ;;
+            four) package="$FOUR"; mode=group; export TM_BENCH_GROUP8_PAIR=1 ;;
+        esac
+        PYTHONPATH="$package:$PWD" python "$driver/run.py" "$MODEL" "$mode" sto16 si14 cu17 liquid liquid_skin slab skin sto2 --liquid "$AL"
+    )
+done
+python "$driver/traffic.py" --l2 132644864 --liquid "$AL"
+PYTHONPATH="$NEW:$PWD:$PWD/tests" TM_DETERMINISTIC=1 TM_BENCH_GROUP8=1 TM_BENCH_GROUP8_PAIR=1 python "$driver/halo.py" "$MODEL"
+```
+
+Supply the target device's L2 size in bytes. For liquid NVE append `--liquid "$AL"`
+to the dynamics commands above. Use the same snapshot for both schedules.
+For a hardware counter check on a permitted GPU run the patched `group sto16`
+command under `ncu --metrics dram__bytes_read.sum,dram__bytes_write.sum,sm__warps_active.avg.pct_of_peak_sustained_active`.
+Include the receiver, geometry and sender kernels when attributing traffic.
 
 ## Kernel and limits
 
@@ -55,7 +82,9 @@ A host map indexed by the internal graph epoch builds one record per group of ei
 
 Selection requires the full deterministic row path, one eligible fp32 spline convolution with 128 channels and 16 harmonics, a single system and at most half as many sparse rows as edges. The ordinary paths remain available for poor reuse, halo exchange, tiled or chunked execution, mixed precision, unsupported models and disabled NVRTC. Planning still requires space for the original full rows. CPU graph transfers, metadata caching across memory release and interactions with low-memory fallback need more work before production use. Check the sender signature before applying to another revision. Do not use this patch as a runtime option in a release.
 
-## B200 measurements
+## Earlier MP-0 measurements
+
+These historical measurements used `a7a562f0`. See `31cf8ec7` for its corresponding experiment and patch adaptation instructions.
 
 MP-0 medium, fp32, energy/forces/virial, one B200 per comparison. Two processes per mode in reverse order, each with 30 warmups and 40 samples per structure. Median of process medians. The device reports are snapshots. Allocations can retain an earlier, larger case.
 

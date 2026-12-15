@@ -1,10 +1,11 @@
-diff --git a/cpp/src/cuda/cuda_conv.cu b/cpp/src/cuda/cuda_conv.cu
-index 64cafe1..b8bce1e 100644
 --- a/cpp/src/cuda/cuda_conv.cu
 +++ b/cpp/src/cuda/cuda_conv.cu
-@@ -171,5 +171,16 @@ __global__ void k_conv_gh_sum(int64_t NH, int W, int C, const int32_t* __restric
- }
-
+@@ -171,6 +171,17 @@
+     if constexpr (Resume) dst[v] = acc[v];
+     else dst[v] += acc[v];
+   }
++}
++
 +// Grouped receiver experiment. Each edge has four 32-channel partials,
 +// with dE/dr in the otherwise unused dE/dY00 slot.
 +__global__ void k_group8_geometry(int64_t ne, const int32_t* loc, const fp* partial, fp* gy, fp* gr) {
@@ -14,12 +15,10 @@ index 64cafe1..b8bce1e 100644
 +  const fp v = ((x[0] + x[16]) + x[32]) + x[48];
 +  if (k % 16) gy[k] += v;
 +  else gr[k / 16] += v;
-+}
-+
+ }
+
  // Fixed-point receiver pass (ga_fixed, #766): dE/dH += h sh + l sl from the pass's integer sums (NaN where the pass
- // flagged a contribution out of range or not finite)
- __global__ void k_conv_gx_fin(int64_t n, const unsigned long long* __restrict__ GX, const int* __restrict__ flag,
-@@ -940,6 +951,22 @@ struct CConv : COp {
+@@ -966,6 +977,22 @@
    bool gx_over = false;                     // its fixed-point pass flagged a contribution: the rows from then on
    DBuf<int> gx_bad;                         // the fixed-point pass's out-of-range flag (conv_gx_overflow)
    // receiver passes that also write each edge's dE/dH row for the summing sender pass (TM_CONV_GHBUF)
@@ -42,7 +41,7 @@ index 64cafe1..b8bce1e 100644
    CUfunction jit_recv_gh = nullptr, jit_recv_gh_wm = nullptr;
    // receiver passes that add each edge's dE/dH contribution into dE/dH[sender] with atomics (conv_atomic_on)
    CUfunction jit_recv_ga = nullptr, jit_recv_ga_wm = nullptr;
-@@ -2362,6 +2389,7 @@ struct CConv : COp {
+@@ -2437,6 +2464,7 @@
    std::string gen_recv_k(int NY, bool wm, std::vector<int> sel, const std::string& gname, bool gh, bool ga) const {
      std::ostringstream o;
      o.precision(17);
@@ -50,7 +49,17 @@ index 64cafe1..b8bce1e 100644
      const int kmode = recv_kmode(wm);
      const bool hm = !wm && h16_jit && mx16_env() == 1;  // mixed precision's compact rows (DeviceSpline::mxt)
      const std::string K = std::string(wm ? "_wm" : "") + gname;
-@@ -2467,6 +2495,51 @@ struct CConv : COp {
+@@ -2481,7 +2509,8 @@
+     // as it spills with the constant stride.
+     const bool packed = ga && !gx && !wm && !hm && !dv && !y00 && kmode == 1 && host.C == 128 &&
+                         std::is_same_v<fp, float> && NY == 16 && recv_stage(wm) == 32 && recv_rb(wm) == 8;
+-    const bool paired = packed && wa && recv_threads(wm) == 128 && recv_pair_shape(NY);
++    const bool paired = recv_pair_shape(NY) && ((packed && wa && recv_threads(wm) == 128) ||
++                         (grouped && env_flag("TM_BENCH_GROUP8_PAIR")));
+     const bool ampere = packed && wa && recv_threads(wm) == 128 && sm80_receiver;
+     if (paired && env_flag("TM_DEBUG")) fprintf(stderr, "conv: generating paired fp32 receiver FMAs\n");
+     const bool packed64 = sm100 && ga && wa && !wm && !dv && kmode == 1 && host.C == 128 &&
+@@ -2548,6 +2577,51 @@
          s << (i ? " + " : "") << "(fp)" << p.e[i].second << " * " << gpre << p.e[i].first << gsfx;
        return s.str();
      };
@@ -102,18 +111,18 @@ index 64cafe1..b8bce1e 100644
      if (kmode == 1) {  // K per receiver and channel, in registers
        for (int ii : sel) {
          const auto& I = host.ins[size_t(ii)];
-@@ -2500,7 +2573,9 @@ struct CConv : COp {
+@@ -2581,7 +2655,9 @@
        zr << "      if (u < UC && (ghz || !lq))\n#pragma unroll\n        for (int cc = 0; cc < CPT; ++cc)\n#pragma unroll\n"
              "          for (int k = 0; k < " << nci << "; ++k) GE[e * (" << nci << "LL * C) + k * C + u + cc * UC] = (fp)0;\n";
      const int sb = recv_stage(wm);
--    if (packed && wa && sm100 && !h16_jit && recv_threads(wm) == 128) {
+-    if (packed64 || (packed && wa && sm100 && recv_threads(wm) == 128)) {
 +    if (grouped) {
 +      // The sparse record loop above has already located this edge.
-+    } else if (packed && wa && sm100 && !h16_jit && recv_threads(wm) == 128) {
-       // The atomic pass needs no partial-sum ring. Reuse that storage for 64 edges
-       // (6144 of the 7168 bytes reserved by recv_shmem with RB=8, four warps).
++    } else if (packed64 || (packed && wa && sm100 && recv_threads(wm) == 128)) {
+       // Reuse the unused partial-sum ring. The atomic pass takes 64 fp32, 74 paired fp32 or mixed, or 128 fp64 edges
+       // (fp32 at most 7104 of 7168 bytes, fp64 22528 of 28800 at RB=8, four warps).
        // One thread resolves the row address before all channels use it.
-@@ -2713,7 +2788,7 @@ struct CConv : COp {
+@@ -2827,7 +2903,7 @@
          o << "        fp a_, b_, c_, d_;\n        sp.coef(row, col, a_, b_, c_, d_);\n"
               "        const fp w = a_ + t * b_ + t2 * c_ + t3 * d_, dw = b_ + d2 * c_ + d3 * d_;\n";
        for (const auto& p : pp) {
@@ -122,10 +131,11 @@ index 64cafe1..b8bce1e 100644
            o << "        const fp K" << p.m1 << "_" << p.m2 << " = " << kname(ii, p) << "[cc];\n";
          else
            o << "        const fp K" << p.m1 << "_" << p.m2 << " = " << kval(p, "go" + std::to_string(I.out_block) + "_", "[cc]")
-@@ -2751,6 +2826,23 @@ struct CConv : COp {
-               << pp[i].m1 << " * K" << pp[i].m1 << "_" << m2 << ";\n";
+@@ -2889,6 +2965,23 @@
+                 << pp[i].m1 << " * K" << pp[i].m1 << "_" << m2 << ";\n";
+       }
        o << "      }\n";
-     }
++    }
 +    if (grouped) {
 +      o << R"SRC(      for (int k = 0; k < 4; ++k) sum[k] += acc[k];
 +      }
@@ -142,20 +152,28 @@ index 64cafe1..b8bce1e 100644
 +}
 +)SRC";
 +      return o.str();
-+    }
+     }
      if (gh)
        for (int k = 0; k < nci; ++k) o << "      GE[e * (" << nci << "LL * C) + " << k << "LL * C + uc] = acc[" << k << "];\n";
-     if (ga)
-@@ -4101,6 +4193,8 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
+@@ -3072,7 +3165,7 @@
+     }
+     }
+     // Shared by the SM100 receiver and two-channel forward kernels. Each lane keeps its own accumulation order.
+-    if (prelude && !wm && (pair_channels() || (ga_on(wm) && !ga_fixed(wm) && recv_pair_shape(NY))))
++    if (prelude && !wm && (pair_channels() || (group8_gen(NY, wm) && recv_pair_shape(NY)) || (ga_on(wm) && !ga_fixed(wm) && recv_pair_shape(NY))))
+       o << R"SRC(
+ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, float c, float d) {
+   asm("{ .reg .b64 p, q, r;\n"
+@@ -4398,6 +4491,8 @@
                        (want_gh ? gen_recv_src(NY, wm, false, false, {}, "", true) : std::string()) +
                        (ga_on(wm) ? gen_recv_src(NY, wm, false, false, {}, "", false, true) : std::string()) +
                        (!wm && l0_able(NY) ? gen_fwd_l0(NY) + gen_recv_l0(NY) : std::string());
 +    if (want_gh && group8_gen(NY, wm))
 +      src += gen_recv_k(NY, false, all_paths(), "_group8", true, false);
      if (!wm && pair_eligible())
-       src += h16_jit ? gen_fwd_staged(NY, false, {}, "_pair", true)
+       src += (h16_jit || sizeof(fp) == 8) ? gen_fwd_staged(NY, false, {}, "_pair", true)
                       : gen_fwd_kernel(NY, false, {}, "_pair", true, true);
-@@ -4177,6 +4271,9 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
+@@ -4479,6 +4574,9 @@
                        (!want_gh || cuModuleGetFunction(&f_gh, mod, ("conv_recv_gh_jit" + sfx).c_str()) == CUDA_SUCCESS) &&
                        (!want_ga || cuModuleGetFunction(&f_ga, mod, ("conv_recv_ga_jit" + sfx).c_str()) == CUDA_SUCCESS));
        if (!wm) {  // scalar-input kernels: where the program has them (else, or on failure, the general ones)
@@ -165,22 +183,29 @@ index 64cafe1..b8bce1e 100644
          if (load_failed || !pair_eligible() ||
              cuModuleGetFunction(&jit_fwd_pair, mod, "conv_fwd_jit_pair") != CUDA_SUCCESS)
            jit_fwd_pair = nullptr;
-@@ -4343,6 +4440,12 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
+@@ -4687,7 +4785,18 @@
          for (size_t g = 0; g < gkw[p].size(); ++g)
            regs(std::string(kname[p] + 5) + "_g" + std::to_string(g), gkw[p][g], &grp[p][g], -1);
        }
+-      if (f_gh) regs("recv_gh_jit", f_gh, nullptr, -1);
 +      if (jit_group8 && !wm) {
 +        regs("recv_group8", jit_group8, nullptr, -1);
 +        int active = 0;
 +        if (cuOccupancyMaxActiveBlocksPerMultiprocessor(&active, jit_group8, 256, 0) == CUDA_SUCCESS)
 +          fprintf(stderr, "conv group8: %d resident blocks per SM, 256 threads per block\n", active);
 +      }
-       if (f_gh) regs("recv_gh_jit", f_gh, nullptr, -1);
++      if (f_gh) {
++        regs("recv_gh_jit", f_gh, nullptr, -1);
++        int active = 0;
++        if (cuOccupancyMaxActiveBlocksPerMultiprocessor(&active, f_gh, recv_threads(wm), recv_shmem(wm, int(E.values[0].cols))) == CUDA_SUCCESS)
++          fprintf(stderr, "conv gh: %d resident blocks per SM, %d threads per block\n", active, recv_threads(wm));
++      }
        if (f_ga) regs("recv_ga_jit", f_ga, nullptr, -1);
-       if (!wm && jit_fwd_pair) regs("fwd_pair_jit", jit_fwd_pair, nullptr, -1);
-@@ -4865,6 +4968,37 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
-                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
-     if (ga && !gx && mid_size(E) && spline_w(E) && recv_stage(false)) J = 2;
+       if (!wm && jit_fwd_mixed) regs("fwd_mixed_jit", jit_fwd_mixed, nullptr, -1);
+       if (!wm && jit_fwd_four) regs("fwd_four_jit", jit_fwd_four, nullptr, -1);
+@@ -5285,6 +5394,37 @@
+       }
+     }
      bool gh = !ga && gh_path(E, Hv, fz, E.gv.N);
 +    if (gh && E.g8_rows && group8.rows == E.g8_rows && group8.epoch == E.graph_epoch &&
 +        jit_group8 && hi.H == Hv.data.p && Hv.grad.p && E.gv.n0 == 0 && E.gv.N == E.g.N &&
@@ -216,7 +241,7 @@ index 64cafe1..b8bce1e 100644
      if (!ga && E.gx_plan && Hv.needs_grad && E.gv.n0 == 0 && E.gv.N == E.g.N && env_flag("TM_DEBUG"))
        fprintf(stderr, "conv: fixed-point receiver pass planned but not taken: %s\n",
                gh ? "per-edge rows" : "sender kernels");  // (planner and backward disagree)
-@@ -5192,6 +5326,90 @@ bool conv_ghskip_env() {
+@@ -5647,6 +5787,90 @@
    return on;
  }
 
@@ -307,11 +332,9 @@ index 64cafe1..b8bce1e 100644
  bool conv_fixed_all(CudaEngineImpl& E) {
    bool any = false;
    for (const auto& op : E.ops)
-diff --git a/cpp/src/cuda/cuda_engine.cu b/cpp/src/cuda/cuda_engine.cu
-index c9ff38c..3be2195 100644
 --- a/cpp/src/cuda/cuda_engine.cu
 +++ b/cpp/src/cuda/cuda_engine.cu
-@@ -1500,6 +1500,8 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
+@@ -1538,6 +1538,8 @@
    // Diagnostics overlap op_workspaces and radial_exact_scratch; the estimate uses the actual largest tile.
    m["radial_exact_held"] = rex_held(E);
    m["radial_exact_planned"] = E.active_tile_rows > 0 ? rex_view_need(E, g.E, E.tile_max_edges) : rex_need(E, g.E);
@@ -320,7 +343,7 @@ index c9ff38c..3be2195 100644
    m["conv_gh_edge"] = bytes(E.gh_edge);  // per-edge dE/dH rows of the conv sender pass (TM_CONV_GHBUF)
    m["conv_gx"] = E.gx_held();  // fixed-point dE/dH sums of the conv receiver passes (fp64, #766)
    m["conv_gh_sub"] = E.gh_sub_held();  // scratch of the per-tile receiver block lists (tiled TM_CONV_GHBUF)
-@@ -2095,7 +2097,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
+@@ -2142,7 +2144,7 @@
      // fp64 (#766): untiled calls whose convs all add dE/dH in fixed point in their receiver pass need no rows
      E.gx_plan = grads && !E.active_tile_rows && conv_fixed_all(E);
      E.gh_active = E.choose_ghbuf(N, Ne, grads);
@@ -329,11 +352,9 @@ index c9ff38c..3be2195 100644
      if (!E.gh_active || !E.gh_chunk || !E.active_tile_rows) E.gh_sub_free();  // (tiled receiver blocks only)
      if (env_flag("TM_DEBUG"))
        fprintf(stderr, "choices: tile_rows %lld offload %d checkpoint %d lazy %d keep %u geo_off %d hkeep %d gh %d chunk %lld rows %lld fixed %d\n",
-diff --git a/cpp/src/cuda/cuda_engine_impl.cuh b/cpp/src/cuda/cuda_engine_impl.cuh
-index 1f50409..21bca4c 100644
 --- a/cpp/src/cuda/cuda_engine_impl.cuh
 +++ b/cpp/src/cuda/cuda_engine_impl.cuh
-@@ -1198,6 +1198,7 @@ struct CudaEngineImpl {
+@@ -1203,6 +1203,7 @@
    // device bytes the choosers count as reclaimable: the buffers this engine holds between calls and that the estimates
    // count (see room_held in cuda_plan.cu); `who` names the chooser for TM_DEBUG
    int64_t room_held(const char* who, size_t free_b, bool graph_arrays = false) const;
@@ -341,7 +362,7 @@ index 1f50409..21bca4c 100644
    DBuf<fp> gh_edge;
    int64_t gh_key[7] = {-1, -1, -1, -1, -1, -1, -1};
    bool gh_chosen = false;
-@@ -1448,6 +1449,7 @@ bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cuto
+@@ -1453,6 +1454,7 @@
  int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
  // cuda_conv.cu, fixed-point dE/dH (#766): every conv that needs dE/dH takes the fixed-point receiver pass on an
  // untiled call (so no per-edge rows); the bytes of its sums for N rows (0 where not); size them for this call

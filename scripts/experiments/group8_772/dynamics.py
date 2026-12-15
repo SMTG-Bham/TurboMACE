@@ -1,4 +1,4 @@
-"""Run the MP-0 medium NVE comparison for the grouped sender experiment."""
+"""Run the fixed-cell NVE comparison for the grouped sender experiment."""
 
 import argparse
 import json
@@ -17,18 +17,26 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model")
     p.add_argument("output", help="save final Cartesian coordinates as a NumPy array")
+    p.add_argument("--liquid", help="run a periodic liquid snapshot at 1250 K instead of the oxide")
     args = p.parse_args()
     model = turbomace.load(args.model, device="cuda", precision="fp32")
-    a = srtio3(16)
+    if args.liquid:
+        from ase.io import read
+
+        a = read(args.liquid)
+        temperature = 1250.
+    else:
+        a = srtio3(16)
+        temperature = 300.
     masses = a.get_masses()[:, None]
-    v = np.random.default_rng(91).normal(size=a.positions.shape) * np.sqrt(units.kB * 300 / masses)
+    v = np.random.default_rng(91).normal(size=a.positions.shape) * np.sqrt(units.kB * temperature / masses)
     a.set_velocities(v - (masses * v).sum(0) / masses.sum())
 
     for steps in (10, 60):
         driver = MD(model, ensemble=NVE(), timestep=.5, log_interval=10, seed=28, skin=.5)
         torch.cuda.synchronize()
         start = time.perf_counter()
-        out, stats = driver.run(a.copy(), temperature=300., steps=steps, return_stats=True)
+        out, stats = driver.run(a.copy(), temperature=temperature, steps=steps, return_stats=True)
         torch.cuda.synchronize()
         wall = time.perf_counter() - start
         assert not out.failed and out.steps == steps

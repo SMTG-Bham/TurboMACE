@@ -1,7 +1,7 @@
 """Exercise the group-eight sender prototype through native CUDA compute_graph.
 
 Use a fresh Python process per mode. See the accompanying README for building
-the benchmark patch and passing a local MP-0 medium or MPA-0 .tmace file.
+the benchmark patch and passing a local OMAT, MP-0 or MPA-0 medium .tmace file.
 """
 
 import argparse
@@ -46,14 +46,21 @@ def emit(**data):
 
 
 def run(tm, args, case):
-    a = structure(case)
-    skin = 0.35 if case == "skin" else 0.0
+    if case.startswith("liquid"):
+        from ase.io import read
+
+        if not args.liquid:
+            raise ValueError("pass --liquid with the path to a periodic ASE snapshot")
+        a = read(args.liquid)
+    else:
+        a = structure(case)
+    skin = 0.35 if case in ("skin", "liquid_skin") else 0.0
     if case == "tile":
         tm.engine.tile_rows = 128
     if case == "chunk":
         tm.engine.sender_chunk_rows = 128
     graph, *_ = build_graph([a], tm.r_max + skin, tm.species_of)
-    dg = tm.device_graph(graph)
+    dg = tm.device_graph(graph, repeated=False)
     rng = np.random.default_rng(772)
     frames = [a.positions.copy() for _ in range(8)]
     if skin:
@@ -68,7 +75,8 @@ def run(tm, args, case):
     mem = tm.engine.memory_report()
     rows = mem.get("group8_records", 0)
     ne = len(graph.sender)
-    data = dict(case=case, model=args.model, mode=args.mode, atoms=len(a), edges=ne,
+    data = dict(case=case, model=os.path.basename(args.model), mode=args.mode, atoms=len(a), edges=ne,
+                paired=os.environ.get("TM_BENCH_GROUP8_PAIR") == "1",
                 rows=rows, gh_bytes=mem["conv_gh_edge"], metadata=mem.get("group8_metadata", 0),
                 device_bytes=mem["device_used"], volume=a.get_volume())
     if case in ("tile", "chunk"):
@@ -87,17 +95,17 @@ def run(tm, args, case):
         np.savez(f"{args.save}-{case}.npz", **initial,
                  **{"moved_" + k: v for k, v in step(3).items()})
     if args.profile:
-        for i in range(10):
+        for i in range(30):
             step(i)
         with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU,
                                                  torch.profiler.ProfilerActivity.CUDA]) as prof:
-            for i in range(10):
+            for i in range(30):
                 step(i)
             torch.cuda.synchronize()
         kernels = {}
         for e in prof.key_averages():
             if any(s in e.key for s in ("conv_recv_", "k_group8_", "k_conv_gh_sum")):
-                kernels[e.key] = e.device_time_total / 10000
+                kernels[e.key] = e.device_time_total / 30000
         emit(**data, kernels=kernels)
     elif args.validate:
         # Rebuild a different graph of the same shape. Permute input edges,
@@ -106,7 +114,7 @@ def run(tm, args, case):
         ids = rng.permutation(ne)
         for k in ("sender", "receiver", "shifts"):
             setattr(graph, k, getattr(graph, k)[ids])
-        dg = tm.device_graph(graph)
+        dg = tm.device_graph(graph, repeated=False)
         test = step(1)
         for k in initial:
             assert np.isfinite(test[k]).all()
@@ -133,7 +141,7 @@ def run(tm, args, case):
         rebuild = []
         for i in range(4):
             t = time.perf_counter_ns()
-            dg = tm.device_graph(graph)
+            dg = tm.device_graph(graph, repeated=False)
             step(i)
             rebuild.append((time.perf_counter_ns() - t) / 1e6)
         ms = float(np.median(wall))
@@ -151,6 +159,7 @@ def main():
     p.add_argument("model")
     p.add_argument("mode", choices=["atomic", "edge", "group"])
     p.add_argument("cases", nargs="+")
+    p.add_argument("--liquid", help="ASE snapshot for liquid and liquid_skin")
     p.add_argument("--profile", action="store_true")
     p.add_argument("--validate", action="store_true")
     p.add_argument("--save")
@@ -158,7 +167,8 @@ def main():
     p.add_argument("--calls", type=int, default=40)
     args = p.parse_args()
     os.environ["TM_DETERMINISTIC"] = "0" if args.mode == "atomic" else "1"
-    os.environ["TM_CONV_ATOMIC"] = "1" if args.mode == "atomic" else "0"
+    # An explicit override can suppress normal automatic scheduling.
+    os.environ.pop("TM_CONV_ATOMIC", None)
     os.environ["TM_BENCH_GROUP8"] = "1" if args.mode == "group" else "0"
     tm = turbomace.load(args.model, device="cuda", precision="fp32")
     for case in args.cases:
