@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `SwapMonteCarlo.run(local=True)` evaluates each swap's energy change from the atoms within two message-passing hops
+  of the swapped sites, on a cached graph, instead of the whole cell. Decisions are those of full evaluations
+  (near-threshold ones are rechecked with them). A swap costs 5.5× less at 19,652 atoms on 16 CPU cores, and 2.1× less
+  at 42,592 atoms on a B200 (#774).
+
 - `SwapMonteCarlo.run(prefetch=k)` evaluates up to `k` of a walker's next swap proposals in one model call
   and replays the serial chain, rewinding each random stream. `prefetch="auto"` chooses `k` from the run's
   acceptance and timings. On a B200, a mostly rejecting walker runs up to about 4× faster (#793).

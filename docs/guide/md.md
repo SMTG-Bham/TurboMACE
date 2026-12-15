@@ -128,4 +128,18 @@ sample = sampler.run(alloy, temperature=300, cycles=20, swaps_per_cycle=200, pre
 - **When it pays.** On one B200 with MACE-OMAT-0 medium, a single walker that accepts almost nothing runs about 4× faster per attempt with `k = 16`. At 91% acceptance, `k = 8` is twice as slow as `k = 1`. Several independent walkers in one call (pass a list of structures) give a similar gain without speculation, so prefetch matters most when there are few walkers. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/swap-prefetch-2026-12-15.md) (`turbomace bench swap-prefetch`).
 - If a prefetched call fails (for example out of memory), the sampler rewinds, halves `k` with a `RuntimeWarning` and retries. A non-finite energy is an error only for a candidate the chain uses.
 
+### Local energy changes in large cells
+
+A swap changes the energies of atoms near the two swapped sites only. With `local=True` the sampler evaluates just that neighbourhood. It caches the walker's neighbour graph and per-atom energies. For each proposal it then recomputes the atoms within two message-passing hops of either site, from the part of the graph within four hops.
+
+```python
+sample = sampler.run(big_alloy, temperature=1000, cycles=10, swaps_per_cycle=2000, local=True)
+```
+
+- **Same decisions.** The energy changes equal full evaluations to about 1e-11 eV in fp64, and to fp32's own rounding in fp32. A decision within `recheck` of its Metropolis threshold is made again from two full evaluations. The returned energies are full evaluations of the final structures.
+- **When it pays.** The neighbourhood of a swap in an fcc metal is about 6,000 atoms with MACE-OMAT-0 medium (6 Å cutoff). On 16 CPU cores a swap costs 5.5× less at 19,652 atoms and 1.6× less at 10,976. A B200 evaluates whole cells so quickly that local evaluation helps only from about 20,000 atoms (2.1× at 42,592). A walker whose neighbourhood is more than half its cell (a third on CUDA) keeps the full path. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/swap-local-2026-12-15.md) (`turbomace bench swap-local`).
+- **Costs.** The cache is rebuilt after every MD block, which costs about one full evaluation plus some host work (0.1–0.9 s at 20,000 atoms). It holds the graph, about 50 MiB at 20,000 atoms.
+- **Models.** It needs a TurboMACE model whose energy is a sum of local per-atom energies. Dispersion, charges, fields, multi-head selection, attention and gated readouts keep the full path with a warning, as do wrappers and other calculators.
+- It combines with `prefetch`: the prefetched candidates' neighbourhoods go to the model in one call.
+
 See the [MD API](../reference/modules/md.rst) for every ensemble and option, and [Split independent structures across GPUs](multi-gpu.md) to spread structures over several GPUs.
