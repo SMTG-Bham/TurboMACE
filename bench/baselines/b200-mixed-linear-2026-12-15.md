@@ -33,8 +33,8 @@ Job 1011691 ran `bench.suite` on the same GPU for both builds. As in the [main c
 
 | Cell | Base µs | Fixed µs | Change | Atom-steps/s before → after | Peak RSS MiB | Device MiB |
 |---|---:|---:|---:|---:|---:|---:|
-| Si 4,096 | 1,186.26 | 1,182.13 | -0.35% | 3,452,866 → 3,464,933 | 2,037 → 2,040 | 1,572 → 1,574 |
-| BaTiO₃ 20,480 | 7,300.12 | 7,277.22 | -0.31% | 2,805,434 → 2,814,260 | 6,781 → 6,782 | 2,878 → 2,878 |
+| H/C/O 4,096 | 1,186.26 | 1,182.13 | -0.35% | 3,452,866 → 3,464,933 | 2,037 → 2,040 | 1,572 → 1,574 |
+| SrTiO₃ 20,480 | 7,300.12 | 7,277.22 | -0.31% | 2,805,434 → 2,814,260 | 6,781 → 6,782 | 2,878 → 2,878 |
 
 The deterministic run on the same allocation matched all 144 energy, force and strain derivative arrays byte for byte. The checks used six changing frames per model on Si 512, 4,096 and 32,768 and BaTiO₃ 20,480. Default atomic reductions can differ in the low bits. Sampled float32 spline warnings remain. The K32 error bound, mixed tile width parity and ordered large graph tests passed in the same job.
 

@@ -95,7 +95,7 @@ In job 1011501, `bench.suite compare` passed all three MPA-0 fp32 resident
 graph comparisons with 120 warm-up calls and seven samples of 30 calls.
 Resident timings include device output allocation and exclude host transfer.
 
-| Si atoms | Original µs | Candidate µs | Candidate atom-steps/s | Candidate peak RSS MiB |
+| H/C/O atoms | Original µs | Candidate µs | Candidate atom-steps/s | Candidate peak RSS MiB |
 |---:|---:|---:|---:|---:|
 | 512 | 298.14 | 292.63 | 1,749,654 | 1,196 |
 | 1000 | 472.53 | 472.80 | 2,115,038 | 1,292 |

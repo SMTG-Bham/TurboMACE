@@ -101,10 +101,10 @@ The table includes peak worker RSS including accuracy validation.
 
 | Precision | System | Previous µs | New µs | Change | Atom-steps/s | RSS MiB |
 |---|---|---:|---:|---:|---:|---:|
-| fp32 | Si 512 | 281.25 | 281.44 | +0.065% | 1,819,225 | 1,202 |
-| mixed | Si 512 | 264.60 | 264.92 | +0.119% | 1,932,685 | 1,206 |
-| fp32 | Si 4,096 | 1,308.96 | 1,304.87 | -0.313% | 3,139,013 | 1,919 |
-| mixed | Si 4,096 | 1,184.87 | 1,183.96 | -0.077% | 3,459,583 | 2,045 |
+| fp32 | H/C/O 512 | 281.25 | 281.44 | +0.065% | 1,819,225 | 1,202 |
+| mixed | H/C/O 512 | 264.60 | 264.92 | +0.119% | 1,932,685 | 1,206 |
+| fp32 | H/C/O 4,096 | 1,308.96 | 1,304.87 | -0.313% | 3,139,013 | 1,919 |
+| mixed | H/C/O 4,096 | 1,184.87 | 1,183.96 | -0.077% | 3,459,583 | 2,045 |
 | fp32 | SrTiO₃ 20,480 | 8,229.47 | 8,217.17 | -0.149% | 2,492,341 | 6,795 |
 | mixed | SrTiO₃ 20,480 | 7,292.36 | 7,280.62 | -0.161% | 2,812,948 | 6,787 |
 
@@ -115,7 +115,7 @@ each. The fp64 and MP-0 cases are controls.
 
 ## Small graph controls
 
-Si 512 used the original columns and took 0.065–0.119% longer in the
+H/C/O 512 used the original columns and took 0.065–0.119% longer in the
 resident suite. Job 1011981 checked native calls below the threshold on
 another B200. Each precision ran in candidate, previous, previous, candidate
 order with 30 warm calls and 501 timed calls per case after a 0.5 s burn.
