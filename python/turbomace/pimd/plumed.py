@@ -64,8 +64,15 @@ state files and its restart behaviour: TurboMACE takes no snapshot, cuts no file
 checkpointed run therefore resumes only with ``continuation=True``, which starts PLUMED with ``setRestart`` (its
 ``RESTART`` behaviour) and takes the forces of the checkpoint step from the checkpoint. Before resuming, make
 PLUMED's files match the checkpoint step: files written after it are not cut back, so a METAD history or PRINT rows
-from steps past the checkpoint would be read or kept. An input that asks for the potential energy still raises;
-PLUMED's stop requests are not followed yet.
+from steps past the checkpoint would be read or kept. PLUMED's stop requests are not followed yet.
+
+The potential energy (``ENERGY``, #854): when PLUMED asks for it at a step (``isEnergyNeeded``), a one-bead run passes
+the model's energy and gives PLUMED the model's forces and, when the run computes it (a barostat), its dE/dstrain
+in the force and virial buffers. PLUMED scales them by ``1 + dB/dE`` and adds its position-dependent terms; the
+model's own part is taken off again, so the driver adds the bias once. Without the model's dE/dstrain the bias's
+strain derivative is NaN, which nothing reads unless a barostat runs. Several beads raise: a bias on the
+bead-averaged potential needs per-bead forces, and the potential at the centroid is a different observable. The
+model is not evaluated again for PLUMED, and steps where no ENERGY action is active transfer nothing.
 """
 
 from __future__ import annotations
@@ -256,7 +263,10 @@ class _Context:
         self.forces = np.zeros((self.natoms, 3))
         self.virial = np.zeros((3, 3))
         self.bias = np.zeros(1)
+        self.energy = np.zeros(1)
         self.need = np.zeros(1, dtype=np.intc)
+        self.strain_ok = True
+        self.model = None  # callback for the model energy, forces and virial (calc)
         self.kernel = Plumed(kernel=kernel_path) if kernel_path else Plumed()
         self.flush_strides = []  # FLUSH actions added for checkpoint steps
         try:
@@ -282,6 +292,11 @@ class _Context:
         self.closed = False
 
     def calc(self, step, positions, checkpoint):
+        """The bias at ``positions``. :attr:`model` (optional, set by the caller) returns the walker's model energy
+        (eV), forces ``[natoms, 3]`` (eV/A) and dE/dstrain ``[3, 3]`` (eV, or None), and is called only when PLUMED
+        needs the energy (an ``ENERGY`` action active at this step). PLUMED then rescales the model forces and virial by
+        ``1 + dB/dE``; the difference is returned in the buffers, so the bias is added once. Without a model
+        virial the strain is NaN (:attr:`strain_ok` False)."""
         self.positions[...] = positions
         self.forces.fill(0.0)
         self.virial.fill(0.0)
@@ -298,11 +313,29 @@ class _Context:
             k.cmd("doCheckPoint", 1)
         k.cmd("prepareCalc")
         k.cmd("isEnergyNeeded", self.need)
-        if self.need[0]:
-            raise NotImplementedError("the PLUMED input needs the potential energy, which turbomace.pimd does not "
-                                      "pass to PLUMED")
+        self.strain_ok = True
+        if not self.need[0]:
+            k.cmd("performCalcNoUpdate")
+            k.cmd("getBias", self.bias)
+            return float(self.bias[0])
+        model = self.model
+        if model is None:
+            raise NotImplementedError("the PLUMED input needs the potential energy (ENERGY), which turbomace.pimd "
+                                      "passes only to one-bead runs through the driver (evaluate_with_model)")
+        u, f, w = model()
+        self.forces[...] = f
+        if w is not None:
+            self.virial[...] = w
+        self.energy[0] = u
+        k.cmd("setEnergy", self.energy)
         k.cmd("performCalcNoUpdate")
         k.cmd("getBias", self.bias)
+        self.forces -= f  # PLUMED returned (1 + dB/dE) times the model's: keep the bias's own part
+        if w is None:
+            self.virial.fill(np.nan)
+            self.strain_ok = False
+        else:
+            self.virial -= w
         return float(self.bias[0])
 
     def _flush_at(self, step):
@@ -545,6 +578,33 @@ class PlumedBias(CentroidBias):
             self.close()
             raise
 
+    def evaluate_with_model(self, step, state, energy, forces, checkpoint=False, centroids=None, virial=None):
+        """As :meth:`evaluate`, with the model's energies ``[P, W]``, forces ``[P, A, 3]`` and, when the run computes
+        them, dE/dstrain ``[P, W, 3, 3]`` for inputs that bias the potential energy (``ENERGY``). Only one-bead
+        runs pass the energy: with several beads an ENERGY input raises (see the module docstring)."""
+        self._model = (energy, forces, virial)
+        try:
+            return self.evaluate(step, state, checkpoint, centroids=centroids)
+        finally:
+            self._model = None
+
+    def _model_of(self, state, w, a0, a1):
+        """The callback :meth:`_Context.calc` calls when PLUMED needs walker ``w``'s energy (None without a model)."""
+        if getattr(self, "_model", None) is None:
+            return None
+
+        def model():
+            energy, forces, virial = self._model
+            if forces.shape[0] != 1:
+                raise NotImplementedError(
+                    f"the PLUMED input of walker {self._ids[w]} biases the potential energy (ENERGY), which "
+                    f"turbomace.pimd supports only with one bead, not {forces.shape[0]}: the bead-averaged "
+                    "potential and the potential at the centroid are different observables, and a bias on the "
+                    "first needs per-bead forces")
+            return (float(energy[0, w]), forces[0, a0:a1].detach().cpu().numpy(),
+                    None if virial is None else virial[0, w].detach().cpu().numpy())
+        return model
+
     def evaluate(self, step, state, checkpoint=False, centroids=None):
         import torch
 
@@ -562,6 +622,7 @@ class PlumedBias(CentroidBias):
         for w, ctx in enumerate(self.contexts):
             a0, a1 = state.offsets[w], state.offsets[w + 1]
             try:
+                ctx.model = self._model_of(state, w, a0, a1)
                 energy[w] = ctx.calc(step, cent[a0:a1], checkpoint)
             except Exception as exc:
                 if self.policy != "passthrough" or isinstance(exc, NotImplementedError):

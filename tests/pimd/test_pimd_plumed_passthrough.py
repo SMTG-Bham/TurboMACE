@@ -239,3 +239,125 @@ def test_passthrough_runs_file_based_multiple_walkers(tmp_path):
     with pytest.raises(ValueError, match="relative FILE=HILLS"):
         pimd([chain(), chain(0.1)], HarmonicTrap(0.2), beads=2, steps=1,
              bias=PlumedBias(inputs, policy="passthrough"))
+
+
+# ------------------------------------------------------------------------------- the potential energy (#854)
+
+U0, U_K = 0.3, 2.0  # ENERGY restraint centre (eV) and stiffness (1/eV)
+
+
+def energy_input(d, torsion=False):
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "plumed.dat"
+    extra = f"t: TORSION ATOMS=1,2,3,4\nrt: RESTRAINT ARG=t AT={T_AT} KAPPA={T_K}\n" if torsion else ""
+    p.write_text(f"UNITS LENGTH=A ENERGY=eV TIME=fs\ne: ENERGY\nre: RESTRAINT ARG=e AT={U0} KAPPA={U_K}\n{extra}"
+                 f"PRINT ARG=e,re.bias STRIDE=1 FILE={d}/COLVAR FMT=%.17g\n")
+    return p
+
+
+@pytest.mark.parametrize("torsion", [False, True])
+def test_passthrough_energy_bias_scales_the_model_force(tmp_path, torsion):
+    """B(U) = k (U - U0)^2 / 2 on the model energy: the bias force is k (U - U0) F and its strain derivative
+    k (U - U0) dU/dstrain (so the combined force is [1 + k (U - U0)] F), plus a torsion restraint's own force when
+    present; without the model's virial the strain is NaN (not used unless a barostat runs, which passes it)."""
+    state = state_from([chain(0.6), chain(0.1)], P=1)
+    gen = torch.Generator().manual_seed(4)
+    U = torch.tensor([[0.1, 0.9]])
+    F = torch.randn((1, state.A, 3), generator=gen)
+    V = torch.randn((1, state.W, 3, 3), generator=gen)
+    bias = PlumedBias([energy_input(tmp_path / f"w{w}", torsion) for w in range(2)], policy="passthrough")
+    ref = None
+    if torsion:  # the torsion's own part, from a position-only input
+        tin = []
+        for w in range(2):
+            (tmp_path / f"t{w}").mkdir()
+            tin.append(tmp_path / f"t{w}" / "plumed.dat")
+            tin[-1].write_text(f"UNITS LENGTH=A ENERGY=eV TIME=fs\nt: TORSION ATOMS=1,2,3,4\n"
+                               f"rt: RESTRAINT ARG=t AT={T_AT} KAPPA={T_K}\n")
+        tb = PlumedBias(tin, policy="passthrough")
+        tb.setup(state, 0.5)
+        try:
+            ref = tb.evaluate(0, state)
+        finally:
+            tb.close()
+    bias.setup(state, 0.5)
+    try:
+        for virial in (V, None):
+            B, Fb, Sb = bias.evaluate_with_model(0, state, U, F, virial=virial)
+            bias.commit(0) if virial is None else setattr(bias, "pending", None)
+            for w in range(2):
+                a0, a1 = state.offsets[w], state.offsets[w + 1]
+                s = U_K * (float(U[0, w]) - U0)
+                b, fb = 0.5 * U_K * (float(U[0, w]) - U0) ** 2, s * F[0, a0:a1]
+                if torsion:
+                    cent = state.centroid().numpy()[a0:a1]
+                    dt = (dihedral(cent) - T_AT + np.pi) % (2 * np.pi) - np.pi
+                    b += 0.5 * T_K * dt ** 2
+                    fb = fb + ref[1][a0:a1]
+                assert float(B[w]) == pytest.approx(b, rel=1e-12)
+                torch.testing.assert_close(Fb[a0:a1], fb, rtol=1e-12, atol=1e-14)
+                if virial is None:
+                    assert torch.isnan(Sb[w]).all()
+                elif not torsion:  # open chains: the torsion adds no strain derivative
+                    torch.testing.assert_close(Sb[w], s * V[0, w], rtol=1e-12, atol=1e-14)
+        with pytest.raises(NotImplementedError, match="ENERGY.*evaluate_with_model"):
+            bias.evaluate(1, state)
+        bias.pending = None
+    finally:
+        bias.close()
+    state3 = state_from([chain(0.6), chain(0.1)], P=3)
+    bias = PlumedBias([energy_input(tmp_path / f"p{w}", torsion) for w in range(2)], policy="passthrough")
+    bias.setup(state3, 0.5)
+    try:
+        with pytest.raises(NotImplementedError, match="only with one bead, not 3"):
+            bias.evaluate_with_model(0, state3, torch.zeros((3, 2)), torch.zeros((3, state3.A, 3)))
+    finally:
+        bias.close()
+
+
+def test_passthrough_energy_bias_in_a_one_bead_run(tmp_path):
+    """Through the driver (one bead, a harmonic trap): PLUMED's printed energy is the model's potential at every
+    step, its restraint is k (e - U0)^2 / 2, and the logged bias is that restraint."""
+    p = energy_input(tmp_path / "w0")
+    res, = pimd([chain(0.3)], HarmonicTrap(0.2), beads=1, steps=6, temperature=300.0, timestep=0.5, seed=5,
+               log_interval=1, init="free", bias=PlumedBias(p, policy="passthrough"))
+    col = read_colvar(tmp_path / "w0" / "COLVAR")
+    assert len(col["e"]) == 7 and np.all(col["e"] > 0)
+    np.testing.assert_allclose(col["re.bias"], 0.5 * U_K * (col["e"] - U0) ** 2, rtol=1e-12, atol=1e-15)
+    np.testing.assert_allclose(col["re.bias"], res.log["bias"], rtol=1e-12, atol=1e-15)
+    np.testing.assert_allclose(col["e"], res.log["potential"], rtol=1e-12, atol=1e-15)
+
+
+class _EnergyBiasedTrap(HarmonicTrap):
+    """The trap with ``k (U - U0)^2 / 2`` added to each system's energy: forces and dE/dstrain scaled by
+    ``1 + k (U - U0)`` (the reference for an ENERGY restraint applied by PLUMED)."""
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
+                      forces=True, virial=True, **kw):
+        out = super().compute_torch(positions, species, system, sender, receiver, shifts, n_systems, version,
+                                    forces=forces, virial=virial, **kw)
+        u = out["energy"]
+        s = 1.0 + U_K * (u - U0)
+        out = dict(out, energy=u + 0.5 * U_K * (u - U0) ** 2, forces=out["forces"] * s[system.long()][:, None])
+        if "dE_dstrain" in out:
+            out["dE_dstrain"] = out["dE_dstrain"] * s[:, None, None]
+        return out
+
+
+def test_passthrough_energy_bias_under_a_barostat_follows_the_biased_potential(tmp_path):
+    """One bead, a barostat and a periodic cell: PLUMED's ENERGY restraint gives the trajectory, cells and energies
+    of an unbiased run on the potential U + k (U - U0)^2 / 2, so the bias's force and its strain derivative (from
+    the model's, which the driver passes under a barostat) are both right."""
+    from turbomace.pimd import PILE, CentroidBarostat
+
+    pos = 3.0 + 0.3 * np.arange(3)[:, None] * np.ones(3)
+    box = [Atoms("H3", positions=pos, cell=np.eye(3) * 6.0, pbc=True)]
+    kw = dict(beads=1, temperature=300.0, timestep=0.5, seed=5, thermostat=PILE(tau=20.0), log_interval=1,
+              init="free", steps=40, barostat=CentroidBarostat(pressure=0.5, compressibility=1.0, tau=100.0))
+    ref, = pimd(box, _EnergyBiasedTrap(1.0, centre=(3.0, 3.0, 3.0)), **kw)
+    run, = pimd(box, HarmonicTrap(1.0, centre=(3.0, 3.0, 3.0)),
+                bias=PlumedBias(energy_input(tmp_path / "w0"), policy="passthrough"), **kw)
+    assert np.ptp(ref.log["volume"]) > 1e-3 and np.ptp(run.log["bias"]) > 1e-3
+    np.testing.assert_allclose(run.beads, ref.beads, rtol=0, atol=1e-10)
+    np.testing.assert_allclose(run.log["volume"], ref.log["volume"], rtol=1e-10)
+    np.testing.assert_allclose(run.log["potential"] + run.log["bias"], ref.log["potential"], rtol=1e-10)

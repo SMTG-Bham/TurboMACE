@@ -50,6 +50,10 @@
 - `bench.plumed_walkers` (`turbomace bench plumed-walkers`) times PLUMED's per-step cost in `pimd` across walkers,
   beads and devices against the device `DistanceRestraint`, with passthrough inputs, PRINT and METAD variants (#851).
   Results are in `bench/baselines/plumed-walkers-2026-12-15.md`.
+- Passthrough PLUMED inputs may use `ENERGY` in one-bead PIMD runs. TurboMACE passes the model's energy, forces and,
+  under a barostat, dE/dstrain, and keeps only PLUMED's added part, so a bias `B(U)` adds `dB/dU` times the model
+  force once. Several beads still raise, with the reason. `evaluate_with_model` overrides may take `virial=` (#854).
+
 - `PlumedBias(inputs, policy="passthrough")` gives PIMD's PLUMED inputs to the kernel unchanged (#850, first
   stage), so INCLUDE, torsions, walls, grids and the kernel's modules run outside the managed subset. Its errors
   name the walker and the input. TurboMACE checks distinct inputs and logs and the top-level FILE= paths, takes no

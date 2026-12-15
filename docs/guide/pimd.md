@@ -86,7 +86,8 @@ The bias acts on the centroid. Inputs may use `UNITS`, `DISTANCE`, `COMBINE`, `R
 - **Continuation:** PLUMED owns its files and its restart, so a checkpointed run resumes only with `PlumedBias(..., policy="passthrough", continuation=True)`. Before resuming:
   - remove any rows and hills that PLUMED wrote after the checkpoint step, since TurboMACE does not cut them back;
   - keep the same inputs.
-- **Not supported:** PLUMED's stop requests are not followed, and inputs that need the potential energy raise. TurboMACE makes no exact-recovery claim, such as `umbrella_pmf`, for these inputs.
+- **The potential energy:** an `ENERGY` action works in one-bead runs (classical sampling with `beads=1`). TurboMACE passes the model's energy, forces and, under a barostat, its strain derivative, so a bias `B(U)` adds `dB/dU` times the model force. With several beads it raises: a bias on the bead-averaged potential is not defined here.
+- **Not supported:** PLUMED's stop requests are not followed. TurboMACE makes no exact-recovery claim, such as `umbrella_pmf`, for these inputs.
 
 ## Replica exchange
 

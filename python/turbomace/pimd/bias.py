@@ -62,7 +62,8 @@ class CentroidBias:
         raise NotImplementedError
 
     def evaluate_with_model(self, step, state, energy, forces, checkpoint=False, centroids=None):
-        """Evaluate after the model, with its physical energies [P,W] and forces [P,A,3] available.
+        """Evaluate after the model, with its physical energies [P,W] and forces [P,A,3] available. An override
+        that also takes ``virial`` is given the model's dE/dstrain [P,W,3,3] (None unless the run computes it).
 
         Ordinary centroid biases need only the positions. A one-bead mixed Hamiltonian can reuse the model
         evaluation here to form an energy and force difference.
