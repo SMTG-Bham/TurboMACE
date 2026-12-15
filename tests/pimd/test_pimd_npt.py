@@ -69,8 +69,8 @@ def test_ideal_gas_volume_is_gamma_distributed():
     the internal modes keep the free ring polymer's spread while the box breathes.
 
     The walkers start from the Gamma law and the barostat's tau is 150 fs, so 3000 steps give a standard error of
-    about 2% of the mean (#741; 10000 steps from a fixed box with tau 500 fs before). Over seeds 1-3 the mean is
-    within 0.94 standard errors and the variance within 0.98; the error is 1.8-2.1% of v0."""
+    about 2% of the mean (#741; 10000 steps from a fixed box with tau 500 fs before). Over seeds 1-8 the mean is
+    within 0.94 standard errors and the variance within 1.3; the error is 1.8-2.2% of v0."""
     T, N, W, P = 300.0, 8, 48, 2
     kt = units.kB * T
     v0 = 500.0

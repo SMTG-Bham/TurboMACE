@@ -481,6 +481,11 @@
   The CUDA cases keep the `cuda` marker and the host build (`TM_TABLE_DEVICE=0`).
 - The CUDA cases of `tests/interfaces/test_atom_virials.py` carry the `cuda` marker. They were chosen by
   `_core.has_cuda` without it, so `-m "not cuda"` ran them on a CUDA machine and `-m cuda` never selected them.
+- Five MD and PIMD statistical tests run shorter samples (#741): the double-well exchange ladder (17 s -> 9 s),
+  the isotropic rigid-dimer gases from the mean volume (crescale 18 s -> 6 s, mtk_iso 24 s -> 8 s), the Eco trap
+  on more walkers for fewer steps (32 s -> 18 s), and the PIMD NPT ideal gas and restrained pair from the Gamma law
+  with errors from the spread over walkers (40 s and 43 s -> 12 s each). Each holds on its original seed and at
+  least five others; the margins are in the docstrings.
 
 ## 0.1.1 (2026-12-12)
 
