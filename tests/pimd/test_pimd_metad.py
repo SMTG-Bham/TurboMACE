@@ -160,3 +160,32 @@ def test_metad_fills_a_well(tmp_path):
     spread = lambda res: np.std(np.concatenate([np.linalg.norm(r.trajectory[:, 1] - r.trajectory[:, 0], axis=-1)
                                                 for r in res]))  # noqa: E731
     assert spread(biased) > 1.3 * spread(plain)
+
+
+@needs_plumed
+@pytest.mark.parametrize("mutation", ["lost", "repeated", "other walker"])
+def test_restart_refuses_a_history_that_does_not_reproduce_the_saved_bias(tmp_path, mutation):
+    """The driver re-evaluates a restarted bias at the checkpoint and raises unless it gives the bias energy the
+    checkpoint saved (#735). The checkpoint at step 7 (PACE=3) holds the hills of steps 3 and 6; a snapshot with
+    one of them lost, one repeated, or the other walker's history is refused before the run moves on. Untouched,
+    the same restart runs (the tests above, at checkpoints on, before and after a deposition)."""
+    stop, pace = 7, 3
+    run_in = [metad_input(tmp_path / f"w{w}", pace) for w in range(2)]
+    ck = tmp_path / "checkpoint"
+    pimd(walkers(), HarmonicTrap(0.5), steps=stop, bias=PlumedBias(run_in), checkpoint_dir=ck, **KW)
+    files = ck / f"step{stop:010d}" / "files"
+    snap = sorted(files.iterdir())
+    assert [p.name for p in snap] == ["walker0_metad0", "walker1_metad0"]
+    lines = snap[0].read_text().splitlines(keepends=True)
+    header = [line for line in lines if line.startswith("#")]
+    rows = [line for line in lines if not line.startswith("#")]
+    assert len(rows) == 2
+    if mutation == "lost":
+        snap[0].write_text("".join(header + rows[:1]))
+    elif mutation == "repeated":
+        snap[0].write_text("".join(header + rows + rows[-1:]))
+    else:
+        snap[0].write_text(snap[1].read_text())
+    with pytest.raises(RuntimeError, match=f"does not reproduce the checkpoint's bias energy at step {stop} "
+                                           r"\(walker 0: "):
+        pimd(walkers(), HarmonicTrap(0.5), steps=12, bias=PlumedBias(run_in), checkpoint_dir=ck, **KW)

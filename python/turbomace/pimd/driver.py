@@ -904,6 +904,23 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     return (out, run.stats) if return_stats else out
 
 
+RESTORED_BIAS_RTOL = 1e-10  # the bias re-evaluated at a checkpoint against the energy the checkpoint saved
+
+
+def _check_restored_bias(again, saved, step, walker_ids):
+    """Raise unless a restarted bias reproduces, at the checkpoint's coordinates, the bias energy the checkpoint
+    saved (NaN entries of ``again`` are not compared): a history lost, repeated or taken from another walker at the
+    restart shows up here, before the run continues on it."""
+    import torch
+
+    ok = torch.isnan(again) | ((again - saved).abs() <= RESTORED_BIAS_RTOL * torch.clamp(saved.abs(), min=1.0))
+    if not bool(ok.all()):
+        bad = [i for i, good in enumerate(ok.tolist()) if not good]
+        detail = ", ".join(f"walker {walker_ids[i]}: {float(again[i]):.12g} eV against {float(saved[i]):.12g} eV"
+                           for i in bad[:4])
+        raise RuntimeError(f"the restarted bias does not reproduce the checkpoint's bias energy at step {step} "
+                           f"({detail}); its restored history differs from the one the run had at that step")
+
 class _StepGraphs:
     """CUDA-graph replay of the propagation between force calls.
 
@@ -1559,9 +1576,11 @@ class _Run:
                 p.unlink()
         if self.bias is not None:
             files = {f.name: f for f in (path / "files").iterdir()} if (path / "files").is_dir() else {}
-            self.bias.restore(files, meta.get("bias_outputs", {}), st.step, st, self.config.timestep,
-                              alive=np.array([i not in failed for i in self.all_ids]))
+            again = self.bias.restore(files, meta.get("bias_outputs", {}), st.step, st, self.config.timestep,
+                                      alive=np.array([i not in failed for i in self.all_ids]))
             self.B = torch.as_tensor(arrays["bias_energy"], device=dev)  # the bootstrap's forces are discarded
+            if again is not None:
+                _check_restored_bias(again.to(self.B), self.B, st.step, [int(w) for w in st.walker_ids])
             self.Fb.copy_(torch.as_tensor(arrays["bias_forces"], device=dev))
             if self.Sb is not None:
                 self.Sb.copy_(torch.as_tensor(arrays["bias_strain"], device=dev))
