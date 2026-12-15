@@ -230,6 +230,7 @@ class PlumedBias(CentroidBias):
         self.backend, self.threads = backend, int(threads)
         self.overlap = bool(overlap)
         self._transfer = None
+        self._replicas = None
         self.stop_requested = False
         if isinstance(inputs, (str, os.PathLike)):
             inputs = [inputs]
@@ -297,8 +298,15 @@ class PlumedBias(CentroidBias):
                 # Best effort for simple literal targets. Never use these hints to truncate or restore files.
                 for line in texts[w].splitlines():
                     line = line.split("#", 1)[0]
+                    if self._replicas is None and "WALKERS_MPI" in line.split():
+                        raise ValueError("WALKERS_MPI requires PlumedReplicas.run with a real MPI communicator")
                     if re.match(r"^\s*(?:\S+:\s*)?(?:PRINT|METAD|OPES_METAD)\s", line, re.I):
                         for target in re.findall(r"\sFILE=([^\s{}]+)", line, re.I):
+                            # File-based METAD appends the walker ID. Its base
+                            # name is intentionally shared between walkers.
+                            fields = dict(re.findall(r"\s(WALKERS_\w+)=([^\s{}]+)", line))
+                            if "WALKERS_ID" in fields and int(fields.get("WALKERS_N", 1)) > 1:
+                                target = Path(fields.get("WALKERS_DIR", ".")) / (target + "." + fields["WALKERS_ID"])
                             reserve(target, f"walker {w}")
                 continue
             # PLUMED skips update (and its checkpoint flush) if no pilot is
@@ -357,6 +365,8 @@ class PlumedBias(CentroidBias):
                 "metad": any(d["metad"] for d in info), "kernel_version": self.versions["kernel"],
                 "binding_version": self.versions["binding"], "backend": self.backend,
                 "api": self.versions["api"], "mode": self.mode,
+                **({"replicas": [self._replicas.size, self._replicas.rank, self._replicas.interval]}
+                   if self._replicas is not None else {}),
                 **({"charge_sha256": [hashlib.sha256(q).hexdigest() for q in self.charges]}
                    if self.charges is not None else {})}
 
@@ -384,6 +394,10 @@ class PlumedBias(CentroidBias):
         self._periodic = any(pbc)
         self._batch = self._new_batch()
         try:
+            if self._replicas is not None:
+                group = self._replicas
+                group._gather("context setup")
+                self._batch.set_replicas(group.intra.py2f(), group.comm.py2f())
             for i, w in enumerate(walkers):
                 a, b = offsets[i:i+2]
                 self._batch.add(int(ids[i]), str(self.inputs[w]), str(self.logs[w]),
@@ -462,7 +476,11 @@ class PlumedBias(CentroidBias):
     def commit(self, step):
         if self.pending != int(step):
             raise RuntimeError(f"PLUMED commit for step {step}, but step {self.pending} is pending")
+        if self._replicas is not None:
+            self._replicas._gather(f"commit {step}")
         self.stop_requested = self._batch.commit()
+        if self._replicas is not None:
+            self.stop_requested = any(self._replicas._gather(f"stop {step}", self.stop_requested))
         self.pending = None
         self.last_update = int(step)
 
@@ -519,6 +537,8 @@ class PlumedBias(CentroidBias):
             _add_continuation(f, step, size, now)
 
     def drop(self, walkers):
+        if self._replicas is not None:
+            raise ValueError("cannot drop a walker from a coordinated PLUMED history")
         self.drain()
         drop = set(int(w) for w in walkers)
         self._batch.drop(sorted(drop))

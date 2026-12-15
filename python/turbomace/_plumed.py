@@ -41,7 +41,8 @@ def _binding_version():
 class _Context:
     """One walker's PLUMED kernel and its persistent host buffers (C-contiguous float64)."""
 
-    def __init__(self, natoms, masses, cell, kt, timestep_fs, input_path, log_path, restart, kernel_path):
+    def __init__(self, natoms, masses, cell, kt, timestep_fs, input_path, log_path, restart, kernel_path,
+                 communicators=None):
         try:
             from plumed import Plumed
         except ImportError as exc:
@@ -65,6 +66,12 @@ class _Context:
             if api[0] < 4:
                 raise RuntimeError(f"PLUMED API {api[0]} is too old (4 or later is needed)")
             self.kernel.cmd("setMDEngine", "turbomace")
+            if communicators is not None:
+                intra, inter = communicators
+                self.kernel.cmd("GREX setMPIFIntercomm", inter)
+                self.kernel.cmd("GREX setMPIFIntracomm", intra)
+                self.kernel.cmd("GREX init")
+                self.kernel.cmd("setMPIFComm", intra)
             self.kernel.cmd("setMDLengthUnits", 0.1)
             self.kernel.cmd("setMDEnergyUnits", PLUMED_EV_KJMOL)
             self.kernel.cmd("setMDTimeUnits", 0.001)
@@ -127,10 +134,27 @@ class PythonBatch:
     def __init__(self, kernel):
         self.kernel = kernel
         self.contexts = []
+        self.communicators = None
+
+    def set_replicas(self, intra, inter):
+        self.communicators = (np.array([intra], dtype=np.intc), np.array([inter], dtype=np.intc))
+
+    def exchange_delta(self, partner, current, trial):
+        k = self.contexts[0].kernel
+        k.cmd("GREX savePositions")
+        k.cmd("GREX setPartner", partner)
+        k.cmd("GREX cacheLocalUNow", np.array([current]))
+        k.cmd("GREX cacheLocalUSwap", np.array([trial]))
+        k.cmd("GREX calculate")
+        local, foreign = np.empty(1), np.empty(1)
+        k.cmd("GREX getLocalDeltaBias", local)
+        k.cmd("GREX getForeignDeltaBias", foreign)
+        return float(local[0] + foreign[0])
 
     def add(self, wid, path, log, masses, pbc, kt, dt, restart, flush):
         try:
-            ctx = _Context(len(masses), masses, np.eye(3) if pbc else None, kt, dt, path, log, restart, self.kernel)
+            ctx = _Context(len(masses), masses, np.eye(3) if pbc else None, kt, dt, path, log, restart, self.kernel,
+                           self.communicators)
         except ImportError:
             raise
         except Exception as exc:

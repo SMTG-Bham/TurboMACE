@@ -311,7 +311,8 @@ def test_top_level_namespace_is_the_user_api():
         "IsotopeFEP", "IsotopeFEPComparison", "rpmd", "RPMDCorrelation", "rpmd_rate", "RPMDRate", "PIMDFrame", "read_trajectory",
         "replica_mean", "CartesianCV", "DistanceCV", "spectrum", "kinetic_isotope_effect", "KineticIsotopeEffect",
         "CentroidBarostat", "quantum_excess_free_energy", "QuantumExcess",
-        "ReplicaExchange", "instanton_rate", "InstantonRate", "instanton_splitting", "InstantonSplitting",
+        "ReplicaExchange", "PlumedReplicas", "ReplicaError",
+        "instanton_rate", "InstantonRate", "instanton_splitting", "InstantonSplitting",
         "PIGLET", "HMA", "HarmonicEstimates", "HarmonicCrystal", "CrystalFreeEnergy", "CrystalGibbsEnergy",
         "crystal_free_energy", "crystal_gibbs_free_energy", "IsotopeTransmission", "UmbrellaIsotopeEffect", "umbrella_isotope_effect"}
     assert all(hasattr(tp, name) for name in tp.__all__)

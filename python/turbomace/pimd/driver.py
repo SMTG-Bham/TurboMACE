@@ -1005,6 +1005,7 @@ class _Run:
 
         self.tm, self.state, self.config, self.thermostat, self.items = tm, state, config, thermostat, items
         self.masses, self.bias = masses, bias
+        self.replicas = getattr(bias, "_replicas", None)
         self.skin, self.max_atoms, self.keep, self.stats = skin, max_atoms, keep, stats
         self.dir = None if checkpoint_dir is None else Path(checkpoint_dir).absolute()
         self.P = state.P
@@ -1379,6 +1380,9 @@ class _Run:
     def _bias_eval(self, step, checkpoint, centroids=None):
         if self.bias is None:
             return
+        if self.replicas is not None:
+            self.replicas.stage = f"evaluation {step}"
+            self.replicas._gather(self.replicas.stage)
         t0 = self._tick()
         if getattr(self.bias, "accepts_model_strain", False):
             B, Fb, Sb = self.bias.evaluate_with_model(step, self.state, self.E, self.F, checkpoint,
@@ -1744,6 +1748,10 @@ class _Run:
             meta["bias_outputs"] = self.bias.outputs()
             meta["bias_last_update"] = st.step
             files = self.bias.snapshots()
+        if self.replicas is not None:
+            self.replicas._gather(f"checkpoint {st.step}")
+            meta["replica_state"] = self.replicas.state()
+            self.replicas.agree("external history", meta["replica_state"])
         ckpt.save(self.dir, st.step, arrays, meta, files=files, keep=self.keep)
 
     def _end_of_step(self, n, records):
@@ -1807,6 +1815,9 @@ class _Run:
         self._post()
         if self.exchange is not None and n % self.exchange[0] == 0:
             self._exchange(n)
+        if self.replicas is not None and self.replicas.interval and n % self.replicas.interval == 0:
+            self.replicas._gather(f"exchange {n}")
+            self.replicas.exchange(self, n)
         self._bias_commit(n)
         self._end_of_step(n, self._record(n))
 
@@ -2014,6 +2025,8 @@ class _Run:
         path = None if self.dir is None else ckpt.latest(self.dir)
         if hasattr(self.bias, "check_restart"):
             self.bias.check_restart(None if path is None else ckpt.read_meta(path)["step"])
+        if self.replicas is not None:
+            self.replicas.validate(self, path)
         if path is not None:
             self._restore(path)
         else:

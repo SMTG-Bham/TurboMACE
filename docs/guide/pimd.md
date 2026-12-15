@@ -108,3 +108,64 @@ turbomace-ipi --model model.tmace --structure init.xyz --unix driver --device cp
 ```
 
 The client handles one bead per request. Native PIMD can batch all beads of a walker, so compare the two workflows with their actual socket and batching overheads. The [i-PI API](../reference/modules/ipi.rst) covers the socket client.
+
+
+## Coordinated PLUMED histories and exchange
+
+Independent walkers need no MPI setup. For file-based METAD walkers, use PLUMED's
+`WALKERS_N`, distinct `WALKERS_ID` values, `WALKERS_DIR` and `WALKERS_RSTRIDE` in
+passthrough mode. PLUMED handles polling and writes separate HILLS files. Sharing a file
+between independent contexts without these settings is unsafe.
+
+To use MPI, build a separate kernel with the MPI compilers and install mpi4py against the same
+MPI implementation. Run these commands in the development environment.
+
+```bash
+PLUMED_MPI=1 PLUMED_OPES=1 bash build_tools/install_plumed.sh "$PWD/.conda/plumed-mpi"
+export PLUMED_KERNEL="$PWD/.conda/plumed-mpi/lib/libplumedKernel.so"
+TM_PLUMED_MPI_KERNEL="$PLUMED_KERNEL" python -m pytest -q tests/pimd/test_plumed_replicas.py
+```
+
+Launch with `mpiexec -n 2 python run.py`. Each process owns one complete structure and one
+serial PLUMED context. The process communicator connects replica roots. A shared history needs
+the same input text on both ranks, such as the following `plumed.dat`. The ranks must share
+a filesystem and agree on the model units, atom layout, temperature and step schedule.
+
+```text
+UNITS LENGTH=A ENERGY=eV TIME=fs
+d: DISTANCE ATOMS=1,2 NOPBC
+m: METAD ARG=d SIGMA=.1 HEIGHT=.01 PACE=10 BIASFACTOR=8 WALKERS_MPI FILE=HILLS
+PRINT ARG=d,m.bias FILE=COLVAR
+```
+
+```python
+from mpi4py import MPI
+from turbomace.pimd import PlumedBias, PlumedReplicas
+
+comm = MPI.COMM_WORLD
+replicas = PlumedReplicas(comm)
+result = replicas.run(
+    atoms, model, beads=8, steps=1000, checkpoint_interval=100,
+    checkpoint_dir=f"ck-{comm.rank}", state_files=["HILLS"],
+    bias=PlumedBias("plumed.dat", mode="passthrough"),
+)
+```
+
+PLUMED gives each rank its own PRINT suffix. The group verifies checkpoint steps and the
+digests of the supplied shared files. To resume, restore those files yourself and specify the
+same `restart_step` on every rank. Avoid a checkpoint immediately before a deposition because
+the kernel skips deposition on its first update. For OPES, use matching `STATE_WFILE` and
+`STATE_RFILE`, align `STATE_WSTRIDE` with driver checkpoints, and list that state in `state_files`.
+A KERNELS record alone can lose state. The two-rank test covers fixed-width OPES_METAD and METAD.
+Check action-specific recovery requirements before using other settings.
+
+For GREX, construct `PlumedReplicas(comm, exchange_interval=10)` and supply a fixed distance or
+COMBINE restraint per rank with no shared history. The supported setup has two equal-temperature
+ranks, one unconstrained bead, fixed cells, identical masses and no GLE. The driver includes
+the trial potential energy and PLUMED bias differences, swaps positions and momenta on acceptance,
+and evaluates the selected geometry before PRINT. Inspect `replicas.decisions` for each step,
+total energy difference in eV and decision.
+
+A failed participant stops the whole group. Python exceptions between collectives propagate
+across ranks. Process crashes and errors inside an MPI collective still require the MPI launcher's
+failure handling. The group does not provide distributed atom ownership within a replica.

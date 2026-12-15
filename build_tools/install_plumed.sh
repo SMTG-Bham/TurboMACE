@@ -5,7 +5,8 @@
 #   export PLUMED_KERNEL=$PWD/.conda/plumed/lib/libplumedKernel.so
 #
 # The kernel is built from the official release tarball with the system C++ compiler and its OpenMP runtime
-# (libgomp, the one TurboMACE links), without MPI. conda-forge's plumed package is not used in .conda/dev
+# (libgomp, the one TurboMACE links), without MPI by default. PLUMED_MPI=1 selects the MPI compilers
+# and PLUMED_OPES=1 enables the OPES module. conda-forge's plumed package is not used in .conda/dev
 # because it switches OpenBLAS and the OpenMP runtime of that environment to LLVM's. The binding is installed
 # with pip --no-deps into the active Python (PYTHON, default python3), so no other package changes.
 set -euo pipefail
@@ -30,7 +31,16 @@ echo "$SHA256  plumed-src-$VERSION.tgz" | sha256sum -c -
 rm -rf "plumed-$VERSION"
 tar xzf "plumed-src-$VERSION.tgz"
 cd "plumed-$VERSION"
-./configure --prefix="$PREFIX" --disable-mpi --disable-python CXX="${CXX:-g++}" CC="${CC:-gcc}" > configure.log
+flags=(--disable-mpi)
+if [[ ${PLUMED_MPI:-0} == 1 ]]; then
+    flags=(--enable-mpi)
+    CXX=${MPICXX:-mpicxx}
+    CC=${MPICC:-mpicc}
+fi
+if [[ ${PLUMED_OPES:-0} == 1 ]]; then
+    flags+=(--enable-modules=+opes)
+fi
+./configure --prefix="$PREFIX" "${flags[@]}" --disable-python CXX="${CXX:-g++}" CC="${CC:-gcc}" > configure.log
 make -j"$JOBS" > make.log
 make install > install.log
 echo "PLUMED $VERSION kernel: $PREFIX/lib/libplumedKernel.so"

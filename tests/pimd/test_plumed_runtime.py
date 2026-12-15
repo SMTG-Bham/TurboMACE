@@ -117,3 +117,21 @@ def test_compiled_batch_matches_reference(tmp_path, threads, monkeypatch):
         ref.close()
     with pytest.raises(RuntimeError, match="kernel"):
         PlumedBias(files, kernel=tmp_path / "missing.so", backend="native").describe()
+
+
+def test_file_based_walker_outputs(tmp_path, backend):
+    paths = []
+    for i in range(2):
+        paths.append(input_file(tmp_path / str(i), (
+            f"m: METAD ARG=d SIGMA=.1 HEIGHT=.01 PACE=2 BIASFACTOR=8 FILE=HILLS "
+            f"WALKERS_N=2 WALKERS_ID={i} WALKERS_DIR={tmp_path} WALKERS_RSTRIDE=1")))
+    bias = PlumedBias(paths, backend=backend, mode="passthrough")
+    pimd([molecule(), molecule()], HarmonicTrap(.1), beads=2, steps=6, bias=bias)
+    for i in range(2):
+        np.testing.assert_array_equal(read_colvar(tmp_path / f"HILLS.{i}")["time"], [1., 2., 3.])
+
+
+def test_walker_mpi_requires_a_group(tmp_path):
+    path = input_file(tmp_path, "METAD ARG=d SIGMA=.1 HEIGHT=.01 PACE=2 BIASFACTOR=8 WALKERS_MPI")
+    with pytest.raises(ValueError, match="PlumedReplicas"):
+        PlumedBias(path, mode="passthrough").describe()

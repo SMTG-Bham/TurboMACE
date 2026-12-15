@@ -45,10 +45,17 @@ struct Context {
         if (!kernel.valid()) throw std::runtime_error("Cannot load PLUMED kernel " + path);
     }
 
-    void init(const std::string &dat, const std::string &log, double kt, double dt, bool restart) {
+    void init(const std::string &dat, const std::string &log, double kt, double dt, bool restart,
+              bool replicas, int intra, int inter) {
         kernel.cmd("getApiVersion", &api);
         if (api < 4) throw std::runtime_error("PLUMED API 4 or later required");
         kernel.cmd("setMDEngine", "turbomace");
+        if (replicas) {
+            kernel.cmd("GREX setMPIFIntercomm", &inter);
+            kernel.cmd("GREX setMPIFIntracomm", &intra);
+            kernel.cmd("GREX init");
+            kernel.cmd("setMPIFComm", &intra);
+        }
         kernel.cmd("setMDLengthUnits", 0.1);
         kernel.cmd("setMDEnergyUnits", 96.48530749925792);
         kernel.cmd("setMDTimeUnits", 0.001);
@@ -95,6 +102,8 @@ class Batch {
     std::string path;
     int threads;
     std::mutex busy;
+    bool replicas = false;
+    int intra = 0, inter = 0;
     size_t atoms = 0;
     std::vector<std::unique_ptr<Context>> walkers;
 
@@ -145,13 +154,36 @@ public:
         std::string label = "PLUMED walker " + std::to_string(id) + " (" + dat + "): ";
         try {
             auto ctx = std::make_unique<Context>(path, label, atoms, m, periodic, flush);
-            ctx->init(dat, log, kt, dt, restart);
+            ctx->init(dat, log, kt, dt, restart, replicas, intra, inter);
             walkers.push_back(std::move(ctx));
             atoms += m.shape(0);
             return walkers.back()->api;
         } catch (const std::exception &e) {
             throw std::runtime_error(label + e.what());
         }
+    }
+
+    void set_replicas(int local, int roots) {
+        auto lock = guard();
+        if (!walkers.empty()) throw std::invalid_argument("Set communicators before setup");
+        replicas = true;
+        intra = local;
+        inter = roots;
+    }
+
+    double exchange_delta(int partner, double current, double trial) {
+        auto lock = guard();
+        if (!replicas || walkers.size() != 1) throw std::invalid_argument("GREX requires one replica per rank");
+        auto &k = walkers.front()->kernel;
+        k.cmd("GREX savePositions");
+        k.cmd("GREX setPartner", partner);
+        k.cmd("GREX cacheLocalUNow", current);
+        k.cmd("GREX cacheLocalUSwap", trial);
+        k.cmd("GREX calculate");
+        double local = 0, foreign = 0;
+        k.cmd("GREX getLocalDeltaBias", &local);
+        k.cmd("GREX getForeignDeltaBias", &foreign);
+        return local + foreign;
     }
 
     void set_charges(size_t index, Input charges) {
@@ -245,6 +277,8 @@ NB_MODULE(_plumed_native, m) {
     nb::class_<Batch>(m, "Batch")
         .def(nb::init<const std::string &, int>())
         .def("add", &Batch::add, Release())
+        .def("set_replicas", &Batch::set_replicas)
+        .def("exchange_delta", &Batch::exchange_delta, Release())
         .def("set_charges", &Batch::set_charges, Release())
         .def("complete", &Batch::complete, "potential"_a.noconvert(), "model_force"_a.noconvert(),
              "model_strain"_a.noconvert(), "energy"_a.noconvert(), "force"_a.noconvert(), "strain"_a.noconvert(), Release())
