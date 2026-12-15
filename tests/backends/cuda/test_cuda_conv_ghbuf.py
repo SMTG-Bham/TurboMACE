@@ -116,14 +116,16 @@ def test_ghbuf_graph_replay_and_fallback(precision, monkeypatch):
 
 
 @pytest.mark.parametrize("precision", ["fp32"])
-def test_ghbuf_choice_stable_across_calls(precision, monkeypatch):
-    """The room choose_ghbuf measures does not depend on what earlier calls left allocated.
+def test_ghbuf_choice_stable_across_calls(precision, monkeypatch, capfd):
+    """The chooser must count sender lists retained from the previous call.
 
-    A device-built graph keeps its arrays and (with sender_chunk_rows) the block lists between calls; free memory
-    no longer shows them, but the estimate of the plan counts them, so the chooser adds them back. Left out, the
-    second call of a near-full device saw 1-2 GiB less room than the first and dropped the buffer ("-> off") that
-    the first call used (1M atoms fp32). The room (free memory plus those buffers) must therefore be the same
-    when the lists of the previous call are held and when they are not, and the buffer must stay on."""
+    Without that credit the second call on a near-full device lost 1-2 GiB
+    of available room and dropped the buffer. Other processes can allocate
+    memory on the same GPU between calls, so compare only the engine's
+    contribution to the estimate.
+    """
+    import re
+
     _setup()
     from ase.build import bulk
 
@@ -133,26 +135,36 @@ def test_ghbuf_choice_stable_across_calls(precision, monkeypatch):
     at = bulk("C", "diamond", a=3.57, cubic=True) * (16, 16, 16)
     at.set_atomic_numbers(rng.choice((1, 6, 8), size=len(at)))
     at.rattle(0.05, seed=1)
-    # warm: first-use allocations (kernel modules, workspaces) come before the checks. The chunked sender pass's
-    # kernels load lazily on their first launch (3.4 MB fp64, 1.3 MB fp32 of device memory), so warm with block
-    # lists too, then drop them; otherwise the test failed when run alone and passed after other tests loaded them.
+    # Warm both paths so the engine has already allocated its workspaces.
     e = tm.engine
     for rows in (4096, 0):
         e.sender_chunk_rows = rows
         tm.compute(at, forces=True, max_atoms=len(at))
-    rooms = []
+    monkeypatch.setenv("TM_DEBUG", "1")
+    capfd.readouterr()
+    credits = []
     for rows in (4096, 8192, 4096, 0):  # block lists: none held, built, rebuilt over the held ones, dropped
+        # The chooser runs before this call rebuilds or drops the lists.
+        previous_lists = e.memory_report()["tile_lists"]
         e.sender_chunk_rows = rows
         at.positions += 1e-3 * rng.normal(size=at.positions.shape)  # a new neighbour list every call
         tm.compute(at, forces=True, max_atoms=len(at))
         rep = e.memory_report()
         assert rep["conv_gh_edge"] > 0, rows
-        rooms.append((rep["conv_gh_room"], rep["tile_lists"]))
-    lists = max(r[1] for r in rooms)
-    assert lists > 6 << 20  # the lists are large enough to see in the free memory
-    base = rooms[0][0]
-    for room, _ in rooms[1:]:
-        assert abs(room - base) <= lists // 4, (rooms, lists)
+        # Use the free-memory sample from the choice itself. A later
+        # cudaMemGetInfo would also see allocations made after the choice.
+        samples = re.findall(r"room\[ghbuf\]: free ([0-9.]+) \+", capfd.readouterr().err)
+        assert len(samples) == 1, (rows, samples)
+        free = round(float(samples[0]) * (1 << 30))
+        credits.append((rep["conv_gh_room"] - free, previous_lists))
+    base, initial_lists = credits[0]
+    assert initial_lists == 0
+    for held, lists in credits[1:]:
+        # TM_DEBUG rounds free memory to 0.001 GiB. Even two rounding
+        # errors are smaller than a quarter of one list allocation.
+        assert lists > 6 << 20
+        assert abs(held - base - lists) <= lists // 4, credits
+    assert rep["tile_lists"] == 0
     e.sender_chunk_rows = 0
 
 
