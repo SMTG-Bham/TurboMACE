@@ -41,20 +41,20 @@ force is used), and its PRINT records are listed in ``<file>.continuation.json``
 :func:`turbomace.pimd.analysis.read_colvar` drops them.
 
 Passthrough inputs (``PlumedBias(..., policy="passthrough")``, #850). The input files go to PLUMED unchanged
-(``setPlumedDat``): the installed kernel resolves ``INCLUDE``, optional modules, custom actions and every keyword, so
-any action the kernel knows runs. **These inputs are trusted: PLUMED may load code (``LOAD``) and write any file.**
-TurboMACE checks only what it can see in each top-level file: the inputs and logs are distinct, and no two walkers
-name the same written file (or one relative path from several walkers, since every walker shares the process
+(``setPlumedDat``): the installed kernel resolves ``INCLUDE``, optional modules, custom actions and every keyword,
+so any action the kernel knows runs. **These inputs are trusted: PLUMED may load code (``LOAD``) and write any
+file.** TurboMACE checks only what it can see in each top-level file: the inputs and logs are distinct, and no two
+walkers name the same written file (or one relative path from several walkers, since every walker shares the process
 directory). A written file is the ``FILE=`` of any action except the readers ``INCLUDE``, ``LOAD``, ``READ`` and
 ``EXTERNAL`` (``HILLS`` for a ``METAD`` without one), or a ``STATE_WFILE=``. METAD's file-based multiple walkers
 (``WALKERS_N``, ``WALKERS_ID``, ``WALKERS_DIR``) name one ``FILE=`` and write ``WALKERS_DIR/FILE.WALKERS_ID``, which
-is what is checked for them. Files named in included inputs or by other keywords are not checked. PLUMED owns its state files and its
-restart behaviour: TurboMACE takes no snapshot, cuts no file back and runs no bootstrap step. A checkpointed run
-therefore resumes only with ``continuation=True``, which starts PLUMED with ``setRestart`` (its ``RESTART``
-behaviour) and takes the forces of the checkpoint step from the checkpoint. Before resuming, make PLUMED's files
-match the checkpoint step: files written after it are not cut back, so a METAD history or PRINT rows from steps past
-the checkpoint would be read or kept. An input that asks for the potential energy still raises; PLUMED's stop
-requests are not followed yet.
+is what is checked for them. Files named in included inputs or by other keywords are not checked. PLUMED owns its
+state files and its restart behaviour: TurboMACE takes no snapshot, cuts no file back and runs no bootstrap step. A
+checkpointed run therefore resumes only with ``continuation=True``, which starts PLUMED with ``setRestart`` (its
+``RESTART`` behaviour) and takes the forces of the checkpoint step from the checkpoint. Before resuming, make
+PLUMED's files match the checkpoint step: files written after it are not cut back, so a METAD history or PRINT rows
+from steps past the checkpoint would be read or kept. An input that asks for the potential energy still raises;
+PLUMED's stop requests are not followed yet.
 """
 
 from __future__ import annotations
