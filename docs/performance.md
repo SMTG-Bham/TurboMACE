@@ -55,6 +55,11 @@ and [kernel settings](reference/configuration.md) before comparing two systems o
 
 ## Single-call timing on B200
 
+Pairing harmonic sums on BaTiO₃ with 20,480 atoms reduced first-layer basis kernel time by
+11.1–11.3% forward and 2.2–2.4% reverse. Complete warm calls saved 0.35–0.48% on MP-0 and
+MPA-0 in fp32 and mixed precision. These shared-node measurements include moving host coordinates,
+energy, forces and strain derivatives. Graph upload and initial preparation were excluded.
+
 For [MPA-0](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-mpa-2026-12-15.md), check the complete call alongside forward and backward convolution times. Use changing coordinates and report whether the spline budget permitted aligned receiver rows.
 
 For fp32 linears, include 768, 769, 1,024 and 1,025 atoms to measure the transition from small to large tiles. Compare single and multiple species at the same atom count.

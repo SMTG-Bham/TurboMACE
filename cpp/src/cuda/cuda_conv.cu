@@ -672,6 +672,15 @@ __global__ void k_basis_seg(int64_t N, int Z, DSpline sp, const int64_t* __restr
     }
   }
 }
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
+// Two independent fp32 harmonic accumulators for the same basis coefficient.
+// Each keeps the scalar FMA order, including the radial derivative's dot product below.
+__device__ __forceinline__ void basis_fma_pair(float& x, float& y, float a, float b, float c) {
+  asm("{ .reg .b64 p, q, r; mov.b64 p, {%2,%2}; mov.b64 q, {%3,%4}; mov.b64 r, {%0,%1}; "
+      "fma.rn.f32x2 r, p, q, r; mov.b64 {%0,%1}, r; }"
+      : "+f"(x), "+f"(y) : "f"(a), "f"(b), "f"(c));
+}
+#endif
 // Lane owns columns lane + 32 j (j < KPL) and sums col_k(r) Y_l over the staged edges, in edge order.
 template <int nY, int KPL, bool SEG, bool Stripe = false>
 __global__ void __launch_bounds__(128) k_basis_fwd(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
@@ -716,7 +725,14 @@ __global__ void __launch_bounds__(128) k_basis_fwd(int64_t N, int Z, DSpline sp,
       for (int l = 0; l < nY; ++l) {
         const fp y = S.Y[i][l];
 #pragma unroll
-        for (int j = 0; j < KPL; ++j) acc[j][l] += v[j] * y;
+        for (int j = 0; j < KPL; ++j) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
+          if constexpr (Stripe && nY == 16 && KPL == 2 && sizeof(fp) == 4) {
+            if (l % 2 == 0) basis_fma_pair(acc[j][l], acc[j][l + 1], v[j], y, S.Y[i][l + 1]);
+          } else
+#endif
+            acc[j][l] += v[j] * y;
+        }
       }
     }
     __syncwarp();  // the slots are rewritten by the next chunk
@@ -817,7 +833,12 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
         fp u = 0;
 #pragma unroll
         for (int l = 0; l < nY; ++l) {
-          g[l] += v * dk[j][l];
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
+          if constexpr (Stripe && sizeof(fp) == 4) {
+            if (l % 2 == 0) basis_fma_pair(g[l], g[l + 1], v, dk[j][l], dk[j][l + 1]);
+          } else
+#endif
+            g[l] += v * dk[j][l];
           u += dk[j][l] * S.Y[i][l];
         }
         s += dv * u;

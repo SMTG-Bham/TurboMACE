@@ -31,6 +31,10 @@ For fp32 and mixed calls, the backward convolution can change how it divides nei
 among blocks as the graph grows. Two cells with the same atom count can therefore run
 different kernels if their neighbour counts differ. See [A100 timing](performance.md#single-call-timing-on-a100).
 
+The number of elements also matters. On B200, a large oxide can group first-layer edges by sender
+element and pair the harmonic sums. A single-element crystal of the same size skips that grouping
+by default.
+
 For mixed precision on B200, large calls can read precomputed spline locations directly. If the graph needs wider indices or the workspace cannot hold the records, the engine can select a different kernel.
 
 A repeated unit can contain more than 511 distinct displacement magnitudes

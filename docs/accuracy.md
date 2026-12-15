@@ -75,6 +75,10 @@ repeatability with fixed inputs and a fixed execution plan.
 
 On B200, the automatic small fp32 matrix kernel can change summation order at 769–1,024 atoms. The previous cutoff still applies in deterministic mode. Paired fp32 instructions update two independent sums. The automatic four-warp forward schedule changes how neighbour contributions are grouped. Compare forces, energy per atom and stress to fp64 when crossing a scheduling boundary. Deterministic mode keeps its existing forward split. Direct writes to mapped host buffers change where the final results are stored and retain the same arithmetic. Each grouped linear output retains its term order. The single-system virial reduction distributes the nine components across four warps with the same binary addition tree. These changes preserve the spline tolerance. The default atomic receiver still allows run-to-run variation.
 
+The B200 first-layer basis kernels pair independent fp32 harmonic sums. Each sum retains its scalar
+fused multiply-add order. The radial dot product and warp reduction are unchanged. In deterministic
+replay, all 288 energy, force and strain-derivative arrays matched the scalar build byte for byte.
+
 The host checks the first-layer basis using coefficients rounded to the feature precision. Storing each column contiguously preserves the order of its dot product and leaves the acceptance thresholds unchanged.
 
 The B200 mixed forward kernel uses the existing midpoint polynomial when reading ordered spline records. In eligible fp64 receivers, lane zero writes the radial derivative and the other active lanes write angular derivatives. This changes scheduling in the atomic path. Use deterministic mode when checking whether the same inputs give identical outputs.
