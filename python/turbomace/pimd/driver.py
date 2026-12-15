@@ -18,6 +18,7 @@ not depend on which walkers run beside it, and a checkpoint restores the generat
 
 from __future__ import annotations
 
+import inspect
 import math
 import time
 from dataclasses import dataclass, field
@@ -1016,6 +1017,7 @@ class _Run:
 
         self.tm, self.state, self.config, self.thermostat, self.items = tm, state, config, thermostat, items
         self.masses, self.bias = masses, bias
+        self._bias_virial = bias is not None and "virial" in inspect.signature(bias.evaluate_with_model).parameters
         self.skin, self.max_atoms, self.keep, self.stats = skin, max_atoms, keep, stats
         self.dir = None if checkpoint_dir is None else Path(checkpoint_dir).absolute()
         self.P = state.P
@@ -1391,7 +1393,9 @@ class _Run:
         if self.bias is None:
             return
         t0 = self._tick()
-        B, Fb, Sb = self.bias.evaluate_with_model(step, self.state, self.E, self.F, checkpoint, centroids=centroids)
+        kw = {"virial": self.Wv} if self._bias_virial else {}
+        B, Fb, Sb = self.bias.evaluate_with_model(step, self.state, self.E, self.F, checkpoint, centroids=centroids,
+                                                  **kw)
         self.B = B
         self.Fb.copy_(Fb)
         if self.Sb is not None:
