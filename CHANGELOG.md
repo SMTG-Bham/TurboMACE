@@ -5,6 +5,9 @@
 - `bench.plumed_metad_grid` (`turbomace bench plumed-metad-grid`) measures direct against gridded one-dimensional
   PLUMED METAD at fixed histories: deposition, restart and evaluation cost, energy and force differences and the
   grid boundary (#851). Results for 15 December are in `bench/baselines/plumed-metad-grid-2026-12-15.md`.
+- `bench.plumed_walkers` (`turbomace bench plumed-walkers`) times PLUMED's per-step cost in `pimd` across walkers,
+  beads and devices against the device `DistanceRestraint`, with passthrough inputs, PRINT and METAD variants (#851).
+  Results are in `bench/baselines/plumed-walkers-2026-12-15.md`.
 
 - Register `turbomace bench spline-shells` and `turbomace bench split-radial`
   for the MPA-0 radial grid experiments (#807).
