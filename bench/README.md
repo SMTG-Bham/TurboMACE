@@ -23,7 +23,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -643,3 +643,18 @@ public graph API and its neighbour-list policy unchanged.
 Run `python -m scripts.experiments.projection_776.run MODEL.tmace 4 8 4 oxide 4 8 4` with a medium MP-0 or MPA-0 model to time silicon before and after BaTiO₃. Repeat in another process with `TM_CONV_BASIS=0`. The group-of-eight sender prototype under `scripts/experiments/group8_772` requires a separate build.
 
 For receiver chunks compare full buffering, several chunk lengths and recomputation. Include preparation and check byte equality only for compatible serial buffered plans. For CUDA ASE and streamed offload compare the same outputs, tile sizes and edge policies. Report host and device peaks separately from post-call snapshots. Measure displacement grouping and local relaxation over the full workflow.
+
+## PLUMED metadynamics grids
+
+`turbomace bench plumed-metad-grid` times direct and gridded one-dimensional METAD through TurboMACE's PLUMED context
+at fixed histories and reports the differences from the direct sum. See the
+[15 December comparison](baselines/plumed-metad-grid-2026-12-15.md): spline grids keep evaluation at the fixed
+per-call cost, and their force differences stop at the step that PLUMED's stretched hills have at their cutoff.
+
+## PLUMED per step across walkers
+
+`turbomace bench plumed-walkers` times what `pimd` does per batch step with a PLUMED bias, without the model:
+centroids, every walker's evaluation and `update`, and the force on the device. It sweeps walkers, beads and devices
+against the device `DistanceRestraint`, with passthrough inputs (where `PlumedBias` has them), PRINT at every step and
+a direct METAD. See the [15 December baseline](baselines/plumed-walkers-2026-12-15.md): about 20 µs per walker on a
+Xeon 8568Y+ core, independent of the bead count.

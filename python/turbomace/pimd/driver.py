@@ -18,6 +18,7 @@ not depend on which walkers run beside it, and a checkpoint restores the generat
 
 from __future__ import annotations
 
+import inspect
 import math
 import time
 from dataclasses import dataclass, field
@@ -904,6 +905,23 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     return (out, run.stats) if return_stats else out
 
 
+RESTORED_BIAS_RTOL = 1e-10  # the bias re-evaluated at a checkpoint against the energy the checkpoint saved
+
+
+def _check_restored_bias(again, saved, step, walker_ids):
+    """Raise unless a restarted bias reproduces, at the checkpoint's coordinates, the bias energy the checkpoint
+    saved (NaN entries of ``again`` are not compared): a history lost, repeated or taken from another walker at the
+    restart shows up here, before the run continues on it."""
+    import torch
+
+    ok = torch.isnan(again) | ((again - saved).abs() <= RESTORED_BIAS_RTOL * torch.clamp(saved.abs(), min=1.0))
+    if not bool(ok.all()):
+        bad = [i for i, good in enumerate(ok.tolist()) if not good]
+        detail = ", ".join(f"walker {walker_ids[i]}: {float(again[i]):.12g} eV against {float(saved[i]):.12g} eV"
+                           for i in bad[:4])
+        raise RuntimeError(f"the restarted bias does not reproduce the checkpoint's bias energy at step {step} "
+                           f"({detail}); its restored history differs from the one the run had at that step")
+
 class _StepGraphs:
     """CUDA-graph replay of the propagation between force calls.
 
@@ -1016,6 +1034,7 @@ class _Run:
 
         self.tm, self.state, self.config, self.thermostat, self.items = tm, state, config, thermostat, items
         self.masses, self.bias = masses, bias
+        self._bias_virial = bias is not None and "virial" in inspect.signature(bias.evaluate_with_model).parameters
         self.skin, self.max_atoms, self.keep, self.stats = skin, max_atoms, keep, stats
         self.dir = None if checkpoint_dir is None else Path(checkpoint_dir).absolute()
         self.P = state.P
@@ -1391,7 +1410,9 @@ class _Run:
         if self.bias is None:
             return
         t0 = self._tick()
-        B, Fb, Sb = self.bias.evaluate_with_model(step, self.state, self.E, self.F, checkpoint, centroids=centroids)
+        kw = {"virial": self.Wv} if self._bias_virial else {}
+        B, Fb, Sb = self.bias.evaluate_with_model(step, self.state, self.E, self.F, checkpoint, centroids=centroids,
+                                                  **kw)
         self.B = B
         self.Fb.copy_(Fb)
         if self.Sb is not None:
@@ -1425,11 +1446,19 @@ class _Run:
         runaway force (above ``RUNAWAY_FORCE``)."""
         import torch
 
-        runaway = torch.where(self.F.abs().amax() > RUNAWAY_FORCE, float("nan"), 0.0)
-        x = self.E.sum() + self.F.sum() + runaway
+        x = self._model_probe()
         if self.bias is not None:
             x = x + self.B.sum() + self.Fb.sum()
+            if self.Sb is not None:
+                x = x + self.Sb.sum()
         return x
+
+    def _model_probe(self):
+        """0-d tensor that is non-finite when the last model evaluation gave a non-finite value or a runaway force."""
+        import torch
+
+        runaway = torch.where(self.F.abs().amax() > RUNAWAY_FORCE, float("nan"), 0.0)
+        return self.E.sum() + self.F.sum() + runaway
 
     # ------------------------------------------------------------------ timing
     def _tick(self):
@@ -1559,9 +1588,11 @@ class _Run:
                 p.unlink()
         if self.bias is not None:
             files = {f.name: f for f in (path / "files").iterdir()} if (path / "files").is_dir() else {}
-            self.bias.restore(files, meta.get("bias_outputs", {}), st.step, st, self.config.timestep,
-                              alive=np.array([i not in failed for i in self.all_ids]))
+            again = self.bias.restore(files, meta.get("bias_outputs", {}), st.step, st, self.config.timestep,
+                                      alive=np.array([i not in failed for i in self.all_ids]))
             self.B = torch.as_tensor(arrays["bias_energy"], device=dev)  # the bootstrap's forces are discarded
+            if again is not None:
+                _check_restored_bias(again.to(self.B), self.B, st.step, [int(w) for w in st.walker_ids])
             self.Fb.copy_(torch.as_tensor(arrays["bias_forces"], device=dev))
             if self.Sb is not None:
                 self.Sb.copy_(torch.as_tensor(arrays["bias_strain"], device=dev))
@@ -1581,6 +1612,8 @@ class _Run:
         bad_atom |= (self.F.abs() > RUNAWAY_FORCE).any(-1).any(0)
         bad = st.walker_sum(bad_atom.to(torch.float64)) > 0
         bad |= ~torch.isfinite(self.E).all(0) | ~torch.isfinite(self.B)
+        if self.Sb is not None:  # the bias's dB/dstrain, which the barostat's pressure adds
+            bad |= ~torch.isfinite(self.Sb).all(-1).all(-1)
         self.syncs += 1
         return torch.nonzero(bad).flatten().tolist() if bool(bad.any()) else []
 
@@ -1936,35 +1969,40 @@ class _Run:
     def _host_bias_checks(self, n):
         """Force call and bias of step ``n`` with a host-side bias, in one transfer when the skin rule allows.
 
-        The bias needs the centroids on the host every step anyway; the non-finite probe of the model's outputs and,
-        when the bound's growth predicts no rebuild, the skin bound go to the host with them. A bound that turns out
-        too large rebuilds the list and evaluates the model again at the same positions (the bias has not run yet,
-        so nothing else changes)."""
+        The bias needs the centroids on the host every step anyway; the probe of the model's outputs (non-finite
+        values and runaway forces, as the checked step's) and, when the bound's growth predicts no rebuild, the skin
+        bound go to the host with them. A predicted bound that turns out too large rebuilds the list and evaluates
+        the model once more at the same positions (the bias has not run yet, so nothing else changes); a list just
+        rebuilt is not checked again, so a zero skin rebuilds once per step (#847)."""
         import torch
 
         st = self.state
         p = self.plan
         bound_t = self.forces.skin_bound(st)
+        rebuilt = False
         if not (p["g"] > 0.0 and p["b"] + 2.0 * p["g"] < self.skin):  # no safe prediction: check first
             bound = float(bound_t)
             self.syncs += 1
-            self._evaluate(bound >= self.skin)
-            bound_t = torch.zeros_like(bound_t) if bound >= self.skin else bound_t
+            rebuilt = bound >= self.skin
+            self._evaluate(rebuilt)
         else:
             self._evaluate(False)
         while True:
-            x = self.E.sum() + self.F.sum()
-            host = torch.cat([st.centroid().reshape(-1), torch.stack([x, bound_t])]).cpu().numpy()
+            if rebuilt:
+                bound_t = torch.zeros_like(bound_t)
+            host = torch.cat([st.centroid().reshape(-1), torch.stack([self._model_probe(), bound_t])]).cpu().numpy()
             self.syncs += 1
-            if host[-1] < self.skin:
+            if rebuilt or host[-1] < self.skin:
                 break
-            self._evaluate(True)  # the list was stale for these positions: rebuild and evaluate again
-            bound_t = torch.zeros_like(bound_t)
+            self._evaluate(True)  # the predicted list was stale for these positions: rebuild and evaluate again
+            rebuilt = True
         if host[-1] > 0.0:
             self._after_sync(n, float(host[-1]))
         self._bias_eval(n, self._checkpoint_due(n), centroids=host[:-2].reshape(st.A, 3))
         st.step = n
         bad = set(self.bias.bad if hasattr(self.bias, "bad") else [])
+        if self.Sb is not None:  # a barostat adds the bias's dB/dstrain to its pressure
+            bad |= set(getattr(self.bias, "bad_strain", []))
         if not np.isfinite(host[-2]):
             bad |= set(self._non_finite())
         if bad:

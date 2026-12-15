@@ -77,7 +77,17 @@ result = pimd(
 )
 ```
 
-The bias acts on the centroid. Inputs may use `UNITS`, `DISTANCE`, `COMBINE`, `RESTRAINT`, `PRINT`, well-tempered `METAD` and `ENDPLUMED`; every `FILE` inside must be an absolute path. With a centroid barostat, its pressure includes the bias virial as well as the model virial. See the [umbrella and restart example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/umbrella_restart.py) and the [PLUMED installer](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/install_plumed.sh).
+The bias acts on the centroid. Inputs may use `UNITS`, `DISTANCE`, `COMBINE`, `RESTRAINT`, `PRINT`, well-tempered `METAD` and `ENDPLUMED`; every `FILE` inside must be an absolute path. With a centroid barostat, its pressure includes the bias virial as well as the model virial. `umbrella_pmf` and the umbrella isotope analysis rebuild each window's bias as `KAPPA/2 (cv - AT)^2`. A custom `UmbrellaWindows` template must therefore apply exactly one `RESTRAINT ARG=<cv> AT={AT} KAPPA={KAPPA}` on the printed CV, without `SLOPE` or other biases, under `UNITS LENGTH=A ENERGY=eV` (and `TIME=fs` for the isotope analysis); otherwise they raise. For other biases, pass the windows' bias to `umbrella_pmf(..., bias=...)`. See the [umbrella and restart example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/umbrella_restart.py) and the [PLUMED installer](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/install_plumed.sh).
+
+**Inputs outside that subset.** Pass `PlumedBias(inputs, policy="passthrough")` to give the files to PLUMED unchanged, for example with `INCLUDE`, `TORSION`, walls, grids or modules your kernel provides.
+- **Trust:** these inputs may load code and write any file, so use only inputs you trust.
+- **Checks:** TurboMACE checks only that the inputs and logs are distinct and that no two walkers name the same top-level `FILE=` (or a relative one). Files named in included inputs or by other keywords are not checked.
+- **Fresh run:** start from clean output files, or let PLUMED back them up.
+- **Continuation:** PLUMED owns its files and its restart, so a checkpointed run resumes only with `PlumedBias(..., policy="passthrough", continuation=True)`. Before resuming:
+  - remove any rows and hills that PLUMED wrote after the checkpoint step, since TurboMACE does not cut them back;
+  - keep the same inputs.
+- **The potential energy:** an `ENERGY` action works in one-bead runs (classical sampling with `beads=1`). TurboMACE passes the model's energy, forces and, under a barostat, its strain derivative, so a bias `B(U)` adds `dB/dU` times the model force. With several beads it raises: a bias on the bead-averaged potential is not defined here.
+- **Not supported:** PLUMED's stop requests are not followed. TurboMACE makes no exact-recovery claim, such as `umbrella_pmf`, for these inputs.
 
 ## Replica exchange
 

@@ -51,6 +51,39 @@
 
 - Reuse fp32 spline coefficients and pair channel sums for large ordered mixed
   forward convolutions on B200. This can change mixed rounding (#807).
+- Keep the fp64 scalar-input convolution kernels on B200. NVRTC 13 gives their
+  receiver an 8-byte stack frame, which was read as a register spill: the
+  general kernels ran instead, and the forward lost its launch bounds (#842).
+- PIMD with a PLUMED bias (the host bias path) now fails a walker whose model
+  force runs away (above 1e4 eV/A) at that step, as the device biases do; a zero
+  skin rebuilds once per step instead of looping; and under a barostat a
+  non-finite PLUMED virial fails its walker (#847).
+- PLUMED-biased PIMD keeps every PRINT row across restarts from checkpoints on
+  which no PLUMED action ran (a FLUSH is added for checkpoint steps); a fresh
+  run moves an earlier run's COLVAR continuation record to PLUMED's backup with
+  the file; and files a run writes are compared by resolved path, within and
+  across walkers, and may not be inputs (#848).
+- `umbrella_pmf` and the umbrella isotope analysis check that a window template
+  applies exactly the harmonic restraint they rebuild (one `RESTRAINT` on the
+  printed CV with `AT={AT} KAPPA={KAPPA}`, no slope or other bias, units of
+  A and eV, and fs for the isotope analysis), for new windows and for run
+  directories, and refuse others;
+  `umbrella_pmf(..., bias=...)` analyses windows sampled with another bias
+  (#849).
+- `bench.plumed_metad_grid` (`turbomace bench plumed-metad-grid`) measures direct against gridded one-dimensional
+  PLUMED METAD at fixed histories: deposition, restart and evaluation cost, energy and force differences and the
+  grid boundary (#851). Results for 15 December are in `bench/baselines/plumed-metad-grid-2026-12-15.md`.
+- `bench.plumed_walkers` (`turbomace bench plumed-walkers`) times PLUMED's per-step cost in `pimd` across walkers,
+  beads and devices against the device `DistanceRestraint`, with passthrough inputs, PRINT and METAD variants (#851).
+  Results are in `bench/baselines/plumed-walkers-2026-12-15.md`.
+- Passthrough PLUMED inputs may use `ENERGY` in one-bead PIMD runs. TurboMACE passes the model's energy, forces and,
+  under a barostat, dE/dstrain, and keeps only PLUMED's added part, so a bias `B(U)` adds `dB/dU` times the model
+  force once. Several beads still raise, with the reason. `evaluate_with_model` overrides may take `virial=` (#854).
+- `PlumedBias(inputs, policy="passthrough")` gives PIMD's PLUMED inputs to the kernel unchanged (#850, first
+  stage), so INCLUDE, torsions, walls, grids and the kernel's modules run outside the managed subset. Its errors
+  name the walker and the input. TurboMACE checks distinct inputs and logs and the top-level FILE= paths, takes no
+  snapshot and runs no bootstrap step, and resumes a checkpointed passthrough run only with `continuation=True`
+  (PLUMED's restart). Managed inputs and their checkpoints are unchanged, and `kernel=` accepts a path object.
 
 - Register `turbomace bench spline-shells` and `turbomace bench split-radial`
   for the MPA-0 radial grid experiments (#807).
@@ -469,6 +502,10 @@
 
 ### Fixes
 
+- A restarted PLUMED bias must reproduce the bias energy its checkpoint saved (1e-10 relative), or the PIMD driver
+  raises at the restart. Before, a checkpoint whose HILLS snapshot had lost or repeated a hill, or held another
+  walker's history, resumed silently. Walkers whose METAD deposits at the checkpoint step, or sets the HILLS `FMT=`,
+  are not compared (#735).
 - ASE calculator on CUDA: asking for per-atom stresses or energies between ordinary calls on the same neighbour
   list no longer crashes the process with an illegal memory access (#762).
 - CUDA fp64: a convolution layer with 257-512 channels that are not a multiple of 64 (for example 300) no longer
@@ -483,6 +520,10 @@
 
 ### Documentation
 
+- The training guide's force-matching step calls `loss.backward(inputs=trainable)`. It gives the weights the same
+  gradients and skips accumulating one into the positions: 6–8% faster per step on a B200 for MACE-OMAT-0 medium.
+  The guide says when to keep plain `loss.backward()` (positions, strain shifts or upstream features that need
+  gradients) (#800).
 - The LAMMPS guide notes that LAMMPS builds neighbour lists on one thread per rank, and that the OPENMP package's
   `package omp N` builds them on N threads with pair turbomace unchanged. On Grace, 41k-atom c-LLZO, MACE-MPA-0
   fp32, 4 ranks x 36 threads, the list builds fell from 7.3 to 0.3 ms per step and the step from 290.2 to 281.3 ms,
@@ -531,6 +572,27 @@
   The CUDA cases keep the `cuda` marker and the host build (`TM_TABLE_DEVICE=0`).
 - The CUDA cases of `tests/interfaces/test_atom_virials.py` carry the `cuda` marker. They were chosen by
   `_core.has_cuda` without it, so `-m "not cuda"` ran them on a CUDA machine and `-m cuda` never selected them.
+- The PIMD temperature-ladder exchange test compares the acceptance with its exact value for the trap (a Monte
+  Carlo average over the exact Gaussian modes) from equilibrated walkers, and a new test replays every attempt the
+  driver makes (pairs, mapped paths, energies, decisions and counters) (#736).
+- The CUDA kernel-switch checks toggle each per-load switch inside one child process instead of starting one
+  per setting (107 -> 92 children, 337 s -> 312 s; still bitwise identical under `TM_DETERMINISTIC=1`) (#743).
+- Five MD and PIMD statistical tests run shorter samples (#741): the double-well exchange ladder (17 s -> 9 s),
+  the isotropic rigid-dimer gases from the mean volume (crescale 18 s -> 6 s, mtk_iso 24 s -> 8 s), the Eco trap
+  on more walkers for fewer steps (32 s -> 18 s), and the PIMD NPT ideal gas and restrained pair from the Gamma law
+  with errors from the spread over walkers (40 s and 43 s -> 12 s each). Each holds on its original seed and at
+  least five others; the margins are in the docstrings.
+- Four CUDA convolution test files share one child script (`tests/support/cuda_conv_child.py`) that runs every
+  configuration of a model in one process (204 -> 138 children, 1720 s -> 561 s on a B200) (#745).
+- `tests/support/plumed_replay.py` replays a finished run's PLUMED metadynamics through `plumed driver --noatoms`
+  from its COLVAR alone and compares every hill and the bias at every row (#735, first stage). It checks resumed
+  `PlumedBias` METAD runs (before, on and after a deposition, and from an older checkpoint) without a reference run,
+  and fails a restart whose restored hills lost one, repeated one or came from another walker.
+- Three one-topic PIMD test files fold into their feature's file (#744): the fourth-order direct isotope estimators
+  and the isotope-swap proposals into `test_pimd_isotope_td.py`, and the quantum-excess free energy into
+  `test_pimd_isotopes.py`. The same 29 tests pass; one is renamed `test_quantum_excess_argument_checks`. Two small
+  bench files fold the same way: the plan-record contracts into `tests/bench/test_plan_helpers.py` and the #807 spline
+  shell check into `tests/bench/test_split_radial.py` (the same 19 tests pass).
 
 ## 0.1.1 (2026-12-12)
 

@@ -62,7 +62,8 @@ class CentroidBias:
         raise NotImplementedError
 
     def evaluate_with_model(self, step, state, energy, forces, checkpoint=False, centroids=None):
-        """Evaluate after the model, with its physical energies [P,W] and forces [P,A,3] available.
+        """Evaluate after the model, with its physical energies [P,W] and forces [P,A,3] available. An override
+        that also takes ``virial`` is given the model's dE/dstrain [P,W,3,3] (None unless the run computes it).
 
         Ordinary centroid biases need only the positions. A one-bead mixed Hamiltonian can reuse the model
         evaluation here to form an energy and force difference.
@@ -78,9 +79,10 @@ class CentroidBias:
     def snapshots(self) -> dict:
         return {}
 
-    def restore(self, files: dict, sizes: dict, step: int, state, timestep_fs: float = None, alive=None) -> None:
+    def restore(self, files: dict, sizes: dict, step: int, state, timestep_fs: float = None, alive=None):
         """Resume at checkpoint ``step`` (``alive`` as in :meth:`setup`): a stateless bias only sets itself up
-        again."""
+        again. A bias that evaluates itself again at the checkpoint returns that energy per walker (NaN where it
+        cannot be compared), and the driver raises unless it equals the checkpoint's; ``None`` skips the check."""
         self.setup(state, timestep_fs, restart=True, alive=alive)
 
     def drop(self, walkers) -> None:

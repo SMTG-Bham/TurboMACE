@@ -345,3 +345,91 @@ def test_parameters_and_refusals():
         tp(args[0].float(), *args[1:])
     with pytest.raises(TypeError, match="n_systems"):
         tp(*args[:-1], 1.0)
+
+
+# ------------------------------------------------------------------- backward restricted to the parameters (#800)
+
+def _loss(net, args, features=None, positions=None, seed=724):
+    """The guide's energy + force MSE against seeded targets offset from the current predictions."""
+    gen = torch.Generator().manual_seed(seed)
+    pos = args[0] if positions is None else positions
+    e, f = net.energy_forces(pos, *args[1:], features=features)
+    e_ref = e.detach() + 0.03 * torch.randn(e.shape, generator=gen, dtype=e.dtype)
+    f_ref = f.detach() + 0.1 * torch.randn(f.shape, generator=gen, dtype=f.dtype)
+    return (e - e_ref).square().mean() + (f - f_ref).square().mean()
+
+
+def _same_gradient(a, b, name):
+    """Equal to 1e-12 of the largest entry: the unrestricted backward's own run-to-run differences reach 5e-16 of it
+    (the order of its sums is not fixed)."""
+    scale = float(b.abs().max())
+    err = float((a - b).abs().max())
+    assert err <= 1e-12 * max(scale, 1e-300), (name, err, scale)
+
+
+def _grads(net):
+    return {k: (None if p.grad is None else p.grad.clone()) for k, p in net.weights.items()}
+
+
+@pytest.mark.parametrize("name, kw", [("residual", {}), ("nonlinear_mixed", {}),
+                                      ("density", dict(train_density_norm=True)), ("embedding", {}),
+                                      ("bias_readout_multihead", {})])
+def test_backward_restricted_to_the_parameters_gives_the_same_weight_gradients(name, kw):
+    """``loss.backward(inputs=trainable)`` (the guide's faster step when nothing else needs gradients) gives every
+    trainable weight the gradient of ``loss.backward()``: with ``train_e0``, density norms, frozen weights (which get
+    none either way) and over gradient accumulation. Only the inputs go without: a caller's position leaf, and edge
+    shifts that require gradients unless they are named in ``inputs`` too."""
+    export_kw = dict(heads="all") if name == "bias_readout_multihead" else {}
+    program = variant_export(name, **export_kw)
+    features = {"head": ["b", "a", "c"]} if name == "bias_readout_multihead" else (
+        {k: np.asarray(v) for k, v in FEATURES.items()} if name == "embedding" else None)
+    net = TrainableProgram(program, train_e0=True, **kw)
+    frozen = list(net.weights)[:2]
+    for k in frozen:
+        net.weights[k].requires_grad_(False)
+    trainable = tuple(p for p in net.parameters() if p.requires_grad)
+    assert len(trainable) == len(net.weights) - 2
+    _, _, args = _graph(program, sample_structures())
+    halves = [sample_structures()[:2], sample_structures()[2:]]
+
+    def leaves():  # a caller's position leaf, and edge shifts that require gradients (how strain enters)
+        shifts = args[5].clone().requires_grad_(True)
+        return args[0].clone().requires_grad_(True), args[:5] + (shifts,) + args[6:], shifts
+
+    pos, a, shifts = leaves()
+    _loss(net, a, features, positions=pos).backward()
+    full, pos_grad, shift_grad = _grads(net), pos.grad, shifts.grad
+    assert pos_grad is not None and torch.isfinite(pos_grad).all() and pos_grad.abs().max() > 0
+    assert shift_grad is not None and shift_grad.abs().max() > 0
+    net.zero_grad(set_to_none=True)
+    pos, a, shifts = leaves()
+    _loss(net, a, features, positions=pos).backward(inputs=trainable)
+    restricted = _grads(net)
+    assert pos.grad is None and shifts.grad is None  # restricted: nothing accumulates into the inputs
+    net.zero_grad(set_to_none=True)
+    pos, a, shifts = leaves()
+    _loss(net, a, features, positions=pos).backward(inputs=trainable + (shifts,))  # strain kept by naming it
+    _same_gradient(shifts.grad, shift_grad, "shifts")
+    assert pos.grad is None
+    for k in net.weights:
+        if k in frozen:
+            assert full[k] is None and restricted[k] is None, k
+        else:
+            _same_gradient(restricted[k], full[k], k)
+
+    accumulated = {}
+    for restrict in (False, True):  # two batches accumulated before one step
+        net.zero_grad(set_to_none=True)
+        for part in halves:
+            _, _, a = _graph(program, part)
+            feats = features
+            if name == "bias_readout_multihead":
+                feats = {"head": ["b", "a", "c"][:2] if part is halves[0] else ["c"]}
+            elif name == "embedding":
+                feats = {k: v[:2] if part is halves[0] else v[2:] for k, v in features.items()}
+            loss = _loss(net, a, feats)
+            loss.backward(inputs=trainable) if restrict else loss.backward()
+        accumulated[restrict] = _grads(net)
+    for k in net.weights:
+        if k not in frozen:
+            _same_gradient(accumulated[True][k], accumulated[False][k], k)

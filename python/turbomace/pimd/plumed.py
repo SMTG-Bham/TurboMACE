@@ -31,14 +31,48 @@ time (``isEnergyNeeded``).
 Lifecycle per step (PLUMED's ``performCalcNoUpdate``/``update`` split): ``evaluate`` sets the step, the centroids,
 masses, box, force and virial buffers, then ``prepareCalc``, ``isEnergyNeeded``, ``performCalcNoUpdate`` and
 ``getBias``; ``commit`` calls ``update`` exactly once. On checkpoint steps ``doCheckPoint`` precedes the calculation,
-so PLUMED flushes its files and the checkpoint records their sizes and copies each METAD history (HILLS).
+so PLUMED flushes its files and the checkpoint records their sizes and copies each METAD history (HILLS). PLUMED
+flushes only on a step where one of its actions runs, so a checkpoint step adds a ``FLUSH`` whose stride is that
+step (unless an earlier one's stride divides it): rows buffered by a PRINT that is off stride at the checkpoint
+would otherwise be cut away on restart (#848).
 
 Restart (PLUMED 2.10.2). Output files are cut back to their sizes at the checkpoint and each HILLS file replaced by
 its snapshot. The contexts then start with ``setRestart`` (METAD reads its hills back). A non-propagating
 evaluate/update follows at the checkpoint step and coordinates: the restricted METAD deposits nothing on its first
 update, and the run checks that no hill was added. The bootstrap's forces are discarded (the checkpoint's cached
-force is used), and its PRINT records are listed in ``<file>.continuation.json`` so that
-:func:`turbomace.pimd.analysis.read_colvar` drops them.
+force is used), but its bias energy must equal the one the checkpoint saved to 1e-10 relative, or the driver raises
+before the run continues: a history lost, repeated or taken from another walker shows up there (#735). Walkers
+whose METAD deposits at the checkpoint step are not compared, since the saved energy predates that hill and the
+restored history holds it, nor are walkers whose METAD sets ``FMT=``: PLUMED reads the hills back at that precision
+(its default writes them in full). Its PRINT records are listed in ``<file>.continuation.json`` so that
+:func:`turbomace.pimd.analysis.read_colvar` drops them. A fresh start moves a PRINT file's ``.continuation.json``
+with the file to the backup PLUMED makes of it (``bck.<n>.<file>``), so the new file starts without one.
+
+Every file a run writes (outputs, logs and continuation records) must have its own resolved path, within a walker and
+across walkers, and none may be an input.
+
+Passthrough inputs (``PlumedBias(..., policy="passthrough")``, #850). The input files go to PLUMED unchanged
+(``setPlumedDat``): the installed kernel resolves ``INCLUDE``, optional modules, custom actions and every keyword,
+so any action the kernel knows runs. **These inputs are trusted: PLUMED may load code (``LOAD``) and write any
+file.** TurboMACE checks only what it can see in each top-level file: the inputs and logs are distinct, and no two
+walkers name the same written file (or one relative path from several walkers, since every walker shares the process
+directory). A written file is the ``FILE=`` of any action except the readers ``INCLUDE``, ``LOAD``, ``READ`` and
+``EXTERNAL`` (``HILLS`` for a ``METAD`` without one), or a ``STATE_WFILE=``. METAD's file-based multiple walkers
+(``WALKERS_N``, ``WALKERS_ID``, ``WALKERS_DIR``) name one ``FILE=`` and write ``WALKERS_DIR/FILE.WALKERS_ID``, which
+is what is checked for them. Files named in included inputs or by other keywords are not checked. PLUMED owns its
+state files and its restart behaviour: TurboMACE takes no snapshot, cuts no file back and runs no bootstrap step. A
+checkpointed run therefore resumes only with ``continuation=True``, which starts PLUMED with ``setRestart`` (its
+``RESTART`` behaviour) and takes the forces of the checkpoint step from the checkpoint. Before resuming, make
+PLUMED's files match the checkpoint step: files written after it are not cut back, so a METAD history or PRINT rows
+from steps past the checkpoint would be read or kept. PLUMED's stop requests are not followed yet.
+
+The potential energy (``ENERGY``, #854): when PLUMED asks for it at a step (``isEnergyNeeded``), a one-bead run passes
+the model's energy and gives PLUMED the model's forces and, when the run computes it (a barostat), its dE/dstrain
+in the force and virial buffers. PLUMED scales them by ``1 + dB/dE`` and adds its position-dependent terms; the
+model's own part is taken off again, so the driver adds the bias once. Without the model's dE/dstrain the bias's
+strain derivative is NaN, which nothing reads unless a barostat runs. Several beads raise: a bias on the
+bead-averaged potential needs per-bead forces, and the potential at the centroid is a different observable. The
+model is not evaluated again for PLUMED, and steps where no ENERGY action is active transfer nothing.
 """
 
 from __future__ import annotations
@@ -142,9 +176,10 @@ def parse_input(text: str):
 
 
 def validate_input(text: str, allow_metad: bool = False, temperature=None):
-    """Check a PLUMED input against the tested subset; returns ``{"files": [...], "metad": [...], "prints": [...]}``
-    (absolute paths of the files it writes; METAD history files; PRINT files)."""
-    files, metad, prints = [], [], []
+    """Check a PLUMED input against the tested subset; returns ``{"files": [...], "metad": [...], "prints": [...],
+    "paces": [...], "hills_fmt": bool}`` (absolute paths of the files it writes; METAD history files; PRINT files;
+    METAD PACEs; whether a METAD sets the HILLS format)."""
+    files, metad, prints, paces, hills_fmt = [], [], [], [], False
     for name, label, keys, flags, n in parse_input(text):
         where = f"PLUMED input line {n} ({name})"
         if name not in _ALLOWED or (name == "METAD" and not allow_metad):
@@ -165,6 +200,8 @@ def validate_input(text: str, allow_metad: bool = False, temperature=None):
                 raise ValueError(f"{where}: BIASFACTOR must be above 1 (well-tempered metadynamics)")
             if int(keys["PACE"]) < 1:
                 raise ValueError(f"{where}: PACE must be a positive integer")
+            paces.append(int(keys["PACE"]))
+            hills_fmt = hills_fmt or "FMT" in keys
             if "TEMP" in keys and temperature is not None and abs(float(keys["TEMP"]) - temperature) > 1e-6:
                 raise ValueError(f"{where}: TEMP={keys['TEMP']} differs from the physical temperature "
                                  f"{temperature} K")
@@ -175,7 +212,7 @@ def validate_input(text: str, allow_metad: bool = False, temperature=None):
                                  "directory)")
             files.append(path)
             (metad if name == "METAD" else prints).append(path)
-    return {"files": files, "metad": metad, "prints": prints}
+    return {"files": files, "metad": metad, "prints": prints, "paces": paces, "hills_fmt": hills_fmt}
 
 
 def plumed_kernel():
@@ -188,6 +225,14 @@ def plumed_kernel():
         if p.exists():
             return str(p)
     return None
+
+
+_PASSTHROUGH_READERS = {"INCLUDE", "LOAD", "READ", "EXTERNAL"}  # actions whose FILE= is read, and may be shared
+
+
+def _last_line(exc):
+    lines = [line.strip() for line in str(exc).splitlines() if line.strip() and not set(line.strip()) <= {"#"}]
+    return lines[-1] if lines else type(exc).__name__
 
 
 def _kernel_version(log_path):
@@ -218,8 +263,12 @@ class _Context:
         self.forces = np.zeros((self.natoms, 3))
         self.virial = np.zeros((3, 3))
         self.bias = np.zeros(1)
+        self.energy = np.zeros(1)
         self.need = np.zeros(1, dtype=np.intc)
+        self.strain_ok = True
+        self.model = None  # callback for the model energy, forces and virial (calc)
         self.kernel = Plumed(kernel=kernel_path) if kernel_path else Plumed()
+        self.flush_strides = []  # FLUSH actions added for checkpoint steps
         try:
             api = np.zeros(1, dtype=np.intc)
             self.kernel.cmd("getApiVersion", api)
@@ -243,6 +292,11 @@ class _Context:
         self.closed = False
 
     def calc(self, step, positions, checkpoint):
+        """The bias at ``positions``. :attr:`model` (optional, set by the caller) returns the walker's model energy
+        (eV), forces ``[natoms, 3]`` (eV/A) and dE/dstrain ``[3, 3]`` (eV, or None), and is called only when PLUMED
+        needs the energy (an ``ENERGY`` action active at this step). PLUMED then rescales the model forces and virial by
+        ``1 + dB/dE``; the difference is returned in the buffers, so the bias is added once. Without a model
+        virial the strain is NaN (:attr:`strain_ok` False)."""
         self.positions[...] = positions
         self.forces.fill(0.0)
         self.virial.fill(0.0)
@@ -255,15 +309,41 @@ class _Context:
         k.cmd("setForces", self.forces)
         k.cmd("setVirial", self.virial)
         if checkpoint:
+            self._flush_at(int(step))
             k.cmd("doCheckPoint", 1)
         k.cmd("prepareCalc")
         k.cmd("isEnergyNeeded", self.need)
-        if self.need[0]:
-            raise NotImplementedError("the PLUMED input needs the potential energy, which turbomace.pimd does not "
-                                      "pass to PLUMED")
+        self.strain_ok = True
+        if not self.need[0]:
+            k.cmd("performCalcNoUpdate")
+            k.cmd("getBias", self.bias)
+            return float(self.bias[0])
+        model = self.model
+        if model is None:
+            raise NotImplementedError("the PLUMED input needs the potential energy (ENERGY), which turbomace.pimd "
+                                      "passes only to one-bead runs through the driver (evaluate_with_model)")
+        u, f, w = model()
+        self.forces[...] = f
+        if w is not None:
+            self.virial[...] = w
+        self.energy[0] = u
+        k.cmd("setEnergy", self.energy)
         k.cmd("performCalcNoUpdate")
         k.cmd("getBias", self.bias)
+        self.forces -= f  # PLUMED returned (1 + dB/dE) times the model's: keep the bias's own part
+        if w is None:
+            self.virial.fill(np.nan)
+            self.strain_ok = False
+        else:
+            self.virial -= w
         return float(self.bias[0])
+
+    def _flush_at(self, step):
+        """Make PLUMED run (and so flush its files) at checkpoint ``step``: its ``update`` returns early on a step
+        where no action runs, without honouring ``doCheckPoint``."""
+        if step > 0 and not any(step % s == 0 for s in self.flush_strides):
+            self.kernel.cmd("readInputLine", f"FLUSH STRIDE={step}")
+            self.flush_strides.append(step)
 
     def update(self):
         self.kernel.cmd("update")
@@ -272,6 +352,26 @@ class _Context:
         if not self.closed:
             self.kernel.finalize()
             self.closed = True
+
+
+def _continuation(path) -> Path:
+    return Path(str(path) + ".continuation.json")
+
+
+def _rotate_continuation(path):
+    """On a fresh start, move the continuation record of PRINT file ``path`` to the backup PLUMED is about to make of
+    the file (``bck.<n>.<name>``, the first free ``n``), or drop it if the file is gone."""
+    meta = _continuation(path)
+    if not meta.exists():
+        return
+    p = Path(path)
+    if p.exists():
+        n = 0
+        while (p.parent / f"bck.{n}.{p.name}").exists():
+            n += 1
+        os.replace(meta, _continuation(p.parent / f"bck.{n}.{p.name}"))
+    else:
+        meta.unlink()
 
 
 def _default_log(path: Path) -> Path:
@@ -293,21 +393,35 @@ class PlumedBias(CentroidBias):
         share a directory get distinct logs.
     kernel : str or os.PathLike, optional
         The PLUMED kernel library (default :func:`plumed_kernel`).
+    policy : {"managed", "passthrough"}
+        ``managed`` (default): the tested input subset, with TurboMACE's checkpoint snapshots and restart bootstrap.
+        ``passthrough``: any input the kernel accepts, given to PLUMED unchanged; trusted, and PLUMED owns its files
+        and restart (module docstring).
+    continuation : bool
+        Passthrough only: resume from a checkpoint with PLUMED's ``RESTART`` behaviour. Without it, resuming a
+        passthrough run raises, since TurboMACE cannot bring PLUMED's files back to the checkpoint step.
     """
 
-    def __init__(self, inputs, logs=None, kernel=None):
+    def __init__(self, inputs, logs=None, kernel=None, *, policy: str = "managed", continuation: bool = False):
         if isinstance(inputs, (str, os.PathLike)):
             inputs = [inputs]
+        if policy not in ("managed", "passthrough"):
+            raise ValueError(f"policy must be 'managed' or 'passthrough', got {policy!r}")
+        if continuation and policy != "passthrough":
+            raise ValueError("continuation is for passthrough inputs; managed inputs resume from their checkpoint "
+                             "snapshots")
+        self.policy, self.continuation = policy, bool(continuation)
         self.inputs = [Path(p).absolute() for p in inputs]
         self.logs = [_default_log(p) for p in self.inputs] if logs is None else [Path(p).absolute() for p in logs]
         if len(self.logs) != len(self.inputs):
             raise ValueError("logs must have one entry per input")
-        self.kernel_path = kernel or plumed_kernel()
+        kernel = kernel or plumed_kernel()
+        self.kernel_path = None if kernel is None else os.fspath(kernel)
         self.contexts = []
         self.files = []
         self._inputs, self._logs = [], []  # this run's walkers; drop() leaves inputs and logs as given
         self.pending = None
-        self.bad = []
+        self.bad, self.bad_strain = [], []
         self.last_update = None
         self.versions = None
         self._validated = None
@@ -317,14 +431,68 @@ class PlumedBias(CentroidBias):
         """Check every input (``temperatures``: of the original walkers ``walkers``, default all)."""
         walkers = range(len(self.inputs)) if walkers is None else walkers
         temp = {} if temperatures is None else {int(w): float(t) for w, t in zip(walkers, temperatures)}
+        if self.policy == "passthrough":
+            return self._validate_passthrough()
         texts = [p.read_text() for p in self.inputs]
         info = [validate_input(t, allow_metad=True, temperature=temp.get(w)) for w, t in enumerate(texts)]
-        seen = {}
+        written = {}  # resolved path -> (walker, what, path as given)
         for w, d in enumerate(info):
-            for f in d["files"] + [str(self.logs[w])]:
-                if f in seen and seen[f] != w:
-                    raise ValueError(f"walkers {seen[f]} and {w} would both write {f}")
-                seen[f] = w
+            own = [("its log", str(self.logs[w]))] + [("an output", f) for f in d["files"]] \
+                + [("a continuation record", str(_continuation(f))) for f in d["prints"]]
+            for what, f in own:
+                key = os.path.realpath(f)
+                if key in written:
+                    w0, what0, f0 = written[key]
+                    if w0 == w:
+                        raise ValueError(f"walker {w} would write {key} twice ({what0} {f0}, {what} {f})")
+                    raise ValueError(f"walkers {w0} and {w} would both write {key} ({what0} {f0}, {what} {f})")
+                written[key] = (w, what, f)
+        for w, p in enumerate(self.inputs):
+            key = os.path.realpath(p)
+            if key in written:
+                w0, what0, f0 = written[key]
+                raise ValueError(f"the input {p} of walker {w} is also {what0} of walker {w0} ({f0})")
+        self._validated = info
+        return texts, info
+
+    def _validate_passthrough(self):
+        """What TurboMACE can check of trusted inputs it does not interpret (module docstring)."""
+        for w, p in enumerate(self.inputs):
+            if not p.is_file():
+                raise FileNotFoundError(f"walker {w}: PLUMED input {p} does not exist")
+        texts = [p.read_text() for p in self.inputs]
+        seen = {}
+        for w, (p, log) in enumerate(zip(self.inputs, self.logs)):
+            for kind, f in (("input", p), ("log", log)):
+                key = os.path.realpath(f)
+                if key in seen:
+                    raise ValueError(f"walker {w}'s {kind} {f} is also walker {seen[key][0]}'s {seen[key][1]}")
+                seen[key] = (w, kind)
+        written = {}
+        for w, t in enumerate(texts):
+            try:
+                actions = parse_input(t)
+            except ValueError:
+                continue  # PLUMED reports its own syntax errors
+            for name, label, keys, _, n in actions:
+                outs = [("STATE_WFILE", keys["STATE_WFILE"])] if "STATE_WFILE" in keys else []
+                f = keys.get("FILE", "HILLS" if name == "METAD" else None)  # METAD writes HILLS by default
+                if f is not None and name not in _PASSTHROUGH_READERS:
+                    if name == "METAD" and "WALKERS_ID" in keys:  # file-based walkers: DIR/FILE.ID, ID-distinct
+                        outs.append(("WALKERS_ID", os.path.join(keys.get("WALKERS_DIR", "."),
+                                                                f"{f}.{keys['WALKERS_ID']}")))
+                    else:
+                        outs.append(("FILE", f))
+                for kw, f in outs:
+                    if kw != "WALKERS_ID" and not os.path.isabs(f) and len(self.inputs) > 1:
+                        raise ValueError(f"walker {w}: {self.inputs[w]} line {n} ({name}) names the relative "
+                                         f"{kw}={f}, which every walker would resolve against the same process "
+                                         "directory; use an absolute path")
+                    key = os.path.realpath(f)
+                    if key in written and written[key] != w:
+                        raise ValueError(f"walkers {written[key]} and {w} would both write {f}")
+                    written[key] = w
+        info = [{"files": [], "metad": [], "prints": []} for _ in texts]
         self._validated = info
         return texts, info
 
@@ -362,10 +530,13 @@ class PlumedBias(CentroidBias):
                 warnings.warn(f"PLUMED kernel {self.versions['kernel']} is not the tested release {PLUMED_TESTED}; "
                               "the lifecycle and restart tests should be repeated for it", TurboMACEWarning,
                               stacklevel=3)
-        return {"type": "PlumedBias", "inputs": [str(p) for p in self.inputs],
-                "input_sha256": [hashlib.sha256(t.encode()).hexdigest() for t in texts],
-                "metad": any(d["metad"] for d in info), "kernel_version": self.versions["kernel"],
-                "binding_version": self.versions["binding"]}
+        record = {"type": "PlumedBias", "inputs": [str(p) for p in self.inputs],
+                  "input_sha256": [hashlib.sha256(t.encode()).hexdigest() for t in texts],
+                  "metad": any(d["metad"] for d in info), "kernel_version": self.versions["kernel"],
+                  "binding_version": self.versions["binding"]}
+        if self.policy != "managed":  # managed records keep their old form, so old checkpoints still resume
+            record.update(policy=self.policy, metad=None)
+        return record
 
     # ------------------------------------------------------------------ lifecycle
     def _walkers(self, state, alive):
@@ -378,9 +549,14 @@ class PlumedBias(CentroidBias):
         walkers = self._walkers(state, alive)
         _, info = self._validate(state.temperature.cpu().numpy(), walkers)
         self.files = [info[w] for w in walkers]
+        self._ids = [int(w) for w in walkers]  # original walker indices, for messages
         self._inputs = [self.inputs[w] for w in walkers]
         self._logs = [self.logs[w] for w in walkers]
-        self.pending, self.bad = None, []
+        self.pending, self.bad, self.bad_strain = None, [], []
+        if not restart:
+            for d in self.files:
+                for f in d["prints"]:
+                    _rotate_continuation(f)
         masses = state.masses.cpu().numpy()
         cells = state.cells.cpu().numpy()
         kts = state.kt().cpu().numpy()
@@ -389,11 +565,45 @@ class PlumedBias(CentroidBias):
         try:
             for w in range(state.W):
                 a0, a1 = state.offsets[w], state.offsets[w + 1]
-                self.contexts.append(_Context(a1 - a0, masses[a0:a1], cells[w] if state.pbc[w] else None, kts[w],
-                                              timestep_fs, self._inputs[w], self._logs[w], restart, self.kernel_path))
+                try:
+                    self.contexts.append(_Context(a1 - a0, masses[a0:a1], cells[w] if state.pbc[w] else None,
+                                                  kts[w], timestep_fs, self._inputs[w], self._logs[w], restart,
+                                                  self.kernel_path))
+                except Exception as exc:
+                    if self.policy != "passthrough":
+                        raise
+                    raise RuntimeError(f"PLUMED rejected walker {int(walkers[w])}'s input {self._inputs[w]}: "
+                                       f"{_last_line(exc)} (log: {self._logs[w]})") from exc
         except Exception:
             self.close()
             raise
+
+    def evaluate_with_model(self, step, state, energy, forces, checkpoint=False, centroids=None, virial=None):
+        """As :meth:`evaluate`, with the model's energies ``[P, W]``, forces ``[P, A, 3]`` and, when the run computes
+        them, dE/dstrain ``[P, W, 3, 3]`` for inputs that bias the potential energy (``ENERGY``). Only one-bead
+        runs pass the energy: with several beads an ENERGY input raises (see the module docstring)."""
+        self._model = (energy, forces, virial)
+        try:
+            return self.evaluate(step, state, checkpoint, centroids=centroids)
+        finally:
+            self._model = None
+
+    def _model_of(self, state, w, a0, a1):
+        """The callback :meth:`_Context.calc` calls when PLUMED needs walker ``w``'s energy (None without a model)."""
+        if getattr(self, "_model", None) is None:
+            return None
+
+        def model():
+            energy, forces, virial = self._model
+            if forces.shape[0] != 1:
+                raise NotImplementedError(
+                    f"the PLUMED input of walker {self._ids[w]} biases the potential energy (ENERGY), which "
+                    f"turbomace.pimd supports only with one bead, not {forces.shape[0]}: the bead-averaged "
+                    "potential and the potential at the centroid are different observables, and a bias on the "
+                    "first needs per-bead forces")
+            return (float(energy[0, w]), forces[0, a0:a1].detach().cpu().numpy(),
+                    None if virial is None else virial[0, w].detach().cpu().numpy())
+        return model
 
     def evaluate(self, step, state, checkpoint=False, centroids=None):
         import torch
@@ -411,12 +621,20 @@ class PlumedBias(CentroidBias):
         strain = np.zeros((state.W, 3, 3))
         for w, ctx in enumerate(self.contexts):
             a0, a1 = state.offsets[w], state.offsets[w + 1]
-            energy[w] = ctx.calc(step, cent[a0:a1], checkpoint)
+            try:
+                ctx.model = self._model_of(state, w, a0, a1)
+                energy[w] = ctx.calc(step, cent[a0:a1], checkpoint)
+            except Exception as exc:
+                if self.policy != "passthrough" or isinstance(exc, NotImplementedError):
+                    raise
+                raise RuntimeError(f"PLUMED failed at step {step} on walker {self._ids[w]} ({self._inputs[w]}): "
+                                   f"{_last_line(exc)} (log: {self._logs[w]})") from exc
             forces[a0:a1] = ctx.forces
             strain[w] = ctx.virial  # PLUMED's virial is +dB/dstrain, the engine's convention
         self.pending = int(step)
         self.bad = [w for w in range(state.W) if not (np.isfinite(energy[w]) and np.isfinite(
             forces[state.offsets[w]:state.offsets[w + 1]]).all())]  # walkers whose bias is not finite
+        self.bad_strain = [w for w in range(state.W) if not np.isfinite(strain[w]).all()]  # (a barostat's concern)
         dev = state.device
         return (torch.as_tensor(energy, device=dev), torch.as_tensor(forces, device=dev),
                 torch.as_tensor(strain, device=dev))
@@ -445,9 +663,23 @@ class PlumedBias(CentroidBias):
         return out
 
     def restore(self, files, sizes, step, state, timestep_fs=None, alive=None):
-        """Restore the output files of checkpoint ``step`` and restart PLUMED from them (module docstring)."""
+        """Restore the output files of checkpoint ``step`` and restart PLUMED from them (module docstring).
+
+        Returns the bootstrap's bias energy per walker, for the driver to compare with the checkpoint's. It is NaN
+        (not compared) for a walker whose METAD deposited at ``step`` (the checkpoint's energy is from before that
+        hill, the restored history has it), or whose METAD sets ``FMT=`` (the hills are read back at that
+        precision; PLUMED's default keeps them in full)."""
         import shutil
 
+        import torch
+
+        if self.policy == "passthrough":
+            if not self.continuation:
+                raise ValueError(f"resuming at step {step} with passthrough PLUMED inputs needs "
+                                 "PlumedBias(..., continuation=True): TurboMACE does not cut PLUMED's files back to "
+                                 "the checkpoint, so make them match it and opt in")
+            self.setup(state, timestep_fs, restart=True, alive=alive)
+            return
         from .checkpoint import truncate_outputs
 
         walkers = self._walkers(state, alive)
@@ -465,7 +697,7 @@ class PlumedBias(CentroidBias):
         truncate_outputs({f: s for f, s in sizes.items() if f not in hills})
         self.setup(state, timestep_fs, restart=True, alive=alive)
         before = {f: (os.path.getsize(f) if os.path.exists(f) else 0) for d in info for f in d["prints"]}
-        self.evaluate(step, state, checkpoint=True)  # bootstrap: forces discarded
+        energy, _, _ = self.evaluate(step, state, checkpoint=True)  # bootstrap: forces discarded, energy checked
         self.commit(step)
         for f, size in hills.items():
             now = os.path.getsize(f) if os.path.exists(f) else 0
@@ -475,6 +707,8 @@ class PlumedBias(CentroidBias):
         for f, size in before.items():
             now = os.path.getsize(f) if os.path.exists(f) else 0
             _add_continuation(f, step, size, now)
+        skip = [d.get("hills_fmt", False) or any(step % p == 0 for p in d.get("paces", ())) for d in info]
+        return torch.where(torch.as_tensor(skip, device=energy.device), torch.nan, energy)
 
     def drop(self, walkers):
         drop = set(int(w) for w in walkers)
@@ -483,6 +717,8 @@ class PlumedBias(CentroidBias):
         self.contexts = [c for w, c in enumerate(self.contexts) if w not in drop]
         self._inputs = [p for w, p in enumerate(self._inputs) if w not in drop]
         self._logs = [p for w, p in enumerate(self._logs) if w not in drop]
+        if hasattr(self, "_ids"):
+            self._ids = [i for w, i in enumerate(self._ids) if w not in drop]
         self.files = [d for w, d in enumerate(self.files) if w not in drop]
 
     def close(self):
@@ -492,8 +728,10 @@ class PlumedBias(CentroidBias):
 
 def _add_continuation(path, step, start, end):
     """Record that bytes ``[start, end)`` of ``path`` are the restart bootstrap's records at ``step``."""
-    meta = Path(str(path) + ".continuation.json")
+    meta = _continuation(path)
     data = json.loads(meta.read_text()) if meta.exists() else {"bootstrap": []}
     data["bootstrap"] = [b for b in data["bootstrap"] if b["start"] < start]  # records past the restart point
     data["bootstrap"].append({"step": int(step), "start": int(start), "end": int(end)})
-    meta.write_text(json.dumps(data, indent=1))
+    tmp = meta.with_name(meta.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1))
+    os.replace(tmp, meta)  # atomic: a crash leaves the old record or the new one
