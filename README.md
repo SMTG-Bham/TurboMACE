@@ -158,7 +158,8 @@ Use `repeated=False` to keep the full graph. For moving structures on CPU or CUD
 On B200, ordinary `model.compute(atoms)` also checks for an
 [exactly repeated basis](docs/guide/compute.md#automatic-cell-recognition).
 It can handle uniform strain or internal motion shared by all copies.
-Set `TM_CRYSTAL_AUTO=0` to disable this check.
+Subsequent calls can reuse the prepared periodic basis after verifying
+all positions and atomic numbers. Set `TM_CRYSTAL_AUTO=0` to disable this check.
 
 If only a few sites move within a fixed background, CUDA users can
 [prepare local updates](docs/guide/compute.md#fixed-background-updates)

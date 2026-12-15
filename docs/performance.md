@@ -329,6 +329,14 @@ neighbour list and measures a different scope.
 
 ### Repeated cells and local movement
 
+Time the first call separately from subsequent verified reuse. In a
+changing-cell comparison, distinguish automatic verification of all
+coordinates from passing a known deformation to a prepared scan.
+For small independent movements, compare both default ASE calculators
+with the same requested properties. The default direct TurboMACE
+`compute` call uses zero skin, while the ASE calculator manages a list.
+See the [B200 comparisons](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-promotion-877.md).
+
 For a fixed repeated crystal, time ordinary cell recognition against a
 resident graph with unchanged geometry. For a known deformation scan,
 include the cost of preparing the reference and report the number of

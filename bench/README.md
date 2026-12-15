@@ -456,6 +456,11 @@ measuring one call per composition and report warm graph replay separately.
 
 ## CUDA crystal motion
 
+The [B200 automatic reuse tests](baselines/b200-promotion-877.md)
+compare static, uniformly deformed, periodically moving and independently
+moving structures after an initial repeat. Check the output on a newly
+built full graph near cutoff crossings.
+
 When comparing with Symmetrix, separate default `compute`, explicit skin
 reuse and resident graphs. See [paired moving and crystal cases](baselines/b200-paths-877.md).
 

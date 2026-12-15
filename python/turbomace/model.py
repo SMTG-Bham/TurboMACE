@@ -2230,8 +2230,9 @@ class TurboMACE:
         host-built neighbour lists at every size and typed native OOM recovery. Models with a joint embedding read
         ``total_charge`` and ``total_spin`` (or ``charge``, ``spin``) from ``atoms.info``.
         On SM100 a single regular periodic ASE repeat can be evaluated on
-        its basis after checking every coordinate and atomic number. This
-        can change the last bits. Set ``TM_CRYSTAL_AUTO=0`` to disable it.
+        its basis after checking every coordinate and atomic number. The
+        prepared basis can be reused after the same checks on each call.
+        This can change the last bits. Set ``TM_CRYSTAL_AUTO=0`` to disable it.
         Optional ``node_energy`` is a flat array in input atom order, including
         for batches, whose per-system sums equal the total energies.
 

@@ -140,6 +140,12 @@ reads all positions and verifies every copy on each call. It can reuse
 the small neighbour list when the deformation stays within its bounds. Rattled sites or independently rounded coordinates
 may require the ordinary full evaluation.
 
+## Does the prepared basis cache energy or forces?
+
+No. Every call verifies the incoming geometry and species and evaluates
+the model again. The prepared data describe the periodic basis, its
+reference geometry and its neighbour list.
+
 ## Can I combine automatic cell recognition with resident graph grouping?
 
 Yes. They use different entry points and can run successively on the

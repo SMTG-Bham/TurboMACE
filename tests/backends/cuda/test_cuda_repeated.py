@@ -572,3 +572,62 @@ def test_local_update_prunes_only_unreachable_edges():
     np.testing.assert_array_equal(ix, [0, 1, 2, 4])
     np.testing.assert_array_equal(np.flatnonzero(sites), ix)
     np.testing.assert_array_equal(rows, [True, True, False, True, False] * 2)
+
+
+def test_auto_promotes_verified_basis_only(model, monkeypatch):
+    from turbomace import _crystal
+
+    monkeypatch.setattr(type(model), "_sm100_repeated", lambda self: True)
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    monkeypatch.delenv("TM_CRYSTAL_AUTO", raising=False)
+    unit = bulk("Si", "diamond", a=5.55, cubic=True)
+    atoms = unit * 8
+    first = model.compute(atoms, node_energy=True)
+    plan = model._crystal_plan
+    assert plan is not None
+    saved = first["forces"].copy()
+    frame = atoms.copy()
+    frame.set_cell(.99 * atoms.cell.array, scale_atoms=True)
+    # The (3,3,1)/4 shell enters the cutoff. Eligibility alone cannot
+    # certify its distance, so this frame must run the exact edge guard.
+    assert not plan.match(frame, model.r_max)[1]
+    updates = unit.copy()
+    updates.positions[3, 1] += .01
+
+    def unexpected(*args):
+        pytest.fail("promoted input repeated the full classification")
+
+    with monkeypatch.context() as checked:
+        checked.setattr(_crystal, "_motif", unexpected)
+        for current in (atoms, frame, updates * 8, atoms):
+            got = model.compute(current, node_energy=True)
+            g, *_ = build_graph([current], model.r_max, model.species_of)
+            full = model.compute_graph(model.device_graph(g, repeated=False), node_energy=True)
+            assert abs(got["energy"] - full["energy"][0]) < len(current) * 1.e-10
+            for key in ("forces", "node_energy"):
+                np.testing.assert_allclose(got[key], full[key], atol=1.e-10, rtol=0)
+            np.testing.assert_allclose(got["stress"], full["dE_dstrain"][0] / current.get_volume(),
+                                       atol=1.e-10, rtol=0)
+    np.testing.assert_array_equal(first["forces"], saved)
+
+    for change in ("position", "species", "pbc", "cutoff"):
+        changed = atoms.copy()
+        if change == "position":
+            changed.positions[-1, 2] = np.nextafter(changed.positions[-1, 2], np.inf)
+        elif change == "species":
+            changed.numbers[-1] = 6
+        elif change == "pbc":
+            changed.pbc[1] = False
+        else:
+            changed.set_cell(np.eye(3) * (8 * 24 / np.sqrt(19)), scale_atoms=True)
+        assert _crystal.try_crystal(model, changed, True, True, False) is None
+
+    # A periodic composition change is eligible again, but the old plan
+    # and the graph carrying its species must not survive reclassification.
+    other = atoms.copy()
+    other.numbers[::8] = 6
+    got = model.compute(other)
+    assert model._crystal_plan is not plan
+    monkeypatch.setenv("TM_CRYSTAL_AUTO", "0")
+    full = model.compute(other)
+    np.testing.assert_allclose(got["forces"], full["forces"], atol=1.e-10, rtol=0)

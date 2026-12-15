@@ -124,6 +124,15 @@ below 1 Å and shells within 1e-9 Å² of the squared cutoff force ordinary
 evaluation. Tilings, reduction order and cancellation in the full
 supercell can still give slightly different results.
 
+A prepared periodic basis stores the smallest distance margin to the
+cutoff and the 1 Å short-contact limit. A bound on edge-length change
+comes from the build radius times the Frobenius norm of the deformation
+relative to identity, plus twice the largest internal displacement.
+When that bound plus 1e-9 Å lies below both margins, the edge checks
+are already satisfied. Otherwise the model checks the current basis
+edges directly or rebuilds if the padded list could omit a neighbour.
+The bounds always refer to the build geometry.
+
 [Fixed background updates](guide/compute.md#fixed-background-updates)
 extend the search radius by twice the maximum displacement plus a rounding
 margin. In a local input region, an edge needs one displacement

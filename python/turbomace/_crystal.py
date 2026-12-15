@@ -15,9 +15,12 @@ def _translations(r):
     return np.indices((r, r, r), dtype=np.float64).reshape(3, -1).T
 
 
-def _affine(x0, cell0, x, cell):
+def _affine(x0, cell0, x, cell, matrix=None):
     """Certify the full transformed array, including independently rounded input cells."""
-    if np.array_equal(x0 @ np.linalg.solve(cell0, cell), x):
+    if matrix is None:
+        matrix = np.linalg.solve(cell0, cell)
+    # Reject a rounded inverse cheaply before multiplying the full array.
+    if np.array_equal(x0[:64] @ matrix, x[:64]) and np.array_equal(x0 @ matrix, x):
         return True
     if np.count_nonzero(cell0) != 3 or not cell0.diagonal().all():
         return False
@@ -36,7 +39,10 @@ def _affine(x0, cell0, x, cell):
     chosen = choices[matches.argmax(axis=0), :, np.arange(3)].T.copy()
     # Several candidates can round to the same value on the probe.
     # Resolve ambiguity independently for each output coordinate.
-    wrong = (x0 @ chosen != x).any(axis=0)
+    predicted = x0 @ chosen
+    if np.array_equal(predicted, x):
+        return True
+    wrong = (predicted != x).any(axis=0)
     for col in np.flatnonzero(wrong):
         for index in np.flatnonzero(matches[:, col])[1:]:
             chosen[:, col] = choices[index, :, col]
@@ -140,6 +146,14 @@ def _expand(out, r, forces, virial, node_energy):
         out["node_energy"] = np.tile(out["node_energy"], copies)
 
 
+def _evaluate_basis(model, device, r, positions, shifts, forces, virial, node_energy):
+    device.positions = positions
+    device.shifts = shifts
+    out = model.compute_graph(device, forces=forces, virial=virial, node_energy=node_energy)
+    _expand(out, r, forces, virial, node_energy)
+    return out
+
+
 def prepare_basis_strain(model, atoms, cutoff):
     """Build a single verified periodic basis for a bounded deformation scan."""
     if not _supported(model, atoms):
@@ -164,36 +178,99 @@ def prepare_basis_strain(model, atoms, cutoff):
     device = model.device_graph(g, repeated=False)
 
     def transform(matrix, forces, virial, node_energy):
-        device.positions = x @ matrix
-        device.shifts = shifts @ matrix
-        out = model.compute_graph(device, forces=forces, virial=virial, node_energy=node_energy)
-        _expand(out, r, forces, virial, node_energy)
-        return out
+        return _evaluate_basis(model, device, r, x @ matrix, shifts @ matrix, forces, virial, node_energy)
 
     return transform
+
+
+class _PreparedCell:
+    """Verified reference and one padded periodic graph, never cached predictions."""
+
+    def __init__(self, atoms, reference, basis, lengths, cutoff):
+        self.reference = reference
+        self.basis = basis
+        self.numbers = atoms.numbers.copy()
+        # A bound on the length change can certify both geometry guards.
+        self.gap = min(lengths.min() - 1., np.abs(lengths - cutoff).min())
+        r, _, _, cell = reference
+        self.min_axis = np.linalg.svd(cell / r, compute_uv=False)[-1]
+        self.offsets = (_translations(r) @ (cell / r))[:, None, :]
+
+    def match(self, atoms, cutoff):
+        r, b, x0, cell0 = self.reference
+        x, cell, z = atoms.positions, atoms.cell.array, atoms.numbers
+        if (x.shape != x0.shape or x.dtype != np.float64 or cell.dtype != np.float64
+                or z.dtype.kind not in "iu" or not atoms.pbc.all()
+                or abs(x[b, 2] - x[0, 2] - cell[2, 2] / r) > 1.e-12
+                or not np.array_equal(z, self.numbers)):
+            return None
+        _, base, _, radius, topology = self.basis
+        if np.array_equal(cell, cell0):
+            if np.array_equal(x, x0):
+                return topology, True
+            # Internal relaxations can move every copy of a site together.
+            if (not np.all(np.abs(x[:b]) < 32.)
+                    or not np.array_equal(x.reshape(-1, b, 3), x[:b] + self.offsets)):
+                return None
+            motion = 2 * np.linalg.norm(x[:b] - base, axis=1).max()
+        else:
+            unit = cell / r
+            if (not np.all(np.abs(x[:b]) < 32.) or not np.max(np.abs(cell)) <= 128.
+                    or not np.array_equal(unit * r, cell)):
+                return None
+            f = np.linalg.solve(cell0, cell)
+            contraction = np.linalg.norm(f - np.eye(3))
+            if self.min_axis * (1. - contraction) < 2.5 or not _affine(x0, cell0, x, cell, f):
+                return None
+            # Always measure from the build geometry. Use the actual input
+            # basis, including any rounding in the recovered linear map.
+            shift = np.linalg.norm(x[:b] - base @ f, axis=1).max()
+            motion = radius * contraction + 2 * shift
+        if radius - motion <= cutoff + 1.e-9:
+            return None
+        return topology, motion + 1.e-9 < self.gap
 
 
 def try_crystal(model, atoms, forces, stress, node_energy):
     """Use the verified basis with current image shifts and site positions."""
     if not _supported(model, atoms):
         return None
-    matched = _motif(atoms, getattr(model, "_crystal_reference", None))
-    if matched is None:
-        return None
-    r, b, reference = matched
-    unit = atoms.cell.array / r
-    x = atoms.positions[:b]
-    g, images, receiver, sender = _basis_graph(model, atoms.numbers[:b], x, unit)
+    reference = getattr(model, "_crystal_reference", None)
+    plan = getattr(model, "_crystal_plan", None)
+    prepared = None
+    if plan is not None and plan.reference is reference and plan.basis is model._crystal_basis:
+        prepared = plan.match(atoms, model.r_max)
+    if prepared is None:
+        matched = _motif(atoms, reference)
+        if matched is None:
+            return None
+        r, b, reference = matched
+        topology = _basis_graph(model, atoms.numbers[:b], atoms.positions[:b], atoms.cell.array / r)
+        certified = False
+    else:
+        r, b = reference[:2]
+        topology, certified = prepared
+
+    g, images, receiver, sender = topology
     if not 16 * b <= len(g.sender) <= 160 * b:
         return None
-    g.positions = x.copy()
-    g.shifts = images @ unit
-    # Reject short contacts and shells straddling the physical cutoff.
-    vec = x[receiver] - x[sender] + g.shifts
-    d2 = np.einsum("ij,ij->i", vec, vec)
-    if d2.min() < 1. or np.min(np.abs(d2 - model.r_max**2)) < 1.e-9:
-        return None
-    out = model.compute_graph(g, forces=forces, virial=stress, node_energy=node_energy)
+    x = atoms.positions[:b].copy()
+    unit = atoms.cell.array / r
+    shifts = images @ unit
+    if not certified:
+        vec = x[receiver] - x[sender] + shifts
+        d2 = np.einsum("ij,ij->i", vec, vec)
+        if d2.min() < 1. or np.min(np.abs(d2 - model.r_max**2)) < 1.e-9:
+            return None
+    if prepared is None:
+        # The safety margin and original topology must share the same
+        # reference. Never promote a frame using another frame's padding.
+        _, base, build_cell, _, _ = model._crystal_basis
+        plan = None
+        if (np.array_equal(base, x) and np.array_equal(build_cell, unit)
+                and np.array_equal(unit, reference[3] / r) and np.array_equal(x, reference[2][:b])):
+            plan = _PreparedCell(atoms, reference, model._crystal_basis, np.sqrt(d2), model.r_max)
+    out = _evaluate_basis(model, g, r, x, shifts, forces, stress, node_energy)
     model._crystal_reference = reference
-    _expand(out, r, forces, stress, node_energy)
+    model._crystal_plan = plan
     return model._finish(out, [atoms.cell.array], [atoms.pbc], forces, stress, node_energy, True)

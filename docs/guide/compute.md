@@ -316,6 +316,14 @@ basis coordinates and build each supercell from the updated basis.
 Use [the explicit scan](#homogeneous-strain) for a known series of
 deformations. It avoids verifying all positions at each step.
 
+After a successful check, the model keeps one prepared basis when the
+reference frame matches the neighbour-list build. Subsequent calls check
+every atomic number and coordinate against the reference, a common
+deformation or repeated basis positions. The model computes new outputs
+each time. A failed check returns to ordinary classification and then
+full evaluation if no repeat can be established. For a known strain
+scan, passing the matrix directly still avoids the supercell check.
+
 The automatic check and resident graph grouping can share a model.
 A successful check already reduces the cell, so it runs the basis with
 grouping disabled. Changing the resident grouping policy does not disable

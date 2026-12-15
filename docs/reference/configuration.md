@@ -62,7 +62,7 @@ verified periodic basis. Other cases use resident graph classification.
 The returned callable takes a real host matrix of shape (3, 3) and
 accepts `forces=True`, `virial=True` and `node_energy=False` as keyword options.
 
-`TM_CRYSTAL_AUTO=0` disables automatic cell recognition in
+`TM_CRYSTAL_AUTO=0` disables automatic cell recognition and reuse of its prepared basis in
 `compute(atoms)`. The default on SM100 checks one fully periodic ASE
 object with 4,096–131,072 atoms and 1–32 atoms per repeated basis, using
 the supported 6 Å MP-0 and MPA-0 programs. The repetition count must be

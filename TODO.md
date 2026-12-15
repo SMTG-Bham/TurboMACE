@@ -1,5 +1,8 @@
 ## Repeated crystal environments
 
+- Measure verification overhead on longer sequences of combined internal
+  and homogeneous motion, including transitions between motifs (#877).
+
 - Measure repeated-cell recognition for other supercell layouts before
   extending the equal-repeat check. Keep independent motion as a negative
   control and verify identical site updates across all copies (#877).

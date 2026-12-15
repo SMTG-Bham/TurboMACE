@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reuse a verified periodic basis across ordinary SM100 `compute(atoms)`
+  calls. Recheck the full input before each evaluation (#877).
+
 - Prepare strain scans directly on verified SM100 periodic bases and
   tighten the reach of fixed-background edges using the displacement
   bound of each endpoint (#877).
