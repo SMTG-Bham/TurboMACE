@@ -510,6 +510,11 @@
   driver makes (pairs, mapped paths, energies, decisions and counters) (#736).
 - The CUDA kernel-switch checks toggle each per-load switch inside one child process instead of starting one
   per setting (107 -> 92 children, 337 s -> 312 s; still bitwise identical under `TM_DETERMINISTIC=1`) (#743).
+- Five MD and PIMD statistical tests run shorter samples (#741): the double-well exchange ladder (17 s -> 9 s),
+  the isotropic rigid-dimer gases from the mean volume (crescale 18 s -> 6 s, mtk_iso 24 s -> 8 s), the Eco trap
+  on more walkers for fewer steps (32 s -> 18 s), and the PIMD NPT ideal gas and restrained pair from the Gamma law
+  with errors from the spread over walkers (40 s and 43 s -> 12 s each). Each holds on its original seed and at
+  least five others; the margins are in the docstrings.
 
 ## 0.1.1 (2026-12-12)
 

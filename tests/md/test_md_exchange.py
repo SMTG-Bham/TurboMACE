@@ -324,10 +324,12 @@ def _double_well_exact(model, T):
 def test_double_well_populations_and_energies_are_exact():
     """One hydrogen in an asymmetric double well per replica (barrier 0.066-0.094 eV, 150-860 K, every replica
     started in the upper well): with exchanges every temperature gets the exact well populations and <U_x>; without
-    them the coldest replicas stay in the well they started in."""
+    them the coldest replicas stay in the well they started in. 32 groups of 12000 steps (#741: half the time of 16
+    groups of 24000): over seeds 1-8 the largest |z| is 2.4 for the populations and 1.7 for <U_x>, at most 53% of
+    the 4.5-standard-error gate."""
     model = DoubleWell(h=0.08, b=0.7, c=0.02, kt=1.0)
     ladder = np.array([150.0, 270.0, 480.0, 860.0])
-    G, steps, discard, every = 16, 24000, 2000, 10
+    G, steps, discard, every = 32, 12000, 2000, 10
     start = np.array([[model.b, 0.0, 0.0]])
     structures = [sites(1, "H", start) for _ in range(4 * G)]
     groups = [list(range(4 * g, 4 * g + 4)) for g in range(G)]

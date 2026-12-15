@@ -243,10 +243,13 @@ def test_spring_energy_is_the_circulant_spring_matrix():
 def test_harmonic_trap_matches_exact_eco_values():
     """Bead variance, potential, both kinetic estimators, total energy, centroid variance and radius of gyration of
     trapped hydrogens at two temperatures (one Eco table each) match their exact finite-P Eco values (P = 16), which
-    are closer to the quantum limit than Trotter's at the same P."""
-    m, P, n, W = 1.008, 16, 8, 8
+    are closer to the quantum limit than Trotter's at the same P. 16 walkers of 4000 steps per temperature (#741; 8 of
+    12000 before, 44% longer): over seeds 1-5 and 11 the largest error uses 52% of its tolerance (the primitive
+    kinetic energy and the centroid variance), against 38% before; 24 walkers of 4000 steps were only 20% faster than
+    8 of 12000, 8 of 6000 used 62%."""
+    m, P, n, W = 1.008, 16, 8, 16
     temps = [300.0] * W + [200.0] * W
-    steps, discard = 12000, 1000
+    steps, discard = 4000, 1000
     res = pimd(hydrogens(2 * W, n), HarmonicTrap(K_TRAP), beads=P, temperature=temps, timestep=0.5, steps=steps,
                thermostat=PILE(tau=20.0), seed=11, init="free", log_interval=5, trajectory_interval=20,
                path_integral="eco", omega_max=W_MAX)
