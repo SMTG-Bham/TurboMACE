@@ -139,6 +139,10 @@ combine the radial and harmonic reductions. Time the [independent grid
 experiment](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-independent-2026-12-15.md)
 separately because it also changes the model export and table preparation.
 
+For [B200 fp64 density scaling](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-reciprocal-2026-12-15.md),
+include calls below and above 4,096 atoms and check complete and partial
+species groups. Compare both matrix kernel time and the whole call.
+
 The [B200 comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-native-2026-12-15.md) times native calls on moving coordinates. It separates the cost of switching from MP-0 to MPA-0 from the time each engine takes on the same model.
 
 On B200, the [same fp32 study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-small-fp32-2026-12-15.md)

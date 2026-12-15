@@ -1,5 +1,8 @@
 ## MPA-0 convolution
 
+- Check the [B200 fp64 density scaling](bench/baselines/b200-reciprocal-2026-12-15.md)
+  on an idle GPU before expanding the choice of matrix shapes (#807).
+
 - Repeat the [single-element basis and split-grid study](bench/baselines/b200-independent-2026-12-15.md)
   on idle hardware. Check changed element sets and small systems before
   considering an automatic split of the standard MPA-0 export (#807).

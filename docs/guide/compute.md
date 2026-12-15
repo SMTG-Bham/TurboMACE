@@ -152,6 +152,11 @@ per atom when all 128 channels fit exactly. Each thread handles one channel,
 so this mapping works for any atom count in fp32, mixed and fp64. It
 requires the fused density tree kernel. Fused readout uses its own mapping.
 
+For B200 fp64 views of 4,096 atoms or more, the linear layer can compute
+one density reciprocal per output row within a warp. This applies to
+complete 64-row segments with 128 output channels and either a 64-channel
+input or multiple 128-channel inputs. Other shapes use the existing path.
+
 On B200, the shared density and repulsion pass can use two warps per receiver
 on small MPA-0 graphs. With 32–64 edges per atom on average, the two-warp
 schedule applies from 64 to 2,048 atoms in fp32, 64 to 1,024 in mixed precision

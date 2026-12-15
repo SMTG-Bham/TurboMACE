@@ -146,6 +146,9 @@ Rounding differences can remain.
 The B200 density kernel uses the set of elements prepared by the model.
 Once that set grows, a one-element input can still take the general path.
 Declare the same `elements` in both runs when comparing timing.
+For large B200 fp64 calls, check the number of atoms per element too.
+A partial 64-row segment can prevent the grouped linear kernel from
+sharing the density scale across output channels.
 
 ## My calculation runs out of GPU memory
 

@@ -1045,7 +1045,8 @@ static bool dmma_full(const lsm::Args& a) {
   }
   return true;
 }
-template <int BN, int SC, bool Full = false, int K = 0, int N = 0, bool Multi = false>
+template <int BN, int SC, bool Full = false, int K = 0, int N = 0, bool Multi = false,
+          bool ShareScale = false>
 __global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm::Args a) {
   if constexpr (sizeof(fp) == 8) {
     using namespace lsm;
@@ -1149,12 +1150,20 @@ __global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm
       }
     }
     asm volatile("cp.async.wait_group 0;");
+    // Each warp writes 32 rows. Four lanes share each output row and
+    // visit four groups of eight rows. On complete SM100 tiles compute
+    // one reciprocal per lane, then broadcast it to each group of four.
+    // A partial tile could skip lanes before the shuffle.
+    static_assert(!ShareScale || (SC == 1 && Full && N == 128 && (K == 64 || (K == 128 && Multi))));
+    double reciprocal = 1.0;
+    if constexpr (ShareScale) reciprocal = double(1) / (a.sa * S.rs[(r0 + wm * 32 + lane) / S.rd] + a.sb);
 #pragma unroll
     for (int mi = 0; mi < 4; ++mi) {
       const int row = r0 + wm * 32 + mi * 8 + g;
       if (!Full && row >= S.rows) continue;
       double inv = 1.0;
-      if constexpr (SC == 1) inv = double(1) / (a.sa * S.rs[row / S.rd] + a.sb);  // a folded node_div: its arithmetic
+      if constexpr (ShareScale) inv = __shfl_sync(0xffffffffu, reciprocal, mi * 8 + g);
+      else if constexpr (SC == 1) inv = double(1) / (a.sa * S.rs[row / S.rd] + a.sb);  // a folded node_div: its arithmetic
 #pragma unroll
       for (int nj = 0; nj < 4; ++nj) {
         const int col = c0 + wn * 32 + nj * 8 + 2 * t;
@@ -1203,7 +1212,7 @@ static auto dmma_special(int k, int n, int sc, bool single) -> decltype(&k_lin_d
 
 // Select one kernel for the entire launch. Every segment and every term
 // must match the same leading dimensions, including the final species.
-static auto dmma_kernel(const lsm::Args& a, int sc, bool sm100, int& smem) {
+static auto dmma_kernel(const lsm::Args& a, int sc, bool sm100, int64_t nodes, int& smem) {
   const bool full = sm100 && dmma_full(a);
   auto general = full ? (sc == 2 ? k_lin_dmma<64, 2, true> : sc ? k_lin_dmma<64, 1, true> : k_lin_dmma<64, 0, true>)
                       : (sc == 2 ? k_lin_dmma<64, 2> : sc ? k_lin_dmma<64, 1> : k_lin_dmma<64, 0>);
@@ -1221,6 +1230,12 @@ static auto dmma_kernel(const lsm::Args& a, int sc, bool sm100, int& smem) {
   auto specialized = full ? dmma_special<true>(k, n, sc, single) : dmma_special<false>(k, n, sc, single);
   if (!specialized) return general;
   smem = lsm::d_smem<64, true>(true);
+  // Sharing the reciprocal costs extra shuffles on short calls. Keep
+  // the existing small-graph and partial-species kernels.
+  if (full && sc == 1 && nodes >= 4096 && n == 128) {
+    if (single && k == 64) return k_lin_dmma<64, 1, true, 64, 128, false, true>;
+    if (!single && k == 128) return k_lin_dmma<64, 1, true, 128, 128, true, true>;
+  }
   return specialized;
 }
 // K and N both nonzero specialise the channel dimensions with [K,N] weights.
@@ -1834,7 +1849,7 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
         a.sb = sc->b;
       }
       int smem;
-      auto kf = dmma_kernel(a, sc ? sc->mode : 0, E.sm100, smem);
+      auto kf = dmma_kernel(a, sc ? sc->mode : 0, E.sm100, E.gv.N, smem);
       CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));
       kf<<<unsigned(ncta), 128, size_t(smem), E.stream>>>(a);
     } else if (rex) {
@@ -2474,7 +2489,7 @@ struct CLinear : COp {
         if constexpr (sizeof(fp) == 8) {
           int smem = lsm::d_smem<128>();
           auto kf = bbn == 128 ? (sc == 2 ? k_lin_dmma<128, 2> : sc ? k_lin_dmma<128, 1> : k_lin_dmma<128, 0>)
-                               : dmma_kernel(A, sc, linear_sm100, smem);
+                               : dmma_kernel(A, sc, linear_sm100, E.gv.N, smem);
           CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));  // (above 48 KB)
           kf<<<unsigned(ncta), unsigned(2 * bbn), size_t(smem), E.stream>>>(A);
         } else {

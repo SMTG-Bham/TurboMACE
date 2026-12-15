@@ -264,6 +264,9 @@ Check for `independent convolution grid on SM100` with `TM_DEBUG=1`
 on an eligible graph. Use the default reduction mode to exercise the
 two-warp path on Si 512. Time the original file separately with
 `TM_GRID_STEPS` unset. Include the paired [basis and grid measurements](baselines/b200-independent-2026-12-15.md).
+For the [fp64 reciprocal comparison](baselines/b200-reciprocal-2026-12-15.md),
+keep the model and grid mode fixed between builds. Use both process orders
+and include a cell below the 4,096-atom threshold.
 
 For the [B200 density and repulsion comparison](baselines/b200-density-pair-2026-12-15.md),
 run `tests/backends/cuda/test_cuda_density_fusions.py` with the original
