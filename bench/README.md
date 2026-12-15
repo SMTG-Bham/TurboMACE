@@ -40,6 +40,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
+| [`quartic-mts`](baselines/b200-quartic-mts-780.md) | `quartic_mts.py` | `--experimental --model PATH --seed N` |
 | studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
