@@ -13,7 +13,7 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import HarmonicTrap, NaNLater, OOMOnce, state_from
+from support.pimd_helpers import Crash, HarmonicTrap, NaNLater, OOMOnce, crash_after, state_from
 from turbomace import units
 from turbomace.pimd import PILE, DistanceRestraint, PlumedBias, pimd, read_colvar
 from turbomace.pimd.plumed import parse_input, plumed_kernel, validate_input
@@ -420,3 +420,89 @@ def test_force_retry_completes_before_plumed(tmp_path):
         col = read_colvar(run_dir / f"window_{w:03d}" / "COLVAR")
         np.testing.assert_allclose(col["time"], 0.5 * np.arange(31), atol=1e-6)  # one update per step
         np.testing.assert_array_equal(col, read_colvar(ref_dir / f"window_{w:03d}" / "COLVAR"))
+
+
+def _print_input(d, strides, restraint=False):
+    """A PLUMED input in ``d`` printing the distance every ``stride`` steps to one COLVAR per stride."""
+    d.mkdir(parents=True, exist_ok=True)
+    lines = ["UNITS LENGTH=A ENERGY=eV TIME=fs", "d: DISTANCE ATOMS=1,2 NOPBC"]
+    if restraint:
+        lines.append("r: RESTRAINT ARG=d AT=0.9 KAPPA=1.0")
+    lines += [f"PRINT ARG=d STRIDE={k} FILE={d}/COLVAR{k}" for k in strides]
+    (d / "plumed.dat").write_text("\n".join(lines) + "\n")
+    return d / "plumed.dat"
+
+
+@needs_plumed
+@pytest.mark.parametrize("strides, restraint, legs, interval", [
+    ((2,), False, (5, 9, 12), 0),  # only PRINT, every checkpoint (the final ones) off its stride
+    ((2, 3), False, (5, 12), 0),  # mixed strides, neither on the checkpoint step
+    ((2,), False, (12,), 3),  # intermediate checkpoints every 3 steps, crashed in step 5 (restart from 3)
+    ((1,), True, (5, 12), 0),  # aligned control (a restraint runs every step)
+])
+def test_plumed_rows_survive_off_stride_checkpoints(tmp_path, strides, restraint, legs, interval):
+    """Rows a PRINT buffered before a checkpoint step on which no PLUMED action runs are flushed before the
+    checkpoint records the file sizes (#848): restarted and extended runs give every row of an uninterrupted run."""
+    atoms = Atoms("H2", positions=[[0, 0, 0], [0.9, 0, 0]])
+    kw = dict(beads=2, timestep=0.5, seed=4, init="free")
+    ref = _print_input(tmp_path / "ref", strides, restraint)
+    pimd(atoms, HarmonicTrap(0.2), steps=legs[-1], bias=PlumedBias(ref), **kw)
+    run = _print_input(tmp_path / "run", strides, restraint)
+    ck = dict(checkpoint_dir=tmp_path / "ck", checkpoint_interval=interval)
+    if interval:
+        with pytest.raises(Crash):
+            pimd(atoms, crash_after(HarmonicTrap(0.2), 5), steps=legs[-1], bias=PlumedBias(run), **kw, **ck)
+    for n in legs:
+        pimd(atoms, HarmonicTrap(0.2), steps=n, bias=PlumedBias(run), **kw, **ck)
+    for k in strides:
+        got, want = read_colvar(tmp_path / "run" / f"COLVAR{k}"), read_colvar(tmp_path / "ref" / f"COLVAR{k}")
+        np.testing.assert_allclose(got["time"], 0.5 * np.arange(0, legs[-1] + 1, k), atol=1e-9)
+        np.testing.assert_allclose(got["d"], want["d"], rtol=0, atol=1e-12)
+
+
+@needs_plumed
+def test_fresh_start_moves_the_continuation_record_with_its_colvar(tmp_path):
+    """A fresh run (no checkpoint) writing the COLVAR of an earlier restarted run starts without that run's
+    continuation record, which follows the old file to PLUMED's backup (#848): both files read correctly."""
+    atoms = Atoms("H2", positions=[[0, 0, 0], [0.9, 0, 0]])
+    kw = dict(beads=2, timestep=0.5, seed=4, init="free")
+    dat = _print_input(tmp_path / "w", (1,), restraint=True)
+    col = tmp_path / "w" / "COLVAR1"
+    for n in (3, 6):
+        pimd(atoms, HarmonicTrap(0.2), steps=n, bias=PlumedBias(dat), checkpoint_dir=tmp_path / "ck", **kw)
+    assert Path(str(col) + ".continuation.json").exists() and len(read_colvar(col, exclude_bootstrap=False)) == 8
+    pimd(atoms, HarmonicTrap(0.2), steps=10, bias=PlumedBias(dat), **kw)
+    assert not Path(str(col) + ".continuation.json").exists()
+    assert len(read_colvar(col)) == len(read_colvar(col, exclude_bootstrap=False)) == 11
+    old = tmp_path / "w" / "bck.0.COLVAR1"
+    np.testing.assert_allclose(read_colvar(old)["time"], 0.5 * np.arange(7), atol=1e-9)
+
+
+@needs_plumed
+def test_plumed_rejects_files_written_twice_under_other_names(tmp_path):
+    """Written files (outputs, logs, continuation records) are compared by resolved path, within a walker and
+    across walkers, and no written file may be an input (#848)."""
+    head = "UNITS LENGTH=A ENERGY=eV TIME=fs\nd: DISTANCE ATOMS=1,2 NOPBC\n"
+
+    def inputs(case, *bodies):
+        out = []
+        for w, body in enumerate(bodies):
+            d = tmp_path / f"case{case}_w{w}"
+            d.mkdir()
+            (d / "plumed.dat").write_text(head + body.format(d=d, root=tmp_path) + "\n")
+            out.append(d / "plumed.dat")
+        return out
+
+    (tmp_path / "sub").mkdir()
+    cases = [
+        (("PRINT ARG=d FILE={root}/COLVAR", "PRINT ARG=d FILE={root}/sub/../COLVAR"), "both write"),
+        (("PRINT ARG=d FILE={d}/plumed.dat",), "input"),
+        (("PRINT ARG=d FILE={d}/C\nPRINT ARG=d STRIDE=2 FILE={d}/./C",), "twice"),
+        (("PRINT ARG=d FILE={d}/C\nPRINT ARG=d FILE={d}/C.continuation.json",), "twice"),
+        (("PRINT ARG=d FILE={d}/plumed.log",), "twice"),
+        (("PRINT ARG=d FILE={d}/C", "PRINT ARG=d FILE={root}/case5_w0/plumed.log"), "both write"),
+    ]
+    for case, (bodies, match) in enumerate(cases):
+        paths = inputs(case, *bodies)
+        with pytest.raises(ValueError, match=match):
+            pimd([pair() for _ in paths], HarmonicTrap(0.1), beads=2, steps=1, bias=PlumedBias(paths))
