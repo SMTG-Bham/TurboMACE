@@ -1,5 +1,10 @@
 # Reproducible benchmarks
 
+See [the B200 trajectory study](baselines/b200-trajectory-880.md) for
+physical MD replay, independent structures, the moving and first-call
+matrices, and mace-torch validation. Report mean time including rebuilds
+on physical trajectories and retain setup costs for static defects.
+
 See [first calls and independent inputs](baselines/b200-startup-882.md)
 for SM100 measurements. Benchmark a new size before timing repeated
 frames and keep the same requested properties on both evaluators.

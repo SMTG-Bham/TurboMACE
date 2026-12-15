@@ -33,7 +33,7 @@ full signatures.
 | `node_energy=True` | Return per-atom energies in input order. |
 | `atom_virial=True` | Return per-atom strain derivatives in eV, shape `(N, 3, 3)`, on CPU, CUDA or Metal. Unavailable on polar or MACELES models, with dispersion, or with reusable `out=` buffers. |
 | `max_atoms` | Target atom count for CUDA GPU-neighbour batches and HIP host-input batches. Smaller CUDA host-neighbour calls do not use it. The automatic target depends on memory. A single larger structure runs alone. |
-| `skin` | Single-structure CPU and CUDA `compute` accepts a positive neighbour-list skin in Å. The default (`None`) enables [automatic reuse](../guide/compute.md#automatic-neighbour-list-reuse) on eligible SM100 force calls. Zero disables list reuse. Cell recognition is independent. |
+| `skin` | Single-structure CPU and CUDA `compute` accepts a positive neighbour-list skin in Å. The default (`None`) enables [automatic reuse](../guide/compute.md#automatic-neighbour-list-reuse) on eligible SM100 force calls. For eligible 128–1,024 atom fixed cells automatic padding can grow to 1 Å. Zero disables list reuse and the static defect classifier. Complete basis recognition is independent. |
 | `response=True` | Request field-response properties for polar and MACEField models. This requires six additional field evaluations. |
 | `features` | Pass model-specific graph features explicitly. `compute` reads features from the structures. |
 | `check_geometry=True` | Synchronise the CUDA or resident HIP tensor call to check geometry. The default trusts the supplied geometry. |
@@ -57,16 +57,19 @@ engine uses the full graph.
 `model.prepare_crystal_strain(atoms, max_strain=0.02)` opts into
 [homogeneous strain](../guide/compute.md#homogeneous-strain) on CUDA.
 The bound is in [0, 0.1] and limits the spectral norm of `F - I`.
-On SM100, eligible equal-axis repeats of 4,096–131,072 atoms use a
+On SM100, eligible periodic repeats of 4,096–131,072 atoms use a
 verified periodic basis. Other cases use resident graph classification.
 The returned callable takes a real host matrix of shape (3, 3) and
 accepts `forces=True`, `virial=True` and `node_energy=False` as keyword options.
 
-`TM_CRYSTAL_AUTO=0` disables automatic cell recognition and reuse of its prepared basis in
-`compute(atoms)`. The default on SM100 checks one fully periodic ASE
-object with 4,096–131,072 atoms and 1–32 atoms per repeated basis, using
-the supported 6 Å MP-0 and MPA-0 programs. The repetition count must be
-equal on all three axes. Batches, explicit atom budgets, positive skin,
+`TM_CRYSTAL_AUTO=0` disables automatic basis recognition and static
+defect grouping in `compute(atoms)`. The default on SM100 checks one
+ASE object with 4,096–131,072 atoms using supported 6 Å MP-0 and MPA-0
+programs. Equal repeats can use a basis of 1–32 sites. Additional layouts
+permit 32 or more copies of up to 128 sites along periodic axes, with
+open axes retained in the basis. A stationary lattice of at least 24,576
+atoms can also qualify for local grouping with automatic list reuse.
+Batches, explicit atom budgets, positive skin,
 per-atom virials, deterministic mode, unsupported model options and
 failed geometry checks use the ordinary path. This setting is separate
 from `device_graph(repeated=...)` and explicit strain preparation.

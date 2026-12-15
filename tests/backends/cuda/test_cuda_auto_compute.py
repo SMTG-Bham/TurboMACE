@@ -229,3 +229,70 @@ def test_sm100_stable_bins(monkeypatch, n):
     pos[-1, 0] = float("nan")
     with pytest.raises(RuntimeError, match="nonfinite"):
         search()
+
+
+@pytest.mark.parametrize("repeat", [2, 4])
+def test_prepared_hit_rechecks_slots(model, monkeypatch, repeat):
+    import torch
+    from turbomace import _auto_skin
+
+    monkeypatch.delenv("TM_CG_LEAN", raising=False)
+    monkeypatch.setenv("TM_STATIC_IO", "1")
+    a = _atoms(repeat)
+    model.compute(a)
+    model.compute(a)  # topology and pinned slots
+    calls = []
+    original = _auto_skin._prepared
+
+    def trace(*args):
+        ret = original(*args)
+        calls.append(ret is not None)
+        return ret
+
+    monkeypatch.setattr(_auto_skin, "_prepared", trace)
+    a.positions[-1, 1] += .001
+    saved = model.compute(a)
+    expect = {k: np.array(v, copy=True) for k, v in saved.items()}
+    assert calls == [True]
+    with torch.cuda.stream(torch.cuda.Stream()):
+        a.positions[0, 0] -= .001
+        model.compute(a)
+    assert calls[-1]
+    # A new output layout cannot use the old slots, even for the same graph.
+    model.compute(a, stress=False)
+    assert not calls[-1]
+    model.compute(a, stress=False)
+    assert calls[-1]
+    model._io()._grow_in(model._io()._in_dev.numel() + 1)
+    model.compute(a, stress=False)
+    assert not calls[-1]
+    _compare(model, a, stress=False)
+    assert calls[-1]
+    model.compute(a)
+    assert not calls[-1]  # explicit zero replaced the engine graph
+    monkeypatch.setenv("TM_CG_LEAN", "0")
+    _compare(model, a)
+    assert not calls[-1]
+    for k, v in saved.items():
+        np.testing.assert_array_equal(v, expect[k])
+
+
+def test_automatic_width_responds_to_short_lived_lists(model):
+    a = _atoms(4)
+    x = a.positions.copy()
+    widths = set()
+    for i in range(48):
+        a.positions[:, 0] = x[:, 0] + .03 * i
+        model.compute(a)
+        if model._auto_nl is not None:
+            widths.add(model._auto_nl.skin)
+    assert widths == {.16, .32, .64, 1.}
+    # A jump on a site outside the sample must invalidate even a widened list.
+    wide = model._auto_nl
+    a.positions[-1, 1] += .65
+    _compare(model, a)
+    assert model._auto_nl is not wide
+    # A genuinely unrelated geometry should still revert to the tight path.
+    a.positions[:, 0] += 2.
+    _compare(model, a)
+    assert model._auto_nl is None

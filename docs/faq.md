@@ -6,6 +6,14 @@ A first evaluation at a new size can include allocation and kernel setup
 even when the model is loaded. Time imports, loading, a first call at
 the target size and repeated evaluations separately.
 
+## Will a defect be copied into every unit cell?
+
+Only a defect already present at the same site in every copy can pass
+the complete basis check. For a stationary crystal with a single vacancy,
+a second check can group atoms with equivalent neighbourhoods and retain
+distinct sites near the defect. Set `TM_CRYSTAL_AUTO=0` for a full-cell
+control and add `skin=0` for a fresh neighbour search.
+
 ## Does calling compute again reuse the previous forces?
 
 No. On eligible B200 calls TurboMACE can keep a neighbour list and verify

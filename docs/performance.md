@@ -327,6 +327,14 @@ controls measure the cost of declining the optimisation. Compare the
 same input interface on both sides. A resident graph already has a
 neighbour list and measures a different scope.
 
+### Trajectory replay
+
+The [B200 trajectory comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-trajectory-880.md)
+includes force calls on identical MD frames. Compare total wall time over
+the whole sequence so neighbour rebuilds count. For small perturbations
+where every list is reusable, report the median call separately.
+For static defects include the classification call in short-run timings.
+
 ### First calls and unrelated structures
 
 For [B200 first-call measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-startup-882.md)

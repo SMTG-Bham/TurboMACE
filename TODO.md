@@ -9,9 +9,10 @@
 - Measure verification overhead on longer sequences of combined internal
   and homogeneous motion, including transitions between motifs (#877).
 
-- Measure repeated-cell recognition for other supercell layouts before
-  extending the equal-repeat check. Keep independent motion as a negative
-  control and verify identical site updates across all copies (#877).
+- Measure break-even times for more vacancy densities and surface
+  orientations. Retain independent motion as a negative control (#877).
+- Reduce rebuild costs on thermal Si and compare larger trajectories with
+  the validated fixed-cell padding policy (#880).
 
 - Qualify direct periodic basis strain preparation on additional cell
   layouts and GPU models before broadening the SM100 check (#877).

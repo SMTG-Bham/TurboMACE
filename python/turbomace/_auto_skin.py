@@ -7,6 +7,8 @@ from . import _core
 from ._batching import _is_device_oom
 from ._repeated import _MP, _MPA
 from ._stress import stress_volume
+from ._env import env_get
+from .model import _raw_stream
 from .neighbors import SkinGraphBuilder, _same_flags
 
 try:
@@ -29,6 +31,15 @@ def _build_width(model, atoms, nl):
             return None
         old_cell = ref["cell"]
         old = ref["pos"][::step].copy()
+        # In small, fixed cells rebuilding is expensive relative to extra edges.
+        # Widen only after actual hits and only on related structures. The sample
+        # chooses the width of a *new* list. It cannot authorise reuse.
+        if (128 <= n <= 1024 and model._auto_hits and old_cell.tobytes() == cell.tobytes()
+                and _same_flags(atoms.numbers, ref["numbers"]) and _same_flags(atoms.pbc, ref["pbc"])
+                and _core._skin_small_motion(sample, old, min(2., 4 * nl.skin))):
+            if model._auto_hits < 12:
+                return min(1.0, 2 * nl.skin)
+            return nl.skin
     elif previous is not None and previous[0] == n:
         _, old_cell, old = previous
     else:
@@ -51,8 +62,6 @@ def _build_width(model, atoms, nl):
 def _fresh_small(model, atoms, stress):
     """Submit one native tight list and its cell through a single synchronous compute_io call."""
     from ._cuda_io import _round
-    from ._env import env_get
-    from .model import _raw_stream
     from .neighbors import _single_nl
 
     index = model._cuda_index()
@@ -101,6 +110,41 @@ def _fresh_small(model, atoms, stress):
     return model._finish(result, [cell], [atoms.pbc], True, stress, False, True)
 
 
+def _prepared(model, ref, pos, cell, stress, volume, index):
+    """Submit an already prepared graph and collect its host outputs synchronously."""
+    rec = model._skin_rec
+    td = model._topo_dev
+    io = model._cuda_io
+    ver, n = ref["version"], len(pos)
+    if (rec is None or td is None or td[0] != ver or model._prepared != (ver, n, ref.n_edges(), 1)
+            or rec["key"] != (n, stress) or rec["index"] != index
+            or rec["in_host"] is not io._in_host or rec["out_host"] is not io._out_host
+            or (env_get("TM_CG_LEAN") or "").strip() == "0"):
+        return None
+    # Input and output addresses can change if other calls resized a buffer.
+    # The tests above require the exact pinned records used by the preceding call.
+    np.copyto(rec["h_pos"], pos)
+    np.copyto(rec["h_cell"], cell)
+    static = (env_get("TM_STATIC_IO") or "").strip() != "0"
+    device = rec["d_out"]
+    if rec["outs"][0] == device and getattr(_core, "_packed_host_output", False):
+        device = 0  # The engine can write directly into the pinned output slots.
+    try:
+        model.engine.compute_io(n, model._prepared[2], 1, rec["d_pos"], td[1].data_ptr(), td[2].data_ptr(),
+                                0, 0, 0, ver, True, stress, *rec["outs"], _raw_stream(torch, index),
+                                rec["in_ptr"], rec["d_pos"], rec["in_bytes"], rec["out_ptr"], device,
+                                rec["out_bytes"], static, rec["d_cell"], True)
+    except RuntimeError:
+        model._skin_rec = None
+        raise
+    model._flush_notices()
+    hv = rec["h_out"]
+    out = {"energy": hv["e"][0], "forces": hv["f"].copy()}
+    if stress:
+        out["stress"] = hv["w"][0] / volume if volume else np.zeros((3, 3))
+    return out
+
+
 def _run(model, atoms, stress):
     nl = getattr(model, "_auto_nl", None)
     pos, cell, pbc = atoms.positions, atoms.cell.array, atoms.pbc
@@ -116,6 +160,10 @@ def _run(model, atoms, stress):
             volume = model._auto_volume if fixed else None
             index = model._cuda_index()
             if torch.cuda.current_device() == index:
+                if fixed and getattr(model, "_skin_rec", None) is not None:
+                    out = _prepared(model, ref, pos, cell, stress, volume, index)
+                    if out is not None:
+                        return out
                 return model._compute_skin_cuda(atoms, ref, cell, pbc, pos, stress, False, {}, volume)
             with torch.cuda.device(index):
                 return model._compute_skin_cuda(atoms, ref, cell, pbc, pos, stress, False, {}, volume)

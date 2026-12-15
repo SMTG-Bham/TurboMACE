@@ -116,6 +116,13 @@ on the GPU. SM100 fp32 linears and the mixed 20-channel readout can
 use different product accumulation orders. Compare within the precision
 tolerance, including forces and stress. The readout retains fp32 products.
 
+Automatic slab recognition keeps all layers along the open axis and
+checks every copy in the periodic plane. Cached plans include periodic
+flags. For isolated defects the local classifier must verify lattice
+coordinates, shifts and neighbourhoods before reducing the graph.
+A changed coordinate invalidates the static plan. No prior energy,
+force or stress is returned for a new geometry.
+
 Automatic neighbour-list reuse uses the same cutoff and displacement
 and strain checks as explicit list reuse. A position sample can inform the
 padding width. Only a check covering every position, the cell, periodicity

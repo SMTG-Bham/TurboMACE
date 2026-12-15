@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Reuse packed host buffers for validated CUDA list hits and adapt the
+  padding on short-lived small-system lists (#880).
+- Recognise unequal ASE repeats, slab motifs and repeating defects on
+  SM100. Group verified local environments in large static defective
+  lattices when the compact graph is sufficiently small (#877).
+
 - Reduce SM100 first-call latency for small CUDA transfers, medium and
   large neighbour lists, fp32 linears and mixed readouts (#882).
 
