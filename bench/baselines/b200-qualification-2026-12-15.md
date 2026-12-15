@@ -86,3 +86,40 @@ The data support keeping 2,048 rows. The cache mechanism remains unverified.
 ### Forward scheduling control on A100
 
 BlueBEAR job 64906558 enabled the paired fp32 forward kernel in a separate SM80 build with the same source baseline. On MP-0 and MPA-0 at Si 4,096, Si 32,768 and BaTiO₃ 20,480, the B200 choice of 2,048 rows raised mean call time by 4.73% relative to ordinary A100 dispatch. Even the unpermuted paired kernel cost 1.94% more. The two process orders were reversed, with 32 warm and 40 timed calls per case. Each of the four variants matched all 96 deterministic output arrays byte for byte, including the 4,095-site tail. The paired kernel used 130 registers with the permutation and 178 without it, with zero local bytes in both cases. Keep the existing architecture guard.
+
+## First-layer projection memory (#776)
+
+Baskerville job 1011928 used the B200 density build on CUDA 13.3 with the
+`tm-776` environment. The [projection driver](../../scripts/experiments/projection_776/run.py)
+ran each case in a fresh process, first with `TM_CONV_BASIS=0 TM_LIN_COMPOSE_DIV=0`
+and then with automatic settings. All cases used fp32 and included node energies,
+forces and strain derivatives on moving coordinates. The first call includes
+preparation and any kernel compilation. The first Si control started with a
+fresh kernel cache. Warm times are medians of 40 calls after 30 warm-ups.
+This was one pass on a shared node. Use it to assess storage and setup costs.
+
+NVML sampled whole-device use from before process launch through exit at a
+median interval of 0.41 ms. The idle reading was 739 MiB before each run.
+The peaks below include this baseline and can miss transient allocations.
+The two Si peaks were each sampled only three times. The oxide automatic
+peak appeared in 1,522 samples. Startup can set the peak in both arms.
+
+| Model and system | First call off / auto ms | Warm off / auto ms | Peak off / auto MiB | Basis fit ms | P MiB | Q pair MiB | G pair MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| MPA-0 Si 512 | 1418.2 / 587.2 | 0.467 / 0.400 | 2083 / 2083 | 70 | 2.00 | 0.25 | 0.25 |
+| MPA-0 Si 4,096 | 146.2 / 367.5 | 1.814 / 1.405 | 2109 / 2109 | 70 | 16.00 | 0.25 | 0.25 |
+| MPA-0 NaCl 1,000 | 156.9 / 434.5 | 0.651 / 0.543 | 2123 / 2123 | 113 | 7.81 | 0.50 | 1.00 |
+| MPA-0 BaTiO₃ 20,480 | 258.8 / 508.1 | 11.148 / 8.591 | 3337 / 3445 | 86 | 240.00 | 0.75 | 2.25 |
+| OMAT alloy 2,048 | 230.9 / 884.2 | 1.587 / 1.524 | 3133 / 3133 | 188 | 64.00 | 2.00 | 16.00 |
+
+The last three columns are logical payloads derived from the selected
+[CUDA basis layout](../../cpp/src/cuda/cuda_conv.cu). Both models used 64
+basis channels, 16 harmonics, four products and 128 output channels.
+For N atoms and Z active species, the moments P need N × 16 × Z × 64
+floats. Forward and transposed Q together need 2 × 4 × Z × 64 × 128
+floats. The two folded G buffers have the same count multiplied by Z for
+the receiving element. These counts exclude the compact table, allocator
+rounding, cached entries and scratch space. The moment buffer is reused
+in backward. Eight species required 16 MiB for the G pair alone, with a
+warm saving of about 4%. The oxide saved about 23% and added 108 MiB to
+the sampled high-water mark.
