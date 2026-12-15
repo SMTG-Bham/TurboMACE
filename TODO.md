@@ -1,3 +1,9 @@
+## MPA-0 convolution
+
+- Measure the remaining MP-0 to MPA-0 time difference on A100 with identical
+  moving frames and a matched Symmetrix run (#807). The [B200 mixed forward
+  change](bench/baselines/b200-mixed-forward-2026-12-15.md) only affects SM100.
+
 ## CUDA first calls
 
 - Compare the [B200 first-call changes](bench/baselines/b200-prepare-2026-12-15.md)

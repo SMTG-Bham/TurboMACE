@@ -200,8 +200,11 @@ reduces the radial derivative in the slot for the constant spherical harmonic.
 The CUDA replay test compares deterministic results with one channel per thread
 and ungrouped basis edges, and checks floating-point atomics separately.
 
-The automatic mixed schedule on SM100 keeps the midpoint polynomial and compact
-coefficients. For padded MPA-0 tables the compact scale is computed only from
+On SM100 the large ordered mixed forward kernel evaluates the original fp32 cubic
+in place of the compact midpoint polynomial. This changes rounding without changing
+the spline grid or tolerance. Deterministic calls keep compact coefficients.
+Compare against exact fp64 with the mixed error bounds.
+For padded MPA-0 tables the compact scale is computed only from
 the logical columns. The fp64 linear schedule may switch from cuBLAS to a grouped kernel
 for 16,385–32,768 atoms. Its reduction order can change the last bits. To compare
 with the earlier size limit, set `TM_LIN_BIG_N=16384` before loading the model.
@@ -222,7 +225,7 @@ and two close-contact cells, A100): relative force and stress errors and energy 
 The plain float32 rows are for comparison; the mixed rows were measured with `TM_MX_K32=0 TM_MX_H16=0` (the
 linears' rows scaled per 16-wide K chunk, the float32 spline table everywhere). Mixed precision's defaults are
 `TM_MX_K32=1` (the linears' rows scaled per 32-wide K chunk) and `TM_MX_H16=2` (the layer convolutions'
-forward reads a compact radial spline table with the quadratic and cubic terms in fp16; `=1` also its K-form receivers;
+forward generally reads a compact radial spline table with the quadratic and cubic terms in fp16, with the SM100 exception above; `=1` also its K-form receivers;
 see the configuration reference). With these defaults the largest force error on Si 64-32,768 atoms and BaTiO₃ (no
 close contacts) is 3.6 × 10⁻⁶ eV/Å (MACE-MP-0; 3.0 × 10⁻⁶ with `TM_MX_K32=0 TM_MX_H16=0`) and 3.1 × 10⁻⁶ eV/Å
 (MACE-MPA-0), stress 1.7 × 10⁻⁶ and 9.9 × 10⁻⁷ relative, energy 1.1 × 10⁻⁷ eV/atom. For comparison, symmetrix `float32-mixed` against its own fp64 on those structures: MACE-MP-0 forces 5.0 × 10⁻⁶ eV/Å at most, stress 1.9 × 10⁻⁶, energy 1.2 × 10⁻⁷ eV/atom; MACE-MPA-0 5.7 × 10⁻⁶ eV/Å, 3.8 × 10⁻⁶, 4.2 × 10⁻⁸ eV/atom. Plain fp32 and fp64 results are unchanged by the mode. `TM_LIN_TC=0`

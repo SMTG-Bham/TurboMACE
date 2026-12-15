@@ -90,6 +90,11 @@ reduced single-call wall time by 0.77–1.17% for MP-0 and MPA-0 on two silicon
 cells and one oxide. Compare builds with the same automatic settings because
 explicit tuning can change several kernels at once.
 
+For the [B200 mixed forward comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-mixed-forward-2026-12-15.md),
+use moving inputs and leave `TM_MX_H16` unset in both builds. Measure on either
+side of 24 atoms per streaming multiprocessor. Setting the variable explicitly
+also changes the kernel schedule.
+
 The backward convolution has a separate threshold. At four to twelve atoms per streaming
 multiprocessor, two blocks per receiver can reduce repeated loads of gradient rows.
 On a 108-SM A100, this range covers 432–1,296 atoms. Check the average neighbour count

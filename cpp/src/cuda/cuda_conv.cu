@@ -3736,6 +3736,12 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     return false;
 #endif
   }
+  // Keep deterministic calls and explicit receiver overrides on the
+  // same compact coefficients as the unpaired reference kernel.
+  static bool mixed_full_rows() {
+    static const bool enabled = conv_atomic_env() && !std::getenv("TM_CONV_ATOMIC");
+    return enabled;
+  }
   bool pair_mixed() const { return h16_jit && pair_channels(); }
   bool pair_eligible() const {
     static const bool automatic = !std::getenv("TM_FWD_CPT") && !std::getenv("TM_CONV_FWD_BOUNDS");
@@ -3778,8 +3784,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
 )SRC";
     // launch bounds: the same occupancy as before, but ptxas may then use the registers that occupancy leaves
     // free (it kept them unused and interleaved the edge's loads with the arithmetic)
-    // Direct compact spline reads can just cross the three-block register limit
-    // on SM100. Keep three blocks resident. The spill check guards other shapes.
+    // Keep three blocks resident for the ordered mixed forward on SM100.
+    // The spill check guards other shapes.
     const int lb = paired ? (h16_jit && ordered_pair() ? 3 : 0)
                           : (fwd_bounds_off[wm ? 1 : 0] ? 0 : fwd_min_blocks());
     o << "extern \"C\" __global__ void ";
@@ -3817,8 +3823,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
 #pragma unroll
     for (int k = 0; k < NCO; ++k) acc[cc][k] = 0;
 )SRC";
-    const bool hm = !wm && h16_jit;
     const bool ordered = paired && ordered_pair();
+    // In the large SM100 mixed kernel, reuse the receiver's float4 table.
+    // Ordered edges amortise the extra bytes and avoid the half decode.
+    // Small graphs and the staged pair keep the compact midpoint rows.
+    const bool hm = !wm && h16_jit && !(ordered && mixed_full_rows());
     if (ordered) {
       // loc_run emits ordered records only for views whose absolute edge ids fit
       // in int. Four-way splits use one whole block per slab. Keep the
@@ -3923,8 +3932,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         o << "      const fp w_" << cc << " = pw" << ii << "_" << cc << ";\n";
         for (int m : m1s) o << "      const fp h" << m << "_" << cc << " = hv" << I.in_block << "_" << m << "_" << cc << ";\n";
       }
-      // Pair the two independent channel sums on the SM100 fp32 path. Both lanes keep
-      // their original contraction order. Mixed precision only pairs the final update.
+      // Both channels keep their contraction order. The compact path
+      // pairs only the final update.
       const bool inner = paired && !hm && !four && pair_channels();
       gen_contract(o, I, false, cbase, cpt, inner || (paired && hm), inner);
       o << "    }\n";
@@ -5140,7 +5149,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                           !split_on(E, 'f');
       // The ordinary mixed kernel already handles two channels per lane.
       if (four && !E.mixed) kf = jit_fwd_four;
-      else if (paired) kf = wide;
+      else if (paired) {
+        kf = wide;
+        if (E.mixed && !staged_pair && ordered_pair() && mixed_full_rows() && env_flag("TM_DEBUG"))
+          fprintf(stderr, "conv: SM100 ordered mixed forward with fp32 coefficients\n");
+      }
       // One channel per lane doubles the number of independent warps on small graphs.
       // Keep the default kernel for other graph shapes and explicit tuning.
       const bool tiny = jit_fwd_tiny && !l0 && !paired && !four && E.mixed && spline_w(E) &&

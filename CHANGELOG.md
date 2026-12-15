@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reuse fp32 spline coefficients and pair channel sums for large ordered mixed
+  forward convolutions on B200. This can change mixed rounding (#807).
+
 - Register `turbomace bench spline-shells` and `turbomace bench split-radial`
   for the MPA-0 radial grid experiments (#807).
 

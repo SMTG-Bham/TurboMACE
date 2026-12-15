@@ -64,7 +64,7 @@ by default.
 
 On B200, the mixed linear kernel uses the layer dimensions and atom count to estimate how many tiles can run concurrently. Forcing `TM_MX_BN=128` can bypass the fixed-dimension kernel even when the automatic tile width is also 128.
 
-For mixed precision on B200, large calls can read precomputed spline locations directly. If the graph needs wider indices or the workspace cannot hold the records, the engine can select a different kernel.
+For mixed precision on B200, large calls can read precomputed spline locations directly. The ordered forward kernel also uses fp32 spline coefficients, so results can differ slightly from an explicitly selected compact table (`TM_MX_H16=2`). If the graph needs wider indices or the workspace cannot hold the records, the engine can select a different kernel.
 
 On eligible B200 calls, the packed density pass also fills existing
 convolution buffers. This adds no persistent storage per edge.
