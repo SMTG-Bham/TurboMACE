@@ -39,9 +39,12 @@ class Prepared:
 
 
 def emit(**values):
-    print(json.dumps(dict(**values, peak_torch=torch.cuda.max_memory_allocated(),
-                          peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-                          device_used=torch.cuda.mem_get_info()[1] - torch.cuda.mem_get_info()[0])), flush=True)
+    free, total = torch.cuda.mem_get_info()
+    values.update(peak_torch=torch.cuda.max_memory_allocated(),
+                  peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                  device_used=total - free)
+    print(json.dumps(values), flush=True)
+    return values
 
 
 def host(model, g, a):
@@ -68,24 +71,46 @@ def validate(model):
             errors[key] = max(errors.get(key, 0), err)
     assert test.builder.n_builds == 3
     a.positions[0] = a.positions[1]
-    try:
-        test(a)
-    except (ValueError, RuntimeError) as exc:
-        emit(check="deforming", precision=model.precision, errors=errors, coincident=str(exc))
-    else:
-        raise AssertionError("coincident atoms accepted")
+    # Both a newly built graph and the prepared path must diagnose the
+    # collision. An unrelated RuntimeError is a benchmark failure.
+    messages = {}
+    for name, evaluate in (("fresh", lambda: build_graph([a], model.r_max, model.species_of)),
+                           ("prepared", lambda: test(a))):
+        try:
+            evaluate()
+        except (ValueError, RuntimeError) as exc:
+            if "coincident" not in str(exc):
+                raise
+            messages[name] = str(exc)
+        else:
+            raise AssertionError(f"{name} list accepted coincident atoms")
+    return emit(check="deforming", precision=model.precision, errors=errors,
+                coincident=messages["prepared"], fresh_coincident=messages["fresh"])
 
 
-def moving(model, cells, count):
+def moving(model, cells, count, *, include_ase=False):
     a = srtio3(cells)
     cell, x = a.cell.array.copy(), a.positions.copy()
     frames = [(cell + np.diag([.006*np.sin(i), 0, 0]), x + .0003*np.cos(i + x)) for i in range(count)]
+    # Build the reference independently of every timed skin list.
     ref = {}
-    for order in (("host", "resident", "prepared"), ("prepared", "resident", "host")):
+    for i in (0, count - 1):
+        a.cell, a.positions = frames[i]
+        g, *_ = build_graph([a], model.r_max, model.species_of)
+        ref[i] = host(model, g, a)
+    modes = ("host", "resident", "prepared")
+    if include_ase:
+        from turbomace.ase import TurboMACECalculator
+
+        modes += ("ase",)
+    rows = []
+    for order in (modes, reversed(modes)):
         for mode in order:
             builder = Prepared(model)
             if mode == "host":
                 builder.builder.device_lists = 0
+            elif mode == "ase":
+                a.calc = TurboMACECalculator(model, skin=builder.skin)
             device_graph = None
             torch.cuda.reset_peak_memory_stats()
             torch.cuda.synchronize()
@@ -97,6 +122,10 @@ def moving(model, cells, count):
                 t = time.perf_counter()
                 if mode == "prepared":
                     out = builder(a)
+                    transfer += pos.nbytes + c.nbytes
+                elif mode == "ase":
+                    out = {"energy": a.get_potential_energy(), "forces": a.get_forces(),
+                           "stress": a.get_stress(voigt=False)}
                     transfer += pos.nbytes + c.nbytes
                 elif mode == "host":
                     g, *_ = builder.builder(a)
@@ -117,12 +146,14 @@ def moving(model, cells, count):
                 if i in (0, count-1):
                     check[i] = out
             wall = time.perf_counter() - start
-            if not ref:
-                ref = check
-            errors = [_errors(y, ref[i], 1e-4) for i, y in check.items()]
-            emit(mode=mode, atoms=len(a), ms=wall*1000/count, median_ms=float(np.median(samples)),
-                 atom_s=len(a)*count/wall, rebuilds=builder.builder.n_builds,
-                 geometry_bytes_per_call=transfer//count, errors=errors, samples=samples)
+            tol = 1e-4 if model.precision == "fp32" else 1e-10
+            errors = [_errors(y, ref[i], tol) for i, y in check.items()]
+            builds = a.calc.neighbors.n_builds if mode == "ase" else builder.builder.n_builds
+            rows.append(emit(mode=mode, atoms=len(a), ms=wall*1000/count, median_ms=float(np.median(samples)),
+                             atom_s=len(a)*count/wall, rebuilds=builds,
+                             geometry_bytes_per_call=transfer//count, errors=errors, samples=samples))
+            a.calc = None
+    return rows
 
 
 def dynamics(model, a, tag, temperature, steps):

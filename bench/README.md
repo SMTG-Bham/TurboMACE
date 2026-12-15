@@ -87,6 +87,18 @@ For dense ASE runs use at least 30 warm-ups to include the shorter list
 in steady-state timings. Separately time sequences from the first call
 and compare with `skin=0.5`. See the [B200 controls](baselines/b200-ase-inner-2026-12-15.md).
 
+For a deforming SrTiO₃ cell, run
+`python -m bench.ase_overhead --model mpa0.tmace --device cuda --precision fp32 --moving --sizes 2,8,20 --calls 40 --output moving.json`.
+This uses the same moving-cell benchmark as `bench.moving_graph_777`, with an
+additional ASE calculator run. Each size runs twice in opposite order with a
+0.5 Å skin. Compare `host` (Cartesian shifts staged each call), `resident`
+(device graph with regenerated shifts), `prepared` (integer-image reuse via
+`compute`) and `ase`. The mean includes initial list construction. Each row
+reports median time, samples, rebuild count and geometry payload per call
+(excluding initial topology transfers). The first and last frames are checked
+against fresh graphs for energy, forces and stress. A separate validation
+checks rewrapping, species changes and the error for coincident atoms.
+
 ### Results and accuracy
 
 A report keeps per-sample seconds, median/minimum/p95, median absolute deviation, atom-steps/s, systems/s, setup and
