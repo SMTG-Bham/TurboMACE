@@ -310,3 +310,35 @@ def test_auto_skin_in_the_builder_and_the_drivers():
     for driver in (MD, Relaxation):
         with pytest.raises(ValueError, match="skin"):
             driver._run_with_options(argon, LJModel(), steps=3, skin="wide")
+
+
+@pytest.mark.parametrize("periodic", [True, False])
+def test_large_motion_check(periodic):
+    """The sufficient test must fall back near the exact boundary."""
+    from turbomace import _core
+
+    at = bulk("Cu", cubic=True, a=4.0) * (8, 4, 4)
+    at.pbc = periodic
+    b = SkinGraphBuilder(CUT, species_of, skin=SKIN)
+    b(at)
+    ref = at.positions.copy()
+    for x, expected in ((0.0, True), (0.124, True), (0.125, True), (0.24, True),
+                        (np.nextafter(.25, 0.), True), (.25, False), (.26, False),
+                        (np.nan, False), (np.inf, False)):
+        at.positions[0, 0] = x
+        assert _core._skin_small_motion(at.positions, ref, SKIN) == (x < SKIN / 4)
+        assert b.reusable(at) is expected
+    at.positions[:] = ref
+    at.positions[-1] += [.124] * 3
+    assert b.reusable(at)
+    at.positions[-1] += [.025] * 3
+    assert not b.reusable(at)
+    at.positions[:] = ref
+    at.arrays["positions"] = np.asfortranarray(ref)
+    assert b.reusable(at)
+    at.positions[0] = [.20, .20, .20]
+    assert not b.reusable(at)
+    if periodic:
+        at.positions[:] = ref
+        assert b.reusable(strained(at, np.eye(3) * 1.001))
+        assert not b.reusable(strained(at, np.eye(3) * 1.2))

@@ -502,6 +502,20 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     d["threads"] = i.threads;
     return d;
   });
+  // A sufficient fixed-cell reuse test. Each component is below skin/4,
+  // so twice the largest Euclidean displacement is below sqrt(3)*skin/2.
+  // Keep the original norm test for all other cases, including NaNs.
+  using SkinPositions = nb::ndarray<const double, nb::shape<-1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  m.def("_skin_small_motion", [](SkinPositions pos, SkinPositions ref, double skin) {
+    if (pos.shape(0) != ref.shape(0) || !(skin > 0.0 && skin < 1e150)) return false;
+    const double limit = 0.25 * skin;
+    const double *p = pos.data(), *q = ref.data();
+    int ok = 1;
+    if ((reinterpret_cast<uintptr_t>(p) | reinterpret_cast<uintptr_t>(q)) % alignof(double)) return false;
+    const size_t count = 3 * pos.shape(0);
+    for (size_t i = 0; i < count; ++i) ok &= std::abs(p[i] - q[i]) < limit;
+    return ok != 0;
+  }, nb::arg("positions").noconvert(), nb::arg("reference").noconvert(), nb::arg("skin"));
   m.def("neighbor_list", [](F64 pos, F64 cell, std::vector<bool> pbc, double cutoff) {
     if (pos.ndim() != 2 || pos.shape(1) != 3)
       throw nb::value_error("neighbour list: positions must have shape [N, 3]");

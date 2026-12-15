@@ -1535,6 +1535,7 @@ class SkinGraphBuilder:
                 or not _same_flags(atoms.pbc, ref["pbc"])):
             return False
         pos = np.asarray(atoms.positions, dtype=np.float64)
+        dm = None
         if ref["cinv"] is None:  # nothing periodic: the cell does not matter
             disp, eps = pos - ref["pos"], 0.0
         elif ref["cinv"] is False:  # periodic with a singular cell (a slab's zero c): the cell must not change
@@ -1548,6 +1549,12 @@ class SkinGraphBuilder:
                 affine = ref.get("affine")
                 if affine is None:
                     affine = ref["affine"] = ref["frac"] @ cell
+                if (len(pos) >= 512 and pos.flags.c_contiguous and affine.flags.c_contiguous
+                        and np.isfinite(self.cutoff + self.skin)):
+                    from . import _core
+
+                    if _core._skin_small_motion(pos, affine, self.skin):
+                        return True
                 disp = pos - affine
             else:
                 disp = pos - ref["frac"] @ cell
@@ -1555,12 +1562,17 @@ class SkinGraphBuilder:
             # the Frobenius norm bounds the spectral norm from above: when even it passes, so does the exact rule
             # (same decision, no 3x3 SVD per call); otherwise decide with the spectral norm
             eps = 0.0 if same_cell else float(np.sqrt((dm * dm).sum()))
-            u2 = 2.0 * np.sqrt((disp ** 2).sum(axis=1).max(initial=0.0))
-            if u2 + eps * (self.cutoff + self.skin) < self.skin:
-                return True
-            if not same_cell:
-                eps = float(np.linalg.norm(dm, 2))
-        bound = 2.0 * np.sqrt((disp ** 2).sum(axis=1).max(initial=0.0)) + eps * (self.cutoff + self.skin)
+        squared = disp * disp
+        if len(disp) >= 256:
+            # For three coordinates a direct sum in column order avoids
+            # a separate NumPy reduction per atom. Keep the same grouping.
+            r2 = squared[:, 0] + squared[:, 1] + squared[:, 2]
+        else:
+            r2 = squared.sum(axis=1)
+        u2 = 2.0 * np.sqrt(r2.max(initial=0.0))
+        bound = u2 + eps * (self.cutoff + self.skin)
+        if dm is not None and not bound < self.skin:
+            bound = u2 + float(np.linalg.norm(dm, 2)) * (self.cutoff + self.skin)
         return bool(bound < self.skin)  # False for NaN, so a non-finite state always rebuilds
 
     def __call__(self, atoms):

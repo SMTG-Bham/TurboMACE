@@ -51,6 +51,12 @@ Synthetic exact-radial CPU qualification uses absolute limits of 10⁻¹⁰ eV/a
 
 ## Mixed precision (CUDA)
 
+For lists with a positive skin and a fixed, nonsingular periodic cell, a sufficient
+reuse test checks that every Cartesian displacement component is strictly below a
+quarter of the skin in magnitude. Twice the largest displacement norm is then below
+0.867 times the skin. If this test fails, the full norm determines reuse as before.
+A nonfinite displacement cannot pass either test.
+
 On A100, eligible mixed linear layers can switch kernels at 256 atoms. The different products
 and sums can change rounding. In fp32 and mixed precision, splitting a receiver across two
 blocks can also change the order of floating-point atomic additions. Compare energy per atom,
