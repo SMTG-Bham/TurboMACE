@@ -72,6 +72,24 @@ def test_periodic_force_constants_and_bands(local, delta, repeats):
     np.testing.assert_allclose(out.band_structure(q), ref.band_structure(q), atol=2e-8)
 
 
+@pytest.mark.parametrize("delta", [0.001, 0.003, 0.005, 0.01, 0.02, 0.03])
+def test_raw_columns_at_periodic_cutoff(local, delta):
+    """Check the decoded columns before any sum-rule or symmetry correction."""
+    a = chain()
+    a.positions[0] -= a.cell[0]  # equivalent image outside the simulation cell
+    opts = dict(supercell=(1, 1, 1), delta=delta, method="standard", symmetrize=0, acoustic=False)
+    ref = Phonons(local, max_batch=1, **opts).run(a)
+    out, stats = Phonons(local, coloring=True, **opts).run(a, return_stats=True)
+    assert not out.failed and not ref.failed
+    assert stats.colored_columns == 198 and stats.color_groups == 99 and stats.evaluations == 199
+    raw = out.get_force_constants()
+    np.testing.assert_allclose(raw, ref.get_force_constants(), atol=1e-10, rtol=0)
+    # The fourth neighbours start exactly at the cutoff. Only one sign of
+    # the displacement activates each pair, with force magnitude delta**2.
+    for site in (4, len(a) - 4):
+        assert raw[0, 0, 3 * site] == pytest.approx(-delta / 2, abs=1e-10)
+
+
 def test_selected_molecular_columns_and_duplicate_inputs(local):
     atoms = chain(100, periodic=False)
     atoms.positions[1, 1] = 0.14
@@ -134,6 +152,14 @@ def test_group_failure_is_retried_per_displacement(local, real_failure):
         assert "0x-" in out.error
     else:
         assert stats.evaluations == 201
+
+
+def test_first_disjoint_periodic_pair(local):
+    # A periodic four-hop support contains 33 consecutive sites. A ring of
+    # 65 has no disjoint pair. With 66 sites diametrically opposite sites fit.
+    assert coloring.plan(local, chain(65), range(65), .01) is None
+    _, groups = coloring.plan(local, chain(66), range(66), .01)
+    assert groups == [[i, i + 33] for i in range(33)]
 
 
 def test_dense_and_unsupported_fallbacks(local):
