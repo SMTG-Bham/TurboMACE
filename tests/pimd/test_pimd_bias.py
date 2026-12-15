@@ -420,3 +420,34 @@ def test_force_retry_completes_before_plumed(tmp_path):
         col = read_colvar(run_dir / f"window_{w:03d}" / "COLVAR")
         np.testing.assert_allclose(col["time"], 0.5 * np.arange(31), atol=1e-6)  # one update per step
         np.testing.assert_array_equal(col, read_colvar(ref_dir / f"window_{w:03d}" / "COLVAR"))
+
+
+def test_plumed_missing_dependencies_name_what_is_missing(tmp_path, monkeypatch):
+    """Without PLUMED's binding, a run with a PlumedBias raises ImportError with the install hint (this case needs no
+    PLUMED, so it runs everywhere); with the binding, a kernel path that does not exist and no kernel at all raise
+    PLUMED's own errors, naming the path and PLUMED_KERNEL (#851)."""
+    import sys
+
+    from turbomace.pimd import plumed as plumed_module
+
+    p = tmp_path / "plumed.dat"
+    p.write_text("UNITS LENGTH=A ENERGY=eV TIME=fs\nd: DISTANCE ATOMS=1,2 NOPBC\nr: RESTRAINT ARG=d AT=1 KAPPA=1\n")
+    run = dict(beads=2, steps=2)
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, "plumed", None)  # import plumed raises ImportError
+        with pytest.raises(ImportError, match="pip install plumed.*PLUMED_KERNEL"):
+            pimd(pair(), HarmonicTrap(0.5), bias=PlumedBias(p), **run)
+    try:
+        import plumed  # noqa: F401
+    except ImportError:
+        pytest.skip("the kernel cases need PLUMED's binding")
+    with pytest.raises(RuntimeError, match="/nonexistent/libplumedKernel.so"):
+        pimd(pair(), HarmonicTrap(0.5), bias=PlumedBias(p, kernel="/nonexistent/libplumedKernel.so"), **run)
+    monkeypatch.delenv("PLUMED_KERNEL", raising=False)
+    monkeypatch.setattr(plumed_module, "plumed_kernel", lambda: None)
+    try:
+        pimd(pair(), HarmonicTrap(0.5), bias=PlumedBias(p), **run)
+    except RuntimeError as exc:
+        assert "PLUMED_KERNEL" in str(exc), exc
+    else:
+        pytest.skip("this binding finds a kernel without PLUMED_KERNEL")
