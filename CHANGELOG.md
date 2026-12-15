@@ -90,6 +90,13 @@
 
 ### Performance
 
+- **Each radial group starts a new 16-column chunk in the interleaved fp32 CPU spline rows**, so the tiled CPU
+  convolution reads whole vectors from every group. MACE-MPA-0's density blocks put one-column groups at columns 512
+  and 1793, which placed its layer-2 group at column 513 and sent that layer's forward to the per-edge path; it now
+  takes the tiled kernel. Models whose groups already start on a chunk, such as MACE-MP-0, are unchanged. Results
+  are bit-identical; `TM_SPLINE_ILV_PAD=0` keeps the columns in order.
+  - Grace, LAMMPS, c-LLZO, MACE-MPA-0 medium fp32, ms per step (job 6002744): 41,472 atoms -3.5% at 4 x 36 ranks x
+    threads and -3.8% at 18 x 8; 1,536 atoms -3.0% at 18 x 8 and -4.1% at 4 x 36.
 - **LAMMPS on the CPU keeps one copy of the spline tables per NUMA node** instead of one per rank. After the first
   step the ranks of each NUMA node open an MPI-3 shared-memory window, one rank copies its table rows in, and each
   rank adopts the shared rows only if they are byte-identical to its own, then frees its copy. Ranks bound to more
