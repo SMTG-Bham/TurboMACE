@@ -16,19 +16,29 @@ program = tm.Program.load("model.tmace")
 model = tm.load(program)
 net = TrainableProgram(program)
 opt = torch.optim.Adam(net.parameters(), lr=1e-4)
+trainable = tuple(p for p in net.parameters() if p.requires_grad)
 g, _, _ = build_graph(structures, model.r_max, model.species_of)
 args = [torch.from_numpy(x) for x in
         (g.positions, g.species, g.system, g.sender, g.receiver, g.shifts)]
 
-opt.zero_grad()
+opt.zero_grad(set_to_none=True)
 energies, forces = net.energy_forces(*args, g.n_systems)
 loss = (energies - e_ref).square().mean() + (forces - f_ref).square().mean()
-loss.backward()
+loss.backward(inputs=trainable)  # gradients for the weights only; see below
 opt.step()
 net.to_program().save("trained.tmace")
 ```
 
 Install the `export` extra for this example. Some older e3nn versions need a scoped `torch.serialization.safe_globals([slice])` context when importing `e3nn.o3` under PyTorch's weights-only loading. Apply it only for the installed e3nn package you trust.
+
+`loss.backward(inputs=trainable)` gives every trainable weight the same gradient as `loss.backward()`. This includes `train_e0`, density norms and gradients accumulated over several batches; frozen weights get none either way. The difference is that it skips accumulating a gradient into the positions, which no optimiser uses. On one B200 (MACE-OMAT-0 medium, PyTorch 2.9.1) a full step was 6–8% faster, from ethanol to 135-atom SrTiO₃ in fp32 and fp64, with the same peak memory (#800).
+
+Use plain `loss.backward()`, or add the tensor to `inputs`, when anything other than the weights needs its gradient:
+- positions you read gradients from;
+- edge `shifts` that carry a strain for a stress loss;
+- features produced by a learned model upstream.
+
+The restricted form was not tested with `DistributedDataParallel` hooks or higher-order uses of the loss. It changes nothing in `TrainableProgram` itself.
 
 The example weights the two mean-squared losses equally. Choose weights appropriate to the units and scales of your targets. Reference atomic energies are fixed by default. Enable `train_e0=True` to fit them. Weights can be frozen individually with `requires_grad_(False)`.
 
