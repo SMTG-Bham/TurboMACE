@@ -110,6 +110,16 @@ shrinks below `1 - s` times its original length. Preparing neighbours to
 that can cross the cutoff. A different summation order and transforming
 edge vectors directly can change the last bits.
 
+[Automatic cell recognition](guide/compute.md#automatic-cell-recognition)
+checks a common repeating motif in the supplied order. A stored reference
+can also certify a common linear map. Candidate factors may be adjacent
+float64 values when division reverses a rounded cell multiplication.
+The final comparison must reproduce every coordinate exactly. A new
+neighbour search runs on the current basis each time. Short contacts
+below 1 Å and shells within 1e-9 Å² of the squared cutoff force ordinary
+evaluation. Tilings, reduction order and cancellation in the full
+supercell can still give slightly different results.
+
 ## How close to mace-torch
 
 The table gives the absolute limits of the trained short-range model parity test. Energy differences are divided by atom count, and the other columns use the largest difference over components or atoms. Other tests use different limits. [Trained-model parity test](https://github.com/SMTG-Bham/TurboMACE/blob/452e07e1/tests/parity/test_parity_mace_torch.py)

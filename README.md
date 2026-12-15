@@ -155,6 +155,11 @@ vectors can differ from ordinary subtraction by roundoff.
 Use `repeated=False` to keep the full graph. For moving structures on CPU or CUDA,
 `model.compute(atoms, skin=0.5)` reuses a neighbour list while its displacement and strain bound holds.
 
+On B200, ordinary `model.compute(atoms)` also checks for an
+[exactly repeated basis](docs/guide/compute.md#automatic-cell-recognition).
+It can handle uniform strain or internal motion shared by all copies.
+Set `TM_CRYSTAL_AUTO=0` to disable this check.
+
 For a series of [uniform deformations](docs/guide/compute.md#homogeneous-strain)
 of one CUDA crystal, prepare `strain = model.prepare_crystal_strain(atoms)`
 once. Each `strain(F)` transforms the representative vectors and returns

@@ -2206,6 +2206,9 @@ class TurboMACE:
         size is halved and the chunk retried. HIP uses the same ordered batch contract with
         host-built neighbour lists at every size and typed native OOM recovery. Models with a joint embedding read
         ``total_charge`` and ``total_spin`` (or ``charge``, ``spin``) from ``atoms.info``.
+        On SM100 a single regular periodic ASE repeat can be evaluated on
+        its basis after checking every coordinate and atomic number. This
+        can change the last bits. Set ``TM_CRYSTAL_AUTO=0`` to disable it.
         Optional ``node_energy`` is a flat array in input atom order, including
         for batches, whose per-system sums equal the total energies.
 
@@ -2330,6 +2333,14 @@ class TurboMACE:
         if self.is_hip:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
         if self.is_cuda and _cuda_gpu_list(atoms_list):
+            if (single and not atom_virial and max_atoms is None and 4096 <= len(atoms_list[0]) <= 131072
+                    and env_get("TM_DETERMINISTIC") in (None, "", "0") and not env_is("TM_CRYSTAL_AUTO", "0")
+                    and self._sm100_repeated()):
+                from ._crystal import try_crystal
+
+                result = try_crystal(self, atoms_list[0], forces, stress, node_energy)
+                if result is not None:
+                    return result
             return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms,
                                       atom_virial=atom_virial)
         # CPU: keep the list's int32 indices and image indices, the engine forms the shifts (TM_NL_IMAGES=0: old path)

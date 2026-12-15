@@ -287,6 +287,35 @@ or disordered inputs the checks can cost more than they save. Compare with the
 full path using the [timing guidance](../performance.md#timing-repeated-crystals).
 See [accuracy](../accuracy.md#repeated-environments) for rounding differences.
 
+### Automatic cell recognition
+
+On SM100, `model.compute(atoms)` can evaluate one repeating basis and
+expand the results to the original atom order. Use a fully periodic
+structure created by repeating a small ASE cell equally along each axis.
+This supports a moving basis if every copy has the same internal
+coordinates. For example, this changes the relative positions of the
+silicon sites in every cell.
+
+```python
+from ase.build import bulk
+
+unit = bulk("Si", "diamond", a=5.43, cubic=True)
+unit.positions[1, 0] += 0.01
+crystal = unit * 16
+reference = model.compute(crystal)
+crystal.set_cell(crystal.cell * 1.005, scale_atoms=True)
+expanded = model.compute(crystal)
+```
+
+Evaluate the original repeat first if the entire supercell will be
+deformed. Recognition checks every position and atomic number. An
+independent displacement or a different order can cause an ordinary full
+evaluation. The automatic check never imposes symmetry on an optimiser.
+To preserve equivalent internal sites during relaxation, optimise the
+basis coordinates and build each supercell from the updated basis.
+Use [the explicit scan](#homogeneous-strain) for a known series of
+deformations. It avoids verifying all positions at each step.
+
 ### Homogeneous strain
 
 If all atoms follow the same cell deformation, equal neighbour vectors

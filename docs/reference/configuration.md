@@ -60,6 +60,15 @@ The bound is in [0, 0.1] and limits the spectral norm of `F - I`.
 The returned callable takes a real host matrix of shape (3, 3) and
 accepts `forces=True`, `virial=True` and `node_energy=False` as keyword options.
 
+`TM_CRYSTAL_AUTO=0` disables automatic cell recognition in
+`compute(atoms)`. The default on SM100 checks one fully periodic ASE
+object with 4,096–131,072 atoms and 1–32 atoms per repeated basis, using
+the supported 6 Å MP-0 and MPA-0 programs. The repetition count must be
+equal on all three axes. Batches, explicit atom budgets, positive skin,
+per-atom virials, deterministic mode, unsupported model options and
+failed geometry checks use the ordinary path. This setting is separate
+from `device_graph(repeated=...)` and explicit strain preparation.
+
 ## Engine settings
 
 Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) for backend support.

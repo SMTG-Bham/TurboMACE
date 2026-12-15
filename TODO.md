@@ -1,5 +1,9 @@
 ## Repeated crystal environments
 
+- Measure repeated-cell recognition for other supercell layouts before
+  extending the equal-repeat check. Keep independent motion as a negative
+  control and verify identical site updates across all copies (#877).
+
 - Qualify homogeneous strain on SM80 and measure whether sparse-motion
   geometry updates repay their bookkeeping in full inference (#877).
 

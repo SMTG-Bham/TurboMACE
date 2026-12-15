@@ -406,3 +406,48 @@ def test_crystal_strain_rejects_invalid_inputs(model):
     atoms.pbc = False
     with pytest.raises(ValueError, match="periodic"):
         model.prepare_crystal_strain(atoms)
+
+
+def test_auto_crystal_compute(model, monkeypatch):
+    from turbomace import _crystal
+
+    calls = []
+    original = _crystal.try_crystal
+
+    def counted(*args):
+        result = original(*args)
+        calls.append(result is not None)
+        return result
+
+    monkeypatch.setattr(type(model), "_sm100_repeated", lambda self: True)
+    monkeypatch.setattr(_crystal, "try_crystal", counted)
+    ref = bulk("Si", "diamond", a=5.6, cubic=True) * 8
+    model.compute(ref)  # establish any process-wide reduction settings first
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    f = np.array([[.95, .001, .002], [.002, .95, 0.], [.005, .004, .95]])
+    strained = ref.copy()
+    strained.set_cell(ref.cell.array @ f, scale_atoms=True)
+    unit = bulk("Si", "diamond", a=5.43, cubic=True)
+    unit.positions[1] += .025
+    for frame in (ref, strained, unit * 8):
+        for forces, stress in [(True, True), (False, True), (True, False), (False, False)]:
+            monkeypatch.setenv("TM_CRYSTAL_AUTO", "0")
+            calls.clear()
+            want = model.compute(frame, forces=forces, stress=stress, node_energy=True)
+            assert not calls
+            monkeypatch.delenv("TM_CRYSTAL_AUTO")
+            got = model.compute(frame, forces=forces, stress=stress, node_energy=True)
+            assert calls == [True]
+            assert got.keys() == want.keys()
+            for k, v in want.items():
+                np.testing.assert_allclose(got[k], v, atol=1.e-10 * (len(frame) if k == "energy" else 1), rtol=0)
+    calls.clear()
+    monkeypatch.setenv("TM_DETERMINISTIC", "1")
+    model.compute(ref)
+    monkeypatch.delenv("TM_DETERMINISTIC")
+    model.compute([ref])
+    model.compute(ref, max_atoms=len(ref))
+    assert not calls
+    ref.positions[-1, 0] += 1.e-5
+    model.compute(ref)
+    assert calls == [False]

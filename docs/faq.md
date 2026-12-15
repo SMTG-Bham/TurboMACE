@@ -131,6 +131,14 @@ qualify on the first call from 4,096 atoms. Other inputs need repeated calls
 at unchanged positions. For a moving structure use
 `compute(atoms, skin=0.5)` on CPU or CUDA to reuse the neighbour list.
 
+## Why is a strain scan faster than passing deformed atoms?
+
+The explicit scan already knows that the deformation applies everywhere.
+The [automatic check](guide/compute.md#automatic-cell-recognition) reads
+the full structure, verifies all copies and rebuilds the small neighbour
+list for the current cell. Rattled sites or independently rounded coordinates
+may require the ordinary full evaluation.
+
 ## Can the cell change during a grouped calculation?
 
 Yes, if all fractional coordinates stay fixed. Use

@@ -456,6 +456,12 @@ measuring one call per composition and report warm graph replay separately.
 
 ## CUDA crystal motion
 
+Use `python -m bench.crystal_auto --model /path/to/mpa0.tmace --cases strain direct moving basis relax`
+on SM100 to compare automatic repeating-cell evaluation with the full
+path, including a basis-constrained BFGS relaxation. The force tolerance
+for that relaxation is 1e-4 eV/Å. The benchmark rebuilds the full graph
+to check the final residual. See [the results](baselines/b200-auto-877.md).
+
 Run `python -m bench.crystal_strain --model /path/to/mpa0.tmace --precision fp64`
 for homogeneous scans on two silicon sizes and BaTiO₃. Pass matching
 `--sym-si` and `--sym-bto` JSON exports for the optional public Symmetrix

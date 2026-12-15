@@ -1,0 +1,126 @@
+"""Recognise directly repeated ASE cells and their homogeneous deformations."""
+from functools import lru_cache
+
+import numpy as np
+
+
+@lru_cache(maxsize=128)
+def _candidates(n):
+    return [(r, n // r**3) for r in range(2, round(n**(1 / 3)) + 1)
+            if n % r**3 == 0 and 1 <= n // r**3 <= 32]
+
+
+@lru_cache(maxsize=4)
+def _translations(r):
+    return np.indices((r, r, r), dtype=np.float64).reshape(3, -1).T
+
+
+def _affine(x0, cell0, x, cell):
+    """Certify the full transformed array, including independently rounded input cells."""
+    if np.array_equal(x0 @ np.linalg.solve(cell0, cell), x):
+        return True
+    if np.count_nonzero(cell0) != 3 or not cell0.diagonal().all():
+        return False
+    # When the caller supplies F and computes both x0 @ F and cell0 @ F,
+    # dividing the latter by a diagonal cell can round F by one ulp.
+    # Screen the three possible factors for each row, independently per
+    # output component. Never round or apply a tolerance to a position.
+    f = cell / cell0.diagonal()[:, None]
+    values = np.stack([f, np.nextafter(f, -np.inf), np.nextafter(f, np.inf)])
+    choices = values[_ROWS, np.arange(3)]
+    probe = np.linspace(0, len(x) - 1, 48, dtype=int)
+    matches = ((cell0 @ choices == cell).all(axis=1)
+               & (x0[probe] @ choices == x[probe]).all(axis=1))
+    if not matches.any(axis=0).all():
+        return False
+    chosen = choices[matches.argmax(axis=0), :, np.arange(3)].T.copy()
+    # Several candidates can round to the same value on the probe.
+    # Resolve ambiguity independently for each output coordinate.
+    wrong = (x0 @ chosen != x).any(axis=0)
+    for col in np.flatnonzero(wrong):
+        for index in np.flatnonzero(matches[:, col])[1:]:
+            chosen[:, col] = choices[index, :, col]
+            if np.array_equal((x0 @ chosen)[:, col], x[:, col]):
+                break
+        else:
+            return False
+    return True
+
+
+_ROWS = np.indices((3, 3, 3)).reshape(3, -1).T
+
+
+def _motif(atoms, reference):
+    """Return (repeats per axis, basis size, reference), or None on any mismatch."""
+    x, cell, z = atoms.positions, atoms.cell.array, atoms.numbers
+    if z.dtype.kind not in "iu" or x.dtype != np.float64 or cell.dtype != np.float64 or not atoms.pbc.all():
+        return None
+    for r, b in _candidates(len(x)):
+        # The first two consecutive cells differ by the third lattice
+        # vector. A cheap veto only. Admission compares every coordinate.
+        if abs(x[b, 2] - x[0, 2] - cell[2, 2] / r) > 1.e-12:
+            continue
+        if not np.all(z.reshape(-1, b) == z[:b]):
+            continue
+        unit = cell / r
+        if (not np.isfinite(unit).all() or np.max(np.abs(cell)) > 128.
+                or np.linalg.svd(unit, compute_uv=False)[-1] < 2.5
+                or not np.array_equal(unit * r, cell)
+                or not np.all(np.abs(x[:b]) < 32.)):
+            continue
+        # Generate the translations in ASE repeat order. Test each
+        # element exactly, including the last basis site of the last cell.
+        grid = _translations(r)
+        translated = x[:b] + (grid @ unit)[:, None, :]
+        if np.array_equal(translated.reshape(-1, 3), x):
+            return r, b, (r, b, x.copy(), cell.copy())
+        if reference is None or reference[:2] != (r, b):
+            continue
+        # A caller may strain an already expanded cell, rounding only
+        # after the transformation. Reproduce that construction as well.
+        x0, cell0 = reference[2:]
+        if not np.array_equal(cell0, cell) and _affine(x0, cell0, x, cell):
+            return r, b, reference
+    return None
+
+
+def try_crystal(model, atoms, forces, stress, node_energy):
+    """Rebuild the basis graph on each call, including newly active images."""
+    try:
+        from ase import Atoms
+    except ImportError:  # compute also supports duck-typed structures
+        return None
+
+    from ._repeated import _MP, _MPA
+    from .neighbors import build_graph
+
+    if (not isinstance(atoms, Atoms) or not model.engine._repeated_allowed
+            or model.dispersion is not None or model.takes_system_inputs
+            or model._hx_id is not None or model._head_id is not None
+            or model.r_max != 6. or " ".join(op.op for op in model.program.ops) not in (_MP, _MPA)):
+        return None
+    matched = _motif(atoms, getattr(model, "_crystal_reference", None))
+    if matched is None:
+        return None
+    r, b, reference = matched
+    unit = Atoms(numbers=atoms.numbers[:b], positions=atoms.positions[:b],
+                 cell=atoms.cell.array / r, pbc=True)
+    g, *_ = build_graph([unit], model.r_max + 1.e-9, model.species_of)
+    if not 16 * b <= len(g.sender) <= 128 * b:
+        return None
+    # Reject short contacts and shells straddling the physical cutoff.
+    vec = g.positions[g.receiver] - g.positions[g.sender] + g.shifts
+    d2 = np.einsum("ij,ij->i", vec, vec)
+    if d2.min() < 1. or np.min(np.abs(d2 - model.r_max**2)) < 1.e-9:
+        return None
+    out = model.compute_graph(g, forces=forces, virial=stress, node_energy=node_energy)
+    model._crystal_reference = reference
+    copies = r**3
+    out["energy"] *= copies
+    if stress:
+        out["dE_dstrain"] *= copies
+    if forces:
+        out["forces"] = np.tile(out["forces"], (copies, 1))
+    if node_energy:
+        out["node_energy"] = np.tile(out["node_energy"], copies)
+    return model._finish(out, [atoms.cell.array], [atoms.pbc], forces, stress, node_energy, True)

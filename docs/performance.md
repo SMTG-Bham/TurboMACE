@@ -320,6 +320,13 @@ and shifts on every frame. Also measure the ordinary changing-cell
 interface when comparing total cost. The scan assumes fixed fractional
 coordinates. Independent motion can destroy all of these repetitions.
 
+Benchmark [automatic cell recognition](guide/compute.md#automatic-cell-recognition)
+on ordinary `compute(atoms)` calls with and without `TM_CRYSTAL_AUTO=0`.
+Include an initial repeat before applying strain. Independently moving
+controls measure the cost of declining the optimisation. Compare the
+same input interface on both sides. A resident graph already has a
+neighbour list and measures a different scope.
+
 ## Initial MI210 measurements
 
 On 11 November 2026, a 512-atom synthetic model on one shared ARCHER2 MI210

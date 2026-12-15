@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Recognise repeated ASE cells, homogeneous deformations and shared basis
+  updates in eligible B200 `compute(atoms)` calls. Disable with
+  `TM_CRYSTAL_AUTO=0` (#877).
+
 - Add `prepare_crystal_strain` for repeated homogeneous deformation of
   periodic CUDA crystals. A single reference graph covers a bounded
   range of compressions and shears (#877).
