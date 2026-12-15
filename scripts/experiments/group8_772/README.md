@@ -1,10 +1,28 @@
 # Issue 772 · Sparse deterministic CUDA sender reduction
 
-This benchmark patch targets the SM100 sender signature in f92464e0. The runs below used a7a562f0. It exercises the actual CUDA receiver backward, including spline weights, CG products, angular and radial derivatives, forces and virial. The patch is deliberately separate from the engine. It reduced the sender workspace but slowed full calls and fixed-cell MD.
+This benchmark patch targets the SM100 sender signature in `31cf8ec7`. The runs below used `a7a562f0`. It exercises the actual CUDA receiver backward, including spline weights, CG products, angular and radial derivatives, forces and virial. The patch is deliberately separate from the engine. It reduced the sender workspace but slowed full calls and fixed-cell MD.
 
 ## Reproduce in an isolated checkout
 
-Use two builds of f92464e0 with the same CUDA toolkit, compiler settings and Python environment. Build once unmodified. In a separate disposable clone, apply native.patch from this directory with git apply and rebuild with CUDA enabled for architecture 100. For the measured a7a562f0 revision, replace `k_conv_gh_sum<4, false>` in the patch with `k_conv_gh_sum<4>` before applying it. The false template argument explicitly selects the same non-resuming sum after the sender signature change. On f92464e0 only patch application was checked. The wrappers below assume the current checkout contains these scripts, that MODEL names a local MP-0 medium .tmace, and that BASE and NEW point at the two staged Python package roots. Only the benchmark build knows TM_BENCH_GROUP8 and the extra memory report fields. Each mode needs its own Python process.
+Use two isolated builds of `31cf8ec7` with the same CUDA toolkit, architecture 100,
+compiler settings and Python environment. This revision contains the scripts and the
+patch. Only patch application was checked on this revision. Build the control unchanged.
+From the root of the other checkout, run the following before rebuilding CUDA.
+
+```sh
+p=scripts/experiments/group8_772/native.patch
+git apply --check "$p" && git apply "$p"
+```
+
+To reproduce the measured revision instead, use `a7a562f0` for both builds. Supply
+the patch from `31cf8ec7` and replace `k_conv_gh_sum<4, false>` with
+`k_conv_gh_sum<4>` in that copy before applying it. The additional template argument
+selects the same non-resuming sum after the signature change.
+
+Run the commands below from the root of the checkout containing the scripts.
+Set `MODEL` to an MP-0 medium export and `BASE` and `NEW` to the two staged Python
+package roots. Only the patched build recognises `TM_BENCH_GROUP8` and the extra
+memory fields. Run each mode in a fresh process.
 
 ```sh
 driver=scripts/experiments/group8_772

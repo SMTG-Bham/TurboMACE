@@ -4,14 +4,15 @@ These tests reproduce the [ASE and node arena measurements](../../../bench/basel
 
 ## Stock controls
 
-From the repository root, set `MODEL_DIR` to the model directory and run the following in a shell. The two integer arguments give the number of unit cells along each axis and the tile height in rows. Each call runs in a fresh Python process. The small reference files stay in `CAP_REF`.
+Use the CUDA source at `95a64018` for the measured control and both experimental builds. The scripts were added later. Run the commands below from the root of a checkout containing this directory. Set `MODEL_DIR` to the model directory and select the appropriate built Python package for each run. The two integer arguments give the number of unit cells along each axis and the tile height in rows. Each call runs in a fresh Python process. The small reference files stay in `CAP_REF`.
 
 ```sh
-export PYTHONPATH="$PWD:$PYTHONPATH"
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+experiment="$PWD/scripts/experiments/stream_817"
 export CAP_REF=$(mktemp -d)
 export TM_COUNTS_GRAPH=1 TM_TILE_HOST=1 TM_REGEN_ONCE=0
 export TM_H_STREAM_FWD=0 TM_DETERMINISTIC=1
-run=scripts/experiments/stream_817/capacity.py
+run="$experiment/capacity.py"
 python "$run" counts 33 16384
 python "$run" ase 33 16384
 python "$run" zero 33 16384
@@ -24,11 +25,11 @@ TM_DETERMINISTIC=0 TM_H_STREAM_FWD=1 python "$run" oxide 173 1024
 
 For the ASE allocation comparison use `counts 80 1024` followed by `ase 80 1024` and then `STORED_ASE=1 python "$run" ase 80 1024`. The final command disables the early capacity decision on that single calculator to exercise the stored topology. The counts and stored paths can use different edge orders.
 
-For the failing allocation, enable `TM_DEBUG=1` to show the live node buffers at the plan peak. In a diagnostic build apply `allocation.patch` before compiling to print the requested bytes and free space immediately before the allocation. Run `TM_DETERMINISTIC=0 TM_H_STREAM_FWD=1 python "$run" oxide 192 1024`. This size can fail inside the node arena allocation. The exception handler records the Torch peaks. CUDA memory reported after unwinding can be much lower.
+For the failing allocation, enable `TM_DEBUG=1` to show the live node buffers at the plan peak. In the root of a separate diagnostic checkout, run `git apply "$experiment/allocation.patch"` before compiling to print the requested bytes and free space immediately before the allocation. Run `TM_DETERMINISTIC=0 TM_H_STREAM_FWD=1 python "$run" oxide 192 1024`. This size can fail inside the node arena allocation. The exception handler records the Torch peaks. CUDA memory reported after unwinding can be much lower.
 
 ## Narrow readout experiment
 
-Use an isolated checkout of `95a64018` and apply only `git apply scripts/experiments/stream_817/readout.patch` with the patch file supplied from this directory. Rebuild the extension and verify the imported module path. Keep the same model, shell settings and reference directory as above. The experimental value 2 only has the following meaning in the patched binary.
+In another clean checkout at `95a64018`, run only `git apply "$experiment/readout.patch"` from its root. Rebuild the extension and verify the imported module path. Keep the same model, shell settings and reference directory as above. The experimental value 2 only has the following meaning in the patched binary.
 
 ```sh
 export TM_H_CHUNKED=0 TM_H_STREAM_FWD=2

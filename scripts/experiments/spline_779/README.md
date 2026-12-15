@@ -35,15 +35,18 @@ added endpoint jump by including adjacent table boundaries.
 
 ## Reproduce
 
-Use a disposable checkout. The instrumentation patch is for diagnostics only.
+Use an isolated checkout at `8af2fbd4`, which contains the instrumentation patch,
+the measurement scripts and the matching CUDA source. Later revisions changed
+the convolution kernel. Run from the repository root. The patch is for diagnostics only.
 Apply it before a normal CUDA build. Ensure the imported package points at
 that build. The dump switch synchronises the device and writes binary arrays.
 Never set it when timing. Run each mode in a fresh process.
 
 ```sh
 d=scripts/experiments/spline_779
-git apply "$d/measure.patch"
+git apply --check "$d/measure.patch" && git apply "$d/measure.patch"
 # Build CUDA, select the resulting package and supply an exported model.
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 mkdir -p build/rows
 TM_TEST_PACK_FP32=1 TM_MX_H16=2 TM_TEST_PACK_DUMP=build/rows/mpa0 \
   python "$d/cases.py" mpa0.tmace fp32 build/rows mpa0 si8 oxide --dump
