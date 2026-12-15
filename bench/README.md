@@ -19,7 +19,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `swap-prefetch`, `swap-local` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `swap-prefetch`, `swap-local`, `surrogate-swap` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -634,3 +634,10 @@ against `(1 − (1 − p)^k) / p`, and whether the decisions matched `k = 1`. Se
 the CuNi cells of the issue, from 2,048 to 42,592 atoms. It splits each run into a fixed part (the energies and the
 cache) and a marginal cost per attempt, and checks that every decision matches the full path. See the
 [15 December baseline](baselines/swap-local-2026-12-15.md).
+
+## Block surrogate swaps
+
+`turbomace bench surrogate-swap MODEL.tmace` compares `SurrogateSwapMonteCarlo` (#794) with serial, prefetched and
+local swap MC on disordered CuNi. It reports the integrated autocorrelation times of the energy and of the
+first-shell unlike-pair count over independent chains, with their errors, and effective samples per second. See the
+[15 December baseline](baselines/surrogate-swap-2026-12-15.md).
