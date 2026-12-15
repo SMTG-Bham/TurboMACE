@@ -84,8 +84,10 @@ def pooled(res, name, skip):
     return np.mean([s[0] for s in stats]), np.sqrt(np.sum([s[1] ** 2 for s in stats])) / len(stats)
 
 
+# slow with Eco springs (#741): the FixCom projection does not depend on the springs, and the Eco averages are
+# checked in test_pimd_eco.py
 @pytest.mark.parametrize("centroid, splitting, scheme", [("local", "obabo", "trotter"), ("global", "bcocb", "trotter"),
-                                                       ("local", "obabo", "eco")])
+                                                       pytest.param("local", "obabo", "eco", marks=pytest.mark.slow)])
 def test_relative_motion_is_exact(centroid, splitting, scheme):
     """Eight H-D pairs (P = 8, 300 K) with PILE-L or PILE-G, Trotter or Eco springs: the potential, both kinetic
     estimators and the temperature are the relative oscillator's exact values within errors, each atom's kinetic

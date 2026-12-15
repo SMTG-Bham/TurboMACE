@@ -567,6 +567,9 @@
   `test_pimd_isotopes.py`. The same 29 tests pass; one is renamed `test_quantum_excess_argument_checks`. Two small
   bench files fold the same way: the plan-record contracts into `tests/bench/test_plan_helpers.py` and the #807 spline
   shell check into `tests/bench/test_split_radial.py` (the same 19 tests pass).
+- Seven MD and PIMD statistical cases whose check is asserted elsewhere move to the slow tier (#741): the rigid-dimer
+  gas under the piston, the three Eco integrator variants, the P = 8 exchange ladder, FixCom with Eco springs and the
+  `td` direct fractionation. Each mark names the test that covers it.
 
 ## 0.1.1 (2026-12-12)
 

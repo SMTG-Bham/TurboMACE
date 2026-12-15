@@ -92,9 +92,10 @@ SHORT = {"crescale", "mtk_iso"}
 MEAN_BOX = (6 * units.kB * TEMP / (P_GPA * units.GPa)) ** (1 / 3)
 
 
-# slow: berendsen's molecular branch is CRescale's _move without the velocity scaling
+# slow: berendsen's molecular branch is CRescale's _move without the velocity scaling; piston (#741): the molecular
+# piston is checked against the exact Gamma law in test_langevin_piston_of_rigid_dimers_follows_the_exact_gamma_law
 @pytest.mark.parametrize("name", ["crescale", pytest.param("berendsen", marks=pytest.mark.slow), "mtk_iso",
-                                  "mtk_masked", "piston"])
+                                  "mtk_masked", pytest.param("piston", marks=pytest.mark.slow)])
 def test_ideal_gas_of_rigid_dimers_has_the_volume_statistics_of_free_centres(name):
     """Six rigid dimers with ``molecular=True`` against six free atoms, same barostat: the centres are the particles
     (both have 15 degrees of freedom), so the mean volume agrees within the statistical error; the bonds keep their
