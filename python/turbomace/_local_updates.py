@@ -6,21 +6,41 @@ from ._repeated import _MP, _MPA
 from .neighbors import build_graph
 
 
-def _region(graph, active):
-    """Return affected energies, input atoms and edges needed to differentiate them."""
-    s, r = graph.sender, graph.receiver
-    sites = np.zeros(len(graph.positions), dtype=bool)
-    sites[active] = True
+def _dependencies(s, r, mobile):
+    """Find affected site energies and the two input layers needed for their gradient."""
+    sites = mobile.copy()
     for _ in range(2):
         sites[r[sites[s]]] = True
-    # The second interaction reads sites' first-hop neighbours. Only
-    # these neighbours and sites need complete first-layer edge rows.
+    # Sites and their first-hop neighbours need complete first-layer rows.
     inner = sites.copy()
     inner[s[sites[r]]] = True
     edges = inner[r]
     needed = inner.copy()
     needed[s[edges]] = True
     return sites, np.flatnonzero(needed), edges
+
+
+def _region(graph, active, cutoff, limit):
+    mobile = np.zeros(len(graph.positions), dtype=bool)
+    mobile[active] = True
+    sites, ix, rows = _dependencies(graph.sender, graph.receiver, mobile)
+    if len(ix) * 4 >= 3 * len(mobile) or not rows.any():
+        return sites, ix, rows
+
+    # The padded graph allows both endpoints to move on every edge.
+    # Within the candidate rows, apply each endpoint's actual bound.
+    # A frozen-frozen pair can only contribute inside the physical cutoff.
+    edge = np.flatnonzero(rows)
+    s, r = graph.sender[edge], graph.receiver[edge]
+    reach = cutoff + 1.e-9 + limit * (mobile[s].astype(np.int8) + mobile[r])
+    d = graph.positions[r] - graph.positions[s] + graph.shifts[edge]
+    keep = np.einsum("ij,ij->i", d, d) <= reach * reach
+    if keep.all():
+        return sites, ix, rows
+    sites, ix, selected = _dependencies(s[keep], r[keep], mobile)
+    rows[:] = False
+    rows[edge[keep][selected]] = True
+    return sites, ix, rows
 
 
 def prepare(model, atoms, mobile, limit):
@@ -43,7 +63,7 @@ def prepare(model, atoms, mobile, limit):
     # Two endpoints can approach by twice the per-atom displacement.
     graph, *_ = build_graph([atoms], model.r_max + 2 * limit + 1.e-9, model.species_of)
     origin = graph.positions[active]
-    sites, ix, edges = _region(graph, active)
+    sites, ix, edges = _region(graph, active, model.r_max, limit)
     partial = len(ix) * 4 < 3 * n and edges.any()
     if partial:
         ids = np.empty(n, dtype=np.int32)

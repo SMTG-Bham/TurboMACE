@@ -375,8 +375,11 @@ units, shapes and output flags as `compute_graph` for one system.
 Forces are Cartesian in the deformed frame. Use the deformed volume to
 obtain stress. Call `strain(F, node_energy=True)` for individual site energies.
 
-This explicit path requires a fully periodic crystal that qualifies for
-`repeated=True`. Unsupported graphs and out-of-range deformations raise
+This explicit path requires a fully periodic crystal. On SM100, a
+verified equal-axis ASE repeat with 4,096–131,072 atoms can use its
+small periodic basis directly. The original basis and image shifts are
+transformed for each matrix, including shells that can cross the cutoff.
+Other structures must qualify for `repeated=True`. Unsupported graphs and out-of-range deformations raise
 `ValueError`. To include independent atomic displacements, relaxation of
 internal coordinates or a changing composition, use `model.compute(atoms)`.
 

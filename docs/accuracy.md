@@ -126,7 +126,9 @@ supercell can still give slightly different results.
 
 [Fixed background updates](guide/compute.md#fixed-background-updates)
 extend the search radius by twice the maximum displacement plus a rounding
-margin. For two interactions, a moving site can affect site energies up
+margin. In a local input region, an edge needs one displacement
+allowance per mobile endpoint. A frozen pair outside the cutoff and
+rounding margin can never enter the cutoff. For two interactions, a moving site can affect site energies up
 to two edges away. Their evaluation requires another two layers of input
 sites. Subtracting the reference contribution and adding the current one
 includes the forces across that boundary and the strain derivative.

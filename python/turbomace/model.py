@@ -1916,7 +1916,8 @@ class TurboMACE:
 
         ``max_strain`` bounds the largest singular value of ``F - I`` and
         must be between 0 and 0.1 inclusive. Preparation expands the
-        neighbour cutoff to cover this range. Requires a groupable CUDA
+        neighbour cutoff to cover this range. Eligible SM100 repeats
+        use the periodic basis. Other inputs require a groupable CUDA
         graph as for ``device_graph(..., repeated=True)``. Raises ValueError
         for unsupported crystals or deformations. Use :meth:`compute` for
         independent atomic motion.

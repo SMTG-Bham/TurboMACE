@@ -113,12 +113,11 @@ def _basis_graph(model, numbers, x, cell):
     return topology
 
 
-def try_crystal(model, atoms, forces, stress, node_energy):
-    """Use the verified basis with current image shifts and site positions."""
+def _supported(model, atoms):
     try:
         from ase import Atoms
     except ImportError:  # compute also supports duck-typed structures
-        return None
+        return False
 
     from ._repeated import _MP, _MPA
 
@@ -126,6 +125,57 @@ def try_crystal(model, atoms, forces, stress, node_energy):
             or model.dispersion is not None or model.takes_system_inputs
             or model._hx_id is not None or model._head_id is not None
             or model.r_max != 6. or " ".join(op.op for op in model.program.ops) not in (_MP, _MPA)):
+        return False
+    return True
+
+
+def _expand(out, r, forces, virial, node_energy):
+    copies = r**3
+    out["energy"] *= copies
+    if virial:
+        out["dE_dstrain"] *= copies
+    if forces:
+        out["forces"] = np.tile(out["forces"], (copies, 1))
+    if node_energy:
+        out["node_energy"] = np.tile(out["node_energy"], copies)
+
+
+def prepare_basis_strain(model, atoms, cutoff):
+    """Build a single verified periodic basis for a bounded deformation scan."""
+    if not _supported(model, atoms):
+        return None
+    matched = _motif(atoms, None)
+    if matched is None:
+        return None
+
+    from ase import Atoms
+
+    from .neighbors import build_graph
+
+    r, b, _ = matched
+    basis = Atoms(numbers=atoms.numbers[:b], positions=atoms.positions[:b], cell=atoms.cell.array / r, pbc=True)
+    g, *_ = build_graph([basis], cutoff, model.species_of)
+    if not 16 * b <= len(g.sender) <= 160 * b:
+        return None
+    x, shifts = g.positions, g.shifts
+    vec = x[g.receiver] - x[g.sender] + shifts
+    if np.min(np.einsum("ij,ij->i", vec, vec)) < 1.:
+        return None
+    device = model.device_graph(g, repeated=False)
+
+    def transform(matrix, forces, virial, node_energy):
+        device.positions = x @ matrix
+        device.shifts = shifts @ matrix
+        out = model.compute_graph(device, forces=forces, virial=virial, node_energy=node_energy)
+        _expand(out, r, forces, virial, node_energy)
+        return out
+
+    return transform
+
+
+def try_crystal(model, atoms, forces, stress, node_energy):
+    """Use the verified basis with current image shifts and site positions."""
+    if not _supported(model, atoms):
         return None
     matched = _motif(atoms, getattr(model, "_crystal_reference", None))
     if matched is None:
@@ -145,12 +195,5 @@ def try_crystal(model, atoms, forces, stress, node_energy):
         return None
     out = model.compute_graph(g, forces=forces, virial=stress, node_energy=node_energy)
     model._crystal_reference = reference
-    copies = r**3
-    out["energy"] *= copies
-    if stress:
-        out["dE_dstrain"] *= copies
-    if forces:
-        out["forces"] = np.tile(out["forces"], (copies, 1))
-    if node_energy:
-        out["node_energy"] = np.tile(out["node_energy"], copies)
+    _expand(out, r, forces, stress, node_energy)
     return model._finish(out, [atoms.cell.array], [atoms.pbc], forces, stress, node_energy, True)

@@ -329,15 +329,21 @@ def prepare_strain(model, atoms, max_strain):
     # For every row vector r, |r F| >= (1 - ||F-I||) |r|. The
     # extra margin covers rounding in the host neighbour search.
     cutoff = model.r_max / (1 - float(max_strain)) + 1.e-9
-    graph, *_ = build_graph([atoms], cutoff, model.species_of)
-    ref = model.device_graph(graph, repeated=True)
-    # Ask the ordinary explicit classifier to check the model, topology
-    # and geometry. A miss must never reuse a previous graph's plan.
-    ref._repeated.evaluate(model, ref, False, False, False)
-    plan = ref._repeated.plan
-    if plan is None:
-        raise ValueError("a groupable CUDA crystal and a supported MP-0 or MPA-0 program are required")
-    vectors = plan.inputs[-1]
+    transform = None
+    if 4096 <= len(atoms) <= 131072 and model._sm100_repeated():
+        from ._crystal import prepare_basis_strain
+
+        transform = prepare_basis_strain(model, atoms, cutoff)
+    if transform is None:
+        graph, *_ = build_graph([atoms], cutoff, model.species_of)
+        ref = model.device_graph(graph, repeated=True)
+        # Ask the ordinary explicit classifier to check the model, topology
+        # and geometry. A miss must never reuse a previous graph's plan.
+        ref._repeated.evaluate(model, ref, False, False, False)
+        plan = ref._repeated.plan
+        if plan is None:
+            raise ValueError("a groupable CUDA crystal and a supported MP-0 or MPA-0 program are required")
+        vectors = plan.inputs[-1]
 
     def evaluate(F, *, forces=True, virial=True, node_energy=False):
         matrix = np.asarray(F)
@@ -349,6 +355,8 @@ def prepare_strain(model, atoms, max_strain):
             raise ValueError("nonfinite deformation or strain exceeds max_strain")
         if model.dispersion is not None or not model.engine._repeated_allowed:
             raise ValueError("the model no longer supports repeated environments")
+        if transform is not None:
+            return transform(matrix, forces, virial, node_energy)
         # Equality of directed edge vectors survives any common linear
         # transformation. Topology, multiplicity and force lifting stay fixed.
         with torch.cuda.device(vectors.device), torch.no_grad():

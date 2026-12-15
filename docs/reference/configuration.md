@@ -57,6 +57,8 @@ engine uses the full graph.
 `model.prepare_crystal_strain(atoms, max_strain=0.02)` opts into
 [homogeneous strain](../guide/compute.md#homogeneous-strain) on CUDA.
 The bound is in [0, 0.1] and limits the spectral norm of `F - I`.
+On SM100, eligible equal-axis repeats of 4,096–131,072 atoms use a
+verified periodic basis. Other cases use resident graph classification.
 The returned callable takes a real host matrix of shape (3, 3) and
 accepts `forces=True`, `virial=True` and `node_energy=False` as keyword options.
 

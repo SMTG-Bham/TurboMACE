@@ -366,8 +366,10 @@ def test_first_call_species_hint(model, monkeypatch):
     assert dg._repeated is not None and not dg._repeated.grid_tested
 
 
-def test_crystal_strain_reference_and_cutoff(model):
-    atoms = bulk("Si", "diamond", a=5.6, cubic=True) * 4
+@pytest.mark.parametrize("repeat", [4, 8])
+def test_crystal_strain_reference_and_cutoff(model, repeat, monkeypatch):
+    monkeypatch.setattr(type(model), "_sm100_repeated", lambda self: True)
+    atoms = bulk("Si", "diamond", a=5.6, cubic=True) * repeat
     reference = atoms.copy()
     evaluate = model.prepare_crystal_strain(atoms, max_strain=.05)
     atoms.positions[0, 0] += .1
@@ -549,3 +551,24 @@ def test_local_update_validation_and_full_fallback(model):
     atoms.positions[1, 0] += .03
     actual = fn(atoms.positions[[5, 1]])
     np.testing.assert_allclose(actual["forces"], model.compute(atoms)["forces"], atol=1.e-10, rtol=0)
+
+
+def test_local_update_prunes_only_unreachable_edges():
+    from types import SimpleNamespace
+
+    from turbomace._local_updates import _region
+
+    # 0 and 1 may move by 0.16 each. 1--2 has only one mobile end.
+    # 2--3 crosses a periodic image with both endpoints frozen.
+    x = np.zeros((32, 3))
+    x[:5, 0] = [0., 6.31, 12.46, 38.51, 38.45]
+    s = np.array([0, 1, 2, 2, 1])
+    r = np.array([1, 2, 3, 4, 3])
+    shift = np.zeros((len(r), 3))
+    shift[:, 0] = [0, 0, -20, -20, -26]
+    graph = SimpleNamespace(positions=x, sender=np.r_[s, r], receiver=np.r_[r, s],
+                            shifts=np.vstack([shift, -shift]))
+    sites, ix, rows = _region(graph, [0, 1], 6., .16)
+    np.testing.assert_array_equal(ix, [0, 1, 2, 4])
+    np.testing.assert_array_equal(np.flatnonzero(sites), ix)
+    np.testing.assert_array_equal(rows, [True, True, False, True, False] * 2)

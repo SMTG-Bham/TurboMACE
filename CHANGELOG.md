@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Prepare strain scans directly on verified SM100 periodic bases and
+  tighten the reach of fixed-background edges using the displacement
+  bound of each endpoint (#877).
+
 - Reuse the neighbour topology for verified repeated cells while a
   deformation bound permits it. Add CUDA `prepare_local_updates` for
   bounded motion in a fixed background (#877).

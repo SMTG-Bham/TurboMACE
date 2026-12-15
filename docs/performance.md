@@ -329,6 +329,12 @@ neighbour list and measures a different scope.
 
 ### Repeated cells and local movement
 
+For a fixed repeated crystal, time ordinary cell recognition against a
+resident graph with unchanged geometry. For a known deformation scan,
+include the cost of preparing the reference and report the number of
+calls. For independent motion, state whether each method reuses a
+neighbour list. See the [paired B200 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-paths-877.md).
+
 Time shape changes separately from independent motion, which usually
 fails automatic recognition. For a known symmetry constraint, working
 directly on the periodic basis also avoids rebuilding the supercell.

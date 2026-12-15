@@ -4,6 +4,9 @@
   extending the equal-repeat check. Keep independent motion as a negative
   control and verify identical site updates across all copies (#877).
 
+- Qualify direct periodic basis strain preparation on additional cell
+  layouts and GPU models before broadening the SM100 check (#877).
+
 - Measure preparation break-even for local updates on other GPU models
   and for different mobile-site distributions (#877).
 

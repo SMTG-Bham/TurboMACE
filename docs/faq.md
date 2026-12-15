@@ -134,9 +134,10 @@ at unchanged positions. For a moving structure use
 ## Why is a strain scan faster than passing deformed atoms?
 
 The explicit scan already knows that the deformation applies everywhere.
-The [automatic check](guide/compute.md#automatic-cell-recognition) reads
-the full structure, verifies all copies and rebuilds the small neighbour
-list for the current cell. Rattled sites or independently rounded coordinates
+For eligible SM100 repeats, the explicit scan verifies the periodic
+basis once. The [automatic check](guide/compute.md#automatic-cell-recognition)
+reads all positions and verifies every copy on each call. It can reuse
+the small neighbour list when the deformation stays within its bounds. Rattled sites or independently rounded coordinates
 may require the ordinary full evaluation.
 
 ## Can I combine automatic cell recognition with resident graph grouping?

@@ -456,6 +456,9 @@ measuring one call per composition and report warm graph replay separately.
 
 ## CUDA crystal motion
 
+When comparing with Symmetrix, separate default `compute`, explicit skin
+reuse and resident graphs. See [paired moving and crystal cases](baselines/b200-paths-877.md).
+
 Run `python -m bench.crystal_updates --model /path/to/mpa0.tmace --precision fp64`
 on CUDA to measure local and full graph preparation, warm evaluations and
 maximum discrepancies. Compare the single, clustered, scattered and

@@ -166,7 +166,8 @@ to obtain forces on all atoms. This also works in disordered structures.
 
 For a series of [uniform deformations](docs/guide/compute.md#homogeneous-strain)
 of one CUDA crystal, prepare `strain = model.prepare_crystal_strain(atoms)`
-once. Each `strain(F)` transforms the representative vectors and returns
+once. For eligible repeated cells on B200, preparation builds only the
+periodic basis. Each `strain(F)` applies the deformation and returns
 the energy, forces and strain derivative of the deformed structure.
 
 For dense, nearly stationary structures, the CUDA ASE calculator can use a
