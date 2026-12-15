@@ -160,3 +160,88 @@ def test_metad_fills_a_well(tmp_path):
     spread = lambda res: np.std(np.concatenate([np.linalg.norm(r.trajectory[:, 1] - r.trajectory[:, 0], axis=-1)
                                                 for r in res]))  # noqa: E731
     assert spread(biased) > 1.3 * spread(plain)
+
+
+# ------------------------------------------------------------------------------------- replay oracle (#735)
+
+def _needs_driver():
+    if not _has_plumed():
+        return True
+    from support.plumed_replay import plumed_binary
+
+    return plumed_binary() is None
+
+
+needs_driver = pytest.mark.skipif(_needs_driver(), reason="needs PLUMED's binding, kernel and driver")
+
+
+def full_input(d, pace):
+    """``metad_input`` with HILLS and COLVAR at full precision, as the replay needs."""
+    p = metad_input(d, pace, extra="FMT=%24.17g")
+    p.write_text(p.read_text().replace(f"FILE={d}/COLVAR", f"FILE={d}/COLVAR FMT=%24.17g"))
+    return p
+
+
+def _kt():
+    from turbomace import units
+
+    return units.kB * KW["temperature"]
+
+
+def _replays(tmp_path, inputs):
+    from support.plumed_replay import assert_replays
+
+    for w, p in enumerate(inputs):
+        assert_replays(p, _kt(), DT, tmp_path / f"replay{w}")
+
+
+@needs_driver
+@pytest.mark.parametrize("pace,stop", [(1, 6), (3, 5), (3, 6), (3, 7)])
+def test_plumed_driver_replays_restarted_runs(tmp_path, pace, stop):
+    """PLUMED's driver, fed each walker's COLVAR from step 0, rebuilds the hills and the bias at every row of a run
+    resumed just before, on or after a deposition, to 1e-10 and with the same hill times; no reference run."""
+    inputs = [full_input(tmp_path / f"w{w}", pace) for w in range(2)]
+    ck = tmp_path / "checkpoint"
+    pimd(walkers(), HarmonicTrap(0.5), steps=stop, bias=PlumedBias(inputs), checkpoint_dir=ck, **KW)
+    pimd(walkers(), HarmonicTrap(0.5), steps=15, bias=PlumedBias(inputs), checkpoint_dir=ck, **KW)
+    _replays(tmp_path, inputs)
+
+
+@needs_driver
+def test_plumed_driver_replays_a_resume_from_an_older_checkpoint(tmp_path):
+    """Resuming from an older checkpoint after the run deposited more hills replays as one run."""
+    inputs = [full_input(tmp_path / f"w{w}", 2) for w in range(2)]
+    ck = tmp_path / "checkpoint"
+    pimd(walkers(), HarmonicTrap(0.5), steps=12, bias=PlumedBias(inputs), checkpoint_dir=ck, checkpoint_interval=6,
+         keep=2, **KW)
+    (ck / "latest").write_text("step0000000006\n")
+    pimd(walkers(), HarmonicTrap(0.5), steps=16, bias=PlumedBias(inputs), checkpoint_dir=ck, **KW)
+    _replays(tmp_path, inputs)
+
+
+@needs_driver
+@pytest.mark.parametrize("mutation", ["lost", "repeated", "other walker"])
+def test_plumed_driver_replay_catches_a_corrupted_restart(tmp_path, mutation):
+    """The oracle fails a resumed run whose restored history lost its last hill, repeated it, or came from the
+    other walker (the checkpoint's HILLS snapshots edited before resuming)."""
+    pace, stop = 3, 7
+    inputs = [full_input(tmp_path / f"w{w}", pace) for w in range(2)]
+    ck = tmp_path / "checkpoint"
+    pimd(walkers(), HarmonicTrap(0.5), steps=stop, bias=PlumedBias(inputs), checkpoint_dir=ck, **KW)
+    snap = ck / f"step{stop:010d}" / "files"
+    mine, other = snap / "walker0_metad0", snap / "walker1_metad0"
+    lines = mine.read_text().splitlines(keepends=True)
+    last = max(i for i, line in enumerate(lines) if not line.startswith("#"))
+    if mutation == "lost":
+        del lines[last]
+        mine.write_text("".join(lines))
+    elif mutation == "repeated":
+        mine.write_text("".join(lines + [lines[last]]))
+    else:
+        mine.write_text(other.read_text())
+    pimd(walkers(), HarmonicTrap(0.5), steps=15, bias=PlumedBias(inputs), checkpoint_dir=ck, **KW)
+    from support.plumed_replay import assert_replays
+
+    with pytest.raises(AssertionError):
+        assert_replays(inputs[0], _kt(), DT, tmp_path / "replay0")
+    assert_replays(inputs[1], _kt(), DT, tmp_path / "replay1")  # the untouched walker still replays

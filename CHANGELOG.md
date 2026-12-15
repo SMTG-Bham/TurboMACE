@@ -481,6 +481,10 @@
   The CUDA cases keep the `cuda` marker and the host build (`TM_TABLE_DEVICE=0`).
 - The CUDA cases of `tests/interfaces/test_atom_virials.py` carry the `cuda` marker. They were chosen by
   `_core.has_cuda` without it, so `-m "not cuda"` ran them on a CUDA machine and `-m cuda` never selected them.
+- `tests/support/plumed_replay.py` replays a finished run's PLUMED metadynamics through `plumed driver --noatoms`
+  from its COLVAR alone and compares every hill and the bias at every row (#735, first stage). It checks resumed
+  `PlumedBias` METAD runs (before, on and after a deposition, and from an older checkpoint) without a reference run,
+  and fails a restart whose restored hills lost one, repeated one or came from another walker.
 
 ## 0.1.1 (2026-12-12)
 
