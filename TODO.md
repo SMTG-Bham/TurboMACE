@@ -72,7 +72,8 @@
 - Measure compression on decimal lattice constants with unequal floating-point edge vectors. Check how often real workflows satisfy the unchanged-geometry rule.
 - Confirm [packed density timings](bench/baselines/b200-packed-2026-12-15.md)
   and [ZBL pair-table timings](bench/baselines/b200-pair-table-2026-12-15.md)
-  for additional multi-element cells on an idle B200 (#807).
+  alongside the [location reuse results](bench/baselines/b200-density-locations-2026-12-15.md)
+  on an idle B200, including multi-element cells and long neighbour lists (#807).
 - Repeat the [B200 density and repulsion checks](bench/baselines/b200-density-pair-2026-12-15.md)
   on an idle device. Qualify the split export on A100 before extending dispatch (#807).
 - Recheck the [single-element density timings](bench/baselines/b200-single-density-2026-12-15.md)

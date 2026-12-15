@@ -526,8 +526,39 @@ __device__ __forceinline__ bool zbl_active(const ZblParams& z, int si, int ri, d
 // dv_act (with the backward fused too, TM_ZBL_BWD_ES): dv is stored and read only for the edges where the potential is
 // evaluated (zbl_active; the others' dV is an exact zero, skipped by k_zbl's backward too): MACE-MPA-0 on silicon
 // stores and reads no dv at all.
-// The two-warp density pass can populate the same ordered records as
-// k_conv_loc. Its backward can also consume the cached per-edge records.
+// Rank the first and second half of a receiver in opposite directions.
+// The low byte breaks ties by input order, including inactive edges.
+__device__ __forceinline__ void sort_density_keys(unsigned (&keys)[2], int lane) {
+#pragma unroll
+  for (int width = 2; width <= 32; width *= 2) {
+#pragma unroll
+    for (int gap = width / 2; gap; gap /= 2) {
+#pragma unroll
+      for (int j = 0; j < 2; ++j) {
+        const unsigned other = __shfl_xor_sync(0xffffffff, keys[j], gap);
+        const bool descending = ((lane + 32 * j) & width) != 0;
+        const bool high = descending != ((lane & gap) != 0);
+        keys[j] = high ? max(keys[j], other) : min(keys[j], other);
+      }
+    }
+  }
+  {
+    const unsigned low = min(keys[0], keys[1]);
+    keys[1] = max(keys[0], keys[1]);
+    keys[0] = low;
+#pragma unroll
+    for (int gap = 16; gap; gap /= 2) {
+#pragma unroll
+      for (int j = 0; j < 2; ++j) {
+        const unsigned other = __shfl_xor_sync(0xffffffff, keys[j], gap);
+        keys[j] = lane & gap ? max(keys[j], other) : min(keys[j], other);
+      }
+    }
+  }
+}
+
+// Both density schedules can populate k_conv_loc's ordered records.
+// The two-warp backward can also consume cached per-edge records.
 using ZLoc2 = std::conditional_t<std::is_same_v<fp, float>, float2, double2>;
 struct ZLoc {
   int* q;
@@ -537,6 +568,28 @@ struct ZLoc {
   int os;
   int element = -1;  // sole prepared species in the single-element density pass
 };
+// Rank (row, original index) stably. Skin edges sort last and rows
+// longer than 256 keep their input order, as in k_conv_loc.
+__device__ __forceinline__ void rank_density_locations(ZLoc loc, const unsigned* loc_keys, const int32_t* snd,
+                                                       int first, int deg, int start, int stride) {
+  for (int i = start; i < deg; i += stride) {
+    int rank = i;
+    if (deg <= 256) {
+      const unsigned ki = loc_keys[i];
+      rank = 0;
+      for (int j = 0; j < (deg + 3) / 4; ++j) {
+        const uint4 kv = reinterpret_cast<const uint4*>(loc_keys)[j];
+        rank += (kv.x < ki) + (kv.y < ki) + (kv.z < ki) + (kv.w < ki);
+      }
+    }
+    const int e = first + i, p = first + rank;
+    loc.ord[p] = e;
+    loc.ord[p + loc.os] = snd[e];
+    loc.ord[p + 2 * loc.os] = loc.q[e];
+    loc.ot[p] = loc.t[e];
+  }
+}
+
 template <bool BWD, bool TWO = false, bool LOC = false, bool SINGLE = false, bool PACKED = false,
           bool TABLE5 = false>
 __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t c1, int64_t c2,
@@ -557,7 +610,9 @@ __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* d
     c1 = 0;
     c2 = 1;
   }
-  if constexpr (SINGLE) sp.pseg = nullptr;  // one shared grid
+  // The location writer needs the same descriptor as convolution. Avoid
+  // copying the entire descriptor to local memory by leaving it read-only.
+  if constexpr (SINGLE && !LOC) sp.pseg = nullptr;  // one shared grid
   const bool second = TWO && threadIdx.x >= 32;
   // For shells up to 64 edges each warp loads at most one edge per lane.
   // Retain the serial lane sum on longer rows, including dense outliers.
@@ -565,11 +620,14 @@ __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* d
   const bool two = TWO && (BWD || last - first <= 64);
   const int64_t start = second && !two ? last : first + (two ? int(threadIdx.x) : lane);
   double tail_v = 0;
-  __shared__ __align__(16) unsigned loc_keys[LOC && !BWD ? 256 : 1];
+  __shared__ __align__(16) unsigned loc_buffer[LOC && !BWD ? (TWO ? 256 : 4 * 256) : 1];
+  unsigned* loc_keys = loc_buffer;
+  // One row per block (two warps) or four independent rows per block.
+  if constexpr (LOC && !BWD && !TWO) loc_keys += 256 * (threadIdx.x >> 5);
   const int deg = int(last - first);
   if constexpr (LOC && !BWD) {
-    if (deg <= 256 && threadIdx.x < 3 && deg + threadIdx.x < 256)
-      loc_keys[deg + threadIdx.x] = 0xffffffffu;
+    const int i = TWO ? int(threadIdx.x) : lane;
+    if (deg <= 256 && i < 3 && deg + i < 256) loc_keys[deg + i] = 0xffffffffu;
   }
   for (int64_t e = start; e < last; e += two ? 64 : 32) {
     const int ri = SINGLE ? loc.element : species_r[n];
@@ -656,32 +714,39 @@ __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* d
         v[lane] = tail_v;
       }
       __syncthreads();
-      if constexpr (LOC) {
-        // Both warps now see all locations, including long rows processed
-        // entirely by warp zero. Rank (row, original index) stably. Skin
-        // edges sort last and lists longer than 256 keep their input order.
-        for (int i = int(threadIdx.x); i < deg; i += 64) {
-          int rank = i;
-          if (deg <= 256) {
-            const unsigned ki = loc_keys[i];
-            rank = 0;
-            for (int j = 0; j < (deg + 3) / 4; ++j) {
-              const uint4 kv = reinterpret_cast<const uint4*>(loc_keys)[j];
-              rank += (kv.x < ki) + (kv.y < ki) + (kv.z < ki) + (kv.w < ki);
-            }
-          }
-          const int e = int(first) + i, p = int(first) + rank;
-          loc.ord[p] = e;
-          loc.ord[p + loc.os] = snd[e];
-          loc.ord[p + 2 * loc.os] = loc.q[e];
-          loc.ot[p] = loc.t[e];
-        }
-      }
+      if constexpr (LOC)
+        rank_density_locations(loc, loc_keys, snd, int(first), deg, int(threadIdx.x), 64);
       if (second) return;
       if (two && first + lane + 32 < last) {
         s1 += a[lane];
         s2 += b[lane];
         sz += v[lane];
+      }
+    } else if constexpr (LOC) {
+      __syncwarp();
+      if (deg <= 64) {
+        // Sort two registers per lane. Padding follows every real edge,
+        // even when all remaining edges are outside the cutoff.
+        unsigned keys[2];
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+          const int i = lane + 32 * j;
+          keys[j] = i < deg ? loc_keys[i] : 0xffffffffu;
+        }
+        sort_density_keys(keys, lane);
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+          const int i = lane + 32 * j;
+          if (i >= deg) continue;
+          const int e = int(first) + int(keys[j] & 255u), p = int(first) + i;
+          const int row = int(keys[j] >> 8);
+          loc.ord[p] = e;
+          loc.ord[p + loc.os] = snd[e];
+          loc.ord[p + 2 * loc.os] = row == 0xffffff ? -1 : row;
+          loc.ot[p] = loc.t[e];
+        }
+      } else {
+        rank_density_locations(loc, loc_keys, snd, int(first), deg, lane, 32);
       }
     }
     s1 = warp_sum(s1);
@@ -1456,12 +1521,16 @@ struct CEdgeSum : COp {
   ZblParams zp{};
   fp* zo = nullptr;
   double* zdv = nullptr;
-  ZLoc locations(CudaEngineImpl& E, bool bwd) const {
+  bool fixed_packed(bool packed) const {
+    return !two_warps && packed && zp.f32 == (sizeof(fp) == 4) && zp.fast && zp.skip;
+  }
+  ZLoc locations(CudaEngineImpl& E, bool bwd, bool packed = false) const {
     // Mirror CConv::loc_run for one complete spline view. Do not publish
     // partial records or overwrite another provider's cache in backward.
     static const bool automatic = !std::getenv("TM_CONV_LOC") && !std::getenv("TM_CONV_ORDER") &&
                                   !std::getenv("TM_FUSE");
-    if (!automatic || sizeof(fp) != 4 || !two_warps || !conv_loc_env() || !conv_order_env() ||
+    const bool joined = !bwd && fixed_packed(packed) && zp.pairs && zp.p == 5;
+    if (!automatic || (!joined && (sizeof(fp) != 4 || !two_warps)) || !conv_loc_env() || !conv_order_env() ||
         E.gv.n0 || E.gv.N != E.g.N || E.geo_tiled || E.gv.E <= 0 || E.loc_q.n < size_t(E.gv.E) ||
         E.loc_q.n > size_t(INT32_MAX / 3) || E.loc_t.n < 2 * E.loc_q.n ||
         E.loc_o.n < 3 * E.loc_q.n || E.loc_ot.n < 2 * E.loc_q.n)
@@ -1505,7 +1574,7 @@ struct CEdgeSum : COp {
   // E.present contains every species used by this graph. An expanded
   // element set invalidates preparation and CUDA graph replay together.
   bool single_density(CudaEngineImpl& E, bool packed, ZLoc& loc) const {
-    if (E.present.size() != 1 || loc.q) return false;
+    if (E.present.size() != 1 || (loc.q && !packed)) return false;
     if (!packed && (sizeof(fp) != 4 || E.mixed || E.gv.N < 4096 || !split_density(E) || rad(E).sp.pseg))
       return false;
     loc.element = E.present.front();
@@ -1515,12 +1584,16 @@ struct CEdgeSum : COp {
   template <bool BWD>
   auto density_kernel(CudaEngineImpl& E, bool packed, ZLoc& loc) const {
     const bool single = !two_warps && single_density(E, packed, loc);
-    if (!two_warps && !loc.q && packed && zp.f32 == (sizeof(fp) == 4) && zp.fast && zp.skip) {
+    if (fixed_packed(packed)) {
       if (env_flag("TM_DEBUG")) fprintf(stderr, "zbl: fixed packed density columns on SM100\n");
       // Only the forward evaluates the polynomial. Keep its multiplication order.
       if constexpr (!BWD) {
         if (zp.pairs && zp.p == 5) {
           if (env_flag("TM_DEBUG")) fprintf(stderr, "zbl: packed pair table with p=5 on SM100\n");
+          if (loc.q) {
+            if (single) return k_edge_sum2_zbl<false, false, true, true, true, true>;
+            return k_edge_sum2_zbl<false, false, true, false, true, true>;
+          }
           if (single) return k_edge_sum2_zbl<false, false, false, true, true, true>;
           return k_edge_sum2_zbl<false, false, false, false, true, true>;
         }
@@ -1863,9 +1936,9 @@ void CEdgeSum::forward(CudaEngineImpl& E) {
     for (auto& op : E.ops)
       if (auto* nd = dynamic_cast<CNodeDiv*>(op.get()); nd && nd->in[1] == pair->out) nd_pair = true;
     if (!nd_pair && zf) {  // (TM_ZBL_ES: and the ZBL op's forward)
-      ZLoc loc = locations(E, false);
       DSpline sp = ew.first;
       const bool packed = packed_density(E, sp, col, pair->col);
+      ZLoc loc = locations(E, false, packed);
       auto kernel = density_kernel<false>(E, packed, loc);
       const unsigned grid = two_warps ? unsigned(E.gv.N) : nblocks(E.gv.N * 32, 128);
       kernel<<<grid, two_warps ? 64 : 128, 0, E.stream>>>(

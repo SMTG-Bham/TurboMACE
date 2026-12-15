@@ -246,9 +246,9 @@ fp64 grid with `TM_GRID_STEPS=2` on single-element cells. Include
 both load orders and measure model preparation separately.
 
 For [MPA-0 radial grids](baselines/b200-spline-shells-2026-12-15.md),
-run `python -m bench.spline_shells mp0_medium.tmace mpa0.tmace` to measure
+run `turbomace bench spline-shells mp0_medium.tmace mpa0.tmace` to measure
 row counts by neighbour shell on CPU. For a separate large-system experiment
-use `python -m bench.split_radial mpa0.tmace mpa0-large.tmace`. Compare the
+use `turbomace bench split-radial mpa0.tmace mpa0-large.tmace`. Compare the
 two files on the same GPU with moving positions and check each against the
 original exact radial model. The alternative grid changes interpolation
 and slows small graphs. Keep the original model for general use.
@@ -267,6 +267,10 @@ compare the default with separate column loads and with `TM_ZBL_FAST=0`.
 For the [ZBL pair-table comparison](baselines/b200-pair-table-2026-12-15.md),
 repeat the species expansion with `TM_ZBL_TABLE=0` and profile both directions
 of `k_edge_sum2_zbl`.
+For [location reuse](baselines/b200-density-locations-2026-12-15.md),
+run `test_cuda_density_loc.py` as well. Include long individual rows,
+a partial final block and a second species. Compare the same graph with
+`TM_CONV_ORDER=1` to force a separate location pass.
 For the [single-element pass](baselines/b200-single-density-2026-12-15.md),
 run `test_single_element_density_expands` as well. Check that adding a second
 species to a captured calculation restores per-edge lookups.

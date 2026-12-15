@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Register `turbomace bench spline-shells` and `turbomace bench split-radial`
+  for the MPA-0 radial grid experiments (#807).
+
+- Reuse spline locations from the B200 MPA-0 packed density pass in
+  convolution. The forward pass now orders short rows within a warp (#807).
+
 - Specialise packed B200 density and repulsion kernels for MPA-0 in fp32,
   mixed precision and fp64. Use the prepared ZBL pair table directly for
   a cutoff exponent of five. Fuse the same operations on eligible

@@ -132,6 +132,9 @@ test both single-element and multi-element graphs in all three precisions.
 Measure both first-call preparation and warm calls. For the
 [ZBL pair table](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-pair-table-2026-12-15.md),
 include compressed cells with active repulsive pairs.
+To measure [location reuse](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-density-locations-2026-12-15.md),
+sum the forward density and standalone convolution location timings.
+Check wall time on moving inputs with the same graph and output flags.
 
 For [B200 density column packing](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-density-columns-2026-12-15.md),
 measure both density passes and total wall time. The reduction in kernel time

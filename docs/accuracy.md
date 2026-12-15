@@ -120,7 +120,11 @@ derivative. Both changes can affect rounding. With no explicit atomic override, 
 On B200, the packed density specialisation fixes both column indices
 and the default ZBL arithmetic. For a cutoff exponent of five and a
 prepared pair table, the forward kernel can use a fixed loop count. It
-keeps the multiplication order. A different arithmetic setting keeps the
+keeps the multiplication order. When that pass supplies convolution
+locations, ties retain input order and skin edges sort last on rows of
+up to 256 edges. Longer rows retain input order throughout. The density
+sums keep their original accumulation order.
+A different arithmetic setting keeps the
 general kernel. For the experimental split export, check the fused pass
 against separate repulsion using the same file. Changing the radial grid
 itself can change interpolation error.

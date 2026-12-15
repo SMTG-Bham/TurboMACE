@@ -66,6 +66,8 @@ On B200, the mixed linear kernel uses the layer dimensions and atom count to est
 
 For mixed precision on B200, large calls can read precomputed spline locations directly. If the graph needs wider indices or the workspace cannot hold the records, the engine can select a different kernel.
 
+On eligible B200 calls, the packed density pass also fills existing
+convolution buffers. This adds no persistent storage per edge.
 The split MPA-0 export already stores the density columns together.
 It can fuse repulsion on eligible B200 cells without a packed copy.
 The standard export is still preferable for small systems.

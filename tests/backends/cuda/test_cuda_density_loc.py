@@ -23,22 +23,27 @@ out = {}
 for n, cutoff in ((63, 6.45), (64, 6.45), (65, 6.45), (512, 6.66), (512, 6.80),
                   (513, 6.45), (768, 6.45), (769, 6.45),
                   (1024, 6.45), (1025, 6.45), (2048, 6.45), (2049, 6.45),
-                  (1535, 6.45), (1536, 6.45), (4096, 6.45), (4097, 6.45), (4097, 6.8), (64, 6.45)):
+                  (1535, 6.45), (1536, 6.45), (4096, 6.45), (4097, 6.45), (4097, 6.8),
+                  (4099, 6.45), (64, 6.45)):
     print("LOC CASE", n, cutoff, file=sys.stderr, flush=True)
-    count = 512 if n == 513 else n
+    count = n - 1 if n in (513, 4099) else n
     reps = (2, 2, (count + 31) // 32) if count <= 65 else (4, 4, (count + 127) // 128)
     a = bulk("Si", "diamond", a=5.43, cubic=True) * reps
     if len(a) > count:
         del a[count:]
     a.rattle(.025, seed=24)
     a.positions[1] = a.positions[0] + 1.1
+    if n == 4099:
+        # A second species exercises the packed per-pair grid. The final
+        # partial block contains a row that must keep its input order.
+        a.numbers[::13] = 8
     structures = [a]
-    if n == 513:
+    if n in (513, 4099):
         # Many images in one row. The mean degree still permits fusion.
         structures.append(Atoms("Si", positions=[[0., 0., 0.]], cell=[1.5]*3, pbc=True))
     g, *_ = build_graph(structures, cutoff, m.species_of)
     degree = np.bincount(g.sender, minlength=n)
-    if n == 513:
+    if n in (513, 4099):
         assert 32 <= degree.mean() <= 64 < 256 < degree.max()
     elif cutoff == 6.66:
         assert 32 <= degree.mean() <= 64 < degree.max()
@@ -68,12 +73,12 @@ def test_density_conv_locations(tmp_path, precision):
     remove = ("TM_ZBL_BLOCK", "TM_ZBL_ES", "TM_ZBL_BWD_ES", "TM_EDGE_SUM2", "TM_ZBL_DV",
               "TM_ZBL_DV_WARP", "TM_ZBL_SKIP", "TM_ZBL_FAST", "TM_ZBL_F32", "TM_ZBL_TABLE", "TM_NODE_DIV",
               "TM_CONV_LOC", "TM_CONV_ORDER", "TM_FUSE", "TM_CONV_BASIS", "TM_CONV_BASIS_MIN",
-              "TM_MX_BASIS_MIN")
+              "TM_MX_BASIS_MIN", "TM_PAIR_GRID", "TM_PAIR_DEDUP")
     for tag, switches in (("reference", {"TM_CONV_ORDER": "1"}), ("auto", {})):
         env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **switches}, remove=remove)
         child = run_python(_RUN, tmp_path / f"{tag}.npz", precision, cwd=ROOT, env=env)
         cases = child.stderr.split("LOC CASE ")[1:]
-        assert len(cases) == 18
+        assert len(cases) == 19
         for case in cases:
             n, cutoff = case.splitlines()[0].split()
             n, cutoff = int(n), float(cutoff)
@@ -95,6 +100,10 @@ def test_density_conv_locations(tmp_path, precision):
             # Below the first-layer basis threshold the first convolution
             # already filled the location cache. Only density backward reads it.
             writes = active and n >= (300 if precision == "mixed" else 200)
+            # SM100 can also fill the cache in the packed forward pass.
+            # Its one-warp backward continues to evaluate its own locations.
+            if arch == (10, 0) and n >= 4096:
+                writes = tag == "auto"
             assert ("density writes convolution locations" in case) == writes, (n, cutoff)
             assert ("density reads convolution locations" in case) == active, (n, cutoff)
     with np.load(tmp_path / "auto.npz") as got, np.load(tmp_path / "reference.npz") as ref:

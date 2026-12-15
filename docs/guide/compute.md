@@ -127,6 +127,10 @@ restores per-edge species reads, including for later single-element calls.
 With the default ZBL options, the packed kernel uses fixed column
 indices even for multiple elements. For a cutoff exponent of five, the
 forward pass can read the prepared ZBL pair parameters directly.
+On a complete graph it can also supply the ordered spline locations
+for convolution if the cache is available and still empty. Each call
+recomputes the locations from its current distances. The one-warp
+backward pass still computes its own locations.
 The experimental split export keeps both columns in
 its first table. On B200, it can fuse density and repulsion on eligible
 512–4,096 atom cells and use one species index in fp32 from 4,096 atoms.
