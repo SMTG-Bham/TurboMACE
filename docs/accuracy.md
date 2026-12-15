@@ -103,6 +103,11 @@ keeps both previous A100 schedules. The spline tolerance is unchanged.
 A100 forward warp counts and receiver block counts can change the reduction order in fp32 and fp64. Eligible fp32
 and mixed atomic receivers reuse intermediate values when evaluating a cubic and its
 derivative. Both changes can affect rounding. With no explicit atomic override, deterministic mode keeps the original order.
+The B200 density copy uses the same fp32 coefficients and interval lookup
+as the main table. The two sums retain their original order. To check the
+copy, compare deterministic output with a budget that covers the padded
+table alone and with a budget that also covers the copy.
+
 The 128-channel B200 density tree uses the block index directly as the atom
 index. Threads still sum the density gradient in the same warp and block
 order. This does not change the reproducibility limits of atomic reductions

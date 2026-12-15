@@ -58,6 +58,7 @@
 
 - Validate ordinary and grouped wall times on exclusive hardware before treating small differences as release results. Check A100 separately before enabling SM100 dispatch elsewhere.
 - Measure compression on decimal lattice constants with unequal floating-point edge vectors. Check how often real workflows satisfy the unchanged-geometry rule.
+- Check the [B200 column packing](bench/baselines/b200-density-columns-2026-12-15.md) crossover on A100 before extending the dispatch (#807).
 - Measure the [extra MPA-0 cost](bench/baselines/b200-density-2026-12-15.md) on the same GPU as MP-0. Track the forward convolution and the density and repulsion pass separately from symmetric contraction (#807).
 - Retest the SM100 spline, linear, convolution and mixed replay schedules on an idle B200. Track the moving Si 4,096 fp32 gap separately from fixed-geometry grouping. Keep [A100 qualification](bench/baselines/a100-native-2026-12-15.md) separate from B200 timings.
 - Recheck the [A100 grouped fp64 results](bench/baselines/a100-large-2026-12-15.md) on idle hardware. The four-stage kernel targets SM100 only.

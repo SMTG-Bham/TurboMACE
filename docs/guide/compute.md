@@ -105,6 +105,13 @@ when there are 32–64 edges per atom on average. This applies at 64–768 atoms
 fp32 or mixed and 384–768 in fp64. All three precisions can also use the shared
 traversal at 1,536–4,096 atoms with automatic convolution settings.
 
+On B200, the fused MPA-0 density and repulsion kernel can read both
+density columns together in fp32 and mixed precision. This applies to views
+of at least 4,096 atoms. The engine prepares a copy when the padded
+1,794-column device table fits with it. A smaller view, host table build,
+allocation failure for the copy or insufficient budget selects the original
+columns. Graph resizing can switch between them without refitting splines.
+
 The B200 symmetric contraction can apply density normalisation with one block
 per atom when all 128 channels fit exactly. Each thread handles one channel,
 so this mapping works for any atom count in fp32 and mixed precision. It

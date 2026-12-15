@@ -238,6 +238,11 @@ On A100, compare with `TM_STATIC_IO=0` to check the transfer cost and `TM_LIN_SM
 to check complete tiles. Both controls can change other work, so also compare unmodified builds.
 
 For [A100 single calls](baselines/a100-small-2026-12-15.md), compare 255, 256 and 257 atoms in mixed precision.
+For the [B200 density columns](baselines/b200-density-columns-2026-12-15.md),
+run `test_cuda_mpa_density_columns` with `TM_REPEATED_MPA0` set. Include
+graphs below and above 4,096 atoms, a tight budget and an fp64 control.
+Profile both directions of `k_edge_sum2_zbl`.
+
 For the [B200 density tree](baselines/b200-density-2026-12-15.md), alternate
 build order on MPA-0, keep the perturbed positions identical, and time the
 complete call. Profile the forward and backward tree kernels separately.

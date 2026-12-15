@@ -999,7 +999,23 @@ __global__ void k_rex_out(int64_t Ne, int w, int ncol, int64_t col, int64_t n_ou
 
 // ============================================================================ ops
 
+// MPA-0 uses two density columns of the same spline. Pack their eight
+// coefficients together so a warp reading different intervals fetches one
+// 32-byte sector per active lane instead of two. Keep the original table
+// for convolutions, small graphs and all other consumers.
+constexpr int kDensity0 = 512, kDensity1 = 1793;
+__global__ void k_pack_density(DSpline s, int rows, fp* dst) {
+  const int q = int(blockIdx.x * blockDim.x + threadIdx.x);
+  if (q >= rows) return;
+  const fp* row = s.table + q * 4 * s.n_out;
+  for (int j = 0; j < 2; ++j) {
+    fp* v = dst + 8 * q + 4 * j;
+    s.coef(row, j ? kDensity1 : kDensity0, v[0], v[1], v[2], v[3]);
+  }
+}
+
 struct CRadial : COp {
+  DBuf<fp> density;
   bool dv_self() const override { return true; }  // (no backward: the convs take the distances' gradient)
   CudaRadial R;
   // exact mode: device copies of the MLP and the basis. The forward-mode activations [2 chunk, max_width] (twice:
@@ -1017,7 +1033,9 @@ struct CRadial : COp {
   DBuf<fp> bw, radii;
   bool uploaded = false;
   explicit CRadial(const Params& p) : R(p) { R.owner = this; }
-  size_t workspace_bytes() const override { return (R.Wm.n + R.dWm.n + R.Vm.n + R.dVm.n) * sizeof(fp); }
+  size_t workspace_bytes() const override {
+    return (R.Wm.n + R.dWm.n + R.Vm.n + R.dVm.n + density.n) * sizeof(fp);
+  }
   // edges per chunk of the forward: the two activation buffers stay within 1 GiB (TM_REX_CHUNK: edges, for tests).
   // 1 GiB chunks cost a few percent at most against none; smaller chunks cost more.
   static int64_t chunk_edges(int64_t mw) {
@@ -1074,6 +1092,7 @@ struct CRadial : COp {
     const bool planes = std::is_same_v<fp, double> && planes_env;
     int prefix = 0;
     int64_t pitch = R.host.n_out;
+    density = DBuf<fp>();
     // The tables are built on the GPU by default, straight into the device layout (cuda_table_device.cuh; not
     // bit-identical to the host build). TM_TABLE_DEVICE=0: the host build (A/B and fallback). Read at every
     // preparation, so a test can build both in one process.
@@ -1174,6 +1193,21 @@ struct CRadial : COp {
     }
     R.pair_table.upload(R.host.pair_table);
     s.table = dev && prefix ? R.table.p + prefix : R.table.p;
+    if (E.sm100 && sizeof(fp) == 4 && dev && pitch == 1800 && R.host.n_out == 1794 && prefix) {
+      const int64_t rows = int64_t(R.table.n - prefix) / (4 * pitch);
+      // Limit the auxiliary copy to 1 MiB and honour the table budget.
+      if (rows > 0 && rows <= 32768 && int64_t((R.table.n + 8 * rows) * sizeof(fp)) <= E.opt.spline_mem_budget) {
+        try {
+          density.ensure_exact(size_t(8 * rows));
+        } catch (const cuda_detail::OutOfMemory&) {
+          // The original columns remain available.
+        }
+        if (density.p) {
+          k_pack_density<<<unsigned((rows + 127) / 128), 128, 0, E.stream>>>(s, int(rows), density.p);
+          CK(cudaGetLastError());
+        }
+      }
+    }
     if (dev && prefix && env_flag("TM_DEBUG"))
       fprintf(stderr, "spline (device): %d leading scalars for aligned channel loads\n", prefix);
     s.pair_table = R.pair_table.p;
@@ -1427,6 +1461,19 @@ struct CEdgeSum : COp {
     return {E.loc_q.p, reinterpret_cast<ZLoc2*>(E.loc_t.p), E.loc_o.p,
             reinterpret_cast<ZLoc2*>(E.loc_ot.p), int(E.loc_q.n)};
   }
+  // Only the density pair reads the compact rows. The interval index and
+  // interpolation parameters are identical to those of the full table.
+  bool packed_density(CudaEngineImpl& E, DSpline& s, int64_t c1, int64_t c2) const {
+    if (sizeof(fp) != 4 || !E.sm100 || E.gv.N < 4096 || c1 != kDensity0 || c2 != kDensity1) return false;
+    const auto& R = rad(E);
+    if (R.exact || !R.owner) return false;
+    const auto& density = static_cast<const CRadial*>(R.owner)->density;
+    if (!density.p) return false;
+    s.table = density.p;
+    s.n_out = 2;
+    if (env_flag("TM_DEBUG")) fprintf(stderr, "zbl: packed density columns on SM100\n");
+    return true;
+  }
   bool two_warps = false;  // this call's paired density and ZBL launch on SM80 or SM100
   bool zdv_act = false;  // (dv of the active edges only: the backward fused too)
   // this op's forward will launch k_edge_sum2 for both columns (CEdgeSum::forward's choice)
@@ -1449,12 +1496,15 @@ struct CEdgeSum : COp {
       const fp* zgo = lead->zfwd && lead->zbl_bwd && lead->zout >= 0 ? E.val(lead->zout).grad.p : nullptr;
       if (zgo && lead->zdv) {  // (TM_ZBL_BWD_ES: and the ZBL op's backward, from its stored dv)
         const ZLoc loc = lead->locations(E, true);
+        DSpline sp = ew.first;
+        const bool packed = packed_density(E, sp, lead->col, col);
         auto kernel = loc.q ? k_edge_sum2_zbl<true, true, true> :
                       lead->two_warps ? k_edge_sum2_zbl<true, true> : k_edge_sum2_zbl<true>;
         const unsigned grid = lead->two_warps ? unsigned(E.gv.N) : nblocks(E.gv.N * 32, 128);
         kernel<<<grid, lead->two_warps ? 64 : 128, 0, E.stream>>>(
-            E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, lead->col, col, E.gv.row_ptr.p, E.gv.sender.p,
-            E.gv.species_all.p, E.gv.species.p, E.gv.r.p, E.val(lead->out).grad.p, E.val(out).grad.p, nullptr, nullptr,
+            E.gv.N, sp, ew.second.Wm, ew.second.dWm, packed ? 0 : lead->col, packed ? 1 : col,
+            E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
+            E.val(lead->out).grad.p, E.val(out).grad.p, nullptr, nullptr,
             E.val(E.r_id).grad.p, lead->zp, nullptr, zgo, lead->zdv, lead->zdv_act ? 1 : 0, loc);
         lead->zbl_bwd_done = true;
         lead->bwd_done = true;
@@ -1757,12 +1807,15 @@ void CEdgeSum::forward(CudaEngineImpl& E) {
       if (auto* nd = dynamic_cast<CNodeDiv*>(op.get()); nd && nd->in[1] == pair->out) nd_pair = true;
     if (!nd_pair && zf) {  // (TM_ZBL_ES: and the ZBL op's forward)
       const ZLoc loc = locations(E, false);
+      DSpline sp = ew.first;
+      const bool packed = packed_density(E, sp, col, pair->col);
       auto kernel = loc.q ? k_edge_sum2_zbl<false, true, true> :
                     two_warps ? k_edge_sum2_zbl<false, true> : k_edge_sum2_zbl<false>;
       const unsigned grid = two_warps ? unsigned(E.gv.N) : nblocks(E.gv.N * 32, 128);
       kernel<<<grid, two_warps ? 64 : 128, 0, E.stream>>>(
-          E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, pair->col, E.gv.row_ptr.p, E.gv.sender.p,
-          E.gv.species_all.p, E.gv.species.p, E.gv.r.p, nullptr, nullptr, E.val(out).data.p, E.val(pair->out).data.p,
+          E.gv.N, sp, ew.second.Wm, ew.second.dWm, packed ? 0 : col, packed ? 1 : pair->col,
+          E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
+          nullptr, nullptr, E.val(out).data.p, E.val(pair->out).data.p,
           nullptr, zp, zo, nullptr, zdv, zdv_act ? 1 : 0, loc);
       pair->fwd_done = true;
       fused_now = true;

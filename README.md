@@ -128,6 +128,7 @@ Eligible 128-channel fp32 products can handle partial row tiles and use small ma
 The first interaction can also specialise partially filled fp32 tiles and mixed products with fixed channel dimensions. The fp64 receiver reuses intermediate values when evaluating spline derivatives. The fp64 path supports specialised grouped products with partial rows and reads paired spline coefficients directly in eligible forward convolutions.
 Large mixed calls can read compact spline rows in the order the kernel visits the edges. Eligible fp64 calls also combine radial and angular derivative writes into a single warp instruction.
 On B200, MPA-0 can also process a full row of 128 channels in one block during the symmetric contraction in fp32 and mixed precision.
+For larger MPA-0 calls, it can read both density splines from one 32-byte record.
 See the [single-call timings](docs/performance.md#single-call-timing-on-b200) for silicon and BaTiO₃.
 
 For CUDA performance measurements see [grouped fp64 products](docs/performance.md#timing-grouped-fp64-products).

@@ -168,7 +168,7 @@ from turbomace.neighbors import build_graph
 budget = int(sys.argv[3]) if len(sys.argv) > 3 else None
 model = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=sys.argv[2], spline_mem_budget=budget)
 out = {}
-for repeat in (2, 4, 2):
+for repeat in ((4, 9, 4) if os.getenv("TM_TEST_DENSITY_LARGE") else (2, 4, 2)):
     atoms = bulk("Si", "diamond", a=5.43, cubic=True) * repeat
     atoms.rattle(.025, seed=24)
     # Include an active repulsive pair and move it through the covalent cutoff.
@@ -244,6 +244,7 @@ def test_cuda_mpa_table_pitch(tmp_path, precision):
                       "TM_DETERMINISTIC": "1"}, remove=("TM_MX_H16",))
     padded = run_python(_MPA_DENSITY, tmp_path / "padded.npz", precision, cwd=ROOT, env=env)
     marker = "padded MPA-0 row to 1800 columns"
+    assert "zbl: packed density columns on SM100" not in padded.stderr
     assert marker in padded.stderr
     if precision == "mixed":
         assert "compact fp16 spline rows" in padded.stderr
@@ -256,6 +257,33 @@ def test_cuda_mpa_table_pitch(tmp_path, precision):
         assert full.files == limited.files
         for key in full.files:
             np.testing.assert_array_equal(full[key], limited[key], err_msg=key)
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_cuda_mpa_density_columns(tmp_path, precision):
+    """The B200 density copy obeys the budget and preserves all outputs across size changes."""
+    import os
+    import re
+    import torch
+
+    skip_unless_cuda()
+    if torch.cuda.get_device_capability() != (10, 0) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM100 and the exported MPA-0 model")
+    env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_TABLE_DEVICE": "1", "TM_DETERMINISTIC": "1",
+                      "TM_TEST_DENSITY_LARGE": "1"}, remove=("TM_ZBL_ES", "TM_EDGE_SUM2", "TM_ZBL_BLOCK"))
+    full = run_python(_MPA_DENSITY, tmp_path / "full.npz", precision, cwd=ROOT, env=env)
+    marker = "zbl: packed density columns on SM100"
+    assert (marker in full.stderr) == (precision != "fp64")
+    match = re.search(r"1 pair tables x (\d+) intervals x 1794 cols", full.stderr)
+    assert match
+    # Allow the padded spline but no auxiliary copy.
+    budget = int(match[1]) * 1800 * 4 * (8 if precision == "fp64" else 4) + 112
+    tight = run_python(_MPA_DENSITY, tmp_path / "tight.npz", precision, str(budget), cwd=ROOT, env=env)
+    assert marker not in tight.stderr and "padded MPA-0 row to 1800 columns" in tight.stderr
+    with np.load(tmp_path / "full.npz") as a, np.load(tmp_path / "tight.npz") as b:
+        assert a.files == b.files
+        for key in a.files:
+            np.testing.assert_array_equal(a[key], b[key], err_msg=key)
 
 
 _MPA_SM80 = r"""

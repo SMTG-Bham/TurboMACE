@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pack the two MPA-0 density columns for B200 fp32 and mixed calls from
+  4,096 atoms when the spline budget permits (#807).
 - Simplify row indexing in the fused B200 symmetric contraction for
   128-channel fp32 and mixed density models (#807).
 - Increase parallelism in the mixed forward convolution for eligible 48–96

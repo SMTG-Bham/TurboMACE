@@ -64,6 +64,10 @@ On B200, the mixed linear kernel uses the layer dimensions and atom count to est
 
 For mixed precision on B200, large calls can read precomputed spline locations directly. If the graph needs wider indices or the workspace cannot hold the records, the engine can select a different kernel.
 
+The large B200 density kernel can use an extra 32 bytes per spline
+interval. This copy counts toward the spline budget and uses at most
+1 MiB. The original columns remain available to smaller calls.
+
 The B200 density contraction uses one thread per channel. Its 128-channel
 specialisation can run even on an odd number of atoms because each block
 handles one atom. It works independently of how the neighbour list is split.
