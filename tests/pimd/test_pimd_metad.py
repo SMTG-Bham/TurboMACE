@@ -223,8 +223,10 @@ def test_plumed_driver_replays_a_resume_from_an_older_checkpoint(tmp_path):
 @pytest.mark.parametrize("mutation", ["lost", "repeated", "other walker"])
 def test_plumed_driver_replay_catches_a_corrupted_restart(tmp_path, mutation):
     """The oracle fails a resumed run whose restored history lost its last hill, repeated it, or came from the
-    other walker (the checkpoint's HILLS snapshots edited before resuming)."""
-    pace, stop = 3, 7
+    other walker (the checkpoint's HILLS snapshots edited before resuming). The checkpoint is on a deposition step
+    (6, PACE=3): the driver's own restart check compares the restarted bias with the saved one only off deposition
+    steps (#735), so there the replay is the check that catches it."""
+    pace, stop = 3, 6
     inputs = [full_input(tmp_path / f"w{w}", pace) for w in range(2)]
     ck = tmp_path / "checkpoint"
     pimd(walkers(), HarmonicTrap(0.5), steps=stop, bias=PlumedBias(inputs), checkpoint_dir=ck, **KW)
