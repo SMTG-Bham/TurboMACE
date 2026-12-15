@@ -3,6 +3,7 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/unique_ptr.h>
 #include <nanobind/stl/vector.h>
 #include <plumed/wrapper/Plumed.h>
 
@@ -184,6 +185,19 @@ public:
         }
     }
 
+    // Transfer ownership on an MD retry without reopening the walker's files.
+    std::unique_ptr<Batch> pop() {
+        auto lock = guard();
+        if (walkers.empty()) throw std::invalid_argument("Empty PLUMED batch");
+        auto out = std::make_unique<Batch>(path, threads);
+        out->walkers.push_back(std::move(walkers.back()));
+        walkers.pop_back();
+        out->atoms = out->walkers[0]->n;
+        out->walkers[0]->offset = 0;
+        atoms -= out->atoms;
+        return out;
+    }
+
     void close() {
         auto lock = guard();
         walkers.clear();
@@ -201,5 +215,6 @@ NB_MODULE(_plumed_native, m) {
              "checkpoint"_a, "energy"_a.noconvert(), "force"_a.noconvert(), "strain"_a.noconvert(), Release())
         .def("commit", &Batch::commit, Release())
         .def("drop", &Batch::drop, Release())
+        .def("pop", &Batch::pop)
         .def("close", &Batch::close, Release());
 }

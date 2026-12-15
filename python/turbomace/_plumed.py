@@ -158,6 +158,11 @@ class PythonBatch:
         for i in reversed(indices):
             self.contexts.pop(i).close()
 
+    def pop(self):
+        result = PythonBatch(self.kernel)
+        result.contexts.append(self.contexts.pop())
+        return result
+
     def close(self):
         for ctx in self.contexts:
             ctx.close()

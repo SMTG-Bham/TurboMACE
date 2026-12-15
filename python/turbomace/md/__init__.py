@@ -28,6 +28,7 @@ from .montecarlo import MonteCarloBarostat
 from .mtk import MTK, IsotropicMTK, MaskedMTK
 from .exchange import ReplicaExchange
 from .schedule import Ramp
+from .plumed import PlumedBias
 from .swap import SwapMonteCarlo, SwapResult
 from .thermostats import AdaptiveQTB, GJF, QTB, Andersen, Berendsen, Bussi, Langevin, NoseHooverChain, Thermostat, VECLangevin
 
@@ -45,4 +46,4 @@ __all__ = ["AdaptiveQTB", "Andersen", "Barostat", "Berendsen", "BerendsenBarosta
            "ExternalForce", "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixInternals", "FixedLine", "FixedPlane", "GJF", "GLE",
            "HMA", "Hookean", "IsotropicMTK", "LOG_DTYPE", "Langevin", "LangevinPiston", "MDFrame", "MDResult", "MDStats", "MTK",
            "MaskedMTK", "Melchionna", "MelchionnaThermostat", "MonteCarloBarostat", "NPT", "NVE", "NVT", "NoseHooverChain", "QTB", "Ramp", "ReplicaExchange", "Stage", "SwapMonteCarlo", "SwapResult", "Thermostat", "VECLangevin",
-           "checkpoint_ensemble", "ensemble_from_dict", "MD", "repartition_masses"]
+           "checkpoint_ensemble", "ensemble_from_dict", "MD", "PlumedBias", "repartition_masses"]

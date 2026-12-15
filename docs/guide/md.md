@@ -105,3 +105,34 @@ print(sample.accepted, sample.attempts, sample.energy)
 The model must contain copper and gold. `sample.atoms` holds the final configuration. Each block of dynamics draws fresh velocities, so this samples configurations rather than a continuous trajectory.
 
 See the [MD API](../reference/modules/md.rst) for every ensemble and option, and [Split independent structures across GPUs](multi-gpu.md) to spread structures over several GPUs.
+
+
+## Bias classical dynamics with PLUMED
+
+```python
+from turbomace.md import MD, NVT, Langevin, PlumedBias
+
+bias = PlumedBias("plumed.dat", mode="passthrough", backend="auto")
+result = MD(model, ensemble=NVT(Langevin()), timestep=0.5).run(
+    atoms, temperature=300, steps=1000, bias=bias
+)
+print(result.model_energy, result.bias, result.energy)
+```
+
+Give one trusted input per structure in input order. Independent walkers have separate histories.
+The driver calls PLUMED at step zero and once per accepted step. It adds forces before constraint
+projection and includes the bias strain in the stress. The `energy` argument in callbacks and
+the energy in results and logs include all restraints. `model_energy` is the bare model potential
+and `bias` is the PLUMED contribution, both in eV.
+
+| Classical MD configuration | External PLUMED support |
+| --- | --- |
+| NVE, fixed-target NVT | Independent systems on one device |
+| Continuous NPT | Fully periodic cells, including the bias virial |
+| Temperature ramps, trial volume moves, replica exchange, HMA, domain decomposition | Rejected before opening files |
+| Continuation via `first_step` | Rejected because the step number does not restore action state and cached forces |
+
+The [PIMD guide](pimd.md#use-a-trusted-input-file) explains the input policies and the PIMD
+checkpoint procedure. External actions run outside speculative step graphs. If a model evaluation
+fails, the surviving systems retain their PLUMED contexts and last accepted bias forces. An interrupted
+external update that cannot safely be replayed ends the run.
