@@ -1,5 +1,7 @@
 # Bound the cost of packing CUDA spline coefficients
 
+See the [follow-up qualification](qualification.md) for guarded layouts, CUDA decoding, pinned scheduling, compressed cells and the final decision.
+
 **Decision.** Retain ordinary fp32 spline storage. Keep the existing mixed-precision
 policy. On a B200 the extra copy with fp16 curvature slowed fp32 force calls
 on both 4096-site Si systems by 1.9–2.1% and on both 20480-site oxides by
