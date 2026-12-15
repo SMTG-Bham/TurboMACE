@@ -69,7 +69,8 @@ class Session:
         if step == self.bias.last_update:
             self.candidate = tuple(x.to(b.pos.device) for x in self.accepted)
         else:
-            self.candidate = self.bias._evaluate(step, b.pos, b.cell, b.offsets, b.pos.device)
+            self.candidate = self.bias._evaluate(step, b.pos, b.cell, b.offsets, b.pos.device,
+                                                 model=(b.energy, b.forces, b.W))
         energy, forces, strain = self.candidate
         b.bias_energy = energy
         b.energy = b.energy + energy

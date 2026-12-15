@@ -1380,7 +1380,11 @@ class _Run:
         if self.bias is None:
             return
         t0 = self._tick()
-        B, Fb, Sb = self.bias.evaluate_with_model(step, self.state, self.E, self.F, checkpoint, centroids=centroids)
+        if getattr(self.bias, "accepts_model_strain", False):
+            B, Fb, Sb = self.bias.evaluate_with_model(step, self.state, self.E, self.F, checkpoint,
+                                                      centroids=centroids, strain=self.Wv)
+        else:
+            B, Fb, Sb = self.bias.evaluate_with_model(step, self.state, self.E, self.F, checkpoint, centroids=centroids)
         self.B = B
         self.Fb.copy_(Fb)
         if self.Sb is not None:

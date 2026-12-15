@@ -205,10 +205,15 @@ class PlumedBias(CentroidBias):
     threads : int
         Maximum native batch threads. Use more than one only with independent,
         thread-safe contexts and a compatible OpenMP runtime.
+    charges : array or sequence of arrays, optional
+        Fixed charges in elementary-charge units, one vector in atom order per walker.
+        A single structure can pass a flat vector.
     """
 
+    accepts_model_strain = True
+
     def __init__(self, inputs, logs=None, kernel=None, *, mode="managed", restart_step=None,
-                 backend="python", threads=1):
+                 backend="python", threads=1, charges=None):
         if mode not in ("managed", "passthrough"):
             raise ValueError("mode must be managed or passthrough")
         if restart_step is not None and (mode != "passthrough" or int(restart_step) != restart_step or restart_step < 0):
@@ -223,6 +228,13 @@ class PlumedBias(CentroidBias):
         if isinstance(inputs, (str, os.PathLike)):
             inputs = [inputs]
         self.inputs = [Path(p).absolute() for p in inputs]
+        if charges is not None:
+            if len(self.inputs) == 1 and np.ndim(charges) == 1:
+                charges = [charges]
+            charges = [np.array(q, dtype=np.float64, order="C", copy=True) for q in charges]
+            if len(charges) != len(self.inputs) or any(q.ndim != 1 or not np.isfinite(q).all() for q in charges):
+                raise ValueError("charges needs a finite, fixed per-atom vector for each walker")
+        self.charges = charges
         self.logs = [_default_log(p) for p in self.inputs] if logs is None else [Path(p).absolute() for p in logs]
         if len(self.logs) != len(self.inputs):
             raise ValueError("logs must have one entry per input")
@@ -238,7 +250,8 @@ class PlumedBias(CentroidBias):
     def subset(self, indices):
         """Independent contexts for the selected walkers, in the requested order."""
         return PlumedBias([self.inputs[i] for i in indices], [self.logs[i] for i in indices], self.kernel_path,
-                          mode=self.mode, restart_step=self.restart_step, backend=self.backend, threads=self.threads)
+                          mode=self.mode, restart_step=self.restart_step, backend=self.backend, threads=self.threads,
+                          charges=None if self.charges is None else [self.charges[i] for i in indices])
 
     def check_restart(self, step):
         if self.mode == "passthrough" and step != self.restart_step:
@@ -334,7 +347,9 @@ class PlumedBias(CentroidBias):
                 "input_sha256": [hashlib.sha256(t.encode()).hexdigest() for t in texts],
                 "metad": any(d["metad"] for d in info), "kernel_version": self.versions["kernel"],
                 "binding_version": self.versions["binding"], "backend": self.backend,
-                "api": self.versions["api"], "mode": self.mode}
+                "api": self.versions["api"], "mode": self.mode,
+                **({"charge_sha256": [hashlib.sha256(q).hexdigest() for q in self.charges]}
+                   if self.charges is not None else {})}
 
     # ------------------------------------------------------------------ lifecycle
     def _walkers(self, state, alive):
@@ -351,6 +366,8 @@ class PlumedBias(CentroidBias):
 
     def _open(self, walkers, ids, offsets, masses, pbc, kts, dt, restart, info):
         self.close()
+        if self.charges is not None and any(len(self.charges[w]) != n for w, n in zip(walkers, np.diff(offsets))):
+            raise ValueError("charges must match each walker's atom count and order")
         self.files = [info[w] for w in walkers]
         self.pending, self.bad, self.last_update, self.stop_requested = None, [], None, False
         self._periodic = any(pbc)
@@ -361,6 +378,8 @@ class PlumedBias(CentroidBias):
                 self._batch.add(int(ids[i]), str(self.inputs[w]), str(self.logs[w]),
                                 np.ascontiguousarray(masses[a:b], dtype=np.float64), bool(pbc[i]),
                                 float(kts[i]), float(dt), restart, self.files[i]["flush"])
+                if self.charges is not None:
+                    self._batch.set_charges(i, self.charges[w])
                 if not restart:
                     for path in self.files[i]["prints"]:
                         Path(path + ".continuation.json").unlink(missing_ok=True)
@@ -372,7 +391,12 @@ class PlumedBias(CentroidBias):
         return self._evaluate(step, state.centroid() if centroids is None else centroids,
                               state.cells, state.offsets, state.device, checkpoint)
 
-    def _evaluate(self, step, positions, cells, offsets, device, checkpoint=False):
+    def evaluate_with_model(self, step, state, energy, forces, checkpoint=False, centroids=None, strain=None):
+        model = None if energy.shape[0] != 1 else (energy[0], forces[0], None if strain is None else strain[0])
+        return self._evaluate(step, state.centroid() if centroids is None else centroids,
+                              state.cells, state.offsets, state.device, checkpoint, model)
+
+    def _evaluate(self, step, positions, cells, offsets, device, checkpoint=False, model=None):
         import torch
 
         if self.pending is not None:
@@ -384,12 +408,22 @@ class PlumedBias(CentroidBias):
         box = np.ascontiguousarray(box, dtype=np.float64)
         n = len(self.files)
         energy, forces, strain = np.empty(n), np.empty_like(pos), np.empty((n, 3, 3))
-        self._batch.calculate(int(step), pos, box, bool(checkpoint), energy, forces, strain)
+        deferred = self._batch.calculate(int(step), pos, box, bool(checkpoint), energy, forces, strain)
+        if deferred:
+            self._complete(model, energy, forces, strain)
         self.pending = int(step)
         ok = np.isfinite(energy) & np.isfinite(strain).all(axis=(1, 2))
         ok &= np.logical_and.reduceat(np.isfinite(forces).all(axis=1), offsets[:-1])
         self.bad = np.flatnonzero(~ok).tolist()
         return tuple(torch.as_tensor(x, device=device) for x in (energy, forces, strain))
+
+    def _complete(self, model, energy, forces, strain):
+        """ENERGY acts on *input* forces and virial. Return increments to the driver."""
+        if model is None:
+            raise ValueError("PLUMED ENERGY requires classical MD or one-bead PIMD and the physical model results")
+        data = [np.zeros_like(strain) if x is None else np.ascontiguousarray(x.detach().cpu().numpy(), dtype=np.float64)
+                for x in model]
+        self._batch.complete(*data, energy, forces, strain)
 
     def commit(self, step):
         if self.pending != int(step):

@@ -136,3 +136,16 @@ The [PIMD guide](pimd.md#use-a-trusted-input-file) explains the input policies a
 checkpoint procedure. External actions run outside speculative step graphs. If a model evaluation
 fails, the surviving systems retain their PLUMED contexts and last accepted bias forces. An interrupted
 external update that cannot safely be replayed ends the run.
+
+
+### Inputs that need the model
+
+In passthrough mode, `ENERGY` is the unbiased potential before constraints. It is available in MD and
+one-bead PIMD. When PLUMED requests it, the adapter supplies copies of the matching force and strain
+arrays and adds only their changes to the integrator. Coordinate-only steps avoid these copies.
+The same broadcast force on every bead cannot describe a restraint on the mean bead potential,
+so multi-bead `ENERGY` requests raise an error.
+
+Supply fixed charges in elementary-charge units using `PlumedBias(path, mode="passthrough", charges=q)`.
+Use one array in atom order per structure. A total system charge does not define this array. The adapter
+cannot differentiate model-predicted charges with respect to positions.

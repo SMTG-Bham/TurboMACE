@@ -33,10 +33,10 @@ struct Context {
     std::string label;
     size_t offset, n;
     bool periodic, flush;
-    std::vector<double> masses, positions, forces;
+    std::vector<double> masses, positions, forces, charges;
     std::array<double, 9> box{}, strain{};
-    int stop = 0, api = 0;
-    double bias = 0;
+    int stop = 0, api = 0, need = 0;
+    double bias = 0, potential = 0;
     PLMD::Plumed kernel;
 
     Context(const std::string &path, const std::string &label, size_t offset, Input m, bool periodic, bool flush)
@@ -53,6 +53,7 @@ struct Context {
         kernel.cmd("setMDEnergyUnits", 96.48530749925792);
         kernel.cmd("setMDTimeUnits", 0.001);
         kernel.cmd("setMDMassUnits", 1.0);
+        kernel.cmd("setMDChargeUnits", 1.0);
         kernel.cmd("setNatoms", int(n));
         kernel.cmd("setTimestep", dt);
         kernel.cmd("setKbT", kt);
@@ -70,6 +71,7 @@ struct Context {
         kernel.cmd("setStepLong", step);
         kernel.cmd("setPositions", positions.data(), {n, 3});
         kernel.cmd("setMasses", masses.data(), n);
+        if (!charges.empty()) kernel.cmd("setCharges", charges.data(), n);
         if (periodic) {
             std::copy_n(cell, 9, box.data());
             kernel.cmd("setBox", box.data(), {3, 3});
@@ -78,9 +80,12 @@ struct Context {
         kernel.cmd("setVirial", strain.data(), {3, 3});
         if (checkpoint || flush) kernel.cmd("doCheckPoint", 1);
         kernel.cmd("prepareCalc");
-        int need = 0;
+        need = 0;
         kernel.cmd("isEnergyNeeded", &need);
-        if (need) throw std::runtime_error("ENERGY requires model results");
+        if (!need) perform();
+    }
+
+    void perform() {
         kernel.cmd("performCalcNoUpdate");
         kernel.cmd("getBias", &bias);
     }
@@ -149,7 +154,14 @@ public:
         }
     }
 
-    void calculate(long step, Coordinates pos, Cells cells, bool checkpoint, Energies energy, Forces force, Strains strain) {
+    void set_charges(size_t index, Input charges) {
+        auto lock = guard();
+        auto &ctx = *walkers.at(index);
+        if (charges.shape(0) != ctx.n) throw std::invalid_argument("Wrong number of PLUMED charges");
+        ctx.charges.assign(charges.data(), charges.data() + ctx.n);
+    }
+
+    bool calculate(long step, Coordinates pos, Cells cells, bool checkpoint, Energies energy, Forces force, Strains strain) {
         auto lock = guard();
         size_t n = walkers.size();
         if (pos.shape(0) != atoms || force.shape(0) != atoms || energy.shape(0) != n || strain.shape(0) != n ||
@@ -158,9 +170,31 @@ public:
             throw std::invalid_argument("PLUMED batch shape does not match active walkers");
         each([&](Context &ctx, int i) {
             ctx.calculate(step, pos.data() + 3*ctx.offset, ctx.periodic ? cells.data() + 9*i : nullptr, checkpoint);
+            if (ctx.need) return;
             energy.data()[i] = ctx.bias;
             std::copy_n(ctx.forces.data(), 3*ctx.n, force.data() + 3*ctx.offset);
             std::copy_n(ctx.strain.data(), 9, strain.data() + 9*i);
+        });
+        return std::any_of(walkers.begin(), walkers.end(), [](const auto &p) { return p->need; });
+    }
+
+    void complete(Input u, Coordinates f, Cells v, Energies energy, Forces force, Strains strain) {
+        auto lock = guard();
+        const auto n = walkers.size();
+        if (u.shape(0) != n || f.shape(0) != atoms || v.shape(0) != n ||
+            energy.shape(0) != n || force.shape(0) != atoms || strain.shape(0) != n)
+            throw std::invalid_argument("Inconsistent PLUMED ENERGY arrays");
+        each([&](Context &ctx, int i) {
+            if (!ctx.need) return;
+            ctx.potential = u.data()[i];
+            const auto offset = 3*ctx.offset;
+            std::copy_n(f.data() + offset, 3*ctx.n, ctx.forces.data());
+            std::copy_n(v.data() + 9*i, 9, ctx.strain.data());
+            ctx.kernel.cmd("setEnergy", &ctx.potential);
+            ctx.perform();
+            energy.data()[i] = ctx.bias;
+            for (size_t j = 0; j < 3*ctx.n; ++j) force.data()[offset+j] = ctx.forces[j] - f.data()[offset+j];
+            for (int j = 0; j < 9; ++j) strain.data()[9*i+j] = ctx.strain[j] - v.data()[9*i+j];
         });
     }
 
@@ -211,6 +245,9 @@ NB_MODULE(_plumed_native, m) {
     nb::class_<Batch>(m, "Batch")
         .def(nb::init<const std::string &, int>())
         .def("add", &Batch::add, Release())
+        .def("set_charges", &Batch::set_charges, Release())
+        .def("complete", &Batch::complete, "potential"_a.noconvert(), "model_force"_a.noconvert(),
+             "model_strain"_a.noconvert(), "energy"_a.noconvert(), "force"_a.noconvert(), "strain"_a.noconvert(), Release())
         .def("calculate", &Batch::calculate, "step"_a, "positions"_a.noconvert(), "cells"_a.noconvert(),
              "checkpoint"_a, "energy"_a.noconvert(), "force"_a.noconvert(), "strain"_a.noconvert(), Release())
         .def("commit", &Batch::commit, Release())

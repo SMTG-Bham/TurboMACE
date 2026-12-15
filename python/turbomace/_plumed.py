@@ -55,6 +55,8 @@ class _Context:
         self.virial = np.zeros((3, 3))
         self.bias = np.zeros(1)
         self.need = np.zeros(1, dtype=np.intc)
+        self.charges = None
+        self.potential = np.zeros(1)
         self.stop = np.zeros(1, dtype=np.intc)
         self.kernel = Plumed(kernel=kernel_path) if kernel_path else Plumed()
         try:
@@ -67,6 +69,7 @@ class _Context:
             self.kernel.cmd("setMDEnergyUnits", PLUMED_EV_KJMOL)
             self.kernel.cmd("setMDTimeUnits", 0.001)
             self.kernel.cmd("setMDMassUnits", 1.0)
+            self.kernel.cmd("setMDChargeUnits", 1.0)
             self.kernel.cmd("setNatoms", self.natoms)
             self.kernel.cmd("setTimestep", float(timestep_fs))
             self.kernel.cmd("setKbT", float(kt))
@@ -89,6 +92,8 @@ class _Context:
         k.cmd("setStep", int(step))
         k.cmd("setPositions", self.positions)
         k.cmd("setMasses", self.masses)
+        if self.charges is not None:
+            k.cmd("setCharges", self.charges)
         if self.cell is not None:
             k.cmd("setBox", self.cell)
         k.cmd("setForces", self.forces)
@@ -98,8 +103,11 @@ class _Context:
         k.cmd("prepareCalc")
         k.cmd("isEnergyNeeded", self.need)
         if self.need[0]:
-            raise NotImplementedError("the PLUMED input needs the potential energy, which turbomace.pimd does not "
-                                      "pass to PLUMED")
+            return None
+        return self.perform()
+
+    def perform(self):
+        k = self.kernel
         k.cmd("performCalcNoUpdate")
         k.cmd("getBias", self.bias)
         return float(self.bias[0])
@@ -132,18 +140,44 @@ class PythonBatch:
         self.contexts.append(ctx)
         return ctx.api
 
+    def set_charges(self, index, charges):
+        self.contexts[index].charges = charges.copy()
+
     def calculate(self, step, pos, cells, checkpoint, energy, forces, strain):
+        deferred = False
         a = 0
         for w, ctx in enumerate(self.contexts):
             b = a + ctx.natoms
             if ctx.cell is not None:
                 ctx.cell[...] = cells[w]
             try:
-                energy[w] = ctx.calc(step, pos[a:b], checkpoint or ctx.flush)
+                value = ctx.calc(step, pos[a:b], checkpoint or ctx.flush)
             except Exception as exc:
                 raise RuntimeError(f"{ctx.label} at step {step}: {exc}") from exc
-            forces[a:b] = ctx.forces
-            strain[w] = ctx.virial
+            if value is None:
+                deferred = True
+            else:
+                energy[w] = value
+                forces[a:b] = ctx.forces
+                strain[w] = ctx.virial
+            a = b
+        return deferred
+
+    def complete(self, potential, model_force, model_strain, energy, forces, strain):
+        a = 0
+        for w, ctx in enumerate(self.contexts):
+            b = a + ctx.natoms
+            if ctx.need[0]:
+                ctx.potential[0] = potential[w]
+                ctx.forces[:] = model_force[a:b]
+                ctx.virial[:] = model_strain[w]
+                try:
+                    ctx.kernel.cmd("setEnergy", ctx.potential)
+                    energy[w] = ctx.perform()
+                except Exception as exc:
+                    raise RuntimeError(f"{ctx.label} ENERGY: {exc}") from exc
+                forces[a:b] = ctx.forces - model_force[a:b]
+                strain[w] = ctx.virial - model_strain[w]
             a = b
 
     def commit(self):

@@ -89,3 +89,60 @@ def test_md_constraints_cell_and_guards(tmp_path, backend):
     assert len(read_colvar(tmp_path / "col0")) == 11
     with pytest.raises(ValueError, match="Monte Carlo"):
         MD(HarmonicTrap(.3), ensemble=NPT(Langevin(), MonteCarloBarostat())).run(atoms, bias=bias)
+
+
+def test_model_energy_derivatives(tmp_path, backend):
+    dat = tmp_path / "energy.dat"
+    dat.write_text(f"""UNITS LENGTH=A ENERGY=eV TIME=fs
+e: ENERGY
+d: DISTANCE ATOMS=1,2 NOPBC
+r: RESTRAINT ARG=e AT=0.1 KAPPA=3
+s: RESTRAINT ARG=d AT=1 KAPPA=2
+PRINT ARG=e,r.bias,s.bias FILE={tmp_path}/energies FMT=%20.15f
+""")
+    bias = PlumedBias(dat, mode="passthrough", backend=backend)
+    atoms = pair()
+    atoms.set_cell(5 * np.eye(3))
+    atoms.pbc = True
+    model = HarmonicTrap(.3)
+    md = MD(model, ensemble=NVE())
+    result = md.run(atoms, bias=bias, steps=0)
+    u = .15 * 1.1**2
+    assert model.calls == 1
+    assert read_colvar(tmp_path / "energies")["e"][0] == pytest.approx(u)
+    assert result.model_energy == pytest.approx(u)
+    assert result.bias == pytest.approx(1.5 * (u - .1)**2 + .01)
+    f = -.33 * (1 + 3 * (u - .1)) - .2
+    assert result.atoms.get_forces()[1, 0] == pytest.approx(f)
+    assert result.atoms.get_stress()[0] * atoms.get_volume() == pytest.approx(-1.1*f)
+
+    def deformed(x):
+        a = atoms.copy()
+        a.set_cell(atoms.cell * (1 + x), scale_atoms=True)
+        return md.run(a, steps=0, bias=bias).energy
+
+    assert (deformed(1e-6) - deformed(-1e-6)) / 2e-6 == pytest.approx(-1.1*f, abs=1e-8)
+    one = pimd(atoms, model, beads=1, steps=1, bias=bias, log_stress=True)
+    assert one.log["bias"][0] == pytest.approx(result.bias)
+    with pytest.raises(ValueError, match="one-bead"):
+        pimd(atoms, model, beads=2, steps=1, bias=bias)
+
+
+def test_fixed_charges_and_energy_on_stride(tmp_path, backend):
+    path = tmp_path / "q.dat"
+    path.write_text(f"""UNITS LENGTH=A ENERGY=eV TIME=fs
+p: DIPOLE GROUP=1,2 NOPBC
+e: ENERGY
+PRINT ARG=p,e STRIDE=2 FILE={tmp_path}/charges FMT=%20.15f
+""")
+    md = MD(HarmonicTrap(.3), ensemble=NVE(), log_interval=1)
+    bias = PlumedBias(path, mode="passthrough", charges=[-1., 1.], backend=backend)
+    result = md.run(pair(), steps=4, bias=bias)
+    rows = read_colvar(tmp_path / "charges")
+    assert rows["p"][0] == pytest.approx(1.1)
+    np.testing.assert_allclose(rows["e"], result.log["energy"][::2])
+    assert np.all(result.log["bias"] == 0)
+    with pytest.raises(ValueError, match="atom count"):
+        md.run(pair(), steps=1, bias=PlumedBias(path, mode="passthrough", charges=[1.], backend=backend))
+    with pytest.raises((ValueError, RuntimeError), match="(?i)charge"):
+        md.run(pair(), steps=1, bias=PlumedBias(path, mode="passthrough", backend=backend))
