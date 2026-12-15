@@ -86,9 +86,9 @@ handles one atom. It works independently of how the neighbour list is split.
 On smaller MPA-0 graphs, B200 can split a neighbour list across two warps per receiver. Increasing the atom count or widening the skin can change the schedule. See the [density and repulsion settings](reference/configuration.md).
 
 A repeated unit can contain more than 511 distinct displacement magnitudes
-in total. Each axis has its own limit of 511 nonzero values. The coordinates
-still need to produce exactly matching vectors. Small differences from decimal
-lattice constants can prevent grouping.
+in total. Each axis has its own limit of 511 nonzero values. Many decimal crystals qualify when a single lattice construction
+reproduces the original coordinates and shifts exactly. Otherwise, the
+directly computed vectors must match exactly.
 
 On A100 and B200, removing one atom can leave a species range with an incomplete matrix
 tile. An eligible 512-atom fp32 graph can therefore take less time than a 511-atom graph.
@@ -125,8 +125,10 @@ displacements, floating-point differences between translated cells and
 asymmetric neighbour lists can
 prevent [exact grouping](guide/compute.md#repeated-crystals). If at least 90%
 of first-round labels or 50% of final labels are distinct, the full graph runs.
-The automatic SM100 path also requires stable positions and at least
-fourfold compression of both rows and edges. For a moving structure use
+Automatic grouping on SM100 requires at least fourfold compression of
+both rows and edges. A verified lattice with a short species motif can
+qualify on the first call from 4,096 atoms. Other inputs need repeated calls
+at unchanged positions. For a moving structure use
 `compute(atoms, skin=0.5)` on CPU or CUDA to reuse the neighbour list.
 
 ## Why can the result change after evaluating another material?

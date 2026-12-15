@@ -147,9 +147,11 @@ when you prepare several compositions with `elements=`.
 
 For a crystal with exactly repeated local environments, CUDA can reuse a
 [compressed graph](docs/guide/compute.md#repeated-crystals) across calls with
-`model.device_graph(graph)`. SM100 tries grouping after several unchanged calls.
-It considers 512 to 1,048,576 atoms and stores up to 511 nonzero displacement magnitudes per axis.
-Edge vectors must match exactly. The classifier never rounds positions.
+`model.device_graph(graph)`. On SM100, regular crystals with a short species
+motif can group on the first call from 4,096 atoms. Other eligible graphs
+wait for reuse. CUDA can recognise a decimal lattice when it reproduces
+all input coordinates and periodic shifts exactly. The representative
+vectors can differ from ordinary subtraction by roundoff.
 Use `repeated=False` to keep the full graph. For moving structures on CPU or CUDA,
 `model.compute(atoms, skin=0.5)` reuses a neighbour list while its displacement and strain bound holds.
 

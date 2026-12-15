@@ -574,6 +574,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #endif
 
 #ifdef TURBOMACE_CUDA
+  m.def("_repeated_lattice", &cuda_repeated_lattice, nb::call_guard<nb::gil_scoped_release>());
   m.def("_repeated_changed", &cuda_repeated_changed, nb::call_guard<nb::gil_scoped_release>());
   m.def("_repeated_lift", &cuda_repeated_lift, nb::call_guard<nb::gil_scoped_release>());
   m.def("_repeated_axis_compact", &cuda_repeated_compact, nb::call_guard<nb::gil_scoped_release>());
