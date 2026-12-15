@@ -238,6 +238,15 @@ On A100, compare with `TM_STATIC_IO=0` to check the transfer cost and `TM_LIN_SM
 to check complete tiles. Both controls can change other work, so also compare unmodified builds.
 
 For [A100 single calls](baselines/a100-small-2026-12-15.md), compare 255, 256 and 257 atoms in mixed precision.
+
+For [MPA-0 radial grids](baselines/b200-spline-shells-2026-12-15.md),
+run `python -m bench.spline_shells mp0_medium.tmace mpa0.tmace` to measure
+row counts by neighbour shell on CPU. For a separate large-system experiment
+use `python -m bench.split_radial mpa0.tmace mpa0-large.tmace`. Compare the
+two files on the same GPU with moving positions and check each against the
+original exact radial model. The alternative grid changes interpolation
+and slows small graphs. Keep the original model for general use.
+
 For the [B200 density columns](baselines/b200-density-columns-2026-12-15.md),
 run `test_cuda_mpa_density_columns` with `TM_REPEATED_MPA0` set. Include
 graphs below and above 4,096 atoms, a tight budget and an fp64 control.
