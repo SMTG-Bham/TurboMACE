@@ -1,5 +1,7 @@
 """Checks for the comparison protocol without CUDA or Symmetrix installed."""
 
+import platform
+import sys
 import unittest
 
 import numpy as np
@@ -56,11 +58,24 @@ class TestNativeComparison(unittest.TestCase):
             "si512": "8e5ffbf78433df28b86fec8f950349ecc0fcb58a419a630b92dda30797a65a1a",
             "si4096": "21659c23a744c64d2bd8944b134879b13b5b9717468becf2f419c9e74eb3425e",
         }
+        # Seeded Gaussian displacements can differ in the low bits across
+        # math libraries. Check the archive at 1e-7 Å on every platform,
+        # retaining the exact byte check on the benchmark platform.
+        portable = {
+            "bto20480": "aa9e2b5e70b94b04c3b1aa104f3aef5ef2f30a8387bc6e550fdd98d0b7ccb20a",
+            "si32768": "62f5db3e3ce38a0f4119e54cb832a66b96c1a93b1f9bc3cd67a87d34748ca5a1",
+            "si64": "32a50146fc3e238062de25832041e9a0ac4c0ea98893cc72e5de8ef7ef985c29",
+            "si512": "9e2b41f12b36073613517dae6b7408e6ef5cf461bdee70919ddad1c3009ad0b1",
+            "si4096": "85de63140ad1ff9edbf8ad1875128b46a6404dac8c05e27229eb68bb7b30b748",
+        }
         for name, expected in reference.items():
             with self.subTest(case=name):
                 atoms = _reference_atoms(name)
                 self.assertTrue(atoms.pbc.all())
-                self.assertEqual(_geometry_hash(atoms), expected)
+                if sys.platform == "linux" and platform.machine() == "x86_64":
+                    self.assertEqual(_geometry_hash(atoms), expected)
+                atoms.positions[:] = np.rint(atoms.positions * 1e7)
+                self.assertEqual(_geometry_hash(atoms), portable[name])
 
     def test_reverse_first_engine(self):
         from bench.compare_native import WARMUP, _time
