@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Simulation drivers
+
+- MD and PIMD accept trusted PLUMED files with `PlumedBias(..., mode="passthrough")`. Both
+  drivers support fixed charges. `ENERGY` uses physical model derivatives in MD and one-bead
+  PIMD. Managed inputs remain the default and retain coordinated PIMD checkpoint recovery
+  (#846, #850, #853, #854).
+- Added optional native PLUMED batches and CUDA overlap, with a benchmark for end-to-end
+  timings, transfer overlap and METAD grid accuracy (#851, #852, #855).
+- Added opt-in PIMD replica groups for MPI METAD, OPES state and two-rank GREX with fixed
+  restraints (#856).
+
+### Fixes
+
+- Fixed zero-skin PIMD rebuilds, invalid model and strain checks, sparse PLUMED output on
+  restart and stale continuation records on fresh runs (#847, #848).
+- Umbrella analysis now verifies the sampled harmonic bias and common coordinate against the
+  saved input files before reporting a PMF (#849).
+
 ### Performance
 
 - ASE calculator on CUDA: about 0.1 ms less host time per call on small structures (15% at 64 atoms, 7% at 512 on an

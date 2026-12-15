@@ -33,3 +33,11 @@ Use `radial="exact"` or, if host memory permits, raise the budget above the 4 Gi
 ## I need a Hessian or gradients of the weights
 
 For second derivatives through the PyTorch op, use a CPU or CUDA float64 model with `radial="exact"`. For weight gradients and force matching, use the differentiable training implementation. See [training and higher derivatives](guide/training.md).
+
+## Can I use an existing PLUMED file?
+
+Yes. Use `PlumedBias("plumed.dat", mode="passthrough")` with a trusted file and a kernel that
+includes its modules. PLUMED handles input syntax. Actions still need data supplied by the
+driver, such as fixed charges. The [support table](guide/pimd.md#choose-the-runtime) covers
+model energy, MPI, GPU overlap and restart. For a runnable example see the
+[angle wall in both drivers](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/plumed_passthrough.py).

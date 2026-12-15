@@ -117,6 +117,9 @@ class MDResult:
         ``qtb_fdt`` is the RMS fluctuation-dissipation residual of the latest completed noise segment. With a
         :class:`turbomace.committee.Committee` as the model, ``force_dev`` (eV/Angstrom) is the largest per-atom
         deviation of the members' forces.
+    model_energy, bias : float or None
+        With PLUMED, the final bare model potential and external bias in eV. The log records
+        both separately. The total ``energy`` includes the bias and any constraint energy.
     trajectory : numpy.ndarray or None
         Positions ``(frames, n, 3)`` every ``trajectory_interval`` steps, or ``None``.
     trajectory_steps : numpy.ndarray or None

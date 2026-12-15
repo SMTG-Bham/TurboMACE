@@ -144,7 +144,8 @@ See [the benchmark guide](../bench/README.md) for cases, scopes and comparisons.
 
 ## PLUMED and the path-integral reference environment
 
-`turbomace.pimd.PlumedBias` needs PLUMED's Python binding and a PLUMED kernel library. The tested release is
+The default `PlumedBias` backend for MD and PIMD needs PLUMED's Python binding and a kernel library.
+The [optional native backend](#optional-plumed-batch-extension) uses the kernel directly. The tested release is
 PLUMED 2.10.2. Do not install conda-forge's `plumed` package into `.conda/dev`: it switches that environment's
 OpenBLAS and OpenMP runtime to LLVM's. Build the kernel with the system compiler (libgomp, the runtime
 TurboMACE links) and install the binding with `pip --no-deps` instead:
@@ -155,7 +156,7 @@ export PLUMED_KERNEL=$PWD/.conda/plumed/lib/libplumedKernel.so
 ```
 
 The script downloads `plumed-src-2.10.2.tgz` from the PLUMED GitHub release and checks its SHA-256. It builds
-without MPI and installs the 2.10 Python binding (`plumed==2.10.0` on PyPI), which loads the kernel named by
+without MPI by default and installs the 2.10 Python binding (`plumed==2.10.0` on PyPI), which loads the kernel named by
 `PLUMED_KERNEL` at run time. Without a kernel the PLUMED tests skip.
 
 i-PI and pymbar are reference oracles only: they are used as black boxes in tests and are never imported by

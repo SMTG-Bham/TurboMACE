@@ -1,4 +1,8 @@
-"""PLUMED biases on the ring-polymer centroid (well-tempered metadynamics).
+"""External PLUMED biases on classical coordinates or ring-polymer centroids.
+
+The default managed mode uses the input subset and checkpoint procedure below. In passthrough
+mode, PLUMED parses the original trusted file and the caller owns external recovery. A PIMD
+restart in this mode uses the cached force and skips the managed bootstrap.
 
 :class:`PlumedBias` gives every walker its own PLUMED context (never shared, never called concurrently) fed with
 the walker's centroids, isotope masses, cell and physical ``kB T``. It returns PLUMED's bias and forces; the driver
@@ -186,7 +190,7 @@ class PlumedBias(CentroidBias):
     Parameters
     ----------
     inputs : sequence of str or os.PathLike
-        One PLUMED input file per walker (absolute paths written inside; see the module docstring). A single path
+        One PLUMED input file per walker. Managed files require absolute output paths. A single path
         is used only for a single walker.
     logs : sequence of str or os.PathLike, optional
         PLUMED log files. The default is the input's path with the suffix ``.log`` (``plumed.dat`` ->

@@ -379,27 +379,28 @@ for memory comparisons.
 
 These local measurements used PLUMED 2.10.2, Python binding 2.10.0, fp32, one CPU thread,
 one isolated water per walker, four beads, a distance restraint, no PRINT and 0.25 fs steps.
-Times are ms per batch step for five 100-step runs. Other CPU tests ran during this sample.
-Repeat on an idle target machine for a performance decision.
+Times are ms per batch step for five 100-step runs. The same CUDA-enabled engine was used
+for CPU and CUDA. The overlap worker had a second CPU core available.
 
 | Device | Walkers | Unbiased | Device restraint | Python | Native | Native overlap |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| i7-14700KF | 1 | 0.645 | 0.719 | 0.765 | 0.763 | — |
-| i7-14700KF | 8 | 2.614 | 2.659 | 2.811 | 2.756 | — |
-| i7-14700KF | 32 | 9.356 | 9.582 | 9.833 | 9.737 | — |
-| RTX 4080 SUPER | 1 | 0.472 | 0.552 | 0.617 | 0.565 | 0.553 |
-| RTX 4080 SUPER | 8 | 0.846 | 0.923 | 1.048 | 1.008 | 0.959 |
-| RTX 4080 SUPER | 32 | 2.030 | 2.108 | 2.574 | 2.465 | 2.247 |
+| i7-14700KF | 1 | 0.636 | 0.704 | 0.770 | 0.751 | — |
+| i7-14700KF | 8 | 2.545 | 2.658 | 2.793 | 2.838 | — |
+| i7-14700KF | 32 | 9.542 | 9.499 | 9.836 | 9.992 | — |
+| RTX 4080 SUPER | 1 | 0.436 | 0.550 | 0.585 | 0.559 | 0.546 |
+| RTX 4080 SUPER | 8 | 0.838 | 0.909 | 1.040 | 0.996 | 0.946 |
+| RTX 4080 SUPER | 32 | 2.006 | 2.073 | 2.487 | 2.353 | 2.210 |
 
-At 32 walkers CUDA throughput increased from 149,167 atom-steps/s with Python to 170,874
-with overlap. The sweep reached 281 MB of PyTorch allocations and 1.38 GB process RSS.
-CPU native reached 39,435 atom-steps/s and the CPU sweep peaked at 356 MB RSS.
-On CPU, the 32-context command loop took 250 µs through Python and 118 µs in serial C++.
-In a separate sweep with four available CPU cores, `--threads 1`, `2` and `4` took 118, 81 and
+At 32 walkers CUDA throughput increased from 154,421 atom-steps/s with Python to 173,720
+with overlap. The sweep reached 281 MB of PyTorch allocations and 1.36 GB process RSS.
+CPU native reached 38,429 atom-steps/s and the CPU sweep peaked at 632 MB RSS.
+On CPU, the 32-context command loop took 240 µs through Python and 114 µs in serial C++.
+The native end-to-end time was 1.6% longer on this CPU run. In a separate sweep with four available CPU cores, `--threads 1`, `2` and `4` took 118, 81 and
 45 µs respectively. Whole steps took 9.73, 9.73 and 9.61 ms. Leave the thread count at one
 unless the kernel and actions support concurrent contexts and a whole-step benchmark benefits.
 
-For eight classical MD walkers with `ENERGY`, Python, native and overlap took 0.927, 0.847
+The following exploratory measurements used the local development engines while CPU tests
+were running. For eight classical MD walkers with `ENERGY`, Python, native and overlap took 0.927, 0.847
 and 0.919 ms on CUDA. The model dependency limits overlap. On CPU the two synchronous paths
 took 1.03 and 1.09 ms. Use synchronous native first for energy-dependent runs.
 
@@ -424,8 +425,8 @@ nsys profile --trace=cuda,nvtx --sample=none --cpuctxsw=none --cuda-graph-trace=
 python -m bench.plumed_trace plumed-eight.sqlite
 ```
 
-For eight walkers the host worker spent 2.327 ms in PLUMED over 33 evaluations including step zero.
-CUDA kernels ran during 2.122 ms of those calls (91.2%). The main thread spent 0.214 ms joining
+For eight walkers the host worker spent 1.859 ms in PLUMED over 32 evaluations after step zero.
+CUDA kernels ran during 1.803 ms of those calls (97.0%). The main thread spent 0.167 ms joining
 the worker. The trace contained 52,424 bytes host-to-device and 32,413 bytes device-to-host
 across the whole driver. The overlap fraction describes concurrent activity. Use the unprofiled
 wall samples to measure the speedup.

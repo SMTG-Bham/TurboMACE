@@ -12,6 +12,7 @@ Runnable examples of `turbomace.pimd` (see the [path-integral MD guide](https://
 | `eco_water.py` | Economised (Eco) against Trotter springs (#373): bead sweeps of liquid water's energies, bead spread and RDFs against a converged Trotter reference, with wall times |
 | `water_spectra.py` | TRPMD against classical power spectra of liquid water: the quantum red shift of the O-H stretch |
 | `water_fractionation.py` | Liquid-vapour D/H fractionation of water from one run per phase, every H substituted on its own by free-energy perturbation (`isotope_fep(..., per_atom=True)`), against experiment |
+| `plumed_passthrough.py` | A water angle wall in classical MD and centroid PIMD with separate PLUMED records |
 | `umbrella_restart.py` | Batched PLUMED umbrella windows on the malonaldehyde proton-transfer coordinate, interrupted and restarted, with MBAR/WHAM centroid PMFs, bootstrap errors and window overlap |
 | `malonaldehyde_kie.py` | The H/D kinetic isotope effect of malonaldehyde's intramolecular proton transfer by PI-FEP along `r(O1-H) - r(H-O2)` (`kinetic_isotope_effect(..., cv=DistanceCV(...), reactant="bound")`, #536), substituting the transferring proton only: the centroid free-energy profile, the isotope shift along it and the flux factors' ratio |
 
@@ -28,7 +29,11 @@ python examples/pimd/liquid_water.py --out liquid_water.json
 python examples/pimd/eco_water.py --out eco_water.json
 python examples/pimd/slab_hydrogen.py
 python examples/pimd/malonaldehyde_kie.py
-PLUMED_KERNEL=$PWD/.conda/plumed/lib/libplumedKernel.so python examples/pimd/umbrella_restart.py --run-dir /tmp/pt
+export PLUMED_KERNEL=$PWD/.conda/plumed/lib/libplumedKernel.so
+python examples/pimd/umbrella_restart.py --run-dir /tmp/pt
+python examples/pimd/plumed_passthrough.py --run-dir /tmp/angle
 ```
 
-The umbrella example needs PLUMED 2.10.2 (`build_tools/install_plumed.sh`).
+Both PLUMED examples use PLUMED 2.10.2 (`build_tools/install_plumed.sh`). For the angle example,
+choose a new output directory each time. With the [optional extension](../../build_tools/README.md#optional-plumed-batch-extension)
+and a CUDA model, add `--backend native --overlap` to run PLUMED during inference.
