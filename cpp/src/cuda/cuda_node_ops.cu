@@ -2276,10 +2276,16 @@ struct CLinear : COp {
   int big_mode = -1, big_bn = 0, big_sum = 1;
   bool linear_sm100 = false;
   bool sm80_mixed = false, sm80_full = false;
+  // Keep the established small-row arithmetic on dense graphs. The
+  // earlier mixed crossover amplified energy errors in compressed cells.
+  static bool early_mixed(const CudaEngineImpl& E) {
+    return E.g.E <= 64 * E.g.N;
+  }
   bool small_rows(const CudaEngineImpl& E) const {
     constexpr int64_t sm80_mixed_min_rows = 256;
     // Halo, replay and tiling state can change after model preparation.
-    return E.g.N <= ls_max_n && !(sm80_mixed && E.g.N >= sm80_mixed_min_rows && !E.halo.on &&
+    return E.g.N <= ls_max_n && !(sm80_mixed && E.g.N >= sm80_mixed_min_rows && early_mixed(E) &&
+                                 !E.halo.on &&
                                  !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint);
   }
   int64_t big_max_n = 16384;  // 32768 on SM100 in fp64
@@ -2288,7 +2294,8 @@ struct CLinear : COp {
   bool use_tc(const CudaEngineImpl& E, const void* x, const void* y, bool bwd = false) const {
     if (!ls_ok || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
     if (mx_kind)
-      return !fp32_exact && (mx_tc >= 1 || !small_rows(E) || (mid_linear && E.g.N >= 512));
+      return !fp32_exact && (mx_tc >= 1 || !small_rows(E) ||
+                             (mid_linear && E.g.N >= 512 && early_mixed(E)));
     if (big())
       return big_mode != 0 && (big_mode == 1 || (E.g.N > ls_max_n && (E.g.N <= big_max_n ||
                                                                        (big_sum && (bwd ? sum_bwd : sum_fwd)))));
@@ -2400,7 +2407,8 @@ struct CLinear : COp {
                              : select(std::integral_constant<int, 1>{}, std::false_type{});
         // On SM80 a warp can consume all 64 output columns of a small tile.
         // The two half-width warps would scale and split the same input twice.
-        const bool ampere_mx = sm80_mixed && E.g.N >= 256 && E.g.N <= 768 && !E.halo.on &&
+        const bool ampere_mx = sm80_mixed && E.g.N >= 256 && E.g.N <= 768 && early_mixed(E) &&
+                               !E.halo.on &&
                                !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
         // When the graph already fills two CTAs per SM at 128 columns,
         // specialise complete 128x128 channel blocks without changing the

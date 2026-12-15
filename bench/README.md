@@ -255,6 +255,12 @@ For the [B200 first-layer basis comparison](baselines/b200-basis-2026-12-15.md),
 wall time with both builds using the same sender grouping. `TM_CONV_BASIS_SEG=0` changes grouping as
 well as the warp schedule, so it cannot isolate the paired instructions.
 
+For mixed linear dispatch, compare the automatic settings with `TM_LIN_SMALL_N=768`
+on both sides of 64 directed edges per atom. Use separate processes. Set
+`TM_REPEATED_MPA0` to the absolute path to the exported MPA-0 model and run
+`python -m pytest -q tests/backends/cuda/test_cuda_mixed_density.py` on A100 or B200.
+See the [compressed silicon results](baselines/mixed-crossover-2026-12-15.md).
+
 For B200 mixed precision, check register use and spills as well as wall time. For [wide mixed linears](baselines/b200-mixed-linear-2026-12-15.md), use both model families and compare deterministic results on partial row tiles. Include the MPA-0 [receiver and forward comparison](baselines/b200-mpa-2026-12-15.md) with moving positions and the original spline tolerance. The ordered forward kernel targets three 128-thread blocks per SM. Include fp64 oxide cases to measure the atomic receiver. See the [B200 receiver and mixed results](baselines/b200-receiver-mixed.md).
 
 Check the 768- and 1,024-atom matrix thresholds with fp32 and a deterministic control. For the [small B200 native calls](baselines/b200-small-materials.md), compare the same moving positions, skin and output set on one GPU. Include a disordered cell and identical FCC coordinates with one and five species. Test both sides of four to six receiver rows per SM and check the five-row backward boundary. For [packed output](baselines/b200-host-2026-12-15.md), inspect CUDA traces after warm-up and measure the complete synchronous call. Check both sides of the 768-atom A100 and 1,280-atom B200 limits. Include an alternate stream and a static I/O switch change.

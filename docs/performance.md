@@ -168,6 +168,9 @@ to SM100.
 
 ### Mid-sized mixed graphs
 
+Record the average neighbour count including the skin. The [dense mixed comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/mixed-crossover-2026-12-15.md)
+measures the cost of retaining small-row arithmetic for compressed cells.
+
 This paired B200 comparison uses the previous large-graph
 schedule (`b7e9dee`) and the combined changes for mixed staging, receiver
 loads, basis reductions and fp64 linears. Both models use mixed precision.

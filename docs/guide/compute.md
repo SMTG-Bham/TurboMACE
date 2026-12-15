@@ -79,8 +79,10 @@ For repeated CUDA calls on a fixed topology, compare `precision="mixed"` with fp
 using the same outputs. Check [accuracy](../accuracy.md) and measure the
 [call time](../performance.md#single-call-timing-on-b200) at your own batch size.
 
-On A100, the engine uses the total atom count of the graph to choose the mixed linear kernels.
-A batch of four 64-atom structures reaches the 256-atom threshold in one call.
+On A100 and B200, mixed linear kernels depend on the total atom count and the mean
+number of edges per atom across the batch. Four 64-atom structures can reach the
+256-atom A100 threshold in one call. The corresponding B200 threshold is 512.
+Above 64 edges per atom on average, both keep the small-row kernel through 768 atoms.
 For one system with stable device buffers and a versioned topology, eligible fp32 and mixed
 calls at 1,280–4,096 atoms can capture on the fifth use. Keep the graph object and update
 its positions between calls. A topology change restarts the count. Explicit graph limits

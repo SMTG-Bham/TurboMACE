@@ -86,8 +86,9 @@ For support by device, model and workflow, see the [backend capability matrix](h
 
 ## Performance
 
-On NVIDIA A100, the CUDA engine can use larger matrix tiles from 256 atoms in mixed precision.
-It also adjusts how many blocks process each atom in the backward pass for fp32 and mixed calls.
+In mixed precision, eligible CUDA linear layers can switch kernels from 256 atoms on NVIDIA A100
+or 512 on B200. Above 64 edges per atom on average, both keep the small-row path through 768 atoms.
+On A100 the engine also adjusts how many blocks process each atom in the backward pass for fp32 and mixed calls.
 On A100 and B200, complete 128-channel fp32 matrix tiles can reduce the cost of small graphs.
 Synchronous graph replays can return energy, forces and virial directly to pinned
 host memory for one system. Eligible calls include those on A100 through 768 atoms in fp32, mixed and fp64 and on B200 through 1,280 atoms in all three precisions.

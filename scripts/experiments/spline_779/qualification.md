@@ -77,7 +77,7 @@ The forward comparison uses mode 2 and the backward comparison uses mode 1. Both
 
 ## Separate mixed precision warning
 
-Jobs 1011761 and 1011773 used uninstrumented engines, automatic dispatch and the same Si512 inputs. All numbers are absolute errors against each build's fp64 exact radial result. The final two columns give relative Euclidean norms. Units follow [the paired tables](paired.md). The main comparison uses 40a7e123. Full disables compact storage alone. SIMT sets only `TM_LIN_TC=0`, affecting both mixed linear and basis products.
+Before the [mixed density guard](../../../bench/baselines/mixed-crossover-2026-12-15.md), jobs 1011761 and 1011773 used uninstrumented engines, automatic dispatch and the same Si512 inputs. All numbers are absolute errors against each build's fp64 exact radial result. The final two columns give relative Euclidean norms. Units follow [the paired tables](paired.md). The main comparison uses 40a7e123. Full disables compact storage alone. SIMT sets only `TM_LIN_TC=0`, affecting both mixed linear and basis products.
 
 | Model and setting | Compressed | 1.30 Å pair | E/atom | Site | Force | Stress | Rel force | Rel stress |
 |---|---|---|---:|---:|---:|---:|---:|---:|
@@ -106,7 +106,7 @@ Jobs 1011761 and 1011773 used uninstrumented engines, automatic dispatch and the
 | omat SIMT | yes | no | 3.74e-08 | 4.38e-06 | 3.71e-06 | 1.16e-07 | 7.11e-07 | 6.13e-08 |
 | omat SIMT | yes | yes | 3.08e-08 | 5.79e-06 | 1.23e-05 | 7.95e-08 | 4.41e-07 | 4.12e-08 |
 
-Compression alone suffices for the combined mixed energy discrepancy to exceed 1e−6 eV/atom. The 1.30 Å contact in a compressed cell yields 1.90e−6 for MPA-0 and 1.29e−6 for OMAT. Removing compact storage barely changes that result. Disabling linear Tensor Cores reduces the discrepancies to 5.33e−8 and 3.08e−8. This calls for separate qualification of mixed linear arithmetic on compressed systems. The combined branch cannot claim universal sub-microelectronvolt accuracy per atom.
+Compression alone suffices for the combined mixed energy discrepancy to exceed 1e−6 eV/atom. The 1.30 Å contact in a compressed cell yields 1.90e−6 for MPA-0 and 1.29e−6 for OMAT. Removing compact storage barely changes that result. Disabling linear and basis Tensor Cores reduces the discrepancies to 5.33e−8 and 3.08e−8. This calls for separate qualification of mixed linear arithmetic on compressed systems. The combined branch cannot claim universal sub-microelectronvolt accuracy per atom.
 
 ## Reproduction
 

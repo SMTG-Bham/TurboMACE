@@ -74,6 +74,15 @@ quarter of the skin in magnitude. Twice the largest displacement norm is then be
 0.867 times the skin. If this test fails, the full norm determines reuse as before.
 A nonfinite displacement cannot pass either test.
 
+The early mixed linear crossover on A100 (256 atoms) and B200 (512 atoms) applies
+only at up to 64 directed edges per atom on average. Denser graphs keep the
+previous small-row arithmetic through 768 atoms. This limits rounding error
+on the compressed Si512 cells tested. Average degree depends on the neighbour
+skin and the entire batch. It cannot identify individual close contacts or
+guarantee an error bound. A compressed Si1000 cell exceeded 1e−6 eV/atom
+against exact fp64 with both the earlier and current mixed schedules.
+See the [measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/mixed-crossover-2026-12-15.md).
+
 On A100, eligible mixed linear layers can switch kernels at 256 atoms. The different products
 and sums can change rounding. In fp32 and mixed precision, splitting a receiver across two
 blocks can also change the order of floating-point atomic additions. Compare energy per atom,

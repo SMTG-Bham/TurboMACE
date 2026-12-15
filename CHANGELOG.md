@@ -8,6 +8,9 @@
 - Specialise 128-channel mixed matrix products on B200 when the existing automatic
   schedule selects a 128-column tile. Keep the same per-row scales and sum order (#810).
 
+- Keep the small-row mixed linear kernel through 768 atoms on A100 and B200
+  above 64 edges per atom on average to limit rounding error on compressed cells (#810).
+
 - Reduce host work when checking a cached neighbour list for small displacements in
   a fixed periodic cell. The skin and rebuild threshold stay the same (#777).
 

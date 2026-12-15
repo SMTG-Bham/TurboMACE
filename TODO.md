@@ -1,5 +1,9 @@
 ## Small CUDA graphs
 
+- Extend the [compressed-cell checks](bench/baselines/mixed-crossover-2026-12-15.md)
+  to mixed-density batches and large compressed systems. At 1,000 atoms the
+  earlier and current schedules give the same elevated energy error.
+
 - Remeasure B200 density scheduling near four rows per SM on other SM100 configurations (#807).
 
 - Repeat the [fp32 tile and host transfer measurements](bench/baselines/cuda-small-fp32-2026-12-15.md) on idle A100 and B200

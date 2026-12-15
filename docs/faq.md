@@ -33,7 +33,9 @@ range the current graph covers. See [short CPU jobs](guide/compute.md#short-cpu-
 
 ## Why does the fastest CUDA setting depend on system size?
 
-On A100, eligible mixed layers can switch matrix kernels when a graph reaches 256 atoms.
+On A100 and B200, eligible mixed layers can switch matrix kernels at 256 and 512 atoms,
+respectively. With more than 64 directed edges per atom on average, they keep the
+small-row path through 768 atoms. A larger skin can delay the switch.
 Small fp32 and fp64 graphs can change how many warps share a forward sum.
 For repeated fp32 and mixed calls at 1,280–4,096 atoms, the fifth call can include CUDA
 graph capture. Warm up on the same topology before measuring steady-state latency.
