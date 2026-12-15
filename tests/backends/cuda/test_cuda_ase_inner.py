@@ -53,15 +53,23 @@ def test_inner_list_falls_back(monkeypatch, change):
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32", "mixed"])
-def test_inner_list_matches_explicit_skin(precision, monkeypatch):
+def test_inner_list_matches_explicit_skin(precision):
+    from support.process_helpers import ROOT, python_env, run_python
+
+    if not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("set TM_REPEATED_MPA0 to the MPA-0 export")
+    # The native engine caches its reduction mode at first use. Keep the
+    # default atomic launch out of the deterministic pytest process.
+    env = python_env({"TM_DETERMINISTIC": "0", "TM_ASE_DEVICE_LIST": "1"})
+    run_python("import runpy, sys; runpy.run_path(sys.argv[1])['_compare'](sys.argv[2])",
+               __file__, precision, cwd=ROOT, env=env)
+
+
+def _compare(precision):
     from turbomace import load
     from turbomace.ase import TurboMACECalculator
 
-    path = os.getenv("TM_REPEATED_MPA0")
-    if not path:
-        pytest.skip("set TM_REPEATED_MPA0 to the MPA-0 export")
-    monkeypatch.setenv("TM_DETERMINISTIC", "0")
-    monkeypatch.setenv("TM_ASE_DEVICE_LIST", "1")
+    path = os.environ["TM_REPEATED_MPA0"]
     m = load(path, device="cuda", precision=precision)
     a = _cell()
     a.rattle(.02, seed=0)
