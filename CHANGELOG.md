@@ -517,6 +517,10 @@
   least five others; the margins are in the docstrings.
 - Four CUDA convolution test files share one child script (`tests/support/cuda_conv_child.py`) that runs every
   configuration of a model in one process (204 -> 138 children, 1720 s -> 561 s on a B200) (#745).
+- `tests/support/plumed_replay.py` replays a finished run's PLUMED metadynamics through `plumed driver --noatoms`
+  from its COLVAR alone and compares every hill and the bias at every row (#735, first stage). It checks resumed
+  `PlumedBias` METAD runs (before, on and after a deposition, and from an older checkpoint) without a reference run,
+  and fails a restart whose restored hills lost one, repeated one or came from another walker.
 
 ## 0.1.1 (2026-12-12)
 
