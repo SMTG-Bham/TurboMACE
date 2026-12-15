@@ -217,6 +217,12 @@ On A100, compare with `TM_STATIC_IO=0` to check the transfer cost and `TM_LIN_SM
 to check complete tiles. Both controls can change other work, so also compare unmodified builds.
 
 For [A100 single calls](baselines/a100-small-2026-12-15.md), compare 255, 256 and 257 atoms in mixed precision.
+Check the A100 forward schedule at 2,047, 2,048, 2,049 and 4,091 atoms. Compare
+automatic fp32 and fp64 with an explicit `TM_FWD_CPT=1` in a fresh process. Check the
+same initial coordinates after intervening position updates and topology changes.
+Use a separate deterministic control. Measure both the full call and the forward
+convolution, with and without CUDA graph replay.
+
 For the [extended comparison](baselines/a100-native-2026-12-15.md), also check 320 and 768 atoms,
 the fifth call on a stable topology and a three-element oxide above 16,384 atoms.
 Compare automatic density fusion with `TM_ZBL_BLOCK=1` at 64, 384, 512 and 768 atoms. Include a close contact and receivers with more than 64 neighbours.

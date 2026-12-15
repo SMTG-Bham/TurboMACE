@@ -67,6 +67,9 @@ A100 forward warp counts and receiver block counts can change the reduction orde
 and mixed atomic receivers reuse intermediate values when evaluating a cubic and its
 derivative. Both changes can affect rounding. With no explicit atomic override, deterministic mode keeps the original order.
 A100 density and ZBL fusion retains the forward reduction order. The fused backward pass can change gradient rounding.
+Scheduling the same channels across neighbouring receivers on A100 keeps the
+edge order within each output channel. It does not change the interpolation or
+combine distinct environments. The usual caveats about backward atomics still apply.
 Aligning MPA-0 rows preserves the logical columns. To check table padding independently,
 compare deterministic outputs with a tight spline budget and a budget that allows padding.
 

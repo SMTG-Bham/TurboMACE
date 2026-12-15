@@ -221,6 +221,14 @@ Set these before launching Python. The timing of reads varies by switch. This li
 <details>
 <summary>CUDA compilation and kernels</summary>
 
+The SM80 forward schedule can process one 32-channel group across a tile of 128
+receivers in fp32 and fp64. It applies to a complete ordered spline graph of
+2,048–32,768 atoms with 128 channels, ten paths, 40 output components per channel
+and one warp per group. It requires automatic tuning and floating-point atomics.
+Mixed precision, split kernels, halo exchange, tiling, checkpointing, repeated weights
+and alchemical inputs retain the general schedule. Setting `TM_FWD_CPT=1` explicitly
+keeps the original grid for this comparison. This does not change the spline grid.
+
 On SM80 (A100), the default mixed linear schedule uses the large-graph path from 256 atoms,
 including the corresponding readout choice. Eligible products use compensated tensor cores.
 Setting `TM_LIN_SMALL_N=768` restores the previous mixed cutoff. Explicit linear tuning

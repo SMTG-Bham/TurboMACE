@@ -3394,6 +3394,15 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const size_t t = size_t(4) * size_t(fwd_sb_eff(wide)) * size_t(fwd_ntp(fwd_nt(all_paths()))) * sizeof(fp);
     return std::max(t, red);
   }
+  void gen_fwd_warp(std::ostringstream& o, bool wm, bool full) const {
+    // In a one-dimensional grid the same expression reduces to the
+    // original warp index. Each warp still contracts edges in list order.
+    if (sm80_slab && !wm && full)
+      o << R"SRC(  const long long tile_block = (long long)blockIdx.z * gridDim.x + blockIdx.x;
+  long long wid = ((tile_block * blockDim.x + threadIdx.x) >> 5) * gridDim.y + blockIdx.y;
+)SRC";
+    else o << "  long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;\n";
+  }
   std::string gen_fwd_staged(int NY, bool wm, std::vector<int> sel, const std::string& gname, bool own) const {
     const bool full = sel.empty();
     if (full) sel = all_paths();
@@ -3455,8 +3464,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O, const int* __restrict__ lq,
     const fp2* __restrict__ lt, int J, long long n_beg, const int* __restrict__ lp) {
   extern __shared__ __align__(16) unsigned char tm_fwd_sm[];
-  long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
 )SRC";
+    gen_fwd_warp(o, wm, full);
     // The paired fp64 dispatch already checks one warp per slab and excludes halo splits.
     if (wide && paired_planes()) o << "  J = 1; n_beg = 0;\n";
     if (wide) o << R"SRC(  // Launches span the full view. Visit one 64-channel slab of 512 receivers at a time.
@@ -3770,8 +3779,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (four) o << "  C = 128; J = 4; n_beg = 0;\n";
     else if (paired) o << "  C = 128; J = 1;\n";
     o << R"SRC(  // J warps share a (node, slab) on small graphs. For J = 1 no reduction is required.
-  long long wid = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
 )SRC";
+    gen_fwd_warp(o, wm, full);
     if (paired && !four) o << R"SRC(  // Visit the same 64 channels across a tile before switching slabs.
   // Keep the partial tile in row order.
   constexpr int T = 2048;
@@ -4360,9 +4369,26 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   }
   // the NVRTC program of the conv passes for materialised (wm) or spline weights (sets `grp`, the path groups)
   std::string jit_src(CudaEngineImpl& E, bool wm) {
+    // Prefetch builds the NVRTC source before prepare(). Select the same
+    // receiver for prefetch, synchronous compilation and the launch.
+    sm80_receiver = conv_atomic_env() && !std::getenv("TM_CONV_ATOMIC") &&
+                    !std::getenv("TM_CONV_SPLIT") && !std::getenv("TM_CONV_BWD_FUSE") &&
+                    !std::getenv("TM_RECV_K") && !std::getenv("TM_RECV_RB") && !std::getenv("TM_RECV_CPT") &&
+                    !std::getenv("TM_RECV_REGS") && !std::getenv("TM_RECV_STAGE") &&
+                    !std::getenv("TM_RECV_WARP_ATOMIC") && !std::getenv("TM_RECV_Y00") &&
+                    !std::getenv("TM_RECV_SPILL_OK") && E.sm80;
     if (!wm) {
       h16_jit = mx16_want(E);
       mx16_nout = h16_jit ? static_cast<const CudaRadial*>(E.val(in[2]).provider)->host.n_out : 0;
+      // A100: group equal 32-channel slabs across nearby receivers so
+      // their spline reads share cache lines. Keep all tuning overrides.
+      sm80_slab = E.sm80 && !E.mixed && host.C == 128 && host.ins.size() == 10 &&
+                  host.ir_out.dim == 40 * host.C && input_has_l() && fwd_cpt() == 1 &&
+                  conv_atomic_env() && !std::getenv("TM_CONV_ATOMIC") && !std::getenv("TM_CONV_SPLIT") &&
+                  !std::getenv("TM_FWD_CPT") && !std::getenv("TM_FWD_STAGE") && !std::getenv("TM_FWD_SB") &&
+                  !std::getenv("TM_FWD_PF") && !std::getenv("TM_FWD_J") && !std::getenv("TM_FWD_JW") &&
+                  !std::getenv("TM_CONV_FWD_BOUNDS") && !std::getenv("TM_CONV_LOC") &&
+                  !std::getenv("TM_CONV_ORDER") && !std::getenv("TM_SPLINE_PLANES") && !std::getenv("TM_MX_H16");
     }
     const int NY = int(E.values[0].cols);
     const bool want_fused = !wm && conv_fuse_env() == 1;  // opt-in (TM_CONV_FUSE=1): only then compiled
@@ -4818,15 +4844,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // The atomic backward already requires the untiled view.
     return small_reverse(E) && E.g.E <= 64 * E.g.N;
   }
-  bool sm80_receiver = false;
+  bool sm80_receiver = false, sm80_slab = false;
   void prepare(CudaEngineImpl& E) override {
-    // Keep receiver tuning overrides on the general schedule.
-    sm80_receiver = conv_atomic_env() && !std::getenv("TM_CONV_ATOMIC") &&
-                    !std::getenv("TM_CONV_SPLIT") && !std::getenv("TM_CONV_BWD_FUSE") &&
-                    !std::getenv("TM_RECV_K") && !std::getenv("TM_RECV_RB") && !std::getenv("TM_RECV_CPT") &&
-                    !std::getenv("TM_RECV_REGS") && !std::getenv("TM_RECV_STAGE") &&
-                    !std::getenv("TM_RECV_WARP_ATOMIC") && !std::getenv("TM_RECV_Y00") &&
-                    !std::getenv("TM_RECV_SPILL_OK") && E.sm80;
     if (auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider)) {  // (per-view weights: the planner sizes them)
       const auto [lo, hi] = w_cols();
       rex_register(*R, lo, hi);
@@ -5122,9 +5141,18 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         n_beg = r0;
         const long long warps = (r1 - r0) * ((c.C + 32 * cpt - 1) / (32 * cpt)) * Ji;
         if (warps <= 0) return;
+        dim3 grid(unsigned((warps + 3) / 4));
+        // x covers 128 receivers, y selects a slab, z selects the receiver
+        // tile. The J=1 kernel drops spare warps in the last tile.
+        if (sm80_slab && !E.mixed && Ji == 1 && cpt == 1 && !l0 && spline_w(E) && a_lp && !E.halo.on && !E.alch &&
+            !E.active_tile_rows && !E.geo_tiled && !E.checkpoint && !E.repeated_weights &&
+            r0 == 0 && r1 == E.g.N && r1 >= 2048 && r1 <= 32768 && !split_on(E, 'f')) {
+          grid = dim3(32, 4, unsigned((r1 + 127) / 128));
+          if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 slab grid, N=%lld\n", (long long)r1);
+        }
         for (CUfunction f : kfs) {
           if (shb > 48 * 1024) cuFuncSetAttribute(f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, int(shb));
-          if (cuLaunchKernel(f, unsigned((warps + 3) / 4), 1, 1, 128, 1, 1, shb, E.stream, args, nullptr) != CUDA_SUCCESS)
+          if (cuLaunchKernel(f, grid.x, grid.y, grid.z, 128, 1, 1, shb, E.stream, args, nullptr) != CUDA_SUCCESS)
             throw cuda_detail::RuntimeError("NVRTC forward kernel launch failed");
         }
       };

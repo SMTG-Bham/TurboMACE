@@ -3,6 +3,11 @@
 - Repeat the [fp32 tile and host transfer measurements](bench/baselines/cuda-small-fp32-2026-12-15.md) on idle A100 and B200
   nodes. Check uneven species counts, especially partial 64-row ranges near 512 atoms (#808).
 
+## A100 forward convolution
+
+- Check the 2,048 and 32,768 cutoffs on idle hardware with longer liquid and slab
+  trajectories. Collect cache counters where available before extending the schedule.
+
 ## A100 single calls
 
 - Recheck the [native comparison](bench/baselines/a100-native-2026-12-15.md) on an idle GPU.

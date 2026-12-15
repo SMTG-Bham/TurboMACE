@@ -5,6 +5,9 @@
 - Reduce host work when checking a cached neighbour list for small displacements in
   a fixed periodic cell. The skin and rebuild threshold stay the same (#777).
 
+- Schedule fp32 and fp64 forward convolutions by channel across nearby receivers
+  on eligible A100 graphs of 2,048–32,768 atoms (#787).
+
 - On A100, process density and ZBL repulsion together using two warps per receiver for eligible MPA-0 calls through 768 atoms (#807).
 
 - On A100, tune forward and receiver splits for medium fp32 and fp64 graphs and

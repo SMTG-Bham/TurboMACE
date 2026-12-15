@@ -30,6 +30,9 @@ On A100, eligible mixed layers can switch matrix kernels when a graph reaches 25
 Small fp32 and fp64 graphs can change how many warps share a forward sum.
 For repeated fp32 and mixed calls at 1,280–4,096 atoms, the fifth call can include CUDA
 graph capture. Warm up on the same topology before measuring steady-state latency.
+For larger fp32 and fp64 calls, the forward pass can schedule the same 32 channels
+across nearby receivers. This depends on the number of atoms and the convolution shape.
+It works on disordered structures as well as crystals.
 An A100 can also evaluate density and repulsion together for MPA-0. Dense graphs can use separate kernels.
 Across all three precisions, the backward convolution can change how it divides neighbours
 among blocks as the graph grows. Two cells with the same atom count can therefore run

@@ -68,6 +68,9 @@ its positions between calls. A topology change restarts the count. Explicit grap
 take precedence. See [CUDA settings](../reference/configuration.md) for eligibility.
 On A100 the backward convolution also considers the average neighbour count in all three precisions.
 For MPA-0, a moderate neighbour count can let the engine share the edge traversal between density and repulsion through 768 atoms, starting at 64 atoms in fp32 or mixed and 384 in fp64.
+From 2,048 to 32,768 atoms, eligible fp32 and fp64 forward convolutions on A100
+process a group of 32 channels across up to 128 receivers at a time. This works with
+moving atoms. It requires neither repeated geometry nor a change to the neighbour skin.
 You can update positions on every call. See [A100 timing](../performance.md#single-call-timing-on-a100).
 
 On B200 the CUDA engine chooses the channel width for eligible fp32 and mixed layers on each graph. Ordinary fp32 linears with 128 channels in each block can use the small matrix kernel through 1,024 atoms. This selection requires automatic tuning and floating atomic reductions.

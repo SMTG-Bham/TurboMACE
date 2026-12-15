@@ -93,6 +93,8 @@ Synchronous fp32 and mixed replays can return energy, forces and virial directly
 host memory for one system of up to 768 atoms.
 On A100, eligible fp32 and mixed calls can reuse a CUDA graph through 4,096 atoms.
 Eligible A100 calls also combine MPA-0 density and repulsion through 768 atoms.
+For eligible fp32 and fp64 graphs with 2,048–32,768 atoms, nearby receivers
+process the same group of channels together to improve reuse of spline data.
 Use a resident topology and update the positions between calls.
 See [A100 single-call measurements](docs/performance.md#single-call-timing-on-a100).
 
