@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Reduce first-use costs on B200 for fixed-cell, single-system NVE.
+  Compute velocity checks and basic observables on the GPU and distribute
+  the integrator step across blocks for larger systems. Keep eligible
+  embedding and folded linear products on the device, reuse identical
+  hidden projections and pack shared mixed weights there (#896).
 - Accelerate eligible CUDA linear, readout and hidden-basis preparation
   on B200. Recheck cached spline grid sizes for multi-element models
   and report preparation timings with `TM_PROFILE=1` (#896).

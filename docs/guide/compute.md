@@ -204,6 +204,14 @@ against held-out spline coefficients there. A change of elements can
 still require new tables. For some multi-element models, later processes
 can reuse interval counts after checking them against the current model.
 
+On B200, eligible embedding biases and folded linear layers with 128
+channels use weights already on the device. The engine keeps the
+original path for other dimensions and for products that must be
+combined before rounding. When loading another model, the calling
+thread can reuse the last 64-by-512 hidden projection for that feature
+precision if every input weight matches. Each table still needs its own
+reconstruction check.
+
 ## Short CPU jobs
 
 Set `TM_TABLE_REACH=1` before loading a CPU fp64 model to prepare just the spline

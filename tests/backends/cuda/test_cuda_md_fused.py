@@ -19,12 +19,15 @@ def _bits(a, b):
     return int((a.reshape(-1).contiguous().view(torch.int64) != b.reshape(-1).contiguous().view(torch.int64)).sum())
 
 
-@pytest.mark.parametrize("mode", ["nve", "langevin", "langevin_com"])
+@pytest.mark.parametrize("mode", ["nve", "langevin", "langevin_com", "split"])
 def test_fused_md_halves_match_torch(mode):
     from turbomace._segsum import Segments
 
     dev = torch.device("cuda")
-    counts = [64, 60, 7, 135]
+    split = mode == "split"
+    if split and (torch.version.hip is not None or torch.cuda.get_device_capability() != (10, 0)):
+        pytest.skip("SM100 NVE split")
+    counts = [4097] if split else [64, 60, 7, 135]
     S, N = len(counts), sum(counts)
     offs = torch.tensor([0] + list(np.cumsum(counts)), dtype=torch.int64, device=dev)
     system = torch.repeat_interleave(torch.arange(S, device=dev), torch.tensor(counts, device=dev))
@@ -38,7 +41,7 @@ def test_fused_md_halves_match_torch(mode):
     kt = torch.rand(S, generator=g, **F64) * 0.05 + 0.01
     sigma = torch.sqrt((1 - c1 ** 2) * kt[system] * inv)[:, None].contiguous()
     stream = torch.cuda.current_stream().cuda_stream
-    lang, com = mode != "nve", mode == "langevin_com"
+    lang, com = mode.startswith("langevin"), mode == "langevin_com"
     for _ in range(3):
         pos0, vel0, F, E, W = rnd(N, 3) * 5, rnd(N, 3) * 0.1, rnd(N, 3), rnd(S), rnd(S, 3, 3)
         noise = rnd(N, 3)
@@ -59,7 +62,7 @@ def test_fused_md_halves_match_torch(mode):
             dst.copy_(src)
         chk = torch.zeros(3, 2, **F64)
         extra = torch.zeros((), **F64)
-        scratch = torch.zeros(2 * S, **F64)
+        scratch = torch.zeros(2 * (17 if split else S), **F64)
         ticket = torch.zeros(1, dtype=torch.int32, device=dev)
         a = core.MdPreArgs()
         a.n_atoms, a.n_systems, a.blob_numel, a.has_w = N, S, blobN, 1
@@ -71,7 +74,10 @@ def test_fused_md_halves_match_torch(mode):
         a.inv_mass, a.mass, a.total_mass = inv.data_ptr(), mass.data_ptr(), total.data_ptr()
         a.sigma, a.noise, a.anchor, a.extra = sigma.data_ptr(), noise.data_ptr(), anchor.data_ptr(), extra.data_ptr()
         a.chk, a.scratch, a.ticket = chk.data_ptr(), scratch.data_ptr(), ticket.data_ptr()
-        core.md_pre(a, stream)
+        if split:
+            core.md_pre_split(a, 17, stream)
+        else:
+            core.md_pre(a, stream)
         p, v = pos0.clone(), vel0.clone()
         v.add_(F * inv[:, None] * half)
         if lang:
@@ -90,7 +96,79 @@ def test_fused_md_halves_match_torch(mode):
         assert _bits(ring[1, 6 * N:9 * N], F) == 0 and _bits(ring[1, 9 * N:9 * N + S], E) == 0
         assert _bits(ring[1, 9 * N + S:], W) == 0
         # a non-finite force is reported through the probe
-        Fv[3, 1] = float("nan")
+        Fv[-1, 1] = float("nan")
         slot.fill_(0)
-        core.md_pre(a, stream)
+        if split:
+            core.md_pre_split(a, 17, stream)
+        else:
+            core.md_pre(a, stream)
         assert not np.isfinite(float(chk[0, 1]))
+
+
+@pytest.mark.parametrize("fix_com", [False, True])
+def test_single_nve_setup(fix_com, monkeypatch):
+    """Single-system NVE keeps the CUDA masses and can use both fused halves."""
+    from turbomace.md import NVE
+    from turbomace.md._stepgraph import StepGraph
+    from turbomace.md.driver import _Batch, _Item
+    from turbomace.md.stepper import MDStepper
+
+    if torch.version.hip is not None or torch.cuda.get_device_capability() != (10, 0):
+        pytest.skip("SM100 single-system NVE")
+    monkeypatch.setenv("TM_MD_FUSED", "1")
+    n = 512
+    masses = np.random.default_rng(896).uniform(1.0, 230.0, n)
+    item = _Item(0, np.ones(n, dtype=int), np.zeros((n, 3)), np.zeros((n, 3)), masses,
+                 20.0 * np.eye(3), np.ones(3, dtype=bool), 0.03, 3 * (n - int(fix_com)), com=fix_com)
+    cfg = dict(fix_com=fix_com, dt=0.1, timestep=1.0, seed=1, hash_noise=False, ensemble=NVE())
+    b = _Batch([item], torch.device("cuda"), lambda z: z - 1, cfg)
+    assert _bits(b.inv_mass, 1.0 / b.mass) == 0
+    assert _bits(b.total_mass, b.segments.sum(b.mass)) == 0
+    assert b.system32.dtype == torch.int32
+    assert torch.equal(b.system32, b.system.to(torch.int32))
+    assert b.com_mask is None
+    graph = StepGraph(b, MDStepper(cfg["ensemble"]), 4, 6.0)
+    assert graph.fused_pre and graph.fused_post
+
+
+def test_nve_checks_and_log():
+    from types import SimpleNamespace
+
+    from ase.units import GPa, kB
+    from turbomace._segsum import Segments
+    from turbomace.md import driver, integrators
+
+    if torch.version.hip is not None or torch.cuda.get_device_capability() != (10, 0):
+        pytest.skip("SM100 single-system NVE")
+    n = 4097
+    rng = torch.Generator(device="cuda").manual_seed(896)
+    vel = torch.randn(n, 3, generator=rng, **F64)
+    b = SimpleNamespace(vel=vel, pos=vel.clone(), mass=torch.rand(n, generator=rng, **F64),
+                        n_atoms=n, energy=torch.tensor([2.5], **F64), dt=1., md_core=core,
+                        volume=torch.tensor([72.], **F64), forces=vel.clone(),
+                        W=torch.randn(1, 3, 3, generator=rng, **F64),
+                        segments=Segments(torch.zeros(n, dtype=torch.long, device="cuda"), 1, sorted=True),
+                        items=[SimpleNamespace(dof=3*n, kt=0.03)])
+    row = driver._nve_row(b, {"kB": kB, "GPa": GPa})
+    k = integrators.kinetic_energy(vel, b.mass, b.segments, 1)
+    expected = torch.stack([b.energy, k, 2*k / (3*n*kB),
+                            integrators.pressure(k, b.W.diagonal(dim1=1, dim2=2).sum(1), b.volume) / GPa,
+                            b.volume, b.energy + k, torch.tensor([0.03], **F64) / kB], 1)
+    torch.testing.assert_close(row, expected, rtol=2e-15, atol=1e-14)
+    checks = torch.arange(34, **F64)
+    status = driver._step_status(b, checks)
+    np.testing.assert_array_equal(status[:-1], np.arange(34))
+    assert status[-1] == pytest.approx(float(torch.linalg.vector_norm(vel, dim=1).amax()), rel=1e-15)
+    vel.zero_()
+    for x in (0., driver._RUNAWAY_STEP, driver._RUNAWAY_STEP + 1e-4, -np.inf, np.nan):
+        vel[-1, 0] = x
+        flags = driver._nve_flags(b, final=True)
+        assert not flags[0].item()
+        assert flags[1].item() == (not (abs(x) <= driver._RUNAWAY_STEP))
+        if np.isnan(x):
+            assert np.isnan(driver._step_status(b, checks)[-1])
+    for t in (b.energy, b.forces[0, 0], b.forces[-1, -1]):
+        for x in (torch.finfo(torch.float64).max, -np.inf, np.inf, np.nan):
+            t.fill_(x)
+            assert driver._bad_of(b).item() == (not np.isfinite(x))
+        t.zero_()

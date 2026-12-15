@@ -41,7 +41,7 @@ from .._simulation import BatchGeometry, _SimulationConfig, has_constraints, sta
 from .._stress import voigt6
 from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
 from . import integrators as integ
-from .ensembles import NVT, as_ensemble
+from .ensembles import NVE, NVT, as_ensemble
 from .stepper import MDState, MDStepper
 from .schedule import KtSchedule, resolve as resolve_schedule, target_at, warn_unfollowed
 from ._stepgraph import StepGraph
@@ -234,14 +234,30 @@ class _Batch(MDState):
         t = lambda a, dt=real: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=dev)  # noqa: E731
         counts = np.asarray(self.counts, dtype=np.int64)
         self.offsets = np.concatenate([[0], np.cumsum(counts)])
-        self.system, self.system32 = geometry.system_indices(counts, dev)
+        # A single CUDA NVE system starts with host-resident masses and a
+        # constant zero system index. Upload each final dtype directly to
+        # avoid initialising torch conversion and reciprocal kernels.
+        host_setup = (S == 1 and self.pos.is_cuda and torch.version.hip is None
+                      and real == torch.float64 and type(cfg.get("ensemble")) is NVE
+                      and 0 < self.n_atoms <= 32768 and not env_off("TM_MD_FUSED")
+                      and torch.cuda.get_device_capability(dev) == (10, 0))
+        if host_setup:
+            self.system = t(np.zeros(self.n_atoms, dtype=np.int64), torch.int64)
+            self.system32 = t(np.zeros(self.n_atoms, dtype=np.int32), torch.int32)
+        else:
+            self.system, self.system32 = geometry.system_indices(counts, dev)
         if real != torch.float64:  # float32 positions carry their rounding (stepper.compensated_drift)
             host = cat([it.positions for it in items])
             self.pos_lo = t(host - self.pos.cpu().numpy().astype(np.float64))
             self.pos_ver = self.pos._version
         self.vel = t(cat([it.velocities for it in items]))
-        self.mass = t(cat([it.masses for it in items]))
-        self.inv_mass = 1.0 / self.mass
+        mass = cat([it.masses for it in items])
+        self.mass = t(mass)
+        if host_setup:
+            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                self.inv_mass = t(np.reciprocal(mass, dtype=np.float64))
+        else:
+            self.inv_mass = 1.0 / self.mass
         # atoms are sorted by system: the segments come from the host offsets (no sort)
         self._segments = Segments(self.system, S, offsets=t(self.offsets, torch.int64))
         self.total_mass = integ.system_sum(self.mass, self.segments, S)
@@ -272,7 +288,7 @@ class _Batch(MDState):
         self.dof_per_atom = t(np.repeat([it.dof for it in items], counts), torch.int64)
         self.sys_keys = t([it.sid for it in items], torch.int64)
         self.step = items[0].steps_done
-        self.energy = torch.full((S,), float("nan"), dtype=real, device=dev)
+        self.energy = t([np.nan]) if host_setup else torch.full((S,), float("nan"), dtype=real, device=dev)
         self.node_energy = None  # float32 state: the per-atom energies of a log step (summed on the host, record)
         self.forces = torch.zeros_like(self.pos)
         self.W = None
@@ -282,7 +298,9 @@ class _Batch(MDState):
         self.nl = None
         self.logs: list = []    # (step, host tensor (S, 4)) valid after the next sync
         self.frames: list = []  # (step, host tensor (N, 3))
-        if any(not it.com for it in items):
+        # Plain NVE with fix_com=False has no COM projection. A zero mask
+        # would needlessly exclude the fused CUDA pre-step.
+        if not (host_setup and not fix_com) and any(not it.com for it in items):
             self.com_mask = t([1.0 if it.com else 0.0 for it in items])
         if cfg.get("hma") is not None:  # harmonically mapped averaging: lattice sites, N and 3 (N - 1)
             self.hma_ref = t(cat([it.hma_ref for it in items]))
@@ -988,6 +1006,7 @@ class _BatchedMDRun:
         needs_virial = self.stepper.needs_virial
         # A separate frame releases the batch, step graphs and snapshots before the next batch is allocated.
         b = _Batch(items, self.dev, self.tm.species_of, self.cfg)
+        b.md_core = _nve_core(b, self.cfg, self.tm)
         b._trial = self.trial  # state.trial_energy for components that evaluate trial geometries
         self.stats.batches += 1
         self.stats.batch_atoms.append(b.n_atoms)
@@ -1097,8 +1116,7 @@ class _BatchedMDRun:
                 sg.pre()
                 nxt = b.step + 1
                 log_now = nxt % log_every == 0 or nxt == steps
-                vmax = torch.linalg.vector_norm(b.vel, dim=1).amax()
-                status = torch.cat([sg.checks(1), vmax[None]]).cpu().numpy()  # the step's one sync
+                status = _step_status(b, sg.checks(1))  # the step's one sync
                 self.stats.host_syncs += 1
                 if math.isfinite(status[1]) and not _too_fast(float(status[2]), dt):
                     rebuild = not status[0] < self.cfg["skin"]
@@ -1221,8 +1239,7 @@ class _BatchedMDRun:
                         log_now = nxt % log_every == 0 or nxt == steps
                         sg.pre()
                         if i == k - 1:
-                            vmax = torch.linalg.vector_norm(b.vel, dim=1).amax()
-                            status = torch.cat([sg.checks(k), vmax[None]]).cpu().numpy()  # the chunk's one sync
+                            status = _step_status(b, sg.checks(k))  # the chunk's one sync
                             self.stats.host_syncs += 1
                             fail = next((j for j in range(k) if not (status[2 * j] < self.cfg["skin"]
                                                                       and math.isfinite(status[2 * j + 1]))), None)
@@ -1469,17 +1486,20 @@ class _BatchedMDRun:
 
     def record(self, b):
         """Queue a log row (and run the callback) for the current step."""
-        k = integ.kinetic_energy(b.vel, b.mass, b.segments, b.S)
-        temp = integ.temperature(k, b.dof, self.cfg["kB"])
-        if b.W is not None:
-            km = b.kinetic_molecular() if self.stepper.molecular else k  # the molecular virial pairs with the centres'
-            pressure = integ.pressure(km, b.W.diagonal(dim1=1, dim2=2).sum(1), b.volume) / self.cfg["GPa"]
+        if b.md_core is not None and b.W is not None:
+            row = _nve_row(b, self.cfg)
         else:
-            pressure = torch.full_like(k, float("nan"))
-        ext = self.stepper.extended_energy(b)
-        row = torch.stack(
-            [b.energy, k, temp, pressure, b.volume, b.energy + k + (0 if ext is None else ext), b.kt / self.cfg["kB"]], 1
-        )
+            k = integ.kinetic_energy(b.vel, b.mass, b.segments, b.S)
+            temp = integ.temperature(k, b.dof, self.cfg["kB"])
+            if b.W is not None:
+                km = b.kinetic_molecular() if self.stepper.molecular else k  # the molecular virial pairs with the centres'
+                pressure = integ.pressure(km, b.W.diagonal(dim1=1, dim2=2).sum(1), b.volume) / self.cfg["GPa"]
+            else:
+                pressure = torch.full_like(k, float("nan"))
+            ext = self.stepper.extended_energy(b)
+            row = torch.stack(
+                [b.energy, k, temp, pressure, b.volume, b.energy + k + (0 if ext is None else ext), b.kt / self.cfg["kB"]], 1
+            )
         if self.cfg["log_stress"]:
             if b.W is not None:
                 kt_ = b.kinetic_tensor_molecular() if self.stepper.molecular else b.kinetic_tensor()
@@ -1598,10 +1618,13 @@ class _BatchedMDRun:
         )
 
     def harvest(self, b):
-        if b.bad is None:
-            b.bad = _bad_of(b)
-        # the last step's second half kick is after its check: the final velocities too
-        flags = torch.stack([b.bad, _fast_of(b, self.cfg["dt"])]).cpu().numpy()  # also completes the host copies
+        # Include the last half kick and complete queued host copies at this sync.
+        if b.md_core is not None and b.bad is None:
+            flags = _nve_flags(b, final=True).cpu().numpy()
+        else:
+            if b.bad is None:
+                b.bad = _bad_of(b)
+            flags = torch.stack([b.bad, _fast_of(b, self.cfg["dt"])]).cpu().numpy()
         self.stats.host_syncs += 1
         bad = flags[0] | flags[1]
         if flags[1].any():
@@ -1928,8 +1951,57 @@ def _fast_reason(vmax, dt):
             "forces: the time step is too large for this system")
 
 
+def _nve_core(b, cfg, model):
+    """Fused status and log kernels for one ordinary periodic CUDA NVE system."""
+    if (b.S != 1 or b.pos.device.type != "cuda" or torch.version.hip is not None or b.real != torch.float64
+            or not b.any_periodic or not 0 < b.n_atoms <= 32768 or type(cfg["ensemble"]) is not NVE
+            or b.constraints is not None or b.kt_schedule is not None or cfg["log_stress"]
+            or cfg.get("hma") is not None or cfg.get("force_dev") or env_off("TM_MD_FUSED")):
+        return None
+    from .. import _core
+    from ..model import TurboMACE
+
+    if (type(model) is TurboMACE and hasattr(_core, "md_status")
+            and torch.cuda.get_device_capability(b.pos.device) == (10, 0)):
+        return _core
+    return None
+
+
+def _step_status(b, checks):
+    """Return all bound/probe pairs and the maximum speed in one host transfer."""
+    if b.md_core is None:
+        vmax = torch.linalg.vector_norm(b.vel, dim=1).amax()
+        return torch.cat([checks, vmax[None]]).cpu().numpy()
+    status = b.vel.new_empty(checks.numel() + 1)
+    b.md_core.md_status(b.n_atoms, b.vel.data_ptr(), checks.numel(), checks.data_ptr(),
+                        status.data_ptr(), torch.cuda.current_stream(b.pos.device).cuda_stream)
+    return status.cpu().numpy()
+
+
+def _nve_flags(b, final=False):
+    flags = b.vel.new_empty((2 if final else 1, 1), dtype=torch.bool)
+    b.md_core.md_flags(b.n_atoms, b.energy.data_ptr(), b.forces.data_ptr(),
+                       b.vel.data_ptr() if final else 0, b.dt, _RUNAWAY_STEP,
+                       flags.data_ptr(), torch.cuda.current_stream(b.pos.device).cuda_stream)
+    return flags if final else flags[0]
+
+
+def _nve_row(b, cfg):
+    """Keep the same per-system reduction and asynchronously queue the seven NVE observables."""
+    stream = torch.cuda.current_stream(b.pos.device).cuda_stream
+    terms = torch.empty_like(b.mass)
+    b.md_core.md_twice_ke(b.n_atoms, b.vel.data_ptr(), b.mass.data_ptr(), terms.data_ptr(), stream)
+    twice_ke = integ.system_sum(terms, b.segments, 1)
+    row = b.vel.new_empty((1, 7))
+    b.md_core.md_log(twice_ke.data_ptr(), b.energy.data_ptr(), b.W.data_ptr(), b.volume.data_ptr(),
+                     b.items[0].dof, cfg["kB"], cfg["GPa"], b.items[0].kt, row.data_ptr(), stream)
+    return row
+
+
 def _bad_of(b):
     """Per system: the last evaluation gave a non-finite energy or force."""
+    if getattr(b, "md_core", None) is not None:
+        return _nve_flags(b)
     bad_atom = (~torch.isfinite(b.forces)).any(1).to(b.forces.dtype)
     return ~torch.isfinite(b.energy) | (integ.system_sum(bad_atom, b.segments, b.S) > 0)
 

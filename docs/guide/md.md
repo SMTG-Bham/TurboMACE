@@ -62,6 +62,15 @@ that reference. Direct displacement checks avoid an initial matrix
 inverse and can round differently near the skin threshold. To compare
 against uncached preparation, set `TM_MD_REBUILD_CACHE=0` before the run.
 
+On B200, a single unconstrained, fully periodic NVE system of up to
+32,768 atoms can use CUDA kernels for force and speed checks and the
+standard seven log values. Larger eligible systems use several blocks
+to save the state and advance a step. The driver combines their skin
+bounds before it accepts the step. Stress logging, additional estimators
+and other ensembles retain the ordinary checks. Set `TM_MD_FUSED=0`
+for the tensor implementation. Force evaluations still use the selected
+model and precision.
+
 ## Continuing a run
 
 To continue the example above, pass the returned atoms and the number of steps already completed. `steps` is the number of **additional** steps.

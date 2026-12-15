@@ -165,6 +165,8 @@ On small fixed periodic cells the GPU can also retain search metadata across reb
 On B200, CUDA prepares eligible linear layers and checks the first
 convolution's hidden basis on the GPU. Repeated model loads can reuse
 validated spline grid sizes for large sets of element pairs.
+For a single periodic NVE system on B200, the MD driver can also
+combine its numerical checks and log calculations on the device.
 Use `skin=0` to disable list reuse. See the [eligibility rules](docs/guide/compute.md#automatic-neighbour-list-reuse).
 
 On B200, ordinary `model.compute(atoms)` also checks for an

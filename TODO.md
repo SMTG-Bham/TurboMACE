@@ -1,3 +1,9 @@
+## Single-system NVE on B200
+
+- Isolate remaining CUDA runtime costs for the first trajectory in a
+  fresh process. Check other architectures before extending single-system
+  dispatch beyond SM100 (#896).
+
 ## CUDA startup
 
 - Measure first native MD runs in fresh processes separately from later

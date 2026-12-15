@@ -56,6 +56,11 @@ alloys. Each load still creates coefficients from the current weights.
 The first write can cost more than an uncached search. Use
 `TM_TABLE_CACHE=0` to measure this effect separately.
 
+Even with disk-cache hits, the first MD trajectory can initialise
+tensor operations and CUDA libraries. To measure that cost, start each
+trial in a new process. A new model in an existing process can reuse
+those libraries.
+
 ## How can I shorten the first CPU call?
 
 Try `radial="exact"` for a one-off calculation. For several evaluations per model,

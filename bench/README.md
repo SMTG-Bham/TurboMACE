@@ -62,6 +62,11 @@ evaluation and steady state separately. For MD include the entire first
 trajectory and compare it with a repeat from identical initial conditions.
 See [B200 startup](baselines/b200-startup-896.md) for measurements.
 
+The [B200 NVE comparison](baselines/b200-nve-896.md) separates first
+use in a process from the first integration of each model. Verify
+trajectory and observable parity in deterministic runs before timing
+with the ordinary reduction settings.
+
 ## The regression suite
 
 `bench.suite` is the regression gate for TurboMACE itself. It uses seeded synthetic MACE models by default, so the

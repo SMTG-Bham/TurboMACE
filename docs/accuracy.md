@@ -10,9 +10,19 @@ same held-out rows as the host check. It uses double accumulation, rounds
 the projection and weights to feature precision and retains the existing
 per-column acceptance limits. Contraction of floating-point operations
 can change the last digits of the measured error. Other shapes retain the
-host check. A cached grid supplies interval counts only. The engine checks
+host check. Loading another model with matching weights can reuse the
+hidden projection. The engine checks the new coefficients again and
+never reuses an acceptance decision. A cached grid supplies interval counts only. The engine checks
 their range and budget, re-evaluates interpolation errors, builds fresh
 coefficients and measures storage error. An invalid hint triggers a search.
+
+For single-system CUDA NVE, a non-finite force or energy still triggers
+the failure path. The velocity check includes the final half kick.
+The multi-block pre-step saves the original state before writing updated
+coordinates and velocities. It combines displacement maxima with NaN
+propagation. Log calculations retain the per-system kinetic-energy
+reduction. Small rounding differences in observable sums are possible
+with different PyTorch releases.
 
 ## Partial CPU spline tables
 

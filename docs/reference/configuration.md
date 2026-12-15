@@ -141,7 +141,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_GRID_PROBE=0` | Turn off early rejection in the CPU spline grid search. By default a trial grid is first checked on two of its sampled intervals and dropped when they already miss the tolerance, so fewer radial MLP rows are evaluated; the tables are the same bits (MACE-OMAT-0 medium first call 11-17% faster). |
 | `TM_ISA=base/v3/v4` | Force the baseline, AVX2 (v3) or AVX-512 (v4) CPU module. By default the best supported module loads. |
 | `TM_JIT=0` | Disable model-specialised CUDA or Metal kernels. |
-| `TM_BASIS_CHECK_DEVICE=0` | Run the hidden-basis reconstruction check on the host. By default SM100 uses the GPU for 64 hidden channels, 512 columns and up to 2,048 held-out rows. Debug mode uses the host for extra diagnostics. |
+| `TM_BASIS_CHECK_DEVICE=0` | Run the hidden-basis reconstruction check on the host and disable projection reuse. The default SM100 path can retain one 512 KiB host entry per thread and feature precision for byte-identical projection inputs. By default SM100 uses the GPU for 64 hidden channels, 512 columns and up to 2,048 held-out rows. Debug mode uses the host for extra diagnostics. |
 | `TM_TABLE_CACHE=0` | Disable spline interval-count caching. By default eligible SM100 device tables with 1,794 columns, the Agnesi transform, per-pair refinement and at least eight distinct pair tables reuse checked `.grid` hints in the kernel cache. `TM_KERNEL_CACHE=0` disables both disk caches. |
 | `TM_KERNEL_CACHE=dir` | Set the CUDA kernel cache directory. The default is $XDG_CACHE_HOME/turbomace/kernels or ~/.cache/turbomace/kernels. Use 0 to disable disk caching. |
 | `TM_METAL_STATE=cpu/mps` | Choose host or resident MPS integrator state for Metal MD and relaxation. The default auto selects by run type and size. |
@@ -188,7 +188,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `PLUMED_KERNEL=path` | Set the PLUMED kernel library path for path-integral biases. |
 | `TM_DET_SUM=0` | Use CUDA atomic per-system reductions for MD, relaxation and constraints. This changes repeatability. |
 | `TM_IPI=path`, `TM_PIMD_MODEL=path` | Choose the reference i-PI executable and model for path-integral comparison tests. |
-| `TM_MD_FUSED=0` | Use separate CUDA integrator kernels for captured MD half steps. |
+| `TM_MD_FUSED=0` | Use tensor operations for captured MD half steps. On SM100 this also disables direct initial mass and index uploads, fused status checks and standard logging for eligible single-system NVE runs up to 32,768 atoms. |
 | `TM_MD_GRAPH_NPT=0` | Run CUDA NPT barostat steps eagerly. |
 | `TM_MD_GRAPH_SINGLE=0` | Run isolated MD steps eagerly between speculative CUDA chunks. |
 | `TM_MD_GRAPH_STATE=0` | Run stateful CUDA MD components eagerly. |

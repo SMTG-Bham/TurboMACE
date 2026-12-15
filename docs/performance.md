@@ -344,6 +344,15 @@ the whole sequence so neighbour rebuilds count. For small perturbations
 where every list is reusable, report the median call separately.
 For static defects include the classification call in short-run timings.
 
+### CUDA MD startup
+
+A first trajectory in a process can initialise operations that later
+models share. Report the first case in each process separately from
+the median across all cases. Include the same logging, rebuilds, final
+force access and initial velocities in both arms. The
+[B200 NVE comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-nve-896.md)
+reports the ASE and native drivers separately.
+
 ### First calls and unrelated structures
 
 Measure the first integration on a newly loaded model and a warm

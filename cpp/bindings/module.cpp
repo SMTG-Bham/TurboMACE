@@ -679,6 +679,11 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_rw("chk", &MdPreArgs::chk)
       .def_rw("scratch", &MdPreArgs::scratch)
       .def_rw("ticket", &MdPreArgs::ticket);
+  m.def("md_pre_split", &cuda_md_pre_split);
+  m.def("md_flags", &cuda_md_flags);
+  m.def("md_status", &cuda_md_status);
+  m.def("md_twice_ke", &cuda_md_twice_ke);
+  m.def("md_log", &cuda_md_log);
   m.def("md_pre", [](const MdPreArgs& a, uintptr_t stream) { cuda_md_pre(a, stream); });
   m.def("md_post", [](int64_t n, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass, uintptr_t nstep,
                       uintptr_t stream) { cuda_md_post(n, half, vel, forces, inv_mass, nstep, stream); });
