@@ -470,8 +470,11 @@ deforming-cell calls and full NVE runs, including a molten aluminium fixture. It
 graph construction, upload plus first call, two warm timing blocks in opposite
 order, peak process RSS, peak Torch allocation during warm calls and a device
 memory snapshot. For operation profiles run with `TM_PROFILE=1` and `--profile`.
-The [eligibility conditions](../docs/guide/compute.md#repeated-crystals) include
-exact edge-vector equality. Rows with more than 64 neighbours are supported.
+The [eligibility conditions](../docs/guide/compute.md#repeated-crystals) allow
+integer displacement comparison for verified regular lattices and exact
+float64 vector equality otherwise. Inspect the first automatic call on
+the 5.43 Å decimal case and compare with the disordered control. Rows with more than 64 neighbours are supported.
+See the [B200 decimal-lattice results](baselines/b200-crystal-788-2026-12-15.md) for paired first-call and warm measurements.
 The JSON reports raw maximum absolute differences from the full graph in
 `errors` for explicit grouping and `automatic_errors` across the first eight
 automatic calls, including the switch to grouping when eligible. The checks

@@ -1,3 +1,9 @@
+## Repeated crystal environments
+
+- Measure first-call grouping on SM80 before extending automatic admission
+  beyond SM100. Include disordered species on a regular lattice, moving
+  coordinates and host and device inputs (#788).
+
 ## MPA-0 convolution
 
 - Repeat the [five archived inputs](bench/baselines/a100-fixtures-b200-2026-12-15.md)

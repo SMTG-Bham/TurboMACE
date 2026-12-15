@@ -63,14 +63,30 @@ Deterministic mode disables this optimisation.
 
 ## Repeated environments
 
-Automatic and explicit grouping require equal
-species and edge vectors, including periodic images. A hash match alone
-cannot merge rows. The dictionary stores the actual double-precision
-components and never snaps coordinates to a grid. Four rounds cover the forward and reverse dependencies
+Grouping compares species and directed edge vectors, including periodic images.
+A hash match alone cannot merge rows. Ordinarily the dictionary compares
+the original displacements exactly in float64.
+
+For a regular lattice the classifier can instead use integer displacements.
+On each axis the smallest positive coordinate must be between 0.5 and 6 Å.
+One construction must reproduce **every** coordinate on that axis exactly
+in float64, using either integer multiples of this spacing or a cell
+translation plus a half-cell or quarter-cell basis offset. Positions must
+lie in [0, 256] Å. Every signed image component must be an exact multiple
+of the spacing in float64 and at most 256 Å in magnitude.
+
+The compact graph converts integer differences back to Å. This avoids
+cancellation between translated coordinates. If any component changes by
+more than `2^-44` Å, the lattice path declines. It also declines if a changed
+vector is shorter than 1 Å or its squared length lies within `1e-10` Å² of
+the 6 Å cutoff squared. These limits apply to geometry only. The engine keeps
+the original arrays for bitwise change checks.
+
+Four rounds cover the forward and reverse dependencies
 of a two-interaction force on a symmetric graph. Two more preserve the
 endpoints needed to differentiate translations of a whole force class.
 The engine sums each class's forces and divides by its population.
-The classifier compares the three components independently in float64.
+The three components have independent dictionaries.
 If any one axis exceeds the dictionary capacity the full evaluation runs.
 
 The grouped and original paths can use different kernels, reduction orders

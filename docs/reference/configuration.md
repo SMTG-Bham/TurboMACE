@@ -45,8 +45,10 @@ calls. The trial starts on eligible call 256 for 512 to 1,023 atoms on
 SM100 and on call 16 for 4,096 to 65,536 atoms on CUDA. An explicit
 numeric skin disables this trial.
 
-`device_graph(graph, repeated=None)` selects automatic exact
+`device_graph(graph, repeated=None)` selects automatic
 [environment grouping](../guide/compute.md#repeated-crystals) on SM100.
+From 4,096 atoms a verified regular lattice with a short species motif
+can group on the first call. Other eligible graphs wait for reuse.
 `False` always uses the full graph. `True` tries eligible CUDA calls immediately.
 Automatic grouping is disabled with `TM_DETERMINISTIC=1`. If the graph has
 more than 511 distinct nonzero absolute edge components on any one axis, the
