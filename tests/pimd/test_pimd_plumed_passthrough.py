@@ -504,3 +504,42 @@ def test_passthrough_energy_print_alone_changes_nothing(tmp_path, monkeypatch):
     np.testing.assert_allclose(col["time"], 0.5 * np.array([0, 3, 6, 9]))
     rows = [np.flatnonzero(run.log["step"] == s)[0] for s in (0, 3, 6, 9)]
     np.testing.assert_allclose(col["e"], run.log["potential"][rows], rtol=1e-12, atol=1e-15)
+
+
+def _needs_driver():
+    if not _has_plumed():
+        return True
+    from support.plumed_replay import plumed_binary
+
+    return plumed_binary() is None
+
+
+@pytest.mark.skipif(_needs_driver(), reason="needs PLUMED's driver")
+def test_passthrough_gridded_metad_replays_through_the_plumed_driver(tmp_path):
+    """Direct PLUMED as the reference (#850): two independent walkers run gridded well-tempered METAD under the
+    passthrough policy, stop at a checkpoint and resume with ``continuation=True``. ``plumed driver``, fed each
+    walker's COLVAR, rebuilds the same hills (times exactly) and the same bias at every step to 1e-10."""
+    from support.plumed_replay import assert_replays
+    from turbomace import units
+
+    def gridded(d):
+        d.mkdir(parents=True)
+        p = d / "plumed.dat"
+        p.write_text(f"""UNITS LENGTH=A ENERGY=eV TIME=fs
+d: DISTANCE ATOMS=1,4 NOPBC
+m: METAD ARG=d SIGMA=0.05 HEIGHT=0.01 PACE=3 BIASFACTOR=8 GRID_MIN=0 GRID_MAX=8 GRID_BIN=800 FILE={d}/HILLS FMT=%24.17g
+PRINT ARG=d,m.bias STRIDE=1 FILE={d}/COLVAR FMT=%24.17g
+""")
+        return p
+
+    inputs = [gridded(tmp_path / f"w{w}") for w in range(2)]
+    kw = dict(beads=4, temperature=300.0, timestep=0.5, seed=3, log_interval=1, init="free",
+              checkpoint_dir=tmp_path / "ck")
+    systems = [chain(), chain(0.3)]
+    pimd(systems, HarmonicTrap(0.2), steps=13, bias=PlumedBias(inputs, policy="passthrough"), **kw)
+    pimd(systems, HarmonicTrap(0.2), steps=27, bias=PlumedBias(inputs, policy="passthrough", continuation=True),
+         **kw)
+    for w, p in enumerate(inputs):
+        hills = np.loadtxt(tmp_path / f"w{w}" / "HILLS", comments="#")
+        np.testing.assert_allclose(hills[:, 0], 0.5 * np.arange(3, 28, 3))  # one hill per PACE, none repeated
+        assert_replays(p, units.kB * kw["temperature"], kw["timestep"], tmp_path / f"replay{w}")
