@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `turbomace.training.centred_energy_mse`: an energy loss for fine-tuning on structures of one composition that
+  leaves the energy offset free (the residuals' variance, unbiased for a batch drawn from `M` training structures),
+  with a section in the training guide on calibrating the offset on the training data afterwards (#805).
 - `PlumedBias(..., charges=...)` passes fixed atomic partial charges (elementary charges, one array per input) to
   PLUMED for actions that read them, such as `DIPOLE`. Net charges, non-finite values, wrong lengths and model-dependent
   charges are refused, the charges enter the restart identity, and an input that needs charges without them names

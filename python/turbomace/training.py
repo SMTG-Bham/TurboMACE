@@ -22,7 +22,7 @@ import torch
 
 from .program import Op, Program
 
-__all__ = ["TrainableProgram"]
+__all__ = ["TrainableProgram", "centred_energy_mse"]
 
 # the op kinds the training path evaluates; the polar long-range ops mix numpy into the reference executor
 _OPS = {"embed", "radial", "zbl", "linear", "elem_linear", "conv", "edge_sum", "node_div", "add", "act", "edge_mlp",
@@ -270,3 +270,77 @@ class TrainableProgram(torch.nn.Module):
             out.ops[index].attrs[attr] = float(self.weights[key].detach())
         out._counter = self.program._counter
         return out
+
+
+def centred_energy_mse(energies: torch.Tensor, references: torch.Tensor, *, population: Optional[int] = None,
+                       species: Optional[torch.Tensor] = None, system: Optional[torch.Tensor] = None) -> torch.Tensor:
+    """Energy loss for fine-tuning on structures of one composition, with the energy offset left free (#805).
+
+    When every training structure has the same composition, a constant offset between the model's energies and the
+    references (another electronic-structure method, for example) is one free intercept. Minimising the energy MSE
+    over it leaves the variance of the residuals ``r = energies - references``. This returns the unbiased estimate of
+    that variance from a batch of ``b`` distinct structures drawn uniformly from a training set of ``M``
+    (``population``) structures::
+
+        mean((r - mean(r))**2) * b (M - 1) / (M (b - 1))
+
+    Averaged over every batch of the training set it is the training set's variance ``mean_M((r - mean_M(r))**2)``,
+    and a batch of the whole set (``b = M``) gives that variance, whose gradient is that of the energy MSE at its
+    optimal intercept. ``population=None`` takes the training set as infinite (factor ``b / (b - 1)``). A constant
+    added to ``references`` changes nothing, so large absolute references can be shifted by their training mean (in
+    float64) before casting to float32.
+
+    The loss is in eV^2, like the energy MSE it replaces: weigh it against the force MSE in the same way. The
+    intercept is not fitted: after training, take it from the training residuals alone,
+    ``offset = (references - energies).mean()`` over the training set, and add it to the model's energies before
+    comparing them with validation or test references (see the training guide).
+
+    Parameters
+    ----------
+    energies, references : torch.Tensor
+        Model and reference energies ``(b,)`` in eV, one per structure of the batch (``b >= 2``).
+    population : int, optional
+        The number of structures ``M >= b`` in the training set the batch is drawn from.
+    species, system : torch.Tensor, optional
+        The batch graph's species and system index of each atom. Given together, they check that every structure
+        has the same composition.
+
+    Returns
+    -------
+    torch.Tensor
+        The scalar loss, differentiable with respect to ``energies``.
+
+    Raises
+    ------
+    ValueError
+        If the batch has fewer than two structures (a single structure's centred residual is zero, so its energy
+        would not be fitted at all), ``population`` is smaller than the batch, the shapes do not match, or the
+        structures differ in composition.
+    """
+    if energies.dim() != 1 or energies.shape != references.shape:
+        raise ValueError(f"energies and references must be (b,) tensors of one shape, got {tuple(energies.shape)} "
+                         f"and {tuple(references.shape)}")
+    b = int(energies.shape[0])
+    if b < 2:
+        raise ValueError("the centred energy loss needs at least two structures per batch: a single structure's "
+                         "centred residual is zero, so its energy would not be fitted")
+    if population is None:
+        factor = b / (b - 1)
+    else:
+        if isinstance(population, (bool, np.bool_)) or not isinstance(population, (int, np.integer)) \
+                or population < b:
+            raise ValueError(f"population must be an integer of at least the batch size {b}, got {population!r}")
+        factor = b * (int(population) - 1) / (int(population) * (b - 1))
+    if (species is None) != (system is None):
+        raise ValueError("give species and system together (the batch graph's) to check the composition")
+    if species is not None:
+        if species.shape != system.shape or species.numel() == 0 or int(system.max()) >= b or int(system.min()) < 0:
+            raise ValueError(f"species and system must be (N,) tensors of one shape with system indices below {b}")
+        n_species = int(species.max()) + 1
+        counts = torch.bincount(system.long() * n_species + species.long(), minlength=b * n_species)
+        if not bool((counts.reshape(b, n_species) == counts.reshape(b, n_species)[:1]).all()):
+            raise ValueError("the structures of the batch differ in composition: the centred energy loss is for one "
+                             "composition, where a single offset is the only freedom")
+    r = energies - references
+    return (r - r.mean()).square().mean() * factor
+

@@ -55,6 +55,25 @@ Do not call `net.energy_forces` (or `net(...)`) on the wrapped module: that skip
 
 The example weights the two mean-squared losses equally. Choose weights appropriate to the units and scales of your targets. Reference atomic energies are fixed by default. Enable `train_e0=True` to fit them. Weights can be frozen individually with `requires_grad_(False)`.
 
+### One composition: leave the energy offset free
+
+When every training structure has the same composition (fine-tuning on one molecule's conformers, for example), and the references come from another electronic-structure method than the model's training data, the model's energies are typically off by a near-constant offset. The total-energy MSE above then spends its early updates on that offset. `centred_energy_mse` removes it: it is the residuals' variance (the energy MSE at the best constant offset), estimated without bias from a batch drawn uniformly from the `M` training structures:
+
+```python
+from turbomace.training import centred_energy_mse
+
+e_shift = float(e_ref_train.mean())        # training references only, in float64
+e_ref = (e_ref - e_shift).to(net_dtype)    # then cast: large absolute energies lose digits in float32
+loss = centred_energy_mse(energies, e_ref, population=M, species=args[1], system=args[2]) \
+    + (forces - f_ref).square().mean()
+```
+
+- Each batch needs at least two distinct structures; one structure has no energy information left once the offset is free, and the function refuses it rather than fitting forces alone. `species` and `system` are optional; given, they check that the batch has one composition.
+- After training, fit the offset on the training residuals only, `offset = (e_ref_train - e_train).mean()`, and add it to the model's energies before comparing them with validation or test references. Calibrate any baseline you compare with the same way.
+- With gradient accumulation or `DistributedDataParallel`, compute the loss per batch (or per rank) and average as usual: each batch's estimate is unbiased, so their mean is too. Do not pool the residuals of different batches into one centring.
+- This is for one composition. Across compositions a single offset is not the only freedom: fit reference atomic energies (`train_e0=True`) instead.
+- #805 reports, for single-molecule fine-tuning of MACE-OMAT-0 medium, lower validation errors after 80 updates with the centred loss than after 160 with the total-energy loss in 17 of 18 matched cases. Unequal sampling probabilities and mixed compositions are not covered by the function.
+
 ## Choose a device and derivative
 
 - CPU and CUDA are tested in float64 and float32. Move `net` and every input to the same device. Floating inputs must match the model dtype.
