@@ -1,5 +1,9 @@
 # Reproducible benchmarks
 
+See [first calls and independent inputs](baselines/b200-startup-882.md)
+for SM100 measurements. Benchmark a new size before timing repeated
+frames and keep the same requested properties on both evaluators.
+
 For direct CUDA calls, compare omitted skin with explicit zero on the same
 moving and unrelated inputs. Separate first calls from verified reuse.
 See the [B200 measurements](baselines/b200-auto-skin-880.md).
@@ -13,6 +17,8 @@ the selector flags below.
 | Name | Driver | Selector flags |
 |---|---|---|
 | `engine` | built in (`turbomace_doctor`): `turbomace bench engine MODEL.tmace` | |
+| `crystal-auto`, `crystal-strain`, `crystal-locality`, `crystal-updates` | CUDA crystal and local-update studies | |
+| `crystal-taylor` | experimental approximation study | |
 | `suite` | `suite.py` (`run --config NAME`, `list`, `compare`, `qtb-water`); `suite hip ...` runs `hip.py` | a config name stands for `bench/configs/NAME.json` |
 | `smoke` | `suite.py run --config smoke` (default `--output bench/results/smoke.json`) | |
 | `cpu-gate`, `serial`, `batched`, `neighbors`, `memory`, `multi-gpu`, `capacity`, `pimd-ipi`, `qtb` | `cpu_gate.py`, `compare_serial.py`, `compare_batched.py`, `bench_neighbors.py`, `memory_breakdown.py`, `multi_gpu.py`, `plan/capacity.py`, `pimd_ipi.py`, `qtb_water.py` | |

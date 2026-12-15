@@ -110,6 +110,12 @@ shrinks below `1 - s` times its original length. Preparing neighbours to
 that can cross the cutoff. A different summation order and transforming
 edge vectors directly can change the last bits.
 
+The SM100 stable bin sort preserves the full list's indices and integer
+images in order. A compact first call can form shifts from those images
+on the GPU. SM100 fp32 linears and the mixed 20-channel readout can
+use different product accumulation orders. Compare within the precision
+tolerance, including forces and stress. The readout retains fp32 products.
+
 Automatic neighbour-list reuse uses the same cutoff and displacement
 and strain checks as explicit list reuse. A position sample can inform the
 padding width. Only a check covering every position, the cell, periodicity

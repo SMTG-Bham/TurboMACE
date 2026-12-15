@@ -606,6 +606,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
           nb::gil_scoped_release release;
           cuda_nl_prep_small(n, pos, system, tab, total_bins, bin_id, wrap, xw, order, bin_start, status, stream);
         });
+  m.def("_nl_radix", &cuda_nl_radix, nb::call_guard<nb::gil_scoped_release>());
   m.def("nl_scan", [](int64_t n, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream) {
     nb::gil_scoped_release release;
     cuda_nl_scan(n, counts, starts, status, stream);

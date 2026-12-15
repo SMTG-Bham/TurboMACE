@@ -327,6 +327,16 @@ controls measure the cost of declining the optimisation. Compare the
 same input interface on both sides. A resident graph already has a
 neighbour list and measures a different scope.
 
+### First calls and unrelated structures
+
+For [B200 first-call measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-startup-882.md)
+the model was already loaded and had evaluated a different size.
+Measure each implementation in a fresh process when comparing two builds
+of TurboMACE. Reverse the order of the two evaluators. Check the returned
+energy, forces and stress on exactly the same coordinates.
+For unrelated structures, keep both neighbour policies at their defaults
+and verify that actual neighbours change between frames.
+
 ### Repeated cells and local movement
 
 Time the first call separately from subsequent verified reuse. In a

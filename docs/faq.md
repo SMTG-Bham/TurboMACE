@@ -1,5 +1,11 @@
 # Troubleshooting
 
+## Is a first call the same as starting a fresh process?
+
+A first evaluation at a new size can include allocation and kernel setup
+even when the model is loaded. Time imports, loading, a first call at
+the target size and repeated evaluations separately.
+
 ## Does calling compute again reuse the previous forces?
 
 No. On eligible B200 calls TurboMACE can keep a neighbour list and verify

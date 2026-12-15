@@ -48,6 +48,59 @@ def _build_width(model, atoms, nl):
     return min(.32, 2 * nl.skin)
 
 
+def _fresh_small(model, atoms, stress):
+    """Submit one native tight list and its cell through a single synchronous compute_io call."""
+    from ._cuda_io import _round
+    from ._env import env_get
+    from .model import _raw_stream
+    from .neighbors import _single_nl
+
+    index = model._cuda_index()
+    if ((env_get("TM_CG_LEAN") or "").strip() == "0" or getattr(torch.version, "hip", None)
+            or not hasattr(model.engine, "compute_io") or not getattr(_core, "_packed_host_output", False)
+            or torch.cuda.current_device() != index):
+        return None
+
+    # _single_nl returns int32 sender, receiver and integer image offsets in native order.
+    # Let CUDA form the Cartesian shifts directly. The fresh version (-1) cannot reuse topology.
+    n = len(atoms)
+    cell = np.ascontiguousarray(atoms.cell.array, dtype=np.float64)
+    sn, rc, images = _single_nl(atoms, model.r_max, images=True)
+    e = len(sn)
+    if not 0 < e < 2**31:
+        return None
+    arrays = (atoms.positions, model.species_of(atoms.numbers), np.zeros(n, dtype=np.int32), sn, rc, images, cell)
+    io = model._io()
+    # As in CudaIO.slots, wait for outstanding transfers before reusing pinned storage.
+    # The synchronous engine call only needs device addresses, so skip creating torch views.
+    if io._ev is not None:
+        io._ev.synchronize()
+    size = sum(_round(a.nbytes) for a in arrays)
+    io._grow_in(size)
+    base = io._in_dev.data_ptr()
+    offset = 0
+    ptrs = []
+    for arr in arrays:
+        io._in_np[offset:offset + arr.nbytes].view(arr.dtype).reshape(arr.shape)[:] = arr
+        ptrs.append(base + offset)
+        offset += _round(arr.nbytes)
+    views = io.outputs(n, 1, True, stress)
+    host, out, device, size_out = io.out_slots()
+    model._prepared = None
+    model._prepared_counts = False
+    model._graph_cache.clear()
+    stream = _raw_stream(torch, index)
+    static = (env_get("TM_STATIC_IO") or "").strip() != "0"
+    model.engine.compute_io(n, e, 1, *ptrs[:6], -1, True, stress, views["e"].data_ptr(), views["f"].data_ptr(),
+                            views["w"].data_ptr() if stress else 0, stream, io._in_host.data_ptr(), base, size,
+                            out, 0 if views["e"].data_ptr() == device else device, size_out, static, ptrs[6], True)
+    model._flush_notices()
+    result = {"energy": host["e"].copy(), "forces": host["f"].copy()}
+    if stress:
+        result["dE_dstrain"] = host["w"]
+    return model._finish(result, [cell], [atoms.pbc], True, stress, False, True)
+
+
 def _run(model, atoms, stress):
     nl = getattr(model, "_auto_nl", None)
     pos, cell, pbc = atoms.positions, atoms.cell.array, atoms.pbc
@@ -70,7 +123,7 @@ def _run(model, atoms, stress):
 
     width = _build_width(model, atoms, nl)
     if width is None:
-        return None
+        return _fresh_small(model, atoms, stress) if len(atoms) < 128 else None
     nl = SkinGraphBuilder(model.r_max, model.species_of, skin=width, backend="cuda")
     nl.device_lists = len(atoms)
     with torch.cuda.device(model._cuda_index()):

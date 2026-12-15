@@ -555,7 +555,10 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
                 prep["search"] = (key, safe, bad_sys, total_bins, tab_t)
         if ws is not None:  # the skin reference reads the frames and inverses from this table (_skin_reference_host)
             ws["tab_out"] = tab_t
-        if N <= 4096 and bad_sys is None and cells is None and hasattr(_core, "nl_prep_small") \
+        radix = (4096 < N <= 131072 and 0 < total_bins <= 16777216 and S == 1 and cells is None
+                 and bad_sys is None and hasattr(_core, "_nl_radix")
+                 and torch.cuda.get_device_capability(dev) == (10, 0))
+        if (N <= 4096 or radix) and bad_sys is None and cells is None and hasattr(_core, "nl_prep_small") \
                 and os.environ.get("TM_NL_FUSE_SMALL", "1") != "0":
             # small systems: assignment + stable sort + bin offsets in one block, count, scan, one read of the status,
             # fill (4 launches instead of ~25; same edges bit for bit)
@@ -568,8 +571,19 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
             starts = torch.empty(N, dtype=torch.int64, device=dev)
             status = torch.empty(4, dtype=torch.int64, device=dev)
             sp_ = status.data_ptr()
-            _core.nl_prep_small(N, pos.data_ptr(), safe.data_ptr(), tab_t.data_ptr(), total_bins, bin_id.data_ptr(),
-                                wrap.data_ptr(), xw.data_ptr(), order.data_ptr(), bin_start.data_ptr(), sp_, stream)
+            if radix:
+                # Stable bin order and the same status/scan contract as the small list.
+                status.zero_()
+                _core.nl_assign(N, pos.data_ptr(), safe.data_ptr(), tab_t.data_ptr(), bin_id.data_ptr(),
+                                wrap.data_ptr(), xw.data_ptr(), sp_, stream)
+                args = (N, total_bins, bin_id.data_ptr(), counts.data_ptr(), starts.data_ptr(),
+                        order.data_ptr(), bin_start.data_ptr(), sp_)
+                size = _core._nl_radix(*args, 0, 0, stream)
+                scratch = torch.empty(size, dtype=torch.uint8, device=dev)
+                _core._nl_radix(*args, scratch.data_ptr(), size, stream)
+            else:
+                _core.nl_prep_small(N, pos.data_ptr(), safe.data_ptr(), tab_t.data_ptr(), total_bins, bin_id.data_ptr(),
+                                    wrap.data_ptr(), xw.data_ptr(), order.data_ptr(), bin_start.data_ptr(), sp_, stream)
             common = (N, pos.data_ptr(), safe.data_ptr(), tab_t.data_ptr(), bin_id.data_ptr(), wrap.data_ptr(),
                       xw.data_ptr(), order.data_ptr(), bin_start.data_ptr(), float(cutoff), bool(self_interaction))
             dummy = counts.data_ptr()

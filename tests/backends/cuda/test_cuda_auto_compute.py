@@ -145,3 +145,87 @@ def test_auto_prioritises_crystal_and_recovers_from_oom(model, monkeypatch):
     model.compute(a)
     _compare(model, a)
     assert model._auto_nl is not None
+
+
+@pytest.mark.parametrize("stress", [False, True])
+def test_fresh_small_integer_images(model, monkeypatch, stress):
+    from turbomace import _auto_skin
+
+    a = _atoms(2)
+    a.cell[1, 0] += .57
+    a.positions[::4] += a.cell[1]
+    a.pbc[2] = False
+    results = []
+    original = _auto_skin._fresh_small
+
+    def observe(*args):
+        ret = original(*args)
+        results.append(ret is not None)
+        return ret
+
+    monkeypatch.setattr(_auto_skin, "_fresh_small", observe)
+    monkeypatch.delenv("TM_CG_LEAN", raising=False)
+    first = _compare(model, a, stress=stress)
+    old = first["forces"].copy()
+    _compare(model, a[::-1], stress=stress)
+    np.testing.assert_array_equal(first["forces"], old)
+    monkeypatch.setenv("TM_CG_LEAN", "0")
+    _compare(model, a, stress=stress)
+    assert results == [True, True, False]
+
+
+def test_fresh_small_oom(model, monkeypatch):
+    import torch
+    from turbomace import _auto_skin
+
+    def fail(*args):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(_auto_skin, "_fresh_small", fail)
+    _compare(model, _atoms(2))
+    assert model._auto_probe is None and model._auto_nl is None
+
+
+@pytest.mark.parametrize("n", [4097, 8192, 32768])
+def test_sm100_stable_bins(monkeypatch, n):
+    """The native bin order, shifts and error flags match the full torch search."""
+    import torch
+
+    from turbomace import _core
+    from turbomace.neighbors import batched_neighbor_list
+
+    if torch.cuda.get_device_capability() != (10, 0):
+        pytest.skip("SM100 neighbour dispatch")
+    a = bulk("Si", "diamond", a=5.43, cubic=True) * 16
+    a = a[:n]
+    a.rattle(.03, seed=1)
+    a.positions[3] += a.cell[0]
+    pos = torch.as_tensor(a.positions, device="cuda")
+    system = torch.zeros(n, dtype=torch.int64, device="cuda")
+    cell = a.cell.array[None]
+    orig = _core._nl_radix
+    calls = []
+
+    def track(*args):
+        calls.append(args[0])
+        return orig(*args)
+
+    monkeypatch.setattr(_core, "_nl_radix", track)
+
+    def search():
+        return batched_neighbor_list(pos, cell, a.pbc[None], 6., system, 1, compact=True, trusted_system=True)
+
+    monkeypatch.setenv("TM_NL_FUSE_SMALL", "0")
+    s0, r0, _, h0 = search()
+    assert not calls
+    monkeypatch.setenv("TM_NL_FUSE_SMALL", "1")
+    s1, r1, _, h1 = search()
+    assert calls
+    for x, y in ((s0, s1), (r0, r1), (h0, h1)):
+        assert torch.equal(x, y)
+    pos[-1] = pos[-2]
+    with pytest.raises(RuntimeError, match="coincident"):
+        search()
+    pos[-1, 0] = float("nan")
+    with pytest.raises(RuntimeError, match="nonfinite"):
+        search()

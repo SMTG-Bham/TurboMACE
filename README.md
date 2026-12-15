@@ -155,6 +155,10 @@ vectors can differ from ordinary subtraction by roundoff.
 Use `repeated=False` to keep the full graph. For moving structures on CPU or CUDA,
 `model.compute(atoms, skin=0.5)` reuses a neighbour list while its displacement and strain bound holds.
 
+On B200, a first call on a new structure can use compact host transfers
+for small inputs and a stable GPU bin sort for larger systems. These
+paths also work on distorted crystals with no repeated motif.
+
 On B200, repeated `model.compute(atoms)` force calls on a single moving
 MP-0 or MPA-0 structure can reuse a checked neighbour list automatically.
 Use `skin=0` to disable list reuse. See the [eligibility rules](docs/guide/compute.md#automatic-neighbour-list-reuse).

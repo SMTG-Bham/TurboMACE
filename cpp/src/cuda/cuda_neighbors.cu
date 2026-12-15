@@ -1,5 +1,9 @@
 // Batched CUDA cell list (see turbomace/cuda_neighbors.hpp).
 #include <cuda_runtime.h>
+#include <cub/device/device_radix_sort.cuh>
+#ifdef CUB_WRAPPED_NAMESPACE
+namespace cub = CUB_NS_QUALIFIER;
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -79,6 +83,26 @@ __global__ void k_nl_assign(int64_t N, const double* __restrict__ pos, const int
   const int64_t i = blockIdx.x * int64_t(blockDim.x) + threadIdx.x;
   if (i >= N) return;
   assign_one(i, pos, sys, tab, bin_id, wrap, xw, err);
+}
+
+// Counts and starts are still unused during binning. Recycle them as
+// scratch for a stable sort, preserving input order within each bin.
+__global__ void k_nl_ids(int n, int64_t* ids, int64_t* status) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < n) ids[i] = i;
+  if (i == 0) status[2] = int64_t(1) << 62;
+}
+
+__global__ void k_nl_offsets(int n, int bins, const int64_t* sorted, int64_t* offsets) {
+  const int b = blockIdx.x * blockDim.x + threadIdx.x;
+  if (b > bins) return;
+  int lo = 0, hi = n;
+  while (lo < hi) {
+    int mid = (lo + hi) / 2;
+    if (sorted[mid] < b) lo = mid + 1;
+    else hi = mid;
+  }
+  offsets[b] = lo;
 }
 
 // Small systems (N <= kSmallN): assignment, the stable sort of the atoms by bin and the bin offsets in ONE block, in
@@ -487,6 +511,27 @@ void cuda_nl_extent(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t 
       n_atoms, ptr<const double>(pos), ptr<const int64_t>(system), ptr<const double>(cinv), n_systems,
       ptr<unsigned long long>(out));
   check_launch("extent");
+}
+
+size_t cuda_nl_radix(int n, int bins, uintptr_t keys, uintptr_t sorted, uintptr_t ids, uintptr_t order,
+                     uintptr_t offsets, uintptr_t status, uintptr_t workspace, size_t bytes, uintptr_t stream) {
+  if (n <= 0 || n > 131072 || bins < 1 || bins > 16777216)
+    throw std::invalid_argument("invalid neighbour bin sort dimensions");
+  auto st = reinterpret_cast<cudaStream_t>(stream);
+  int bits = 1;
+  while ((1 << bits) < bins) ++bits;
+  if (workspace) {
+    k_nl_ids<<<(n + 255) / 256, 256, 0, st>>>(n, ptr<int64_t>(ids), ptr<int64_t>(status));
+    check_launch("bin indices");
+  }
+  auto err = cub::DeviceRadixSort::SortPairs(reinterpret_cast<void*>(workspace), bytes, ptr<int64_t>(keys),
+      ptr<int64_t>(sorted), ptr<int64_t>(ids), ptr<int64_t>(order), n, 0, bits, st);
+  if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
+  if (workspace) {
+    k_nl_offsets<<<(bins + 256) / 256, 256, 0, st>>>(n, bins, ptr<int64_t>(sorted), ptr<int64_t>(offsets));
+    check_launch("bin offsets");
+  }
+  return bytes;
 }
 
 void cuda_nl_scan(int64_t n_atoms, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream) {

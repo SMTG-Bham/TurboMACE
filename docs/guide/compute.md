@@ -287,6 +287,20 @@ or disordered inputs the checks can cost more than they save. Compare with the
 full path using the [timing guidance](../performance.md#timing-repeated-crystals).
 See [accuracy](../accuracy.md#repeated-environments) for rounding differences.
 
+### First evaluation on a new structure
+
+On SM100, eligible direct force calls with 64 to 127 atoms and no
+reusable list can pack the native search results, integer image offsets
+and cell for one engine call. The small-input shortcut requires default
+skin selection, packed transfers and the current CUDA device.
+It falls back to the ordinary path for empty lists or unsupported options.
+
+For a trusted single-system GPU search with 4,097 to 131,072 atoms,
+the engine can sort bins directly on the GPU and reuse temporary
+storage before counting neighbours. This works even when every frame
+needs a new list. It preserves the atom order within each bin. Neither
+optimisation depends on translational symmetry.
+
 ### Automatic neighbour-list reuse
 
 For a sequence of nearby structures, keep the model and call

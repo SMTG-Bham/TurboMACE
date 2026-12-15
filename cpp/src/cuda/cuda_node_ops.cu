@@ -2208,8 +2208,19 @@ struct CLinear : COp {
       for (const Irreps* ir : {&ir_in, &ir_out})
         for (const auto& b : ir->b) fixed &= b.mul == 128;
       ls_max_n = fixed ? 1024 : 768;
+      // Keep the SM100 fp32 products on SIMT through 32k rows. This
+      // avoids the first large SGEMM loading a new library kernel.
+      big_max_n = 32768;
     }
     if (!E.mixed || sizeof(fp) != 4 || !ls_ok) return;
+    // The fused readout always needs fp32 arithmetic. For its single
+    // narrow output block the small-row FMA kernel avoids the only
+    // remaining SGEMM on these mixed graphs, including its cold setup.
+    if (mid_linear && fp32_exact && conv_atomic_on() && paths.size() == 1 &&
+        ir_out.b.size() == 1 && ir_out.b[0].mul == 20 && big_mode < 0 &&
+        !std::getenv("TM_LIN_BIG_N") && !std::getenv("TM_LIN_BIG_BN") &&
+        !std::getenv("TM_LIN_BIG_SUM"))
+      ls_max_n = 32768;
     int index = 0;  // this linear's position among the linears
     for (const auto& op : E.ops) {
       if (op.get() == this) break;

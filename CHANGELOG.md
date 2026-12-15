@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reduce SM100 first-call latency for small CUDA transfers, medium and
+  large neighbour lists, fp32 linears and mixed readouts (#882).
+
 - Automatically reuse validated neighbour lists for eligible SM100
   `compute(atoms)` force calls. Pass `skin=0` to disable reuse (#880).
 

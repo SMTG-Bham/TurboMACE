@@ -1,5 +1,8 @@
 ## Repeated crystal environments
 
+- Separate cold process startup from the first evaluation at a new size on
+  other GPU architectures before widening the B200 dispatch (#882).
+
 - Measure the automatic list policy on additional GPUs and larger
   displacements before expanding the SM100 dispatch (#880).
 
