@@ -113,7 +113,10 @@ derivative. Both changes can affect rounding. With no explicit atomic override, 
 The B200 density copy uses the same fp32 coefficients and interval lookup
 as the main table. The two sums retain their original order. To check the
 copy, compare deterministic output with a budget that covers the padded
-table alone and with a budget that also covers the copy.
+table alone and with a budget that also covers the copy. With a single
+prepared element the one-warp kernel uses that element for both ends of
+each edge. The repulsion cutoff, spline evaluation and reduction order
+remain the same. The general lookup resumes if the element set expands.
 
 The 128-channel B200 density tree uses the block index directly as the atom
 index. Threads still sum the density gradient in the same warp and block

@@ -14,7 +14,7 @@ model = load("model.tmace", device="cpu", precision="fp64")
 | `precision` | `"fp64"` | `"fp32"` or `"fp64"` network values. Metal requires fp32. `"mixed"` (CUDA only) is fp32 with faster, compensated half-precision linears and a float64 energy sum; see [Accuracy and validation](../accuracy.md#mixed-precision-cuda). |
 | `radial` | `"spline"` | Use `"exact"` to evaluate the radial network directly. |
 | `spline_tol` | `1e-7` | Relative interpolation target for each spline column. |
-| `spline_mem_budget` | Device dependent | Table budget in bytes. CPU uses 4 GiB and Metal 512 MiB. CUDA and HIP use 1/16 of device memory, bounded to 512 MiB–4 GiB. The optional B200 density copy must fit with the padded table and is capped at 1 MiB. |
+| `spline_mem_budget` | Device dependent | Table budget in bytes. CPU uses 4 GiB and Metal 512 MiB. CUDA and HIP use 1/16 of device memory, bounded to 512 MiB–4 GiB. The optional B200 density copy must fit with the padded table and is capped at 1 MiB. The single-element density kernel uses this copy without any extra allocation. |
 | `elements` | `None` | Atomic numbers to prepare in advance. Otherwise the model prepares tables as elements appear. |
 | `head` | `None` | Select a head by name or index. With multiple heads, CPU can read each structure's `atoms.info["head"]`. Other engines use the file's default head and warn unless you select one. |
 | `num_threads` | `None` | Set a positive CPU thread count. `0` or `None` uses the OpenMP default. |

@@ -126,6 +126,10 @@ If you set `TM_GRID_STEPS=2`, the B200 device builder can use a smaller
 grid than the host builder for single-element fp64 MPA-0 medium. Unset
 it on both runs for a direct comparison. Rounding differences can remain.
 
+The B200 density kernel uses the set of elements prepared by the model.
+Once that set grows, a one-element input can still take the general path.
+Declare the same `elements` in both runs when comparing timing.
+
 ## My calculation runs out of GPU memory
 
 For a batch using CUDA’s device neighbour list or HIP host inputs, lower `max_atoms` to limit atoms per engine call. A single structure must still fit by itself. For a large structure, check [tiling and domain decomposition](guide/large-systems.md). Use the [capability matrix](reference/capabilities.md) to check device support.

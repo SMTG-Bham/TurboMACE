@@ -257,6 +257,9 @@ For the [B200 density columns](baselines/b200-density-columns-2026-12-15.md),
 run `test_cuda_mpa_density_columns` with `TM_REPEATED_MPA0` set. Include
 graphs below and above 4,096 atoms, a tight budget and an fp64 control.
 Profile both directions of `k_edge_sum2_zbl`.
+For the [single-element pass](baselines/b200-single-density-2026-12-15.md),
+run `test_single_element_density_expands` as well. Check that adding a second
+species to a captured calculation restores per-edge lookups.
 
 For the [B200 density tree](baselines/b200-density-2026-12-15.md), alternate
 build order on MPA-0, keep the perturbed positions identical, and time the

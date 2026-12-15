@@ -274,16 +274,76 @@ def test_cuda_mpa_density_columns(tmp_path, precision):
     full = run_python(_MPA_DENSITY, tmp_path / "full.npz", precision, cwd=ROOT, env=env)
     marker = "zbl: packed density columns on SM100"
     assert (marker in full.stderr) == (precision != "fp64")
+    single = "zbl: single-element density pass on SM100"
+    assert (single in full.stderr) == (precision != "fp64")
     match = re.search(r"1 pair tables x (\d+) intervals x 1794 cols", full.stderr)
     assert match
     # Allow the padded spline but no auxiliary copy.
     budget = int(match[1]) * 1800 * 4 * (8 if precision == "fp64" else 4) + 112
     tight = run_python(_MPA_DENSITY, tmp_path / "tight.npz", precision, str(budget), cwd=ROOT, env=env)
     assert marker not in tight.stderr and "padded MPA-0 row to 1800 columns" in tight.stderr
+    assert single not in tight.stderr
     with np.load(tmp_path / "full.npz") as a, np.load(tmp_path / "tight.npz") as b:
         assert a.files == b.files
         for key in a.files:
             np.testing.assert_array_equal(a[key], b[key], err_msg=key)
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed"])
+def test_single_element_density_expands(precision):
+    """A new species invalidates the single-element launch, even after graph replay."""
+    import os
+    import torch
+
+    skip_unless_cuda()
+    if torch.cuda.get_device_capability() != (10, 0) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM100 and the exported MPA-0 model")
+    env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_TABLE_DEVICE": "1", "TM_DETERMINISTIC": "1"},
+                     remove=("TM_ZBL_ES", "TM_EDGE_SUM2", "TM_ZBL_BLOCK"))
+    script = r"""
+import os
+import sys
+import numpy as np
+from ase.build import bulk
+from turbomace import load
+from turbomace.neighbors import build_graph
+
+path = os.environ["TM_REPEATED_MPA0"]
+model = load(path, device="cuda", precision=sys.argv[1])
+atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 9
+atoms.rattle(.02, seed=91)
+atoms.positions[1] = atoms.positions[0] + [1.1, 1.1, 1.1]
+
+
+def run(m):
+    graph, *_ = build_graph([atoms], m.r_max + .45, m.species_of)
+    dg = m.device_graph(graph, repeated=False)
+    values = []
+    for step in (0, 1, 0):
+        xyz = graph.positions.copy()
+        xyz[1] += .2 * step
+        dg.positions = xyz
+        out = m.compute_graph(dg, forces=True, virial=True, node_energy=True)
+        values.append({key: np.copy(value) for key, value in out.items()})
+    return values
+
+
+run(model)
+print("expanding species", file=sys.stderr, flush=True)
+atoms.numbers[1] = 8
+actual = run(model)
+expected = run(load(path, device="cuda", precision=sys.argv[1], elements=[8, 14]))
+for a, b in zip(actual, expected):
+    assert a.keys() == b.keys()
+    for key in a:
+        assert np.all(np.isfinite(a[key]))
+        np.testing.assert_array_equal(a[key], b[key], err_msg=key)
+"""
+    result = run_python(script, precision, cwd=ROOT, env=env)
+    before, after = result.stderr.split("expanding species")
+    marker = "zbl: single-element density pass on SM100"
+    assert marker in before and marker not in after
+    assert "zbl: packed density columns on SM100" in after
 
 
 _MPA_SM80 = r"""

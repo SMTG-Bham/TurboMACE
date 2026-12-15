@@ -118,6 +118,11 @@ of at least 4,096 atoms. The engine prepares a copy when the padded
 allocation failure for the copy or insufficient budget selects the original
 columns. Graph resizing can switch between them without refitting splines.
 
+When this kernel uses one warp per receiver and the prepared set contains
+one element, the launch supplies its species index once. The pair potential
+still depends on each edge distance. Preparing another element automatically
+restores per-edge species reads, including for later single-element calls.
+
 The B200 symmetric contraction can apply density normalisation with one block
 per atom when all 128 channels fit exactly. Each thread handles one channel,
 so this mapping works for any atom count in fp32 and mixed precision. It

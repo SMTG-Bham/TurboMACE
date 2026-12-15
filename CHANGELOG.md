@@ -4,6 +4,8 @@
 
 - Allow `TM_GRID_STEPS=2` to reduce B200 fp64 table storage for single-pair
   MPA-0 medium at the original tolerance (#807).
+- Skip redundant species reads for single-element B200 MPA-0 calls using
+  packed fp32 or mixed density tables (#807).
 - Pack the two MPA-0 density columns for B200 fp32 and mixed calls from
   4,096 atoms when the spline budget permits (#807).
 - Simplify row indexing in the fused B200 symmetric contraction for

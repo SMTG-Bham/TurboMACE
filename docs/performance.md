@@ -124,6 +124,11 @@ For [B200 density column packing](https://github.com/SMTG-Bham/TurboMACE/blob/ma
 measure both density passes and total wall time. The reduction in kernel time
 is a small fraction of a complete call. Use the same graph and varying positions.
 
+For [single-element B200 calls](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-single-density-2026-12-15.md),
+use a fresh model and record its prepared element set. A smaller set can
+also affect spline construction. To isolate the cost of species reads,
+compare builds on the same material and alternate their timing order.
+
 The [density contraction measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-density-2026-12-15.md)
 use both model loading orders. The change in full-call time was usually below
 1%, so compare paired runs on the same GPU and check the kernel times separately.

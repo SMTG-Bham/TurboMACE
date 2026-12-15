@@ -532,8 +532,9 @@ struct ZLoc {
   int* ord;
   ZLoc2* ot;
   int os;
+  int element = -1;  // sole prepared species in the single-element density pass
 };
-template <bool BWD, bool TWO = false, bool LOC = false>
+template <bool BWD, bool TWO = false, bool LOC = false, bool SINGLE = false>
 __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t c1, int64_t c2,
                                 const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
                                 const int32_t* species_r, const double* r, const fp* go1, const fp* go2, fp* rho1,
@@ -543,6 +544,7 @@ __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* d
   const int lane = threadIdx.x & 31;
   if (n >= N) return;
   fp s1 = 0, s2 = 0, sz = 0;
+  if constexpr (SINGLE) sp.pseg = nullptr;  // one shared grid
   const bool second = TWO && threadIdx.x >= 32;
   // For shells up to 64 edges each warp loads at most one edge per lane.
   // Retain the serial lane sum on longer rows, including dense outliers.
@@ -557,7 +559,8 @@ __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* d
       loc_keys[deg + threadIdx.x] = 0xffffffffu;
   }
   for (int64_t e = start; e < last; e += two ? 64 : 32) {
-    const int si = species[snd[e]], ri = species_r[n];
+    const int ri = SINGLE ? loc.element : species_r[n];
+    const int si = SINGLE ? ri : species[snd[e]];
     const double re = r[e];
     fp g = 0;  // (BWD: dE/dr[e] in a register, its additions in k_edge_sum2's and k_zbl's order)
     bool gw = false;
@@ -572,7 +575,7 @@ __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* d
       else if constexpr (TWO) sz = fp(__dadd_rn(double(sz), V));
       else sz += V;
     }
-    if (Wm) {
+    if (!SINGLE && Wm) {
       if (re < sp.r_cut) {
         if (BWD) {
           g = gr[e];
@@ -1474,6 +1477,14 @@ struct CEdgeSum : COp {
     if (env_flag("TM_DEBUG")) fprintf(stderr, "zbl: packed density columns on SM100\n");
     return true;
   }
+  // E.present contains every species used by this graph. An expanded
+  // element set invalidates preparation and CUDA graph replay together.
+  static bool single_density(const CudaEngineImpl& E, bool packed, ZLoc& loc) {
+    if (!packed || E.present.size() != 1 || loc.q) return false;
+    loc.element = E.present.front();
+    if (env_flag("TM_DEBUG")) fprintf(stderr, "zbl: single-element density pass on SM100\n");
+    return true;
+  }
   bool two_warps = false;  // this call's paired density and ZBL launch on SM80 or SM100
   bool zdv_act = false;  // (dv of the active edges only: the backward fused too)
   // this op's forward will launch k_edge_sum2 for both columns (CEdgeSum::forward's choice)
@@ -1495,10 +1506,12 @@ struct CEdgeSum : COp {
       const auto ew = weights(E);
       const fp* zgo = lead->zfwd && lead->zbl_bwd && lead->zout >= 0 ? E.val(lead->zout).grad.p : nullptr;
       if (zgo && lead->zdv) {  // (TM_ZBL_BWD_ES: and the ZBL op's backward, from its stored dv)
-        const ZLoc loc = lead->locations(E, true);
+        ZLoc loc = lead->locations(E, true);
         DSpline sp = ew.first;
         const bool packed = packed_density(E, sp, lead->col, col);
-        auto kernel = loc.q ? k_edge_sum2_zbl<true, true, true> :
+        auto kernel = !lead->two_warps && single_density(E, packed, loc) ?
+                      k_edge_sum2_zbl<true, false, false, true> :
+                      loc.q ? k_edge_sum2_zbl<true, true, true> :
                       lead->two_warps ? k_edge_sum2_zbl<true, true> : k_edge_sum2_zbl<true>;
         const unsigned grid = lead->two_warps ? unsigned(E.gv.N) : nblocks(E.gv.N * 32, 128);
         kernel<<<grid, lead->two_warps ? 64 : 128, 0, E.stream>>>(
@@ -1806,10 +1819,12 @@ void CEdgeSum::forward(CudaEngineImpl& E) {
     for (auto& op : E.ops)
       if (auto* nd = dynamic_cast<CNodeDiv*>(op.get()); nd && nd->in[1] == pair->out) nd_pair = true;
     if (!nd_pair && zf) {  // (TM_ZBL_ES: and the ZBL op's forward)
-      const ZLoc loc = locations(E, false);
+      ZLoc loc = locations(E, false);
       DSpline sp = ew.first;
       const bool packed = packed_density(E, sp, col, pair->col);
-      auto kernel = loc.q ? k_edge_sum2_zbl<false, true, true> :
+      auto kernel = !two_warps && single_density(E, packed, loc) ?
+                    k_edge_sum2_zbl<false, false, false, true> :
+                    loc.q ? k_edge_sum2_zbl<false, true, true> :
                     two_warps ? k_edge_sum2_zbl<false, true> : k_edge_sum2_zbl<false>;
       const unsigned grid = two_warps ? unsigned(E.gv.N) : nblocks(E.gv.N * 32, 128);
       kernel<<<grid, two_warps ? 64 : 128, 0, E.stream>>>(
