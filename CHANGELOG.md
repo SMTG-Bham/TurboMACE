@@ -468,6 +468,10 @@
 
 ### Fixes
 
+- A restarted PLUMED bias must reproduce the bias energy its checkpoint saved (1e-10 relative), or the PIMD driver
+  raises at the restart. Before, a checkpoint whose HILLS snapshot had lost or repeated a hill, or held another
+  walker's history, resumed silently. Walkers whose METAD deposits at the checkpoint step, or sets the HILLS `FMT=`,
+  are not compared (#735).
 - ASE calculator on CUDA: asking for per-atom stresses or energies between ordinary calls on the same neighbour
   list no longer crashes the process with an illegal memory access (#762).
 - CUDA fp64: a convolution layer with 257-512 channels that are not a multiple of 64 (for example 300) no longer

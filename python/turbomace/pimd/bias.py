@@ -78,9 +78,10 @@ class CentroidBias:
     def snapshots(self) -> dict:
         return {}
 
-    def restore(self, files: dict, sizes: dict, step: int, state, timestep_fs: float = None, alive=None) -> None:
+    def restore(self, files: dict, sizes: dict, step: int, state, timestep_fs: float = None, alive=None):
         """Resume at checkpoint ``step`` (``alive`` as in :meth:`setup`): a stateless bias only sets itself up
-        again."""
+        again. A bias that evaluates itself again at the checkpoint returns that energy per walker (NaN where it
+        cannot be compared), and the driver raises unless it equals the checkpoint's; ``None`` skips the check."""
         self.setup(state, timestep_fs, restart=True, alive=alive)
 
     def drop(self, walkers) -> None:
