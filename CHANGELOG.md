@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Recreate the five A100 benchmark structures with `bench.compare_native --case`
+  and control the warm-up duration and first engine with `--burn` and `--first` (#807).
+
 - Share the fp64 density reciprocal across output channels on full B200
   matrix tiles for eligible calls from 4,096 atoms (#807).
 

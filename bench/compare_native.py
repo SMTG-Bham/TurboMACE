@@ -15,6 +15,30 @@ from bench.suite import _peak_rss_bytes
 DTYPES = {"mixed": "float32-mixed", "fp32": "float32", "fp64": "float64"}
 WARMUP = 30
 SKIN = 0.012
+REFERENCE_CASES = {"si64": 2, "si512": 4, "si4096": 8, "si32768": 16, "bto20480": 16}
+
+
+def _reference_atoms(case):
+    """Recreate the A100 inputs from #807, including the original atom order."""
+    from ase import Atoms
+    from ase.build import bulk
+
+    if case == "bto20480":
+        unit = Atoms("BaTiO3", cell=np.eye(3) * 4.0, pbc=True,
+                     scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]])
+    else:
+        unit = bulk("Si", "diamond", a=5.43, cubic=True)
+    atoms = unit * REFERENCE_CASES[case]
+    atoms.rattle(0.03, seed=0)
+    return atoms
+
+
+def _geometry_hash(atoms):
+    """Match the archived A100 position, species and cell digest."""
+    digest = hashlib.sha256()
+    for array, dtype in ((atoms.positions, "<f8"), (atoms.numbers, "<i4"), (atoms.cell.array, "<f8")):
+        digest.update(np.ascontiguousarray(array, dtype=dtype))
+    return digest.hexdigest()
 
 
 def _calls(model, other, atoms, mode):
@@ -84,16 +108,18 @@ def _check(calls, initial, frames, mode, volume):
     return maximum.tolist()
 
 
-def _time(calls, frames, rounds, synchronize):
-    for call in calls.values():
-        end = time.perf_counter() + 0.45
+def _time(calls, frames, rounds, synchronize, *, burn=0.45, first="tm"):
+    order = ("tm", "sym") if first == "tm" else ("sym", "tm")
+    for key in order:
+        call = calls[key]
+        end = time.perf_counter() + burn
         i = 0
         while time.perf_counter() < end:
             call(frames[i % len(frames)])
             i += 1
     samples = {key: [] for key in calls}
     for r in range(rounds):
-        for key in (("sym", "tm") if r % 2 else ("tm", "sym")):
+        for key in (order[::-1] if r % 2 else order):
             call = calls[key]
             for x in frames[:WARMUP]:
                 call(x)
@@ -120,7 +146,11 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--tmace", required=True, type=Path, help="TurboMACE model export")
     p.add_argument("--json", required=True, type=Path, help="Matching Symmetrix foundation model export")
-    p.add_argument("--fixture", required=True, type=Path, help="ASE numbers, positions, cell and pbc in NPZ")
+    geometry = p.add_mutually_exclusive_group(required=True)
+    geometry.add_argument("--fixture", type=Path, help="ASE numbers, positions, cell and pbc in NPZ")
+    geometry.add_argument("--case", choices=REFERENCE_CASES, help="Built-in A100 benchmark structure")
+    p.add_argument("--burn", type=float, default=0.45, help="Initial warm-up seconds per engine")
+    p.add_argument("--first", choices=("tm", "sym"), default="tm", help="First engine in the alternating rounds")
     p.add_argument("--precision", choices=DTYPES, default="mixed")
     p.add_argument("--mode", choices=("native", "ase"), default="native")
     p.add_argument("--rounds", type=int, help="Default 5 through 4096 atoms, 3 above")
@@ -132,7 +162,11 @@ def main(argv=None):
         p.error("--rounds must be positive")
     if args.max_diff and not all(np.isfinite(v) and v >= 0 for v in args.max_diff):
         p.error("--max-diff requires finite nonnegative limits")
-    paths = {"tmace": args.tmace, "json": args.json, "fixture": args.fixture}
+    if not np.isfinite(args.burn) or args.burn < 0:
+        p.error("--burn must be finite and nonnegative")
+    paths = {"tmace": args.tmace, "json": args.json}
+    if args.fixture:
+        paths["fixture"] = args.fixture
     for path in paths.values():
         if not path.is_file():
             p.error(f"missing input {path}")
@@ -144,8 +178,12 @@ def main(argv=None):
     import turbomace as tm
     from symmetrix.experimental import MACEFoundation
 
-    with np.load(args.fixture, allow_pickle=False) as data:
-        atoms = Atoms(**dict(data))
+    if args.case:
+        atoms = _reference_atoms(args.case)
+    else:
+        with np.load(args.fixture, allow_pickle=False) as data:
+            atoms = Atoms(**dict(data))
+    geometry_hash = _geometry_hash(atoms)
     pos = atoms.positions.copy()
     n = len(pos)
     volume = atoms.get_volume()
@@ -161,11 +199,12 @@ def main(argv=None):
     errors = _check(calls, pos, frames, args.mode, volume)
     if args.max_diff and np.any(np.greater(errors, args.max_diff)):
         p.error(f"preflight E/F/S differences {errors} exceed {args.max_diff}")
-    samples = _time(calls, frames, rounds, torch.cuda.synchronize)
+    samples = _time(calls, frames, rounds, torch.cuda.synchronize, burn=args.burn, first=args.first)
     med = {k: np.median(v, axis=1).tolist() for k, v in samples.items()}
     us = {k: float(np.median(v)) for k, v in med.items()}
     free, total = torch.cuda.mem_get_info()
     result = dict(mode=args.mode, atoms=n, precision=args.precision, sym_dtype=dtype,
+                  case=args.case, geometry_sha256=geometry_hash, burn=args.burn, first=args.first,
                   rounds=rounds, warmup=WARMUP, calls=count, us=us, median=med,
                   ratio=us["tm"] / us["sym"], atom_s={k: round(1e6 * n / v) for k, v in us.items()},
                   max_diff=errors, peak_rss_bytes=_peak_rss_bytes(), gpu_snapshot_bytes=total - free,

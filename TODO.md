@@ -1,5 +1,9 @@
 ## MPA-0 convolution
 
+- Repeat the [five archived inputs](bench/baselines/a100-fixtures-b200-2026-12-15.md)
+  on an A100 80 GB with both initial orders. Compare the standard and split exports
+  against the same Symmetrix version before enabling any SM80 grid changes (#807).
+
 - Check the [B200 fp64 density scaling](bench/baselines/b200-reciprocal-2026-12-15.md)
   on an idle GPU before expanding the choice of matrix shapes (#807).
 

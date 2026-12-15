@@ -44,3 +44,45 @@ class TestNativeComparison(unittest.TestCase):
         raw = dict(energy=2, forces=np.ones((2, 3)), stress=np.arange(6))
         for key in ("tm", "sym"):
             np.testing.assert_array_equal(_outputs(key, raw, "ase", 10, 2)[2], raw["stress"])
+
+    def test_archived_a100_geometries(self):
+        from bench.compare_native import _geometry_hash, _reference_atoms
+
+        # A100 job 64911636 hashed positions, int32 atomic numbers and the cell.
+        reference = {
+            "bto20480": "e272d96c21a8c7b6e8f817cba1eaa425a19d55d3b030b08055a45ae11252bad1",
+            "si32768": "6aae915cfa8a213169ed2b96de1c1f93bad8f18d6d3e138f809713959b0faf0a",
+            "si64": "88ed7a53b35556c6b8cc52568e67e89d3a28d3e63e2e9ac18753286501e5a63b",
+            "si512": "8e5ffbf78433df28b86fec8f950349ecc0fcb58a419a630b92dda30797a65a1a",
+            "si4096": "21659c23a744c64d2bd8944b134879b13b5b9717468becf2f419c9e74eb3425e",
+        }
+        for name, expected in reference.items():
+            with self.subTest(case=name):
+                atoms = _reference_atoms(name)
+                self.assertTrue(atoms.pbc.all())
+                self.assertEqual(_geometry_hash(atoms), expected)
+
+    def test_reverse_first_engine(self):
+        from bench.compare_native import WARMUP, _time
+
+        for first, other in (("tm", "sym"), ("sym", "tm")):
+            seen = []
+            calls = {key: lambda x, key=key: seen.append(key) for key in ("tm", "sym")}
+            frames = np.arange(WARMUP + 2)
+            samples = _time(calls, frames, 3, lambda: None, burn=0, first=first)
+            self.assertEqual(seen[::len(frames)], [first, other, other, first, first, other])
+            for key in calls:
+                self.assertEqual(np.shape(samples[key]), (3, 2))
+
+    def test_invalid_benchmark_arguments(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        from bench.compare_native import main
+
+        for extra, message in (([], "required"), (["--case", "si64", "--fixture", "si.npz"], "not allowed"),
+                               (["--case", "si64", "--burn", "nan"], "finite and nonnegative")):
+            err = StringIO()
+            with self.subTest(args=extra), redirect_stderr(err), self.assertRaises(SystemExit):
+                main(["--tmace", "test.tmace", "--json", "test.json", *extra])
+            self.assertIn(message, err.getvalue())

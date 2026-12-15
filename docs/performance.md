@@ -114,6 +114,11 @@ with MP-0 and 3.7% with MPA-0. The neighbouring 511- and 513-atom cells benefite
 
 ## Single-call timing on B200
 
+The [B200 replay of the five A100 structures](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-fixtures-b200-2026-12-15.md)
+uses moving inputs and default Symmetrix calculator settings. With matching exports,
+run `python -m bench.compare_native` with `--case si512 --burn 0.6 --rounds 3`
+and repeat with `--first sym`. Use `--mode ase` to time the calculator separately.
+
 For [first-call measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-prepare-2026-12-15.md),
 record the number of OpenMP threads and the state of the CUDA kernel
 cache. A fresh model can spend time composing the per-element matrices

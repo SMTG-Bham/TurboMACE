@@ -221,6 +221,16 @@ python -m bench.compare_native --tmace mpa0.tmace --json mpa0-si.json --fixture 
     --precision mixed --output bench/results/native.json
 ```
 
+To recreate the five [archived structures](baselines/a100-fixtures-b200-2026-12-15.md)
+without an NPZ, replace `--fixture si4.npz` with `--case si512`. Other choices are
+`si64`, `si4096`, `si32768` and `bto20480`. Match the JSON export to the species.
+The JSON result includes the initial geometry SHA-256 over positions, atomic numbers
+and cell, following the A100 archive convention. Periodicity is checked separately in tests.
+
+For the B200 replay, use `--burn 0.6 --rounds 3` and run twice in fresh processes,
+once with `--first tm` (the default) and once with `--first sym`. This reverses
+the initial warm-up and timing order. Write each result to a distinct file.
+
 Use `fp32`, `fp64` or `mixed` (Symmetrix `float32-mixed`). Native calls update a resident TurboMACE
 graph with a 0.012 Å skin and use the public `MACEFoundation` evaluator with its default settings.
 Use `--mode ase` separately for both calculators. Three preflight frames start at the fixture geometry
