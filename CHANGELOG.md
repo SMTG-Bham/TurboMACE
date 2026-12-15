@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `umbrella_pmf` and the umbrella isotope analysis check that a window template
+  applies exactly the harmonic restraint they rebuild (one `RESTRAINT` on the
+  printed CV with `AT={AT} KAPPA={KAPPA}`, no slope or other bias, units of
+  A, eV and fs), for new windows and for run directories, and refuse others;
+  `umbrella_pmf(..., bias=...)` analyses windows sampled with another bias
+  (#849).
+
 - Register `turbomace bench spline-shells` and `turbomace bench split-radial`
   for the MPA-0 radial grid experiments (#807).
 
