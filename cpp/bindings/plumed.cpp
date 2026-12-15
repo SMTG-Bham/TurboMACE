@@ -106,6 +106,7 @@ class Batch {
     int intra = 0, inter = 0;
     size_t atoms = 0;
     std::vector<std::unique_ptr<Context>> walkers;
+    std::vector<std::exception_ptr> failed;
 
     auto guard() {
         std::unique_lock lock(busy, std::try_to_lock);
@@ -127,7 +128,7 @@ class Batch {
             return;
         }
         // No exception may leave an OpenMP region. Report in walker order.
-        std::vector<std::exception_ptr> failed(count);
+        failed.assign(count, nullptr);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(std::min(threads, count))
 #endif

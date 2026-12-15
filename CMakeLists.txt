@@ -162,9 +162,9 @@ endif()
 # libplumedKernel or the Python PLUMED module in the default build.
 set(TURBOMACE_PLUMED_ROOT "" CACHE PATH "Optional PLUMED installation with wrapper headers and archive")
 if(TURBOMACE_PLUMED_ROOT)
-  find_path(TM_PLUMED_INCLUDE plumed/wrapper/Plumed.h PATHS "${TURBOMACE_PLUMED_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
+  find_path(TM_PLUMED_INCLUDE plumed/wrapper/Plumed.h PATHS "${TURBOMACE_PLUMED_ROOT}/include" NO_DEFAULT_PATH NO_CACHE REQUIRED)
   find_file(TM_PLUMED_WRAPPER libplumedWrapper.a PATHS "${TURBOMACE_PLUMED_ROOT}/lib"
-            "${TURBOMACE_PLUMED_ROOT}/lib64" NO_DEFAULT_PATH REQUIRED)
+            "${TURBOMACE_PLUMED_ROOT}/lib64" NO_DEFAULT_PATH NO_CACHE REQUIRED)
   nanobind_add_module(_plumed_native NB_STATIC cpp/bindings/plumed.cpp)
   target_include_directories(_plumed_native SYSTEM PRIVATE "${TM_PLUMED_INCLUDE}")
   target_link_libraries(_plumed_native PRIVATE "${TM_PLUMED_WRAPPER}" ${CMAKE_DL_LIBS})
