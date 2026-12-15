@@ -16,7 +16,7 @@ from .embedding import features_from_atoms
 from .model import _PACKED_IO_MAX_ATOMS, resolve_potential
 from ._threads import omp_threads
 from ._stress import stress_volume
-from .neighbors import SkinGraphBuilder, check_neighbor_backend
+from .neighbors import AUTO_SKIN_ATOMS, SkinGraphBuilder, check_neighbor_backend
 
 #: The keywords of ASE's ``Calculator.__init__`` the calculator passes on; any other raises ``TypeError``.
 _ASE_KEYWORDS = frozenset(("restart", "ignore_bad_restart_file", "label", "atoms", "directory"))
@@ -358,7 +358,7 @@ class TurboMACECalculator(Calculator):
         try:
             if not large and self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
                 ref, cell, pbc, pos = self.neighbors.topology(src)
-                if not want_energies and 4096 <= len(pos) <= 65536:
+                if not want_energies and (4096 <= len(pos) <= 65536 or 512 <= len(pos) < AUTO_SKIN_ATOMS):
                     ref = self.neighbors._ase_inner(src, ref, cell, pos)
                 pending = self.model._launch_skin_cuda(src, ref, cell, pbc, pos, want_stress, want_energies,
                                                        features=features, volume=volume)

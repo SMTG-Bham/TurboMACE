@@ -112,9 +112,11 @@ This override leaves the receiver and first-layer basis schedules in place. It a
 ## Why can an ASE call take longer after several small displacements?
 
 The default CUDA calculator may build a second, shorter list on the 16th
-eligible call. Further calls can recover that cost if the positions
-remain close and the cell stays fixed. For short sequences of dense
-structures, compare an explicit `skin=0.5` to keep the ordinary list.
+eligible call for 4,096 to 65,536 atoms or on the 256th for 512 to 1,023
+atoms on B200. Further calls can recover that cost if the positions
+remain close and the cell stays fixed. For short sequences, set the outer
+skin explicitly to keep just the ordinary list. Use `skin=1.0` below
+1,024 atoms and `skin=0.5` above that range.
 
 ## Why does a periodic cell still run the full graph?
 

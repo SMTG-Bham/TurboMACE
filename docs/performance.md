@@ -52,9 +52,11 @@ timings because profiling disables CUDA graph replay.
 
 ## Repeated calls through ASE
 
-For a dense fixed cell, compare `skin="auto"` with `skin=0.5`. Time the
-full sequence including both list builds, then compare warm calls after
-at least 30 steps. Also test moving frames that leave the
+For dense fixed cells, time the full sequence including both list builds
+before comparing warm calls. For 512 to 1,023 atoms on B200, compare
+`skin="auto"` with `skin=1.0` after 330 warm-ups. See the
+[measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-ase-medium-2026-12-15.md).
+For 4,096 to 65,536 atoms on CUDA, use `skin=0.5` and at least 30 warm-ups. Also test moving frames that leave the
 [shorter list](guide/compute.md#ase-calculator-lists).
 
 ## Single-call timing on A100

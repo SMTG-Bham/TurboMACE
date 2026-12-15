@@ -66,17 +66,28 @@ def test_inner_list_matches_explicit_skin(precision):
 
 
 def _compare(precision):
+    import torch
+
+    _compare_cell(precision, _cell(), .5, 16)
+    if torch.cuda.get_device_capability() == (10, 0):
+        from ase.build import bulk
+
+        _compare_cell(precision, bulk("Si", "diamond", a=5.43, cubic=True) * 4, 1., 256)
+
+
+def _compare_cell(precision, a, skin, calls):
     from turbomace import load
     from turbomace.ase import TurboMACECalculator
 
     path = os.environ["TM_REPEATED_MPA0"]
     m = load(path, device="cuda", precision=precision)
-    a = _cell()
     a.rattle(.02, seed=0)
     calc = TurboMACECalculator(m)
-    full = TurboMACECalculator(m, skin=.5)
-    for _ in range(16):
+    full = TurboMACECalculator(m, skin=skin)
+    for _ in range(calls - 1):
         calc.calculate(a)
+    assert calc.neighbors._ref["inner"] == calls - 1
+    calc.calculate(a)
     assert isinstance(calc.neighbors._ref["inner"], dict)
     for step in (.01, -.02, .15):
         a.positions[0] += step

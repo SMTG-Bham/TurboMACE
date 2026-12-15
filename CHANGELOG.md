@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reuse shorter neighbour lists in dense, nearly stationary CUDA ASE
+  calculations with 512 to 1,023 atoms on B200 after 256 eligible calls (#807).
+
 - Add an optional fixed interval budget for single-pair MPA-0 medium spline
   tables on B200 in fp32, mixed and fp64 (`TM_GRID_STEPS=3`, #807).
 

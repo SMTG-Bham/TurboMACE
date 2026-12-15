@@ -37,10 +37,14 @@ CUDA falls back to ordinary computation without a retained skin list.
 
 ## ASE calculator lists
 
-`TurboMACECalculator(model, skin="auto")` keeps a 0.5 Å outer skin on CUDA from
-1,024 atoms. With 4,096 to 65,536 atoms and at least 64 neighbours per atom
-on average in the outer list, it may build a second list with a 0.1 Å skin.
-On the 16th eligible call it checks that the cell still matches and every
+`TurboMACECalculator(model, skin="auto")` keeps a 1.0 Å outer skin below
+1,024 atoms on CUDA and 0.5 Å from 1,024 onwards. If the outer list has
+at least 64 neighbours per atom on average, the calculator may try a
+second list with a 0.1 Å skin. It tries once per outer list, on the 16th
+eligible call for 4,096 to 65,536 atoms or the 256th for 512 to 1,023
+atoms on B200 (SM100). Other sizes keep the outer list.
+
+At that point the calculator checks that the cell still matches and every
 Cartesian position component differs by less than 0.025 Å from the outer
 reference. A new GPU search uses the current positions. The calculator
 keeps the shorter list only if it removes at least 15% of the edges and

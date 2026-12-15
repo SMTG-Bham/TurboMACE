@@ -83,7 +83,10 @@ which needs a unique `name`. Useful fields: `model.variant`/`model.seed`, `struc
 `structure.seed`, `scope`, `batch`, `threads`, `outputs`, `radial`, `precision`, `cache`, `warmup`, `samples`,
 `iterations`. Local model paths are relative to the configuration file. `--timeout` limits each isolated worker.
 
-For dense ASE runs use at least 30 warm-ups to include the shorter list
+For [512 to 1,023 atoms on B200](baselines/b200-ase-medium-2026-12-15.md)
+compare auto with `skin=1.0` after 330 warm-ups. Time the 256th eligible
+call separately and measure the full sequence including both searches.
+For 4,096 to 65,536 atoms use at least 30 warm-ups to include the shorter list
 in steady-state timings. Separately time sequences from the first call
 and compare with `skin=0.5`. See the [B200 controls](baselines/b200-ase-inner-2026-12-15.md).
 
