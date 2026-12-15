@@ -1,7 +1,7 @@
 """Replica exchange in path-integral runs: a temperature ladder and umbrella windows.
 
 Checks: a harmonic ladder keeps every temperature's exact finite-P averages with exchange on (Trotter and Eco springs);
-the internal-mode rescaling keeps the acceptance high as the bead number grows; umbrella windows with exchange give
+the internal-mode rescaling keeps the acceptance high as the bead number grows, at its exact value; umbrella windows with exchange give
 the same centroid PMF as without; swaps are booked into the heat; restarts, extensions and speculative chunks give the
 same bits.
 """
@@ -409,41 +409,84 @@ def _same_balance(a, b):
     return a.keys() == b.keys() and all(np.array_equal(a[k], b[k], equal_nan=True) for k in a)
 
 
+def exact_acceptance(Ti, Tj, P, n=200_000, seed=0):
+    """The exact acceptance ``E[min(1, exp(D))]`` of a swap with mode rescaling between the trap's finite-P paths at
+    ``Ti`` and ``Tj``, with its Monte Carlo error: ``n`` pairs of paths drawn from the exact Gaussian normal modes.
+
+    In an orthonormal bead basis (``z_0`` = sqrt(P) times the centroid) the bead sum of the trap energy is
+    ``K/2 sum_k |z_k|^2``; a path moving from ``T_old`` to ``T_new`` keeps ``z_0`` and scales the others by
+    ``s^2 = beta_new / beta_old`` (Trotter springs), and ``D`` is the module docstring's of
+    :mod:`turbomace.pimd.exchange`. The balance ``P(D > 0) = E[exp(D); D < 0]`` holds for these samples to their
+    error (checked at P = 8 and 32)."""
+    rng = np.random.default_rng(seed)
+    bi, bj = 1.0 / (units.kB * Ti), 1.0 / (units.kB * Tj)
+
+    def paths(beta):  # (|z_0|^2, sum_k>0 |z_k|^2) over the 3N coordinates
+        wk = frequencies(P) * P / (beta * units.hbar)
+        z2 = rng.standard_normal((n, 3 * N, P)) ** 2 * (P / (beta * (K + MH * wk ** 2)))
+        return z2[..., 0].sum(1), z2[..., 1:].sum((1, 2))
+
+    (ca, ia), (cb, ib) = paths(bi), paths(bj)
+    d = bi / P * 0.5 * K * (ca + ia - cb - bi / bj * ib) + bj / P * 0.5 * K * (cb + ib - ca - bj / bi * ia)
+    acc = np.minimum(1.0, np.exp(d))
+    return acc.mean(), acc.std() / np.sqrt(n)
+
+
+def _equilibrium_hydrogens(temps, seed):
+    """Walkers of N hydrogens whose centroids are drawn from their exact distribution in the trap at each walker's
+    temperature (variance kB T / K per coordinate): the ladder starts at equilibrium, so its swap statistics have no
+    start-up transient (from the chain of ``hydrogens``, 0.9 A from the centre, the acceptance per attempt came out
+    up to 4 standard errors low over 500 attempts per pair)."""
+    rng = np.random.default_rng(1000 + seed)
+    return [Atoms("H" * N, positions=rng.normal(0.0, np.sqrt(units.kB * T / K), (N, 3))) for T in temps]
+
+
 def _ladder_balance(G=8, steps=4000, seed=1):
-    """``G`` groups of the four-temperature harmonic ladder at P = 8 with an attempt every 4 steps (500 per pair):
-    per ladder pair, the mean over groups of (downhill - uphill acceptance) per attempt over its standard error, and
-    every walker's own z-score."""
+    """``G`` groups of the four-temperature harmonic ladder at P = 8 with an attempt every 4 steps (500 per pair),
+    started at equilibrium: per ladder pair, the mean over groups of (downhill - uphill acceptance) per attempt over
+    its standard error; every walker's own z-score; and per group and pair the mean acceptance probability per
+    attempt, (downhill + uphill acceptance) / attempts (the attempts' min(1, exp(D)))."""
     groups = [list(range(4 * g, 4 * g + 4)) for g in range(G)]
-    res = pimd(hydrogens(4 * G), HarmonicTrap(K), beads=8, temperature=list(LADDER) * G, timestep=0.25, steps=steps,
-               seed=seed, init="free", thermostat=PILE(tau=20.0), log_interval=10,
+    temps = list(LADDER) * G
+    res = pimd(_equilibrium_hydrogens(temps, seed), HarmonicTrap(K), beads=8, temperature=temps, timestep=0.25,
+               steps=steps, seed=seed, init="free", thermostat=PILE(tau=20.0), log_interval=10,
                exchange=ReplicaExchange(interval=4, groups=groups))
     bal = [[res[w].exchange_balance for w in g[:-1]] for g in groups]
     assert all(res[g[-1]].exchange_balance is None for g in groups)
     x = np.array([[(b["downhill"] - b["uphill_acceptance"]) / res[w].exchanges[0] for b, w in zip(row, g)]
                   for row, g in zip(bal, groups)])
-    return x.mean(0) / (x.std(0, ddof=1) / np.sqrt(G)), np.array([[b["balance_z"] for b in row] for row in bal])
+    acc = np.array([[(b["downhill"] + b["uphill_acceptance"]) / res[w].exchanges[0] for b, w in zip(row, g)]
+                    for row, g in zip(bal, groups)])
+    return x.mean(0) / (x.std(0, ddof=1) / np.sqrt(G)), np.array([[b["balance_z"] for b in row] for row in bal]), acc
 
 
 def test_ladder_exchange_balance(recwarn):
     """The exchange balance of turbomace.md.exchange holds for the path swaps with mode rescaling (a deterministic
     involution with acceptance min(1, exp(D))): on eight groups of the harmonic ladder, P = 8, 500 attempts per pair,
-    the pooled balance per ladder pair is zero within 5 standard errors (largest |z| over three seed sets 3.4; 3.1
-    over six seed sets with two groups of 400 attempts at P = 8 and 32), the walkers' own z-scores have a mean
-    square near one (1.06 and 1.11 there), and no balance warning is raised."""
-    pooled, own = _ladder_balance()
+    started at equilibrium, the pooled balance per ladder pair is zero within 5 standard errors (largest |z| over
+    three seed sets 1.8; from the earlier chain start 3.4, and 3.1 over six seed sets with two groups of 400 attempts
+    at P = 8 and 32), the walkers' own z-scores have a mean square near one (0.74-1.52), and no balance warning is
+    raised. The mean acceptance probability per attempt equals the exact value (exact_acceptance: 0.860, 0.863 and
+    0.863 for the three pairs) within 5 standard errors (largest |z| over the three seed sets 1.9). Without the mode
+    rescaling in D it would be 0.875-0.877, with the scaling inverted 0.870-0.872."""
+    pooled, own, acc = _ladder_balance()
     print("pooled", pooled, "mean square of the walkers' z", float((own ** 2).mean()))
     assert np.all(np.abs(pooled) < 5.0), pooled
     assert np.isfinite(own).all() and 0.4 < float((own ** 2).mean()) < 2.5
+    exact = np.array([exact_acceptance(a, b, 8) for a, b in zip(LADDER, LADDER[1:])])
+    z = (acc.mean(0) - exact[:, 0]) / np.hypot(acc.std(0, ddof=1) / np.sqrt(len(acc)), exact[:, 1])
+    print("acceptance", acc.mean(0), "exact", exact[:, 0], "z", z)
+    assert np.all(np.abs(z) < 5.0), (acc.mean(0), exact[:, 0], z)
     assert not [w for w in recwarn if "replica exchange walker" in str(w.message)]
 
 
 def test_ladder_with_a_wrong_rule_fails_the_balance(monkeypatch):
     """The same ladder with swaps accepted at min(1, exp(2 D)): some ladder pair's pooled balance is off by more than
-    7 standard errors (smallest largest-|z| over three seed sets 11.0)."""
+    7 standard errors (smallest largest-|z| over three seed sets 9.0)."""
     import turbomace.md.exchange as rex
 
     right = rex.metropolis
     monkeypatch.setattr(rex, "metropolis", lambda delta, u: right(2.0 * delta, u))
-    pooled, _ = _ladder_balance()
+    pooled, _, _ = _ladder_balance()
     print("pooled", pooled)
     assert np.abs(pooled).max() > 7.0, pooled
