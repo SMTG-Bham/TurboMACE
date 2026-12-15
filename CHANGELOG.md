@@ -11,7 +11,10 @@
   eligible fp32 and mixed graphs. Deterministic mode keeps its previous
   schedules (#808, #810).
 
-- On B200, eligible small synchronous fp32 and mixed graph replays can write energy, forces and virial directly into pinned host memory (#808).
+- On A100 and B200, eligible synchronous fp32 and mixed graph replays can write energy,
+  forces and virial directly into pinned host memory for one system up to 768 atoms.
+  Specialise complete 128-channel fp32 matrix products on A100 and reuse input tiles
+  across more columns on B200 (#808).
 
 - On B200, split eligible fp32 and mixed forward convolutions over four warps
   above four and through six rows per SM (#807). Specialise small 128-channel

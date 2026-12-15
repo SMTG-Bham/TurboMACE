@@ -348,12 +348,17 @@ __device__ __forceinline__ void lsm_dmma(float&, float&, float, float) {}
 // bits do not depend on KCD or DB while KS is 1.
 // Full fixes K and the output width at 128. Tail keeps the row checks
 // for partial fp32 tiles while retaining the same packed column arithmetic.
-template <int KS, int KCD, int RM, bool SC = false, bool DB = false, bool Full = false, bool Tail = false>
+template <int KS, int KCD, int RM, bool SC = false, bool DB = false, bool Full = false, bool Tail = false,
+          bool Square = false>
 __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ lsm::Args a) {
   using namespace lsm;
   constexpr bool F64 = sizeof(fp) == 8;  // fp64: DMMA m8n8k4 tensor-core multiply-adds (exact fp64 FMAs)
-  constexpr int RMA = F64 ? 2 : RM;      // rows per thread (fp32: 2 or 4; fp64: m8n8k4 accumulator pairs)
-  constexpr int TM = 16 * RMA / KS;       // rows per CTA
+  // For a complete 64 x 64 fp32 tile, assign each thread eight rows
+  // and four columns. The same A tile serves twice as many columns.
+  static_assert(!Square || (!F64 && Full && !Tail && KS == 1 && RM == 4));
+  constexpr int RMA = F64 ? 2 : Square ? 8 : RM;
+  constexpr int TN = Square ? 64 : lsm::TN;
+  constexpr int TM = 16 * (F64 ? 2 : RM) / KS;
   constexpr int KC = KC0 / KCD;         // K chunk (KCD 2: half the registers and shared memory, two stages for K = 128)
   constexpr int AV = TM * KC / VW / NT;   // A vectors per thread
   constexpr int BV = KC * TN / VW / NT;   // B vectors per thread (8)
@@ -369,18 +374,22 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
   __shared__ __align__(16) fp As_[NS][TM][AS];
   __shared__ __align__(16) fp Bs_[NS][KC][BS];
   int st = 0;  // the stage store() writes and compute() reads
-  const int b = int(blockIdx.x);
+  // Segment offsets count 32-column tiles. Every full segment starts
+  // at an even offset, so a square block owns two adjacent tiles.
+  constexpr int step = Square ? 2 : 1;
+  const int b = int(blockIdx.x) * step;
   int si = 0;
   while (si + 1 < a.nseg && a.s[si + 1].cta0 <= b) ++si;
   Seg S = a.s[si];
   if constexpr (Full) S.cols = 128;
   const int tiles_n = (S.cols + TN - 1) / TN;
-  const int r0 = (b - S.cta0) / tiles_n * TM, c0 = (b - S.cta0) % tiles_n * TN;
+  const int local = (b - S.cta0) / step;
+  const int r0 = local / tiles_n * TM, c0 = local % tiles_n * TN;
   const int tid = int(threadIdx.x), lane = tid % 32, warp = tid / 32;
   // fp32: KS groups of NT/KS threads, each thread 2 rows x 4 columns. fp64: warp = (k group, 8-row group), each
   // thread the m8n8k4 accumulator pairs of four 8 x 8 column tiles.
   const int g = F64 ? warp / (4 / KS) : tid / (NT / KS);
-  const int tc = tid % (NT / KS) % 8, tr = tid % (NT / KS) / 8, rw = warp % (4 / KS);
+  const int tc = tid % (NT / KS) % (TN / 4), tr = tid % (NT / KS) / (TN / 4), rw = warp % (4 / KS);
   auto orow = [&](int i, int j) { return F64 ? rw * 8 + lane / 4 : RMA * tr + i; };
   auto ocol = [&](int i, int j) { return F64 ? 8 * j + 2 * (lane % 4) + i : 4 * tc + j; };
   fp acc[RMA][4];
@@ -2133,8 +2142,9 @@ struct CLinear : COp {
                              !std::getenv("TM_LIN_SMALL_RM") && !std::getenv("TM_LIN_SMALL_CTA") &&
                              !std::getenv("TM_LIN_SMALL_KCD");
     mid_linear = ls_ok && auto_linear && E.sm100;
-    // The A100 crossover applies to mixed precision only, including narrow readouts.
-    sm80_mixed = E.mixed && sizeof(fp) == 4 && auto_linear && conv_atomic_on() &&
+    // On A100 the earlier crossover applies only in mixed precision. Plain
+    // fp32 keeps its usual cutoff and can specialise complete 128-column tiles.
+    const bool sm80_auto = sizeof(fp) == 4 && auto_linear && conv_atomic_on() &&
                  !std::getenv("TM_CONV_ATOMIC") && !std::getenv("TM_LIN_SMALL") &&
                  !std::getenv("TM_LIN_SMALL_DB") && !std::getenv("TM_LIN_NARROW") &&
                  !std::getenv("TM_LIN_WT") && !std::getenv("TM_LIN_TC") && !std::getenv("TM_LIN_TC_CHAIN") &&
@@ -2142,6 +2152,8 @@ struct CLinear : COp {
                  !std::getenv("TM_LIN_BIG_BN") && !std::getenv("TM_LIN_BIG_N") && !std::getenv("TM_LIN_BIG_SUM") &&
                  !std::getenv("TM_MX_BN") && !std::getenv("TM_MX_FIX") && !std::getenv("TM_MX_K32") &&
                  nvrtc_architecture(E.device) == "--gpu-architecture=sm_80";
+    sm80_mixed = sm80_auto && E.mixed;
+    sm80_full = sm80_auto && !E.mixed;
     // On B200 these products still have too few rows for the large tiles
     // at 1,024 atoms. Preserve the deterministic reduction and overrides.
     if (mid_linear && linear_sm100 && sizeof(fp) == 4 && big_mode < 0 &&
@@ -2263,7 +2275,7 @@ struct CLinear : COp {
   // force error against fp64, its longer fp32 sums: off by default)
   int big_mode = -1, big_bn = 0, big_sum = 1;
   bool linear_sm100 = false;
-  bool sm80_mixed = false;
+  bool sm80_mixed = false, sm80_full = false;
   bool small_rows(const CudaEngineImpl& E) const {
     constexpr int64_t sm80_mixed_min_rows = 256;
     // Halo, replay and tiling state can change after model preparation.
@@ -2436,7 +2448,9 @@ struct CLinear : COp {
           // across every species segment, including split-K launches.
           const bool fp64_tile = sizeof(fp) == 8 && E.g.N >= 3LL * E.n_sm && ks == 1 && sk == 4;
           const bool fp32_tile = sizeof(fp) == 4 && linear_sm100 && rm == 4;
-          if (mid_linear && (fp64_tile || fp32_tile) && (!A.trans || A.wt)) {
+          const bool ampere = sm80_full && rm == 4 && E.g.N >= 256 && E.g.N <= 768 &&
+                              !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
+          if ((ampere || (mid_linear && (fp64_tile || fp32_tile))) && (!A.trans || A.wt)) {
             bool fixed = true, full = true;
             for (int u = 0; u < A.nseg; ++u) {
               fixed &= A.s[u].cols == 128;
@@ -2446,19 +2460,29 @@ struct CLinear : COp {
               if (A.t[u].K != 128) fixed = false;
 #if defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ >= 13
             if constexpr (sizeof(fp) == 4 && !SC) {
-              if (fixed && !full && ks == 1) return k_lin_small<1, 4, 4, false, false, true, true>;
-              if (fixed && !full && ks == 2) return k_lin_small<2, 2, 4, false, false, true, true>;
+              if (!ampere && fixed && !full && ks == 1) return k_lin_small<1, 4, 4, false, false, true, true>;
+              if (!ampere && fixed && !full && ks == 2) return k_lin_small<2, 2, 4, false, false, true, true>;
             }
 #endif
             if (fixed && full) {
               if constexpr (sizeof(fp) == 8) {
                 return k_lin_small<1, 4, 2, SC, true, true>;
               } else {
-#if defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ >= 13
-                if (ks == 4) return k_lin_small<4, 2, 4, SC, false, true>;
-                if (ks == 2) return k_lin_small<2, 2, 4, SC, false, true>;
-                return k_lin_small<1, 4, 4, SC, false, true>;
+                // SM80 uses scalar FMAs, with the same K groups and
+                // accumulation order as the general kernel.
+#if !defined(__CUDACC_VER_MAJOR__) || __CUDACC_VER_MAJOR__ < 13
+                if (ampere)
 #endif
+                {
+                  if (linear_sm100 && ks == 1 && E.g.N >= 512 && E.g.N <= 1024 && ncta >= 2 * E.n_sm &&
+                      !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint) {
+                    ncta /= 2;
+                    return k_lin_small<1, 4, 4, SC, true, true, false, true>;
+                  }
+                  if (ks == 4) return k_lin_small<4, 2, 4, SC, false, true>;
+                  if (ks == 2) return k_lin_small<2, 2, 4, SC, false, true>;
+                  return k_lin_small<1, 4, 4, SC, false, true>;
+                }
               }
             }
           }

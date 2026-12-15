@@ -170,6 +170,33 @@ def test_device_graph_geometry_flag_after_replay(model):
     assert np.isfinite(model.compute_graph(dg)["dE_dstrain"]).all()
 
 
+def test_mixed_graph_replay_at_packed_output_limit(monkeypatch):
+    """Switch between packed and staged output sizes and recover from an invalid frame."""
+    if torch.cuda.get_device_capability() not in ((8, 0), (10, 0)):
+        pytest.skip("mapped host output requires SM80 or SM100")
+    from support.helpers import make_model
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    monkeypatch.setenv("TM_STATIC_IO", "1")
+    monkeypatch.setenv("TM_PACKED_IO", "1")
+    monkeypatch.setenv("TM_CG_LEAN", "1")
+    model = load(export_model(make_model(seed=3)), device="cuda", precision="mixed")
+    for n in (768, 769, 512):
+        g = _graph(model, _atoms((5, 5, 4))[:n])
+        dg = model.device_graph(g, repeated=False)
+        for _ in range(4):
+            dg.positions = g.positions.copy()
+            good = model.compute_graph(dg, forces=True, virial=True)
+        dg.positions[0, 0] = np.nan
+        with pytest.raises(RuntimeError, match="nonfinite"):
+            model.compute_graph(dg, forces=True, virial=True)
+        dg.positions[:] = g.positions
+        recovered = model.compute_graph(dg, forces=True, virial=True)
+        for key in ("energy", "forces", "dE_dstrain"):
+            np.testing.assert_allclose(recovered[key], good[key], atol=2e-5, rtol=2e-5)
+
+
 def test_graph_replay_follows_pinned_output(model, monkeypatch):
     """Changing only the packed host address must redirect every output on a static replay."""
     monkeypatch.setenv("TM_PACKED_IO", "1")

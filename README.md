@@ -88,6 +88,9 @@ For support by device, model and workflow, see the [backend capability matrix](h
 
 On NVIDIA A100, the CUDA engine can use larger matrix tiles from 256 atoms in mixed precision.
 It also adjusts how many blocks process each atom in the backward pass for fp32 and mixed calls.
+On A100 and B200, complete 128-channel fp32 matrix tiles can reduce the cost of small graphs.
+Synchronous fp32 and mixed replays can return energy, forces and virial directly to pinned
+host memory for one system of up to 768 atoms.
 See [A100 single-call measurements](docs/performance.md#single-call-timing-on-a100).
 
 On NVIDIA B200, a reusable CUDA graph can reduce the cost of mixed-precision calls. Use `model.device_graph` to keep the topology on the device and update positions within the neighbour skin. The engine selects the linear and convolution kernels automatically. See [single-call measurements](docs/performance.md#single-call-timing-on-b200).
@@ -108,7 +111,7 @@ which we could not reproduce: our run of that test also stopped at 8.86 million.
 [Performance](https://turbomace.readthedocs.io/en/latest/performance.html) describes the benchmark workloads, capacity by precision, CPU comparisons and how to time your own run.
 
 On NVIDIA B200, eligible 128-channel convolutions select a forward schedule by graph size and precision.
-Mid-sized mixed graphs can stage coupling values in shared memory. Small synchronous calls can write their results directly to pinned host memory during graph replay.
+Mid-sized mixed graphs can stage coupling values in shared memory.
 CUDA 13 can pair independent fp32 operations in the forward convolution, the receiver, first-layer basis kernels and grouped matrix products with complete tiles.
 Eligible 128-channel fp32 products can handle partial row tiles and use small matrix kernels through 1,024 atoms. For eligible fp32 and mixed calls with more than four and at most six atoms per streaming multiprocessor, four warps share the forward sum over neighbours.
 The first interaction can also specialise partially filled fp32 tiles and mixed products with fixed channel dimensions. The fp64 receiver reuses intermediate values when evaluating spline derivatives. The fp64 path supports specialised grouped products with partial rows and reads paired spline coefficients directly in eligible forward convolutions.

@@ -26,7 +26,7 @@ for prec in (("fp32", "fp64") if crossover else ("fp32", "fp64", "mixed")):
     model = load(program, device="cuda", precision=prec, elements=[6, 14])
     counts = (511, 512, 513, 768, 769, 648)
     if sys.argv[2:] == ["sm80"]:
-        counts = (255, 256, 257, 431, 432, 512, 648, 768, 769, 1296, 1297)
+        counts = (255, 256, 257, 431, 432, 511, 512, 513, 640, 648, 767, 768, 769, 1296, 1297)
     elif crossover:
         counts = (768, 769, 1000, 1023, 1024, 1025)
     elif prec == "fp32":
@@ -109,7 +109,7 @@ def test_fp32_small_linear_crossover(tmp_path):
 
 
 def test_sm80_small_graph_accuracy(tmp_path):
-    """Check automatic A100 receiver splits and mixed linears with changing positions."""
+    """Check A100 fp32 tiles, receiver splits and mixed linears with changing positions."""
     import torch
 
     if torch.cuda.get_device_capability() != (8, 0):
@@ -117,7 +117,10 @@ def test_sm80_small_graph_accuracy(tmp_path):
     env = python_env(
         {"TM_GRAPH": "1", "TM_DETERMINISTIC": "0"},
         remove=("TM_CONV_ATOMIC", "TM_RECV_STAGE", "TM_RECV_RB", "TM_RECV_CPT", "TM_LIN_SMALL",
-                "TM_LIN_SMALL_N", "TM_LIN_SMALL_CTA", "TM_LIN_SMALL_DB", "TM_LIN_TC", "TM_MX_LIN"),
+                "TM_LIN_SMALL_N", "TM_LIN_SMALL_CTA", "TM_LIN_SMALL_DB", "TM_LIN_TC", "TM_MX_LIN",
+                "TM_LIN_SMALL_RM", "TM_LIN_SMALL_KCD", "TM_LIN_SMALL_SK", "TM_LIN_BIG", "TM_LIN_BIG_N",
+                "TM_LIN_BIG_BN", "TM_LIN_BIG_SUM", "TM_LIN_NARROW", "TM_LIN_WT", "TM_LIN_TC_CHAIN",
+                "TM_LIN_TC2", "TM_LIN_TC2_N", "TM_MX_BN", "TM_MX_FIX", "TM_MX_K32"),
     )
     path = tmp_path / "ampere.npz"
     run_python(_RUN, path, "sm80", cwd=ROOT, env=env)

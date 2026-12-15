@@ -53,7 +53,17 @@ multiprocessor, two blocks per receiver can reduce repeated loads of gradient ro
 On a 108-SM A100, this range covers 432–1,296 atoms. Check the average neighbour count
 and [kernel settings](reference/configuration.md) before comparing two systems of the same size.
 
+For small fp32 calls, [matched A100 and B200 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-small-fp32-2026-12-15.md)
+separate the effect of pinned host outputs from matrix tile selection.
+On A100 the changes together reduced the time for a 512-atom silicon cell by 4.2%
+with MP-0 and 3.7% with MPA-0. The neighbouring 511- and 513-atom cells benefited less.
+
 ## Single-call timing on B200
+
+On B200, the [same fp32 study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-small-fp32-2026-12-15.md)
+found a 2.3% reduction for both models at 512 atoms. The 64-by-64 tile reuses each input
+block for twice as many output columns. Compare complete and partial species ranges
+separately. These shared-node timings cover warmed calls with changing positions.
 
 Pairing harmonic sums on BaTiO₃ with 20,480 atoms reduced first-layer basis kernel time by
 11.1–11.3% forward and 2.2–2.4% reverse. Complete warm calls saved 0.35–0.48% on MP-0 and

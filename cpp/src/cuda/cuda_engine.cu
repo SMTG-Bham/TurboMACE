@@ -786,7 +786,7 @@ using ZeroVec = std::conditional_t<sizeof(fp) == 4, float4, double2>;
 constexpr int kZeroW = int(sizeof(ZeroVec) / sizeof(fp));
 __global__ void k_zero_multi(ZeroArgs a) {
   const int ri = blockIdx.y;
-  // A single grid holds the independent energy and gradient blocks on SM100.
+  // A single grid holds the independent energy and gradient blocks when mirroring the flag.
   // Issue the energy blocks first so their reduction can overlap the stores.
   const unsigned nsys = a.se.mirror ? 1u : 0u;
   if (nsys ? blockIdx.x == 0 : (a.flat ? ri == 1 : (ri == a.nr && a.se.S))) {
@@ -1648,7 +1648,7 @@ void CudaEngineT<Impl>::compute_io(int64_t N, int64_t Ne, int64_t S, uintptr_t p
   // instead of compute's extra one (conv_gx_overflow); a flagged call is computed again as compute would, same bits
   static const bool gx_defer = env_on("TM_GX_DEFER");
   if (sync && gx_defer) {
-    const bool packed = host_only && out_host && sizeof(fp) == 4 && E.sm100 && static_io &&
+    const bool packed = host_only && out_host && sizeof(fp) == 4 && E.geometry_error_mapped && static_io &&
                         S == 1 && N > 0 && N <= 768 && need_forces && need_virial && forces >= energy &&
                         virial >= energy && out_bytes >= 24 * N + 80 &&
                         forces - energy <= uintptr_t(out_bytes - 24 * N) && virial - energy <= uintptr_t(out_bytes - 72);
@@ -2325,7 +2325,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   E.geometry_error.ensure(1);
   if (!E.geometry_error_h) {  // allocate before capture
     int mapped = 0;
-    if (E.sm100) CK(cudaDeviceGetAttribute(&mapped, cudaDevAttrCanMapHostMemory, E.device));
+    if (E.sm100 || (sizeof(fp) == 4 && nvrtc_architecture(E.device) == "--gpu-architecture=sm_80"))
+      CK(cudaDeviceGetAttribute(&mapped, cudaDevAttrCanMapHostMemory, E.device));
     CK(cudaHostAlloc((void**)&E.geometry_error_h, sizeof(int), mapped ? cudaHostAllocMapped : 0));
     if (mapped) CK(cudaHostGetDevicePointer((void**)&E.geometry_error_mapped, E.geometry_error_h, 0));
     *E.geometry_error_h = 0;
@@ -2532,7 +2533,9 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       if (za.flat) {
         gx = unsigned(std::min<int64_t>(std::max((sum_n / kZeroW + 255) / 256, za.se.S), int64_t(E.n_sm) * 8));
         gy = za.se.S ? 2u : 1u;
-        if (E.geometry_error_mapped && za.se.S == 1 && N <= 8192 && !E.active_tile_rows && !E.geo_tiled) {
+        // On SM80 fold the flag only when replay writes the packed host results directly.
+        if (E.geometry_error_mapped && (E.sm100 || (packed_output && !*packed_output)) &&
+            za.se.S == 1 && N <= 8192 && !E.active_tile_rows && !E.geo_tiled) {
           // Geometry is final before backward on untiled graphs. The energy block
           // writes its flag to pinned memory before the existing stream sync.
           gy = 1;

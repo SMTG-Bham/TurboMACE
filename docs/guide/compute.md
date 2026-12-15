@@ -76,7 +76,10 @@ Above four and through six atoms per SM, eligible fp32 and mixed forward convolu
 For fp64 on B200, eligible 128-channel convolutions stage 24 edges per warp when the spline rows use the expected two-plane layout and the block fits in 64 KiB of shared memory. Other layouts retain the general lookup.
 Large mixed and fp32 calls can read ordered spline records directly. The engine falls back to a general kernel when the records are unavailable.
 Smaller calls with a single system can return geometry errors with the energy reduction. Invalid positions and shifts still raise on the call that supplied them, including during graph replay.
-On B200, a single system of at most 768 atoms with changing host positions can return energy, forces and virial through mapped host memory. This requires a synchronous fp32 or mixed call with static graph inputs and outputs. Calls that need device results keep the device buffers. The host arrays are ready when the call returns.
+On A100 and B200, a single system of at most 768 atoms with changing host positions can return energy, forces and virial through mapped host memory. This requires a synchronous fp32 or mixed call with static graph inputs and outputs. Calls that need device results keep the device buffers. The host arrays are ready when the call returns.
+Keep the same device graph and update the positions between calls. Changing the topology
+can require another warm-up. If the host buffers cannot be mapped, CUDA copies the results
+from device memory.
 
 The first call on a new CUDA model can include fitting the radial basis for the first layer. The host processes adjacent columns together and checks the fit against held-out rows before using the basis.
 You can reuse a model as the batch size changes. Leave the [convolution overrides](../reference/configuration.md)

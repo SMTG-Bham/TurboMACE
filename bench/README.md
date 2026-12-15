@@ -186,6 +186,12 @@ only on the same node type and build settings; otherwise rerun the base in the s
 
 ## Comparisons with other MACE implementations
 
+For [small fp32 graphs](baselines/cuda-small-fp32-2026-12-15.md), record each species count and
+check 511, 512 and 513 atoms on both A100 and B200. Request energy, forces and virial on the
+host and change the positions on every replay. Include a separate resident-output comparison.
+On A100, compare with `TM_STATIC_IO=0` to check the transfer cost and `TM_LIN_SMALL_CTA=2`
+to check complete tiles. Both controls can change other work, so also compare unmodified builds.
+
 For [A100 single calls](baselines/a100-small-2026-12-15.md), compare 255, 256 and 257 atoms in mixed precision.
 Include 512 atoms and both sides of four and twelve atoms per streaming multiprocessor in fp32 and mixed.
 Keep the topology fixed, change positions within the skin and time the host return of energy, forces and virial.

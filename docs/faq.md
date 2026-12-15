@@ -42,7 +42,12 @@ in total. Each axis has its own limit of 511 nonzero values. The coordinates
 still need to produce exactly matching vectors. Small differences from decimal
 lattice constants can prevent grouping.
 
-On B200, removing a single atom can change which matrix kernels run. At up to 768 atoms, a synchronous replay can also avoid a separate transfer of packed outputs. Eligible small 128-channel fp32 products keep their specialised arithmetic on a partially filled final tile by checking the row bounds. Other products can switch to the general kernel when a species segment ends partway through a tile. The dimensions of every term and the species counts matter. At 769–1,024 atoms, ordinary fp32 products with 128 channels in every block can still use small tiles when floating atomic reductions are enabled.
+On A100 and B200, removing one atom can leave a species range with an incomplete matrix
+tile. An eligible 512-atom fp32 graph can therefore take less time than a 511-atom graph.
+Up to 768 atoms, a synchronous fp32 or mixed replay can also avoid a separate transfer of
+packed energy, forces and virial to the host.
+
+On B200, eligible small 128-channel fp32 products keep their specialised arithmetic on a partially filled final tile by checking the row bounds. Other products can switch to the general kernel when a species segment ends partway through a tile. The dimensions of every term and the species counts matter. At 769–1,024 atoms, ordinary fp32 products with 128 channels in every block can still use small tiles when floating atomic reductions are enabled.
 
 The number of receiver rows determines how much work the GPU can run in parallel.
 On a B200, processing two channels per thread helped large fp32 silicon systems but
