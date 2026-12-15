@@ -39,6 +39,25 @@ full signatures.
 | `check_geometry=True` | Synchronise the CUDA or resident HIP tensor call to check geometry. The default trusts the supplied geometry. |
 | `host_cells` | Supply a matching float64 host copy of tensor cells to avoid a readback for polar or dispersion calculations. |
 
+## External PLUMED biases
+
+Both [classical MD](../guide/md.md#bias-classical-dynamics-with-plumed) and
+[PIMD](../guide/pimd.md#use-a-plumed-centroid-bias) take `bias=PlumedBias(inputs, ...)`.
+The drivers default to no external bias. PLUMED is optional.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `mode` | `"managed"` | Validate the supported subset. Set `"passthrough"` to hand a trusted file to PLUMED. |
+| `backend` | `"python"` | Choose the Python binding, `"native"` for a compiled batch, or `"auto"` to use the extension if installed. |
+| `kernel`, `logs` | `None` | Override kernel discovery and the per-input log paths. |
+| `threads` | `1` | Limit native parallelism across independent contexts. |
+| `overlap` | `False` | Run native calculations on a host worker during CUDA inference. |
+| `charges` | `None` | Specify fixed charges per atom in units of the elementary charge. |
+| `restart_step` | `None` | Confirm the restored external state for a passthrough PIMD checkpoint. |
+
+For the optional native extension set `-DTURBOMACE_PLUMED_ROOT=/path/to/plumed` at CMake configuration time.
+The default build omits the extension. See the [build instructions](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md#optional-plumed-batch-extension).
+
 ## Engine settings
 
 Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) for backend support.
@@ -134,7 +153,9 @@ Set these before launching Python. The timing of reads varies by switch. This li
 
 | Setting | Effect |
 | --- | --- |
-| `PLUMED_KERNEL=path` | Set the PLUMED kernel library path for path-integral biases. |
+| `PLUMED_KERNEL=path` | Kernel library for MD and PIMD. An explicit `kernel=` takes precedence. The default search includes the Python environment's `lib` directory. |
+| `PLUMED_MPI=1`, `PLUMED_OPES=1` | Enable MPI or OPES when running `build_tools/install_plumed.sh`. Both are off by default. |
+| `TM_PLUMED_MPI_KERNEL=path` | Enable the optional two-rank MPI and OPES tests. Set `TM_PLUMED_SERIAL_KERNEL=path` as well to check the serial-kernel error. |
 | `TM_DET_SUM=0` | Use CUDA atomic per-system reductions for MD, relaxation and constraints. This changes repeatability. |
 | `TM_IPI=path`, `TM_PIMD_MODEL=path` | Choose the reference i-PI executable and model for path-integral comparison tests. |
 | `TM_MD_FUSED=0` | Use separate CUDA integrator kernels for captured MD half steps. |

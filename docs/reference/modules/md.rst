@@ -18,6 +18,11 @@ Run dynamics and read results
 
 .. autoclass:: MD
 
+.. py:class:: PlumedBias
+
+   The same :class:`turbomace.pimd.PlumedBias` is available in both drivers. Pass it as ``bias=``
+   to :meth:`MD.run`. See :doc:`../../guide/md` for ensemble and restart support.
+
 .. autoclass:: MDResult
 
 .. autoclass:: MDFrame

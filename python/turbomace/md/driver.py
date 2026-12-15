@@ -642,9 +642,9 @@ class MD(_SimulationConfig):
             raise ValueError("first_step must be a nonnegative integer")
         first_step = int(first_step)
         if bias is not None:
-            from .plumed import check_options
+            from .plumed import _check_options
 
-            check_options(self, bias, first_step, exchange)
+            _check_options(self, bias, first_step, exchange)
         if first_step and exchange is not None:
             raise ValueError("first_step is not supported with exchange (the replicas' ladder would start again)")
         if exchange is not None:
@@ -996,9 +996,9 @@ class _BatchedMDRun:
                 else:
                     items = _admit(self.queue, self.budget, self.max_systems, self.cfg.get("units"))
                     if self.cfg.get("bias") is not None:
-                        from .plumed import Session
+                        from .plumed import _Session
 
-                        self.host_bias = Session.start(self.cfg["bias"], items, self.cfg)
+                        self.host_bias = _Session.start(self.cfg["bias"], items, self.cfg)
                 try:
                     retry = self.run_batch(items)
                     if self.host_bias is not None:

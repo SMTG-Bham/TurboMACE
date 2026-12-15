@@ -1750,8 +1750,8 @@ class _Run:
             files = self.bias.snapshots()
         if self.replicas is not None:
             self.replicas._gather(f"checkpoint {st.step}")
-            meta["replica_state"] = self.replicas.state()
-            self.replicas.agree("external history", meta["replica_state"])
+            meta["replica_state"] = self.replicas._state()
+            self.replicas._agree("external history", meta["replica_state"])
         ckpt.save(self.dir, st.step, arrays, meta, files=files, keep=self.keep)
 
     def _end_of_step(self, n, records):
@@ -1817,7 +1817,7 @@ class _Run:
             self._exchange(n)
         if self.replicas is not None and self.replicas.interval and n % self.replicas.interval == 0:
             self.replicas._gather(f"exchange {n}")
-            self.replicas.exchange(self, n)
+            self.replicas._exchange(self, n)
         self._bias_commit(n)
         self._end_of_step(n, self._record(n))
 
@@ -2026,7 +2026,7 @@ class _Run:
         if hasattr(self.bias, "check_restart"):
             self.bias.check_restart(None if path is None else ckpt.read_meta(path)["step"])
         if self.replicas is not None:
-            self.replicas.validate(self, path)
+            self.replicas._validate(self, path)
         if path is not None:
             self._restore(path)
         else:

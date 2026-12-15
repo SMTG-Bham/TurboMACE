@@ -8,7 +8,7 @@ from ..pimd.plumed import PlumedBias
 __all__ = ["PlumedBias"]
 
 
-def check_options(md, bias, first_step, exchange):
+def _check_options(md, bias, first_step, exchange):
     if type(bias) is not PlumedBias:
         raise TypeError("MD bias must be a PlumedBias")
     if first_step or bias.restart_step is not None:
@@ -19,7 +19,7 @@ def check_options(md, bias, first_step, exchange):
         raise ValueError("MD PLUMED cannot be combined with HMA or Monte Carlo trial evaluations")
 
 
-class Session:
+class _Session:
     """One live batch. Split into single contexts only when retrying interrupted systems."""
 
     def __init__(self, bias, accepted=None):
@@ -63,7 +63,7 @@ class Session:
                 if self.accepted is not None:
                     e, f, v = self.accepted
                     cached = tuple(x.cpu().clone() for x in (e[w:w+1], f[end-it.n:end], v[w:w+1]))
-                waiting[it.index] = Session(child, cached)
+                waiting[it.index] = _Session(child, cached)
             else:
                 batch.close()
             end -= it.n

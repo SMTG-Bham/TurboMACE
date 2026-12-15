@@ -48,21 +48,21 @@ class PlumedReplicas:
                 raise ReplicaError(f"replicas reached different stages: {where} and {records[0][0]}")
         return [row[1] for row in records]
 
-    def agree(self, stage, value):
+    def _agree(self, stage, value):
         values = self._gather(stage, value)
         if any(v != values[0] for v in values):
             raise ReplicaError(f"PLUMED replicas disagree on {stage}")
 
-    def validate(self, run, path):
+    def _validate(self, run, path):
         from . import checkpoint
 
         cfg = run.config
         meta = checkpoint.read_meta(path) if path else {}
         if meta.get("failed"):
             raise ValueError("a coordinated checkpoint cannot omit a failed walker")
-        if path and meta.get("replica_state") != self.state():
+        if path and meta.get("replica_state") != self._state():
             raise ValueError("external PLUMED state does not match the replica checkpoint")
-        self.agree("run and checkpoint", (cfg.beads, cfg.steps, cfg.seed, cfg.timestep, cfg.temperature,
+        self._agree("run and checkpoint", (cfg.beads, cfg.steps, cfg.seed, cfg.timestep, cfg.temperature,
                                           cfg.checkpoint_interval, meta.get("step"), cfg.numbers, cfg.masses,
                                           cfg.cells, cfg.pbc, self.interval, cfg.bias["kernel_version"],
                                           cfg.bias["backend"]))
@@ -73,7 +73,7 @@ class PlumedReplicas:
                                           or cfg.contraction or cfg.path_integral != "trotter" or run.gle is not None):
             raise ValueError("GREX requires one unconstrained bead and no contraction or GLE")
 
-    def state(self):
+    def _state(self):
         """Identity of explicitly declared, PLUMED-owned files. Never truncate these."""
         result = {}
         for p in self._files:
@@ -134,7 +134,7 @@ class PlumedReplicas:
                 if not any(name == "RESTRAINT" for name, *_ in parse_input(text)):
                     raise ValueError("GREX is qualified for fixed restraints only")
                 signature = None
-            self.agree("replica protocol", (self.interval, signature, obj.restart_step,
+            self._agree("replica protocol", (self.interval, signature, obj.restart_step,
                                            bool(options.get("checkpoint_dir")), self._files))
             obj.logs = [Path(str(obj.logs[0]) + f".rank{self.rank}")]
             obj._replicas = self
@@ -148,7 +148,7 @@ class PlumedReplicas:
             self._gather(self.stage, error=f"{type(exc).__name__}: {exc}")
             raise
 
-    def exchange(self, run, step):
+    def _exchange(self, run, step):
         """Hamiltonian exchange at equal temperature. Only the paths change ownership."""
         import torch
 
@@ -169,7 +169,7 @@ class PlumedReplicas:
             raise ValueError("non-finite GREX energy difference")
         rng = np.random.default_rng([run.config.seed, step])
         take = bool(np.log(rng.random()) < -delta / float(state.kt()[0]))
-        self.agree("exchange decision", (step, take))
+        self._agree("exchange decision", (step, take))
         self.decisions.append((step, delta, take))
         if take:
             state.p.copy_(trial[1])
