@@ -64,6 +64,10 @@ On B200, the mixed linear kernel uses the layer dimensions and atom count to est
 
 For mixed precision on B200, large calls can read precomputed spline locations directly. If the graph needs wider indices or the workspace cannot hold the records, the engine can select a different kernel.
 
+The B200 density contraction uses one thread per channel. Its 128-channel
+specialisation can run even on an odd number of atoms because each block
+handles one atom. It works independently of how the neighbour list is split.
+
 On smaller MPA-0 graphs, B200 can split a neighbour list across two warps per receiver. Increasing the atom count or widening the skin can change the schedule. See the [density and repulsion settings](reference/configuration.md).
 
 A repeated unit can contain more than 511 distinct displacement magnitudes

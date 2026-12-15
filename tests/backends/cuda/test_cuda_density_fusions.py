@@ -185,6 +185,27 @@ np.savez(sys.argv[1], **out)
 """
 
 
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_cuda_density_full_block(tmp_path, precision):
+    """Exercise both ends of a graph resize with a full 128-channel density block."""
+    import os
+    import torch
+
+    skip_unless_cuda()
+    if torch.cuda.get_device_capability() != (10, 0) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM100 and the MPA-0 model")
+    marker = "symcon: SM100 density tree with one block per 128-channel row"
+    for flag in ("0", "1"):
+        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "1", "TM_SYMCON_DIV": flag},
+                         remove=("TM_JIT", "TM_SYMCON_DIVF", "TM_SYMLIN"))
+        child = run_python(_MPA_DENSITY, tmp_path / f"{flag}.npz", precision, cwd=ROOT, env=env)
+        assert (marker in child.stderr) == (flag == "1" and precision != "fp64")
+    with np.load(tmp_path / "0.npz") as off, np.load(tmp_path / "1.npz") as on:
+        assert off.files == on.files and len(on.files) == 36
+        for key in off.files:
+            _close(on[key], off[key], key, 1e-11 if precision == "fp64" else 2e-5)
+
+
 def test_cuda_mixed_density_zbl_selection(tmp_path):
     """Compare automatic SM100 fusion with separate ZBL as the engine changes graph sizes."""
     import os

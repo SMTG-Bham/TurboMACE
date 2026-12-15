@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Simplify row indexing in the fused B200 symmetric contraction for
+  128-channel fp32 and mixed density models (#807).
 - Increase parallelism in the mixed forward convolution for eligible 48–96
   atom A100 graphs without changing the compact spline arithmetic (#810).
 - Reuse scaled activations across 128 output columns in eligible mixed linear

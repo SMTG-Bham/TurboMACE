@@ -242,6 +242,7 @@ struct CSymcon : COp {
   // (k_node_div_bwd_v; MACE-MPA-0, both layers); rho's edge_sum then runs its own backward kernel. Untiled calls,
   // C dividing 128 (a node's threads in one block), the input gradient overwritten (this op its first writer).
   COp* nd_op = nullptr;  // the linear
+  bool nd_full_block = false;  // one 128-thread SM100 block per density row
   bool nd_gen = false;   // the backward source has the kernel
   CUfunction jit_bwd_nd = nullptr;
   // TM_SYMCON_DIVF (#746; default on in fp32 engines, 1 all, 0 off): with TM_SYMCON_DIV's conditions, the forward
@@ -267,6 +268,7 @@ struct CSymcon : COp {
     const bool fon = fv < 0 ? sizeof(fp) == 4 : fv != 0;
     if (nd_op && nd_op->div_fold()) nd_op->div_fold()->consumer_fwd_ok = nullptr;
     nd_op = nullptr;
+    nd_full_block = E.sm100 && sizeof(fp) == 4 && host.C == 128;
     nd_gen = false;
     ndf_gen = false;
     if (!on || host.C <= 0 || host.C % 32 != 0 || 128 % host.C != 0) return;
@@ -956,7 +958,11 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
       << "  const int C = " << C << ";\n"
       << "  const long long gid = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n";
     // (ro: GO is the forward's output x, the readout's input; the readout's dE/dx is computed below)
-    if ((nd && !fwd) || ro)  // (every thread reaches the block's barrier: past the last node, the last node's values, nothing written)
+    // With 128 channels, both density launches use exactly N blocks.
+    // Every thread owns a valid channel, including on the last node.
+    if (nd_full_block && nd && !ro)
+      o << "  const bool valid = true; const long long n = blockIdx.x; const int u = threadIdx.x;\n";
+    else if ((nd && !fwd) || ro)  // (every thread reaches the block's barrier: past the last node, the last node's values, nothing written)
       o << "  const bool valid = gid < N * C;\n  const long long n = valid ? gid / C : N - 1;\n  const int u = (int)(gid % C);\n";
     else o << "  if (gid >= N * C) return;\n  const long long n = gid / C;\n  const int u = (int)(gid % C);\n";
     // (divf: y = x * (1 / (a rho + b)), as k_node_div_v and the linears' scaled outputs compute it)
@@ -1485,6 +1491,8 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
       part_bwd = {jit_bwd};
     }
     if (env_flag("TM_DEBUG") && jit_fwd) {
+      if (tree_live && nd_full_block && jit_bwd_nd)
+        fprintf(stderr, "symcon: SM100 density tree with one block per 128-channel row\n");
       int rf = 0, lf = 0, rb = 0, lb = 0;
       cuFuncGetAttribute(&rf, CU_FUNC_ATTRIBUTE_NUM_REGS, jit_fwd);
       cuFuncGetAttribute(&lf, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, jit_fwd);

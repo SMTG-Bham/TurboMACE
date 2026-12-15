@@ -105,6 +105,11 @@ when there are 32–64 edges per atom on average. This applies at 64–768 atoms
 fp32 or mixed and 384–768 in fp64. All three precisions can also use the shared
 traversal at 1,536–4,096 atoms with automatic convolution settings.
 
+The B200 symmetric contraction can apply density normalisation with one block
+per atom when all 128 channels fit exactly. Each thread handles one channel,
+so this mapping works for any atom count in fp32 and mixed precision. It
+requires the fused density tree kernel. Fused readout uses its own mapping.
+
 On B200, the shared density and repulsion pass can use two warps per receiver
 on small MPA-0 graphs. With 32–64 edges per atom on average, the two-warp
 schedule applies from 64 to 2,048 atoms in fp32, 64 to 1,024 in mixed precision
