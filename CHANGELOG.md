@@ -499,6 +499,10 @@
   gradients and skips accumulating one into the positions: 6–8% faster per step on a B200 for MACE-OMAT-0 medium.
   The guide says when to keep plain `loss.backward()` (positions, strain shifts or upstream features that need
   gradients) (#800).
+- The training guide shows `loss.backward(inputs=trainable)` under `DistributedDataParallel` (energies through the
+  wrapper, forces by `torch.autograd.grad`) and warns that calling `net.energy_forces` on the wrapped module skips the
+  gradient averaging silently. New tests check that the restricted backward gives the averaged gradients over two gloo
+  ranks and the same second derivatives under `create_graph=True` (#800).
 - The LAMMPS guide notes that LAMMPS builds neighbour lists on one thread per rank, and that the OPENMP package's
   `package omp N` builds them on N threads with pair turbomace unchanged. On Grace, 41k-atom c-LLZO, MACE-MPA-0
   fp32, 4 ranks x 36 threads, the list builds fell from 7.3 to 0.3 ms per step and the step from 290.2 to 281.3 ms,

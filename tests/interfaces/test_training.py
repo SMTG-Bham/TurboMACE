@@ -433,3 +433,102 @@ def test_backward_restricted_to_the_parameters_gives_the_same_weight_gradients(n
     for k in net.weights:
         if k not in frozen:
             _same_gradient(accumulated[True][k], accumulated[False][k], k)
+
+
+def _penalised(net, trainable, args, restrict):
+    """The loss's weight gradient and the gradient of a penalty on it (a caller that differentiates the weight
+    gradient again: ``backward(create_graph=True)``, then a second derivative)."""
+    net.zero_grad(set_to_none=True)
+    loss = _loss(net, args)
+    if restrict:
+        loss.backward(inputs=trainable, create_graph=True)
+    else:
+        loss.backward(create_graph=True)
+    grads = [p.grad for p in trainable]
+    second = torch.autograd.grad(sum(g.square().sum() for g in grads), trainable)
+    return [g.detach() for g in grads], list(second)
+
+
+@pytest.mark.filterwarnings("ignore:Using backward\\(\\) with create_graph=True:UserWarning")
+def test_backward_restricted_to_the_parameters_keeps_higher_order_gradients():
+    """``loss.backward(inputs=trainable, create_graph=True)`` builds the same differentiable weight gradient as the
+    unrestricted call: a gradient penalty differentiated again gives the same second derivatives (#800)."""
+    program = variant_export("residual")
+    net = TrainableProgram(program, train_e0=True)
+    net.weights[next(iter(net.weights))].requires_grad_(False)
+    trainable = tuple(p for p in net.parameters() if p.requires_grad)
+    _, _, args = _graph(program, sample_structures()[:2])
+    full, restricted = _penalised(net, trainable, args, False), _penalised(net, trainable, args, True)
+    for i, (a, b) in enumerate(zip(restricted[0] + restricted[1], full[0] + full[1])):
+        _same_gradient(a, b, i)
+
+
+def _ddp_losses(module, args, rank, step):
+    """The guide's loss with the energies taken through ``module`` (the DDP wrapper) and the forces by autograd."""
+    pos = args[0].clone().requires_grad_(True)
+    e = module(pos, *args[1:])
+    f = -torch.autograd.grad(e.sum(), pos, create_graph=True)[0]
+    gen = torch.Generator().manual_seed(100 * step + rank)
+    return (e - e.detach() - 0.03 * torch.randn(e.shape, generator=gen, dtype=e.dtype)).square().mean() + \
+        (f - f.detach() - 0.1 * torch.randn(f.shape, generator=gen, dtype=f.dtype)).square().mean()
+
+
+def _ddp_setup(path):
+    program = Program.load(path)
+    net = TrainableProgram(program, train_e0=True)
+    net.weights[next(iter(net.weights))].requires_grad_(False)
+    s = sample_structures()
+    return net, [_graph(program, s[:2])[2], _graph(program, s[2:])[2]]
+
+
+def _ddp_worker(rank, size, port, path, out):
+    import os
+
+    import torch.distributed as dist
+
+    os.environ.update(MASTER_ADDR="127.0.0.1", MASTER_PORT=str(port))
+    dist.init_process_group("gloo", rank=rank, world_size=size)
+    try:
+        net, halves = _ddp_setup(path)
+        ddp = torch.nn.parallel.DistributedDataParallel(net)
+        trainable = tuple(p for p in net.parameters() if p.requires_grad)
+        got = {}
+        for restrict in (False, True):
+            for step in range(2):
+                net.zero_grad(set_to_none=True)
+                loss = _ddp_losses(ddp, halves[rank], rank, step)
+                loss.backward(inputs=trainable) if restrict else loss.backward()
+                got[f"{int(restrict)}_{step}"] = torch.cat([p.grad.flatten() for p in trainable]).numpy()
+        np.savez(f"{out}/rank{rank}.npz", **got)
+    finally:
+        dist.destroy_process_group()
+
+
+def test_backward_restricted_to_the_parameters_under_distributed_data_parallel(tmp_path):
+    """Under ``DistributedDataParallel`` (two gloo ranks, one half of the batch each, energies through the wrapper and
+    forces by ``torch.autograd.grad``), ``loss.backward(inputs=trainable)`` triggers the same gradient all-reduce as
+    ``loss.backward()``: on both ranks and over two steps every weight gradient is the mean of the two halves'
+    single-process gradients (#800)."""
+    import socket
+
+    import torch.multiprocessing as mp
+
+    path = str(tmp_path / "residual.tmace")
+    variant_export("residual").save(path)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    mp.start_processes(_ddp_worker, args=(2, port, path, str(tmp_path)), nprocs=2, start_method="spawn")
+    net, halves = _ddp_setup(path)
+    trainable = tuple(p for p in net.parameters() if p.requires_grad)
+    ranks = [np.load(tmp_path / f"rank{r}.npz") for r in range(2)]
+    for step in range(2):
+        alone = []
+        for rank in range(2):
+            net.zero_grad(set_to_none=True)
+            _ddp_losses(lambda *a: net(*a), halves[rank], rank, step).backward()
+            alone.append(torch.cat([p.grad.flatten() for p in trainable]))
+        mean = (alone[0] + alone[1]) / 2
+        for rank in range(2):
+            for restrict in (0, 1):
+                _same_gradient(torch.from_numpy(ranks[rank][f"{restrict}_{step}"]), mean, (rank, restrict, step))
