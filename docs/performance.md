@@ -155,7 +155,8 @@ compare the two builds separately for the standard and experimental split
 exports. Compare like exports to isolate the effect of the kernel changes.
 
 The [density contraction measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-density-2026-12-15.md)
-use both model loading orders. The change in full-call time was usually below
+cover fp32 and mixed. The [fp64 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-density-fp64-2026-12-15.md)
+use separate processes for each build. The change in full-call time was usually below
 1%, so compare paired runs on the same GPU and check the kernel times separately.
 
 For [MPA-0](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-mpa-2026-12-15.md), check the complete call alongside forward and backward convolution times. Use changing coordinates and report whether the spline budget permitted aligned receiver rows.

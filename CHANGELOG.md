@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Extend one-block-per-atom density contraction to 128-channel fp64 models on B200 (#807).
+
 - Reuse fp32 spline coefficients and pair channel sums for large ordered mixed
   forward convolutions on B200. This can change mixed rounding (#807).
 

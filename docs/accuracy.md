@@ -139,7 +139,7 @@ each edge. The repulsion cutoff, spline evaluation and reduction order
 remain the same. The general lookup resumes if the element set expands.
 
 The 128-channel B200 density tree uses the block index directly as the atom
-index. Threads still sum the density gradient in the same warp and block
+index in fp32, mixed and fp64. Threads still sum the density gradient in the same warp and block
 order. This does not change the reproducibility limits of atomic reductions
 elsewhere in the model.
 

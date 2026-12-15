@@ -138,7 +138,7 @@ The standard export remains the default.
 
 The B200 symmetric contraction can apply density normalisation with one block
 per atom when all 128 channels fit exactly. Each thread handles one channel,
-so this mapping works for any atom count in fp32 and mixed precision. It
+so this mapping works for any atom count in fp32, mixed and fp64. It
 requires the fused density tree kernel. Fused readout uses its own mapping.
 
 On B200, the shared density and repulsion pass can use two warps per receiver

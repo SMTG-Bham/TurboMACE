@@ -268,7 +268,7 @@ struct CSymcon : COp {
     const bool fon = fv < 0 ? sizeof(fp) == 4 : fv != 0;
     if (nd_op && nd_op->div_fold()) nd_op->div_fold()->consumer_fwd_ok = nullptr;
     nd_op = nullptr;
-    nd_full_block = E.sm100 && sizeof(fp) == 4 && host.C == 128;
+    nd_full_block = E.sm100 && host.C == 128;
     nd_gen = false;
     ndf_gen = false;
     if (!on || host.C <= 0 || host.C % 32 != 0 || 128 % host.C != 0) return;

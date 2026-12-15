@@ -1,5 +1,8 @@
 ## MPA-0 convolution
 
+- Separate spline and density costs in future A100 profiles. The [fp64 density
+  results](bench/baselines/b200-density-fp64-2026-12-15.md) cover B200 only.
+
 - Measure the remaining MP-0 to MPA-0 time difference on A100 with identical
   moving frames and a matched Symmetrix run (#807). The [B200 mixed forward
   change](bench/baselines/b200-mixed-forward-2026-12-15.md) only affects SM100.

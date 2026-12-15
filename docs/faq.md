@@ -77,7 +77,7 @@ fp32 and mixed precision or 64 bytes in fp64. This copy counts toward the
 spline budget and uses at most
 1 MiB. The original columns remain available to smaller calls.
 
-The B200 density contraction uses one thread per channel. Its 128-channel
+The B200 density contraction uses one thread per channel in all three precisions. Its 128-channel
 specialisation can run even on an odd number of atoms because each block
 handles one atom. It works independently of how the neighbour list is split.
 
