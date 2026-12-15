@@ -587,6 +587,10 @@
 - Seven MD and PIMD statistical cases whose check is asserted elsewhere move to the slow tier (#741): the rigid-dimer
   gas under the piston, the three Eco integrator variants, the P = 8 exchange ladder, FixCom with Eco springs and the
   `td` direct fractionation. Each mark names the test that covers it.
+- A passthrough PLUMED input that only prints `ENERGY` every third step is checked to read the model's energy on those
+  steps alone, to leave the trajectory bit for bit unchanged and to add no model evaluations (#854).
+- Gridded well-tempered METAD under the passthrough PLUMED policy, with two walkers and a resume, is checked against
+  `plumed driver` replaying each walker's COLVAR: the same hills and the same bias at every step (#850).
 
 ## 0.1.1 (2026-12-12)
 
