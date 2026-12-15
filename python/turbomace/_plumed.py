@@ -201,3 +201,78 @@ class PythonBatch:
         for ctx in self.contexts:
             ctx.close()
         self.contexts.clear()
+
+
+class CudaTransfer:
+    """One in-flight geometry, with a host worker and device-local copy stream.
+
+    A model retry can reuse evaluation of the same geometry. PLUMED update
+    stays with the integrator on the caller thread after acceptance.
+    """
+
+    def __init__(self, positions, n, periodic):
+        from concurrent.futures import ThreadPoolExecutor
+
+        import torch
+
+        self.device = positions.device
+        self.stream = torch.cuda.Stream(device=self.device)
+        self.ready = torch.cuda.Event()
+        self.consumed = torch.cuda.Event()
+        self.pos = torch.empty(positions.shape, dtype=torch.float64, pin_memory=True)
+        self.cells = torch.empty((n if periodic else 0, 3, 3), dtype=torch.float64, pin_memory=True)
+        self.host = torch.empty(10*n + self.pos.numel(), dtype=torch.float64, pin_memory=True)
+        self.output = tuple(x.numpy() for x in self.views(self.host))
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="plumed")
+        self.future = None
+        self.sent = False
+        self.have_cell = False
+
+    def views(self, flat):
+        n = (flat.numel() - self.pos.numel()) // 10
+        return flat[:n], flat[n:n+self.pos.numel()].view_as(self.pos), flat[-9*n:].view(n, 3, 3)
+
+    def start(self, batch, step, positions, cells, checkpoint, moving):
+        import torch
+
+        if self.future is not None:
+            raise RuntimeError("a PLUMED geometry is already pending")
+        self.step = step
+        self.stream.wait_stream(torch.cuda.current_stream(self.device))
+        with torch.cuda.stream(self.stream):
+            self.pos.copy_(positions.detach(), non_blocking=True)
+            positions.record_stream(self.stream)
+            if self.cells.numel() and (moving or not self.have_cell):
+                self.cells.copy_(cells.detach(), non_blocking=True)
+                cells.record_stream(self.stream)
+                self.have_cell = True
+            self.ready.record(self.stream)
+        self.future = self.pool.submit(self._calculate, batch, step, checkpoint)
+
+    def _calculate(self, batch, step, checkpoint):
+        self.ready.synchronize()
+        if self.sent:
+            self.consumed.synchronize()  # host result buffer is no longer in use by the previous H2D
+        return batch.calculate(step, self.pos.numpy(), self.cells.numpy(), checkpoint, *self.output)
+
+    def wait(self, step):
+        if step != self.step or self.future is None:
+            raise RuntimeError("PLUMED transfer belongs to a different step")
+        work, self.future = self.future, None
+        return work.result()
+
+    def send(self):
+        import torch
+
+        device_data = self.host.to(device=self.device, non_blocking=True)
+        self.consumed.record(torch.cuda.current_stream(self.device))
+        self.sent = True
+        return self.views(device_data)
+
+    def close(self):
+        self.pool.shutdown(wait=True)
+        self.stream.synchronize()
+        if self.sent:
+            self.consumed.synchronize()
+        if self.future is not None:
+            self.wait(self.step)

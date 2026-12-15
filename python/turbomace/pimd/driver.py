@@ -1923,6 +1923,9 @@ class _Run:
         st = self.state
         p = self.plan
         bound_t = self.forces.skin_bound(st)
+        overlap = getattr(self.bias, "overlap", False)
+        if overlap:
+            self.bias.begin(n, st.centroid(), st.cells, self._checkpoint_due(n), self.baro is not None)
         rebuild = self.skin == 0.0
         if not rebuild and not (p["g"] > 0.0 and p["b"] + 2.0 * p["g"] < self.skin):
             rebuild = not float(bound_t) < self.skin
@@ -1930,14 +1933,15 @@ class _Run:
         while True:
             self._evaluate(rebuild)
             x = self._model_probe()
-            host = torch.cat([st.centroid().reshape(-1), torch.stack([x, bound_t])]).cpu().numpy()
+            checks = torch.stack([x, bound_t])
+            host = (checks if overlap else torch.cat([st.centroid().reshape(-1), checks])).cpu().numpy()
             self.syncs += 1
             if rebuild or host[-1] < self.skin:
                 break
             rebuild = True  # stale prediction, one corrective evaluation at the same positions
         if not rebuild and host[-1] > 0.0:
             self._after_sync(n, float(host[-1]))
-        self._bias_eval(n, self._checkpoint_due(n), centroids=host[:-2].reshape(st.A, 3))
+        self._bias_eval(n, self._checkpoint_due(n), centroids=None if overlap else host[:-2].reshape(st.A, 3))
         st.step = n
         bad = set(self.bias.bad if hasattr(self.bias, "bad") else [])
         if not np.isfinite(host[-2]):

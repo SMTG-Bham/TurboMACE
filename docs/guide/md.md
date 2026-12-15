@@ -149,3 +149,12 @@ so multi-bead `ENERGY` requests raise an error.
 Supply fixed charges in elementary-charge units using `PlumedBias(path, mode="passthrough", charges=q)`.
 Use one array in atom order per structure. A total system charge does not define this array. The adapter
 cannot differentiate model-predicted charges with respect to positions.
+
+### Overlap with CUDA
+
+Set `backend="native", overlap=True` on the bias to copy positions or centroids to pinned host memory
+and run a PLUMED worker during CUDA model inference. This also works in PIMD. Actions requesting
+the potential wait for the model. Each result returns before its own force application. Use this
+only for actions that can be evaluated before step acceptance with side effects confined to update.
+Leave overlap off for unqualified modules and benchmark the full step before enabling it for production.
+For a short restraint the cost of dispatching a worker may exceed the work it hides.

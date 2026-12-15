@@ -208,12 +208,16 @@ class PlumedBias(CentroidBias):
     charges : array or sequence of arrays, optional
         Fixed charges in elementary-charge units, one vector in atom order per walker.
         A single structure can pass a flat vector.
+    overlap : bool, optional
+        With CUDA and the native backend, let a host worker evaluate the current
+        geometry during inference. Only use with actions safe to evaluate before
+        accepting the step. The caller still commits updates synchronously.
     """
 
     accepts_model_strain = True
 
     def __init__(self, inputs, logs=None, kernel=None, *, mode="managed", restart_step=None,
-                 backend="python", threads=1, charges=None):
+                 backend="python", threads=1, charges=None, overlap=False):
         if mode not in ("managed", "passthrough"):
             raise ValueError("mode must be managed or passthrough")
         if restart_step is not None and (mode != "passthrough" or int(restart_step) != restart_step or restart_step < 0):
@@ -224,6 +228,8 @@ class PlumedBias(CentroidBias):
         if int(threads) != threads or threads < 1:
             raise ValueError("threads must be a positive integer")
         self.backend, self.threads = backend, int(threads)
+        self.overlap = bool(overlap)
+        self._transfer = None
         self.stop_requested = False
         if isinstance(inputs, (str, os.PathLike)):
             inputs = [inputs]
@@ -251,7 +257,8 @@ class PlumedBias(CentroidBias):
         """Independent contexts for the selected walkers, in the requested order."""
         return PlumedBias([self.inputs[i] for i in indices], [self.logs[i] for i in indices], self.kernel_path,
                           mode=self.mode, restart_step=self.restart_step, backend=self.backend, threads=self.threads,
-                          charges=None if self.charges is None else [self.charges[i] for i in indices])
+                          charges=None if self.charges is None else [self.charges[i] for i in indices],
+                          overlap=self.overlap)
 
     def check_restart(self, step):
         if self.mode == "passthrough" and step != self.restart_step:
@@ -318,6 +325,8 @@ class PlumedBias(CentroidBias):
                 return Batch(self.kernel_path, self.threads)
         if self.threads != 1:
             raise ValueError("threads > 1 needs the native PLUMED backend")
+        if self.overlap:
+            raise ValueError("CUDA overlap needs the native PLUMED backend")
         return PythonBatch(self.kernel_path)
 
     def _probe_version(self):
@@ -359,6 +368,8 @@ class PlumedBias(CentroidBias):
         return original_walkers(len(self.inputs), state, alive, "inputs")[1]
 
     def setup(self, state, timestep_fs, restart=False, alive=None):
+        if self.overlap and state.device.type != "cuda":
+            raise ValueError("overlap=True requires CUDA")
         walkers = self._walkers(state, alive)
         _, info = self._validate(state.temperature.cpu().numpy(), walkers)
         self._open(walkers, state.walker_ids, state.offsets, state.masses.cpu().numpy(), state.pbc,
@@ -393,28 +404,51 @@ class PlumedBias(CentroidBias):
 
     def evaluate_with_model(self, step, state, energy, forces, checkpoint=False, centroids=None, strain=None):
         model = None if energy.shape[0] != 1 else (energy[0], forces[0], None if strain is None else strain[0])
-        return self._evaluate(step, state.centroid() if centroids is None else centroids,
+        if centroids is None and (self._transfer is None or self._transfer.future is None):
+            centroids = state.centroid()
+        return self._evaluate(step, centroids,
                               state.cells, state.offsets, state.device, checkpoint, model)
+
+    def begin(self, step, positions, cells, checkpoint=False, moving=False):
+        from .._plumed import CudaTransfer
+
+        if self.pending is not None or positions.device.type != "cuda":
+            raise RuntimeError("overlap requires CUDA positions and a committed previous PLUMED step")
+        if self._transfer is None:
+            self._transfer = CudaTransfer(positions, len(self.files), self._periodic)
+        self._transfer.start(self._batch, int(step), positions, cells, bool(checkpoint), moving)
+
+    def drain(self):
+        if self._transfer is not None:
+            transfer, self._transfer = self._transfer, None
+            transfer.close()
 
     def _evaluate(self, step, positions, cells, offsets, device, checkpoint=False, model=None):
         import torch
 
         if self.pending is not None:
             raise RuntimeError(f"PLUMED step {self.pending} was evaluated but not committed")
-        if isinstance(positions, torch.Tensor):
-            positions = positions.detach().cpu().numpy()
-        box = cells.detach().cpu().numpy() if self._periodic else np.empty((0, 3, 3))
-        pos = np.ascontiguousarray(positions, dtype=np.float64)
-        box = np.ascontiguousarray(box, dtype=np.float64)
-        n = len(self.files)
-        energy, forces, strain = np.empty(n), np.empty_like(pos), np.empty((n, 3, 3))
-        deferred = self._batch.calculate(int(step), pos, box, bool(checkpoint), energy, forces, strain)
+        staged = self._transfer is not None and self._transfer.future is not None
+        if staged:
+            deferred = self._transfer.wait(step)
+            energy, forces, strain = self._transfer.output
+        else:
+            if isinstance(positions, torch.Tensor):
+                positions = positions.detach().cpu().numpy()
+            box = cells.detach().cpu().numpy() if self._periodic else np.empty((0, 3, 3))
+            pos = np.ascontiguousarray(positions, dtype=np.float64)
+            box = np.ascontiguousarray(box, dtype=np.float64)
+            n = len(self.files)
+            energy, forces, strain = np.empty(n), np.empty_like(pos), np.empty((n, 3, 3))
+            deferred = self._batch.calculate(int(step), pos, box, bool(checkpoint), energy, forces, strain)
         if deferred:
             self._complete(model, energy, forces, strain)
         self.pending = int(step)
         ok = np.isfinite(energy) & np.isfinite(strain).all(axis=(1, 2))
         ok &= np.logical_and.reduceat(np.isfinite(forces).all(axis=1), offsets[:-1])
         self.bad = np.flatnonzero(~ok).tolist()
+        if staged:
+            return self._transfer.send()
         return tuple(torch.as_tensor(x, device=device) for x in (energy, forces, strain))
 
     def _complete(self, model, energy, forces, strain):
@@ -485,14 +519,18 @@ class PlumedBias(CentroidBias):
             _add_continuation(f, step, size, now)
 
     def drop(self, walkers):
+        self.drain()
         drop = set(int(w) for w in walkers)
         self._batch.drop(sorted(drop))
         self.files = [d for w, d in enumerate(self.files) if w not in drop]
 
     def close(self):
-        if self._batch is not None:
-            self._batch.close()
-            self._batch = None
+        try:
+            self.drain()
+        finally:
+            if self._batch is not None:
+                self._batch.close()
+                self._batch = None
 
 
 def _add_continuation(path, step, start, end):

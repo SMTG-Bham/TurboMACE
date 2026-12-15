@@ -42,6 +42,11 @@ class Session:
         """A re-admitted structure first reuses the accepted force, even after a hill deposition."""
         if all(results[it.index] is not None for it in items):
             return
+        if self.bias._transfer is not None:
+            interrupted = self.bias._transfer.future is not None
+            self.bias.drain()
+            if interrupted and self.bias.mode == "passthrough":
+                raise RuntimeError("cannot replay an interrupted passthrough PLUMED action on a new batch")
         if self.bias.pending is not None:
             raise RuntimeError("cannot roll back a PLUMED action after an interrupted force application")
         end = sum(it.n for it in items)

@@ -831,6 +831,8 @@ class MD(_SimulationConfig):
         n_call = max([call_atoms((it.n for it in items), _atom_budget(max_atoms, None, "cpu", tm), max_systems),
                       *(it.n for it in items)])  # (a structure beyond the budget is one call of its own)
         dev, real = state_device(tm, _mps_unsupported(tm, ensemble, bound, self.hma, rex), n_call, MPS_STATE_ATOMS)
+        if bias is not None and bias.overlap and dev.type != "cuda":
+            raise ValueError("overlap=True requires CUDA")
         if bias is not None and real != torch.float64:
             raise ValueError("MD PLUMED needs double-precision integration state")
         kind = "cuda" if dev.type == "cuda" else "cpu"  # (Metal state on mps runs the CPU kind's control flow)
@@ -1404,6 +1406,8 @@ class _BatchedMDRun:
         step; float32 state (Metal) also takes the per-atom energies then, which the log row sums in float64."""
         virial = virial or ((self.virial_always or self.host_bias is not None) and b.any_periodic)
         node = log and b.pos_lo is not None
+        if not initial and self.host_bias is not None and self.host_bias.bias.overlap:
+            self.host_bias.bias.begin(b.step + 1, b.pos, b.cell, moving=self.varies_cell)
         try:
             res = self.evaluator.evaluate(
                 b,

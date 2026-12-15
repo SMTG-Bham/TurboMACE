@@ -433,3 +433,52 @@ def test_cuda_dropped_walker_recaptures_the_step_graphs(synthetic, monkeypatch):
         for a, b in zip(alone, (runs[0], runs[2])):
             # another batch composition before the drop: GEMM rounding only (fp64)
             np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize("kind", ["md", "pimd", "energy", "npt"])
+def test_overlapped_plumed(synthetic, tmp_path, kind):
+    """One H2D result for the same step, including after neighbour rebuilds and energy waits."""
+    from turbomace import load
+    from turbomace.md import MD, NVE, NPT, CRescale, Langevin
+    from turbomace.pimd import PlumedBias, read_colvar
+    from turbomace.pimd.plumed import plumed_kernel
+
+    pytest.importorskip("turbomace._plumed_native")
+    if not plumed_kernel():
+        pytest.skip("needs PLUMED_KERNEL")
+    model = load(synthetic, device="cuda")
+    walkers = _walkers()[:1] if kind == "npt" else _walkers()
+
+    def run(overlap):
+        root = tmp_path / str(overlap)
+        root.mkdir()
+        paths = []
+        for w in range(len(walkers)):
+            dat = root / f"{w}.dat"
+            extra = "e: ENERGY\nb: RESTRAINT ARG=e AT=0 KAPPA=0.00001\n" if kind == "energy" else ""
+            dat.write_text(f"""UNITS LENGTH=A ENERGY=eV TIME=fs
+d: DISTANCE ATOMS=1,2 NOPBC
+r: RESTRAINT ARG=d AT=1.5 KAPPA=1
+{extra}m: METAD ARG=d SIGMA=.1 HEIGHT=.005 PACE=3 BIASFACTOR=8 FILE={root}/h{w}
+PRINT ARG=d,r.bias,m.bias FILE={root}/c{w}
+""")
+            paths.append(dat)
+        bias = PlumedBias(paths, backend="native", overlap=overlap,
+                          mode="passthrough" if kind == "energy" else "managed")
+        if kind in ("pimd", "energy"):
+            results = pimd(walkers, model, beads=1 if kind == "energy" else 4, steps=18, bias=bias,
+                           skin=.01, timestep=.2, log_interval=1)
+        else:
+            ensemble = NPT(Langevin(), CRescale()) if kind == "npt" else NVE()
+            results = MD(model, ensemble=ensemble, timestep=.2, skin=.01, log_interval=1).run(
+                walkers, steps=18, bias=bias)
+        return results, [read_colvar(root / f"{key}{w}") for w in range(len(walkers)) for key in ("c", "h")]
+
+    reference, files = run(False)
+    actual, output = run(True)
+    for a, b in zip(reference, actual):
+        assert not a.failed and not b.failed
+        np.testing.assert_array_equal(a.log["bias"], b.log["bias"])
+        np.testing.assert_array_equal(a.atoms.positions, b.atoms.positions)
+    for a, b in zip(files, output):
+        np.testing.assert_array_equal(a, b)
