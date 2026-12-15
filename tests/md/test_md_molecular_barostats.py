@@ -85,6 +85,13 @@ def _gas_volumes(name, structures, constraints, molecular, steps=3000, dt=4.0):
     return np.stack([r.log["volume"][len(r.log) // 5:] for r in res]), res
 
 
+# The isotropic barostats start at the mean volume, 6 kT/P (about 1550 A^3: the centres' Gamma law), and run 1000
+# steps (#741; 3000 from 1000 A^3 before): over MD seeds 1-6 the difference uses at most 31% of the gate (crescale 7%,
+# mtk_iso 31%), against 15% at 3000 steps. Six free centres counted as twelve atoms would give about 10 kT/P.
+SHORT = {"crescale", "mtk_iso"}
+MEAN_BOX = (6 * units.kB * TEMP / (P_GPA * units.GPa)) ** (1 / 3)
+
+
 # slow: berendsen's molecular branch is CRescale's _move without the velocity scaling
 @pytest.mark.parametrize("name", ["crescale", pytest.param("berendsen", marks=pytest.mark.slow), "mtk_iso",
                                   "mtk_masked", "piston"])
@@ -93,8 +100,9 @@ def test_ideal_gas_of_rigid_dimers_has_the_volume_statistics_of_free_centres(nam
     (both have 15 degrees of freedom), so the mean volume agrees within the statistical error; the bonds keep their
     length. The errors come from the per-system means (independent systems)."""
     systems = 32
-    mol, res = _gas_volumes(name, [_dimers(6, seed=s) for s in range(systems)], _bonds(6), True)
-    free, _ = _gas_volumes(name, [_atoms(6, seed=100 + s) for s in range(systems)], None, False)
+    box, steps = (MEAN_BOX, 1000) if name in SHORT else (10.0, 3000)
+    mol, res = _gas_volumes(name, [_dimers(6, length=box, seed=s) for s in range(systems)], _bonds(6), True, steps)
+    free, _ = _gas_volumes(name, [_atoms(6, length=box, seed=100 + s) for s in range(systems)], None, False, steps)
     vm, vf = mol.mean(1), free.mean(1)
     err = np.hypot(vm.std(ddof=1), vf.std(ddof=1)) / np.sqrt(systems)
     assert abs(mol.mean() - free.mean()) < 4 * err + 0.02 * free.mean(), (mol.mean(), free.mean(), err)
