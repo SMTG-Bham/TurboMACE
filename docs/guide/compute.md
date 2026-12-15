@@ -105,6 +105,12 @@ when there are 32–64 edges per atom on average. This applies at 64–768 atoms
 fp32 or mixed and 384–768 in fp64. All three precisions can also use the shared
 traversal at 1,536–4,096 atoms with automatic convolution settings.
 
+On B200, set `TM_GRID_STEPS=2` before preparing an fp64 MPA-0 medium
+model to try a smaller spline table for a single element pair. Check the
+warm timing on your material. Diamond carbon took slightly longer.
+A larger set of elements can require different grids. For comparisons over
+several materials, specify the same `elements` when loading each model.
+
 On B200, the fused MPA-0 density and repulsion kernel can read both
 density columns together in fp32 and mixed precision. This applies to views
 of at least 4,096 atoms. The engine prepares a copy when the padded

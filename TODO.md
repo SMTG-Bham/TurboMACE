@@ -1,3 +1,9 @@
+## Single-pair spline grids
+
+- Check the [B200 fp64 search](bench/baselines/b200-grid-2026-12-15.md)
+  on A100 before extending it to SM80. For fp32 and mixed, include the
+  stored-coefficient error and small-graph timing in any extension (#807).
+
 ## Small CUDA graphs
 
 - Check the 48–96 atom A100 forward schedule on more irregular small graphs.

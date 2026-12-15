@@ -1,0 +1,82 @@
+"""B200 single-pair grid selection for the exported MPA-0 medium model (#807)."""
+
+import os
+import re
+
+import numpy as np
+import pytest
+
+from support.devices import skip_unless_cuda
+from turbomace import TurboMACEWarning, load
+from turbomace.neighbors import build_graph
+
+pytestmark = pytest.mark.cuda
+
+
+def test_mpa_single_pair_grid(monkeypatch, capfd):
+    import torch
+    from ase.build import bulk
+
+    skip_unless_cuda()
+    path = os.getenv("TM_REPEATED_MPA0")
+    if not path or torch.cuda.get_device_capability() != (10, 0):
+        pytest.skip("requires an SM100 GPU and TM_REPEATED_MPA0")
+    monkeypatch.setenv("TM_DEBUG", "1")
+    monkeypatch.setenv("TM_TABLE_DEVICE", "1")
+    monkeypatch.setenv("TM_DETERMINISTIC", "1")
+    monkeypatch.setenv("TM_SPLINE_PLANES", "1")
+    monkeypatch.delenv("TM_PAIR_GRID", raising=False)
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 2
+    atoms.rattle(0.02, seed=0)
+    ref = load(path, device="cpu", radial="exact", precision="fp64")
+    graph, *_ = build_graph([atoms], ref.r_max + 0.012, ref.species_of)
+    oracle = ref.compute_graph(graph, forces=True, virial=True)
+    marker = "single-pair fp64 grid search on SM100"
+
+    def run(mode, *, budget=None, precision="fp64", elements=None):
+        if mode is None:
+            monkeypatch.delenv("TM_GRID_STEPS", raising=False)
+        else:
+            monkeypatch.setenv("TM_GRID_STEPS", mode)
+        capfd.readouterr()
+        model = load(path, device="cuda", precision=precision, elements=elements, spline_mem_budget=budget)
+        result = model.compute_graph(graph, forces=True, virial=True)
+        log = capfd.readouterr().err
+        assert (marker in log) == (mode == "2" and precision == "fp64" and elements is None)
+        if precision == "fp64":
+            assert np.max(abs(result["energy"] - oracle["energy"])) / len(atoms) < 1e-6
+            assert np.max(abs(result["forces"] - oracle["forces"])) < 1e-5
+            assert np.max(abs(result["dE_dstrain"] - oracle["dE_dstrain"])) / atoms.get_volume() < 1e-6
+        return result, log
+
+    def count(log):
+        match = re.search(r"1 pair tables x (\d+) intervals x 1794 cols", log)
+        assert match, log
+        return int(match[1])
+
+    baseline, old_log = run(None)
+    for mode in ("0", "1"):
+        control, control_log = run(mode)
+        assert count(control_log) == count(old_log)
+        for key in ("energy", "forces", "dE_dstrain"):
+            np.testing.assert_array_equal(baseline[key], control[key])
+    candidate, log = run("2")
+    intervals = count(log)
+    assert intervals < count(old_log)
+    # Only the logical double coefficients fit. The accepted grid is unchanged.
+    budget = intervals * 1794 * 4 * 8
+    tight, tight_log = run("2", budget=budget)
+    assert count(tight_log) == intervals
+    for key in ("energy", "forces", "dE_dstrain"):
+        np.testing.assert_array_equal(candidate[key], tight[key])
+    # The smaller grid fits at exactly this limit. One byte below it both
+    # policies must select the same exact radial MLP.
+    fallback = []
+    for mode in (None, "2"):
+        with pytest.warns(TurboMACEWarning, match="spline memory budget.*exact radial MLP"):
+            fallback.append(run(mode, budget=budget - 1)[0])
+    for key in ("energy", "forces", "dE_dstrain"):
+        np.testing.assert_array_equal(fallback[0][key], fallback[1][key])
+    run("2", elements=[8, 14])
+    run("2", precision="fp32")
+    run("2", precision="mixed")

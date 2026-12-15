@@ -16,7 +16,8 @@
 // Not bit-identical to the host build: the MLP's sums run in another order (cuBLAS against OpenBLAS) and the device's
 // exp/sin/tanh/pow round differently from glibc's, so the table values differ at rounding level, and a segment whose
 // sampled error lies within that rounding of spline_tol can choose another interval count. The host build stays the
-// default; tests/backends/cuda/test_cuda_table_device.py pins how close the two are.
+// fallback. TM_GRID_STEPS=2 also tests an intermediate single-pair grid on SM100 for fp64 MPA-0 (#807).
+// tests/backends/cuda/test_cuda_table_device.py compares the two builds.
 
 struct TbBasis {
   int basis, n_basis, cut_p, transform, apply_cutoff;
@@ -550,6 +551,8 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
   const bool per_pair = RadialOp::pair_grid_enabled() && P > 1;
   h.per_pair = per_pair;
   const bool fine_steps = per_pair && env_on("TM_GRID_STEPS");
+  const bool predict = E.sm100 && !store_float && P == 1 && no == 1794 &&
+                       h.transform == TRANSFORM_AGNESI && env_int("TM_GRID_STEPS", 1) == 2;
   const int64_t NG = per_pair ? P : 1;
   h.seg_len = h.cut_rmax / RadialOp::kSeg;
   h.inv_seg_len = 1 / h.seg_len;
@@ -700,7 +703,21 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
           capped[size_t(gs)] = err > tol;
           gerr[size_t(gs)] = err;
         } else {
-          cur[size_t(gs)] *= 2;
+          // The derivative error of a smooth cubic Hermite interpolant scales
+          // as h^3. Try an intermediate count with 2% headroom, then measure
+          // it exactly as for a doubling. On a miss resume at the next power
+          // of two. Never accept the prediction without the sampled test.
+          int32_t& n = cur[size_t(gs)];
+          if (predict && (n & (n - 1))) {
+            int32_t next_power = n_start;
+            while (next_power < n) next_power *= 2;
+            n = next_power;
+          } else if (predict && tol > 0 && err < 7.5 * tol) {
+            const auto trial = int32_t(std::ceil(n * 1.02 * std::cbrt(err / tol)));
+            n = std::clamp(trial, n + 1, 2 * n);
+          } else {
+            n *= 2;
+          }
           next.push_back(gs);
         }
       }
@@ -782,6 +799,9 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
     }
     h.seg_start[RadialOp::kSeg] = h.n_int;
   }
+  if (predict && env_flag("TM_DEBUG"))
+    fprintf(stderr, "spline (device): single-pair fp64 grid search on SM100, %lld intervals\n",
+            (long long)h.n_int);
   const int64_t rows_all = per_pair ? h.n_int : P * h.n_int;
   const int64_t bytes = rows_all * 4 * no * int64_t(store_float ? sizeof(float) : sizeof(double));
   if (bytes > opt.spline_mem_budget) {  // the exact MLP instead (the host build's notice)

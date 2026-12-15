@@ -19,6 +19,13 @@ species with `elements=` and set `TM_DETERMINISTIC=1`. A new species can
 change the spline grid for earlier species in MPA-0. Selecting only active
 first-layer basis columns does not change how those grids are prepared.
 
+On SM100, `TM_GRID_STEPS=2` lets the fp64 device builder test an intermediate interval count
+for a single 1,794-column Agnesi table. A prediction based on cubic
+interpolation error only proposes the count. Acceptance still requires
+the sampled value and radial derivative checks at the requested tolerance.
+The stored coefficients are checked as usual. Interpolation on a different
+grid can change energy, force and stress results even in deterministic mode.
+
 ## Shorter ASE neighbour lists
 
 The CUDA calculator's optional 0.1 Å inner skin limits each Cartesian

@@ -239,6 +239,12 @@ to check complete tiles. Both controls can change other work, so also compare un
 
 For [A100 single calls](baselines/a100-small-2026-12-15.md), compare 255, 256 and 257 atoms in mixed precision.
 
+For [the B200 single-pair grid](baselines/b200-grid-2026-12-15.md),
+set `TM_REPEATED_MPA0` to the original MPA-0 medium export and run
+`tests/backends/cuda/test_cuda_single_pair_grid.py`. Compare the default
+fp64 grid with `TM_GRID_STEPS=2` on single-element cells. Include
+both load orders and measure model preparation separately.
+
 For [MPA-0 radial grids](baselines/b200-spline-shells-2026-12-15.md),
 run `python -m bench.spline_shells mp0_medium.tmace mpa0.tmace` to measure
 row counts by neighbour shell on CPU. For a separate large-system experiment

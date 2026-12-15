@@ -122,6 +122,10 @@ Adding a new element can change the radial spline grid. For reproducible
 comparisons, [prepare the full set of elements](accuracy.md#changing-composition-on-cuda)
 before the first call. CUDA still uses only active elements for the first-layer basis.
 
+If you set `TM_GRID_STEPS=2`, the B200 device builder can use a smaller
+grid than the host builder for single-element fp64 MPA-0 medium. Unset
+it on both runs for a direct comparison. Rounding differences can remain.
+
 ## My calculation runs out of GPU memory
 
 For a batch using CUDA’s device neighbour list or HIP host inputs, lower `max_atoms` to limit atoms per engine call. A single structure must still fit by itself. For a large structure, check [tiling and domain decomposition](guide/large-systems.md). Use the [capability matrix](reference/capabilities.md) to check device support.
