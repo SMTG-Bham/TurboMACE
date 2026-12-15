@@ -2,7 +2,9 @@
 
 Most switches are read once per process, so each distinct environment is one child process, which runs both
 precisions and every model that asks for that environment (exported once here, not in the child); children are
-cached for the module, so tests and rows that ask for the same environment share one. The simple switches are rows
+cached for the module, so tests and rows that ask for the same environment share one. The linear kernels' switches
+(``PER_LOAD``) are read when a linear is prepared, so one child runs every setting of them whose other switches are
+the same, loading the models again under each. The simple switches are rows
 of one table (below); the linear kernels (TM_LIN_*), the conv kernels' launch bounds and split (TM_CONV_FWD_BOUNDS,
 TM_CONV_SPLIT) and the wide-receiver fallbacks are named tests further down, each section with its notes.
 
@@ -51,7 +53,7 @@ TOL = {"fp64": 1e-11, "fp32": 1e-4}  # to rounding: relative to max(1, |x|)
 TORCH_FIRST = "import torch  # noqa: F401 (first: its cuBLAS)\n"
 
 CHILD = TORCH_FIRST + r"""
-import dataclasses, json, pickle, sys, warnings
+import dataclasses, json, os, pickle, sys, warnings
 import numpy as np
 warnings.simplefilter("ignore")
 from turbomace import load, next_graph_version
@@ -60,24 +62,28 @@ spec = json.loads(sys.argv[1])
 with open(spec["structures"], "rb") as f:
     sets = pickle.load(f)
 out = {}
-for precision in spec["precisions"]:
-    for name, path, set_name, energy_only, tile_rows in spec["jobs"]:
-        tm = load(path, device="cuda", precision=precision)
-        if tile_rows is not None:
-            tm.engine.tile_rows = tile_rows
-        rows = []
-        for ats in sets[set_name]:
-            g, cells, pbcs = build_graph(ats, tm.r_max, tm.species_of)
-            g = dataclasses.replace(g, version=next_graph_version())
-            for _ in range(3):  # direct call, then (TM_GRAPH=1) capture and replay
-                r = tm.compute_graph(g, cells=cells, pbc=pbcs)
-                rows.append(np.concatenate([np.ravel(r[k]) for k in sorted(r)]))
-            out["%s|%s|%s|%s|keys" % (precision, name, set_name, tile_rows)] = np.array(sorted(r))
-            if energy_only:
-                r = tm.compute_graph(g, cells=cells, pbc=pbcs, forces=False, virial=False)
-                rows.append(np.ravel(r["energy"]))
-        for i, row in enumerate(rows):
-            out["%s|%s|%s|%s|%d" % (precision, name, set_name, tile_rows, i)] = row
+for li, (setting, precisions, jobs) in enumerate(spec["loads"]):
+    for k in spec["per_load"]:  # (read when a linear is prepared: set before its models load)
+        os.environ.pop(k, None)
+    os.environ.update(setting)
+    for precision in precisions:
+        for name, path, set_name, energy_only, tile_rows in jobs:
+            tm = load(path, device="cuda", precision=precision)
+            if tile_rows is not None:
+                tm.engine.tile_rows = tile_rows
+            rows = []
+            for ats in sets[set_name]:
+                g, cells, pbcs = build_graph(ats, tm.r_max, tm.species_of)
+                g = dataclasses.replace(g, version=next_graph_version())
+                for _ in range(3):  # direct call, then (TM_GRAPH=1) capture and replay
+                    r = tm.compute_graph(g, cells=cells, pbc=pbcs)
+                    rows.append(np.concatenate([np.ravel(r[k]) for k in sorted(r)]))
+                out["%d|%s|%s|%s|%s|keys" % (li, precision, name, set_name, tile_rows)] = np.array(sorted(r))
+                if energy_only:
+                    r = tm.compute_graph(g, cells=cells, pbc=pbcs, forces=False, virial=False)
+                    rows.append(np.ravel(r["energy"]))
+            for i, row in enumerate(rows):
+                out["%d|%s|%s|%s|%s|%d" % (li, precision, name, set_name, tile_rows, i)] = row
 np.savez(spec["result"], **out)
 """
 
@@ -155,14 +161,27 @@ def _models(row):
     return [(name, model_file((f"{name}_s3", dict(_variant(name), seed=3)))) for name in row["models"]]
 
 
+# Switches a linear reads when it is prepared (CLinear's constructor and prepare(), cuda_node_ops.cu), not once per
+# process: a child sets each of its settings of these in turn before loading the models (#743). TM_GRAPH and the
+# other switches are read once per process, so a setting of them still takes a child of its own.
+PER_LOAD = ("TM_LIN_NARROW", "TM_LIN_SMALL", "TM_LIN_SMALL_CTA", "TM_LIN_SMALL_KCD", "TM_LIN_SMALL_N",
+            "TM_LIN_SMALL_RM", "TM_LIN_TC", "TM_LIN_TC2", "TM_LIN_TC_CHAIN")
+
+
+def _split(env_items):
+    """Sorted ``env_items`` as (the switches read once per process, the ``PER_LOAD`` settings)."""
+    return (tuple(kv for kv in env_items if kv[0] not in PER_LOAD), tuple(kv for kv in env_items if kv[0] in PER_LOAD))
+
+
 @functools.cache
-def _child(env_items, jobs, precisions=PRECISIONS):
-    """One child process: ``jobs`` ((name, model file, structure set, energy-only, receiver tile rows or None), ...)
-    at ``precisions`` under the inherited environment without any of the file's switches, plus ``env_items``.
-    {key: array}."""
-    result = os.path.join(_workdir(), f"kernel_switch_{_digest([env_items, jobs, precisions])}.npz")
-    spec = dict(structures=_structures(), precisions=list(precisions), jobs=[list(j) for j in jobs], result=result)
-    run_python(CHILD, json.dumps(spec), env=python_env(dict(env_items), remove=tuple(SWITCHES)),
+def _child(env_items, loads):
+    """One child process under the inherited environment without any of the file's switches, plus ``env_items``.
+    ``loads``: ((``PER_LOAD`` settings, precisions, jobs), ...), each set in turn; a job is (name, model file,
+    structure set, energy-only, receiver tile rows or None). {key: array}, each key led by its load's index."""
+    result = os.path.join(_workdir(), f"kernel_switch_{_digest([env_items, loads])}.npz")
+    spec = dict(structures=_structures(), per_load=PER_LOAD, result=result,
+                loads=[[dict(s), list(p), [list(j) for j in jobs]] for s, p, jobs in loads])
+    run_python(CHILD, json.dumps(spec), env=python_env(dict(env_items), remove=tuple(SWITCHES) + PER_LOAD),
                options=("-W", "ignore"), timeout=1800)
     with np.load(result) as f:
         return {k: f[k] for k in f.files}
@@ -170,18 +189,23 @@ def _child(env_items, jobs, precisions=PRECISIONS):
 
 def run(row, env):
     """The rows of ``row``'s models and structures under ``env``: {precision: [arrays, in the order models, graphs,
-    calls]} and the output names per precision. One child per distinct environment: the rows that use an environment
-    share it (their jobs are merged)."""
-    want = tuple(sorted(env.items()))
-    jobs = tuple(sorted({(n, p, r["structures"], bool(r.get("energy_only")), None)
-                         for r in ROWS.values() for n, p in _models(r)
-                         if want in {_env(r, "ref"), *(_env(r, "run", g) for g in ("0", "1"))}}))
-    got = _child(want, jobs)
+    calls]} and the output names per precision. One child per distinct environment apart from ``PER_LOAD``: the rows
+    that use it share the child (their jobs are merged), with one load per ``PER_LOAD`` setting they ask for."""
+    rest, setting = _split(tuple(sorted(env.items())))
+    loads = {}
+    for r in ROWS.values():
+        for e in {_env(r, "ref"), *(_env(r, "run", g) for g in ("0", "1"))}:
+            if _split(e)[0] == rest:
+                loads.setdefault(_split(e)[1], set()).update(
+                    (n, p, r["structures"], bool(r.get("energy_only")), None) for n, p in _models(r))
+    order = sorted(loads)
+    got = _child(rest, tuple((s, PRECISIONS, tuple(sorted(loads[s]))) for s in order))
+    li = order.index(setting)
     rows, keys = {}, {}
     for precision in PRECISIONS:
         rows[precision] = []
         for name, _ in _models(row):
-            prefix = f"{precision}|{name}|{row['structures']}|None|"
+            prefix = f"{li}|{precision}|{name}|{row['structures']}|None|"
             n = sum(1 for k in got if k.startswith(prefix) and not k.endswith("|keys"))
             rows[precision] += [got[prefix + str(i)] for i in range(n)]
             keys[precision] = list(got[prefix + "keys"])
@@ -232,15 +256,43 @@ def test_kernel_switch(name):
 VARIANTS = ("corr4", "hidden_l2", "bias_readout_multihead")
 
 
+_RM2 = {"TM_LIN_SMALL_RM": "2", "TM_LIN_SMALL_KCD": "1", "TM_LIN_SMALL_CTA": "8"}
+_CTA1 = {"TM_LIN_SMALL_RM": "4", "TM_LIN_SMALL_KCD": "2", "TM_LIN_SMALL_CTA": "1"}
+_TC2 = {"TM_LIN_SMALL": "0", "TM_LIN_TC": "2"}
+# The PER_LOAD settings the linear tests below run on VARIANTS, by the rest of their environment (one child each):
+# (setting, precisions, receiver tile rows). The TF32 switches (TM_LIN_TC*) have fp32 kernels only.
+LIN_LOADS = {
+    (("TM_GRAPH", "0"),): (
+        ({"TM_LIN_SMALL": "0"}, PRECISIONS, (0,)),
+        ({"TM_LIN_SMALL": "1"}, PRECISIONS, (0, 16)),
+        ({"TM_LIN_SMALL": "1", **_RM2}, PRECISIONS, (0,)),
+        ({"TM_LIN_SMALL": "1", **_CTA1}, PRECISIONS, (0,)),
+        ({"TM_LIN_SMALL_N": "0"}, ("fp32",), (0,)),
+        ({"TM_LIN_SMALL_N": "0", "TM_LIN_TC": "0"}, ("fp32",), (0,)),
+        ({"TM_LIN_SMALL_N": "0", "TM_LIN_TC": "1"}, ("fp32",), (0,)),
+        ({"TM_LIN_SMALL": "0", "TM_LIN_TC": "0"}, ("fp32",), (0,)),
+        (_TC2, ("fp32",), (0, 16)),
+        ({**_TC2, "TM_LIN_TC_CHAIN": "4"}, ("fp32",), (0,)),
+        ({**_TC2, "TM_LIN_TC2": "0"}, ("fp32",), (0, 16)),
+    ),
+    (("TM_GRAPH", "1"),): (({"TM_LIN_SMALL": "1"}, PRECISIONS, (0,)), (_TC2, ("fp32",), (0,))),
+}
+
+
 def _run(precision, env_overrides, tile_rows=0, variants=VARIANTS):
     """The rows of ``variants`` (seed 3) on the small structure: three calls each, in model order. One child per
-    distinct environment, tile size and model list (cached for the module), with both precisions, unless the
-    environment sets a TF32 switch (``TM_LIN_TC*``: fp32 kernels only), when it runs fp32 alone."""
-    precisions = ("fp32",) if any(k.startswith("TM_LIN_TC") for k in env_overrides) else PRECISIONS
-    assert precision in precisions, (precision, env_overrides)
-    jobs = tuple((n, model_file((f"{n}_s3", dict(_variant(n), seed=3))), "small", False, tile_rows) for n in variants)
-    got = _child(tuple(sorted(env_overrides.items())), jobs, precisions)
-    return np.stack([got[f"{precision}|{n}|small|{tile_rows}|{i}"] for n in variants for i in range(3)])
+    distinct environment apart from ``PER_LOAD``, model list and, for a setting not in ``LIN_LOADS``, ``PER_LOAD``
+    setting and tile size (cached for the module); both precisions, except fp32 alone where a TF32 switch is set."""
+    rest, setting = _split(tuple(sorted(env_overrides.items())))
+    loads = [(tuple(sorted(s.items())), p, t) for s, p, t in LIN_LOADS.get(rest, ()) if variants == VARIANTS]
+    li = next((i for i, (s, _, t) in enumerate(loads) if s == setting and tile_rows in t), None)
+    if li is None:
+        tc = any(k.startswith("TM_LIN_TC") for k in env_overrides)
+        loads, li = [(setting, ("fp32",) if tc else PRECISIONS, (tile_rows,))], 0
+    assert precision in loads[li][1], (precision, env_overrides)
+    got = _child(rest, tuple((s, p, tuple((n, model_file((f"{n}_s3", dict(_variant(n), seed=3))), "small", False, t)
+                                          for n in variants for t in ts)) for s, p, ts in loads))
+    return np.stack([got[f"{li}|{precision}|{n}|small|{tile_rows}|{i}"] for n in variants for i in range(3)])
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
@@ -271,10 +323,7 @@ def test_lin_small_tile_variants(precision):
     ref = _run(precision, {"TM_LIN_SMALL": "0", "TM_GRAPH": "0"})
     tol = 1e-11 if precision == "fp64" else 1e-4
     outs = {}
-    for name, extra in {
-        "rm2": {"TM_LIN_SMALL_RM": "2", "TM_LIN_SMALL_KCD": "1", "TM_LIN_SMALL_CTA": "8"},
-        "cta1": {"TM_LIN_SMALL_RM": "4", "TM_LIN_SMALL_KCD": "2", "TM_LIN_SMALL_CTA": "1"},
-    }.items():
+    for name, extra in {"rm2": _RM2, "cta1": _CTA1}.items():
         outs[name] = _run(precision, {**base, **extra})
         rel = np.abs(outs[name] - ref) / np.maximum(1.0, np.abs(ref))
         assert rel.max() <= tol, (name, rel.max())
