@@ -4,7 +4,6 @@ import numpy as np
 import pytest
 import torch
 from ase import units
-from ase.build import bulk
 
 from bench import quartic_mts as mts
 
@@ -15,7 +14,9 @@ def test_opt_in_and_common_observations():
         mts.parse_args(options)
     options.append("--experimental")
     assert mts.parse_args(options).ps == 24
-    for suffix in (["--ps", "0"], ["--ps", "1"], ["--seed", "-1"], ["--temperature", "900"]):
+    for suffix in (["--ps", "0"], ["--ps", "1"], ["--seed", "-1"], ["--temperature", "1250"],
+                   ["--element", "Xe"], ["--repeat", "1"], ["--sample-fs", "5"], ["--outer-fs", "6"],
+                   ["--inner-fs", "3"], ["--element", "C"]):
         with pytest.raises(SystemExit):
             mts.parse_args(options + suffix)
 
@@ -41,8 +42,9 @@ def test_diagnostics_reject_energy_drift_and_spectrum_failures():
                                   "rms_fraction", "peak_displacement"}
 
 
-def test_fitted_energy_gradient_and_translation(monkeypatch):
-    class Silicon:
+@pytest.mark.parametrize("element", ["Si", "Ge", "C"])
+def test_fitted_energy_gradient_and_translation(monkeypatch, element):
+    class MockModel:
         r_max = 6.
 
         @staticmethod
@@ -50,9 +52,12 @@ def test_fitted_energy_gradient_and_translation(monkeypatch):
             return np.zeros_like(z, dtype=np.int32)
 
     monkeypatch.setattr(mts, "tensor", torch.as_tensor)
-    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 2
-    tetra = mts.Tetrahedra(Silicon(), atoms)
-    radial = mts.Radial(Silicon(), atoms)
+    args = mts.parse_args(["--experimental", "--model", "test.tmace", "--seed", "92", "--temperature", "900",
+                           "--element", element, "--outer-fs", "4", "--inner-fs", "1", "--sample-fs", "8"])
+    atoms = mts.lattice(args) * 4
+    assert set(atoms.get_chemical_symbols()) == {element}
+    tetra = mts.Tetrahedra(MockModel(), atoms)
+    radial = mts.Radial(MockModel(), atoms)
     rng = np.random.default_rng(88)
     u = torch.as_tensor(rng.normal(0, .02, atoms.positions.shape))
     z = tetra.features(u) / mts.STEP
@@ -63,12 +68,48 @@ def test_fitted_energy_gradient_and_translation(monkeypatch):
         mats[degree] = mts.coefficients(w, terms)
         torch.testing.assert_close(tetra.force(mts.grad(z, mats[degree])).flatten(),
                                    mts.design(tetra, z, terms) @ w)
-    coeffs = torch.as_tensor(rng.normal(0, .01, (5, mts.DEGREES)))
+    if element == "Si":
+        assert len(radial.counts) == 5
+    if element == "C":
+        assert len(radial.counts) > 5
+    coeffs = torch.as_tensor(rng.normal(0, .01, (len(radial.counts), mts.DEGREES)))
     add = mts.correction(tetra, radial, (mats, coeffs))
     u.requires_grad_()
     force, energy = add(u, energy=True)
     torch.testing.assert_close(force, -torch.autograd.grad(energy, u)[0])
     torch.testing.assert_close(force.sum(0), torch.zeros(3, dtype=u.dtype), atol=1.e-11, rtol=0)
+
+
+def test_sampling_resolves_high_frequency_carbon_trace():
+    t = np.arange(3000) * .008  # ps
+    trace = np.sin(2 * np.pi * 40 * t)
+    spectrum = mts.power(trace[:, None, None])
+    assert np.fft.rfftfreq(len(t), .008)[np.argmax(spectrum)] == pytest.approx(40.)
+
+
+@pytest.mark.parametrize("dt", [.25, .5, 1, 2, 4, 8])
+def test_common_observation_grid(dt):
+    args = mts.parse_args(["--experimental", "--model", "test.tmace", "--seed", "1",
+                           "--element", "C", "--repeat", "4", "--sample-fs", "8",
+                           "--fine", "--inner-fs", ".5", "--outer-fs", "4"])
+    assert args.fine and args.inner_fs == .5
+    atoms = mts.lattice(args) * args.repeat
+    x0 = atoms.positions.copy()
+    v0 = np.random.default_rng(2).normal(0., .01, x0.shape)
+    calls = []
+
+    def full(x):
+        calls.append(x[0, 0])
+        return dict(energy=np.asarray(.5 * ((x - x0)**2).sum()), forces=x0 - x)
+
+    def step(x, v):
+        return x + v * dt * units.fs, v
+
+    row, _, spectrum = mts.trial((x0, v0), atoms, full, step, dt, 96, args.sample_fs)
+    assert len(calls) == 1 + int(96 / dt)
+    assert len(spectrum) == (96 // args.sample_fs + 1) // 2 + 1
+    assert np.isfinite(row["excursion"])
+    np.testing.assert_allclose(spectrum.sum(), 1.)
 
 
 def _verlet(x, v, spring, mass, stride, count):
@@ -94,15 +135,16 @@ def test_harmonic_folding_matches_four_steps():
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture")
 @pytest.mark.parametrize("count", [1, 2, 4])
-def test_captured_interval_matches_verlet_and_reverses(count):
+@pytest.mark.parametrize("stride", [.5, 1, 2])
+def test_captured_interval_matches_verlet_and_reverses(count, stride):
     x, v = np.random.default_rng(91).normal(size=(2, 64, 3))
     mass = np.full((len(x), 1), 28.)
-    advance = mts.capture_interval(lambda q: -3. * q, count, np.zeros_like(x), mass, 2)
+    advance = mts.capture_interval(lambda q: -3. * q, count, np.zeros_like(x), mass, stride)
 
     def step(q, u):
-        y, w = advance(q, u - .5 * units.fs * (2 * count) * 3 * q / mass)
-        return y, w - .5 * units.fs * (2 * count) * 3 * y / mass
+        y, w = advance(q, u - .5 * units.fs * (stride * count) * 3 * q / mass)
+        return y, w - .5 * units.fs * (stride * count) * 3 * y / mass
 
     y, w = step(x, v)
-    np.testing.assert_allclose((y, w), _verlet(x.copy(), v.copy(), 3., mass, 2, count), rtol=0., atol=1.e-13)
+    np.testing.assert_allclose((y, w), _verlet(x.copy(), v.copy(), 3., mass, stride, count), rtol=0., atol=1.e-13)
     np.testing.assert_allclose(step(y, -w), (x, -v), rtol=0., atol=1.e-13)

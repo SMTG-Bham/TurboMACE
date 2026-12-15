@@ -75,7 +75,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
                             "one CPU process per socket (gloo) against one over the node; launch every rank with srun"),
     # ---- physics studies (accuracy, not speed)
     "quartic-mts": Benchmark("bench.quartic_mts", STUDY,
-                             "experimental multiple time stepping on diamond silicon", needs="CUDA, fp64 Si model"),
+                             "experimental multiple time stepping on diamond Si, Ge or C", needs="CUDA and fp64"),
     "qtb-anharmonic": Benchmark("bench.qtb_anharmonic", STUDY, "QTB leakage in a resonant anharmonic two-atom trap"),
     "qt-gle-water": Benchmark("bench.qt_gle_water", STUDY, "single-bead GLE quantum thermostat against path-integral water"),
     "gle-harmonic": Benchmark("bench.pimd_gle_harmonic", STUDY, "exact finite-timestep harmonic check of a GLE4MD/i-PI thermostat XML"),

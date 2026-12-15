@@ -1,9 +1,9 @@
-"""Opt-in multiple time stepping experiment on 4,096-atom diamond silicon.
+"""Opt-in multiple time stepping experiment on elemental diamond lattices.
 
 Use python -m bench.quartic_mts --experimental --model PATH --seed INTEGER.
 A conservative fit supplies the inner force in a reversible split integrator.
-Full model corrections act every 8 fs. Only the fixed silicon experiment is
-supported. A passing run establishes limited NVE diagnostics for one trajectory.
+Full model corrections act every 4 or 8 fs. This study supports only the
+specified periodic crystals of carbon, silicon and germanium. A passing run establishes limited NVE diagnostics for one trajectory.
 """
 
 import argparse
@@ -28,6 +28,13 @@ STEP = .04
 RADIAL = .12
 DEGREES = 5
 AXES = (0, 1, 2)
+
+# Fixed test geometries in Angstrom. Each lattice is fitted independently.
+LATTICES = {"Si": 5.43, "Ge": 5.658, "C": 3.567}
+
+
+def lattice(args):
+    return bulk(args.element, "diamond", a=LATTICES[args.element], cubic=True)
 
 
 def tensor(x):
@@ -60,7 +67,9 @@ class Tetrahedra:
     """Map both diamond sublattices to the same four outgoing bonds."""
 
     def __init__(self, model, atoms):
-        g, *_ = build_graph([atoms], 2.8, model.species_of)
+        # Diamond first and second shells lie at sqrt(3)/4 and sqrt(2)/2 times a.
+        a0 = (8 * atoms.get_volume() / len(atoms)) ** (1 / 3)
+        g, *_ = build_graph([atoms], .55 * a0, model.species_of)
         a, b = g.receiver, g.sender
         d = atoms.positions[b] - atoms.positions[a] - g.shifts
         orientation = np.sign(d.prod(axis=1))
@@ -140,8 +149,8 @@ class Radial:
         self.j = tensor(j[keys].astype(np.int64).reshape(len(atoms), -1))
         lengths = radius[keys].reshape(len(atoms), -1)
         bins, shell, counts = np.unique(lengths[0].round(6), return_inverse=True, return_counts=True)
-        if len(bins) != 5 or not np.allclose(lengths, bins[shell]):
-            raise ValueError("expected five equivalent radial shells")
+        if not len(bins) or not np.allclose(lengths, bins[shell]):
+            raise ValueError("expected equivalent radial shells at every site")
         self.radius = tensor(lengths)
         self.counts = counts.tolist()
         self.shell = tensor(shell)
@@ -350,7 +359,7 @@ def capture_interval(fn, m, x, mass, stride):
     return advance
 
 
-def trial(start, atoms, full, advance, m, duration):
+def trial(start, atoms, full, advance, m, duration, sample_fs):
     full.peak = 0.
     mass = atoms.get_masses()[:, None]
     x, v = [a.copy() for a in start]
@@ -358,10 +367,11 @@ def trial(start, atoms, full, advance, m, duration):
     t0 = perf_counter()
     result = full(x)
     energies, temperatures, rms, velocities = [], [], [], []
-    for i in range(0, duration + m, m):
+    for step in range(int(duration / m) + 1):
+        i = step * m
         kinetic = .5 * (mass * v**2).sum()
         energies.append((result['energy'].item() + kinetic) * 1000 / len(x))
-        if i % 24 == 0:
+        if i % sample_fs == 0:
             temperatures.append(kinetic * 2 / units.kB / (3 * (len(x)-1)))
             rms.append(np.mean((x - atoms.positions)**2))
             velocities.append(v[sample].copy())
@@ -421,8 +431,8 @@ def check_fit(add, state, x):
 
 
 def compare(model, args):
-    unit = bulk("Si", "diamond", a=5.43, cubic=True)
-    atoms = unit * 8
+    unit = lattice(args)
+    atoms = unit * args.repeat
     mass = atoms.get_masses()[:, None]
     x = atoms.positions.copy()
     torch.cuda.reset_peak_memory_stats()
@@ -432,7 +442,7 @@ def compare(model, args):
     graph = perf_counter() - start
     state = equilibrate(atoms, full, args.seed, args.temperature)
     start = perf_counter()
-    hp = harmonic(x, full, 8)
+    hp = harmonic(x, full, args.repeat)
     torch.cuda.synchronize()
     harmonic_s = perf_counter() - start
     start = perf_counter()
@@ -444,23 +454,28 @@ def compare(model, args):
     duration = args.ps * 1000
     rows, spectra = {}, {}
     names = ["reference", "verlet", "harmonic", "quartic"]
-    intervals = dict(reference=1, verlet=2, harmonic=4, quartic=8)
+    intervals = dict(reference=.25 if args.fine else 1, verlet=.5 if args.fine else 2,
+                     harmonic=4, quartic=args.outer_fs)
     for name in (names if args.seed % 2 else names[::-1]):
         m = intervals[name]
         setup = graph
         start = perf_counter()
         if name == "quartic":
-            advance = capture_interval(lambda u: hp(u) + add(u), 4, x, mass, 2)
+            advance = capture_interval(lambda u: hp(u) + add(u), int(m / args.inner_fs),
+                                       x, mass, args.inner_fs)
             setup += harmonic_s + fit_s
         elif name == "harmonic":
-            advance = compose(x, mass, hp.matrix, hp.zero, m, 8)
+            advance = compose(x, mass, hp.matrix, hp.zero, m, args.repeat)
             setup += harmonic_s
         else:
             def advance(q, v, dt=units.fs * m):
                 return q + dt * v, v
         advance(*state)
         setup += perf_counter() - start
-        row, _, spectra[name] = trial(state, atoms, full, advance, m, duration)
+        try:
+            row, _, spectra[name] = trial(state, atoms, full, advance, m, duration, args.sample_fs)
+        except ValueError as exc:
+            raise ValueError(f"{name} trajectory failed ({exc})") from exc
         row.update(name=name, outer_fs=m, setup_s=setup, total_s=row["wall"] + setup,
                    atom_fs_per_s=duration * len(atoms) / (row["wall"] + setup))
         rows[name] = row
@@ -477,7 +492,7 @@ def driver_control(model, args):
     """Time the standard driver on the same equilibrated state with its own list policy."""
     from turbomace.md import MD, NVE
 
-    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 8
+    atoms = lattice(args) * args.repeat
     full = force_evaluator(model, atoms)
     x, v = equilibrate(atoms, full, args.seed, args.temperature)
     atoms.positions[:] = x
@@ -485,18 +500,21 @@ def driver_control(model, args):
     del full
     torch.cuda.synchronize()
     start = perf_counter()
-    result = MD(model, ensemble=NVE(), timestep=2., seed=args.seed).run(
-        atoms, steps=args.ps * 500, temperature=args.temperature)
+    dt = .5 if args.fine else 2.
+    steps = int(args.ps * 1000 / dt)
+    result = MD(model, ensemble=NVE(), timestep=dt, seed=args.seed).run(
+        atoms, steps=steps, temperature=args.temperature)
     torch.cuda.synchronize()
     elapsed = perf_counter() - start
-    if result.failed or result.steps != args.ps * 500:
+    if result.failed or result.steps != steps:
         raise ValueError("standard driver did not complete the full trajectory")
     log = result.log
     energies = log["conserved"] * 1000 / len(atoms)
     if not np.isfinite(energies).all():
         raise ValueError("non-finite energy in standard driver")
-    return dict(standard_2fs_s=elapsed, sampled_excursion=float(np.max(np.abs(energies - energies[0]))),
-                sampled_drift=float(np.polyfit(log["step"] * .002, energies, 1)[0]),
+    return dict(**({"standard_2fs_s": elapsed} if not args.fine else {"standard_0p5fs_s": elapsed}),
+                sampled_excursion=float(np.max(np.abs(energies - energies[0]))),
+                sampled_drift=float(np.polyfit(log["step"] * (dt * .001), energies, 1)[0]),
                 sampled_temperature=float(log["temperature"].mean()), ps=args.ps, seed=args.seed,
                 temperature=args.temperature, job=os.getenv("SLURM_JOB_ID"),
                 model_sha256=hashlib.sha256(args.model.read_bytes()).hexdigest())
@@ -504,12 +522,12 @@ def driver_control(model, args):
 
 def residual_screen(model, args):
     """Measure residuals on a held-out 1 fs reference segment before comparing integrators."""
-    unit = bulk("Si", "diamond", a=5.43, cubic=True)
-    atoms = unit * 8
+    unit = lattice(args)
+    atoms = unit * args.repeat
     full = force_evaluator(model, atoms)
     x, v = equilibrate(atoms, full, args.seed, args.temperature)
     mass = atoms.get_masses()[:, None]
-    hp = harmonic(atoms.positions, full, 8)
+    hp = harmonic(atoms.positions, full, args.repeat)
     params = fit_correction(model, unit)
     add = correction(Tetrahedra(model, atoms), Radial(model, atoms), params)
     f = full(x)["forces"]
@@ -545,16 +563,27 @@ def residual_screen(model, args):
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--experimental", action="store_true", required=True,
-                        help="acknowledge an approximate integrator restricted to diamond silicon")
+                        help="acknowledge an approximate integrator restricted to diamond lattices")
+    parser.add_argument("--element", choices=tuple(LATTICES), default="Si")
+    parser.add_argument("--repeat", type=int, choices=(4, 8), default=8,
+                        help="cubic conventional cells along each axis")
+    parser.add_argument("--outer-fs", type=int, choices=(4, 8), default=8)
+    parser.add_argument("--inner-fs", type=float, choices=(.5, 1., 2.), default=2.)
+    parser.add_argument("--fine", action="store_true",
+                        help="use a 0.25 fs reference and 0.5 fs Verlet and standard MD controls")
+    parser.add_argument("--sample-fs", type=int, choices=(8, 24), default=24,
+                        help="common observation interval for spectral checks")
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--seed", type=int, required=True)
-    parser.add_argument("--temperature", type=int, choices=(300, 450, 600), default=600)
+    parser.add_argument("--temperature", type=int, choices=(300, 450, 600, 750, 900), default=600)
     parser.add_argument("--ps", type=int, default=24, help="production duration, a multiple of 3 ps")
     parser.add_argument("--mode", choices=("compare", "screen", "driver"), default="compare",
-                        help="split NVE comparison, fixed 1024 fs force screen or standard 2 fs MD timing")
+                        help="split NVE comparison, fixed 1024 fs force screen or standard MD timing")
     args = parser.parse_args(argv)
     if args.ps < 3 or args.ps % 3 or args.seed < 0:
         parser.error("choose a positive multiple of 3 ps and a non-negative seed")
+    if args.element == "C" and args.sample_fs != 8:
+        parser.error("carbon requires --sample-fs 8 to resolve high-frequency modes")
     return args
 
 
@@ -562,13 +591,20 @@ def main():
     args = parse_args()
     model = load(str(args.model), device="cuda", precision="fp64")
     if model.r_max != 6.:
-        raise ValueError("this experiment requires the 6 Å silicon potential")
+        raise ValueError("this experiment requires a 6 Å potential")
+    metadata = dict(element=args.element, lattice_A=LATTICES[args.element], atoms=8 * args.repeat ** 3,
+                    sample_fs=args.sample_fs, outer_fs=args.outer_fs, inner_fs=args.inner_fs,
+                    mode=args.mode, checkpoint=args.model.name, fine=args.fine)
+    fn = dict(compare=compare, driver=driver_control, screen=residual_screen)[args.mode]
+    try:
+        report = fn(model, args)
+    except ValueError as exc:
+        print(json.dumps(dict(metadata, error=str(exc), seed=args.seed, temperature=args.temperature,
+                              ps=args.ps, job=os.getenv("SLURM_JOB_ID")), allow_nan=False))
+        raise
+    print(json.dumps(dict(metadata, **report), allow_nan=False))
     if args.mode != "compare":
-        fn = driver_control if args.mode == "driver" else residual_screen
-        print(json.dumps(fn(model, args), allow_nan=False))
         return
-    report = compare(model, args)
-    print(json.dumps(report, allow_nan=False))
     if any(report["results"][arm]["failed"] for arm in ("reference", "quartic")):
         raise SystemExit("experimental trajectory or its full reference failed the NVE checks")
 
