@@ -41,6 +41,9 @@
 - This was checked against an analytic sum at 4,001 points: it agrees to 2e-15 eV and 8e-15 eV/Å.
 - The energy is therefore continuous, but each hill's force steps by h e^-6.25 · 3.54/σ ≈ 1.2e-3 eV/Å at its cutoff.
 - A spline grid smooths that step over a bin, so the maximum force difference against the direct sum doesn't fall below the step, whatever the bin count. Both are valid biases; the direct one is the discontinuous one.
+- **The one-hill check:** a single hill at 2 Å, probed at 20,001 points.
+  - At 300 and 3,000 bins the largest force difference (8.2e-4 and 6.4e-4 eV/Å) sits exactly at |x − c| = 3.536 σ, where the direct force steps by 1.37e-3 eV/Å.
+  - Away from the cutoff, the force difference converges with the bins: 3.8e-5 and 3.9e-8 eV/Å.
 
 **`GRID_NOSPLINE` is not usable at these settings:** 6e-2 eV and 1.1 eV/Å at 300 bins.
 
