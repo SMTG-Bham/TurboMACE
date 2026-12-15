@@ -114,11 +114,24 @@ edge vectors directly can change the last bits.
 checks a common repeating motif in the supplied order. A stored reference
 can also certify a common linear map. Candidate factors may be adjacent
 float64 values when division reverses a rounded cell multiplication.
-The final comparison must reproduce every coordinate exactly. A new
-neighbour search runs on the current basis each time. Short contacts
+The final comparison must reproduce every coordinate exactly. The basis search
+adds 0.35 Å to the cutoff. For a build radius R, deformation F from the
+build cell and maximum non-affine basis displacement d, an omitted
+distance is at least R times (1 minus the Frobenius norm of F minus
+identity), less 2d. Reuse requires this bound to exceed the cutoff plus
+1e-9 Å. Image shifts and positions are updated every evaluation. Short contacts
 below 1 Å and shells within 1e-9 Å² of the squared cutoff force ordinary
 evaluation. Tilings, reduction order and cancellation in the full
 supercell can still give slightly different results.
+
+[Fixed background updates](guide/compute.md#fixed-background-updates)
+extend the search radius by twice the maximum displacement plus a rounding
+margin. For two interactions, a moving site can affect site energies up
+to two edges away. Their evaluation requires another two layers of input
+sites. Subtracting the reference contribution and adding the current one
+includes the forces across that boundary and the strain derivative.
+Cancellation and reduction order can change the last digits. No Taylor
+approximation or force extrapolation is used.
 
 ## How close to mace-torch
 

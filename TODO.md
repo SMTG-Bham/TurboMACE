@@ -4,6 +4,9 @@
   extending the equal-repeat check. Keep independent motion as a negative
   control and verify identical site updates across all copies (#877).
 
+- Measure preparation break-even for local updates on other GPU models
+  and for different mobile-site distributions (#877).
+
 - Qualify homogeneous strain on SM80 and measure whether sparse-motion
   geometry updates repay their bookkeeping in full inference (#877).
 

@@ -456,6 +456,12 @@ measuring one call per composition and report warm graph replay separately.
 
 ## CUDA crystal motion
 
+Run `python -m bench.crystal_updates --model /path/to/mpa0.tmace --precision fp64`
+on CUDA to measure local and full graph preparation, warm evaluations and
+maximum discrepancies. Compare the single, clustered, scattered and
+rattled cases separately. See the [B200 results](baselines/b200-reuse-877.md).
+The `relax` case below includes a constrained periodic basis comparison.
+
 Use `python -m bench.crystal_auto --model /path/to/mpa0.tmace --cases strain direct moving basis relax`
 on SM100 to compare automatic repeating-cell evaluation with the full
 path, including a basis-constrained BFGS relaxation. The force tolerance

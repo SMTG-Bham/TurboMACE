@@ -316,6 +316,37 @@ basis coordinates and build each supercell from the updated basis.
 Use [the explicit scan](#homogeneous-strain) for a known series of
 deformations. It avoids verifying all positions at each step.
 
+The automatic check and resident graph grouping can share a model.
+A successful check already reduces the cell, so it runs the basis with
+grouping disabled. Changing the resident grouping policy does not disable
+cell recognition. Use `TM_CRYSTAL_AUTO=0` for that comparison.
+
+### Fixed background updates
+
+For a series of small moves in one fixed cell, choose the mobile indices
+once. This example uses a supported CUDA MP-0 or MPA-0 model.
+
+```python
+mobile = [7, 2]
+evaluate = model.prepare_local_updates(atoms, mobile, max_displacement=0.16)
+x = atoms.positions[mobile].copy()
+x[0, 0] += 0.03
+out = evaluate(x)
+energy = out["energy"][0]
+forces = out["forces"]
+strain_derivative = out["dE_dstrain"]
+```
+
+Supply unwrapped Cartesian positions in Å in the original index order.
+The bound applies to each atom's distance from its **initial** position.
+A move beyond the bound raises an error. The callable uses a snapshot.
+Prepare again after changing the cell, species, frozen positions, mobile
+set or model settings. Forces include the frozen sites.
+
+Preparation includes a neighbour search and can cost more than a single
+full evaluation. When the region covers most atoms, the callable evaluates
+the full prepared graph. Use ordinary `compute` for unrestricted motion.
+
 ### Homogeneous strain
 
 If all atoms follow the same cell deformation, equal neighbour vectors

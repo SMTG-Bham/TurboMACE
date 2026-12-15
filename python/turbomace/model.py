@@ -1883,6 +1883,28 @@ class TurboMACE:
         self._flush_notices()
         return True
 
+    def prepare_local_updates(self, atoms, mobile, *, max_displacement=0.16):
+        """Prepare repeated CUDA evaluations with a fixed background and cell.
+
+        ``mobile`` is a nonempty sequence of distinct zero-based atom indices.
+        The returned callable takes their current Cartesian positions, a host
+        array of shape ``(len(mobile), 3)`` in the same order. Each atom must
+        remain within ``max_displacement`` Angstrom of its original position.
+        Supply unwrapped coordinates. The bound must be positive and at most the cutoff.
+        Later changes to ``atoms`` are ignored.
+
+        Results have the one-system :meth:`compute_graph` form with energy,
+        forces on every atom and ``dE_dstrain``. The two-interaction MP-0 and
+        MPA-0 paths use a weighted local energy difference or a full graph
+        if the affected region is large. Reprepare after changing the model,
+        cell, frozen sites, species or mobile set.
+        """
+        if not self.is_cuda:
+            raise ValueError("prepare_local_updates requires CUDA")
+        from ._local_updates import prepare
+
+        return prepare(self, atoms, mobile, max_displacement)
+
     def prepare_crystal_strain(self, atoms, *, max_strain=0.02):
         """Prepare homogeneous deformations of one periodic CUDA crystal.
 

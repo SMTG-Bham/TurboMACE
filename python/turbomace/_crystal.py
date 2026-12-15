@@ -68,31 +68,59 @@ def _motif(atoms, reference):
                 or not np.array_equal(unit * r, cell)
                 or not np.all(np.abs(x[:b]) < 32.)):
             continue
+        # Test a certified reference before building the full translation array.
+        if reference is not None and reference[:2] == (r, b):
+            x0, cell0 = reference[2:]
+            if not np.array_equal(cell0, cell) and _affine(x0, cell0, x, cell):
+                return r, b, reference
         # Generate the translations in ASE repeat order. Test each
         # element exactly, including the last basis site of the last cell.
         grid = _translations(r)
         translated = x[:b] + (grid @ unit)[:, None, :]
         if np.array_equal(translated.reshape(-1, 3), x):
             return r, b, (r, b, x.copy(), cell.copy())
-        if reference is None or reference[:2] != (r, b):
-            continue
-        # A caller may strain an already expanded cell, rounding only
-        # after the transformation. Reproduce that construction as well.
-        x0, cell0 = reference[2:]
-        if not np.array_equal(cell0, cell) and _affine(x0, cell0, x, cell):
-            return r, b, reference
     return None
 
 
+def _basis_graph(model, numbers, x, cell):
+    """Return an image-index topology covering all interactions of the new basis."""
+    from ase import Atoms
+
+    from .neighbors import build_graph
+
+    cached = getattr(model, "_crystal_basis", None)
+    if cached is not None:
+        z, x0, cell0, radius, topology = cached
+        if np.array_equal(numbers, z):
+            # A previous omitted vector of length at least radius maps to
+            # r @ F plus two internal displacements. Frobenius bounds the
+            # maximum contraction along any axis. Always compare to build time.
+            f = np.linalg.solve(cell0, cell)
+            contraction = np.linalg.norm(f - np.eye(3))
+            shift = np.linalg.norm(x - x0 @ f, axis=1).max()
+            if radius * (1. - contraction) - 2 * shift > model.r_max + 1.e-9:
+                return topology
+
+    unit = Atoms(numbers=numbers, positions=x, cell=cell, pbc=True)
+    radius = model.r_max + .35
+    graph, *_ = build_graph([unit], radius, model.species_of, images=True)
+    images = graph.shifts.astype(np.float64)
+    graph.shifts = images @ cell
+    # Keep the topology only. Geometry is always replaced before evaluation.
+    device = model.device_graph(graph, repeated=False)
+    topology = device, images, graph.receiver, graph.sender
+    model._crystal_basis = (numbers.copy(), x.copy(), cell.copy(), radius, topology)
+    return topology
+
+
 def try_crystal(model, atoms, forces, stress, node_energy):
-    """Rebuild the basis graph on each call, including newly active images."""
+    """Use the verified basis with current image shifts and site positions."""
     try:
         from ase import Atoms
     except ImportError:  # compute also supports duck-typed structures
         return None
 
     from ._repeated import _MP, _MPA
-    from .neighbors import build_graph
 
     if (not isinstance(atoms, Atoms) or not model.engine._repeated_allowed
             or model.dispersion is not None or model.takes_system_inputs
@@ -103,13 +131,15 @@ def try_crystal(model, atoms, forces, stress, node_energy):
     if matched is None:
         return None
     r, b, reference = matched
-    unit = Atoms(numbers=atoms.numbers[:b], positions=atoms.positions[:b],
-                 cell=atoms.cell.array / r, pbc=True)
-    g, *_ = build_graph([unit], model.r_max + 1.e-9, model.species_of)
-    if not 16 * b <= len(g.sender) <= 128 * b:
+    unit = atoms.cell.array / r
+    x = atoms.positions[:b]
+    g, images, receiver, sender = _basis_graph(model, atoms.numbers[:b], x, unit)
+    if not 16 * b <= len(g.sender) <= 160 * b:
         return None
+    g.positions = x.copy()
+    g.shifts = images @ unit
     # Reject short contacts and shells straddling the physical cutoff.
-    vec = g.positions[g.receiver] - g.positions[g.sender] + g.shifts
+    vec = x[receiver] - x[sender] + g.shifts
     d2 = np.einsum("ij,ij->i", vec, vec)
     if d2.min() < 1. or np.min(np.abs(d2 - model.r_max**2)) < 1.e-9:
         return None

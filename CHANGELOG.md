@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reuse the neighbour topology for verified repeated cells while a
+  deformation bound permits it. Add CUDA `prepare_local_updates` for
+  bounded motion in a fixed background (#877).
+
 - Recognise repeated ASE cells, homogeneous deformations and shared basis
   updates in eligible B200 `compute(atoms)` calls. Disable with
   `TM_CRYSTAL_AUTO=0` (#877).

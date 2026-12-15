@@ -69,6 +69,13 @@ per-atom virials, deterministic mode, unsupported model options and
 failed geometry checks use the ordinary path. This setting is separate
 from `device_graph(repeated=...)` and explicit strain preparation.
 
+`prepare_local_updates(atoms, mobile, *, max_displacement=0.16)` accepts
+unique, zero-based integer indices and a positive bound in Å up to the
+6 Å cutoff. It requires a supported two-interaction CUDA MP-0 or MPA-0
+program without dispersion or extra inputs. Supply a real host array of
+shape `(len(mobile), 3)` to the [prepared evaluator](../guide/compute.md#fixed-background-updates).
+It uses a fixed cell and ignores subsequent changes to the original atoms.
+
 ## Engine settings
 
 Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) for backend support.

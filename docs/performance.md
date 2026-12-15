@@ -327,6 +327,15 @@ controls measure the cost of declining the optimisation. Compare the
 same input interface on both sides. A resident graph already has a
 neighbour list and measures a different scope.
 
+### Repeated cells and local movement
+
+Time shape changes separately from independent motion, which usually
+fails automatic recognition. For a known symmetry constraint, working
+directly on the periodic basis also avoids rebuilding the supercell.
+For bounded local movement, compare preparation and warm calls against
+the same padded full graph. Scattered mobile sites can remove the saving.
+See the [B200 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-reuse-877.md).
+
 ## Initial MI210 measurements
 
 On 11 November 2026, a 512-atom synthetic model on one shared ARCHER2 MI210

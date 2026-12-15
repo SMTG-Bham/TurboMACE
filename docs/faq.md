@@ -139,6 +139,13 @@ the full structure, verifies all copies and rebuilds the small neighbour
 list for the current cell. Rattled sites or independently rounded coordinates
 may require the ordinary full evaluation.
 
+## Can I combine automatic cell recognition with resident graph grouping?
+
+Yes. They use different entry points and can run successively on the
+same model. The reduced basis already represents every translation, so
+the two speedups do not multiply. For individual moves in an otherwise
+fixed cell, see [fixed background updates](guide/compute.md#fixed-background-updates).
+
 ## Can the cell change during a grouped calculation?
 
 Yes, if all fractional coordinates stay fixed. Use

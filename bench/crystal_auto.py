@@ -97,17 +97,27 @@ def relax(tm, system, repeat):
     offset = (np.indices((repeat,) * 3).reshape(3, -1).T @ unit.cell.array)[:, None, :]
 
     def trajectory(on):
-        os.environ["TM_CRYSTAL_AUTO"] = on
+        os.environ["TM_CRYSTAL_AUTO"] = "0" if on == "0" else "1"
         x = unit.positions.copy()
         trace = []
         start = time.perf_counter()
         inv = np.eye(3 * n) * .025
+        if on == "cell":
+            # The optimiser knows the symmetry constraint, so operate on
+            # just the independent sites. Include preparation in the time.
+            small = tm.prepare_local_updates(unit, np.arange(n), max_displacement=.35)
         for _ in range(120):
-            frame.positions[:] = (offset + x).reshape(-1, 3)
-            out = tm.compute(frame)
-            force = out["forces"].reshape(-1, n, 3).mean(axis=0)
+            if on == "cell":
+                out = small(x)
+                force = out["forces"]
+                energy = out["energy"][0] / n
+            else:
+                frame.positions[:] = (offset + x).reshape(-1, 3)
+                out = tm.compute(frame)
+                force = out["forces"].reshape(-1, n, 3).mean(axis=0)
+                energy = out["energy"] / (repeat**3 * n)
             fmax = float(np.linalg.norm(force, axis=1).max())
-            trace.append([out["energy"] / (repeat**3 * n), fmax])
+            trace.append([energy, fmax])
             if fmax < 1.e-4:
                 break
             grad = -force.ravel()
@@ -130,16 +140,21 @@ def relax(tm, system, repeat):
     for on in ("0", "1"):
         os.environ["TM_CRYSTAL_AUTO"] = on
         tm.compute(frame)
-    all_steps = [trajectory(which) for which in ("0", "1", "1", "0")]
-    full, compact = all_steps[:2]
+    all_steps = [trajectory(which) for which in ("0", "1", "cell", "cell", "1", "0")]
+    full, compact, cell = all_steps[:3]
     os.environ["TM_CRYSTAL_AUTO"] = "0"
-    frame.positions[:] = (offset + compact[1]).reshape(-1, 3)
-    final = tm.compute(frame)
-    fmax = float(np.linalg.norm(final["forces"], axis=1).max())
-    assert fmax < 1.e-4
+    fmax = []
+    for trace, positions, _ in all_steps:
+        frame.positions[:] = (offset + positions).reshape(-1, 3)
+        final = tm.compute(frame)
+        fmax.append(float(np.linalg.norm(final["forces"], axis=1).max()))
+        assert fmax[-1] < 1.e-4
+        assert abs(trace[-1, 0] - final["energy"] / len(frame)) < 1.e-10
+        np.testing.assert_allclose(positions, full[1], rtol=0., atol=1.e-8)
     print(json.dumps(dict(case="relax", atoms=n*repeat**3, final_diff=float(np.max(abs(full[1]-compact[1]))),
                           initial=full[0][0].tolist(), full=full[0][-1].tolist(), compact=compact[0][-1].tolist(),
-                          checked_max=fmax, steps=[len(step[0]) for step in all_steps],
+                          cell_diff=float(np.max(abs(full[1]-cell[1]))), checked_max=max(fmax),
+                          steps=[len(step[0]) for step in all_steps],
                           times_ms=[step[2] for step in all_steps])))
 
 

@@ -160,6 +160,10 @@ On B200, ordinary `model.compute(atoms)` also checks for an
 It can handle uniform strain or internal motion shared by all copies.
 Set `TM_CRYSTAL_AUTO=0` to disable this check.
 
+If only a few sites move within a fixed background, CUDA users can
+[prepare local updates](docs/guide/compute.md#fixed-background-updates)
+to obtain forces on all atoms. This also works in disordered structures.
+
 For a series of [uniform deformations](docs/guide/compute.md#homogeneous-strain)
 of one CUDA crystal, prepare `strain = model.prepare_crystal_strain(atoms)`
 once. Each `strain(F)` transforms the representative vectors and returns

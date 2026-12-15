@@ -451,3 +451,101 @@ def test_auto_crystal_compute(model, monkeypatch):
     ref.positions[-1, 0] += 1.e-5
     model.compute(ref)
     assert calls == [False]
+
+
+def test_interleaved_crystal_paths(model, monkeypatch):
+    """A cached tiny topology must never alias a different resident plan or local weights."""
+    from turbomace import _crystal
+
+    calls = []
+    original = _crystal.try_crystal
+
+    def counted(*args):
+        output = original(*args)
+        calls.append(output is not None)
+        return output
+
+    monkeypatch.setattr(type(model), "_sm100_repeated", lambda self: True)
+    monkeypatch.setattr(_crystal, "try_crystal", counted)
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 8
+    graph, *_ = build_graph([atoms], model.r_max, model.species_of)
+    repeated = model.device_graph(graph, repeated=True)
+    direct = model.compute_graph(model.device_graph(graph, repeated=False))
+    strain = model.prepare_crystal_strain(atoms)
+    mobile = np.array([len(atoms) - 1, 0])
+    local = model.prepare_local_updates(atoms, mobile)
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    monkeypatch.delenv("TM_CRYSTAL_AUTO", raising=False)
+    initial = model.compute(atoms)
+    basis = model._crystal_basis
+    assert calls == [True]
+    local(atoms.positions[mobile] + .02)
+    moved = atoms.copy()
+    f = np.array([[1., .003, -.002], [0., .99, 0.], [.001, 0., 1.]])
+    moved.set_cell(moved.cell.array @ f, scale_atoms=True)
+    predicted = strain(f)
+    actual = model.compute(moved)
+    assert calls[-1] and model._crystal_basis is basis
+    np.testing.assert_allclose(actual["forces"], predicted["forces"], rtol=0, atol=1.e-10)
+    np.testing.assert_allclose(actual["stress"], predicted["dE_dstrain"][0] / moved.get_volume(),
+                               rtol=0, atol=1.e-10)
+    compact = model.compute_graph(repeated)
+    assert repeated._repeated.plan is not None
+    fresh = local(atoms.positions[mobile])
+    for key in direct:
+        for got in (compact, fresh):
+            np.testing.assert_allclose(got[key], direct[key], rtol=0, atol=1.e-10 * (
+                len(atoms) if key in ("energy", "dE_dstrain") else 1))
+    assert abs(initial["energy"] - direct["energy"][0]) < 1.e-10 * len(atoms)
+    # Contract far enough to invalidate the basis topology and admit new shells.
+    compressed = atoms.copy()
+    compressed.set_cell(.88 * atoms.cell.array, scale_atoms=True)
+    out = model.compute(compressed)
+    assert calls[-1] and model._crystal_basis is not basis
+    monkeypatch.setenv("TM_CRYSTAL_AUTO", "0")
+    ref = model.compute(compressed)
+    np.testing.assert_allclose(out["forces"], ref["forces"], atol=1.e-10, rtol=0)
+    np.testing.assert_allclose(out["stress"], ref["stress"], atol=1.e-10, rtol=0)
+
+
+def test_local_update_boundaries(model):
+    atoms = bulk("Si", "diamond", a=5.6, cubic=True) * 8
+    atoms.rattle(.003, seed=23)
+    active = np.array([len(atoms) - 1, 0])
+    # A large enough excursion changes the neighbour list across an image.
+    x = atoms.positions[active]
+    fn = model.prepare_local_updates(atoms, active, max_displacement=.24)
+    active[:] = 0
+    ref = atoms.copy()
+    atoms.positions[20] += .05
+    counts = []
+    for dx in (0., .22, -.22, 0.):
+        y = x.copy()
+        y[:, 0] += (dx, -dx)
+        ref.positions[[-1, 0]] = y
+        g, *_ = build_graph([ref], model.r_max, model.species_of)
+        counts.append(len(g.sender))
+        want = model.compute_graph(model.device_graph(g, repeated=False))
+        got = fn(y)
+        for key in want:
+            scale = 1 if key == "forces" else len(atoms)
+            np.testing.assert_allclose(got[key], want[key], atol=1.e-10 * scale, rtol=0)
+        got["forces"].fill(np.nan)
+    assert max(counts) > min(counts)
+    for bad in (x + .25, np.full_like(x, np.nan), x[:, 0], x.astype(complex)):
+        with pytest.raises(ValueError):
+            fn(bad)
+
+
+def test_local_update_validation_and_full_fallback(model):
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 2
+    for indices in ([], [1, 1], [True], [-1], [2.5], [len(atoms)]):
+        with pytest.raises(ValueError, match="mobile"):
+            model.prepare_local_updates(atoms, indices)
+    for limit in (True, -.1, 0, np.inf, np.nan):
+        with pytest.raises(ValueError, match="max_displacement"):
+            model.prepare_local_updates(atoms, [1], max_displacement=limit)
+    fn = model.prepare_local_updates(atoms, [5, 1])
+    atoms.positions[1, 0] += .03
+    actual = fn(atoms.positions[[5, 1]])
+    np.testing.assert_allclose(actual["forces"], model.compute(atoms)["forces"], atol=1.e-10, rtol=0)
