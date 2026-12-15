@@ -41,6 +41,8 @@ using namespace LAMMPS_NS;
 
 // weak: an older libturbomace_lammps (without the ISA variants) lacks it
 extern "C" __attribute__((weak)) const char *turbomace_lammps_cpu_isa(void);
+// weak: an older one lacks it (the log then does not name the library's version and commit)
+extern "C" __attribute__((weak)) const char *turbomace_lammps_build(void);
 // weak: an older one lacks them (compute turbomace/timing then has the pair style's own times only)
 extern "C" __attribute__((weak)) int turbomace_lammps_set_timing(void *state, int on);
 extern "C" __attribute__((weak)) int turbomace_lammps_read_timing(void *state, double *out, int n);
@@ -460,6 +462,8 @@ void PairTurboMACE::load_model()
   halo_cols = std::max<int64_t>(info.halo_width, 1);
   model_z.assign(info.atomic_numbers, info.atomic_numbers + info.n_elements);
   if (comm->me == 0) {
+    // the library's own build: this plugin is compiled separately and may come from another commit
+    if (turbomace_lammps_build) utils::logmesg(lmp, "TurboMACE {}\n", turbomace_lammps_build());
     if (on_cpu)
       utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, on the CPU{}{}\n", model_path, precision,
                      r_max, model_z.size(), cpu_isa_note(),

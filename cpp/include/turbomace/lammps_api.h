@@ -148,6 +148,12 @@ const tm_lammps_api* turbomace_lammps_api(void);
    declare it weak, so they also run with a library from before it. */
 const char* turbomace_lammps_cpu_isa(void);
 
+/* The version and commit this library was built from, for the start-up lines of the pair styles (outside the table
+   and declared weak there, like turbomace_lammps_cpu_isa): "0.1.1 (commit a87ada76)", "0.1.1 (commit a87ada76,
+   modified)" when tracked files had uncommitted changes at the configure, or "0.1.1 (commit unknown)" for a build
+   without git (an sdist). */
+const char* turbomace_lammps_build(void);
+
 /* Stage timing for the LAMMPS compute turbomace/timing, outside the table too (the pair styles declare them
    weak). turbomace_lammps_set_timing turns a state's time record on (1) or off (0) and clears it; off is the default,
    and then compute() times nothing and the engines synchronise nothing extra. While on, the engines mark the end of
