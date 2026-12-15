@@ -197,7 +197,7 @@ def test_blocked_exact_against_materialised(tmp_path, block_programs, isa):
     over other row sets (bit-identical only where the BLAS rounds a row independently of the other rows of its
     call, so not asserted). The BLAS path keeps its bits across thread counts, since a block follows from the graph
     alone. No per-edge fallback: a model over the old budget (TM_REX_BLOCK=0 with TM_REX_MB=0) takes the blocked
-    path, bit for bit."""
+    path, bit for bit. Also covers TM_REX_BLOCK=0 alone for test_cpu_exact_radial_partial_fusion (#740)."""
     env = {"TM_ISA": isa, "OMP_NUM_THREADS": "4"}
     got = run_block(tmp_path, block_programs, env)
     close_block(got, run_block(tmp_path, block_programs, {**env, "TM_REX_BLOCK": "0"}),
@@ -216,7 +216,8 @@ def test_blocked_exact_against_materialised(tmp_path, block_programs, isa):
 def test_conv_reads_materialised_weights_in_place(results, variant, precision):
     """The conv reads the exact weights where they are (TM_CONV_INPLACE=0 copies each edge's row into
     scratch): the materialised arrays (TM_REX_BLOCK=0) or, by default, the thread's block of the last layer.
-    The same values, so bit-identical; the spline path keeps its copy."""
+    The same values, so bit-identical; the spline path keeps its copy. att_mixed's edge MLP weights are read in place
+    too: this also covers the Att conv check that test_kernel_attention.py made (#740)."""
     for radial, base, copy in (("exact", "default", "inplace_copy"),
                                ("exact", "materialised", "materialised_inplace_copy"),
                                ("spline", "default", "inplace_copy")):

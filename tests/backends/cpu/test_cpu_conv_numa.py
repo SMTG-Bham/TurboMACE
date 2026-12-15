@@ -69,9 +69,10 @@ def test_numa_split_schedule_bit_identical(fuse):
 
 def test_numa_split_with_tiled_forward_bit_identical():
     """The edge-tiled forward kernel (TM_CONV_TILE=1, bit-identical to the per-edge kernel) runs its node loop on the
-    same schedule: TM_CONV_TILE=0/1 crossed with TM_CONV_NUMA=0/2 (and the default where this process spans NUMA
-    nodes), 16 threads, all the same bytes."""
-    numas = ("0", "2", None) if spans_numa_nodes() else ("0", "2")
+    same schedule: TM_CONV_NUMA=2 (and the default where this process spans NUMA nodes) with TM_CONV_TILE=0 and 1
+    against TM_CONV_TILE=0 with TM_CONV_NUMA=0, 16 threads, all the same bytes. TM_CONV_TILE=1 against 0 on one
+    shared counter is test_cpu_conv_tile_bit_identical's (#740)."""
+    numas = ("2", None) if spans_numa_nodes() else ("2",)
     ref = run({"OMP_NUM_THREADS": "16", "TM_CONV_TILE": "0", "TM_CONV_NUMA": "0"})
     for tile in ("0", "1"):
         for numa in numas:
