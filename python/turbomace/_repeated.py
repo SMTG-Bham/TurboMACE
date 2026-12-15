@@ -313,3 +313,47 @@ class Repeated:
         if plan is None:
             return None
         return plan.compute(model, forces, virial, node_energy)
+
+
+def prepare_strain(model, atoms, max_strain):
+    """Freeze one reference geometry and transform only the representative vectors."""
+    from dataclasses import replace
+
+    from .neighbors import build_graph
+
+    if (isinstance(max_strain, (bool, np.bool_)) or
+            not isinstance(max_strain, (int, float, np.integer, np.floating)) or not 0 <= max_strain <= .1):
+        raise ValueError("max_strain must be a real number in [0, 0.1]")
+    if not np.all(atoms.pbc) or not 512 <= len(atoms) <= 2**20:
+        raise ValueError("expected one periodic crystal with 512 to 1048576 atoms")
+    # For every row vector r, |r F| >= (1 - ||F-I||) |r|. The
+    # extra margin covers rounding in the host neighbour search.
+    cutoff = model.r_max / (1 - float(max_strain)) + 1.e-9
+    graph, *_ = build_graph([atoms], cutoff, model.species_of)
+    ref = model.device_graph(graph, repeated=True)
+    # Ask the ordinary explicit classifier to check the model, topology
+    # and geometry. A miss must never reuse a previous graph's plan.
+    ref._repeated.evaluate(model, ref, False, False, False)
+    plan = ref._repeated.plan
+    if plan is None:
+        raise ValueError("a groupable CUDA crystal and a supported MP-0 or MPA-0 program are required")
+    vectors = plan.inputs[-1]
+
+    def evaluate(F, *, forces=True, virial=True, node_energy=False):
+        matrix = np.asarray(F)
+        if matrix.shape != (3, 3) or matrix.dtype.kind not in "fiu":
+            raise ValueError("expected a real 3 by 3 deformation matrix")
+        matrix = np.ascontiguousarray(matrix, dtype=np.float64)
+        if (not np.isfinite(matrix).all() or
+                np.linalg.norm(matrix - np.eye(3), ord=2) > max_strain + 1.e-14):
+            raise ValueError("nonfinite deformation or strain exceeds max_strain")
+        if model.dispersion is not None or not model.engine._repeated_allowed:
+            raise ValueError("the model no longer supports repeated environments")
+        # Equality of directed edge vectors survives any common linear
+        # transformation. Topology, multiplicity and force lifting stay fixed.
+        with torch.cuda.device(vectors.device), torch.no_grad():
+            current = vectors @ torch.as_tensor(matrix, device=vectors.device)
+            transformed = replace(plan, inputs=(*plan.inputs[:-1], current))
+            return transformed.compute(model, forces, virial, node_energy)
+
+    return evaluate

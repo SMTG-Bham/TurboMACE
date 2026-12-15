@@ -454,6 +454,19 @@ Compare Si, BaTiO₃ and Si again on one model instance. Record the species
 prepared at load and the species in each graph. Include graph upload when
 measuring one call per composition and report warm graph replay separately.
 
+## CUDA crystal motion
+
+Run `python -m bench.crystal_strain --model /path/to/mpa0.tmace --precision fp64`
+for homogeneous scans on two silicon sizes and BaTiO₃. Pass matching
+`--sym-si` and `--sym-bto` JSON exports for the optional public Symmetrix
+comparison. The `full` and `compact` arms have prepared graphs. The
+`rebuild` and `symmetrix` arms take the changed cell and coordinates.
+
+`python -m bench.crystal_taylor --model /path/to/mpa0.tmace` screens an
+experimental harmonic approximation against fp64. Check errors before
+interpreting timings. The approximation failed on independently moving
+fixtures. See the [five motion experiments](baselines/b200-motion-877.md).
+
 ## Exact repeated environments on CUDA
 
 Build the CUDA extension normally. To time the resident graph option on an MP-0

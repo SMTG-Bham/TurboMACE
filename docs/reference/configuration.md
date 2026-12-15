@@ -54,6 +54,12 @@ Automatic grouping is disabled with `TM_DETERMINISTIC=1`. If the graph has
 more than 511 distinct nonzero absolute edge components on any one axis, the
 engine uses the full graph.
 
+`model.prepare_crystal_strain(atoms, max_strain=0.02)` opts into
+[homogeneous strain](../guide/compute.md#homogeneous-strain) on CUDA.
+The bound is in [0, 0.1] and limits the spectral norm of `F - I`.
+The returned callable takes a real host matrix of shape (3, 3) and
+accepts `forces=True`, `virial=True` and `node_energy=False` as keyword options.
+
 ## Engine settings
 
 Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) for backend support.

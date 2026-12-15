@@ -287,6 +287,39 @@ or disordered inputs the checks can cost more than they save. Compare with the
 full path using the [timing guidance](../performance.md#timing-repeated-crystals).
 See [accuracy](../accuracy.md#repeated-environments) for rounding differences.
 
+### Homogeneous strain
+
+If all atoms follow the same cell deformation, equal neighbour vectors
+stay equal. On CUDA, prepare the crystal once and evaluate each deformation
+relative to that reference. The following scan mixes uniaxial strain and shear.
+
+```python
+import numpy as np
+from ase.build import bulk
+
+atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 8
+strain = model.prepare_crystal_strain(atoms, max_strain=0.02)
+for value in np.linspace(-0.01, 0.01, 21):
+    F = np.eye(3)
+    F[0, 0] += value
+    F[0, 1] = 0.005
+    result = strain(F)
+    volume = atoms.get_volume() * np.linalg.det(F)
+    stress = result["dE_dstrain"][0] / volume
+    print(value, result["energy"][0], stress[0, 0])
+```
+
+The convention is `positions @ F` and `cell @ F`. Edits to
+`atoms` after preparation have no effect. Each result has the same
+units, shapes and output flags as `compute_graph` for one system.
+Forces are Cartesian in the deformed frame. Use the deformed volume to
+obtain stress. Call `strain(F, node_energy=True)` for individual site energies.
+
+This explicit path requires a fully periodic crystal that qualifies for
+`repeated=True`. Unsupported graphs and out-of-range deformations raise
+`ValueError`. To include independent atomic displacements, relaxation of
+internal coordinates or a changing composition, use `model.compute(atoms)`.
+
 ## Compare or combine potentials
 
 `Committee(["m0.tmace", "m1.tmace"])` from `turbomace.committee` evaluates several models on the same structures. `compute` returns the mean, individual predictions (`*_comm`), population variances (`*_var`), and the per-atom force deviation (`force_dev`) when forces are requested.

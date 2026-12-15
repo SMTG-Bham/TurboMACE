@@ -1883,6 +1883,28 @@ class TurboMACE:
         self._flush_notices()
         return True
 
+    def prepare_crystal_strain(self, atoms, *, max_strain=0.02):
+        """Prepare homogeneous deformations of one periodic CUDA crystal.
+
+        The returned callable accepts a real host matrix ``F`` of shape (3, 3)
+        and the keyword flags ``forces=True``, ``virial=True``, ``node_energy=False``.
+        Every call applies ``positions @ F`` and ``cell @ F`` to the original
+        structure and returns :meth:`compute_graph` outputs in the deformed
+        frame. Later edits to the input atoms are ignored.
+
+        ``max_strain`` bounds the largest singular value of ``F - I`` and
+        must be between 0 and 0.1 inclusive. Preparation expands the
+        neighbour cutoff to cover this range. Requires a groupable CUDA
+        graph as for ``device_graph(..., repeated=True)``. Raises ValueError
+        for unsupported crystals or deformations. Use :meth:`compute` for
+        independent atomic motion.
+        """
+        if not self.is_cuda:
+            raise ValueError("prepare_crystal_strain requires CUDA")
+        from ._repeated import prepare_strain
+
+        return prepare_strain(self, atoms, max_strain)
+
     def device_graph(self, g: Graph, *, repeated: bool | None = None) -> Graph:
         """A copy of ``g`` for repeated :meth:`compute_graph` calls on one topology (an MD loop without ASE).
 

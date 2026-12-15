@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `prepare_crystal_strain` for repeated homogeneous deformation of
+  periodic CUDA crystals. A single reference graph covers a bounded
+  range of compressions and shears (#877).
+
 - Recognise decimal crystal lattices on CUDA when they reproduce the input
   geometry exactly. On SM100, try grouping regular crystals with a short
   species motif from the first call at 4,096 atoms and above (#788).

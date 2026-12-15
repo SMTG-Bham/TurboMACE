@@ -313,6 +313,13 @@ run for `TM_PROFILE=1`. The [benchmark](https://github.com/SMTG-Bham/TurboMACE/b
 reports construction and first-call costs and compares warm calls in both
 orders on perfect, defective and disordered silicon.
 
+For a [strain scan](guide/compute.md#homogeneous-strain), time
+`model.prepare_crystal_strain` separately. Compare against a full
+resident graph with the same enlarged cutoff, transforming positions
+and shifts on every frame. Also measure the ordinary changing-cell
+interface when comparing total cost. The scan assumes fixed fractional
+coordinates. Independent motion can destroy all of these repetitions.
+
 ## Initial MI210 measurements
 
 On 11 November 2026, a 512-atom synthetic model on one shared ARCHER2 MI210

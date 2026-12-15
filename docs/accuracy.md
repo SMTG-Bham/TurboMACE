@@ -101,6 +101,15 @@ ordinary graph (`repeated=False`) when comparing against an existing bitwise ref
 The default skips automatic grouping in deterministic mode. A positive CUDA
 skin can also change the reduction order relative to a freshly built list.
 
+For [homogeneous strain](guide/compute.md#homogeneous-strain), the same
+linear map acts on every edge. Two identical vectors therefore stay
+identical, and the engine evaluates the radial functions again at their
+new lengths. If the spectral norm of `F - I` is at most `s`, no distance
+shrinks below `1 - s` times its original length. Preparing neighbours to
+`r_max / (1 - s)` with an additional rounding margin includes shells
+that can cross the cutoff. A different summation order and transforming
+edge vectors directly can change the last bits.
+
 ## How close to mace-torch
 
 The table gives the absolute limits of the trained short-range model parity test. Energy differences are divided by atom count, and the other columns use the largest difference over components or atoms. Other tests use different limits. [Trained-model parity test](https://github.com/SMTG-Bham/TurboMACE/blob/452e07e1/tests/parity/test_parity_mace_torch.py)

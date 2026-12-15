@@ -155,6 +155,11 @@ vectors can differ from ordinary subtraction by roundoff.
 Use `repeated=False` to keep the full graph. For moving structures on CPU or CUDA,
 `model.compute(atoms, skin=0.5)` reuses a neighbour list while its displacement and strain bound holds.
 
+For a series of [uniform deformations](docs/guide/compute.md#homogeneous-strain)
+of one CUDA crystal, prepare `strain = model.prepare_crystal_strain(atoms)`
+once. Each `strain(F)` transforms the representative vectors and returns
+the energy, forces and strain derivative of the deformed structure.
+
 For dense, nearly stationary structures, the CUDA ASE calculator can use a
 [shorter neighbour list](docs/guide/compute.md#ase-calculator-lists) while retaining its outer list as a fallback.
 On B200 this includes 512 to 1,023 atoms after 256 eligible calls.

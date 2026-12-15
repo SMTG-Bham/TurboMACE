@@ -364,3 +364,45 @@ def test_first_call_species_hint(model, monkeypatch):
     dg = _auto_graph(model, g)
     assert _check(model, dg) is None
     assert dg._repeated is not None and not dg._repeated.grid_tested
+
+
+def test_crystal_strain_reference_and_cutoff(model):
+    atoms = bulk("Si", "diamond", a=5.6, cubic=True) * 4
+    reference = atoms.copy()
+    evaluate = model.prepare_crystal_strain(atoms, max_strain=.05)
+    atoms.positions[0, 0] += .1
+    # Use a fresh neighbour search for each deformation. Compression must
+    # include the shell that was outside the unstrained cutoff.
+    sizes = []
+    for f in (np.eye(3), .95 * np.eye(3), np.array([[1., .02, 0], [0, .99, -.01], [0, 0, 1.02]]),
+              np.eye(3)):
+        current = reference.copy()
+        current.positions[:] = reference.positions @ f
+        current.set_cell(reference.cell.array @ f)
+        graph, *_ = build_graph([current], model.r_max, model.species_of)
+        sizes.append(len(graph.sender))
+        want = model.compute_graph(model.device_graph(graph, repeated=False), node_energy=True)
+        got = evaluate(f, node_energy=True)
+        assert got.keys() == want.keys()
+        for key, value in want.items():
+            scale = len(current) if key in ("energy", "dE_dstrain") else 1
+            np.testing.assert_allclose(got[key], value, atol=scale * 1.e-10, rtol=0)
+    assert sizes[1] > sizes[0]
+    assert set(evaluate(np.eye(3), forces=False, virial=False)) == {"energy"}
+
+
+def test_crystal_strain_rejects_invalid_inputs(model):
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 4
+    for limit in (-.1, np.nan, True, .11, 1j):
+        with pytest.raises(ValueError, match="max_strain"):
+            model.prepare_crystal_strain(atoms, max_strain=limit)
+    evaluate = model.prepare_crystal_strain(atoms)
+    for bad in (np.eye(2), np.eye(3) * .97, np.ones((3, 3)) * np.nan, np.eye(3) * 1j):
+        with pytest.raises(ValueError):
+            evaluate(bad)
+    atoms.rattle(.01, seed=2)
+    with pytest.raises(ValueError, match="groupable"):
+        model.prepare_crystal_strain(atoms)
+    atoms.pbc = False
+    with pytest.raises(ValueError, match="periodic"):
+        model.prepare_crystal_strain(atoms)

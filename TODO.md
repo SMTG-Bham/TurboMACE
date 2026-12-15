@@ -1,5 +1,8 @@
 ## Repeated crystal environments
 
+- Qualify homogeneous strain on SM80 and measure whether sparse-motion
+  geometry updates repay their bookkeeping in full inference (#877).
+
 - Measure first-call grouping on SM80 before extending automatic admission
   beyond SM100. Include disordered species on a regular lattice, moving
   coordinates and host and device inputs (#788).

@@ -131,6 +131,13 @@ qualify on the first call from 4,096 atoms. Other inputs need repeated calls
 at unchanged positions. For a moving structure use
 `compute(atoms, skin=0.5)` on CPU or CUDA to reuse the neighbour list.
 
+## Can the cell change during a grouped calculation?
+
+Yes, if all fractional coordinates stay fixed. Use
+[homogeneous strain](guide/compute.md#homogeneous-strain) with a
+reference crystal and supply the full deformation matrix on each call.
+Prepare a new reference when the internal coordinates change.
+
 ## Why can the result change after evaluating another material?
 
 Adding a new element can change the radial spline grid. For reproducible
