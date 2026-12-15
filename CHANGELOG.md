@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `turbomace.phonons.CommensuratePhonons` computes phonons at selected commensurate wave vectors, each in the smallest
+  supercell that contains its phases (`commensurate_supercell`), grouped by shared cells and symmetry, with a
+  diagonal cell when that is cheaper (#782).
+
 - Recreate the five A100 benchmark structures with `bench.compare_native --case`
   and control the warm-up duration and first engine with `--burn` and `--first` (#807).
 

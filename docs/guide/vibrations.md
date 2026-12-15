@@ -52,6 +52,26 @@ Phonons require full periodicity, three positive repeats and unconstrained atoms
 
 In a polar insulator, long-range dipole interactions split longitudinal and transverse optical modes near Γ, the zero-wavevector point. To include this, supply Born effective charges and a clamped-ion relative permittivity as `becs=...` and `dielectric=...` to `get_band_structure` or `get_dos`. For the directional limit at Γ itself, call `phonons.gamma_limit(q_cart, becs=..., dielectric=...)` with a Cartesian direction `q_cart`. The cell must be neutral, and the force constants must represent the short-circuit limit. See [Run a MACE-POLAR model](polar.md) for the response conventions.
 
+## Phonons at a few wave vectors
+
+A diagonal supercell of n × n × n cells serves every point of an n × n × n grid. If you need only a few commensurate points, `CommensuratePhonons` uses the smallest cell that contains each point's phases instead: q = (1, 2, 1)/5 needs a cell of 5 input cells, not 125. The same cell also serves every multiple of the point, including −q.
+
+```python
+from turbomace.phonons import CommensuratePhonons
+
+calc = CommensuratePhonons(model, delta=0.01)
+result = calc.run(crystal, [[0, 0, 0], [0.2, 0.4, 0.2], [0.5, 0.5, 0]])
+print(result.energies)  # eV, shape (points, 3N), negative for unstable modes
+print([c.size for c in result.supercells], result.atoms_evaluated)
+```
+
+The coordinates are scaled reciprocal coordinates, as for `band_structure`, and each must be a fraction with a denominator of at most 64. At these points the result is the harmonic dynamical matrix up to the finite displacement, with no interpolation.
+
+- **Planning.** By default, points related by the crystal's rotations or by time reversal are computed once (`symmetry=True`). Points join one cell when that cell is no larger than their separate cells. If a single diagonal cell commensurate with every point would hold fewer atoms, that cell is used instead (`plan="auto"`). `calc.plan(crystal, qpoints)` shows the cells without running them.
+- **Modes.** `run(..., modes=True)` also returns displacement patterns. It computes every point directly, without symmetry, and `result.dynamical_matrix(i)` gives the matrix.
+- **When to use it.** For silicon with MACE-OMAT-0 medium on the CPU, 48 points of a 5 × 5 × 5 grid took 67 ms in four 10-atom cells, against 197 ms in one 250-atom cell. Without symmetry, all 124 nonzero points need 31 cells and 3,720 atom evaluations, more than the diagonal cell's 3,000. Energies on a mesh are only energies at its points. For a smooth band structure or a DOS on a denser mesh, use `Phonons`, which interpolates its force constants anywhere. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/phonon-commensurate-2026-12-15.md) (`turbomace bench phonon-commensurate`).
+- **Conventions.** Masses come from the input cell. `acoustic=True` (the default) imposes the translational sum rule in each supercell, so Gamma has three zero modes. The polar non-analytic correction vanishes at every commensurate point except Gamma, so for its directional limit use `PhononResult.gamma_limit`.
+
 ## Group distant displacements
 
 For a long molecule or a large low-symmetry crystal, try `coloring=True` on
