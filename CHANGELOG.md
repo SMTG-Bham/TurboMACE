@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep the fp64 scalar-input convolution kernels on B200. NVRTC 13 gives their
+  receiver an 8-byte stack frame, which was read as a register spill: the
+  general kernels ran instead, and the forward lost its launch bounds (#842).
+
 - Register `turbomace bench spline-shells` and `turbomace bench split-radial`
   for the MPA-0 radial grid experiments (#807).
 
