@@ -60,6 +60,11 @@ For repeated CUDA calls on a fixed topology, compare `precision="mixed"` with fp
 using the same outputs. Check [accuracy](../accuracy.md) and measure the
 [call time](../performance.md#single-call-timing-on-b200) at your own batch size.
 
+On A100, the engine uses the total atom count of the graph to choose the mixed linear kernels.
+A batch of four 64-atom structures reaches the 256-atom threshold in one call.
+The fp32 and mixed backward convolutions also consider the average neighbour count.
+You can update positions on every call. See [A100 timing](../performance.md#single-call-timing-on-a100).
+
 On B200 the CUDA engine chooses the channel width for eligible fp32 and mixed layers on each graph. Ordinary fp32 linears with 128 channels in each block can use the small matrix kernel through 1,024 atoms. This selection requires automatic tuning and floating atomic reductions.
 For mixed precision, the staged path keeps the compact spline representation.
 With 128 channels, three to four atoms per SM and 32 to 64 edges per atom on average, the B200 fp32 forward pass can pair channels when ordered spline records and the atomic backward path are available. Explicit split settings retain the general path.

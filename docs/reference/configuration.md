@@ -221,6 +221,18 @@ Set these before launching Python. The timing of reads varies by switch. This li
 <details>
 <summary>CUDA compilation and kernels</summary>
 
+On SM80 (A100), the default mixed linear schedule uses the large-graph path from 256 atoms,
+including the corresponding readout choice. Eligible products use compensated tensor cores.
+Setting `TM_LIN_SMALL_N=768` restores the previous mixed cutoff. Explicit linear tuning
+settings disable the automatic crossover. The fp32 and fp64 linear cutoffs are unchanged.
+
+With automatic receiver settings, fp32 and mixed spline convolutions on SM80 can use two blocks
+per receiver at 4–12 atoms per streaming multiprocessor and 32–64 edges per atom on average.
+This requires 128 channels, 16 harmonics, floating-point atomics, 32 staged edges and eight
+edges per barrier. An explicit `TM_RECV_STAGE=32` keeps the same staging size and disables
+this split. Both SM80 changes require automatic floating-point atomics and an untiled graph
+without a halo, alchemy, repeated weights or checkpointing. `TM_DETERMINISTIC=1` disables both.
+
 | Setting | Effect |
 | --- | --- |
 | `TM_ADD_BWD2=0` | Write the two input gradients of a CUDA add in separate launches. |

@@ -51,6 +51,12 @@ Synthetic exact-radial CPU qualification uses absolute limits of 10⁻¹⁰ eV/a
 
 ## Mixed precision (CUDA)
 
+On A100, eligible mixed linear layers can switch kernels at 256 atoms. The different products
+and sums can change rounding. In fp32 and mixed precision, splitting a receiver across two
+blocks can also change the order of floating-point atomic additions. Compare energy per atom,
+forces and stress with a CUDA fp64 calculation using `radial="exact"`. Setting `TM_DETERMINISTIC=1`
+keeps both previous A100 schedules. The spline tolerance is unchanged.
+
 On SM100 the automatic linear kernel can start using compensated products at 512 atoms. Comparing runs across that boundary or against a different kernel can show roundoff differences even in deterministic mode. Test near contacts as well as equilibrium geometries. The mixed forward convolution pairs independent channel operations while retaining the per-channel accumulation order. Padding a device spline table changes its storage stride and leaves the grid and error target unchanged.
 
 `precision="mixed"` (CUDA only; `pair_style turbomace ... precision mixed` in LAMMPS) is the float32 engine with

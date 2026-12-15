@@ -2128,11 +2128,20 @@ struct CLinear : COp {
     mx_kind = 0;  // mixed precision: this linear's kernel and weights
     // Automatic small-row specialisations on SM100. Keep explicit tuning
     // overrides on the general path, including for the mixed crossover.
-    mid_linear = ls_ok && mx_tc < 0 && ls_mode < 0 &&
-                 !std::getenv("TM_LIN_SMALL_N") &&
-                 !std::getenv("TM_MX_LIN") && !std::getenv("TM_LIN_SMALL_SK") && ls_db < 0 &&
-                 !std::getenv("TM_LIN_SMALL_RM") && !std::getenv("TM_LIN_SMALL_CTA") &&
-                 !std::getenv("TM_LIN_SMALL_KCD") && E.sm100;
+    const bool auto_linear = mx_tc < 0 && ls_mode < 0 && !std::getenv("TM_LIN_SMALL_N") &&
+                             !std::getenv("TM_MX_LIN") && !std::getenv("TM_LIN_SMALL_SK") && ls_db < 0 &&
+                             !std::getenv("TM_LIN_SMALL_RM") && !std::getenv("TM_LIN_SMALL_CTA") &&
+                             !std::getenv("TM_LIN_SMALL_KCD");
+    mid_linear = ls_ok && auto_linear && E.sm100;
+    // The A100 crossover applies to mixed precision only, including narrow readouts.
+    sm80_mixed = E.mixed && sizeof(fp) == 4 && auto_linear && conv_atomic_on() &&
+                 !std::getenv("TM_CONV_ATOMIC") && !std::getenv("TM_LIN_SMALL") &&
+                 !std::getenv("TM_LIN_SMALL_DB") && !std::getenv("TM_LIN_NARROW") &&
+                 !std::getenv("TM_LIN_WT") && !std::getenv("TM_LIN_TC") && !std::getenv("TM_LIN_TC_CHAIN") &&
+                 !std::getenv("TM_LIN_TC2") && !std::getenv("TM_LIN_TC2_N") && !std::getenv("TM_LIN_BIG") &&
+                 !std::getenv("TM_LIN_BIG_BN") && !std::getenv("TM_LIN_BIG_N") && !std::getenv("TM_LIN_BIG_SUM") &&
+                 !std::getenv("TM_MX_BN") && !std::getenv("TM_MX_FIX") && !std::getenv("TM_MX_K32") &&
+                 nvrtc_architecture(E.device) == "--gpu-architecture=sm_80";
     // On B200 these products still have too few rows for the large tiles
     // at 1,024 atoms. Preserve the deterministic reduction and overrides.
     if (mid_linear && linear_sm100 && sizeof(fp) == 4 && big_mode < 0 &&
@@ -2254,13 +2263,20 @@ struct CLinear : COp {
   // force error against fp64, its longer fp32 sums: off by default)
   int big_mode = -1, big_bn = 0, big_sum = 1;
   bool linear_sm100 = false;
+  bool sm80_mixed = false;
+  bool small_rows(const CudaEngineImpl& E) const {
+    constexpr int64_t sm80_mixed_min_rows = 256;
+    // Halo, replay and tiling state can change after model preparation.
+    return E.g.N <= ls_max_n && !(sm80_mixed && E.g.N >= sm80_mixed_min_rows && !E.halo.on &&
+                                 !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint);
+  }
   int64_t big_max_n = 16384;  // 32768 on SM100 in fp64
   bool sum_fwd = false, sum_bwd = false;  // (set_ok) some output (input) block is written by more than one path
   bool big() const { return sizeof(fp) == 8 || tc_mode == 0; }  // the "tc" path runs the kernels without TF32
   bool use_tc(const CudaEngineImpl& E, const void* x, const void* y, bool bwd = false) const {
     if (!ls_ok || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
     if (mx_kind)
-      return !fp32_exact && (mx_tc >= 1 || E.g.N > ls_max_n || (mid_linear && E.g.N >= 512));
+      return !fp32_exact && (mx_tc >= 1 || !small_rows(E) || (mid_linear && E.g.N >= 512));
     if (big())
       return big_mode != 0 && (big_mode == 1 || (E.g.N > ls_max_n && (E.g.N <= big_max_n ||
                                                                        (big_sum && (bwd ? sum_bwd : sum_fwd)))));
@@ -2273,7 +2289,7 @@ struct CLinear : COp {
   }
   bool use_small(const CudaEngineImpl& E, const void* x, const void* y) const {
     if (!ls_ok || ls_mode == 0 || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
-    return ls_mode == 1 || E.g.N <= ls_max_n;
+    return ls_mode == 1 || small_rows(E);
   }
   // TM_LIN_NARROW: linears the small-row kernel cannot take for their multiplicities (the readouts' 1x0e), on
   // the graphs it would take: 0 off (cuBLAS), 1 any size, default up to TM_LIN_SMALL_N nodes
@@ -2281,7 +2297,7 @@ struct CLinear : COp {
   int nw_mode = -1;
   bool use_narrow(const CudaEngineImpl& E) const {
     if (ls_ok || !nw_ok || nw_mode == 0 || ls_mode == 0) return false;
-    return nw_mode == 1 || E.g.N <= ls_max_n;
+    return nw_mode == 1 || small_rows(E);
   }
   // one segment per output block (forward) or input block (backward) and element range, its terms the paths into it
   // rs (forward, not narrow): the outputs of node n times 1 / (a rho_n + b) of the folded node_div (rho = rs)

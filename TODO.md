@@ -1,3 +1,9 @@
+## A100 single calls
+
+- Recheck mixed precision near 256 atoms on an idle A100 with uneven species counts.
+  Compare changing coordinates in MP-0 and MPA-0 against Symmetrix. Profile the
+  remaining Si512 gap separately in each precision (#808, #810).
+
 ## Follow-up after the B200 experiments
 
 - Measure mapped output latency with different CPU and GPU affinities on B200. Check other interconnects before broadening the dispatch.

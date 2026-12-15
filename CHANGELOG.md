@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On NVIDIA A100, use large matrix kernels from 256 atoms for eligible mixed
+  layers and split the backward convolution over two blocks per receiver for
+  eligible fp32 and mixed graphs. Deterministic mode keeps its previous
+  schedules (#808, #810).
+
 - On B200, eligible small synchronous fp32 and mixed graph replays can write energy, forces and virial directly into pinned host memory (#808).
 
 - On B200, split eligible fp32 and mixed forward convolutions over four warps

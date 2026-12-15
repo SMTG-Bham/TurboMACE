@@ -4779,7 +4779,15 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // The atomic backward already requires the untiled view.
     return small_reverse(E) && E.g.E <= 64 * E.g.N;
   }
+  bool sm80_receiver = false;
   void prepare(CudaEngineImpl& E) override {
+    // Keep receiver tuning overrides on the general schedule.
+    sm80_receiver = sizeof(fp) == 4 && conv_atomic_env() && !std::getenv("TM_CONV_ATOMIC") &&
+                    !std::getenv("TM_CONV_SPLIT") && !std::getenv("TM_CONV_BWD_FUSE") &&
+                    !std::getenv("TM_RECV_K") && !std::getenv("TM_RECV_RB") && !std::getenv("TM_RECV_CPT") &&
+                    !std::getenv("TM_RECV_REGS") && !std::getenv("TM_RECV_STAGE") &&
+                    !std::getenv("TM_RECV_WARP_ATOMIC") && !std::getenv("TM_RECV_Y00") &&
+                    !std::getenv("TM_RECV_SPILL_OK") && nvrtc_architecture(E.device) == "--gpu-architecture=sm_80";
     if (auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider)) {  // (per-view weights: the planner sizes them)
       const auto [lo, hi] = w_cols();
       rex_register(*R, lo, hi);
@@ -5171,6 +5179,13 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
     if (ga && !gx && mid_size(E) && spline_w(E) && recv_stage(false)) J = 2;
+    // On A100 two blocks cover a typical shell in one 32-edge stage
+    // each. More blocks reread the same gradient rows at this size.
+    if (sm80_receiver && ga && !gx && !E.halo.on && !E.alch && !E.repeated_weights &&
+        !E.active_tile_rows && !E.checkpoint && c.C == 128 && nY == 16 && spline_w(E) &&
+        recv_stage(false) == 32 && recv_rb(false) == 8 && E.g.N >= 4LL * E.n_sm &&
+        E.g.N <= 12LL * E.n_sm && E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N)
+      J = 2;
     // On SM100 the 128-register paired receiver fits four blocks per SM.
     // Split the short final wave more finely just above four rows per SM.
     // For up to four rows, contiguous halves also cover dense shells.

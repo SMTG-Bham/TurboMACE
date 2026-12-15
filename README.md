@@ -86,6 +86,10 @@ For support by device, model and workflow, see the [backend capability matrix](h
 
 ## Performance
 
+On NVIDIA A100, the CUDA engine can use larger matrix tiles from 256 atoms in mixed precision.
+It also adjusts how many blocks process each atom in the backward pass for fp32 and mixed calls.
+See [A100 single-call measurements](docs/performance.md#single-call-timing-on-a100).
+
 On NVIDIA B200, a reusable CUDA graph can reduce the cost of mixed-precision calls. Use `model.device_graph` to keep the topology on the device and update positions within the neighbour skin. The engine selects the linear and convolution kernels automatically. See [single-call measurements](docs/performance.md#single-call-timing-on-b200).
 
 CUDA can restrict fixed-cell fp64 MP-0 and MPA-0 relaxations to the neighbourhood of a small set of mobile atoms. For finite displacements, request `coloring=True` in `Phonons` or `Vibrations` to group independent force calculations. For very large ASE structures, the default CUDA calculator can count neighbours before allocating edges. See the [large-system guide](docs/guide/large-systems.md) for the optional forward offload and its memory cost.

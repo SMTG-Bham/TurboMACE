@@ -21,11 +21,13 @@ from turbomace.neighbors import build_graph
 torch.set_default_dtype(torch.float64)
 program = export_model(make_model(seed=12, hidden="128x0e+128x1o", zs=(6, 14), r_max=6.0, radial_MLP=(64, 64, 64)))
 outputs = {}
-crossover = len(sys.argv) > 2
+crossover = sys.argv[2:] == ["crossover"]
 for prec in (("fp32", "fp64") if crossover else ("fp32", "fp64", "mixed")):
     model = load(program, device="cuda", precision=prec, elements=[6, 14])
     counts = (511, 512, 513, 768, 769, 648)
-    if crossover:
+    if sys.argv[2:] == ["sm80"]:
+        counts = (255, 256, 257, 431, 432, 512, 648, 768, 769, 1296, 1297)
+    elif crossover:
         counts = (768, 769, 1000, 1023, 1024, 1025)
     elif prec == "fp32":
         # Full SIMT tiles with one and two species, then a partial final range.
@@ -99,6 +101,32 @@ def test_fp32_small_linear_crossover(tmp_path):
             if prec != "fp32":
                 continue
             x, ref = results[key], results[key.replace("fp32/", "fp64/")]
+            if output == "energy":
+                assert abs(x[0] - ref[0]) / int(count) < 1e-6, key
+            else:
+                error = np.linalg.norm(x - ref) / max(1e-12, np.linalg.norm(ref))
+                assert error < 2e-5, (key, error)
+
+
+def test_sm80_small_graph_accuracy(tmp_path):
+    """Check automatic A100 receiver splits and mixed linears with changing positions."""
+    import torch
+
+    if torch.cuda.get_device_capability() != (8, 0):
+        pytest.skip("requires SM80")
+    env = python_env(
+        {"TM_GRAPH": "1", "TM_DETERMINISTIC": "0"},
+        remove=("TM_CONV_ATOMIC", "TM_RECV_STAGE", "TM_RECV_RB", "TM_RECV_CPT", "TM_LIN_SMALL",
+                "TM_LIN_SMALL_N", "TM_LIN_SMALL_CTA", "TM_LIN_SMALL_DB", "TM_LIN_TC", "TM_MX_LIN"),
+    )
+    path = tmp_path / "ampere.npz"
+    run_python(_RUN, path, "sm80", cwd=ROOT, env=env)
+    with np.load(path) as results:
+        for key in results.files:
+            prec, count, _, output = key.split("/")
+            if prec == "fp64":
+                continue
+            x, ref = results[key], results[key.replace(prec + "/", "fp64/")]
             if output == "energy":
                 assert abs(x[0] - ref[0]) / int(count) < 1e-6, key
             else:

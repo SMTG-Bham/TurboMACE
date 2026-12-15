@@ -41,6 +41,18 @@ timings because profiling disables CUDA graph replay.
 - **Large systems.** CUDA selects tiles when a full call exceeds device memory. Check `model.engine.memory_report()` for engine allocations. PyTorch's memory counters cover only allocations through its allocator. See [large systems](guide/large-systems.md).
 - **AMD GPUs.** Use the MI210 reports for the measured model, hardware and software configuration. See [the HIP guide](guide/hip.md).
 
+## Single-call timing on A100
+
+The [A100 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-small-2026-12-15.md)
+compare warmed MP-0 and MPA-0 calls with changing positions on a resident topology.
+Include the time to return energy, forces and virial to the host when comparing with Symmetrix.
+
+In mixed precision, eligible linear layers switch to the large matrix kernels at 256 atoms.
+The backward convolution has a separate threshold. At four to twelve atoms per streaming
+multiprocessor, two blocks per receiver can reduce repeated loads of gradient rows.
+On a 108-SM A100, this range covers 432–1,296 atoms. Check the average neighbour count
+and [kernel settings](reference/configuration.md) before comparing two systems of the same size.
+
 ## Single-call timing on B200
 
 For fp32 linears, include 768, 769, 1,024 and 1,025 atoms to measure the transition from small to large tiles. Compare single and multiple species at the same atom count.

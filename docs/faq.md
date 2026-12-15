@@ -26,6 +26,11 @@ The first call can build spline tables and compile model-specific GPU kernels. W
 
 ## Why does the fastest CUDA setting depend on system size?
 
+On A100, eligible mixed layers can switch matrix kernels when a graph reaches 256 atoms.
+For fp32 and mixed calls, the backward convolution can change how it divides neighbours
+among blocks as the graph grows. Two cells with the same atom count can therefore run
+different kernels if their neighbour counts differ. See [A100 timing](performance.md#single-call-timing-on-a100).
+
 For mixed precision on B200, large calls can read precomputed spline locations directly. If the graph needs wider indices or the workspace cannot hold the records, the engine can select a different kernel.
 
 A repeated unit can contain more than 511 distinct displacement magnitudes
