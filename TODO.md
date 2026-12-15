@@ -1,5 +1,9 @@
 ## MPA-0 convolution
 
+- Repeat the [single-element basis and split-grid study](bench/baselines/b200-independent-2026-12-15.md)
+  on idle hardware. Check changed element sets and small systems before
+  considering an automatic split of the standard MPA-0 export (#807).
+
 - Check how long the shorter [B200 calculator list](bench/baselines/b200-ase-medium-2026-12-15.md)
   pays off on SM80 before extending the 512 to 1,023 atom trial (#807).
 

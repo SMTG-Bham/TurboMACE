@@ -133,6 +133,12 @@ the silicon table to 1,792 intervals in all three precisions. Compare on
 moving coordinates with the same graph and outputs. Small graphs can be
 slower even when the table takes less memory.
 
+On full single-element B200 graphs with at least 4,096 atoms, the first
+convolution can skip sender species lookups. In fp64 the reverse pass can
+combine the radial and harmonic reductions. Time the [independent grid
+experiment](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-independent-2026-12-15.md)
+separately because it also changes the model export and table preparation.
+
 The [B200 comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-native-2026-12-15.md) times native calls on moving coordinates. It separates the cost of switching from MP-0 to MPA-0 from the time each engine takes on the same model.
 
 On B200, the [same fp32 study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-small-fp32-2026-12-15.md)

@@ -132,6 +132,7 @@ On B200, MPA-0 calls with packed density tables can use fixed column indices and
 On B200, fitting the first convolution can copy just the columns it uses to the host. Large MPA-0 models can prepare independent element matrices in parallel with OpenMP.
 For single-element MPA-0 medium in fp64, B200 users can opt into [smaller spline tables](docs/accuracy.md#changing-composition-on-cuda) with `TM_GRID_STEPS=2`.
 For the same model in fp32, mixed or fp64, `TM_GRID_STEPS=3` tries a fixed 1,792-interval grid on B200. [Measure it on your workload](bench/baselines/b200-fixed-grid-2026-12-15.md) before adopting it.
+For the [experimental split export](bench/README.md#warm-cuda-calls-against-a-matching-symmetrix-export), this option also enables a separate B200 fp64 grid for the last convolution. The standard export stays unchanged.
 On B200, MPA-0 can also process a full row of 128 channels in one block during the symmetric contraction in fp32, mixed and fp64.
 For larger MPA-0 calls, it can read both density splines from one record per interval (32 bytes in fp32 or mixed, 64 bytes in fp64). With one prepared element, the density kernel can also skip per-edge species lookups.
 See the [single-call timings](docs/performance.md#single-call-timing-on-b200) for silicon and BaTiO₃.

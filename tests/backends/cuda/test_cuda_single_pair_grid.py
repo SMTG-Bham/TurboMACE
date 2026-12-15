@@ -131,3 +131,54 @@ def test_mpa_multi_pair_preparation(precision, monkeypatch, capfd):
     assert abs(result["energy"][0] - oracle["energy"][0]) / len(atoms) < 1e-6
     assert np.max(abs(result["forces"] - oracle["forces"])) < (2e-5 if precision == "mixed" else 1e-5)
     assert np.max(abs(result["dE_dstrain"] - oracle["dE_dstrain"])) / atoms.get_volume() < 1e-6
+
+
+def test_mpa_split_grid_replay(monkeypatch, tmp_path, capfd):
+    """Use independent density and convolution grids through a change of elements."""
+    import torch
+    from ase.build import bulk
+
+    from bench.split_radial import split_program
+    from turbomace.program import Program
+
+    skip_unless_cuda()
+    path = os.getenv("TM_REPEATED_MPA0")
+    if not path or torch.cuda.get_device_capability() != (10, 0):
+        pytest.skip("requires an SM100 GPU and TM_REPEATED_MPA0")
+    split = str(tmp_path / "split.tmace")
+    split_program(Program.load(path)).save(split)
+    for name in ("TM_CONV_LOC", "TM_CONV_ORDER", "TM_FUSE", "TM_PAIR_GRID"):
+        monkeypatch.delenv(name, raising=False)
+    # Deterministic execution disables the two-warp ZBL path on small graphs.
+    monkeypatch.setenv("TM_DETERMINISTIC", "0")
+    for name in ("TM_DEBUG", "TM_TABLE_DEVICE", "TM_GRAPH"):
+        monkeypatch.setenv(name, "1")
+    monkeypatch.setenv("TM_GRID_STEPS", "3")
+    model = load(split, device="cuda", precision="fp64")
+    ref = load(path, device="cuda", precision="fp64", radial="exact")
+    rng = np.random.default_rng(29)
+    for repeat, alloy in ((4, False), (8, False), (4, True)):
+        atoms = bulk("Si", "diamond", a=5.43, cubic=True) * repeat
+        atoms.rattle(0.02, seed=0)
+        if alloy:
+            atoms.numbers[::11] = 8
+        graph, *_ = build_graph([atoms], model.r_max + 0.012, model.species_of)
+        capfd.readouterr()
+        dg, exact = model.device_graph(graph), ref.device_graph(graph)
+        for _ in range(3):
+            positions = atoms.positions + rng.uniform(-0.003, 0.003, atoms.positions.shape)
+            dg.positions = exact.positions = positions
+            result = model.compute_graph(dg, forces=True, virial=True)
+            oracle = ref.compute_graph(exact, forces=True, virial=True)
+            assert np.max(abs(result["energy"] - oracle["energy"])) / len(atoms) < 1e-6
+            assert np.max(abs(result["forces"] - oracle["forces"])) < 1e-5
+            assert np.max(abs(result["dE_dstrain"] - oracle["dE_dstrain"])) / atoms.get_volume() < 1e-6
+        log = capfd.readouterr().err
+        if repeat == 4 and not alloy:
+            assert "1792 intervals x 514 cols" in log
+            assert "1536 intervals x 1280 cols" in log
+        if alloy:
+            assert "fixed single-pair grid on SM100" not in log
+        assert "independent convolution grid on SM100" in log
+        if repeat == 8:
+            assert "conv basis: SM100 single element" in log

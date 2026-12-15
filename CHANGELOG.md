@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Specialise the first convolution for large single-element B200 graphs
+  and combine fp64 reverse reductions. Support independent fp64 spline grids
+  for experimental split MPA-0 medium exports with `TM_GRID_STEPS=3` (#807).
+
 - Reuse shorter neighbour lists in dense, nearly stationary CUDA ASE
   calculations with 512 to 1,023 atoms on B200 after 256 eligible calls (#807).
 

@@ -561,7 +561,7 @@ struct BasisStage {
   fp t[32], ih[32];
   int64_t e[32];
 };
-template <int nY, bool Pad>
+template <int nY, bool Pad, bool Single = false>
 __device__ __forceinline__ int basis_stage(BasisStage<nY, Pad>& S, int lane, int64_t e0, int64_t e1, int z, int zr,
                                            int Kp, const DSpline& sp, const int32_t* __restrict__ snd,
                                            const int32_t* __restrict__ species, const double* __restrict__ r,
@@ -571,8 +571,8 @@ __device__ __forceinline__ int basis_stage(BasisStage<nY, Pad>& S, int lane, int
   long long q = 0;
   fp t = 0, ih = 0;
   if (e < e1) {
-    const int32_t zs = species[snd[e]];
-    if (zmap[zs] == z) m = sp.locate_q(zs, zr, r[e], q, t, ih);
+    const int32_t zs = Single ? zr : species[snd[e]];
+    if (Single || zmap[zs] == z) m = sp.locate_q(zs, zr, r[e], q, t, ih);
   }
   const unsigned mask = __ballot_sync(0xffffffffu, m);
   if (m) {
@@ -682,7 +682,7 @@ __device__ __forceinline__ void basis_fma_pair(float& x, float& y, float a, floa
 }
 #endif
 // Lane owns columns lane + 32 j (j < KPL) and sums col_k(r) Y_l over the staged edges, in edge order.
-template <int nY, int KPL, bool SEG, bool Stripe = false>
+template <int nY, int KPL, bool SEG, bool Stripe = false, bool Single = false>
 __global__ void __launch_bounds__(128) k_basis_fwd(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
@@ -695,7 +695,7 @@ __global__ void __launch_bounds__(128) k_basis_fwd(int64_t N, int Z, DSpline sp,
   const int lane = threadIdx.x & 31;
   if (w >= (Stripe ? N : N * Z)) return;  // (whole warps)
   auto& S = stage[threadIdx.x >> 5];
-  const int64_t n = Stripe ? w : w / Z;
+  const int64_t n = (Stripe || Single) ? w : w / Z;
   const int z = Stripe ? int(blockIdx.y) : int(w - n * Z);
   fp acc[KPL][nY];
 #pragma unroll
@@ -709,7 +709,7 @@ __global__ void __launch_bounds__(128) k_basis_fwd(int64_t N, int Z, DSpline sp,
   for (int64_t e0 = SEG ? seg[n * (Z + 1) + z] : row_ptr[n]; e0 < e1; e0 += 32) {
     int cnt;
     if constexpr (SEG) cnt = basis_stage_seg<nY>(S, lane, e0, e0 + 32 < e1 ? e0 + 32 : e1, zs, zr, Kp, sp, perm, r, Y);
-    else cnt = basis_stage<nY>(S, lane, e0, e1, z, zr, Kp, sp, snd, species, r, Y, zmap);
+    else cnt = basis_stage<nY, Stripe, Single>(S, lane, e0, e1, z, zr, Kp, sp, snd, species, r, Y, zmap);
 #pragma unroll 2
     for (int i = 0; i < cnt; ++i) {
       const fp* row = bt + S.q[i];
@@ -727,7 +727,7 @@ __global__ void __launch_bounds__(128) k_basis_fwd(int64_t N, int Z, DSpline sp,
 #pragma unroll
         for (int j = 0; j < KPL; ++j) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
-          if constexpr (Stripe && nY == 16 && KPL == 2 && sizeof(fp) == 4) {
+          if constexpr ((Stripe || Single) && nY == 16 && KPL == 2 && sizeof(fp) == 4) {
             if (l % 2 == 0) basis_fma_pair(acc[j][l], acc[j][l + 1], v[j], y, S.Y[i][l + 1]);
           } else
 #endif
@@ -1777,6 +1777,19 @@ struct CConv : COp {
         grid = dim3(unsigned((E.gv.N + 3) / 4), unsigned(bs.Z));
         if (grad) bwd = k_basis_bwd<NYT, KPL, true, true, RD, true>;
         else fwd = k_basis_fwd<NYT, KPL, true, true>;
+      }
+    }
+    if constexpr (NYT == 16 && KPL == 2) {
+      // A complete one-element view needs no per-edge sender lookup. With one
+      // warp per receiver the fp64 reverse can reuse Y00 for the radial sum,
+      // keeping the butterfly order of the separate derivative reduction.
+      if (E.sm100 && bs.Z == 1 && E.present.size() == 1 && !perm && E.gv.N >= 4096 &&
+          E.gv.N == E.g.N && !E.halo.on && !E.geo_tiled && !E.repeated_weights && !E.alch) {
+        if (!grad) fwd = k_basis_fwd<NYT, KPL, false, false, true>;
+        if constexpr (sizeof(fp) == 8) {
+          if (dv && J == 1) bwd = k_basis_bwd<NYT, KPL, false, true, double, false, 1>;
+        }
+        if (env_flag("TM_DEBUG") && !grad) fprintf(stderr, "conv basis: SM100 single element\n");
       }
     }
     if (!grad)

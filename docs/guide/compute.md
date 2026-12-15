@@ -115,6 +115,10 @@ warm timing on your material. Diamond carbon took slightly longer.
 For the same single-element model in fp32, mixed or fp64, set
 `TM_GRID_STEPS=3` to try 1,792 intervals with more rows where the
 radial functions vary quickly. This accepts the original export.
+With a separate MPA-0 medium file from `turbomace bench split-radial`,
+the same setting also fits the last convolution independently in fp64.
+For eligible full graphs, the density pass prepares the second grid's
+interpolation indices while evaluating density on the first grid.
 A larger set of elements can require different grids. For comparisons over
 several materials, specify the same `elements` when loading each model.
 
