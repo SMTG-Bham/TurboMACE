@@ -40,7 +40,8 @@ update, and the run checks that no hill was added. The bootstrap's forces are di
 force is used), but its bias energy must equal the one the checkpoint saved to 1e-10 relative, or the driver raises
 before the run continues: a history lost, repeated or taken from another walker shows up there (#735). Walkers
 whose METAD deposits at the checkpoint step are not compared, since the saved energy predates that hill and the
-restored history holds it. Its PRINT records are listed in ``<file>.continuation.json`` so that
+restored history holds it, nor are walkers whose METAD sets ``FMT=``: PLUMED reads the hills back at that precision
+(its default writes them in full). Its PRINT records are listed in ``<file>.continuation.json`` so that
 :func:`turbomace.pimd.analysis.read_colvar` drops them.
 """
 
@@ -146,8 +147,9 @@ def parse_input(text: str):
 
 def validate_input(text: str, allow_metad: bool = False, temperature=None):
     """Check a PLUMED input against the tested subset; returns ``{"files": [...], "metad": [...], "prints": [...],
-    "paces": [...]}`` (absolute paths of the files it writes; METAD history files; PRINT files; METAD PACEs)."""
-    files, metad, prints, paces = [], [], [], []
+    "paces": [...], "hills_fmt": bool}`` (absolute paths of the files it writes; METAD history files; PRINT files;
+    METAD PACEs; whether a METAD sets the HILLS format)."""
+    files, metad, prints, paces, hills_fmt = [], [], [], [], False
     for name, label, keys, flags, n in parse_input(text):
         where = f"PLUMED input line {n} ({name})"
         if name not in _ALLOWED or (name == "METAD" and not allow_metad):
@@ -169,6 +171,7 @@ def validate_input(text: str, allow_metad: bool = False, temperature=None):
             if int(keys["PACE"]) < 1:
                 raise ValueError(f"{where}: PACE must be a positive integer")
             paces.append(int(keys["PACE"]))
+            hills_fmt = hills_fmt or "FMT" in keys
             if "TEMP" in keys and temperature is not None and abs(float(keys["TEMP"]) - temperature) > 1e-6:
                 raise ValueError(f"{where}: TEMP={keys['TEMP']} differs from the physical temperature "
                                  f"{temperature} K")
@@ -179,7 +182,7 @@ def validate_input(text: str, allow_metad: bool = False, temperature=None):
                                  "directory)")
             files.append(path)
             (metad if name == "METAD" else prints).append(path)
-    return {"files": files, "metad": metad, "prints": prints, "paces": paces}
+    return {"files": files, "metad": metad, "prints": prints, "paces": paces, "hills_fmt": hills_fmt}
 
 
 def plumed_kernel():
@@ -451,9 +454,10 @@ class PlumedBias(CentroidBias):
     def restore(self, files, sizes, step, state, timestep_fs=None, alive=None):
         """Restore the output files of checkpoint ``step`` and restart PLUMED from them (module docstring).
 
-        Returns the bootstrap's bias energy per walker, for the driver to compare with the checkpoint's, NaN for a
-        walker whose METAD deposited at ``step`` (the checkpoint's energy is from before that hill, the restored
-        history has it)."""
+        Returns the bootstrap's bias energy per walker, for the driver to compare with the checkpoint's. It is NaN
+        (not compared) for a walker whose METAD deposited at ``step`` (the checkpoint's energy is from before that
+        hill, the restored history has it), or whose METAD sets ``FMT=`` (the hills are read back at that
+        precision; PLUMED's default keeps them in full)."""
         import shutil
 
         import torch
@@ -485,8 +489,8 @@ class PlumedBias(CentroidBias):
         for f, size in before.items():
             now = os.path.getsize(f) if os.path.exists(f) else 0
             _add_continuation(f, step, size, now)
-        on_deposit = [any(step % p == 0 for p in d.get("paces", ())) for d in info]
-        return torch.where(torch.as_tensor(on_deposit, device=energy.device), torch.nan, energy)
+        skip = [d.get("hills_fmt", False) or any(step % p == 0 for p in d.get("paces", ())) for d in info]
+        return torch.where(torch.as_tensor(skip, device=energy.device), torch.nan, energy)
 
     def drop(self, walkers):
         drop = set(int(w) for w in walkers)

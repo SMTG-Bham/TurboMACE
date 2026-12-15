@@ -189,3 +189,16 @@ def test_restart_refuses_a_history_that_does_not_reproduce_the_saved_bias(tmp_pa
     with pytest.raises(RuntimeError, match=f"does not reproduce the checkpoint's bias energy at step {stop} "
                                            r"\(walker 0: "):
         pimd(walkers(), HarmonicTrap(0.5), steps=12, bias=PlumedBias(run_in), checkpoint_dir=ck, **KW)
+
+
+@needs_plumed
+def test_restart_check_reads_full_precision_hills_and_skips_a_set_format(tmp_path):
+    """Over 350 hills (PACE=2) and a checkpoint off a deposition step, PLUMED's default HILLS format reproduces the
+    saved bias to the check's 1e-10; with FMT=%10.6f the restored bias is off by about 1e-6 relative, by the
+    user's choice of precision, so that walker is not compared and the restart runs."""
+    for fmt in ("", "FMT=%10.6f"):
+        run_in = [metad_input(tmp_path / fmt[-4:] / f"w{w}", 2, fmt) for w in range(2)]
+        ck = tmp_path / fmt[-4:] / "checkpoint"
+        pimd(walkers(), HarmonicTrap(0.5), steps=701, bias=PlumedBias(run_in), checkpoint_dir=ck, **KW)
+        pimd(walkers(), HarmonicTrap(0.5), steps=705, bias=PlumedBias(run_in), checkpoint_dir=ck, **KW)
+        assert len(hills(tmp_path / fmt[-4:] / "w0")) == 352
