@@ -261,7 +261,9 @@ The split layout stores the density columns side by side.
 
 For the [B200 density columns](baselines/b200-density-columns-2026-12-15.md),
 run `test_cuda_mpa_density_columns` with `TM_REPEATED_MPA0` set. Include
-graphs below and above 4,096 atoms, a tight budget and an fp64 control.
+graphs below and above 4,096 atoms, a tight budget, a single-element
+fp64 graph and a multi-element fp64 control. The [extended density tests](baselines/b200-packed-2026-12-15.md)
+compare the default with separate column loads and with `TM_ZBL_FAST=0`.
 Profile both directions of `k_edge_sum2_zbl`.
 For the [single-element pass](baselines/b200-single-density-2026-12-15.md),
 run `test_single_element_density_expands` as well. Check that adding a second

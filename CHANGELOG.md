@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Specialise packed B200 density and repulsion kernels for single-element
-  MPA-0 in fp32 and mixed precision. Fuse the same operations on eligible
+- Specialise packed B200 density and repulsion kernels for MPA-0 in fp32,
+  mixed precision and single-element fp64. Fuse the same operations on eligible
   medium cells with the experimental split export (#807).
 - Reduce first-call work on B200 by copying only the spline columns needed
   for eligible first-layer fits and reusing identical MPA-0 knot evaluations.
@@ -11,8 +11,8 @@
 - Allow `TM_GRID_STEPS=2` to reduce B200 fp64 table storage for single-pair
   MPA-0 medium at the original tolerance (#807).
 - Skip redundant species reads for single-element B200 MPA-0 calls using
-  packed fp32 or mixed density tables (#807).
-- Pack the two MPA-0 density columns for B200 fp32 and mixed calls from
+  packed density tables (#807).
+- Pack both MPA-0 density columns for B200 fp32, mixed and single-element fp64 calls from
   4,096 atoms when the spline budget permits (#807).
 - Simplify row indexing in the fused B200 symmetric contraction for
   128-channel fp32 and mixed density models (#807).

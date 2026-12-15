@@ -544,10 +544,11 @@ __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* d
   const int lane = threadIdx.x & 31;
   if (n >= N) return;
   fp s1 = 0, s2 = 0, sz = 0;
-  // The packed single-element launch checks the ZBL settings on the
+  // The packed launch checks the ZBL settings on the
   // host. Keep the spline descriptor read-only apart from the grid flag.
   if constexpr (PACKED) {
-    z.f32 = z.fast = z.skip = 1;
+    z.f32 = sizeof(fp) == 4;
+    z.fast = z.skip = 1;
     c1 = 0;
     c2 = 1;
   }
@@ -582,7 +583,7 @@ __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* d
       else if constexpr (TWO) sz = fp(__dadd_rn(double(sz), V));
       else sz += V;
     }
-    if (!SINGLE && Wm) {
+    if (!SINGLE && !PACKED && Wm) {
       if (re < sp.r_cut) {
         if (BWD) {
           g = gr[e];
@@ -1203,10 +1204,11 @@ struct CRadial : COp {
     }
     R.pair_table.upload(R.host.pair_table);
     s.table = dev && prefix ? R.table.p + prefix : R.table.p;
-    if (E.sm100 && sizeof(fp) == 4 && dev && pitch == 1800 && R.host.n_out == 1794 && prefix) {
+    if (E.sm100 && (sizeof(fp) == 4 || E.present.size() == 1) && dev && pitch == 1800 && R.host.n_out == 1794 && prefix) {
       const int64_t rows = int64_t(R.table.n - prefix) / (4 * pitch);
       // Limit the auxiliary copy to 1 MiB and honour the table budget.
-      if (rows > 0 && rows <= 32768 && int64_t((R.table.n + 8 * rows) * sizeof(fp)) <= E.opt.spline_mem_budget) {
+      constexpr int64_t max_rows = (1 << 20) / (8 * sizeof(fp));
+      if (rows > 0 && rows <= max_rows && int64_t((R.table.n + 8 * rows) * sizeof(fp)) <= E.opt.spline_mem_budget) {
         try {
           density.ensure_exact(size_t(8 * rows));
         } catch (const cuda_detail::OutOfMemory&) {
@@ -1474,12 +1476,16 @@ struct CEdgeSum : COp {
   // Only the density pair reads the compact rows. The interval index and
   // interpolation parameters are identical to those of the full table.
   bool packed_density(CudaEngineImpl& E, DSpline& s, int64_t c1, int64_t c2) const {
-    if (sizeof(fp) != 4 || !E.sm100 || E.gv.N < 4096 || c1 != kDensity0 || c2 != kDensity1) return false;
+    if (!E.sm100 || E.gv.N < 4096 || c1 != kDensity0 || c2 != kDensity1) return false;
     const auto& R = rad(E);
     if (R.exact || !R.owner) return false;
     const auto& density = static_cast<const CRadial*>(R.owner)->density;
     if (!density.p) return false;
+    // The full fp64 table can have two planes. The copy always interleaves
+    // all four coefficients for each column, regardless of source layout.
     s.table = density.p;
+    s.cstride = 4;
+    s.cdoff = 2;
     s.n_out = 2;
     if (env_flag("TM_DEBUG")) fprintf(stderr, "zbl: packed density columns on SM100\n");
     return true;
@@ -1503,14 +1509,13 @@ struct CEdgeSum : COp {
   }
   template <bool BWD>
   auto density_kernel(CudaEngineImpl& E, bool packed, ZLoc& loc) const {
-    if (!two_warps && single_density(E, packed, loc)) {
-      if constexpr (sizeof(fp) == 4)
-        if (packed && zp.f32 && zp.fast && zp.skip) {
-          if (env_flag("TM_DEBUG")) fprintf(stderr, "zbl: fixed packed density columns on SM100\n");
-          return k_edge_sum2_zbl<BWD, false, false, true, true>;
-        }
-      return k_edge_sum2_zbl<BWD, false, false, true>;
+    const bool single = !two_warps && single_density(E, packed, loc);
+    if (!two_warps && !loc.q && packed && zp.f32 == (sizeof(fp) == 4) && zp.fast && zp.skip) {
+      if (env_flag("TM_DEBUG")) fprintf(stderr, "zbl: fixed packed density columns on SM100\n");
+      if (single) return k_edge_sum2_zbl<BWD, false, false, true, true>;
+      if constexpr (sizeof(fp) == 4) return k_edge_sum2_zbl<BWD, false, false, false, true>;
     }
+    if (single) return k_edge_sum2_zbl<BWD, false, false, true>;
     if (loc.q) return k_edge_sum2_zbl<BWD, true, true>;
     return two_warps ? k_edge_sum2_zbl<BWD, true> : k_edge_sum2_zbl<BWD>;
   }

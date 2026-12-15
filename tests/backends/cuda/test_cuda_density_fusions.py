@@ -273,14 +273,14 @@ def test_cuda_mpa_density_columns(tmp_path, precision, zbl_f32):
         pytest.skip("requires SM100 and the exported MPA-0 model")
     env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_TABLE_DEVICE": "1", "TM_DETERMINISTIC": "1",
                       "TM_TEST_DENSITY_LARGE": "1"}, remove=("TM_ZBL_ES", "TM_EDGE_SUM2", "TM_ZBL_BLOCK"))
-    env.update(TM_ZBL_F32=zbl_f32, TM_ZBL_SKIP="1", TM_ZBL_FAST="1")
+    env.update(TM_ZBL_F32=zbl_f32, TM_ZBL_SKIP="1", TM_ZBL_FAST="1", TM_SPLINE_PLANES="1")
     full = run_python(_MPA_DENSITY, tmp_path / "full.npz", precision, cwd=ROOT, env=env)
     marker = "zbl: packed density columns on SM100"
-    assert (marker in full.stderr) == (precision != "fp64")
+    assert marker in full.stderr
     single = "zbl: single-element density pass on SM100"
-    assert (single in full.stderr) == (precision != "fp64")
+    assert single in full.stderr
     fixed = "zbl: fixed packed density columns on SM100"
-    assert (fixed in full.stderr) == (precision != "fp64" and zbl_f32 == "1")
+    assert (fixed in full.stderr) == (precision == "fp64" or zbl_f32 == "1")
     match = re.search(r"1 pair tables x (\d+) intervals x 1794 cols", full.stderr)
     assert match
     # Allow the padded spline but no auxiliary copy.
@@ -294,8 +294,8 @@ def test_cuda_mpa_density_columns(tmp_path, precision, zbl_f32):
             np.testing.assert_array_equal(a[key], b[key], err_msg=key)
 
 
-@pytest.mark.parametrize("precision", ["fp32", "mixed"])
-def test_single_element_density_expands(precision):
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_single_element_density_expands(tmp_path, precision):
     """A new species invalidates the single-element launch, even after graph replay."""
     import os
     import torch
@@ -305,6 +305,7 @@ def test_single_element_density_expands(precision):
         pytest.skip("requires SM100 and the exported MPA-0 model")
     env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_TABLE_DEVICE": "1", "TM_DETERMINISTIC": "1"},
                      remove=("TM_ZBL_ES", "TM_EDGE_SUM2", "TM_ZBL_BLOCK"))
+    env.update(TM_ZBL_F32="1", TM_ZBL_SKIP="1", TM_ZBL_FAST="1", TM_SPLINE_PLANES="1")
     script = r"""
 import os
 import sys
@@ -337,6 +338,7 @@ run(model)
 print("expanding species", file=sys.stderr, flush=True)
 atoms.numbers[1] = 8
 actual = run(model)
+np.savez(sys.argv[2], **{f"{i}/{k}": v for i, result in enumerate(actual) for k, v in result.items()})
 expected = run(load(path, device="cuda", precision=sys.argv[1], elements=[8, 14]))
 for a, b in zip(actual, expected):
     assert a.keys() == b.keys()
@@ -344,11 +346,24 @@ for a, b in zip(actual, expected):
         assert np.all(np.isfinite(a[key]))
         np.testing.assert_array_equal(a[key], b[key], err_msg=key)
 """
-    result = run_python(script, precision, cwd=ROOT, env=env)
+    result = run_python(script, precision, tmp_path / "auto.npz", cwd=ROOT, env=env)
     before, after = result.stderr.split("expanding species")
     marker = "zbl: single-element density pass on SM100"
     assert marker in before and marker not in after
-    assert "zbl: packed density columns on SM100" in after
+    fixed = "zbl: fixed packed density columns on SM100"
+    assert fixed in before
+    assert ("zbl: packed density columns on SM100" in after) == (precision != "fp64")
+    assert (fixed in after) == (precision != "fp64")
+    if precision != "fp64":
+        # TM_ZBL_FAST controls double arithmetic. With float repulsion it
+        # only disqualifies the fixed-column launch, preserving the oracle.
+        env["TM_ZBL_FAST"] = "0"
+        control = run_python(script, precision, tmp_path / "control.npz", cwd=ROOT, env=env)
+        assert fixed not in control.stderr
+        with np.load(tmp_path / "auto.npz") as auto, np.load(tmp_path / "control.npz") as other:
+            assert auto.files == other.files and len(auto.files) == 12
+            for key in auto.files:
+                np.testing.assert_array_equal(auto[key], other[key], err_msg=key)
 
 
 _MPA_SM80 = r"""
