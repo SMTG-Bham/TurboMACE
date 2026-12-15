@@ -481,6 +481,8 @@
   The CUDA cases keep the `cuda` marker and the host build (`TM_TABLE_DEVICE=0`).
 - The CUDA cases of `tests/interfaces/test_atom_virials.py` carry the `cuda` marker. They were chosen by
   `_core.has_cuda` without it, so `-m "not cuda"` ran them on a CUDA machine and `-m cuda` never selected them.
+- Four CUDA convolution test files share one child script (`tests/support/cuda_conv_child.py`) that runs every
+  configuration of a model in one process (204 -> 138 children, 1720 s -> 561 s on a B200) (#745).
 
 ## 0.1.1 (2026-12-12)
 
