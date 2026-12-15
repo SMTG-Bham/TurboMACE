@@ -15,7 +15,7 @@ from .. import units
 from .._validation import number
 from .analysis import _logsumexp, _overlap_groups, harmonic_bias, mbar, overlap_matrix, read_colvar
 from .statistics import statistical_inefficiency
-from .umbrella import UmbrellaWindows
+from .umbrella import UmbrellaWindows, require_harmonic_windows
 
 _ARCHIVE = "isotope_windows.npz"
 _PENDING = "isotope_windows.pending"
@@ -46,18 +46,9 @@ def _prepare_isotopes(windows, structures, model, beads, masses, cv, options):
     from .forces import resolve_contraction
     from .gle import require_canonical
     from .isotopes import _bead_observables
-    from .plumed import parse_input
     from .state import check_mass_elements, resolve_masses
 
-    actions = parse_input(windows.template)
-    restraints = [keys for name, _, keys, _, _ in actions if name == "RESTRAINT"]
-    unit_lines = [keys for name, _, keys, _, _ in actions if name == "UNITS"]
-    if (len(restraints) != 1 or restraints[0].get("ARG") != windows.cv or restraints[0].get("AT") != "AT"
-            or restraints[0].get("KAPPA") != "KAPPA" or float(restraints[0].get("SLOPE", 0)) != 0):
-        raise ValueError("isotope MBAR requires exactly one harmonic restraint on the printed CV")
-    if len(unit_lines) != 1 or any(unit_lines[0].get(k, "").lower() != v for k, v in
-                                   (("LENGTH", "a"), ("ENERGY", "ev"), ("TIME", "fs"))):
-        raise ValueError("isotope MBAR requires PLUMED units LENGTH=A ENERGY=eV TIME=fs")
+    require_harmonic_windows(windows, "isotope MBAR", time=True)
     cv = windows._proton_transfer_cv() if cv is None else cv
     if not isinstance(cv, CentroidCV):
         raise TypeError("isotope_cv must be a CartesianCV or DistanceCV")
