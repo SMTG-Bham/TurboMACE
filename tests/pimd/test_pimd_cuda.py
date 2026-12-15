@@ -435,8 +435,8 @@ def test_cuda_dropped_walker_recaptures_the_step_graphs(synthetic, monkeypatch):
             np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-9)
 
 
-@pytest.mark.parametrize("kind", ["md", "pimd", "energy", "npt"])
-def test_overlapped_plumed(synthetic, tmp_path, kind):
+@pytest.mark.parametrize("kind", ["md", "pimd", "energy", "npt", "drop", "restart", "oom"])
+def test_overlapped_plumed(synthetic, tmp_path, kind, monkeypatch):
     """One H2D result for the same step, including after neighbour rebuilds and energy waits."""
     from turbomace import load
     from turbomace.md import MD, NVE, NPT, CRescale, Langevin
@@ -465,7 +465,35 @@ PRINT ARG=d,r.bias,m.bias FILE={root}/c{w}
             paths.append(dat)
         bias = PlumedBias(paths, backend="native", overlap=overlap,
                           mode="passthrough" if kind == "energy" else "managed")
-        if kind in ("pimd", "energy"):
+        if kind == "drop":
+            from turbomace._plumed import CudaTransfer
+            import time
+
+            calculate = CudaTransfer._calculate
+
+            def delayed(*args):
+                time.sleep(.002)
+                return calculate(*args)
+
+            monkeypatch.setattr(CudaTransfer, "_calculate", delayed)
+            results = pimd(walkers, _FailsWalker(model, len(walkers[1]), after=7), beads=4, steps=18,
+                           skin=0., bias=bias, timestep=.2, log_interval=1)
+            assert results[1].failed and results[1].steps == 5
+            assert len(read_colvar(root / "h1")) == 1 and len(read_colvar(root / "h0")) == 6
+        elif kind == "restart":
+            options = dict(beads=4, bias=bias, checkpoint_dir=root / "ck", timestep=.2, log_interval=1)
+            pimd(walkers, model, steps=8, **options)
+            results = pimd(walkers, model, steps=18, **options)
+            assert len(read_colvar(root / "c0")) == 19 and len(read_colvar(root / "h0")) == 6
+        elif kind == "oom":
+            from support.pimd_helpers import OOMOnce
+
+            interrupted = OOMOnce(model, at_call=6, above=32)
+            interrupted.device = model.device
+            results, stats = pimd(walkers, interrupted, beads=4, steps=18, bias=bias,
+                                  timestep=.2, log_interval=1, return_stats=True)
+            assert interrupted.raised and stats.force_retries and len(read_colvar(root / "h0")) == 6
+        elif kind in ("pimd", "energy"):
             results = pimd(walkers, model, beads=1 if kind == "energy" else 4, steps=18, bias=bias,
                            skin=.01, timestep=.2, log_interval=1)
         else:
@@ -477,7 +505,9 @@ PRINT ARG=d,r.bias,m.bias FILE={root}/c{w}
     reference, files = run(False)
     actual, output = run(True)
     for a, b in zip(reference, actual):
-        assert not a.failed and not b.failed
+        assert a.failed == b.failed
+        if a.failed:
+            assert kind == "drop"
         np.testing.assert_array_equal(a.log["bias"], b.log["bias"])
         np.testing.assert_array_equal(a.atoms.positions, b.atoms.positions)
     for a, b in zip(files, output):

@@ -1478,10 +1478,16 @@ class _Run:
         st.step = 0
         self.n_t.fill_(0)
         self._evaluate(rebuild=True)
-        if self.bias is not None:  # startup: one evaluation and one update at step 0
+        # A PLUMED action may consume ENERGY or open external files at startup.
+        host = self.bias is not None and not self.bias.on_device
+        bad = self._non_finite(model_only=True) if host else []
+        if self.bias is not None and not bad:  # startup: one evaluation and one update at step 0
             self.bias.setup(st, self.config.timestep, restart=False)
             self._bias_eval(0, checkpoint=False)
-        bad = self._non_finite()
+        if not bad:
+            # The host adapter checked its own outputs while they were still
+            # on the CPU. Avoid synchronising a second time on CUDA.
+            bad = self.bias.bad if host and hasattr(self.bias, "bad") else self._non_finite()
         if bad:
             raise ValueError(f"non-finite energy or forces, or a bead force above {RUNAWAY_FORCE:g} eV/A, at the "
                              f"start for structure ids {[int(st.walker_ids[w]) for w in bad]} (init='free' can put a "
@@ -1568,19 +1574,23 @@ class _Run:
             self.stats.restarted_from = st.step
 
     # ------------------------------------------------------------------ checks and output
-    def _non_finite(self):
+    def _non_finite(self, model_only=False):
         """Indices of the walkers whose last evaluation (model or bias) was not finite, or gave a bead force above
         ``RUNAWAY_FORCE`` (one host sync)."""
         import torch
 
         st = self.state
-        bad_atom = ~torch.isfinite(self.F).all(-1).all(0) | ~torch.isfinite(self.Fb).all(-1)
+        bad_atom = ~torch.isfinite(self.F).all(-1).all(0)
+        if not model_only:
+            bad_atom |= ~torch.isfinite(self.Fb).all(-1)
         bad_atom |= (self.F.abs() > RUNAWAY_FORCE).any(-1).any(0)
         bad = st.walker_sum(bad_atom.to(torch.float64)) > 0
-        bad |= ~torch.isfinite(self.E).all(0) | ~torch.isfinite(self.B)
+        bad |= ~torch.isfinite(self.E).all(0)
+        if not model_only:
+            bad |= ~torch.isfinite(self.B)
         if self.Wv is not None:
             bad |= ~torch.isfinite(self.Wv).all(dim=(0, 2, 3))
-        if self.Sb is not None:
+        if not model_only and self.Sb is not None:
             bad |= ~torch.isfinite(self.Sb).all(dim=(1, 2))
         self.syncs += 1
         return torch.nonzero(bad).flatten().tolist() if bool(bad.any()) else []
@@ -1952,11 +1962,20 @@ class _Run:
             rebuild = True  # stale prediction, one corrective evaluation at the same positions
         if not rebuild and host[-1] > 0.0:
             self._after_sync(n, float(host[-1]))
-        self._bias_eval(n, self._checkpoint_due(n), centroids=None if overlap else host[:-2].reshape(st.A, 3))
-        st.step = n
-        bad = set(self.bias.bad if hasattr(self.bias, "bad") else [])
+        centroids = None if overlap else host[:-2].reshape(st.A, 3)
         if not np.isfinite(host[-2]):
-            bad |= set(self._non_finite())
+            bad = self._non_finite(model_only=True)
+            if bad:
+                # Never submit invalid model inputs to an ENERGY action. The drop
+                # drains any speculative calculation without updating its history.
+                st.step = n
+                self._drop(bad)
+                if not self.state.W:
+                    return
+                centroids = None
+        self._bias_eval(n, self._checkpoint_due(n), centroids=centroids)
+        self.state.step = n
+        bad = getattr(self.bias, "bad", ())
         if bad:
             self._drop(sorted(bad))
 

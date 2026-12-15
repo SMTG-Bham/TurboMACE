@@ -135,3 +135,79 @@ def test_walker_mpi_requires_a_group(tmp_path):
     path = input_file(tmp_path, "METAD ARG=d SIGMA=.1 HEIGHT=.01 PACE=2 BIASFACTOR=8 WALKERS_MPI")
     with pytest.raises(ValueError, match="PlumedReplicas"):
         PlumedBias(path, mode="passthrough").describe()
+
+
+def test_invalid_model_never_reaches_energy(tmp_path, backend, monkeypatch):
+    from support.pimd_helpers import NaNLater
+
+    other = molecule()
+    other.numbers[1] = 2
+    paths = [input_file(tmp_path / str(i), "u: ENERGY\nr: RESTRAINT ARG=u AT=0 KAPPA=.001\n"
+                                            f"PRINT ARG=u,r.bias FILE={tmp_path}/c{i}") for i in range(2)]
+    bias = PlumedBias(paths, backend=backend, mode="passthrough")
+    complete = bias._complete
+
+    def check(model, *args):
+        assert np.isfinite(model[0].cpu().numpy()).all()
+        return complete(model, *args)
+
+    monkeypatch.setattr(bias, "_complete", check)
+    good, bad = pimd([molecule(), other], NaNLater(3), beads=1, timestep=.1, steps=7, bias=bias)
+    assert bad.failed and bad.steps == 2 and not good.failed
+    assert [len(read_colvar(tmp_path / f"c{i}")) for i in range(2)] == [8, 3]
+    with pytest.raises(ValueError, match="at the start"):
+        pimd([molecule(), other], NaNLater(0), beads=1, steps=1, bias=bias)
+    assert [len(read_colvar(tmp_path / f"c{i}")) for i in range(2)] == [8, 3]
+
+
+def test_unchanged_torsion_file_matches_standalone_kernel(tmp_path, backend):
+    """Use PLUMED's default MD units and single calc command for the independent reference."""
+    from plumed import Plumed
+    from turbomace.md import MD, NVE
+    from turbomace.pimd.plumed import PLUMED_EV_KJMOL
+
+    atoms = molecule()
+    atoms.set_cell([[6., 0, 0], [.2, 6., 0], [.5, .3, 6.]])
+    atoms.pbc = True
+    inc = tmp_path / "torsion.inc"
+    inc.write_text("t: TORSION ATOMS=1,2,3,4 NOPBC\nu: UPPER_WALLS ARG=t AT=0 KAPPA=.01\n")
+    path = input_file(tmp_path, f"INCLUDE FILE={inc}\nPRINT ARG=t,u.bias FILE={tmp_path}/col FMT=%20.15f")
+    original = path.read_bytes()
+    pos, cell = .1 * atoms.positions, .1 * atoms.cell.array
+    masses, force, strain, energy = atoms.get_masses(), np.zeros_like(pos), np.zeros_like(cell), np.empty(1)
+    kernel = Plumed(kernel=plumed_kernel())
+    try:
+        kernel.cmd("setNatoms", len(atoms))
+        kernel.cmd("setTimestep", .0005)
+        kernel.cmd("setLogFile", str(tmp_path / "standalone.log"))
+        kernel.cmd("setPlumedDat", str(path))
+        kernel.cmd("init")
+        kernel.cmd("setStep", 0)
+        kernel.cmd("setPositions", pos)
+        kernel.cmd("setMasses", masses)
+        kernel.cmd("setBox", cell)
+        kernel.cmd("setForces", force)
+        kernel.cmd("setVirial", strain)
+        kernel.cmd("calc")
+        kernel.cmd("getBias", energy)
+    finally:
+        kernel.finalize()
+    ref = read_colvar(tmp_path / "col")
+    e, f, v = energy[0] / PLUMED_EV_KJMOL, force * (.1 / PLUMED_EV_KJMOL), strain / PLUMED_EV_KJMOL
+    assert e > 0
+    bias = PlumedBias(path, mode="passthrough", backend=backend)
+    result = MD(HarmonicTrap(0.), ensemble=NVE(), log_stress=True).run(atoms, steps=0, bias=bias)
+    assert result.bias == pytest.approx(e)
+    np.testing.assert_allclose(result.atoms.get_forces(), f, rtol=0, atol=1e-13)
+    np.testing.assert_allclose(result.atoms.get_stress(voigt=False) * atoms.get_volume(), v, rtol=0, atol=1e-13)
+    np.testing.assert_array_equal(read_colvar(tmp_path / "col"), ref)
+    state = state_from([atoms], 4)
+    try:
+        bias.setup(state, .5)
+        for actual, expected in zip(bias.evaluate(0, state), ([e], f, [v])):
+            np.testing.assert_allclose(actual.cpu(), expected, rtol=0, atol=1e-13)
+        bias.commit(0)
+    finally:
+        bias.close()
+    np.testing.assert_array_equal(read_colvar(tmp_path / "col"), ref)
+    assert path.read_bytes() == original

@@ -149,3 +149,47 @@ def test_retry_releases_the_old_batch_before_allocating_the_next(monkeypatch, in
     assert all(not r.failed for r in got)
     assert stats.oom_retries == (0 if at_call is None else 1) and len(batches) == 2
     assert all(ref() is None for ref in batches)
+
+
+@pytest.mark.parametrize("backend", ["python", "native"])
+@pytest.mark.parametrize("at_call", [1, 6])
+def test_plumed_requeue_preserves_force_and_history(tmp_path, injected_oom, backend, at_call):
+    from turbomace.md import PlumedBias
+    from turbomace.pimd import read_colvar
+    from turbomace.pimd.plumed import plumed_kernel
+
+    if backend == "native":
+        pytest.importorskip("turbomace._plumed_native")
+    else:
+        pytest.importorskip("plumed")
+    if not plumed_kernel():
+        pytest.skip("needs PLUMED_KERNEL")
+    model = LJModel()
+    md = MD(model, ensemble=NVE(), timestep=.2, log_interval=1)
+
+    def run(name):
+        root = tmp_path / name
+        root.mkdir()
+        paths = []
+        for i in range(2):
+            dat = root / f"{i}.dat"
+            dat.write_text(f"""UNITS LENGTH=A ENERGY=eV TIME=fs
+d: DISTANCE ATOMS=1,2 NOPBC
+m: METAD ARG=d SIGMA=.1 HEIGHT=.005 PACE=2 BIASFACTOR=8 FILE={root}/h{i}
+PRINT ARG=d,m.bias FILE={root}/c{i}
+""")
+            paths.append(dat)
+        return md.run([thermal_argon((1, 1, 1))] * 2, steps=10, bias=PlumedBias(paths, backend=backend),
+                      return_stats=True)
+
+    ref, _ = run("ref")
+    injected_oom(model, at_call)
+    got, stats = run("retry")
+    assert stats.oom_retries
+    for i in range(2):
+        assert not got[i].failed
+        np.testing.assert_allclose(got[i].atoms.positions, ref[i].atoms.positions, rtol=0, atol=1e-12)
+        for prefix, n in (("c", 11), ("h", 5)):
+            data = read_colvar(tmp_path / "retry" / f"{prefix}{i}")
+            assert len(data) == n
+            np.testing.assert_array_equal(data, read_colvar(tmp_path / "ref" / f"{prefix}{i}"))
