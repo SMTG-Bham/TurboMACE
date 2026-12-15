@@ -54,6 +54,14 @@ For a temperature ramp, import `Ramp` from `turbomace.md` and pass `temperature=
 
 With `trajectory_interval=N`, `result.trajectory` holds the positions every N steps as an array of shape (frames, atoms, 3) in Å. `result.trajectory_steps` gives each frame's step number. Frames store positions only, not the cell.
 
+## Fixed-cell neighbour checks
+
+Fixed-cell NVIDIA CUDA runs with rebuild caching use a copy of the
+Cartesian positions at each rebuild. A changed trial cell invalidates
+that reference. Direct displacement checks avoid an initial matrix
+inverse and can round differently near the skin threshold. To compare
+against uncached preparation, set `TM_MD_REBUILD_CACHE=0` before the run.
+
 ## Continuing a run
 
 To continue the example above, pass the returned atoms and the number of steps already completed. `steps` is the number of **additional** steps.

@@ -999,6 +999,10 @@ class _BatchedMDRun:
         b.gen = gen
         rng_before_step, eval_before_step = gen.get_state(), None
         b.rb_cache = {"nl": {}, "ref": {}}  # host preparation of the rebuilds of a fixed cell (build_graph)
+        # No affine transport is needed in fixed-cell CUDA MD. Keep Cartesian
+        # anchors on rebuilds and reject any changed cell in trial energies.
+        if self.rb_cache and self.kind == "cuda" and torch.version.hip is None:
+            b.rb_cache["ref"] = {"system": b.system, "ref": ("cell_must_match", b.cell.clone(), None)}
         self.cfg["plan_safety"] = _plan_safety(b.n_atoms)
         b.x0.copy_(b.pos)
         _keep_lo(b)
@@ -1991,7 +1995,8 @@ def _plan_chunk(last_sync, step, bound, vmax, cfg):
 
 def _rebuild_cache_on():
     """``TM_MD_REBUILD_CACHE``: a fixed-cell run keeps the host-side preparation of its neighbour searches and skin
-    references between rebuilds (default on; ``0`` for A/B; the lists and trajectories are the same bit for bit)."""
+    references between rebuilds (default on; ``0`` for A/B). CUDA then checks displacements directly in Cartesian
+    coordinates. Avoiding the fractional round trip can change rounding at a skin threshold."""
     import os
 
     return not os.environ.get("TM_MD_REBUILD_CACHE", "").strip().startswith("0")

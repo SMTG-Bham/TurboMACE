@@ -250,6 +250,40 @@ def test_partial_pbc_singular_cells_run(synthetic, precision):
 
 @pytest.mark.cuda
 @requires_cuda
+@pytest.mark.skipif(torch.version.hip is not None, reason="NVIDIA CUDA skin path")
+def test_cuda_md_fixed_cell_rebuild_anchors(synthetic, monkeypatch):
+    """Each rebuild must take a fresh Cartesian snapshot and reject a changed trial cell."""
+    from support.helpers import sample_structures
+    from turbomace import _driver_graph, load
+    from turbomace.neighbors import skin_bound
+
+    original = _driver_graph.skin_reference
+    modes = []
+
+    def check(pos, cell, *args, **kwargs):
+        ref = original(pos, cell, *args, **kwargs)
+        modes.append(ref["mode"])
+        if ref["mode"] == "cell_must_match":
+            assert ref["pos"].data_ptr() != pos.data_ptr()
+            assert torch.equal(ref["pos"], pos)
+            assert skin_bound(pos, cell, ref, 6.0).item() == 0
+            assert torch.isinf(skin_bound(pos, cell * 1.01, ref, 6.0)).item()
+        return ref
+
+    monkeypatch.setattr(_driver_graph, "skin_reference", check)
+    atoms = next(a for a in sample_structures() if a.pbc.all())
+    model = load(synthetic, device="cuda")
+    for enabled, mode in (("1", "cell_must_match"), ("0", "strain")):
+        modes.clear()
+        monkeypatch.setenv("TM_MD_REBUILD_CACHE", enabled)
+        md = MD(model, ensemble=NVE(), timestep=1.0, skin=0.1, seed=2)
+        result = md.run(atoms.copy(), steps=20, temperature=600)
+        assert not result.failed
+        assert len(modes) > 1 and set(modes) == {mode}
+
+
+@pytest.mark.cuda
+@requires_cuda
 def test_cuda_matches_cpu_and_syncs_less_than_once_per_step(synthetic):
     from support.helpers import sample_structures
     from turbomace import load

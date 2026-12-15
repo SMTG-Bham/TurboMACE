@@ -50,6 +50,12 @@ A CUDA model may also need CPU time to prepare the first layer. For large MPA-0 
 
 The first call can build spline tables and compile model-specific GPU kernels. Warm up with the same model and elements before measuring throughput. To include neighbour-list construction in a benchmark, time the whole call to `compute`. See [timing and profiling](performance.md).
 
+A CUDA kernel cache hit still leaves model preparation and allocation.
+On B200, the engine can reuse validated spline interval counts for some
+alloys. Each load still creates coefficients from the current weights.
+The first write can cost more than an uncached search. Use
+`TM_TABLE_CACHE=0` to measure this effect separately.
+
 ## How can I shorten the first CPU call?
 
 Try `radial="exact"` for a one-off calculation. For several evaluations per model,

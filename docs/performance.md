@@ -346,6 +346,16 @@ For static defects include the classification call in short-run timings.
 
 ### First calls and unrelated structures
 
+Measure the first integration on a newly loaded model and a warm
+integration of equal length from identical inputs. Report model loading
+separately. Their time difference estimates startup overhead, including
+stalls. Keep process order and disk cache state explicit. The host times
+printed by `TM_PROFILE=1` include waits and can overlap asynchronous GPU
+work. Disable profiling for throughput measurements.
+
+See the [B200 startup measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-startup-896.md)
+for the complete integration and load-plus-first-compute protocols.
+
 For [B200 first-call measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-startup-882.md)
 the model was already loaded and had evaluated a different size.
 Measure each implementation in a fresh process when comparing two builds

@@ -445,6 +445,67 @@ __global__ void k_conv_bwd_send(int64_t N, int64_t NH, int64_t n0, const int32_t
   }
 }
 
+// First-call check for the 64-channel hidden basis. Keep the host check's
+// held-out rows, coefficient order, double accumulation and fp
+// rounding. The inference table itself still uses k_basis_table below.
+// Use the host target's usual contraction policy for the check.
+template <bool Fuse>
+__device__ double basis_accumulate(double v, double x, double y) {
+  if constexpr (Fuse) return __fma_rn(x, y, v);
+  return __dadd_rn(v, __dmul_rn(x, y));
+}
+
+template <bool Fuse>
+__global__ void k_basis_check_project(DSpline sp, int lo, int stride, const double* W, double* projected) {
+  const int k = threadIdx.x;
+  const int64_t q = int64_t(blockIdx.x) * stride + stride / 2;
+  const fp* row = sp.table + q * 4 * sp.n_out;
+  double v[4] = {};
+  for (int c = 0; c < 512; ++c) {
+    fp f[4];
+    sp.coef(row, lo + c, f[0], f[1], f[2], f[3]);
+    const double w = W[c * 64 + k];
+    for (int i = 0; i < 4; ++i) v[i] = basis_accumulate<Fuse>(v[i], w, double(f[i]));
+  }
+  for (int i = 0; i < 4; ++i) projected[(blockIdx.x * 4 + i) * 64 + k] = double(fp(v[i]));
+}
+
+template <bool Fuse>
+__global__ void k_basis_check_error(DSpline sp, int lo, int stride, int count, const double* X,
+                                    const double* projected, double* errors) {
+  const int j = blockIdx.x, lane = threadIdx.x;
+  double peak = 0., err = 0.;
+  for (int r = lane; r < count; r += 128) {
+    const int64_t q = int64_t(r) * stride + stride / 2;
+    fp f[4];
+    sp.coef(sp.table + q * 4 * sp.n_out, lo + j, f[0], f[1], f[2], f[3]);
+    double v[4] = {};
+    for (int k = 0; k < 64; ++k) {
+      const double w = double(fp(X[k * 512 + j]));
+      for (int i = 0; i < 4; ++i)
+        v[i] = basis_accumulate<Fuse>(v[i], w, projected[(r * 4 + i) * 64 + k]);
+    }
+    for (int i = 0; i < 4; ++i) {
+      const double x = double(f[i]);
+      peak = fmax(peak, fabs(x));
+      err = fmax(err, fabs(v[i] - x));
+    }
+  }
+  __shared__ double peaks[128], errs[128];
+  peaks[lane] = peak;
+  errs[lane] = err;
+  __syncthreads();
+  for (int n = 64; n; n /= 2) {
+    if (lane < n) {
+      peaks[lane] = fmax(peaks[lane], peaks[lane + n]);
+      errs[lane] = fmax(errs[lane], errs[lane + n]);
+    }
+    __syncthreads();
+  }
+  if (!lane) errors[j] = peaks[0] > 0. ? errs[0] / peaks[0] : 0.;
+}
+
+
 // ---------------------------------------------------------------- first layer through a radial basis (TM_CONV_BASIS)
 // A first conv whose input is a per-species constant (embedding -> linear, scalars only) reads K spline columns
 // cols[k] that span all its weight columns (column lo + j = sum_k X[k][j] col_k, see CConv::basis_prepare). Per
@@ -1314,14 +1375,7 @@ struct CConv : COp {
                            (cs == 4 || (cs == 2 && R->sp.cdoff == 2 * n_out));
       const int64_t first = compact ? lo : 0, width = compact ? ncol : n_out;
       const int64_t cd = compact && cs == 2 ? 2 * width : R->sp.cdoff;
-      std::unique_ptr<fp[]> tab(new fp[size_t(rows * 4 * width)]);
-      if (compact) {
-        const size_t bytes = size_t(width * cs) * sizeof(fp);
-        CK(cudaMemcpy2D(tab.get(), bytes, R->sp.table + first * cs, size_t(n_out * cs) * sizeof(fp),
-                        bytes, size_t(rows * (4 / cs)), cudaMemcpyDeviceToHost));
-      } else {
-        CK(cudaMemcpy(tab.get(), R->sp.table, size_t(rows * 4 * width) * sizeof(fp), cudaMemcpyDeviceToHost));
-      }
+      std::unique_ptr<fp[]> tab;
       auto coef = [&](int64_t q, int64_t c, int i) -> double {  // the layout DeviceSpline::coef reads
         const fp* row = tab.get() + q * 4 * width;
         c -= first;
@@ -1339,23 +1393,6 @@ struct CConv : COp {
         fit.swap(f2);
       }
       const int64_t m = int64_t(fit.size()) * 2;
-      // Row weights: the weights vanish towards the cutoff, where most edges are. A basis fitted with equal row
-      // weights reproduces a small weight there as a cancelling sum of basis terms the size of the weights' largest
-      // values, and fp32 rounding of those terms then swamps it. Weighting each table row by its inverse size (over
-      // all columns, each relative to its largest entry; floored) makes the basis fit the shape everywhere, so a
-      // weight is rebuilt from terms of its own local size.
-      std::vector<double> cm(static_cast<size_t>(ncol), 0.0), sq(static_cast<size_t>(rows), 0.0);
-      // Stream adjacent columns of a spline row. Each column still sees rows in order.
-      for (int64_t q = 0; q < rows; ++q)
-        for (int64_t j = 0; j < ncol; ++j)
-          cm[size_t(j)] = std::max({cm[size_t(j)], std::abs(coef(q, lo + j, 0)), std::abs(coef(q, lo + j, 1))});
-      for (int64_t q = 0; q < rows; ++q)
-        for (int64_t j = 0; j < ncol; ++j)
-          if (cm[size_t(j)] > 0)
-            sq[size_t(q)] = std::max({sq[size_t(q)], std::abs(coef(q, lo + j, 0)) / cm[size_t(j)],
-                                      std::abs(coef(q, lo + j, 1)) / cm[size_t(j)]});
-      const double sfloor = basis_row_floor();
-      for (auto& v : sq) v = std::max(v, sfloor);
       // The rank is at most the width into the radial MLP's last layer (plus one for a bias) when that layer is
       // linear: kcap. Up to kcap, the fit takes every direction above the table's own rounding (fp32 ~6e-8, fp64
       // ~1e-16 relative): a direction dropped at 3e-7 costs more accuracy than the rounding (MACE-MPA-0, one element:
@@ -1430,6 +1467,42 @@ struct CConv : COp {
         return "";
       }();
       const bool hidden = hwhy.empty();
+      // The hidden basis depends on model weights alone. Its acceptance
+      // needs the held-out reconstruction, but row scales only serve the
+      // Gram-Schmidt fit and TM_DEBUG diagnostics.
+      const bool device_check = E.sm100 && hidden && K == 64 && ncol == 512 &&
+                                lo >= 0 && hi <= n_out && hi <= INT_MAX && stride <= INT_MAX &&
+                                !chk.empty() && chk.size() <= 2048 && !env_flag("TM_DEBUG") &&
+                                env_on("TM_BASIS_CHECK_DEVICE");
+      std::vector<double> cm, sq;
+      if (!device_check) {
+        tab.reset(new fp[size_t(rows * 4 * width)]);
+        if (compact) {
+          const size_t bytes = size_t(width * cs) * sizeof(fp);
+          CK(cudaMemcpy2D(tab.get(), bytes, R->sp.table + first * cs, size_t(n_out * cs) * sizeof(fp),
+                          bytes, size_t(rows * (4 / cs)), cudaMemcpyDeviceToHost));
+        } else {
+          CK(cudaMemcpy(tab.get(), R->sp.table, size_t(rows * 4 * width) * sizeof(fp), cudaMemcpyDeviceToHost));
+        }
+        // Row weights: the weights vanish towards the cutoff, where most edges are. A basis fitted with equal row
+        // weights reproduces a small weight there as a cancelling sum of basis terms the size of the weights' largest
+        // values, and fp32 rounding of those terms then swamps it. Weighting each table row by its inverse size (over
+        // all columns, each relative to its largest entry; floored) makes the basis fit the shape everywhere, so a
+        // weight is rebuilt from terms of its own local size.
+        cm.resize(size_t(ncol));
+        sq.resize(size_t(rows));
+        // Stream adjacent columns of a spline row. Each column still sees rows in order.
+        for (int64_t q = 0; q < rows; ++q)
+          for (int64_t j = 0; j < ncol; ++j)
+            cm[size_t(j)] = std::max({cm[size_t(j)], std::abs(coef(q, lo + j, 0)), std::abs(coef(q, lo + j, 1))});
+        for (int64_t q = 0; q < rows; ++q)
+          for (int64_t j = 0; j < ncol; ++j)
+            if (cm[size_t(j)] > 0)
+              sq[size_t(q)] = std::max({sq[size_t(q)], std::abs(coef(q, lo + j, 0)) / cm[size_t(j)],
+                                        std::abs(coef(q, lo + j, 1)) / cm[size_t(j)]});
+        const double sfloor = basis_row_floor();
+        for (auto& v : sq) v = std::max(v, sfloor);
+      }
       if (!hidden) {
         if (kind == 2) return no("hidden basis: " + hwhy);
         J.clear(), Wb.clear(), K = 0;
@@ -1507,66 +1580,96 @@ struct CConv : COp {
           for (int64_t j = 0; j < ncol; ++j)
             Xd[size_t(k) * size_t(ncol) + size_t(j)] = sc[size_t(j)] * Rm[size_t(k) * size_t(ncol) + size_t(j)];
       }
-      // Store the rounded check matrix transposed so each reconstruction reads consecutive k.
-      // Q and G use the original unrounded Xd on the device.
-      std::vector<double> Xt(Xd.size());
-      double xmax = 0;
-      for (int k = 0; k < K; ++k)
-        for (int64_t j = 0; j < ncol; ++j) {
-          const double x = double(fp(Xd[size_t(k) * size_t(ncol) + size_t(j)]));
-          Xt[size_t(j) * size_t(K) + size_t(k)] = x;
-          xmax = std::max(xmax, std::abs(x));
-        }
       const int nbc = int(J.size());
-      // held-out rows, all four coefficients, with the basis rounded as the device table holds it; error relative to
-      // each column's own size
-      std::vector<double> emax(static_cast<size_t>(ncol), 0.0), cmax(static_cast<size_t>(ncol), 0.0);
-      const size_t nb = chk.size() * 4;
-      std::vector<double> bk(nb * size_t(K));  // [check row, coefficient][k]: the basis as the device holds it
-      // Accumulate independent columns together to read contiguous spans of Wb.
-      // Keep the original order within each dot product and round bk before reconstruction.
-      constexpr int block = 16;
-#ifdef TURBOMACE_OPENMP
-#pragma omp parallel for schedule(static)
+      if (device_check) {
+        // Upload the same matrices that inference will use. Only one
+        // maximum per column crosses back to the host.
+        bs.Wb.ensure_exact(Wb.size());
+        bs.X.ensure_exact(Xd.size());
+        CK(cudaMemcpyAsync(bs.Wb.p, Wb.data(), Wb.size() * sizeof(double), cudaMemcpyHostToDevice, E.stream));
+        CK(cudaMemcpyAsync(bs.X.p, Xd.data(), Xd.size() * sizeof(double), cudaMemcpyHostToDevice, E.stream));
+        DBuf<double> scratch;
+        scratch.ensure_exact(chk.size() * 4 * 64 + 512);
+        double* errors = scratch.p + chk.size() * 4 * 64;
+#if defined(__FP_FAST_FMA)
+        constexpr bool fuse = true;
+#else
+        constexpr bool fuse = false;
 #endif
-      for (size_t qi = 0; qi < nb; ++qi) {
-        const int64_t q = chk[qi / 4];
-        const int i = int(qi % 4);
-        for (int k = 0; k < K; k += block) {
-          const int width = std::min(block, K - k);
-          double v[block] = {};
-          for (int c = 0; c < nbc; ++c) {
-            const double x = coef(q, lo + J[size_t(c)], i);
-            const double* w = Wb.data() + size_t(c) * size_t(K) + k;
-            for (int d = 0; d < width; ++d) v[d] += w[d] * x;
+        k_basis_check_project<fuse><<<unsigned(chk.size()), 64, 0, E.stream>>>(
+            R->sp, int(lo), int(stride), bs.Wb.p, scratch.p);
+        CK(cudaGetLastError());
+        k_basis_check_error<fuse><<<512, 128, 0, E.stream>>>(
+            R->sp, int(lo), int(stride), int(chk.size()), bs.X.p, scratch.p, errors);
+        CK(cudaGetLastError());
+        double host_errors[512];
+        CK(cudaMemcpyAsync(host_errors, errors, sizeof(host_errors), cudaMemcpyDeviceToHost, E.stream));
+        CK(cudaStreamSynchronize(E.stream));
+        bs.err = *std::max_element(host_errors, host_errors + 512);
+      } else {
+        // Store the rounded check matrix transposed so each reconstruction reads consecutive k.
+        // Q and G use the original unrounded Xd on the device.
+        std::vector<double> Xt(Xd.size());
+        double xmax = 0;
+        for (int k = 0; k < K; ++k)
+          for (int64_t j = 0; j < ncol; ++j) {
+            const double x = double(fp(Xd[size_t(k) * size_t(ncol) + size_t(j)]));
+            Xt[size_t(j) * size_t(K) + size_t(k)] = x;
+            xmax = std::max(xmax, std::abs(x));
           }
-          for (int d = 0; d < width; ++d) bk[qi * size_t(K) + k + d] = double(fp(v[d]));
-        }
-      }
-      std::vector<double> eloc_j(static_cast<size_t>(ncol), 0.0);  // error relative to the row's own size (sq)
+        // held-out rows, all four coefficients, with the basis rounded as the device table holds it; error relative to
+        // each column's own size
+        std::vector<double> emax(static_cast<size_t>(ncol), 0.0), cmax(static_cast<size_t>(ncol), 0.0);
+        const size_t nb = chk.size() * 4;
+        std::vector<double> bk(nb * size_t(K));  // [check row, coefficient][k]: the basis as the device holds it
+        // Accumulate independent columns together to read contiguous spans of Wb.
+        // Keep the original order within each dot product and round bk before reconstruction.
+        constexpr int block = 16;
 #ifdef TURBOMACE_OPENMP
 #pragma omp parallel for schedule(static)
 #endif
-      for (int64_t j = 0; j < ncol; ++j)
         for (size_t qi = 0; qi < nb; ++qi) {
           const int64_t q = chk[qi / 4];
-          double v = 0;
-          for (int k = 0; k < K; ++k) v += Xt[size_t(j) * size_t(K) + size_t(k)] * bk[qi * size_t(K) + size_t(k)];
-          const double t = coef(q, lo + j, int(qi % 4));
-          emax[size_t(j)] = std::max(emax[size_t(j)], std::abs(v - t));
-          cmax[size_t(j)] = std::max(cmax[size_t(j)], std::abs(t));
-          if (cm[size_t(j)] > 0) eloc_j[size_t(j)] = std::max(eloc_j[size_t(j)], std::abs(v - t) / (cm[size_t(j)] * sq[size_t(q)]));
+          const int i = int(qi % 4);
+          for (int k = 0; k < K; k += block) {
+            const int width = std::min(block, K - k);
+            double v[block] = {};
+            for (int c = 0; c < nbc; ++c) {
+              const double x = coef(q, lo + J[size_t(c)], i);
+              const double* w = Wb.data() + size_t(c) * size_t(K) + k;
+              for (int d = 0; d < width; ++d) v[d] += w[d] * x;
+            }
+            for (int d = 0; d < width; ++d) bk[qi * size_t(K) + k + d] = double(fp(v[d]));
+          }
         }
-      bs.err = 0;
-      double eloc = 0;
-      for (int64_t j = 0; j < ncol; ++j) {
-        if (cmax[size_t(j)] > 0) bs.err = std::max(bs.err, emax[size_t(j)] / cmax[size_t(j)]);
-        eloc = std::max(eloc, eloc_j[size_t(j)]);
+        std::vector<double> eloc_j(static_cast<size_t>(ncol), 0.0);  // error relative to the row's own size (sq)
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+        for (int64_t j = 0; j < ncol; ++j)
+          for (size_t qi = 0; qi < nb; ++qi) {
+            const int64_t q = chk[qi / 4];
+            double v = 0;
+            for (int k = 0; k < K; ++k) v += Xt[size_t(j) * size_t(K) + size_t(k)] * bk[qi * size_t(K) + size_t(k)];
+            const double t = coef(q, lo + j, int(qi % 4));
+            emax[size_t(j)] = std::max(emax[size_t(j)], std::abs(v - t));
+            cmax[size_t(j)] = std::max(cmax[size_t(j)], std::abs(t));
+            if (cm[size_t(j)] > 0) eloc_j[size_t(j)] = std::max(eloc_j[size_t(j)], std::abs(v - t) / (cm[size_t(j)] * sq[size_t(q)]));
+          }
+        bs.err = 0;
+        double eloc = 0;
+        for (int64_t j = 0; j < ncol; ++j) {
+          if (cmax[size_t(j)] > 0) bs.err = std::max(bs.err, emax[size_t(j)] / cmax[size_t(j)]);
+          eloc = std::max(eloc, eloc_j[size_t(j)]);
+        }
+        bs.xmax = xmax;
+        bs.eloc = eloc;
       }
-      bs.xmax = xmax;
-      bs.eloc = eloc;
       bs.fit_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_fit).count();
       const double etol = sizeof(fp) == sizeof(float) ? 2e-6 : 1e-12;  // (MACE-MP-0, MPA-0: 6e-7 and 3e-14)
+      if (env_flag("TM_PROFILE"))
+        fprintf(stderr, "CUDA basis check %s: error %.17g, fit %.3f ms\n",
+                device_check ? "device" : "host", bs.err, double(bs.fit_ms));
       if (!(bs.err <= etol)) return no("basis reconstruction error " + std::to_string(bs.err));
       std::vector<int32_t> cols_h(static_cast<size_t>(nbc));
       for (int b = 0; b < nbc; ++b) cols_h[size_t(b)] = int32_t(lo + J[size_t(b)]);
@@ -1574,8 +1677,10 @@ struct CConv : COp {
       bs.Wb.ensure_exact(Wb.size());
       bs.X.ensure_exact(Xd.size());
       CK(cudaMemcpy(bs.cols.p, cols_h.data(), cols_h.size() * sizeof(int32_t), cudaMemcpyHostToDevice));
-      CK(cudaMemcpy(bs.Wb.p, Wb.data(), Wb.size() * sizeof(double), cudaMemcpyHostToDevice));
-      CK(cudaMemcpy(bs.X.p, Xd.data(), Xd.size() * sizeof(double), cudaMemcpyHostToDevice));
+      if (!device_check) {
+        CK(cudaMemcpy(bs.Wb.p, Wb.data(), Wb.size() * sizeof(double), cudaMemcpyHostToDevice));
+        CK(cudaMemcpy(bs.X.p, Xd.data(), Xd.size() * sizeof(double), cudaMemcpyHostToDevice));
+      }
       bs.table = R->sp.table;
       bs.table_n = R->table.n;
       bs.K = K;

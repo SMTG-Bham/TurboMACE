@@ -195,6 +195,15 @@ CUDA builds with OpenMP can also prepare the large element-dependent weight matr
 You can reuse a model as the batch size changes. Leave the [convolution overrides](../reference/configuration.md)
 unset to retain automatic selection.
 
+## Preparing a CUDA model
+
+Reuse a loaded model when evaluating several structures. On B200, the
+engine can prepare large per-element matrix products, mixed-precision
+weights and the readout on the GPU. It also checks eligible hidden bases
+against held-out spline coefficients there. A change of elements can
+still require new tables. For some multi-element models, later processes
+can reuse interval counts after checking them against the current model.
+
 ## Short CPU jobs
 
 Set `TM_TABLE_REACH=1` before loading a CPU fp64 model to prepare just the spline

@@ -54,6 +54,14 @@ Reports under `bench/results/` are ignored by Git. The inputs for the published 
 [`tests/fixtures/benchmarks/`](../tests/fixtures/benchmarks/). Set `TM_BENCH_OUT` to a writable directory for new
 benchmark-plan results.
 
+## CUDA startup
+
+For load and first-call comparisons, alternate builds in fresh processes
+on one GPU with the same disk-cache state. Time model construction, first
+evaluation and steady state separately. For MD include the entire first
+trajectory and compare it with a repeat from identical initial conditions.
+See [B200 startup](baselines/b200-startup-896.md) for measurements.
+
 ## The regression suite
 
 `bench.suite` is the regression gate for TurboMACE itself. It uses seeded synthetic MACE models by default, so the

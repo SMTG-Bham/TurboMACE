@@ -1,3 +1,9 @@
+## CUDA startup
+
+- Measure first native MD runs in fresh processes separately from later
+  model instances. Investigate lazy library costs and shared filesystem
+  stalls before extending the SM100 setup paths to other GPUs (#896).
+
 ## Repeated crystal environments
 
 - Separate cold process startup from the first evaluation at a new size on

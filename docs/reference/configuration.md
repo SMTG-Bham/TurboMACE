@@ -141,9 +141,11 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_GRID_PROBE=0` | Turn off early rejection in the CPU spline grid search. By default a trial grid is first checked on two of its sampled intervals and dropped when they already miss the tolerance, so fewer radial MLP rows are evaluated; the tables are the same bits (MACE-OMAT-0 medium first call 11-17% faster). |
 | `TM_ISA=base/v3/v4` | Force the baseline, AVX2 (v3) or AVX-512 (v4) CPU module. By default the best supported module loads. |
 | `TM_JIT=0` | Disable model-specialised CUDA or Metal kernels. |
+| `TM_BASIS_CHECK_DEVICE=0` | Run the hidden-basis reconstruction check on the host. By default SM100 uses the GPU for 64 hidden channels, 512 columns and up to 2,048 held-out rows. Debug mode uses the host for extra diagnostics. |
+| `TM_TABLE_CACHE=0` | Disable spline interval-count caching. By default eligible SM100 device tables with 1,794 columns, the Agnesi transform, per-pair refinement and at least eight distinct pair tables reuse checked `.grid` hints in the kernel cache. `TM_KERNEL_CACHE=0` disables both disk caches. |
 | `TM_KERNEL_CACHE=dir` | Set the CUDA kernel cache directory. The default is $XDG_CACHE_HOME/turbomace/kernels or ~/.cache/turbomace/kernels. Use 0 to disable disk caching. |
 | `TM_METAL_STATE=cpu/mps` | Choose host or resident MPS integrator state for Metal MD and relaxation. The default auto selects by run type and size. |
-| `TM_PROFILE=1` | Print per-operation timings and stages of host dispersion. CUDA profiling disables graph replay. |
+| `TM_PROFILE=1` | Print per-operation timings and stages of host dispersion. CUDA profiling reports host time spent preparing each operation and the basis reconstruction error. It disables graph replay. |
 
 <details>
 <summary>Data transfer and neighbour lists</summary>
@@ -193,7 +195,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_MD_GRAPH=0` | Disable CUDA graph replay of the MD integrator. |
 | `TM_MD_MC_CHUNKS=0` | Synchronise Monte Carlo barostat runs on every step. |
 | `TM_MD_PLAN_SAFETY=f` | Set the growth safety factor used to predict a speculative MD chunk (default 1.0 up to 256 atoms, then 1.5). |
-| `TM_MD_REBUILD_CACHE=0` | Rebuild host neighbour-search and skin data on fixed-cell MD rebuilds. |
+| `TM_MD_REBUILD_CACHE=0` | Rebuild host neighbour-search and skin data on fixed-cell MD rebuilds. The default NVIDIA CUDA cache checks displacements directly in Cartesian coordinates. |
 | `TM_MD_SYNC=n` | Maximum MD steps between host skin and finite-value checks (default 16 on CUDA and Metal, 1 on CPU). |
 | `TM_PIMD_CENTROID=1` | Enable centroid-based candidate-pair lists for path-integral MD on CPU or CUDA. |
 | `TM_PIMD_GRAPH=0` | Execute CUDA path-integral integrator steps eagerly. |

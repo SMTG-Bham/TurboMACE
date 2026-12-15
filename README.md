@@ -162,6 +162,9 @@ paths also work on distorted crystals with no repeated motif.
 On B200, repeated `model.compute(atoms)` force calls on a single moving
 MP-0 or MPA-0 structure can reuse a checked neighbour list automatically.
 On small fixed periodic cells the GPU can also retain search metadata across rebuilds.
+On B200, CUDA prepares eligible linear layers and checks the first
+convolution's hidden basis on the GPU. Repeated model loads can reuse
+validated spline grid sizes for large sets of element pairs.
 Use `skin=0` to disable list reuse. See the [eligibility rules](docs/guide/compute.md#automatic-neighbour-list-reuse).
 
 On B200, ordinary `model.compute(atoms)` also checks for an

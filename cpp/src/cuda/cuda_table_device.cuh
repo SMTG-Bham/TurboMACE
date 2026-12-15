@@ -491,6 +491,44 @@ struct TbMlp {
   }
 };
 
+// The cache stores only trial interval counts. Keep all the radial inputs
+// in the key, including the present element indices and the pair map. A
+// stale or damaged hint must never supply coefficients or skip validation.
+static cuda_detail::kernel_cache::Key tb_grid_key(const RadialOp& h, const CudaEngineImpl& E,
+                                                  bool store_float, bool planes, int64_t pitch,
+                                                  int prefix, const std::vector<double>& colmax) {
+  using namespace cuda_detail::kernel_cache;
+  Sha256 hash;
+  hash.field("turbomace.cuda.spline-grid.v1");
+  auto add = [&](const auto&... x) { (hash.field(&x, sizeof(x)), ...); };
+  auto vec = [&](const auto& x) { hash.field(x.data(), x.size() * sizeof(x[0])); };
+  add(store_float, planes, pitch, prefix, E.opt.spline_tol, E.opt.spline_rmin, E.opt.spline_mem_budget,
+      h.n_el, h.nsp, h.n_out, h.basis, h.n_basis, h.cut_p, h.cut_rmax, h.apply_cutoff,
+      h.prefactor, h.gcoeff, h.transform, h.tq, h.tp, h.ta, h.talpha, h.pair_dependent,
+      env_int("TM_GRID_STEPS", 1), env_on("TM_PAIR_DEDUP"));
+  vec(E.present);
+  vec(h.pair_table);
+  vec(h.bw);
+  vec(h.radii);
+  vec(colmax);
+  add(h.groups.size());
+  for (const auto& g : h.groups) {
+    add(g.post, g.col, g.ncol, g.pair_inputs, g.pair_w, g.layers.size());
+    vec(g.src);
+    vec(g.tgt);
+    for (const auto& l : g.layers) {
+      add(l.n_in, l.n_out, l.ln_eps, l.act, l.cst);
+      vec(l.W);
+      vec(l.b);
+      vec(l.ln_g);
+      vec(l.ln_b);
+    }
+  }
+  Key key;
+  hash.finish(key.digest);
+  return key;
+}
+
 // RadialOp::prepare_tables on the device (see the top of this file). Sets the same host fields (grids, pair tables,
 // notices; `h.table` stays empty) and writes the coefficients into `table` in the device layout (planes: the fp64
 // [a, b | c, d] planes of TM_SPLINE_PLANES). Returns false, with nothing changed, when it does not apply (splines off).
@@ -739,8 +777,43 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
     }
     return true;
   };
+  // For many distinct pairs the adaptive search costs several full table
+  // evaluations. Single-pair searches are cheaper than hashing the weights.
+  namespace cache = cuda_detail::kernel_cache;
+  const bool cacheable = E.sm100 && per_pair && fine_steps && P >= 8 && no == 1794 &&
+                         h.transform == TRANSFORM_AGNESI && env_on("TM_TABLE_CACHE") &&
+                         !cache::directory().empty();
+  cache::Key grid_key{};
+  auto cached_grid = [&] {
+    if (!cacheable) return false;
+    grid_key = tb_grid_key(h, E, store_float, planes, pitch, prefix, colmax);
+    std::vector<char> bytes;
+    if (!cache::load(grid_key, bytes, ".grid", nseg.size() * sizeof(int32_t))) return false;
+    std::vector<int32_t> trial(nseg.size());
+    std::memcpy(trial.data(), bytes.data(), bytes.size());
+    std::vector<Task> tasks;
+    int64_t rows = 0;
+    for (int64_t gs = 0; gs < NG * NS; ++gs) {
+      const int32_t n = trial[size_t(gs)];
+      if (n < n_start || n > 4096) return false;
+      rows += n;
+      if ((gs % NS) * SL + SL > rmin) tasks.push_back({int(gs % NS), n, gs / NS});
+      else if (n != n_start) return false;
+    }
+    if (rows > opt.spline_mem_budget / (no * 4 * int64_t(sizeof(T)))) return false;
+    // Repeat every retained segment's interpolation test. The normal
+    // storage-error test, memory budget and fallback below still apply.
+    std::vector<double> err;
+    seg_errs(tasks, err);
+    for (double e : err)
+      if (!(std::isfinite(e) && e <= tol)) return false;
+    nseg.swap(trial);
+    if (prof || env_flag("TM_DEBUG")) fprintf(stderr, "spline tables: validated cached grid\n");
+    return true;
+  };
+  const bool cached = cached_grid();
   const bool fixed = fixed_grid();
-  if (!fixed) {
+  if (!fixed && !cached) {
     std::vector<int32_t> cur(size_t(NG * NS), n_start);
     std::vector<int64_t> active;
     for (int64_t gs = 0; gs < NG * NS; ++gs)
@@ -788,7 +861,7 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
       active.swap(next);
     }
   }
-  if (fine_steps) {  // 5/8, 3/4, 7/8 of the power of two that met the tolerance, in that order (one round each)
+  if (fine_steps && !cached) {  // 5/8, 3/4, 7/8 of the power of two that met the tolerance, in that order (one round each)
     std::vector<int64_t> open;
     for (int64_t gs = 0; gs < NG * NS; ++gs) {
       const int32_t n = nseg[size_t(gs)];
@@ -1003,6 +1076,10 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
              "The capped tables remain in use; relax spline_tol or use exact radial mode on CPU.",
              tol, capped_count, err_all, stored_err);
     h.accuracy_notice = buf;
+  }
+  if (cacheable && !cached && !capped_count) {
+    const auto* data = reinterpret_cast<const char*>(nseg.data());
+    cache::store(grid_key, {data, data + nseg.size() * sizeof(int32_t)}, ".grid");
   }
   if (stored_err > tol) {
     char buf[512];

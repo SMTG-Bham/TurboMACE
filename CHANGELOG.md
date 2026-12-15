@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Accelerate eligible CUDA linear, readout and hidden-basis preparation
+  on B200. Recheck cached spline grid sizes for multi-element models
+  and report preparation timings with `TM_PROFILE=1` (#896).
+- Avoid a fractional coordinate round trip in cached fixed-cell CUDA MD
+  skin checks. Rounding can change at a rebuild boundary (#896).
+
 - Speed up fixed-cell displacement checks and reuse CUDA search metadata
   when eligible automatic neighbour lists expire on SM100 (#880).
 - Measure replay on physical trajectories and compare complete NVE runs

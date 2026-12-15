@@ -3,6 +3,17 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## CUDA startup checks
+
+The SM100 hidden-basis check reconstructs all four coefficients on the
+same held-out rows as the host check. It uses double accumulation, rounds
+the projection and weights to feature precision and retains the existing
+per-column acceptance limits. Contraction of floating-point operations
+can change the last digits of the measured error. Other shapes retain the
+host check. A cached grid supplies interval counts only. The engine checks
+their range and budget, re-evaluates interpolation errors, builds fresh
+coefficients and measures storage error. An invalid hint triggers a search.
+
 ## Partial CPU spline tables
 
 With `TM_TABLE_REACH=1`, each stored segment uses the original grid search,
