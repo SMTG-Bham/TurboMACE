@@ -9,6 +9,9 @@
 
 ## CUDA first calls
 
+- Check the [mixed compilation retry](bench/baselines/b200-mixed-startup-2026-12-15.md)
+  on A100 before changing the CUDA 12.6 launch bounds (#807).
+
 - Compare the [B200 first-call changes](bench/baselines/b200-prepare-2026-12-15.md)
   on A100. Check host thread counts and PCIe transfer times before enabling
   the partial basis copy or shared knot lookup on SM80 (#807).

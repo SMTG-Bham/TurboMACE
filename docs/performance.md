@@ -90,6 +90,11 @@ reduced single-call wall time by 0.77–1.17% for MP-0 and MPA-0 on two silicon
 cells and one oxide. Compare builds with the same automatic settings because
 explicit tuning can change several kernels at once.
 
+To reproduce the [B200 first-call timings](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-mixed-startup-2026-12-15.md),
+start a fresh process with separate empty directories for `CUDA_CACHE_PATH`
+and `TM_KERNEL_CACHE`. Repeat in another process with the same directories
+to measure a cache hit. Time subsequent calls separately.
+
 For the [B200 mixed forward comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-mixed-forward-2026-12-15.md),
 use moving inputs and leave `TM_MX_H16` unset in both builds. Measure on either
 side of 24 atoms per streaming multiprocessor. Setting the variable explicitly

@@ -342,6 +342,11 @@ on both sides of 64 directed edges per atom. Use separate processes. Set
 `python -m pytest -q tests/backends/cuda/test_cuda_mixed_density.py` on A100 or B200.
 See the [compressed silicon results](baselines/mixed-crossover-2026-12-15.md).
 
+For [mixed B200 startup](baselines/b200-mixed-startup-2026-12-15.md), alternate builds
+with new CUDA and TurboMACE cache directories per pair and build. Use separate
+processes to compare empty and populated caches. Check `TM_PROFILE=1` logs
+for a second compilation of the same convolution.
+
 For the [ordered B200 mixed forward](baselines/b200-mixed-forward-2026-12-15.md),
 run `tests/backends/cuda/test_cuda_sm100_mixed_forward.py` with `TM_REPEATED_MP0`
 and `TM_REPEATED_MPA0` set to exported checkpoints. Profile `conv_fwd_jit_mixed`

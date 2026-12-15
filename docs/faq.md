@@ -20,6 +20,8 @@ TurboMACE divides the virial by the volume of the supplied cell. For an open axi
 
 ## The first calculation is slow
 
+On B200, the first mixed calculation for MP-0 and MPA-0 medium can skip a compilation retry. The largest saving occurs when both the CUDA and TurboMACE caches are empty.
+
 A later call can also pay a one-time capture cost. Eligible medium-sized mixed CUDA graphs on B200 wait for four calls with a matching key before capture. For a timing comparison, warm up past the capture step and compare with `TM_GRAPH=0` in a fresh process.
 
 A CUDA model may also need CPU time to prepare the first layer. For large MPA-0 weight matrices an OpenMP build can divide the work by element. Keep the thread count within your CPU allocation.

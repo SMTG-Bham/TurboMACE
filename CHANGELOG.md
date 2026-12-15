@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Avoid a second compilation on the first mixed calculation for eligible B200
+  models such as MP-0 and MPA-0 medium (#807).
+
 - Extend one-block-per-atom density contraction to 128-channel fp64 models on B200 (#807).
 
 - Reuse fp32 spline coefficients and pair channel sums for large ordered mixed

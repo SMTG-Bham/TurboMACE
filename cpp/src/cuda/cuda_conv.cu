@@ -4416,6 +4416,12 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       sm80_slab = sm80_auto && !E.mixed && fwd_cpt() == 1;
       // Compile both widths once so alternating graph sizes never require a rebuild.
       sm80_tiny = sm80_auto && E.mixed && h16_jit && fwd_cpt() == 2 && !fwd_staged();
+      // On SM100 the 10-path mixed forward spills under the default
+      // four-block bound. Prefetch the same unbounded program the spill
+      // retry would select. The paired kernel has its own launch bounds.
+      if (pair_mixed() && ordered_pair() && host.ins.size() == 10 && host.ir_in.dim == 512 &&
+          E.values[0].cols == 16 && fwd_cpt() == 2)
+        fwd_bounds_off[0] = true;
     }
     const int NY = int(E.values[0].cols);
     const bool want_fused = !wm && conv_fuse_env() == 1;  // opt-in (TM_CONV_FUSE=1): only then compiled

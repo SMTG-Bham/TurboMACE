@@ -60,6 +60,9 @@ def test_ordered_mixed_forward(tmp_path, model):
         assert "using the generic CUDA kernels" not in child.stderr, child.stderr[-2000:]
         if tag == "auto" and marker not in child.stderr and "generating paired fp32 receiver FMAs" not in child.stderr:
             pytest.skip("requires a CUDA 13 build with paired kernels")
+        if tag == "auto":
+            # The automatic mixed program should compile once, including on a cold cache.
+            assert "forward kernels spill under launch bounds" not in child.stderr, child.stderr[-4000:]
         cases = child.stderr.split("PAIR CASE ")[1:]
         assert len(cases) == len(sizes), child.stderr
         for n, case in zip(sizes, cases):

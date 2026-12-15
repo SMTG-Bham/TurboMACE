@@ -200,6 +200,8 @@ reduces the radial derivative in the slot for the constant spherical harmonic.
 The CUDA replay test compares deterministic results with one channel per thread
 and ungrouped basis edges, and checks floating-point atomics separately.
 
+On B200, skipping the initial compilation attempt leaves the mixed kernel arithmetic unchanged. The deterministic startup checks compare all outputs byte for byte.
+
 On SM100 the large ordered mixed forward kernel evaluates the original fp32 cubic
 in place of the compact midpoint polynomial. This changes rounding without changing
 the spline grid or tolerance. Deterministic calls keep compact coefficients.
