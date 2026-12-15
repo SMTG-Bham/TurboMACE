@@ -348,3 +348,45 @@ def test_mixed_replay_after_reuse(tmp_path):
     with np.load(tmp_path / "default.npz") as got, np.load(tmp_path / "limit.npz") as ref:
         for key in ref:
             np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
+
+
+_WIDE_LINEAR = """
+import os
+import sys
+import numpy as np
+from ase.build import bulk
+from turbomace import load
+from turbomace.neighbors import build_graph
+
+tm = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision="mixed")
+# Enough rows for at least two 128-column blocks per SM even for scalars.
+# The final row tile is partial and the two species have unequal counts.
+atoms = bulk("Si", "diamond", a=8.5, cubic=True) * (17, 17, 17)
+atoms.numbers[::3] = 6
+del atoms[0]
+atoms.rattle(0.03, seed=9)
+graph, _, _ = build_graph([atoms], tm.r_max + 0.1, tm.species_of)
+dg = tm.device_graph(graph, repeated=False)
+out = {}
+for step in range(3):
+    dg.positions = graph.positions.copy()
+    dg.positions[0, 0] += step * 0.001
+    for key, value in tm.compute_graph(dg, forces=True, virial=True).items():
+        assert np.isfinite(value).all()
+        out[f"{step}/{key}"] = value.copy()
+np.savez(sys.argv[1], **out)
+"""
+
+
+def test_mixed_wide_linear(tmp_path):
+    """Compare automatic 128-channel specialisation with general mixed products."""
+    import torch
+
+    if torch.cuda.get_device_capability() != (10, 0) or not os.environ.get("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM100 and TM_REPEATED_MPA0")
+    for name, overrides in (("auto", {}), ("general", {"TM_MX_BN": "128"})):
+        env = python_env({"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **overrides}, remove=_REMOVE)
+        run_python(_WIDE_LINEAR, tmp_path / f"{name}.npz", cwd=ROOT, env=env)
+    with np.load(tmp_path / "auto.npz") as got, np.load(tmp_path / "general.npz") as ref:
+        for key in ref:
+            np.testing.assert_array_equal(got[key], ref[key], err_msg=key)

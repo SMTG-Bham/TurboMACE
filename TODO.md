@@ -19,6 +19,8 @@
 
 ## Follow-up after the B200 experiments
 
+- Recheck 128-column mixed linear timings with other CUDA compilers. Monitor register spills on 128-channel layers with multiple terms (#810).
+
 - Recheck the B200 basis speedup on an idle GPU with uneven species counts. Include the 2,000-row grouping threshold and a single-element control (#809).
 
 - Measure mapped output latency with different CPU and GPU affinities on B200. Check other interconnects before broadening the dispatch.

@@ -42,6 +42,8 @@ The number of elements also matters. On B200, a large oxide can group first-laye
 element and pair the harmonic sums. A single-element crystal of the same size skips that grouping
 by default.
 
+On B200, the mixed linear kernel uses the layer dimensions and atom count to estimate how many tiles can run concurrently. Forcing `TM_MX_BN=128` can bypass the fixed-dimension kernel even when the automatic tile width is also 128.
+
 For mixed precision on B200, large calls can read precomputed spline locations directly. If the graph needs wider indices or the workspace cannot hold the records, the engine can select a different kernel.
 
 A repeated unit can contain more than 511 distinct displacement magnitudes

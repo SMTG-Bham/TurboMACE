@@ -2402,14 +2402,21 @@ struct CLinear : COp {
         // The two half-width warps would scale and split the same input twice.
         const bool ampere_mx = sm80_mixed && E.g.N >= 256 && E.g.N <= 768 && !E.halo.on &&
                                !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
-        if ((mid_linear || ampere_mx) && sc == 0 && mbn == 64 && E.g.N <= 1024 && mx_full(A, nterm)) {
+        // When the graph already fills two CTAs per SM at 128 columns,
+        // specialise complete 128x128 channel blocks without changing the
+        // tile width, the treatment of partial row tiles or the K32 sum.
+        const bool wide_mx = mid_linear && !mx_bn && mbn == 128;
+        const bool small_mx = (mid_linear || ampere_mx) && mbn == 64 && E.g.N <= 1024;
+        if ((wide_mx || small_mx) && sc == 0 && mx_full(A, nterm)) {
           bool fixed = true, single = true;
           for (int i = 0; i < A.nseg; ++i) {
             fixed &= A.s[i].cols == 128;
             single &= A.s[i].nt == 1;
           }
           for (int i = 0; i < nterm; ++i) fixed &= A.t[i].K == 128;
-          if (fixed && ampere_mx)
+          if (fixed && wide_mx)
+            kf = single ? k_lin_mx<128, 0, 2, true, 128, 128> : k_lin_mx<128, 0, 2, true, 128, 128, true>;
+          else if (fixed && ampere_mx)
             kf = single ? k_lin_mx<64, 0, 2, true, 128, 128, false, true>
                         : k_lin_mx<64, 0, 2, true, 128, 128, true, true>;
           else if (fixed)

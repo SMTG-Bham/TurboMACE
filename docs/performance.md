@@ -119,6 +119,8 @@ For large fp32 systems `TM_FWD_CPT=2` can also help. In a separate B200 sweep on
 it saved 2.5–4.4% on these models at 4,096 and 32,768 silicon atoms but cost 2.5% on MPA-0
 at 512 atoms. These figures apply to the tested hardware and workloads.
 
+For large mixed layers, compare the automatic 128-column kernel with `TM_MX_BN=128` only when every layer under test already selects this width. For a whole-model comparison, use the same default settings in both builds. See the [B200 mixed linear measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-mixed-linear-2026-12-15.md).
+
 ### Large fp32 graphs
 
 The following B200 results compare the earlier receiver and mixed-kernel build

@@ -76,7 +76,7 @@ combine distinct environments. The usual caveats about backward atomics still ap
 Aligning MPA-0 rows preserves the logical columns. To check table padding independently,
 compare deterministic outputs with a tight spline budget and a budget that allows padding.
 
-On SM100 the automatic linear kernel can start using compensated products at 512 atoms. Comparing runs across that boundary or against a different kernel can show roundoff differences even in deterministic mode. Test near contacts as well as equilibrium geometries. The mixed forward convolution pairs independent channel operations while retaining the per-channel accumulation order. Padding a device spline table changes its storage stride and leaves the grid and error target unchanged.
+On SM100 the automatic linear kernel can start using compensated products at 512 atoms. Comparing runs across that boundary or against a different kernel can show roundoff differences even in deterministic mode. Test near contacts as well as equilibrium geometries. The 128-column mixed linear specialisation keeps the 32-term scale, rounding correction and accumulation order for each output, including partial row tiles. The mixed forward convolution pairs independent channel operations while retaining the per-channel accumulation order. Padding a device spline table changes its storage stride and leaves the grid and error target unchanged.
 
 `precision="mixed"` (CUDA only; `pair_style turbomace ... precision mixed` in LAMMPS) is the float32 engine with
 faster arithmetic in two places, each compensated so the error stays at float32 level:

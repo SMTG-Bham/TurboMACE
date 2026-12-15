@@ -80,7 +80,7 @@ moving atoms. It requires neither repeated geometry nor a change to the neighbou
 You can update positions on every call. See [A100 timing](../performance.md#single-call-timing-on-a100).
 
 On B200 the CUDA engine chooses the channel width for eligible fp32 and mixed layers on each graph. Ordinary fp32 linears with 128 channels in each block can use the small matrix kernel through 1,024 atoms. This selection requires automatic tuning and floating atomic reductions.
-For mixed precision, the staged path keeps the compact spline representation. The MPA-0 receiver can use an aligned fp32 table when the spline memory budget allows.
+For mixed precision, large layers with 128 input and output channels per block can use fixed dimensions for each product. The staged convolution path keeps the compact spline representation. The MPA-0 receiver can use an aligned fp32 table when the spline memory budget allows.
 In multi-element systems, the first interaction can group edges by the element of the sending atom.
 On B200 with CUDA 13, the grouped fp32 basis kernels can update two spherical harmonics per instruction.
 Mixed precision uses the same fp32 accumulators here. The engine chooses this path automatically.
