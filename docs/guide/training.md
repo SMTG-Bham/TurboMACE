@@ -38,7 +38,20 @@ Use plain `loss.backward()`, or add the tensor to `inputs`, when anything other 
 - edge `shifts` that carry a strain for a stress loss;
 - features produced by a learned model upstream.
 
-The restricted form was not tested with `DistributedDataParallel` hooks or higher-order uses of the loss. It changes nothing in `TrainableProgram` itself. `trainable` is a snapshot: rebuild it whenever you change a weight's `requires_grad`, or a weight unfrozen later gets no gradient.
+The restricted form also works with `DistributedDataParallel` and with higher-order uses of the weight gradient: `loss.backward(inputs=trainable, create_graph=True)` followed by a second derivative (a gradient penalty, for example) gives the same result as the unrestricted call. It changes nothing in `TrainableProgram` itself. `trainable` is a snapshot: rebuild it whenever you change a weight's `requires_grad`, or a weight unfrozen later gets no gradient.
+
+Under `DistributedDataParallel`, take the energies through the wrapper and the forces with `torch.autograd.grad`:
+
+```python
+ddp = torch.nn.parallel.DistributedDataParallel(net)
+positions = args[0].requires_grad_(True)
+energies = ddp(positions, *args[1:], g.n_systems)
+forces = -torch.autograd.grad(energies.sum(), positions, create_graph=True)[0]
+loss = (energies - e_ref).square().mean() + (forces - f_ref).square().mean()
+loss.backward(inputs=trainable)  # the gradients are averaged over the ranks as with loss.backward()
+```
+
+Do not call `net.energy_forces` (or `net(...)`) on the wrapped module: that skips the wrapper's forward, and the ranks' gradients are then not averaged, with no error, whichever backward you use.
 
 The example weights the two mean-squared losses equally. Choose weights appropriate to the units and scales of your targets. Reference atomic energies are fixed by default. Enable `train_e0=True` to fit them. Weights can be frozen individually with `requires_grad_(False)`.
 
