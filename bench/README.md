@@ -19,7 +19,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `phonon-bloch` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -618,3 +618,12 @@ centroids, every walker's evaluation and `update`, and the force on the device. 
 against the device `DistanceRestraint`, with passthrough inputs (where `PlumedBias` has them), PRINT at every step and
 a direct METAD. See the [15 December baseline](baselines/plumed-walkers-2026-12-15.md): about 20 µs per walker on a
 Xeon 8568Y+ core, independent of the bead count.
+
+## Phonons at any wave vector
+
+`turbomace bench phonon-bloch MODEL.tmace [--device cuda]` evaluates `turbomace.bloch.dynamical_matrices` along a
+band path of diamond Si and cubic SrTiO3, then runs `Phonons` with N × N × N supercells on the same path. It reports
+the time, the Bloch path's peak memory, and the largest difference in phonon energy along the path and at
+q-points each supercell contains. See the [15 December baseline](baselines/phonon-bloch-2026-12-15.md). The supercell
+bands converge to the Bloch ones (Si 0.05 meV and SrTiO3 0.7 meV at 6 × 6 × 6), while the Bloch path costs about
+50 ms per q-point on a B200.

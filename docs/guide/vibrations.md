@@ -52,6 +52,32 @@ Phonons require full periodicity, three positive repeats and unconstrained atoms
 
 In a polar insulator, long-range dipole interactions split longitudinal and transverse optical modes near Γ, the zero-wavevector point. To include this, supply Born effective charges and a clamped-ion relative permittivity as `becs=...` and `dielectric=...` to `get_band_structure` or `get_dos`. For the directional limit at Γ itself, call `phonons.gamma_limit(q_cart, becs=..., dielectric=...)` with a Cartesian direction `q_cart`. The cell must be neutral, and the force constants must represent the short-circuit limit. See [Run a MACE-POLAR model](polar.md) for the response conventions.
 
+## Force constants at any wave vector
+
+`Phonons` interpolates between the wave vectors its supercell contains, so a branch converges only as the supercell grows. `turbomace.bloch` gives the exact second derivative at any wave vector from the primitive cell alone:
+
+```python
+from turbomace.bloch import BlochHessian, dynamical_matrices
+
+path = crystal.cell.bandpath(npoints=60)
+D, energies = dynamical_matrices("model.tmace", crystal, path.kpts, device="cuda")  # eV, one column per mode
+phi = BlochHessian("model.tmace", crystal, [[0.01, 0, 0]]).matrices()  # force constants, eV/Å²
+```
+
+- **Wave vectors** are fractional reciprocal coordinates, as in `band_structure`. `energies` are ascending, and an unstable mode is negative. `phi[k]` is `Σ_R Φ(a 0, b R) exp(2πi q·R)`, with rows and columns ordered `3 a + i`.
+- **How it works.** The primitive cell's graph carries the phase `exp(2πi q·R)` of each edge's lattice translation `R` in its message passing, so a wave vector costs no larger cell. All requested wave vectors share one forward pass. `BlochHessian.matvec(v)` applies `Φ(q)` to vectors, for example to follow a few soft modes, without building the whole matrix.
+- **Exactness.** The result is exact: at wave vectors that a supercell contains, it equals the Fourier sum of that supercell's Hessian to 1e-14 eV/Å². Supercell phonons converge to it as the supercell grows. On a 60-point path in MACE-OMAT-0 medium, the largest gap from the supercell result (with `use_mean_minimum_images=True`) is:
+
+  | Supercell | Si | SrTiO₃ |
+  |---|---:|---:|
+  | 3 × 3 × 3 | 1.0 meV | 15.7 meV |
+  | 6 × 6 × 6 | 0.05 meV | 0.7 meV |
+
+  See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/phonon-bloch-2026-12-15.md) (`turbomace bench phonon-bloch`).
+- **Cost.** It runs the reference executor (PyTorch, exact radial MLP), not the engine. It is slower than supercell phonons whenever a supercell converges, at about 50 ms per wave vector on a B200 for a 2–5-atom cell (0.2–2.8 s on 12 CPU threads). Memory grows with the number of wave vectors in one call (about 0.3 GB each for 2 atoms and 1.2 GB for 5), so evaluate a long path in pieces.
+- **Use it for:** long wavelengths, exact soft-mode wave vectors, and checking supercell convergence.
+- **Limits:** local, single-head models only, with no long-range, field or joint-embedding inputs. The cell must be fully periodic. There is no non-analytic correction; add one to `Φ(q)` yourself for a polar insulator.
+
 ## Group distant displacements
 
 For a long molecule or a large low-symmetry crystal, try `coloring=True` on

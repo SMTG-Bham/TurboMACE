@@ -8,4 +8,5 @@ Choose a driver to relax structures, run dynamics or calculate vibrational prope
 - [Constraints and restraints](../modules/constraints.rst)
 - [Molecular vibrations](../modules/vibrations.rst)
 - [Phonons](../modules/phonons.rst)
+- [Phonons at any wave vector](../modules/bloch.rst)
 - [Stochastic self-consistent harmonic approximation](../modules/sscha.rst)

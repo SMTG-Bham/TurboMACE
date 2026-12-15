@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `turbomace.bloch` gives exact force constants and phonon energies at any wave vector from the primitive cell's
+  graph. Message passing carries the Bloch phase of each edge's lattice translation, so no supercell is needed. It
+  matches supercell Hessians to 1e-14 eV/Å² at commensurate wave vectors, and supercell phonons converge to it
+  (#783).
+
 - Recreate the five A100 benchmark structures with `bench.compare_native --case`
   and control the warm-up duration and first engine with `--burn` and `--first` (#807).
 
