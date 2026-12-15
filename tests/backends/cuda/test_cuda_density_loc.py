@@ -1,0 +1,90 @@
+"""SM80 fused density locations, including skin slots and long individual rows."""
+
+import os
+import numpy as np
+import pytest
+
+from support.devices import requires_cuda
+from support.process_helpers import ROOT, python_env, run_python
+
+pytestmark = [pytest.mark.cuda, requires_cuda]
+
+_RUN = r"""
+import os
+import sys
+import numpy as np
+from ase import Atoms
+from ase.build import bulk
+from turbomace import load
+from turbomace.neighbors import build_graph
+
+m = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=sys.argv[2])
+out = {}
+for n, cutoff in ((63, 6.45), (64, 6.45), (65, 6.45), (512, 6.66), (512, 6.80),
+                  (513, 6.45), (768, 6.45), (769, 6.45), (64, 6.45)):
+    print("LOC CASE", n, cutoff, file=sys.stderr, flush=True)
+    count = 512 if n == 513 else n
+    reps = (2, 2, (count + 31) // 32) if count <= 65 else (4, 4, (count + 127) // 128)
+    a = bulk("Si", "diamond", a=5.43, cubic=True) * reps
+    if len(a) > count:
+        del a[count:]
+    a.rattle(.025, seed=24)
+    a.positions[1] = a.positions[0] + 1.1
+    structures = [a]
+    if n == 513:
+        # Many images in one row. The mean degree still permits fusion.
+        structures.append(Atoms("Si", positions=[[0., 0., 0.]], cell=[1.5]*3, pbc=True))
+    g, *_ = build_graph(structures, cutoff, m.species_of)
+    degree = np.bincount(g.sender, minlength=n)
+    if n == 513:
+        assert 32 <= degree.mean() <= 64 < 256 < degree.max()
+    elif cutoff == 6.66:
+        assert 32 <= degree.mean() <= 64 < degree.max()
+    elif cutoff == 6.80:
+        assert degree.mean() > 64
+    else:
+        assert 32 <= degree.mean() <= 64
+    d = m.device_graph(g, repeated=False)
+    for step in (0, 1, 0):
+        xyz = g.positions.copy()
+        xyz[1] += .20 * step  # cross the Si covalent cutoff
+        d.positions = xyz
+        result = m.compute_graph(d, forces=True, virial=True, node_energy=True)
+        for key, val in result.items():
+            out[f"{n}/{len(out)}/{key}"] = np.copy(val)
+    out[f"{n}/{len(out)}/energy"] = np.copy(m.compute_graph(d, forces=False, virial=False)["energy"])
+np.savez(sys.argv[1], **out)
+"""
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_density_conv_locations(tmp_path, precision):
+    import torch
+    if torch.cuda.get_device_capability() != (8, 0) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM80 and TM_REPEATED_MPA0 pointing to the exported MPA-0 model")
+    remove = ("TM_ZBL_BLOCK", "TM_ZBL_ES", "TM_ZBL_BWD_ES", "TM_EDGE_SUM2", "TM_ZBL_DV",
+              "TM_ZBL_DV_WARP", "TM_ZBL_SKIP", "TM_ZBL_FAST", "TM_ZBL_F32", "TM_ZBL_TABLE", "TM_NODE_DIV",
+              "TM_CONV_LOC", "TM_CONV_ORDER", "TM_FUSE", "TM_CONV_BASIS", "TM_CONV_BASIS_MIN",
+              "TM_MX_BASIS_MIN")
+    for tag, switches in (("reference", {"TM_CONV_ORDER": "1"}), ("auto", {})):
+        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **switches}, remove=remove)
+        child = run_python(_RUN, tmp_path / f"{tag}.npz", precision, cwd=ROOT, env=env)
+        cases = child.stderr.split("LOC CASE ")[1:]
+        active = tag == "auto" and precision != "fp64"
+        # Below the first-layer basis threshold (200 fp32, 300 mixed), the
+        # first convolution already filled the location cache. Only density
+        # backward reads it there. Larger eligible cases also write it.
+        for action, expected in (
+            ("writes", [False, False, False, True, False, True, True, False, False]),
+            ("reads", [False, True, True, True, False, True, True, False, True]),
+        ):
+            got = [f"density {action} convolution locations" in part for part in cases]
+            assert got == (expected if active else [False] * len(expected)), (tag, action, got)
+    with np.load(tmp_path / "auto.npz") as got, np.load(tmp_path / "reference.npz") as ref:
+        assert got.files == ref.files and got.files
+        for key in got.files:
+            if key.endswith(("/energy", "/node_energy")):
+                np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
+            else:
+                tol = 1e-11 if precision == "fp64" else 2e-5
+                assert np.abs(got[key] - ref[key]).max() <= tol * max(1., np.abs(ref[key]).max()), key

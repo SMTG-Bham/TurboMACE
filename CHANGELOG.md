@@ -8,6 +8,8 @@
 - Schedule fp32 and fp64 forward convolutions by channel across nearby receivers
   on eligible A100 graphs of 2,048–32,768 atoms (#787).
 
+- Reuse density spline lookups within eligible A100 fp32 and mixed MPA-0 calls (#807).
+
 - On A100, process density and ZBL repulsion together using two warps per receiver for eligible MPA-0 calls through 768 atoms (#807).
 
 - On A100, tune forward and receiver splits for medium fp32 and fp64 graphs and

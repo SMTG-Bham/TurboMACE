@@ -523,11 +523,21 @@ __device__ __forceinline__ bool zbl_active(const ZblParams& z, int si, int ri, d
 // dv_act (with the backward fused too, TM_ZBL_BWD_ES): dv is stored and read only for the edges where the potential is
 // evaluated (zbl_active; the others' dV is an exact zero, skipped by k_zbl's backward too): MACE-MPA-0 on silicon
 // stores and reads no dv at all.
-template <bool BWD, bool TWO = false>
+// The two-warp density pass can populate the same ordered records as
+// k_conv_loc. Its backward can also consume the cached per-edge records.
+using ZLoc2 = std::conditional_t<std::is_same_v<fp, float>, float2, double2>;
+struct ZLoc {
+  int* q;
+  ZLoc2* t;
+  int* ord;
+  ZLoc2* ot;
+  int os;
+};
+template <bool BWD, bool TWO = false, bool LOC = false>
 __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t c1, int64_t c2,
                                 const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
                                 const int32_t* species_r, const double* r, const fp* go1, const fp* go2, fp* rho1,
-                                fp* rho2, fp* gr, ZblParams z, fp* zo, const fp* zgo, double* dv, int dv_act) {
+                                fp* rho2, fp* gr, ZblParams z, fp* zo, const fp* zgo, double* dv, int dv_act, ZLoc loc) {
   // (BWD: go1 set and dv stored, no evaluation of the potential: separate code, fewer registers)
   const int64_t n = TWO ? int64_t(blockIdx.x) : (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
@@ -540,6 +550,12 @@ __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* d
   const bool two = TWO && (BWD || last - first <= 64);
   const int64_t start = second && !two ? last : first + (two ? int(threadIdx.x) : lane);
   double tail_v = 0;
+  __shared__ __align__(16) unsigned loc_keys[LOC && !BWD ? 256 : 1];
+  const int deg = int(last - first);
+  if constexpr (LOC && !BWD) {
+    if (deg <= 256 && threadIdx.x < 3 && deg + threadIdx.x < 256)
+      loc_keys[deg + threadIdx.x] = 0xffffffffu;
+  }
   for (int64_t e = start; e < last; e += two ? 64 : 32) {
     const int si = species[snd[e]], ri = species_r[n];
     const double re = r[e];
@@ -571,7 +587,28 @@ __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* d
     } else {
       const fp* row;
       fp t, ih;
-      if (sp.locate(si, ri, re, row, t, ih)) {
+      bool active;
+      if constexpr (!LOC) {
+        active = sp.locate(si, ri, re, row, t, ih);
+      } else {
+        long long q = -1;
+        if constexpr (BWD) {
+          q = loc.q[e];
+          const ZLoc2 tt = loc.t[e];
+          t = tt.x;
+          ih = tt.y;
+        } else {
+          t = ih = 0;
+          if (!sp.locate_q(si, ri, re, q, t, ih)) q = -1;
+          loc.q[e] = int(q);
+          loc.t[e] = ZLoc2{t, ih};
+          if (deg <= 256)
+            loc_keys[e - first] = ((q < 0 ? 0xffffffu : unsigned(q)) << 8) | unsigned(e - first);
+        }
+        active = q >= 0;
+        if (active) row = sp.table + q * 4 * sp.n_out;
+      }
+      if (active) {
         if (BWD) {
           g = gr[e];
           g += go2[n] * sp.der(row, t, ih, c2);
@@ -603,6 +640,27 @@ __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* d
         v[lane] = tail_v;
       }
       __syncthreads();
+      if constexpr (LOC) {
+        // Both warps now see all locations, including long rows processed
+        // entirely by warp zero. Rank (row, original index) stably. Skin
+        // edges sort last and lists longer than 256 keep their input order.
+        for (int i = int(threadIdx.x); i < deg; i += 64) {
+          int rank = i;
+          if (deg <= 256) {
+            const unsigned ki = loc_keys[i];
+            rank = 0;
+            for (int j = 0; j < (deg + 3) / 4; ++j) {
+              const uint4 kv = reinterpret_cast<const uint4*>(loc_keys)[j];
+              rank += (kv.x < ki) + (kv.y < ki) + (kv.z < ki) + (kv.w < ki);
+            }
+          }
+          const int e = int(first) + i, p = int(first) + rank;
+          loc.ord[p] = e;
+          loc.ord[p + loc.os] = snd[e];
+          loc.ord[p + 2 * loc.os] = loc.q[e];
+          loc.ot[p] = loc.t[e];
+        }
+      }
       if (second) return;
       if (two && first + lane + 32 < last) {
         s1 += a[lane];
@@ -1347,6 +1405,28 @@ struct CEdgeSum : COp {
   ZblParams zp{};
   fp* zo = nullptr;
   double* zdv = nullptr;
+  ZLoc locations(CudaEngineImpl& E, bool bwd) const {
+    // Mirror CConv::loc_run for one complete spline view. Do not publish
+    // partial records or overwrite another provider's cache in backward.
+    static const bool automatic = !std::getenv("TM_CONV_LOC") && !std::getenv("TM_CONV_ORDER") &&
+                                  !std::getenv("TM_FUSE");
+    if (!automatic || sizeof(fp) != 4 || !two_warps || !conv_loc_env() || !conv_order_env() ||
+        E.gv.n0 || E.gv.N != E.g.N || E.geo_tiled || E.gv.E <= 0 || E.loc_q.n < size_t(E.gv.E) ||
+        E.loc_q.n > size_t(INT32_MAX / 3) || E.loc_t.n < 2 * E.loc_q.n ||
+        E.loc_o.n < 3 * E.loc_q.n || E.loc_ot.n < 2 * E.loc_q.n)
+      return {};
+    const auto& R = rad(E);
+    if (R.exact || R.host.n_out != 1794 || R.table.n / (4 * R.host.n_out) >= 0xffffffu) return {};
+    auto& k = E.loc_key;
+    const bool hit = k.seq == E.loc_seq && k.R == &R && k.snd == E.gv.sender.p &&
+                     k.sp == E.gv.species_all.p && k.q == E.loc_q.p;
+    if (bwd != hit) return {};
+    if (!bwd) k = {E.loc_seq, &R, E.gv.sender.p, E.gv.species_all.p, E.loc_q.p};
+    if (env_flag("TM_DEBUG"))
+      fprintf(stderr, "zbl: density %s convolution locations\n", bwd ? "reads" : "writes");
+    return {E.loc_q.p, reinterpret_cast<ZLoc2*>(E.loc_t.p), E.loc_o.p,
+            reinterpret_cast<ZLoc2*>(E.loc_ot.p), int(E.loc_q.n)};
+  }
   bool two_warps = false;  // this call's paired density and ZBL launch on SM80
   bool zdv_act = false;  // (dv of the active edges only: the backward fused too)
   // this op's forward will launch k_edge_sum2 for both columns (CEdgeSum::forward's choice)
@@ -1368,12 +1448,14 @@ struct CEdgeSum : COp {
       const auto ew = weights(E);
       const fp* zgo = lead->zfwd && lead->zbl_bwd && lead->zout >= 0 ? E.val(lead->zout).grad.p : nullptr;
       if (zgo && lead->zdv) {  // (TM_ZBL_BWD_ES: and the ZBL op's backward, from its stored dv)
-        auto kernel = lead->two_warps ? k_edge_sum2_zbl<true, true> : k_edge_sum2_zbl<true>;
+        const ZLoc loc = lead->locations(E, true);
+        auto kernel = loc.q ? k_edge_sum2_zbl<true, true, true> :
+                      lead->two_warps ? k_edge_sum2_zbl<true, true> : k_edge_sum2_zbl<true>;
         const unsigned grid = lead->two_warps ? unsigned(E.gv.N) : nblocks(E.gv.N * 32, 128);
         kernel<<<grid, lead->two_warps ? 64 : 128, 0, E.stream>>>(
             E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, lead->col, col, E.gv.row_ptr.p, E.gv.sender.p,
             E.gv.species_all.p, E.gv.species.p, E.gv.r.p, E.val(lead->out).grad.p, E.val(out).grad.p, nullptr, nullptr,
-            E.val(E.r_id).grad.p, lead->zp, nullptr, zgo, lead->zdv, lead->zdv_act ? 1 : 0);
+            E.val(E.r_id).grad.p, lead->zp, nullptr, zgo, lead->zdv, lead->zdv_act ? 1 : 0, loc);
         lead->zbl_bwd_done = true;
         lead->bwd_done = true;
         return;
@@ -1674,12 +1756,14 @@ void CEdgeSum::forward(CudaEngineImpl& E) {
     for (auto& op : E.ops)
       if (auto* nd = dynamic_cast<CNodeDiv*>(op.get()); nd && nd->in[1] == pair->out) nd_pair = true;
     if (!nd_pair && zf) {  // (TM_ZBL_ES: and the ZBL op's forward)
-      auto kernel = two_warps ? k_edge_sum2_zbl<false, true> : k_edge_sum2_zbl<false>;
+      const ZLoc loc = locations(E, false);
+      auto kernel = loc.q ? k_edge_sum2_zbl<false, true, true> :
+                    two_warps ? k_edge_sum2_zbl<false, true> : k_edge_sum2_zbl<false>;
       const unsigned grid = two_warps ? unsigned(E.gv.N) : nblocks(E.gv.N * 32, 128);
       kernel<<<grid, two_warps ? 64 : 128, 0, E.stream>>>(
           E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, pair->col, E.gv.row_ptr.p, E.gv.sender.p,
           E.gv.species_all.p, E.gv.species.p, E.gv.r.p, nullptr, nullptr, E.val(out).data.p, E.val(pair->out).data.p,
-          nullptr, zp, zo, nullptr, zdv, zdv_act ? 1 : 0);
+          nullptr, zp, zo, nullptr, zdv, zdv_act ? 1 : 0, loc);
       pair->fwd_done = true;
       fused_now = true;
       zfwd = true;  // (kept for the backward)
