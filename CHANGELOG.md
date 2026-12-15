@@ -32,6 +32,11 @@
   force runs away (above 1e4 eV/A) at that step, as the device biases do; a zero
   skin rebuilds once per step instead of looping; and under a barostat a
   non-finite PLUMED virial fails its walker (#847).
+- PLUMED-biased PIMD keeps every PRINT row across restarts from checkpoints on
+  which no PLUMED action ran (a FLUSH is added for checkpoint steps); a fresh
+  run moves an earlier run's COLVAR continuation record to PLUMED's backup with
+  the file; and files a run writes are compared by resolved path, within and
+  across walkers, and may not be inputs (#848).
 
 - Register `turbomace bench spline-shells` and `turbomace bench split-radial`
   for the MPA-0 radial grid experiments (#807).

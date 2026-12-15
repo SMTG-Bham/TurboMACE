@@ -31,14 +31,21 @@ time (``isEnergyNeeded``).
 Lifecycle per step (PLUMED's ``performCalcNoUpdate``/``update`` split): ``evaluate`` sets the step, the centroids,
 masses, box, force and virial buffers, then ``prepareCalc``, ``isEnergyNeeded``, ``performCalcNoUpdate`` and
 ``getBias``; ``commit`` calls ``update`` exactly once. On checkpoint steps ``doCheckPoint`` precedes the calculation,
-so PLUMED flushes its files and the checkpoint records their sizes and copies each METAD history (HILLS).
+so PLUMED flushes its files and the checkpoint records their sizes and copies each METAD history (HILLS). PLUMED
+flushes only on a step where one of its actions runs, so a checkpoint step adds a ``FLUSH`` whose stride is that
+step (unless an earlier one's stride divides it): rows buffered by a PRINT that is off stride at the checkpoint
+would otherwise be cut away on restart (#848).
 
 Restart (PLUMED 2.10.2). Output files are cut back to their sizes at the checkpoint and each HILLS file replaced by
 its snapshot. The contexts then start with ``setRestart`` (METAD reads its hills back). A non-propagating
 evaluate/update follows at the checkpoint step and coordinates: the restricted METAD deposits nothing on its first
 update, and the run checks that no hill was added. The bootstrap's forces are discarded (the checkpoint's cached
 force is used), and its PRINT records are listed in ``<file>.continuation.json`` so that
-:func:`turbomace.pimd.analysis.read_colvar` drops them.
+:func:`turbomace.pimd.analysis.read_colvar` drops them. A fresh start moves a PRINT file's ``.continuation.json``
+with the file to the backup PLUMED makes of it (``bck.<n>.<file>``), so the new file starts without one.
+
+Every file a run writes (outputs, logs and continuation records) must have its own resolved path, within a walker and
+across walkers, and none may be an input.
 """
 
 from __future__ import annotations
@@ -220,6 +227,7 @@ class _Context:
         self.bias = np.zeros(1)
         self.need = np.zeros(1, dtype=np.intc)
         self.kernel = Plumed(kernel=kernel_path) if kernel_path else Plumed()
+        self.flush_strides = []  # FLUSH actions added for checkpoint steps
         try:
             api = np.zeros(1, dtype=np.intc)
             self.kernel.cmd("getApiVersion", api)
@@ -255,6 +263,7 @@ class _Context:
         k.cmd("setForces", self.forces)
         k.cmd("setVirial", self.virial)
         if checkpoint:
+            self._flush_at(int(step))
             k.cmd("doCheckPoint", 1)
         k.cmd("prepareCalc")
         k.cmd("isEnergyNeeded", self.need)
@@ -265,6 +274,13 @@ class _Context:
         k.cmd("getBias", self.bias)
         return float(self.bias[0])
 
+    def _flush_at(self, step):
+        """Make PLUMED run (and so flush its files) at checkpoint ``step``: its ``update`` returns early on a step
+        where no action runs, without honouring ``doCheckPoint``."""
+        if step > 0 and not any(step % s == 0 for s in self.flush_strides):
+            self.kernel.cmd("readInputLine", f"FLUSH STRIDE={step}")
+            self.flush_strides.append(step)
+
     def update(self):
         self.kernel.cmd("update")
 
@@ -272,6 +288,26 @@ class _Context:
         if not self.closed:
             self.kernel.finalize()
             self.closed = True
+
+
+def _continuation(path) -> Path:
+    return Path(str(path) + ".continuation.json")
+
+
+def _rotate_continuation(path):
+    """On a fresh start, move the continuation record of PRINT file ``path`` to the backup PLUMED is about to make of
+    the file (``bck.<n>.<name>``, the first free ``n``), or drop it if the file is gone."""
+    meta = _continuation(path)
+    if not meta.exists():
+        return
+    p = Path(path)
+    if p.exists():
+        n = 0
+        while (p.parent / f"bck.{n}.{p.name}").exists():
+            n += 1
+        os.replace(meta, _continuation(p.parent / f"bck.{n}.{p.name}"))
+    else:
+        meta.unlink()
 
 
 def _default_log(path: Path) -> Path:
@@ -319,12 +355,23 @@ class PlumedBias(CentroidBias):
         temp = {} if temperatures is None else {int(w): float(t) for w, t in zip(walkers, temperatures)}
         texts = [p.read_text() for p in self.inputs]
         info = [validate_input(t, allow_metad=True, temperature=temp.get(w)) for w, t in enumerate(texts)]
-        seen = {}
+        written = {}  # resolved path -> (walker, what, path as given)
         for w, d in enumerate(info):
-            for f in d["files"] + [str(self.logs[w])]:
-                if f in seen and seen[f] != w:
-                    raise ValueError(f"walkers {seen[f]} and {w} would both write {f}")
-                seen[f] = w
+            own = [("its log", str(self.logs[w]))] + [("an output", f) for f in d["files"]] \
+                + [("a continuation record", str(_continuation(f))) for f in d["prints"]]
+            for what, f in own:
+                key = os.path.realpath(f)
+                if key in written:
+                    w0, what0, f0 = written[key]
+                    if w0 == w:
+                        raise ValueError(f"walker {w} would write {key} twice ({what0} {f0}, {what} {f})")
+                    raise ValueError(f"walkers {w0} and {w} would both write {key} ({what0} {f0}, {what} {f})")
+                written[key] = (w, what, f)
+        for w, p in enumerate(self.inputs):
+            key = os.path.realpath(p)
+            if key in written:
+                w0, what0, f0 = written[key]
+                raise ValueError(f"the input {p} of walker {w} is also {what0} of walker {w0} ({f0})")
         self._validated = info
         return texts, info
 
@@ -381,6 +428,10 @@ class PlumedBias(CentroidBias):
         self._inputs = [self.inputs[w] for w in walkers]
         self._logs = [self.logs[w] for w in walkers]
         self.pending, self.bad, self.bad_strain = None, [], []
+        if not restart:
+            for d in self.files:
+                for f in d["prints"]:
+                    _rotate_continuation(f)
         masses = state.masses.cpu().numpy()
         cells = state.cells.cpu().numpy()
         kts = state.kt().cpu().numpy()
@@ -493,8 +544,10 @@ class PlumedBias(CentroidBias):
 
 def _add_continuation(path, step, start, end):
     """Record that bytes ``[start, end)`` of ``path`` are the restart bootstrap's records at ``step``."""
-    meta = Path(str(path) + ".continuation.json")
+    meta = _continuation(path)
     data = json.loads(meta.read_text()) if meta.exists() else {"bootstrap": []}
     data["bootstrap"] = [b for b in data["bootstrap"] if b["start"] < start]  # records past the restart point
     data["bootstrap"].append({"step": int(step), "start": int(start), "end": int(end)})
-    meta.write_text(json.dumps(data, indent=1))
+    tmp = meta.with_name(meta.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1))
+    os.replace(tmp, meta)  # atomic: a crash leaves the old record or the new one
