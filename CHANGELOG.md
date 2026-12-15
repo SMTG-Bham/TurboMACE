@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- On A100, tune forward and receiver splits for medium fp32 and fp64 graphs and
+  reuse input fragments in 128-channel mixed products. Extend automatic CUDA graph
+  replay through 4,096 atoms for eligible fp32 and mixed calls. Align MPA-0
+  spline rows, reuse spline intermediates in atomic receivers and group large
+  three-element basis kernels by sender species (#807, #808, #809, #810).
+
 - On B200 with CUDA 13, pair independent harmonic accumulations in eligible forward and reverse first-layer basis kernels for fp32 and mixed precision (#809).
 
 - On B200, pair independent fp32 channel contractions in eligible forward convolutions and align the mixed MPA-0 receiver table within the existing spline budget (#807).

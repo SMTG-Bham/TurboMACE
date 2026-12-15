@@ -62,7 +62,11 @@ using the same outputs. Check [accuracy](../accuracy.md) and measure the
 
 On A100, the engine uses the total atom count of the graph to choose the mixed linear kernels.
 A batch of four 64-atom structures reaches the 256-atom threshold in one call.
-The fp32 and mixed backward convolutions also consider the average neighbour count.
+For one system with stable device buffers and a versioned topology, eligible fp32 and mixed
+calls at 1,280–4,096 atoms can capture on the fifth use. Keep the graph object and update
+its positions between calls. A topology change restarts the count. Explicit graph limits
+take precedence. See [CUDA settings](../reference/configuration.md) for eligibility.
+On A100 the backward convolution also considers the average neighbour count in all three precisions.
 You can update positions on every call. See [A100 timing](../performance.md#single-call-timing-on-a100).
 
 On B200 the CUDA engine chooses the channel width for eligible fp32 and mixed layers on each graph. Ordinary fp32 linears with 128 channels in each block can use the small matrix kernel through 1,024 atoms. This selection requires automatic tuning and floating atomic reductions.

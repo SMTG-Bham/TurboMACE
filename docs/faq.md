@@ -27,7 +27,10 @@ The first call can build spline tables and compile model-specific GPU kernels. W
 ## Why does the fastest CUDA setting depend on system size?
 
 On A100, eligible mixed layers can switch matrix kernels when a graph reaches 256 atoms.
-For fp32 and mixed calls, the backward convolution can change how it divides neighbours
+Small fp32 and fp64 graphs can change how many warps share a forward sum.
+For repeated fp32 and mixed calls at 1,280–4,096 atoms, the fifth call can include CUDA
+graph capture. Warm up on the same topology before measuring steady-state latency.
+Across all three precisions, the backward convolution can change how it divides neighbours
 among blocks as the graph grows. Two cells with the same atom count can therefore run
 different kernels if their neighbour counts differ. See [A100 timing](performance.md#single-call-timing-on-a100).
 

@@ -237,3 +237,37 @@ def test_graph_replay_follows_pinned_output(model, monkeypatch):
         for key, slot in (("energy", "e"), ("forces", "f"), ("dE_dstrain", "w")):
             np.testing.assert_array_equal(rec["h_out"][slot], expected[0][key])
             np.testing.assert_array_equal(io._out_views[slot].cpu().numpy(), expected[0][key])
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed"])
+def test_sm80_extended_replay_positions(precision, monkeypatch):
+    """Moved inputs and geometry errors must remain visible across the fifth call and a key change."""
+    if torch.cuda.get_device_capability() != (8, 0):
+        pytest.skip("requires SM80")
+    from support.helpers import make_model
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    monkeypatch.setenv("TM_STATIC_IO", "1")
+    m = load(export_model(make_model(seed=3)), device="cuda", precision=precision)
+    for n in (1280, 4096, 4097):
+        atoms = _atoms((5, 4, 8) if n == 1280 else (8, 8, 9))[:n]
+        atoms.set_cell(atoms.cell * (m.r_max / 3.57), scale_atoms=True)
+        g = _graph(m, atoms)
+        assert 0 < len(g.sender) <= 96 * n
+        dg = m.device_graph(g, repeated=False)
+        for i in range(7):
+            g.positions[0, 0] += 0.002
+            dg.positions = g.positions.copy()
+            result = m.compute_graph(dg, forces=True, virial=True)
+            if i == 3:
+                before = result["forces"].copy()
+        assert not np.array_equal(before, result["forces"])
+        dg.positions[0, 0] = np.nan
+        with pytest.raises(RuntimeError, match="nonfinite"):
+            m.compute_graph(dg, forces=True, virial=True)
+        dg.positions[:] = g.positions
+        recovered = m.compute_graph(dg, forces=True, virial=True)
+        fresh = _fresh(m, g, forces=True, virial=True)
+        for key in ("energy", "forces", "dE_dstrain"):
+            np.testing.assert_allclose(recovered[key], fresh[key], rtol=2e-5, atol=2e-5)

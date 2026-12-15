@@ -91,6 +91,8 @@ It also adjusts how many blocks process each atom in the backward pass for fp32 
 On A100 and B200, complete 128-channel fp32 matrix tiles can reduce the cost of small graphs.
 Synchronous fp32 and mixed replays can return energy, forces and virial directly to pinned
 host memory for one system of up to 768 atoms.
+On A100, eligible fp32 and mixed calls can reuse a CUDA graph through 4,096 atoms.
+Use a resident topology and update the positions between calls.
 See [A100 single-call measurements](docs/performance.md#single-call-timing-on-a100).
 
 On NVIDIA B200, a reusable CUDA graph can reduce the cost of mixed-precision calls. Use `model.device_graph` to keep the topology on the device and update positions within the neighbour skin. The engine selects the linear and convolution kernels automatically. See [single-call measurements](docs/performance.md#single-call-timing-on-b200).

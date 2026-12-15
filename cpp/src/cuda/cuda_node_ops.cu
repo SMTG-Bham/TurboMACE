@@ -1478,7 +1478,7 @@ __device__ __forceinline__ int mx_shift(float m) {
 // Fixed K,N require complete channel tiles and masked accesses on partial
 // row tiles. Multi advances both the load and compute indices at each
 // term boundary so that each term reads its own weights and scale.
-template <int BN, int SC, int KS = 1, bool Full = false, int K = 0, int N = 0, bool Multi = false>
+template <int BN, int SC, int KS = 1, bool Full = false, int K = 0, int N = 0, bool Multi = false, bool WideWarp = false>
 __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::Args a) {
   if constexpr (sizeof(fp) == 4) {
     using namespace lsm;
@@ -1487,7 +1487,7 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
     constexpr bool wide = Full;
 #else
-    constexpr bool wide = false;
+    constexpr bool wide = WideWarp;
 #endif
     constexpr int MT = wide ? 1 : 2, WN = wide ? BN : BN / 2, NT = WN / 8, ST = 2;
     constexpr int A_STAGE = MXM * MXAS, B_STAGE = BN * MXBS;  // floats, halves
@@ -2151,7 +2151,7 @@ struct CLinear : COp {
                  !std::getenv("TM_LIN_TC2") && !std::getenv("TM_LIN_TC2_N") && !std::getenv("TM_LIN_BIG") &&
                  !std::getenv("TM_LIN_BIG_BN") && !std::getenv("TM_LIN_BIG_N") && !std::getenv("TM_LIN_BIG_SUM") &&
                  !std::getenv("TM_MX_BN") && !std::getenv("TM_MX_FIX") && !std::getenv("TM_MX_K32") &&
-                 nvrtc_architecture(E.device) == "--gpu-architecture=sm_80";
+                 E.sm80;
     sm80_mixed = sm80_auto && E.mixed;
     sm80_full = sm80_auto && !E.mixed;
     // On B200 these products still have too few rows for the large tiles
@@ -2398,14 +2398,22 @@ struct CLinear : COp {
         auto kf = mx_full(A, nterm) ? select(std::integral_constant<int, 2>{}, std::true_type{})
                   : mx_k32() ? select(std::integral_constant<int, 2>{}, std::false_type{})
                              : select(std::integral_constant<int, 1>{}, std::false_type{});
-        if (mid_linear && sc == 0 && mbn == 64 && E.g.N <= 1024 && mx_full(A, nterm)) {
+        // On SM80 a warp can consume all 64 output columns of a small tile.
+        // The two half-width warps would scale and split the same input twice.
+        const bool ampere_mx = sm80_mixed && E.g.N >= 256 && E.g.N <= 768 && !E.halo.on &&
+                               !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
+        if ((mid_linear || ampere_mx) && sc == 0 && mbn == 64 && E.g.N <= 1024 && mx_full(A, nterm)) {
           bool fixed = true, single = true;
           for (int i = 0; i < A.nseg; ++i) {
             fixed &= A.s[i].cols == 128;
             single &= A.s[i].nt == 1;
           }
           for (int i = 0; i < nterm; ++i) fixed &= A.t[i].K == 128;
-          if (fixed) kf = single ? k_lin_mx<64, 0, 2, true, 128, 128> : k_lin_mx<64, 0, 2, true, 128, 128, true>;
+          if (fixed && ampere_mx)
+            kf = single ? k_lin_mx<64, 0, 2, true, 128, 128, false, true>
+                        : k_lin_mx<64, 0, 2, true, 128, 128, true, true>;
+          else if (fixed)
+            kf = single ? k_lin_mx<64, 0, 2, true, 128, 128> : k_lin_mx<64, 0, 2, true, 128, 128, true>;
         }
         const int smem = mbn == 128 ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
         CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));  // (above 48 KB)

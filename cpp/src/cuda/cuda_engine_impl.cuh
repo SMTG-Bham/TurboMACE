@@ -404,7 +404,7 @@ struct CudaEngineImpl {
   DBuf<unsigned> tail_cnt;  // k_dvec_vir_forces' tickets and counts (TM_TAIL_FUSE, #746)
   DBuf<int> geometry_error;  // reset and written on the compute stream; checked only on request
   int* geometry_error_h = nullptr;  // pinned host copy of the flag, ready on stream completion
-  int* geometry_error_mapped = nullptr;  // SM100 device alias for the folded energy kernel
+  int* geometry_error_mapped = nullptr;  // Mapped device alias for the folded energy kernel
   // TM_GX_DEFER (#746): compute_io's fixed-point flags (#766), copied to pinned memory behind the call and read after
   // its own synchronisation (conv_gx_flags_enqueue / conv_gx_flags_read); the convs they belong to
   int* gx_flags_h = nullptr;
@@ -413,8 +413,8 @@ struct CudaEngineImpl {
   int Y_id = 0, r_id = 1, E_id = 2;
   size_t max_shared = 48 * 1024;
   int n_sm = 108;
-  bool sm100 = false;
-  int mixed_warm_calls = 0;  // consecutive uses of gwarm for the extended mixed replay window
+  bool sm80 = false, sm100 = false;
+  int replay_warm_calls = 0;  // consecutive uses of gwarm for the extended replay window
   // CUDA graph replay of the whole pipeline (stable staged inputs/outputs); see CudaEngine::compute
   cudaGraphExec_t gexec = nullptr;
   cudaStream_t gstream = nullptr;  // capture needs a non-default stream

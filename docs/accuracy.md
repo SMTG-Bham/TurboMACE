@@ -57,6 +57,12 @@ blocks can also change the order of floating-point atomic additions. Compare ene
 forces and stress with a CUDA fp64 calculation using `radial="exact"`. Setting `TM_DETERMINISTIC=1`
 keeps both previous A100 schedules. The spline tolerance is unchanged.
 
+A100 forward warp counts and receiver block counts can change the reduction order in fp32 and fp64. Eligible fp32
+and mixed atomic receivers reuse intermediate values when evaluating a cubic and its
+derivative. Both changes can affect rounding. With no explicit atomic override, deterministic mode keeps the original order.
+Aligning MPA-0 rows preserves the logical columns. To check table padding independently,
+compare deterministic outputs with a tight spline budget and a budget that allows padding.
+
 On SM100 the automatic linear kernel can start using compensated products at 512 atoms. Comparing runs across that boundary or against a different kernel can show roundoff differences even in deterministic mode. Test near contacts as well as equilibrium geometries. The mixed forward convolution pairs independent channel operations while retaining the per-channel accumulation order. Padding a device spline table changes its storage stride and leaves the grid and error target unchanged.
 
 `precision="mixed"` (CUDA only; `pair_style turbomace ... precision mixed` in LAMMPS) is the float32 engine with

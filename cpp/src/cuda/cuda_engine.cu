@@ -1016,7 +1016,9 @@ template <class Impl> CudaEngineT<Impl>::CudaEngineT(int n_values, int n_element
   E.max_shared = size_t(std::max(optin, 48 * 1024));
   CK(cudaDeviceGetAttribute(&E.n_sm, cudaDevAttrMultiProcessorCount, device));
   if (sh_lmax > sph::kMaxL) throw std::runtime_error("sh_lmax above generated maximum");
-  E.sm100 = nvrtc_architecture(device) == "--gpu-architecture=sm_100";
+  const auto arch = nvrtc_architecture(device);
+  E.sm80 = arch == "--gpu-architecture=sm_80";
+  E.sm100 = arch == "--gpu-architecture=sm_100";
   E.sh_lmax = sh_lmax;
   E.n_elements = n_elements;
   E.r_max = r_max;
@@ -2325,7 +2327,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   E.geometry_error.ensure(1);
   if (!E.geometry_error_h) {  // allocate before capture
     int mapped = 0;
-    if (E.sm100 || (sizeof(fp) == 4 && nvrtc_architecture(E.device) == "--gpu-architecture=sm_80"))
+    if (E.sm100 || (sizeof(fp) == 4 && E.sm80))
       CK(cudaDeviceGetAttribute(&mapped, cudaDevAttrCanMapHostMemory, E.device));
     CK(cudaHostAlloc((void**)&E.geometry_error_h, sizeof(int), mapped ? cudaHostAllocMapped : 0));
     if (mapped) CK(cudaHostGetDevicePointer((void**)&E.geometry_error_mapped, E.geometry_error_h, 0));
@@ -3038,7 +3040,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   // faster than the GPU runs them. TM_GRAPH=1 forces it on, TM_GRAPH=0 off; default: N < TM_GRAPH_MAX (1280: the
   // host is the limit up to about a thousand atoms). A call with a new graph version runs directly and only the
   // second call of a version can capture, so compute() with a new neighbour list every call never captures.
-  // An extended mixed window on SM100 waits longer for evidence of reuse.
+  // An extended window on SM80 and SM100 waits longer for evidence of reuse.
   static const int graph_mode = [] {
     const char* v = std::getenv("TM_GRAPH");
     return v ? std::atoi(v) : -1;
@@ -3050,14 +3052,14 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   // no host callbacks in a graph; the long-range ops' host-side geometry is prepared before the pipeline (lr_prepare)
   // and their per-system inputs are part of the key (lr_epoch), so polar models replay too
   static const bool default_limit = !std::getenv("TM_GRAPH_MAX");
-  // A resident mixed graph saves about 20 us per step on B200 at 1728 and
-  // 4096 atoms. Avoid paying capture on a short sequence or staging large
-  // index lists for callers without static device buffers.
-  const bool mixed_window = graph_mode < 0 && default_limit && E.mixed && E.sm100 &&
-                            N >= graph_max && N <= 36LL * E.n_sm && Ne <= 96 * N && S == 1 &&
-                            E.static_io && !g.internal_shifts && !node_energy && E.inputs.empty() &&
-                            !E.lr && !E.active_tile_rows && nl_version >= 0;
-  const bool graphs_on = !E.halo.on && (graph_mode == 1 || (graph_mode < 0 && N < graph_max) || mixed_window);
+  // Reusing stable inputs amortises capture on medium graphs. Keep
+  // the original short-graph policy on all other paths and overrides.
+  const bool medium = (E.sm100 && E.mixed && N <= 36LL * E.n_sm) ||
+                      (E.sm80 && sizeof(fp) == 4 && N <= 4096);
+  const bool extended_window = graph_mode < 0 && default_limit && medium && N >= graph_max &&
+                               Ne <= 96 * N && S == 1 && E.static_io && !g.internal_shifts &&
+                               !node_energy && E.inputs.empty() && !E.lr && !E.active_tile_rows && nl_version >= 0;
+  const bool graphs_on = !E.halo.on && (graph_mode == 1 || (graph_mode < 0 && N < graph_max) || extended_window);
   // node inputs (the joint embedding) are staged like the positions, so their models replay graphs too (
   // TM_INPUT_GRAPH=0: no graphs with node inputs, as before, A/B)
   static const bool input_graphs = env_on_prefix("TM_INPUT_GRAPH");
@@ -3151,14 +3153,14 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     }
   }
   const bool replay = E.gexec && same(E.gkey) && inputs_same && std::equal(io, io + 6, E.gio);
-  if (mixed_window && !same(E.gwarm)) E.mixed_warm_calls = 0;
-  if (!replay && (!same(E.gwarm) || (mixed_window && E.mixed_warm_calls < 4))) {
-    // Run the first four calls of a new mixed-window key eagerly, or
+  if (extended_window && !same(E.gwarm)) E.replay_warm_calls = 0;
+  if (!replay && (!same(E.gwarm) || (extended_window && E.replay_warm_calls < 4))) {
+    // Run the first four calls of a new extended-window key eagerly, or
     // just the first call for the original short-graph policy.
     pipeline(positions, shifts, uintptr_t(E.image_cells), energy, forces, virial, node_energy);
     CK(cudaGetLastError());
     std::copy(key, key + 9, E.gwarm);
-    if (mixed_window) ++E.mixed_warm_calls;
+    if (extended_window) ++E.replay_warm_calls;
     return;
   }
   // A capture runs on the engine's own stream (the caller's stream may be the legacy default, which cannot be

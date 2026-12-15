@@ -43,6 +43,11 @@ timings because profiling disables CUDA graph replay.
 
 ## Single-call timing on A100
 
+The [native A100 comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-native-2026-12-15.md)
+covers both medium models, three precisions and five systems. Each pair uses the same GPU,
+input frames and outputs. Compare runtime ratios within a row. A faster MP-0 result does
+not establish the same speedup for MPA-0.
+
 The [A100 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-small-2026-12-15.md)
 compare warmed MP-0 and MPA-0 calls with changing positions on a resident topology.
 Include the time to return energy, forces and virial to the host when comparing with Symmetrix.

@@ -193,6 +193,10 @@ On A100, compare with `TM_STATIC_IO=0` to check the transfer cost and `TM_LIN_SM
 to check complete tiles. Both controls can change other work, so also compare unmodified builds.
 
 For [A100 single calls](baselines/a100-small-2026-12-15.md), compare 255, 256 and 257 atoms in mixed precision.
+For the [extended comparison](baselines/a100-native-2026-12-15.md), also check 320 and 768 atoms,
+the fifth call on a stable topology and a three-element oxide above 16,384 atoms.
+Use separate processes for the automatic policy and explicit overrides. Include a repeated first
+frame after a topology change to catch stale replay inputs.
 Include 512 atoms and both sides of four and twelve atoms per streaming multiprocessor in fp32 and mixed.
 Keep the topology fixed, change positions within the skin and time the host return of energy, forces and virial.
 Use `TM_LIN_SMALL_N=768` to isolate the mixed linear change and `TM_RECV_STAGE=32` to keep the previous receiver

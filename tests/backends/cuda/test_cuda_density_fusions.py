@@ -217,8 +217,8 @@ def test_cuda_mpa_table_pitch(tmp_path, precision):
     import torch
 
     skip_unless_cuda()
-    if torch.cuda.get_device_capability() != (10, 0) or not os.getenv("TM_REPEATED_MPA0"):
-        pytest.skip("requires SM100 and TM_REPEATED_MPA0 pointing to the exported MPA-0 model")
+    if torch.cuda.get_device_capability() not in ((8, 0), (10, 0)) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM80 or SM100 and TM_REPEATED_MPA0 pointing to the exported MPA-0 model")
     env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_SPLINE_PLANES": "1", "TM_TABLE_DEVICE": "1",
                       "TM_DETERMINISTIC": "1"}, remove=("TM_MX_H16",))
     padded = run_python(_MPA_DENSITY, tmp_path / "padded.npz", precision, cwd=ROOT, env=env)

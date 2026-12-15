@@ -1757,7 +1757,9 @@ struct CConv : COp {
     }
     if constexpr (NYT == 16 && KPL == 2) {
       // Keep warps in each block on the same element even for uneven stoichiometries.
-      if (sm100 && perm && (!grad || dv) && J == 1 && bs.Z > 1 && E.gv.N >= 2000) {
+      // On A100 grouping by sender species paid off on large, three-element views.
+      const bool large_three = E.sm80 && bs.Z == 3 && E.gv.N >= 16384;
+      if ((sm100 || large_three) && perm && (!grad || dv) && J == 1 && bs.Z > 1 && E.gv.N >= 2000) {
         grid = dim3(unsigned((E.gv.N + 3) / 4), unsigned(bs.Z));
         if (grad) bwd = k_basis_bwd<NYT, KPL, true, true, RD, true>;
         else fwd = k_basis_fwd<NYT, KPL, true, true>;
@@ -2480,6 +2482,7 @@ struct CConv : COp {
     const bool packed = ga && !gx && !wm && !hm && !dv && !y00 && kmode == 1 && host.C == 128 &&
                         std::is_same_v<fp, float> && NY == 16 && recv_stage(wm) == 32 && recv_rb(wm) == 8;
     const bool paired = packed && wa && recv_threads(wm) == 128 && recv_pair_shape(NY);
+    const bool ampere = packed && wa && recv_threads(wm) == 128 && sm80_receiver;
     if (paired && env_flag("TM_DEBUG")) fprintf(stderr, "conv: generating paired fp32 receiver FMAs\n");
     const bool packed64 = sm100 && ga && wa && !wm && !dv && kmode == 1 && host.C == 128 &&
                           std::is_same_v<fp, double> && NY == 16 && recv_stage(wm) == 128 && recv_rb(wm) == 8 &&
@@ -2810,6 +2813,11 @@ struct CConv : COp {
              "        const double2 cd_ = reinterpret_cast<const double2*>(row)[sp.n_out+col];\n"
              "        const fp y_ = cd_.x + t * cd_.y, z_ = ab_.y + t * y_;\n"
              "        const fp w = ab_.x + t * z_, dw = z_ + t * (y_ + t * cd_.y);\n";
+      else if (ampere)
+        // Share Horner intermediates between the value and its derivative.
+        o << "        fp a_, b_, c_, d_;\n        sp.coef(row, col, a_, b_, c_, d_);\n"
+             "        const fp y_ = c_ + t * d_, z_ = b_ + t * y_;\n"
+             "        const fp w = a_ + t * z_, dw = z_ + t * (y_ + t * d_);\n";
       else if (paired)  // Evaluate the spline and derivative together, from the same four fp32 coefficients.
         o << "        fp a_, b_, c_, d_;\n        sp.coef(row, col, a_, b_, c_, d_);\n"
              "        fp w = a_ + t * b_, dw = b_;\n"
@@ -2928,7 +2936,7 @@ struct CConv : COp {
           "    if (lane == 0) atomicAdd(gr + e, gyl[0]);\n    else if (lane < NY) atomicAdd(gY + e * NY + lane, gyl[0]);\n";
       // Both schedules use lane zero for dE/dr. Select the destination in
       // each lane so a single warp atomic handles all sixteen derivatives.
-      if (paired || packed64)
+      if (paired || packed64 || ampere)
         put = "    if (lane < NY) atomicAdd(lane ? gY + e * NY + lane : gr + e, gyl[0]);\n";
       if (dv)  // (lane k < NY: this warp's dE/dY_k, lane 0 dE/dr; sD row 0 is the unit vector)
         put = R"SRC(    if (gvec) {
@@ -4813,12 +4821,12 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   bool sm80_receiver = false;
   void prepare(CudaEngineImpl& E) override {
     // Keep receiver tuning overrides on the general schedule.
-    sm80_receiver = sizeof(fp) == 4 && conv_atomic_env() && !std::getenv("TM_CONV_ATOMIC") &&
+    sm80_receiver = conv_atomic_env() && !std::getenv("TM_CONV_ATOMIC") &&
                     !std::getenv("TM_CONV_SPLIT") && !std::getenv("TM_CONV_BWD_FUSE") &&
                     !std::getenv("TM_RECV_K") && !std::getenv("TM_RECV_RB") && !std::getenv("TM_RECV_CPT") &&
                     !std::getenv("TM_RECV_REGS") && !std::getenv("TM_RECV_STAGE") &&
                     !std::getenv("TM_RECV_WARP_ATOMIC") && !std::getenv("TM_RECV_Y00") &&
-                    !std::getenv("TM_RECV_SPILL_OK") && nvrtc_architecture(E.device) == "--gpu-architecture=sm_80";
+                    !std::getenv("TM_RECV_SPILL_OK") && E.sm80;
     if (auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider)) {  // (per-view weights: the planner sizes them)
       const auto [lo, hi] = w_cols();
       rex_register(*R, lo, hi);
@@ -5093,6 +5101,15 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       else if (paired) kf = wide;
       const int cpt = l0 ? l0_cpt() : (four || paired) ? 2 : fwd_cpt();
       int Ji = four ? 4 : mid ? 1 : fwd_split(E, cpt);
+      // A few hundred rows leave the last wave of SM80 warps underfilled.
+      // Preserve the original order for deterministic calls and tuning overrides.
+      if (E.sm80 && auto_split && !E.mixed && !l0 && conv_atomic_env() && !E.halo.on && !E.alch &&
+          !E.active_tile_rows && !E.repeated_weights && !E.checkpoint && E.g.N <= 768 && c.C == 128 &&
+          spline_w(E) && input_has_l() && !split_on(E, 'f') && !std::getenv("TM_FWD_CPT") &&
+          !std::getenv("TM_FWD_STAGE") && !std::getenv("TM_CONV_SPLIT")) {
+        if (sizeof(fp) == 8 && E.g.N > 4LL * E.n_sm && Ji == 1) Ji = 2;
+        if (sizeof(fp) == 4 && E.g.N >= 320) Ji = 4;
+      }
       void* args[] = {&Nn, &NHn, &Ci, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O, &a_lq, &a_lt, &Ji,
                       &n_beg, &a_lp};
       // (the staged kernels' coupling rows, the J > 1 sums; the scalar-input kernel is not staged: its J > 1 sums only)
@@ -5210,13 +5227,18 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
     if (ga && !gx && mid_size(E) && spline_w(E) && recv_stage(false)) J = 2;
-    // On A100 two blocks cover a typical shell in one 32-edge stage
-    // each. More blocks reread the same gradient rows at this size.
+    // Two SM80 blocks can each cover half a typical shell in a single stage.
+    // Additional blocks repeat the gradient loads, especially in fp64.
     if (sm80_receiver && ga && !gx && !E.halo.on && !E.alch && !E.repeated_weights &&
         !E.active_tile_rows && !E.checkpoint && c.C == 128 && nY == 16 && spline_w(E) &&
-        recv_stage(false) == 32 && recv_rb(false) == 8 && E.g.N >= 4LL * E.n_sm &&
-        E.g.N <= 12LL * E.n_sm && E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N)
-      J = 2;
+        recv_rb(false) == 8 && E.g.N >= 4LL * E.n_sm && E.g.E >= 32 * E.g.N) {
+      if constexpr (sizeof(fp) == 8) {
+        if (E.g.N <= 768 && E.g.E <= 96 * E.g.N && recv_stage(false) == 128 && host.ins.size() == 10)
+          J = 2;
+      } else if (E.g.N <= 12LL * E.n_sm && E.g.E <= 64 * E.g.N && recv_stage(false) == 32) {
+        J = 2;
+      }
+    }
     // On SM100 the 128-register paired receiver fits four blocks per SM.
     // Split the short final wave more finely just above four rows per SM.
     // For up to four rows, contiguous halves also cover dense shells.
