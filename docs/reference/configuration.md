@@ -39,6 +39,10 @@ full signatures.
 | `check_geometry=True` | Synchronise the CUDA or resident HIP tensor call to check geometry. The default trusts the supplied geometry. |
 | `host_cells` | Supply a matching float64 host copy of tensor cells to avoid a readback for polar or dispersion calculations. |
 
+The CUDA ASE calculator uses `skin="auto"` by default. On a dense fixed cell it
+can try a [shorter list](../guide/compute.md#ase-calculator-lists) after repeated
+calls. An explicit numeric skin disables this trial.
+
 `device_graph(graph, repeated=None)` selects automatic exact
 [environment grouping](../guide/compute.md#repeated-crystals) on SM100.
 `False` always uses the full graph. `True` tries eligible CUDA calls immediately.

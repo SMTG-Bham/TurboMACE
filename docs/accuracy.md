@@ -10,6 +10,14 @@ species with `elements=` and set `TM_DETERMINISTIC=1`. A new species can
 change the spline grid for earlier species in MPA-0. Selecting only active
 first-layer basis columns does not change how those grids are prepared.
 
+## Shorter ASE neighbour lists
+
+The CUDA calculator's optional 0.1 Å inner skin limits each Cartesian
+component of displacement to less than 0.025 Å at fixed cell. The change
+in pair distance is below 2 × √3 × 0.025 Å, which leaves every omitted
+pair beyond the cutoff. Different lists can change floating-point summation
+order. Deterministic mode disables this optimisation.
+
 ## Repeated environments
 
 Automatic and explicit grouping require equal

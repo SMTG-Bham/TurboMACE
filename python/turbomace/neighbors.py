@@ -12,7 +12,7 @@ from typing import Callable, List, Sequence, Tuple
 import numpy as np
 
 from ._graph_version import next_graph_version
-from ._env import env_off
+from ._env import env_get, env_off
 from ._memory import _is_oom
 
 
@@ -1616,6 +1616,57 @@ class SkinGraphBuilder:
         if "version" not in ref:
             ref["version"] = next_graph_version() if self.skin > 0 else -1
         return ref, cell, pbc, pos
+
+    def _ase_inner(self, atoms, ref, cell, pos):
+        """An optional shorter CUDA list for dense, nearly stationary ASE workloads.
+
+        Keep the original list as fallback. Try once after sixteen calls on one
+        outer list. A failed attempt or subsequent move ends the trial until
+        the outer list is rebuilt. Each graph has a distinct engine version.
+        """
+        if not self._auto or "dev" not in ref or not pos.flags.c_contiguous:
+            return ref
+        state = ref.get("inner", 0)
+        if state is None:
+            return ref
+        if isinstance(state, int):
+            if not state and ref.n_edges() < 64 * len(pos):
+                ref["inner"] = None
+                return ref
+            if state < 15:
+                ref["inner"] = state + 1
+                return ref
+        from . import _core
+
+        # The cell, numbers and periodic flags were already checked against
+        # the outer list. With a fixed cell, a component bound of skin/4
+        # leaves twice the largest Euclidean displacement below skin.
+        skin = 0.1
+        if (cell.tobytes() != ref["cell"].tobytes()
+                or not _core._skin_small_motion(pos, state["pos"] if isinstance(state, dict) else ref["pos"], skin)
+                or env_get("TM_DETERMINISTIC") not in (None, "", "0")):
+            ref["inner"] = None
+            return ref
+        if isinstance(state, dict):
+            return state
+
+        import torch
+
+        ref["inner"] = None
+        device = ref["dev"][0].device
+        if (device.index != torch.cuda.current_device()
+                or torch.cuda.mem_get_info(device)[0] < (512 << 20) + 96 * ref.n_edges()):
+            return ref
+        try:
+            dev = _cuda_nl_device(atoms, self.cutoff + skin)
+        except torch.cuda.OutOfMemoryError:
+            return ref
+        if not 0 < len(dev[0]) <= .85 * ref.n_edges():
+            return ref
+        inner = _SkinRecord(dev=dev, pos=pos.copy(), version=next_graph_version(),
+                            species=ref["species"], system=ref["system"])
+        ref["inner"] = inner
+        return inner
 
     def _refresh(self, atoms):
         self._size_skin(atoms)

@@ -137,6 +137,9 @@ Edge vectors must match exactly. The classifier never rounds positions.
 Use `repeated=False` to keep the full graph. For moving structures on CPU or CUDA,
 `model.compute(atoms, skin=0.5)` reuses a neighbour list while its displacement and strain bound holds.
 
+For dense, nearly stationary structures, the CUDA ASE calculator can use a
+[shorter neighbour list](docs/guide/compute.md#ase-calculator-lists) while retaining its outer list as a fallback.
+
 ## Documentation
 
 Browse the [documentation](https://turbomace.readthedocs.io/en/latest/) in the repository. To build the searchable HTML manual and full API reference, run these commands with Python 3.12 and open `docs/_build/html/index.html`.

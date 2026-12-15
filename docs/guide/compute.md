@@ -35,6 +35,25 @@ the list. A list containing one structure preserves the batch axis. For larger
 than 262,144 atoms, dispersion, system inputs or disabled packed transfers,
 CUDA falls back to ordinary computation without a retained skin list.
 
+## ASE calculator lists
+
+`TurboMACECalculator(model, skin="auto")` keeps a 0.5 Å outer skin on CUDA from
+1,024 atoms. With 4,096 to 65,536 atoms and at least 64 neighbours per atom
+on average in the outer list, it may build a second list with a 0.1 Å skin.
+On the 16th eligible call it checks that the cell still matches and every
+Cartesian position component differs by less than 0.025 Å from the outer
+reference. A new GPU search uses the current positions. The calculator
+keeps the shorter list only if it removes at least 15% of the edges and
+the list is nonempty.
+
+Every subsequent use checks the fixed cell and the same component limit
+against the shorter list's own reference positions. A failed check returns
+to the ordinary list for the remainder of its lifetime. The two lists have
+distinct versions. The shorter list requires device neighbour arrays and
+sufficient free memory. An explicit `skin=0.5` or `TM_DETERMINISTIC=1`
+keeps just the outer list. Calls requesting per-atom energies or stresses
+use the ordinary list.
+
 ## Evaluate a batch
 
 ```python

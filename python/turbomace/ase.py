@@ -124,6 +124,9 @@ class TurboMACECalculator(Calculator):
         list on every call. For large CUDA graphs eligible for tiled edge
         regeneration, the default and zero skin use the model's capacity-aware
         neighbour search. An explicit positive skin retains Verlet reuse.
+        For dense CUDA systems of 4096 to 65536 atoms, automatic skin can
+        try a second 0.1 Angstrom list after 16 calls at almost unchanged
+        positions and fixed cell. An explicit skin disables this trial.
     neighbor_backend : str, optional
         ``"native"`` (C++ on the CPU), ``"vesin"`` or ``"cuda"`` (the GPU cell list, needs a
         CUDA build and device); another name raises ``ValueError``. The default is ``"cuda"`` for a
@@ -355,6 +358,8 @@ class TurboMACECalculator(Calculator):
         try:
             if not large and self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
                 ref, cell, pbc, pos = self.neighbors.topology(src)
+                if not want_energies and 4096 <= len(pos) <= 65536:
+                    ref = self.neighbors._ase_inner(src, ref, cell, pos)
                 pending = self.model._launch_skin_cuda(src, ref, cell, pbc, pos, want_stress, want_energies,
                                                        features=features, volume=volume)
         finally:  # (while the device runs)

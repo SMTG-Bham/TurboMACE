@@ -1,0 +1,82 @@
+"""Automatic shorter ASE list and its fallback to the original outer list."""
+
+import os
+
+import numpy as np
+import pytest
+from ase import Atoms
+
+from support.devices import requires_cuda
+from turbomace.neighbors import SkinGraphBuilder
+
+pytestmark = [pytest.mark.cuda, requires_cuda]
+
+
+def _cell():
+    unit = Atoms("BaTiO3", scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]],
+                 cell=np.eye(3) * 3.905, pbc=True)
+    return unit * 10
+
+
+@pytest.mark.parametrize("change", ["motion", "strain", "determinism", "species"])
+def test_inner_list_falls_back(monkeypatch, change):
+    monkeypatch.setenv("TM_DETERMINISTIC", "0")
+    monkeypatch.setenv("TM_ASE_DEVICE_LIST", "1")
+    a = _cell()
+    nl = SkinGraphBuilder(6., lambda z: z, skin="auto", backend="cuda", cuda=True)
+    nl.device_lists = len(a)
+
+    def current():
+        ref, cell, _, pos = nl.topology(a)
+        return nl._ase_inner(a, ref, cell, pos)
+
+    outer = current()
+    for _ in range(14):
+        assert current() is outer
+    inner = current()
+    assert 0 < inner.n_edges() < outer.n_edges()
+    assert inner["version"] != outer["version"]
+    a.positions[0, 0] += .01
+    assert current() is inner
+    if change == "motion":
+        a.positions[0, 0] += .02
+    elif change == "strain":
+        a.cell[1, 0] += .001
+    elif change == "species":
+        a.numbers[0] = 38
+        assert current() is not outer and nl.n_builds == 2
+        return
+    else:
+        monkeypatch.setenv("TM_DETERMINISTIC", "1")
+    assert current() is outer
+    assert current() is outer and nl.n_builds == 1
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32", "mixed"])
+def test_inner_list_matches_explicit_skin(precision, monkeypatch):
+    from turbomace import load
+    from turbomace.ase import TurboMACECalculator
+
+    path = os.getenv("TM_REPEATED_MPA0")
+    if not path:
+        pytest.skip("set TM_REPEATED_MPA0 to the MPA-0 export")
+    monkeypatch.setenv("TM_DETERMINISTIC", "0")
+    monkeypatch.setenv("TM_ASE_DEVICE_LIST", "1")
+    m = load(path, device="cuda", precision=precision)
+    a = _cell()
+    a.rattle(.02, seed=0)
+    calc = TurboMACECalculator(m)
+    full = TurboMACECalculator(m, skin=.5)
+    for _ in range(16):
+        calc.calculate(a)
+    assert isinstance(calc.neighbors._ref["inner"], dict)
+    for step in (.01, -.02, .15):
+        a.positions[0] += step
+        calc.calculate(a)
+        full.calculate(a)
+        for key in ("energy", "forces", "stress"):
+            scale = len(a) if key == "energy" else 1
+            tol = 1e-10 if precision == "fp64" else 2e-5
+            np.testing.assert_allclose(calc.results[key], full.results[key], rtol=0, atol=scale * tol)
+    assert calc.neighbors._ref["inner"] is None
+    assert "inner" not in full.neighbors._ref

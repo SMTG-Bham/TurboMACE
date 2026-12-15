@@ -70,6 +70,13 @@ Use `TM_FWD_J=1` in a fresh process to compare with one warp.
 For a comparison with one channel, start a new process with `TM_FWD_CPT=1`.
 This override leaves the receiver and first-layer basis schedules in place. It also disables paired channel arithmetic in the B200 fp32 forward pass.
 
+## Why can an ASE call take longer after several small displacements?
+
+The default CUDA calculator may build a second, shorter list on the 16th
+eligible call. Further calls can recover that cost if the positions
+remain close and the cell stays fixed. For short sequences of dense
+structures, compare an explicit `skin=0.5` to keep the ordinary list.
+
 ## Why does a periodic cell still run the full graph?
 
 Periodicity alone does not guarantee repeated local environments. Independent

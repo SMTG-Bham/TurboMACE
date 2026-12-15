@@ -41,6 +41,13 @@ timings because profiling disables CUDA graph replay.
 - **Large systems.** CUDA selects tiles when a full call exceeds device memory. Check `model.engine.memory_report()` for engine allocations. PyTorch's memory counters cover only allocations through its allocator. See [large systems](guide/large-systems.md).
 - **AMD GPUs.** Use the MI210 reports for the measured model, hardware and software configuration. See [the HIP guide](guide/hip.md).
 
+## Repeated calls through ASE
+
+For a dense fixed cell, compare `skin="auto"` with `skin=0.5`. Time the
+full sequence including both list builds, then compare warm calls after
+at least 30 steps. Also test moving frames that leave the
+[shorter list](guide/compute.md#ase-calculator-lists).
+
 ## Single-call timing on A100
 
 The [combined A100 results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-combined-2026-12-15.md)

@@ -83,6 +83,10 @@ which needs a unique `name`. Useful fields: `model.variant`/`model.seed`, `struc
 `structure.seed`, `scope`, `batch`, `threads`, `outputs`, `radial`, `precision`, `cache`, `warmup`, `samples`,
 `iterations`. Local model paths are relative to the configuration file. `--timeout` limits each isolated worker.
 
+For dense ASE runs use at least 30 warm-ups to include the shorter list
+in steady-state timings. Separately time sequences from the first call
+and compare with `skin=0.5`. See the [B200 controls](baselines/b200-ase-inner-2026-12-15.md).
+
 ### Results and accuracy
 
 A report keeps per-sample seconds, median/minimum/p95, median absolute deviation, atom-steps/s, systems/s, setup and
