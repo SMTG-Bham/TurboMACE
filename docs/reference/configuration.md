@@ -239,6 +239,15 @@ atom on average, including skin edges, it keeps the small-row path through 768 a
 Setting `TM_LIN_SMALL_N=768` restores the previous mixed cutoff. Explicit linear tuning
 settings disable the automatic crossover. The fp32 and fp64 linear cutoffs are unchanged.
 
+The SM80 first-layer mixed basis products have a separate schedule from 512 active
+rows. Each output must have one term and all segments in a launch must have the
+same reduction and output dimensions. Eligible pairs of dimensions are 64 × 128,
+192 × 128, 128 × 64 and 128 × 192, plus 128 × 128 through 768 total atoms.
+The kernel uses the default 32-wide scaling and rounding correction. Explicit
+linear, mixed or basis tuning selects the general kernel. For comparison,
+`TM_MX_BASIS_MIN=300` keeps the usual basis threshold while disabling this
+specialisation. Set it before starting the process.
+
 With automatic receiver settings, fp32 and mixed spline convolutions on SM80 can use two blocks
 per receiver at 4–12 atoms per streaming multiprocessor and 32–64 edges per atom on average.
 This requires 128 channels, 16 harmonics, floating-point atomics, 32 staged edges and eight

@@ -74,6 +74,10 @@ quarter of the skin in magnitude. Twice the largest displacement norm is then be
 0.867 times the skin. If this test fails, the full norm determines reuse as before.
 A nonfinite displacement cannot pass either test.
 
+The A100 mixed first-layer basis kernel can split and scale an activation once for
+all 64 output columns of a tile. It retains the per-row scale, 32-term fragments,
+rounding correction and summation order, including on partial row tiles.
+
 The early mixed linear crossover on A100 (256 atoms) and B200 (512 atoms) applies
 only at up to 64 directed edges per atom on average. Denser graphs keep the
 previous small-row arithmetic through 768 atoms. This limits rounding error

@@ -88,6 +88,9 @@ calls at 1,280–4,096 atoms can capture on the fifth use. Keep the graph object
 its positions between calls. A topology change restarts the count. Explicit graph limits
 take precedence. See [CUDA settings](../reference/configuration.md) for eligibility.
 On A100 the backward convolution also considers the average neighbour count in all three precisions.
+For mixed first-layer basis products the engine checks active rows and the channel
+dimensions of every species segment. See [CUDA settings](../reference/configuration.md)
+for the fixed dimensions available from 512 active rows.
 Eligible MPA-0 calls in fp32 and mixed precision can also reuse spline lookups from
 the density calculation in the convolution. The engine recomputes these lookups
 for every set of coordinates.

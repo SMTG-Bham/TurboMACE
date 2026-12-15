@@ -1,5 +1,8 @@
 ## Small CUDA graphs
 
+- Repeat the [mixed basis measurements](bench/baselines/a100-mixed-basis-2026-12-15.md)
+  with disordered multielement cells and partial species ranges on an idle A100.
+
 - Extend the [compressed-cell checks](bench/baselines/mixed-crossover-2026-12-15.md)
   to mixed-density batches and large compressed systems. At 1,000 atoms the
   earlier and current schedules give the same elevated energy error.

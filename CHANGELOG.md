@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Share the activation split across 64 output columns for eligible mixed basis
+  products on A100 from 512 active rows (#810).
+
 - Add opt-in CPU fp64 spline preparation for the distance ranges in use.
   Check every graph and extend coverage before evaluating new distances (#789).
 

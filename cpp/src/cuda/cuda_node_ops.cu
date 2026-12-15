@@ -1478,7 +1478,8 @@ __device__ __forceinline__ int mx_shift(float m) {
 // Fixed K,N require complete channel tiles and masked accesses on partial
 // row tiles. Multi advances both the load and compute indices at each
 // term boundary so that each term reads its own weights and scale.
-template <int BN, int SC, int KS = 1, bool Full = false, int K = 0, int N = 0, bool Multi = false, bool WideWarp = false>
+template <int BN, int SC, int KS = 1, bool Full = false, int K = 0, int N = 0, bool Multi = false,
+          bool WideWarp = false, bool BasisTrim = false>
 __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::Args a) {
   if constexpr (sizeof(fp) == 4) {
     using namespace lsm;
@@ -1556,7 +1557,8 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
       if (s < nst) issue(s);
       asm volatile("cp.async.commit_group;");
     }
-#pragma unroll (K ? K / MXK : 1)
+    // Two K32 chunks per iteration keep the SM80 basis kernel's live fragments bounded.
+#pragma unroll (BasisTrim ? 2 : (K ? K / MXK : 1))
     for (int s = 0; s < nst; ++s) {
       asm volatile("cp.async.wait_group %0;" ::"n"(ST - 2));
       __syncthreads();  // stage s landed; every warp is done with the stage the next load overwrites
@@ -1911,6 +1913,32 @@ static bool mx_full(const lsm::Args& a, int nterm) {
   return true;
 }
 
+// Keep explicit linear, mixed and basis tuning on the general SM80 kernel.
+static bool auto_mx_basis() {
+  static const bool automatic = [] {
+    for (const char* key : {
+             "TM_MX_BASIS_MIN", "TM_MX_BBWD", "TM_MX_BFWD", "TM_MX_BN", "TM_MX_E64",
+             "TM_MX_FIX", "TM_MX_H16", "TM_MX_K32", "TM_MX_LIN", "TM_CONV_BASIS",
+             "TM_CONV_BASIS_ELEM", "TM_CONV_BASIS_FLOOR", "TM_CONV_BASIS_FOLD", "TM_CONV_BASIS_J",
+             "TM_CONV_BASIS_KIND", "TM_CONV_BASIS_MB", "TM_CONV_BASIS_MIN", "TM_CONV_BASIS_SEG",
+             "TM_CONV_BASIS_ZMAX", "TM_LIN_BIG", "TM_LIN_BIG_BN", "TM_LIN_BIG_N", "TM_LIN_BIG_SUM",
+             "TM_LIN_COMPOSE", "TM_LIN_COMPOSE_DIV", "TM_LIN_DIV", "TM_LIN_EMBED", "TM_LIN_NARROW",
+             "TM_LIN_SMALL", "TM_LIN_SMALL_CTA", "TM_LIN_SMALL_DB", "TM_LIN_SMALL_KCD", "TM_LIN_SMALL_N",
+             "TM_LIN_SMALL_RM", "TM_LIN_SMALL_SK", "TM_LIN_TC", "TM_LIN_TC2", "TM_LIN_TC2_N",
+             "TM_LIN_TC_CHAIN", "TM_LIN_WT"})
+      if (std::getenv(key)) return false;
+    return true;
+  }();
+  return automatic;
+}
+
+// A full-width warp shares the activation split across all 64 output columns.
+// Keep the same per-row scales, K32 traversal, correction and accumulation order.
+template <int K, int N>
+static auto mx_basis_narrow(bool ampere) {
+  return ampere ? k_lin_mx<64, 0, 2, true, K, N, false, true, true> : k_lin_mx<64, 0, 2, true, K, N>;
+}
+
 bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh) {
   if constexpr (sizeof(fp) != 4) {
     return false;
@@ -1934,11 +1962,12 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
     // Only one term per output permits constant K traversal. Validate every
     // species segment. Wide output tiles need enough rows for occupancy.
     const int k0 = g.empty() ? 0 : int(g.front().k), n0 = g.empty() ? 0 : int(g.front().n);
-    const bool fixed = E.sm100 && mx_k32() && (mx_fix() < 0 || mx_fix() == 4) &&
+    const bool ampere = E.sm80 && E.mixed && E.gv.N >= 512 && auto_mx_basis();
+    const bool fixed = (E.sm100 || ampere) && mx_k32() && (mx_fix() < 0 || mx_fix() == 4) &&
                        g.size() == cs.size() && std::all_of(g.begin(), g.end(), [&](const auto& e) {
                          return e.k == k0 && e.n == n0;
                        });
-    const bool wide = fixed && E.gv.N >= 8192 && n0 == 128 && (k0 == 64 || k0 == 192);
+    const bool wide = E.sm100 && fixed && E.gv.N >= 8192 && n0 == 128 && (k0 == 64 || k0 == 192);
     const int width = wide ? 128 : 64;
     lsm::Args a{};
     a.hoff = hoff;
@@ -1952,12 +1981,12 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
       const bool full = mx_full(a, terms);
       auto kf = full ? k_lin_mx<64, 0, 2, true> : mx_k32() ? k_lin_mx<64, 0, 2> : k_lin_mx<64, 0, 1>;
       if (fixed && n0 == 128 && k0 == 64)
-        kf = wide ? k_lin_mx<128, 0, 2, true, 64, 128> : k_lin_mx<64, 0, 2, true, 64, 128>;
+        kf = wide ? k_lin_mx<128, 0, 2, true, 64, 128> : mx_basis_narrow<64, 128>(ampere);
       if (fixed && n0 == 128 && k0 == 192)
-        kf = wide ? k_lin_mx<128, 0, 2, true, 192, 128> : k_lin_mx<64, 0, 2, true, 192, 128>;
-      if (fixed && E.g.N <= 768 && n0 == 128 && k0 == 128) kf = k_lin_mx<64, 0, 2, true, 128, 128>;
-      if (fixed && n0 == 64 && k0 == 128) kf = k_lin_mx<64, 0, 2, true, 128, 64>;
-      if (fixed && n0 == 192 && k0 == 128) kf = k_lin_mx<64, 0, 2, true, 128, 192>;
+        kf = wide ? k_lin_mx<128, 0, 2, true, 192, 128> : mx_basis_narrow<192, 128>(ampere);
+      if (fixed && E.g.N <= 768 && n0 == 128 && k0 == 128) kf = mx_basis_narrow<128, 128>(ampere);
+      if (fixed && n0 == 64 && k0 == 128) kf = mx_basis_narrow<128, 64>(ampere);
+      if (fixed && n0 == 192 && k0 == 128) kf = mx_basis_narrow<128, 192>(ampere);
       const int sm = wide ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
       CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
       kf<<<unsigned(ncta), 256, size_t(sm), E.stream>>>(a);

@@ -75,7 +75,10 @@ The [A100 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/b
 compare warmed MP-0 and MPA-0 calls with changing positions on a resident topology.
 Include the time to return energy, forces and virial to the host when comparing with Symmetrix.
 
-In mixed precision, eligible linear layers switch to the large matrix kernels at 256 atoms.
+In mixed precision, eligible linear layers can switch to the large matrix kernels at 256 atoms.
+The [mixed basis trial](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-mixed-basis-2026-12-15.md)
+tests a separate first-layer schedule from 512 active rows. Its effect on whole calls
+was below one percent in both orders. Recheck with your own structure and GPU.
 The backward convolution has a separate threshold. At four to twelve atoms per streaming
 multiprocessor, two blocks per receiver can reduce repeated loads of gradient rows.
 On a 108-SM A100, this range covers 432–1,296 atoms. Check the average neighbour count

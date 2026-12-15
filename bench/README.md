@@ -250,6 +250,12 @@ Use `TM_LIN_SMALL_N=768` to isolate the mixed linear change and `TM_RECV_STAGE=3
 split with the same staging size. Compare each setting in a fresh process and check the outputs against fp64
 with exact radial evaluation.
 
+For the [A100 mixed basis trial](baselines/a100-mixed-basis-2026-12-15.md), compare
+default settings with `TM_MX_BASIS_MIN=300` in fresh processes. Include partial species
+ranges and both sides of 512 rows. Set `TM_REPEATED_MPA0` to the absolute path of
+the exported MPA-0 model and run
+`python -m pytest -q tests/backends/cuda/test_cuda_mixed_basis_sm80.py`.
+
 For the [B200 first-layer basis comparison](baselines/b200-basis-2026-12-15.md), replace Sr with Ba in
 `bench.ase_overhead.srtio3(16)`. Profile `k_basis_fwd` and `k_basis_bwd` separately. Report whole-call
 wall time with both builds using the same sender grouping. `TM_CONV_BASIS_SEG=0` changes grouping as
