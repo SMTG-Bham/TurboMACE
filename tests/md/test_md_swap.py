@@ -230,3 +230,22 @@ def test_auto_prefetch_replays_serial_and_follows_the_cost_model():
     assert chosen(0.2, 1e-3, 2e-5, walkers=8) == 6  # the same time per candidate fills up with walkers
     with pytest.raises(ValueError, match="auto"):
         SwapMonteCarlo(Wavy()).run(structures, temperature=300, prefetch="fast")
+
+
+def test_prefetch_with_a_real_model_split_by_max_atoms():
+    """A real (synthetic MACE) model whose prefetched batches are split by ``max_atoms`` into several engine calls
+    makes the decisions of serial sampling, with the same final structures, counts and energies in fp64."""
+    from support.helpers import sample_structures
+    from support.model_cases import variant_export
+    from turbomace import load
+
+    model = load(variant_export("residual"))
+    at = sample_structures()[0]  # 16 atoms of H, C and O
+    kw = dict(temperature=3000, swaps_per_cycle=24, structure_ids=[3, 8])
+    ref = SwapMonteCarlo(model, seed=5).run([at, at], **kw)
+    out = SwapMonteCarlo(model, seed=5, max_atoms=3 * len(at)).run([at, at], prefetch=8, **kw)  # 16 per call, split
+    assert 0 < sum(r.accepted for r in ref) < 48
+    for a, b in zip(out, ref):
+        np.testing.assert_array_equal(a.atoms.positions, b.atoms.positions)
+        assert a.accepted == b.accepted
+        assert a.energy == pytest.approx(b.energy, abs=1e-10)
