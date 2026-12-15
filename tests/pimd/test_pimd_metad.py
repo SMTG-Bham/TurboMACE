@@ -202,3 +202,30 @@ def test_restart_check_reads_full_precision_hills_and_skips_a_set_format(tmp_pat
         pimd(walkers(), HarmonicTrap(0.5), steps=701, bias=PlumedBias(run_in), checkpoint_dir=ck, **KW)
         pimd(walkers(), HarmonicTrap(0.5), steps=705, bias=PlumedBias(run_in), checkpoint_dir=ck, **KW)
         assert len(hills(tmp_path / fmt[-4:] / "w0")) == 352
+
+
+@needs_plumed
+def test_a_step_updates_plumed_at_most_once(tmp_path):
+    """The second self-check of #735: PLUMED's update (where METAD deposits) runs once per evaluated step. A second
+    evaluation before the commit, a second commit and a commit of another step all raise, naming the steps, and
+    the history holds exactly one hill per committed deposition step (PACE=1; none on PLUMED's first update)."""
+    from support.pimd_helpers import state_from
+
+    state = state_from(walkers(), P=2)
+    bias = PlumedBias([metad_input(tmp_path / f"w{w}", 1) for w in range(2)])
+    bias.setup(state, DT)
+    try:
+        bias.evaluate(1, state)
+        with pytest.raises(RuntimeError, match="step 1 was evaluated but not committed"):
+            bias.evaluate(1, state)
+        with pytest.raises(RuntimeError, match="commit for step 2, but step 1 is pending"):
+            bias.commit(2)
+        bias.commit(1)
+        with pytest.raises(RuntimeError, match="commit for step 1, but step None is pending"):
+            bias.commit(1)
+        bias.evaluate(2, state)
+        bias.commit(2)
+    finally:
+        bias.close()
+    for w in range(2):
+        np.testing.assert_array_equal(hills(tmp_path / f"w{w}")[:, 0], [DT * 2])  # none on the first update
