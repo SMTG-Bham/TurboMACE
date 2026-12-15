@@ -31,3 +31,36 @@
 - **Against the issue's i7-14700KF figures:** 18, 85, 311 and 636 µs at 1, 8, 32 and 64 walkers, with 4 beads and no PRINT. This Xeon is about 2× slower per walker.
 
 The JSON holds every row: devices, bead counts, ranges and setup times.
+
+## CUDA, 8 beads (µs per batch step)
+
+`python -m bench.plumed_walkers --device cuda cpu --output bench/baselines/plumed-walkers-2026-12-15-b200.json`, the
+same defaults, on main 239c6cc2 (all of #860–#875 merged).
+
+**Setup:** Baskerville NCR `ncr-gpu09`, one NVIDIA B200 (driver 610.57.04) and 16 cores of a Xeon Platinum 8568Y+,
+nothing else running in the job; one thread (`OMP_NUM_THREADS=1`, `PLUMED_NUM_THREADS=1`). PLUMED kernel 2.10.2,
+binding 2.9.2, torch 2.9.1+cu130, Python 3.12.16. The CPU rows of the same run are next to the CUDA ones.
+
+| Walkers | device (CUDA) | managed (CUDA) | managed (CPU) | CUDA − CPU | passthrough | print | metad |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 168 | 132 | 39 | 93 | 132 | 136 | 135 |
+| 8 | 169 | 266 | 170 | 96 | 267 | 280 | 277 |
+| 32 | 170 | 720 | 611 | 108 | 720 | 770 | 768 |
+| 64 | 170 | 1380 | 1244 | 136 | 1386 | 1489 | 1480 |
+
+(passthrough, print and metad are the CUDA columns.)
+
+**Results:**
+- **PLUMED costs the same per walker on both devices:** about 19.8 µs per walker on CUDA (1 to 64 walkers) and
+  19.1 µs on the CPU. CUDA adds a step cost of about 93 µs at one walker, growing to 136 µs at 64. That is the
+  centroids copied to the host, the forces copied back, and the synchronisation between them.
+- **The device restraint is flat at 168–170 µs on CUDA**, against 54–63 µs on the CPU (launch overhead). With one
+  walker PLUMED is faster than the device restraint on both devices. From 8 walkers the device restraint is faster:
+  1.6× at 8 and 8.1× at 64 on CUDA.
+- **Beads still don't matter:** on CUDA, 1 and 32 beads are within 1.4% of 8 in every row.
+- **Variants on CUDA** match the CPU: passthrough is the same as managed, and a PRINT at every step or a direct METAD
+  adds about 7%.
+- **Setup** at 64 walkers (ms; device, managed, passthrough, print, metad) is the same on both devices: CUDA 0.1 |
+  32.5 | 32.3 | 38.1 | 46.1, CPU 0.1 | 32.3 | 32.2 | 37.8 | 45.0.
+- **The CPU rows repeat the first table within 3–4%** (39, 170, 611 and 1244 µs against 40, 176, 630 and 1281), on a
+  different node of the same type.
