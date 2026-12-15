@@ -508,6 +508,8 @@
 - The PIMD temperature-ladder exchange test compares the acceptance with its exact value for the trap (a Monte
   Carlo average over the exact Gaussian modes) from equilibrated walkers, and a new test replays every attempt the
   driver makes (pairs, mapped paths, energies, decisions and counters) (#736).
+- The CUDA kernel-switch checks toggle each per-load switch inside one child process instead of starting one
+  per setting (107 -> 92 children, 337 s -> 312 s; still bitwise identical under `TM_DETERMINISTIC=1`) (#743).
 
 ## 0.1.1 (2026-12-12)
 
