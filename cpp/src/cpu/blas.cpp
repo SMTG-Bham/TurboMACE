@@ -44,6 +44,12 @@ namespace turbomace::blas {
 // The calling thread's OpenMP thread count is saved before the BLAS is touched and put back after it (a backend's
 // setter may change it), and replaced by the engine's own count (Engine::set_num_threads) during the call.
 // TM_BLAS_SCOPE=0: the earlier rule, openblas_set_num_threads(1) once for the whole process, nothing else.
+//
+// Concurrent calls (#822). The engine's OpenMP threads call the GEMMs at the same time (radial tables, row chunks,
+// edge MLPs), each on its own A and C. The libraries above are safe to call so; Cray libsci (26.03, Grace) is not:
+// concurrent dgemm calls crash in its packing routines whatever its thread variables say. For libsci and any
+// unrecognised library the GEMMs are serialised (one at a time, the rest of the parallel work still parallel).
+// TM_BLAS_SERIAL=1 serialises every library, 0 none (for a library known to be safe that is not recognised).
 namespace {
 
 enum class Kind { None, Local, Global };
@@ -52,6 +58,7 @@ struct Lib {
   std::string name = "unknown", path, version;
   Kind kind = Kind::None;
   bool known = false;      // recognised (a notice is recorded for an unrecognised library)
+  bool concurrent = false;  // safe to call from several threads at once (else blas::gemm serialises the calls)
   int threading = -1;      // OpenBLAS: openblas_get_parallel() (0 serial, 1 pthreads, 2 OpenMP); else -1
   int (*get)() = nullptr;  // current thread count of the calling thread (Local) or the process (Global)
   void (*set)(int) = nullptr;
@@ -107,6 +114,7 @@ Lib detect() {
 #ifdef TURBOMACE_ACCELERATE
   L.name = "accelerate";
   L.known = true;
+  L.concurrent = true;
   return L;
 #elif defined(TM_BLAS_DLSYM)
   Dl_info info{};
@@ -183,10 +191,13 @@ Lib detect() {
     }
   } else if (file.rfind("libblas.", 0) == 0 || file.rfind("libcblas.", 0) == 0) {
     L.name = "reference";  // Netlib reference BLAS: single-threaded
+  } else if (file.rfind("libsci", 0) == 0) {
+    L.name = "libsci";  // Cray: threads not controlled, concurrent calls unsafe (#822)
   } else {
     L.name = "unknown";
   }
-  L.known = L.name != "unknown";
+  L.known = L.name != "unknown" && L.name != "libsci";
+  L.concurrent = L.known;
   for (void* h : handles)
     if (h) dlclose(h);  // RTLD_NOLOAD handles only add a reference
   return L;
@@ -194,6 +205,7 @@ Lib detect() {
   if (openblas_set_num_threads) {
     L.name = "openblas";
     L.known = true;
+    L.concurrent = true;
   }
   return L;
 #endif
@@ -203,6 +215,17 @@ const Lib& lib() {
   static const Lib L = detect();
   return L;
 }
+
+// the GEMMs one at a time (TM_BLAS_SERIAL: 1 always, 0 never; unset: a library not known to be safe)
+bool serial() {
+  static const bool v = [] {
+    const char* e = std::getenv("TM_BLAS_SERIAL");
+    if (e && *e) return std::string(e) != "0";
+    return !lib().concurrent;
+  }();
+  return v;
+}
+std::mutex s_mutex;
 
 void legacy_once() {
   static const bool once = [] {
@@ -290,10 +313,16 @@ const char* thread_notice() {
   static const std::string msg = [] {
     const Lib& L = lib();
     if (L.known) return std::string();
+    if (L.name == "libsci")
+      return "the BLAS library " + L.path + " is Cray libsci: its threads are not controlled (set its own thread "
+             "count to 1 if it is multithreaded), and its GEMMs are run one at a time because concurrent calls into "
+             "it crash (#822; TM_BLAS_SERIAL=0 allows them). OpenBLAS, MKL or BLIS run them in parallel";
     return "the BLAS library " + (L.path.empty() ? std::string("linked into turbomace") : L.path) +
            " is not one TurboMACE recognises (OpenBLAS, MKL, BLIS, AOCL, FlexiBLAS, Accelerate), so its threads are "
            "not controlled: if it is multithreaded, set its own thread count to 1 (for example its "
-           "<NAME>_NUM_THREADS variable) or the engine's threads and the BLAS's may oversubscribe the cores";
+           "<NAME>_NUM_THREADS variable) or the engine's threads and the BLAS's may oversubscribe the cores. Its "
+           "GEMMs are also run one at a time, since concurrent calls are not known to be safe (TM_BLAS_SERIAL=0 "
+           "allows them); OpenBLAS, MKL or BLIS run them in parallel";
   }();
   return msg.empty() ? nullptr : msg.c_str();
 }
@@ -307,6 +336,7 @@ Info info() {
   r.control = legacy() ? "legacy" : L.kind == Kind::Local ? "thread-local" : L.kind == Kind::Global ? "global" : "none";
   r.openblas_threading = L.threading;
   r.threads = L.get ? L.get() : -1;
+  r.concurrent = serial() ? "serialised" : "parallel";
   return r;
 }
 
@@ -328,6 +358,8 @@ void gemm(bool tA, bool tB, int64_t m, int64_t n, int64_t k, double alpha, const
   if (m == 0 || n == 0) return;
   if (k == 0) return scale_c(m, n, beta, C, ldc);
   worker_serial();
+  std::unique_lock<std::mutex> lock(s_mutex, std::defer_lock);
+  if (serial()) lock.lock();
   cblas_dgemm(CblasRowMajor, tA ? CblasTrans : CblasNoTrans, tB ? CblasTrans : CblasNoTrans,
               int(m), int(n), int(k), alpha, A, int(lda), B, int(ldb), beta, C, int(ldc));
 }
@@ -337,6 +369,8 @@ void gemm(bool tA, bool tB, int64_t m, int64_t n, int64_t k, double alpha, const
   if (m == 0 || n == 0) return;
   if (k == 0) return scale_c(m, n, float(beta), C, ldc);
   worker_serial();
+  std::unique_lock<std::mutex> lock(s_mutex, std::defer_lock);
+  if (serial()) lock.lock();
   cblas_sgemm(CblasRowMajor, tA ? CblasTrans : CblasNoTrans, tB ? CblasTrans : CblasNoTrans,
               int(m), int(n), int(k), float(alpha), A, int(lda), B, int(ldb), float(beta), C,
               int(ldc));

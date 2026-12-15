@@ -419,6 +419,10 @@
 
 ### Fixes
 
+- CPU with Cray libsci (Isambard 3, Grace): engines no longer crash with more than one OpenMP thread. libsci is not
+  safe to call from several threads at once, which the radial table build, row-split GEMMs and the attention edge MLP
+  do. TurboMACE now recognises libsci and runs the GEMMs of libsci and unrecognised BLAS libraries one at a time;
+  `TM_BLAS_SERIAL=1` or `0` forces it on or off, and `blas_info()` reports it as `concurrent` (#822).
 - ASE calculator on CUDA: asking for per-atom stresses or energies between ordinary calls on the same neighbour
   list no longer crashes the process with an illegal memory access (#762).
 - CUDA fp64: a convolution layer with 257-512 channels that are not a multiple of 64 (for example 300) no longer
