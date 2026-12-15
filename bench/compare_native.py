@@ -1,0 +1,182 @@
+"""Warm single-call CUDA wall time on matched TurboMACE and Symmetrix exports."""
+
+import argparse
+import hashlib
+from importlib.metadata import version
+import json
+from pathlib import Path
+import time
+
+import numpy as np
+
+from bench.suite import _peak_rss_bytes
+
+
+DTYPES = {"mixed": "float32-mixed", "fp32": "float32", "fp64": "float64"}
+WARMUP = 30
+SKIN = 0.012
+
+
+def _calls(model, other, atoms, mode):
+    if mode == "ase":
+        from turbomace.ase import TurboMACECalculator
+
+        ours = TurboMACECalculator(model)
+
+        def run(calc, x):
+            atoms.positions[:] = x
+            calc.calculate(atoms, properties=["energy", "forces", "stress"])
+            return calc.results
+
+        return {"tm": lambda x: run(ours, x), "sym": lambda x: run(other, x)}
+
+    from turbomace.neighbors import build_graph
+
+    graph, *_ = build_graph([atoms], model.r_max + SKIN, model.species_of)
+    resident = model.device_graph(graph)
+    compute = other.evaluator.compute
+    numbers = np.ascontiguousarray(atoms.numbers, dtype=np.int32)
+    cell = np.ascontiguousarray(atoms.cell.array, dtype=np.float64)
+    pbc = np.ascontiguousarray(atoms.pbc, dtype=bool)
+
+    def turbo(x):
+        resident.positions = x
+        return model.compute_graph(resident, forces=True, virial=True)
+
+    return {"tm": turbo, "sym": lambda x: compute(x, numbers, cell, pbc)}
+
+
+def _outputs(key, result, mode, volume, n):
+    if mode == "ase":
+        energy, forces, stress = (result[k] for k in ("energy", "forces", "stress"))
+    elif key == "tm":
+        energy, forces = result["energy"][0], result["forces"]
+        stress = result["dE_dstrain"][0] / volume
+    else:
+        # Public MACEFoundation evaluator order differs from ASE Voigt order.
+        energy, forces, virial, _ = result
+        xx, yy, zz, xy, xz, yz = virial
+        stress = -np.array([[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]]) / volume
+    values = tuple(np.array(v, copy=True) for v in (energy, forces, stress))
+    shapes = ((), (n, 3), (6,) if mode == "ase" else (3, 3))
+    for name, x, shape in zip(("energy", "forces", "stress"), values, shapes):
+        valid_shape = x.size == 1 if name == "energy" else x.shape == shape
+        if not valid_shape or not np.isfinite(x).all():
+            raise ValueError(f"{key} returned invalid {name} (shape {x.shape})")
+    return values[0].item(), values[1], values[2]
+
+
+def _check(calls, initial, frames, mode, volume):
+    # Prime both lists at the same unperturbed coordinates. Copy before the next call reuses buffers.
+    previous = {}
+    errors = []
+    for x in (initial, frames[0], frames[1]):
+        pair = {}
+        for key, call in calls.items():
+            pair[key] = _outputs(key, call(x), mode, volume, len(initial))
+            forces = pair[key][1]
+            if key in previous and np.array_equal(previous[key], forces):
+                raise ValueError(f"{key} returned unchanged forces for changed positions")
+            previous[key] = forces
+        errors.append([np.max(np.abs(a - b)) for a, b in zip(pair["tm"], pair["sym"])])
+    maximum = np.max(errors, axis=0).astype(float)
+    maximum[0] /= len(initial)
+    return maximum.tolist()
+
+
+def _time(calls, frames, rounds, synchronize):
+    for call in calls.values():
+        end = time.perf_counter() + 0.45
+        i = 0
+        while time.perf_counter() < end:
+            call(frames[i % len(frames)])
+            i += 1
+    samples = {key: [] for key in calls}
+    for r in range(rounds):
+        for key in (("sym", "tm") if r % 2 else ("tm", "sym")):
+            call = calls[key]
+            for x in frames[:WARMUP]:
+                call(x)
+            synchronize()
+            times = []
+            for x in frames[WARMUP:]:
+                start = time.perf_counter_ns()
+                call(x)  # Both APIs return host arrays synchronously.
+                times.append((time.perf_counter_ns() - start) / 1000)
+            synchronize()
+            samples[key].append(times)
+    return samples
+
+
+def _sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--tmace", required=True, type=Path, help="TurboMACE model export")
+    p.add_argument("--json", required=True, type=Path, help="Matching Symmetrix foundation model export")
+    p.add_argument("--fixture", required=True, type=Path, help="ASE numbers, positions, cell and pbc in NPZ")
+    p.add_argument("--precision", choices=DTYPES, default="mixed")
+    p.add_argument("--mode", choices=("native", "ase"), default="native")
+    p.add_argument("--rounds", type=int, help="Default 5 through 4096 atoms, 3 above")
+    p.add_argument("--max-diff", nargs=3, metavar=("E", "F", "S"), type=float,
+                   help="Optional absolute limits in eV/atom, eV/Å and eV/Å³")
+    p.add_argument("--output", type=Path, help="Save JSON including all timed samples")
+    args = p.parse_args(argv)
+    if args.rounds is not None and args.rounds < 1:
+        p.error("--rounds must be positive")
+    if args.max_diff and not all(np.isfinite(v) and v >= 0 for v in args.max_diff):
+        p.error("--max-diff requires finite nonnegative limits")
+    paths = {"tmace": args.tmace, "json": args.json, "fixture": args.fixture}
+    for path in paths.values():
+        if not path.is_file():
+            p.error(f"missing input {path}")
+        if args.output and args.output.resolve() == path.resolve():
+            p.error("output must differ from all inputs")
+
+    import torch
+    from ase import Atoms
+    import turbomace as tm
+    from symmetrix.experimental import MACEFoundation
+
+    with np.load(args.fixture, allow_pickle=False) as data:
+        atoms = Atoms(**dict(data))
+    pos = atoms.positions.copy()
+    n = len(pos)
+    volume = atoms.get_volume()
+    if not n or not np.isfinite(pos).all() or not np.isfinite(volume) or volume <= 0:
+        p.error("expected nonempty finite positions and a positive cell volume")
+    count = 100 if n < 2000 else 32
+    rounds = args.rounds or (5 if n <= 4096 else 3)
+    frames = pos + np.random.default_rng(0).uniform(-0.003, 0.003, (WARMUP + count, n, 3))
+    model = tm.load(str(args.tmace), device="cuda", precision=args.precision)
+    dtype = DTYPES[args.precision]
+    other = MACEFoundation(str(args.json), device="cuda", dtype=dtype)
+    calls = _calls(model, other, atoms, args.mode)
+    errors = _check(calls, pos, frames, args.mode, volume)
+    if args.max_diff and np.any(np.greater(errors, args.max_diff)):
+        p.error(f"preflight E/F/S differences {errors} exceed {args.max_diff}")
+    samples = _time(calls, frames, rounds, torch.cuda.synchronize)
+    med = {k: np.median(v, axis=1).tolist() for k, v in samples.items()}
+    us = {k: float(np.median(v)) for k, v in med.items()}
+    free, total = torch.cuda.mem_get_info()
+    result = dict(mode=args.mode, atoms=n, precision=args.precision, sym_dtype=dtype,
+                  rounds=rounds, warmup=WARMUP, calls=count, us=us, median=med,
+                  ratio=us["tm"] / us["sym"], atom_s={k: round(1e6 * n / v) for k, v in us.items()},
+                  max_diff=errors, peak_rss_bytes=_peak_rss_bytes(), gpu_snapshot_bytes=total - free,
+                  gpu=torch.cuda.get_device_name(), torch=torch.__version__, symmetrix=version("symmetrix"),
+                  sha256={k: _sha256(v) for k, v in paths.items()})
+    print(json.dumps(result, allow_nan=False))
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(dict(result, samples=samples), allow_nan=False) + "\n", encoding="utf-8")
+    return result
+
+
+if __name__ == "__main__":
+    main()

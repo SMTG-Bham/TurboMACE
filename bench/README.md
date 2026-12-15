@@ -186,6 +186,30 @@ only on the same node type and build settings; otherwise rerun the base in the s
 
 ## Comparisons with other MACE implementations
 
+### Warm CUDA calls against a matching Symmetrix export
+
+To reproduce one [A100 comparison](baselines/a100-native-2026-12-15.md), supply the same weights and
+species in both export formats and an external NPZ of ASE constructor arrays (`numbers`, `positions`,
+`cell`, `pbc`). Use a finite-volume cell and Symmetrix 0.3.1. No conversion or download is performed.
+
+```sh
+python -m bench.compare_native --tmace mpa0.tmace --json mpa0-si.json --fixture si4.npz \
+    --precision mixed --output bench/results/native.json
+```
+
+Use `fp32`, `fp64` or `mixed` (Symmetrix `float32-mixed`). Native calls update a resident TurboMACE
+graph with a 0.012 Å skin and use the public `MACEFoundation` evaluator with its default settings.
+Use `--mode ase` separately for both calculators. Three preflight frames start at the fixture geometry
+and check finite outputs and changing forces. `max_diff` gives maximum energy, force and stress
+differences in eV/atom, eV/Å and eV/Å³. Set `--max-diff E F S` to reject discrepancies above those
+limits. Agreement between engines is separate from validation against exact radials.
+
+Both engines use the same seed-zero ±0.003 Å coordinate offsets, 0.45 s of initial calls and
+30 warm-ups per round. Each round times 100 synchronous calls below 2,000 atoms and 32 otherwise.
+Order alternates across five rounds through 4,096 atoms and three above (`--rounds` overrides).
+`ratio` divides the TurboMACE median of round medians by the Symmetrix value. The JSON file adds
+individual timings in µs. Peak RSS and the device memory snapshot cover both models in one process.
+
 For [small fp32 graphs](baselines/cuda-small-fp32-2026-12-15.md), record each species count and
 check 511, 512 and 513 atoms on both A100 and B200. Request energy, forces and virial on the
 host and change the positions on every replay. Include a separate resident-output comparison.
