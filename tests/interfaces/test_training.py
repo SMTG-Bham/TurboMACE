@@ -17,7 +17,7 @@ from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 from turbomace.program import Op, Program
-from turbomace.training import TrainableProgram
+from turbomace.training import TrainableProgram, centred_energy_mse
 
 
 def _graph(program, structures):
@@ -532,3 +532,110 @@ def test_backward_restricted_to_the_parameters_under_distributed_data_parallel(t
         for rank in range(2):
             for restrict in (0, 1):
                 _same_gradient(torch.from_numpy(ranks[rank][f"{restrict}_{step}"]), mean, (rank, restrict, step))
+
+
+def _conformers(m, seed=0):
+    """``m`` rattled copies of one structure from the sample set: one composition."""
+    base = sample_structures()[0]
+    out = []
+    for i in range(m):
+        at = base.copy()
+        at.rattle(0.05, seed=seed + i)
+        out.append(at)
+    return out
+
+
+def test_centred_energy_mse_is_unbiased_for_the_training_set_variance():
+    """Averaged over every batch of b distinct structures out of M, the loss is the training set's residual
+    variance, which is the energy MSE at the best intercept; the whole set as one batch gives it exactly; a
+    constant added to the references changes nothing; without ``population`` the factor is b / (b - 1) (#805)."""
+    import itertools
+
+    gen = torch.Generator().manual_seed(805)
+    m, b = 7, 3
+    e = torch.randn(m, generator=gen, dtype=torch.float64)
+    ref = e + 0.2 * torch.randn(m, generator=gen, dtype=torch.float64) - 1234.5
+    r = e - ref
+    variance = (r - r.mean()).square().mean()
+    best = min((r - c).square().mean() for c in torch.linspace(float(r.mean()) - 1e-3, float(r.mean()) + 1e-3, 201))
+    assert float(variance) == pytest.approx(float(best), rel=1e-6, abs=0)
+    batches = [list(c) for c in itertools.combinations(range(m), b)]
+    mean = sum(centred_energy_mse(e[i], ref[i], population=m) for i in batches) / len(batches)
+    assert float(mean) == pytest.approx(float(variance), rel=1e-13)
+    assert float(centred_energy_mse(e, ref, population=m)) == pytest.approx(float(variance), rel=1e-13)
+    i = batches[5]
+    shifted = centred_energy_mse(e[i], ref[i] + 1e4, population=m)
+    assert float(shifted) == pytest.approx(float(centred_energy_mse(e[i], ref[i], population=m)), rel=1e-9)
+    rb = r[i] - r[i].mean()
+    assert float(centred_energy_mse(e[i], ref[i])) == pytest.approx(float(rb.square().mean()) * b / (b - 1),
+                                                                     rel=1e-13)
+
+
+def test_centred_energy_mse_gives_the_weight_gradient_of_the_best_intercept_objective():
+    """Through a model, on conformers of one structure: the whole training set as one batch gives the weight
+    gradient of the energy MSE with the intercept minimised explicitly (and held at its optimum), and shifting the
+    references by a large constant, or casting them to float32 after subtracting their training mean, changes
+    neither (#805)."""
+    program = variant_export("residual")
+    net = TrainableProgram(program)
+    params = tuple(p for p in net.parameters() if p.requires_grad)
+    _, _, args = _graph(program, _conformers(5))
+    with torch.no_grad():
+        e0 = net(*args)
+    gen = torch.Generator().manual_seed(5)
+    ref = e0 + 0.05 * torch.randn(e0.shape, generator=gen, dtype=e0.dtype) - 5000.0
+
+    def grads(loss_of):
+        net.zero_grad(set_to_none=True)
+        loss_of(net(*args)).backward(inputs=params)
+        return [p.grad.clone() for p in params]
+
+    def explicit(e):
+        c = (ref - e).mean().detach()  # the intercept that minimises the MSE, held fixed
+        return (e + c - ref).square().mean()
+
+    want = grads(explicit)
+    got = grads(lambda e: centred_energy_mse(e, ref, population=5))
+    shifted = grads(lambda e: centred_energy_mse(e, ref + 1e6, population=5))
+    for i, (a, b, c) in enumerate(zip(got, want, shifted)):
+        torch.testing.assert_close(a, b, rtol=1e-8, atol=1e-10)  # rounding of the -5000 eV offset
+        torch.testing.assert_close(c, b, rtol=1e-6, atol=1e-8)
+    net32 = TrainableProgram(program).to(torch.float32)
+    args32 = (args[0].float(), *args[1:5], args[5].float(), args[6])
+    ref32 = (ref - ref.mean()).float()  # the training mean subtracted in float64, then cast
+    loss32 = centred_energy_mse(net32(*args32), ref32, population=5)
+    assert float(loss32) == pytest.approx(float(explicit(net(*args))), rel=1e-3)
+
+
+def test_centred_energy_mse_refusals():
+    """One structure, a population smaller than the batch, mismatched shapes and mixed compositions are refused;
+    species and system of one composition pass (#805)."""
+    e = torch.zeros(3, dtype=torch.float64)
+    with pytest.raises(ValueError, match="at least two structures"):
+        centred_energy_mse(e[:1], e[:1])
+    with pytest.raises(ValueError, match="one shape"):
+        centred_energy_mse(e, e[:2])
+    with pytest.raises(ValueError, match="one shape"):
+        centred_energy_mse(e[None], e[None])
+    for population in (2, 3.0, True, None):
+        if population is None:
+            centred_energy_mse(e, e, population=population)
+            continue
+        with pytest.raises(ValueError, match="population must be an integer"):
+            centred_energy_mse(e, e, population=population)
+    species = torch.tensor([0, 1, 1, 0, 1, 1, 1, 0, 1])
+    system = torch.tensor([0, 0, 0, 1, 1, 1, 2, 2, 2])
+    centred_energy_mse(e, e, population=3, species=species, system=system)
+    with pytest.raises(ValueError, match="differ in composition"):
+        centred_energy_mse(e, e, species=torch.tensor([0, 1, 1, 0, 1, 1, 1, 1, 1]), system=system)
+    with pytest.raises(ValueError, match="together"):
+        centred_energy_mse(e, e, species=species)
+    with pytest.raises(ValueError, match="system indices below 2"):
+        centred_energy_mse(e[:2], e[:2], species=species, system=system)
+    _, g, args = _graph(variant_export("residual"), _conformers(3))
+    centred_energy_mse(e, e, species=args[1], system=args[2])
+    _, g, args = _graph(variant_export("residual"), sample_structures()[:3])
+    if len({tuple(sorted(a.numbers)) for a in sample_structures()[:3]}) > 1:
+        with pytest.raises(ValueError, match="differ in composition"):
+            centred_energy_mse(e, e, species=args[1], system=args[2])
+
