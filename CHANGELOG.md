@@ -574,6 +574,9 @@
   the NUMA tiled test's `TM_CONV_TILE=1` run on one counter. Each home names what it now covers. The other claimed
   duplicates stay: they run another ISA module, BLAS setting, model or channel layout. By code, 5 fewer children
   in one process; under `-n 4` the exact partial-fusion test no longer starts thread runs of its own.
+- Seven MD and PIMD statistical cases whose check is asserted elsewhere move to the slow tier (#741): the rigid-dimer
+  gas under the piston, the three Eco integrator variants, the P = 8 exchange ladder, FixCom with Eco springs and the
+  `td` direct fractionation. Each mark names the test that covers it.
 
 ## 0.1.1 (2026-12-12)
 
