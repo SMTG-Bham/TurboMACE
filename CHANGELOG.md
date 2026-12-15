@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On A100, process density and ZBL repulsion together using two warps per receiver for eligible MPA-0 calls through 768 atoms (#807).
+
 - On A100, tune forward and receiver splits for medium fp32 and fp64 graphs and
   reuse input fragments in 128-channel mixed products. Extend automatic CUDA graph
   replay through 4,096 atoms for eligible fp32 and mixed calls. Align MPA-0

@@ -195,6 +195,7 @@ to check complete tiles. Both controls can change other work, so also compare un
 For [A100 single calls](baselines/a100-small-2026-12-15.md), compare 255, 256 and 257 atoms in mixed precision.
 For the [extended comparison](baselines/a100-native-2026-12-15.md), also check 320 and 768 atoms,
 the fifth call on a stable topology and a three-element oxide above 16,384 atoms.
+Compare automatic density fusion with `TM_ZBL_BLOCK=1` at 64, 384, 512 and 768 atoms. Include a close contact and receivers with more than 64 neighbours.
 Use separate processes for the automatic policy and explicit overrides. Include a repeated first
 frame after a topology change to catch stale replay inputs.
 Include 512 atoms and both sides of four and twelve atoms per streaming multiprocessor in fp32 and mixed.

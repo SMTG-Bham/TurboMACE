@@ -44,7 +44,7 @@ timings because profiling disables CUDA graph replay.
 ## Single-call timing on A100
 
 The [native A100 comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-native-2026-12-15.md)
-covers both medium models, three precisions and five systems. Each pair uses the same GPU,
+covers both medium models, three precisions and five systems. It includes an isolated comparison of density and repulsion fusion at 512 atoms. Each pair uses the same GPU,
 input frames and outputs. Compare runtime ratios within a row. A faster MP-0 result does
 not establish the same speedup for MPA-0.
 

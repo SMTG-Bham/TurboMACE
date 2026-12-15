@@ -235,3 +235,73 @@ def test_cuda_mpa_table_pitch(tmp_path, precision):
         assert full.files == limited.files
         for key in full.files:
             np.testing.assert_array_equal(full[key], limited[key], err_msg=key)
+
+
+_MPA_SM80 = r"""
+import os
+import sys
+import numpy as np
+from ase.build import bulk
+from turbomace import load
+from turbomace.neighbors import build_graph
+
+model = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=sys.argv[2])
+out = {}
+for n, cutoff in ((63, 6.45), (64, 6.45), (383, 6.45), (384, 6.45), (512, 6.66), (512, 6.80), (768, 6.45), (769, 6.45)):
+    print("SM80 CASE", n, cutoff, file=sys.stderr, flush=True)
+    repeat = (2, 2, 2) if n <= 64 else (4, 4, (n + 127) // 128)
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * repeat
+    del atoms[n:]
+    atoms.rattle(.025, seed=24)
+    atoms.positions[1] = atoms.positions[0] + 1.1
+    g, *_ = build_graph([atoms], cutoff, model.species_of)
+    degree = np.bincount(g.sender, minlength=n)  # symmetric list
+    if cutoff == 6.66:
+        assert 32 <= degree.mean() <= 64 < degree.max()
+    if cutoff == 6.80:
+        assert degree.mean() > 64
+    dg = model.device_graph(g, repeated=False)
+    for step in (0, 1, 0):
+        xyz = g.positions.copy()
+        xyz[1] += .20 * step  # move through the covalent cutoff
+        dg.positions = xyz
+        res = model.compute_graph(dg, forces=True, virial=True, node_energy=True)
+        for k, v in res.items():
+            out[f"{len(out)}/{k}"] = np.copy(v)
+    res = model.compute_graph(dg, forces=False, virial=False)
+    out[f"{len(out)}/energy"] = np.copy(res["energy"])
+np.savez(sys.argv[1], **out)
+"""
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_cuda_sm80_two_warp_density(tmp_path, precision):
+    """Test both size limits, a dense outlier and repeated graph updates with an active ZBL pair."""
+    import os
+    import torch
+
+    skip_unless_cuda()
+    if torch.cuda.get_device_capability() != (8, 0) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM80 and TM_REPEATED_MPA0 pointing to the exported MPA-0 model")
+    remove = ("TM_ZBL_BLOCK", "TM_ZBL_ES", "TM_ZBL_BWD_ES", "TM_EDGE_SUM2", "TM_ZBL_DV",
+              "TM_ZBL_DV_WARP", "TM_ZBL_SKIP", "TM_ZBL_FAST", "TM_ZBL_F32", "TM_ZBL_TABLE", "TM_NODE_DIV")
+    runs = [("block", {"TM_ZBL_BLOCK": "1"}), ("auto", {})]
+    if precision == "fp32":
+        runs.append(("det", {"TM_DETERMINISTIC": "1"}))
+    for tag, overrides in runs:
+        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **overrides}, remove=remove)
+        child = run_python(_MPA_SM80, tmp_path / f"{tag}.npz", precision, cwd=ROOT, env=env)
+        cases = child.stderr.split("SM80 CASE ")[1:]
+        taken = ["two warps per density pair on SM80" in case for case in cases]
+        small = precision != "fp64"
+        expect = [False, small, small, True, True, False, True, False]
+        assert taken == (expect if tag == "auto" else [False] * len(expect))
+    with np.load(tmp_path / "block.npz") as block, np.load(tmp_path / "auto.npz") as auto:
+        assert block.files == auto.files
+        for key in block.files:
+            if key.endswith(("/energy", "/node_energy")):
+                np.testing.assert_array_equal(auto[key], block[key], err_msg=key)
+            else:
+                scale = max(1., np.abs(block[key]).max())
+                tol = 1e-11 if precision == "fp64" else 2e-5
+                assert np.abs(auto[key] - block[key]).max() <= tol * scale, key

@@ -6,7 +6,7 @@
 ## A100 single calls
 
 - Recheck the [native comparison](bench/baselines/a100-native-2026-12-15.md) on an idle GPU.
-  Include MPA-0 at 512 atoms and high-density oxides. Measure compile and capture costs separately.
+  Include MPA-0 at 512 atoms, high-density oxides and the 64-neighbour mean boundary for ZBL fusion. Measure compile and capture costs separately.
 
 - Recheck mixed precision near 256 atoms on an idle A100 with uneven species counts.
   Compare changing coordinates in MP-0 and MPA-0 against Symmetrix. Profile the

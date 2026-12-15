@@ -60,6 +60,7 @@ keeps both previous A100 schedules. The spline tolerance is unchanged.
 A100 forward warp counts and receiver block counts can change the reduction order in fp32 and fp64. Eligible fp32
 and mixed atomic receivers reuse intermediate values when evaluating a cubic and its
 derivative. Both changes can affect rounding. With no explicit atomic override, deterministic mode keeps the original order.
+A100 density and ZBL fusion retains the forward reduction order. The fused backward pass can change gradient rounding.
 Aligning MPA-0 rows preserves the logical columns. To check table padding independently,
 compare deterministic outputs with a tight spline budget and a budget that allows padding.
 

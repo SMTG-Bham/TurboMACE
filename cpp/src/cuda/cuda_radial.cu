@@ -523,17 +523,24 @@ __device__ __forceinline__ bool zbl_active(const ZblParams& z, int si, int ri, d
 // dv_act (with the backward fused too, TM_ZBL_BWD_ES): dv is stored and read only for the edges where the potential is
 // evaluated (zbl_active; the others' dV is an exact zero, skipped by k_zbl's backward too): MACE-MPA-0 on silicon
 // stores and reads no dv at all.
-template <bool BWD>
+template <bool BWD, bool TWO = false>
 __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t c1, int64_t c2,
                                 const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
                                 const int32_t* species_r, const double* r, const fp* go1, const fp* go2, fp* rho1,
                                 fp* rho2, fp* gr, ZblParams z, fp* zo, const fp* zgo, double* dv, int dv_act) {
   // (BWD: go1 set and dv stored, no evaluation of the potential: separate code, fewer registers)
-  const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
+  const int64_t n = TWO ? int64_t(blockIdx.x) : (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
   if (n >= N) return;
   fp s1 = 0, s2 = 0, sz = 0;
-  for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
+  const bool second = TWO && threadIdx.x >= 32;
+  // For shells up to 64 edges each warp loads at most one edge per lane.
+  // Retain the serial lane sum on longer rows, including dense outliers.
+  const int64_t first = row_ptr[n], last = row_ptr[n + 1];
+  const bool two = TWO && (BWD || last - first <= 64);
+  const int64_t start = second && !two ? last : first + (two ? int(threadIdx.x) : lane);
+  double tail_v = 0;
+  for (int64_t e = start; e < last; e += two ? 64 : 32) {
     const int si = species[snd[e]], ri = species_r[n];
     const double re = r[e];
     fp g = 0;  // (BWD: dE/dr[e] in a register, its additions in k_edge_sum2's and k_zbl's order)
@@ -542,7 +549,12 @@ __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* d
       double V, dV;
       d_zbl(z, si, ri, re, V, dV);
       if (dv && (!dv_act || zbl_active(z, si, ri, re))) dv[e] = dV;
-      sz += V;
+      // The block ZBL kernel rounds V to double through shared memory
+      // before adding it to the fp accumulator. Keep that rounding even
+      // for long rows where a lane can visit several active pairs.
+      if (second) tail_v = V;
+      else if constexpr (TWO) sz = fp(__dadd_rn(double(sz), V));
+      else sz += V;
     }
     if (Wm) {
       if (re < sp.r_cut) {
@@ -582,6 +594,22 @@ __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* d
     if (BWD && gw) gr[e] = g;
   }
   if (!BWD) {
+    if constexpr (TWO) {
+      __shared__ fp a[32], b[32];
+      __shared__ double v[32];
+      if (second) {
+        a[lane] = s1;
+        b[lane] = s2;
+        v[lane] = tail_v;
+      }
+      __syncthreads();
+      if (second) return;
+      if (two && first + lane + 32 < last) {
+        s1 += a[lane];
+        s2 += b[lane];
+        sz += v[lane];
+      }
+    }
     s1 = warp_sum(s1);
     s2 = warp_sum(s2);
     sz = warp_sum(sz);
@@ -1319,6 +1347,7 @@ struct CEdgeSum : COp {
   ZblParams zp{};
   fp* zo = nullptr;
   double* zdv = nullptr;
+  bool two_warps = false;  // this call's paired density and ZBL launch on SM80
   bool zdv_act = false;  // (dv of the active edges only: the backward fused too)
   // this op's forward will launch k_edge_sum2 for both columns (CEdgeSum::forward's choice)
   bool pair_fwd_now(CudaEngineImpl& E);
@@ -1339,7 +1368,9 @@ struct CEdgeSum : COp {
       const auto ew = weights(E);
       const fp* zgo = lead->zfwd && lead->zbl_bwd && lead->zout >= 0 ? E.val(lead->zout).grad.p : nullptr;
       if (zgo && lead->zdv) {  // (TM_ZBL_BWD_ES: and the ZBL op's backward, from its stored dv)
-        k_edge_sum2_zbl<true><<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
+        auto kernel = lead->two_warps ? k_edge_sum2_zbl<true, true> : k_edge_sum2_zbl<true>;
+        const unsigned grid = lead->two_warps ? unsigned(E.gv.N) : nblocks(E.gv.N * 32, 128);
+        kernel<<<grid, lead->two_warps ? 64 : 128, 0, E.stream>>>(
             E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, lead->col, col, E.gv.row_ptr.p, E.gv.sender.p,
             E.gv.species_all.p, E.gv.species.p, E.gv.r.p, E.val(lead->out).grad.p, E.val(out).grad.p, nullptr, nullptr,
             E.val(E.r_id).grad.p, lead->zp, nullptr, zgo, lead->zdv, lead->zdv_act ? 1 : 0);
@@ -1643,7 +1674,9 @@ void CEdgeSum::forward(CudaEngineImpl& E) {
     for (auto& op : E.ops)
       if (auto* nd = dynamic_cast<CNodeDiv*>(op.get()); nd && nd->in[1] == pair->out) nd_pair = true;
     if (!nd_pair && zf) {  // (TM_ZBL_ES: and the ZBL op's forward)
-      k_edge_sum2_zbl<false><<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
+      auto kernel = two_warps ? k_edge_sum2_zbl<false, true> : k_edge_sum2_zbl<false>;
+      const unsigned grid = two_warps ? unsigned(E.gv.N) : nblocks(E.gv.N * 32, 128);
+      kernel<<<grid, two_warps ? 64 : 128, 0, E.stream>>>(
           E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, pair->col, E.gv.row_ptr.p, E.gv.sender.p,
           E.gv.species_all.p, E.gv.species.p, E.gv.r.p, nullptr, nullptr, E.val(out).data.p, E.val(pair->out).data.p,
           nullptr, zp, zo, nullptr, zdv, zdv_act ? 1 : 0);
@@ -1718,11 +1751,17 @@ struct CZbl : COp {
     return full && E.g.E > 0 && int64_t(E.zbl_dv.n) >= E.g.E ? E.zbl_dv.p : nullptr;
   }
   // TM_ZBL_ES: the TM_EDGE_SUM2 pair (its first op) that runs after this op and before every reader of its output,
-  // on warp-kernel sizes or on moderate-degree SM100 graphs as below.
-  bool fuse_medium = false;
+  // on warp-kernel sizes or on moderate-degree SM80 and SM100 graphs.
+  bool fuse_medium = false, sm80_pair = false;
   void prepare(CudaEngineImpl& E) override {
-    fuse_medium = !std::getenv("TM_ZBL_BLOCK") && !env_flag("TM_DETERMINISTIC") &&
-                  nvrtc_architecture(E.device) == "--gpu-architecture=sm_100";
+    const bool automatic = !std::getenv("TM_ZBL_BLOCK") && !env_flag("TM_DETERMINISTIC");
+    // Preserve the original dispatch for explicit fusion or precision controls.
+    fuse_medium = automatic && E.sm100;
+    sm80_pair = automatic && E.sm80 &&
+                !std::getenv("TM_ZBL_ES") && !std::getenv("TM_ZBL_BWD_ES") && !std::getenv("TM_EDGE_SUM2") &&
+                !std::getenv("TM_ZBL_DV") && !std::getenv("TM_ZBL_DV_WARP") && !std::getenv("TM_ZBL_SKIP") &&
+                !std::getenv("TM_ZBL_FAST") && !std::getenv("TM_ZBL_F32") && !std::getenv("TM_ZBL_TABLE") &&
+                !std::getenv("TM_NODE_DIV");
   }
   CEdgeSum* es_now = nullptr;
   CEdgeSum* es_target(CudaEngineImpl& E) {
@@ -1731,7 +1770,12 @@ struct CZbl : COp {
     // columns are fp32. Fusing saves two ZBL launches even on small fp32 graphs.
     // Keep the block kernel for standalone ZBL and all explicit settings.
     const int64_t min_nodes = std::is_same_v<fp, float> ? 64 : 3LL * E.n_sm;
-    const bool medium = fuse_medium && E.gv.N >= min_nodes &&
+    // On SM80 the second warp loads edges 32-63 while the first loads
+    // edges 0-31. Individual rows can exceed the mean degree window.
+    const bool small = sm80_pair && E.gv.N >= (sizeof(fp) == 4 ? 64 : 384) && E.gv.N <= 768 &&
+                       E.gv.N == E.g.N && !E.geo_tiled && !E.repeated_weights && !E.halo.on &&
+                       !E.active_tile_rows && !E.checkpoint;
+    const bool medium = ((fuse_medium && E.gv.N >= min_nodes) || small) &&
                         E.gv.E >= 32 * E.gv.N && E.gv.E <= 64 * E.gv.N;
     if (!on || E.alch || E.gv.N == 0 || (use_block(E.gv.N) && !medium)) return nullptr;
     int me = -1, first_reader = int(E.ops.size());
@@ -1759,6 +1803,7 @@ struct CZbl : COp {
     if (CEdgeSum* es = es_target(E)) {  // (TM_ZBL_ES: that op's launch computes this op's output)
       static const bool bwd_on = env_on("TM_ZBL_BWD_ES");
       es->zreq = true;
+      es->two_warps = sm80_pair && use_block(E.gv.N);
       es->zout = out;
       es->zp = z;
       es->zo = E.val(out).data.p;
@@ -1766,6 +1811,8 @@ struct CZbl : COp {
       es->zbl_bwd = bwd_on && E.grads_now && E.val(out).grad.p && es->zdv;
       es->zdv_act = es->zbl_bwd;
       es_now = es;
+      if (es->two_warps && env_flag("TM_DEBUG"))
+        fprintf(stderr, "zbl: two warps per density pair on SM80, N=%lld\n", (long long)E.gv.N);
       static bool said = false;
       if (!said && env_flag("TM_DEBUG")) fprintf(stderr, "zbl: the forward in the edge_sum pair's launch (TM_ZBL_ES)\n");
       said = true;
