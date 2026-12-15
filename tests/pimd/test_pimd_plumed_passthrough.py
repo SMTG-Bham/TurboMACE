@@ -361,3 +361,100 @@ def test_passthrough_energy_bias_under_a_barostat_follows_the_biased_potential(t
     np.testing.assert_allclose(run.beads, ref.beads, rtol=0, atol=1e-10)
     np.testing.assert_allclose(run.log["volume"], ref.log["volume"], rtol=1e-10)
     np.testing.assert_allclose(run.log["potential"] + run.log["bias"], ref.log["potential"], rtol=1e-10)
+
+
+# ------------------------------------------------------------------------------- fixed atomic charges (#854)
+Q = [np.array([0.4, -0.4, 0.3, -0.3]), np.array([0.25, 0.25, -0.1, -0.4])]  # e, neutral walkers
+D_K = 0.6  # eV/(e A)^2
+
+
+def dipole_input(d):
+    """A restraint on the dipole of all four atoms (PLUMED's DIPOLE reads the charges)."""
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "plumed.dat"
+    p.write_text(f"""UNITS LENGTH=A ENERGY=eV TIME=fs
+mu: DIPOLE GROUP=1-4
+r: RESTRAINT ARG=mu AT=0 KAPPA={D_K}
+PRINT ARG=mu,r.bias STRIDE=1 FILE={d}/COLVAR FMT=%.17g
+""")
+    return p
+
+
+def test_passthrough_passes_fixed_atomic_charges(tmp_path):
+    """Two walkers with their own charges: PLUMED's dipole is |sum_i q_i x_i| of the logged centroids (e A) and the
+    restraint on it is the logged bias, every step."""
+    inputs = [dipole_input(tmp_path / f"w{w}") for w in range(2)]
+    frames = []
+    res = pimd([chain(), chain(0.4)], HarmonicTrap(0.2), beads=4, steps=8, temperature=300.0, timestep=0.5, seed=3,
+               log_interval=1, init="free", callback=frames.append,
+               bias=PlumedBias(inputs, policy="passthrough", charges=Q))
+    assert len(res[0].config["bias"]["charges_sha256"]) == 2
+    for f in frames:
+        for i, c in zip(f.indices, f.centroids):
+            mu = np.linalg.norm(Q[i] @ c)
+            row = np.flatnonzero(res[i].log["step"] == f.step)[0]
+            assert res[i].log["bias"][row] == pytest.approx(0.5 * D_K * mu ** 2, rel=1e-10, abs=1e-14)
+            col = read_colvar(tmp_path / f"w{i}" / "COLVAR")
+            assert col["mu"][np.flatnonzero(np.isclose(col["time"], 0.5 * f.step))[0]] == pytest.approx(mu, rel=1e-10)
+
+
+def test_passthrough_charge_forces_are_analytic(tmp_path):
+    """The dipole restraint's centroid forces are ``-k q_i mu`` with each walker's own charges."""
+    state = state_from([chain(0.6), chain(0.1)], P=3)
+    state.q += 0.05 * torch.randn(state.q.shape, generator=torch.Generator().manual_seed(2))
+    bias = PlumedBias([dipole_input(tmp_path / f"w{w}") for w in range(2)], policy="passthrough", charges=Q)
+    bias.setup(state, 0.5)
+    try:
+        E, F, _ = bias.evaluate(0, state)
+    finally:
+        bias.close()
+    cent = state.centroid().numpy()
+    for w in range(2):
+        mu = Q[w] @ cent[4 * w:4 * w + 4]
+        assert float(E[w]) == pytest.approx(0.5 * D_K * mu @ mu, rel=1e-12)
+        np.testing.assert_allclose(F[4 * w:4 * w + 4].numpy(), -D_K * np.outer(Q[w], mu), rtol=1e-10, atol=1e-14)
+
+
+def test_passthrough_without_charges_points_to_them(tmp_path):
+    """An input that reads charges fails at its first step with PLUMED's error and the pointer to ``charges=``."""
+    with pytest.raises(RuntimeError, match=r"walker 0 .*charges=") as e:
+        pimd([chain()], HarmonicTrap(0.2), beads=2, steps=1,
+             bias=PlumedBias(dipole_input(tmp_path), policy="passthrough"))
+    assert "plumed.log" in str(e.value)
+
+
+def test_charges_are_checked(tmp_path):
+    """Charges are fixed per-atom values, one array per input, matching the walker's atom count."""
+    p = dipole_input(tmp_path)
+    two = [p, dipole_input(tmp_path / "b")]
+    for charges, err, match in [
+            (0.0, ValueError, "net system charge"),
+            (np.zeros((1, 4)), ValueError, "per atom"),  # a 2-D array for one input
+            ([0.1, np.nan, 0.0, -0.1], ValueError, "finite"),
+            (torch.zeros(4, requires_grad=True), TypeError, "depend on the model"),
+            (lambda: np.zeros(4), TypeError, "depend on the model")]:
+        with pytest.raises(err, match=match):
+            PlumedBias(p, policy="passthrough", charges=charges)
+    with pytest.raises(ValueError, match="one array per input"):
+        PlumedBias(two, policy="passthrough", charges=Q[0])
+    with pytest.raises(ValueError, match="one array per input"):
+        PlumedBias(two, policy="passthrough", charges=Q[:1])
+    with pytest.raises(ValueError, match="have 3 values for its 4 atoms"):
+        pimd([chain()], HarmonicTrap(0.2), beads=2, steps=1,
+             bias=PlumedBias(p, policy="passthrough", charges=[0.1, -0.1, 0.0]))
+    b = PlumedBias(p, policy="passthrough", charges=torch.tensor(Q[0]))  # a detached tensor is a fixed input
+    np.testing.assert_array_equal(b.charges[0], Q[0])
+
+
+def test_restart_refuses_other_charges(tmp_path):
+    """The charges are part of the bias record: a checkpoint resumes with the same charges and not with others."""
+    kw = dict(beads=2, temperature=300.0, timestep=0.5, seed=4, init="free")
+    p, ck = dipole_input(tmp_path / "run"), tmp_path / "ck"
+    pimd([chain()], HarmonicTrap(0.2), steps=3, checkpoint_dir=ck, bias=PlumedBias(p, policy="passthrough",
+                                                                                     charges=Q[0]), **kw)
+    with pytest.raises(ValueError, match="different"):
+        pimd([chain()], HarmonicTrap(0.2), steps=6, checkpoint_dir=ck,
+             bias=PlumedBias(p, policy="passthrough", continuation=True, charges=Q[1]), **kw)
+    res = pimd([chain()], HarmonicTrap(0.2), steps=6, checkpoint_dir=ck,
+               bias=PlumedBias(p, policy="passthrough", continuation=True, charges=Q[0]), **kw)
+    assert res[0].steps == 6
