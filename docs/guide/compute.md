@@ -117,7 +117,7 @@ Above four and through six atoms per SM, eligible fp32 and mixed forward convolu
 For fp64 on B200, eligible 128-channel convolutions stage 24 edges per warp when the spline rows use the expected two-plane layout and the block fits in 64 KiB of shared memory. Other layouts retain the general lookup.
 Large mixed and fp32 calls can read ordered spline records directly. The engine falls back to a general kernel when the records are unavailable.
 Smaller calls with a single system can return geometry errors with the energy reduction. Invalid positions and shifts still raise on the call that supplied them, including during graph replay.
-On A100 and B200, a single system of at most 768 atoms with changing host positions can return energy, forces and virial through mapped host memory. This requires a synchronous fp32 or mixed call with static graph inputs and outputs. Calls that need device results keep the device buffers. The host arrays are ready when the call returns.
+For a single system, a synchronous graph replay with static input and output buffers can write energy, forces and virial to mapped host memory. This applies on A100 through 768 atoms in fp32, mixed and fp64 and on B200 through 1,280 atoms in all three precisions. Changing host positions are copied on every call. TurboMACE checks the stream, device pointers and static I/O setting before reusing launch arguments. Calls that need device results keep the device buffers. The host arrays are ready when the call returns.
 Keep the same device graph and update the positions between calls. Changing the topology
 can require another warm-up. If the host buffers cannot be mapped, CUDA copies the results
 from device memory.

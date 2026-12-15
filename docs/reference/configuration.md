@@ -142,7 +142,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_SKIN_HOST=0` | Compute skin-reference determinants and inverses on the GPU. |
 | `TM_SKIN_TABLE=0` | Copy skin-reference arrays separately during CUDA rebuilds. |
 | `TM_SORTED_OFFSETS=0` | Build sorted CUDA graph offsets using atomic counts. |
-| `TM_STATIC_IO=0` | Stage CUDA graph inputs and outputs for compute_torch calls with reusable output buffers. This also disables direct writes to mapped host memory on A100 and B200. With static I/O, eligible synchronous packed fp32 or mixed graph calls can return energy, forces and virial this way for one system with at most 768 atoms. The graph must be untiled and free of long-range terms. Asynchronous calls and explicit device destinations keep device outputs. |
+| `TM_STATIC_IO=0` | Stage CUDA graph inputs and outputs for compute_torch calls with reusable output buffers. This also disables direct writes to mapped host memory on A100 and B200. For one system, eligible synchronous packed graph replays can return energy, forces and virial this way on A100 through 768 atoms in fp32, mixed and fp64 and on B200 through 1,280 atoms in all three precisions. The host launch checks this setting on every call. The graph must be untiled and free of long-range terms. Asynchronous calls and explicit device destinations keep device outputs. |
 
 </details>
 

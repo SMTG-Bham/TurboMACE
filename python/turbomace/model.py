@@ -1694,14 +1694,14 @@ class TurboMACE:
     def _compute_graph_cuda(self, g, forces, virial, node_energy, features, cells, pbc, atomic_numbers,
                             total_charges, total_spins, external_fields, atom_virial):
         """:meth:`compute_graph` on a CUDA model."""
-        import torch
-
         packed = (_cuda_io.enabled() and self.dispersion is None and not node_energy and not self.takes_system_inputs
                   and not atom_virial)
         if packed:
             out = self._compute_device_graph(g, forces, virial, features)
             if out is not None:
                 return out
+        import torch
+
         dev = torch.device(self.device)
         if packed:
             # packed transfers: one host-to-device copy of every input, one device-to-host copy of the outputs
@@ -1747,7 +1747,7 @@ class TurboMACE:
         lean = env_get("TM_CG_LEAN")  # (the per-call switches by env_get: a tenth of os.environ.get's host time, #746)
         if (lean is not None and lean.strip() == "0") or not hasattr(engine, "compute_io"):
             return None
-        arrays = (g.species, g.system, g.sender, g.receiver, g.shifts)
+        sp, sy, sn, rc, sh = g.species, g.system, g.sender, g.receiver, g.shifts
         pos = g.positions
         rec = getattr(self, "_dg_rec", None)
         try:
@@ -1759,13 +1759,14 @@ class TurboMACE:
         io = getattr(self, "_cuda_io", None)
         hit = (rec is not None and rec["key"] == key and io is not None and io._in_host is rec["in_host"]
                and io._out_host is rec["out_host"])
-        if hit:  # (the same arrays at the same addresses: one loop, no generator frames)
-            for a, r, p in zip(arrays, rec["arrays"], rec["ptrs"]):
-                if a is not r() or a.data_ptr() != p:
-                    hit = False
-                    break
+        if hit:  # Check both object identity and storage. A tensor can be resized in place.
+            a, b, c, d, e = rec["arrays"]
+            ptrs = rec["ptrs"]
+            hit = (sp is a() and sy is b() and sn is c() and rc is d() and sh is e()
+                   and sp.data_ptr() == ptrs[0] and sy.data_ptr() == ptrs[1] and sn.data_ptr() == ptrs[2]
+                   and rc.data_ptr() == ptrs[3] and sh.data_ptr() == ptrs[4])
         if not hit:
-            rec = self._device_graph_record(arrays, S, version, forces, virial)
+            rec = self._device_graph_record((sp, sy, sn, rc, sh), S, version, forces, virial)
             if rec is None:
                 return None
         N = rec["N"]
@@ -1789,11 +1790,18 @@ class TurboMACE:
         cache = getattr(self, "_graph_cache", None)
         if cache is not None and cache.key is not None:  # (as _cuda_graph_inputs with device index arrays)
             cache.clear()
-        _keep = self._set_features(arrays[1], S, features)  # noqa: F841 (alive until the call returns)
+        _keep = self._set_features(sy, S, features)  # noqa: F841 (alive until the call returns)
         try:
-            engine.compute_io(*head, _raw_stream(torch, rec["index"]), rec["in_ptr"], rec["d_pos"],
-                              in_bytes, rec["out_ptr"], rec["d_out"], rec["out_bytes"],
-                              (env_get("TM_STATIC_IO") or "").strip() != "0", 0, True)
+            stream = _raw_stream(torch, rec["index"])
+            static = (env_get("TM_STATIC_IO") or "").strip() != "0"
+            if in_bytes and stream == rec["stream"] and static == rec["static"]:
+                engine.compute_io(*rec["args"])
+            else:
+                args = (*head, stream, rec["in_ptr"], rec["d_pos"], in_bytes, rec["out_ptr"], rec["d_out"],
+                        rec["out_bytes"], static, 0, True)
+                if in_bytes:
+                    rec.update(stream=stream, static=static, args=args)
+                engine.compute_io(*args)
         except RuntimeError as exc:
             self._dg_rec = None
             if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
@@ -1832,7 +1840,7 @@ class TurboMACE:
             d_out = 0
         (h_pos,), (d_pos,), in_ptr, _, in_bytes = io.slots([((N, 3), np.float64)])
         # (weak references: the record must not keep a dropped graph's device memory alive)
-        rec = dict(key=(S, version, bool(forces), bool(virial)), arrays=[weakref.ref(a) for a in arrays],
+        rec = dict(stream=None, key=(S, version, bool(forces), bool(virial)), arrays=[weakref.ref(a) for a in arrays],
                    ptrs=[a.data_ptr() for a in arrays],
                    N=N, E=E, dev=dev, index=index, h_pos=h_pos, d_pos=d_pos.data_ptr(), in_ptr=in_ptr,
                    in_bytes=in_bytes, h_out=h_out, out_ptr=out_ptr, d_out=d_out, out_bytes=out_bytes,

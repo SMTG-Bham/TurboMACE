@@ -31,8 +31,9 @@
   eligible fp32 and mixed graphs. Deterministic mode keeps its previous
   schedules (#808, #810).
 
-- On A100 and B200, eligible synchronous fp32 and mixed graph replays can write energy,
-  forces and virial directly into pinned host memory for one system up to 768 atoms.
+- Reuse CUDA host launch arguments for stable device graphs. Eligible single-system
+  replays can write energy, forces and virial directly to pinned host memory on
+  A100 through 768 atoms in fp32, mixed and fp64 and on B200 through 1,280 atoms in all three precisions.
   Specialise complete 128-channel fp32 matrix products on A100 and reuse input tiles
   across more columns on B200 (#808).
 

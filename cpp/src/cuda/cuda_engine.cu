@@ -1650,9 +1650,9 @@ void CudaEngineT<Impl>::compute_io(int64_t N, int64_t Ne, int64_t S, uintptr_t p
   // instead of compute's extra one (conv_gx_overflow); a flagged call is computed again as compute would, same bits
   static const bool gx_defer = env_on("TM_GX_DEFER");
   if (sync && gx_defer) {
-    const bool packed = host_only && out_host && sizeof(fp) == 4 && E.geometry_error_mapped && static_io &&
-                        S == 1 && N > 0 && N <= 768 && need_forces && need_virial && forces >= energy &&
-                        virial >= energy && out_bytes >= 24 * N + 80 &&
+    const bool packed = host_only && out_host && E.geometry_error_mapped && static_io &&
+                        S == 1 && N > 0 && N <= (E.sm100 ? 1280 : 768) && need_forces && need_virial &&
+                        forces >= energy && virial >= energy && out_bytes >= 24 * N + 80 &&
                         forces - energy <= uintptr_t(out_bytes - 24 * N) && virial - energy <= uintptr_t(out_bytes - 72);
     compute_once(N, Ne, S, positions, species, system, sender, receiver, shifts, nl_version, need_forces, need_virial,
                  energy, forces, virial, 0, stream, packed ? &out_host : nullptr);
@@ -2327,7 +2327,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   E.geometry_error.ensure(1);
   if (!E.geometry_error_h) {  // allocate before capture
     int mapped = 0;
-    if (E.sm100 || (sizeof(fp) == 4 && E.sm80))
+    if (E.sm100 || E.sm80)
       CK(cudaDeviceGetAttribute(&mapped, cudaDevAttrCanMapHostMemory, E.device));
     CK(cudaHostAlloc((void**)&E.geometry_error_h, sizeof(int), mapped ? cudaHostAllocMapped : 0));
     if (mapped) CK(cudaHostGetDevicePointer((void**)&E.geometry_error_mapped, E.geometry_error_h, 0));

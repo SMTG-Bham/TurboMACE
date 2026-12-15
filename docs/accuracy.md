@@ -120,6 +120,7 @@ Complete 128-channel fp32 matrix tiles on A100 and B200 preserve the accumulatio
 within each output. B200 can reuse the same inputs for two adjacent groups of columns.
 The rest of the calculation can still involve unordered floating-point additions.
 Writing directly to pinned host memory preserves the output types and geometry checks.
+Reusing launch arguments never reuses coordinates or results across calls.
 An invalid geometry still raises an error, and a later valid frame can reuse the graph.
 
 The B200 small fp32 matrix kernel pairs independent output columns and keeps each column's accumulation order. The fp64 grouped kernel checks the channel dimensions of every term before specialising, and masks incomplete row tiles. Direct fp64 spline reads preserve the order of the polynomial evaluation. For bitwise comparisons, enable deterministic mode on both builds.

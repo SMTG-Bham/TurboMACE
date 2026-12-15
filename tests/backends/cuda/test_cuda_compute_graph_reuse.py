@@ -170,7 +170,8 @@ def test_device_graph_geometry_flag_after_replay(model):
     assert np.isfinite(model.compute_graph(dg)["dE_dstrain"]).all()
 
 
-def test_mixed_graph_replay_at_packed_output_limit(monkeypatch):
+@pytest.mark.parametrize("precision", ["fp64", "mixed"])
+def test_graph_replay_at_packed_output_limit(monkeypatch, precision):
     """Switch between packed and staged output sizes and recover from an invalid frame."""
     if torch.cuda.get_device_capability() not in ((8, 0), (10, 0)):
         pytest.skip("mapped host output requires SM80 or SM100")
@@ -181,9 +182,10 @@ def test_mixed_graph_replay_at_packed_output_limit(monkeypatch):
     monkeypatch.setenv("TM_STATIC_IO", "1")
     monkeypatch.setenv("TM_PACKED_IO", "1")
     monkeypatch.setenv("TM_CG_LEAN", "1")
-    model = load(export_model(make_model(seed=3)), device="cuda", precision="mixed")
-    for n in (768, 769, 512):
-        g = _graph(model, _atoms((5, 5, 4))[:n])
+    model = load(export_model(make_model(seed=3)), device="cuda", precision=precision)
+    sizes = (768, 769, 1279, 1280, 1281, 512) if torch.cuda.get_device_capability() == (10, 0) else (768, 769, 512)
+    for n in sizes:
+        g = _graph(model, _atoms((6, 6, 5))[:n])
         dg = model.device_graph(g, repeated=False)
         for _ in range(4):
             dg.positions = g.positions.copy()
@@ -271,3 +273,41 @@ def test_sm80_extended_replay_positions(precision, monkeypatch):
         fresh = _fresh(m, g, forces=True, virial=True)
         for key in ("energy", "forces", "dE_dstrain"):
             np.testing.assert_allclose(recovered[key], fresh[key], rtol=2e-5, atol=2e-5)
+
+
+def test_host_launch_follows_stream_storage_and_static_io(model, monkeypatch):
+    """Only host calls with the same stream and static-IO setting reuse their launch arguments."""
+    monkeypatch.setenv("TM_PACKED_IO", "1")
+    monkeypatch.setenv("TM_CG_LEAN", "1")
+    g = _graph(model, _atoms())
+    frames = g.positions + np.random.default_rng(1).uniform(-0.002, 0.002, (6, len(g.positions), 3))
+    expected = [_fresh(model, dataclasses.replace(g, positions=x)) for x in frames]
+    dg = model.device_graph(g, repeated=False)
+    device_positions = dg.positions
+    original, other = torch.cuda.current_stream(), torch.cuda.Stream()
+    other.wait_stream(original)
+    for i, (stream, static) in enumerate(((original, True), (original, True), (other, True),
+                                           (other, False), (other, False), (original, True))):
+        monkeypatch.setenv("TM_STATIC_IO", str(int(static)))
+        with torch.cuda.stream(stream):
+            if i == 4:
+                # Same tensor with new storage, then use a device position pointer.
+                old = dg.shifts.data_ptr()
+                dg.shifts.set_(dg.shifts.clone())
+                assert dg.shifts.data_ptr() != old
+                dg.positions = device_positions
+                dg.positions.copy_(torch.from_numpy(frames[i]))
+            else:
+                dg.positions = frames[i]
+            _same(model.compute_graph(dg), expected[i])
+            rec = model._dg_rec
+            assert rec["ptrs"][4] == dg.shifts.data_ptr()
+            if i == 4:
+                assert rec["stream"] is None
+            else:
+                assert rec["args"][15] == stream.cuda_stream
+                assert rec["args"][22] is static
+                if i == 0:
+                    initial = rec["args"]
+                if i == 1:
+                    assert rec["args"] is initial

@@ -30,7 +30,7 @@
 
 - Recheck the B200 basis speedup on an idle GPU with uneven species counts. Include the 2,000-row grouping threshold and a single-element control (#809).
 
-- Measure mapped output latency with different CPU and GPU affinities on B200. Check other interconnects before broadening the dispatch.
+- Repeat the [mapped output checks](bench/baselines/b200-host-2026-12-15.md) with different CPU and GPU affinities on B200. Check other interconnects before broadening the dispatch.
 
 - Recheck the fp32 matrix crossover at 1,024 atoms and small disordered cells on an idle B200. Include the four, five and six rows per SM boundaries, peak GPU use and changing species counts. Recheck the A100 fallback on idle hardware.
 
