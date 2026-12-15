@@ -6,7 +6,8 @@ One training step of the guide (energies and forces of :class:`turbomace.trainin
 ``torch.profiler`` (the ``autograd::engine::evaluate_function`` events), which shows how much of the branch that
 ends in the position gradient the engine prunes. Every trainable weight gradient is compared between the two, and the
 step is timed (median of ``--repeats`` after warm-up, the two modes alternating). On CUDA the peak allocated memory of
-a step above the pre-step baseline is reported too.
+a step above the pre-step baseline is reported too; on the CPU, ``--memory`` measures the peak resident memory growth
+of one step in a fresh process instead.
 
 The structures are ethanol and a rattled 64-atom silicon cell (0.02 A, seed 0). The program is any ``.tmace`` file;
 #800 used MACE-OMAT-0 medium.
@@ -111,12 +112,42 @@ def run(program, name, atoms, device, dtype, repeats):
     return out
 
 
+def _rss_child(model, name, dtype, restrict):
+    import resource
+
+    import torch
+
+    from turbomace.program import Program
+    from turbomace.training import TrainableProgram
+
+    dt = getattr(torch, dtype)
+    program = Program.load(model)
+    net = TrainableProgram(program).to(dtype=dt)
+    trainable = tuple(p for p in net.parameters() if p.requires_grad)
+    args = arguments(program, structures()[name], "cpu", dt)
+    e, f = (x.detach() for x in net.energy_forces(*args, create_graph=False))
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    step(net, args, restrict, trainable, (e + 0.03, f + 0.1))
+    return (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024
+
+
+def rss_growth(model, name, dtype, restrict):
+    """Peak resident memory growth (MiB) over one step in a fresh process: the CPU's counterpart of the CUDA peak.
+    Both modes pay the same one-time costs of a first step, so their difference is the step's."""
+    import multiprocessing
+
+    with multiprocessing.get_context("spawn").Pool(1) as pool:
+        return pool.apply(_rss_child, (model, name, dtype, restrict))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("model", help="a .tmace file (#800 used MACE-OMAT-0 medium)")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--dtype", nargs="+", default=["float64", "float32"])
     parser.add_argument("--repeats", type=int, default=8)
+    parser.add_argument("--memory", action="store_true",
+                        help="CPU only: just the peak resident memory growth of one step in fresh processes")
     parser.add_argument("--output")
     args = parser.parse_args(argv)
 
@@ -124,6 +155,20 @@ def main(argv=None):
 
     from turbomace.program import Program
 
+    if args.memory:
+        rows = []
+        for dtype in args.dtype:
+            for name in structures():
+                row = dict(structure=name, dtype=dtype, device="cpu", torch=torch.__version__,
+                           rss_mib_full=rss_growth(args.model, name, dtype, 0),
+                           rss_mib_restricted=rss_growth(args.model, name, dtype, 1))
+                rows.append(row)
+                print(f"torch {torch.__version__} cpu {dtype} {name}: peak RSS growth {row['rss_mib_full']:.0f} -> "
+                      f"{row['rss_mib_restricted']:.0f} MiB", flush=True)
+        if args.output:
+            with open(args.output, "w") as f:
+                json.dump(dict(rows=rows), f, indent=1)
+        return rows
     program = Program.load(args.model)
     rows = []
     for dtype in args.dtype:

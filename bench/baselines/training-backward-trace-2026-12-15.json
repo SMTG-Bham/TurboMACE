@@ -1036,5 +1036,167 @@
    "device": "cuda",
    "torch": "2.9.1+cu130"
   }
+ ],
+ "cpu_memory": [
+  {
+   "structure": "ethanol",
+   "dtype": "float64",
+   "device": "cpu",
+   "torch": "2.3.1+cpu",
+   "rss_mib_full": 135.11328125,
+   "rss_mib_restricted": 146.125
+  },
+  {
+   "structure": "Si-64",
+   "dtype": "float64",
+   "device": "cpu",
+   "torch": "2.3.1+cpu",
+   "rss_mib_full": 1472.89453125,
+   "rss_mib_restricted": 1479.74609375
+  },
+  {
+   "structure": "ethanol",
+   "dtype": "float32",
+   "device": "cpu",
+   "torch": "2.3.1+cpu",
+   "rss_mib_full": 70.17578125,
+   "rss_mib_restricted": 67.14453125
+  },
+  {
+   "structure": "Si-64",
+   "dtype": "float32",
+   "device": "cpu",
+   "torch": "2.3.1+cpu",
+   "rss_mib_full": 721.0546875,
+   "rss_mib_restricted": 733.6171875
+  },
+  {
+   "structure": "ethanol",
+   "dtype": "float64",
+   "device": "cpu",
+   "torch": "2.5.1+cpu",
+   "rss_mib_full": 132.53125,
+   "rss_mib_restricted": 130.8828125
+  },
+  {
+   "structure": "Si-64",
+   "dtype": "float64",
+   "device": "cpu",
+   "torch": "2.5.1+cpu",
+   "rss_mib_full": 1275.5390625,
+   "rss_mib_restricted": 1486.69921875
+  },
+  {
+   "structure": "ethanol",
+   "dtype": "float32",
+   "device": "cpu",
+   "torch": "2.5.1+cpu",
+   "rss_mib_full": 68.8359375,
+   "rss_mib_restricted": 76.3125
+  },
+  {
+   "structure": "Si-64",
+   "dtype": "float32",
+   "device": "cpu",
+   "torch": "2.5.1+cpu",
+   "rss_mib_full": 752.03125,
+   "rss_mib_restricted": 736.359375
+  },
+  {
+   "structure": "ethanol",
+   "dtype": "float64",
+   "device": "cpu",
+   "torch": "2.7.1+cpu",
+   "rss_mib_full": 130.13671875,
+   "rss_mib_restricted": 131.28515625
+  },
+  {
+   "structure": "Si-64",
+   "dtype": "float64",
+   "device": "cpu",
+   "torch": "2.7.1+cpu",
+   "rss_mib_full": 1474.71484375,
+   "rss_mib_restricted": 1475.203125
+  },
+  {
+   "structure": "ethanol",
+   "dtype": "float32",
+   "device": "cpu",
+   "torch": "2.7.1+cpu",
+   "rss_mib_full": 67.66015625,
+   "rss_mib_restricted": 68.6875
+  },
+  {
+   "structure": "Si-64",
+   "dtype": "float32",
+   "device": "cpu",
+   "torch": "2.7.1+cpu",
+   "rss_mib_full": 713.1171875,
+   "rss_mib_restricted": 735.109375
+  },
+  {
+   "structure": "ethanol",
+   "dtype": "float64",
+   "device": "cpu",
+   "torch": "2.8.0+cpu",
+   "rss_mib_full": 128.875,
+   "rss_mib_restricted": 128.125
+  },
+  {
+   "structure": "Si-64",
+   "dtype": "float64",
+   "device": "cpu",
+   "torch": "2.8.0+cpu",
+   "rss_mib_full": 1475.3671875,
+   "rss_mib_restricted": 1467.58984375
+  },
+  {
+   "structure": "ethanol",
+   "dtype": "float32",
+   "device": "cpu",
+   "torch": "2.8.0+cpu",
+   "rss_mib_full": 69.8203125,
+   "rss_mib_restricted": 67.4140625
+  },
+  {
+   "structure": "Si-64",
+   "dtype": "float32",
+   "device": "cpu",
+   "torch": "2.8.0+cpu",
+   "rss_mib_full": 718.30078125,
+   "rss_mib_restricted": 717.484375
+  },
+  {
+   "structure": "ethanol",
+   "dtype": "float64",
+   "device": "cpu",
+   "torch": "2.9.1+cu130",
+   "rss_mib_full": 128.87109375,
+   "rss_mib_restricted": 129.37109375
+  },
+  {
+   "structure": "Si-64",
+   "dtype": "float64",
+   "device": "cpu",
+   "torch": "2.9.1+cu130",
+   "rss_mib_full": 1349.9765625,
+   "rss_mib_restricted": 1376.9453125
+  },
+  {
+   "structure": "ethanol",
+   "dtype": "float32",
+   "device": "cpu",
+   "torch": "2.9.1+cu130",
+   "rss_mib_full": 74.29296875,
+   "rss_mib_restricted": 68.078125
+  },
+  {
+   "structure": "Si-64",
+   "dtype": "float32",
+   "device": "cpu",
+   "torch": "2.9.1+cu130",
+   "rss_mib_full": 750.71484375,
+   "rss_mib_restricted": 753.05078125
+  }
  ]
 }

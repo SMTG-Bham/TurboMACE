@@ -53,5 +53,35 @@ max |restricted − full| / max |full|. Times are medians of alternating steps.
 - **Time:** −1.3% to −4.8% per step on 8 CPU threads, and −9.9% to −12.0% on the B200 (launch-bound at these
   sizes), on every version. These are single-node figures on a shared machine; #885 has the idle-core rerun for
   2.8 and 2.9.1.
-- **Memory:** peak allocation on the B200 is unchanged (242 → 241 MiB for ethanol, 3,107 → 3,107 MiB for Si-64 in
+- **Memory:** no change on the CPU on any version beyond the noise of a resident-set measurement (table below), and
+  peak allocation on the B200 is unchanged (242 → 241 MiB for ethanol, 3,107 → 3,107 MiB for Si-64 in
   fp64).
+
+## CPU memory
+
+`--memory`: the growth of the peak resident set over one step, each mode in a fresh process (4 threads). One sample
+each, so differences of a few percent are noise; the one larger gap (2.5.1, fp64 Si-64) has the restricted step
+higher and is not repeated by any other version.
+
+| PyTorch | dtype | structure | MiB, `backward()` | MiB, restricted |
+|---|---|---|---:|---:|
+| 2.3.1 | fp64 | ethanol | 135 | 146 |
+| 2.3.1 | fp64 | Si-64 | 1473 | 1480 |
+| 2.3.1 | fp32 | ethanol | 70 | 67 |
+| 2.3.1 | fp32 | Si-64 | 721 | 734 |
+| 2.5.1 | fp64 | ethanol | 133 | 131 |
+| 2.5.1 | fp64 | Si-64 | 1276 | 1487 |
+| 2.5.1 | fp32 | ethanol | 69 | 76 |
+| 2.5.1 | fp32 | Si-64 | 752 | 736 |
+| 2.7.1 | fp64 | ethanol | 130 | 131 |
+| 2.7.1 | fp64 | Si-64 | 1475 | 1475 |
+| 2.7.1 | fp32 | ethanol | 68 | 69 |
+| 2.7.1 | fp32 | Si-64 | 713 | 735 |
+| 2.8.0 | fp64 | ethanol | 129 | 128 |
+| 2.8.0 | fp64 | Si-64 | 1475 | 1468 |
+| 2.8.0 | fp32 | ethanol | 70 | 67 |
+| 2.8.0 | fp32 | Si-64 | 718 | 717 |
+| 2.9.1 | fp64 | ethanol | 129 | 129 |
+| 2.9.1 | fp64 | Si-64 | 1350 | 1377 |
+| 2.9.1 | fp32 | ethanol | 74 | 68 |
+| 2.9.1 | fp32 | Si-64 | 751 | 753 |
