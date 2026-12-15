@@ -66,7 +66,7 @@ The [PIMD API](../reference/modules/pimd.rst) describes constraints, constant-pr
 
 ## Use a PLUMED centroid bias
 
-Install the PLUMED Python bindings and a matching kernel library. If the kernel is not found, pass its path as `kernel=` or set `PLUMED_KERNEL`. Supply one PLUMED input file per walker. A single path is valid for a single walker.
+For the default backend install the PLUMED Python binding and a matching kernel library. The [optional native extension](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md#optional-plumed-batch-extension) needs only the kernel at run time. If the kernel is not found, pass its path as `kernel=` or set `PLUMED_KERNEL`. Supply one PLUMED input file per walker. A single path is valid for a single walker.
 
 ```python
 from turbomace.pimd import PlumedBias
@@ -77,7 +77,31 @@ result = pimd(
 )
 ```
 
-The bias acts on the centroid. Inputs may use `UNITS`, `DISTANCE`, `COMBINE`, `RESTRAINT`, `PRINT`, well-tempered `METAD` and `ENDPLUMED`; every `FILE` inside must be an absolute path. With a centroid barostat, its pressure includes the bias virial as well as the model virial. See the [umbrella and restart example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/umbrella_restart.py) and the [PLUMED installer](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/install_plumed.sh).
+The bias acts on the centroid. The default `mode="managed"` accepts `UNITS`, `DISTANCE`, `COMBINE`, `RESTRAINT`, `PRINT`, well-tempered `METAD` and `ENDPLUMED`. Give each `FILE` an absolute path. With a centroid barostat, its pressure includes the bias virial as well as the model virial. See the [umbrella and restart example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/umbrella_restart.py) and the [PLUMED installer](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/install_plumed.sh).
+
+### Choose the runtime
+
+MD and PIMD share the same `PlumedBias` class and input files. The following combinations
+were tested with PLUMED 2.10.2 on Linux. The installed kernel determines which modules and
+custom actions are available.
+
+| Setting | Driver support | File and restart behaviour |
+| --- | --- | --- |
+| `mode="managed"` | MD and centroid PIMD | Independent files. PIMD can restore HILLS and truncate output to a checkpoint. |
+| `mode="passthrough"` | MD and centroid PIMD | PLUMED owns action state. PIMD needs an explicit `restart_step` and restored files. |
+| `backend="python"` (default) | CPU and CUDA, both modes | Requires the Python binding. Each walker has one kernel context. |
+| `backend="native"` | CPU and CUDA, both modes | Optional compiled batch. One thread by default. Increase `threads` only for thread-safe actions. |
+| `backend="auto"` | Both modes | Uses Python if the extension is missing. Kernel and input errors propagate. |
+| `overlap=True` | CUDA with native backend | Independent actions safe to evaluate before acceptance. Updates remain synchronous. |
+| `ENERGY` and fixed `charges` | Passthrough | Physical potential in classical MD or one-bead PIMD. Fixed charges also work with multiple beads. |
+| METAD file walkers | Passthrough | Distinct walker IDs. Coordinate external recovery yourself. |
+| MPI METAD, OPES_METAD and GREX | Synchronous PIMD with `PlumedReplicas` | See [coordinated runs](#coordinated-plumed-histories-and-exchange) for the supported combinations. |
+
+Classical MD supports fresh runs only. See the [ensemble table](md.md#bias-classical-dynamics-with-plumed)
+and [measured timings](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md#external-plumed).
+Check `bias.describe()` before a run to see the active backend, input digests, kernel version and API.
+Use `bias.versions` for the kernel path. The driver supplies Å, fs, eV, atomic mass units and
+elementary charges. PLUMED's `UNITS` line selects the units of the file and printed values.
 
 ### Use a trusted input file
 
@@ -92,7 +116,9 @@ the external files to the matching step using the action's own restart procedure
 reuses the saved forces and sets PLUMED's restart flag. It neither truncates external files nor repeats
 the saved step. The top-level file is checked by digest. Keep included files and other dependencies
 consistent too. Consult each action's restart rules before relying on a continued trajectory. For automatic
-recovery of the tested METAD histories, use the default managed mode.
+recovery of the tested METAD histories, use the default managed mode. In particular,
+PLUMED 2.10.2 skips deposition on its first update. Resuming a passthrough history immediately
+before a scheduled hill can miss the hill. A matching step alone cannot establish exact recovery.
 
 
 ## Replica exchange

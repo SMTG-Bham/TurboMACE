@@ -333,3 +333,99 @@ module of each (`modules`), the main-table run (`table_run`), the exact-radial r
 `reference` set. They become `docs/_generated/cpu.md`. `--codes-set` gives
 `docs/_generated/cpu_codes.md`, `--dispersion-set` gives `docs/_generated/cpu_dispersion.md`, and `--cpu-relax`
 replaces the CPU rows of the relax/MD set.
+
+## External PLUMED
+
+Use a local MACE-OFF23 small `.tmace` model and the
+[optional PLUMED extension](../build_tools/README.md#optional-plumed-batch-extension).
+The [PIMD guide](../docs/guide/pimd.md#use-a-plumed-centroid-bias) lists the supported
+input policies, drivers and restart protocols. Run from the checkout with the kernel selected.
+
+```bash
+export PLUMED_KERNEL="$PWD/.conda/plumed/lib/libplumedKernel.so"
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+MODEL="$HOME/.cache/mace/MACE-OFF23_small.tmace"
+python -m bench.plumed --model "$MODEL" --device cpu --walkers 1 8 32 --beads 4 \
+    --steps 100 --repeat 5 --history 100 1000 10000 --output cpu.json
+python -m bench.plumed --model "$MODEL" --device cuda --walkers 1 8 32 --beads 4 \
+    --steps 100 --repeat 5 --output cuda.json
+python -m bench.plumed --model "$MODEL" --device cuda --molecules 8 64 --npt \
+    --beads 0 1 8 32 --print-stride 1 100 --walkers 1 --output periodic.json
+python -m bench.plumed --model "$MODEL" --device cpu --beads 8 --checkpoint 10 \
+    --steps 100 --modes python native --actions metad --output checkpoints.json
+python -m bench.plumed --model "$MODEL" --device cuda --beads 0 1 --actions energy metad \
+    --modes python native overlap --walkers 1 8 --steps 40 --repeat 3 --output model.json
+python -m bench.plumed --model "$MODEL" --device cuda --walkers 1 --beads 4 --history 10000 \
+    --actions history --modes python native overlap --steps 100 --repeat 3 --output hills.json
+```
+
+`--beads 0` runs classical MD. Positive counts run PIMD. The `torch` distance control is
+PIMD-only, checkpointing requires PIMD, and `energy` requires MD or one bead. Incompatible
+combinations are skipped. `--molecules 0` selects isolated water. For just the reference binding use
+`--modes python`. The `--history` scan uses that binding even when the trajectories use native code.
+`--actions history` starts each timed trajectory from the same fixed HILLS file and includes the
+restart cost. Compare direct summation with grids using `--grid-bins 0 120 240`.
+
+Each wall sample covers a complete run, including file setup, initial forces and finalisation.
+The script warms up for ten steps and reports the median per advanced step. It counts each bead
+as a separate system for atom-steps/s. `commands_us` times warmed calculation and update on host
+arrays without centroid formation, transfers or dynamics. `batch_setup_ms` measures opening all
+contexts separately. A separate statistics pass counts rebuilds, synchronisations and retries.
+Peak RSS is process-wide. PyTorch peaks cover allocations visible to its allocator and may include
+earlier live graphs. Engine allocations are reported separately. Run a single case per process
+for memory comparisons.
+
+### Example measurements
+
+These local measurements used PLUMED 2.10.2, Python binding 2.10.0, fp32, one CPU thread,
+one isolated water per walker, four beads, a distance restraint, no PRINT and 0.25 fs steps.
+Times are ms per batch step for five 100-step runs. Other CPU tests ran during this sample.
+Repeat on an idle target machine for a performance decision.
+
+| Device | Walkers | Unbiased | Device restraint | Python | Native | Native overlap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| i7-14700KF | 1 | 0.645 | 0.719 | 0.765 | 0.763 | — |
+| i7-14700KF | 8 | 2.614 | 2.659 | 2.811 | 2.756 | — |
+| i7-14700KF | 32 | 9.356 | 9.582 | 9.833 | 9.737 | — |
+| RTX 4080 SUPER | 1 | 0.472 | 0.552 | 0.617 | 0.565 | 0.553 |
+| RTX 4080 SUPER | 8 | 0.846 | 0.923 | 1.048 | 1.008 | 0.959 |
+| RTX 4080 SUPER | 32 | 2.030 | 2.108 | 2.574 | 2.465 | 2.247 |
+
+At 32 walkers CUDA throughput increased from 149,167 atom-steps/s with Python to 170,874
+with overlap. The sweep reached 281 MB of PyTorch allocations and 1.38 GB process RSS.
+CPU native reached 39,435 atom-steps/s and the CPU sweep peaked at 356 MB RSS.
+On CPU, the 32-context command loop took 250 µs through Python and 118 µs in serial C++.
+In a separate sweep with four available CPU cores, `--threads 1`, `2` and `4` took 118, 81 and
+45 µs respectively. Whole steps took 9.73, 9.73 and 9.61 ms. Leave the thread count at one
+unless the kernel and actions support concurrent contexts and a whole-step benchmark benefits.
+
+For eight classical MD walkers with `ENERGY`, Python, native and overlap took 0.927, 0.847
+and 0.919 ms on CUDA. The model dependency limits overlap. On CPU the two synchronous paths
+took 1.03 and 1.09 ms. Use synchronous native first for energy-dependent runs.
+
+At 10,000 hills, direct evaluation took 78.8 µs against 7.5 and 7.6 µs for 120 and 240 bins.
+Maximum differences over 501 distances between 0.401 and 1.599 Å were 1.60e-5 and 6.81e-6 eV,
+and 0.0080 and 0.0026 eV/Å. Both grid forces agreed with direct at the two endpoints, which
+are far from these hills. Restart took 37, 44 and 47 ms respectively. Building the direct history
+from 1,000 to 10,000 hills cost 71 µs per step including deposition. On a short 100-step run
+with one walker, the native direct and 120-bin cases took 1.21 and 1.17 ms/step on CPU,
+and 1.24 and 1.24 ms/step on CUDA. Check convergence and the grid boundaries for the actual CV.
+
+### CUDA timeline
+
+Use one overlap case with Nsight Systems. The extra profile pass traces up to 32 steps.
+Keep profiling out of the wall comparison above.
+
+```bash
+nsys profile --trace=cuda,nvtx --sample=none --cpuctxsw=none --cuda-graph-trace=node \
+    --capture-range=cudaProfilerApi --capture-range-end=stop --export=sqlite -o plumed-eight \
+    python -m bench.plumed --model "$MODEL" --device cuda --steps 40 --repeat 2 \
+    --walkers 8 --beads 4 --modes overlap --trace --output profile.json
+python -m bench.plumed_trace plumed-eight.sqlite
+```
+
+For eight walkers the host worker spent 2.327 ms in PLUMED over 33 evaluations including step zero.
+CUDA kernels ran during 2.122 ms of those calls (91.2%). The main thread spent 0.214 ms joining
+the worker. The trace contained 52,424 bytes host-to-device and 32,413 bytes device-to-host
+across the whole driver. The overlap fraction describes concurrent activity. Use the unprofiled
+wall samples to measure the speedup.

@@ -475,3 +475,20 @@ def test_managed_file_aliases_are_rejected(tmp_path):
         path.write_text(f"d: DISTANCE ATOMS=1,2\nPRINT ARG=d FILE={tmp_path}/COL\nPRINT ARG=d FILE={target}\n")
         with pytest.raises(ValueError, match="alias"):
             PlumedBias(path)._validate()
+
+
+def test_optional_backends_missing_before_opening_inputs(monkeypatch, tmp_path):
+    import sys
+
+    dat = tmp_path / "plumed.dat"
+    dat.write_text("d: DISTANCE ATOMS=1,2 NOPBC\n")
+    log = dat.with_suffix(".log")
+    monkeypatch.setitem(sys.modules, "turbomace._plumed_native", None)
+    with pytest.raises(ImportError, match="TURBOMACE_PLUMED_ROOT"):
+        PlumedBias(dat, backend="native").describe()
+    auto = PlumedBias(dat, backend="auto")
+    monkeypatch.setitem(sys.modules, "plumed", None)
+    with pytest.raises(ImportError, match="PLUMED Python binding"):
+        auto.describe()
+    assert auto.backend == "python" and not log.exists()
+    assert not pimd(pair(), HarmonicTrap(.01), beads=1, steps=2).failed
