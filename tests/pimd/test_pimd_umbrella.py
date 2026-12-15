@@ -310,6 +310,7 @@ _PT_PRINT = "PRINT ARG=pt,r.bias STRIDE={STRIDE} FILE={DIR}/COLVAR\n"
     ("r: RESTRAINT ARG=pt AT=0.1 KAPPA={KAPPA}  # (centre {AT} unused)\n", None, "AT=0.1"),
     ("r: RESTRAINT ARG=pt AT={KAPPA} KAPPA={AT}\n", None, "AT=KAPPA KAPPA=AT"),
     ("r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA} SLOPE=0\n", None, None),
+    ("r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA}\n", "UNITS LENGTH=A ENERGY=eV", None),  # time units: isotopes only
     ("r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA}\n", None, None),
 ])
 def test_umbrella_pmf_refuses_a_bias_it_does_not_rebuild(tmp_path, restraint, units, problem):
@@ -380,11 +381,15 @@ def test_umbrella_pmf_checks_an_explicit_bias_and_old_run_directories(tmp_path):
                                   umbrella_pmf(win, T, bins=bins, n_bootstrap=0).free_energy)
 
 
-def test_isotope_windows_need_the_harmonic_restraint(tmp_path):
+@pytest.mark.parametrize("restraint, units, problem", [
+    ("r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA} SLOPE=0.1\n", None, "SLOPE=0.1"),
+    ("r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA}\n", "UNITS LENGTH=A ENERGY=eV", "TIME=fs"),
+])
+def test_isotope_windows_need_the_harmonic_restraint(tmp_path, restraint, units, problem):
     """The isotope perturbation's MBAR rebuilds the same harmonic biases, so it refuses the same templates before
-    running (the shared check of umbrella_pmf)."""
-    template = _PT_HEAD + "r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA} SLOPE=0.1\n" + _PT_PRINT
-    win = UmbrellaWindows(template, [-0.2, 0.2], 2.0, tmp_path, cv="pt")
+    running (the shared check of umbrella_pmf), and it also needs PLUMED times in fs."""
+    head = _PT_HEAD if units is None else _PT_HEAD.replace("UNITS LENGTH=A ENERGY=eV TIME=fs", units)
+    win = UmbrellaWindows(head + restraint + _PT_PRINT, [-0.2, 0.2], 2.0, tmp_path, cv="pt")
     atoms = Atoms("OHO", positions=[[0, 0, 0], [1.2, 0, 0], [2.4, 0, 0]])
-    with pytest.raises(ValueError, match="isotope MBAR requires exactly one harmonic restraint.*SLOPE"):
+    with pytest.raises(ValueError, match=f"isotope MBAR requires exactly one harmonic restraint.*{problem}"):
         umbrella(atoms, HarmonicTrap(0.2), win, beads=2, steps=1, isotope_masses={"H": 2.014})

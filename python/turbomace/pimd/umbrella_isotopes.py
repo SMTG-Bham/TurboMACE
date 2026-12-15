@@ -48,7 +48,7 @@ def _prepare_isotopes(windows, structures, model, beads, masses, cv, options):
     from .isotopes import _bead_observables
     from .state import check_mass_elements, resolve_masses
 
-    require_harmonic_windows(windows, "isotope MBAR")
+    require_harmonic_windows(windows, "isotope MBAR", time=True)
     cv = windows._proton_transfer_cv() if cv is None else cv
     if not isinstance(cv, CentroidCV):
         raise TypeError("isotope_cv must be a CartesianCV or DistanceCV")

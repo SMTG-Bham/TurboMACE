@@ -8,8 +8,8 @@ centroid PMF with MBAR or WHAM, its bootstrap uncertainty and the windows' overl
 
 Template placeholders: ``{AT}`` (the window's centre), ``{KAPPA}`` (force constant), ``{DIR}`` (the window's absolute
 directory) and ``{STRIDE}``. The restraint must be ``RESTRAINT ARG=<cv> AT={AT} KAPPA={KAPPA}`` on the CV that
-``PRINT`` writes to ``{DIR}/COLVAR``, with ``UNITS LENGTH=A ENERGY=eV TIME=fs`` so that ``KAPPA`` is in eV per CV
-unit squared, and no other bias: :func:`umbrella_pmf` and the isotope analysis rebuild every window's bias as
+``PRINT`` writes to ``{DIR}/COLVAR``, with ``UNITS LENGTH=A ENERGY=eV`` so that ``KAPPA`` is in eV per CV unit
+squared (and ``TIME=fs`` for the isotope analysis), and no other bias: :func:`umbrella_pmf` and the isotope analysis rebuild every window's bias as
 ``KAPPA/2 (cv - AT)^2`` and refuse a template that applies anything else (#849). A template that samples with another
 bias runs, and its PMF needs an explicit ``bias`` function. All windows share one physical temperature.
 """
@@ -44,10 +44,10 @@ _WINDOWS_FILE = "windows.json"
 _NOT_BIASES = {"UNITS", "DISTANCE", "COMBINE", "PRINT", "ENDPLUMED"}  # the tested actions that apply no bias
 
 
-def harmonic_window_problem(template, cv):
+def harmonic_window_problem(template, cv, time=False):
     """Why the windows' bias is not the one harmonic restraint ``KAPPA/2 (cv - AT)^2`` in eV that the analysis
     rebuilds (``None`` when it is): one ``RESTRAINT ARG=<cv> AT={AT} KAPPA={KAPPA}`` without ``SLOPE``, no other
-    biasing action, and ``UNITS LENGTH=A ENERGY=eV TIME=fs``."""
+    biasing action, and ``UNITS LENGTH=A ENERGY=eV`` (with ``time``, also ``TIME=fs``)."""
     if template is None:
         return "the run directory records no template"
     actions = parse_input(template)
@@ -69,19 +69,24 @@ def harmonic_window_problem(template, cv):
             slope = None
         if slope != 0.0:
             return f"its RESTRAINT has SLOPE={r['SLOPE']}"
+    want = (("LENGTH", "a"), ("ENERGY", "ev")) + ((("TIME", "fs"),) if time else ())
     units = [keys for name, _, keys, _, _ in actions if name == "UNITS"]
-    if len(units) != 1 or any(units[0].get(k, "").lower() != v for k, v in
-                              (("LENGTH", "a"), ("ENERGY", "ev"), ("TIME", "fs"))):
-        return "it does not set UNITS LENGTH=A ENERGY=eV TIME=fs"
+    if len(units) != 1 or any(units[0].get(k, "").lower() != v for k, v in want):
+        return "it does not set " + _units_text(time)
     return None
 
 
-def require_harmonic_windows(windows, what):
-    """``ValueError`` naming ``what`` unless the windows' template is the harmonic restraint the analysis rebuilds."""
-    problem = harmonic_window_problem(windows.template, windows.cv)
+def _units_text(time):
+    return "UNITS LENGTH=A ENERGY=eV" + (" TIME=fs" if time else "")
+
+
+def require_harmonic_windows(windows, what, time=False):
+    """``ValueError`` naming ``what`` unless the windows' template is the harmonic restraint the analysis rebuilds
+    (``time``: in PLUMED units of fs too)."""
+    problem = harmonic_window_problem(windows.template, windows.cv, time)
     if problem is not None:
         raise ValueError(f"{what} requires exactly one harmonic restraint on the printed CV {windows.cv!r} "
-                         f"(RESTRAINT ARG={windows.cv} AT={{AT}} KAPPA={{KAPPA}}, UNITS LENGTH=A ENERGY=eV TIME=fs, "
+                         f"(RESTRAINT ARG={windows.cv} AT={{AT}} KAPPA={{KAPPA}}, {_units_text(time)}, "
                          f"no other bias), but {problem}")
 
 
