@@ -1425,11 +1425,19 @@ class _Run:
         runaway force (above ``RUNAWAY_FORCE``)."""
         import torch
 
-        runaway = torch.where(self.F.abs().amax() > RUNAWAY_FORCE, float("nan"), 0.0)
-        x = self.E.sum() + self.F.sum() + runaway
+        x = self._model_probe()
         if self.bias is not None:
             x = x + self.B.sum() + self.Fb.sum()
+            if self.Sb is not None:
+                x = x + self.Sb.sum()
         return x
+
+    def _model_probe(self):
+        """0-d tensor that is non-finite when the last model evaluation gave a non-finite value or a runaway force."""
+        import torch
+
+        runaway = torch.where(self.F.abs().amax() > RUNAWAY_FORCE, float("nan"), 0.0)
+        return self.E.sum() + self.F.sum() + runaway
 
     # ------------------------------------------------------------------ timing
     def _tick(self):
@@ -1581,6 +1589,8 @@ class _Run:
         bad_atom |= (self.F.abs() > RUNAWAY_FORCE).any(-1).any(0)
         bad = st.walker_sum(bad_atom.to(torch.float64)) > 0
         bad |= ~torch.isfinite(self.E).all(0) | ~torch.isfinite(self.B)
+        if self.Sb is not None:  # the bias's dB/dstrain, which the barostat's pressure adds
+            bad |= ~torch.isfinite(self.Sb).all(-1).all(-1)
         self.syncs += 1
         return torch.nonzero(bad).flatten().tolist() if bool(bad.any()) else []
 
@@ -1936,35 +1946,40 @@ class _Run:
     def _host_bias_checks(self, n):
         """Force call and bias of step ``n`` with a host-side bias, in one transfer when the skin rule allows.
 
-        The bias needs the centroids on the host every step anyway; the non-finite probe of the model's outputs and,
-        when the bound's growth predicts no rebuild, the skin bound go to the host with them. A bound that turns out
-        too large rebuilds the list and evaluates the model again at the same positions (the bias has not run yet,
-        so nothing else changes)."""
+        The bias needs the centroids on the host every step anyway; the probe of the model's outputs (non-finite
+        values and runaway forces, as the checked step's) and, when the bound's growth predicts no rebuild, the skin
+        bound go to the host with them. A predicted bound that turns out too large rebuilds the list and evaluates
+        the model once more at the same positions (the bias has not run yet, so nothing else changes); a list just
+        rebuilt is not checked again, so a zero skin rebuilds once per step (#847)."""
         import torch
 
         st = self.state
         p = self.plan
         bound_t = self.forces.skin_bound(st)
+        rebuilt = False
         if not (p["g"] > 0.0 and p["b"] + 2.0 * p["g"] < self.skin):  # no safe prediction: check first
             bound = float(bound_t)
             self.syncs += 1
-            self._evaluate(bound >= self.skin)
-            bound_t = torch.zeros_like(bound_t) if bound >= self.skin else bound_t
+            rebuilt = bound >= self.skin
+            self._evaluate(rebuilt)
         else:
             self._evaluate(False)
         while True:
-            x = self.E.sum() + self.F.sum()
-            host = torch.cat([st.centroid().reshape(-1), torch.stack([x, bound_t])]).cpu().numpy()
+            if rebuilt:
+                bound_t = torch.zeros_like(bound_t)
+            host = torch.cat([st.centroid().reshape(-1), torch.stack([self._model_probe(), bound_t])]).cpu().numpy()
             self.syncs += 1
-            if host[-1] < self.skin:
+            if rebuilt or host[-1] < self.skin:
                 break
-            self._evaluate(True)  # the list was stale for these positions: rebuild and evaluate again
-            bound_t = torch.zeros_like(bound_t)
+            self._evaluate(True)  # the predicted list was stale for these positions: rebuild and evaluate again
+            rebuilt = True
         if host[-1] > 0.0:
             self._after_sync(n, float(host[-1]))
         self._bias_eval(n, self._checkpoint_due(n), centroids=host[:-2].reshape(st.A, 3))
         st.step = n
         bad = set(self.bias.bad if hasattr(self.bias, "bad") else [])
+        if self.Sb is not None:  # a barostat adds the bias's dB/dstrain to its pressure
+            bad |= set(getattr(self.bias, "bad_strain", []))
         if not np.isfinite(host[-2]):
             bad |= set(self._non_finite())
         if bad:

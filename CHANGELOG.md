@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- PIMD with a PLUMED bias (the host bias path) now fails a walker whose model
+  force runs away (above 1e4 eV/A) at that step, as the device biases do; a zero
+  skin rebuilds once per step instead of looping; and under a barostat a
+  non-finite PLUMED virial fails its walker (#847).
+
 - Register `turbomace bench spline-shells` and `turbomace bench split-radial`
   for the MPA-0 radial grid experiments (#807).
 

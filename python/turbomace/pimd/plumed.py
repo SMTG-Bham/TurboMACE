@@ -307,7 +307,7 @@ class PlumedBias(CentroidBias):
         self.files = []
         self._inputs, self._logs = [], []  # this run's walkers; drop() leaves inputs and logs as given
         self.pending = None
-        self.bad = []
+        self.bad, self.bad_strain = [], []
         self.last_update = None
         self.versions = None
         self._validated = None
@@ -380,7 +380,7 @@ class PlumedBias(CentroidBias):
         self.files = [info[w] for w in walkers]
         self._inputs = [self.inputs[w] for w in walkers]
         self._logs = [self.logs[w] for w in walkers]
-        self.pending, self.bad = None, []
+        self.pending, self.bad, self.bad_strain = None, [], []
         masses = state.masses.cpu().numpy()
         cells = state.cells.cpu().numpy()
         kts = state.kt().cpu().numpy()
@@ -417,6 +417,7 @@ class PlumedBias(CentroidBias):
         self.pending = int(step)
         self.bad = [w for w in range(state.W) if not (np.isfinite(energy[w]) and np.isfinite(
             forces[state.offsets[w]:state.offsets[w + 1]]).all())]  # walkers whose bias is not finite
+        self.bad_strain = [w for w in range(state.W) if not np.isfinite(strain[w]).all()]  # (a barostat's concern)
         dev = state.device
         return (torch.as_tensor(energy, device=dev), torch.as_tensor(forces, device=dev),
                 torch.as_tensor(strain, device=dev))
