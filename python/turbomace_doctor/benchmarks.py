@@ -78,6 +78,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "suzuki-chin": Benchmark("bench.pimd_sc_displacement", STUDY, "Suzuki-Chin odd-bead force error against displacement"),
     "md-thermostat": Benchmark("bench.diagnose_md_thermostat", STUDY, "where a mean temperature away from the target comes from"),
     "plumed-metad-grid": Benchmark("bench.plumed_metad_grid", STUDY, "direct against gridded 1D PLUMED METAD: deposition, restart and evaluation cost and accuracy at fixed histories", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
+    "swap-prefetch": Benchmark("bench.swap_prefetch", STUDY, "swap Monte Carlo with prefetched rejection paths (prefetch=k and auto) against one proposal per call and against packing walkers"),
     "plumed-walkers": Benchmark("bench.plumed_walkers", STUDY, "PLUMED's per-step cost across walkers and beads against the device restraint, on CPU and CUDA", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
     # ---- tools
     "spline-shells": Benchmark("bench.spline_shells", TOOL, "count Si spline rows by neighbour shell for MP-0 and MPA-0"),

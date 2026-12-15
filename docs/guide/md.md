@@ -115,4 +115,17 @@ print(sample.accepted, sample.attempts, sample.energy)
 
 The model must contain copper and gold. `sample.atoms` holds the final configuration. Each block of dynamics draws fresh velocities, so this samples configurations rather than a continuous trajectory.
 
+### Prefetching rejected swaps
+
+Each swap attempt costs one model call. When most swaps are rejected, set `prefetch` to evaluate several of a walker's next proposals in one call. A rejected swap leaves the structure unchanged, so the next `k` proposals can be drawn at once; the sampler uses them in order up to the first acceptance and discards the rest.
+
+```python
+sample = sampler.run(alloy, temperature=300, cycles=20, swaps_per_cycle=200, prefetch="auto")
+```
+
+- **Same chain.** Each walker's random stream is rewound to where one-at-a-time sampling would be, so the proposals, decisions and final configuration are those of `prefetch=1` given the same energies. The energies come from batches of another shape, so a decision within rounding of the Metropolis threshold can differ, most likely in fp32. This is why the default stays `prefetch=1`.
+- **`prefetch="auto"`** picks `k` (at most 16) from the run's acceptance and its measured time per round. It uses `k = 1` when prefetching loses, for example at high acceptance or when many walkers already fill the device. An integer fixes `k`.
+- **When it pays.** On one B200 with MACE-OMAT-0 medium, a single walker that accepts almost nothing runs about 4× faster per attempt with `k = 16`. At 91% acceptance, `k = 8` is twice as slow as `k = 1`. Several independent walkers in one call (pass a list of structures) give a similar gain without speculation, so prefetch matters most when there are few walkers. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/swap-prefetch-2026-12-15.md) (`turbomace bench swap-prefetch`).
+- If a prefetched call fails (for example out of memory), the sampler rewinds, halves `k` with a `RuntimeWarning` and retries. A non-finite energy is an error only for a candidate the chain uses.
+
 See the [MD API](../reference/modules/md.rst) for every ensemble and option, and [Split independent structures across GPUs](multi-gpu.md) to spread structures over several GPUs.

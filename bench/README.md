@@ -19,7 +19,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `swap-prefetch` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -618,3 +618,12 @@ centroids, every walker's evaluation and `update`, and the force on the device. 
 against the device `DistanceRestraint`, with passthrough inputs (where `PlumedBias` has them), PRINT at every step and
 a direct METAD. See the [15 December baseline](baselines/plumed-walkers-2026-12-15.md): about 20 µs per walker on a
 Xeon 8568Y+ core, independent of the bead count.
+
+## Swap Monte Carlo prefetch
+
+`turbomace bench swap-prefetch MODEL.tmace` times `SwapMonteCarlo.run(prefetch=k)` (#793) on the cases of the issue:
+NaCl and CuNi cells from rare to frequent acceptance, `k` from 1 to 16 and `auto`, against packing 8 or 16
+independent walkers into each call. It reports ms per consumed attempt, wasted candidates, the measured block length
+against `(1 − (1 − p)^k) / p`, and whether the decisions matched `k = 1`. See the
+[15 December B200 baseline](baselines/swap-prefetch-2026-12-15.md): up to 4.2× faster when almost nothing is accepted,
+2× slower at 91% acceptance at `k = 8`, and `auto` within 2% of `k = 1` there.

@@ -77,3 +77,156 @@ def test_hybrid_native_cuda_energies(variant_cases, cuda_device):
     ref = model.compute([r.atoms for r in results], forces=False, stress=False)
     np.testing.assert_allclose([r.energy for r in results], ref["energy"], atol=1e-9, rtol=0)
     assert all(r.attempts == 6 for r in results)
+
+
+class Wavy:
+    """Deterministic energies that depend on which atom sits where, the same in any batch."""
+
+    calls = 0
+
+    def compute(self, structures, **kwargs):
+        type(self).calls += 1
+        return {"energy": np.array([float(np.sum(np.sin(at.numbers * 0.7 + at.positions @ [1.3, -0.4, 0.9])))
+                                    for at in structures])}
+
+
+def serial_reference(model, structures, ids, temps, swaps, seed):
+    """The sampler's original one-proposal-per-call loop: every decision and the final streams."""
+    walkers = [at.copy() for at in structures]
+    groups = [[np.flatnonzero(at.numbers == z) for z in np.unique(at.numbers)] for at in walkers]
+    streams = [np.random.default_rng([seed, i, 0]) for i in ids]
+    energies = np.asarray(model.compute(walkers)["energy"], dtype=float)
+    decisions = []
+    for _ in range(swaps):
+        trials = []
+        for at, by_type, rng in zip(walkers, groups, streams):
+            a, b = rng.choice(len(by_type), 2, replace=False)
+            i, j = rng.choice(by_type[a]), rng.choice(by_type[b])
+            trial = at.copy()
+            trial.positions[[i, j]] = trial.positions[[j, i]]
+            trials.append(trial)
+        candidates = np.asarray(model.compute(trials)["energy"], dtype=float)
+        row = []
+        for s, (rng, trial) in enumerate(zip(streams, trials)):
+            delta = candidates[s] - energies[s]
+            ok = bool(delta <= 0 or (temps[s] > 0 and rng.exponential() * kB * temps[s] >= delta))
+            if ok:
+                walkers[s], energies[s] = trial, candidates[s]
+            row.append(ok)
+        decisions.append(row)
+    return walkers, energies, np.array(decisions), [rng.bit_generator.state for rng in streams]
+
+
+def alloy(n, seed):
+    rng = np.random.default_rng(seed)
+    numbers = rng.permutation([29] * (n - n // 3) + [28] * (n // 3))
+    return Atoms(numbers=numbers, positions=rng.uniform(0, 4, (n, 3)))
+
+
+@pytest.mark.parametrize("prefetch", [1, 2, 3, 8, 16])
+def test_prefetch_replays_every_serial_decision_and_stream(prefetch, monkeypatch):
+    # cold, warm, hot and zero-temperature walkers with mixed IDs; every prefix length checks every
+    # decision, including short final blocks (7 is not a multiple of 2, 3, 8 or 16)
+    structures = [alloy(12, 1), alloy(9, 2), alloy(16, 3), Atoms("NaCl", positions=[[0, 0, 0], [1, 0, 0]])]
+    ids, temps = [42, 11, 5, 9], [0.4 / kB, 0.05 / kB, 30 / kB, 0.0]
+    created = []
+    real = np.random.default_rng
+    monkeypatch.setattr(np.random, "default_rng", lambda *a: created.append(real(*a)) or created[-1])
+    mc = SwapMonteCarlo(Wavy(), seed=19)
+    _, _, decisions, _ = serial_reference(Wavy(), structures, ids, temps, 21, 19)
+    assert 0 < decisions.mean() < 1 and decisions[:, 1].mean() < decisions[:, 2].mean()  # rejections and acceptances
+    for swaps in range(1, 22, 4):
+        ref_atoms, ref_e, ref_dec, ref_states = serial_reference(Wavy(), structures, ids, temps, swaps, 19)
+        created.clear()
+        out = mc.run(structures, temperature=temps, swaps_per_cycle=swaps, structure_ids=ids, prefetch=prefetch)
+        assert [rng.bit_generator.state for rng in created] == ref_states
+        for r, at, e, acc in zip(out, ref_atoms, ref_e, ref_dec.sum(axis=0)):
+            np.testing.assert_array_equal(r.atoms.positions, at.positions)
+            assert (r.energy, r.accepted, r.attempts) == (e, acc, swaps)
+
+
+def test_prefetch_cuts_model_calls_when_rejections_dominate():
+    structures = [alloy(12, 1), alloy(16, 3)]
+    mc = SwapMonteCarlo(Wavy(), seed=4)
+    counts = {}
+    for k in (1, 8):
+        Wavy.calls = 0
+        mc.run(structures, temperature=0.02 / kB, cycles=2, swaps_per_cycle=32, prefetch=k)
+        counts[k] = Wavy.calls
+    assert counts[1] == 1 + 2 * 32 and counts[8] < counts[1] / 3
+
+
+def test_prefetch_equal_energies_and_unused_candidates():
+    class Flat:
+        """Every swap costs nothing; only the first candidate of a call is finite."""
+
+        def compute(self, structures, **kwargs):
+            return {"energy": np.r_[0.0, np.full(len(structures) - 1, np.nan)]}
+
+    at = alloy(6, 4)
+    # a zero difference is accepted without a variate, so later (non-finite) candidates are never used
+    r = SwapMonteCarlo(Flat(), seed=2).run(at, temperature=300, swaps_per_cycle=5, prefetch=4)
+    assert (r.accepted, r.attempts) == (5, 5)
+
+    class Rising:
+        """The start costs nothing; a call's first candidate is uphill and the rest are non-finite."""
+
+        def compute(self, structures, **kwargs):
+            return {"energy": np.r_[float(len(structures) > 1), np.full(len(structures) - 1, np.nan)]}
+
+    # a consumed non-finite energy still raises: the first candidate is rejected at zero temperature
+    with pytest.raises(ValueError, match="finite potential energy"):
+        SwapMonteCarlo(Rising(), seed=2).run(at, temperature=0, swaps_per_cycle=3, prefetch=3)
+
+
+def test_prefetch_falls_back_when_a_large_batch_fails():
+    class Small(Wavy):
+        def compute(self, structures, **kwargs):
+            if len(structures) > 3:
+                raise MemoryError("out of memory")
+            return super().compute(structures)
+
+    structures = [alloy(12, 1), alloy(16, 3)]
+    ref = SwapMonteCarlo(Wavy(), seed=6).run(structures, temperature=0.1 / kB, swaps_per_cycle=9)
+    with pytest.warns(RuntimeWarning, match="prefetch=1"):
+        out = SwapMonteCarlo(Small(), seed=6).run(structures, temperature=0.1 / kB, swaps_per_cycle=9, prefetch=8)
+    for a, b in zip(out, ref):
+        np.testing.assert_array_equal(a.atoms.positions, b.atoms.positions)
+        assert a.accepted == b.accepted
+    for bad in (0, True, -2):
+        with pytest.raises(ValueError, match="prefetch"):
+            SwapMonteCarlo(Wavy()).run(structures, temperature=300, prefetch=bad)
+
+
+def test_auto_prefetch_replays_serial_and_follows_the_cost_model():
+    from turbomace.md.swap import _AutoPrefetch
+
+    structures = [alloy(12, 1), alloy(16, 3)]
+    for t in (0.02 / kB, 3 / kB):
+        ref = SwapMonteCarlo(Wavy(), seed=8).run(structures, temperature=t, cycles=2, swaps_per_cycle=40)
+        out = SwapMonteCarlo(Wavy(), seed=8).run(structures, temperature=t, cycles=2, swaps_per_cycle=40,
+                                                 prefetch="auto")
+        for a, b in zip(out, ref):
+            np.testing.assert_array_equal(a.atoms.positions, b.atoms.positions)
+            assert (a.accepted, a.energy) == (b.accepted, b.energy)
+
+    def chosen(p, fixed, per_candidate, walkers=1):
+        auto = _AutoPrefetch()
+        assert auto.choose(walkers) == 1
+        auto.record(walkers, 1.0, 0, 1)  # a first round at each size is not used
+        auto.record(walkers, fixed + per_candidate * walkers, 0, 1)
+        assert auto.choose(walkers) == 4
+        for n in (4 * walkers, 4 * walkers, 2 * walkers, 2 * walkers):
+            auto.record(n, fixed + per_candidate * n, 0, 1)
+        auto.accepted, auto.consumed = round(p * 1000), 1000
+        return auto.choose(walkers)
+
+    # launch-bound calls: prefetch as far as allowed when nothing is accepted, a few when most moves are
+    # (a second candidate costs 0.1% and is consumed 10% of the time); costly candidates: serial
+    assert chosen(0.0, 1e-3, 1e-6) == 16
+    assert chosen(0.9, 1e-3, 1e-6) == 3
+    assert chosen(0.9, 1e-4, 1e-3) == 1
+    assert chosen(0.2, 1e-3, 2e-5) == 12
+    assert chosen(0.2, 1e-3, 2e-5, walkers=8) == 6  # the same time per candidate fills up with walkers
+    with pytest.raises(ValueError, match="auto"):
+        SwapMonteCarlo(Wavy()).run(structures, temperature=300, prefetch="fast")
