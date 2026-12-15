@@ -1,3 +1,9 @@
+## CUDA first calls
+
+- Compare the [B200 first-call changes](bench/baselines/b200-prepare-2026-12-15.md)
+  on A100. Check host thread counts and PCIe transfer times before enabling
+  the partial basis copy or shared knot lookup on SM80 (#807).
+
 ## Single-pair spline grids
 
 - Check the [B200 fp64 search](bench/baselines/b200-grid-2026-12-15.md)

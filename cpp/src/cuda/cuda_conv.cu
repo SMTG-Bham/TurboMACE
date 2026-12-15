@@ -1307,11 +1307,24 @@ struct CConv : COp {
     if (bs.table == R->sp.table && bs.table_n == R->table.n && bs.K > 0) {
       // (same table: the elements may have changed, the basis has not)
     } else {
-      std::vector<fp> tab(size_t(rows * 4 * n_out));
-      CK(cudaMemcpy(tab.data(), R->sp.table, tab.size() * sizeof(fp), cudaMemcpyDeviceToHost));
-      const int64_t cs = R->sp.cstride, cd = R->sp.cdoff;
+      // Basis fitting uses only this convolution's columns. In the
+      // two-plane layout each half-row is a separate pitched copy row.
+      const int64_t cs = R->sp.cstride;
+      const bool compact = E.sm100 && ncol * 2 <= n_out && lo >= 0 && hi <= n_out &&
+                           (cs == 4 || (cs == 2 && R->sp.cdoff == 2 * n_out));
+      const int64_t first = compact ? lo : 0, width = compact ? ncol : n_out;
+      const int64_t cd = compact && cs == 2 ? 2 * width : R->sp.cdoff;
+      std::unique_ptr<fp[]> tab(new fp[size_t(rows * 4 * width)]);
+      if (compact) {
+        const size_t bytes = size_t(width * cs) * sizeof(fp);
+        CK(cudaMemcpy2D(tab.get(), bytes, R->sp.table + first * cs, size_t(n_out * cs) * sizeof(fp),
+                        bytes, size_t(rows * (4 / cs)), cudaMemcpyDeviceToHost));
+      } else {
+        CK(cudaMemcpy(tab.get(), R->sp.table, size_t(rows * 4 * width) * sizeof(fp), cudaMemcpyDeviceToHost));
+      }
       auto coef = [&](int64_t q, int64_t c, int i) -> double {  // the layout DeviceSpline::coef reads
-        const fp* row = tab.data() + q * 4 * n_out;
+        const fp* row = tab.get() + q * 4 * width;
+        c -= first;
         if (sizeof(fp) == sizeof(float)) return double(row[c * 4 + i]);
         return double(i < 2 ? row[c * cs + i] : row[c * cs + cd + (i - 2)]);
       };

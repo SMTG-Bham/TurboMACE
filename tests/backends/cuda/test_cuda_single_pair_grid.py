@@ -1,4 +1,4 @@
-"""B200 single-pair grid selection for the exported MPA-0 medium model (#807)."""
+"""B200 spline grid selection for the exported MPA-0 medium model (#807)."""
 
 import os
 import re
@@ -80,3 +80,35 @@ def test_mpa_single_pair_grid(monkeypatch, capfd):
     run("2", elements=[8, 14])
     run("2", precision="fp32")
     run("2", precision="mixed")
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32", "mixed"])
+def test_mpa_multi_pair_preparation(precision, monkeypatch, capfd):
+    """Check shared search endpoints across pair, segment and batch boundaries."""
+    import torch
+    from ase import Atoms
+
+    skip_unless_cuda()
+    path = os.getenv("TM_REPEATED_MPA0")
+    if not path or torch.cuda.get_device_capability() != (10, 0):
+        pytest.skip("requires an SM100 GPU and TM_REPEATED_MPA0")
+    monkeypatch.setenv("TM_DEBUG", "1")
+    monkeypatch.setenv("TM_TABLE_DEVICE", "1")
+    monkeypatch.setenv("TM_PAIR_GRID", "1")
+    monkeypatch.setenv("TM_GRID_STEPS", "1")
+    monkeypatch.setenv("TM_DETERMINISTIC", "1")
+    atoms = Atoms("BaTiO3", cell=[4.0] * 3, pbc=True,
+                  scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]]) * 2
+    atoms.rattle(0.02, seed=42)
+    ref = load(path, device="cpu", radial="exact", precision="fp64")
+    graph, *_ = build_graph([atoms], ref.r_max + 0.012, ref.species_of)
+    oracle = ref.compute_graph(graph, forces=True, virial=True)
+    # Non-dyadic lengths exercise adjacent endpoints that round differently.
+    monkeypatch.setenv("TM_PAIR_SEGS", "97")
+    capfd.readouterr()
+    model = load(path, device="cuda", precision=precision)
+    result = model.compute_graph(graph, forces=True, virial=True)
+    assert "radial (device build): 6 pair tables" in capfd.readouterr().err
+    assert abs(result["energy"][0] - oracle["energy"][0]) / len(atoms) < 1e-6
+    assert np.max(abs(result["forces"] - oracle["forces"])) < (2e-5 if precision == "mixed" else 1e-5)
+    assert np.max(abs(result["dE_dstrain"] - oracle["dE_dstrain"])) / atoms.get_volume() < 1e-6

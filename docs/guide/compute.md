@@ -157,6 +157,8 @@ can require another warm-up. If the host buffers cannot be mapped, CUDA copies t
 from device memory.
 
 The first call on a new CUDA model can include fitting the radial basis for the first layer. The host processes adjacent columns together and checks the fit against held-out rows before using the basis.
+On B200, if the convolution needs at most half the columns, the engine can transfer just that range to the host for fitting. The full device table remains available to later layers.
+CUDA builds with OpenMP can also prepare the large element-dependent weight matrices of MPA-0 in parallel.
 You can reuse a model as the batch size changes. Leave the [convolution overrides](../reference/configuration.md)
 unset to retain automatic selection.
 

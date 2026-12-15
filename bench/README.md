@@ -260,6 +260,11 @@ Profile both directions of `k_edge_sum2_zbl`.
 For the [single-element pass](baselines/b200-single-density-2026-12-15.md),
 run `test_single_element_density_expands` as well. Check that adding a second
 species to a captured calculation restores per-edge lookups.
+For [CUDA model preparation](baselines/b200-prepare-2026-12-15.md), vary
+`OMP_NUM_THREADS` before starting the process. Load a fresh model for each
+first call. Check `tests/backends/cuda/test_cuda_single_pair_grid.py` on
+SM100 with the original medium export in `TM_REPEATED_MPA0`.
+
 The [30-case native comparison](baselines/b200-native-current-2026-12-15.md)
 reports both model orders and the extra cost of MPA-0 over MP-0.
 

@@ -3870,9 +3870,16 @@ static void compose_div_linears(CudaEngineImpl& E) {
           nw.emplace_back(nel * MI * MO, 0.0);
         }
         const double* wp = P->W_h[kp].data();
+        const double* weights = R->W_h[kr].data();
+        double* product = nw[q].data();
+        // Each species owns a separate matrix. Keep the path order and
+        // the summation order within each output entry unchanged.
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static) if (nel >= 8 && nel * MI * MM * MO >= 8388608)
+#endif
         for (size_t e = 0; e < nel; ++e) {
-          const double* wr = R->W_h[kr].data() + e * MM * MO;
-          double* o = nw[q].data() + e * MI * MO;
+          const double* wr = weights + e * MM * MO;
+          double* o = product + e * MI * MO;
           for (size_t a = 0; a < MI; ++a)
             for (size_t m = 0; m < MM; ++m) {
               const double f = wp[a * MM + m];
@@ -3883,9 +3890,9 @@ static void compose_div_linears(CudaEngineImpl& E) {
     for (auto& w : nw) fuse_flush(w);
     R->ir_in = P->ir_in;
     R->paths = np;
-    R->W_h = nw;
+    R->W_h = std::move(nw);
     R->W.clear();
-    for (const auto& w : nw) {
+    for (const auto& w : R->W_h) {
       DBuf<fp> d;
       d.upload(w);
       R->W.push_back(std::move(d));

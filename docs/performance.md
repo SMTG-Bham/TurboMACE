@@ -102,6 +102,13 @@ with MP-0 and 3.7% with MPA-0. The neighbouring 511- and 513-atom cells benefite
 
 ## Single-call timing on B200
 
+For [first-call measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-prepare-2026-12-15.md),
+record the number of OpenMP threads and the state of the CUDA kernel
+cache. A fresh model can spend time composing the per-element matrices
+and transferring the spline columns for the first convolution even
+when the compiled kernels are cached. Time the first call on a new model
+separately from calls that reuse those results.
+
 For single-element MPA-0 medium in fp64, time preparation separately
 from warm calls. On B200 the [single-pair grid study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-grid-2026-12-15.md)
 reduced the silicon table from 2,248 to 1,541 intervals. Compare with

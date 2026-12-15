@@ -19,6 +19,13 @@ species with `elements=` and set `TM_DETERMINISTIC=1`. A new species can
 change the spline grid for earlier species in MPA-0. Selecting only active
 first-layer basis columns does not change how those grids are prepared.
 
+For 1,794-column Agnesi tables on SM100, the device search evaluates a
+common knot once when the two radii compare equal within the same pair,
+segment and batch. All interior test points still contribute to the error
+check. A different batch shape can change cuBLAS rounding. The first
+convolution can copy a subset of columns to the host for fitting, with
+the original coefficient precision and reconstruction checks.
+
 On SM100, `TM_GRID_STEPS=2` lets the fp64 device builder test an intermediate interval count
 for a single 1,794-column Agnesi table. A prediction based on cubic
 interpolation error only proposes the count. Acceptance still requires

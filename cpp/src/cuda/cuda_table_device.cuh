@@ -254,9 +254,11 @@ __global__ void k_tb_colmax(int64_t m, int64_t n_out, const double* __restrict__
     cm[k * n_out + c] = v;
   }
 }
-// sampled interval of the search (seg_err): its two knots and three test points are rows 5 q .. 5 q + 4
+// Sampled interval of the search. The three test rows follow right.
+// Adjacent intervals of one task can share their common knot.
 struct TbIv {
-  double r0, hh;
+  double hh;
+  int32_t left, right;
   int32_t task, tmask;  // tmask bit j: test point j counts (r0 + kTs[j] hh >= rmin)
 };
 // the search's error of each sampled interval, max-reduced into terr[task] (block per interval)
@@ -264,21 +266,20 @@ __global__ void k_tb_seg_err(int64_t n_out, const TbIv* __restrict__ iv, const d
                              const double* __restrict__ D, const double* __restrict__ colmax, double* __restrict__ terr) {
   const int64_t q = blockIdx.x;
   const TbIv v = iv[q];
-  const double* y0 = Y + 5 * q * n_out;
-  const double* d0 = D + 5 * q * n_out;
+  const int64_t lo = v.left * n_out, hi = v.right * n_out;
   const double hh = v.hh;
   const double ts[3] = {0.25, 0.5, 0.75};
   double err = 0;
   for (int64_t c = threadIdx.x; c < n_out; c += blockDim.x) {
-    const double A = y0[c], m1 = hh * d0[n_out + c], B = hh * d0[c], y1 = y0[n_out + c];
+    const double A = Y[lo + c], m1 = hh * D[hi + c], B = hh * D[lo + c], y1 = Y[hi + c];
     const double C = 3 * (y1 - A) - 2 * B - m1, Dd = 2 * (A - y1) + B + m1;
     for (int j = 0; j < 3; ++j) {
       if (!(v.tmask >> j & 1)) continue;
       const double t = ts[j];
       const double val = A + t * (B + t * (C + t * Dd));
       const double dv = (B + t * (2 * C + 3 * t * Dd)) / hh;
-      err = fmax(err, tb_scaled(val - y0[(2 + j) * n_out + c], colmax[c]));
-      err = fmax(err, tb_scaled(0.1 * (dv - d0[(2 + j) * n_out + c]), colmax[c]));
+      err = fmax(err, tb_scaled(val - Y[hi + (1 + j) * n_out + c], colmax[c]));
+      err = fmax(err, tb_scaled(0.1 * (dv - D[hi + (1 + j) * n_out + c]), colmax[c]));
     }
   }
   tb_block_max(terr + v.task, err);
@@ -623,7 +624,8 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
   auto pairs_hi = [&](int64_t gi) { return per_pair ? gi + 1 : P; };
   static constexpr double kTs[3] = {0.25, 0.5, 0.75};
   DBuf<TbIv> div;
-  div.ensure_exact(size_t(cap / 5 + 1));
+  const bool share_knots = E.sm100 && no == 1794 && h.transform == TRANSFORM_AGNESI;
+  div.ensure_exact(size_t(cap / (share_knots ? 4 : 5) + 1));
   DBuf<double> dterr;
   std::vector<TbIv> ivs;
   // errors of tasks (segment sgi, n intervals, pair) into err[task]
@@ -663,14 +665,25 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
         if (int64_t(rr.size()) + 5 > cap) flush();
         const double r0 = a + k * hh;
         const auto& pr = pairs[size_t(tk.pi)];
-        push_row(knot_r(r0), pr);
+        // Task identity fixes both elements. Compare the actual radii,
+        // since consecutive expressions may round differently. After a
+        // flush ivs is empty and the next interval starts a fresh batch.
+        const double x0 = knot_r(r0);
+        int32_t left;
+        if (share_knots && !ivs.empty() && ivs.back().task == q && rr[ivs.back().right] == x0) {
+          left = ivs.back().right;
+        } else {
+          left = int32_t(rr.size());
+          push_row(x0, pr);
+        }
+        const int32_t right = int32_t(rr.size());
         push_row(knot_r(r0 + hh), pr);
         int mask = 0;
         for (int j = 0; j < 3; ++j) {
           push_row(r0 + kTs[j] * hh, pr);
           if (!(r0 + kTs[j] * hh < rmin)) mask |= 1 << j;
         }
-        ivs.push_back(TbIv{r0, hh, int32_t(q), mask});
+        ivs.push_back(TbIv{hh, left, right, int32_t(q), mask});
       }
     }
     flush();

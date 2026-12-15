@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reduce first-call work on B200 by copying only the spline columns needed
+  for eligible first-layer fits and reusing identical MPA-0 knot evaluations.
+  Parallelise large per-element density matrix products during CUDA setup (#807).
 - Allow `TM_GRID_STEPS=2` to reduce B200 fp64 table storage for single-pair
   MPA-0 medium at the original tolerance (#807).
 - Skip redundant species reads for single-element B200 MPA-0 calls using
