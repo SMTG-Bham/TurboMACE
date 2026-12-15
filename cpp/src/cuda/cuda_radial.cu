@@ -1287,7 +1287,7 @@ struct CRadial : COp {
     }
     R.pair_table.upload(R.host.pair_table);
     s.table = dev && prefix ? R.table.p + prefix : R.table.p;
-    const bool split = sizeof(fp) == 8 && pitch == 514 && R.host.transform == TRANSFORM_AGNESI &&
+    const bool split = pitch == 514 && R.host.transform == TRANSFORM_AGNESI &&
                        env_int("TM_GRID_STEPS", 1) == 3;
     if (E.sm100 && dev && (split || (pitch == 1800 && R.host.n_out == 1794 && prefix))) {
       const int64_t rows = int64_t(R.table.n - prefix) / (4 * pitch);
@@ -1499,7 +1499,7 @@ struct CEdgeSum : COp {
   void prepare(CudaEngineImpl& E) override {  // (per-view weights: the planner sizes the widest column range)
     rex_register(*static_cast<CudaRadial*>(E.val(in[0]).provider), col, col + 1);
     split_conv = nullptr;
-    if (sizeof(fp) != 8 || !split_density(E) || env_int("TM_GRID_STEPS", 1) != 3) return;
+    if (!split_density(E) || env_int("TM_GRID_STEPS", 1) != 3) return;
     // bench.split_radial places both providers before the first density.
     // Recheck on species changes, and require one unambiguous second table.
     for (auto& op : E.ops) {
@@ -1969,8 +1969,8 @@ void CEdgeSum::forward(CudaEngineImpl& E) {
     if (!nd_pair && zf) {  // (TM_ZBL_ES: and the ZBL op's forward)
       DSpline sp = ew.first;
       const bool packed = packed_density(E, sp, col, pair->col);
-      const bool dual = split_conv && zp.pairs && zp.p == 5 && E.gv.N >= 512 && !E.repeated_weights &&
-                        !E.alch && !E.halo.on && (fixed_packed(packed) || !packed);
+      const bool dual = split_conv && zp.pairs && zp.p == 5 && E.gv.N >= (sizeof(fp) == 4 ? 64 : 512) &&
+                        !E.repeated_weights && !E.alch && !E.halo.on && (fixed_packed(packed) || !packed);
       const auto* second = dual ? split_conv : nullptr;
       ZLoc loc = locations(E, false, packed, second);
       auto launch = [&](auto kernel, auto records) {
@@ -2071,6 +2071,7 @@ struct CZbl : COp {
   // TM_ZBL_ES: the TM_EDGE_SUM2 pair (its first op) that runs after this op and before every reader of its output,
   // on warp-kernel sizes or on moderate-degree SM80 and SM100 graphs.
   bool fuse_medium = false, sm80_pair = false, sm100_pair = false;
+  bool small_split = false;
   void prepare(CudaEngineImpl& E) override {
     const bool automatic = !std::getenv("TM_ZBL_BLOCK") && !env_flag("TM_DETERMINISTIC");
     // Preserve the original dispatch for explicit fusion or precision controls.
@@ -2083,6 +2084,7 @@ struct CZbl : COp {
     sm80_pair = pair_auto && E.sm80;
     sm100_pair = pair_auto && E.sm100 && !std::getenv("TM_CONV_LOC") &&
                  !std::getenv("TM_CONV_ORDER") && !std::getenv("TM_FUSE");
+    small_split = sm100_pair && sizeof(fp) == 4 && env_int("TM_GRID_STEPS", 1) == 3;
   }
   // Keep the small-graph policy and all explicit tuning overrides.
   // The wider density launch requires one complete, untiled view.
@@ -2109,7 +2111,13 @@ struct CZbl : COp {
                        !E.active_tile_rows && !E.checkpoint;
     const bool medium = ((fuse_medium && E.gv.N >= min_nodes) || small) &&
                         E.gv.E >= 32 * E.gv.N && E.gv.E <= 64 * E.gv.N;
-    if (!on || E.alch || E.gv.N == 0 || (use_block(E.gv.N) && !medium && !sm80_extended(E))) return nullptr;
+    // A small split export can use one pass even with a longer skin.
+    // Keep the degree limit for every other provider and precision.
+    const bool wide_split = small_split && E.gv.N >= 64 && E.gv.N < 512 &&
+                            E.gv.E > 64 * E.gv.N && E.gv.E <= 96 * E.gv.N &&
+                            E.gv.N == E.g.N && !E.geo_tiled && !E.repeated_weights;
+    if (!on || E.alch || E.gv.N == 0 || (use_block(E.gv.N) && !medium && !wide_split && !sm80_extended(E)))
+      return nullptr;
     int me = -1, first_reader = int(E.ops.size());
     for (int i = 0; i < int(E.ops.size()); ++i) {
       if (E.ops[size_t(i)].get() == this) me = i;
@@ -2118,6 +2126,9 @@ struct CZbl : COp {
     }
     for (int i = me + 1; me >= 0 && i < first_reader; ++i)
       if (auto* es = dynamic_cast<CEdgeSum*>(E.ops[size_t(i)].get()); es && es->pair && es->pair_fwd_now(E)) {
+        // Only a verified second table can consume the extra indices.
+        if (small_split && E.gv.N < 512 && es->split_conv) return es;
+        if (wide_split) continue;
         if (!use_block(E.gv.N) || (!es->rad(E).exact && es->rad(E).host.n_out == 1794)) return es;
         if (sm100_pair && E.gv.N >= 512 && es->split_density(E)) return es;
       }

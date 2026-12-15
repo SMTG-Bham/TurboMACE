@@ -6,7 +6,7 @@
   matrix tiles for eligible calls from 4,096 atoms (#807).
 
 - Specialise the first convolution for large single-element B200 graphs
-  and combine fp64 reverse reductions. Support independent fp64 spline grids
+  and combine fp64 reverse reductions. Support independent spline grids in all three precisions
   for experimental split MPA-0 medium exports with `TM_GRID_STEPS=3` (#807).
 
 - Reuse shorter neighbour lists in dense, nearly stationary CUDA ASE

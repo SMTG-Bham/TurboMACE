@@ -257,9 +257,10 @@ row counts by neighbour shell on CPU. For a separate large-system experiment
 use `turbomace bench split-radial mpa0.tmace mpa0-large.tmace`. Compare the
 two files on the same GPU with moving positions and check each against the
 original exact radial model. The alternative grid changes interpolation
-and slows small graphs. Keep the original model for general use.
+and can slow small graphs. Keep the original model for general use.
 
-On B200, benchmark the split file in fp64 with `TM_GRID_STEPS=3`.
+On B200, benchmark the split file in fp64, fp32 and mixed with `TM_GRID_STEPS=3`.
+See the [fp32 and mixed comparisons](baselines/b200-split-float-2026-12-15.md).
 Check for `independent convolution grid on SM100` with `TM_DEBUG=1`
 on an eligible graph. Use the default reduction mode to exercise the
 two-warp path on Si 512. Time the original file separately with

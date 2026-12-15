@@ -41,8 +41,10 @@ either exceeds the tolerance, or the proposed table does not fit, the
 builder runs the ordinary search with its existing memory and warning rules.
 This is a sampled check. Changing the grid can change the outputs.
 
-For a split MPA-0 medium export, B200 fp64 checks each table separately
-with `TM_GRID_STEPS=3`. The two tables can select different intervals
+For a split MPA-0 medium export, B200 checks each table separately
+with `TM_GRID_STEPS=3` in fp32, mixed and fp64. A table that misses the
+sampled tolerance after rounding falls back to the adaptive search.
+The two tables can select different intervals
 for the same distance. Compare energy, forces and stress against the
 original model with `radial="exact"`. Expect small interpolation differences.
 

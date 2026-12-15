@@ -116,9 +116,12 @@ For the same single-element model in fp32, mixed or fp64, set
 `TM_GRID_STEPS=3` to try 1,792 intervals with more rows where the
 radial functions vary quickly. This accepts the original export.
 With a separate MPA-0 medium file from `turbomace bench split-radial`,
-the same setting also fits the last convolution independently in fp64.
-For eligible full graphs, the density pass prepares the second grid's
+the same setting also fits the last convolution independently in fp32, mixed and fp64.
+For eligible full graphs from 64 atoms in fp32 and mixed or 512 in fp64,
+the density pass can prepare the second grid's
 interpolation indices while evaluating density on the first grid.
+On 64 to 511 atoms, the fp32 and mixed paths can do this even with a
+longer neighbour list averaging up to 96 edges per atom.
 A larger set of elements can require different grids. For comparisons over
 several materials, specify the same `elements` when loading each model.
 

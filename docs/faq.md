@@ -140,7 +140,8 @@ grid than the host builder for single-element fp64 MPA-0 medium. Unset
 it on both runs for a direct comparison. The same applies to the optional
 fixed interval budget (`TM_GRID_STEPS=3`) in all three B200 precisions.
 Check that both runs use the same export. An experimental split MPA-0
-file lets B200 choose a separate grid for the last convolution in fp64.
+file lets B200 choose a separate grid for the last convolution in all
+three precisions.
 Rounding differences can remain.
 
 The B200 density kernel uses the set of elements prepared by the model.

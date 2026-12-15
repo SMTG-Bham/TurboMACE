@@ -133,7 +133,8 @@ def test_mpa_multi_pair_preparation(precision, monkeypatch, capfd):
     assert np.max(abs(result["dE_dstrain"] - oracle["dE_dstrain"])) / atoms.get_volume() < 1e-6
 
 
-def test_mpa_split_grid_replay(monkeypatch, tmp_path, capfd):
+@pytest.mark.parametrize("precision", ["fp64", "fp32", "mixed"])
+def test_mpa_split_grid_replay(monkeypatch, tmp_path, capfd, precision):
     """Use independent density and convolution grids through a change of elements."""
     import torch
     from ase.build import bulk
@@ -154,15 +155,22 @@ def test_mpa_split_grid_replay(monkeypatch, tmp_path, capfd):
     for name in ("TM_DEBUG", "TM_TABLE_DEVICE", "TM_GRAPH"):
         monkeypatch.setenv(name, "1")
     monkeypatch.setenv("TM_GRID_STEPS", "3")
-    model = load(split, device="cuda", precision="fp64")
+    model = load(split, device="cuda", precision=precision)
     ref = load(path, device="cuda", precision="fp64", radial="exact")
+    force_tol = {"fp64": 1e-5, "mixed": 2e-5, "fp32": 2e-4}[precision]
     rng = np.random.default_rng(29)
-    for repeat, alloy in ((4, False), (8, False), (4, True)):
+    for repeat, alloy, cutoff in ((4, False, 6.012), (2, False, 6.012), (2, False, 7.0),
+                                   (2, False, 8.0), (8, False, 6.012), (4, True, 6.012)):
         atoms = bulk("Si", "diamond", a=5.43, cubic=True) * repeat
         atoms.rattle(0.02, seed=0)
         if alloy:
             atoms.numbers[::11] = 8
-        graph, *_ = build_graph([atoms], model.r_max + 0.012, model.species_of)
+        graph, *_ = build_graph([atoms], cutoff, model.species_of)
+        degree = len(graph.sender) / len(atoms)
+        if cutoff == 7.0:
+            assert 64 < degree <= 96
+        if cutoff == 8.0:
+            assert degree > 96
         capfd.readouterr()
         dg, exact = model.device_graph(graph), ref.device_graph(graph)
         for _ in range(3):
@@ -171,7 +179,7 @@ def test_mpa_split_grid_replay(monkeypatch, tmp_path, capfd):
             result = model.compute_graph(dg, forces=True, virial=True)
             oracle = ref.compute_graph(exact, forces=True, virial=True)
             assert np.max(abs(result["energy"] - oracle["energy"])) / len(atoms) < 1e-6
-            assert np.max(abs(result["forces"] - oracle["forces"])) < 1e-5
+            assert np.max(abs(result["forces"] - oracle["forces"])) < force_tol
             assert np.max(abs(result["dE_dstrain"] - oracle["dE_dstrain"])) / atoms.get_volume() < 1e-6
         log = capfd.readouterr().err
         if repeat == 4 and not alloy:
@@ -179,6 +187,7 @@ def test_mpa_split_grid_replay(monkeypatch, tmp_path, capfd):
             assert "1536 intervals x 1280 cols" in log
         if alloy:
             assert "fixed single-pair grid on SM100" not in log
-        assert "independent convolution grid on SM100" in log
+        active = repeat != 2 or (precision != "fp64" and degree <= 96)
+        assert ("independent convolution grid on SM100" in log) == active
         if repeat == 8:
             assert "conv basis: SM100 single element" in log

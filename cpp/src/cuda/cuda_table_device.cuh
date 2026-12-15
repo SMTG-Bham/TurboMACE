@@ -701,7 +701,7 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
   auto fixed_grid = [&] {
     // The optional split export gives the final convolution its own grid.
     // Fit and validate each table independently, including coefficient rounding.
-    const bool split = sizeof(T) == 8 && (no == 514 || no == 1280);
+    const bool split = no == 514 || no == 1280;
     const int rows = split && no == 1280 ? 1536 : 1792;
     if (!allow_fixed || !E.sm100 || P != 1 || (!split && no != 1794) || h.transform != TRANSFORM_AGNESI ||
         tol != 1e-7 || rmin != 0.4 || r_max != 6.0 || opt.spline_mem_budget < rows * 4 * no * int64_t(sizeof(T)) ||

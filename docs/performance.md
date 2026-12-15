@@ -138,6 +138,9 @@ convolution can skip sender species lookups. In fp64 the reverse pass can
 combine the radial and harmonic reductions. Time the [independent grid
 experiment](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-independent-2026-12-15.md)
 separately because it also changes the model export and table preparation.
+For [fp32 and mixed precision](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-split-float-2026-12-15.md),
+measure both the first call and warm calls on moving frames. Compare the
+two builds with the same split file before comparing to the original model.
 
 For [B200 fp64 density scaling](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-reciprocal-2026-12-15.md),
 include calls below and above 4,096 atoms and check complete and partial
