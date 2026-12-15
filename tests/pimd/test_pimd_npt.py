@@ -43,33 +43,50 @@ def argon(n=8):
     return [thermal_argon((2, 2, 2), T_AR, seed=i) for i in range(n)]
 
 
-def ideal_gas(n_atoms, n_walkers, v0, seed=0):
+def gamma_gas(n_atoms, n_walkers, shape, scale, seed, pair=False):
+    """Ideal-gas walkers whose volumes are drawn from their exact Gamma law, so the runs need no equilibration and
+    the walkers are independent replicates (#741); with ``pair`` atom 1 starts 1 A from atom 0."""
     rng = np.random.default_rng(seed)
-    box = v0 ** (1 / 3)
-    return [Atoms("H" * n_atoms, positions=rng.uniform(0, box, (n_atoms, 3)), cell=np.eye(3) * box, pbc=True)
-            for _ in range(n_walkers)]
+    out = []
+    for _ in range(n_walkers):
+        edge = rng.gamma(shape, scale) ** (1 / 3)
+        pos = rng.random((n_atoms, 3)) * edge
+        if pair:
+            u = rng.normal(size=3)
+            pos[1] = pos[0] + u / np.linalg.norm(u)
+        out.append(Atoms("H" * n_atoms, positions=pos, cell=np.eye(3) * edge, pbc=True))
+    return out
+
+
+def replicate_mean(series):
+    """Mean over walkers of each walker's mean, with the standard error from the spread of the walkers' means."""
+    means = np.array([np.mean(s) for s in series])
+    return means.mean(), means.std(ddof=1) / np.sqrt(len(means))
 
 
 def test_ideal_gas_volume_is_gamma_distributed():
     """Free hydrogens (P = 2, 300 K): the volume's mean and variance are the gamma distribution's within errors, and
-    the internal modes keep the free ring polymer's spread while the box breathes."""
+    the internal modes keep the free ring polymer's spread while the box breathes.
+
+    The walkers start from the Gamma law and the barostat's tau is 150 fs, so 3000 steps give a standard error of
+    about 2% of the mean (#741; 10000 steps from a fixed box with tau 500 fs before). Over seeds 1-3 the mean is
+    within 0.94 standard errors and the variance within 0.98; the error is 1.8-2.1% of v0."""
     T, N, W, P = 300.0, 8, 48, 2
     kt = units.kB * T
     v0 = 500.0
     p0 = (N + 1) * kt / v0  # eV/A^3: the mean volume is v0
-    gas = ideal_gas(N, W, v0)
-    res = pimd(gas, HarmonicTrap(0.0), beads=P, temperature=T, timestep=0.5, steps=10000, seed=2, init="free",
+    gas = gamma_gas(N, W, N + 1, kt / p0, seed=102)
+    res = pimd(gas, HarmonicTrap(0.0), beads=P, temperature=T, timestep=0.5, steps=3000, seed=2, init="free",
                thermostat=PILE(tau=50.0), log_interval=10, trajectory_interval=50,
-               barostat=CentroidBarostat(pressure=p0 / units.GPa, compressibility=units.GPa / p0, tau=500.0))
-    skip = 100
-    mean, err = walker_mean([r.log["volume"] for r in res], skip)
+               barostat=CentroidBarostat(pressure=p0 / units.GPa, compressibility=units.GPa / p0, tau=150.0))
+    mean, err = replicate_mean([r.log["volume"] for r in res])
     assert abs(mean - v0) < 4 * err and err < 0.025 * v0, (mean, err)
-    var, verr = walker_mean([(r.log["volume"] - v0) ** 2 for r in res], skip)
+    var, verr = replicate_mean([(r.log["volume"] - v0) ** 2 for r in res])
     assert abs(var - (N + 1) * (kt / p0) ** 2) < 4 * verr, (var, verr)
     beta = 1.0 / kt
     wk = frequencies(P)[1:] * P / (beta * units.hbar)
     internal = np.sum(1.0 / (beta * 1.008 * wk ** 2))  # <u^2> per Cartesian component
-    rg2 = np.concatenate([r.rgyr[10:] ** 2 for r in res])
+    rg2 = np.concatenate([r.rgyr ** 2 for r in res])
     assert np.mean(rg2) == pytest.approx(3 * internal, rel=0.03)
 
 
@@ -77,21 +94,26 @@ def test_restrained_pair_adds_its_virial_once():
     """The ideal gas with two atoms' centroids held at 1 A by a ``DistanceRestraint`` (minimum image): the pair has
     one free position, so the volume is gamma-distributed with shape ``N``, mean ``N kB T/P0`` and variance
     ``N (kB T/P0)^2``; leaving the bias's ``dB/dstrain`` out of the barostat's pressure would give the free gas's
-    ``(N+1)/N`` times larger mean."""
-    T, N, W, P = 300.0, 8, 48, 2
+    ``(N+1)/N`` times larger mean.
+
+    N = 3 makes that gap 33% (12.5% at N = 8), so 3000 steps from the Gamma law resolve it (#741; 10000 steps of
+    N = 8 from a fixed box before): over seeds 1-6 the wrong mean is 5.3-7.3 standard errors away (5.6 before), the
+    mean is within 0.83 and the variance within 2.2. The barostat's tau stays 500 fs: at 150 fs the restraint energy
+    came out 8-13% above kT/2 (3% at 500 fs)."""
+    T, N, W, P = 300.0, 3, 48, 2
     kt = units.kB * T
     v0 = 500.0
     p0 = N * kt / v0
-    res = pimd(ideal_gas(N, W, v0, seed=1), HarmonicTrap(0.0), beads=P, temperature=T, timestep=0.5, steps=10000,
+    gas = gamma_gas(N, W, N, kt / p0, seed=103, pair=True)
+    res = pimd(gas, HarmonicTrap(0.0), beads=P, temperature=T, timestep=0.5, steps=3000,
                seed=3, init="free", thermostat=PILE(tau=50.0), log_interval=10,
                bias=DistanceRestraint(0, 1, 1.0, 20.0, pbc=True),
                barostat=CentroidBarostat(pressure=p0 / units.GPa, compressibility=units.GPa / p0, tau=500.0))
-    skip = 100
-    mean, err = walker_mean([r.log["volume"] for r in res], skip)
+    mean, err = replicate_mean([r.log["volume"] for r in res])
     assert abs(mean - v0) < 4 * err and 4 * err < v0 / N, (mean, err)
-    var, verr = walker_mean([(r.log["volume"] - v0) ** 2 for r in res], skip)
+    var, verr = replicate_mean([(r.log["volume"] - v0) ** 2 for r in res])
     assert abs(var - N * (kt / p0) ** 2) < 4 * verr, (var, verr)
-    bias = np.concatenate([r.log["bias"][skip:] for r in res])
+    bias = np.concatenate([r.log["bias"] for r in res])
     assert np.mean(bias) == pytest.approx(0.5 * kt, rel=0.1)  # one restrained degree of freedom
 
 
