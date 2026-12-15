@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `PlumedBias(..., charges=...)` passes fixed atomic partial charges (elementary charges, one array per input) to
+  PLUMED for actions that read them, such as `DIPOLE`. Net charges, non-finite values, wrong lengths and model-dependent
+  charges are refused, the charges enter the restart identity, and an input that needs charges without them names
+  `charges=` in its error (#854).
+
 - Recreate the five A100 benchmark structures with `bench.compare_native --case`
   and control the warm-up duration and first engine with `--burn` and `--first` (#807).
 
