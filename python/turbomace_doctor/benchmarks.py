@@ -78,6 +78,8 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "suzuki-chin": Benchmark("bench.pimd_sc_displacement", STUDY, "Suzuki-Chin odd-bead force error against displacement"),
     "md-thermostat": Benchmark("bench.diagnose_md_thermostat", STUDY, "where a mean temperature away from the target comes from"),
     # ---- tools
+    "spline-shells": Benchmark("bench.spline_shells", TOOL, "count Si spline rows by neighbour shell for MP-0 and MPA-0"),
+    "split-radial": Benchmark("bench.split_radial", TOOL, "write an experimental MPA-0 model with a separate final radial grid"),
     "report": Benchmark("bench.report", TOOL, "regenerate the benchmark tables and plots of the docs from archived result sets"),
     "stats": Benchmark("bench.repeat_stats", TOOL, "median and spread of independent repeats of one comparison"),
     "piglet-xml": Benchmark("bench.piglet_xml", TOOL, "write a PIGLET or quantum-thermostat i-PI section from the GLE4MD library"),
