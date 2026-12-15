@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `turbomace bench training-trace` shows what `loss.backward(inputs=trainable)` prunes from a force-training step
+  on each PyTorch version, with a baseline for 2.3.1 to 2.9.1 (#800).
+
 - Recreate the five A100 benchmark structures with `bench.compare_native --case`
   and control the warm-up duration and first engine with `--burn` and `--first` (#807).
 
