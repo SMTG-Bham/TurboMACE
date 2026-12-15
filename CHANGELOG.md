@@ -515,6 +515,8 @@
   on more walkers for fewer steps (32 s -> 18 s), and the PIMD NPT ideal gas and restrained pair from the Gamma law
   with errors from the spread over walkers (40 s and 43 s -> 12 s each). Each holds on its original seed and at
   least five others; the margins are in the docstrings.
+- Four CUDA convolution test files share one child script (`tests/support/cuda_conv_child.py`) that runs every
+  configuration of a model in one process (204 -> 138 children, 1720 s -> 561 s on a B200) (#745).
 
 ## 0.1.1 (2026-12-12)
 
