@@ -159,6 +159,16 @@ class UmbrellaWindows:
         """Require a common, nonperiodic CV and the harmonic family used by MBAR and WHAM."""
         if not self.template:
             raise ValueError("cannot verify the harmonic bias without the window template")
+        # Compare the actual CV definitions after substitution. Braces are
+        # otherwise stripped by the input parser, including in COMBINE values.
+        def definitions(token):
+            text = self.template
+            for name in ("{AT}", "{KAPPA}", "{DIR}"):
+                text = text.replace(name, token)
+            return [a for a in parse_input(text) if a[0] in ("DISTANCE", "COMBINE")]
+
+        if definitions("1") != definitions("2"):
+            raise ValueError("the umbrella CV definition must be the same in every window")
         actions = parse_input(self.template)
         restraints = [keys for name, _, keys, _, _ in actions if name == "RESTRAINT"]
         if (len(restraints) != 1 or restraints[0].get("ARG") != self.cv

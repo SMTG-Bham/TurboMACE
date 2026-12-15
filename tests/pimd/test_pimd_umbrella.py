@@ -298,6 +298,8 @@ def test_exchanged_plumed_records_accepted_geometry(tmp_path):
     ("ENERGY=eV", "ENERGY=kj/mol"), ("LENGTH=A", "LENGTH=nm"),
     (" NOPBC", ""), ("ARG=d AT", "ARG=x AT"),
     ("AT={AT}", "AT=1"), ("KAPPA={KAPPA}", "KAPPA=4"),
+    ("d: DISTANCE ATOMS=1,2 NOPBC", "x: DISTANCE ATOMS=1,2 NOPBC\n"
+                                  "d: COMBINE ARG=x COEFFICIENTS={AT} PERIODIC=NO"),
     ("PRINT", "RESTRAINT ARG=d AT=0 KAPPA=1\nPRINT"),
 ])
 def test_custom_umbrella_requires_the_declared_bias(tmp_path, old, new):
