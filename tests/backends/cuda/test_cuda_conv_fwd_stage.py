@@ -8,67 +8,35 @@ the fp32 backward adds in a fixed order): the prefetch (TM_FWD_PF), the chunk si
 fully dead chunks) and the split forward kernels (TM_CONV_SPLIT=1). One graph is built with a cutoff past the
 model's, so skin slots past the cutoff are dropped by the ballot. Spline weights, materialised weights (attention
 block, exact radial MLP) and channel counts below a warp (lanes past C) are covered. Switches are read once per
-process, so each configuration runs in a fresh subprocess."""
-
-import os
-import tempfile
-from pathlib import Path
+process, so each configuration runs in a fresh subprocess, which runs both precisions (the stage kernels of each are
+compiled apart, with statics of their own) and every model (exported once here); children are cached for the module,
+so tests that ask for the same configuration share one (``support/cuda_conv_child.py``, #745)."""
 
 import numpy as np
 import pytest
 
-from support.process_helpers import python_env, run_python
+from support import cuda_conv_child
 from support.devices import requires_cuda
 
 pytestmark = [pytest.mark.cuda, requires_cuda]
 
-_CHILD = """
-import sys, dataclasses, numpy as np
-sys.path.insert(0, {tests!r})
-from ase.build import bulk
-from support.helpers import make_model
-from support.model_cases import VARIANTS
-from turbomace import load, next_graph_version
-from turbomace.export.mace_export import export_model
-from turbomace.neighbors import build_graph
-out = []
-rng = np.random.default_rng(0)
-base = bulk("C", "diamond", a=3.57, cubic=True) * (2, 2, 2)
-base.set_atomic_numbers(rng.choice([1, 6, 8], size=len(base)))
-base.rattle(0.15, seed=1)
-for name, radial in {variants!r}:
-    kw = dict(radial="exact") if radial else {{}}
-    tm = load(export_model(make_model(seed=3, **VARIANTS[name])), device="cuda", precision={precision!r}, **kw)
-    for skin in (0.0, 0.8):  # 0.8: edges past the cutoff (dead slots of a skin list)
-        g, cells, pbcs = build_graph([base], tm.r_max + skin, tm.species_of)
-        g = dataclasses.replace(g, version=next_graph_version())
-        r = tm.compute_graph(g, cells=cells, pbc=pbcs)
-        out.append(np.concatenate([np.ravel(r[k]) for k in sorted(r)]))
-np.save({out!r}, np.concatenate(out))
-"""
-
-VARIANTS = [("residual", ""), ("corr4", ""), ("att", ""), ("hidden_l2", ""), ("residual", "exact")]
+SWITCHES = ("TM_PROFILE", "TM_FWD_STAGE", "TM_FWD_PF", "TM_FWD_SB", "TM_CONV_LOC", "TM_CONV_SPLIT", "TM_CONV_SPLIT_PASSES",
+            "TM_FWD_J", "TM_FWD_JW", "TM_FWD_CPT", "TM_DETERMINISTIC", "TM_CONV_ATOMIC", "TM_DEBUG", "TM_CONV_ORDER")
+VARIANTS = (("residual", ""), ("corr4", ""), ("att", ""), ("hidden_l2", ""), ("residual", "exact"))
+CASES = ((0.0, 1), (0.8, 1))  # 0.8: edges past the cutoff (dead slots of a skin list)
 
 
-def _run(precision, env_overrides):
-    tests = str(Path(__file__).resolve().parents[2])
-    with tempfile.TemporaryDirectory() as d:
-        out = os.path.join(d, "r.npy")
-        env = python_env(env_overrides, remove=("TM_PROFILE", "TM_FWD_STAGE", "TM_FWD_PF", "TM_FWD_SB", "TM_CONV_LOC",
-                                                "TM_CONV_SPLIT", "TM_FWD_J", "TM_FWD_JW", "TM_FWD_CPT",
-                                                "TM_DETERMINISTIC", "TM_CONV_ATOMIC", "TM_DEBUG", "TM_CONV_ORDER"))
-        src = _CHILD.format(tests=tests, precision=precision, variants=VARIANTS, out=out)
-        result = run_python(src, env=env, options=("-W", "ignore"))
-        return np.load(out), result.stderr
+def _run(precision, env_overrides, again=False):
+    return cuda_conv_child.run(tuple(sorted(env_overrides.items())), VARIANTS, CASES, SWITCHES, again)[precision]
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_fwd_stage_matches_previous_generator(precision):
     old, _ = _run(precision, {"TM_FWD_STAGE": "0"})
-    _, err = _run(precision, {"TM_DEBUG": "1"})  # the default: staged in fp64 only
+    _, err = _run(precision, {})  # the default: staged in fp64 only
     assert ("conv: forward staged (SB 16" in err) == (precision == "fp64"), err[-4000:]
     # the staged kernels did run, in every layer ("previous generator" also names the fp64 K-form receiver's fallback)
-    _, err = _run(precision, {"TM_FWD_STAGE": "1", "TM_DEBUG": "1"})
+    _, err = _run(precision, {"TM_FWD_STAGE": "1"})
     assert "conv: forward staged (SB 16" in err and "conv: forward previous generator" not in err, err[-4000:]
     assert "using the generic kernel" not in err
     tol = 1e-12 if precision == "fp64" else 1e-4  # relative to max(1, |x|): the products' rounding order differs
@@ -87,7 +55,7 @@ def test_fwd_stage_schedule_switches_bit_identical(precision):
         got, _ = _run(precision, {**det, **env})
         assert np.array_equal(got, ref), (env, float(np.abs(got - ref).max()))
     # 32 edges: the second layers' coupling rows (4 warps) pass 48 KB, so their chunks are halved to 16
-    got, err = _run(precision, {**det, "TM_FWD_SB": "32", "TM_DEBUG": "1"})
+    got, err = _run(precision, {**det, "TM_FWD_SB": "32"})
     assert "conv: forward staged (SB 16" in err and "conv: forward staged (SB 32" in err, err[-4000:]
     assert np.array_equal(got, ref), float(np.abs(got - ref).max())
 
@@ -106,7 +74,7 @@ def test_conv_order_matches_list_order(precision):
         det = {"TM_DETERMINISTIC": "1", "TM_FWD_STAGE": stage}
         old, _ = _run(precision, {**det, "TM_CONV_ORDER": "0"})
         new, _ = _run(precision, det)
-        again, _ = _run(precision, det)
+        again, _ = _run(precision, det, again=True)
         assert np.array_equal(new, again), stage
         rel = np.abs(new - old) / np.maximum(1.0, np.abs(old))
         assert rel.max() <= tol, (stage, rel.max())
