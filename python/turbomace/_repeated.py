@@ -82,7 +82,22 @@ class _Plan:
                 model.engine._set_repeated_weights(0, 0)
 
 
-def _classify(pos, species, system, sender, receiver, shifts, n_species, precision):
+_FIRST_CALL = 4096
+_WAIT = object()
+
+
+def _lattice(pos, sender, receiver, shifts):
+    """Certify a regular grid without accepting arbitrary near-grid inputs."""
+    ticks, images = torch.empty_like(pos), torch.empty_like(shifts)
+    pitch = pos.new_empty(3)
+    failed = sender.new_empty(1)
+    _core._repeated_lattice(len(pos), len(sender), sender.data_ptr(), receiver.data_ptr(),
+                            pos.data_ptr(), shifts.data_ptr(), ticks.data_ptr(), images.data_ptr(),
+                            pitch.data_ptr(), failed.data_ptr(), torch.cuda.current_stream(pos.device).cuda_stream)
+    return None if failed.item() else (ticks, images, pitch)
+
+
+def _classify(pos, species, system, sender, receiver, shifts, n_species, precision, pitch=None):
     n, e, dev = len(pos), len(sender), pos.device
     cap = max(16384, 1 << (2 * n).bit_length())
     off = torch.empty(n + 1, dtype=torch.int32, device=dev)
@@ -132,6 +147,10 @@ def _classify(pos, species, system, sender, receiver, shifts, n_species, precisi
     vec = torch.empty((edges, 3), device=dev, dtype=torch.float64)
     pack = (off, upload(roots), upload(inv), upload(dest), direction, nbr, magnitudes, src, dst, vec)
     _core._repeated_axis_compact(len(roots), *(x.data_ptr() for x in pack), stream)
+    if pitch is not None:
+        # Only the classifier works in integer units. Restore Angstroms
+        # before passing the representative vectors to the engine.
+        vec.mul_(pitch)
     inputs = (upload(np.zeros((len(roots), 3))), upload(species.cpu().numpy()[roots]),
               upload(np.zeros(len(roots), dtype=np.int32)), src, dst, vec)
     uniform = bool((sizes == sizes[0]).all())
@@ -157,9 +176,19 @@ def _classify(pos, species, system, sender, receiver, shifts, n_species, precisi
 class Repeated:
     """One graph-local classification, reused only after exact content checks."""
 
-    def __init__(self, automatic=False):
+    def __init__(self, *, automatic, species):
         self.automatic = automatic
+        # A random alloy can have perfectly periodic coordinates. Check
+        # for a short motif before trying the first call. Prefer the host
+        # input to avoid a device sync. This is only a scheduling hint:
+        # the classifier always uses the current species for every atom.
+        self.early = automatic and len(species) >= _FIRST_CALL
+        if self.early:
+            sample = species[:96]
+            sample = sample.tolist() if hasattr(sample, "tolist") else list(sample)
+            self.early = any(sample[k:] == sample[:-k] for k in range(1, 33))
         self.ready = False
+        self.grid_tested = False
         self.previous = None
         self.seen = 0
         self.changed = None
@@ -202,12 +231,20 @@ class Repeated:
             if not self._stable(x, n):
                 self._disable(graph)
                 return None
-            # Wait for demonstrated reuse. A smaller full evaluation saves
-            # less per call, so demand a longer run before classifying.
+            # Only certified regular grids can bypass the reuse delay.
             if self.seen < (3 if n >= 16384 else 5 if n >= 4096 else 8):
-                return None
-            self.previous = None
-            self.ready = True
+                if self.seen != 1 or not self.early:
+                    return None
+                # Reject common rattled inputs before a host-to-device copy.
+                # This sample can only veto the early attempt. The CUDA
+                # check still verifies every coordinate and every shift.
+                sample = self.previous[:32]
+                if (sample < 0).any() or ((sample > 0) & (sample < 0.5)).any():
+                    self.grid_tested = True
+                    return None
+            else:
+                self.previous = None
+                self.ready = True
         with torch.cuda.device(model._cuda_index()), torch.no_grad():
             try:
                 out = self._evaluate(model, graph, n, e, forces, virial, node_energy)
@@ -215,6 +252,8 @@ class Repeated:
                 if not self.automatic:
                     raise
                 out = None
+            if out is _WAIT:
+                return None
             if self.automatic and out is None:
                 self._disable(graph)
             return out
@@ -250,9 +289,23 @@ class Repeated:
         # Reserve space for classification scratch and the saved inputs.
         if self.automatic and torch.cuda.mem_get_info(dev)[0] < 160 * e + 512 * n + (256 << 20):
             return None
-        plan = _classify(*arrays, len(model.atomic_numbers), model.precision)
+        # Always snapshot the original arrays, including all low bits.
+        pos, species, system, sender, receiver, shifts = arrays
+        pitch = None
+        if not self.automatic or not self.grid_tested:
+            self.grid_tested = True
+            grid = _lattice(pos, sender, receiver, shifts)
+            if grid is not None:
+                pos, shifts, pitch = grid
+            elif self.automatic and not self.ready:
+                # Keep the delayed exact classifier for defects and skew cells.
+                return _WAIT
+        plan = _classify(pos, species, system, sender, receiver, shifts,
+                         len(model.atomic_numbers), model.precision, pitch)
         if self.automatic and (plan is None or len(plan.inputs[0]) * 4 > n or len(plan.inputs[3]) * 4 > e):
             return None
+        self.ready = True
+        self.previous = None
         self.changed = torch.empty((), device=dev, dtype=torch.int32)
         self.snapshot = tuple(x.clone() for x in arrays)
         self.plan = plan

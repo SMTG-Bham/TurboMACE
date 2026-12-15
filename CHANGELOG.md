@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Recognise decimal crystal lattices on CUDA when they reproduce the input
+  geometry exactly. On SM100, try grouping regular crystals with a short
+  species motif from the first call at 4,096 atoms and above (#788).
+
 - Recreate the five A100 benchmark structures with `bench.compare_native --case`
   and control the warm-up duration and first engine with `--burn` and `--first` (#807).
 

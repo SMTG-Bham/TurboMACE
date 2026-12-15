@@ -297,8 +297,9 @@ it. For arrays with a repeating motif, count distinct absolute displacement
 values separately on each axis. A large total can still fit all three tables.
 
 Measure the first several calls together when benchmarking the automatic path.
-It waits for reuse before paying the cost of classification. For an isolated
-call or a changing trajectory, use `repeated=False` as the control. For moving
+On SM100, regular crystals from 4,096 atoms can pay for classification
+on the first call. Time a fresh device graph separately from reuse of its
+classification. For an isolated call or a changing trajectory, use `repeated=False` as the control. For moving
 cells compare `compute(atoms, skin=0.5)` with fresh evaluations including all
 uploads, neighbour rebuilds and returned forces and stress.
 

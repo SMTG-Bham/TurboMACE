@@ -1,4 +1,4 @@
-"""CUDA repeated environments on exactly representable periodic cells."""
+"""CUDA repeated environments on periodic cells with binary and decimal lattice constants."""
 
 import os
 
@@ -29,21 +29,31 @@ def model(request):
     return load(source, device="cuda", precision="fp64")
 
 
-def _graph(model, crystal="Si"):
+def _graph(model, crystal="Si", *, decimal=False, repeat=6, repeated=True):
     if crystal == "Si":
-        unit = bulk("Si", "diamond", a=5.4375, cubic=True)
+        unit = bulk("Si", "diamond", a=5.43 if decimal else 5.4375, cubic=True)
     else:
-        unit = Atoms("BaTiO3", cell=[3.90625] * 3, pbc=True, scaled_positions=[
+        unit = Atoms("BaTiO3", cell=[3.905 if decimal else 3.90625] * 3, pbc=True, scaled_positions=[
             (0, 0, 0), (.5, .5, .5), (.5, .5, 0), (.5, 0, .5), (0, .5, .5)])
-    g, _, _ = build_graph([unit * 6], model.r_max, model.species_of)
+    g, _, _ = build_graph([unit * repeat], model.r_max, model.species_of)
     if crystal == "BaTiO3":
         assert np.bincount(g.receiver).max() > 64
-    return model.device_graph(g, repeated=True)
+    if repeated is None:
+        return _auto_graph(model, g)
+    return model.device_graph(g, repeated=repeated)
+
+
+def _auto_graph(model, g):
+    # Exercise automatic admission, but restore the test environment before
+    # any CUDA kernel caches its process-wide reduction mode.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.delenv("TM_DETERMINISTIC", raising=False)
+        return model.device_graph(g)
 
 
 def _check(model, dg):
     got = model.compute_graph(dg, node_energy=True)
-    full = model.device_graph(dg)
+    full = model.device_graph(dg, repeated=False)
     full.version = -1  # rebuild independently, including after an in-place mutation
     want = model.compute_graph(full, node_energy=True)
     assert got.keys() == want.keys() == {"energy", "node_energy", "forces", "dE_dstrain"}
@@ -51,14 +61,16 @@ def _check(model, dg):
         assert np.isfinite(got[key]).all()
         scale = len(dg.positions) if key in ("energy", "dE_dstrain") else 1
         np.testing.assert_allclose(got[key], ref, rtol=1e-10, atol=2e-11 * scale, err_msg=key)
-    return dg._repeated.plan
+    return getattr(dg._repeated, "plan", None)
 
 
 @pytest.mark.parametrize("crystal", ["Si", "BaTiO3"])
-def test_repeated_reuses_plan(model, crystal):
-    dg = _graph(model, crystal)
+@pytest.mark.parametrize("decimal", [False, True])
+def test_repeated_reuses_plan(model, crystal, decimal):
+    dg = _graph(model, crystal, decimal=decimal, repeat=4 if decimal and crystal == "Si" else 6)
     plan = _check(model, dg)
     assert plan is not None
+    assert len(plan.inputs[0]) == (2 if crystal == "Si" else 5)
     assert _check(model, dg) is plan
 
 
@@ -118,7 +130,7 @@ def test_repeated_host_updates_and_output_selection(model):
     dg.positions[::8, 1] += 2 / 64
     plan = _check(model, dg)
     assert plan is not None
-    ref = model.compute_graph(model.device_graph(dg), node_energy=True)
+    ref = model.compute_graph(model.device_graph(dg, repeated=False), node_energy=True)
     for forces, virial in ((True, False), (False, True), (False, False)):
         got = model.compute_graph(dg, forces=forces, virial=virial, node_energy=True)
         assert dg._repeated.plan is plan
@@ -149,10 +161,11 @@ def test_repeated_individual_force(model):
 def test_auto_waits_then_invalidates(model, host, monkeypatch):
     # Exercise dispatch on non-SM100 CUDA test hardware as well.
     monkeypatch.setattr(type(model), "_sm100_repeated", lambda self: True)
-    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
     a = bulk("Si", "diamond", cubic=True, a=5.4375) * 8
+    # A repeated motif off the half/quarter lattice keeps delayed admission.
+    a.positions[::8, 1] += 1 / 64
     g, *_ = build_graph([a], model.r_max, model.species_of)
-    dg = model.device_graph(g)
+    dg = _auto_graph(model, g)
     if host:
         dg.positions = a.positions
     assert getattr(model.device_graph(g, repeated=False), "_repeated", None) is None
@@ -168,13 +181,36 @@ def test_auto_waits_then_invalidates(model, host, monkeypatch):
     for key in out:
         np.testing.assert_allclose(out[key], full[key], atol=1e-9, rtol=1e-10)
 
-    other = model.device_graph(g)
+    other = _auto_graph(model, g)
     model.compute_graph(other)
     other.positions[-2, 0] += .001
     model.compute_graph(other)
     assert other._repeated is None
     monkeypatch.setenv("TM_DETERMINISTIC", "1")
     assert getattr(model.device_graph(g), "_repeated", None) is None
+
+
+@pytest.mark.parametrize("crystal,repeat,rows", [("Si", 8, 2), ("BaTiO3", 16, 5)])
+def test_auto_decimal_first_call(model, monkeypatch, crystal, repeat, rows):
+    monkeypatch.setattr(type(model), "_sm100_repeated", lambda self: True)
+    dg = _graph(model, crystal, decimal=True, repeat=repeat, repeated=None)
+    if crystal == "Si":
+        dg.positions = dg.positions.cpu().numpy()
+    plan = _check(model, dg)
+    assert plan is not None
+    assert len(plan.inputs[0]) == rows
+    assert _check(model, dg) is plan
+
+    if crystal == "Si":
+        # One ULP must invalidate the cached graph and reject a fresh lattice trial.
+        dg.positions[1, 0] = np.nextafter(dg.positions[1, 0], np.inf)
+    else:
+        # Change image lengths without changing the version or breaking reverse pairs.
+        dg.shifts[:, 0] += dg.shifts[:, 0].sign() / 1024
+    assert _check(model, dg) is None
+    assert dg._repeated is None
+    fresh = _auto_graph(model, dg)
+    assert _check(model, fresh) is None
 
 
 def test_repeated_invalid_endpoint(model):
@@ -241,15 +277,21 @@ def test_dictionary_repeated(model, case):
 def test_auto_extended_range(model, repeat, monkeypatch):
     # The compact 512-atom case and the first size beyond the previous cap.
     monkeypatch.setattr(type(model), "_sm100_repeated", lambda self: True)
-    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
     a = bulk("Si", "diamond", cubic=True, a=5.4375) * repeat
     g, *_ = build_graph([a], model.r_max, model.species_of)
-    dg = model.device_graph(g)
+    dg = _auto_graph(model, g)
     dg.positions = a.positions
-    want = model.compute_graph(model.device_graph(g, repeated=False))
-    for _ in range(7 if len(a) == 512 else 2):
-        model.compute_graph(dg)
-        assert dg._repeated.plan is None
+    full = model.device_graph(g, repeated=False)
+    assert getattr(full, "_repeated", None) is None
+    want = model.compute_graph(full)
+    with monkeypatch.context() as patch:
+        patch.setenv("TM_DETERMINISTIC", "1")
+        assert getattr(model.device_graph(g), "_repeated", None) is None
+    # Small cells still wait for reuse. The large regular cell groups immediately.
+    if len(a) == 512:
+        for _ in range(7):
+            model.compute_graph(dg)
+            assert dg._repeated.plan is None
     first = model.compute_graph(dg)
     assert len(dg._repeated.plan.inputs[0]) == 2
     for name in want:
@@ -294,3 +336,31 @@ def test_repeated_component_limits_per_axis(model, cells):
     else:
         assert widths[0] <= 511 and widths[1] <= 511 < widths[2]
         assert plan is None
+
+
+def test_lattice_cutoff_guard():
+    import torch
+    from turbomace._repeated import _lattice
+
+    # A tick-space distance of exactly 6 Å is just inside the cutoff
+    # after subtracting the original translated positions in float64.
+    xyz = torch.tensor([[1.2] * 3, [13 * 1.2, 0., 0.], [18 * 1.2, 0., 0.]],
+                       dtype=torch.float64, device="cuda")
+    src = torch.tensor([1, 2], dtype=torch.int32, device="cuda")
+    dst = src.flip(0)
+    shifts = xyz.new_zeros((2, 3))
+    assert (xyz[2, 0] - xyz[1, 0]).item() < 6.
+    assert _lattice(xyz, src, dst, shifts) is None
+    xyz[2, 0] = 17 * 1.2
+    assert _lattice(xyz, src, dst, shifts) is not None
+
+
+def test_first_call_species_hint(model, monkeypatch):
+    monkeypatch.setattr(type(model), "_sm100_repeated", lambda self: True)
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 8
+    atoms.numbers[::2] = 6
+    np.random.default_rng(4).shuffle(atoms.numbers)
+    g, *_ = build_graph([atoms], model.r_max, model.species_of)
+    dg = _auto_graph(model, g)
+    assert _check(model, dg) is None
+    assert dg._repeated is not None and not dg._repeated.grid_tested

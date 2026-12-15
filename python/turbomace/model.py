@@ -1893,18 +1893,21 @@ class TurboMACE:
         :func:`~turbomace.neighbors.build_graph`) is replaced by :func:`~turbomace.next_graph_version`, so the
         engine keeps its graph metadata between calls instead of rebuilding it every call.
 
-        By default (``repeated=None``) SM100 tries exact grouping on an unchanged
-        graph after several calls. The trial requires 512–1,048,576 atoms, 16–128
-        edges per atom on average and at least a fourfold reduction of both rows
-        and edges. A failed trial or movement disables it for this device graph.
-        Deterministic mode skips automatic grouping. Use ``repeated=False`` to
-        keep the full graph, or ``repeated=True`` to try grouping immediately on one
-        crystal. The MP-0 and MPA-0 two-interaction paths support fp64, fp32 and mixed.
-        Eligible symmetric graphs have 512–1,048,576 atoms and at most 511 distinct
-        nonzero magnitudes per axis. Vectors are compared exactly in float64.
-        The copy caches the classification while the graph and geometry are unchanged.
-        All outputs are recomputed. Floating-point reductions can differ from full evaluation.
-        Ineligible calls use the full graph. Use False to avoid checks on moving systems.
+        By default (``repeated=None``) SM100 tries to group repeated environments.
+        From 4,096 atoms a regular lattice with a short species motif can group
+        on the first call. Other graphs wait for several unchanged calls.
+        Automatic grouping needs 512–1,048,576 atoms, 16–128 edges per atom
+        on average and at least fourfold compression of both rows and edges.
+        A failed classification or movement disables it for this graph.
+        Deterministic mode skips automatic grouping. Use ``repeated=False`` for
+        the full graph or ``repeated=True`` to try immediately on CUDA.
+        MP-0 and MPA-0 two-interaction programs support fp64, fp32 and mixed.
+        Eligible symmetric graphs have at most 511 nonzero magnitudes per axis.
+        A regular lattice must reproduce the supplied coordinates and image
+        shifts exactly. Its representative vectors can differ by roundoff
+        from direct subtraction. Other graphs use exact float64 edge vectors.
+        Only the classification is cached. All outputs are recomputed and
+        floating-point reductions can differ from full evaluation.
 
         Typical loop::
 
@@ -1940,7 +1943,7 @@ class TurboMACE:
         if (auto or repeated) and self.is_cuda:
             from ._repeated import Repeated
 
-            graph._repeated = Repeated(automatic=auto)
+            graph._repeated = Repeated(automatic=auto, species=g.species)
         return graph
 
     def _sm100_repeated(self):

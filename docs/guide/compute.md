@@ -238,14 +238,18 @@ For tensor inputs, prepared graphs, image shifts or output buffers, see the [mod
 
 ### Repeated crystals
 
-On SM100, `model.device_graph(graph)` starts with the full graph. With
-512–1,048,576 atoms and 16–128 directed edges per atom on average, it tries
-grouping on the eighth unchanged call below 4,096 atoms, the fifth call from
-4,096 through 16,383 atoms, and the third call from 16,384 atoms. It keeps the plan only if both rows and edges shrink by a
-factor of at least four. These thresholds estimate when setup may pay off.
-They cannot predict how many more calls will use the same geometry.
+On SM100, `model.device_graph(graph)` can group a regular crystal on the
+first call from 4,096 atoms. The first 96 species must show a repeating
+motif of at most 32 atoms. This inexpensive check decides when to try.
+Every atom and neighbour still participates in classification. Reordering
+the atoms can delay the attempt.
 
-A failed trial or detected movement stops automatic grouping for that graph.
+Other eligible graphs try on the eighth unchanged call below 4,096 atoms,
+the fifth through 16,383 atoms and the third above that. Automatic grouping
+requires 512–1,048,576 atoms, 16–128 directed edges per atom on average
+and at least fourfold compression of both rows and edges. A failed lattice
+check leaves the delayed exact-vector path available. A failed classification
+or any subsequent movement stops automatic grouping for that graph.
 Prepare a new device graph to try again. Deterministic mode and other GPUs
 keep the full graph by default. Use `repeated=False` to skip the trial or
 `repeated=True` to try immediately and retry after changes.
@@ -255,8 +259,8 @@ dg = model.device_graph(graph, repeated=True)
 out = model.compute_graph(dg, forces=True, virial=True, node_energy=True)
 ```
 
-The classifier groups rows by species and exact directed neighbour
-vectors. Six rounds of comparing complete rows preserve the force neighbourhood
+The classifier groups rows by species and directed neighbour vectors.
+Six rounds of comparing complete rows preserve the force neighbourhood
 of the two-interaction network. Every call recomputes the model outputs and
 returns all site energies and forces in the original order. Reusing a graph
 saves grouping work when the positions, shifts, topology, species, systems and
@@ -270,10 +274,11 @@ The option targets two-interaction MP-0 and MPA-0 programs with a 6 Å cutoff in
 fp64, fp32 or mixed precision. It requires 512–1,048,576 atoms, one system, fewer
 than 2²⁹ edges and a reverse edge for each forward edge. The classifier can
 represent up to 511 distinct nonzero displacement magnitudes on each Cartesian
-axis independently. It compares the double-precision vectors used by the engine
-exactly. A periodic structure built from a decimal lattice constant can have
-slightly different displacements in different cells and fail to compress.
-Coordinates are never rounded to fit. Rows can have more than 64 neighbours.
+axis independently. Decimal lattice constants such as 5.43 Å can work
+when the coordinates are constructed from exact repeats of a unit cell.
+The lattice check recognises positions built from whole, half or quarter
+cell steps. Other inputs use direct float64 vector equality. The engine
+never modifies the supplied positions. See the [numerical limits](../accuracy.md#repeated-environments).
 
 The full graph runs when grouping is unsuitable, including duplicate vectors
 in a row, insufficient repetition, external weights, explicit tiling, domain

@@ -11,6 +11,76 @@ namespace {
 constexpr unsigned kMask = 0xffffffffu;
 constexpr int kSmall = 128;
 
+// Test a construction, not proximity to a lattice. Per axis, the entire
+// array must be reproducible by one recipe: k*h, or a cell translation
+// plus a basis offset in halves or quarters. ASE repeats use the latter.
+// A single mismatched coordinate rules out that recipe for the whole axis.
+__global__ void lattice_axes(int n, const double* pos, double* ticks, double* pitch, int* failed) {
+  const int d = blockIdx.x, t = threadIdx.x;
+  __shared__ double minima[256];
+  double h = 7.;
+  for (int i = t; i < n; i += 256) {
+    const double x = pos[3*i+d];
+    if (x > 0. && x < h) h = x;
+  }
+  minima[t] = h;
+  __syncthreads();
+  for (int stride = 128; stride; stride >>= 1) {
+    if (t < stride) minima[t] = fmin(minima[t], minima[t+stride]);
+    __syncthreads();
+  }
+  h = minima[0];
+  int recipes = 7;
+  if (h >= 0.5 && h <= 6.) {
+    for (int i = t; i < n; i += 256) {
+      const double x = pos[3*i+d];
+      if (!(x >= 0. && x <= 256.)) { recipes = 0; break; }
+      const int k = int(x/h + 0.5);
+      ticks[3*i+d] = k;
+      if (x != __dmul_rn(k, h)) recipes &= ~1;
+      if (x != __dadd_rn(__dmul_rn(k & ~1, h), __dmul_rn(k & 1, h))) recipes &= ~2;
+      if (x != __dadd_rn(__dmul_rn(k & ~3, h), __dmul_rn(k & 3, h))) recipes &= ~4;
+      if (!recipes) break;
+    }
+  } else {
+    recipes = 0;
+  }
+  const bool direct = __syncthreads_and(recipes & 1);
+  const bool halves = __syncthreads_and(recipes & 2);
+  const bool quarters = __syncthreads_and(recipes & 4);
+  if (!t) {
+    const bool ok = direct || halves || quarters;
+    pitch[d] = ok ? h : 0.;
+    if (!ok) atomicOr(failed, 1);
+  }
+}
+
+// Even a verified lattice can straddle a radial cutoff after cancellation
+// of large coordinates. Bound the component error and reject a changed
+// vector near the cutoff or at short range before using the compact graph.
+__global__ void lattice_images(int n, int e, const int* src, const int* dst, const double* pos,
+                               const double* shift, const double* ticks, const double* pitch,
+                               double* images, int* failed) {
+  const int q = blockIdx.x * blockDim.x + threadIdx.x;
+  if (q >= e || !pitch[0] || !pitch[1] || !pitch[2]) return;
+  const int i = dst[q], j = src[q];
+  if (unsigned(i) >= unsigned(n) || unsigned(j) >= unsigned(n)) { atomicOr(failed, 1); return; }
+  double r2 = 0.;
+  bool changed = false;
+  for (int d = 0; d < 3; ++d) {
+    const double s = shift[3LL*q+d], h = pitch[d];
+    if (!(fabs(s) <= 256.)) { atomicOr(failed, 1); return; }
+    const double k = nearbyint(s/h);
+    const double v = pos[3*i+d] - pos[3*j+d] + s;
+    const double grid = (ticks[3*i+d] - ticks[3*j+d] + k)*h;
+    if (k*h != s || fabs(v-grid) > 0x1p-44) { atomicOr(failed, 1); return; }
+    changed |= v != grid;
+    r2 += grid*grid;
+    images[3LL*q+d] = k;
+  }
+  if (changed && (r2 < 1. || fabs(r2-36.) < 1.e-10)) atomicOr(failed, 1);
+}
+
 __device__ unsigned mix(unsigned v) {
   v ^= v >> 16;
   v *= 0x7feb352du;
@@ -337,6 +407,25 @@ __global__ void lift(int n, const int* group, const int* owner, const double* ma
 }
 
 }  // namespace
+
+void cuda_repeated_lattice(int n, int e, uintptr_t src, uintptr_t dst, uintptr_t pos, uintptr_t shift,
+                           uintptr_t ticks, uintptr_t images, uintptr_t pitch, uintptr_t failed, uintptr_t stream) {
+  using cuda_detail::check_buffer_cuda;
+  if (n <= 0 || n > (1<<20) || e <= 0 || e >= (1<<29) || !src || !dst || !pos || !shift ||
+      !ticks || !images || !pitch || !failed)
+    throw std::invalid_argument("repeated lattice: invalid sizes or null device array");
+  auto s = reinterpret_cast<cudaStream_t>(stream);
+  auto xyz = reinterpret_cast<const double*>(pos);
+  auto units = reinterpret_cast<double*>(ticks);
+  auto step = reinterpret_cast<double*>(pitch);
+  auto flag = reinterpret_cast<int*>(failed);
+  check_buffer_cuda(cudaMemsetAsync(flag, 0, sizeof(int), s), "repeated lattice reset");
+  lattice_axes<<<3, 256, 0, s>>>(n, xyz, units, step, flag);
+  lattice_images<<<(e+255)/256, 256, 0, s>>>(n, e, reinterpret_cast<const int*>(src),
+      reinterpret_cast<const int*>(dst), xyz, reinterpret_cast<const double*>(shift), units, step,
+      reinterpret_cast<double*>(images), flag);
+  check_buffer_cuda(cudaGetLastError(), "repeated lattice check");
+}
 
 void cuda_repeated_lift(int n, int groups, uintptr_t group, uintptr_t owner, uintptr_t mass,
                         uintptr_t starts, uintptr_t order, uintptr_t scratch, uintptr_t f, uintptr_t energy,
