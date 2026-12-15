@@ -108,6 +108,9 @@ traversal at 1,536–4,096 atoms with automatic convolution settings.
 On B200, set `TM_GRID_STEPS=2` before preparing an fp64 MPA-0 medium
 model to try a smaller spline table for a single element pair. Check the
 warm timing on your material. Diamond carbon took slightly longer.
+For the same single-element model in fp32, mixed or fp64, set
+`TM_GRID_STEPS=3` to try 1,792 intervals with more rows where the
+radial functions vary quickly. This accepts the original export.
 A larger set of elements can require different grids. For comparisons over
 several materials, specify the same `elements` when loading each model.
 

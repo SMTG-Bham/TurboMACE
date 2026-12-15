@@ -244,6 +244,9 @@ set `TM_REPEATED_MPA0` to the original MPA-0 medium export and run
 `tests/backends/cuda/test_cuda_single_pair_grid.py`. Compare the default
 fp64 grid with `TM_GRID_STEPS=2` on single-element cells. Include
 both load orders and measure model preparation separately.
+For [the fixed grid](baselines/b200-fixed-grid-2026-12-15.md), compare
+the default with `TM_GRID_STEPS=3` in all three precisions. Verify
+the interval count with `TM_DEBUG=1` in a separate untimed run.
 
 For [MPA-0 radial grids](baselines/b200-spline-shells-2026-12-15.md),
 run `turbomace bench spline-shells mp0_medium.tmace mpa0.tmace` to measure

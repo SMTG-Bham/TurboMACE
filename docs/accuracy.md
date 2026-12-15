@@ -33,6 +33,14 @@ the sampled value and radial derivative checks at the requested tolerance.
 The stored coefficients are checked as usual. Interpolation on a different
 grid can change energy, force and stress results even in deterministic mode.
 
+For the same B200 table in fp32, mixed or fp64, `TM_GRID_STEPS=3` tries
+a fixed total of 1,792 intervals at the default tolerance of 1e-7 over
+0.4 to 6 Å. The local spacing varies between segments. Both the interpolation
+estimate and the sampled error of the stored coefficients must pass. If
+either exceeds the tolerance, or the proposed table does not fit, the
+builder runs the ordinary search with its existing memory and warning rules.
+This is a sampled check. Changing the grid can change the outputs.
+
 ## Shorter ASE neighbour lists
 
 The CUDA calculator's optional 0.1 Å inner skin limits each Cartesian

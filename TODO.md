@@ -18,6 +18,9 @@
 
 ## Single-pair spline grids
 
+- Recheck [fixed grids](bench/baselines/b200-fixed-grid-2026-12-15.md) on
+  isolated devices, particularly small mixed calls, before considering a default (#807).
+
 - Check the [B200 fp64 search](bench/baselines/b200-grid-2026-12-15.md)
   on A100 before extending it to SM80. For fp32 and mixed, include the
   stored-coefficient error and small-graph timing in any extension (#807).

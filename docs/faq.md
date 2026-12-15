@@ -135,7 +135,9 @@ before the first call. CUDA still uses only active elements for the first-layer 
 
 If you set `TM_GRID_STEPS=2`, the B200 device builder can use a smaller
 grid than the host builder for single-element fp64 MPA-0 medium. Unset
-it on both runs for a direct comparison. Rounding differences can remain.
+it on both runs for a direct comparison. The same applies to the optional
+fixed interval budget (`TM_GRID_STEPS=3`) in all three B200 precisions.
+Rounding differences can remain.
 
 The B200 density kernel uses the set of elements prepared by the model.
 Once that set grows, a one-element input can still take the general path.

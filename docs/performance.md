@@ -125,6 +125,12 @@ reduced the silicon table from 2,248 to 1,541 intervals. Compare with
 `TM_GRID_STEPS=2` and the default in fresh processes. The smaller grid
 improved the first call. Warm diamond carbon calls were slightly slower.
 
+The [fixed grid measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-fixed-grid-2026-12-15.md)
+use `TM_GRID_STEPS=3` with the original MPA-0 medium export. This reduces
+the silicon table to 1,792 intervals in all three precisions. Compare on
+moving coordinates with the same graph and outputs. Small graphs can be
+slower even when the table takes less memory.
+
 The [B200 comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-native-2026-12-15.md) times native calls on moving coordinates. It separates the cost of switching from MP-0 to MPA-0 from the time each engine takes on the same model.
 
 On B200, the [same fp32 study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-small-fp32-2026-12-15.md)

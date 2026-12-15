@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add an optional fixed interval budget for single-pair MPA-0 medium spline
+  tables on B200 in fp32, mixed and fp64 (`TM_GRID_STEPS=3`, #807).
+
 - Avoid a second compilation on the first mixed calculation for eligible B200
   models such as MP-0 and MPA-0 medium (#807).
 

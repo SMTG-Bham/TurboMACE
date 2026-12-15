@@ -81,6 +81,25 @@ def test_mpa_single_pair_grid(monkeypatch, capfd):
     run("2", precision="fp32")
     run("2", precision="mixed")
 
+    # A fixed interval budget still has to meet the ordinary tolerance
+    # and respect the logical memory limit, including without row padding.
+    fixed_marker = "fixed single-pair grid on SM100"
+    for precision in ("fp64", "fp32", "mixed"):
+        result, log = run("3", precision=precision)
+        assert fixed_marker in log
+        assert count(log) == 1792 < count(old_log)
+        assert abs(result["energy"][0] - oracle["energy"][0]) / len(atoms) < 1e-6
+        assert np.max(abs(result["forces"] - oracle["forces"])) < (2e-5 if precision == "mixed" else 1e-5)
+        assert np.max(abs(result["dE_dstrain"] - oracle["dE_dstrain"])) / atoms.get_volume() < 1e-6
+    limit = 1792 * 1794 * 4 * 8
+    assert count(run("3", budget=limit)[1]) == 1792
+    with pytest.warns(TurboMACEWarning, match="spline memory budget.*exact radial MLP"):
+        exact, log = run("3", budget=limit - 1)
+    assert fixed_marker not in log
+    for key in ("energy", "forces", "dE_dstrain"):
+        np.testing.assert_array_equal(exact[key], fallback[0][key])
+    assert fixed_marker not in run("3", elements=[8, 14])[1]
+
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32", "mixed"])
 def test_mpa_multi_pair_preparation(precision, monkeypatch, capfd):
