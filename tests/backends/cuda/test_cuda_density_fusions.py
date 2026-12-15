@@ -209,7 +209,7 @@ def test_cuda_mixed_density_zbl_selection(tmp_path):
                 assert np.abs(auto[key] - full[key]).max() <= 2e-5 * scale, key
 
 
-@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
 def test_cuda_mpa_table_pitch(tmp_path, precision):
     """With room for only the logical columns, omit alignment without changing a single output bit."""
     import os
@@ -219,10 +219,13 @@ def test_cuda_mpa_table_pitch(tmp_path, precision):
     skip_unless_cuda()
     if torch.cuda.get_device_capability() != (10, 0) or not os.getenv("TM_REPEATED_MPA0"):
         pytest.skip("requires SM100 and TM_REPEATED_MPA0 pointing to the exported MPA-0 model")
-    env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_SPLINE_PLANES": "1", "TM_TABLE_DEVICE": "1"})
+    env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_SPLINE_PLANES": "1", "TM_TABLE_DEVICE": "1",
+                      "TM_DETERMINISTIC": "1"}, remove=("TM_MX_H16",))
     padded = run_python(_MPA_DENSITY, tmp_path / "padded.npz", precision, cwd=ROOT, env=env)
     marker = "padded MPA-0 row to 1800 columns"
     assert marker in padded.stderr
+    if precision == "mixed":
+        assert "compact fp16 spline rows" in padded.stderr
     match = re.search(r"1 pair tables x (\d+) intervals x 1794 cols", padded.stderr)
     assert match
     budget = int(match[1]) * 1794 * 4 * (8 if precision == "fp64" else 4)

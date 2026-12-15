@@ -50,7 +50,7 @@ B200 can stage mixed forward layers in shared memory. Above four and through
 six atoms per SM, eligible calls instead split each slab over four warps.
 Use `TM_FWD_J=1` in a fresh process to compare with one warp.
 For a comparison with one channel, start a new process with `TM_FWD_CPT=1`.
-This override leaves the receiver and first-layer basis schedules in place.
+This override leaves the receiver and first-layer basis schedules in place. It also disables paired channel arithmetic in the B200 fp32 forward pass.
 
 ## Why does a periodic cell still run the full graph?
 

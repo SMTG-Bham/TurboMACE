@@ -94,7 +94,8 @@ The CUDA replay test compares deterministic results with one channel per thread
 and ungrouped basis edges, and checks floating-point atomics separately.
 
 The automatic mixed schedule on SM100 keeps the midpoint polynomial and compact
-coefficients. The fp64 linear schedule may switch from cuBLAS to a grouped kernel
+coefficients. For padded MPA-0 tables the compact scale is computed only from
+the logical columns. The fp64 linear schedule may switch from cuBLAS to a grouped kernel
 for 16,385–32,768 atoms. Its reduction order can change the last bits. To compare
 with the earlier size limit, set `TM_LIN_BIG_N=16384` before loading the model.
 The four-stage kernel for eligible 128 by 128 products preserves the reduction order.

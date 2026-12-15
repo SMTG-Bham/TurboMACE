@@ -493,12 +493,12 @@ __device__ __forceinline__ unsigned mx_f2h(float f) {  // fp16 bits, round to ne
   if (rem > 0x1000u || (rem == 0x1000u && (r & 1u))) ++r;
   return sign | r;
 }
-__global__ void k_mx16(int64_t rows, int64_t n_out, int64_t stride, const float4* __restrict__ src,
-                       float* __restrict__ dst) {
+__global__ void k_mx16(int64_t rows, int64_t n_out, int64_t pitch, int64_t stride,
+                       const float4* __restrict__ src, float* __restrict__ dst) {
   const int64_t q = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = int(threadIdx.x & 31);
   if (q >= rows) return;
-  const float4* sr = src + q * n_out;
+  const float4* sr = src + q * pitch;
   float* row = dst + q * stride;
   float m = 0.f;
   for (int64_t c = lane; c < n_out; c += 32) {
@@ -983,14 +983,17 @@ struct CConv : COp {
   void mx16_build(CudaEngineImpl& E) {
     auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider);
     if (!R || R->sp.mxt) return;  // (built by a conv reading the same table)
-    if (R->exact || R->lazy || !R->table.p || R->sp.cstride != 4 || R->sp.n_out != mx16_nout || R->sp.n_out <= 0 ||
-        R->table.n % size_t(4 * R->sp.n_out) != 0)
+    if (R->exact || R->lazy || !R->table.p || R->sp.cstride != 4 || !R->sp.table ||
+        R->host.n_out != mx16_nout || mx16_nout <= 0 || R->sp.n_out < mx16_nout)
       throw std::logic_error("mixed precision: no fp32 spline table for the fp16 rows the conv kernels expect");
     if constexpr (sizeof(fp) == sizeof(float)) {
-      const int64_t n_out = R->sp.n_out, rows = int64_t(R->table.n / size_t(4 * n_out)), st = mx16_stride(n_out);
+      // The fp32 receiver table may have a small alignment prefix and padding after each row.
+      // Scan only the logical columns for the mixed scale and keep the compact row layout unchanged.
+      const int64_t pitch = R->sp.n_out, rows = int64_t(R->table.n / size_t(4 * pitch));
+      const int64_t st = mx16_stride(mx16_nout);
       mxt_buf.ensure_exact(size_t(rows * st));
       k_mx16<<<unsigned((rows * 32 + 255) / 256), 256, 0, E.stream>>>(
-          rows, n_out, st, reinterpret_cast<const float4*>(R->table.p), mxt_buf.p);
+          rows, mx16_nout, pitch, st, reinterpret_cast<const float4*>(R->sp.table), mxt_buf.p);
       CK(cudaGetLastError());
       R->sp.mxt = mxt_buf.p;
       if (env_flag("TM_DEBUG"))
@@ -3039,8 +3042,8 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
 )SRC";
     }
     }
-    // Shared by the SM100 receiver and mixed forward kernels. Each lane keeps its own accumulation order.
-    if (prelude && !wm && (pair_mixed() || (ga_on(wm) && !ga_fixed(wm) && recv_pair_shape(NY))))
+    // Shared by the SM100 receiver and two-channel forward kernels. Each lane keeps its own accumulation order.
+    if (prelude && !wm && (pair_channels() || (ga_on(wm) && !ga_fixed(wm) && recv_pair_shape(NY))))
       o << R"SRC(
 __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, float c, float d) {
   asm("{ .reg .b64 p, q, r;\n"
@@ -3248,7 +3251,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   // acc[out] += w * sum_q cg y_m2 x_in through the warp-uniform c(m1,M) = sum_m2 cg y_m2: one FMA per CG entry,
   // then one per (m1, M) pair. Forward: x = h (in m1), out M. Sender pass (send): x = g (in M), out m1.
   template <class Ins>
-  static void gen_contract(std::ostringstream& o, const Ins& I, bool send, int base, int cpt = 0, bool pair_fma = false) {
+  static void gen_contract(std::ostringstream& o, const Ins& I, bool send, int base, int cpt = 0, bool pair_fma = false,
+                           bool pair_inner = false) {
     std::map<std::pair<int, int>, std::vector<size_t>> by_pair;
     for (size_t q = 0; q < I.cg.size(); ++q) by_pair[{I.m1[q], I.M[q]}].push_back(q);
     std::map<int, std::vector<std::pair<int, int>>> by_out;
@@ -3263,7 +3267,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         const auto& qs = by_pair[pr];
         o << "        { fp c = (fp)" << I.cg[qs[0]] << " * y" << I.sh_off + I.m2[qs[0]] << ";";
         for (size_t i = 1; i < qs.size(); ++i) o << " c += (fp)" << I.cg[qs[i]] << " * y" << I.sh_off + I.m2[qs[i]] << ";";
-        for (int cc = 0; cc < nc; ++cc)
+        if (pair_inner)
+          o << " mx_acc(z_0, z_1, c, c, h" << pr.first << "_0, h" << pr.first << "_1);";
+        else for (int cc = 0; cc < nc; ++cc)
           o << " z" << sfx(cc) << " += c * " << (send ? "g" : "h") << (send ? pr.second : pr.first) << sfx(cc) << ";";
         o << " }\n";
       }
@@ -3671,13 +3677,14 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     o << "}\n";
     return o.str();
   }
-  bool pair_mixed() const {
+  bool pair_channels() const {
 #if defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ >= 13
-    return h16_jit && pair_eligible();
+    return sizeof(fp) == 4 && pair_eligible();
 #else
     return false;
 #endif
   }
+  bool pair_mixed() const { return h16_jit && pair_channels(); }
   bool pair_eligible() const {
     static const bool automatic = !std::getenv("TM_FWD_CPT") && !std::getenv("TM_CONV_FWD_BOUNDS");
     static const bool auto_mixed = !std::getenv("TM_FWD_STAGE") && !std::getenv("TM_FWD_PF") &&
@@ -3863,7 +3870,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         o << "      const fp w_" << cc << " = pw" << ii << "_" << cc << ";\n";
         for (int m : m1s) o << "      const fp h" << m << "_" << cc << " = hv" << I.in_block << "_" << m << "_" << cc << ";\n";
       }
-      gen_contract(o, I, false, cbase, cpt, paired && hm);
+      // Pair the two independent channel sums on the SM100 fp32 path. Both lanes keep
+      // their original contraction order. Mixed precision only pairs the final update.
+      const bool inner = paired && !hm && !four && pair_channels();
+      gen_contract(o, I, false, cbase, cpt, inner || (paired && hm), inner);
       o << "    }\n";
     }
     o << "  }\n";

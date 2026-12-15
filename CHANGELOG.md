@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On B200, pair independent fp32 channel contractions in eligible forward convolutions and align the mixed MPA-0 receiver table within the existing spline budget (#807).
+
 - On NVIDIA A100, use large matrix kernels from 256 atoms for eligible mixed
   layers and split the backward convolution over two blocks per receiver for
   eligible fp32 and mixed graphs. Deterministic mode keeps its previous

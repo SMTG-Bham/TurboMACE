@@ -998,7 +998,7 @@ struct CRadial : COp {
         // MPA-0 convolution starts at column 513. Align its first 16-byte vector
         // to 128 bytes in every row (and in both fp64 planes). Only the stored
         // stride changes. The builder still fits and tests 1794 logical columns.
-        if (!E.mixed && R.host.n_out == 1794 && (planes || sizeof(fp) == 4) &&
+        if (R.host.n_out == 1794 && (planes || sizeof(fp) == 4) &&
             nvrtc_architecture(E.device) == "--gpu-architecture=sm_100") {
           pitch = 1800;
           prefix = int(112 / sizeof(fp));

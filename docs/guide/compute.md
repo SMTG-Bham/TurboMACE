@@ -66,7 +66,7 @@ The fp32 and mixed backward convolutions also consider the average neighbour cou
 You can update positions on every call. See [A100 timing](../performance.md#single-call-timing-on-a100).
 
 On B200 the CUDA engine chooses the channel width for eligible fp32 and mixed layers on each graph. Ordinary fp32 linears with 128 channels in each block can use the small matrix kernel through 1,024 atoms. This selection requires automatic tuning and floating atomic reductions.
-For mixed precision, the staged path keeps the compact spline representation.
+For mixed precision, the staged path keeps the compact spline representation. The MPA-0 receiver can use an aligned fp32 table when the spline memory budget allows.
 With 128 channels, three to four atoms per SM and 32 to 64 edges per atom on average, the B200 fp32 forward pass can pair channels when ordered spline records and the atomic backward path are available. Explicit split settings retain the general path.
 Above four and through six atoms per SM, eligible fp32 and mixed forward convolutions divide the neighbours among four warps. This can change the rounding of the sum. For comparisons using a single warp, set `TM_FWD_J=1` before loading the model.
 For fp64 on B200, eligible 128-channel convolutions stage 24 edges per warp when the spline rows use the expected two-plane layout and the block fits in 64 KiB of shared memory. Other layouts retain the general lookup.
