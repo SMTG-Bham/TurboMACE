@@ -119,7 +119,7 @@ def run(pool, structures, beads, options):
             kw["bias"] = bias.subset(idx)
         elif type(bias) is PlumedBias:
             kw["bias"] = PlumedBias([bias.inputs[i] for i in idx], logs=[bias.logs[i] for i in idx],
-                                    kernel=bias.kernel_path)
+                                    kernel=bias.kernel_path, policy=bias.policy, continuation=bias.continuation)
         if constraint is not None:
             kw["constrain_centroid"] = (deepcopy(cv), targets[idx])
         callback = options.get("callback")

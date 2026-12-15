@@ -1,0 +1,195 @@
+"""Passthrough PLUMED inputs (#850): unchanged files outside the managed subset, given to PLUMED as they are.
+
+The reference is analytic: a torsion restraint (in an INCLUDEd file) plus an upper wall on a distance, neither of
+which the managed subset accepts. PLUMED's bias must equal it at every logged centroid, its forces must be minus
+its centroid gradient, and the walkers' COLVAR files must hold the same values.
+"""
+
+import numpy as np
+import pytest
+import torch
+from ase import Atoms
+
+from support.pimd_helpers import HarmonicTrap, state_from
+from turbomace.pimd import PlumedBias, pimd, read_colvar
+from turbomace.pimd.plumed import plumed_kernel
+
+torch.set_default_dtype(torch.float64)
+
+
+def _has_plumed():
+    try:
+        import plumed  # noqa: F401
+    except ImportError:
+        return False
+    from pathlib import Path
+
+    k = plumed_kernel()
+    return bool(k) and Path(k).exists()
+
+
+pytestmark = pytest.mark.skipif(not _has_plumed(), reason="needs PLUMED's binding and kernel (PLUMED_KERNEL)")
+
+T_AT, T_K, W_AT, W_K = 1.0, 0.05, 2.6, 0.8  # torsion restraint (rad, eV/rad^2) and upper wall (A, eV/A^2)
+
+
+def chain(shift=0.0):
+    return Atoms("H4", positions=[[0, 0, 0], [1.0, 0, 0], [1.4, 0.9 + shift, 0.0], [2.3, 1.0, 0.8 - shift]])
+
+
+def write_input(d, extra=""):
+    """A main file that INCLUDEs the torsion restraint and adds an upper wall, written to ``d``."""
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "torsion.dat").write_text(f"t: TORSION ATOMS=1,2,3,4\nr: RESTRAINT ARG=t AT={T_AT} KAPPA={T_K}\n")
+    p = d / "plumed.dat"
+    p.write_text(f"""UNITS LENGTH=A ENERGY=eV TIME=fs
+INCLUDE FILE={d}/torsion.dat
+d: DISTANCE ATOMS=1,4 NOPBC
+uw: UPPER_WALLS ARG=d AT={W_AT} KAPPA={W_K} EXP=2 EPS=1 OFFSET=0
+PRINT ARG=t,d,r.bias,uw.bias STRIDE=1 FILE={d}/COLVAR FMT=%.17g
+{extra}""")
+    return p
+
+
+def dihedral(x):
+    b0, b1, b2 = x[0] - x[1], x[2] - x[1], x[3] - x[2]
+    n1, n2 = np.cross(-b0, b1), np.cross(b1, b2)
+    m = np.cross(n1, b1 / np.linalg.norm(b1))
+    return -np.arctan2(np.dot(m, n2), np.dot(n1, n2))  # the sign of PLUMED's TORSION
+
+
+def analytic(x):
+    dt = (dihedral(x) - T_AT + np.pi) % (2 * np.pi) - np.pi
+    d = np.linalg.norm(x[3] - x[0])
+    return 0.5 * T_K * dt ** 2 + (W_K * (d - W_AT) ** 2 if d > W_AT else 0.0)
+
+
+def test_managed_policy_still_refuses_the_input(tmp_path):
+    with pytest.raises(ValueError, match="INCLUDE"):
+        pimd([chain()], HarmonicTrap(0.2), beads=2, steps=1, bias=PlumedBias(write_input(tmp_path)))
+    with pytest.raises(ValueError, match="policy"):
+        PlumedBias(write_input(tmp_path), policy="raw")
+    with pytest.raises(ValueError, match="continuation is for passthrough"):
+        PlumedBias(write_input(tmp_path), continuation=True)
+
+
+def test_passthrough_runs_an_include_a_torsion_and_a_wall(tmp_path):
+    """Two walkers, 12 steps: the logged bias is the analytic one at the logged centroids, and each COLVAR row
+    holds the same values."""
+    inputs = [write_input(tmp_path / f"w{w}") for w in range(2)]
+    frames = []
+    res = pimd([chain(), chain(0.4)], HarmonicTrap(0.2), beads=4, steps=12, temperature=300.0, timestep=0.5, seed=5,
+               log_interval=1, init="free", callback=frames.append,
+               bias=PlumedBias(inputs, policy="passthrough"))
+    assert res[0].config["bias"]["policy"] == "passthrough" and res[0].config["bias"]["metad"] is None
+    walls = 0
+    for f in frames:
+        for i, c in zip(f.indices, f.centroids):
+            row = np.flatnonzero(res[i].log["step"] == f.step)[0]
+            assert res[i].log["bias"][row] == pytest.approx(analytic(c), rel=1e-10, abs=1e-14)
+            walls += np.linalg.norm(c[3] - c[0]) > W_AT
+    assert walls > 0  # the wall acted on some frames
+    for w in range(2):
+        col = read_colvar(tmp_path / f"w{w}" / "COLVAR")
+        np.testing.assert_allclose(col["r.bias"] + col["uw.bias"], res[w].log["bias"], rtol=1e-12, atol=1e-15)
+
+
+def test_passthrough_forces_are_minus_the_centroid_gradient(tmp_path):
+    state = state_from([chain(0.6), chain(0.1)], P=3)
+    state.q += 0.05 * torch.randn(state.q.shape, generator=torch.Generator().manual_seed(1))
+    bias = PlumedBias([write_input(tmp_path / f"w{w}") for w in range(2)], policy="passthrough")
+    bias.setup(state, 0.5)
+    try:
+        E, F, _ = bias.evaluate(0, state)
+        bias.pending = None
+        cent = state.centroid().numpy()
+        for w in range(2):
+            assert float(E[w]) == pytest.approx(analytic(cent[4 * w:4 * w + 4]), rel=1e-12)
+        h = 1e-6
+        for a in range(state.A):
+            for c in range(3):
+                dq = torch.zeros_like(state.q)
+                dq[:, a, c] = h
+                state.q += dq
+                ep = bias.evaluate(0, state)[0].sum()
+                bias.pending = None
+                state.q -= 2 * dq
+                em = bias.evaluate(0, state)[0].sum()
+                bias.pending = None
+                state.q += dq
+                assert float(F[a, c]) == pytest.approx(-float(ep - em) / (2 * h), abs=1e-7)
+    finally:
+        bias.close()
+
+
+@pytest.mark.parametrize("body, match", [("FOOBAR ARG=d\n", "FOOBAR"),
+                                         ("LOAD FILE=/nonexistent/libcustom.so\n", "LOAD|libcustom|nonexistent")])
+def test_passthrough_errors_name_the_walker_and_the_input(tmp_path, body, match):
+    """An unknown action or a module that does not load: PLUMED's error, with the walker and its input."""
+    good, bad = write_input(tmp_path / "w0"), write_input(tmp_path / "w1", extra=body)
+    with pytest.raises(RuntimeError, match=rf"walker 1's input {bad}") as e:
+        pimd([chain(), chain()], HarmonicTrap(0.2), beads=2, steps=1, bias=PlumedBias([good, bad],
+                                                                                     policy="passthrough"))
+    import re
+
+    assert re.search(match, str(e.value)), str(e.value)
+
+
+def test_passthrough_checks_the_files_it_can_see(tmp_path):
+    a, b = write_input(tmp_path / "a"), write_input(tmp_path / "b")
+    run = dict(beads=2, steps=1)
+    with pytest.raises(FileNotFoundError, match="walker 1"):
+        pimd([chain(), chain()], HarmonicTrap(0.2), bias=PlumedBias([a, tmp_path / "none.dat"],
+                                                                     policy="passthrough"), **run)
+    with pytest.raises(ValueError, match="also walker 0's input"):
+        pimd([chain(), chain()], HarmonicTrap(0.2), bias=PlumedBias([a, a], policy="passthrough"), **run)
+    b.write_text(a.read_text())  # same COLVAR path as walker 0
+    with pytest.raises(ValueError, match="would both write"):
+        pimd([chain(), chain()], HarmonicTrap(0.2), bias=PlumedBias([a, b], policy="passthrough"), **run)
+    b.write_text(a.read_text().replace(f"FILE={tmp_path}/a/COLVAR", "FILE=COLVAR"))
+    with pytest.raises(ValueError, match="relative FILE=COLVAR"):
+        pimd([chain(), chain()], HarmonicTrap(0.2), bias=PlumedBias([a, b], policy="passthrough"), **run)
+
+
+def test_passthrough_resumes_only_when_asked(tmp_path):
+    """A checkpointed passthrough run refuses to resume without ``continuation=True``; with it, a stateless input
+    resumes onto the trajectory of the uninterrupted run (the checkpoint's forces are used, no bootstrap step)."""
+    kw = dict(beads=4, temperature=300.0, timestep=0.5, seed=9, log_interval=1, init="free")
+    ref = pimd([chain()], HarmonicTrap(0.2), steps=10, bias=PlumedBias(write_input(tmp_path / "ref"),
+                                                                         policy="passthrough"), **kw)
+    inp, ck = write_input(tmp_path / "run"), tmp_path / "ck"
+    pimd([chain()], HarmonicTrap(0.2), steps=5, checkpoint_dir=ck, bias=PlumedBias(inp, policy="passthrough"), **kw)
+    with pytest.raises(ValueError, match="continuation=True"):
+        pimd([chain()], HarmonicTrap(0.2), steps=10, checkpoint_dir=ck, bias=PlumedBias(inp, policy="passthrough"),
+             **kw)
+    again = pimd([chain()], HarmonicTrap(0.2), steps=10, checkpoint_dir=ck,
+                 bias=PlumedBias(inp, policy="passthrough", continuation=True), **kw)
+    np.testing.assert_allclose(again[0].beads, ref[0].beads, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(again[0].log["bias"], ref[0].log["bias"][-len(again[0].log["bias"]):], rtol=1e-12)
+    # PLUMED restarted (setRestart): it appended to COLVAR instead of backing it up, and the rows of steps 0-5 and
+    # of the resumed steps 5-10 are all there (TurboMACE cut nothing back and added no bootstrap row)
+    assert not list((tmp_path / "run").glob("bck.*.COLVAR"))  # (PLUMED backs its log up even on a restart)
+    rows = np.loadtxt(tmp_path / "run" / "COLVAR", comments="#")
+    np.testing.assert_allclose(rows[:, 0], 0.5 * np.r_[np.arange(6), np.arange(6, 11)])
+
+
+def test_passthrough_runs_gridded_metad(tmp_path):
+    """Gridded well-tempered METAD (GRID_MIN/MAX/BIN, which the managed subset rejects) deposits one hill per PACE
+    after the first update, and its bias is what each step logged."""
+    d = tmp_path / "w0"
+    d.mkdir()
+    p = d / "plumed.dat"
+    p.write_text(f"""UNITS LENGTH=A ENERGY=eV TIME=fs
+d: DISTANCE ATOMS=1,4 NOPBC
+m: METAD ARG=d SIGMA=0.05 HEIGHT=0.01 PACE=3 BIASFACTOR=8 GRID_MIN=0 GRID_MAX=8 GRID_BIN=800 FILE={d}/HILLS
+PRINT ARG=d,m.bias STRIDE=1 FILE={d}/COLVAR FMT=%.17g
+""")
+    with pytest.raises(ValueError, match="GRID_MIN"):
+        pimd([chain()], HarmonicTrap(0.2), beads=2, steps=1, bias=PlumedBias(p))
+    res = pimd([chain()], HarmonicTrap(0.2), beads=4, steps=15, temperature=300.0, timestep=0.5, seed=2,
+               log_interval=1, init="free", bias=PlumedBias(p, policy="passthrough"))
+    hills = [line for line in (d / "HILLS").read_text().splitlines() if line and not line.startswith("#")]
+    assert len(hills) == 5  # steps 3, 6, ..., 15
+    col = read_colvar(d / "COLVAR")
+    np.testing.assert_allclose(col["m.bias"], res[0].log["bias"], rtol=1e-12, atol=1e-15)
+    assert col["m.bias"][-1] > 0

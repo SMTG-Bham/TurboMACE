@@ -39,6 +39,19 @@ evaluate/update follows at the checkpoint step and coordinates: the restricted M
 update, and the run checks that no hill was added. The bootstrap's forces are discarded (the checkpoint's cached
 force is used), and its PRINT records are listed in ``<file>.continuation.json`` so that
 :func:`turbomace.pimd.analysis.read_colvar` drops them.
+
+Passthrough inputs (``PlumedBias(..., policy="passthrough")``, #850). The input files go to PLUMED unchanged
+(``setPlumedDat``): the installed kernel resolves ``INCLUDE``, optional modules, custom actions and every keyword, so
+any action the kernel knows runs. **These inputs are trusted: PLUMED may load code (``LOAD``) and write any file.**
+TurboMACE checks only what it can see in each top-level file: the inputs and logs are distinct, and no two walkers
+name the same ``FILE=`` (or one relative ``FILE=`` from several walkers, since every walker shares the process
+directory). Files named in included inputs or by other keywords are not checked. PLUMED owns its state files and its
+restart behaviour: TurboMACE takes no snapshot, cuts no file back and runs no bootstrap step. A checkpointed run
+therefore resumes only with ``continuation=True``, which starts PLUMED with ``setRestart`` (its ``RESTART``
+behaviour) and takes the forces of the checkpoint step from the checkpoint. Before resuming, make PLUMED's files
+match the checkpoint step: files written after it are not cut back, so a METAD history or PRINT rows from steps past
+the checkpoint would be read or kept. An input that asks for the potential energy still raises; PLUMED's stop
+requests are not followed yet.
 """
 
 from __future__ import annotations
@@ -190,6 +203,11 @@ def plumed_kernel():
     return None
 
 
+def _last_line(exc):
+    lines = [line.strip() for line in str(exc).splitlines() if line.strip() and not set(line.strip()) <= {"#"}]
+    return lines[-1] if lines else type(exc).__name__
+
+
 def _kernel_version(log_path):
     text = Path(log_path).read_text(errors="replace") if Path(log_path).exists() else ""
     m = re.search(r"Version:\s*([0-9][0-9A-Za-z.\-]*)", text)
@@ -293,16 +311,30 @@ class PlumedBias(CentroidBias):
         share a directory get distinct logs.
     kernel : str or os.PathLike, optional
         The PLUMED kernel library (default :func:`plumed_kernel`).
+    policy : {"managed", "passthrough"}
+        ``managed`` (default): the tested input subset, with TurboMACE's checkpoint snapshots and restart bootstrap.
+        ``passthrough``: any input the kernel accepts, given to PLUMED unchanged; trusted, and PLUMED owns its files
+        and restart (module docstring).
+    continuation : bool
+        Passthrough only: resume from a checkpoint with PLUMED's ``RESTART`` behaviour. Without it, resuming a
+        passthrough run raises, since TurboMACE cannot bring PLUMED's files back to the checkpoint step.
     """
 
-    def __init__(self, inputs, logs=None, kernel=None):
+    def __init__(self, inputs, logs=None, kernel=None, *, policy: str = "managed", continuation: bool = False):
         if isinstance(inputs, (str, os.PathLike)):
             inputs = [inputs]
+        if policy not in ("managed", "passthrough"):
+            raise ValueError(f"policy must be 'managed' or 'passthrough', got {policy!r}")
+        if continuation and policy != "passthrough":
+            raise ValueError("continuation is for passthrough inputs; managed inputs resume from their checkpoint "
+                             "snapshots")
+        self.policy, self.continuation = policy, bool(continuation)
         self.inputs = [Path(p).absolute() for p in inputs]
         self.logs = [_default_log(p) for p in self.inputs] if logs is None else [Path(p).absolute() for p in logs]
         if len(self.logs) != len(self.inputs):
             raise ValueError("logs must have one entry per input")
-        self.kernel_path = kernel or plumed_kernel()
+        kernel = kernel or plumed_kernel()
+        self.kernel_path = None if kernel is None else os.fspath(kernel)
         self.contexts = []
         self.files = []
         self._inputs, self._logs = [], []  # this run's walkers; drop() leaves inputs and logs as given
@@ -317,6 +349,8 @@ class PlumedBias(CentroidBias):
         """Check every input (``temperatures``: of the original walkers ``walkers``, default all)."""
         walkers = range(len(self.inputs)) if walkers is None else walkers
         temp = {} if temperatures is None else {int(w): float(t) for w, t in zip(walkers, temperatures)}
+        if self.policy == "passthrough":
+            return self._validate_passthrough()
         texts = [p.read_text() for p in self.inputs]
         info = [validate_input(t, allow_metad=True, temperature=temp.get(w)) for w, t in enumerate(texts)]
         seen = {}
@@ -325,6 +359,41 @@ class PlumedBias(CentroidBias):
                 if f in seen and seen[f] != w:
                     raise ValueError(f"walkers {seen[f]} and {w} would both write {f}")
                 seen[f] = w
+        self._validated = info
+        return texts, info
+
+    def _validate_passthrough(self):
+        """What TurboMACE can check of trusted inputs it does not interpret (module docstring)."""
+        for w, p in enumerate(self.inputs):
+            if not p.is_file():
+                raise FileNotFoundError(f"walker {w}: PLUMED input {p} does not exist")
+        texts = [p.read_text() for p in self.inputs]
+        seen = {}
+        for w, (p, log) in enumerate(zip(self.inputs, self.logs)):
+            for kind, f in (("input", p), ("log", log)):
+                key = os.path.realpath(f)
+                if key in seen:
+                    raise ValueError(f"walker {w}'s {kind} {f} is also walker {seen[key][0]}'s {seen[key][1]}")
+                seen[key] = (w, kind)
+        written = {}
+        for w, t in enumerate(texts):
+            try:
+                actions = parse_input(t)
+            except ValueError:
+                continue  # PLUMED reports its own syntax errors
+            for name, label, keys, _, n in actions:
+                f = keys.get("FILE")
+                if f is None or name in ("INCLUDE", "READ"):
+                    continue
+                if not os.path.isabs(f) and len(self.inputs) > 1:
+                    raise ValueError(f"walker {w}: {self.inputs[w]} line {n} ({name}) names the relative FILE={f}, "
+                                     "which every walker would resolve against the same process directory; use "
+                                     "an absolute path")
+                key = os.path.realpath(f)
+                if key in written and written[key] != w:
+                    raise ValueError(f"walkers {written[key]} and {w} would both write {f}")
+                written[key] = w
+        info = [{"files": [], "metad": [], "prints": []} for _ in texts]
         self._validated = info
         return texts, info
 
@@ -362,10 +431,13 @@ class PlumedBias(CentroidBias):
                 warnings.warn(f"PLUMED kernel {self.versions['kernel']} is not the tested release {PLUMED_TESTED}; "
                               "the lifecycle and restart tests should be repeated for it", TurboMACEWarning,
                               stacklevel=3)
-        return {"type": "PlumedBias", "inputs": [str(p) for p in self.inputs],
-                "input_sha256": [hashlib.sha256(t.encode()).hexdigest() for t in texts],
-                "metad": any(d["metad"] for d in info), "kernel_version": self.versions["kernel"],
-                "binding_version": self.versions["binding"]}
+        record = {"type": "PlumedBias", "inputs": [str(p) for p in self.inputs],
+                  "input_sha256": [hashlib.sha256(t.encode()).hexdigest() for t in texts],
+                  "metad": any(d["metad"] for d in info), "kernel_version": self.versions["kernel"],
+                  "binding_version": self.versions["binding"]}
+        if self.policy != "managed":  # managed records keep their old form, so old checkpoints still resume
+            record.update(policy=self.policy, metad=None)
+        return record
 
     # ------------------------------------------------------------------ lifecycle
     def _walkers(self, state, alive):
@@ -389,8 +461,15 @@ class PlumedBias(CentroidBias):
         try:
             for w in range(state.W):
                 a0, a1 = state.offsets[w], state.offsets[w + 1]
-                self.contexts.append(_Context(a1 - a0, masses[a0:a1], cells[w] if state.pbc[w] else None, kts[w],
-                                              timestep_fs, self._inputs[w], self._logs[w], restart, self.kernel_path))
+                try:
+                    self.contexts.append(_Context(a1 - a0, masses[a0:a1], cells[w] if state.pbc[w] else None,
+                                                  kts[w], timestep_fs, self._inputs[w], self._logs[w], restart,
+                                                  self.kernel_path))
+                except Exception as exc:
+                    if self.policy != "passthrough":
+                        raise
+                    raise RuntimeError(f"PLUMED rejected walker {int(walkers[w])}'s input {self._inputs[w]}: "
+                                       f"{_last_line(exc)} (log: {self._logs[w]})") from exc
         except Exception:
             self.close()
             raise
@@ -411,7 +490,13 @@ class PlumedBias(CentroidBias):
         strain = np.zeros((state.W, 3, 3))
         for w, ctx in enumerate(self.contexts):
             a0, a1 = state.offsets[w], state.offsets[w + 1]
-            energy[w] = ctx.calc(step, cent[a0:a1], checkpoint)
+            try:
+                energy[w] = ctx.calc(step, cent[a0:a1], checkpoint)
+            except Exception as exc:
+                if self.policy != "passthrough" or isinstance(exc, NotImplementedError):
+                    raise
+                raise RuntimeError(f"PLUMED failed at step {step} on walker {w} ({self._inputs[w]}): "
+                                   f"{_last_line(exc)} (log: {self._logs[w]})") from exc
             forces[a0:a1] = ctx.forces
             strain[w] = ctx.virial  # PLUMED's virial is +dB/dstrain, the engine's convention
         self.pending = int(step)
@@ -448,6 +533,13 @@ class PlumedBias(CentroidBias):
         """Restore the output files of checkpoint ``step`` and restart PLUMED from them (module docstring)."""
         import shutil
 
+        if self.policy == "passthrough":
+            if not self.continuation:
+                raise ValueError(f"resuming at step {step} with passthrough PLUMED inputs needs "
+                                 "PlumedBias(..., continuation=True): TurboMACE does not cut PLUMED's files back to "
+                                 "the checkpoint, so make them match it and opt in")
+            self.setup(state, timestep_fs, restart=True, alive=alive)
+            return
         from .checkpoint import truncate_outputs
 
         walkers = self._walkers(state, alive)

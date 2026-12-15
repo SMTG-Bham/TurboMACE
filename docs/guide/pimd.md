@@ -79,6 +79,15 @@ result = pimd(
 
 The bias acts on the centroid. Inputs may use `UNITS`, `DISTANCE`, `COMBINE`, `RESTRAINT`, `PRINT`, well-tempered `METAD` and `ENDPLUMED`; every `FILE` inside must be an absolute path. With a centroid barostat, its pressure includes the bias virial as well as the model virial. See the [umbrella and restart example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/umbrella_restart.py) and the [PLUMED installer](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/install_plumed.sh).
 
+**Inputs outside that subset.** Pass `PlumedBias(inputs, policy="passthrough")` to give the files to PLUMED unchanged, for example with `INCLUDE`, `TORSION`, walls, grids or modules your kernel provides.
+- **Trust:** these inputs may load code and write any file, so use only inputs you trust.
+- **Checks:** TurboMACE checks only that the inputs and logs are distinct and that no two walkers name the same top-level `FILE=` (or a relative one). Files named in included inputs or by other keywords are not checked.
+- **Fresh run:** start from clean output files, or let PLUMED back them up.
+- **Continuation:** PLUMED owns its files and its restart, so a checkpointed run resumes only with `PlumedBias(..., policy="passthrough", continuation=True)`. Before resuming:
+  - remove any rows and hills that PLUMED wrote after the checkpoint step, since TurboMACE does not cut them back;
+  - keep the same inputs.
+- **Not supported:** PLUMED's stop requests are not followed, and inputs that need the potential energy raise. TurboMACE makes no exact-recovery claim, such as `umbrella_pmf`, for these inputs.
+
 ## Replica exchange
 
 Pass `exchange=ReplicaExchange(interval=100)` to `pimd` for a temperature ladder, with one temperature per walker. For window exchange, pass it to `pimd` with a `DistanceRestraint` that has one centre per walker, or to `umbrella` with `UmbrellaWindows.proton_transfer` windows. Import both classes from `turbomace.pimd`. Each exchange group needs the same atoms, masses and cell. Each walker keeps its temperature or window and logs the configurations it receives. `result.exchanges` gives the attempted and accepted swaps between each walker and the next one up its group. `result.exchange_balance` gives the exchange balance of the same pair, as for molecular dynamics (see [Check the exchange balance](md.md#check-the-exchange-balance)): `downhill`, `uphill_acceptance` and `balance_z`. At equilibrium the first two agree within error, and a `TurboMACEWarning` names a pair with `|z| > 6`. Check acceptance and the uncertainty of the target observable.

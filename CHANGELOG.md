@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `PlumedBias(inputs, policy="passthrough")` gives PIMD's PLUMED inputs to the kernel unchanged (#850, first
+  stage), so INCLUDE, torsions, walls, grids and the kernel's modules run outside the managed subset. Its errors
+  name the walker and the input. TurboMACE checks distinct inputs and logs and the top-level FILE= paths, takes no
+  snapshot and runs no bootstrap step, and resumes a checkpointed passthrough run only with `continuation=True`
+  (PLUMED's restart). Managed inputs and their checkpoints are unchanged, and `kernel=` accepts a path object.
+
 - Register `turbomace bench spline-shells` and `turbomace bench split-radial`
   for the MPA-0 radial grid experiments (#807).
 
