@@ -90,6 +90,15 @@ def _worker(root):
         finally:
             os.environ["PLUMED_KERNEL"] = kernel
     _single_opes(root, rank)
+    # Only rank 1 starts inside the basin. Its stop request must also stop rank 0.
+    path = root / f"stop{rank}.dat"
+    path.write_text("UNITS LENGTH=A ENERGY=eV TIME=fs\nd: DISTANCE ATOMS=1,2 NOPBC\n"
+                    f"m: METAD ARG=d SIGMA=.1 HEIGHT=.01 PACE=2 BIASFACTOR=8 WALKERS_MPI FILE={root}/stop.hills\n"
+                    f"COMMITTOR ARG=d BASIN_LL1=.9 BASIN_UL1=1.1 FILE={root}/basin\n")
+    stopped = PlumedReplicas(comm).run(
+        Atoms("H2", positions=[[0, 0, 0], [2.-rank, 0, 0]]), HarmonicTrap(.001), beads=1, steps=8,
+        bias=PlumedBias(path, backend=compiled, mode="passthrough"))
+    assert comm.allgather(stopped.steps) == [0, 0]
     for name in ("grex", "metad", "opes"):
         full, decisions = _job(root / (name + "_whole"), comm, name, "python", 8)
         path = root / name

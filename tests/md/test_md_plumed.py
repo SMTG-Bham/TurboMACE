@@ -146,3 +146,14 @@ PRINT ARG=p,e STRIDE=2 FILE={tmp_path}/charges FMT=%20.15f
         md.run(pair(), steps=1, bias=PlumedBias(path, mode="passthrough", charges=[1.], backend=backend))
     with pytest.raises((ValueError, RuntimeError), match="(?i)charge"):
         md.run(pair(), steps=1, bias=PlumedBias(path, mode="passthrough", backend=backend))
+
+
+def test_md_honours_plumed_stop_before_the_first_kick(tmp_path, backend):
+    path = inputs(tmp_path, extra=f"COMMITTOR ARG=d BASIN_LL1=.9 BASIN_UL1=1.2 FILE={tmp_path}/basin")
+    model = HarmonicTrap(.1)
+    result = MD(model, ensemble=NVE(), timestep=.2, log_interval=10).run(
+        pair(), steps=30, bias=PlumedBias(path, mode="passthrough", backend=backend))
+    assert result.steps == 0 and model.calls == 1 and not result.failed
+    np.testing.assert_array_equal(result.atoms.positions, pair().positions)
+    np.testing.assert_array_equal(result.log["step"], [0])
+    np.testing.assert_array_equal(read_colvar(tmp_path / "col0")["time"], [0.])

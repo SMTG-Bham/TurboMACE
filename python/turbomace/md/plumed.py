@@ -1,7 +1,6 @@
 """Classical adapter for the shared PLUMED batch lifecycle."""
 
 import numpy as np
-import torch
 
 from ..pimd.plumed import PlumedBias
 

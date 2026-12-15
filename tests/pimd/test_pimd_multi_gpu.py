@@ -167,3 +167,33 @@ def test_single_ladder_uses_one_device_and_constraints_are_checked_globally(exch
     atoms[2] = Atoms("H" * 8, positions=np.arange(24).reshape(8, 3)*.1)
     out = pimd(atoms, exchange_pool, **dict(opts, exchange=ReplicaExchange(1, [[0, 1]])))
     assert out[2].config["exchange"]["groups"] == [] and out[2].exchanges == (0, 0)
+
+
+@pytest.mark.parametrize("backend", ["python", "native"])
+def test_external_bias_keeps_charges_and_outputs_per_walker(exchange_pool, tmp_path, backend):
+    from turbomace.pimd import PlumedBias, read_colvar
+    from turbomace.pimd.plumed import plumed_kernel
+
+    pytest.importorskip("turbomace._plumed_native" if backend == "native" else "plumed")
+    if not plumed_kernel():
+        pytest.skip("needs PLUMED_KERNEL")
+    ids = [57, 8, 6, 45]
+    atoms, paths, charges = [], [], []
+    for i, wid in enumerate(ids):
+        atoms.append(Atoms("H2", positions=[[0, 0, 0], [1. + .1*i, 0, 0]]))
+        charges.append([-1. - i, 1. + i])
+        path = tmp_path / f"{wid}.dat"
+        path.write_text("UNITS LENGTH=A ENERGY=eV TIME=fs\np: DIPOLE GROUP=1,2 NOPBC\n"
+                        f"PRINT ARG=p FILE={tmp_path}/dipole{wid} FMT=%20.15f\n")
+        paths.append(path)
+    opts = dict(beads=2, temperature=250., structure_ids=ids, timestep=.1,
+                checkpoint_dir=tmp_path / "ck", trajectory_interval=1)
+    for steps, resume in ((3, None), (8, 3)):
+        bias = PlumedBias(paths, charges=charges, backend=backend, mode="passthrough", restart_step=resume)
+        results = pimd(atoms, exchange_pool, steps=steps, bias=bias, **opts)
+        for i, row in enumerate(results):
+            assert row.structure_id == ids[i] and not row.failed
+            records = read_colvar(tmp_path / f"dipole{ids[i]}")
+            predicted = (i+1) * np.linalg.norm(row.trajectory[:, 1] - row.trajectory[:, 0], axis=1)
+            np.testing.assert_allclose(records["p"], predicted, rtol=0, atol=1e-12)
+            np.testing.assert_allclose(records["time"], .1 * np.arange(steps+1), rtol=0, atol=1e-12)
