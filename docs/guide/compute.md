@@ -126,6 +126,20 @@ The first call on a new CUDA model can include fitting the radial basis for the 
 You can reuse a model as the batch size changes. Leave the [convolution overrides](../reference/configuration.md)
 unset to retain automatic selection.
 
+## Short CPU jobs
+
+Set `TM_TABLE_REACH=1` before loading a CPU fp64 model to prepare just the spline
+segments near current edge distances on eligible multi-element graphs. Each call
+checks the actual distances after applying the current cell and shifts. Changing
+coordinates without rebuilding the graph can trigger additional preparation,
+including on energy-only calls. The neighbour list must still contain all relevant
+edges.
+
+Leave the option off for workloads where the cost of checking every edge or
+occasionally growing the tables outweighs the initial saving. For a single
+evaluation, also time `radial="exact"`. See the
+[configuration reference](../reference/configuration.md) for eligibility.
+
 ## Supply a graph
 
 ```python

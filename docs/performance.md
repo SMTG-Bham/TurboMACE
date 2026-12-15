@@ -14,6 +14,15 @@ The {download}`figure provenance record <_static/paper/PROVENANCE.txt>` identifi
 
 ![Prepared-graph throughput on one A100 by size and precision](_static/paper/throughput.svg)
 
+## Measuring CPU spline preparation
+
+Time the first evaluation after loading a fresh engine separately from warm calls.
+Compare full tables, `TM_TABLE_REACH=1` and `radial="exact"` over the intended
+number of steps. Include changes of cell and species in the timed sequence.
+`TM_DEBUG=1` reports the initial coverage and subsequent misses for partial grids.
+Measure process peak memory separately from coefficient storage. During growth
+old and new buffers can coexist.
+
 ## Timing your own runs
 
 Run the same workload on an idle machine. Keep the model, precision, thread count,

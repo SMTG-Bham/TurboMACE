@@ -24,6 +24,13 @@ A later call can also pay a one-time capture cost. Eligible medium-sized mixed C
 
 The first call can build spline tables and compile model-specific GPU kernels. Warm up with the same model and elements before measuring throughput. To include neighbour-list construction in a benchmark, time the whole call to `compute`. See [timing and profiling](performance.md).
 
+## How can I shorten the first CPU call?
+
+Try `radial="exact"` for a one-off calculation. For several evaluations per model,
+`TM_TABLE_REACH=1` can reduce initial table preparation on CPU fp64. Set it
+before loading the model. The initial saving depends on how much of the distance
+range the current graph covers. See [short CPU jobs](guide/compute.md#short-cpu-jobs).
+
 ## Why does the fastest CUDA setting depend on system size?
 
 On A100, eligible mixed layers can switch matrix kernels when a graph reaches 256 atoms.

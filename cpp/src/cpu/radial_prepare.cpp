@@ -43,7 +43,8 @@ TM_PREC_BEGIN
 
 void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
                              double& last_err, bool store_float, bool pair_grid, bool incremental, bool hi_float,
-                             bool pack_rows) {
+                             bool pack_rows, const Graph* reach) {
+  partial_grid = false;
   // hi_float (the packed fp64 CPU table): C and D are rounded to float, A and B stay double; the grid search
   // and the stored-table error include that rounding
   hi_float = hi_float && !store_float;
@@ -226,7 +227,8 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     bool capped_any = false;
     for (int sgi = 0; sgi < NS; ++sgi) capped_any = capped_any || en.capped[size_t(sgi)];
     if (capped_any) { old_of[size_t(pi)] = -1; continue; }  // its notice reads the errors of the old scale
-    for (int sgi = 0; sgi < NS; ++sgi) build[size_t(pi * NS + sgi)] = !(en.fail_min[size_t(sgi)] > fail_limit);
+    for (int sgi = 0; sgi < NS; ++sgi)
+      build[size_t(pi * NS + sgi)] = !en.nseg[size_t(sgi)] || !(en.fail_min[size_t(sgi)] > fail_limit);
   }
   const int64_t n_reused = std::count_if(old_of.begin(), old_of.end(), [](int64_t o) { return o >= 0; });
   auto is_new = [&](int64_t gs) { return build[size_t(gs)] != 0; };
@@ -241,6 +243,51 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   std::vector<double> gerr(size_t(NG * NS), 0.0);
   // smallest error among the levels (and fine-step trials) that failed, per segment: the reuse bound above
   std::vector<double> fail_min(size_t(NG * NS), std::numeric_limits<double>::infinity());
+  std::vector<uint8_t> covered;
+  if (reach && want_incr && fill_packed && reach->E && std::isfinite(inv_pseg_len)) {
+    // Occupancy is relative to the actual table ID, so pairs sharing a
+    // transform share the union of their segments, in either edge order.
+    std::vector<uint8_t> occupied(size_t(P * NS), 0);
+    bool valid = true;
+    for (int64_t e = 0; e < reach->E; ++e) {
+      const double r = reach->r[e];
+      if (r > cut_rmax + 0.30) continue;
+      const int tab = pair_table[reach->species[reach->sender[e]] * n_el + reach->species[reach->receiver[e]]];
+      if (tab < 0) { valid = false; break; }
+      occupied[size_t(tab) * NS + int(std::min(double(NS - 1), r * inv_pseg_len))] = 1;
+    }
+    // Allow a 0.30 A margin plus a bin for endpoints. This is a sizing
+    // heuristic only. Every evaluation still verifies all current distances.
+    const int pad = 1 + int(std::min(double(NS), std::ceil(0.30 * inv_pseg_len)));
+    if (valid && pad < NS) {
+      covered.assign(occupied.size(), 0);
+      for (int64_t pi = 0; pi < P; ++pi) {
+        auto start = covered.begin() + pi * NS;
+        // Reuse only tables accepted by the full-grid scale and identity
+        // checks above. Keep their coverage when adding new segments.
+        if (old_of[size_t(pi)] >= 0) {
+          const auto& old = table_cache.entries[size_t(old_of[size_t(pi)])];
+          for (int s = 0; s < NS; ++s) start[s] = old.nseg[size_t(s)] > 0;
+        }
+        for (int s = 0; s < NS; ++s)
+          if (occupied[size_t(pi * NS + s)])
+            std::fill(start + std::max(0, s - pad), start + std::min(NS, s + pad + 1), 1);
+      }
+      const int64_t count = std::count(covered.begin(), covered.end(), uint8_t(1));
+      partial_grid = count > 0 && count * 8 < 7 * P * NS;
+      if (partial_grid && env_flag("TM_DEBUG"))
+        fprintf(stderr, "radial: reachable segments %lld/%lld\n", (long long)count, (long long)(P * NS));
+    }
+  }
+  if (partial_grid) {
+    // Zero intervals means no row is allocated. Both lookup paths reject
+    // this sentinel. No uninitialized placeholder can become a coefficient.
+    for (size_t gs = 0; gs < covered.size(); ++gs)
+      if (!covered[gs]) {
+        build[gs] = 0;
+        nseg[gs] = 0;
+      }
+  }
   for (int64_t pi = 0; pi < P; ++pi) {  // clean segments of reused tables keep their grids
     if (old_of[size_t(pi)] < 0) continue;
     const auto& en = table_cache.entries[size_t(old_of[size_t(pi)])];
@@ -550,7 +597,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     // the kept segments in the order of their old rows
     std::vector<int64_t> kept;
     for (int64_t gs = 0; gs < int64_t(P) * NS; ++gs)
-      if (old_of[size_t(gs / NS)] >= 0 && !build[size_t(gs)]) kept.push_back(gs);
+      if (old_of[size_t(gs / NS)] >= 0 && !build[size_t(gs)] && nseg[size_t(gs)]) kept.push_back(gs);
     std::sort(kept.begin(), kept.end(), [&](int64_t x, int64_t y) { return old_seg0[size_t(x)] < old_seg0[size_t(y)]; });
     // Release of the old rows (TM_TABLE_RELEASE=0: the old rows stay resident until all are copied).
     // The segments are copied in groups of about kGroup bytes of old rows, in the order of the old rows, and after

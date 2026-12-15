@@ -138,6 +138,11 @@ To benchmark a trusted model of your own, pass `--model /absolute/path/to/model.
 checkpoint loading can execute code, so only load files you trust, and choose fixtures with elements the model
 supports.
 
+For CPU fp64 first-result timing, use a fresh engine per case and set
+`TM_TABLE_REACH=1` before loading the candidate. Check cold and warmed
+calls separately. The [partial spline study](baselines/cpu-reachable-splines-2026-12-15.md)
+includes the short-job protocol, budget controls and complete trajectories.
+
 ## Controlled CPU timing gate
 
 A 3% limit on a CPU change only means something when base and candidate are built and timed in the same job, on an

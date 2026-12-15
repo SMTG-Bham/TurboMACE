@@ -39,7 +39,7 @@
 - Recheck small fp32 matrix products, grouped fp64 products and fp64 forward staging on an idle B200. Verify fallback performance on A100. Recheck B200 mixed receiver alignment and paired fp32 channels against moving MPA-0 inputs on an idle GPU (#807).
 
 - Profile peak temporary storage during the first-layer fit, including species changes and Gram-Schmidt fallback (#776).
-- Revisit [partial spline construction](bench/baselines/b200-reachable-splines-2026-12-15.md) only with a safe way to check coverage without a host synchronisation on every frame (#789).
+- A [CPU option](bench/baselines/cpu-reachable-splines-2026-12-15.md) prepares spline segments on demand (#789). The [CUDA experiment](bench/baselines/b200-reachable-splines-2026-12-15.md) still needs a way to check coverage without synchronising the host on each frame.
 
 - Recheck the paired fp32 kernels on partial species ranges across model widths. Compare ordered spline reads on held-out liquids and measure cache hits where hardware counters are available.
 

@@ -3,6 +3,15 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## Partial CPU spline tables
+
+With `TM_TABLE_REACH=1`, each stored segment uses the original grid search,
+full-range column scales and error tolerance. Missing segments have no rows.
+The CPU checks every in-range distance before evaluation and extends the tables
+on a miss. Native lookup rejects a missing segment. When a smaller table fits
+`spline_mem_budget` and a full table would exceed it, the two settings can use
+different radial methods and produce different round-off and interpolation errors.
+
 ## Changing composition on CUDA
 
 For deterministic comparisons across different call orders, predeclare all

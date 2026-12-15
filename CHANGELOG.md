@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add opt-in CPU fp64 spline preparation for the distance ranges in use.
+  Check every graph and extend coverage before evaluating new distances (#789).
+
 - Specialise 128-channel mixed matrix products on B200 when the existing automatic
   schedule selects a 128-column tile. Keep the same per-row scales and sum order (#810).
 

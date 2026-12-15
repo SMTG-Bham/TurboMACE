@@ -141,6 +141,11 @@ Use `repeated=False` to keep the full graph. For moving structures on CPU or CUD
 For dense, nearly stationary structures, the CUDA ASE calculator can use a
 [shorter neighbour list](docs/guide/compute.md#ase-calculator-lists) while retaining its outer list as a fallback.
 
+For short CPU fp64 runs on multi-element systems, set `TM_TABLE_REACH=1` before
+loading a model to build spline segments on demand. See the
+[CPU measurements](bench/baselines/cpu-reachable-splines-2026-12-15.md) for first-call,
+trajectory and memory costs.
+
 ## Documentation
 
 Browse the [documentation](https://turbomace.readthedocs.io/en/latest/) in the repository. To build the searchable HTML manual and full API reference, run these commands with Python 3.12 and open `docs/_build/html/index.html`.

@@ -165,6 +165,8 @@ struct Op {
   virtual ~Op() = default;
   virtual void declare(Engine& eng) = 0;  // shape of the output value
   virtual void prepare(Engine&, const Graph&) {}  // per-graph setup (e.g. spline tables)
+  // Checked after geometry, before any consumer reads an optional distance-limited table.
+  virtual bool covers_distances(const Graph&) const { return true; }
   virtual void forward(Engine& eng, const Graph& g) = 0;
   virtual void backward(Engine&, const Graph&) {}
   virtual std::string name() const = 0;
@@ -430,6 +432,7 @@ class Engine {
   // The final energy head retains model offsets in float64, including with fp32 features.
   std::vector<double> final_node_energy;
   double last_spline_error = 0.0;
+  bool reachable_tables = false;  // opt-in CPU fp64 per-pair grids with on-demand coverage
   // Messages about fallbacks the engine took (e.g. exact radial MLP instead of spline tables);
   // the Python layer turns them into TurboMACEWarning.
   std::vector<std::string> notices;
