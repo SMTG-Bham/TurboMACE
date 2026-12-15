@@ -260,6 +260,8 @@ Profile both directions of `k_edge_sum2_zbl`.
 For the [single-element pass](baselines/b200-single-density-2026-12-15.md),
 run `test_single_element_density_expands` as well. Check that adding a second
 species to a captured calculation restores per-edge lookups.
+The [30-case native comparison](baselines/b200-native-current-2026-12-15.md)
+reports both model orders and the extra cost of MPA-0 over MP-0.
 
 For the [B200 density tree](baselines/b200-density-2026-12-15.md), alternate
 build order on MPA-0, keep the perturbed positions identical, and time the
