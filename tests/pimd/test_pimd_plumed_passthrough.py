@@ -149,6 +149,19 @@ def test_passthrough_checks_the_files_it_can_see(tmp_path):
     b.write_text(a.read_text().replace(f"FILE={tmp_path}/a/COLVAR", "FILE=COLVAR"))
     with pytest.raises(ValueError, match="relative FILE=COLVAR"):
         pimd([chain(), chain()], HarmonicTrap(0.2), bias=PlumedBias([a, b], policy="passthrough"), **run)
+    # a file the walkers only read (one INCLUDE for both) is allowed; written state files are checked too
+    shared = tmp_path / "a" / "torsion.dat"
+    b.write_text(a.read_text().replace(f"{tmp_path}/a/", f"{tmp_path}/b/").replace(f"FILE={tmp_path}/b/torsion.dat",
+                                                                                  f"FILE={shared}"))
+    pimd([chain(), chain()], HarmonicTrap(0.2), bias=PlumedBias([a, b], policy="passthrough"), **run)
+    opes = "o: OPES_METAD ARG=d PACE=5 BARRIER=0.1 FILE={k} STATE_WFILE={s} STATE_WSTRIDE=5\n"
+    for w, d in ((0, a), (1, b)):
+        d.write_text(write_input(d.parent, extra=opes.format(k=d.parent / "KERNELS", s=tmp_path / "STATE")).read_text())
+    with pytest.raises(ValueError, match=f"would both write {tmp_path}/STATE"):
+        pimd([chain(), chain()], HarmonicTrap(0.2), bias=PlumedBias([a, b], policy="passthrough"), **run)
+    b.write_text(write_input(b.parent, extra=opes.format(k=b.parent / "KERNELS", s="STATE")).read_text())
+    with pytest.raises(ValueError, match="relative STATE_WFILE=STATE"):
+        pimd([chain(), chain()], HarmonicTrap(0.2), bias=PlumedBias([a, b], policy="passthrough"), **run)
 
 
 def test_passthrough_resumes_only_when_asked(tmp_path):

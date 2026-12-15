@@ -44,8 +44,9 @@ Passthrough inputs (``PlumedBias(..., policy="passthrough")``, #850). The input 
 (``setPlumedDat``): the installed kernel resolves ``INCLUDE``, optional modules, custom actions and every keyword, so
 any action the kernel knows runs. **These inputs are trusted: PLUMED may load code (``LOAD``) and write any file.**
 TurboMACE checks only what it can see in each top-level file: the inputs and logs are distinct, and no two walkers
-name the same ``FILE=`` (or one relative ``FILE=`` from several walkers, since every walker shares the process
-directory). Files named in included inputs or by other keywords are not checked. PLUMED owns its state files and its
+name the same written file (or one relative path from several walkers, since every walker shares the process
+directory). A written file is the ``FILE=`` of any action except the readers ``INCLUDE``, ``LOAD``, ``READ`` and
+``EXTERNAL``, or a ``STATE_WFILE=``; files named in included inputs or by other keywords are not checked. PLUMED owns its state files and its
 restart behaviour: TurboMACE takes no snapshot, cuts no file back and runs no bootstrap step. A checkpointed run
 therefore resumes only with ``continuation=True``, which starts PLUMED with ``setRestart`` (its ``RESTART``
 behaviour) and takes the forces of the checkpoint step from the checkpoint. Before resuming, make PLUMED's files
@@ -201,6 +202,9 @@ def plumed_kernel():
         if p.exists():
             return str(p)
     return None
+
+
+_PASSTHROUGH_READERS = {"INCLUDE", "LOAD", "READ", "EXTERNAL"}  # actions whose FILE= is read, and may be shared
 
 
 def _last_line(exc):
@@ -382,17 +386,18 @@ class PlumedBias(CentroidBias):
             except ValueError:
                 continue  # PLUMED reports its own syntax errors
             for name, label, keys, _, n in actions:
-                f = keys.get("FILE")
-                if f is None or name in ("INCLUDE", "READ"):
-                    continue
-                if not os.path.isabs(f) and len(self.inputs) > 1:
-                    raise ValueError(f"walker {w}: {self.inputs[w]} line {n} ({name}) names the relative FILE={f}, "
-                                     "which every walker would resolve against the same process directory; use "
-                                     "an absolute path")
-                key = os.path.realpath(f)
-                if key in written and written[key] != w:
-                    raise ValueError(f"walkers {written[key]} and {w} would both write {f}")
-                written[key] = w
+                outs = [("STATE_WFILE", keys["STATE_WFILE"])] if "STATE_WFILE" in keys else []
+                if "FILE" in keys and name not in _PASSTHROUGH_READERS:
+                    outs.append(("FILE", keys["FILE"]))
+                for kw, f in outs:
+                    if not os.path.isabs(f) and len(self.inputs) > 1:
+                        raise ValueError(f"walker {w}: {self.inputs[w]} line {n} ({name}) names the relative "
+                                         f"{kw}={f}, which every walker would resolve against the same process "
+                                         "directory; use an absolute path")
+                    key = os.path.realpath(f)
+                    if key in written and written[key] != w:
+                        raise ValueError(f"walkers {written[key]} and {w} would both write {f}")
+                    written[key] = w
         info = [{"files": [], "metad": [], "prints": []} for _ in texts]
         self._validated = info
         return texts, info
@@ -450,6 +455,7 @@ class PlumedBias(CentroidBias):
         walkers = self._walkers(state, alive)
         _, info = self._validate(state.temperature.cpu().numpy(), walkers)
         self.files = [info[w] for w in walkers]
+        self._ids = [int(w) for w in walkers]  # original walker indices, for messages
         self._inputs = [self.inputs[w] for w in walkers]
         self._logs = [self.logs[w] for w in walkers]
         self.pending, self.bad = None, []
@@ -495,7 +501,7 @@ class PlumedBias(CentroidBias):
             except Exception as exc:
                 if self.policy != "passthrough" or isinstance(exc, NotImplementedError):
                     raise
-                raise RuntimeError(f"PLUMED failed at step {step} on walker {w} ({self._inputs[w]}): "
+                raise RuntimeError(f"PLUMED failed at step {step} on walker {self._ids[w]} ({self._inputs[w]}): "
                                    f"{_last_line(exc)} (log: {self._logs[w]})") from exc
             forces[a0:a1] = ctx.forces
             strain[w] = ctx.virial  # PLUMED's virial is +dB/dstrain, the engine's convention
@@ -575,6 +581,8 @@ class PlumedBias(CentroidBias):
         self.contexts = [c for w, c in enumerate(self.contexts) if w not in drop]
         self._inputs = [p for w, p in enumerate(self._inputs) if w not in drop]
         self._logs = [p for w, p in enumerate(self._logs) if w not in drop]
+        if hasattr(self, "_ids"):
+            self._ids = [i for w, i in enumerate(self._ids) if w not in drop]
         self.files = [d for w, d in enumerate(self.files) if w not in drop]
 
     def close(self):
