@@ -631,3 +631,98 @@ def test_auto_promotes_verified_basis_only(model, monkeypatch):
     monkeypatch.setenv("TM_CRYSTAL_AUTO", "0")
     full = model.compute(other)
     np.testing.assert_allclose(got["forces"], full["forces"], atol=1.e-10, rtol=0)
+
+
+@pytest.mark.parametrize("kind", ["slab", "vacancy", "partial"])
+def test_unequal_periods(model, monkeypatch, kind):
+    unit = bulk("Si", "diamond", a=5.43, cubic=True)
+    if kind == "slab":
+        unit *= (1, 1, 3)
+        unit.center(vacuum=1.2, axis=2)
+        unit.pbc[2] = False
+        repeats = (16, 16, 1)
+    elif kind == "vacancy":
+        unit *= (2, 2, 2)
+        del unit[15]
+        repeats = (5, 6, 7)
+    else:
+        unit *= (2, 2, 1)
+        unit.numbers[[1, 4, 13, 21]] = 6
+        unit.rattle(.01, seed=3)
+        repeats = (8, 6, 6)
+    a = unit * repeats
+    monkeypatch.setattr(type(model), "_sm100_repeated", lambda self: True)
+    monkeypatch.delenv("TM_CRYSTAL_AUTO", raising=False)
+    model.compute(a, skin=0.)  # initialise process-wide reduction settings
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    model.compute(a)
+    plan = model._crystal_plan
+    assert plan.reference[:2] == (repeats, len(unit))
+    changed = a.copy()
+    changed.set_cell(a.cell.array @ np.diag([.999, 1., 1.]), scale_atoms=True)
+    moved = unit.copy()
+    moved.positions[3] += .01
+    frames = [a, changed, moved * repeats]
+    if kind == "slab":
+        # With this small gap, closing the slab adds neighbours across z.
+        closed = a.copy()
+        closed.pbc[2] = True
+        frames.extend((closed, a))
+    for frame in frames:
+        out = model.compute(frame, node_energy=True)
+        assert model._crystal_plan is not None
+        with monkeypatch.context() as control:
+            control.setenv("TM_CRYSTAL_AUTO", "0")
+            full = model.compute(frame, node_energy=True, skin=0.)
+        for key, value in full.items():
+            np.testing.assert_allclose(out[key], value, atol=1.e-10 * (len(frame) if key == "energy" else 1), rtol=0)
+
+
+def test_static_defect_promotion(model, monkeypatch):
+    from turbomace import _crystal
+
+    a = bulk("Si", "diamond", a=5.43, cubic=True) * 16
+    del a[len(a) // 2]
+    monkeypatch.setattr(type(model), "_sm100_repeated", lambda self: True)
+    monkeypatch.setattr(model, "_auto_nl", None, raising=False)
+    monkeypatch.setattr(model, "_auto_probe", None, raising=False)
+    monkeypatch.delenv("TM_CRYSTAL_AUTO", raising=False)
+    monkeypatch.delenv("TM_PACKED_IO", raising=False)
+    monkeypatch.delenv("TM_ASE_DEVICE_LIST", raising=False)
+    full = model.compute(a, skin=0., node_energy=True)
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    for _ in range(4):
+        model.compute(a)
+    ref = model._auto_nl._ref
+    assert "subset_plan" not in ref
+    out = model.compute(a, node_energy=True)
+    plan = ref["subset_plan"]
+    assert len(plan.inputs[0]) < len(a) // 4
+    for key, value in full.items():
+        np.testing.assert_allclose(out[key], value, atol=1.e-10 * (len(a) if key == "energy" else 1), rtol=0)
+    for edit in ["position", "species", "cell", "pbc"]:
+        changed = a.copy()
+        if edit == "position":
+            changed.positions[-1, 0] += .0001
+        elif edit == "species":
+            changed.numbers[-1] = 6
+        elif edit == "cell":
+            changed.cell[2, 2] += .001
+        else:
+            changed.pbc[1] = False
+        assert _crystal.try_subset(model, changed, True, True, False) is None
+        assert "subset_plan" not in ref
+        assert _crystal.try_subset(model, a, True, True, False) is None
+        # Recreate the admitted state for the next independent guard test.
+        ref.update(subset_seen=2, subset_plan=plan)
+
+    # One small edit during admission blocks the first attempt, even if undone.
+    model._auto_nl = model._auto_probe = None
+    for _ in range(2):
+        model.compute(a)
+    frame = a.copy()
+    frame.positions[-1, 0] += .001
+    model.compute(frame)
+    for _ in range(4):
+        model.compute(a)
+    assert "subset_plan" not in model._auto_nl._ref

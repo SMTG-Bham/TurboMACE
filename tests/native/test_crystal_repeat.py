@@ -38,3 +38,35 @@ def test_defect_and_internal_basis_motion():
     assert _motif(ref, None)[:2] == (8, 8)
     del ref[-1]
     assert _motif(ref, None) is None
+
+
+@pytest.mark.parametrize("kind", ["slab", "vacancy", "partial"])
+def test_complete_ase_subperiods(kind):
+    unit = bulk("Si", "diamond", a=5.43, cubic=True)
+    if kind == "slab":
+        unit *= (1, 1, 3)
+        unit.center(vacuum=4.5, axis=2)
+        unit.pbc[2] = False
+        repeats = (16, 16, 1)
+    elif kind == "vacancy":
+        unit *= (2, 2, 2)
+        del unit[15]
+        repeats = (5, 6, 7)
+    else:
+        unit *= (2, 2, 1)
+        unit.numbers[[1, 4, 13, 21]] = 6
+        unit.rattle(.01, seed=3)
+        repeats = (8, 6, 6)
+    a = unit * repeats
+    r, b, reference = _motif(a, None)
+    assert (r, b) == (repeats, len(unit))
+    changed = a.copy()
+    changed.set_cell(a.cell.array @ np.array([[.999, .005, 0.], [0., 1., 0.], [0., .002, 1.]]),
+                     scale_atoms=True)
+    assert _motif(changed, reference)[:2] == (r, b)
+    for index in [0, len(a) // 2, len(a) - 1]:
+        changed = a.copy()
+        changed.positions[index, 0] = np.nextafter(changed.positions[index, 0], np.inf)
+        assert _motif(changed, reference) is None
+    a.numbers[-1] = 6
+    assert _motif(a, reference) is None

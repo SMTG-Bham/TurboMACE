@@ -12,7 +12,47 @@ def _candidates(n):
 
 @lru_cache(maxsize=4)
 def _translations(r):
-    return np.indices((r, r, r), dtype=np.float64).reshape(3, -1).T
+    shape = (r, r, r) if isinstance(r, int) else r
+    return np.indices(shape, dtype=np.float64).reshape(3, -1).T
+
+
+def _scale(r):
+    """Per-row divisor for the ASE cell. Preserve the cubic scalar shortcut."""
+    return r if isinstance(r, int) else np.asarray(r)[:, None]
+
+
+@lru_cache(maxsize=256)
+def _divisors(n):
+    # Each unit vector is at least 2.5 Å and cell entries are bounded by 128 Å.
+    return [(r, n // r) for r in range(88, 1, -1) if n % r == 0]
+
+
+def _layouts(x, cell, pbc):
+    """Find possible complete ASE repeats. Only full verification can accept one."""
+    n = len(x)
+    if pbc.all():
+        for r, b in _candidates(n):
+            if abs(x[b, 2] - x[0, 2] - cell[2, 2] / r) <= 1.e-12:
+                yield r, b
+
+    # In ASE order the first copy displaced along axis i begins at
+    # N / (r[0] ... r[i]). A nonperiodic axis must stay inside the basis.
+    def choices(axis, count):
+        if pbc[axis]:
+            origin = x[0, axis]
+            diagonal = cell[axis, axis]
+            for r, b in _divisors(count):
+                if abs(x[b, axis] - origin - diagonal / r) > 1.e-12:
+                    continue
+                if np.max(np.abs((x[b] - x[0]) - cell[axis] / r)) <= 1.e-12:
+                    yield r, b
+        yield 1, count
+
+    for i, ni in choices(0, n):
+        for j, nj in choices(1, ni):
+            for k, b in choices(2, nj):
+                if b <= 128 and i * j * k >= 32 and not (i == j == k and b <= 32):
+                    yield (i, j, k), b
 
 
 def _affine(x0, cell0, x, cell, matrix=None):
@@ -59,19 +99,15 @@ _ROWS = np.indices((3, 3, 3)).reshape(3, -1).T
 def _motif(atoms, reference):
     """Return (repeats per axis, basis size, reference), or None on any mismatch."""
     x, cell, z = atoms.positions, atoms.cell.array, atoms.numbers
-    if z.dtype.kind not in "iu" or x.dtype != np.float64 or cell.dtype != np.float64 or not atoms.pbc.all():
+    if z.dtype.kind not in "iu" or x.dtype != np.float64 or cell.dtype != np.float64:
         return None
-    for r, b in _candidates(len(x)):
-        # The first two consecutive cells differ by the third lattice
-        # vector. A cheap veto only. Admission compares every coordinate.
-        if abs(x[b, 2] - x[0, 2] - cell[2, 2] / r) > 1.e-12:
-            continue
+    for r, b in _layouts(x, cell, atoms.pbc):
         if not np.all(z.reshape(-1, b) == z[:b]):
             continue
-        unit = cell / r
+        unit = cell / _scale(r)
         if (not np.isfinite(unit).all() or np.max(np.abs(cell)) > 128.
                 or np.linalg.svd(unit, compute_uv=False)[-1] < 2.5
-                or not np.array_equal(unit * r, cell)
+                or not np.array_equal(unit * _scale(r), cell)
                 or not np.all(np.abs(x[:b]) < 32.)):
             continue
         # Test a certified reference before building the full translation array.
@@ -88,7 +124,7 @@ def _motif(atoms, reference):
     return None
 
 
-def _basis_graph(model, numbers, x, cell):
+def _basis_graph(model, numbers, x, cell, pbc):
     """Return an image-index topology covering all interactions of the new basis."""
     from ase import Atoms
 
@@ -96,8 +132,8 @@ def _basis_graph(model, numbers, x, cell):
 
     cached = getattr(model, "_crystal_basis", None)
     if cached is not None:
-        z, x0, cell0, radius, topology = cached
-        if np.array_equal(numbers, z):
+        z, x0, cell0, radius, topology, flags = cached
+        if np.array_equal(numbers, z) and np.array_equal(pbc, flags):
             # A previous omitted vector of length at least radius maps to
             # r @ F plus two internal displacements. Frobenius bounds the
             # maximum contraction along any axis. Always compare to build time.
@@ -107,7 +143,7 @@ def _basis_graph(model, numbers, x, cell):
             if radius * (1. - contraction) - 2 * shift > model.r_max + 1.e-9:
                 return topology
 
-    unit = Atoms(numbers=numbers, positions=x, cell=cell, pbc=True)
+    unit = Atoms(numbers=numbers, positions=x, cell=cell, pbc=pbc)
     radius = model.r_max + .35
     graph, *_ = build_graph([unit], radius, model.species_of, images=True)
     images = graph.shifts.astype(np.float64)
@@ -115,7 +151,7 @@ def _basis_graph(model, numbers, x, cell):
     # Keep the topology only. Geometry is always replaced before evaluation.
     device = model.device_graph(graph, repeated=False)
     topology = device, images, graph.receiver, graph.sender
-    model._crystal_basis = (numbers.copy(), x.copy(), cell.copy(), radius, topology)
+    model._crystal_basis = (numbers.copy(), x.copy(), cell.copy(), radius, topology, pbc.copy())
     return topology
 
 
@@ -136,7 +172,7 @@ def _supported(model, atoms):
 
 
 def _expand(out, r, forces, virial, node_energy):
-    copies = r**3
+    copies = r**3 if isinstance(r, int) else r[0] * r[1] * r[2]
     out["energy"] *= copies
     if virial:
         out["dE_dstrain"] *= copies
@@ -167,7 +203,7 @@ def prepare_basis_strain(model, atoms, cutoff):
     from .neighbors import build_graph
 
     r, b, _ = matched
-    basis = Atoms(numbers=atoms.numbers[:b], positions=atoms.positions[:b], cell=atoms.cell.array / r, pbc=True)
+    basis = Atoms(numbers=atoms.numbers[:b], positions=atoms.positions[:b], cell=atoms.cell.array / _scale(r), pbc=atoms.pbc)
     g, *_ = build_graph([basis], cutoff, model.species_of)
     if not 16 * b <= len(g.sender) <= 160 * b:
         return None
@@ -193,18 +229,18 @@ class _PreparedCell:
         # A bound on the length change can certify both geometry guards.
         self.gap = min(lengths.min() - 1., np.abs(lengths - cutoff).min())
         r, _, _, cell = reference
-        self.min_axis = np.linalg.svd(cell / r, compute_uv=False)[-1]
-        self.offsets = (_translations(r) @ (cell / r))[:, None, :]
+        self.min_axis = np.linalg.svd(cell / _scale(r), compute_uv=False)[-1]
+        self.offsets = (_translations(r) @ (cell / _scale(r)))[:, None, :]
 
     def match(self, atoms, cutoff):
         r, b, x0, cell0 = self.reference
         x, cell, z = atoms.positions, atoms.cell.array, atoms.numbers
         if (x.shape != x0.shape or x.dtype != np.float64 or cell.dtype != np.float64
-                or z.dtype.kind not in "iu" or not atoms.pbc.all()
-                or abs(x[b, 2] - x[0, 2] - cell[2, 2] / r) > 1.e-12
+                or z.dtype.kind not in "iu" or not np.array_equal(atoms.pbc, self.basis[-1])
+                or (isinstance(r, int) and abs(x[b, 2] - x[0, 2] - cell[2, 2] / r) > 1.e-12)
                 or not np.array_equal(z, self.numbers)):
             return None
-        _, base, _, radius, topology = self.basis
+        _, base, _, radius, topology, _ = self.basis
         if np.array_equal(cell, cell0):
             if np.array_equal(x, x0):
                 return topology, True
@@ -214,9 +250,9 @@ class _PreparedCell:
                 return None
             motion = 2 * np.linalg.norm(x[:b] - base, axis=1).max()
         else:
-            unit = cell / r
+            unit = cell / _scale(r)
             if (not np.all(np.abs(x[:b]) < 32.) or not np.max(np.abs(cell)) <= 128.
-                    or not np.array_equal(unit * r, cell)):
+                    or not np.array_equal(unit * _scale(r), cell)):
                 return None
             f = np.linalg.solve(cell0, cell)
             contraction = np.linalg.norm(f - np.eye(3))
@@ -245,7 +281,7 @@ def try_crystal(model, atoms, forces, stress, node_energy):
         if matched is None:
             return None
         r, b, reference = matched
-        topology = _basis_graph(model, atoms.numbers[:b], atoms.positions[:b], atoms.cell.array / r)
+        topology = _basis_graph(model, atoms.numbers[:b], atoms.positions[:b], atoms.cell.array / _scale(r), atoms.pbc)
         certified = False
     else:
         r, b = reference[:2]
@@ -255,7 +291,7 @@ def try_crystal(model, atoms, forces, stress, node_energy):
     if not 16 * b <= len(g.sender) <= 160 * b:
         return None
     x = atoms.positions[:b].copy()
-    unit = atoms.cell.array / r
+    unit = atoms.cell.array / _scale(r)
     shifts = images @ unit
     if not certified:
         vec = x[receiver] - x[sender] + shifts
@@ -265,12 +301,79 @@ def try_crystal(model, atoms, forces, stress, node_energy):
     if prepared is None:
         # The safety margin and original topology must share the same
         # reference. Never promote a frame using another frame's padding.
-        _, base, build_cell, _, _ = model._crystal_basis
+        _, base, build_cell, _, _, _ = model._crystal_basis
         plan = None
         if (np.array_equal(base, x) and np.array_equal(build_cell, unit)
-                and np.array_equal(unit, reference[3] / r) and np.array_equal(x, reference[2][:b])):
+                and np.array_equal(unit, reference[3] / _scale(r)) and np.array_equal(x, reference[2][:b])):
             plan = _PreparedCell(atoms, reference, model._crystal_basis, np.sqrt(d2), model.r_max)
     out = _evaluate_basis(model, g, r, x, shifts, forces, stress, node_energy)
     model._crystal_reference = reference
     model._crystal_plan = plan
     return model._finish(out, [atoms.cell.array], [atoms.pbc], forces, stress, node_energy, True)
+
+
+def try_subset(model, atoms, forces, stress, node_energy):
+    """Try the resident classifier once on a stable, validated automatic list."""
+    nl = getattr(model, "_auto_nl", None)
+    if nl is None or model._auto_hits > 2:
+        return None
+    ref = nl._ref
+    if ref is None or "dev" not in ref or ref.get("subset_seen", 0) != model._auto_hits:
+        return None
+    # The private outer list holds immutable copies of every input plus the
+    # engine's species, system and image arrays. A single edit disables this
+    # attempt for this list's lifetime. Static trajectories with a few
+    # defects can still have thousands of identical local neighbourhoods.
+    ref["subset_seen"] = -1
+    plan = ref.pop("subset_plan", None)
+    if not _supported(model, atoms) or not atoms.pbc.all():
+        return None
+    x, z, cell = atoms.positions, atoms.numbers, atoms.cell.array
+    if (len(x) != ref["n"] or x.dtype != np.float64 or z.dtype.kind not in "iu"
+            or x[0, 0] != ref["pos"][0, 0] or not np.array_equal(cell, ref["cell"])
+            or not np.array_equal(z, ref["numbers"]) or not np.array_equal(atoms.pbc, ref["pbc"])
+            or not np.array_equal(x, ref["pos"])):
+        return None
+    if model._auto_hits < 2:
+        ref["subset_seen"] = model._auto_hits + 1
+        return None
+
+    import torch
+
+    from ._batching import _is_device_oom
+    from ._repeated import _classify, _lattice
+
+    dev = torch.device("cuda", model._cuda_index())
+    sender, receiver, images = ref["dev"]
+    if sender.device != dev:
+        return None
+    with torch.cuda.device(dev), torch.no_grad():
+        try:
+            if plan is None:
+                # Only classify rectangular point lattices with exactly
+                # reconstructible coordinates and Cartesian shifts.
+                n, e = len(x), len(sender)
+                if (not 16 * n <= e <= 128 * n or np.count_nonzero(cell) != 3
+                        or not cell.diagonal().all()
+                        or torch.cuda.mem_get_info(dev)[0] < 192 * e + 512 * n + (256 << 20)):
+                    return None
+                pos = torch.as_tensor(x, device=dev)
+                shifts = images * torch.as_tensor(cell.diagonal().copy(), device=dev)
+                grid = _lattice(pos, sender, receiver, shifts)
+                if grid is None:
+                    return None
+                ticks, offsets, pitch = grid
+                plan = _classify(ticks, torch.as_tensor(ref["species"], device=dev),
+                                 torch.as_tensor(ref["system"], device=dev),
+                                 sender, receiver, offsets, len(model.atomic_numbers), model.precision, pitch)
+                if plan is None or len(plan.inputs[0]) * 4 > n or len(plan.inputs[3]) * 4 > e:
+                    return None
+            out = plan.compute(model, forces, stress, node_energy)
+        except RuntimeError as exc:
+            if not _is_device_oom("cuda", exc):
+                raise
+            ref.pop("subset_plan", None)
+            return None
+    ref["subset_plan"] = plan
+    ref["subset_seen"] = 2
+    return model._finish(out, [cell], [atoms.pbc], forces, stress, node_energy, True)

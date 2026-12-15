@@ -2373,6 +2373,10 @@ class TurboMACE:
                     from ._crystal import try_crystal
 
                     result = try_crystal(self, atoms, forces, stress, node_energy)
+                    if result is None and skin is None and n >= 24576:
+                        from ._crystal import try_subset
+
+                        result = try_subset(self, atoms, forces, stress, node_energy)
                     if result is not None:
                         return result
                 if (skin is None and 64 <= n <= 131072 and forces and not node_energy and self.r_max == 6.
