@@ -390,6 +390,12 @@ order, peak process RSS, peak Torch allocation during warm calls and a device
 memory snapshot. For operation profiles run with `TM_PROFILE=1` and `--profile`.
 The [eligibility conditions](../docs/guide/compute.md#repeated-crystals) include
 exact edge-vector equality. Rows with more than 64 neighbours are supported.
+The JSON reports raw maximum absolute differences from the full graph in
+`errors` for explicit grouping and `automatic_errors` across the first eight
+automatic calls, including the switch to grouping when eligible. The checks
+normalise energy by atom count and strain derivatives by volume. See the
+[B200 workflow measurements](baselines/b200-repeated-2026-12-14.md) for
+graph construction, reuse and comparison with a known periodic repeat.
 
 ## Timing CUDA receiver schedules
 

@@ -7,15 +7,10 @@ Use TM_PROFILE=1 and --profile for device profiles in a separate run.
 
 import argparse
 import json
-import resource
 import time
 
 import numpy as np
-import torch
 from ase.build import bulk
-
-import turbomace as tm
-from turbomace.neighbors import build_graph
 
 
 def structure(n, mode):
@@ -37,7 +32,30 @@ def structure(n, mode):
     return atoms
 
 
+def _errors(full, candidate, atoms, precision, mode):
+    """Check every requested output before combining errors across calls."""
+    if full.keys() != candidate.keys():
+        raise AssertionError((mode, full.keys(), candidate.keys()))
+    tolerance = 1e-10 if precision == "fp64" else 2e-5
+    errors = {}
+    for key, ref in full.items():
+        if ref.shape != candidate[key].shape:
+            raise AssertionError((mode, key, ref.shape, candidate[key].shape))
+        value = float(np.max(np.abs(ref - candidate[key])))
+        scale = len(atoms) if key == "energy" else atoms.get_volume() if key == "dE_dstrain" else 1
+        if not np.isfinite(value) or value > tolerance * scale:
+            raise AssertionError((mode, key, value))
+        errors[key] = value
+    return errors
+
+
 def run(model, n, case, profile):
+    import resource
+
+    import torch
+
+    from turbomace.neighbors import build_graph
+
     atoms = structure(n, case)
     t0 = time.perf_counter_ns()
     g, _, _ = build_graph([atoms], model.r_max, model.species_of)
@@ -50,19 +68,17 @@ def run(model, n, case, profile):
         first[mode] = model.compute_graph(dg, node_energy=True)
         setup[mode] = (time.perf_counter_ns() - t0) / 1e6
 
+    errors = _errors(first["full"], first["repeated"], atoms, model.precision, (case, "repeated"))
+    auto_errors = _errors(first["full"], first["automatic"], atoms, model.precision, (case, "automatic", 1))
     startup = [setup["automatic"]]
     for _ in range(7):
         t = time.perf_counter_ns()
         automatic = model.compute_graph(graphs["automatic"], node_energy=True)
         startup.append((time.perf_counter_ns() - t) / 1e6)
+        current = _errors(first["full"], automatic, atoms, model.precision, (case, "automatic", len(startup)))
+        for key, value in current.items():
+            auto_errors[key] = max(auto_errors[key], value)
     plan = graphs["repeated"]._repeated.plan
-    errors = {k: float(np.max(np.abs(v - first["repeated"][k]))) for k, v in first["full"].items()}
-    tolerance = 1e-10 if model.precision == "fp64" else 2e-5
-    for key, value in errors.items():
-        scale = len(atoms) if key == "energy" else atoms.get_volume() if key == "dE_dstrain" else 1
-        value = max(value, np.max(np.abs(automatic[key] - first["full"][key])))
-        if not value <= tolerance * scale:
-            raise AssertionError((case, key, value))
     samples = {k: [] for k in graphs}
     torch.cuda.reset_peak_memory_stats()
     for order in (list(graphs), list(reversed(graphs))):
@@ -84,6 +100,7 @@ def run(model, n, case, profile):
     auto = getattr(graphs["automatic"], "_repeated", None)
     print(json.dumps(dict(case=case, atoms=len(atoms), edges=len(g.sender),
                           classes=len(atoms) if plan is None else len(plan.inputs[0]),
+                          automatic_errors=auto_errors,
                           auto_grouped=auto is not None and auto.plan is not None,
                           graph_ms=graph_ms, upload_and_first_ms=setup, auto_start_ms=startup, ms=ms, errors=errors,
                           atom_steps_s={k: round(1000 * len(atoms) / v) for k, v in ms.items()},
@@ -93,6 +110,8 @@ def run(model, n, case, profile):
 
 
 def main():
+    import turbomace as tm
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True)
     parser.add_argument("--precision", choices=["fp64", "fp32", "mixed"], default="fp64")
