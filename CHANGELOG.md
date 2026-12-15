@@ -587,6 +587,9 @@
 - Seven MD and PIMD statistical cases whose check is asserted elsewhere move to the slow tier (#741): the rigid-dimer
   gas under the piston, the three Eco integrator variants, the P = 8 exchange ladder, FixCom with Eco springs and the
   `td` direct fractionation. Each mark names the test that covers it.
+- The three CPU domain-decomposition test files (`test_domain_cpu.py`, `test_longrange_domains_cpu.py`,
+  `test_md_relax_domains_cpu.py`) are one file, `tests/domain_decomposition/test_domains_cpu.py`, with the same tests
+  and port ranges (#744).
 
 ## 0.1.1 (2026-12-12)
 
