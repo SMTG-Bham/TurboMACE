@@ -1,7 +1,8 @@
 """Replica exchange in path-integral runs: a temperature ladder and umbrella windows.
 
 Checks: a harmonic ladder keeps every temperature's exact finite-P averages with exchange on (Trotter and Eco springs);
-the internal-mode rescaling keeps the acceptance high as the bead number grows, at its exact value; umbrella windows with exchange give
+the internal-mode rescaling keeps the acceptance high as the bead number grows, at its exact value; every attempt
+replays outside the engine; umbrella windows with exchange give
 the same centroid PMF as without; swaps are booked into the heat; restarts, extensions and speculative chunks give the
 same bits.
 """
@@ -17,6 +18,7 @@ from turbomace.pimd import (PILE, CentroidBarostat, DistanceRestraint, ReplicaEx
                             rpmd)
 from turbomace.pimd.analysis import free_energy_profile, harmonic_bias
 from turbomace.pimd.eco import eco_fit, reduced_cutoff
+from turbomace.pimd.exchange import uniforms
 from turbomace.pimd.normal_modes import frequencies
 
 torch.set_default_dtype(torch.float64)
@@ -490,3 +492,81 @@ def test_ladder_with_a_wrong_rule_fails_the_balance(monkeypatch):
     pooled, _, _ = _ladder_balance()
     print("pooled", pooled)
     assert np.abs(pooled).max() > 7.0, pooled
+
+
+def test_ladder_bookkeeping_replays(monkeypatch):
+    """Every attempt of a harmonic ladder replayed outside the engine (#736): the paths and momenta just before each
+    attempt are recorded and, from them alone, the replay forms the pairs (alternating, as the module docstring
+    says), maps each path onto its new temperature (the centroid kept and the deviations from it scaled by
+    sqrt(T_old/T_new), the Trotter springs' s^2 = beta_new/beta_old), takes D from the trap's energy and decides
+    with the public hash of :func:`turbomace.pimd.exchange.uniforms`. The engine made the same decisions, left the
+    paths after the attempt equal to the replayed ones (accepted: the mapped path and the momenta scaled by
+    sqrt(T_new/T_old); rejected or unpaired: the same bits), and booked the same attempts, acceptances and exchange
+    balance. Accepting at min(1, exp(2 D)), or deciding with the next attempt's draw, fails it."""
+    from turbomace.pimd import driver
+
+    P, interval, steps, seed = 4, 5, 1000, 9
+    groups = [[0, 1, 2, 3], [4, 5, 6, 7]]
+    temps = list(LADDER) * 2
+    seen = {}
+    original = driver._Run._exchange
+
+    def spy(self, n):
+        st = self.state
+        assert list(st.walker_ids) == list(range(8)) and np.array_equal(st.offsets, np.arange(9) * N)
+        before = st.q.detach().cpu().numpy().copy(), st.p.detach().cpu().numpy().copy()
+        original(self, n)
+        seen[n] = before + (st.q.detach().cpu().numpy().copy(), st.p.detach().cpu().numpy().copy())
+
+    monkeypatch.setattr(driver._Run, "_exchange", spy)
+    res = pimd(hydrogens(8), HarmonicTrap(K), beads=P, temperature=temps, timestep=0.25, steps=steps, seed=seed,
+               init="free", thermostat=PILE(tau=20.0), log_interval=interval,
+               exchange=ReplicaExchange(interval=interval, groups=groups))
+    assert sorted(seen) == list(range(interval, steps + 1, interval))
+    beta = 1.0 / (units.kB * np.array(temps))
+    atoms = [slice(N * w, N * (w + 1)) for w in range(8)]
+
+    def potential(q):  # the bead sum of the trap's energy
+        return 0.5 * K * float((q * q).sum())
+
+    def mapped(q, t_old, t_new):
+        c = q.mean(0, keepdims=True)
+        return c + np.sqrt(t_old / t_new) * (q - c)
+
+    counts = {g[m]: [0, 0, 0, 0.0] for g in groups for m in range(3)}  # attempts, accepted, downhill, uphill
+    margin = np.inf
+    for n, (q0, p0, q1, p1) in sorted(seen.items()):
+        attempt = n // interval
+        moved = set()
+        for g, ids in enumerate(groups):
+            for m in range((attempt - 1) % 2, len(ids) - 1, 2):
+                a, b = ids[m], ids[m + 1]
+                qa, qb = q0[:, atoms[a]], q0[:, atoms[b]]
+                qa_new, qb_new = mapped(qb, temps[b], temps[a]), mapped(qa, temps[a], temps[b])
+                d = (beta[a] / P * (potential(qa) - potential(qa_new))
+                     + beta[b] / P * (potential(qb) - potential(qb_new)))
+                u = float(uniforms(torch.tensor([(g << 32) + m]), attempt, seed)[0])
+                margin = min(margin, abs(u - np.exp(min(d, 0.0))))
+                accept = u < np.exp(min(d, 0.0))
+                row = counts[a]
+                row[0] += 1
+                row[1] += accept
+                row[2] += d > 0
+                row[3] += np.exp(d) if d < 0 else 0.0
+                for w, src, t_src, q_new in ((a, b, temps[b], qa_new), (b, a, temps[a], qb_new)):
+                    if accept:
+                        np.testing.assert_allclose(q1[:, atoms[w]], q_new, rtol=0, atol=1e-12)
+                        np.testing.assert_allclose(p1[:, atoms[w]], p0[:, atoms[src]] * np.sqrt(temps[w] / t_src),
+                                                   rtol=1e-13, atol=0)
+                    else:
+                        assert np.array_equal(q1[:, atoms[w]], q0[:, atoms[w]])
+                        assert np.array_equal(p1[:, atoms[w]], p0[:, atoms[w]])
+                    moved.add(w)
+        for w in set(range(8)) - moved:
+            assert np.array_equal(q1[:, atoms[w]], q0[:, atoms[w]]) and np.array_equal(p1[:, atoms[w]], p0[:, atoms[w]])
+    assert margin > 1e-9, margin  # no decision this close to its threshold, where rounding could flip it
+    for w, (tried, accepted, down, up) in counts.items():
+        assert res[w].exchanges == (tried, accepted), (w, res[w].exchanges, tried, accepted)
+        bal = res[w].exchange_balance
+        assert bal["downhill"] == down and bal["uphill_acceptance"] == pytest.approx(up, rel=1e-10), (w, bal, down, up)
+    assert 0.3 < sum(c[1] for c in counts.values()) / sum(c[0] for c in counts.values()) < 1.0
