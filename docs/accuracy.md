@@ -117,6 +117,12 @@ keeps both previous A100 schedules. The spline tolerance is unchanged.
 A100 forward warp counts and receiver block counts can change the reduction order in fp32 and fp64. Eligible fp32
 and mixed atomic receivers reuse intermediate values when evaluating a cubic and its
 derivative. Both changes can affect rounding. With no explicit atomic override, deterministic mode keeps the original order.
+On B200, the packed single-element specialisation fixes both column indices
+and the default ZBL arithmetic. A different arithmetic setting keeps the
+general kernel. For the experimental split export, check the fused pass
+against separate repulsion using the same file. Changing the radial grid
+itself can change interpolation error.
+
 The B200 density copy uses the same fp32 coefficients and interval lookup
 as the main table. The two sums retain their original order. To check the
 copy, compare deterministic output with a budget that covers the padded

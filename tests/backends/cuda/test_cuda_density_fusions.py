@@ -259,8 +259,10 @@ def test_cuda_mpa_table_pitch(tmp_path, precision):
             np.testing.assert_array_equal(full[key], limited[key], err_msg=key)
 
 
-@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
-def test_cuda_mpa_density_columns(tmp_path, precision):
+@pytest.mark.parametrize("precision,zbl_f32", [
+    ("fp32", "1"), ("mixed", "1"), ("fp64", "1"), ("fp32", "0"), ("mixed", "0"),
+])
+def test_cuda_mpa_density_columns(tmp_path, precision, zbl_f32):
     """The B200 density copy obeys the budget and preserves all outputs across size changes."""
     import os
     import re
@@ -271,18 +273,21 @@ def test_cuda_mpa_density_columns(tmp_path, precision):
         pytest.skip("requires SM100 and the exported MPA-0 model")
     env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_TABLE_DEVICE": "1", "TM_DETERMINISTIC": "1",
                       "TM_TEST_DENSITY_LARGE": "1"}, remove=("TM_ZBL_ES", "TM_EDGE_SUM2", "TM_ZBL_BLOCK"))
+    env.update(TM_ZBL_F32=zbl_f32, TM_ZBL_SKIP="1", TM_ZBL_FAST="1")
     full = run_python(_MPA_DENSITY, tmp_path / "full.npz", precision, cwd=ROOT, env=env)
     marker = "zbl: packed density columns on SM100"
     assert (marker in full.stderr) == (precision != "fp64")
     single = "zbl: single-element density pass on SM100"
     assert (single in full.stderr) == (precision != "fp64")
+    fixed = "zbl: fixed packed density columns on SM100"
+    assert (fixed in full.stderr) == (precision != "fp64" and zbl_f32 == "1")
     match = re.search(r"1 pair tables x (\d+) intervals x 1794 cols", full.stderr)
     assert match
     # Allow the padded spline but no auxiliary copy.
     budget = int(match[1]) * 1800 * 4 * (8 if precision == "fp64" else 4) + 112
     tight = run_python(_MPA_DENSITY, tmp_path / "tight.npz", precision, str(budget), cwd=ROOT, env=env)
     assert marker not in tight.stderr and "padded MPA-0 row to 1800 columns" in tight.stderr
-    assert single not in tight.stderr
+    assert single not in tight.stderr and fixed not in tight.stderr
     with np.load(tmp_path / "full.npz") as a, np.load(tmp_path / "tight.npz") as b:
         assert a.files == b.files
         for key in a.files:
@@ -414,3 +419,32 @@ def test_cuda_sm80_two_warp_density(tmp_path, precision):
                 scale = max(1., np.abs(block[key]).max())
                 tol = 1e-11 if precision == "fp64" else 2e-5
                 assert np.abs(auto[key] - block[key]).max() <= tol * scale, key
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_cuda_split_density_pair(tmp_path, precision):
+    """The split export should fuse ZBL on medium cells and use adjacent density columns."""
+    import os
+    import torch
+
+    skip_unless_cuda()
+    if torch.cuda.get_device_capability() != (10, 0) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM100 and the MPA-0 model")
+    from bench.split_radial import split_program
+    from turbomace.program import Program
+
+    path = tmp_path / "split.tmace"
+    split_program(Program.load(os.environ["TM_REPEATED_MPA0"])).save(str(path))
+    for name, overrides in (("off", {"TM_ZBL_ES": "0"}), ("auto", {})):
+        env = python_env({"TM_REPEATED_MPA0": str(path), "TM_DEBUG": "1", "TM_GRAPH": "1",
+                          "TM_DETERMINISTIC": "0", "TM_TEST_DENSITY_LARGE": "1", **overrides},
+                         remove=("TM_ZBL_BLOCK", "TM_EDGE_SUM2", "TM_ZBL_ES", "TM_ZBL_BWD_ES",
+                                 "TM_CONV_LOC", "TM_CONV_ORDER", "TM_FUSE"))
+        result = run_python(_MPA_DENSITY, tmp_path / f"{name}.npz", precision, cwd=ROOT, env=env)
+        assert ("zbl: single-element density pass" in result.stderr) == (name == "auto" and precision == "fp32")
+        assert "zbl: packed density columns" not in result.stderr
+        assert ("zbl: two warps per density pair on SM100, N=512" in result.stderr) == (name == "auto")
+    with np.load(tmp_path / "off.npz") as off, np.load(tmp_path / "auto.npz") as auto:
+        assert off.files == auto.files and len(auto.files) == 36
+        for key in off.files:
+            _close(auto[key], off[key], key, 1e-11 if precision == "fp64" else 2e-5)

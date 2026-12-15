@@ -123,6 +123,12 @@ one element, the launch supplies its species index once. The pair potential
 still depends on each edge distance. Preparing another element automatically
 restores per-edge species reads, including for later single-element calls.
 
+With the default ZBL options, the packed single-element kernel uses
+fixed column indices. The experimental split export keeps both columns in
+its first table. On B200, it can fuse density and repulsion on eligible
+512–4,096 atom cells and use one species index in fp32 from 4,096 atoms.
+The standard export remains the default.
+
 The B200 symmetric contraction can apply density normalisation with one block
 per atom when all 128 channels fit exactly. Each thread handles one channel,
 so this mapping works for any atom count in fp32 and mixed precision. It

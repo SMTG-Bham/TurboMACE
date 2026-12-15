@@ -136,6 +136,10 @@ use a fresh model and record its prepared element set. A smaller set can
 also affect spline construction. To isolate the cost of species reads,
 compare builds on the same material and alternate their timing order.
 
+The [B200 density and repulsion timings](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-density-pair-2026-12-15.md)
+compare the two builds separately for the standard and experimental split
+exports. Compare like exports to isolate the effect of the kernel changes.
+
 The [density contraction measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-density-2026-12-15.md)
 use both model loading orders. The change in full-call time was usually below
 1%, so compare paired runs on the same GPU and check the kernel times separately.

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Specialise packed B200 density and repulsion kernels for single-element
+  MPA-0 in fp32 and mixed precision. Fuse the same operations on eligible
+  medium cells with the experimental split export (#807).
 - Reduce first-call work on B200 by copying only the spline columns needed
   for eligible first-layer fits and reusing identical MPA-0 knot evaluations.
   Parallelise large per-element density matrix products during CUDA setup (#807).

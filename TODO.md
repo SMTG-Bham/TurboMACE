@@ -70,6 +70,8 @@
 
 - Validate ordinary and grouped wall times on exclusive hardware before treating small differences as release results. Check A100 separately before enabling SM100 dispatch elsewhere.
 - Measure compression on decimal lattice constants with unequal floating-point edge vectors. Check how often real workflows satisfy the unchanged-geometry rule.
+- Repeat the [B200 density and repulsion checks](bench/baselines/b200-density-pair-2026-12-15.md)
+  on an idle device. Qualify the split export on A100 before extending dispatch (#807).
 - Recheck the [single-element density timings](bench/baselines/b200-single-density-2026-12-15.md)
   on isolated B200 and A100 devices before extending the schedule (#807).
 - Check the [B200 column packing](bench/baselines/b200-density-columns-2026-12-15.md) crossover on A100 before extending the dispatch (#807).

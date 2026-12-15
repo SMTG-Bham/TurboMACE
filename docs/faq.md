@@ -66,6 +66,10 @@ On B200, the mixed linear kernel uses the layer dimensions and atom count to est
 
 For mixed precision on B200, large calls can read precomputed spline locations directly. If the graph needs wider indices or the workspace cannot hold the records, the engine can select a different kernel.
 
+The split MPA-0 export already stores the density columns together.
+It can fuse repulsion on eligible B200 cells without a packed copy.
+The standard export is still preferable for small systems.
+
 The large B200 density kernel can use an extra 32 bytes per spline
 interval. This copy counts toward the spline budget and uses at most
 1 MiB. The original columns remain available to smaller calls.

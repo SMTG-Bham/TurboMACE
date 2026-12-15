@@ -534,7 +534,7 @@ struct ZLoc {
   int os;
   int element = -1;  // sole prepared species in the single-element density pass
 };
-template <bool BWD, bool TWO = false, bool LOC = false, bool SINGLE = false>
+template <bool BWD, bool TWO = false, bool LOC = false, bool SINGLE = false, bool PACKED = false>
 __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t c1, int64_t c2,
                                 const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
                                 const int32_t* species_r, const double* r, const fp* go1, const fp* go2, fp* rho1,
@@ -544,6 +544,13 @@ __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* d
   const int lane = threadIdx.x & 31;
   if (n >= N) return;
   fp s1 = 0, s2 = 0, sz = 0;
+  // The packed single-element launch checks the ZBL settings on the
+  // host. Keep the spline descriptor read-only apart from the grid flag.
+  if constexpr (PACKED) {
+    z.f32 = z.fast = z.skip = 1;
+    c1 = 0;
+    c2 = 1;
+  }
   if constexpr (SINGLE) sp.pseg = nullptr;  // one shared grid
   const bool second = TWO && threadIdx.x >= 32;
   // For shells up to 64 edges each warp loads at most one edge per lane.
@@ -1477,13 +1484,35 @@ struct CEdgeSum : COp {
     if (env_flag("TM_DEBUG")) fprintf(stderr, "zbl: packed density columns on SM100\n");
     return true;
   }
+  // The experimental split export keeps the two density columns next to
+  // each other after the first convolution. No auxiliary table is needed.
+  bool split_density(CudaEngineImpl& E) const {
+    if (!E.sm100 || col != kDensity0 || !pair || pair->col != kDensity0 + 1) return false;
+    const auto& R = rad(E);
+    return !R.exact && R.host.n_out == kDensity0 + 2 && R.host.transform == TRANSFORM_AGNESI && R.sp.table;
+  }
   // E.present contains every species used by this graph. An expanded
   // element set invalidates preparation and CUDA graph replay together.
-  static bool single_density(const CudaEngineImpl& E, bool packed, ZLoc& loc) {
-    if (!packed || E.present.size() != 1 || loc.q) return false;
+  bool single_density(CudaEngineImpl& E, bool packed, ZLoc& loc) const {
+    if (E.present.size() != 1 || loc.q) return false;
+    if (!packed && (sizeof(fp) != 4 || E.mixed || E.gv.N < 4096 || !split_density(E) || rad(E).sp.pseg))
+      return false;
     loc.element = E.present.front();
     if (env_flag("TM_DEBUG")) fprintf(stderr, "zbl: single-element density pass on SM100\n");
     return true;
+  }
+  template <bool BWD>
+  auto density_kernel(CudaEngineImpl& E, bool packed, ZLoc& loc) const {
+    if (!two_warps && single_density(E, packed, loc)) {
+      if constexpr (sizeof(fp) == 4)
+        if (packed && zp.f32 && zp.fast && zp.skip) {
+          if (env_flag("TM_DEBUG")) fprintf(stderr, "zbl: fixed packed density columns on SM100\n");
+          return k_edge_sum2_zbl<BWD, false, false, true, true>;
+        }
+      return k_edge_sum2_zbl<BWD, false, false, true>;
+    }
+    if (loc.q) return k_edge_sum2_zbl<BWD, true, true>;
+    return two_warps ? k_edge_sum2_zbl<BWD, true> : k_edge_sum2_zbl<BWD>;
   }
   bool two_warps = false;  // this call's paired density and ZBL launch on SM80 or SM100
   bool zdv_act = false;  // (dv of the active edges only: the backward fused too)
@@ -1509,10 +1538,7 @@ struct CEdgeSum : COp {
         ZLoc loc = lead->locations(E, true);
         DSpline sp = ew.first;
         const bool packed = packed_density(E, sp, lead->col, col);
-        auto kernel = !lead->two_warps && single_density(E, packed, loc) ?
-                      k_edge_sum2_zbl<true, false, false, true> :
-                      loc.q ? k_edge_sum2_zbl<true, true, true> :
-                      lead->two_warps ? k_edge_sum2_zbl<true, true> : k_edge_sum2_zbl<true>;
+        auto kernel = lead->density_kernel<true>(E, packed, loc);
         const unsigned grid = lead->two_warps ? unsigned(E.gv.N) : nblocks(E.gv.N * 32, 128);
         kernel<<<grid, lead->two_warps ? 64 : 128, 0, E.stream>>>(
             E.gv.N, sp, ew.second.Wm, ew.second.dWm, packed ? 0 : lead->col, packed ? 1 : col,
@@ -1822,10 +1848,7 @@ void CEdgeSum::forward(CudaEngineImpl& E) {
       ZLoc loc = locations(E, false);
       DSpline sp = ew.first;
       const bool packed = packed_density(E, sp, col, pair->col);
-      auto kernel = !two_warps && single_density(E, packed, loc) ?
-                    k_edge_sum2_zbl<false, false, false, true> :
-                    loc.q ? k_edge_sum2_zbl<false, true, true> :
-                    two_warps ? k_edge_sum2_zbl<false, true> : k_edge_sum2_zbl<false>;
+      auto kernel = density_kernel<false>(E, packed, loc);
       const unsigned grid = two_warps ? unsigned(E.gv.N) : nblocks(E.gv.N * 32, 128);
       kernel<<<grid, two_warps ? 64 : 128, 0, E.stream>>>(
           E.gv.N, sp, ew.second.Wm, ew.second.dWm, packed ? 0 : col, packed ? 1 : pair->col,
@@ -1953,6 +1976,7 @@ struct CZbl : COp {
     for (int i = me + 1; me >= 0 && i < first_reader; ++i)
       if (auto* es = dynamic_cast<CEdgeSum*>(E.ops[size_t(i)].get()); es && es->pair && es->pair_fwd_now(E)) {
         if (!use_block(E.gv.N) || (!es->rad(E).exact && es->rad(E).host.n_out == 1794)) return es;
+        if (sm100_pair && E.gv.N >= 512 && es->split_density(E)) return es;
       }
     return nullptr;
   }

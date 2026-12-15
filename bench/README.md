@@ -253,6 +253,12 @@ two files on the same GPU with moving positions and check each against the
 original exact radial model. The alternative grid changes interpolation
 and slows small graphs. Keep the original model for general use.
 
+For the [B200 density and repulsion comparison](baselines/b200-density-pair-2026-12-15.md),
+run `tests/backends/cuda/test_cuda_density_fusions.py` with the original
+export in `TM_REPEATED_MPA0`. The split test makes a temporary second
+export. Time each export against the same export on the previous build.
+The split layout stores the density columns side by side.
+
 For the [B200 density columns](baselines/b200-density-columns-2026-12-15.md),
 run `test_cuda_mpa_density_columns` with `TM_REPEATED_MPA0` set. Include
 graphs below and above 4,096 atoms, a tight budget and an fp64 control.
