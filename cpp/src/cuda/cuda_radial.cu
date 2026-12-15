@@ -360,13 +360,16 @@ __device__ void d_zbl_f32(const ZblParams& z, const ZblPair& Q, double rd, doubl
   V = double(pre * phi / r * env);
   dV = double(pre * ((dphi / r - phi / (r * r)) * env + phi / r * denv));
 }
+// A specialised launch with a prepared pair table never uses the
+// per-edge fallback with its two powers of the atomic numbers.
+template <bool TABLE = false>
 __device__ void d_zbl(const ZblParams& z, int si, int ri, double r, double& V, double& dV) {
   V = dV = 0;
   if (r >= z.r_cut) return;
-  const ZblPair P = z.pairs ? z.pairs[si * z.nel + ri] : ZblPair{0, z.radii[si] + z.radii[ri], 0};
+  const ZblPair P = (TABLE || z.pairs) ? z.pairs[si * z.nel + ri] : ZblPair{0, z.radii[si] + z.radii[ri], 0};
   if (z.skip && r >= P.rs) return;
   const double B[4] = {3.2, 0.9423, 0.4028, 0.2016};
-  const ZblPair Q = z.pairs ? P : d_zbl_pair(z, si, ri);
+  const ZblPair Q = (TABLE || z.pairs) ? P : d_zbl_pair(z, si, ri);
   if (z.f32) {
     d_zbl_f32(z, Q, r, V, dV);
     return;
@@ -534,7 +537,8 @@ struct ZLoc {
   int os;
   int element = -1;  // sole prepared species in the single-element density pass
 };
-template <bool BWD, bool TWO = false, bool LOC = false, bool SINGLE = false, bool PACKED = false>
+template <bool BWD, bool TWO = false, bool LOC = false, bool SINGLE = false, bool PACKED = false,
+          bool TABLE5 = false>
 __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t c1, int64_t c2,
                                 const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
                                 const int32_t* species_r, const double* r, const fp* go1, const fp* go2, fp* rho1,
@@ -547,6 +551,7 @@ __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* d
   // The packed launch checks the ZBL settings on the
   // host. Keep the spline descriptor read-only apart from the grid flag.
   if constexpr (PACKED) {
+    if constexpr (TABLE5) z.p = 5;
     z.f32 = sizeof(fp) == 4;
     z.fast = z.skip = 1;
     c1 = 0;
@@ -574,7 +579,7 @@ __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* d
     bool gw = false;
     if (!BWD) {  // the pair energy first: every edge, as k_zbl (the densities' loop may skip edges past the cutoff)
       double V, dV;
-      d_zbl(z, si, ri, re, V, dV);
+      d_zbl<TABLE5>(z, si, ri, re, V, dV);
       if (dv && (!dv_act || zbl_active(z, si, ri, re))) dv[e] = dV;
       // The block ZBL kernel rounds V to double through shared memory
       // before adding it to the fp accumulator. Keep that rounding even
@@ -1204,7 +1209,7 @@ struct CRadial : COp {
     }
     R.pair_table.upload(R.host.pair_table);
     s.table = dev && prefix ? R.table.p + prefix : R.table.p;
-    if (E.sm100 && (sizeof(fp) == 4 || E.present.size() == 1) && dev && pitch == 1800 && R.host.n_out == 1794 && prefix) {
+    if (E.sm100 && dev && pitch == 1800 && R.host.n_out == 1794 && prefix) {
       const int64_t rows = int64_t(R.table.n - prefix) / (4 * pitch);
       // Limit the auxiliary copy to 1 MiB and honour the table budget.
       constexpr int64_t max_rows = (1 << 20) / (8 * sizeof(fp));
@@ -1512,8 +1517,16 @@ struct CEdgeSum : COp {
     const bool single = !two_warps && single_density(E, packed, loc);
     if (!two_warps && !loc.q && packed && zp.f32 == (sizeof(fp) == 4) && zp.fast && zp.skip) {
       if (env_flag("TM_DEBUG")) fprintf(stderr, "zbl: fixed packed density columns on SM100\n");
+      // Only the forward evaluates the polynomial. Keep its multiplication order.
+      if constexpr (!BWD) {
+        if (zp.pairs && zp.p == 5) {
+          if (env_flag("TM_DEBUG")) fprintf(stderr, "zbl: packed pair table with p=5 on SM100\n");
+          if (single) return k_edge_sum2_zbl<false, false, false, true, true, true>;
+          return k_edge_sum2_zbl<false, false, false, false, true, true>;
+        }
+      }
       if (single) return k_edge_sum2_zbl<BWD, false, false, true, true>;
-      if constexpr (sizeof(fp) == 4) return k_edge_sum2_zbl<BWD, false, false, false, true>;
+      return k_edge_sum2_zbl<BWD, false, false, false, true>;
     }
     if (single) return k_edge_sum2_zbl<BWD, false, false, true>;
     if (loc.q) return k_edge_sum2_zbl<BWD, true, true>;

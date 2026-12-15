@@ -71,7 +71,8 @@ It can fuse repulsion on eligible B200 cells without a packed copy.
 The standard export is still preferable for small systems.
 
 B200 density packing uses an extra 32 bytes per spline interval in
-fp32 and mixed precision or 64 bytes in single-element fp64. This copy counts toward the spline budget and uses at most
+fp32 and mixed precision or 64 bytes in fp64. This copy counts toward the
+spline budget and uses at most
 1 MiB. The original columns remain available to smaller calls.
 
 The B200 density contraction uses one thread per channel. Its 128-channel

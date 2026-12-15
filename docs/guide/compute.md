@@ -112,10 +112,9 @@ A larger set of elements can require different grids. For comparisons over
 several materials, specify the same `elements` when loading each model.
 
 On B200, the fused MPA-0 density and repulsion kernel can read both
-density columns together in fp32 and mixed precision. In fp64 this also
-requires one prepared element and the default two-plane spline layout.
-The optimisation applies to views
-of at least 4,096 atoms. The engine prepares a copy when the padded
+density columns together in all three precisions, with the default two-plane
+spline layout required in fp64. The optimisation applies to views of at
+least 4,096 atoms. The engine prepares a copy when the padded
 1,794-column device table fits with it. A smaller view, host table build,
 allocation failure for the copy or insufficient budget selects the original
 columns. Graph resizing can switch between them without refitting splines.
@@ -126,7 +125,9 @@ still depends on each edge distance. Preparing another element automatically
 restores per-edge species reads, including for later single-element calls.
 
 With the default ZBL options, the packed kernel uses fixed column
-indices even for multiple elements in fp32 and mixed precision. The experimental split export keeps both columns in
+indices even for multiple elements. For a cutoff exponent of five, the
+forward pass can read the prepared ZBL pair parameters directly.
+The experimental split export keeps both columns in
 its first table. On B200, it can fuse density and repulsion on eligible
 512–4,096 atom cells and use one species index in fp32 from 4,096 atoms.
 The standard export remains the default.

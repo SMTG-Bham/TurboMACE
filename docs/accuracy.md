@@ -118,13 +118,15 @@ A100 forward warp counts and receiver block counts can change the reduction orde
 and mixed atomic receivers reuse intermediate values when evaluating a cubic and its
 derivative. Both changes can affect rounding. With no explicit atomic override, deterministic mode keeps the original order.
 On B200, the packed density specialisation fixes both column indices
-and the default ZBL arithmetic. A different arithmetic setting keeps the
+and the default ZBL arithmetic. For a cutoff exponent of five and a
+prepared pair table, the forward kernel can use a fixed loop count. It
+keeps the multiplication order. A different arithmetic setting keeps the
 general kernel. For the experimental split export, check the fused pass
 against separate repulsion using the same file. Changing the radial grid
 itself can change interpolation error.
 
 The B200 density copy keeps the coefficients and interval lookup of the
-main table. In single-element fp64 it interleaves the two planes without
+main table. In fp64 it interleaves the two planes without
 changing precision. The two sums retain their original order. To check the
 copy, compare deterministic output with a budget that covers the padded
 table alone and with a budget that also covers the copy. With a single
