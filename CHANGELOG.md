@@ -594,6 +594,9 @@
   steps alone, to leave the trajectory bit for bit unchanged and to add no model evaluations (#854).
 - Gridded well-tempered METAD under the passthrough PLUMED policy, with two walkers and a resume, is checked against
   `plumed driver` replaying each walker's COLVAR: the same hills and the same bias at every step (#850).
+- The three CPU domain-decomposition test files (`test_domain_cpu.py`, `test_longrange_domains_cpu.py`,
+  `test_md_relax_domains_cpu.py`) are one file, `tests/domain_decomposition/test_domains_cpu.py`, with the same tests
+  and port ranges (#744).
 
 ## 0.1.1 (2026-12-12)
 

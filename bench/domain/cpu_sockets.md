@@ -13,7 +13,7 @@ increment of the Python side: `DomainSystem` (`turbomace.domain_decomposition`) 
   `OMP_NUM_THREADS=48 OMP_PLACES=cores OMP_PROC_BIND=close`. Each process's threads, and so its first-touch
   memory, stay on its socket.
 - **Results** equal one process on the whole structure to rounding: energy, forces and stress to 1e-11 relative
-  in fp64, and an NVE run with migrations to 1e-8 Å (`tests/domain_decomposition/test_domain_cpu.py`).
+  in fp64, and an NVE run with migrations to 1e-8 Å (`tests/domain_decomposition/test_domains_cpu.py`).
 - **Not yet:** polar and MACELES models (the CPU engine's long-range all-reduce, `Engine::set_halo_allreduce`,
   has no Python binding), `md(domains=)` / `relax(domains=)` / the capability table (they still say "needs CUDA"),
   and Metal.
