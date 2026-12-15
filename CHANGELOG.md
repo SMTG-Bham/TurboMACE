@@ -567,6 +567,13 @@
   `test_pimd_isotopes.py`. The same 29 tests pass; one is renamed `test_quantum_excess_argument_checks`. Two small
   bench files fold the same way: the plan-record contracts into `tests/bench/test_plan_helpers.py` and the #807 spline
   shell check into `tests/bench/test_split_radial.py` (the same 19 tests pass).
+- The CPU A/B bit-identity tests keep one home for each assertion that two tests made (#740). Removed: the Att conv's
+  `TM_CONV_INPLACE=0` test in `test_kernel_attention.py` (att_mixed in `test_cpu_exact_radial.py` reads the same
+  weights), the `TM_REX_BLOCK=0` run of the exact partial-fusion test, its 1/16-thread check (now made on the same
+  runs by `test_cpu_conv_partial_fusion`), residual, three_layers and agnesi_zbl in the CPU fused-sender test, and
+  the NUMA tiled test's `TM_CONV_TILE=1` run on one counter. Each home names what it now covers. The other claimed
+  duplicates stay: they run another ISA module, BLAS setting, model or channel layout. By code, 5 fewer children
+  in one process; under `-n 4` the exact partial-fusion test no longer starts thread runs of its own.
 
 ## 0.1.1 (2026-12-12)
 
