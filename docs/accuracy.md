@@ -110,6 +110,14 @@ shrinks below `1 - s` times its original length. Preparing neighbours to
 that can cross the cutoff. A different summation order and transforming
 edge vectors directly can change the last bits.
 
+Automatic neighbour-list reuse uses the same cutoff and displacement
+and strain checks as explicit list reuse. A position sample can inform the
+padding width. Only a check covering every position, the cell, periodicity
+and atomic numbers can authorise reuse. At a fixed cell, component changes
+below one quarter of the padding imply a displacement norm below half the
+padding. Larger changes go through the full bound. Summation order can
+differ from `skin=0`, so compare within the precision tolerance.
+
 [Automatic cell recognition](guide/compute.md#automatic-cell-recognition)
 checks a common repeating motif in the supplied order. A stored reference
 can also certify a common linear map. Candidate factors may be adjacent

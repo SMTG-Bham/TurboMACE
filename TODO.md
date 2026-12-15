@@ -1,5 +1,8 @@
 ## Repeated crystal environments
 
+- Measure the automatic list policy on additional GPUs and larger
+  displacements before expanding the SM100 dispatch (#880).
+
 - Measure verification overhead on longer sequences of combined internal
   and homogeneous motion, including transitions between motifs (#877).
 

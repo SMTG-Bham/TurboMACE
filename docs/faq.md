@@ -1,5 +1,12 @@
 # Troubleshooting
 
+## Does calling compute again reuse the previous forces?
+
+No. On eligible B200 calls TurboMACE can keep a neighbour list and verify
+it against the new structure. It recomputes the forces using the new
+geometry. Set `skin=0` to disable list reuse or choose a positive width.
+See [automatic neighbour-list reuse](guide/compute.md#automatic-neighbour-list-reuse).
+
 ## My device is missing
 
 Run `turbomace version` to see which backends were compiled, then `turbomace doctor` on the machine where the calculation will run. On a cluster, run the latter inside a compute job with a GPU allocation.

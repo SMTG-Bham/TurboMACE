@@ -581,6 +581,13 @@ class TurboMACE:
                 # spline tables, coefficients and NVRTC kernels now, not in the first compute
                 prepare()
                 self._flush_notices()
+        # Resolve the optional CUDA policy at load time for torch users.
+        # Loading a standalone model should never force a torch import.
+        self._auto_compute = None
+        if self.is_cuda and self.r_max == 6. and "torch" in sys.modules:
+            from ._auto_skin import evaluate
+
+            self._auto_compute = evaluate
         if num_threads is not None:
             self.num_threads = num_threads
 
@@ -2216,12 +2223,12 @@ class TurboMACE:
 
     @_hip_serialized
     def compute(self, atoms_list, forces: bool = True, stress: bool = True,
-                node_energy: bool = False, max_atoms: Optional[int] = None, skin: float = 0.0,
+                node_energy: bool = False, max_atoms: Optional[int] = None, skin: Optional[float] = None,
                 atom_virial: bool = False, response: bool = False):
         """Evaluate energies, forces and stresses of one or several ``ase.Atoms``.
 
-        A neighbour list within ``r_max`` is built for every structure (honouring its cell and
-        pbc) and the structures are evaluated as one batch. On a CUDA model, from 128 atoms per
+        Neighbours within ``r_max`` contribute for each structure (honouring its cell and
+        pbc). The structures are evaluated as one batch. On a CUDA model, from 128 atoms per
         call (the atoms of a structure with a non-periodic axis count half: 256 atoms of
         molecules, clusters or slabs), the
         neighbour list is built on the GPU and the batch is split into consecutive
@@ -2256,7 +2263,9 @@ class TurboMACE:
             CUDA calls that use the host neighbour list (under 128 atoms, the atoms of
             structures with a non-periodic axis counting half). HIP accepts an empty list and returns correctly shaped empty outputs.
         skin : float, optional
-            Verlet skin in Angstrom (default ``0``: a fresh list within ``r_max`` on every call, as before). With
+            Verlet skin in Angstrom. The default (``None``) can automatically reuse a checked list
+            for repeated single-structure force calls on SM100 with a 6 Angstrom MP-0 or MPA-0
+            layout and 64 to 131072 atoms. Zero disables list reuse. With
             ``skin > 0`` (one structure on CPU or CUDA) the model keeps the list of the last call, built out to
             ``r_max + skin``, and reuses it while no pair can have entered the cutoff
             (:class:`~turbomace.neighbors.SkinGraphBuilder`, the rule of the ASE calculator): the same atomic numbers
@@ -2356,17 +2365,30 @@ class TurboMACE:
             return self._compute_skin(atoms_list, single, skin, forces, stress, node_energy, atom_virial)
         if self.is_hip:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
-        if self.is_cuda and _cuda_gpu_list(atoms_list):
-            if (single and not atom_virial and max_atoms is None and 4096 <= len(atoms_list[0]) <= 131072
-                    and env_get("TM_DETERMINISTIC") in (None, "", "0") and not env_is("TM_CRYSTAL_AUTO", "0")
-                    and self._sm100_repeated()):
-                from ._crystal import try_crystal
+        if self.is_cuda:
+            if single and max_atoms is None and not atom_virial and env_get("TM_DETERMINISTIC") in (None, "", "0"):
+                atoms = atoms_list[0]
+                n = len(atoms)
+                if 4096 <= n <= 131072 and env_get("TM_CRYSTAL_AUTO") != "0" and self._sm100_repeated():
+                    from ._crystal import try_crystal
 
-                result = try_crystal(self, atoms_list[0], forces, stress, node_energy)
-                if result is not None:
-                    return result
-            return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms,
-                                      atom_virial=atom_virial)
+                    result = try_crystal(self, atoms, forces, stress, node_energy)
+                    if result is not None:
+                        return result
+                if (skin is None and 64 <= n <= 131072 and forces and not node_energy and self.r_max == 6.
+                        and self.dispersion is None and not self.takes_system_inputs
+                        and self._hx_id is None and self._head_id is None and self.engine._repeated_allowed
+                        and getattr(self.engine, "regen_edges", 0) != 1 and _cuda_io.enabled()):
+                    if self._auto_compute is None:
+                        from ._auto_skin import evaluate
+
+                        self._auto_compute = evaluate
+                    result = self._auto_compute(self, atoms, stress)
+                    if result is not None:
+                        return result
+            if _cuda_gpu_list(atoms_list):
+                return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms,
+                                          atom_virial=atom_virial)
         # CPU: keep the list's int32 indices and image indices, the engine forms the shifts (TM_NL_IMAGES=0: old path)
         images = not (self.is_cuda or self.is_metal) and os.environ.get("TM_NL_IMAGES", "") != "0"
         with omp_threads(self):  # the model's num_threads
@@ -2390,7 +2412,7 @@ class TurboMACE:
         if self.is_cuda and (not 0 < len(atoms) <= _PACKED_IO_MAX_ATOMS or self.dispersion is not None
                              or self.takes_system_inputs or not _cuda_io.enabled()):
             # In particular, never force a full outer list on a counts-only workload.
-            return self.compute(atoms if single else atoms_list, forces=forces, stress=stress,
+            return self.compute(atoms if single else atoms_list, forces=forces, stress=stress, skin=0.,
                                 node_energy=node_energy, atom_virial=atom_virial)
         nl = getattr(self, "_skin_nl", None)
         if nl is None or nl.skin != skin:

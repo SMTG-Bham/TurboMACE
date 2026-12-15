@@ -1,5 +1,9 @@
 # Reproducible benchmarks
 
+For direct CUDA calls, compare omitted skin with explicit zero on the same
+moving and unrelated inputs. Separate first calls from verified reuse.
+See the [B200 measurements](baselines/b200-auto-skin-880.md).
+
 ## `turbomace bench <name>`
 
 Every benchmark runs by name: `turbomace bench --list` lists them, with the devices and packages each needs, and

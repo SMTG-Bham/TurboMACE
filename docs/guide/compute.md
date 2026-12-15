@@ -287,6 +287,24 @@ or disordered inputs the checks can cost more than they save. Compare with the
 full path using the [timing guidance](../performance.md#timing-repeated-crystals).
 See [accuracy](../accuracy.md#repeated-environments) for rounding differences.
 
+### Automatic neighbour-list reuse
+
+For a sequence of nearby structures, keep the model and call
+`model.compute(atoms)` at each step. With the default `skin=None`, the
+first eligible call uses a fresh search. A subsequent nearby input can
+build a list padded by 0.04 to 0.32 Å. Later calls check all atoms before
+reusing the list. Energies, forces and requested stresses are recalculated
+from the current coordinates. The list takes extra memory and may add work
+when inputs change rapidly. Use `skin=0` for unrelated structures or a
+positive skin to manage the width explicitly.
+
+This policy targets SM100 CUDA with packed transfers, one ASE structure of
+64 to 131,072 atoms, 6 Å MP-0 or MPA-0 operation layouts and forces with
+optional stress. Batches, explicit atom budgets, per-atom outputs, deterministic
+mode, counts-only execution, dispersion and extra model inputs bypass it.
+Automatic cell recognition has priority and its switch is independent.
+The ASE calculator and simulation drivers keep their own list policies.
+
 ### Automatic cell recognition
 
 On SM100, `model.compute(atoms)` can evaluate one repeating basis and

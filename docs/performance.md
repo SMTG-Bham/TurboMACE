@@ -333,8 +333,10 @@ Time the first call separately from subsequent verified reuse. In a
 changing-cell comparison, distinguish automatic verification of all
 coordinates from passing a known deformation to a prepared scan.
 For small independent movements, compare both default ASE calculators
-with the same requested properties. The default direct TurboMACE
-`compute` call uses zero skin, while the ASE calculator manages a list.
+with the same requested properties. Benchmark direct `compute(atoms)` separately.
+On eligible SM100 inputs compare automatic reuse with `skin=0` on
+identical frames. Report the first call, list build, warm hits and
+unrelated inputs separately. See the [B200 moving-frame measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-auto-skin-880.md).
 See the [B200 comparisons](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-promotion-877.md).
 
 For a fixed repeated crystal, time ordinary cell recognition against a
