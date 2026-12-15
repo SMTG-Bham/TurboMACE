@@ -17,12 +17,17 @@ weights; the exact radial MLP) keep the default path, as do calls outside its li
 TM_CONV_BASIS_ZMAX elements). The runs here set TM_CONV_BASIS_MIN=0: the sample structures are smaller than the
 fp32 default minimum (200 nodes; fp64 has none).
 
-Each run is a fresh process (the switches are read once).
+Each run is a fresh process (the switches are read once), cached for the module: tests that ask for the same
+precision, switches, models and structures share it, and the models are exported once here (#745).
 """
+
+import functools
+import os
 
 import numpy as np
 import pytest
 
+from support.ab_runner import _digest, _workdir, model_file
 from support.process_helpers import ROOT, python_env, run_python
 from support.devices import skip_unless_cuda
 
@@ -31,19 +36,15 @@ pytestmark = pytest.mark.cuda
 SCRIPT = r'''
 import sys
 import numpy as np
-from support.helpers import make_model, sample_structures
-from support.model_cases import VARIANTS
+from support.helpers import sample_structures
 from turbomace import load
-from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 
 precision = sys.argv[2]
 out = {}
-EXTRA = {"lmax4": dict(max_ell=4, correlation=2), "wide": dict(hidden="64x0e+64x1o", radial_MLP=(64, 64, 64))}
-for name, radial in NAMES:  # (replaced by the list a test runs)
-    model = make_model(**dict(VARIANTS[name] if name in VARIANTS else EXTRA[name]))
+for name, radial, path in NAMES:  # (replaced by the list a test runs, with each model's saved program)
     kw = dict(radial="exact") if radial else {}
-    tm = load(export_model(model), device="cuda", precision=precision, **kw)
+    tm = load(path, device="cuda", precision=precision, **kw)
     g, _, _ = build_graph(sample_structures(), tm.r_max + SKIN, tm.species_of)  # (SKIN: edges past the cutoff)
     runs = [tm.compute_graph(g, node_energy=True) for _ in range(3)]  # direct, captured, replayed
     for k, v in runs[0].items():
@@ -76,9 +77,23 @@ def _cuda():
     skip_unless_cuda()
 
 
-def _run(tmp_path, precision, env_extra, names=NAMES, seeds=1, skin=0.0):
-    tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
-    path = tmp_path / f"{precision}_{tag}_{skin}.npz"
+EXTRA = {"lmax4": dict(max_ell=4, correlation=2), "wide": dict(hidden="64x0e+64x1o", radial_MLP=(64, 64, 64))}
+
+
+def _model(name):
+    return model_file((name, EXTRA[name]) if name in EXTRA else name)
+
+
+def _run(precision, env_extra, names=NAMES, seeds=1, skin=0.0, again=False):
+    """``names`` under ``env_extra`` at ``precision``: (arrays, the engine's stderr), from one child cached for the
+    module. ``again``: a second fresh process."""
+    return _child(precision, tuple(sorted(env_extra.items())), tuple(names), seeds, float(skin), again)
+
+
+@functools.cache
+def _child(precision, env_items, names, seeds, skin, again):
+    path = os.path.join(_workdir(), f"atomic_basis_{_digest([precision, env_items, names, seeds, skin, again])}.npz")
+    env_extra = dict(env_items)
     env = python_env()
     for k in list(env):
         if k.startswith(("TM_CONV_", "TM_DEBUG", "TM_GRAPH")):
@@ -88,6 +103,7 @@ def _run(tmp_path, precision, env_extra, names=NAMES, seeds=1, skin=0.0):
     for k in [k for k, v in env.items() if v is None]:  # (None: unset, the default)
         env.pop(k)
     env["TM_DEBUG"] = "1"
+    names = [(name, radial, _model(name)) for name, radial in names]
     source = SCRIPT.replace("NAMES", repr(names)).replace("SEEDS", str(seeds)).replace("SKIN", repr(float(skin)))
     result = run_python(source, path, precision, cwd=ROOT, env=env, timeout=1800)
     return dict(np.load(path)), result.stderr
@@ -102,11 +118,11 @@ def _close(a, b, rtol, err=""):
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_conv_atomic_matches_default(tmp_path, precision):
+def test_conv_atomic_matches_default(precision):
     _cuda()
-    ref, err0 = _run(tmp_path, precision, {"TM_DETERMINISTIC": "1"})
+    ref, err0 = _run(precision, {"TM_DETERMINISTIC": "1"})
     assert ATOMIC not in err0
-    got, err = _run(tmp_path, precision, {"TM_CONV_ATOMIC": "1", "TM_DETERMINISTIC": "1"})  # (overrides it)
+    got, err = _run(precision, {"TM_CONV_ATOMIC": "1", "TM_DETERMINISTIC": "1"})  # (overrides it)
     assert ATOMIC in err
     _close(got, ref, 1e-11 if precision == "fp64" else 2e-5)
 
@@ -116,11 +132,11 @@ ON = {"TM_CONV_BASIS": "1"}
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_conv_basis_matches_default(tmp_path, precision):
+def test_conv_basis_matches_default(precision):
     _cuda()
-    ref, err0 = _run(tmp_path, precision, OFF)
+    ref, err0 = _run(precision, OFF)
     assert "conv basis" not in err0, err0
-    got, err = _run(tmp_path, precision, {})  # (on by default)
+    got, err = _run(precision, {})  # (on by default)
     # one basis per model it applies to (seven: the hidden layer, the linear folded in), and the others refused for
     # their reasons (hidden_l2: no hidden layer narrower than half its 24 columns, nor a Gram-Schmidt fit)
     assert err.count(SPAN) == 7 and err.count(HIDDEN) == 7, err
@@ -132,8 +148,7 @@ def test_conv_basis_matches_default(tmp_path, precision):
     # (and the path ran: its sums are in another order)
     assert any(not np.array_equal(got[k], ref[k]) for k in ref if k.startswith("residual/"))
     # deterministic: a second process gives the same bits, and replay the same as the direct call
-    (tmp_path / "again").mkdir()
-    again, _ = _run(tmp_path / "again", precision, {"TM_CONV_BASIS": "1"})
+    again, _ = _run(precision, {"TM_CONV_BASIS": "1"}, again=True)
     for k in got:
         assert np.array_equal(got[k], again[k]), k
         if "/run" in k:
@@ -141,48 +156,47 @@ def test_conv_basis_matches_default(tmp_path, precision):
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_conv_basis_gs_matches_default(tmp_path, precision):
+def test_conv_basis_gs_matches_default(precision):
     """The Gram-Schmidt basis (TM_CONV_BASIS_KIND=gs)."""
     _cuda()
-    ref, _ = _run(tmp_path, precision, OFF)
-    got, err = _run(tmp_path, precision, {"TM_CONV_BASIS_KIND": "gs"})
+    ref, _ = _run(precision, OFF)
+    got, err = _run(precision, {"TM_CONV_BASIS_KIND": "gs"})
     assert err.count(SPAN) == 7 and HIDDEN not in err and err.count(USED) == 7, err
     assert err.count(FOLDED) == (7 if precision == "fp64" else 0), err
     _close(got, ref, 1e-11 if precision == "fp64" else 2e-5, err)
 
 
 @pytest.mark.parametrize("env", [{"TM_CONV_BASIS_ZMAX": "2"}, {"TM_CONV_BASIS_MIN": "100000"}])
-def test_conv_basis_limits_keep_default(tmp_path, env):
+def test_conv_basis_limits_keep_default(env):
     """Calls outside the path's limits (the sample structures have three elements; far fewer nodes than the
     minimum) take the default path: the same bits as with the path off, though the basis was prepared."""
     _cuda()
-    ref, _ = _run(tmp_path, "fp64", OFF)
-    got, err = _run(tmp_path, "fp64", env)
+    ref, _ = _run("fp64", OFF)
+    got, err = _run("fp64", env)
     assert SPAN in err and USED not in err
     for k in ref:
         assert np.array_equal(got[k], ref[k]), k
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_conv_basis_default_minimum(tmp_path, precision):
+def test_conv_basis_default_minimum(precision):
     """TM_CONV_BASIS_MIN unset: no minimum in fp64 (the path is never slower there, and a batch and its systems
     computed one per call take the same path), 200 nodes in fp32, so the sample structures take it in fp64 only."""
     _cuda()
-    _, err = _run(tmp_path, precision, {"TM_CONV_BASIS_MIN": None})
+    _, err = _run(precision, {"TM_CONV_BASIS_MIN": None})
     assert SPAN in err
     assert (err.count(USED) == 7) if precision == "fp64" else (USED not in err), err
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_conv_basis_backward_split_same_bits(tmp_path, precision):
+def test_conv_basis_backward_split_same_bits(precision):
     """The backward's warps per (receiver, species) (TM_CONV_BASIS_J; on these small graphs 4 by default): one warp
     still writes each edge, in the same order, so every J gives the same bits (#767)."""
     _cuda()
     names = [("residual", ""), ("three_layers", "")]
-    ref, _ = _run(tmp_path, precision, {**ON, "TM_CONV_BASIS_J": "1"}, names)
+    ref, _ = _run(precision, {**ON, "TM_CONV_BASIS_J": "1"}, names)
     for j in ("", "2", "8"):
-        (tmp_path / f"j{j}").mkdir()
-        got, err = _run(tmp_path / f"j{j}", precision, {**ON, **({"TM_CONV_BASIS_J": j} if j else {})}, names)
+        got, err = _run(precision, {**ON, **({"TM_CONV_BASIS_J": j} if j else {})}, names)
         assert USED in err, err
         for k in ref:
             assert np.array_equal(got[k], ref[k]), (j, k)
@@ -192,7 +206,7 @@ SEG = "conv basis: edges grouped by sender element"
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_conv_basis_seg_same_bits(tmp_path, precision):
+def test_conv_basis_seg_same_bits(precision):
     """TM_CONV_BASIS_SEG (#746; unset: on with more than one element from 2000 atoms, so off on these samples): the
     edge kernels read each receiver's edges grouped by sender element (k_basis_seg) instead of every warp scanning
     them for its own (in fp32 the forward only). Each warp stages the same edges in the same order, so the bits are
@@ -201,43 +215,42 @@ def test_conv_basis_seg_same_bits(tmp_path, precision):
     _cuda()
     names = [("residual", ""), ("three_layers", ""), ("lmax4", ""), ("wide", "")]
     for skin in (0.0, 0.7):
-        ref, err0 = _run(tmp_path, precision, {**ON, "TM_CONV_BASIS_SEG": "0"}, names, skin=skin)
+        ref, err0 = _run(precision, {**ON, "TM_CONV_BASIS_SEG": "0"}, names, skin=skin)
         assert err0.count(USED) == len(names) and SEG not in err0, err0
         if skin == 0.0:
-            _, err = _run(tmp_path, precision, ON, names, skin=skin)
+            _, err = _run(precision, ON, names, skin=skin)
             assert err.count(USED) == len(names) and SEG not in err, err  # (default: under the 2000-atom floor)
         for extra in ({}, {"TM_CONV_BASIS_J": "1"}, {"TM_CONV_BASIS_J": "8"}):
-            got, err = _run(tmp_path, precision, {**ON, "TM_CONV_BASIS_SEG": "1", **extra}, names, skin=skin)
+            got, err = _run(precision, {**ON, "TM_CONV_BASIS_SEG": "1", **extra}, names, skin=skin)
             assert err.count(SEG) == len(names), err
             for k in ref:
                 assert np.array_equal(got[k], ref[k]), (skin, extra, k)
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_conv_basis_fold_matches_unfolded(tmp_path, precision):
+def test_conv_basis_fold_matches_unfolded(precision):
     """The linear after the conv inside the basis products (default) against the conv output and the linear apart:
     the same sums in another order. With density normalisation (MACE-MPA-0) the linear has taken the node_div's
     scale (#751), which the folded products apply after them."""
     _cuda()
     on = {}  # (on by default)
     names = NAMES + [("density", "")]
-    ref, err0 = _run(tmp_path, precision, {**on, "TM_CONV_BASIS_FOLD": "0"}, names)
+    ref, err0 = _run(precision, {**on, "TM_CONV_BASIS_FOLD": "0"}, names)
     assert err0.count(USED) == 8 and FOLDED not in err0, err0
-    got, err = _run(tmp_path, precision, on, names)
+    got, err = _run(precision, on, names)
     assert err.count(FOLDED) == 8, err
     _close(got, ref, 1e-12 if precision == "fp64" else 2e-5, err)
 
 
 @pytest.mark.parametrize("env", [{"TM_LIN_BIG": "0"}, {"TM_REX_TC": "1"}])
-def test_conv_basis_fp32_products(tmp_path, env):
+def test_conv_basis_fp32_products(env):
     """fp32: the basis products in one launch each way on the plain-FMA large-tile kernel (k_lin_simt, the default
     since #747) against one cuBLAS GEMM per path (TM_LIN_BIG=0) and the backward on 3xTF32 (TM_REX_TC=1): the same
     sums in another order."""
     _cuda()
-    ref, err0 = _run(tmp_path, "fp32", env)
+    ref, err0 = _run("fp32", env)
     assert err0.count(USED) == 7, err0
-    (tmp_path / "default").mkdir()
-    got, err = _run(tmp_path / "default", "fp32", {})
+    got, err = _run("fp32", {})
     assert err.count(USED) == 7 and err.count(FOLDED) == 7, err
     _close(got, ref, 2e-5, err)
     assert any(not np.array_equal(got[k], ref[k]) for k in ref if k.startswith("residual/"))
@@ -262,7 +275,7 @@ def _pooled(got, ref):
     return {key: float(np.sqrt(np.mean(np.concatenate(v) ** 2))) for key, v in dev.items()}
 
 
-def test_conv_basis_fp32_accuracy(tmp_path):
+def test_conv_basis_fp32_accuracy():
     """fp32 against fp64, over ACC_SEEDS structure sets: the path on (the fp32 default since #747: the hidden-layer
     basis, the linear folded in) no worse than 2x the path off (TM_CONV_BASIS=0; _pooled; up to ~1.7x on an A100: the
     fused readout tail, #760, and the composed linears, #763/#764, take up to 40% off the path off's error, little
@@ -270,17 +283,17 @@ def test_conv_basis_fp32_accuracy(tmp_path):
     linear kept apart and of the Gram-Schmidt basis (forces and stress up to ~3.3x) are printed."""
     _cuda()
     acc = dict(names=ACC_NAMES, seeds=ACC_SEEDS)
-    ref, _ = _run(tmp_path, "fp64", OFF, **acc)
-    off, err_off = _run(tmp_path, "fp32", OFF, **acc)
+    ref, _ = _run("fp64", OFF, **acc)
+    off, err_off = _run("fp32", OFF, **acc)
     assert USED not in err_off, err_off
-    on, err_on = _run(tmp_path, "fp32", {}, **acc)
+    on, err_on = _run("fp32", {}, **acc)
     assert err_on.count(USED) == len(ACC_NAMES) and err_on.count(FOLDED) == len(ACC_NAMES), err_on
     assert err_on.count(HIDDEN) == len(ACC_NAMES), err_on
-    forced, _ = _run(tmp_path, "fp32", ON, **acc)
+    forced, _ = _run("fp32", ON, **acc)
     for k in on:
         assert np.array_equal(on[k], forced[k]), k
-    unf, _ = _run(tmp_path, "fp32", {"TM_CONV_BASIS_FOLD": "0"}, **acc)
-    gs, err_gs = _run(tmp_path, "fp32", {"TM_CONV_BASIS_KIND": "gs"}, **acc)
+    unf, _ = _run("fp32", {"TM_CONV_BASIS_FOLD": "0"}, **acc)
+    gs, err_gs = _run("fp32", {"TM_CONV_BASIS_KIND": "gs"}, **acc)
     assert err_gs.count(USED) == len(ACC_NAMES) and HIDDEN not in err_gs, err_gs
     p_off = _pooled(off, ref)
     ratio = {}
@@ -293,10 +306,10 @@ def test_conv_basis_fp32_accuracy(tmp_path):
         assert p_on[k] <= 2.0 * p_off[k] + 1e-12, (k, p_on[k], p_off[k], ratio["on"])
 
 
-def test_conv_atomic_and_basis_together(tmp_path):
+def test_conv_atomic_and_basis_together():
     _cuda()
-    ref, _ = _run(tmp_path, "fp64", OFF)
-    got, err = _run(tmp_path, "fp64", {"TM_CONV_ATOMIC": "1"})
+    ref, _ = _run("fp64", OFF)
+    got, err = _run("fp64", {"TM_CONV_ATOMIC": "1"})
     assert ATOMIC in err and USED in err
     _close(got, ref, 1e-11)
 
