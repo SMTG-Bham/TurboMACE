@@ -88,7 +88,9 @@ For support by device, model and workflow, see the [backend capability matrix](h
 
 In mixed precision, eligible CUDA linear layers can switch kernels from 256 atoms on NVIDIA A100
 or 512 on B200. Above 64 edges per atom on average, both keep the small-row path through 768 atoms.
+On A100, eligible mixed convolutions use one channel per lane for 48–96 atoms.
 On A100, eligible mixed first-layer basis products can use fixed dimensions from 512 active rows.
+From 1,536 atoms, eligible mixed linear layers can reuse each activation across 128 output columns.
 The engine also adjusts how many blocks process each atom in the backward pass for fp32 and mixed calls.
 On A100 and B200, complete 128-channel fp32 matrix tiles can reduce the cost of small graphs.
 Synchronous graph replays can return energy, forces and virial directly to pinned

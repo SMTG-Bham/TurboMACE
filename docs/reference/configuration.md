@@ -239,6 +239,24 @@ atom on average, including skin edges, it keeps the small-row path through 768 a
 Setting `TM_LIN_SMALL_N=768` restores the previous mixed cutoff. Explicit linear tuning
 settings disable the automatic crossover. The fp32 and fp64 linear cutoffs are unchanged.
 
+For 48–96 atoms with 32–64 edges per atom on average, SM80 can assign one
+channel per lane in an eligible 128-channel mixed forward convolution. The
+layer needs ten paths, 40 output components per channel, compact spline
+rows and the ordinary untiled graph with automatic forward settings and
+atomic reductions. This excludes halo exchange, alchemy, repeated weights,
+checkpointing and split passes. A missing or spilling specialised kernel
+leaves the regular schedule in use. `TM_FWD_CPT=2` explicitly requests two
+channels per lane where supported.
+
+From 1,536 atoms, SM80 mixed linear layers can reuse activations across 128
+columns per warp. The automatic schedule must already select a 128-column tile,
+which requires at least two blocks per streaming multiprocessor across the
+layer. Each term must have 128 input channels and each segment 128 outputs.
+A folded division, halo exchange, alchemy, repeated weights, row tiling or
+checkpointing disables this choice. It also requires the default atomic
+reductions and automatic linear, mixed and basis settings.
+`TM_DETERMINISTIC=1` retains the existing deterministic path.
+
 The SM80 first-layer mixed basis products have a separate schedule from 512 active
 rows. Each output must have one term and all segments in a launch must have the
 same reduction and output dimensions. Eligible pairs of dimensions are 64 × 128,

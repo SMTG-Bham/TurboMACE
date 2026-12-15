@@ -79,6 +79,17 @@ In mixed precision, eligible linear layers can switch to the large matrix kernel
 The [mixed basis trial](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-mixed-basis-2026-12-15.md)
 tests a separate first-layer schedule from 512 active rows. Its effect on whole calls
 was below one percent in both orders. Recheck with your own structure and GPU.
+
+On A100 at 48–96 atoms, using one channel per lane can expose more parallelism
+in a mixed forward convolution. Measure a warm graph and the first call
+separately because compiling both widths can increase startup time. The
+previous schedule remains in use at 32 atoms, where the trial slowed MPA-0.
+
+The [128-column mixed linear trial](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-mixed-linear-2026-12-15.md)
+reduced single-call wall time by 0.77–1.17% for MP-0 and MPA-0 on two silicon
+cells and one oxide. Compare builds with the same automatic settings because
+explicit tuning can change several kernels at once.
+
 The backward convolution has a separate threshold. At four to twelve atoms per streaming
 multiprocessor, two blocks per receiver can reduce repeated loads of gradient rows.
 On a 108-SM A100, this range covers 432–1,296 atoms. Check the average neighbour count

@@ -1,5 +1,11 @@
 ## Small CUDA graphs
 
+- Check the 48–96 atom A100 forward schedule on more irregular small graphs.
+  Measure cold NVRTC compilation separately from warm calls (#810).
+
+- Measure [mixed 128-column linears](bench/baselines/a100-mixed-linear-2026-12-15.md)
+  on an idle A100 near 1,536 atoms and at the layer-specific tile thresholds.
+
 - Repeat the [mixed basis measurements](bench/baselines/a100-mixed-basis-2026-12-15.md)
   with disordered multielement cells and partial species ranges on an idle A100.
 

@@ -250,6 +250,18 @@ Use `TM_LIN_SMALL_N=768` to isolate the mixed linear change and `TM_RECV_STAGE=3
 split with the same staging size. Compare each setting in a fresh process and check the outputs against fp64
 with exact radial evaluation.
 
+For small A100 mixed calls, include 47, 48, 64, 96 and 97 atoms, alternating
+with a larger cell on the same model. Run
+`tests/backends/cuda/test_cuda_sm80_mixed_forward.py` with `TM_REPEATED_MPA0`
+set to the MPA-0 checkpoint. The comparison with `TM_FWD_CPT=2` checks the
+previous channel width. Time cold compilation separately.
+
+For the [A100 mixed linear trial](baselines/a100-mixed-linear-2026-12-15.md),
+compare two builds with automatic settings. Keep graph sizes and the model fixed
+and alternate build order. Check the dispatch thresholds with `TM_REPEATED_MPA0`
+set to the exported MPA-0 path and run
+`python -m pytest -q tests/backends/cuda/test_cuda_mixed_linear_sm80.py`.
+
 For the [A100 mixed basis trial](baselines/a100-mixed-basis-2026-12-15.md), compare
 default settings with `TM_MX_BASIS_MIN=300` in fresh processes. Include partial species
 ranges and both sides of 512 rows. Set `TM_REPEATED_MPA0` to the absolute path of

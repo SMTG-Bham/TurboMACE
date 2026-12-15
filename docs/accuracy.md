@@ -77,6 +77,13 @@ A nonfinite displacement cannot pass either test.
 The A100 mixed first-layer basis kernel can split and scale an activation once for
 all 64 output columns of a tile. It retains the per-row scale, 32-term fragments,
 rounding correction and summation order, including on partial row tiles.
+The small A100 mixed forward schedule changes the number of channels assigned
+to each lane. It keeps the compact spline coefficients and summation order for
+each channel. Use the existing mixed precision tolerances.
+From 1,536 atoms, eligible mixed linear products reuse each scaled activation
+across 128 output columns while retaining the same 32-term summation order.
+With default atomic reductions the order of gradient sums can still vary
+across calls.
 
 The early mixed linear crossover on A100 (256 atoms) and B200 (512 atoms) applies
 only at up to 64 directed edges per atom on average. Denser graphs keep the

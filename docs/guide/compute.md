@@ -91,6 +91,12 @@ On A100 the backward convolution also considers the average neighbour count in a
 For mixed first-layer basis products the engine checks active rows and the channel
 dimensions of every species segment. See [CUDA settings](../reference/configuration.md)
 for the fixed dimensions available from 512 active rows.
+For small mixed graphs the SM80 engine can compile both forward convolution
+widths and select the width on each call. A change of size alone does not
+require a new kernel compilation.
+For mixed linear layers from 1,536 atoms, the engine also checks how many
+128-column tiles the layer can run in parallel. Layers in the same model can
+therefore select different kernels.
 Eligible MPA-0 calls in fp32 and mixed precision can also reuse spline lookups from
 the density calculation in the convolution. The engine recomputes these lookups
 for every set of coordinates.

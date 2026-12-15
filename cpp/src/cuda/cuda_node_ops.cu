@@ -1557,8 +1557,9 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
       if (s < nst) issue(s);
       asm volatile("cp.async.commit_group;");
     }
-    // Two K32 chunks per iteration keep the SM80 basis kernel's live fragments bounded.
-#pragma unroll (BasisTrim ? 2 : (K ? K / MXK : 1))
+    // A full-width SM80 warp accumulates 128 columns here. Keep one K32
+    // chunk live to bound register use. Basis products still unroll two.
+#pragma unroll (BN == 128 && WideWarp ? 1 : (BasisTrim ? 2 : (K ? K / MXK : 1)))
     for (int s = 0; s < nst; ++s) {
       asm volatile("cp.async.wait_group %0;" ::"n"(ST - 2));
       __syncthreads();  // stage s landed; every warp is done with the stage the next load overwrites
@@ -2444,14 +2445,20 @@ struct CLinear : COp {
         // tile width, the treatment of partial row tiles or the K32 sum.
         const bool wide_mx = mid_linear && !mx_bn && mbn == 128;
         const bool small_mx = (mid_linear || ampere_mx) && mbn == 64 && E.g.N <= 1024;
-        if ((wide_mx || small_mx) && sc == 0 && mx_full(A, nterm)) {
+        // Reuse each scaled activation across all 128 output columns on SM80.
+        const bool rolled_mx = sm80_mixed && !mx_bn && mbn == 128 && E.g.N >= 1536 &&
+                               !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows &&
+                               !E.checkpoint && auto_mx_basis();
+        if ((wide_mx || small_mx || rolled_mx) && sc == 0 && mx_full(A, nterm)) {
           bool fixed = true, single = true;
           for (int i = 0; i < A.nseg; ++i) {
             fixed &= A.s[i].cols == 128;
             single &= A.s[i].nt == 1;
           }
           for (int i = 0; i < nterm; ++i) fixed &= A.t[i].K == 128;
-          if (fixed && wide_mx)
+          if (fixed && rolled_mx)
+            kf = k_lin_mx<128, 0, 2, true, 128, 128, true, true>;
+          else if (fixed && wide_mx)
             kf = single ? k_lin_mx<128, 0, 2, true, 128, 128> : k_lin_mx<128, 0, 2, true, 128, 128, true>;
           else if (fixed && ampere_mx)
             kf = single ? k_lin_mx<64, 0, 2, true, 128, 128, false, true>

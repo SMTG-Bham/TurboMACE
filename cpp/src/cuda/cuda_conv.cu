@@ -942,6 +942,7 @@ struct CConv : COp {
   cuda_detail::DriverModule jit_mod;  // NVRTC-specialised receiver backward (paths and CG baked in)
   CUfunction jit_recv = nullptr, jit_fwd = nullptr, jit_send = nullptr;
   CUfunction jit_recv_fused = nullptr;  // receiver pass that also forms dE/dH through reverse edges
+  CUfunction jit_fwd_tiny = nullptr;  // one channel per lane on short SM80 mixed graphs
   CUfunction jit_fwd_four = nullptr;  // Four warps reduce one 64-channel slab on small SM100 graphs.
   CUfunction jit_fwd_pair = nullptr;  // Two channels per lane on SM100.
   CUfunction jit_fwd_mixed = nullptr;  // Unstaged large mixed views on SM100.
@@ -3756,8 +3757,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       nco = full ? int(host.ir_out.dim / Cc) : base + 2 * host.ir_out.b[size_t(b)].l + 1;
     }
     if (blocks.empty()) nco = full ? int(host.ir_out.dim / Cc) : 1;
-    const int cpt = paired ? 2 : fwd_cpt();
-    if (!full || paired) o << "#undef NCO\n#undef FCPT\n";  // the unsplit kernel, if present, came first
+    const bool tiny = gname == "_tiny";
+    const int cpt = tiny ? 1 : paired ? 2 : fwd_cpt();
+    if (!full || paired || tiny) o << "#undef NCO\n#undef FCPT\n";  // the unsplit kernel, if present, came first
     o << "#define NCO " << nco << "\n#define FCPT " << cpt << "\n";
     o << R"SRC(
 )SRC";
@@ -4382,13 +4384,16 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       mx16_nout = h16_jit ? static_cast<const CudaRadial*>(E.val(in[2]).provider)->host.n_out : 0;
       // A100: group equal 32-channel slabs across nearby receivers so
       // their spline reads share cache lines. Keep all tuning overrides.
-      sm80_slab = E.sm80 && !E.mixed && host.C == 128 && host.ins.size() == 10 &&
-                  host.ir_out.dim == 40 * host.C && input_has_l() && fwd_cpt() == 1 &&
+      const bool sm80_auto = E.sm80 && host.C == 128 && host.ins.size() == 10 &&
+                  host.ir_out.dim == 40 * host.C && input_has_l() &&
                   conv_atomic_env() && !std::getenv("TM_CONV_ATOMIC") && !std::getenv("TM_CONV_SPLIT") &&
                   !std::getenv("TM_FWD_CPT") && !std::getenv("TM_FWD_STAGE") && !std::getenv("TM_FWD_SB") &&
                   !std::getenv("TM_FWD_PF") && !std::getenv("TM_FWD_J") && !std::getenv("TM_FWD_JW") &&
                   !std::getenv("TM_CONV_FWD_BOUNDS") && !std::getenv("TM_CONV_LOC") &&
                   !std::getenv("TM_CONV_ORDER") && !std::getenv("TM_SPLINE_PLANES") && !std::getenv("TM_MX_H16");
+      sm80_slab = sm80_auto && !E.mixed && fwd_cpt() == 1;
+      // Compile both widths once so alternating graph sizes never require a rebuild.
+      sm80_tiny = sm80_auto && E.mixed && h16_jit && fwd_cpt() == 2 && !fwd_staged();
     }
     const int NY = int(E.values[0].cols);
     const bool want_fused = !wm && conv_fuse_env() == 1;  // opt-in (TM_CONV_FUSE=1): only then compiled
@@ -4401,6 +4406,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (!wm && pair_eligible())
       src += (h16_jit || sizeof(fp) == 8) ? gen_fwd_staged(NY, false, {}, "_pair", true)
                      : gen_fwd_kernel(NY, false, {}, "_pair", true, true);
+    if (!wm && sm80_tiny) src += gen_fwd_kernel(NY, false, {}, "_tiny");
     if (!wm && sizeof(fp) == 4 && !h16_jit && pair_eligible() && ordered_pair())
       src += gen_fwd_kernel(NY, false, {}, "_four", true, true);
     if (!wm && pair_mixed()) {
@@ -4485,6 +4491,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         if (load_failed || sizeof(fp) != 4 || h16_jit || !pair_eligible() || !ordered_pair() ||
             cuModuleGetFunction(&jit_fwd_four, mod, "conv_fwd_jit_four") != CUDA_SUCCESS)
           jit_fwd_four = nullptr;
+        if (load_failed || !sm80_tiny ||
+            cuModuleGetFunction(&jit_fwd_tiny, mod, "conv_fwd_jit_tiny") != CUDA_SUCCESS)
+          jit_fwd_tiny = nullptr;
         if (load_failed || !pair_mixed() ||
             cuModuleGetFunction(&jit_fwd_mixed, mod, "conv_fwd_jit_mixed") != CUDA_SUCCESS)
           jit_fwd_mixed = nullptr;
@@ -4500,7 +4509,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       }
       if (load_failed) {
         f_recv = f_fwd = f_send = f_gh = f_ga = nullptr;
-        if (!wm) jit_recv_fused = jit_fwd_four = jit_fwd_pair = jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
+        if (!wm) jit_recv_fused = jit_fwd_tiny = jit_fwd_four = jit_fwd_pair = jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
         for (auto& v : gkw) v.clear();
         mod.reset();
       }
@@ -4627,7 +4636,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                "than a block of " + std::to_string(recv_threads(wm)) +
                " threads has): using the generic CUDA kernels, which are several times slower");
       f_recv = f_fwd = f_send = f_gh = f_ga = nullptr;
-      if (!wm) jit_recv_fused = jit_fwd_four = jit_fwd_pair = jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
+      if (!wm) jit_recv_fused = jit_fwd_tiny = jit_fwd_four = jit_fwd_pair = jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
       for (auto& v : gkw) v.clear();
       mod.reset();
       return;
@@ -4650,6 +4659,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       cuFuncGetAttribute(&r, CU_FUNC_ATTRIBUTE_NUM_REGS, f);
       return r;
     };
+    if (!wm && spills(jit_fwd_tiny)) jit_fwd_tiny = nullptr;
     if (!wm && spills(jit_fwd_four)) jit_fwd_four = nullptr;
     if (!wm && spills(jit_fwd_mixed)) jit_fwd_mixed = nullptr;
     // On SM100 a two-channel fp64 lane still beats the one-channel
@@ -4844,7 +4854,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // The atomic backward already requires the untiled view.
     return small_reverse(E) && E.g.E <= 64 * E.g.N;
   }
-  bool sm80_receiver = false, sm80_slab = false;
+  bool sm80_receiver = false, sm80_slab = false, sm80_tiny = false;
   void prepare(CudaEngineImpl& E) override {
     if (auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider)) {  // (per-view weights: the planner sizes them)
       const auto [lo, hi] = w_cols();
@@ -5118,7 +5128,17 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // The ordinary mixed kernel already handles two channels per lane.
       if (four && !E.mixed) kf = jit_fwd_four;
       else if (paired) kf = wide;
-      const int cpt = l0 ? l0_cpt() : (four || paired) ? 2 : fwd_cpt();
+      // One channel per lane doubles the number of independent warps on small graphs.
+      // Keep the default kernel for other graph shapes and explicit tuning.
+      const bool tiny = jit_fwd_tiny && !l0 && !paired && !four && E.mixed && spline_w(E) &&
+                        E.g.N >= 48 && E.g.N <= 96 && E.gv.N == E.g.N && !E.halo.on && !E.alch && !E.active_tile_rows &&
+                        !E.geo_tiled && !E.repeated_weights && !E.checkpoint && !split_on(E, 'f') &&
+                        E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N;
+      if (tiny) {
+        kf = jit_fwd_tiny;
+        if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 small mixed forward, one channel per lane\n");
+      }
+      const int cpt = tiny ? 1 : l0 ? l0_cpt() : (four || paired) ? 2 : fwd_cpt();
       int Ji = four ? 4 : mid ? 1 : fwd_split(E, cpt);
       // A few hundred rows leave the last wave of SM80 warps underfilled.
       // Preserve the original order for deterministic calls and tuning overrides.
@@ -5132,7 +5152,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       void* args[] = {&Nn, &NHn, &Ci, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O, &a_lq, &a_lt, &Ji,
                       &n_beg, &a_lp};
       // (the staged kernels' coupling rows, the J > 1 sums; the scalar-input kernel is not staged: its J > 1 sums only)
-      const unsigned shb = (l0 || four)
+      const unsigned shb = (l0 || four || tiny)
           ? (Ji > 1 ? unsigned(4 * cpt * (host.ir_out.dim / c.C) * 32 * int64_t(sizeof(fp))) : 0u)
           : unsigned(fwd_shmem(Ji, paired && staged_pair, paired && sizeof(fp) == 8));
       const std::vector<CUfunction> kfs = l0 ? std::vector<CUfunction>{jit_fwd_l0} : pass_kernels(E, 'f', kf);

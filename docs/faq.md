@@ -45,6 +45,11 @@ It works on disordered structures as well as crystals.
 On A100, changing the number of species can change the dimensions of the first-layer
 basis products. For mixed precision at 512 or more active rows, the engine can then
 switch between fixed dimensions and a general matrix kernel.
+A100 can also change the width of the forward convolution on mixed graphs of
+48–96 atoms. The choice depends on the average number of edges per atom.
+From 1,536 atoms, a mixed linear layer may reuse activations across 128
+columns when the layer has enough work for two blocks per streaming
+multiprocessor. The threshold depends on the angular channels in the layer.
 
 An A100 can also evaluate density and repulsion together for MPA-0. The shared pass requires 32–64 edges per atom on average. Raising the skin can take a graph outside that range.
 Across all three precisions, the backward convolution can change how it divides neighbours

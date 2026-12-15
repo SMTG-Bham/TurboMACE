@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Increase parallelism in the mixed forward convolution for eligible 48–96
+  atom A100 graphs without changing the compact spline arithmetic (#810).
+- Reuse scaled activations across 128 output columns in eligible mixed linear
+  layers on A100 from 1,536 atoms (#810).
+
 - Share the activation split across 64 output columns for eligible mixed basis
   products on A100 from 512 active rows (#810).
 
