@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `bench.plumed_metad_grid` (`turbomace bench plumed-metad-grid`) measures direct against gridded one-dimensional
+  PLUMED METAD at fixed histories: deposition, restart and evaluation cost, energy and force differences and the
+  grid boundary (#851). Results for 15 December are in `bench/baselines/plumed-metad-grid-2026-12-15.md`.
+
 - Register `turbomace bench spline-shells` and `turbomace bench split-radial`
   for the MPA-0 radial grid experiments (#807).
 
