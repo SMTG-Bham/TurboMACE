@@ -13,9 +13,9 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import HarmonicTrap, NaNLater, OOMOnce, state_from
+from support.pimd_helpers import HarmonicTrap, NaNLater, OOMOnce, RunawayLater, state_from
 from turbomace import units
-from turbomace.pimd import PILE, DistanceRestraint, PlumedBias, pimd, read_colvar
+from turbomace.pimd import PILE, CentroidBarostat, DistanceRestraint, PlumedBias, pimd, read_colvar
 from turbomace.pimd.plumed import parse_input, plumed_kernel, validate_input
 
 torch.set_default_dtype(torch.float64)
@@ -420,3 +420,91 @@ def test_force_retry_completes_before_plumed(tmp_path):
         col = read_colvar(run_dir / f"window_{w:03d}" / "COLVAR")
         np.testing.assert_allclose(col["time"], 0.5 * np.arange(31), atol=1e-6)  # one update per step
         np.testing.assert_array_equal(col, read_colvar(ref_dir / f"window_{w:03d}" / "COLVAR"))
+
+
+class CountingTrap(HarmonicTrap):
+    """A trap that refuses more than ``limit`` model calls (a rebuild loop fails fast instead of hanging)."""
+
+    def __init__(self, k, limit):
+        super().__init__(k)
+        self.limit = limit
+
+    def compute_torch(self, *args, **kwargs):
+        if self.calls >= self.limit:
+            raise RuntimeError(f"more than {self.limit} model calls")
+        return super().compute_torch(*args, **kwargs)
+
+
+@needs_plumed
+def test_plumed_steps_check_runaway_forces_as_the_device_bias_does(tmp_path):
+    """With PLUMED (the host bias path) a finite runaway model force (RunawayLater, 1e6 eV/A) fails its walker at the
+    step it appears, as with the device restraint (#847): the other walker runs on with the trajectory it has alone
+    (same structure id), and PLUMED saw one update per completed step of each walker, none for the failed step."""
+    walkers = [Atoms(s, positions=[[0, 0, 0], [0.9, 0, 0]]) for s in ("H2", "HeH")]
+    kw = dict(beads=2, temperature=300.0, timestep=0.5, steps=6, seed=3, log_interval=1, init="free")
+    for d in ("pair", "alone"):
+        (tmp_path / d).mkdir()
+    native = pimd(walkers, RunawayLater(after=1), bias=DistanceRestraint(0, 1, 1.0, 1.0), **kw)
+    assert [(r.failed, r.steps) for r in native] == [(False, 6), (True, 0)], [(r.failed, r.steps) for r in native]
+    run = pimd(walkers, RunawayLater(after=1), bias=PlumedBias(_write_inputs(tmp_path / "pair", [1.0, 1.0], 1.0)),
+               **kw)
+    assert [(r.failed, r.steps) for r in run] == [(False, 6), (True, 0)], [(r.failed, r.steps) for r in run]
+    alone = pimd(walkers[:1], RunawayLater(after=1), bias=PlumedBias(_write_inputs(tmp_path / "alone", [1.0], 1.0)),
+                 structure_ids=[0], **kw)[0]
+    np.testing.assert_array_equal(run[0].beads, alone.beads)
+    np.testing.assert_array_equal(run[0].log, alone.log)
+    rows = [len(read_colvar(tmp_path / "pair" / f"window_{w:03d}" / "COLVAR")) for w in range(2)]
+    assert rows == [7, 1], rows  # steps 0-6, and step 0 only
+
+
+@needs_plumed
+@pytest.mark.parametrize("bias", ["plumed", "device"])
+def test_zero_skin_rebuilds_once_per_step(tmp_path, bias):
+    """With ``skin=0`` every step rebuilds its list and calls the model once, with PLUMED (the host bias path, which
+    looped on the rebuilt list before #847) as with the device restraint: one call to start and one per step, and
+    one PLUMED update per step."""
+    steps = 4
+    model = CountingTrap(0.2, limit=3 * (steps + 1))
+    b = PlumedBias(_write_inputs(tmp_path, [1.0], 1.0)) if bias == "plumed" else DistanceRestraint(0, 1, 1.0, 1.0)
+    res, stats = pimd(Atoms("H2", positions=[[0, 0, 0], [0.9, 0, 0]]), model, beads=2, steps=steps, skin=0,
+                      bias=b, return_stats=True)
+    assert not res.failed and model.calls == steps + 1, model.calls
+    if bias == "plumed":
+        np.testing.assert_allclose(read_colvar(tmp_path / "window_000" / "COLVAR")["time"],
+                                   np.arange(steps + 1) * res.config["timestep"], atol=1e-9)
+
+
+@needs_plumed
+@pytest.mark.parametrize("barostat", [True, False])
+def test_non_finite_plumed_strain_fails_its_walker_under_a_barostat(tmp_path, monkeypatch, barostat):
+    """A non-finite PLUMED virial (dB/dstrain, which a barostat adds to its pressure) fails its walker at that step
+    under a barostat (#847); without one it is not used and the walker runs on."""
+    from turbomace.pimd import plumed as plumed_module
+
+    contexts = []
+    init, calc = plumed_module._Context.__init__, plumed_module._Context.calc
+
+    def record(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        contexts.append(self)
+
+    def poison(self, step, positions, checkpoint):
+        out = calc(self, step, positions, checkpoint)
+        if self is contexts[1] and step >= 3:
+            self.virial[...] = np.nan
+        return out
+
+    monkeypatch.setattr(plumed_module._Context, "__init__", record)
+    monkeypatch.setattr(plumed_module._Context, "calc", poison)
+    box = 6.0
+    walkers = [Atoms("H3", positions=box / 2 + 0.3 * np.arange(3)[:, None] * np.ones(3), cell=np.eye(3) * box,
+                     pbc=True) for _ in range(2)]
+    for w, path in enumerate(_write_inputs(tmp_path, [0.6, 0.6], 2.0)):
+        path.write_text(path.read_text().replace("ATOMS=1,2 NOPBC", "ATOMS=1,3"))
+    kw = dict(beads=2, temperature=300.0, timestep=0.5, steps=6, seed=5, log_interval=1, init="free")
+    if barostat:
+        kw["barostat"] = CentroidBarostat(pressure=0.5, compressibility=1.0, tau=100.0)
+    res = pimd(walkers, HarmonicTrap(1.0, centre=(3.0, 3.0, 3.0)), bias=PlumedBias(sorted(tmp_path.glob("*/plumed.dat"))),
+               **kw)
+    expected = [(False, 6), (True, 2)] if barostat else [(False, 6), (False, 6)]
+    assert [(r.failed, r.steps) for r in res] == expected, [(r.failed, r.steps) for r in res]

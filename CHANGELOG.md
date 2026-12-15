@@ -28,6 +28,10 @@
 - Keep the fp64 scalar-input convolution kernels on B200. NVRTC 13 gives their
   receiver an 8-byte stack frame, which was read as a register spill: the
   general kernels ran instead, and the forward lost its launch bounds (#842).
+- PIMD with a PLUMED bias (the host bias path) now fails a walker whose model
+  force runs away (above 1e4 eV/A) at that step, as the device biases do; a zero
+  skin rebuilds once per step instead of looping; and under a barostat a
+  non-finite PLUMED virial fails its walker (#847).
 
 - Register `turbomace bench spline-shells` and `turbomace bench split-radial`
   for the MPA-0 radial grid experiments (#807).
