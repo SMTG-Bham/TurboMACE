@@ -134,8 +134,10 @@ class _Sites:
         self.dist = np.full(n, -1, dtype=np.int64)
         self.inside = np.zeros(n, dtype=bool)
         self.local = np.empty(n, dtype=np.int64)
-        # worth it when the patch of two far-apart sites is a small part of the cell
-        self.useful = len(self.patch(0, n // 2)[0]) <= self.largest
+        # worth it when the patch of two distant sites (balls apart, as for most pairs in a large cell) is small
+        dist = self._hops([0], 4 * layers)
+        far = np.flatnonzero(dist < 0)
+        self.useful = len(self.patch(0, int(far[0]) if len(far) else int(dist.argmax()))[0]) <= self.largest
         if self.useful:
             out = model.compute_graph(g, forces=False, virial=False, node_energy=True)
             self.site_energy = np.array(out["node_energy"], dtype=np.float64)
@@ -210,9 +212,11 @@ class SwapMonteCarlo:
     receiver rows within 2L - 1 hops (a cache of the walker's graph and site energies, rebuilt
     after each MD block). It needs a model whose energy is a sum of local site energies
     (TurboMACE without dispersion, charges, fields or heads) and pays for large cells, where a
-    patch is a small part of the structure. A decision within ``recheck`` eV of its threshold
-    is made again from two full evaluations, so decisions are those of the full path, and the
-    returned energies are full evaluations of the final structures.
+    patch is a small part of the structure; a walker whose patches would be most of its cell
+    keeps the full path. A decision within ``recheck`` eV of its threshold is made again from
+    two full evaluations, so in fp64 decisions are those of the full path (in fp32 one within
+    rounding of the threshold can differ), and the returned energies are full evaluations of
+    the final structures.
     """
 
     def __init__(self, model, *, seed=0, max_atoms=None, device=None, precision=None, radial=None, spline_tol=None,
@@ -265,19 +269,26 @@ class SwapMonteCarlo:
         return trial
 
     def _changes(self, walkers, energies, sites, moves):
-        """Each move's energy change, and its new energy (full path) or target sites and their new energies."""
-        full = [k for k, (s, _, _) in enumerate(moves) if sites is None or sites[s] is None]
-        if len(full) == len(moves):
-            candidates = self._energies([self._swapped(walkers[s], i, j) for s, i, j in moves], check=False)
-            return candidates - energies[[s for s, _, _ in moves]], candidates.tolist()
+        """Each move's energy change and what accepting it needs: (trial structure, its energy) on the full path, or
+        (target sites, their new energies) on a patch."""
+        if sites is None:  # plain lists: with one proposal per call, numpy's overhead on tiny arrays shows
+            trials = []
+            for s, i, j in moves:
+                trial = walkers[s].copy()
+                trial.positions[[i, j]] = trial.positions[[j, i]]
+                trials.append(trial)
+            candidates = self._energies(trials, check=False).tolist()
+            return ([e - energies[s] for e, (s, _, _) in zip(candidates, moves)], list(zip(trials, candidates)))
         from ..model import Graph
 
-        changes, updates = np.empty(len(moves)), [None] * len(moves)
+        full = [k for k, (s, _, _) in enumerate(moves) if sites[s] is None]
+
+        changes, updates = [None] * len(moves), [None] * len(moves)
         if full:
-            candidates = self._energies([self._swapped(walkers[moves[k][0]], *moves[k][1:]) for k in full],
-                                        check=False)
-            for k, energy in zip(full, candidates.tolist()):
-                changes[k], updates[k] = energy - energies[moves[k][0]], energy
+            trials = [self._swapped(walkers[moves[k][0]], *moves[k][1:]) for k in full]
+            candidates = self._energies(trials, check=False)
+            for k, trial, energy in zip(full, trials, candidates.tolist()):
+                changes[k], updates[k] = energy - energies[moves[k][0]], (trial, energy)
         rest = [k for k in range(len(moves)) if updates[k] is None]
         patches = [sites[moves[k][0]].patch(*moves[k][1:]) for k in rest]
         moves = [moves[k] for k in rest]
@@ -299,7 +310,7 @@ class SwapMonteCarlo:
             site_energy = self.model.compute_graph(g, forces=False, virial=False, node_energy=True)["node_energy"]
             for k, (p, o) in enumerate(zip(batch, offsets)):
                 new = np.asarray(site_energy[o + p[5]], dtype=np.float64)
-                changes[rest[start + k]] = new.sum() - sites[moves[start + k][0]].site_energy[p[6]].sum()
+                changes[rest[start + k]] = float(new.sum() - sites[moves[start + k][0]].site_energy[p[6]].sum())
                 updates[rest[start + k]] = (p[6], new)
             start = stop
         return changes, updates
@@ -366,7 +377,7 @@ class SwapMonteCarlo:
             if layers is not None and sites is None:
                 try:
                     # a B200 evaluates a full cell so fast that a patch pays only from about a third of it
-                    largest = 0.35 if self.model.is_cuda else 0.5
+                    largest = 0.35 if self.model.is_cuda else 0.6
                     sites = [_Sites(self.model, at, layers, largest) for at in walkers]
                 except ValueError as err:
                     warnings.warn(f"{err}; using full evaluations", RuntimeWarning, stacklevel=2)
@@ -400,7 +411,7 @@ class SwapMonteCarlo:
                     used = 0
                     for row, before, after, variate in plan:
                         used += 1
-                        delta = float(changes[row])
+                        delta = changes[row]
                         if not math.isfinite(delta):
                             raise ValueError("swap MC requires one finite potential energy per structure")
                         exact = sites is None or sites[s] is None
@@ -416,8 +427,8 @@ class SwapMonteCarlo:
                         ok = downhill or (variate is not None and variate * kB * temps[s] >= delta)
                         if ok:
                             _, i, j = moves[row]
-                            if not isinstance(updates[row], tuple):  # the full path
-                                walkers[s], energies[s] = self._swapped(walkers[s], i, j), updates[row]
+                            if sites is None or sites[s] is None:  # the full path
+                                walkers[s], energies[s] = updates[row]
                             else:
                                 walkers[s].positions[[i, j]] = walkers[s].positions[[j, i]]
                                 sites[s].accept(i, j, *updates[row])
