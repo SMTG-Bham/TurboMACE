@@ -483,7 +483,9 @@
   `_core.has_cuda` without it, so `-m "not cuda"` ran them on a CUDA machine and `-m cuda` never selected them.
 - Three one-topic PIMD test files fold into their feature's file (#744): the fourth-order direct isotope estimators
   and the isotope-swap proposals into `test_pimd_isotope_td.py`, and the quantum-excess free energy into
-  `test_pimd_isotopes.py`. The same 29 tests pass; one is renamed `test_quantum_excess_argument_checks`.
+  `test_pimd_isotopes.py`. The same 29 tests pass; one is renamed `test_quantum_excess_argument_checks`. Two small
+  bench files fold the same way: the plan-record contracts into `tests/bench/test_plan_helpers.py` and the #807 spline
+  shell check into `tests/bench/test_split_radial.py` (the same 19 tests pass).
 
 ## 0.1.1 (2026-12-12)
 
