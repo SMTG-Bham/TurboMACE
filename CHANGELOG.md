@@ -2,6 +2,104 @@
 
 ## Unreleased
 
+- Register `turbomace bench spline-shells` and `turbomace bench split-radial`
+  for the MPA-0 radial grid experiments (#807).
+
+- Reuse spline locations from the B200 MPA-0 packed density pass in
+  convolution. The forward pass now orders short rows within a warp (#807).
+
+- Specialise packed B200 density and repulsion kernels for MPA-0 in fp32,
+  mixed precision and fp64. Use the prepared ZBL pair table directly for
+  a cutoff exponent of five. Fuse the same operations on eligible
+  medium cells with the experimental split export (#807).
+- Reduce first-call work on B200 by copying only the spline columns needed
+  for eligible first-layer fits and reusing identical MPA-0 knot evaluations.
+  Parallelise large per-element density matrix products during CUDA setup (#807).
+- Allow `TM_GRID_STEPS=2` to reduce B200 fp64 table storage for single-pair
+  MPA-0 medium at the original tolerance (#807).
+- Skip redundant species reads for single-element B200 MPA-0 calls using
+  packed density tables (#807).
+- Pack both MPA-0 density columns for B200 fp32, mixed and fp64 calls from
+  4,096 atoms when the spline budget permits (#807).
+- Simplify row indexing in the fused B200 symmetric contraction for
+  128-channel fp32 and mixed density models (#807).
+- Increase parallelism in the mixed forward convolution for eligible 48–96
+  atom A100 graphs without changing the compact spline arithmetic (#810).
+- Reuse scaled activations across 128 output columns in eligible mixed linear
+  layers on A100 from 1,536 atoms (#810).
+
+- Share the activation split across 64 output columns for eligible mixed basis
+  products on A100 from 512 active rows (#810).
+
+- Add opt-in CPU fp64 spline preparation for the distance ranges in use.
+  Check every graph and extend coverage before evaluating new distances (#789).
+
+- Specialise 128-channel mixed matrix products on B200 when the existing automatic
+  schedule selects a 128-column tile. Keep the same per-row scales and sum order (#810).
+
+- Keep the small-row mixed linear kernel through 768 atoms on A100 and B200
+  above 64 edges per atom on average to limit rounding error on compressed cells (#810).
+
+- Reduce host work when checking a cached neighbour list for small displacements in
+  a fixed periodic cell. The skin and rebuild threshold stay the same (#777).
+
+- Schedule fp32 and fp64 forward convolutions by channel across nearby receivers
+  on eligible A100 graphs of 2,048–32,768 atoms (#787).
+
+- Reuse density spline lookups within eligible A100 fp32 and mixed MPA-0 calls (#807).
+- Let two warps share the density and ZBL pass on smaller B200 graphs and reuse fp32 and mixed spline locations within each call (#807).
+
+- On A100, process density and ZBL repulsion together using two warps per receiver for eligible MPA-0 calls through 768 atoms and from 1,536 to 4,096 atoms (#807, #810).
+
+- On A100, tune forward and receiver splits for medium fp32 and fp64 graphs and
+  reuse input fragments in 128-channel mixed products. Extend automatic CUDA graph
+  replay through 4,096 atoms for eligible fp32 and mixed calls. Align MPA-0
+  spline rows, reuse spline intermediates in atomic receivers and group large
+  three-element basis kernels by sender species (#807, #808, #809, #810).
+
+- On B200 with CUDA 13, pair independent harmonic accumulations in eligible forward and reverse first-layer basis kernels for fp32 and mixed precision (#809).
+
+- On B200, pair independent fp32 channel contractions in eligible forward convolutions and align the mixed MPA-0 receiver table within the existing spline budget (#807).
+
+- On NVIDIA A100, use large matrix kernels from 256 atoms for eligible mixed
+  layers and split the backward convolution over two blocks per receiver for
+  eligible fp32 and mixed graphs. Deterministic mode keeps its previous
+  schedules (#808, #810).
+
+- Reuse CUDA host launch arguments for stable device graphs. Eligible single-system
+  replays can write energy, forces and virial directly to pinned host memory on
+  A100 through 768 atoms in fp32, mixed and fp64 and on B200 through 1,280 atoms in all three precisions.
+  Specialise complete 128-channel fp32 matrix products on A100 and reuse input tiles
+  across more columns on B200 (#808).
+
+- On B200, split eligible fp32 and mixed forward convolutions over four warps
+  above four and through six rows per SM (#807). Specialise small 128-channel
+  products with partial rows, extend eligible small fp32 linears to 1,024 atoms (#776) and adjust backward work for dense and
+  irregular neighbour lists (#810).
+
+- CUDA exact grouping now handles 512–1,048,576 atoms and 511 distinct nonzero
+  magnitudes per axis. On SM100 the automatic trial starts after eight unchanged
+  calls for systems below 4,096 atoms. Grouped forces can share one output
+  transfer with energy and virial (#788).
+- On B200, specialise partial fp32 and fixed-width mixed first-layer products
+  (#776), reuse fp64 spline intermediates in the atomic receiver (#809) and
+  stage each paired fp32 or mixed receiver record with its harmonics (#810).
+
+- Pair columns in small B200 fp32 products and eligible forward convolutions, specialise grouped fp64 products with partial rows and reuse paired fp64 spline coefficients during forward convolution (#808, #763, #787).
+
+- Speed up the first CUDA evaluation by reading adjacent spline columns together and transposing the coefficients used to check the first-layer basis (#776).
+- Reduce B200 fp64 receiver instructions and reuse ordered compact spline records in large mixed forward convolutions (#809, #810).
+
+- Speed up B200 inference with paired fp32 operations in grouped matrix products and convolution receivers, reuse ordered spline records in the forward pass, and reduce the cost of virial sums and geometry checks (#763, #787, #807, #808).
+
+- On SM100, align eligible MPA-0 spline rows, fuse more density and ZBL evaluations, and specialise mixed and fp64 linears near 512 atoms. The automatic CUDA path can pair fp64 and mixed convolution channels, pack receiver records and capture eligible mixed graphs after four warm calls (#807, #808, #809, #810).
+
+- Added opt-in grouping of independent phonon and vibration displacements and automatic local CUDA fp64 evaluation for eligible constrained relaxations.
+- For dense CUDA structures with small displacements at fixed cell, the ASE calculator can try a shorter neighbour list and return to the original list when needed (#809).
+
+- The CUDA ASE calculator can enter the counts-only path before building a full list. Tiled host offload can stream eligible forward values with `TM_H_STREAM_FWD=1`.
+- Eligible serial CUDA sender reductions now preserve the unchunked summation order across receiver chunks.
+
 ### Added
 
 - Domain decomposition on the CPU: `DomainSystem`, `md(domains=)` and `relax(domains=)` run one gloo process per
@@ -39,6 +137,30 @@
   `PIMDResult.exchange_balance`, kept across checkpoint restarts (#736).
 
 ### Changed
+
+- CUDA on SM100 stages compact mixed convolutions on eligible mid-sized graphs (#810),
+  reuses receiver memory for 64 fp32 edge records (#807), packs single-species basis
+  reductions (#808) and uses complete fp64 tiles with grouped linears up to 32,768 atoms (#763).
+- On SM100, complete single-term fp64 linears with 128 input and output
+  channels pipeline four chunks of the reduction at a time (#763).
+- CUDA limits first-layer basis products to the current species and caches
+  them across changes of composition (#764).
+- CUDA accepts a positive `compute(atoms, skin=...)` for one structure, including
+  cell changes. The fast path retains integer periodic images on device (#777).
+- CUDA automatically groups eligible unchanged MP-0 and MPA-0 crystal graphs on
+  SM100. `device_graph(graph, repeated=False)` disables grouping and `True` tries
+  grouping immediately. Native CUDA kernels check inputs, construct the rows
+  and reconstruct the full force and site-energy arrays. Exact displacements
+  can now have arbitrary scales within the component dictionary limit (#788).
+- On SM100, reduce shared storage on full fp64 linear tiles (#763), align
+  MPA-0 spline rows and fuse eligible density and ZBL sums (#807), and reuse
+  mixed-precision operands across each warp with CUDA 13+ (#810).
+- CUDA on SM100 schedules large fp32 forward convolutions by channel slab (#787),
+  packs harmonic loads for eligible atomic receivers (#807), and groups first-layer
+  basis work by sender species in the forward and backward passes (#809).
+- CUDA schedules fewer convolution blocks for eligible 128-channel graphs on SM100 (#808).
+  Mixed-precision linears with complete K tiles and the default rounding correction skip tail handling (#810).
+  See [B200 measurements](docs/performance.md#single-call-timing-on-b200) for timings with and without forward staging.
 
 - **Linux arm64 builds use the packed CPU linear kernel by default** (`TM_LIN_KERNEL`), as the x86 builds with FMA
   already do; Apple arm64 keeps Accelerate. The OpenBLAS path cuts each linear layer into tasks for 8 threads

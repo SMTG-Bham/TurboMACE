@@ -11,6 +11,11 @@ per call, with the positions moved before every call (so every path recomputes):
   reused while it can be).
 
     python -m bench.ase_overhead --model omat.tmace --device cpu --sizes 1,2,3 --calls 200 --output ase.json
+
+Use ``--moving`` for the CUDA deforming-cell benchmark. Compare the host graph, resident device graph, prepared
+integer images and ASE calculator on identical frames, including the first call and neighbour-list setup.
+
+    python -m bench.ase_overhead --model mpa0.tmace --device cuda --moving --sizes 2,8,20 --calls 40
 """
 
 from __future__ import annotations
@@ -51,6 +56,13 @@ def per_call_ms(fn, atoms, calls, warm=5):
     return 1e3 * statistics.median(ts)
 
 
+def _save(args, rows, **extra):
+    if args.output:
+        os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
+        with open(args.output, "w") as fh:
+            json.dump({"args": vars(args), "host": platform.node(), "rows": rows, **extra}, fh, indent=2)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True, help="a .tmace file that covers Sr, Ti and O")
@@ -58,8 +70,11 @@ def main(argv=None):
     ap.add_argument("--precision", default="fp64", choices=("fp32", "fp64"))
     ap.add_argument("--sizes", default="1,2,3", help="SrTiO3 repeats per direction (default 1,2,3: 5, 40, 135 atoms)")
     ap.add_argument("--calls", type=int, default=200)
+    ap.add_argument("--moving", action="store_true", help="compare CUDA topology reuse on a deforming cell")
     ap.add_argument("--output")
     args = ap.parse_args(argv)
+    if args.moving and (not args.device.startswith("cuda") or args.calls < 2):
+        ap.error("--moving requires --device cuda and at least two calls")
 
     import turbomace
     from turbomace.ase import TurboMACECalculator
@@ -67,7 +82,19 @@ def main(argv=None):
 
     tm = turbomace.load(args.model, device=args.device, precision=args.precision)
     rows = []
-    for cells in (int(s) for s in args.sizes.split(",")):
+    sizes = [int(s) for s in args.sizes.split(",")]
+    if args.moving:
+        import torch
+        from bench.moving_graph_777 import moving, validate
+
+        with torch.cuda.device(tm.device):
+            validation = validate(tm)
+            for cells in sizes:
+                rows.extend(moving(tm, cells, args.calls, include_ase=True))
+        _save(args, rows, validation=validation)
+        return 0
+
+    for cells in sizes:
         atoms = srtio3(cells)
         graph, gcells, gpbc = build_graph([atoms], tm.r_max, tm.species_of)
         dg = tm.device_graph(graph)  # kept on the device with a graph version: each call copies only the positions
@@ -97,10 +124,7 @@ def main(argv=None):
     for r in rows:
         print(f"{r['atoms']:6d} {r['engine_ms']:10.3f} {r['compute_ms']:11.3f} {r['ase_ms']:9.3f} "
               f"{r['compute_over_engine_ms']:15.3f} {r['ase_over_compute_ms']:12.3f}")
-    if args.output:
-        os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
-        with open(args.output, "w") as fh:
-            json.dump({"args": vars(args), "host": platform.node(), "rows": rows}, fh, indent=2)
+    _save(args, rows)
     return 0
 
 

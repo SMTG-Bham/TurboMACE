@@ -299,3 +299,55 @@ def test_conv_atomic_and_basis_together(tmp_path):
     got, err = _run(tmp_path, "fp64", {"TM_CONV_ATOMIC": "1"})
     assert ATOMIC in err and USED in err
     _close(got, ref, 1e-11)
+
+
+@pytest.mark.parametrize("precision", ["fp32", "fp64", "mixed"])
+def test_conv_basis_current_species(precision):
+    """Only active species count against ZMAX. Rebuild, replay, alternate and evict at the same graph size."""
+    _cuda()
+    env = python_env({"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", "TM_DEBUG": "1",
+                      "TM_CONV_BASIS": "1", "TM_CONV_BASIS_ZMAX": "2", "TM_CONV_BASIS_MIN": "0",
+                      "TM_MX_BASIS_MIN": "0"})
+    result = run_python(r"""
+import sys
+import numpy as np
+from ase.build import bulk
+from support.helpers import make_model
+from turbomace import load
+from turbomace.export.mace_export import export_model
+from turbomace.neighbors import build_graph
+
+program = export_model(make_model())
+tm = load(program, device="cuda", precision=sys.argv[1], elements=[1, 6, 8])
+a = bulk("C", "diamond", a=4.8, cubic=True) * 2
+a.rattle(.015, seed=1)
+ref = {}
+def check(tm, elements):
+    a.numbers[:] = np.resize(elements, len(a))
+    g, *_ = build_graph([a], tm.r_max + .2, tm.species_of)
+    dg = tm.device_graph(g, repeated=False)
+    for shift in (0., 0., .001, 0.):
+        p = a.positions.copy()
+        p[0, 0] += shift
+        dg.positions = p
+        out = tm.compute_graph(dg, node_energy=True, virial=True, forces=True)
+        for k, v in out.items():
+            assert np.isfinite(v).all()
+            key = (elements, shift, k)
+            bits = v.tobytes()
+            assert ref.setdefault(key, bits) == bits, key
+
+for elements in [(6,), (8,), (6,), (8,), (6, 8), (1, 6, 8), (1,), (6, 8), (1, 8), (1, 6), (6,)]:
+    check(tm, elements)
+# The same single-grid model after actually growing the prepared union.
+print("growing union", file=sys.stderr, flush=True)
+tm = load(program, device="cuda", precision=sys.argv[1])
+for elements in [(6,), (8,), (6,), (1, 6, 8), (6,), (6, 8), (8,)]:
+    check(tm, elements)
+""", precision, cwd=ROOT, env=env)
+    log, growing = result.stderr.split("growing union")
+    assert "1 active of 3 prepared elements" in growing, growing
+    assert log.count(SPAN) == 1, log
+    assert "1 active of 3 prepared elements (cached)" in log, log
+    assert "2 active of 3 prepared elements" in log, log
+    assert "3 active of" not in log

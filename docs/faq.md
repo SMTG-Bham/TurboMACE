@@ -20,7 +20,124 @@ TurboMACE divides the virial by the volume of the supplied cell. For an open axi
 
 ## The first calculation is slow
 
+A later call can also pay a one-time capture cost. Eligible medium-sized mixed CUDA graphs on B200 wait for four calls with a matching key before capture. For a timing comparison, warm up past the capture step and compare with `TM_GRAPH=0` in a fresh process.
+
+A CUDA model may also need CPU time to prepare the first layer. For large MPA-0 weight matrices an OpenMP build can divide the work by element. Keep the thread count within your CPU allocation.
+
 The first call can build spline tables and compile model-specific GPU kernels. Warm up with the same model and elements before measuring throughput. To include neighbour-list construction in a benchmark, time the whole call to `compute`. See [timing and profiling](performance.md).
+
+## How can I shorten the first CPU call?
+
+Try `radial="exact"` for a one-off calculation. For several evaluations per model,
+`TM_TABLE_REACH=1` can reduce initial table preparation on CPU fp64. Set it
+before loading the model. The initial saving depends on how much of the distance
+range the current graph covers. See [short CPU jobs](guide/compute.md#short-cpu-jobs).
+
+## Why does the fastest CUDA setting depend on system size?
+
+On A100 and B200, eligible mixed layers can switch matrix kernels at 256 and 512 atoms,
+respectively. With more than 64 directed edges per atom on average, they keep the
+small-row path through 768 atoms. A larger skin can delay the switch.
+Small fp32 and fp64 graphs can change how many warps share a forward sum.
+For repeated fp32 and mixed calls at 1,280–4,096 atoms, the fifth call can include CUDA
+graph capture. Warm up on the same topology before measuring steady-state latency.
+For larger fp32 and fp64 calls, the forward pass can schedule the same 32 channels
+across nearby receivers. This depends on the number of atoms and the convolution shape.
+It works on disordered structures as well as crystals.
+On A100, changing the number of species can change the dimensions of the first-layer
+basis products. For mixed precision at 512 or more active rows, the engine can then
+switch between fixed dimensions and a general matrix kernel.
+A100 can also change the width of the forward convolution on mixed graphs of
+48–96 atoms. The choice depends on the average number of edges per atom.
+From 1,536 atoms, a mixed linear layer may reuse activations across 128
+columns when the layer has enough work for two blocks per streaming
+multiprocessor. The threshold depends on the angular channels in the layer.
+
+An A100 can also evaluate density and repulsion together for MPA-0. The shared pass requires 32–64 edges per atom on average. Raising the skin can take a graph outside that range.
+Across all three precisions, the backward convolution can change how it divides neighbours
+among blocks as the graph grows. Two cells with the same atom count can therefore run
+different kernels if their neighbour counts differ. See [A100 timing](performance.md#single-call-timing-on-a100).
+
+The number of elements also matters. On B200, a large oxide can group first-layer edges by sender
+element and pair the harmonic sums. A single-element crystal of the same size skips that grouping
+by default.
+
+On B200, the mixed linear kernel uses the layer dimensions and atom count to estimate how many tiles can run concurrently. Forcing `TM_MX_BN=128` can bypass the fixed-dimension kernel even when the automatic tile width is also 128.
+
+For mixed precision on B200, large calls can read precomputed spline locations directly. If the graph needs wider indices or the workspace cannot hold the records, the engine can select a different kernel.
+
+On eligible B200 calls, the packed density pass also fills existing
+convolution buffers. This adds no persistent storage per edge.
+The split MPA-0 export already stores the density columns together.
+It can fuse repulsion on eligible B200 cells without a packed copy.
+The standard export is still preferable for small systems.
+
+B200 density packing uses an extra 32 bytes per spline interval in
+fp32 and mixed precision or 64 bytes in fp64. This copy counts toward the
+spline budget and uses at most
+1 MiB. The original columns remain available to smaller calls.
+
+The B200 density contraction uses one thread per channel. Its 128-channel
+specialisation can run even on an odd number of atoms because each block
+handles one atom. It works independently of how the neighbour list is split.
+
+On smaller MPA-0 graphs, B200 can split a neighbour list across two warps per receiver. Increasing the atom count or widening the skin can change the schedule. See the [density and repulsion settings](reference/configuration.md).
+
+A repeated unit can contain more than 511 distinct displacement magnitudes
+in total. Each axis has its own limit of 511 nonzero values. The coordinates
+still need to produce exactly matching vectors. Small differences from decimal
+lattice constants can prevent grouping.
+
+On A100 and B200, removing one atom can leave a species range with an incomplete matrix
+tile. An eligible 512-atom fp32 graph can therefore take less time than a 511-atom graph.
+A synchronous replay can avoid a separate transfer of energy, forces and virial to the host.
+This applies on A100 through 768 atoms in fp32, mixed and fp64 and on B200 through 1,280 atoms in all three precisions. The number of calls needed for capture depends on size and precision.
+
+On B200, eligible small 128-channel fp32 products keep their specialised arithmetic on a partially filled final tile by checking the row bounds. Other products can switch to the general kernel when a species segment ends partway through a tile. The dimensions of every term and the species counts matter. At 769–1,024 atoms, ordinary fp32 products with 128 channels in every block can still use small tiles when floating atomic reductions are enabled.
+
+The number of receiver rows determines how much work the GPU can run in parallel.
+On a B200, processing two channels per thread helped large fp32 silicon systems but
+slowed a 512-atom MPA-0 calculation. Compare [warmed calls](performance.md#single-call-timing-on-b200)
+at your target size before overriding the schedule.
+
+At 3–8 atoms per streaming multiprocessor and 32–64 edges per atom on average,
+B200 can stage mixed forward layers in shared memory. Above four and through
+six atoms per SM, eligible calls instead split each slab over four warps.
+Use `TM_FWD_J=1` in a fresh process to compare with one warp.
+For a comparison with one channel, start a new process with `TM_FWD_CPT=1`.
+This override leaves the receiver and first-layer basis schedules in place. It also disables paired channel arithmetic in the B200 fp32 forward pass.
+
+## Why can an ASE call take longer after several small displacements?
+
+The default CUDA calculator may build a second, shorter list on the 16th
+eligible call. Further calls can recover that cost if the positions
+remain close and the cell stays fixed. For short sequences of dense
+structures, compare an explicit `skin=0.5` to keep the ordinary list.
+
+## Why does a periodic cell still run the full graph?
+
+Periodicity alone does not guarantee repeated local environments. Independent
+displacements, floating-point differences between translated cells and
+asymmetric neighbour lists can
+prevent [exact grouping](guide/compute.md#repeated-crystals). If at least 90%
+of first-round labels or 50% of final labels are distinct, the full graph runs.
+The automatic SM100 path also requires stable positions and at least
+fourfold compression of both rows and edges. For a moving structure use
+`compute(atoms, skin=0.5)` on CPU or CUDA to reuse the neighbour list.
+
+## Why can the result change after evaluating another material?
+
+Adding a new element can change the radial spline grid. For reproducible
+comparisons, [prepare the full set of elements](accuracy.md#changing-composition-on-cuda)
+before the first call. CUDA still uses only active elements for the first-layer basis.
+
+If you set `TM_GRID_STEPS=2`, the B200 device builder can use a smaller
+grid than the host builder for single-element fp64 MPA-0 medium. Unset
+it on both runs for a direct comparison. Rounding differences can remain.
+
+The B200 density kernel uses the set of elements prepared by the model.
+Once that set grows, a one-element input can still take the general path.
+Declare the same `elements` in both runs when comparing timing.
 
 ## My calculation runs out of GPU memory
 
@@ -33,3 +150,7 @@ Use `radial="exact"` or, if host memory permits, raise the budget above the 4 Gi
 ## I need a Hessian or gradients of the weights
 
 For second derivatives through the PyTorch op, use a CPU or CUDA float64 model with `radial="exact"`. For weight gradients and force matching, use the differentiable training implementation. See [training and higher derivatives](guide/training.md).
+
+## Why did a large CUDA calculation slow down after offloading?
+
+The calculator can rebuild neighbours to avoid holding a large explicit edge list. An explicit positive ASE skin retains the list if it fits. With `TM_H_STREAM_FWD=1`, sender rows also move back from host memory during the forward pass. Leave this option off when ordinary tiling fits. See [large systems](guide/large-systems.md).

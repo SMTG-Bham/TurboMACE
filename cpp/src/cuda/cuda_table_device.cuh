@@ -16,7 +16,8 @@
 // Not bit-identical to the host build: the MLP's sums run in another order (cuBLAS against OpenBLAS) and the device's
 // exp/sin/tanh/pow round differently from glibc's, so the table values differ at rounding level, and a segment whose
 // sampled error lies within that rounding of spline_tol can choose another interval count. The host build stays the
-// default; tests/backends/cuda/test_cuda_table_device.py pins how close the two are.
+// fallback. TM_GRID_STEPS=2 also tests an intermediate single-pair grid on SM100 for fp64 MPA-0 (#807).
+// tests/backends/cuda/test_cuda_table_device.py compares the two builds.
 
 struct TbBasis {
   int basis, n_basis, cut_p, transform, apply_cutoff;
@@ -253,9 +254,11 @@ __global__ void k_tb_colmax(int64_t m, int64_t n_out, const double* __restrict__
     cm[k * n_out + c] = v;
   }
 }
-// sampled interval of the search (seg_err): its two knots and three test points are rows 5 q .. 5 q + 4
+// Sampled interval of the search. The three test rows follow right.
+// Adjacent intervals of one task can share their common knot.
 struct TbIv {
-  double r0, hh;
+  double hh;
+  int32_t left, right;
   int32_t task, tmask;  // tmask bit j: test point j counts (r0 + kTs[j] hh >= rmin)
 };
 // the search's error of each sampled interval, max-reduced into terr[task] (block per interval)
@@ -263,21 +266,20 @@ __global__ void k_tb_seg_err(int64_t n_out, const TbIv* __restrict__ iv, const d
                              const double* __restrict__ D, const double* __restrict__ colmax, double* __restrict__ terr) {
   const int64_t q = blockIdx.x;
   const TbIv v = iv[q];
-  const double* y0 = Y + 5 * q * n_out;
-  const double* d0 = D + 5 * q * n_out;
+  const int64_t lo = v.left * n_out, hi = v.right * n_out;
   const double hh = v.hh;
   const double ts[3] = {0.25, 0.5, 0.75};
   double err = 0;
   for (int64_t c = threadIdx.x; c < n_out; c += blockDim.x) {
-    const double A = y0[c], m1 = hh * d0[n_out + c], B = hh * d0[c], y1 = y0[n_out + c];
+    const double A = Y[lo + c], m1 = hh * D[hi + c], B = hh * D[lo + c], y1 = Y[hi + c];
     const double C = 3 * (y1 - A) - 2 * B - m1, Dd = 2 * (A - y1) + B + m1;
     for (int j = 0; j < 3; ++j) {
       if (!(v.tmask >> j & 1)) continue;
       const double t = ts[j];
       const double val = A + t * (B + t * (C + t * Dd));
       const double dv = (B + t * (2 * C + 3 * t * Dd)) / hh;
-      err = fmax(err, tb_scaled(val - y0[(2 + j) * n_out + c], colmax[c]));
-      err = fmax(err, tb_scaled(0.1 * (dv - d0[(2 + j) * n_out + c]), colmax[c]));
+      err = fmax(err, tb_scaled(val - Y[hi + (1 + j) * n_out + c], colmax[c]));
+      err = fmax(err, tb_scaled(0.1 * (dv - D[hi + (1 + j) * n_out + c]), colmax[c]));
     }
   }
   tb_block_max(terr + v.task, err);
@@ -305,7 +307,7 @@ struct TbFill {
 // stored error at both ends: per-column maxima into colerr (block per kTbPer intervals)
 constexpr int kTbPer = 16;
 template <class T>
-__global__ void k_tb_fill(int64_t n_iv, int64_t n_out, const TbFill* __restrict__ fl, const double* __restrict__ Y,
+__global__ void k_tb_fill(int64_t n_iv, int64_t n_out, int64_t pitch, const TbFill* __restrict__ fl, const double* __restrict__ Y,
                           const double* __restrict__ D, T* __restrict__ table, int planes, double* __restrict__ colerr) {
   const int64_t q0 = int64_t(blockIdx.x) * kTbPer, q1 = min(q0 + kTbPer, n_iv);
   for (int64_t c = threadIdx.x; c < n_out; c += blockDim.x) {
@@ -318,7 +320,7 @@ __global__ void k_tb_fill(int64_t n_iv, int64_t n_out, const TbFill* __restrict_
       double cf[4] = {A, m0, 3 * (B - A) - 2 * m0 - m1, 2 * (A - B) + m0 + m1};
       for (int k = 0; k < 4; ++k) {
         const T s = T(cf[k]);
-        table[tb_dix(f.q, c, k, n_out, planes)] = s;
+        table[tb_dix(f.q, c, k, pitch, planes)] = s;
         cf[k] = double(s);  // the stored coefficient (prepare_tables: real(float(cf)) when store_float)
       }
       if (f.emask & 1) m = fmax(m, tb_meas(cf, 0.0, f.hh, A, d0));
@@ -333,7 +335,7 @@ struct TbTest {
   double tq, hh;
 };
 template <class T>
-__global__ void k_tb_test(int64_t n_pt, int64_t n_out, const TbTest* __restrict__ pt, const double* __restrict__ Y,
+__global__ void k_tb_test(int64_t n_pt, int64_t n_out, int64_t pitch, const TbTest* __restrict__ pt, const double* __restrict__ Y,
                           const double* __restrict__ D, const T* __restrict__ table, int planes,
                           double* __restrict__ colerr) {
   const int64_t p0 = int64_t(blockIdx.x) * kTbPer, p1 = min(p0 + kTbPer, n_pt);
@@ -342,7 +344,7 @@ __global__ void k_tb_test(int64_t n_pt, int64_t n_out, const TbTest* __restrict_
     for (int64_t p = p0; p < p1; ++p) {
       const TbTest t = pt[p];
       double cf[4];
-      for (int k = 0; k < 4; ++k) cf[k] = double(table[tb_dix(t.q, c, k, n_out, planes)]);
+      for (int k = 0; k < 4; ++k) cf[k] = double(table[tb_dix(t.q, c, k, pitch, planes)]);
       m = fmax(m, tb_meas(cf, t.tq, t.hh, Y[p * n_out + c], D[p * n_out + c]));
     }
     tb_atomic_max(colerr + c, m);
@@ -492,7 +494,7 @@ struct TbMlp {
 // notices; `h.table` stays empty) and writes the coefficients into `table` in the device layout (planes: the fp64
 // [a, b | c, d] planes of TM_SPLINE_PLANES). Returns false, with nothing changed, when it does not apply (splines off).
 template <class T>
-bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes) {
+bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes, int& prefix, int64_t& pitch) {
   const Options& opt = E.opt;
   if (!opt.spline) return false;
   const bool store_float = std::is_same_v<T, float>;
@@ -550,6 +552,8 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
   const bool per_pair = RadialOp::pair_grid_enabled() && P > 1;
   h.per_pair = per_pair;
   const bool fine_steps = per_pair && env_on("TM_GRID_STEPS");
+  const bool predict = E.sm100 && !store_float && P == 1 && no == 1794 &&
+                       h.transform == TRANSFORM_AGNESI && env_int("TM_GRID_STEPS", 1) == 2;
   const int64_t NG = per_pair ? P : 1;
   h.seg_len = h.cut_rmax / RadialOp::kSeg;
   h.inv_seg_len = 1 / h.seg_len;
@@ -620,7 +624,8 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
   auto pairs_hi = [&](int64_t gi) { return per_pair ? gi + 1 : P; };
   static constexpr double kTs[3] = {0.25, 0.5, 0.75};
   DBuf<TbIv> div;
-  div.ensure_exact(size_t(cap / 5 + 1));
+  const bool share_knots = E.sm100 && no == 1794 && h.transform == TRANSFORM_AGNESI;
+  div.ensure_exact(size_t(cap / (share_knots ? 4 : 5) + 1));
   DBuf<double> dterr;
   std::vector<TbIv> ivs;
   // errors of tasks (segment sgi, n intervals, pair) into err[task]
@@ -660,14 +665,25 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
         if (int64_t(rr.size()) + 5 > cap) flush();
         const double r0 = a + k * hh;
         const auto& pr = pairs[size_t(tk.pi)];
-        push_row(knot_r(r0), pr);
+        // Task identity fixes both elements. Compare the actual radii,
+        // since consecutive expressions may round differently. After a
+        // flush ivs is empty and the next interval starts a fresh batch.
+        const double x0 = knot_r(r0);
+        int32_t left;
+        if (share_knots && !ivs.empty() && ivs.back().task == q && rr[ivs.back().right] == x0) {
+          left = ivs.back().right;
+        } else {
+          left = int32_t(rr.size());
+          push_row(x0, pr);
+        }
+        const int32_t right = int32_t(rr.size());
         push_row(knot_r(r0 + hh), pr);
         int mask = 0;
         for (int j = 0; j < 3; ++j) {
           push_row(r0 + kTs[j] * hh, pr);
           if (!(r0 + kTs[j] * hh < rmin)) mask |= 1 << j;
         }
-        ivs.push_back(TbIv{r0, hh, int32_t(q), mask});
+        ivs.push_back(TbIv{hh, left, right, int32_t(q), mask});
       }
     }
     flush();
@@ -700,7 +716,21 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
           capped[size_t(gs)] = err > tol;
           gerr[size_t(gs)] = err;
         } else {
-          cur[size_t(gs)] *= 2;
+          // The derivative error of a smooth cubic Hermite interpolant scales
+          // as h^3. Try an intermediate count with 2% headroom, then measure
+          // it exactly as for a doubling. On a miss resume at the next power
+          // of two. Never accept the prediction without the sampled test.
+          int32_t& n = cur[size_t(gs)];
+          if (predict && (n & (n - 1))) {
+            int32_t next_power = n_start;
+            while (next_power < n) next_power *= 2;
+            n = next_power;
+          } else if (predict && tol > 0 && err < 7.5 * tol) {
+            const auto trial = int32_t(std::ceil(n * 1.02 * std::cbrt(err / tol)));
+            n = std::clamp(trial, n + 1, 2 * n);
+          } else {
+            n *= 2;
+          }
           next.push_back(gs);
         }
       }
@@ -782,6 +812,9 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
     }
     h.seg_start[RadialOp::kSeg] = h.n_int;
   }
+  if (predict && env_flag("TM_DEBUG"))
+    fprintf(stderr, "spline (device): single-pair fp64 grid search on SM100, %lld intervals\n",
+            (long long)h.n_int);
   const int64_t rows_all = per_pair ? h.n_int : P * h.n_int;
   const int64_t bytes = rows_all * 4 * no * int64_t(store_float ? sizeof(float) : sizeof(double));
   if (bytes > opt.spline_mem_budget) {  // the exact MLP instead (the host build's notice)
@@ -803,7 +836,12 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
   // both ends of every interval, then the sampled test points (up to 65 intervals per segment) against the table
   const auto t_fill0 = clk::now();
   table = DBuf<T>();
-  table.ensure_exact(size_t(std::max<int64_t>(rows_all * 4 * no, 1)));
+  // Prefer the original sector alignment (or no prefix) over exceeding the budget.
+  if (prefix && opt.spline_mem_budget - bytes < int64_t((rows_all * 4 * (pitch - no) + prefix) * sizeof(T))) {
+    pitch = no;
+    prefix = opt.spline_mem_budget - bytes >= 16 ? int(16 / sizeof(T)) : 0;
+  }
+  table.ensure_exact(size_t(std::max<int64_t>(rows_all * 4 * pitch, 1)) + prefix);
   DBuf<double> colerr;
   colerr.ensure_exact(size_t(no));
   CK(cudaMemsetAsync(colerr.p, 0, size_t(no) * sizeof(double), E.stream));
@@ -819,8 +857,8 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
       if (fl.empty()) return;
       mlp.eval(E, int64_t(rr.size()), rr.data(), ss.data(), tt.data());
       CK(cudaMemcpyAsync(dfl.p, fl.data(), fl.size() * sizeof(TbFill), cudaMemcpyHostToDevice, E.stream));
-      k_tb_fill<T><<<nblocks(int64_t(fl.size()), kTbPer), 256, 0, E.stream>>>(int64_t(fl.size()), no, dfl.p, mlp.Y.p,
-                                                                              mlp.D.p, table.p, planes ? 1 : 0,
+      k_tb_fill<T><<<nblocks(int64_t(fl.size()), kTbPer), 256, 0, E.stream>>>(int64_t(fl.size()), no, pitch, dfl.p, mlp.Y.p,
+                                                                              mlp.D.p, table.p + prefix, planes ? 1 : 0,
                                                                               colerr.p);
       CK(cudaGetLastError());
       CK(cudaStreamSynchronize(E.stream));
@@ -857,8 +895,8 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
       if (pts.empty()) return;
       mlp.eval(E, int64_t(rr.size()), rr.data(), ss.data(), tt.data());
       CK(cudaMemcpyAsync(dpt.p, pts.data(), pts.size() * sizeof(TbTest), cudaMemcpyHostToDevice, E.stream));
-      k_tb_test<T><<<nblocks(int64_t(pts.size()), kTbPer), 256, 0, E.stream>>>(int64_t(pts.size()), no, dpt.p, mlp.Y.p,
-                                                                               mlp.D.p, table.p, planes ? 1 : 0,
+      k_tb_test<T><<<nblocks(int64_t(pts.size()), kTbPer), 256, 0, E.stream>>>(int64_t(pts.size()), no, pitch, dpt.p, mlp.Y.p,
+                                                                               mlp.D.p, table.p + prefix, planes ? 1 : 0,
                                                                                colerr.p);
       CK(cudaGetLastError());
       CK(cudaStreamSynchronize(E.stream));

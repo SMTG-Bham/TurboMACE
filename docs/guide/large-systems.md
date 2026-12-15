@@ -143,3 +143,9 @@ For MD, set `balance` on `MD` to an imbalance threshold such as 1.1. The domain 
 - A replicated ASE input supplies charge and spin from `atoms.info`. A `DistributedAtoms` input uses the defaults: charge 0, spin multiplicity 1.
 - Polar and MACELES models are supported, with their long-range sums combined over the ranks, but not with an external field. MACEField models run at the structure's field (`atoms.info["external_field"]`) without a dipole or response. Per-atom embedding inputs are not supported.
 - Memory depends on the local atoms, ghosts, two exchange buffers (`halo_buffer_mb`, 256 MB each by default) and available host memory. Use [Performance](../performance.md) for measured capacity and scaling.
+
+## Keep the full edge list out of device memory
+
+With the CUDA neighbour backend and automatic or zero skin, the ASE calculator uses the same large-system search as `compute` when edge regeneration is enabled above the packed input limit. Automatic regeneration starts at 1,048,576 atoms. The counts policy decides whether to store edges. Check `model.engine.memory_report()["graph_counts_only"]` after a call. This route rebuilds the search for changed coordinates. Set a positive skin explicitly to retain the Verlet list. Dispersion and models with additional system inputs retain their usual paths.
+
+If host offload is already active and the node arena limits capacity, set `TM_H_STREAM_FWD=1` before loading the model. For eligible single-consumer values the preceding tiled layer writes directly to pinned host storage. The next layer gathers only the sender rows required by each tile. The full backward gradient can still limit capacity. Halo exchange, checkpointing, long-range execution and extra output taps exclude this optimisation. Compare `host_offload_streamed`, `host_offload_pinned` and `node_arena_used` in the report. The first counts the bytes of eligible values and can exceed the arena saving because lifetimes overlap.

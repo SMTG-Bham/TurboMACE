@@ -1,6 +1,6 @@
 """Validated force records and a read-only ASE finite-displacement cache.
 
-Persistent records contain only native energies and raw forces, so resuming
+Grouped columns store only raw forces. Other records also store the native energy, so resuming
 never depends on ASE's cache layout. ASE reads copies through a bounded adapter.
 """
 
@@ -188,10 +188,11 @@ class ForceStore:
 
     def get_by_key(self, key, natoms):
         """Read one validated record without reconstructing its input geometry."""
+        force_only = key.startswith("force-")
         if key in self._resident:
             self._resident.move_to_end(key)
             energy, forces = self._resident[key]
-            valid = (forces.shape == (natoms, 3) and np.isfinite(energy)
+            valid = (forces.shape == (natoms, 3) and (energy is None if force_only else np.isfinite(energy))
                      and np.isfinite(forces).all())
             return (energy, forces.copy()) if valid else None
         if not self.persistent and key not in self._spilled:
@@ -199,10 +200,12 @@ class ForceStore:
         path = self.directory / f"{key}.npz"
         try:
             with np.load(path, allow_pickle=False) as record:
-                energy = float(record["energy"])
+                if force_only and "energy" in record:
+                    return None
+                energy = None if force_only else float(record["energy"])
                 forces = np.array(record["forces"], dtype=np.float64, copy=True)
                 valid = (str(record["key"]) == key and forces.shape == (natoms, 3)
-                         and np.isfinite(energy) and np.isfinite(forces).all())
+                         and (force_only or np.isfinite(energy)) and np.isfinite(forces).all())
                 return (energy, forces) if valid else None
         except (OSError, ValueError, TypeError, OverflowError, KeyError, EOFError, zipfile.BadZipFile):
             return None
@@ -214,9 +217,13 @@ class ForceStore:
     def put(self, atoms, energy, forces, key=None):
         key = geometry_key(atoms) if key is None else key
         forces = np.array(forces, dtype=np.float64, copy=True)
-        if forces.shape != (len(atoms), 3) or not np.isfinite(energy) or not np.isfinite(forces).all():
+        force_only = key.startswith("force-")
+        if force_only != (energy is None):
+            raise ValueError("only decoded displacement force records omit the energy")
+        if (forces.shape != (len(atoms), 3) or not np.isfinite(forces).all()
+                or (not force_only and not np.isfinite(energy))):
             raise ValueError("cannot checkpoint nonfinite displacement results")
-        energy = float(energy)
+        energy = None if force_only else float(energy)
         if self.persistent or forces.nbytes > self.memory_budget:
             self._persist(key, energy, forces)
         if key in self._resident:
@@ -233,8 +240,10 @@ class ForceStore:
 
     def _persist(self, key, energy, forces):
         path = self.directory / f"{key}.npz"
-        _atomic_write(path, lambda stream: np.savez(
-            stream, key=key, energy=np.float64(energy), forces=forces), durable=self.persistent)
+        data = dict(key=key, forces=forces)
+        if energy is not None:
+            data["energy"] = np.float64(energy)
+        _atomic_write(path, lambda stream: np.savez(stream, **data), durable=self.persistent)
         self._spilled.add(key)
 
 

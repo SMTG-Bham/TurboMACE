@@ -83,6 +83,22 @@ which needs a unique `name`. Useful fields: `model.variant`/`model.seed`, `struc
 `structure.seed`, `scope`, `batch`, `threads`, `outputs`, `radial`, `precision`, `cache`, `warmup`, `samples`,
 `iterations`. Local model paths are relative to the configuration file. `--timeout` limits each isolated worker.
 
+For dense ASE runs use at least 30 warm-ups to include the shorter list
+in steady-state timings. Separately time sequences from the first call
+and compare with `skin=0.5`. See the [B200 controls](baselines/b200-ase-inner-2026-12-15.md).
+
+For a deforming SrTiO₃ cell, run
+`python -m bench.ase_overhead --model mpa0.tmace --device cuda --precision fp32 --moving --sizes 2,8,20 --calls 40 --output moving.json`.
+This uses the same moving-cell benchmark as `bench.moving_graph_777`, with an
+additional ASE calculator run. Each size runs twice in opposite order with a
+0.5 Å skin. Compare `host` (Cartesian shifts staged each call), `resident`
+(device graph with regenerated shifts), `prepared` (integer-image reuse via
+`compute`) and `ase`. The mean includes initial list construction. Each row
+reports median time, samples, rebuild count and geometry payload per call
+(excluding initial topology transfers). The first and last frames are checked
+against fresh graphs for energy, forces and stress. A separate validation
+checks rewrapping, species changes and the error for coincident atoms.
+
 ### Results and accuracy
 
 A report keeps per-sample seconds, median/minimum/p95, median absolute deviation, atom-steps/s, systems/s, setup and
@@ -133,6 +149,11 @@ and rerun noisy cases: the threshold is a policy, not a significance test. On a 
 To benchmark a trusted model of your own, pass `--model /absolute/path/to/model.model` (or a `.tmace`). PyTorch
 checkpoint loading can execute code, so only load files you trust, and choose fixtures with elements the model
 supports.
+
+For CPU fp64 first-result timing, use a fresh engine per case and set
+`TM_TABLE_REACH=1` before loading the candidate. Check cold and warmed
+calls separately. The [partial spline study](baselines/cpu-reachable-splines-2026-12-15.md)
+includes the short-job protocol, budget controls and complete trajectories.
 
 ## Controlled CPU timing gate
 
@@ -186,6 +207,151 @@ only on the same node type and build settings; otherwise rerun the base in the s
 
 ## Comparisons with other MACE implementations
 
+### Warm CUDA calls against a matching Symmetrix export
+
+To reproduce one [A100 comparison](baselines/a100-native-2026-12-15.md), supply the same weights and
+species in both export formats and an external NPZ of ASE constructor arrays (`numbers`, `positions`,
+`cell`, `pbc`). Use a finite-volume cell and Symmetrix 0.3.1. No conversion or download is performed.
+
+```sh
+python -m bench.compare_native --tmace mpa0.tmace --json mpa0-si.json --fixture si4.npz \
+    --precision mixed --output bench/results/native.json
+```
+
+Use `fp32`, `fp64` or `mixed` (Symmetrix `float32-mixed`). Native calls update a resident TurboMACE
+graph with a 0.012 Å skin and use the public `MACEFoundation` evaluator with its default settings.
+Use `--mode ase` separately for both calculators. Three preflight frames start at the fixture geometry
+and check finite outputs and changing forces. `max_diff` gives maximum energy, force and stress
+differences in eV/atom, eV/Å and eV/Å³. Set `--max-diff E F S` to reject discrepancies above those
+limits. Agreement between engines is separate from validation against exact radials.
+
+Both engines use the same seed-zero ±0.003 Å coordinate offsets, 0.45 s of initial calls and
+30 warm-ups per round. Each round times 100 synchronous calls below 2,000 atoms and 32 otherwise.
+Order alternates across five rounds through 4,096 atoms and three above (`--rounds` overrides).
+`ratio` divides the TurboMACE median of round medians by the Symmetrix value. The JSON file adds
+individual timings in µs. Peak RSS and the device memory snapshot cover both models in one process.
+
+For [small fp32 graphs](baselines/cuda-small-fp32-2026-12-15.md), record each species count and
+check 511, 512 and 513 atoms on both A100 and B200. Request energy, forces and virial on the
+host and change the positions on every replay. Include a separate resident-output comparison.
+On A100, compare with `TM_STATIC_IO=0` to check the transfer cost and `TM_LIN_SMALL_CTA=2`
+to check complete tiles. Both controls can change other work, so also compare unmodified builds.
+
+For [A100 single calls](baselines/a100-small-2026-12-15.md), compare 255, 256 and 257 atoms in mixed precision.
+
+For [the B200 single-pair grid](baselines/b200-grid-2026-12-15.md),
+set `TM_REPEATED_MPA0` to the original MPA-0 medium export and run
+`tests/backends/cuda/test_cuda_single_pair_grid.py`. Compare the default
+fp64 grid with `TM_GRID_STEPS=2` on single-element cells. Include
+both load orders and measure model preparation separately.
+
+For [MPA-0 radial grids](baselines/b200-spline-shells-2026-12-15.md),
+run `turbomace bench spline-shells mp0_medium.tmace mpa0.tmace` to measure
+row counts by neighbour shell on CPU. For a separate large-system experiment
+use `turbomace bench split-radial mpa0.tmace mpa0-large.tmace`. Compare the
+two files on the same GPU with moving positions and check each against the
+original exact radial model. The alternative grid changes interpolation
+and slows small graphs. Keep the original model for general use.
+
+For the [B200 density and repulsion comparison](baselines/b200-density-pair-2026-12-15.md),
+run `tests/backends/cuda/test_cuda_density_fusions.py` with the original
+export in `TM_REPEATED_MPA0`. The split test makes a temporary second
+export. Time each export against the same export on the previous build.
+The split layout stores the density columns side by side.
+
+For the [B200 density columns](baselines/b200-density-columns-2026-12-15.md),
+run `test_cuda_mpa_density_columns` with `TM_REPEATED_MPA0` set. Include
+graphs below and above 4,096 atoms, a tight budget, a single-element
+fp64 graph and a multi-element fp64 graph. The [extended density tests](baselines/b200-packed-2026-12-15.md)
+compare the default with separate column loads and with `TM_ZBL_FAST=0`.
+For the [ZBL pair-table comparison](baselines/b200-pair-table-2026-12-15.md),
+repeat the species expansion with `TM_ZBL_TABLE=0` and profile both directions
+of `k_edge_sum2_zbl`.
+For [location reuse](baselines/b200-density-locations-2026-12-15.md),
+run `test_cuda_density_loc.py` as well. Include long individual rows,
+a partial final block and a second species. Compare the same graph with
+`TM_CONV_ORDER=1` to force a separate location pass.
+For the [single-element pass](baselines/b200-single-density-2026-12-15.md),
+run `test_single_element_density_expands` as well. Check that adding a second
+species to a captured calculation restores per-edge lookups.
+For [CUDA model preparation](baselines/b200-prepare-2026-12-15.md), vary
+`OMP_NUM_THREADS` before starting the process. Load a fresh model for each
+first call. Check `tests/backends/cuda/test_cuda_single_pair_grid.py` on
+SM100 with the original medium export in `TM_REPEATED_MPA0`.
+
+The [30-case native comparison](baselines/b200-native-current-2026-12-15.md)
+reports both model orders and the extra cost of MPA-0 over MP-0.
+
+For the [B200 density tree](baselines/b200-density-2026-12-15.md), alternate
+build order on MPA-0, keep the perturbed positions identical, and time the
+complete call. Profile the forward and backward tree kernels separately.
+Run the density tests with `TM_REPEATED_MPA0` set to the exported model.
+
+For the [B200 MPA-0 comparison](baselines/b200-native-2026-12-15.md), test both sides of 1,024 mixed and 2,048 fp32 atoms and three to four fp64 rows per SM. Include a row over 256 neighbours and check the fallback with an explicit convolution order.
+
+For MPA-0 density on A100, compare both sides of 1,536 and 4,096 atoms, with mean
+degree inside and outside 32–64. Set `TM_CONV_ORDER=1` in a separate process to
+keep ordered convolution with the previous density dispatch at these sizes. Also
+check a close contact, changing frames and energy-only calls.
+
+Check the A100 forward schedule at 2,047, 2,048, 2,049 and 4,091 atoms. Compare
+automatic fp32 and fp64 with an explicit `TM_FWD_CPT=1` in a fresh process. Check the
+same initial coordinates after intervening position updates and topology changes.
+Use a separate deterministic control. Measure both the full call and the forward
+convolution, with and without CUDA graph replay.
+
+For the [extended comparison](baselines/a100-native-2026-12-15.md), also check 320 and 768 atoms,
+the fifth call on a stable topology and a three-element oxide above 16,384 atoms.
+Compare automatic density fusion with `TM_ZBL_BLOCK=1` at 64, 384, 512 and 768 atoms. Include a close contact and receivers with more than 64 neighbours.
+Use separate processes for the automatic policy and explicit overrides. Include a repeated first
+frame after a topology change to catch stale replay inputs.
+Include 512 atoms and both sides of four and twelve atoms per streaming multiprocessor in fp32 and mixed.
+Keep the topology fixed, change positions within the skin and time the host return of energy, forces and virial.
+Use `TM_LIN_SMALL_N=768` to isolate the mixed linear change and `TM_RECV_STAGE=32` to keep the previous receiver
+split with the same staging size. Compare each setting in a fresh process and check the outputs against fp64
+with exact radial evaluation.
+
+For small A100 mixed calls, include 47, 48, 64, 96 and 97 atoms, alternating
+with a larger cell on the same model. Run
+`tests/backends/cuda/test_cuda_sm80_mixed_forward.py` with `TM_REPEATED_MPA0`
+set to the MPA-0 checkpoint. The comparison with `TM_FWD_CPT=2` checks the
+previous channel width. Time cold compilation separately.
+
+For the [A100 mixed linear trial](baselines/a100-mixed-linear-2026-12-15.md),
+compare two builds with automatic settings. Keep graph sizes and the model fixed
+and alternate build order. Check the dispatch thresholds with `TM_REPEATED_MPA0`
+set to the exported MPA-0 path and run
+`python -m pytest -q tests/backends/cuda/test_cuda_mixed_linear_sm80.py`.
+
+For the [A100 mixed basis trial](baselines/a100-mixed-basis-2026-12-15.md), compare
+default settings with `TM_MX_BASIS_MIN=300` in fresh processes. Include partial species
+ranges and both sides of 512 rows. Set `TM_REPEATED_MPA0` to the absolute path of
+the exported MPA-0 model and run
+`python -m pytest -q tests/backends/cuda/test_cuda_mixed_basis_sm80.py`.
+
+For the [B200 first-layer basis comparison](baselines/b200-basis-2026-12-15.md), replace Sr with Ba in
+`bench.ase_overhead.srtio3(16)`. Profile `k_basis_fwd` and `k_basis_bwd` separately. Report whole-call
+wall time with both builds using the same sender grouping. `TM_CONV_BASIS_SEG=0` changes grouping as
+well as the warp schedule, so it cannot isolate the paired instructions.
+
+For mixed linear dispatch, compare the automatic settings with `TM_LIN_SMALL_N=768`
+on both sides of 64 directed edges per atom. Use separate processes. Set
+`TM_REPEATED_MPA0` to the absolute path to the exported MPA-0 model and run
+`python -m pytest -q tests/backends/cuda/test_cuda_mixed_density.py` on A100 or B200.
+See the [compressed silicon results](baselines/mixed-crossover-2026-12-15.md).
+
+For B200 mixed precision, check register use and spills as well as wall time. For [wide mixed linears](baselines/b200-mixed-linear-2026-12-15.md), use both model families and compare deterministic results on partial row tiles. Include the MPA-0 [receiver and forward comparison](baselines/b200-mpa-2026-12-15.md) with moving positions and the original spline tolerance. The ordered forward kernel targets three 128-thread blocks per SM. Include fp64 oxide cases to measure the atomic receiver. See the [B200 receiver and mixed results](baselines/b200-receiver-mixed.md).
+
+Check the 768- and 1,024-atom matrix thresholds with fp32 and a deterministic control. For the [small B200 native calls](baselines/b200-small-materials.md), compare the same moving positions, skin and output set on one GPU. Include a disordered cell and identical FCC coordinates with one and five species. Test both sides of four to six receiver rows per SM and check the five-row backward boundary. For [packed output](baselines/b200-host-2026-12-15.md), inspect CUDA traces after warm-up and measure the complete synchronous call. Check both sides of the 768-atom A100 and 1,280-atom B200 limits. Include an alternate stream and a static I/O switch change.
+
+The [B200 projection, receiver and crystal results](baselines/b200-receiver-crystals.md) include direct comparisons with Symmetrix. Test partial species rows, automatic grouping on both sides of the size thresholds and failure of a single axis to fit its dictionary.
+
+The [B200 small fp32 and grouped fp64 comparison](baselines/b200-small-and-fp64.md) includes full native calls, accuracy checks and the regression matrix. Include partial row tiles and multiple terms when testing grouped fp64 products.
+
+For SM100 fp32 timings, include the row counts per species, since one incomplete tile can change the kernel for a whole launch. Compare the default and `TM_LIN_BIG_BN=64` in fresh processes. Check replay with changed coordinates, an invalid frame and a valid frame after the error.
+
+For a B200 comparison, anchor both neighbour lists at the same positions, keep the skin and the order of chemical compositions fixed, and report the warmup count. Include changing positions within the skin. Time fixed translations separately with repeated grouping off, on and automatic. Run explicit graph and kernel settings in fresh processes. See the [paired B200 comparison](baselines/b200-paired-2026-12-14.md) and [earlier measurements](baselines/b200-native-2026-12-14.md).
+
 These scripts answer "how much faster than mace-torch?": they time each implementation the way a user calls it, on
 the same weights and structures, over a range of sizes, and print multiples of the baseline and atom-steps/s
 (`--metric speedup|atom-steps|both`, `--plot file.png`, `--output file.json`). Models default to a seeded synthetic
@@ -237,6 +403,57 @@ Reading the numbers:
 - Each TurboMACE tool gets its own engine so tools do not evict each other's cached graphs.
 - The calculators' own neighbour handling is included. Timings on a busy laptop vary by up to 2x: use more `--steps`
   and compare minima.
+
+## Grouped fp64 CUDA linears
+
+The [grouped matrix benchmark](../scripts/experiments/grouped_763/README.md)
+reports kernel sums and whole calls separately. Use the same B200 for the
+paired measurements and record the launch counts.
+
+## Alternating CUDA compositions
+
+Compare Si, BaTiO₃ and Si again on one model instance. Record the species
+prepared at load and the species in each graph. Include graph upload when
+measuring one call per composition and report warm graph replay separately.
+
+## Exact repeated environments on CUDA
+
+Build the CUDA extension normally. To time the resident graph option on an MP-0
+or MPA-0 medium export, run
+
+```bash
+python -m bench.repeated_788 --model /path/to/mp0_medium.tmace --precision fp64
+```
+
+The benchmark checks numerical agreement and times the full graph, immediate
+grouping and the automatic policy. For moving systems run
+`python -m bench.moving_graph_777 --model /path/to/mpa0.tmace`. It compares
+deforming-cell calls and full NVE runs, including a molten aluminium fixture. It reports
+graph construction, upload plus first call, two warm timing blocks in opposite
+order, peak process RSS, peak Torch allocation during warm calls and a device
+memory snapshot. For operation profiles run with `TM_PROFILE=1` and `--profile`.
+The [eligibility conditions](../docs/guide/compute.md#repeated-crystals) include
+exact edge-vector equality. Rows with more than 64 neighbours are supported.
+The JSON reports raw maximum absolute differences from the full graph in
+`errors` for explicit grouping and `automatic_errors` across the first eight
+automatic calls, including the switch to grouping when eligible. The checks
+normalise energy by atom count and strain derivatives by volume. See the
+[B200 workflow measurements](baselines/b200-repeated-2026-12-14.md) for
+graph construction, reuse and comparison with a known periodic repeat.
+
+## Timing CUDA receiver schedules
+
+The [B200 measurements](../docs/performance.md#single-call-timing-on-b200) use a resident
+`device_graph` with precomputed positions and host outputs. Run the default and
+`TM_FWD_STAGE=0` in fresh processes and reverse their order for the second round.
+After a 1.5-second burn and 30 warm-ups, take the median of 200 calls for 512 atoms
+or 40 for 4,096 atoms. The suite's resident tensor graph scope excludes host transfers.
+
+For the large fp32 sweep, use the same fixed topology for both builds and run the
+builds in A, B, B, A order. Include silicon at 512, 4,096 and 32,768 atoms plus
+BaTiO₃ at 20,480 atoms. Use 40 timed calls for each large case. Measure the
+first call separately because a new NVRTC kernel may need compilation.
+Run with `TM_PROFILE=1` separately from wall timing.
 
 ## Specialised benchmarks
 
@@ -333,3 +550,18 @@ module of each (`modules`), the main-table run (`table_run`), the exact-radial r
 `reference` set. They become `docs/_generated/cpu.md`. `--codes-set` gives
 `docs/_generated/cpu_codes.md`, `--dispersion-set` gives `docs/_generated/cpu_dispersion.md`, and `--cpu-relax`
 replaces the CPU rows of the relax/MD set.
+
+## Fixed-cell CUDA graph reuse
+
+Run `python -m bench.resident_graph_777 --model mpa0.tmace` to check directed pairs
+on moving atoms with fixed lattice vectors and time 64 frames of SrTiO₃.
+The benchmark compares a resident 0.5 Å skin, GPU pruning to 0.14 Å and rebuilding
+the 0.14 Å list directly. It includes displacement checks, transfers and rebuilds.
+Use `TM_PROFILE=1` with `--profile` in a separate run. This experiment keeps the
+public graph API and its neighbour-list policy unchanged.
+
+## CUDA projection and capacity experiments
+
+Run `python -m scripts.experiments.projection_776.run MODEL.tmace 4 8 4 oxide 4 8 4` with a medium MP-0 or MPA-0 model to time silicon before and after BaTiO₃. Repeat in another process with `TM_CONV_BASIS=0`. The group-of-eight sender prototype under `scripts/experiments/group8_772` requires a separate build.
+
+For receiver chunks compare full buffering, several chunk lengths and recomputation. Include preparation and check byte equality only for compatible serial buffered plans. For CUDA ASE and streamed offload compare the same outputs, tile sizes and edge policies. Report host and device peaks separately from post-call snapshots. Measure displacement grouping and local relaxation over the full workflow.

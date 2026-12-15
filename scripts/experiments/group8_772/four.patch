@@ -1,0 +1,59 @@
+--- a/cpp/src/cuda/cuda_conv.cu
++++ b/cpp/src/cuda/cuda_conv.cu
+@@ -2587,14 +2587,14 @@
+     fp* __restrict__ GE, fp* __restrict__ partial) {
+   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, slice = blockIdx.y;
+   const int u = slice * 32 + lane, C = 128, UC = C;
+-  const long long NH = N, n0 = 8LL * blockIdx.x;
+-  __shared__ fp go[40 * 8 * 32];
++  const long long NH = N, n0 = 4LL * blockIdx.x;
++  __shared__ fp go[40 * 4 * 32];
+ )SRC";
+       for (const auto& b : host.ir_out.b) {
+         const int d = 2 * b.l + 1;
+-        o << "  for (int i = warp; i < " << d * 8 << "; i += 8) {\n"
++        o << "  for (int i = warp; i < " << d * 4 << "; i += 8) {\n"
+           << "    const long long n = n0 + i / " << d << ";\n"
+-          << "    if (n < N) go[(" << 8 * (b.off / Cc) << " + i) * 32 + lane] = GO[N * "
++          << "    if (n < N) go[(" << 4 * (b.off / Cc) << " + i) * 32 + lane] = GO[N * "
+           << b.off << "LL + (n0 * " << d << " + i) * C + u];\n  }\n";
+       }
+       o << R"SRC(  __syncthreads();
+@@ -2619,7 +2619,7 @@
+         const int d = 2 * B.l + 1;
+         for (int m = 0; m < d; ++m)
+           o << "      const fp go" << b << "_" << m << "[1] = {go[("
+-            << 8 * (B.off / Cc) + m << " + rr * " << d << ") * 32 + lane]};\n";
++            << 4 * (B.off / Cc) + m << " + rr * " << d << ") * 32 + lane]};\n";
+       }
+     } else
+     if (kmode == 1) {  // K per receiver and channel, in registers
+@@ -5411,7 +5411,7 @@
+         fp* partial = E.gh_edge.p + group8.rows * 512;
+         void* args[] = {&n, &sp, &group8.ptr.p, &group8.records.p, &group8.edges.p,
+                         &lq, &lt, &Y, &H, &GO, &E.gh_edge.p, &partial};
+-        if (cuLaunchKernel(jit_group8, unsigned((n + 7) / 8), 4, 1, 256, 1, 1, 0,
++        if (cuLaunchKernel(jit_group8, unsigned((n + 3) / 4), 4, 1, 256, 1, 1, 0,
+                            E.stream, args, nullptr) != CUDA_SUCCESS)
+           throw cuda_detail::RuntimeError("grouped receiver kernel launch failed");
+         k_group8_geometry<<<nblocks(E.g.E * 16, 128), 128, 0, E.stream>>>(
+@@ -5817,8 +5817,8 @@
+     std::vector<int4> rec;
+     std::vector<int2> edge(size_t(ne), int2{});
+     std::vector<int64_t> sp(size_t(n + 1), 0);
+-    for (int b = 0; b < n; b += 8) {
+-      const int end = std::min(b + 8, int(n));
++    for (int b = 0; b < n; b += 4) {
++      const int end = std::min(b + 4, int(n));
+       for (int i = b; i < end; ++i)
+         for (int e = int(rp[i]); e < rp[i + 1]; ++e) {
+           int s = sender[e];
+@@ -5843,7 +5843,7 @@
+           edge[rec[last[sender[e]]].y++] = {e, i - b};
+       starts.push_back(int32_t(rec.size()));
+     }
+-    if (2 * rec.size() <= size_t(ne)) {
++    if (4 * rec.size() <= 3 * size_t(ne)) {
+       for (int i = 0; i < n; ++i) sp[i + 1] += sp[i];
+       auto pos = sp;
+       std::vector<int32_t> ids(rec.size());

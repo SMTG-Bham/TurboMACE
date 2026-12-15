@@ -68,7 +68,7 @@ The [user guide](https://turbomace.readthedocs.io/en/latest/guide/) covers inter
 | Feature | What TurboMACE supports |
 | --- | --- |
 | Supported models | Export MACE and ScaleShiftMACE checkpoints such as MACE-MP-0, MACE-OMAT-0 and MACE-OFF23, including models with multiple heads, charge and spin inputs, attention or ZBL repulsion. The exporter also converts supported metatrain MACE checkpoints and archives. [Model export](https://turbomace.readthedocs.io/en/latest/guide/export.html) |
-| Hardware and precision | CPU, NVIDIA CUDA and experimental AMD HIP (tested on MI210) support fp32 and fp64. Apple Metal uses fp32. CUDA also offers TF32. All four engines support spline or exact radial evaluation. |
+| Hardware and precision | CPU, NVIDIA CUDA and experimental AMD HIP (tested on MI210) support fp32 and fp64. Apple Metal uses fp32. CUDA also offers TF32 and [mixed precision](https://turbomace.readthedocs.io/en/latest/accuracy.html#mixed-precision-cuda). All four engines support spline or exact radial evaluation. |
 | Predictions and model committees | Compute energies, forces and stress for one structure or a batch. Request per-atom energies and, for supported short-range models, per-atom virials. CPU and CUDA model committees report means, variances and per-atom force disagreement. [Calculations](https://turbomace.readthedocs.io/en/latest/guide/compute.html) |
 | Charges and electric fields | PolarMACE predicts atomic charges and dipoles. MACELES predicts latent charges and their long-range energy. PolarMACE and MACEField support applied fields, Born effective charges and polarizability. [PolarMACE](https://turbomace.readthedocs.io/en/latest/guide/polar.html) · [MACELES](https://turbomace.readthedocs.io/en/latest/guide/maceles.html) · [MACEField](https://turbomace.readthedocs.io/en/latest/guide/macefield.html) |
 | Dispersion and electrostatics | DFT-D2 (H through Xe), D3 with standard or modified damping, charge-dependent D4, and FourierD3 for fully periodic cells. D3 and D4 support a three-body term. CPU and CUDA can sum potentials or add fixed-charge Ewald, particle-mesh Ewald or damped shifted-force electrostatics. [Dispersion](https://turbomace.readthedocs.io/en/latest/guide/dispersion.html) |
@@ -86,6 +86,27 @@ For support by device, model and workflow, see the [backend capability matrix](h
 
 ## Performance
 
+In mixed precision, eligible CUDA linear layers can switch kernels from 256 atoms on NVIDIA A100
+or 512 on B200. Above 64 edges per atom on average, both keep the small-row path through 768 atoms.
+On A100, eligible mixed convolutions use one channel per lane for 48–96 atoms.
+On A100, eligible mixed first-layer basis products can use fixed dimensions from 512 active rows.
+From 1,536 atoms, eligible mixed linear layers can reuse each activation across 128 output columns.
+The engine also adjusts how many blocks process each atom in the backward pass for fp32 and mixed calls.
+On A100 and B200, complete 128-channel fp32 matrix tiles can reduce the cost of small graphs.
+Synchronous graph replays can return energy, forces and virial directly to pinned
+host memory for one system. Eligible calls include those on A100 through 768 atoms in fp32, mixed and fp64 and on B200 through 1,280 atoms in all three precisions.
+On A100, eligible fp32 and mixed calls can reuse a CUDA graph through 4,096 atoms.
+Eligible A100 calls can combine MPA-0 density and repulsion for small graphs
+and for graphs of 1,536–4,096 atoms. The average neighbour count also matters.
+For eligible fp32 and fp64 graphs with 2,048–32,768 atoms, nearby receivers
+process the same group of channels together to improve reuse of spline data.
+Use a resident topology and update the positions between calls.
+See [A100 single-call measurements](docs/performance.md#single-call-timing-on-a100).
+
+On NVIDIA B200, a reusable CUDA graph can reduce the cost of mixed-precision calls. Use `model.device_graph` to keep the topology on the device and update positions within the neighbour skin. The engine selects the linear and convolution kernels automatically. Eligible 128-channel mixed linear layers can use fixed matrix dimensions on large graphs. See [single-call measurements](docs/performance.md#single-call-timing-on-b200).
+
+CUDA can restrict fixed-cell fp64 MP-0 and MPA-0 relaxations to the neighbourhood of a small set of mobile atoms. For finite displacements, request `coloring=True` in `Phonons` or `Vibrations` to group independent force calculations. For very large ASE structures, the default CUDA calculator can count neighbours before allocating edges. See the [large-system guide](docs/guide/large-systems.md) for the optional forward offload and its memory cost.
+
 On one A100-80GB, fp32 MACE-OMAT-0 medium evaluated energy, forces and stress for 40,000 SrTiO₃ atoms at 547,000 atom-steps/s on a prepared graph and 508,000 including neighbour construction. The full call was 2.03× the rate of Symmetrix-XL 0.2.0 through ASE. In a 100-step LAMMPS run, TurboMACE reached 507,000 atom-steps/s, 1.94× the same comparator. See the [benchmark protocols](https://turbomace.readthedocs.io/en/latest/performance.html#typical-speed).
 
 <img src="https://github.com/SMTG-Bham/TurboMACE/raw/main/docs/_static/paper/throughput.svg" alt="Atom-steps per second on a prepared graph against cell size for TurboMACE and mace-torch with cuEquivariance or OpenEquivariance, in fp32 and fp64" width="100%">
@@ -98,6 +119,41 @@ which we could not reproduce: our run of that test also stopped at 8.86 million.
 <img src="https://github.com/SMTG-Bham/TurboMACE/raw/main/docs/_static/paper/capacity.svg" alt="Largest SrTiO3 cell on one 80 GB A100 in fp32 and fp64: TurboMACE tiled 25.74 and 13.05 million atoms, untiled 1.60 and 0.847 million; Symmetrix-XL 0.2.0 tiled 8.86 and 5.46 million, untiled 1.35 and 0.541 million; mace-torch with cuEquivariance 0.0608 and 0.0292 million, with OpenEquivariance 0.0343 and 0.0169 million" width="100%">
 
 [Performance](https://turbomace.readthedocs.io/en/latest/performance.html) describes the benchmark workloads, capacity by precision, CPU comparisons and how to time your own run.
+
+On NVIDIA B200, eligible 128-channel convolutions select a forward schedule by graph size and precision.
+Mid-sized mixed graphs can stage coupling values in shared memory.
+On small MPA-0 graphs, two warps can share density and repulsion work and reuse the same spline lookups in convolution.
+CUDA 13 can pair independent fp32 operations in the forward convolution, the receiver, first-layer basis kernels and grouped matrix products with complete tiles.
+Eligible 128-channel fp32 products can handle partial row tiles and use small matrix kernels through 1,024 atoms. For eligible fp32 and mixed calls with more than four and at most six atoms per streaming multiprocessor, four warps share the forward sum over neighbours.
+The first interaction can also specialise partially filled fp32 tiles and mixed products with fixed channel dimensions. The fp64 receiver reuses intermediate values when evaluating spline derivatives. The fp64 path supports specialised grouped products with partial rows and reads paired spline coefficients directly in eligible forward convolutions.
+Large mixed calls can read compact spline rows in the order the kernel visits the edges. Eligible fp64 calls also combine radial and angular derivative writes into a single warp instruction.
+On B200, MPA-0 calls with packed density tables can use fixed column indices and the default repulsion settings in fp32, mixed and fp64 calculations with one or more elements. On eligible calls with at least 4,096 atoms, convolution can reuse the spline locations computed in that pass. The [experimental split export](bench/README.md#warm-cuda-calls-against-a-matching-symmetrix-export) also supports fused density and repulsion for eligible medium cells.
+On B200, fitting the first convolution can copy just the columns it uses to the host. Large MPA-0 models can prepare independent element matrices in parallel with OpenMP.
+For single-element MPA-0 medium in fp64, B200 users can opt into [smaller spline tables](docs/accuracy.md#changing-composition-on-cuda) with `TM_GRID_STEPS=2`.
+On B200, MPA-0 can also process a full row of 128 channels in one block during the symmetric contraction in fp32 and mixed precision.
+For larger MPA-0 calls, it can read both density splines from one record per interval (32 bytes in fp32 or mixed, 64 bytes in fp64). With one prepared element, the density kernel can also skip per-edge species lookups.
+See the [single-call timings](docs/performance.md#single-call-timing-on-b200) for silicon and BaTiO₃.
+
+For CUDA performance measurements see [grouped fp64 products](docs/performance.md#timing-grouped-fp64-products).
+
+On CUDA the first-layer basis uses only species in the current graph, even
+when you prepare several compositions with `elements=`.
+
+For a crystal with exactly repeated local environments, CUDA can reuse a
+[compressed graph](docs/guide/compute.md#repeated-crystals) across calls with
+`model.device_graph(graph)`. SM100 tries grouping after several unchanged calls.
+It considers 512 to 1,048,576 atoms and stores up to 511 nonzero displacement magnitudes per axis.
+Edge vectors must match exactly. The classifier never rounds positions.
+Use `repeated=False` to keep the full graph. For moving structures on CPU or CUDA,
+`model.compute(atoms, skin=0.5)` reuses a neighbour list while its displacement and strain bound holds.
+
+For dense, nearly stationary structures, the CUDA ASE calculator can use a
+[shorter neighbour list](docs/guide/compute.md#ase-calculator-lists) while retaining its outer list as a fallback.
+
+For short CPU fp64 runs on multi-element systems, set `TM_TABLE_REACH=1` before
+loading a model to build spline segments on demand. See the
+[CPU measurements](bench/baselines/cpu-reachable-splines-2026-12-15.md) for first-call,
+trajectory and memory costs.
 
 ## Documentation
 

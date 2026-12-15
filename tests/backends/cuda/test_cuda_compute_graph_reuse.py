@@ -147,3 +147,167 @@ def test_device_graph_on_the_per_array_paths(model, monkeypatch):
     _same(model.compute_graph(dg), _fresh(model, g))
     gv = dataclasses.replace(g, version=next_graph_version())
     _same(model.compute_graph(gv), _fresh(model, g))
+
+
+def test_device_graph_geometry_flag_after_replay(model):
+    """The folded energy block must publish errors on every replay and clear them on recovery."""
+    g = _graph(model, _atoms((4, 4, 4)))
+    dg = model.device_graph(g)
+    dg.positions = g.positions.copy()
+    for _ in range(4):
+        model.compute_graph(dg)
+    dg.positions[0, 0] = np.nan
+    with pytest.raises(RuntimeError, match="nonfinite"):
+        model.compute_graph(dg)
+    dg.positions[:] = g.positions
+    for _ in range(4):
+        assert np.isfinite(model.compute_graph(dg)["forces"]).all()
+    shift = dg.shifts[0, 0].clone()
+    dg.shifts[0, 0] = torch.nan
+    with pytest.raises(RuntimeError, match="nonfinite"):
+        model.compute_graph(dg)
+    dg.shifts[0, 0] = shift
+    assert np.isfinite(model.compute_graph(dg)["dE_dstrain"]).all()
+
+
+@pytest.mark.parametrize("precision", ["fp64", "mixed"])
+def test_graph_replay_at_packed_output_limit(monkeypatch, precision):
+    """Switch between packed and staged output sizes and recover from an invalid frame."""
+    if torch.cuda.get_device_capability() not in ((8, 0), (10, 0)):
+        pytest.skip("mapped host output requires SM80 or SM100")
+    from support.helpers import make_model
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    monkeypatch.setenv("TM_STATIC_IO", "1")
+    monkeypatch.setenv("TM_PACKED_IO", "1")
+    monkeypatch.setenv("TM_CG_LEAN", "1")
+    model = load(export_model(make_model(seed=3)), device="cuda", precision=precision)
+    sizes = (768, 769, 1279, 1280, 1281, 512) if torch.cuda.get_device_capability() == (10, 0) else (768, 769, 512)
+    for n in sizes:
+        g = _graph(model, _atoms((6, 6, 5))[:n])
+        dg = model.device_graph(g, repeated=False)
+        for _ in range(4):
+            dg.positions = g.positions.copy()
+            good = model.compute_graph(dg, forces=True, virial=True)
+        dg.positions[0, 0] = np.nan
+        with pytest.raises(RuntimeError, match="nonfinite"):
+            model.compute_graph(dg, forces=True, virial=True)
+        dg.positions[:] = g.positions
+        recovered = model.compute_graph(dg, forces=True, virial=True)
+        for key in ("energy", "forces", "dE_dstrain"):
+            np.testing.assert_allclose(recovered[key], good[key], atol=2e-5, rtol=2e-5)
+
+
+def test_graph_replay_follows_pinned_output(model, monkeypatch):
+    """Changing only the packed host address must redirect every output on a static replay."""
+    monkeypatch.setenv("TM_PACKED_IO", "1")
+    monkeypatch.setenv("TM_CG_LEAN", "1")
+    monkeypatch.setenv("TM_STATIC_IO", "1")
+    g = _graph(model, _atoms())
+    dg = model.device_graph(g, repeated=False)
+    frames = g.positions + np.random.default_rng(5).uniform(-0.002, 0.002, (6, len(g.positions), 3))
+    expected = [_fresh(model, dataclasses.replace(g, positions=x)) for x in frames]
+    for x, want in zip(frames[:3], expected):
+        dg.positions = x
+        _same(model.compute_graph(dg), want)
+    rec = model._dg_rec
+    old = rec["out_host"]
+    old.fill_(float("nan"))
+    # Keep the same device allocation and replace the host buffer only.
+    io = model._cuda_io
+    io._out_host = torch.empty_like(old, pin_memory=True)
+    io._out_np = io._out_host.numpy()
+    io._fetch_n = io._fetch_slices = None
+    for x, want in zip(frames[3:], expected[3:]):
+        dg.positions = x
+        _same(model.compute_graph(dg), want)
+        assert model._dg_rec["outs"] == rec["outs"]
+        assert np.isnan(old.numpy()).all()
+
+    # A caller requiring device results must still get them. An asynchronous
+    # call always stages, even if the host-only convention is requested.
+    rec = model._dg_rec
+    stream = torch.cuda.current_stream().cuda_stream
+    for sync, out_dev in ((False, rec["outs"][0]), (False, 0), (True, rec["outs"][0])):
+        np.copyto(rec["h_pos"], frames[0])
+        io._out_dev.fill_(float("nan"))
+        model.engine.compute_io(*rec["head"], stream, rec["in_ptr"], rec["d_pos"], rec["in_bytes"],
+                                rec["out_ptr"], out_dev, rec["out_bytes"], True, 0, sync)
+        if not sync:
+            model.engine.finish_io(stream)
+        for key, slot in (("energy", "e"), ("forces", "f"), ("dE_dstrain", "w")):
+            np.testing.assert_array_equal(rec["h_out"][slot], expected[0][key])
+            np.testing.assert_array_equal(io._out_views[slot].cpu().numpy(), expected[0][key])
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed"])
+def test_sm80_extended_replay_positions(precision, monkeypatch):
+    """Moved inputs and geometry errors must remain visible across the fifth call and a key change."""
+    if torch.cuda.get_device_capability() != (8, 0):
+        pytest.skip("requires SM80")
+    from support.helpers import make_model
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    monkeypatch.setenv("TM_STATIC_IO", "1")
+    m = load(export_model(make_model(seed=3)), device="cuda", precision=precision)
+    for n in (1280, 4096, 4097):
+        atoms = _atoms((5, 4, 8) if n == 1280 else (8, 8, 9))[:n]
+        atoms.set_cell(atoms.cell * (m.r_max / 3.57), scale_atoms=True)
+        g = _graph(m, atoms)
+        assert 0 < len(g.sender) <= 96 * n
+        dg = m.device_graph(g, repeated=False)
+        for i in range(7):
+            g.positions[0, 0] += 0.002
+            dg.positions = g.positions.copy()
+            result = m.compute_graph(dg, forces=True, virial=True)
+            if i == 3:
+                before = result["forces"].copy()
+        assert not np.array_equal(before, result["forces"])
+        dg.positions[0, 0] = np.nan
+        with pytest.raises(RuntimeError, match="nonfinite"):
+            m.compute_graph(dg, forces=True, virial=True)
+        dg.positions[:] = g.positions
+        recovered = m.compute_graph(dg, forces=True, virial=True)
+        fresh = _fresh(m, g, forces=True, virial=True)
+        for key in ("energy", "forces", "dE_dstrain"):
+            np.testing.assert_allclose(recovered[key], fresh[key], rtol=2e-5, atol=2e-5)
+
+
+def test_host_launch_follows_stream_storage_and_static_io(model, monkeypatch):
+    """Only host calls with the same stream and static-IO setting reuse their launch arguments."""
+    monkeypatch.setenv("TM_PACKED_IO", "1")
+    monkeypatch.setenv("TM_CG_LEAN", "1")
+    g = _graph(model, _atoms())
+    frames = g.positions + np.random.default_rng(1).uniform(-0.002, 0.002, (6, len(g.positions), 3))
+    expected = [_fresh(model, dataclasses.replace(g, positions=x)) for x in frames]
+    dg = model.device_graph(g, repeated=False)
+    device_positions = dg.positions
+    original, other = torch.cuda.current_stream(), torch.cuda.Stream()
+    other.wait_stream(original)
+    for i, (stream, static) in enumerate(((original, True), (original, True), (other, True),
+                                           (other, False), (other, False), (original, True))):
+        monkeypatch.setenv("TM_STATIC_IO", str(int(static)))
+        with torch.cuda.stream(stream):
+            if i == 4:
+                # Same tensor with new storage, then use a device position pointer.
+                old = dg.shifts.data_ptr()
+                dg.shifts.set_(dg.shifts.clone())
+                assert dg.shifts.data_ptr() != old
+                dg.positions = device_positions
+                dg.positions.copy_(torch.from_numpy(frames[i]))
+            else:
+                dg.positions = frames[i]
+            _same(model.compute_graph(dg), expected[i])
+            rec = model._dg_rec
+            assert rec["ptrs"][4] == dg.shifts.data_ptr()
+            if i == 4:
+                assert rec["stream"] is None
+            else:
+                assert rec["args"][15] == stream.cuda_stream
+                assert rec["args"][22] is static
+                if i == 0:
+                    initial = rec["args"]
+                if i == 1:
+                    assert rec["args"] is initial

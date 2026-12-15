@@ -791,7 +791,21 @@ struct RadialOp : Op, RadialFn {
   }
 
   // ------------------------------------------------------------ spline tables
-  void prepare(Engine& eng, const Graph&) override {
+  bool partial_grid = false;
+  bool covers_distances(const Graph& g) const override {
+    if (!partial_grid || !use_spline || xtab) return true;
+    for (int64_t e = 0; e < g.E; ++e) {
+      const double r = g.r[e];
+      if (r >= cut_rmax) continue;
+      const int tab = pair_table[g.species[g.sender[e]] * n_el + g.species[g.receiver[e]]];
+      const int seg = std::min(nsp - 1, int(r * inv_pseg_len));
+      if (tab < 0 || !pseg_n[size_t(tab) * nsp + seg]) return false;
+    }
+    return true;
+  }
+
+  void prepare(Engine& eng, const Graph& g) override {
+    partial_grid = false;
     // fp64: the packed table; fp32 stores float coefficients and reads `table` as before
     const bool pack = std::is_same_v<real, double> && spline_pack_enabled();
     // the per-pair build writes the packed rows itself and reuses packed rows of an earlier build; else
@@ -810,7 +824,7 @@ struct RadialOp : Op, RadialFn {
                                                      std::is_same_v<real, float>, pack);
     if (!forced) {
       prepare_tables(eng.n_elements, eng.opt, eng.present, eng.last_spline_error, std::is_same_v<real, float>,
-                     pair_grid_enabled(), true, pack, pack_rows);
+                     pair_grid_enabled(), true, pack, pack_rows, eng.reachable_tables ? &g : nullptr);
       if (xmode == -1 && !use_spline && !fallback_notice.empty()) {  // over the budget
         const std::string over = fallback_notice;
         if (prepare_xtable(eng.n_elements, eng.opt, eng.present, eng.last_spline_error, std::is_same_v<real, float>,
@@ -855,7 +869,7 @@ struct RadialOp : Op, RadialFn {
   void prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
                       double& last_err, bool store_float = std::is_same_v<real, float>,
                       bool pair_grid = false, bool incremental = false, bool hi_float = false,
-                      bool pack_rows = false);
+                      bool pack_rows = false, const Graph* reach = nullptr);
   // The table of G in the transformed distance (xtab). False, with nothing kept, when it does not apply (fewer
   // than two distinct pair transforms), would exceed the memory budget, has a segment capped at 4096 intervals, or its
   // check in r exceeds 1.5x the tolerance: the caller then keeps (or builds) the per-pair tables or the exact fallback.
@@ -879,6 +893,7 @@ struct RadialOp : Op, RadialFn {
       inv_h = pseg_inv_h[k];
       base = pseg_start[k + tab];
       nseg_i = pseg_n[k];
+      if (nseg_i == 0) throw std::logic_error("radial spline: uncovered distance segment");
       s = (r - sgi * pseg_len) * inv_h;
     } else {
       sgi = int(r * inv_seg_len);
@@ -947,6 +962,7 @@ struct RadialOp : Op, RadialFn {
       inv_h = pseg_inv_h[k];
       base = pseg_start[k + tab];
       nseg_i = pseg_n[k];
+      if (nseg_i == 0) throw std::logic_error("radial spline: uncovered distance segment");
       s = (r - sgi * pseg_len) * inv_h;
     } else {
       sgi = int(r * inv_seg_len);
@@ -1513,7 +1529,12 @@ struct RadialOp : Op, RadialFn {
              std::vector<double>& dout) const override {
     out.assign(rs.size() * n_out, 0);
     dout.assign(rs.size() * n_out, 0);
+    if (spline && use_spline && partial_grid &&
+        (s < 0 || s >= n_el || t < 0 || t >= n_el || pair_table[s * n_el + t] < 0))
+      throw std::invalid_argument("radial spline: unprepared pair");
     for (size_t i = 0; i < rs.size(); ++i) {
+      if (spline && use_spline && partial_grid && !(std::isfinite(rs[i]) && rs[i] >= 0))
+        throw std::invalid_argument("radial spline: invalid distance");
       if (spline && use_spline && xtab)
         xspline_eval(s, t, rs[i], 0, n_out, &out[i * n_out], &dout[i * n_out]);
       else if (spline && use_spline)

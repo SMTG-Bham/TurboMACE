@@ -22,6 +22,7 @@ TM_PREC_BEGIN
 Engine::Engine(int n_values, int n_elements_, int sh_lmax_, double r_max_)
     : sh_lmax(sh_lmax_), r_max(r_max_), n_elements(n_elements_), values(n_values) {
   if (sh_lmax > sph::kMaxL) throw std::runtime_error("sh_lmax above generated maximum");
+  reachable_tables = std::is_same_v<real, double> && env_flag("TM_TABLE_REACH");
   Y_id = 0;
   r_id = 1;
   E_id = 2;
@@ -849,13 +850,16 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   if (detail::extend_present_elements(present, g.elem_ptr, n_elements)) prepared = false;
   lap.stage(ProfileRecord::Graph);
   if (stage_hook_) stage_hook_(0);  // compute turbomace/timing: the graph is ready
-  if (!prepared) {
-    last_spline_error = 0.0;
-    if (const char* m = blas::thread_notice()) notify(m);  // a BLAS whose threads are not controlled
-    for (auto& op : ops) op->prepare(*this, g);
-    prepared = true;
-  }
-  lap.stage(ProfileRecord::Prepare);
+  auto prepare_ops = [&] {
+    if (!prepared) {
+      last_spline_error = 0.0;
+      if (const char* m = blas::thread_notice()) notify(m);  // a BLAS whose threads are not controlled
+      for (auto& op : ops) op->prepare(*this, g);
+      prepared = true;
+    }
+    lap.stage(ProfileRecord::Prepare);
+  };
+  if (!reachable_tables) prepare_ops();
 
   // ------------------------------------------------------------ geometry
   {
@@ -952,6 +956,18 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       for (int k = 0; k < 3; ++k) pos[size_t(3 * j + k)] = positions[3 * node_perm[size_t(j)] + k];
   }
   lap.stage(ProfileRecord::Geometry);
+  if (reachable_tables) {
+    // g.r is current even when the graph version is unchanged. Check before the
+    // first consumer, including energy-only calls and image-cell updates.
+    if (prepared)
+      for (const auto& op : ops)
+        if (!op->covers_distances(g)) {
+          prepared = false;  // re-enter preparation with current distances and saved rows
+          if (env_flag("TM_DEBUG")) fprintf(stderr, "radial: uncovered distance, expanding tables\n");
+          break;
+        }
+    prepare_ops();
+  }
   plan(N, E, need_forces || need_virial);
   lap.stage(ProfileRecord::Plan);
   {

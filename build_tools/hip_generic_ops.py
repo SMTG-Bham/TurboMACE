@@ -146,6 +146,7 @@ def _conv(source: str) -> str:
 // The generic kernels locate splines directly. These planner hooks reserve no
 // location cache, which is consumed only by runtime-specialised CUDA kernels.
 bool conv_loc_env() { return false; }
+bool conv_order_env() { return false; }
 // The generic receiver pass has no atomic dE/dH variant (the NVRTC one, #748/#757): the planner keeps its rows.
 bool conv_atomic_on() { return false; }
 // nor a fixed-point one (#766): no conv takes it, so the planner keeps the rows and sizes no fixed-point sums.

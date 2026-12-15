@@ -1,0 +1,67 @@
+--- a/cpp/src/cuda/cuda_conv.cu
++++ b/cpp/src/cuda/cuda_conv.cu
+@@ -995,7 +995,7 @@
+     return v == 1 || v == 2 ? v : 0;
+   }
+   bool mx16_want(CudaEngineImpl& E) const {
+-    if (sizeof(fp) != sizeof(float) || !E.mixed || !mx16_env() || !E.opt.spline) return false;
++    if (sizeof(fp) != sizeof(float) || (!E.mixed && (!env_flag("TM_TEST_PACK_FP32") || !std::getenv("TM_MX_H16"))) || !mx16_env() || !E.opt.spline) return false;
+     const auto* R = static_cast<const CudaRadial*>(E.val(in[2]).provider);
+     return R && R->host.n_out > 0;
+   }
+@@ -1012,11 +1012,55 @@
+       // Scan only the logical columns for the mixed scale and keep the compact row layout unchanged.
+       const int64_t pitch = R->sp.n_out, rows = int64_t(R->table.n / size_t(4 * pitch));
+       const int64_t st = mx16_stride(mx16_nout);
++      const bool inspect = env_flag("TM_TEST_PACK_INSPECT");
++      if (inspect) CK(cudaStreamSynchronize(E.stream));
++      const auto begin = std::chrono::steady_clock::now();
+       mxt_buf.ensure_exact(size_t(rows * st));
+       k_mx16<<<unsigned((rows * 32 + 255) / 256), 256, 0, E.stream>>>(
+           rows, mx16_nout, pitch, st, reinterpret_cast<const float4*>(R->sp.table), mxt_buf.p);
+       CK(cudaGetLastError());
+       R->sp.mxt = mxt_buf.p;
++      if (inspect) {
++        CK(cudaStreamSynchronize(E.stream));
++        const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-begin);
++        fprintf(stderr, "pack-measure %ld %ld %zu %zu %.6f\n", long(rows), long(mx16_nout),
++                R->table.n * sizeof(float), mxt_buf.n * sizeof(float), elapsed.count());
++      }
++      if (const char* prefix = std::getenv("TM_TEST_PACK_DUMP")) {
++        static int serial = 0;
++        auto path = std::string(prefix) + "-" + std::to_string(serial++);
++        const auto& h = R->host;
++        std::vector<double> inv(rows, 0.);
++        std::vector<unsigned char> start(rows, 0);
++        if (h.per_pair) {
++          int pos = 0;
++          for (size_t i = 0; i < h.pseg_n.size(); ++i) {
++            if (i % h.nsp == 0) start.at(pos) = 1;
++            for (int j = 0; j < h.pseg_n[i]; ++j) inv.at(pos++) = h.pseg_inv_h[i];
++          }
++        } else {
++          for (int64_t q = 0; q < rows; q += h.n_int) {
++            start.at(q) = 1;
++            for (int j = 0; j < RadialOp::kSeg; ++j)
++              for (int k = 0; k < h.seg_n[j]; ++k) inv.at(q+h.seg_start[j]+k) = h.seg_inv_h[j];
++          }
++        }
++        std::vector<float> original(size_t(rows * mx16_nout * 4)), packed(size_t(rows * st));
++        CK(cudaStreamSynchronize(E.stream));
++        CK(cudaMemcpy2D(original.data(), mx16_nout*16, R->sp.table, pitch*16,
++                        mx16_nout*16, rows, cudaMemcpyDeviceToHost));
++        CK(cudaMemcpy(packed.data(), mxt_buf.p, packed.size()*sizeof(float), cudaMemcpyDeviceToHost));
++        auto save = [&](const char* ext, const auto& data) {
++          auto* file = fopen((path+ext).c_str(), "wb");
++          if (!file) throw std::runtime_error("cannot open diagnostic dump");
++          auto count = fwrite(data.data(),sizeof(data[0]),data.size(),file);
++          if (fclose(file) || count != data.size()) throw std::runtime_error("cannot write diagnostic dump");
++        };
++        save(".inv",inv);
++        save(".start",start);
++        save(".raw",original);
++        save(".packed",packed);
++      }
+       if (env_flag("TM_DEBUG"))
+         fprintf(stderr, "conv: compact fp16 spline rows %.1f MB (fp32 table %.1f MB)\n",
+                 double(rows * st) * 4.0 / 1048576.0, double(R->table.n) * 4.0 / 1048576.0);

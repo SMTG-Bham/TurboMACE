@@ -27,7 +27,32 @@ Here N counts all atoms in the call. Stress follows ASE's sign convention and eq
 
 Polar and MACEField models can return `becs`, `polarizability`, `polarization` and `susceptibility` with `response=True`. Depending on the model and requested outputs, predictions can also include `dipole`, `charges`, `spins`, `spin_charge_density` or MACELES latent charges and long-range energies. See the model-specific guides for conditions and units.
 
-Use `forces=False, stress=False` for energy alone. For repeated small moves of one structure on CPU, `compute(atoms, skin=0.5)` retains a neighbour list between calls.
+Use `forces=False, stress=False` for energy alone. For repeated small moves of one structure on CPU or CUDA, `compute(atoms, skin=0.5)` retains a neighbour list between calls.
+On CUDA the usual force and stress call transfers the new positions and cell.
+The engine applies the current cell to the stored integer images. A change of
+species or periodic flags, a large displacement, or sufficient strain rebuilds
+the list. A list containing one structure preserves the batch axis. For larger
+than 262,144 atoms, dispersion, system inputs or disabled packed transfers,
+CUDA falls back to ordinary computation without a retained skin list.
+
+## ASE calculator lists
+
+`TurboMACECalculator(model, skin="auto")` keeps a 0.5 Å outer skin on CUDA from
+1,024 atoms. With 4,096 to 65,536 atoms and at least 64 neighbours per atom
+on average in the outer list, it may build a second list with a 0.1 Å skin.
+On the 16th eligible call it checks that the cell still matches and every
+Cartesian position component differs by less than 0.025 Å from the outer
+reference. A new GPU search uses the current positions. The calculator
+keeps the shorter list only if it removes at least 15% of the edges and
+the list is nonempty.
+
+Every subsequent use checks the fixed cell and the same component limit
+against the shorter list's own reference positions. A failed check returns
+to the ordinary list for the remainder of its lifetime. The two lists have
+distinct versions. The shorter list requires device neighbour arrays and
+sufficient free memory. An explicit `skin=0.5` or `TM_DETERMINISTIC=1`
+keeps just the outer list. Calls requesting per-atom energies or stresses
+use the ordinary list.
 
 ## Evaluate a batch
 
@@ -44,11 +69,125 @@ Structures and atoms keep their input order. For CUDA batches using the device n
 
 ## Choose an engine
 
-`tm.load` defaults to CPU, fp64 features and spline radial functions. Select `device="cuda:0"` for NVIDIA, `device="metal", precision="fp32"` for Apple, or `device="hip:0"` for AMD. Set `elements=[...]` to prepare tables for known atomic numbers. For numerical comparisons, `radial="exact"` evaluates the radial network on CPU, CUDA, HIP or Metal. Metal exact evaluation still uses fp32. Read [Options and environment variables](../reference/configuration.md) for table budgets and load options, and [Accuracy and validation](../accuracy.md) for measured tolerances.
+`tm.load` defaults to CPU, fp64 features and spline radial functions. Select `device="cuda:0"` for NVIDIA, `device="metal", precision="fp32"` for Apple, or `device="hip:0"` for AMD. Set `elements=[...]` to prepare tables for known atomic numbers. CUDA selects first-layer basis columns from the current graph and caches products for up to three previous compositions. For numerical comparisons, `radial="exact"` evaluates the radial network on CPU, CUDA, HIP or Metal. Metal exact evaluation still uses fp32. Read [Options and environment variables](../reference/configuration.md) for table budgets and load options, and [Accuracy and validation](../accuracy.md) for measured tolerances.
 
 Set `num_threads` for CPU allocations, `head` for multihead checkpoints and `polar_open_cell` to override the exported open-cell convention.
 
 Charge- and spin-conditioned models take the values declared by their embedding, such as `atoms.info["charge"]` and `atoms.info["spin"]`. Per-atom features belong in `atoms.arrays`. [Run a MACE-POLAR model](polar.md), [Apply a uniform electric field with MACEField](macefield.md) and [Evaluate latent charges with MACELES](maceles.md) describe electrostatic inputs and outputs.
+
+For repeated CUDA calls on a fixed topology, compare `precision="mixed"` with fp32 and fp64
+using the same outputs. Check [accuracy](../accuracy.md) and measure the
+[call time](../performance.md#single-call-timing-on-b200) at your own batch size.
+
+On A100 and B200, mixed linear kernels depend on the total atom count and the mean
+number of edges per atom across the batch. Four 64-atom structures can reach the
+256-atom A100 threshold in one call. The corresponding B200 threshold is 512.
+Above 64 edges per atom on average, both keep the small-row kernel through 768 atoms.
+For one system with stable device buffers and a versioned topology, eligible fp32 and mixed
+calls at 1,280–4,096 atoms can capture on the fifth use. Keep the graph object and update
+its positions between calls. A topology change restarts the count. Explicit graph limits
+take precedence. See [CUDA settings](../reference/configuration.md) for eligibility.
+On A100 the backward convolution also considers the average neighbour count in all three precisions.
+For mixed first-layer basis products the engine checks active rows and the channel
+dimensions of every species segment. See [CUDA settings](../reference/configuration.md)
+for the fixed dimensions available from 512 active rows.
+For small mixed graphs the SM80 engine can compile both forward convolution
+widths and select the width on each call. A change of size alone does not
+require a new kernel compilation.
+For mixed linear layers from 1,536 atoms, the engine also checks how many
+128-column tiles the layer can run in parallel. Layers in the same model can
+therefore select different kernels.
+Eligible MPA-0 calls in fp32 and mixed precision can also reuse spline lookups from
+the density calculation in the convolution. The engine recomputes these lookups
+for every set of coordinates.
+For MPA-0, the engine can share the edge traversal between density and repulsion
+when there are 32–64 edges per atom on average. This applies at 64–768 atoms in
+fp32 or mixed and 384–768 in fp64. All three precisions can also use the shared
+traversal at 1,536–4,096 atoms with automatic convolution settings.
+
+On B200, set `TM_GRID_STEPS=2` before preparing an fp64 MPA-0 medium
+model to try a smaller spline table for a single element pair. Check the
+warm timing on your material. Diamond carbon took slightly longer.
+A larger set of elements can require different grids. For comparisons over
+several materials, specify the same `elements` when loading each model.
+
+On B200, the fused MPA-0 density and repulsion kernel can read both
+density columns together in all three precisions, with the default two-plane
+spline layout required in fp64. The optimisation applies to views of at
+least 4,096 atoms. The engine prepares a copy when the padded
+1,794-column device table fits with it. A smaller view, host table build,
+allocation failure for the copy or insufficient budget selects the original
+columns. Graph resizing can switch between them without refitting splines.
+
+When this kernel uses one warp per receiver and the prepared set contains
+one element, the launch supplies its species index once. The pair potential
+still depends on each edge distance. Preparing another element automatically
+restores per-edge species reads, including for later single-element calls.
+
+With the default ZBL options, the packed kernel uses fixed column
+indices even for multiple elements. For a cutoff exponent of five, the
+forward pass can read the prepared ZBL pair parameters directly.
+On a complete graph it can also supply the ordered spline locations
+for convolution if the cache is available and still empty. Each call
+recomputes the locations from its current distances. The one-warp
+backward pass still computes its own locations.
+The experimental split export keeps both columns in
+its first table. On B200, it can fuse density and repulsion on eligible
+512–4,096 atom cells and use one species index in fp32 from 4,096 atoms.
+The standard export remains the default.
+
+The B200 symmetric contraction can apply density normalisation with one block
+per atom when all 128 channels fit exactly. Each thread handles one channel,
+so this mapping works for any atom count in fp32 and mixed precision. It
+requires the fused density tree kernel. Fused readout uses its own mapping.
+
+On B200, the shared density and repulsion pass can use two warps per receiver
+on small MPA-0 graphs. With 32–64 edges per atom on average, the two-warp
+schedule applies from 64 to 2,048 atoms in fp32, 64 to 1,024 in mixed precision
+and three to four atoms per streaming multiprocessor in fp64. The fp32 and
+mixed paths can share the convolution lookup cache. The engine selects this
+schedule only for full graphs with automatic fusion settings.
+
+From 2,048 to 32,768 atoms, eligible fp32 and fp64 forward convolutions on A100
+process a group of 32 channels across up to 128 receivers at a time. This works with
+moving atoms. It requires neither repeated geometry nor a change to the neighbour skin.
+You can update positions on every call. See [A100 timing](../performance.md#single-call-timing-on-a100).
+
+On B200 the CUDA engine chooses the channel width for eligible fp32 and mixed layers on each graph. Ordinary fp32 linears with 128 channels in each block can use the small matrix kernel through 1,024 atoms. This selection requires automatic tuning and floating atomic reductions.
+For mixed precision, large layers with 128 input and output channels per block can use fixed dimensions for each product. The staged convolution path keeps the compact spline representation. The MPA-0 receiver can use an aligned fp32 table when the spline memory budget allows.
+In multi-element systems, the first interaction can group edges by the element of the sending atom.
+On B200 with CUDA 13, the grouped fp32 basis kernels can update two spherical harmonics per instruction.
+Mixed precision uses the same fp32 accumulators here. The engine chooses this path automatically.
+
+With 128 channels, three to four atoms per SM and 32 to 64 edges per atom on average, the B200 fp32 forward pass can pair channels when ordered spline records and the atomic backward path are available. Explicit split settings retain the general path.
+Above four and through six atoms per SM, eligible fp32 and mixed forward convolutions divide the neighbours among four warps. This can change the rounding of the sum. For comparisons using a single warp, set `TM_FWD_J=1` before loading the model.
+For fp64 on B200, eligible 128-channel convolutions stage 24 edges per warp when the spline rows use the expected two-plane layout and the block fits in 64 KiB of shared memory. Other layouts retain the general lookup.
+Large mixed and fp32 calls can read ordered spline records directly. The engine falls back to a general kernel when the records are unavailable.
+Smaller calls with a single system can return geometry errors with the energy reduction. Invalid positions and shifts still raise on the call that supplied them, including during graph replay.
+For a single system, a synchronous graph replay with static input and output buffers can write energy, forces and virial to mapped host memory. This applies on A100 through 768 atoms in fp32, mixed and fp64 and on B200 through 1,280 atoms in all three precisions. Changing host positions are copied on every call. TurboMACE checks the stream, device pointers and static I/O setting before reusing launch arguments. Calls that need device results keep the device buffers. The host arrays are ready when the call returns.
+Keep the same device graph and update the positions between calls. Changing the topology
+can require another warm-up. If the host buffers cannot be mapped, CUDA copies the results
+from device memory.
+
+The first call on a new CUDA model can include fitting the radial basis for the first layer. The host processes adjacent columns together and checks the fit against held-out rows before using the basis.
+On B200, if the convolution needs at most half the columns, the engine can transfer just that range to the host for fitting. The full device table remains available to later layers.
+CUDA builds with OpenMP can also prepare the large element-dependent weight matrices of MPA-0 in parallel.
+You can reuse a model as the batch size changes. Leave the [convolution overrides](../reference/configuration.md)
+unset to retain automatic selection.
+
+## Short CPU jobs
+
+Set `TM_TABLE_REACH=1` before loading a CPU fp64 model to prepare just the spline
+segments near current edge distances on eligible multi-element graphs. Each call
+checks the actual distances after applying the current cell and shifts. Changing
+coordinates without rebuilding the graph can trigger additional preparation,
+including on energy-only calls. The neighbour list must still contain all relevant
+edges.
+
+Leave the option off for workloads where the cost of checking every edge or
+occasionally growing the tables outweighs the initial saving. For a single
+evaluation, also time `radial="exact"`. See the
+[configuration reference](../reference/configuration.md) for eligibility.
 
 ## Supply a graph
 
@@ -62,7 +201,9 @@ stress = out["dE_dstrain"][0] / atoms.get_volume()
 
 Supply both directions of each bond and its Cartesian periodic shift. For polar or dispersion calculations, also pass the required cell, periodic flags and charge metadata. A nonnegative `graph.version` promises that the topology, species and system assignments are unchanged. Set it to `tm.next_graph_version()` when these change. Positions and Cartesian shifts are read each call. The default negative version rebuilds every time.
 
-To evaluate one topology repeatedly, as in an MD loop without ASE, make a device copy once. On CUDA its arrays stay on the GPU and get a graph version, so each call copies only what you assign. The results are the same as `compute_graph(graph)`:
+To evaluate one topology repeatedly, as in an MD loop without ASE, make a device copy once. On CUDA its arrays stay on the GPU and get a graph version, so each call copies only what you assign. For the original arithmetic order, pass `repeated=False`.
+
+CUDA execution replay is separate from grouping equivalent environments. On SM100, eligible mixed graphs with at least 1,280 atoms and at most 36 atoms per streaming multiprocessor run four times before capture. Positions can change on every call. Rebuild the topology when required by the skin. Setting `TM_GRAPH=0` disables execution replay. See the [configuration reference](../reference/configuration.md).
 
 ```python
 dg = model.device_graph(graph)
@@ -74,6 +215,52 @@ for step in range(n_steps):
 Build a new graph and call `device_graph` again when the neighbour list changes.
 
 For tensor inputs, prepared graphs, image shifts or output buffers, see the [model API](../reference/modules/turbomace.rst). For differentiable energies, see [ASE, torch-sim and PyTorch](interfaces.md).
+
+### Repeated crystals
+
+On SM100, `model.device_graph(graph)` starts with the full graph. With
+512–1,048,576 atoms and 16–128 directed edges per atom on average, it tries
+grouping on the eighth unchanged call below 4,096 atoms, the fifth call from
+4,096 through 16,383 atoms, and the third call from 16,384 atoms. It keeps the plan only if both rows and edges shrink by a
+factor of at least four. These thresholds estimate when setup may pay off.
+They cannot predict how many more calls will use the same geometry.
+
+A failed trial or detected movement stops automatic grouping for that graph.
+Prepare a new device graph to try again. Deterministic mode and other GPUs
+keep the full graph by default. Use `repeated=False` to skip the trial or
+`repeated=True` to try immediately and retry after changes.
+
+```python
+dg = model.device_graph(graph, repeated=True)
+out = model.compute_graph(dg, forces=True, virial=True, node_energy=True)
+```
+
+The classifier groups rows by species and exact directed neighbour
+vectors. Six rounds of comparing complete rows preserve the force neighbourhood
+of the two-interaction network. Every call recomputes the model outputs and
+returns all site energies and forces in the original order. Reusing a graph
+saves grouping work when the positions, shifts, topology, species, systems and
+graph version still match. It also retains a device copy of those inputs for
+comparison. Keep following the graph version rules above.
+For calls without site energies the packed CUDA path expands forces on the GPU
+and copies the requested energy, forces and virial to the host together.
+Requesting site energies keeps the separate transfers.
+
+The option targets two-interaction MP-0 and MPA-0 programs with a 6 Å cutoff in
+fp64, fp32 or mixed precision. It requires 512–1,048,576 atoms, one system, fewer
+than 2²⁹ edges and a reverse edge for each forward edge. The classifier can
+represent up to 511 distinct nonzero displacement magnitudes on each Cartesian
+axis independently. It compares the double-precision vectors used by the engine
+exactly. A periodic structure built from a decimal lattice constant can have
+slightly different displacements in different cells and fail to compress.
+Coordinates are never rounded to fit. Rows can have more than 64 neighbours.
+
+The full graph runs when grouping is unsuitable, including duplicate vectors
+in a row, insufficient repetition, external weights, explicit tiling, domain
+halos, per-atom virials, nonlocal terms and other backends. For moving atoms
+or disordered inputs the checks can cost more than they save. Compare with the
+full path using the [timing guidance](../performance.md#timing-repeated-crystals).
+See [accuracy](../accuracy.md#repeated-environments) for rounding differences.
 
 ## Compare or combine potentials
 

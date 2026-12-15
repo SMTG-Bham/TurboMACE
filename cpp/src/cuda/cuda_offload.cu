@@ -476,9 +476,30 @@ void CudaEngineImpl::h_wait(size_t end_bytes) {
   if (h_prog_failed.load()) throw cuda_detail::OutOfMemory("host offload: registering the pinned host buffer failed");
 }
 
+// Split at host registration boundaries. Same-stream copies finish before
+// the producer reuses the tile, and before the consumer fetches its first rows.
+void CudaEngineImpl::h_store_tile(const HOff& h, const Tile& t, const fp* src) {
+  const auto& ir = values[size_t(h.v)].ir;
+  const int64_t nt = t.n1 - t.n0;
+  for (size_t k = 0; k < ir.b.size(); ++k) {
+    const int64_t dim = ir.block_dim(int(k)), off = ir.b[k].off;
+    size_t at = size_t(h.host_off + g.N * off + t.n0 * dim) * sizeof(fp);
+    const char* p = reinterpret_cast<const char*>(src + nt * off);
+    for (size_t left = size_t(nt * dim) * sizeof(fp); left;) {
+      const size_t n = h_chunked ? std::min(left, h_chunk_bytes() - at % h_chunk_bytes()) : left;
+      h_wait(at + n);
+      CK(cudaMemcpyAsync(reinterpret_cast<char*>(h_host) + at, p, n, cudaMemcpyDeviceToHost, stream));
+      left -= n;
+      at += n;
+      p += n;
+    }
+  }
+}
+
 void CudaEngineImpl::h_store(int op) {
   for (size_t k = 0; k < h_list.size(); ++k) {
     const HOff& h = h_list[k];
+    if (h.direct) continue;
     if (h.from == op && !h.late) h_copy(k);
     if (h.after == op) CK(cudaStreamWaitEvent(stream, h_ev[2 * k + 1], 0));
   }

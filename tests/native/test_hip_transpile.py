@@ -34,6 +34,8 @@ def test_generated_engine_has_no_nvidia_execution_paths(tmp_path, translator):
     # calls and ambiguous-width collectives must not reach the AMD compiler.
     assert not re.search(r"\basm\s*(?:volatile\s*)?\(|\bcuLaunchKernel\b|\bCUfunction\b|\bcompile_nvrtc\b", compiled)
     assert "__syncwarp" not in compiled
+    assert "sort_density_keys" not in compiled
+    assert "k_edge_sum2_zbl<false, false, true," not in compiled
     assert not re.search(r"\b__shfl\w*_sync\b", compiled)
     assert "hipGraphLaunch(" not in compiled
     assert "hipDevAttr" not in compiled  # HIP spells device attributes hipDeviceAttribute*

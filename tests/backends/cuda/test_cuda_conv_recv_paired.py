@@ -1,0 +1,79 @@
+"""SM100 paired convolution receiver on irregular shells (#807)."""
+
+import os
+import sys
+
+import numpy as np
+import pytest
+
+from support.devices import requires_cuda
+from support.process_helpers import ROOT, python_env, run_python
+
+pytestmark = [pytest.mark.cuda, requires_cuda]
+
+_CHILD = """
+import os, sys
+import numpy as np
+from ase.build import bulk
+from turbomace import load
+from turbomace.neighbors import build_graph
+
+model = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=sys.argv[2])
+small = sys.argv[3] == "small"
+atoms = bulk("Si", "diamond", a=5.43, cubic=True) * ((4, 4, 5) if small else 9)
+del atoms[71]
+# Include multiple element pairs at similar distances on the mixed path.
+if small or sys.argv[2] == "mixed":
+    atoms.numbers[::5] = 6
+atoms.rattle(.03, seed=42)
+graph, *_ = build_graph([atoms], model.r_max + 1.2, model.species_of)
+# The large case needs two staging windows. The 639-row case also exercises
+# the four-way atomic receiver split on B200 with inactive skin edges.
+assert np.bincount(graph.receiver).max() > 74
+if small:
+    assert len(graph.receiver) <= 96 * len(atoms)
+dg = model.device_graph(graph, repeated=False)
+out = {}
+for step in range(3):
+    xyz = graph.positions.copy()
+    xyz[0] += .01 * step
+    dg.positions = xyz
+    result = model.compute_graph(dg, forces=True, virial=True, node_energy=True)
+    for name, value in result.items():
+        out[f"{step}/{name}"] = value.copy()
+np.savez(sys.argv[1], **out)
+"""
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed"])
+@pytest.mark.parametrize("size", ["small", "large"])
+def test_paired_receiver_replay(tmp_path, precision, size):
+    """Check the paired and ordinary warp-atomic kernels on the same changing graph."""
+    import torch
+
+    if torch.cuda.get_device_capability() != (10, 0) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM100 and TM_REPEATED_MPA0 pointing to the exported MPA-0 model")
+    scalar = {"TM_RECV_STAGE": "0"}
+    if size == "small":
+        # The grouped lists bypass the specialised ungrouped first-layer reduction.
+        scalar["TM_CONV_BASIS_SEG"] = "1"
+    for tag, extra in (("auto", {}), ("scalar", scalar)):
+        env = python_env({"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0", **extra},
+                         remove=("TM_RECV_STAGE", "TM_RECV_K", "TM_RECV_RB", "TM_RECV_CPT",
+                                 "TM_RECV_Y00", "TM_RECV_WARP_ATOMIC", "TM_CONV_BWD_FUSE", "TM_MX_H16", "TM_CONV_BASIS_SEG"))
+        child = run_python(_CHILD, tmp_path / f"{tag}.npz", precision, size, cwd=ROOT, env=env,
+                           options=("-S",) if sys.flags.no_site else ())
+        assert "using the generic CUDA kernels" not in child.stderr, child.stderr[-2000:]
+        paired = "generating paired fp32 receiver FMAs" in child.stderr
+        if tag == "auto" and not paired:
+            pytest.skip("requires a CUDA 13 build with the paired receiver available")
+        assert paired == (tag == "auto")
+    with np.load(tmp_path / "auto.npz") as auto, np.load(tmp_path / "scalar.npz") as scalar:
+        assert auto.files == scalar.files
+        for key in scalar.files:
+            assert np.isfinite(auto[key]).all()
+            if key.endswith(("/energy", "/node_energy")):
+                np.testing.assert_array_equal(auto[key], scalar[key], err_msg=key)
+            else:
+                scale = max(1., np.abs(scalar[key]).max())
+                assert np.abs(auto[key] - scalar[key]).max() <= 2e-5 * scale, key

@@ -102,6 +102,10 @@ class Vibrations(_SimulationConfig):
         Atom target per native batch; an oversized geometry runs alone.
     max_batch : int or None
         Maximum displaced structures per native compute submission.
+    coloring : bool
+        If True, group two-point displacements with disjoint force supports on
+        eligible local fp64 models. Otherwise use ordinary batching (default).
+        Ineligible structures always use ordinary batching.
 
     Model calls sharing a native model must run sequentially. Requires ASE and
     PyTorch. Inputs are not relaxed automatically; check displacement convergence
@@ -113,12 +117,12 @@ class Vibrations(_SimulationConfig):
     _stats_type = VibrationStats
     _result_type = VibrationResult
 
-    def __init__(self, model, *, delta=0.01, nfree=2, method="standard", max_atoms=None, max_batch=None):
-        validate_settings(delta, max_atoms, max_batch, method)
+    def __init__(self, model, *, delta=0.01, nfree=2, method="standard", max_atoms=None, max_batch=None, coloring=False):
+        validate_settings(delta, max_atoms, max_batch, method, coloring)
         if isinstance(nfree, (bool, np.bool_)) or nfree not in (2, 4):
             raise ValueError("nfree must be 2 or 4")
         self._configure(model, dict(delta=float(delta), nfree=int(nfree), method=method,
-                                    max_atoms=max_atoms, max_batch=max_batch, domains=None))
+                                    max_atoms=max_atoms, max_batch=max_batch, coloring=bool(coloring), domains=None))
 
     def run(self, structures, *, indices=None, return_stats=False, checkpoint_dir=None):
         """Calculate modes for fresh inputs, returning one result or an ordered list.

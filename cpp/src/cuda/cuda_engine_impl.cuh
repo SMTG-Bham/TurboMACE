@@ -403,7 +403,8 @@ struct CudaEngineImpl {
   DBuf<unsigned> dvec_fin;  // and of k_dvec_vir (TM_DVEC_VIR, #756)
   DBuf<unsigned> tail_cnt;  // k_dvec_vir_forces' tickets and counts (TM_TAIL_FUSE, #746)
   DBuf<int> geometry_error;  // reset and written on the compute stream; checked only on request
-  int* geometry_error_h = nullptr;  // pinned host copy of the flag, written by the last node of every evaluation
+  int* geometry_error_h = nullptr;  // pinned host copy of the flag, ready on stream completion
+  int* geometry_error_mapped = nullptr;  // Mapped device alias for the folded energy kernel
   // TM_GX_DEFER (#746): compute_io's fixed-point flags (#766), copied to pinned memory behind the call and read after
   // its own synchronisation (conv_gx_flags_enqueue / conv_gx_flags_read); the convs they belong to
   int* gx_flags_h = nullptr;
@@ -412,6 +413,8 @@ struct CudaEngineImpl {
   int Y_id = 0, r_id = 1, E_id = 2;
   size_t max_shared = 48 * 1024;
   int n_sm = 108;
+  bool sm80 = false, sm100 = false;
+  int replay_warm_calls = 0;  // consecutive uses of gwarm for the extended replay window
   // CUDA graph replay of the whole pipeline (stable staged inputs/outputs); see CudaEngine::compute
   cudaGraphExec_t gexec = nullptr;
   cudaStream_t gstream = nullptr;  // capture needs a non-default stream
@@ -541,6 +544,10 @@ struct CudaEngineImpl {
   // alch_uwe [E]); alch is this call's flag, read by the ops (weighted edge_sum and ZBL kernels, no node_div fusion,
   // no fused conv sender pass). Per call, internal order: alch_wn, alch_we, dE/dedge_w alch_ge (the weighted kernels
   // add to it in the backward pass), and the weighted node energies alch_en.
+  // Nonuniform repeated classes weight the energy and its seed only. No
+  // edge weights, edge gradients, or alchemical receiver kernels are needed.
+  const double* repeated_weights = nullptr;
+  int64_t repeated_n = 0;
   bool alch_on = false, alch = false, alch_grad_ready = false;
   int64_t alch_N = 0, alch_E = 0;
   DBuf<double> alch_uwn, alch_uwe, alch_wn, alch_we, alch_ge, alch_en;
@@ -1059,6 +1066,7 @@ struct CudaEngineImpl {
   struct HOff {
     int v = -1, seg = -1, from = -1, after = -1;  // value, tiled segment, op after which to copy / to join
     int64_t host_off = 0;                         // elements into h_host
+    bool direct = false;  // stream the producing tiles directly to pinned storage (#817)
     bool late = false;  // domain halo: copied after its layer's forward exchange (h_store_value), not after `from`
   };
   std::vector<HOff> h_list;          // what the current plan offloads (host_offload_active: non-empty)
@@ -1110,6 +1118,7 @@ struct CudaEngineImpl {
   void h_release_pinned();  // frees h_host (no throw)
   void h_make_stream();             // h_stream at the highest priority
   void h_store(int op);              // after op's forward (or its tiled block): start / join copies
+  void h_store_tile(const HOff& h, const Tile& t, const fp* src);
   void h_store_value(int v);         // after v's forward halo exchange: start the copies of `late` entries of v
   void h_copy(size_t k);             // start the copy of h_list[k] on h_stream (after the compute stream's work)
   void h_begin(int k);               // before the tiled backward block of h_list[k]: empty cache

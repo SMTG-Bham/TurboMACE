@@ -13,7 +13,7 @@ from ase.calculators.calculator import Calculator, all_changes, equal
 from ase.stress import full_3x3_to_voigt_6_stress
 
 from .embedding import features_from_atoms
-from .model import resolve_potential
+from .model import _PACKED_IO_MAX_ATOMS, resolve_potential
 from ._threads import omp_threads
 from ._stress import stress_volume
 from .neighbors import SkinGraphBuilder, check_neighbor_backend
@@ -121,7 +121,12 @@ class TurboMACECalculator(Calculator):
         including under a changing cell (see :class:`~turbomace.neighbors.SkinGraphBuilder`), so
         MD, relaxations and finite-difference loops rebuild it only now and then. The extra edges
         between ``r_max`` and ``r_max + skin`` cost a little engine time. ``0`` rebuilds the
-        list on every call.
+        list on every call. For large CUDA graphs eligible for tiled edge
+        regeneration, the default and zero skin use the model's capacity-aware
+        neighbour search. An explicit positive skin retains Verlet reuse.
+        For dense CUDA systems of 4096 to 65536 atoms, automatic skin can
+        try a second 0.1 Angstrom list after 16 calls at almost unchanged
+        positions and fixed cell. An explicit skin disables this trial.
     neighbor_backend : str, optional
         ``"native"`` (C++ on the CPU), ``"vesin"`` or ``"cuda"`` (the GPU cell list, needs a
         CUDA build and device); another name raises ``ValueError``. The default is ``"cuda"`` for a
@@ -204,8 +209,6 @@ class TurboMACECalculator(Calculator):
                                           backend=neighbor_backend)
         if (getattr(self.model, "is_cuda", False) and getattr(self.model, "dispersion", None) is None
                 and not getattr(self.model, "takes_system_inputs", False)):
-            from .model import _PACKED_IO_MAX_ATOMS
-
             self.neighbors.device_lists = _PACKED_IO_MAX_ATOMS  # the CUDA fast path's structures (_compute_skin_cuda)
         self._feature_state = None
         self._dispersion_charge_state = None
@@ -297,6 +300,16 @@ class TurboMACECalculator(Calculator):
                 changes.append("dispersion_charge")
         return changes
 
+    def _large_cuda_search(self, n):
+        """Avoid constructing a stored ASE graph before the model can count its edges."""
+        from .model import TurboMACE
+        from ._driver_graph import _regen_cells
+
+        return (self.neighbors.backend == "cuda"
+                and (self.neighbors._auto or self.neighbors.skin == 0)
+                and isinstance(self.model, TurboMACE) and self.model.dispersion is None
+                and not self.model.takes_system_inputs and _regen_cells(self.model, n, gate=False))
+
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
         """Evaluate energy and forces, and stress or per-atom energies if requested.
 
@@ -339,9 +352,14 @@ class TurboMACECalculator(Calculator):
         # check_state (features_from_atoms returns new arrays, never views of atoms.info or atoms.arrays)
         features = features_from_atoms(self.model.program, [src])
         res = pending = None
+        # Decide before topology() allocates the full edge list. A large compute
+        # builds the cell list once and can regenerate edges tile by tile.
+        large = self.model.is_cuda and len(src) > _PACKED_IO_MAX_ATOMS and self._large_cuda_search(len(src))
         try:
-            if self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
+            if not large and self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
                 ref, cell, pbc, pos = self.neighbors.topology(src)
+                if not want_energies and 4096 <= len(pos) <= 65536:
+                    ref = self.neighbors._ase_inner(src, ref, cell, pos)
                 pending = self.model._launch_skin_cuda(src, ref, cell, pbc, pos, want_stress, want_energies,
                                                        features=features, volume=volume)
         finally:  # (while the device runs)
@@ -349,6 +367,9 @@ class TurboMACECalculator(Calculator):
                 self._snapshot(atoms)
             if pending is not None:
                 res = self.model._collect_skin_cuda(pending)
+        if large:
+            res = self.model.compute(self.atoms, forces=True, stress=want_stress,
+                                     node_energy=want_energies, atom_virial=want_stresses)
         if res is None:
             with omp_threads(self.model):  # the model's num_threads
                 g, cells, pbcs = self.neighbors(self.atoms)

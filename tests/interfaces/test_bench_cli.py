@@ -46,6 +46,9 @@ def test_unknown_names_and_the_old_engine_form_fail_with_a_hint(capsys):
 
 def test_selectors_and_shortcuts_resolve_to_the_right_driver():
     resolve = benchmarks.resolve
+    for name, module in (("spline-shells", "bench.spline_shells"), ("split-radial", "bench.split_radial")):
+        args = ["a.tmace", "b.tmace"]
+        assert resolve(name, args, ROOT) == (module, args)
     assert resolve("md", ["--model", "m", "--sweep"], ROOT) == ("bench.sweep_md", ["--model", "m"])
     assert resolve("md", ["--model", "m"], ROOT) == ("bench.compare_md", ["--model", "m"])
     assert resolve("pimd", ["--dispersion"], ROOT)[0] == "bench.pimd_dispersion"

@@ -1631,6 +1631,11 @@ class TurboMACE:
                                            atom_virial=_ATOM_VIRIAL_SET),
                 len(g.positions), virial, numpy=True)
         if self.is_cuda:
+            repeated = getattr(g, "_repeated", None)
+            if repeated is not None and not atom_virial and features is None:
+                result = repeated.evaluate(self, g, forces, virial, node_energy)
+                if result is not None:
+                    return result
             return self._compute_graph_cuda(g, forces, virial, node_energy, features, cells, pbc, atomic_numbers,
                                             total_charges, total_spins, external_fields, atom_virial)
         if self.is_hip:
@@ -1689,14 +1694,14 @@ class TurboMACE:
     def _compute_graph_cuda(self, g, forces, virial, node_energy, features, cells, pbc, atomic_numbers,
                             total_charges, total_spins, external_fields, atom_virial):
         """:meth:`compute_graph` on a CUDA model."""
-        import torch
-
         packed = (_cuda_io.enabled() and self.dispersion is None and not node_energy and not self.takes_system_inputs
                   and not atom_virial)
         if packed:
             out = self._compute_device_graph(g, forces, virial, features)
             if out is not None:
                 return out
+        import torch
+
         dev = torch.device(self.device)
         if packed:
             # packed transfers: one host-to-device copy of every input, one device-to-host copy of the outputs
@@ -1742,7 +1747,7 @@ class TurboMACE:
         lean = env_get("TM_CG_LEAN")  # (the per-call switches by env_get: a tenth of os.environ.get's host time, #746)
         if (lean is not None and lean.strip() == "0") or not hasattr(engine, "compute_io"):
             return None
-        arrays = (g.species, g.system, g.sender, g.receiver, g.shifts)
+        sp, sy, sn, rc, sh = g.species, g.system, g.sender, g.receiver, g.shifts
         pos = g.positions
         rec = getattr(self, "_dg_rec", None)
         try:
@@ -1754,13 +1759,14 @@ class TurboMACE:
         io = getattr(self, "_cuda_io", None)
         hit = (rec is not None and rec["key"] == key and io is not None and io._in_host is rec["in_host"]
                and io._out_host is rec["out_host"])
-        if hit:  # (the same arrays at the same addresses: one loop, no generator frames)
-            for a, r, p in zip(arrays, rec["arrays"], rec["ptrs"]):
-                if a is not r() or a.data_ptr() != p:
-                    hit = False
-                    break
+        if hit:  # Check both object identity and storage. A tensor can be resized in place.
+            a, b, c, d, e = rec["arrays"]
+            ptrs = rec["ptrs"]
+            hit = (sp is a() and sy is b() and sn is c() and rc is d() and sh is e()
+                   and sp.data_ptr() == ptrs[0] and sy.data_ptr() == ptrs[1] and sn.data_ptr() == ptrs[2]
+                   and rc.data_ptr() == ptrs[3] and sh.data_ptr() == ptrs[4])
         if not hit:
-            rec = self._device_graph_record(arrays, S, version, forces, virial)
+            rec = self._device_graph_record((sp, sy, sn, rc, sh), S, version, forces, virial)
             if rec is None:
                 return None
         N = rec["N"]
@@ -1784,11 +1790,18 @@ class TurboMACE:
         cache = getattr(self, "_graph_cache", None)
         if cache is not None and cache.key is not None:  # (as _cuda_graph_inputs with device index arrays)
             cache.clear()
-        _keep = self._set_features(arrays[1], S, features)  # noqa: F841 (alive until the call returns)
+        _keep = self._set_features(sy, S, features)  # noqa: F841 (alive until the call returns)
         try:
-            engine.compute_io(*head, _raw_stream(torch, rec["index"]), rec["in_ptr"], rec["d_pos"],
-                              in_bytes, rec["out_ptr"], rec["d_out"], rec["out_bytes"],
-                              (env_get("TM_STATIC_IO") or "").strip() != "0", 0, True)
+            stream = _raw_stream(torch, rec["index"])
+            static = (env_get("TM_STATIC_IO") or "").strip() != "0"
+            if in_bytes and stream == rec["stream"] and static == rec["static"]:
+                engine.compute_io(*rec["args"])
+            else:
+                args = (*head, stream, rec["in_ptr"], rec["d_pos"], in_bytes, rec["out_ptr"], rec["d_out"],
+                        rec["out_bytes"], static, 0, True)
+                if in_bytes:
+                    rec.update(stream=stream, static=static, args=args)
+                engine.compute_io(*args)
         except RuntimeError as exc:
             self._dg_rec = None
             if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
@@ -1822,9 +1835,12 @@ class TurboMACE:
         io = self._io()
         views = io.outputs(N, S, forces, virial)
         h_out, out_ptr, d_out, out_bytes = io.out_slots()
+        # Only the host slots are consumed here. New engines can write them directly on a static graph.
+        if getattr(_core, "_packed_host_output", False) and views["e"].data_ptr() == d_out:
+            d_out = 0
         (h_pos,), (d_pos,), in_ptr, _, in_bytes = io.slots([((N, 3), np.float64)])
         # (weak references: the record must not keep a dropped graph's device memory alive)
-        rec = dict(key=(S, version, bool(forces), bool(virial)), arrays=[weakref.ref(a) for a in arrays],
+        rec = dict(stream=None, key=(S, version, bool(forces), bool(virial)), arrays=[weakref.ref(a) for a in arrays],
                    ptrs=[a.data_ptr() for a in arrays],
                    N=N, E=E, dev=dev, index=index, h_pos=h_pos, d_pos=d_pos.data_ptr(), in_ptr=in_ptr,
                    in_bytes=in_bytes, h_out=h_out, out_ptr=out_ptr, d_out=d_out, out_bytes=out_bytes,
@@ -1867,15 +1883,28 @@ class TurboMACE:
         self._flush_notices()
         return True
 
-    def device_graph(self, g: Graph) -> Graph:
+    def device_graph(self, g: Graph, *, repeated: bool | None = None) -> Graph:
         """A copy of ``g`` for repeated :meth:`compute_graph` calls on one topology (an MD loop without ASE).
 
         On a CUDA model the copy's arrays are torch tensors on the model's device (float64 positions and Cartesian
         shifts, int32 indices), which :meth:`compute_graph` reads in place: a call copies only the host arrays
-        assigned to the copy since (typically the positions), and gives the bits of ``compute_graph(g)``. On the other
+        assigned to the copy since (typically the positions), using the full or grouped path described below. On the other
         engines the arrays are contiguous host copies in the engine's dtypes. A negative ``g.version`` (as from
         :func:`~turbomace.neighbors.build_graph`) is replaced by :func:`~turbomace.next_graph_version`, so the
         engine keeps its graph metadata between calls instead of rebuilding it every call.
+
+        By default (``repeated=None``) SM100 tries exact grouping on an unchanged
+        graph after several calls. The trial requires 512–1,048,576 atoms, 16–128
+        edges per atom on average and at least a fourfold reduction of both rows
+        and edges. A failed trial or movement disables it for this device graph.
+        Deterministic mode skips automatic grouping. Use ``repeated=False`` to
+        keep the full graph, or ``repeated=True`` to try grouping immediately on one
+        crystal. The MP-0 and MPA-0 two-interaction paths support fp64, fp32 and mixed.
+        Eligible symmetric graphs have 512–1,048,576 atoms and at most 511 distinct
+        nonzero magnitudes per axis. Vectors are compared exactly in float64.
+        The copy caches the classification while the graph and geometry are unchanged.
+        All outputs are recomputed. Floating-point reductions can differ from full evaluation.
+        Ineligible calls use the full graph. Use False to avoid checks on moving systems.
 
         Typical loop::
 
@@ -1902,7 +1931,22 @@ class TurboMACE:
             # integer image indices stay integers (the CPU engine forms n . cell with cells=)
             arrays.append(np.array(sh, dtype=np.int32 if sh.dtype.kind in "iu" else np.float64, order="C",
                                    copy=True).reshape(-1, 3))
-        return Graph(arrays[0], arrays[1], arrays[2], arrays[3], arrays[4], arrays[5], int(g.n_systems), version)
+        graph = Graph(arrays[0], arrays[1], arrays[2], arrays[3], arrays[4], arrays[5], int(g.n_systems), version)
+        auto = (repeated is None and self.is_cuda and graph.n_systems == 1
+                and 512 <= len(graph.positions) <= 2**20
+                and 16 * len(graph.positions) <= len(graph.sender) <= 128 * len(graph.positions)
+                and env_get("TM_DETERMINISTIC") in (None, "", "0")
+                and self.engine._repeated_allowed and self._sm100_repeated())
+        if (auto or repeated) and self.is_cuda:
+            from ._repeated import Repeated
+
+            graph._repeated = Repeated(automatic=auto)
+        return graph
+
+    def _sm100_repeated(self):
+        import torch
+
+        return torch.cuda.get_device_capability(self._cuda_index()) == (10, 0)
 
     def _device_graph_cuda(self, fields, dtypes):
         """:meth:`device_graph`'s arrays on a CUDA model: new contiguous allocations on the model's device (never views
@@ -2161,7 +2205,7 @@ class TurboMACE:
             structures with a non-periodic axis counting half). HIP accepts an empty list and returns correctly shaped empty outputs.
         skin : float, optional
             Verlet skin in Angstrom (default ``0``: a fresh list within ``r_max`` on every call, as before). With
-            ``skin > 0`` (one structure on a CPU model) the model keeps the list of the last call, built out to
+            ``skin > 0`` (one structure on CPU or CUDA) the model keeps the list of the last call, built out to
             ``r_max + skin``, and reuses it while no pair can have entered the cutoff
             (:class:`~turbomace.neighbors.SkinGraphBuilder`, the rule of the ASE calculator): the same atomic numbers
             and periodic flags, and ``2u + eps (r_max + skin) < skin`` for the displacement ``u`` and strain
@@ -2253,6 +2297,10 @@ class TurboMACE:
         if atom_virial:
             self._check_atom_virial()  # before any neighbour list is built
         if skin:
+            if self.is_cuda:
+                from ._batching import _validate_batch_limits
+
+                _validate_batch_limits(max_atoms=max_atoms)
             return self._compute_skin(atoms_list, single, skin, forces, stress, node_energy, atom_virial)
         if self.is_hip:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
@@ -2267,21 +2315,46 @@ class TurboMACE:
                                    atom_virial=atom_virial)
 
     def _compute_skin(self, atoms_list, single, skin, forces, stress, node_energy, atom_virial=False):
-        """:meth:`compute` with ``skin > 0``: one structure on a CPU model, on a Verlet-skin list kept by the model."""
+        """:meth:`compute` with ``skin > 0``: one structure on CPU or CUDA, on a Verlet-skin list kept by the model."""
         from .neighbors import SkinGraphBuilder, check_skin
 
         if isinstance(skin, str) or isinstance(skin, bool):
             raise ValueError("compute(skin=...) takes a finite non-negative number of Angstrom")
         skin = float(check_skin(float(skin)))
-        if self.is_cuda or self.is_metal or self.is_hip:
-            raise NotImplementedError("compute(skin=...) runs on CPU models; on a GPU use the ASE calculator or "
-                                      "TorchSimModel, which keep skin lists")
+        if self.is_metal or self.is_hip:
+            raise NotImplementedError("compute(skin=...) runs on CPU and CUDA models")
         if len(atoms_list) != 1:
             raise ValueError("compute(skin=...) takes one structure (a list of one is fine); batches build a fresh "
                              "list per call")
+        atoms = atoms_list[0]
+        if self.is_cuda and (not 0 < len(atoms) <= _PACKED_IO_MAX_ATOMS or self.dispersion is not None
+                             or self.takes_system_inputs or not _cuda_io.enabled()):
+            # In particular, never force a full outer list on a counts-only workload.
+            return self.compute(atoms if single else atoms_list, forces=forces, stress=stress,
+                                node_energy=node_energy, atom_virial=atom_virial)
         nl = getattr(self, "_skin_nl", None)
         if nl is None or nl.skin != skin:
-            nl = self._skin_nl = SkinGraphBuilder(self.r_max, self.species_of, skin=skin)
+            nl = self._skin_nl = SkinGraphBuilder(self.r_max, self.species_of, skin=skin,
+                                                  backend="cuda" if self.is_cuda else "native")
+            if self.is_cuda:
+                nl.device_lists = _PACKED_IO_MAX_ATOMS
+        if self.is_cuda:
+            import torch
+
+            # Use the ASE fast path's ownership and integer images. Recompute
+            # shifts from the current cell even when the version stays fixed.
+            with torch.cuda.device(self._cuda_index()):
+                if forces and not node_energy and not atom_virial:
+                    out = self._compute_skin_cuda(atoms, *nl.topology(atoms), stress, False)
+                    if out is not None:
+                        if not single:
+                            out["energy"] = np.asarray([out["energy"]])
+                            if stress:
+                                out["stress"] = out["stress"][None]
+                        return out
+                g, cells, pbcs = nl(atoms)
+                return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single,
+                                           atom_virial=atom_virial)
         with omp_threads(self):  # the model's num_threads
             g, cells, pbcs = nl(atoms_list[0])
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single,

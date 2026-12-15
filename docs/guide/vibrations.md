@@ -52,6 +52,42 @@ Phonons require full periodicity, three positive repeats and unconstrained atoms
 
 In a polar insulator, long-range dipole interactions split longitudinal and transverse optical modes near Γ, the zero-wavevector point. To include this, supply Born effective charges and a clamped-ion relative permittivity as `becs=...` and `dielectric=...` to `get_band_structure` or `get_dos`. For the directional limit at Γ itself, call `phonons.gamma_limit(q_cart, becs=..., dielectric=...)` with a Cartesian direction `q_cart`. The cell must be neutral, and the force constants must represent the short-circuit limit. See [Run a MACE-POLAR model](polar.md) for the response conventions.
 
+## Group distant displacements
+
+For a long molecule or a large low-symmetry crystal, try `coloring=True` on
+`Vibrations` or `Phonons`. It is off by default. For a crystal with a known
+smaller repeating cell, use that cell and the corresponding supercell first.
+
+```python
+calc = Phonons(model, supercell=(1, 1, 1), coloring=True, max_batch=32)
+result, stats = calc.run(crystal, return_stats=True)
+print(stats.colored_columns, stats.color_groups, stats.evaluations)
+```
+
+Each group displaces several sites at once. The planner includes periodic
+images and pairs that could enter the cutoff as both endpoints move. It
+groups sites only when their possible force responses share no atom.
+Unaffected rows come from equilibrium. Each displacement gets its own
+raw force record before ASE applies any corrections. Checkpoints keep
+these records without assigning the group's energy to individual sites.
+Keep the coloring setting unchanged on resume.
+
+The optimization accepts the local two-interaction MP-0 and MPA-0 operator
+sequences at a 6 Å cutoff, fp64 on a single CPU or CUDA model, and
+unconstrained two-point displacements up to 0.1 Å. It requires at least
+32 selected sites. The planner limits the simulation cell to 8192 atoms
+and the union graph to 1,048,576 directed edges. Ordinary batching
+handles other cases, including dispersion, additional model inputs,
+MPI, four-point stencils, and plans needing at least 90% as many groups
+as columns. The usual input checks still apply.
+
+`colored_columns` counts Cartesian columns with a missing sign in accepted
+plans. `color_groups` counts their groups before separating signs. Both are
+zero on fallback. `evaluations` includes equilibrium and retries. A failed
+group is retried one displacement at a time. Check small or imaginary
+frequencies against a displacement sweep because the order of floating-point
+reductions can differ between batches.
+
 ## ASE thermochemistry
 
 For the relaxed nonlinear water molecule above, ASE combines the normal modes with translation and rotation to obtain the ideal-gas Gibbs energy in eV.

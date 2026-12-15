@@ -188,6 +188,17 @@ def adapt(name: str, source: str) -> str:
         source = once(source, "  if (E.lr) lr_backward_begin(E);\n", "")
         source = once(source, " + int64_t(lr_geom_bytes(E));", ";")
     if name == "cuda_radial.cu":
+        # Only SM100 packs the density columns. Exclude its warp-local
+        # location writer and dispatch together. The barrier is unsafe to
+        # widen to a block because some rows may already have returned.
+        source = region(source, "// Rank the first and second half of a receiver",
+                        "// Both density schedules", "")
+        source = region(source, "    } else if constexpr (LOC) {\n      __syncwarp();",
+                        "    s1 = warp_sum(s1);\n    s2 = warp_sum(s2);\n    sz = warp_sum(sz);", "    }\n")
+        source = once(source, "    const bool joined = !bwd && fixed_packed(packed) && zp.pairs && zp.p == 5;",
+                      "    const bool joined = false;")
+        source = region(source, "          if (loc.q) {\n            if (single) return k_edge_sum2_zbl",
+                        "          if (single) return k_edge_sum2_zbl<false, false, false, true, true, true>;", "")
         # Preserve the qualified full-graph exact allocation even when the CUDA
         # A/B variable TM_REX_VIEW is set in the caller's environment.
         source = once(source, _function(source, "bool rex_view_on()"),

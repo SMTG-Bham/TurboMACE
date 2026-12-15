@@ -1,0 +1,89 @@
+## CUDA first calls
+
+- Compare the [B200 first-call changes](bench/baselines/b200-prepare-2026-12-15.md)
+  on A100. Check host thread counts and PCIe transfer times before enabling
+  the partial basis copy or shared knot lookup on SM80 (#807).
+
+## Single-pair spline grids
+
+- Check the [B200 fp64 search](bench/baselines/b200-grid-2026-12-15.md)
+  on A100 before extending it to SM80. For fp32 and mixed, include the
+  stored-coefficient error and small-graph timing in any extension (#807).
+
+## Small CUDA graphs
+
+- Check the 48–96 atom A100 forward schedule on more irregular small graphs.
+  Measure cold NVRTC compilation separately from warm calls (#810).
+
+- Measure [mixed 128-column linears](bench/baselines/a100-mixed-linear-2026-12-15.md)
+  on an idle A100 near 1,536 atoms and at the layer-specific tile thresholds.
+
+- Repeat the [mixed basis measurements](bench/baselines/a100-mixed-basis-2026-12-15.md)
+  with disordered multielement cells and partial species ranges on an idle A100.
+
+- Extend the [compressed-cell checks](bench/baselines/mixed-crossover-2026-12-15.md)
+  to mixed-density batches and large compressed systems. At 1,000 atoms the
+  earlier and current schedules give the same elevated energy error.
+
+- Remeasure B200 density scheduling near four rows per SM on other SM100 configurations (#807).
+
+- Repeat the [fp32 tile and host transfer measurements](bench/baselines/cuda-small-fp32-2026-12-15.md) on idle A100 and B200
+  nodes. Check uneven species counts, especially partial 64-row ranges near 512 atoms (#808).
+
+## CUDA ASE neighbour lists
+
+- Repeat the [dense-cell tests](bench/baselines/b200-ase-inner-2026-12-15.md) with
+  longer trajectories and compare the extra list memory across workloads.
+
+## A100 forward convolution
+
+- Check the 2,048 and 32,768 cutoffs on idle hardware with longer liquid and slab
+  trajectories. Collect cache counters where available before extending the schedule.
+
+## A100 single calls
+
+- Recheck the [native comparison](bench/baselines/a100-native-2026-12-15.md) on an idle GPU.
+  Include MPA-0 at 512 atoms, high-density oxides and both sides of the 1,536- and 4,096-atom density thresholds. Measure compile and capture costs separately.
+
+- Recheck mixed precision near 256 atoms on an idle A100 with uneven species counts.
+  Compare changing coordinates in MP-0 and MPA-0 against Symmetrix. Profile the
+  remaining Si512 gap separately in each precision (#808, #810).
+
+## Follow-up after the B200 experiments
+
+- Recheck 128-column mixed linear timings with other CUDA compilers. Monitor register spills on 128-channel layers with multiple terms (#810).
+
+- Recheck the B200 basis speedup on an idle GPU with uneven species counts. Include the 2,000-row grouping threshold and a single-element control (#809).
+
+- Repeat the [mapped output checks](bench/baselines/b200-host-2026-12-15.md) with different CPU and GPU affinities on B200. Check other interconnects before broadening the dispatch.
+
+- Recheck the fp32 matrix crossover at 1,024 atoms and small disordered cells on an idle B200. Include the four, five and six rows per SM boundaries, peak GPU use and changing species counts. Recheck the A100 fallback on idle hardware.
+
+- Measure grouping setup for new crystal sizes on other GPUs and confirm the SM100 receiver and projection results on an idle node. Check irregular species ranges near 8,192 rows.
+
+- Recheck small fp32 matrix products, grouped fp64 products and fp64 forward staging on an idle B200. Verify fallback performance on A100. Recheck B200 mixed receiver alignment and paired fp32 channels against moving MPA-0 inputs on an idle GPU (#807).
+
+- Profile peak temporary storage during the first-layer fit, including species changes and Gram-Schmidt fallback (#776).
+- A [CPU option](bench/baselines/cpu-reachable-splines-2026-12-15.md) prepares spline segments on demand (#789). The [CUDA experiment](bench/baselines/b200-reachable-splines-2026-12-15.md) still needs a way to check coverage without synchronising the host on each frame.
+
+- Recheck the paired fp32 kernels on partial species ranges across model widths. Compare ordered spline reads on held-out liquids and measure cache hits where hardware counters are available.
+
+- Validate ordinary and grouped wall times on exclusive hardware before treating small differences as release results. Check A100 separately before enabling SM100 dispatch elsewhere.
+- Measure compression on decimal lattice constants with unequal floating-point edge vectors. Check how often real workflows satisfy the unchanged-geometry rule.
+- Confirm [packed density timings](bench/baselines/b200-packed-2026-12-15.md)
+  and [ZBL pair-table timings](bench/baselines/b200-pair-table-2026-12-15.md)
+  alongside the [location reuse results](bench/baselines/b200-density-locations-2026-12-15.md)
+  on an idle B200, including multi-element cells and long neighbour lists (#807).
+- Repeat the [B200 density and repulsion checks](bench/baselines/b200-density-pair-2026-12-15.md)
+  on an idle device. Qualify the split export on A100 before extending dispatch (#807).
+- Recheck the [single-element density timings](bench/baselines/b200-single-density-2026-12-15.md)
+  on isolated B200 and A100 devices before extending the schedule (#807).
+- Check the [B200 column packing](bench/baselines/b200-density-columns-2026-12-15.md) crossover on A100 before extending the dispatch (#807).
+- Measure the [extra MPA-0 cost](bench/baselines/b200-density-2026-12-15.md) on the same GPU as MP-0. Track the forward convolution and the density and repulsion pass separately from symmetric contraction (#807).
+- Retest the SM100 spline, linear, convolution and mixed replay schedules on an idle B200. Track the moving Si 4,096 fp32 gap separately from fixed-geometry grouping. Keep [A100 qualification](bench/baselines/a100-native-2026-12-15.md) separate from B200 timings.
+- Recheck the [A100 grouped fp64 results](bench/baselines/a100-large-2026-12-15.md) on idle hardware. The four-stage kernel targets SM100 only.
+
+- Qualify [local relaxation](bench/baselines/b200-qualification-2026-12-15.md) on more models. Compare new caching proposals with the current local path at the same convergence threshold.
+- Track transient peaks when preparing projection matrices. Measure basis cache turnover on workflows with more than four element sets.
+- Extend the [80 GB A100 offload tests](bench/baselines/capacity-2026-12-15.md) to disordered systems, chunked registrations and other models. The backward gradient remains a full allocation. Check whole-process peak memory before increasing advertised limits.
+- Evaluate grouped sender traffic with hardware counters where permitted. Keep the tested implementation experimental while full calls and dynamics regress.

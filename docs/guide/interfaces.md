@@ -12,6 +12,10 @@ print(atoms.get_potential_energy(), atoms.get_forces().shape)
 print(atoms.get_stress())  # ASE Voigt order: xx, yy, zz, yz, xz, xy
 ```
 
+For a fixed periodic cell, the calculator can often confirm that the list is valid
+without allocating an array of displacements. It still compares against the positions
+at the last build. Larger moves and cell changes use the full displacement and strain test.
+
 A path accepts the loading options in [Options and environment variables](../reference/configuration.md). You can also pass an already loaded model. The calculator reuses the neighbour list across small displacements and cell changes. Use `skin=0` for unrelated single points. Stress requires a cell with positive volume, and polar models require full periodicity. Call `atoms.get_stresses()` for per-atom stresses on compatible CPU, CUDA or Metal models with a positive cell volume. Request `becs` or `polarizability` through the ASE calculator for supported field models. MACELES exposes latent charges through `get_charges()`. Use ASE's optimisers or dynamics with this calculator, or use the batched [Structure relaxation](relax.md) and [Molecular dynamics](md.md) drivers.
 
 ## Evaluate a torch-sim state

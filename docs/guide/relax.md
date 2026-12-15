@@ -53,6 +53,47 @@ A cell filter decides which cell degrees of freedom move. `NoCell()` relaxes pos
 
 `FrechetCell`, `UnitCell` and `StrainCell` take the same options with a different cell variable. `StrainCell` keeps fractional coordinates fixed and relaxes only the cell. Use [Constraints and restraints](constraints.md) to hold selected atoms or internal coordinates fixed.
 
+## Relax a small mobile region
+
+For a vacancy or a slab, use `NoCell()` and `FixAtoms` to keep the surroundings fixed.
+On CUDA, eligible fp64 MP-0 and MPA-0 relaxations automatically restrict later evaluations
+to the mobile atoms and the neighbours needed to calculate their forces.
+
+```python
+import numpy as np
+import turbomace as tm
+from ase.build import bulk
+from turbomace.relax import FixAtoms, NoCell, Relaxation
+
+atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 16
+center = np.diag(atoms.cell) / 2
+del atoms[np.linalg.norm(atoms.positions - center, axis=1).argmin()]
+mobile = np.linalg.norm(atoms.positions - center, axis=1) < 4.0
+model = tm.load("mp0.tmace", device="cuda", precision="fp64")
+run = Relaxation(model, cell=NoCell(), constraints=[FixAtoms(mask=~mobile)])
+result, stats = run.run(atoms, fmax=0.01, return_stats=True)
+print(result.energy, stats.local_steps, stats.local_rebuilds)
+```
+
+At each neighbour-list rebuild the driver evaluates the full structure. It keeps the
+energy of the fixed surroundings as a constant for that list. Between rebuilds it
+updates site energies within two neighbour hops of a mobile atom, with up to two
+more hops of context. The reported energy covers the whole system. As in ordinary
+constrained relaxation, the saved forces on fixed atoms are zero. Call
+`model.compute(result.atoms)` for unprojected forces.
+
+`stats.local_steps` counts evaluations on the smaller graph. `stats.local_rebuilds`
+counts local graphs built on the first reuse of a neighbour list. The driver checks
+each batch afresh. Multiple systems in a batch, other constraints, variable cells
+and nonlocal models keep the full graph.
+
+The automatic path considers 4,096 to 131,072 atoms (at least 8,192 for a line
+search), at most one mobile atom in 16, a step limit of at least six and a skin of
+at least 0.15 Å. It keeps the full graph if the patch would need more than 70% of
+the atoms or half the edges. These cutoffs reflect measured setup costs and can
+miss faster choices on other hardware. Use `TM_RELAX_LOCAL=0` to compare with
+the full graph.
+
 ## Choose an optimiser
 
 Import optimisers from `turbomace.relax` and pass an instance as `optimizer`. Each takes its own parameters, for example `LBFGS(maxstep=0.1, memory=10)`, where `maxstep` is the largest step in Å.

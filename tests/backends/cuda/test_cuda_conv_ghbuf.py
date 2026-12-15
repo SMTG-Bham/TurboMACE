@@ -249,3 +249,35 @@ def test_ghbuf_skin_edges_past_the_cutoff(precision, monkeypatch):
         assert np.array_equal(tm.compute_graph(skin, node_energy=True)["forces"], out["forces"]), name
         _close(out, ref, precision, (name, radial, "skin vs sender kernels"))
         _close(out, tm.compute_graph(exact, node_energy=True), precision, (name, radial, "skin vs exact list"))
+
+
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_serial_sender_order_across_empty_chunks(precision, monkeypatch):
+    """A skin, empty chunks and senders that span many receiver blocks (#786)."""
+    _setup()
+    from ase import Atoms
+    from ase.build import bulk
+    from turbomace.neighbors import build_graph
+
+    monkeypatch.setenv("TM_GRAPH", "1")
+    model = _load("residual", "", precision, "1", monkeypatch)
+    z = int(model.atomic_numbers[0])
+    atoms = bulk("Si", "diamond", a=4.8, cubic=True) * 3
+    atoms.numbers[:] = z
+    atoms.rattle(.03, seed=71)
+    systems = [Atoms(numbers=[z], positions=[[0, 0, 0]]) for _ in range(33)] + [atoms]
+    g, *_ = build_graph(systems, model.r_max + 1, model.species_of)
+    dg = model.device_graph(g)
+    reference = []
+    for rows in (0, 7, 17, 31):
+        model.engine.sender_chunk_rows = rows
+        for j, delta in enumerate((0., .001, 0.)):
+            dg.positions = g.positions.copy()
+            dg.positions[-1, 1] += delta
+            result = model.compute_graph(dg, node_energy=True)
+            assert model.engine.memory_report()["conv_gh_edge"] > 0
+            if rows == 0:
+                reference.append({k: v.tobytes() for k, v in result.items()})
+            else:
+                for key, value in result.items():
+                    assert value.tobytes() == reference[j][key], (rows, j, key)
