@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- PLUMED-biased PIMD keeps every PRINT row across restarts from checkpoints on
+  which no PLUMED action ran (a FLUSH is added for checkpoint steps); a fresh
+  run moves an earlier run's COLVAR continuation record to PLUMED's backup with
+  the file; and files a run writes are compared by resolved path, within and
+  across walkers, and may not be inputs (#848).
+
 - Register `turbomace bench spline-shells` and `turbomace bench split-radial`
   for the MPA-0 radial grid experiments (#807).
 
