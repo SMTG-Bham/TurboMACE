@@ -206,3 +206,36 @@ PRINT ARG=d,m.bias STRIDE=1 FILE={d}/COLVAR FMT=%.17g
     col = read_colvar(d / "COLVAR")
     np.testing.assert_allclose(col["m.bias"], res[0].log["bias"], rtol=1e-12, atol=1e-15)
     assert col["m.bias"][-1] > 0
+
+
+def test_passthrough_runs_file_based_multiple_walkers(tmp_path):
+    """METAD's file-based multiple walkers name one FILE= and write WALKERS_DIR/FILE.WALKERS_ID: allowed, and every
+    walker's hills land in the shared directory. Two walkers with one ID, or two METADs writing the default HILLS in
+    the process directory, are refused."""
+    shared = tmp_path / "hills"
+    shared.mkdir()
+    metad = ("m: METAD ARG=d SIGMA=0.05 HEIGHT=0.01 PACE=3 GRID_MIN=0 GRID_MAX=8 GRID_BIN=800 FILE=HILLS "
+             "WALKERS_N=2 WALKERS_ID={w} WALKERS_DIR={d} WALKERS_RSTRIDE=3\n")
+    inputs = []
+    for w in (0, 1):
+        d = tmp_path / f"w{w}"
+        d.mkdir()
+        p = d / "plumed.dat"
+        p.write_text(f"UNITS LENGTH=A ENERGY=eV TIME=fs\nd: DISTANCE ATOMS=1,4 NOPBC\n{metad.format(w=w, d=shared)}"
+                     f"PRINT ARG=d,m.bias STRIDE=1 FILE={d}/COLVAR\n")
+        inputs.append(p)
+    pimd([chain(), chain(0.1)], HarmonicTrap(0.2), beads=2, steps=9, temperature=300.0, timestep=0.5, seed=3,
+         init="free", bias=PlumedBias(inputs, policy="passthrough"))
+    for w in (0, 1):
+        hills = [line for line in (shared / f"HILLS.{w}").read_text().splitlines() if line and line[0] != "#"]
+        assert len(hills) == 3, w  # steps 3, 6, 9
+    inputs[1].write_text(inputs[1].read_text().replace("WALKERS_ID=1", "WALKERS_ID=0"))
+    with pytest.raises(ValueError, match="would both write .*HILLS.0"):
+        pimd([chain(), chain(0.1)], HarmonicTrap(0.2), beads=2, steps=1,
+             bias=PlumedBias(inputs, policy="passthrough"))
+    for p in inputs:
+        p.write_text(p.read_text().replace(" FILE=HILLS", "").replace("WALKERS_N=2 WALKERS_ID=0 ", "")
+                     .replace("WALKERS_N=2 WALKERS_ID=1 ", "").replace(f" WALKERS_DIR={shared} WALKERS_RSTRIDE=3", ""))
+    with pytest.raises(ValueError, match="relative FILE=HILLS"):
+        pimd([chain(), chain(0.1)], HarmonicTrap(0.2), beads=2, steps=1,
+             bias=PlumedBias(inputs, policy="passthrough"))

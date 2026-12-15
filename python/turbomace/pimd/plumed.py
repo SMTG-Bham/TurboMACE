@@ -46,7 +46,9 @@ any action the kernel knows runs. **These inputs are trusted: PLUMED may load co
 TurboMACE checks only what it can see in each top-level file: the inputs and logs are distinct, and no two walkers
 name the same written file (or one relative path from several walkers, since every walker shares the process
 directory). A written file is the ``FILE=`` of any action except the readers ``INCLUDE``, ``LOAD``, ``READ`` and
-``EXTERNAL``, or a ``STATE_WFILE=``; files named in included inputs or by other keywords are not checked. PLUMED owns its state files and its
+``EXTERNAL`` (``HILLS`` for a ``METAD`` without one), or a ``STATE_WFILE=``. METAD's file-based multiple walkers
+(``WALKERS_N``, ``WALKERS_ID``, ``WALKERS_DIR``) name one ``FILE=`` and write ``WALKERS_DIR/FILE.WALKERS_ID``, which
+is what is checked for them. Files named in included inputs or by other keywords are not checked. PLUMED owns its state files and its
 restart behaviour: TurboMACE takes no snapshot, cuts no file back and runs no bootstrap step. A checkpointed run
 therefore resumes only with ``continuation=True``, which starts PLUMED with ``setRestart`` (its ``RESTART``
 behaviour) and takes the forces of the checkpoint step from the checkpoint. Before resuming, make PLUMED's files
@@ -387,10 +389,15 @@ class PlumedBias(CentroidBias):
                 continue  # PLUMED reports its own syntax errors
             for name, label, keys, _, n in actions:
                 outs = [("STATE_WFILE", keys["STATE_WFILE"])] if "STATE_WFILE" in keys else []
-                if "FILE" in keys and name not in _PASSTHROUGH_READERS:
-                    outs.append(("FILE", keys["FILE"]))
+                f = keys.get("FILE", "HILLS" if name == "METAD" else None)  # METAD writes HILLS by default
+                if f is not None and name not in _PASSTHROUGH_READERS:
+                    if name == "METAD" and "WALKERS_ID" in keys:  # file-based walkers: DIR/FILE.ID, ID-distinct
+                        outs.append(("WALKERS_ID", os.path.join(keys.get("WALKERS_DIR", "."),
+                                                                f"{f}.{keys['WALKERS_ID']}")))
+                    else:
+                        outs.append(("FILE", f))
                 for kw, f in outs:
-                    if not os.path.isabs(f) and len(self.inputs) > 1:
+                    if kw != "WALKERS_ID" and not os.path.isabs(f) and len(self.inputs) > 1:
                         raise ValueError(f"walker {w}: {self.inputs[w]} line {n} ({name}) names the relative "
                                          f"{kw}={f}, which every walker would resolve against the same process "
                                          "directory; use an absolute path")
