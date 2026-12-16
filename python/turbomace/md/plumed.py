@@ -104,7 +104,8 @@ def _child(bias, i):
     from ..pimd.plumed import PlumedBias
 
     c = PlumedBias([bias.inputs[i]], [bias.logs[i]], bias.kernel_path, policy=bias.policy,
-                   continuation=bias.continuation, charges=None if bias.charges is None else [bias.charges[i]])
+                   continuation=bias.continuation, charges=None if bias.charges is None else [bias.charges[i]],
+                   backend=bias.backend)
     c.versions = bias.versions
     return c
 
