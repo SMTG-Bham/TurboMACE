@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Run native CV restraints, moving restraints and walls inside MD step graphs, including bias virials, protocol work and optional COLVAR output (#729).
+
 - Record the Ice Lake CPU convolution tile experiment and its whole-call regression on MACE-OMAT-0 medium (#775).
 - Add device collective variables for packed structures and PIMD centroids, including Cartesian and strain derivatives (#728).
 
