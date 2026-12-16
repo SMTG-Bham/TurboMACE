@@ -436,3 +436,20 @@ def test_packed_distance_after_large_shear():
         val, grad, _ = f(positions, sheared)
         np.testing.assert_allclose(val, r, rtol=1e-13)
         np.testing.assert_allclose(grad[1], expected / r, rtol=1e-13)
+
+
+def test_packed_cv_layout_and_centroid_binding():
+    import json
+    from types import SimpleNamespace
+    from turbomace import cv
+
+    xyz = torch.arange(18, dtype=torch.float64).reshape(6, 3)
+    cell = torch.eye(3, dtype=xyz.dtype)[None].repeat(2, 1, 1)
+    state = SimpleNamespace(cells=cell, offsets=np.array([0, 3, 6]), pbc=np.zeros(2, dtype=bool))
+    var = cv.from_dict(json.loads(json.dumps(cv.GyrationRadius(np.arange(3), mic=False).to_dict())))
+    evaluate = var.bind_centroids(state)
+    value, _, _ = evaluate(xyz, cell)
+    assert (value > 0).all()
+    for x, c in ((xyz[:-1], cell), (xyz, cell[:1]), (xyz.float(), cell)):
+        with pytest.raises(ValueError, match="bound batch"):
+            evaluate(x, c)

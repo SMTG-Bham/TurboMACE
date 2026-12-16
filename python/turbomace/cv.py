@@ -5,7 +5,7 @@ evaluate with current positions and row-vector cells. The returned tensors are
 the scalar per system, its Cartesian gradient, and d(value)/d(strain).
 """
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, fields
 from numbers import Integral
 
 import numpy as np
@@ -36,7 +36,14 @@ class CollectiveVariable:
     periodic = False
 
     def to_dict(self):
-        return dict(type=type(self).__name__, **asdict(self))
+        # Also accept NumPy-backed atom selections and reference coordinates.
+        return {
+            "type": type(self).__name__,
+            **{
+                f.name: None if getattr(self, f.name) is None else np.asarray(getattr(self, f.name)).tolist()
+                for f in fields(self)
+            },
+        }
 
     def bind_centroids(self, state):
         """Bind against PIMD walker offsets. Evaluate with state.centroid() and state.cells."""
@@ -95,8 +102,20 @@ class _Bound:
     def __init__(self, cv, offsets, cells, pbc):
         self.cv = cv
         offsets = np.asarray(offsets)
-        if offsets.ndim != 1 or len(offsets) != len(cells) + 1 or offsets[0] != 0 or (np.diff(offsets) < 0).any():
-            raise ValueError("expected cumulative atom offsets, including the final atom count")
+        if cells.ndim != 3 or cells.shape[1:] != (3, 3) or cells.dtype not in (torch.float32, torch.float64):
+            raise ValueError("expected floating-point row-vector cells of shape (systems, 3, 3)")
+        if cells.device.type not in ("cpu", "cuda"):
+            raise ValueError("device collective variables require CPU or CUDA tensors")
+        if (
+            offsets.shape != (len(cells) + 1,)
+            or not np.issubdtype(offsets.dtype, np.integer)
+            or offsets[0] != 0
+            or (offsets[1:] < offsets[:-1]).any()
+        ):
+            raise ValueError("expected cumulative integer atom offsets, including the final atom count")
+        pbc = np.broadcast_to(np.asarray(pbc, dtype=bool), (len(cells), 3))
+        self.n_atoms, self.n_systems = int(offsets[-1]), len(cells)
+        self.dtype, self.device = cells.dtype, cells.device
         ids = cv.indices()
         if any(isinstance(i, bool) or not isinstance(i, Integral) or i < 0 for i in ids):
             raise ValueError("CV atom indices must be nonnegative integers")
@@ -122,6 +141,16 @@ class _Bound:
         self.data = cv.prepare(cells) if hasattr(cv, "prepare") else None
 
     def __call__(self, pos, cells):
+        if (
+            pos.shape != (self.n_atoms, 3)
+            or cells.shape != (self.n_systems, 3, 3)
+            or pos.device != self.device
+            or cells.device != self.device
+            or pos.dtype != self.dtype
+            or cells.dtype != self.dtype
+        ):
+            raise ValueError("positions and cells must match the bound batch, device and floating-point precision")
+
         def image(d):
             return self.images(d, cells) if self.images is not None else d
 
@@ -304,7 +333,9 @@ def _quaternion_rotation(cov, kernel):
     result = torch.empty_like(matrix)
     if matrix.is_cuda:
         with torch.cuda.device(matrix.device):
-            kernel(len(matrix), matrix.data_ptr(), result.data_ptr(), torch.cuda.current_stream(matrix.device).cuda_stream)
+            kernel(
+                len(matrix), matrix.data_ptr(), result.data_ptr(), torch.cuda.current_stream(matrix.device).cuda_stream
+            )
     else:
         kernel(matrix.detach().numpy(), result.numpy())
     return result.to(cov.dtype)
@@ -380,6 +411,8 @@ class Coordination(CollectiveVariable):
             last = z ** (self.n - self.m) * (1 - z ** (-self.n)) / (1 - z ** (-self.m))
         else:
             last = (1 - z**self.n) / (1 - z**self.m)
+        if last >= 1:
+            raise ValueError("switch at the cutoff is indistinguishable from one at this precision")
         return cutoff, last
 
     def terms(self, x, cell, image, data):
