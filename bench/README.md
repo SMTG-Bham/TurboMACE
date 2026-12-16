@@ -10,6 +10,14 @@ separately from [fixed-cell calls](baselines/b200-fixed-880.md) and
 Report first and subsequent integrations independently and preserve
 all rebuilds in the timed sequence.
 
+For [SM100 NVT timings](baselines/b200-nvt-893.md), compare the default
+with `TM_MD_NVT_TUNE=0` using identical seeded initial states. Record
+the thermostat, temperature, log interval, skin, rebuilds and replays.
+
+For [SM100 NVE timings](baselines/b200-auto-893.md), compare
+`TM_MD_NVE_TUNE=0` against the unset default using the same initial
+state. Report the ASE comparator separately from the native driver.
+
 See [the B200 trajectory study](baselines/b200-trajectory-880.md) for
 physical MD replay, independent structures, the moving and first-call
 matrices, and mace-torch validation. Report mean time including rebuilds

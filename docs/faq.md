@@ -1,5 +1,19 @@
 # Troubleshooting
 
+## Why did my NVT skin stay the same?
+
+For at least 1,024 atoms the [SM100 schedule](guide/md.md#fixed-cell-nvt)
+can skip unused virials without changing the skin. Smaller cells keep
+the ordinary schedule for fast initial motion. A numeric skin, logging
+more often than every 10 steps or using a different thermostat from
+Langevin or Bussi also bypasses tuning.
+
+## Why did the NVE run keep its usual skin?
+
+Only smaller, slower cells are candidates for a narrower list.
+An explicit skin, frequent logging or a different ensemble bypasses
+the automatic schedule. See [NVE scheduling](guide/md.md#sparse-output-nve).
+
 ## Is a first call the same as starting a fresh process?
 
 A first evaluation at a new size can include allocation and kernel setup

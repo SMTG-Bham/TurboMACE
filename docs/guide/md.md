@@ -58,6 +58,43 @@ committee implementation for this check.
 
 With `trajectory_interval=N`, `result.trajectory` holds the positions every N steps as an array of shape (frames, atoms, 3) in Å. `result.trajectory_steps` gives each frame's step number. Frames store positions only, not the cell.
 
+## Sparse-output NVE
+
+On SM100 the driver automatically tunes runs of at least 128 steps on
+a single fully periodic, unconstrained structure of 256–32,768 atoms.
+It recognises the MP-0 and MPA-0 operation sequences with a 6 Å cutoff
+and spline evaluation. Use plain `NVE()`, a 1 fs step, `skin="auto"`,
+`fix_com=False` and a log interval of at least 32 steps. Trajectory
+output, callbacks, committees, restarts, dispersion, temperature ramps,
+HMA, a numeric skin or `TM_DETERMINISTIC=1` retain ordinary scheduling.
+Set `TM_MD_NVE_TUNE=0` to disable tuning. Explicit
+`TM_MD_PLAN_SAFETY` settings take precedence.
+
+Eligible runs compute the virial at logging and final steps. Below
+1,024 atoms they use a planning factor of 1.15. If the largest initial
+speed times the step is below 0.019 Å, they use a 0.64 Å skin.
+Check the selected width in the returned statistics. The prediction
+only selects the initial width. All later list validity checks still
+run. More frequent logging can make changing the captured graph costly.
+
+## Fixed-cell NVT
+
+On SM100, `MD(model)` can use the [same scheduling policy](#sparse-output-nve)
+for constant-temperature runs with the built-in `NVT(Langevin())` or
+`NVT(Bussi())`. The system, model, timestep, skin and run length requirements
+above still apply. Both settings of `fix_com` are supported and the minimum
+log interval is 10 steps, the default. Temperature ramps, replica exchange
+and other thermostats keep the ordinary schedule.
+
+For fewer than 1,024 atoms, the driver keeps the ordinary schedule if the
+fastest initial atom would travel at least 0.019 Å in one step. Otherwise
+it uses a 0.64 Å skin and the 1.15 planning factor. Larger systems keep
+their usual skin and planning factor. The driver skips unused virials,
+while still evaluating forces and checking the neighbour list every step.
+Random draws, thermostat updates and centre-of-mass projection follow the
+selected NVT integrator. Set `TM_MD_NVT_TUNE=0` to disable this schedule
+independently of NVE.
+
 ## Fixed-cell neighbour checks
 
 Fixed-cell NVIDIA CUDA runs with rebuild caching use a copy of the

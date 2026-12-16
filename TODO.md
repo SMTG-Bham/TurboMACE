@@ -1,3 +1,13 @@
+## Fixed-cell NVT
+
+- Measure other thermostats and timesteps before expanding the SM100
+  schedule. Check replay, logged stress and the final state for each bath (#893).
+
+## Sparse-output NVE
+
+- Benchmark other timesteps and SM architectures before extending
+  automatic NVE scheduling beyond the SM100 1 fs path (#893).
+
 ## Single-system NVE on B200
 
 - Measure the remaining MPA-0 first-trajectory costs in fp32 and
