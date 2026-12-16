@@ -422,7 +422,7 @@ inline void bind_engine(nb::module_& m, const char* name) {
       .def(
           "prepare_graph",
           [](Engine& e, I32 species, I32 system, I32 sender, I32 receiver, I32 image_shifts, int64_t n_systems,
-             int64_t nl_version) {
+             int64_t nl_version, nb::object positions) {
             // the engine-owned graph (Engine::prepare_graph): compute may then omit sender/receiver/shifts
             if (species.ndim() != 1 || sender.ndim() != 1)
               throw nb::value_error("species must have shape [N] and sender shape [E]");
@@ -434,12 +434,19 @@ inline void bind_engine(nb::module_& m, const char* name) {
             require_shape(system, {N}, "system", "[N]");
             require_shape(receiver, {E}, "receiver", "[E]");
             require_shape(image_shifts, {E, 3}, "image_shifts", "[E, 3]");
+            // positions [N, 3] (optional): the spatial node order of this graph (Engine::set_order_positions)
+            F64 pos;
+            if (!positions.is_none()) {
+              pos = nb::cast<F64>(positions);
+              require_shape(pos, {N, 3}, "positions", "[N, 3]");
+            }
             nb::gil_scoped_release release;
+            e.set_order_positions(positions.is_none() ? nullptr : pos.data());
             e.prepare_graph(int64_t(N), int64_t(E), n_systems, species.data(), system.data(), sender.data(),
                             receiver.data(), image_shifts.data(), nl_version);
           },
           nb::arg("species"), nb::arg("system"), nb::arg("sender"), nb::arg("receiver"), nb::arg("image_shifts"),
-          nb::arg("n_systems"), nb::arg("nl_version"))
+          nb::arg("n_systems"), nb::arg("nl_version"), nb::arg("positions").none() = nb::none())
       .def(
           "compute",
           [](Engine& e, F64 pos, I32 species, I32 system, nb::object sender_o, nb::object receiver_o,
