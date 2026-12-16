@@ -2230,6 +2230,43 @@ struct ConvOp : Op {
     R.add_grad(e2, gw, dwp, gr, gw_set);
   }
 
+  // A paired edge owns a unique gradient row. Consume each radial tile as soon as
+  // all its instruction blocks have written it. Keep dot8's eight radial chains.
+  template <int Tile>
+  void tiled_radial_edge(const Graph& g, int64_t n, int64_t s, int64_t e, const real* H, const real* GO,
+                         const real* Yd, real* Yg, int64_t nY, const real* wp, const real* dw,
+                         real* T, real* gt, real* partial, real* gacc, real* gr) const {
+    real radial[8] = {};
+    alignas(64) real grad[Tile];
+    for (size_t ii = 0; ii < ins.size(); ++ii) {
+      const Instr& I = ins[ii];
+      const auto& Bi = ir_in.b[I.in_block];
+      const auto& Bo = ir_out.b[I.out_block];
+      const real* h = H + g.N * Bi.off + n * I.d1 * 128;
+      const real* go = GO + g.N * Bo.off + s * I.d2 * 128;
+      int64_t col = I.w_off - wcol0;
+      const int np = int(I.pM.size());
+      pair_T(I, Yd + e * nY, T);
+      std::fill(gt, gt + np, real(0));
+      for (int u = 0; u < 128; u += Tile) {
+        for (int32_t bi = ob_ptr[ii]; bi < ob_ptr[ii+1]; ++bi) {
+          const OpBlock& B = oblk[bi];
+          B.fn(h + u, go + u, ob_hub.data() + B.hub_off, ob_part.data() + B.pair_off,
+               ob_pid.data() + B.pair_off, T, wp + col + u, grad, partial, gacc + Bi.off + u, Tile);
+        }
+        for (int k = 0; k < np; ++k) gt[k] += partial[k];
+        for (int j = 0; j < Tile; j += 8)
+          for (int k = 0; k < 8; ++k) radial[k] += grad[j+k] * dw[col+u+j+k];
+      }
+      for (int pi = 0; pi < np; ++pi)
+        for (int k = I.pair_k[pi]; k < I.pair_k[pi+1]; ++k) {
+          real& y = Yg[e*nY + I.sh_off + I.tm2[k]];
+          y = simd::madd(I.tcg[k], gt[pi], y);
+        }
+    }
+    gr[e] += ((radial[0]+radial[4])+(radial[1]+radial[5])) + ((radial[2]+radial[6])+(radial[3]+radial[7]));
+  }
+
   template <int CC>
   void backward_impl(Engine& eng, const Graph& g) {
     const int64_t N = g.N;
@@ -2277,6 +2314,12 @@ struct ConvOp : Op {
     // and the residual sender pass below.
     const bool onepass = conv_onepass() && fuse && recv_ins && op_ok;
 
+    static const int tile = [] {
+      const char* value = std::getenv("TM_CONV_RADIAL_TILE");
+      return value ? std::atoi(value) : 0;
+    }();
+    const bool tiled = onepass && R.R && recv_store && Cn == 128 && (tile == 16 || tile == 32);
+
     // receiver pass: dE/dY and dE/dr per edge (and, fused, dE/dH of node n through the reverse edges)
     [[maybe_unused]] const int chunk = conv_chunk(N);
     TM_PC_REGION_BEGIN;
@@ -2303,6 +2346,16 @@ struct ConvOp : Op {
         const bool fuse_e = fuse && (!resid || rv[size_t(e)] >= 0);  // this edge has a reverse edge
         TM_PC(Spline);
         if (onepass && fuse_e) {  // e' = (s <- n): its dE/dY, dE/dr and its sender term dE/dH[n], from GO[s]
+          if (tiled) {
+            if (tile == 16)
+              tiled_radial_edge<16>(g, n, g.sender[e], rv[e], H, GO, Yv.data.data(), Yv.grad.data(), nY,
+                                    wp, dwp, Tr.p, gT.p, Tb.p, gacc.p, gr);
+            else
+              tiled_radial_edge<32>(g, n, g.sender[e], rv[e], H, GO, Yv.data.data(), Yv.grad.data(), nY,
+                                    wp, dwp, Tr.p, gT.p, Tb.p, gacc.p, gr);
+            TM_PC(Recv);
+            continue;
+          }
           onepass_edge(R, g, n, g.sender[e], rv[size_t(e)], H, GO, Yv.data.data(), Yv.grad.data(), nY, wp, dwp, gw.p,
                        Tr.p, gT.p, gacc.p, gr, gw_set, Cn);
           TM_PC(Recv);  // (dE/dr of e2 included)
