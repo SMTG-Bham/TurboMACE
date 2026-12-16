@@ -40,7 +40,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-sweeps` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-sweeps`, `training-symcon` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -735,3 +735,10 @@ ridge path of `turbomace.readout_fit`, and checks the exported program on the en
 (`"coordinates"`, #804). It runs on the rMD17 molecules of `readout-ridge` and on 135-atom SrTiO3 cells with stress,
 where the weight sweep has fewer passes. It reports time, CUDA peak memory, the difference between the two designs
 and the choice `"auto"` makes. See the [15 December baseline](baselines/readout-sweeps-2026-12-15.md).
+
+## Projected symmetric contraction in training
+
+`turbomace bench training-symcon MODEL.tmace DATA_DIR` times a full force-training step with
+`TrainableProgram(contraction="projected")`, the default, against `"reference"`, on #799's cases. It reports the time,
+the CUDA peak above the pre-step allocation and the force difference. See the
+[15 December baseline](baselines/training-symcon-2026-12-15.md).

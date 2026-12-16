@@ -53,6 +53,8 @@ loss.backward(inputs=trainable)  # the gradients are averaged over the ranks as 
 
 Do not call `net.energy_forces` (or `net(...)`) on the wrapped module: that skips the wrapper's forward, and the ranks' gradients are then not averaged, with no error, whichever backward you use.
 
+By default the symmetric contraction is evaluated in a projected order: the monomials are multiplied by a dense constant map onto the weight basis, then by each atom's weights. This is the same function as the reference executor's order, which expands every sparse coupling. On a B200 it uses 43–44% less peak memory for small molecules and 12% less for 135-atom SrTiO₃, and it is 11–32% faster on the CPU (#799). `TrainableProgram(program, contraction="reference")` keeps the old order.
+
 The example weights the two mean-squared losses equally. Choose weights appropriate to the units and scales of your targets. Reference atomic energies are fixed by default. Enable `train_e0=True` to fit them. Weights can be frozen individually with `requires_grad_(False)`.
 
 ### One composition: leave the energy offset free

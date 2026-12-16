@@ -1,0 +1,154 @@
+"""The symmetric contraction projected onto the weight basis for training (turbomace.reference.projected, #799)."""
+
+import copy
+
+import numpy as np
+import pytest
+import torch
+
+from support.helpers import sample_structures
+from support.model_cases import variant_export
+from turbomace import load
+from turbomace.neighbors import build_graph
+from turbomace.reference.executor import ReferenceExecutor
+from turbomace.reference.projected import ProjectedExecutor, symcon_plan_bytes
+from turbomace.training import TrainableProgram
+
+CASES = ["residual", "corr2_lmax2", "corr4", "hidden_l2", "per_layer_corr", "agnostic", "nonlinear_mixed",
+         "density", "three_layers", "scalar_only"]
+
+
+def _args(program, structures):
+    tm = load(program, radial="exact")
+    g, _, _ = build_graph(structures, tm.r_max, tm.species_of)
+    t = lambda a, dt=None: torch.as_tensor(np.ascontiguousarray(a), dtype=dt)  # noqa: E731
+    return (t(g.positions, torch.float64), t(g.species), t(g.system), t(g.sender), t(g.receiver),
+            t(g.shifts, torch.float64), g.n_systems)
+
+
+def _step(net, args, features=None):
+    e, f = net.energy_forces(*args, features=features)
+    loss = (e ** 2).mean() + (f ** 2).mean()
+    grads = torch.autograd.grad(loss, list(net.weights.values()))
+    return e.detach(), f.detach(), grads
+
+
+@pytest.mark.parametrize("variant", CASES)
+def test_projected_training_equals_the_reference_contraction(variant):
+    """Energies, forces and every weight gradient of a force loss agree with the reference contraction to
+    rounding, for element-specific and agnostic weights, correlation orders 2-4, higher hidden irreps, per-layer
+    correlation (padded monomials) and three layers; the plans are built once per device and dtype."""
+    program = variant_export(variant)
+    args = _args(program, sample_structures())
+    ref = TrainableProgram(program, contraction="reference")
+    new = TrainableProgram(program)
+    assert new.contraction == "projected"
+    e0, f0, g0 = _step(ref, args)
+    e1, f1, g1 = _step(new, args)
+    np.testing.assert_allclose(e1, e0, rtol=0, atol=1e-11 * max(1.0, float(e0.abs().max())))
+    np.testing.assert_allclose(f1, f0, rtol=0, atol=1e-11 * max(1.0, float(f0.abs().max())))
+    for a, b in zip(g0, g1):
+        np.testing.assert_allclose(b, a, rtol=0, atol=1e-10 * max(1.0, float(a.abs().max())))
+    consts = new._consts[(torch.device("cpu"), torch.float64)]
+    plans = [k for k in consts[0] if k.startswith("__projected_symcon/")]
+    assert len(plans) == sum(len(op.attrs["blocks"]) for op in program.ops if op.op == "symcon")
+    _step(new, args)
+    assert sum(k.startswith("__projected_symcon/") for k in new._consts[(torch.device("cpu"), torch.float64)][0]) \
+        == len(plans)
+    assert symcon_plan_bytes(program) > 0
+
+
+def test_mixed_heads_and_float32():
+    """A batch of two heads, and float32, agree with the reference contraction."""
+    program = variant_export("bias_readout_multihead", heads="all")
+    args = _args(program, sample_structures())
+    feats = {"head": ["a", "b", "c"]}
+    ref, new = TrainableProgram(program, contraction="reference"), TrainableProgram(program)
+    e0, f0, g0 = _step(ref, args, feats)
+    e1, f1, g1 = _step(new, args, feats)
+    np.testing.assert_allclose(e1, e0, atol=1e-11 * float(e0.abs().max()))
+    np.testing.assert_allclose(f1, f0, atol=1e-10 * max(1.0, float(f0.abs().max())))
+    ref32 = TrainableProgram(variant_export("residual"), contraction="reference").float()
+    new32 = TrainableProgram(variant_export("residual")).float()
+    a32 = _args(variant_export("residual"), sample_structures())
+    a32 = tuple(x.float() if torch.is_tensor(x) and x.is_floating_point() else x for x in a32)
+    e0, f0, _ = _step(ref32, a32)
+    e1, f1, _ = _step(new32, a32)
+    np.testing.assert_allclose(e1, e0, rtol=2e-5, atol=1e-5)
+    np.testing.assert_allclose(f1, f0, rtol=0, atol=2e-5 * max(1.0, float(f0.abs().max())))
+
+
+def test_op_level_zeros_repeats_and_empty_inputs():
+    """Directly on the op: inputs with exact zeros (their derivatives too), couplings split into repeated triples
+    (summed in the plan), and zero atoms give the reference op's outputs and gradients."""
+    program = copy.deepcopy(variant_export("corr2_lmax2"))
+    op = next(o for o in program.ops if o.op == "symcon")
+    # split every coupling into two equal halves: repeated (o, m, k) triples
+    for b in range(len(op.attrs["blocks"])):
+        ui, uv = op.params[f"uidx{b}"], op.params[f"uval{b}"]
+        program.tensors[ui] = np.concatenate([program.tensors[ui]] * 2)
+        program.tensors[uv] = np.concatenate([program.tensors[uv] * 0.5] * 2)
+    n_comp = op.attrs["n_comp"] if "n_comp" in op.attrs else None
+    blocks = op.attrs["irreps_in"]
+    for N in (5, 0):
+        torch.manual_seed(0)
+        xs = [torch.randn(N, 2 * l + 1, mul, dtype=torch.float64) for mul, l, _ in blocks]
+        if N:
+            xs[0][1, 0, 2] = 0.0
+            xs[-1][3] = 0.0
+        for x in xs:
+            x.requires_grad_(True)
+        species = torch.arange(N) % 2
+        res = []
+        for cls in (ReferenceExecutor, ProjectedExecutor):
+            ex = cls(program, dtype=torch.float64)
+            outs = ex.op_symcon(op, {op.inputs[0]: xs}, species)
+            total = sum((o * (k + 1)).sum() for k, o in enumerate(outs))
+            gx = torch.autograd.grad(total, xs, allow_unused=True) if N else [None]
+            res.append(([o.detach() for o in outs], gx))
+        for a, b in zip(res[0][0], res[1][0]):
+            assert a.shape == b.shape
+            np.testing.assert_allclose(b, a, rtol=0, atol=1e-12)
+        for a, b in zip(res[0][1], res[1][1]):
+            if a is not None:
+                np.testing.assert_allclose(b, a, rtol=0, atol=1e-12)
+    assert n_comp is None or n_comp > 0
+    with pytest.raises(ValueError, match="contraction"):
+        TrainableProgram(program, contraction="dense")
+
+
+def _strained(net, args, eps, features=None):
+    pos, species, system, snd, rcv, shifts, n = args
+    F = torch.eye(3, dtype=pos.dtype) + eps
+    pos = (pos @ F).detach().requires_grad_(True) if not eps.requires_grad else pos @ F
+    return net(pos, species, system, snd, rcv, shifts @ F, n, features=features)
+
+
+@pytest.mark.parametrize("variant", ["residual", "corr4", "agnostic", "nonlinear_mixed"])
+def test_stress_losses_and_hessian_products_equal_the_reference(variant):
+    """A strain derivative (virial), the weight gradient of a loss on it, and a position Hessian-vector product agree
+    with the reference contraction (fp64, and fp32 to single precision)."""
+    program = variant_export(variant)
+    args = _args(program, sample_structures())
+    out = {}
+    for dtype in (torch.float64, torch.float32):
+        a = tuple(x.to(dtype) if torch.is_tensor(x) and x.is_floating_point() else x for x in args)
+        for way in ("reference", "projected"):
+            net = TrainableProgram(program, contraction=way).to(dtype=dtype)
+            eps = torch.zeros(3, 3, dtype=dtype, requires_grad=True)
+            e = _strained(net, a, eps)
+            vir, = torch.autograd.grad(e.sum(), eps, create_graph=True)
+            gw = torch.autograd.grad((vir ** 2).sum(), list(net.weights.values()), allow_unused=True)
+            pos = a[0].detach().requires_grad_(True)
+            e2 = net(pos, *a[1:])
+            g, = torch.autograd.grad(e2.sum(), pos, create_graph=True)
+            v = torch.linspace(-1.0, 1.0, pos.numel(), dtype=dtype).reshape(pos.shape)
+            hv, = torch.autograd.grad((g * v).sum(), pos)
+            out[(dtype, way)] = (vir.detach(), [x for x in gw if x is not None], hv)
+        tol = 1e-10 if dtype == torch.float64 else 2e-4
+        (v0, g0, h0), (v1, g1, h1) = out[(dtype, "reference")], out[(dtype, "projected")]
+        torch.testing.assert_close(v1, v0, rtol=tol, atol=tol * max(1.0, float(v0.abs().max())))
+        torch.testing.assert_close(h1, h0, rtol=tol, atol=tol * max(1.0, float(h0.abs().max())))
+        assert len(g0) == len(g1)
+        for x, y in zip(g0, g1):
+            torch.testing.assert_close(y, x, rtol=tol, atol=tol * max(1.0, float(x.abs().max())))
