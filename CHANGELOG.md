@@ -597,6 +597,8 @@
   raises at the restart. Before, a checkpoint whose HILLS snapshot had lost or repeated a hill, or held another
   walker's history, resumed silently. Walkers whose METAD deposits at the checkpoint step, or sets the HILLS `FMT=`,
   are not compared (#735).
+- Metal: evaluate the polynomial cutoff in a form without cancellation near its end. The expanded form
+  made ZBL forces between atoms just inside the sum of their covalent radii less accurate in float32.
 - ASE calculator on CUDA: asking for per-atom stresses or energies between ordinary calls on the same neighbour
   list no longer crashes the process with an illegal memory access (#762).
 - CUDA fp64: a convolution layer with 257-512 channels that are not a multiple of 64 (for example 300) no longer
@@ -711,6 +713,8 @@
   `tests/support/plumed_replay.py` has the driver call (`drive_frames`).
 - `turbomace.readout_fit` is checked in fp32: the features equal the fp64 ones, and a fit's exported program on the
   fp32 engine gives the fit's predictions, both to about 1e-6 relative (#804).
+- The blue-moon tests of `test_pimd_cv.py` and `test_pimd_kie.py` draw the exact centroid density of the O-H-N traps
+  from one helper, `support.pimd_helpers.ohn_centroids`, with the same random numbers as before (#741).
 
 ## 0.1.1 (2026-12-12)
 

@@ -302,3 +302,11 @@ def ohn():
     from ase import Atoms
 
     return Atoms("OHN", positions=[C3[8], C3[1], C3[7]])
+
+
+def ohn_centroids(n, rng, kt):
+    """``n`` samples ``[n, 3, 3]`` of the exact centroid density of O, H and N in ``SpeciesTraps(K3, C3)`` at
+    ``kT = kt`` (eV): independent Gaussians about ``C3`` with variance ``kt / K3``, for any bead count."""
+    sd = np.sqrt(kt / np.array([K3[8], K3[1], K3[7]]))
+    c = np.array([C3[8], C3[1], C3[7]])
+    return c + rng.normal(size=(n, 3, 3)) * sd[None, :, None]
