@@ -55,6 +55,11 @@
 - `TrainableProgram(program, elements=[...])` trains only the per-element weight rows of the listed elements and
   exports the full program with the other rows unchanged. For MACE-OMAT-0 medium and three elements, trainable
   parameters, gradients and Adam's state shrink 12× (9.06 M → 0.75 M parameters), with the same training (#801).
+- `turbomace.training.CompositionOffsets` fits per-element energy offsets to training residuals alone. It is
+  rank-aware: only the composition directions the training set identifies are fitted, and compositions outside
+  them are refused. `composition_counts` builds the composition matrix from a batch graph. The new
+  `turbomace bench centred-energy` reproduces #805's comparison of total, centred, per-atom and force-only
+  objectives on rMD17 (#805).
 
 - `turbomace.training.centred_energy_mse`: an energy loss for fine-tuning on structures of one composition that
   leaves the energy offset free (the residuals' variance, unbiased for a batch drawn from `M` training structures),

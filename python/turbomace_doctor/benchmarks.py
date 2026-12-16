@@ -79,6 +79,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "readout-ridge": Benchmark("bench.readout_ridge", STUDY, "ridge fits of the final readouts (turbomace.readout_fit) against Adam on the same weights, rMD17 molecules"),
     "training-capacity": Benchmark("bench.training_capacity", STUDY, "largest SrTiO3 force-training step that fits on the GPU, reference against projected contraction (#798, #799)"),
     "training-symcon": Benchmark("bench.training_symcon", STUDY, "force-training step time and peak memory with the projected symmetric contraction against the reference one (#799)"),
+    "centred-energy": Benchmark("bench.centred_energy", STUDY, "force fine-tuning objectives on rMD17: total, centred, per-atom energy and forces only (#805)"),
     "qtb-anharmonic": Benchmark("bench.qtb_anharmonic", STUDY, "QTB leakage in a resonant anharmonic two-atom trap"),
     "qt-gle-water": Benchmark("bench.qt_gle_water", STUDY, "single-bead GLE quantum thermostat against path-integral water"),
     "gle-harmonic": Benchmark("bench.pimd_gle_harmonic", STUDY, "exact finite-timestep harmonic check of a GLE4MD/i-PI thermostat XML"),
