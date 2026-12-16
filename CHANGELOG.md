@@ -731,6 +731,8 @@
   from one helper, `support.pimd_helpers.ohn_centroids`, with the same random numbers as before (#741).
 - The three `CompositionOffsets` tests move from `tests/interfaces/test_composition_offsets.py` into
   `tests/interfaces/test_training.py`, beside the other #805 tests (#744).
+- PLUMED in MD runs on the host while the device computes the model's forces: 24% faster per step at 32 structures on a
+  B200 (#853, #855).
 - PLUMED in MD runs with `MonteCarloBarostat`: trial volumes include the bias, without a PLUMED update (#853).
 - PLUMED in MD continues a run with `first_step` and `PlumedBias(..., policy="passthrough", continuation=True)`, without
   repeating the PRINT row or hill of the continued step (#853).
