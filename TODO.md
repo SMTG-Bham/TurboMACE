@@ -1,7 +1,10 @@
 ## B200 single-call inference
 
+- Measure host-output replay on other GPU architectures before extending
+  the SM100 asynchronous image-cell path (#929).
+
 - #929 remains open. [Packing](bench/baselines/b200-packing-929.md) helps
-  large MP-0 fp32 calls. Profile the remaining convolution work for MPA-0,
+  large MP-0 fp32 and mixed calls. Profile the remaining convolution work for MPA-0,
   OMAT-0 and liquid aluminium. Repeat the screening on an idle B200.
 
 - Extend the [zero projection study](bench/baselines/b200-projection-929.md)

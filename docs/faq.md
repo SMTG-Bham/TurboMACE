@@ -8,8 +8,13 @@ remove their inputs and dependent products. MPA-0 uses those projections.
 Eligibility depends on the actual weights and operations in your export.
 
 The optional `TM_PACK_ANGULAR=1` optimisation targets the first projection
-on B200 in fp32. Only 38 of 128 channels were active across its angular
+on B200 in fp32 and mixed precision. Only 38 of 128 channels were active across its angular
 blocks in MP-0 medium. All 128 were active in MPA-0 and OMAT-0.
+
+## Does direct ASE output require angular packing?
+
+No. On B200, a small single-system replay can skip a copy independently
+of the model weights. Set `TM_STATIC_IO=0` to compare with staged output.
 
 ## Why can fp32 timings change with TM_LIN_TC=3?
 

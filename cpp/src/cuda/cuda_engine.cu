@@ -1665,7 +1665,9 @@ void CudaEngineT<Impl>::compute_io(int64_t N, int64_t Ne, int64_t S, uintptr_t p
   // TM_GX_DEFER (#746; 0 off): a synchronised call reads the fixed-point flags (#766) after its own synchronisation
   // instead of compute's extra one (conv_gx_overflow); a flagged call is computed again as compute would, same bits
   static const bool gx_defer = env_on("TM_GX_DEFER");
-  if (sync && gx_defer) {
+  // The ASE image-cell path consumes only host outputs. Other asynchronous
+  // callers still need the device results, including explicit device graphs.
+  if ((sync || (host_only && image_cells && E.sm100)) && gx_defer) {
     const bool packed = host_only && out_host && E.geometry_error_mapped && static_io &&
                         S == 1 && N > 0 && N <= (E.sm100 ? 1280 : 768) && need_forces && need_virial &&
                         forces >= energy && virial >= energy && out_bytes >= 24 * N + 80 &&
@@ -1715,7 +1717,7 @@ void CudaEngineT<Impl>::compute_io(int64_t N, int64_t Ne, int64_t S, uintptr_t p
         copy_out();
       }
     }
-    finish_io(stream);
+    if (sync) finish_io(stream);
     return;
   }
   compute(N, Ne, S, positions, species, system, sender, receiver, shifts, nl_version, need_forces, need_virial, energy,
@@ -3156,7 +3158,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   if (sio) std::copy(io_now, io_now + 6, io);
   // The final kernels write each result exactly once on an untiled
   // single system. Include the actual mapped addresses in the replay key.
-  if (sio && packed_output && !E.active_tile_rows && !E.lr && !g.internal_shifts &&
+  if (sio && packed_output && !E.active_tile_rows && !E.lr && (!g.internal_shifts || (E.sm100 && E.image_cells)) &&
       E.geometry_error_mapped && !E.gx_plan && same(E.gwarm)) {
     cudaPointerAttributes attr{};
     CK(cudaPointerGetAttributes(&attr, reinterpret_cast<void*>(*packed_output)));

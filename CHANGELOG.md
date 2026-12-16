@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- Add optional SM100 fp32 angular channel packing (`TM_PACK_ANGULAR=1`),
+- Return small SM100 ASE results directly to pinned host slots when CUDA
+  graph replay permits it. Keep device outputs for explicit graph calls (#929).
+
+- Add optional SM100 fp32 and mixed angular channel packing (`TM_PACK_ANGULAR=1`),
   comparisons with Symmetrix-XL and a separate benchmark for approximate
   fp64 exports (#929). Normal fp64 loading is unchanged.
 

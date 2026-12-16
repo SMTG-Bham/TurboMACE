@@ -1305,7 +1305,7 @@ struct CConv : COp {
                      N * (2 * B.l + 1), ZK, C, i});
       }
     }
-    return mx_gemms(E, g, bs.mxboff, bs.mxbs.p);
+    return mx_gemms(E, g, bs.mxboff, bs.mxbs.p, fold && bs.lf.trim40);
   }
   // the forward products, out (C) = sum of P[rows of l] times Qf / G, on k_lin_mx; false: not taken (nothing launched)
   bool mx_basis_fwd(CudaEngineImpl& E, bool fold) {
@@ -1335,7 +1335,7 @@ struct CConv : COp {
                      N * (2 * B.l + 1), C, ZK, i});
       }
     }
-    return mx_gemms(E, g, bs.mxoff, bs.mxs.p);
+    return mx_gemms(E, g, bs.mxoff, bs.mxs.p, fold && bs.lf.trim40);
   }
   // TM_CONV_BASIS=0 turns the path off; TM_CONV_BASIS_MIN (nodes) and TM_CONV_BASIS_ZMAX (present elements) bound
   // where it is used. On an A100 (MACE-MP-0 medium and MACE-MPA-0; Si and BaTiO3, each structure in its own process,

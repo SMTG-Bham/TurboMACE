@@ -136,8 +136,9 @@ medium model on moving structures. See the
 [B200 measurements](bench/baselines/b200-projection-929.md).
 
 For large MP-0 medium systems on B200, try `TM_PACK_ANGULAR=1` before
-loading a CUDA fp32 model. [Angular packing measurements](bench/baselines/b200-packing-929.md)
-include the overhead on small systems.
+loading a CUDA fp32 or mixed model. [Angular packing measurements](bench/baselines/b200-packing-929.md)
+include the overhead on small systems. Eligible B200 ASE calls can return
+energy, forces and stress through pinned host buffers on CUDA graph replay.
 
 For larger B200 calculations, `TM_LIN_TC=3` enables compensated split-fp16
 linear products on eligible fp32 layers above 1,024 atoms. This can change

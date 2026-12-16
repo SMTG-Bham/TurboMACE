@@ -15,7 +15,14 @@ atom within tolerance. The fp64 loader uses the original weights.
 With `TM_PACK_ANGULAR=1`, the eligibility test uses exact zeros after casting
 to float32. Reordering channels can change rounding. A 192-frame B200
 check including strain found a peak force-component difference of
-6.43 × 10⁻⁶ eV/Å from ordinary fp32. Recheck your own export and structures.
+6.43 × 10⁻⁶ eV/Å from ordinary fp32. With the additional sparse contraction,
+a second check against full TurboMACE fp64 measured peak differences of
+7.85 × 10⁻⁶ eV/Å in fp32 and 6.72 × 10⁻⁶ eV/Å in mixed precision.
+
+For mapped ASE outputs on SM100, test changing positions, replacing the
+pinned host buffer, interleaving graph calls and retaining earlier results.
+A geometry failure must still be reported before returning any arrays.
+Recheck your own export and structures.
 The offline benchmark for approximate fp64 projection writes a different
 model and bounds only the local contraction error.
 

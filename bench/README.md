@@ -288,8 +288,15 @@ only on the same node type and build settings; otherwise rerun the base in the s
 
 ### Warm CUDA calls against a matching Symmetrix export
 
+For the SM100 ASE output path, run both Si 64 and Si 512 in all three
+precisions. Check replay after changing pinned buffers with
+`tests/backends/cuda/test_cuda_compute_graph_reuse.py`. Use a separate
+process with `TM_STATIC_IO=0` to exercise the staging fallback.
+
 See the [B200 comparison](baselines/b200-packing-929.md) for the separate
-experimental and XL baselines. Use the same checkpoint, atomic numbers and
+experimental and XL baselines. For MP-0 CUDA fp32 and mixed, compare
+`TM_PACK_ANGULAR=1` with the default in separate model loads. Use the
+same checkpoint, atomic numbers and
 1,024 spline points for each competitor export. Use distinct environments
 for Symmetrix and XL. The default competitor is `experimental` (0.3.1).
 XL uses ASE with fp32 or fp64. `xl` leaves pipeline selection to the calculator,

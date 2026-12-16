@@ -107,7 +107,9 @@ def test_mp0_fp64_unmodified(monkeypatch):
 
 @pytest.mark.cuda
 @requires_cuda
-def test_mp0_packed_projection(monkeypatch):
+@pytest.mark.parametrize("precision", ["fp32", "mixed"])
+@pytest.mark.parametrize("removed", [0, 1, 2, 3])
+def test_mp0_packed_projection(monkeypatch, precision, removed):
     import torch
     from ase.build import bulk
 
@@ -125,12 +127,15 @@ def test_mp0_packed_projection(monkeypatch):
         assert not w[:, 40:].astype(np.float32).any()
     assert zp.pack_angular_channels(packed) is packed
     monkeypatch.delenv("TM_PACK_ANGULAR", raising=False)
-    baseline = load(p, device="cuda", precision="fp32")
+    baseline = load(p, device="cuda", precision=precision)
     atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 8
+    # Exercise every possible remainder of the four-node channel mapping.
+    if removed:
+        del atoms[-removed:]
     atoms.rattle(.04, seed=17)
     ref = baseline.compute(atoms)
     monkeypatch.setenv("TM_PACK_ANGULAR", "1")
-    candidate = load(p, device="cuda", precision="fp32")
+    candidate = load(p, device="cuda", precision=precision)
     assert candidate.program is p
     got = candidate.compute(atoms)
     assert abs(ref["energy"] - got["energy"]) / len(atoms) < 1.e-6

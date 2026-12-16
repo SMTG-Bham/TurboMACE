@@ -13,12 +13,15 @@ The CUDA loader automatically checks eligible fp32 and mixed models for
 There is no magnitude threshold or additional setting. CUDA fp64 and
 the other backends keep all paths.
 
-Set `TM_PACK_ANGULAR=1` before model loading to enable a separate CUDA fp32
-optimisation on SM100. It is off by default. For eligible 128-channel
+Set `TM_PACK_ANGULAR=1` before model loading to enable CUDA angular
+packing on SM100 for fp32 and mixed precision. It is off by default. For eligible 128-channel
 convolution and symmetric contraction chains, up to 40 live angular channels
 are grouped first. The shortened basis products require zero weights in
 columns 40 through 127 (zero-based) in every angular block. Other shapes
-use regular products. This can change reduction order.
+use regular products. The mixed kernel preserves complete 32-channel
+chunks, so it evaluates the first 64 channels in the backward product.
+Eligible symmetric contractions check the angular inputs for zero before
+taking their shorter path. Packing can change reduction order.
 
 | Option | Default | What to set |
 | --- | --- | --- |
@@ -196,7 +199,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_SKIN_HOST=0` | Compute skin-reference determinants and inverses on the GPU. |
 | `TM_SKIN_TABLE=0` | Copy skin-reference arrays separately during CUDA rebuilds. |
 | `TM_SORTED_OFFSETS=0` | Build sorted CUDA graph offsets using atomic counts. |
-| `TM_STATIC_IO=0` | Stage CUDA graph inputs and outputs for compute_torch calls with reusable output buffers. This also disables direct writes to mapped host memory on A100 and B200. For one system, eligible synchronous packed graph replays can return energy, forces and virial this way on A100 through 768 atoms in fp32, mixed and fp64 and on B200 through 1,280 atoms in all three precisions. The host launch checks this setting on every call. The graph must be untiled and free of long-range terms. Asynchronous calls and explicit device destinations keep device outputs. |
+| `TM_STATIC_IO=0` | Stage CUDA graph inputs and outputs for compute_torch calls with reusable output buffers. This also disables direct writes to mapped host memory on A100 and B200. For one system, eligible synchronous packed graph replays can return energy, forces and virial this way on A100 through 768 atoms in fp32, mixed and fp64 and on B200 through 1,280 atoms in all three precisions. The host launch checks this setting on every call. The graph must be untiled and free of long-range terms. On SM100 through 1,280 atoms, an asynchronous ASE image-cell call requesting host-only energy, forces and virial may also write pinned host slots directly. Other asynchronous calls and explicit device destinations keep device outputs. |
 
 </details>
 

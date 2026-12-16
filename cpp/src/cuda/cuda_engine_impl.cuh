@@ -1426,7 +1426,7 @@ struct MxGemm {
 };
 void mx_split_b(CudaEngineImpl& E, const fp* B, int64_t k, int64_t n, uint16_t* w, int64_t hoff, unsigned* amax,
                 int* sh);
-bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh);
+bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh, bool trim40);
 // exact radial MLP (cuda_radial.cu): is op an exact-mode radial; planned and held bytes (see rex_scratch)
 bool radial_exact(const COp& op);
 int64_t rex_need(const CudaEngineImpl& E, int64_t Ne);
@@ -1496,6 +1496,7 @@ struct LinearFoldView {
   std::function<void(CudaEngineImpl&, bool)> div_bwd;
   std::function<bool(CudaEngineImpl&, LinScale&)> div_scale;
 };
+bool linear_trim40(const COp& op);
 bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&, bool)> hook);
 
 }  // namespace TM_NS

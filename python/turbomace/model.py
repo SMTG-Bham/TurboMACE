@@ -526,7 +526,7 @@ class TurboMACE:
             from ._zero_projection import prune_zero_projection
 
             lowered_program = prune_zero_projection(program)
-            if precision == "fp32" and env_is("TM_PACK_ANGULAR", "1") and self._sm100_repeated():
+            if precision in ("fp32", "mixed") and env_is("TM_PACK_ANGULAR", "1") and self._sm100_repeated():
                 from ._zero_projection import pack_angular_channels
 
                 lowered_program = pack_angular_channels(lowered_program)
@@ -2130,7 +2130,10 @@ class TurboMACE:
             try:
                 self.engine.compute_io(N, E, 1, rec["d_pos"], td[1].data_ptr(), td[2].data_ptr(), 0, 0, 0, ver, True,
                                        stress, *rec["outs"], st.cuda_stream, rec["in_ptr"], rec["d_pos"],
-                                       rec["in_bytes"], rec["out_ptr"], rec["d_out"], rec["out_bytes"],
+                                       rec["in_bytes"], rec["out_ptr"],
+                                       0 if (N <= 1280 and stress and rec["outs"][0] == rec["d_out"]
+                                             and getattr(_core, "_packed_host_output", False)) else rec["d_out"],
+                                       rec["out_bytes"],
                                        os.environ.get("TM_STATIC_IO", "").strip() != "0", rec["d_cell"], False)
             except RuntimeError as exc:
                 self._skin_rec = None

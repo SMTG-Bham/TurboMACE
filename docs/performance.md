@@ -120,9 +120,14 @@ Report the model and precision separately, since MPA-0 and fp64 kept the
 full calculation.
 
 For [B200 angular packing](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-packing-929.md),
-alternate `TM_PACK_ANGULAR=1` and the default in separate model loads.
+alternate `TM_PACK_ANGULAR=1` and the default in separate model loads
+for each of fp32 and mixed precision.
 Keep the native and ASE measurements separate. The XL comparison uses
 ASE only and reports the default and staged pipelines independently.
+
+Small B200 ASE calls can also save a device-to-host copy on static replay.
+Include the calculator snapshot and completion wait in the wall time.
+Measure moving coordinates separately from fixed-geometry timing checks.
 
 See the [B200 tensor-core study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-tensor-929.md)
 for results with and without `TM_LIN_TC=3`. Compare both to the same

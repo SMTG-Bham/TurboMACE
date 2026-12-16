@@ -1499,7 +1499,7 @@ __device__ __forceinline__ int mx_shift(float m) {
 // row tiles. Multi advances both the load and compute indices at each
 // term boundary so that each term reads its own weights and scale.
 template <int BN, int SC, int KS = 1, bool Full = false, int K = 0, int N = 0, bool Multi = false,
-          bool WideWarp = false, bool BasisTrim = false, bool Separate = false>
+          bool WideWarp = false, bool BasisTrim = false, bool Separate = false, bool Angular = false>
 __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::Args a) {
   if constexpr (sizeof(fp) == 4) {
     using namespace lsm;
@@ -1527,6 +1527,12 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
     const int tend = S.t0 + S.nt;
     static_assert(!K || (Full && K % MXK == 0 && N % BN == 0));
     int nst = (K / MXK) * (Multi ? S.nt : 1);
+    // The scalar segment keeps its full K. Angular backward needs two K32 chunks
+    // for 40 live channels. Angular forward can skip the second N tile altogether.
+    if constexpr (Angular) {
+      static_assert(K && !Multi && BN == 64 && MXK == 32);
+      if (si != 0) nst = K == 128 ? 2 : (c0 == 0 ? K / MXK : 0);
+    }
     if constexpr (!K)
       for (int ti = S.t0; ti < tend; ++ti) nst += (a.t[ti].K + MXK - 1) / MXK;
     float acc[MT][NT][4];
@@ -2004,7 +2010,7 @@ static auto mx_basis_narrow(bool ampere) {
   return ampere ? k_lin_mx<64, 0, 2, true, K, N, false, true, true> : k_lin_mx<64, 0, 2, true, K, N>;
 }
 
-bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh) {
+bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh, bool trim40) {
   if constexpr (sizeof(fp) != 4) {
     return false;
   } else {
@@ -2032,7 +2038,8 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
                        g.size() == cs.size() && std::all_of(g.begin(), g.end(), [&](const auto& e) {
                          return e.k == k0 && e.n == n0;
                        });
-    const bool wide = E.sm100 && fixed && E.gv.N >= 8192 && n0 == 128 && (k0 == 64 || k0 == 192);
+    const bool angular = trim40 && fixed && E.sm100 && E.mixed && cs.size() == 4;
+    const bool wide = !angular && E.sm100 && fixed && E.gv.N >= 8192 && n0 == 128 && (k0 == 64 || k0 == 192);
     const int width = wide ? 128 : 64;
     lsm::Args a{};
     a.hoff = hoff;
@@ -2052,6 +2059,12 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
       if (fixed && E.g.N <= 768 && n0 == 128 && k0 == 128) kf = mx_basis_narrow<128, 128>(ampere);
       if (fixed && n0 == 64 && k0 == 128) kf = mx_basis_narrow<128, 64>(ampere);
       if (fixed && n0 == 192 && k0 == 128) kf = mx_basis_narrow<128, 192>(ampere);
+      if (angular && a.nseg == 4) {
+        if (k0 == 64 && n0 == 128) kf = k_lin_mx<64, 0, 2, true, 64, 128, false, false, false, false, true>;
+        if (k0 == 192 && n0 == 128) kf = k_lin_mx<64, 0, 2, true, 192, 128, false, false, false, false, true>;
+        if (k0 == 128 && n0 == 64) kf = k_lin_mx<64, 0, 2, true, 128, 64, false, false, false, false, true>;
+        if (k0 == 128 && n0 == 192) kf = k_lin_mx<64, 0, 2, true, 128, 192, false, false, false, false, true>;
+      }
       const int sm = wide ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
       CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
       kf<<<unsigned(ncta), 256, size_t(sm), E.stream>>>(a);
@@ -3956,6 +3969,11 @@ void fuse_node_ops(CudaEngineImpl& E) {
   E.stale_graph();
 }
 
+bool linear_trim40(const COp& op) {
+  const auto* l = dynamic_cast<const CLinear*>(&op);
+  return l && l->trim40;
+}
+
 bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&, bool)> hook) {
   auto* L = dynamic_cast<CLinear*>(&op);
   // (an elem_linear when the conv basis can take its per-element weights, TM_CONV_BASIS_ELEM, #746; 0 off)
@@ -4505,7 +4523,7 @@ void compose_linears(CudaEngineImpl& E) {
     if (auto* L = dynamic_cast<CLinear*>(op.get())) {
       if constexpr (sizeof(fp) == 4) {
         // Graph-only calls can repeat this pass after releasing the host weights.
-        if (!L->W_h.empty()) L->trim40 = E.sm100 && !E.mixed && env_flag("TM_PACK_ANGULAR") && L->zero_tail();
+        if (!L->W_h.empty()) L->trim40 = E.sm100 && env_flag("TM_PACK_ANGULAR") && L->zero_tail();
       }
       std::vector<std::vector<double>>().swap(L->W_h);
       std::vector<double>().swap(L->ebias_h);

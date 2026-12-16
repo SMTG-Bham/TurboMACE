@@ -45,6 +45,40 @@ SrTiO₃ 8640. Job 1016558 checked 192 perturbed and strained frames over
 three models. Maximum differences from full TurboMACE fp64 were
 1.58e-7 eV/atom, 7.77e-6 eV/Å and 5.80e-8 eV/Å³.
 
+## Mixed precision and sparse symmetric contraction
+
+Jobs 1016639 and 1016640 compared the extended implementation with the
+previous build using the same packing switch. The old switch applied
+only to fp32. The new version extends packing to mixed precision and
+skips products with zero angular factors in eligible contracting layers.
+Backward still evaluates terms with exactly one angular factor.
+
+Seven alternating rounds used 30 warm-ups and 64 timed frames through
+4,096 atoms or 32 frames on the two larger systems. The table shows
+paired median ASE call times in µs on shared B200 nodes.
+
+| Case | Previous fp32 | Updated fp32 | Previous mixed | Updated mixed |
+| --- | ---: | ---: | ---: | ---: |
+| Si 512 | 206.47 | 207.16 | 219.12 | 219.58 |
+| Si 4096 | 676.76 | 669.47 | 621.01 | 606.27 |
+| Si 32768 | 3763.88 | 3713.16 | 3545.02 | 3417.58 |
+| BaTiO₃ 20480 | 3548.14 | 3504.66 | 3387.01 | 3243.25 |
+
+On Si 32768, symmetric contraction time went from 295 to 229 µs in
+fp32 and 297 to 231 µs in mixed precision. Throughput rose from 8.69
+to 8.81 and 9.23 to 9.58 million atom-steps/s. Across the four cases,
+peak host RSS went from 1.406 to 1.413 GB in fp32 and 1.490 to 1.414 GB
+in mixed. The peak allocation tracked by Torch was 112.21 MB in all four
+arms and excludes native allocations.
+
+Jobs 1016659 and 1016660 tested 192 moving and strained frames per
+precision across MP-0, MPA-0 and OMAT-0. Peak differences from TurboMACE
+fp64 were 1.59e-7 eV/atom, 7.85e-6 eV/Å and 5.83e-8 eV/Å³ for fp32 and
+5.66e-7 eV/atom, 6.72e-6 eV/Å and 1.95e-7 eV/Å³ for mixed precision.
+Job 1016655 passed three fp32 bench.suite comparisons. Wall times fell
+0.40% on Si 512, 0.47% on Si 4096 and 4.20% on SrTiO₃ 8640.
+These timings require confirmation on an otherwise idle B200.
+
 ## Separate fp64 research export
 
 `python -m bench.approximate_angular_projection original.tmace research.tmace`
@@ -89,3 +123,51 @@ For SrTiO₃ 40000 the GPU reference exceeded memory, so jobs 1016576
 and 1016577 used one CPU reference frame for all modes. All pairs and
 both engines passed the screening limits of 5e-5, 1e-3 and 1e-4 in
 those units. These limits do not replace the engine qualification tests.
+
+## Combined B200 validation, 16 December 2026
+
+[All 60 moving-structure comparisons](b200-joint-929.csv) are from
+Baskerville job array 1016680. Each comparison timed the same build with
+angular packing disabled and enabled against experimental Symmetrix 0.3.1
+(`MACEFoundation`). Only MP-0 medium fp32 and mixed qualified for packing.
+MPA-0 and fp64 ran the fallback. The approximate exporter was unused.
+
+Native calls use the TurboMACE resident graph and the Symmetrix evaluator.
+ASE calls request energy, forces and stress from each calculator. We
+perturbed every coordinate by up to 0.003 Å with seed zero. These are
+warm single calls with changing coordinates, excluding initialisation and
+MD integration. Each of six execution orders used 30 warm-ups followed by
+96 calls through 4096 atoms or 32 calls above that size. The CSV gives
+the median of round medians in µs and savings as 100 × (1 − TM / reference).
+The incremental column uses the unpacked TurboMACE time as reference.
+
+| Scope | Cases | Median savings, default | Median savings, packing enabled | Cases saving ≥50% in either run |
+| --- | ---: | ---: | ---: | ---: |
+| Native | 30 | 16.26% | 16.48% | 6 |
+| ASE | 30 | 15.87% | 16.05% | 6 |
+
+TurboMACE was faster on all 60 comparisons in both runs. Only MP-0 medium
+fp32 and mixed on Si 4096, Si 32768 and BaTiO₃ 20480 reached 50%.
+Across nine frames per case, maximum differences with packing enabled
+relative to full TurboMACE fp64 were 1.97e-7 eV/atom, 7.06e-6 eV/Å and
+4.13e-8 eV/Å³. The maximum force-component difference relative to packing
+disabled at matching precision was 4.30e-6 eV/Å. The CSV uses these units
+for E, F and S respectively. This screening used TurboMACE as the reference.
+
+Job 1016678 compared the preceding build (c49f3930) and the combined
+build with packing enabled on both, using MP-0 medium and `bench.suite compare`.
+
+| Scope | System | Precision | Previous µs | Combined µs |
+| --- | --- | --- | ---: | ---: |
+| ASE | Si 64 | fp32 | 165.22 | 157.45 |
+| ASE | Si 512 | fp32 | 236.78 | 234.03 |
+| ASE | Si 64 | fp64 | 206.13 | 202.11 |
+| ASE | Si 512 | fp64 | 475.50 | 465.20 |
+| End to end | Si 4096 | fp32 | 1484.54 | 1467.68 |
+| End to end | SrTiO₃ 8640 | fp32 | 4307.56 | 4312.35 |
+
+Si 64 fp32 improved from 387,363 to 406,466 atom-steps/s. Peak worker RSS
+for that case went from 1139.31 to 1025.83 MB. Across cases including
+validation, peak process RSS went from 3.363 to 3.373 GB. Peak Torch-tracked
+GPU allocation stayed at 14.24 MB and excludes native allocations. All six
+comparisons passed the 3% gate. These shared-node measurements are indicative.
