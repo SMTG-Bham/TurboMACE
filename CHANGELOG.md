@@ -100,6 +100,11 @@
   (`contraction="projected"`, the default; `"reference"` keeps the old order). Peak training-step memory falls by
   43–44% for small molecules and by 12% for 135-atom SrTiO₃ on a B200. CPU steps are 11–32% faster, with the same
   function to rounding (#799).
+- `turbomace.training_graph.GraphedStep` records a whole force-training step (energies, forces, loss, backward,
+  capturable optimiser) as a CUDA graph and replays it per batch. On a B200, MACE-OMAT-0 steps on ethanol batches
+  run 2.3–4.9× faster than eager. `pad_edges` gives batches one edge count. `TrainableProgram.prepare_inputs` and
+  `forward(..., inputs=)` skip the per-step host copies. The reference executor keeps its radial, transform and ZBL
+  constants on the device rather than copying them each call (#802).
 
 - Recreate the five A100 benchmark structures with `bench.compare_native --case`
   and control the warm-up duration and first engine with `--burn` and `--first` (#807).

@@ -79,6 +79,17 @@ class ReferenceExecutor:
     def t(self, name):
         return self.Tf[name]
 
+    def _attr(self, values, dtype):
+        """An op attribute (a list of numbers) as a device tensor, made once and kept with the executor's constants:
+        no host-to-device copy per call (CUDA graph capture of a training step allows none, #802)."""
+        key = f"__attr/{np.asarray(values).tolist()!r}/{dtype}"  # exact: Python floats repr round-trip
+        t = self.T.get(key)
+        if t is None:
+            with torch.inference_mode(False):
+                t = torch.tensor(values, dtype=dtype, device=self.dev)
+            self.T[key] = t
+        return t
+
     # ------------------------------------------------------------------
     def energy(self, positions, species, edge_index, shifts, batch, n_systems):
         """Per-system energies. ``edge_index[0]`` = sender, ``[1]`` = receiver."""
@@ -113,7 +124,7 @@ class ReferenceExecutor:
         x = rr
         tr = a["transform"]
         if tr["type"] != "none":
-            radii = torch.tensor(tr["radii"], dtype=r.dtype, device=self.dev)
+            radii = self._attr(tr["radii"], r.dtype)
         if tr["type"] == "agnesi":
             r0 = 0.5 * (radii[species[snd]] + radii[species[rcv]]).unsqueeze(-1)
             u = rr / r0
@@ -126,10 +137,10 @@ class ReferenceExecutor:
             x = p0 + (rr - p0) * 0.5 * (1.0 + torch.tanh(al * (rr - m)))
         b = a["basis"]
         if b["type"] == "bessel":
-            w = torch.tensor(b["w"], dtype=r.dtype, device=self.dev)
+            w = self._attr(b["w"], r.dtype)
             basis = b["prefactor"] * torch.sin(w * x) / x
         elif b["type"] == "gaussian":
-            mu = torch.tensor(b["w"], dtype=r.dtype, device=self.dev)
+            mu = self._attr(b["w"], r.dtype)
             basis = torch.exp(b["coeff"] * (x - mu) ** 2)
         else:  # chebyshev T_n(x), n = 1..N
             Ts = [torch.ones_like(x), x]
@@ -170,8 +181,8 @@ class ReferenceExecutor:
     def op_zbl(self, op, V, species, snd, rcv, N, edge_weights=None, **kw):
         a = op.attrs
         r = V["r"]
-        Zt = torch.tensor(a["Z"], dtype=r.dtype, device=self.dev)
-        radii = torch.tensor(a["radii"], dtype=r.dtype, device=self.dev)
+        Zt = self._attr(a["Z"], r.dtype)
+        radii = self._attr(a["radii"], r.dtype)
         Zu, Zv = Zt[species[snd]], Zt[species[rcv]]
         aa = a["a_prefactor"] * 0.529 / (Zu ** a["a_exp"] + Zv ** a["a_exp"])
         ra = r / aa

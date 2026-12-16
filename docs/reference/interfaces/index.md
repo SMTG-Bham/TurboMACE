@@ -7,5 +7,6 @@ Connect a model to an ASE, PyTorch, torch-sim or i-PI workflow.
 - [PyTorch autograd](../modules/torch_op.rst)
 - [Training](../modules/training.rst)
 - [Readout fits](../modules/readout_fit.rst)
+- [Training steps as CUDA graphs](../modules/training_graph.rst)
 - [i-PI](../modules/ipi.rst)
 - [Torch reference executor](../modules/reference.rst)

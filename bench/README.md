@@ -40,7 +40,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-sweeps`, `training-symcon`, `training-capacity`, `centred-energy` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-sweeps`, `training-symcon`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -751,4 +751,11 @@ contraction.
 `turbomace bench centred-energy MODEL.tmace DATA_DIR` fine-tunes MACE-OMAT-0 on rMD17 molecules with four energy
 terms (total, centred, per-atom, none) plus the force MSE, using #805's second-subset protocol. It reports the
 median test MAE per objective. See the [16 December baseline](baselines/centred-energy-2026-12-16.md).
+
+## Training steps replayed as CUDA graphs
+
+`turbomace bench training-graph MODEL.tmace DATA_DIR` times #802's ethanol force-training step three ways: eager,
+eager with prepared inputs, and replayed with `GraphedStep`. It also reports the recording time and the weight
+difference after the same steps. `turbomace bench training-graph-curve` runs both for 2,000 updates and compares the
+loss curves, the weights and the test errors. See the [16 December baseline](baselines/training-graph-2026-12-16.md).
 
