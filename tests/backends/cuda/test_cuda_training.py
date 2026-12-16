@@ -113,3 +113,17 @@ def test_cuda_compact_element_rows_match_the_dense_module(dtype):
     for tensor, value in out["compact"][2].tensors.items():
         ref = out["dense"][2].tensors[tensor]
         assert np.abs(value - ref).max() <= tol * max(1.0, np.abs(ref).max()), tensor
+
+
+def test_cuda_readout_features_match_the_cpu():
+    """turbomace.readout_fit's energies, forces and their readout derivatives on CUDA equal the CPU's (fp64)."""
+    from support.model_cases import variant_export
+    from turbomace.readout_fit import readout_features
+
+    program = variant_export("nonlinear_mixed")
+    structures = sample_structures()
+    cpu = readout_features(program, structures, batch_size=2)
+    gpu = readout_features(program, structures, batch_size=2, device="cuda")
+    for name in ("energy", "forces", "phi", "jac"):
+        a, b = getattr(cpu, name), getattr(gpu, name)
+        np.testing.assert_allclose(b, a, rtol=0, atol=1e-11 * max(1.0, np.abs(a).max()), err_msg=name)

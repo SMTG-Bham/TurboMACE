@@ -1,0 +1,394 @@
+"""Fit a program's final linear readouts to energies and forces with one regularised linear solve (#803).
+
+With every other weight fixed, a model's energy is affine in the weights of a linear map whose output only enters the
+energy sum (the readouts: for MACE the first layer's scalar readout and the last linear map of the non-linear one).
+For a weight change ``d`` and per-element energy offsets ``c``, exactly,
+
+``E = E_base + phi d + n c`` and ``F = F_base + J d``,
+
+with ``phi = dE/dw`` and ``J = dF/dw`` evaluated once at the original weights, and ``n`` the composition. So the
+best ``d`` for energies and forces under a ridge penalty is a linear least-squares problem, and one singular value
+decomposition gives it for every penalty. The fitted weights are written back into a copy of the program (offsets
+into ``e0``), which every backend then evaluates as an ordinary model.
+
+The features come from :class:`turbomace.training.TrainableProgram` (the reference executor, exact radial MLP): a
+backward pass per structure for ``phi`` and a double-backward pass per readout weight for ``J``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Optional, Sequence
+
+import numpy as np
+import torch
+
+from .program import Program
+
+__all__ = ["readout_weights", "ReadoutFeatures", "readout_features", "RidgeFit", "ridge_path", "apply_fit"]
+
+_LINEAR = {"linear", "elem_linear"}
+
+
+def readout_weights(program: Program) -> list:
+    """Names of the program tensors in which the energy is affine: the weights of each ``linear`` or
+    ``elem_linear`` op whose output is read by the ``energy`` op alone, and which no other op reads.
+
+    The check is on the data flow: a map whose output feeds an activation, a product, another layer or a second
+    op (a shared path) is not a readout, and neither is a tensor that another op also reads.
+    """
+    if not isinstance(program, Program):
+        program = program.program
+    readers: dict = {}
+    for k, op in enumerate(program.ops):
+        for name in op.inputs:
+            readers.setdefault(name, []).append(op.op)
+    uses: dict = {}
+    for op in program.ops:
+        for t in set(op.params.values()):
+            uses[t] = uses.get(t, 0) + 1
+    names = []
+    for op in program.ops:
+        if op.op in _LINEAR and readers.get(op.output) == ["energy"]:
+            names += [t for t in op.params.values() if uses[t] == 1]
+    return names
+
+
+@dataclass
+class ReadoutFeatures:
+    """Base predictions and their exact derivatives with respect to the readout weights.
+
+    Attributes
+    ----------
+    names : list of str
+        The readout tensors, in the column order of ``phi`` and ``jac`` (each tensor flattened in C order).
+    shapes : list of tuple
+        Their program shapes.
+    energy : numpy.ndarray
+        ``(S,)`` energies of the original program (eV).
+    forces : numpy.ndarray
+        ``(M, 3)`` forces of the original program, all structures' atoms concatenated (eV/Angstrom).
+    phi : numpy.ndarray
+        ``(S, P)`` energy derivatives ``dE/dw``.
+    jac : numpy.ndarray
+        ``(3M, P)`` force derivatives ``dF/dw`` (rows atom-major, ``3 a + i``), or ``None`` without forces.
+    numbers : list of numpy.ndarray
+        Atomic numbers of each structure.
+    stress : numpy.ndarray or None
+        ``(S, 6)`` stresses of the original program (Voigt order xx, yy, zz, yz, xz, xy; eV/Angstrom^3, ASE's
+        sign), with ``stress=True``.
+    sjac : numpy.ndarray or None
+        ``(6 S, P)`` stress derivatives ``d sigma / dw`` (rows structure-major), with ``stress=True``.
+    """
+
+    names: list
+    shapes: list
+    energy: np.ndarray
+    forces: Optional[np.ndarray]
+    phi: np.ndarray
+    jac: Optional[np.ndarray]
+    numbers: list
+    seconds: float = 0.0
+    stress: Optional[np.ndarray] = None
+    sjac: Optional[np.ndarray] = None
+
+    def composition(self, elements: Sequence[int]) -> np.ndarray:
+        """``(S, len(elements))`` atom counts of each structure."""
+        return np.array([[int(np.sum(z == e)) for e in elements] for z in self.numbers], dtype=np.float64)
+
+
+def readout_features(program, structures, *, forces: bool = True, stress: bool = False,
+                     names: Optional[Sequence[str]] = None, batch_size: int = 32, dtype=torch.float64, device=None,
+                     head: Optional[str] = None) -> ReadoutFeatures:
+    """Evaluate ``E_base``, ``F_base``, ``phi = dE/dw`` and ``J = dF/dw`` for the readout weights.
+
+    Parameters
+    ----------
+    program : Program or TurboMACE
+        The model (a model with a dispersion correction is refused: the correction is not part of the program).
+    structures : sequence of ase.Atoms
+        The structures (periodic or not).
+    forces : bool, optional
+        Whether to compute ``F_base`` and ``J`` (default ``True``; ``J`` costs a double-backward pass per weight).
+    stress : bool, optional
+        Whether to compute the stresses and their derivatives too (needs ``forces`` and fully periodic structures;
+        no extra passes). Default ``False``.
+    names : sequence of str, optional
+        The readout tensors (default :func:`readout_weights`); each must be one of them.
+    batch_size : int, optional
+        Structures per evaluation (default 32).
+    dtype, device : optional
+        Precision and device of the evaluation (default float64 on the CPU).
+    head : str, optional
+        The head of a multi-head program.
+    """
+    import time
+
+    from .neighbors import build_graph
+    from .training import TrainableProgram
+
+    if not isinstance(program, Program):
+        if getattr(program, "dispersion", None) is not None:
+            raise ValueError("the fit covers the program only, not the model's dispersion correction")
+        program = program.program
+    eligible = readout_weights(program)
+    names = list(eligible if names is None else names)
+    if not names:
+        raise ValueError("the program has no readout in which the energy is affine")
+    bad = [n for n in names if n not in eligible]
+    if bad:
+        raise ValueError(f"{bad} are not readout weights of this program (the energy is not affine in them)")
+    structures = list(structures)
+    if not structures:
+        raise ValueError("no structures")
+    if stress and not forces:
+        raise ValueError("stress=True needs forces=True")
+    if stress and not all(np.all(a.pbc) for a in structures):
+        raise ValueError("stress=True needs fully periodic structures")
+    t0 = time.perf_counter()
+    device = torch.device(device) if device is not None else torch.device("cpu")
+    net = TrainableProgram(program).to(device=device, dtype=dtype)
+    key_of = {v: k for k, v in net.tensor_names.items()}
+    for p in net.parameters():
+        p.requires_grad_(False)
+    params = [net.weights[key_of[n]] for n in names]
+    for p in params:
+        p.requires_grad_(True)
+    shapes = [tuple(np.asarray(program.tensors[n]).shape) for n in names]
+    numbers = [np.asarray(a.numbers) for a in structures]
+    feats = {"head": head} if head is not None else None
+    E, F, PHI, JAC, SIG, SJAC = [], [], [], [], [], []
+    for start in range(0, len(structures), batch_size):
+        chunk = structures[start:start + batch_size]
+        g, _, _ = build_graph(chunk, float(program.meta["r_max"]), _species_of(program))
+        t = lambda a, dt=dtype: torch.as_tensor(np.asarray(a), dtype=dt, device=device)  # noqa: E731
+        pos = t(g.positions).requires_grad_(forces)
+        system, sender = t(g.system, torch.long), t(g.sender, torch.long)
+        shifts = t(g.shifts)
+        x = pos
+        if stress:  # a homogeneous strain per system, at zero: dE/d(strain) is the virial
+            strain = torch.zeros(len(chunk), 3, 3, dtype=dtype, device=device, requires_grad=True)
+            x = pos + torch.einsum("ni,nij->nj", pos, strain[system])
+            shifts = shifts + torch.einsum("ei,eij->ej", shifts, strain[system[sender]])
+            volume = t([abs(np.linalg.det(a.cell.array)) for a in chunk])
+        args = (t(g.species, torch.long), system, sender, t(g.receiver, torch.long), shifts, len(chunk))
+        energy = net(x, *args, features=feats)
+        rows = []
+        for s in range(len(chunk)):
+            grads = torch.autograd.grad(energy[s], params, retain_graph=True, allow_unused=True)
+            rows.append(torch.cat([_flat(gr, p) for gr, p in zip(grads, params)]))
+        PHI.append(torch.stack(rows).double().cpu().numpy())
+        E.append(energy.detach().double().cpu().numpy())
+        if forces:
+            dpos, = torch.autograd.grad(energy.sum(), pos, create_graph=True)
+            F.append(-dpos.detach().double().cpu().numpy())
+            if stress:
+                dstrain, = torch.autograd.grad(energy.sum(), strain, retain_graph=True)
+                SIG.append(_voigt(dstrain / volume[:, None, None]).double().cpu().numpy())
+            gw = torch.autograd.grad(energy.sum(), params, create_graph=True)
+            flat = torch.cat([g_.reshape(-1) for g_ in gw])
+            cols, scols = [], []
+            wrt = [pos, strain] if stress else [pos]
+            for k in range(flat.numel()):
+                got = torch.autograd.grad(flat[k], wrt, retain_graph=True, allow_unused=True)
+                col = got[0]
+                cols.append(torch.zeros_like(pos) if col is None else -col)  # dF/dw_k = -d/dx dE/dw_k
+                if stress:
+                    sc = torch.zeros_like(strain) if got[1] is None else got[1]
+                    scols.append(_voigt(sc / volume[:, None, None]).reshape(-1))
+            if stress:
+                SJAC.append(torch.stack(scols, -1).double().cpu().numpy())
+            JAC.append(torch.stack(cols, -1).reshape(-1, flat.numel()).double().cpu().numpy())
+    return ReadoutFeatures(names, shapes, np.concatenate(E), np.concatenate(F) if forces else None,
+                           np.concatenate(PHI), np.concatenate(JAC) if forces else None, numbers,
+                           time.perf_counter() - t0, np.concatenate(SIG) if stress else None,
+                           np.concatenate(SJAC) if stress else None)
+
+
+def _voigt(m):
+    """``(..., 3, 3)`` -> ``(..., 6)``, symmetrised (xx, yy, zz, yz, xz, xy)."""
+    s = 0.5 * (m + m.transpose(-1, -2))
+    return torch.stack([s[..., 0, 0], s[..., 1, 1], s[..., 2, 2], s[..., 1, 2], s[..., 0, 2], s[..., 0, 1]], -1)
+
+
+def _flat(grad, param):
+    return torch.zeros(param.numel(), dtype=param.dtype, device=param.device) if grad is None else grad.reshape(-1)
+
+
+def _species_of(program):
+    index = {int(z): i for i, z in enumerate(program.meta["atomic_numbers"])}
+
+    def species_of(zs):
+        missing = sorted({int(z) for z in zs} - set(index))
+        if missing:
+            raise ValueError(f"the structures have elements {missing} the model lacks")
+        return np.array([index[int(z)] for z in zs], dtype=np.int32)
+    return species_of
+
+
+@dataclass
+class RidgeFit:
+    """One solution of the ridge path.
+
+    Attributes
+    ----------
+    lam : float
+        The penalty ``lambda`` on ``|d|^2``.
+    d : numpy.ndarray
+        ``(P,)`` change of the readout weights (columns of :class:`ReadoutFeatures`).
+    elements : list of int
+        Atomic numbers the offsets refer to.
+    offsets : numpy.ndarray
+        Energy offset of each element (eV), the minimum-norm solution: only their combinations along the data's
+        compositions are determined.
+    null_directions : numpy.ndarray
+        ``(k, len(elements))`` offset directions the data do not determine (``k = 0`` when the compositions span
+        every element); adding any multiple changes no prediction on the data.
+    condition : float
+        Ratio of the design's largest to smallest nonzero singular value.
+    """
+
+    lam: float
+    d: np.ndarray
+    elements: list
+    offsets: np.ndarray
+    null_directions: np.ndarray
+    condition: float
+    info: dict = field(default_factory=dict)
+
+    @property
+    def norm(self) -> float:
+        return float(np.linalg.norm(self.d))
+
+    def predict(self, features: ReadoutFeatures):
+        """Energies ``(S,)`` and forces ``(M, 3)`` of the fitted model on structures whose features are given."""
+        comp = features.composition(self.elements)
+        energy = features.energy + features.phi @ self.d + comp @ self.offsets
+        forces = None if features.jac is None else features.forces + (features.jac @ self.d).reshape(-1, 3)
+        return energy, forces
+
+    def predict_stress(self, features: ReadoutFeatures) -> np.ndarray:
+        """Stresses ``(S, 6)`` (Voigt, eV/Angstrom^3) of the fitted model, from features with ``stress=True``."""
+        if features.sjac is None:
+            raise ValueError("the features were computed without stress=True")
+        return features.stress + (features.sjac @ self.d).reshape(-1, 6)
+
+
+def ridge_path(features: ReadoutFeatures, energies, forces=None, lambdas=(1e-8, 1e-6, 1e-4, 1e-2, 1.0), *,
+               stresses=None, energy_weight: float = 1.0, force_weight: float = 1.0, stress_weight: float = 1.0,
+               rcond: float = 1e-10) -> list:
+    """Fit the readout change ``d`` and element offsets ``c`` for each penalty, from one SVD.
+
+    Minimises ``w_E^2 |E_base + phi d + n c - E|^2 / S + w_F^2 |F_base + J d - F|^2 / (3M)
+    + w_S^2 |sigma_base + J_sigma d - sigma|^2 / (6S) + lambda |d|^2`` (the stress term with ``stresses``). The
+    offsets are not penalised: they are eliminated by projecting the energy rows off the span of the compositions
+    ``n`` (``S x elements``, rank-revealing), then recovered as the minimum-norm least-squares solution.
+
+    Parameters
+    ----------
+    features : ReadoutFeatures
+        From :func:`readout_features` on the training structures.
+    energies : array_like
+        ``(S,)`` reference energies (eV).
+    forces : array_like, optional
+        ``(M, 3)`` reference forces (eV/Angstrom), all atoms concatenated; needs features with forces.
+    lambdas : sequence of float
+        Penalties.
+    stresses : array_like, optional
+        ``(S, 6)`` Voigt or ``(S, 3, 3)`` reference stresses (eV/Angstrom^3, ASE's sign); needs features with
+        ``stress=True``.
+    energy_weight, force_weight, stress_weight : float
+        ``w_E``, ``w_F`` and ``w_S``.
+    rcond : float
+        Relative cut-off for the compositions' rank.
+
+    Returns
+    -------
+    list of RidgeFit
+        One per penalty, in order.
+    """
+    e = np.asarray(energies, dtype=np.float64).reshape(-1)
+    S = len(e)
+    if S != len(features.energy):
+        raise ValueError(f"{S} energies for {len(features.energy)} structures")
+    elements = sorted({int(z) for zs in features.numbers for z in zs})
+    comp = features.composition(elements)
+    u, sv, vt = np.linalg.svd(comp)  # full: vt's last rows span the compositions' null space
+    rank = int(np.sum(sv > rcond * sv[0]))
+    q = u[:, :rank]
+    null = vt[rank:]
+    project = lambda x: x - q @ (q.T @ x)  # noqa: E731
+    blocks = [energy_weight * project(features.phi) / np.sqrt(S)]
+    targets = [energy_weight * project(e - features.energy) / np.sqrt(S)]
+    if forces is not None:
+        if features.jac is None:
+            raise ValueError("force targets need features computed with forces=True")
+        f = np.asarray(forces, dtype=np.float64).reshape(-1)
+        if f.shape != (features.jac.shape[0],):
+            raise ValueError(f"forces must have {features.jac.shape[0] // 3} rows of 3")
+        blocks.append(force_weight * features.jac / np.sqrt(len(f)))
+        targets.append(force_weight * (f - features.forces.reshape(-1)) / np.sqrt(len(f)))
+    if stresses is not None:
+        if features.sjac is None:
+            raise ValueError("stress targets need features computed with stress=True")
+        sig = np.asarray(stresses, dtype=np.float64)
+        if sig.shape == (S, 3, 3):
+            sig = np.stack([sig[:, 0, 0], sig[:, 1, 1], sig[:, 2, 2], sig[:, 1, 2], sig[:, 0, 2], sig[:, 0, 1]], 1)
+        if sig.shape != (S, 6):
+            raise ValueError(f"stresses must be ({S}, 6) or ({S}, 3, 3)")
+        blocks.append(stress_weight * features.sjac / np.sqrt(6 * S))
+        targets.append(stress_weight * (sig - features.stress).reshape(-1) / np.sqrt(6 * S))
+    A, b = np.vstack(blocks), np.concatenate(targets)
+    unseen = ~np.any(A != 0, axis=0)  # weights the data do not reach (another head's): left exactly unchanged
+    U, sig, Vt = np.linalg.svd(A, full_matrices=False)
+    ub = U.T @ b
+    keep = sig > sig[0] * 1e-15
+    condition = float(sig[0] / sig[keep][-1])
+    fits = []
+    for lam in lambdas:
+        if lam < 0:
+            raise ValueError("penalties must be nonnegative")
+        with np.errstate(divide="ignore", invalid="ignore"):
+            scale = np.where(keep, sig / (sig ** 2 + lam), 0.0)
+        d = Vt.T @ (scale * ub)
+        d[unseen] = 0.0
+        resid = e - features.energy - features.phi @ d
+        offsets = np.linalg.lstsq(comp, resid, rcond=rcond)[0]
+        fit = RidgeFit(float(lam), d, elements, offsets, null, condition,
+                       dict(rank=rank, singular_values=sig))
+        fits.append(fit)
+    return fits
+
+
+def apply_fit(program, fit: RidgeFit, features: ReadoutFeatures, *, head: Optional[str] = None) -> Program:
+    """A copy of the program with the fitted readout weights and the offsets added to ``e0`` (the per-element
+    reference energies; for a multi-head program, ``head``'s row). Every backend evaluates it as a model."""
+    from copy import deepcopy
+
+    from .embedding import program_heads
+
+    if not isinstance(program, Program):
+        program = program.program
+    if fit.d.shape != (sum(int(np.prod(s)) for s in features.shapes),):
+        raise ValueError("the fit was made on other features")
+    out = Program(deepcopy(program.meta), deepcopy(program.ops), dict(program.tensors))
+    out._counter = program._counter
+    start = 0
+    for name, shape in zip(features.names, features.shapes):
+        size = int(np.prod(shape))
+        base = np.asarray(program.tensors[name])
+        out.tensors[name] = (base.astype(np.float64) + fit.d[start:start + size].reshape(shape)).astype(base.dtype)
+        start += size
+    energy = next(op for op in program.ops if op.op == "energy")
+    key = energy.params["e0"]
+    e0 = np.array(program.tensors[key], dtype=np.float64)
+    numbers = [int(z) for z in program.meta["atomic_numbers"]]
+    heads = program_heads(program)
+    rows = e0.reshape(len(heads) if heads else 1, len(numbers))
+    h = heads.index(head) if heads and head is not None else 0
+    if heads and head is None and len(heads) > 1:
+        raise ValueError("pass the head the fit was made for")
+    for z, c in zip(fit.elements, fit.offsets):
+        rows[h, numbers.index(z)] += c
+    out.tensors[key] = rows.reshape(e0.shape).astype(np.asarray(program.tensors[key]).dtype)
+    return out

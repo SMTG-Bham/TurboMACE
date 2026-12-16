@@ -40,7 +40,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -719,3 +719,11 @@ cache) and a marginal cost per attempt, and checks that every decision matches t
 local swap MC on disordered CuNi. It reports the integrated autocorrelation times of the energy and of the
 first-shell unlike-pair count over independent chains, with their errors, and effective samples per second. See the
 [15 December baseline](baselines/surrogate-swap-2026-12-15.md).
+
+## Readout ridge fits
+
+`turbomace bench readout-ridge MODEL.tmace DATA_DIR` reruns the held-out experiment of #803 on rMD17 molecules. It
+uses split 01 NPZ files from https://github.com/andersx/rmd17-npz: train frames [0, 64) to fit, [64, 96) to
+validate, and test frames [0, 96). It compares an offset alone, full-batch Adam on the readout weights and the
+ridge path of `turbomace.readout_fit`, and checks the exported program on the engine. See the
+[15 December baseline](baselines/readout-ridge-2026-12-15.md).
