@@ -14,13 +14,17 @@ accepted step.
 - **Logs and results.** The log's ``energy`` column is the potential without the bias, its ``bias`` column the bias
   energy, and ``conserved`` includes both. ``result.energy``, its forces and stress are those of the biased run
   (what moved the atoms); ``result.bias`` is the bias's part of ``result.energy``.
-- **Scope.** Independent structures on one device (NVE, a thermostat, a continuous barostat, which reads the bias's
-  virial and moves PLUMED's box, or ``MonteCarloBarostat``, whose trial volumes include the bias), with constant
-  target temperatures. Other Monte Carlo moves, replica exchange, ``domains=``, ``MultiGPU``, HMA and ramps are refused before any PLUMED file is opened.
+- **Scope.** Independent structures on one device under NVE, a thermostat, a continuous barostat (which reads the
+  bias's virial and moves PLUMED's box) or ``MonteCarloBarostat`` (whose trial volumes include the bias), at constant
+  target temperatures. Each structure keeps its own context across batches, so the run may split into batches
+  (device memory, ``max_atoms``, ``max_systems``) and structures may finish as failed.
+- **Replica exchange** swaps temperatures between structures that keep their own bias, so the acceptance reads each
+  structure's biased energy: exact for managed inputs without METAD (static biases such as RESTRAINT). METAD and
+  passthrough inputs are refused with exchange.
 - **Continuation.** ``first_step`` needs ``PlumedBias(..., policy="passthrough", continuation=True)``: PLUMED restarts
   from its own files (``setRestart``, its RESTART behaviour), which must match step ``first_step``, and is evaluated
-  there without a second update, so no PRINT row or hill is repeated. Each structure keeps its own context across batches, so the run may split into batches (device
-  memory, ``max_atoms``, ``max_systems``) and structures may finish as failed.
+  there without a second update, so no PRINT row or hill is repeated.
+- **Refused** before any PLUMED file is opened: other Monte Carlo moves, ``domains=``, ``MultiGPU``, HMA and ramps.
 """
 
 import numpy as np
@@ -37,7 +41,18 @@ def check_run(md, bias, first_step, exchange):
         raise ValueError("first_step with a PLUMED bias needs PlumedBias(..., policy='passthrough', continuation=True): "
                          "PLUMED then restarts from its own files (RESTART), which must match step first_step")
     if exchange is not None:
-        raise NotImplementedError("replica exchange with a PLUMED bias is not implemented")
+        # Temperature swaps keep each structure's own bias, so the acceptance (Sugita and Okamoto) reads each
+        # structure's biased energy, which is exact for a bias that depends on the positions only. METAD (its
+        # history and its well-tempering kBT) and untested passthrough inputs would follow the structure to a new
+        # temperature, which is not the standard parallel-tempering metadynamics: refused.
+        if bias.policy != "managed":
+            raise NotImplementedError("replica exchange with a passthrough PLUMED input is not implemented (only "
+                                      "managed inputs without METAD)")
+        _, info = bias._validate()
+        if any(d["metad"] for d in info):
+            raise NotImplementedError("replica exchange with a METAD bias is not implemented: the history and its "
+                                      "temperature would move with the structure (only static biases, such as "
+                                      "RESTRAINT)")
     if md.domains is not None or type(md.model).__name__ == "MultiGPU":
         raise NotImplementedError("a PLUMED bias needs a single-device run (not domains= or MultiGPU)")
     if md.hma is not None:

@@ -607,8 +607,9 @@ class MD(_SimulationConfig):
             A PLUMED bias with one input per structure (see :mod:`turbomace.md.plumed`): evaluated on the host at
             every step and updated once per accepted step. The log gains a ``bias`` column (``energy`` is then the
             potential without it, ``conserved`` includes it) and each result a ``bias``. Independent structures
-            on one device, without Monte Carlo moves other than ``MonteCarloBarostat``; with ``first_step`` only a passthrough bias with
-            ``continuation=True``. The rest is refused.
+            on one device, without Monte Carlo moves other than ``MonteCarloBarostat``; with ``exchange`` only
+            managed inputs without METAD; with ``first_step`` only a passthrough bias with ``continuation=True``.
+            The rest is refused.
         first_step : int, optional
             Single device: continue a run that has completed ``first_step`` steps (default 0, a fresh run). Steps
             are numbered from ``first_step + 1``, so a :class:`~turbomace.md.Ramp`, counter-based noise
