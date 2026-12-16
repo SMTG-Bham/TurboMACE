@@ -30,6 +30,7 @@ import numpy as np
 
 from .. import units
 from .._batching import _structure_list
+from .._env import env_off
 from .._simulation import sync_interval
 from ..neighbors import check_skin
 from . import checkpoint as ckpt
@@ -1421,6 +1422,23 @@ class _Run:
             self.Sb.copy_(Sb)
         self._tock("bias", t0)
 
+    def _bias_host(self, step, checkpoint, view, centroids):
+        """:meth:`_bias_eval` on the host (``view``: the state with host cells and a CPU device), not uploaded."""
+        t0 = self._tick()
+        kw = {"virial": self.Wv} if self._bias_virial else {}
+        out = self.bias.evaluate_with_model(step, view, self.E, self.F, checkpoint, centroids=centroids, **kw)
+        self._tock("bias", t0)
+        return out
+
+    def _bias_upload(self, B, Fb, Sb):
+        dev = self.state.device
+        self.B = B.to(dev)
+        self.Fb.copy_(Fb)
+        if self.Sb is not None:
+            if Sb is None:
+                raise ValueError(f"{type(self.bias).__name__} returned no dB/dstrain, which a barostat needs")
+            self.Sb.copy_(Sb)
+
     def _bias_commit(self, step):
         if self.bias is not None:
             t0 = self._tick()
@@ -1973,13 +1991,30 @@ class _Run:
         values and runaway forces, as the checked step's) and, when the bound's growth predicts no rebuild, the skin
         bound go to the host with them. A predicted bound that turns out too large rebuilds the list and evaluates
         the model once more at the same positions (the bias has not run yet, so nothing else changes); a list just
-        rebuilt is not checked again, so a zero skin rebuilds once per step (#847)."""
+        rebuilt is not checked again, so a zero skin rebuilds once per step (#847).
+
+        On CUDA the centroids leave first, through a pinned buffer and an event, before the force call is launched:
+        the bias then runs on the host while the device computes the model (#855), and the one blocking transfer
+        after the model carries the probe and the bound only. The event wait does not drain the device's queue, so
+        it is not counted as a host sync. A stale predicted list evaluates the model again, and the bias too (an
+        ``ENERGY`` input read the first evaluation)."""
         import torch
 
         st = self.state
         p = self.plan
         bound_t = self.forces.skin_bound(st)
         rebuilt = False
+        from .plumed import PlumedBias
+
+        staged = st.q.is_cuda and type(self.bias) is PlumedBias and not env_off("TM_PIMD_BIAS_OVERLAP")
+        if staged:  # centroids and cells in one pinned copy, ahead of the force call
+            c = torch.cat([st.centroid().detach().reshape(-1), st.cells.detach().reshape(-1).to(st.q.dtype)])
+            buf = getattr(self, "_cent_pinned", None)
+            if buf is None or buf.numel() != c.numel() or buf.dtype != c.dtype:
+                buf = self._cent_pinned = torch.empty(c.numel(), dtype=c.dtype, pin_memory=True)
+            buf.copy_(c, non_blocking=True)
+            copied = torch.cuda.Event()
+            copied.record()
         if not (p["g"] > 0.0 and p["b"] + 2.0 * p["g"] < self.skin):  # no safe prediction: check first
             bound = float(bound_t)
             self.syncs += 1
@@ -1987,6 +2022,29 @@ class _Run:
             self._evaluate(rebuilt)
         else:
             self._evaluate(False)
+        if staged:
+            checkpoint = self._checkpoint_due(n)
+            copied.synchronize()
+            host_in = buf.numpy().copy()
+            view = _HostView(st, host_in[3 * st.A:].reshape(st.W, 3, 3))
+            cent = host_in[:3 * st.A].reshape(st.A, 3)
+            out = self._bias_host(n, checkpoint, view, cent)  # on the host, while the device runs the model
+            while True:
+                if rebuilt:
+                    bound_t = torch.zeros_like(bound_t)
+                host = torch.stack([self._model_probe(), bound_t]).cpu().numpy()
+                self.syncs += 1
+                if rebuilt or host[-1] < self.skin:
+                    break
+                self._evaluate(True)  # the predicted list was stale for these positions: rebuild, evaluate again
+                rebuilt = True
+                self.bias.discard_evaluation(n)
+                out = self._bias_host(n, checkpoint, view, cent)
+            self._bias_upload(*out)  # after the model: these copies no longer wait for it
+            if host[-1] > 0.0:
+                self._after_sync(n, float(host[-1]))
+            self._host_bias_after(n, host)
+            return
         while True:
             if rebuilt:
                 bound_t = torch.zeros_like(bound_t)
@@ -1999,6 +2057,11 @@ class _Run:
         if host[-1] > 0.0:
             self._after_sync(n, float(host[-1]))
         self._bias_eval(n, self._checkpoint_due(n), centroids=host[:-2].reshape(st.A, 3))
+        self._host_bias_after(n, host)
+
+    def _host_bias_after(self, n, host):
+        """Drop the walkers whose bias or model output is not finite (``host[-2]`` is the model's probe)."""
+        st = self.state
         st.step = n
         bad = set(self.bias.bad if hasattr(self.bias, "bad") else [])
         if self.Sb is not None:  # a barostat adds the bias's dB/dstrain to its pressure
@@ -2209,3 +2272,18 @@ def read_trajectory(checkpoint_dir, structure_id, mmap: bool = False):
     return {name: np.fromfile(d / f"{name}.bin", dtype=dtype, count=frames * int(np.prod(per[name], dtype=np.int64)))
             .reshape((frames,) + per[name]) for name, dtype in fields}
 
+
+
+class _HostView:
+    """The ring-polymer state as :meth:`PlumedBias.evaluate` reads it, with the cells already on the host and a CPU
+    device for its outputs (the driver uploads them after the model's results are in, #855)."""
+
+    def __init__(self, st, cells):
+        import torch
+
+        self._st = st
+        self.cells = torch.from_numpy(cells)
+        self.device = torch.device("cpu")
+
+    def __getattr__(self, name):  # everything else (masses, kt, pbc, ... at setup) is the state's
+        return getattr(self._st, name)

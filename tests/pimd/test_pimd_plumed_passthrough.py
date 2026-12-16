@@ -605,3 +605,30 @@ def test_bias_matches_the_plumed_driver_on_identical_frames(tmp_path, policy):
             scale = np.abs(forces[step]).max()
             np.testing.assert_allclose(F[4 * w:4 * w + 4], forces[step], rtol=0, atol=1e-12 * scale)
             np.testing.assert_allclose(S[w], virials[step], rtol=0, atol=1e-12 * np.abs(virials[step]).max())
+
+
+def test_opes_metad_passthrough_in_pimd(tmp_path):
+    """OPES (#856) on the centroids through a passthrough input: the logged bias is the one OPES printed at each
+    logged step, it grows from zero, and OPES writes its kernels. Skips without the OPES module
+    (``PLUMED_OPES=1 bash build_tools/install_plumed.sh``)."""
+    from turbomace.pimd.plumed import _Context
+
+    p = tmp_path / "plumed.dat"
+    p.write_text(f"""UNITS LENGTH=A ENERGY=eV TIME=fs
+d1: DISTANCE ATOMS=1,2
+opes: OPES_METAD ARG=d1 PACE=2 BARRIER=0.05 SIGMA=0.05 FILE={tmp_path}/KERNELS
+PRINT ARG=d1,opes.bias STRIDE=1 FILE={tmp_path}/COLVAR FMT=%.17g
+""")
+    try:
+        _Context(2, np.ones(2), None, 0.01, 1.0, p, tmp_path / "probe.log", False, plumed_kernel()).close()
+    except Exception:
+        pytest.skip("needs a PLUMED kernel with the OPES module")
+    for f in tmp_path.glob("*"):
+        if f.name not in ("plumed.dat",):
+            f.unlink()
+    run, = pimd([chain()], HarmonicTrap(0.2), beads=4, temperature=300.0, timestep=0.5, steps=40, seed=2,
+                log_interval=1, bias=PlumedBias(p, policy="passthrough"))
+    col = np.loadtxt(tmp_path / "COLVAR")
+    for step, b in zip(run.log["step"], run.log["bias"]):
+        np.testing.assert_allclose(b, col[np.isclose(col[:, 0], step * 0.5)][-1, 2], rtol=1e-12, atol=1e-15)
+    assert np.ptp(run.log["bias"]) > 0 and (tmp_path / "KERNELS").stat().st_size > 0

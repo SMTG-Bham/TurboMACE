@@ -261,7 +261,19 @@ class _Context:
     """One walker's PLUMED kernel and its persistent host buffers (C-contiguous float64)."""
 
     def __init__(self, natoms, masses, cell, kt, timestep_fs, input_path, log_path, restart, kernel_path,
-                 charges=None):
+                 charges=None, backend="python"):
+        self._native = None
+        native = _native_context(backend)
+        if native is not None:  # the C++ context (#852): same buffers and calls, one Python call per step
+            self._native = native(os.fspath(kernel_path) if kernel_path else "",
+                                  np.ascontiguousarray(masses, dtype=np.float64),
+                                  None if cell is None else np.ascontiguousarray(cell, dtype=np.float64),
+                                  float(kt), float(timestep_fs), str(input_path), str(log_path), bool(restart),
+                                  None if charges is None else np.ascontiguousarray(charges, dtype=np.float64))
+            self.natoms, self.kernel, self.charges = int(natoms), None, charges
+            self.cell, self.forces, self.virial = self._native.cell, self._native.forces, self._native.virial
+            self.strain_ok, self.model, self.flush_strides, self.closed = True, None, [], False
+            return
         from plumed import Plumed
 
         self.natoms = int(natoms)
@@ -308,6 +320,8 @@ class _Context:
         needs the energy (an ``ENERGY`` action active at this step). PLUMED then rescales the model forces and virial by
         ``1 + dB/dE``; the difference is returned in the buffers, so the bias is added once. Without a model
         virial the strain is NaN (:attr:`strain_ok` False)."""
+        if self._native is not None:
+            return self._calc_native(step, positions, checkpoint)
         self.positions[...] = positions
         self.forces.fill(0.0)
         self.virial.fill(0.0)
@@ -351,20 +365,61 @@ class _Context:
             self.virial -= w
         return float(self.bias[0])
 
+    def _calc_native(self, step, positions, checkpoint):
+        n = self._native
+        if checkpoint:
+            self._flush_at(int(step))
+        self.strain_ok = True
+        if not n.calc(int(step), np.ascontiguousarray(positions, dtype=np.float64), bool(checkpoint)):
+            return n.bias
+        if self.model is None:
+            raise NotImplementedError("the PLUMED input needs the potential energy (ENERGY), which turbomace.pimd "
+                                      "passes only to one-bead runs through the driver (evaluate_with_model)")
+        u, f, w = self.model()
+        n.finish(float(u), np.ascontiguousarray(f, dtype=np.float64),
+                 None if w is None else np.ascontiguousarray(w, dtype=np.float64))
+        if w is None:
+            self.virial.fill(np.nan)
+            self.strain_ok = False
+        return n.bias
+
     def _flush_at(self, step):
         """Make PLUMED run (and so flush its files) at checkpoint ``step``: its ``update`` returns early on a step
         where no action runs, without honouring ``doCheckPoint``."""
         if step > 0 and not any(step % s == 0 for s in self.flush_strides):
-            self.kernel.cmd("readInputLine", f"FLUSH STRIDE={step}")
+            if self._native is not None:
+                self._native.read_input_line(f"FLUSH STRIDE={step}")
+            else:
+                self.kernel.cmd("readInputLine", f"FLUSH STRIDE={step}")
             self.flush_strides.append(step)
 
     def update(self):
-        self.kernel.cmd("update")
+        if self._native is not None:
+            self._native.update()
+        else:
+            self.kernel.cmd("update")
 
     def close(self):
         if not self.closed:
-            self.kernel.finalize()
+            if self._native is not None:
+                self._native.close()
+            else:
+                self.kernel.finalize()
             self.closed = True
+
+
+def _native_context(backend):
+    """The native context class for ``backend`` (None for the Python binding); see :class:`PlumedBias`."""
+    if backend == "python":
+        return None
+    try:
+        from .._plumed_native import Context
+    except ImportError as exc:
+        if backend == "native":
+            raise ImportError("backend='native' needs turbomace._plumed_native: build with "
+                              "-DTURBOMACE_PLUMED_ROOT=<PLUMED prefix> (build_tools/README.md)") from exc
+        return None
+    return Context
 
 
 def _continuation(path) -> Path:
@@ -454,10 +509,18 @@ class PlumedBias(CentroidBias):
         Fixed atomic partial charges in elementary charges, one array per input with one value per atom of that
         walker, in its atom order (a single array for a single input). PLUMED gets them at every step for actions
         that read charges; they enter the restart identity (module docstring).
+    backend : {"python", "native", "auto"}
+        ``python`` (default): PLUMED's Python binding. ``native``: the C++ context of ``turbomace._plumed_native``
+        (built with ``-DTURBOMACE_PLUMED_ROOT``, #852), which makes each step's PLUMED calls in one Python call;
+        the same kernel, files and results. ``auto``: native when the module is installed.
     """
 
     def __init__(self, inputs, logs=None, kernel=None, *, policy: str = "managed", continuation: bool = False,
-                 charges=None):
+                 charges=None, backend: str = "python"):
+        if backend not in ("python", "native", "auto"):
+            raise ValueError(f"backend must be 'python', 'native' or 'auto', got {backend!r}")
+        _native_context(backend)  # backend='native' without the module raises here, before any file is opened
+        self.backend = backend
         if isinstance(inputs, (str, os.PathLike)):
             inputs = [inputs]
         if policy not in ("managed", "passthrough"):
@@ -631,7 +694,7 @@ class PlumedBias(CentroidBias):
                 try:
                     self.contexts.append(_Context(a1 - a0, masses[a0:a1], cells[w] if state.pbc[w] else None,
                                                   kts[w], timestep_fs, self._inputs[w], self._logs[w], restart,
-                                                  self.kernel_path, self._charges[w]))
+                                                  self.kernel_path, self._charges[w], self.backend))
                 except Exception as exc:
                     if self.policy != "passthrough":
                         raise
