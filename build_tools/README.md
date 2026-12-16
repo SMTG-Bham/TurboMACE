@@ -158,6 +158,24 @@ The script downloads `plumed-src-2.10.2.tgz` from the PLUMED GitHub release and 
 without MPI and installs the 2.10 Python binding (`plumed==2.10.0` on PyPI), which loads the kernel named by
 `PLUMED_KERNEL` at run time. Without a kernel the PLUMED tests skip.
 
+### Optional native PLUMED context (#852)
+
+`PlumedBias(..., backend="native")` drives each PLUMED context from C++ (`turbomace._plumed_native`), so a
+step's PLUMED calls cost one Python call per structure instead of about a dozen. It uses the same kernel, input files
+and outputs as the Python binding. The extension links PLUMED's wrapper (`libplumedWrapper.a`), which loads the
+kernel at run time. Default builds leave it out. Build it against the PLUMED prefix that `install_plumed.sh` made:
+
+```bash
+cmake -S . -B build/plumed-native -DPython_EXECUTABLE="$(which python)" -DTURBOMACE_CUDA=OFF \
+    -DTURBOMACE_PLUMED_ROOT="$PWD/.conda/plumed" -Dnanobind_DIR="$(python -m nanobind --cmake_dir)"
+cmake --build build/plumed-native --target _plumed_native
+cmake --install build/plumed-native --component plumed --prefix "$PWD/python"   # beside the editable package
+```
+
+The module depends only on the Python version, so one build serves the CPU and CUDA environments. For a
+non-editable install, pass `-Ccmake.define.TURBOMACE_PLUMED_ROOT=/path/to/plumed` to pip. `backend="auto"` uses
+the extension when it is installed and the Python binding otherwise.
+
 i-PI and pymbar are reference oracles only: they are used as black boxes in tests and are never imported by
 TurboMACE. Keep them in a venv layered on the development environment:
 

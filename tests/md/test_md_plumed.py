@@ -349,3 +349,34 @@ PRINT ARG=d1,m.bias STRIDE=1 FILE={tmp_path}/t{k}/COLVAR FMT=%.17g
             np.testing.assert_allclose(r.log["bias"][row], line[-1, 2], rtol=1e-9, atol=1e-12)
     for k in range(4):
         assert (tmp_path / f"t{k}" / "HILLS").exists()
+
+
+@pytest.mark.parametrize("ensemble", ["nvt", "npt"])
+def test_native_context_gives_the_python_binding_s_run(tmp_path, ensemble):
+    """backend='native' (turbomace._plumed_native, #852) runs the same kernel with the same calls: a METAD run on
+    two structures, and a restraint under a barostat, give identical trajectories, biases and PLUMED files."""
+    pytest.importorskip("turbomace._plumed_native")
+    ats = [thermal_argon((2, 2, 2), 40.0, s, 5.26) for s in (1, 2)]
+    kw = dict(timestep=DT, log_interval=1, trajectory_interval=1, seed=3)
+    if ensemble == "npt":
+        kw["ensemble"] = NPT(Langevin(0.05), CRescale(pressure=0.1, tau=200.0, compressibility=1e-2))
+        make = restraint
+    else:
+        kw["ensemble"] = NVT(Langevin(0.05))
+        make = lambda d: metad(d, pace=2)  # noqa: E731
+    runs = {}
+    for be in ("python", "native"):
+        bias = PlumedBias([make(tmp_path / be / f"s{i}") for i in range(2)], backend=be)
+        runs[be] = MD(LJModel(), **kw).run(ats, bias=bias, temperature=40.0, steps=30)
+    for a, b in zip(runs["python"], runs["native"]):
+        np.testing.assert_array_equal(b.trajectory, a.trajectory)
+        np.testing.assert_array_equal(b.log["bias"], a.log["bias"])
+    for i in range(2):
+        for name in ("COLVAR",) + (("HILLS",) if ensemble == "nvt" else ()):
+            np.testing.assert_array_equal(table(tmp_path / "native" / f"s{i}" / name),
+                                          table(tmp_path / "python" / f"s{i}" / name))
+
+
+def test_native_backend_is_checked():
+    with pytest.raises(ValueError, match="backend"):
+        PlumedBias([], backend="fast")
