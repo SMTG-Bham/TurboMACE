@@ -11,8 +11,9 @@ best ``d`` for energies and forces under a ridge penalty is a linear least-squar
 decomposition gives it for every penalty. The fitted weights are written back into a copy of the program (offsets
 into ``e0``), which every backend then evaluates as an ordinary model.
 
-The features come from :class:`turbomace.training.TrainableProgram` (the reference executor, exact radial MLP): a
-backward pass per structure for ``phi`` and a double-backward pass per readout weight for ``J``.
+The features come from the reference executor (exact radial MLP), with each structure's own zero-valued copy of the
+readout weights: one backward pass gives ``phi`` for a whole batch, and ``J`` takes one more pass per readout weight
+or per atom coordinate (seeded in every structure at once), whichever is fewer (#804).
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import numpy as np
 import torch
 
 from .program import Program
+from .reference.executor import ReferenceExecutor
 
 __all__ = ["readout_weights", "ReadoutFeatures", "readout_features", "RidgeFit", "ridge_path", "apply_fit"]
 
@@ -99,8 +101,13 @@ class ReadoutFeatures:
 
 def readout_features(program, structures, *, forces: bool = True, stress: bool = False,
                      names: Optional[Sequence[str]] = None, batch_size: int = 32, dtype=torch.float64, device=None,
-                     head: Optional[str] = None) -> ReadoutFeatures:
+                     head: Optional[str] = None, orientation: str = "auto") -> ReadoutFeatures:
     """Evaluate ``E_base``, ``F_base``, ``phi = dE/dw`` and ``J = dF/dw`` for the readout weights.
+
+    Each structure gets its own zero-valued copy of the readout weights, so one backward pass gives ``phi`` of every
+    structure in a batch. ``J`` then takes one more pass per readout weight (``orientation="weights"``: P passes),
+    or one per atom coordinate, seeded in every structure of the batch at once (``"coordinates"``: three times the
+    largest structure's atoms, plus six for the stress). ``"auto"`` (default) takes the one with fewer passes.
 
     Parameters
     ----------
@@ -109,10 +116,10 @@ def readout_features(program, structures, *, forces: bool = True, stress: bool =
     structures : sequence of ase.Atoms
         The structures (periodic or not).
     forces : bool, optional
-        Whether to compute ``F_base`` and ``J`` (default ``True``; ``J`` costs a double-backward pass per weight).
+        Whether to compute ``F_base`` and ``J`` (default ``True``).
     stress : bool, optional
-        Whether to compute the stresses and their derivatives too (needs ``forces`` and fully periodic structures;
-        no extra passes). Default ``False``.
+        Whether to compute the stresses and their derivatives too (needs ``forces`` and fully periodic structures).
+        Default ``False``.
     names : sequence of str, optional
         The readout tensors (default :func:`readout_weights`); each must be one of them.
     batch_size : int, optional
@@ -121,11 +128,12 @@ def readout_features(program, structures, *, forces: bool = True, stress: bool =
         Precision and device of the evaluation (default float64 on the CPU).
     head : str, optional
         The head of a multi-head program.
+    orientation : {"auto", "weights", "coordinates"}
+        How ``J`` is swept (see above); the results agree to rounding.
     """
     import time
 
     from .neighbors import build_graph
-    from .training import TrainableProgram
 
     if not isinstance(program, Program):
         if getattr(program, "dispersion", None) is not None:
@@ -138,6 +146,8 @@ def readout_features(program, structures, *, forces: bool = True, stress: bool =
     bad = [n for n in names if n not in eligible]
     if bad:
         raise ValueError(f"{bad} are not readout weights of this program (the energy is not affine in them)")
+    if orientation not in ("auto", "weights", "coordinates"):
+        raise ValueError('orientation must be "auto", "weights" or "coordinates"')
     structures = list(structures)
     if not structures:
         raise ValueError("no structures")
@@ -147,72 +157,132 @@ def readout_features(program, structures, *, forces: bool = True, stress: bool =
         raise ValueError("stress=True needs fully periodic structures")
     t0 = time.perf_counter()
     device = torch.device(device) if device is not None else torch.device("cpu")
-    net = TrainableProgram(program).to(device=device, dtype=dtype)
-    key_of = {v: k for k, v in net.tensor_names.items()}
-    for p in net.parameters():
-        p.requires_grad_(False)
-    params = [net.weights[key_of[n]] for n in names]
-    for p in params:
-        p.requires_grad_(True)
     shapes = [tuple(np.asarray(program.tensors[n]).shape) for n in names]
+    sizes = [int(np.prod(s)) for s in shapes]
+    P = sum(sizes)
     numbers = [np.asarray(a.numbers) for a in structures]
-    feats = {"head": head} if head is not None else None
     E, F, PHI, JAC, SIG, SJAC = [], [], [], [], [], []
+    consts = None
+    used = {"weights": 0, "coordinates": 0}
     for start in range(0, len(structures), batch_size):
         chunk = structures[start:start + batch_size]
+        S = len(chunk)
         g, _, _ = build_graph(chunk, float(program.meta["r_max"]), _species_of(program))
+        if np.any(np.asarray(g.system)[np.asarray(g.sender)] != np.asarray(g.system)[np.asarray(g.receiver)]):
+            raise ValueError("an edge joins two structures: the features of each structure must be its own")
         t = lambda a, dt=dtype: torch.as_tensor(np.asarray(a), dtype=dt, device=device)  # noqa: E731
-        pos = t(g.positions).requires_grad_(forces)
         system, sender = t(g.system, torch.long), t(g.sender, torch.long)
+        pos = t(g.positions).requires_grad_(forces)
         shifts = t(g.shifts)
         x = pos
         if stress:  # a homogeneous strain per system, at zero: dE/d(strain) is the virial
-            strain = torch.zeros(len(chunk), 3, 3, dtype=dtype, device=device, requires_grad=True)
+            strain = torch.zeros(S, 3, 3, dtype=dtype, device=device, requires_grad=True)
             x = pos + torch.einsum("ni,nij->nj", pos, strain[system])
             shifts = shifts + torch.einsum("ei,eij->ej", shifts, strain[system[sender]])
             volume = t([abs(np.linalg.det(a.cell.array)) for a in chunk])
-        args = (t(g.species, torch.long), system, sender, t(g.receiver, torch.long), shifts, len(chunk))
-        energy = net(x, *args, features=feats)
-        rows = []
-        for s in range(len(chunk)):
-            grads = torch.autograd.grad(energy[s], params, retain_graph=True, allow_unused=True)
-            rows.append(torch.cat([_flat(gr, p) for gr, p in zip(grads, params)]))
-        PHI.append(torch.stack(rows).double().cpu().numpy())
+        # per-structure zero copies of the readout weights: dE/dC[s] is structure s's phi
+        copies = {n: torch.zeros((S,) + shape, dtype=dtype, device=device, requires_grad=True)
+                  for n, shape in zip(names, shapes)}
+        ex = _ReadoutExecutor(program, copies, system, dtype=dtype, device=device, consts=consts,
+                              inputs=_inputs(program, np.asarray(g.system), S, head))
+        consts = ex.consts
+        edge_index = torch.stack([sender, t(g.receiver, torch.long)])
+        energy = ex.energy(x, t(g.species, torch.long), edge_index, shifts, system, S)
         E.append(energy.detach().double().cpu().numpy())
-        if forces:
-            dpos, = torch.autograd.grad(energy.sum(), pos, create_graph=True)
-            F.append(-dpos.detach().double().cpu().numpy())
-            if stress:
-                dstrain, = torch.autograd.grad(energy.sum(), strain, retain_graph=True)
-                SIG.append(_voigt(dstrain / volume[:, None, None]).double().cpu().numpy())
-            gw = torch.autograd.grad(energy.sum(), params, create_graph=True)
-            flat = torch.cat([g_.reshape(-1) for g_ in gw])
+        grads = torch.autograd.grad(energy.sum(), [copies[n] for n in names], create_graph=forces)
+        phi = torch.cat([gr.reshape(S, -1) for gr in grads], 1)  # [S, P]
+        PHI.append(phi.detach().double().cpu().numpy())
+        if not forces:
+            continue
+        wrt = [pos, strain] if stress else [pos]
+        first = torch.autograd.grad(energy.sum(), wrt, retain_graph=True)
+        F.append(-first[0].detach().double().cpu().numpy())
+        if stress:
+            SIG.append(_voigt(first[1] / volume[:, None, None]).double().cpu().numpy())
+        counts = np.bincount(np.asarray(g.system), minlength=S)
+        sweeps = 3 * int(counts.max()) + (6 if stress else 0)
+        way = orientation if orientation != "auto" else ("coordinates" if sweeps < P else "weights")
+        used[way] += 1
+        if way == "weights":
             cols, scols = [], []
-            wrt = [pos, strain] if stress else [pos]
-            for k in range(flat.numel()):
-                got = torch.autograd.grad(flat[k], wrt, retain_graph=True, allow_unused=True)
-                col = got[0]
-                cols.append(torch.zeros_like(pos) if col is None else -col)  # dF/dw_k = -d/dx dE/dw_k
+            for k in range(P):
+                got = torch.autograd.grad(phi[:, k].sum(), wrt, retain_graph=True, allow_unused=True)
+                cols.append(torch.zeros_like(pos) if got[0] is None else -got[0])  # dF/dw_k = -d/dx dE/dw_k
                 if stress:
                     sc = torch.zeros_like(strain) if got[1] is None else got[1]
                     scols.append(_voigt(sc / volume[:, None, None]).reshape(-1))
+            JAC.append(torch.stack(cols, -1).reshape(-1, P).double().cpu().numpy())
             if stress:
                 SJAC.append(torch.stack(scols, -1).double().cpu().numpy())
-            JAC.append(torch.stack(cols, -1).reshape(-1, flat.numel()).double().cpu().numpy())
-    return ReadoutFeatures(names, shapes, np.concatenate(E), np.concatenate(F) if forces else None,
-                           np.concatenate(PHI), np.concatenate(JAC) if forces else None, numbers,
-                           time.perf_counter() - t0, np.concatenate(SIG) if stress else None,
-                           np.concatenate(SJAC) if stress else None)
+        else:
+            # u = sum_s c_s . phi_s with c = 1: its coordinate gradient q is linear in c, and seeding q at one
+            # local coordinate of every structure gives, as d/dc, row s = d phi_s / d x_s,k for all s at once.
+            c = torch.ones(S, P, dtype=dtype, device=device, requires_grad=True)
+            q = torch.autograd.grad((c * phi).sum(), wrt, create_graph=True)
+            offsets = np.concatenate([[0], np.cumsum(counts)])[:-1]
+            jac = torch.zeros(3 * len(pos), P, dtype=dtype, device=device)
+            local = torch.as_tensor(np.arange(len(pos)) - offsets[np.asarray(g.system)], device=device)
+            for k in range(3 * int(counts.max())):
+                atom, comp = divmod(k, 3)
+                seed = torch.zeros_like(pos)
+                rows = (local == atom).nonzero().reshape(-1)  # this local atom in every structure that has it
+                seed[rows, comp] = 1.0
+                got, = torch.autograd.grad(q[0], c, grad_outputs=seed, retain_graph=True)
+                members = system[rows]
+                jac[3 * rows + comp] = -got[members]  # dF = -d(dE)/dx
+            JAC.append(jac.double().cpu().numpy())
+            if stress:
+                sj = torch.zeros(S, 6, P, dtype=dtype, device=device)
+                for v, (i, j) in enumerate(((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))):
+                    seed = torch.zeros_like(strain)
+                    seed[:, i, j] = 0.5
+                    seed[:, j, i] += 0.5  # the symmetrised component, as _voigt
+                    got, = torch.autograd.grad(q[1], c, grad_outputs=seed, retain_graph=True)
+                    sj[:, v] = got / volume[:, None]
+                SJAC.append(sj.reshape(-1, P).double().cpu().numpy())
+    out = ReadoutFeatures(names, shapes, np.concatenate(E), np.concatenate(F) if forces else None,
+                          np.concatenate(PHI), np.concatenate(JAC) if forces else None, numbers,
+                          time.perf_counter() - t0, np.concatenate(SIG) if stress else None,
+                          np.concatenate(SJAC) if stress else None)
+    out.orientation = used
+    return out
+
+
+def _inputs(program, system, n_systems, head):
+    from .embedding import head_rows, joint_embedding, program_heads
+
+    inputs = {"joint_embedding": joint_embedding(program, system, n_systems, {})}
+    if program_heads(program):
+        inputs["head"] = head_rows(program, n_systems, head)[system]
+    return inputs
+
+
+class _ReadoutExecutor(ReferenceExecutor):
+    """The reference executor with each readout weight ``W`` replaced, for the nodes of structure ``s``, by
+    ``W + C[s]``: ``C`` is zero, so the energy is unchanged and ``dE/dC[s]`` is structure ``s``'s ``phi``."""
+
+    def __init__(self, program, copies, system, **kw):
+        super().__init__(program, **kw)
+        self._copies, self._system = copies, system
+
+    def _linear(self, op, xs, per_elem=None):
+        outs = super()._linear(op, xs, per_elem)
+        for k, (bi, bo) in enumerate(op.attrs["paths"]):
+            C = self._copies.get(op.params[f"w{k}"])
+            if C is not None:
+                Cn = C[self._system] if per_elem is None else C[self._system, per_elem]
+                outs[bo] = outs[bo] + torch.einsum("nmu,nuv->nmv", xs[bi], Cn)
+        for bo in op.attrs.get("bias_blocks", []):
+            C = self._copies.get(op.params[f"b{bo}"])
+            if C is not None:
+                outs[bo] = outs[bo] + C[self._system].reshape(len(self._system), 1, -1)
+        return outs
 
 
 def _voigt(m):
     """``(..., 3, 3)`` -> ``(..., 6)``, symmetrised (xx, yy, zz, yz, xz, xy)."""
     s = 0.5 * (m + m.transpose(-1, -2))
     return torch.stack([s[..., 0, 0], s[..., 1, 1], s[..., 2, 2], s[..., 1, 2], s[..., 0, 2], s[..., 0, 1]], -1)
-
-
-def _flat(grad, param):
-    return torch.zeros(param.numel(), dtype=param.dtype, device=param.device) if grad is None else grad.reshape(-1)
 
 
 def _species_of(program):

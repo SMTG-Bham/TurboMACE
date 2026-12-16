@@ -19,7 +19,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `readout-ridge` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `readout-ridge`, `readout-sweeps` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -626,3 +626,11 @@ uses split 01 NPZ files from https://github.com/andersx/rmd17-npz: train frames 
 validate, and test frames [0, 96). It compares an offset alone, full-batch Adam on the readout weights and the
 ridge path of `turbomace.readout_fit`, and checks the exported program on the engine. See the
 [15 December baseline](baselines/readout-ridge-2026-12-15.md).
+
+## Readout feature sweeps
+
+`turbomace bench readout-sweeps MODEL.tmace DATA_DIR` times `readout_features` with one pass per readout weight
+(`orientation="weights"`) against one pass per atom coordinate, seeded in every structure of a batch at once
+(`"coordinates"`, #804). It runs on the rMD17 molecules of `readout-ridge` and on 135-atom SrTiO3 cells with stress,
+where the weight sweep has fewer passes. It reports time, CUDA peak memory, the difference between the two designs
+and the choice `"auto"` makes. See the [15 December baseline](baselines/readout-sweeps-2026-12-15.md).

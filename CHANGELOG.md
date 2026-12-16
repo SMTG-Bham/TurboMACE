@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `readout_features` evaluates every structure's energy derivatives in one backward pass and sweeps the force
+  derivatives by atom coordinate across a batch when that takes fewer passes than the readout weights
+  (`orientation="auto"`). rMD17 features are 4.5–5.2× faster on a B200 and 11× faster on the CPU, with the same
+  design to rounding (#804).
+
 - `turbomace.readout_fit` fits a program's final linear readouts to energies and forces by ridge regression.
   The exact derivatives are cached once, one SVD serves every penalty, and the offsets are fitted only where the
   data identify them. The result is exported into a copy of the program. On rMD17 molecules it halves the test error

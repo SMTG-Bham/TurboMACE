@@ -160,3 +160,47 @@ def test_stress_features_reconstruct_the_engine_and_fit(variant):
     np.testing.assert_allclose(fits[0].predict_stress(f), fit.predict_stress(f), atol=1e-8)
     with pytest.raises(ValueError, match="periodic"):
         readout_features(program, sample_structures(), stress=True)
+
+
+@pytest.mark.parametrize("variant", ["residual", "nonlinear_mixed", "agnesi_zbl"])
+def test_coordinate_and_weight_sweeps_agree_with_finite_differences(variant):
+    """Seeding each atom coordinate in every structure at once (#804) gives the force and stress derivatives of
+    one pass per readout weight, on structures of different sizes (16, 2 and 16 atoms); both equal central finite
+    differences of phi; "auto" picks the orientation with fewer passes."""
+    program = variant_export(variant)
+    structures = sample_structures()[:2] + [sample_structures(seed=4)[0]]
+    fw = readout_features(program, structures, stress=True, orientation="weights")
+    fc = readout_features(program, structures, stress=True, orientation="coordinates")
+    assert fw.orientation == {"weights": 1, "coordinates": 0} and fc.orientation == {"weights": 0, "coordinates": 1}
+    for name in ("energy", "forces", "phi", "jac", "stress", "sjac"):
+        a, b = getattr(fw, name), getattr(fc, name)
+        np.testing.assert_allclose(b, a, rtol=0, atol=1e-12 * max(1.0, np.abs(a).max()), err_msg=name)
+    P = fw.phi.shape[1]
+    auto = readout_features(program, structures, stress=True)
+    assert auto.orientation["coordinates" if 3 * 16 + 6 < P else "weights"] == 1
+    # finite differences of phi on one coordinate of the third structure
+    atom, comp, h = 16 + 2 + 5, 1, 1e-5
+    moved = []
+    for sign in (1, -1):
+        a = structures[2].copy()
+        a.positions[5, comp] += sign * h
+        moved.append(readout_features(program, [a], forces=False).phi[0])
+    fd = (moved[0] - moved[1]) / (2 * h)
+    np.testing.assert_allclose(-fc.jac[3 * atom + comp], fd, rtol=0, atol=1e-6 * max(1.0, np.abs(fd).max()))
+
+
+def test_cross_structure_edges_are_refused(monkeypatch):
+    """A graph whose edge joins two structures would mix their features: refused."""
+    import turbomace.neighbors as nb
+
+    program = variant_export("residual")
+    real = nb.build_graph
+
+    def joined(*args, **kw):
+        g, cells, pbcs = real(*args, **kw)
+        g.sender = np.asarray(g.sender).copy()
+        g.sender[0] = len(g.positions) - 1  # an atom of the last structure
+        return g, cells, pbcs
+    monkeypatch.setattr(nb, "build_graph", joined)
+    with pytest.raises(ValueError, match="joins two structures"):
+        readout_features(program, sample_structures()[:2], forces=False)
