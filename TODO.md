@@ -155,6 +155,7 @@
 - Recheck the [single-element density timings](bench/baselines/b200-single-density-2026-12-15.md)
   on isolated B200 and A100 devices before extending the schedule (#807).
 - Check the [B200 column packing](bench/baselines/b200-density-columns-2026-12-15.md) crossover on A100 before extending the dispatch (#807).
+- Retest [B200 density fusion for wider lists](bench/baselines/b200-wide-807.md) on additional alloys and longer trajectories before extending the mean degree range (#807).
 - Measure the [extra MPA-0 cost](bench/baselines/b200-density-2026-12-15.md) on the same GPU as MP-0. Track the forward convolution and the density and repulsion pass separately from symmetric contraction (#807).
 - Retest the SM100 spline, linear, convolution and mixed replay schedules on an idle B200. Track the moving Si 4,096 fp32 gap separately from fixed-geometry grouping. Keep [A100 qualification](bench/baselines/a100-native-2026-12-15.md) separate from B200 timings.
 - Recheck the [A100 grouped fp64 results](bench/baselines/a100-large-2026-12-15.md) on idle hardware. The four-stage kernel targets SM100 only.

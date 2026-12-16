@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fuse density and ZBL repulsion on more B200 MPA-0 graphs, including
+  smaller fp64 systems and wider fp32 or mixed neighbour lists (#807).
+
 - Skip the committee import when a single TurboMACE model starts an MD run (#896).
 
 - Overlap B200 kernel loading with CUDA model file reads, defer JIT
