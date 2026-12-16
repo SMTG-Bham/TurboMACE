@@ -186,6 +186,35 @@ If the fixed neighbour list loses coverage or a numerical guard trips, the call 
 Discard the failed segment and restart with ordinary `MD` from the last accepted state.
 Use ordinary `MD` for other cells, models, defects, mixtures, liquids or constraints.
 
+## Restrain a collective variable on the device
+
+Pass `NativeBias` to `MD.run` to add one or more named restraints or walls.
+For example, this simulation restrains the minimum-image distance between atoms
+0 and 1 to 1.1 Å with a spring constant of 2 eV/Å².
+
+```python
+from turbomace.cv import Distance
+from turbomace.md import NativeBias, Restraint
+
+bias = NativeBias(Restraint(Distance(0, 1), at=1.1, kappa=2., name="bond"),
+                  colvar="COLVAR")
+result = md.run(atoms, steps=200, bias=bias)
+```
+
+`Wall(cv, at, kappa, side="upper", scale=1., exponent=2)` penalises excursions
+above the threshold. Use `side="lower"` for a lower wall. With
+`MovingRestraint(cv, steps=[0, 200], at=[1.1, 1.3], kappa=[2., 1.], name="bond")`
+the centre and stiffness vary linearly between the listed steps, then stay
+constant. The `bond_work` log column gives the accumulated work in eV from
+changes in both parameters. Work starts at zero in each new run.
+
+Each term adds its CV as a log column. The `bias` column holds their total
+energy, `energy` holds the underlying potential, and `conserved` includes both.
+Results report biased forces and stress. The optional COLVAR output writes these
+CVs, work and bias at the log stride, with time in fs. For a batch, supply a
+distinct path per input structure. The CUDA step graphs include the restraint
+with the integrator; trial-volume evaluations include it in their energy.
+
 ## Bias a run with PLUMED
 
 Pass a [`PlumedBias`](pimd.md) with one PLUMED input per structure. The inputs are those of PIMD: the tested subset (`DISTANCE`, `RESTRAINT`, `METAD`, `PRINT`, ...) or `policy="passthrough"`. `ENERGY` inputs (passthrough) get the model's energy, forces and virial, as in one-bead PIMD, so a bias on the potential energy scales the model's forces and virial by `1 + dB/dE`. OPES (`OPES_METAD`, ...) runs through passthrough inputs with a kernel built with PLUMED's OPES module (`PLUMED_OPES=1 bash build_tools/install_plumed.sh`). `PlumedBias(..., backend="native")` makes each step's PLUMED calls from C++ (see `build_tools/README.md`).

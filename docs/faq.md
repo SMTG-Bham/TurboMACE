@@ -164,6 +164,11 @@ The B200 density contraction uses one thread per channel in all three precisions
 specialisation can run even on an odd number of atoms because each block
 handles one atom. It works independently of how the neighbour list is split.
 
+The standard B200 MPA-0 schedule accepts a wider list in fp32 and mixed
+than in fp64. The mean degree includes neighbours in the skin. A graph
+with 70 neighbours per atom may therefore use a shared pass only in
+the lower precisions.
+
 On smaller MPA-0 graphs, B200 can split a neighbour list across two warps per receiver. Increasing the atom count or widening the skin can change the schedule. See the [density and repulsion settings](reference/configuration.md).
 
 A repeated unit can contain more than 511 distinct displacement magnitudes

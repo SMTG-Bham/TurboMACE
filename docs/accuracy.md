@@ -341,6 +341,10 @@ elsewhere in the model.
 On A100 and B200 the two-warp fp32 and mixed density pass can share per-edge spline indices and interpolation
 coordinates with the convolution. It preserves the original index as the tie-breaker
 for equal rows. Lists longer than 256 edges keep their input order.
+For SM100, test graphs just below and above the mean degree limit
+(64 for fp64, 96 for fp32 and mixed) with an active repulsive pair.
+Include steps that cross the covalent cutoff and compare the energy,
+forces and virial against the standard block kernel.
 The two-warp density and ZBL pass retains the forward reduction order. The fused backward pass can change gradient rounding.
 Scheduling the same channels across neighbouring receivers on A100 keeps the
 edge order within each output channel. It does not change the interpolation or
