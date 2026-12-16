@@ -11,6 +11,23 @@ The optional `TM_PACK_ANGULAR=1` optimisation targets the first projection
 on B200 in fp32 and mixed precision. Only 38 of 128 channels were active across its angular
 blocks in MP-0 medium. All 128 were active in MPA-0 and OMAT-0.
 
+## Why does reusing a CUDA model affect single-element timings?
+
+The model can retain spline tables for previously encountered elements.
+For small fp32 and mixed graphs it checks the species in the current
+graph before reusing a projected table. Only one active element's
+projection is retained. Alternating between pure elements can cost
+more than repeated calls at fixed composition. Use `TM_DEBUG=1` to
+check for `conv: preprojected` during setup.
+
+## Why did the reduced fp64 basis stop being used?
+
+The reduction is specific to the prepared elements and the intervals
+that passed the numerical check. Motion can leave those intervals.
+With `TM_DEBUG=1`, look for `conv basis: projection pad` and
+`restoring full projection after support miss`. Exclude diagnostic
+logging from time comparisons.
+
 ## Why can small MPA-0 timings change during an ASE run?
 
 With automatic skin selection, a fixed cell with little motion can switch

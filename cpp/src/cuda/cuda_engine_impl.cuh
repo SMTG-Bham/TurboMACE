@@ -302,6 +302,9 @@ struct COp {
   virtual ~COp() = default;
   virtual void declare(CudaEngineImpl&) = 0;
   virtual void prepare(CudaEngineImpl&) {}
+  // A convolution can request compact high coefficients on a disjoint
+  // interval of a shared spline. Return false for unrelated readers.
+  virtual bool conv_columns(int64_t&, int64_t&, bool&) const { return false; }
   // first call, before the radial tables are built: queue NVRTC programs this op will need in prepare (cuda_compile.hpp)
   virtual void prefetch_jit(CudaEngineImpl&, int64_t /*nodes*/) {}
   // every call, after the first preparation and outside graph capture: adopt background-compiled kernels
@@ -357,6 +360,8 @@ struct CudaEngineImpl {
   Options opt;
   std::vector<int32_t> present;
   double spline_err = 0;
+  std::vector<double> basis_column_scale;
+  const void* basis_scale_table=nullptr;
   std::vector<std::string> notices;  // fallbacks taken, reported to Python as TurboMACEWarning
   void notify(const std::string& m) {
     for (const auto& n : notices)
@@ -624,6 +629,7 @@ struct CudaEngineImpl {
   // TM_CONV_BWD_FUSE (#746), per call: dv_on, the convs' backward kernels add each edge's dE/dvec to g_vec themselves
   // (zeroed at the backward's start) instead of writing dE/dY and dE/dr; dv_pend_y / dv_pend_r, some op wrote dE/dY
   // or dE/dr rows, which the dE/dvec pass then adds (dvec_edge's acc mode)
+  bool dv_pair = false;  // basis reverse has consumed the other convolution's scalar and vector gradients
   bool dv_on = false, dv_pend_y = false, dv_pend_r = false;
   bool dv_first = false;  // no fused writer has run yet this call (the first may set dE/dvec, zeroed, instead of adding)
   int64_t dv_calls = 0;
@@ -1341,6 +1347,39 @@ struct CudaEngineImpl {
 };
 
 // ============================================================================ shared between stages
+// The scalar convolution fits a basis from its original coefficients. Only the
+// disjoint angular view can use packed spline records.
+// The same check can run at NVRTC prefetch, before the target table exists.
+inline std::pair<int, int> compact_cd_columns(CudaEngineImpl& E, int out, int64_t width) {
+  if (sizeof(fp) != 8 || !E.opt.spline || E.opt.spline_tol != 1e-7 || E.alch ||
+      width < 1024 || width > INT_MAX || env_flag("TM_DETERMINISTIC") ||
+      !env_on("TM_SPLINE_PLANES") || !env_on("TM_TABLE_DEVICE") || !env_on("TM_JIT"))
+    return {};
+  int readers = 0, angular = 0;
+  int64_t begin = 0, end = 0, scalar_end = 0;
+  for (const auto& op : E.ops) {
+    if (op->in.size() < 3 || op->in[2] != out) continue;
+    bool high = false;
+    int64_t lo = 0, hi = 0;
+    if (!op->conv_columns(lo, hi, high)) continue;
+    if (lo < 0 || hi <= lo || hi > width) return {};
+    ++readers;
+    if (high) {
+      begin = lo;
+      end = hi;
+      ++angular;
+    } else {
+      scalar_end = hi;
+    }
+  }
+  if (readers != 2 || angular != 1 || begin < scalar_end || (end - begin) % 32 != 0) return {};
+  // Only the two qualified 128-channel layouts. All other programs
+  // retain the original paired table.
+  if (!(width == 1792 && begin == 512 && end == 1792) &&
+      !(width == 1794 && begin == 513 && end == 1793)) return {};
+  return {int(begin), int(end)};
+}
+
 struct CudaRadial {
   RadialOp host;
   DBuf<fp> table;

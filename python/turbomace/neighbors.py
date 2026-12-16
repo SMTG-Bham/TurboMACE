@@ -1662,8 +1662,6 @@ class SkinGraphBuilder:
         ref = self._ref
         inner = ref.get("inner") if ref is not None else None
         if isinstance(inner, dict) and inner.get("contained") and self._auto:
-            from . import _core
-
             pos = np.asarray(atoms.positions, dtype=np.float64)
             cell = np.asarray(atoms.cell.array, dtype=np.float64)
             pbc = np.asarray(atoms.pbc, dtype=bool)
@@ -1672,7 +1670,7 @@ class SkinGraphBuilder:
                     and cell.tobytes() == ref["cell"].tobytes()
                     and _same_flags(pbc, ref["pbc"]) and _same_flags(atoms.numbers, ref["numbers"])
                     and env_get("TM_DETERMINISTIC") in (None, "", "0")
-                    and _core._skin_small_motion(pos, inner["pos"], inner["contained"])):
+                    and self._small_motion(pos, inner["pos"], inner["contained"])):
                 return inner, cell, pbc, pos
         ref, cell, pbc, pos = self.topology(atoms)
         return self._ase_inner(atoms, ref, cell, pos), cell, pbc, pos
@@ -1737,6 +1735,8 @@ class SkinGraphBuilder:
             guard = ref["roundoff"] * (self.cutoff + 2 * self.skin + ref["position_scale"])
             remaining = self.skin - guard - skin
             if remaining > 0 and _core._skin_small_motion(pos, ref["pos"], remaining):
+                # Bind lazily so a hit does not have to import the extension again.
+                self._small_motion = _core._skin_small_motion
                 inner["contained"] = skin
         ref["inner"] = inner
         return inner

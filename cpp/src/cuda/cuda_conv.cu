@@ -1,6 +1,11 @@
 // CUDA engine, convolution: the generic conv kernels and the NVRTC-specialised receiver, forward and sender
 // kernels (gen_recv_src, gen_fwd_kernel, gen_send_kernel; see cuda_engine_impl.cuh).
 
+// The float-feature CUDA wrapper defines TM_REAL before including this file.
+#if defined(TM_REAL) && defined(__CUDACC__) && !defined(__HIPCC__) && !defined(__HIP__)
+#define TM_BASIS_LOC_CUDA
+#endif
+
 #include "cuda_engine_impl.cuh"
 #include "turbomace/cuda_preload.hpp"
 
@@ -10,6 +15,7 @@
 
 namespace turbomace {
 namespace TM_NS {
+const int32_t* linear_projection_columns(const COp& op);
 namespace {
 
 // ============================================================================ kernels
@@ -47,6 +53,15 @@ using fp2 = std::conditional_t<std::is_same_v<fp, float>, float2, double2>;
 // between edges instead of one row per edge spread over the table). Receivers with more than kOrderMax edges keep the
 // list order.
 constexpr int kOrderMax = 256;
+#ifdef TM_BASIS_LOC_CUDA
+__device__ __forceinline__ void locate_rows(int64_t N, DSpline sp, const int64_t* __restrict__ row_ptr,
+                           const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
+                           const int32_t* __restrict__ species_r, const double* __restrict__ r,
+                           int32_t* __restrict__ lq, fp2* __restrict__ lt, int32_t* __restrict__ ord, int64_t os,
+                           fp2* __restrict__ ot, unsigned block) {
+  __shared__ __align__(16) unsigned keys[4][kOrderMax];
+  const int64_t n = (int64_t(block) * blockDim.x + threadIdx.x) >> 5;
+#else  // TM_BASIS_LOC_CUDA
 __global__ void __launch_bounds__(128) k_conv_loc(int64_t N, DSpline sp, const int64_t* __restrict__ row_ptr,
                            const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                            const int32_t* __restrict__ species_r, const double* __restrict__ r,
@@ -54,6 +69,7 @@ __global__ void __launch_bounds__(128) k_conv_loc(int64_t N, DSpline sp, const i
                            fp2* __restrict__ ot) {
   __shared__ __align__(16) unsigned keys[4][kOrderMax];
   const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
+#endif  // TM_BASIS_LOC_CUDA
   if (n >= N) return;
   const int lane = threadIdx.x & 31;
   const int tn = species_r[n];
@@ -99,6 +115,16 @@ __global__ void __launch_bounds__(128) k_conv_loc(int64_t N, DSpline sp, const i
   }
 }
 
+#ifdef TM_BASIS_LOC_CUDA
+__global__ void __launch_bounds__(128) k_conv_loc(int64_t N, DSpline sp, const int64_t* __restrict__ row_ptr,
+                           const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
+                           const int32_t* __restrict__ species_r, const double* __restrict__ r,
+                           int32_t* __restrict__ lq, fp2* __restrict__ lt, int32_t* __restrict__ ord, int64_t os,
+                           fp2* __restrict__ ot) {
+  locate_rows(N, sp, row_ptr, snd, species, species_r, r, lq, lt, ord, os, ot, blockIdx.x);
+}
+
+#endif  // TM_BASIS_LOC_CUDA
 // ---------------------------------------------------------------- convolution
 struct ConvDev {
   int n_ins, C;
@@ -266,7 +292,9 @@ __global__ void k_conv_fwd(int64_t N, int64_t NH, ConvDev c, DSpline sp, WSrc ws
 // Per edge, each channel thread accumulates its share of (gY[0..nY), gr) in its own shared-memory
 // column (no per-thread local arrays), then the channel sum is a warp-shuffle reduction followed by
 // a fixed-order sum over warps (one __syncthreads per edge; partials are fp-buffered).
-template <int J>
+// Compile unpacking separately to preserve the register footprint
+// and launch width of the original generic path for ordinary tables.
+template <int J, bool Packed = false>
 __global__ void k_conv_bwd_recv(int64_t N, int64_t NH, ConvDev c, DSpline sp, WSrc ws,
                                 const int64_t* __restrict__ row_ptr,
                                 const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
@@ -297,8 +325,8 @@ __global__ void k_conv_bwd_recv(int64_t N, int64_t NH, ConvDev c, DSpline sp, WS
       const fp* Ye = Y + e * nY;
       for (int k = 0; k < c.n_ins; ++k) {
         const int64_t wc = c.wcol[k] + uc;
-        const fp w = ws.Wm ? ws.Wm[e * ws.wstride + wc] : sp.val(row, t, wc);
-        const fp dw = ws.Wm ? (ws.dWm ? ws.dWm[e * ws.wstride + wc] : fp(0)) : sp.der(row, t, ih, wc);
+        const fp w = ws.Wm ? ws.Wm[e * ws.wstride + wc] : sp.val<Packed>(row, t, wc);
+        const fp dw = ws.Wm ? (ws.dWm ? ws.dWm[e * ws.wstride + wc] : fp(0)) : sp.der<Packed>(row, t, ih, wc);
         const fp* hb = H + NH * c.in_off[k] + s * c.d1[k] * C + uc;
         const fp* gob = GO + N * c.out_off[k] + n * c.d2[k] * C + uc;
         fp gw = 0;
@@ -585,6 +613,136 @@ __global__ void k_mx16(int64_t rows, int64_t n_out, int64_t pitch, int64_t strid
   }
   for (int64_t k = 3 * n_out + lane; k < stride; k += 32) row[k] = k == 3 * n_out ? float(ldexp(1.0, -sh)) : 0.f;
 }
+#if !defined(__HIPCC__)
+// Mark a padded row interval for each edge at setup. Subsequent calls must
+// check every active edge, including after deformation or a list rebuild.
+template<bool Mark>
+__global__ void k_projection_coverage(int64_t N, DSpline sp,const int64_t* rp,const int* snd,
+  const int* zs,const int* zr,const double* r,int nr,int* flags,double pad) {
+  int n=(blockIdx.x*blockDim.x+threadIdx.x)>>5;
+  if(n>=N)return;
+  int i=zr[n];
+  for(int64_t e=rp[n]+(threadIdx.x&31);e<rp[n+1];e+=32) {
+    int j=zs[snd[e]];
+    double d=r[e];
+    if(!isfinite(d)||d<0){atomicExch(flags+nr+1,1);continue;}
+    long long a,b;fp t,u;
+    if constexpr(Mark) {
+      if(!sp.locate_q(j,i,fmax(0.,d-pad),a,t,u))continue;
+      if(!sp.locate_q(j,i,fmin(sp.r_cut-1.e-12,d+pad),b,t,u)||a<0||b<a||b>=nr) {
+        atomicExch(flags+nr+1,1);continue;
+      }
+      atomicAdd(flags+a,1);
+      atomicAdd(flags+b+1,-1);
+    }else{
+      if(sp.locate_q(j,i,d,a,t,u)&&(a<0||a>=nr||flags[a]==0))atomicExch(flags+nr+1,1);
+    }
+  }
+}
+
+// Device column-pivoted Gram-Schmidt, followed by direct
+// Bernstein enclosure of both the value and derivative relative to the
+// actual table. Each unordered element pair owns one 32-dimensional map.
+__device__ __forceinline__ double projection_warp_sum(double x) {
+  for (int d=16;d;d>>=1) x+=__shfl_xor_sync(0xffffffffu,x,d);
+  return x;
+}
+__global__ void k_projection_samples(int count,const int* active,const double* ih,const double* bt,double* work){
+  int i=(blockIdx.x*blockDim.x+threadIdx.x);
+  if(i>=count*64)return;
+  int p=i>>6,k=i&63,q=active[p];
+  const double2 v=reinterpret_cast<const double2*>(bt+q*256)[k];
+  work[p*128+k]=v.x;
+  work[p*128+64+k]=v.y*(ih[p]*.1);
+}
+__global__ void k_pair_qr(const int* offsets,double* work,double* Q){
+  constexpr int W=16;
+  const int lane=threadIdx.x&31,w=threadIdx.x>>5;
+  const int pair=blockIdx.x,first=2*offsets[pair],last=2*offsets[pair+1];
+  __shared__ double u[32][64], n[W];
+  __shared__ int pivot[W];
+  for(int k=0;k<32;++k){
+    double best=-1;
+    int arg=first;
+    double ux=0,uy=0;
+    if(k){ux=u[k-1][lane];uy=u[k-1][lane+32];}
+    for(int i=first+w;i<last;i+=W){
+      double* a=work+i*64;
+      double x=a[lane],y=a[lane+32];
+      if(k){
+        const double dot=projection_warp_sum(x*ux+y*uy);
+        x-=ux*dot;y-=uy*dot;
+        a[lane]=x;a[lane+32]=y;
+      }
+      const double m=projection_warp_sum(x*x+y*y);
+      if(m>best){best=m;arg=i;}
+    }
+    if(!lane){n[w]=best;pivot[w]=arg;}
+    __syncthreads();
+    if(!w){
+      int j=0;
+      for(int i=1;i<W;++i)if(n[i]>n[j])j=i;
+      const double* a=work+pivot[j]*64;
+      double x=a[lane],y=a[lane+32];
+      for(int l=0;l<k;++l){
+        const double v=u[l][lane],z=u[l][lane+32];
+        const double dot=projection_warp_sum(x*v+y*z);
+        x-=v*dot;y-=z*dot;
+      }
+      const double len=projection_warp_sum(x*x+y*y);
+      const double inv=(len>1.e-44 && isfinite(len))?1./sqrt(len):0.;
+      u[k][lane]=x*inv;u[k][lane+32]=y*inv;
+      Q[(pair*32+k)*64+lane]=x*inv;Q[(pair*32+k)*64+lane+32]=y*inv;
+    }
+    __syncthreads();
+  }
+}
+__global__ void k_project_columns(int count,const int* active,const int* owner,const double* Q,
+                                const double* bt,double* reduced) {
+  const int p=blockIdx.x*blockDim.x+threadIdx.x;
+  if(p>=count*128)return;
+  const int item=p>>7,q=active[item],k=(p>>2)&31,j=p&3;
+  const double* u=Q+(owner[item]*32+k)*64;
+  const double* a=bt+q*256+(j>>1)*128+(j&1);
+  double sum=0;
+  #pragma unroll 4
+  for(int l=0;l<64;++l)sum+=a[l*2]*u[l];
+  reduced[q*128+(j>>1)*64+2*k+(j&1)]=sum;
+}
+__global__ void k_project_readout(int pairs,const int* map,const double* Q,const double* X,double* R) {
+  const int p=blockIdx.x*blockDim.x+threadIdx.x;
+  if(p>=pairs*32*512)return;
+  const int j=p&511,k=(p>>9)&31,pair=map[p>>14];
+  const double* u=Q+(pair*32+k)*64;
+  double sum=0;
+  #pragma unroll 4
+  for(int i=0;i<64;++i)sum+=u[i]*X[i*512+j];
+  R[p]=sum;
+}
+__global__ void k_projection_residual(DSpline sp,int lo,const int* active,const int* owners,const double* ih,
+                        const double* scale,const double* bt,const double* R,double* err) {
+  const int p=blockIdx.x,q=active[p],j=threadIdx.x,owner=owners[p];
+  const double* row=reinterpret_cast<const double*>(sp.table)+q*sp.n_out*4;
+  const double* b=bt+q*128;
+  const double* x=R+owner*32*512;
+  double a=0,c=0,d=0,e=0;
+  #pragma unroll 4
+  for(int k=0;k<32;++k){
+    const double w=x[512*k+j];
+    a+=b[2*k]*w;c+=b[2*k+1]*w;d+=b[64+2*k]*w;e+=b[65+2*k]*w;
+  }
+  const int col=2*(j+lo);
+  a-=row[col];c-=row[col+1];d-=row[col+sp.cdoff];e-=row[col+sp.cdoff+1];
+  const double value=fmax(fmax(fabs(a),fabs(a+c/3)),fmax(fabs(a+(2*c+d)/3),fabs(a+c+d+e)));
+  const double derivative=fmax(fabs(c),fmax(fabs(c+d),fabs(c+2*d+3*e)))*ih[p]*.1;
+  const double residue=fmax(value,derivative)/scale[j];
+  double v=isfinite(a)&&isfinite(c)&&isfinite(d)&&isfinite(e)&&isfinite(residue)?residue:INFINITY;
+  for(int h=16;h;h>>=1)v=fmax(v,__shfl_xor_sync(0xffffffffu,v,h));
+  if(!(j&31))atomicMax(reinterpret_cast<unsigned long long*>(err),static_cast<unsigned long long>(__double_as_longlong(v)));
+}
+
+#endif
+
 // the compact table: rows x Kp basis functions b_k = sum_b Wb[b][k] col_{J_b} over nb columns J (fp64 sums, one
 // rounding), from the radial table's layout (DeviceSpline::coef); zero past K
 __global__ void k_basis_table(int64_t rows, int64_t n_out, int K, int Kp, int nb, int cstride, long long cdoff,
@@ -768,6 +926,16 @@ __device__ __forceinline__ void basis_fma_pair(float& x, float& y, float a, floa
 // The grouped forward loop needs less unrolling to fit its 32 accumulators
 // alongside the spline lookup. Apply the same occupancy bound in reverse.
 // Lane owns columns lane + 32 j (j < KPL) and sums col_k(r) Y_l over the staged edges, in edge order.
+#ifdef TM_BASIS_LOC_CUDA
+template <int nY, int KPL, bool SEG, bool Stripe, bool Single>
+__device__ __forceinline__ void basis_rows(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
+                                                   const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
+                                                   const int32_t* __restrict__ species_r, const double* __restrict__ r,
+                                                   const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
+                                                   const fp* __restrict__ bt, int Kp, fp* __restrict__ P,
+                                                   const int32_t* __restrict__ seg, const int32_t* __restrict__ perm,
+                                                   const int32_t* __restrict__ zel) {
+#else  // TM_BASIS_LOC_CUDA
 template <int nY, int KPL, bool SEG, bool Stripe = false, bool Single = false>
 #ifdef TM_BASIS_SM100_F32
 __global__ void __launch_bounds__(128, (nY == 16 && KPL == 2 && (Stripe || Single) ? 7 : 1))
@@ -781,6 +949,7 @@ k_basis_fwd(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
                                                    const fp* __restrict__ bt, int Kp, fp* __restrict__ P,
                                                    const int32_t* __restrict__ seg, const int32_t* __restrict__ perm,
                                                    const int32_t* __restrict__ zel) {
+#endif  // TM_BASIS_LOC_CUDA
   __shared__ __align__(16) BasisStage<nY, Stripe> stage[4];
   const int64_t w = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
@@ -838,6 +1007,44 @@ k_basis_fwd(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
 #pragma unroll
     for (int j = 0; j < KPL; ++j) P[basis_row(N, n, l) * ZK + int64_t(z) * Kp + lane + 32 * j] = acc[j][l];
 }
+#ifdef TM_BASIS_LOC_CUDA
+template <int nY, int KPL, bool SEG, bool Stripe = false, bool Single = false>
+#ifdef TM_BASIS_SM100_F32
+__global__ void __launch_bounds__(128, (nY == 16 && KPL == 2 && (Stripe || Single) ? 7 : 1))
+#else
+__global__ void __launch_bounds__(128)
+#endif
+k_basis_fwd(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
+                                                   const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
+                                                   const int32_t* __restrict__ species_r, const double* __restrict__ r,
+                                                   const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
+                                                   const fp* __restrict__ bt, int Kp, fp* __restrict__ P,
+                                                   const int32_t* __restrict__ seg, const int32_t* __restrict__ perm,
+                                                   const int32_t* __restrict__ zel) {
+  basis_rows<nY, KPL, SEG, Stripe, Single>(N, Z, sp, row_ptr, snd, species, species_r, r, Y, zmap, bt, Kp, P, seg, perm, zel);
+}
+
+// Independent warp groups overlap first-layer basis work with the next layer's
+// spline locations. Both consume the current geometry and use separate splines.
+template <int nY, int KPL>
+__global__ void __launch_bounds__(128)
+k_basis_loc(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
+                                                   const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
+                                                   const int32_t* __restrict__ species_r, const double* __restrict__ r,
+                                                   const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
+                                                   const fp* __restrict__ bt, int Kp, fp* __restrict__ P,
+                                                   const int32_t* __restrict__ seg, const int32_t* __restrict__ perm,
+                                                   const int32_t* __restrict__ zel, DSpline next,
+              int32_t* __restrict__ lq, fp2* __restrict__ lt,
+              int32_t* __restrict__ ord, int64_t os, fp2* __restrict__ ot) {
+  const unsigned blocks = unsigned((N + 3) / 4);
+  if (blockIdx.x < blocks)
+    basis_rows<nY, KPL, false, false, true>(N, Z, sp, row_ptr, snd, species, species_r, r, Y, zmap, bt, Kp, P, seg, perm, zel);
+  else
+    locate_rows(N, next, row_ptr, snd, species, species_r, r, lq, lt, ord, os, ot, blockIdx.x - blocks);
+}
+
+#endif  // TM_BASIS_LOC_CUDA
 // FP64 MMA, one 16-harmonic by 8-edge tile over 16 basis columns.
 __device__ __forceinline__ void basis_dmma(double (&out)[2][2], const double (*a)[2], const double (&b)[4]) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
@@ -883,7 +1090,7 @@ struct BasisReduce<0, OFF> {
 // DV (TM_CONV_BWD_FUSE, #746): an edge's sums go to its staged harmonics row instead (dE/dr in slot 0: Y_00 is
 // constant), and at the end of each run lane i adds edge i's dE/dvec to gvec (sph_dvec_g): no dE/dY, dE/dr rows
 template <int nY, int KPL, bool SEG, bool DV = false, class R = double, bool Stripe = false, int Split = 0,
-          bool Single = false, bool Tensor = false>
+          bool Single = false, bool Tensor = false, bool Pair = false>
 #ifdef TM_BASIS_SM100_F32
 __global__ void __launch_bounds__(128, (nY == 16 && KPL == 2 && (Stripe || Single) && std::is_same_v<R, float> ? 7 : 1))
 #else
@@ -901,9 +1108,10 @@ k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row
   constexpr int V = nY <= 4 ? 4 : nY <= 16 ? 16 : 32;  // sums per lane before the reduction
   // With one warp per group, grid.y can fix the sender element for the entire block.
   // Neighbouring receivers then have similar edge counts even for unequal stoichiometries.
-  static_assert(!Stripe || (SEG && DV && nY == 16 && KPL == 2));
-  static_assert(!Split || (!SEG && DV && nY == 16 && KPL == 2));
+  static_assert(!Stripe || (SEG && DV && nY == 16 && (KPL == 1 || KPL == 2)));
+  static_assert(!Split || (!SEG && DV && nY == 16 && (KPL == 1 || KPL == 2)));
   static_assert(!Single || Split == 1);
+  static_assert(!Pair || (Split == 4 && !Tensor && !Single));
   constexpr bool packed = Stripe || Split != 0;
   if constexpr (Split) J = Split;
   __shared__ __align__(16) BasisStage<nY, packed> stage[4];
@@ -912,9 +1120,11 @@ k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row
   if (w >= (Stripe ? N : N * Z * J)) return;  // (whole warps)
   auto& S = stage[threadIdx.x >> 5];
   const int jj = Stripe ? 0 : int(w % J);
-  const int64_t n = (Single || Stripe) ? w : w / J / Z;
-  const int z = Single ? 0 : (Stripe ? int(blockIdx.y) : int(w / J - n * Z));
-  const int run = Stripe ? 32 : 32 / J;
+  const int64_t n = Pair ? w / J : (Single || Stripe) ? w : w / J / Z;
+  const int z = (Single || Pair) ? 0 : (Stripe ? int(blockIdx.y) : int(w / J - n * Z));
+  // In the two-path case reuse the loaded basis gradient across twelve adjacent edges.
+  // Four warps cover 48 edges per iteration. Each edge still has exactly one writer.
+  const int run = Pair ? 12 : Stripe ? 32 : 32 / J;
   const int64_t ZK = int64_t(Z) * Kp;
   // Older PTX targets retain the original reduction even on a newer device.
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
@@ -925,15 +1135,15 @@ k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row
   double rhs[16][2];
   fp dk[KPL][nY];
   if constexpr (dmma) {
-    // A warp holds the complete 16 x 64 basis gradient across all chunks.
-    static_assert(nY == 16 && KPL == 2 && DV && packed);
+    // A warp holds the complete 16 x Kp basis gradient across all chunks.
+    static_assert(nY == 16 && (KPL == 1 || KPL == 2) && DV && packed);
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
     // Transpose the two low two-bit indices in both operands of each K16 tile.
     // One aligned load fetches four consecutive basis coefficients per lane.
-    // D and bt are dedicated CUDA allocations. Kp == 64, so every
+    // D and bt are dedicated CUDA allocations. Kp is 32 or 64, so every
     // gradient and table row starts on a 32-byte boundary.
 #pragma unroll
-    for (int j = 0; j < 16; j += 4)
+    for (int j = 0; j < 8 * KPL; j += 4)
 #pragma unroll
       for (int t = 0; t < 2; ++t) {
         const auto* row = D + basis_row(N, n, lane / 4 + 8 * t) * ZK + int64_t(z) * Kp;
@@ -945,7 +1155,7 @@ k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row
       }
 #else
 #pragma unroll
-    for (int j = 0; j < 16; ++j)
+    for (int j = 0; j < 8 * KPL; ++j)
 #pragma unroll
       for (int t = 0; t < 2; ++t)
         rhs[j][t] = D[basis_row(N, n, lane / 4 + 8 * t) * ZK + int64_t(z) * Kp + 4 * j + lane % 4];
@@ -972,7 +1182,7 @@ k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row
     const int64_t c1 = e0 + run < e1 ? e0 + run : e1;
     int cnt;
     if constexpr (SEG) cnt = basis_stage_seg<nY>(S, lane, e0, c1, zs, zr, Kp, sp, perm, r, Y);
-    else cnt = basis_stage<nY, packed, Single>(S, lane, e0, c1, z, zr, Kp, sp, snd, species, r, Y, zmap);
+    else cnt = basis_stage<nY, packed, Single || Pair>(S, lane, e0, c1, z, zr, Kp, sp, snd, species, r, Y, zmap);
     if constexpr (dmma) {
       // Contract both the spline and its derivative with the same gradient.
       // Inactive columns of a partial tile read a valid edge and discard the result.
@@ -984,13 +1194,13 @@ k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row
         const double t = S.t[src];
         double g[2][2] = {}, h[2][2] = {};
 #pragma unroll
-        for (int j = 0; j < 16; j += 4) {
+        for (int j = 0; j < 8 * KPL; j += 4) {
           double v[4], dv[4];
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
           const auto* q = reinterpret_cast<const double4_32a*>(row) + 2 * (j + lane % 4);
 #pragma unroll
           for (int r = 0; r < 2; ++r) {
-            const auto ab = q[r], cd = q[r + 32];
+            const auto ab = q[r], cd = q[r + 16 * KPL];
 #pragma unroll
             for (int u = 0; u < 2; ++u) {
               const double a = u ? ab.z : ab.x, b = u ? ab.w : ab.y;
@@ -1004,7 +1214,7 @@ k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row
 #pragma unroll
           for (int p = 0; p < 4; ++p) {
             fp a, b, c, d;
-            basis_coef(row, 64, 4 * (j + p) + lane % 4, a, b, c, d);
+            basis_coef(row, 32 * KPL, 4 * (j + p) + lane % 4, a, b, c, d);
             const double y = c + t * d, z0 = b + t * y;
             v[p] = a + t * z0;
             dv[p] = z0 + t * (y + t * d);
@@ -1089,7 +1299,16 @@ k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row
           R o[3];
           cuda_detail::sph_dvec_g<L, R>(R(vec[3 * e] * ir), R(vec[3 * e + 1] * ir), R(vec[3 * e + 2] * ir), R(ir),
                                         &S.Y[lane][0], R(S.Y[lane][0]), o);
-          for (int k = 0; k < 3; ++k) gvec[3 * e + k] += o[k];
+          if constexpr (Pair) {
+            // Only Y[1:4] and r contribute from the other interaction. Keep its
+            // Cartesian derivative in double and add after the basis calculation.
+            double v[3];
+            cuda_detail::sph_dvec_g<1, double>(vec[3 * e] * ir, vec[3 * e + 1] * ir, vec[3 * e + 2] * ir, ir,
+                                               gY + e * nY, double(gr[e]), v);
+            for (int k = 0; k < 3; ++k) gvec[3 * e + k] = double(o[k]) + v[k];
+          } else {
+            for (int k = 0; k < 3; ++k) gvec[3 * e + k] += o[k];
+          }
         }
       }
     }
@@ -1124,7 +1343,7 @@ __global__ void k_basis_q(int np, int Z, int K, int Kp, int64_t ncol, int C, con
 // TM_CONV_BASIS_FOLD: per (conv path, linear path) pair, G[z Kp + k][o] = cg sum_c X[k][woff + c] h_z[c] W[c][o]
 // (double sums of X unrounded; zero for k >= K) and its transpose Gt[o][z Kp + k]: the linear after the conv inside
 // its products
-__global__ void k_basis_g(int Z, int K, int Kp, int64_t ncol, int C, int M, const double* __restrict__ X,
+__global__ void k_basis_g(int Z, int K, int Kp, int64_t ncol, int C, int M, int zr, const double* __restrict__ X,
                           const fp* __restrict__ hz, int64_t woff, double cg, const fp* __restrict__ W,
                           fp* __restrict__ G, fp* __restrict__ Gt) {
   const int64_t ZK = int64_t(Z) * Kp;
@@ -1136,12 +1355,191 @@ __global__ void k_basis_g(int Z, int K, int Kp, int64_t ncol, int C, int M, cons
   double v = 0;
   if (k < K)
     for (int c = 0; c < C; ++c)
-      v += X[int64_t(k) * ncol + woff + c] * double(hz[int64_t(z) * C + c]) * double(W[int64_t(c) * M + o]);
+      v += X[(zr>=0 ? int64_t(zr*Z+z)*K + k : int64_t(k)) * ncol + woff + c] * double(hz[int64_t(z) * C + c]) * double(W[int64_t(c) * M + o]);
   G[i] = fp(cg * v);
   Gt[int64_t(o) * ZK + zk] = fp(cg * v);
 }
 
 // ============================================================================ ops
+
+#ifdef TM_BASIS_LOC_CUDA
+// For one element the first scalar features h are constant. Move the
+// subsequent linear through both sums and through cubic interpolation.
+// For each interval q, degree d, path l and output channel k, tab stores
+//   sum_i h[i] * W_l[i,k] * spline[q,l,i,d].
+// Form this once in double. Keep all 128 scalar columns and only the
+// first 40 nonscalar ones of the exact-zero permutation, restoring the
+// original order at the output. Nothing in the input model is reordered.
+constexpr int kProjectedWidth = 128 + 3 * 40;
+__global__ void k_project_table(const float4* __restrict__ spline, int rows, int64_t stride,
+                                const float* __restrict__ h, const float* w0, const float* w1,
+                                const float* w2, const float* w3, const int32_t* __restrict__ perm,
+                                float4* __restrict__ tab) {
+  const int j = threadIdx.x;
+  if (j >= kProjectedWidth) return;
+  const int l = j < 128 ? 0 : 1 + (j - 128) / 40;
+  const int col = l ? perm[(j - 128) % 40] : j;
+  const float* w = l == 0 ? w0 : l == 1 ? w1 : l == 2 ? w2 : w3;
+  const int q = blockIdx.x * 4;
+  double v[4][4] = {};
+#pragma unroll 4
+  for (int i = 0; i < 128; ++i) {
+    const double a = double(h[i]) * double(w[i * 128 + col]);
+#pragma unroll
+    for (int t = 0; t < 4; ++t) {
+      const int row = min(q + t, rows - 1);
+      const float4 c = spline[row * stride + l * 128 + i];
+      v[t][0] += a * c.x;
+      v[t][1] += a * c.y;
+      v[t][2] += a * c.z;
+      v[t][3] += a * c.w;
+    }
+  }
+#pragma unroll
+  for (int t = 0; t < 4; ++t)
+    if (q + t < rows)
+      tab[(q + t) * kProjectedWidth + j] = make_float4(v[t][0], v[t][1], v[t][2], v[t][3]);
+}
+
+// Two blocks per receiver. Each lane owns two scalar channels and one
+// angular channel. The second block also zeroes any padding past 40.
+__global__ void k_project_fwd(int N, const int64_t* __restrict__ row, const int32_t* __restrict__ lq,
+                              const float2* __restrict__ lt, const float* __restrict__ Y,
+                              const float4* __restrict__ tab, const int32_t* __restrict__ perm,
+                              float* __restrict__ O) {
+  constexpr int J = 16;
+  const int n = blockIdx.x / 2, slot = blockIdx.x % 2;
+  const int lane = threadIdx.x & 31, jj = threadIdx.x >> 5;
+  float acc[17] = {};
+  const int64_t end = row[n + 1];
+  for (int64_t i = row[n] + jj; i < end; i += 32 * J) {
+    const int64_t e = i + lane * J;
+    const int q = e < end ? lq[e] : -1;
+    const float t = q >= 0 ? lt[e].x : 0;
+    float y[16];
+#pragma unroll
+    for (int k = 0; k < 16; ++k) y[k] = q >= 0 ? Y[e * 16 + k] : 0;
+    unsigned mask = __ballot_sync(0xffffffffu, q >= 0);
+#pragma unroll 2
+    while (mask) {
+      const int src = __ffs(mask) - 1;
+      mask &= mask - 1;
+      const int r = __shfl_sync(0xffffffffu, q, src);
+      const float u = __shfl_sync(0xffffffffu, t, src);
+#pragma unroll
+      for (int l = 0; l < 4; ++l)
+#pragma unroll
+        for (int c = 0; c < (l ? 1 : 2); ++c) {
+          const int j = lane + 32 * (slot * (l ? 1 : 2) + c);
+          const int offset = l ? 128 + (l - 1) * 40 : 0;
+          const float4 a = l && j >= 40 ? float4{} : tab[r * kProjectedWidth + offset + j];
+          const float w = a.x + u * (a.y + u * (a.z + u * a.w));
+#pragma unroll
+          for (int m = 0; m < 2 * l + 1; ++m) {
+            const int k = l * l + m;
+            acc[l ? k + 1 : c] += w * __shfl_sync(0xffffffffu, y[k], src);
+          }
+        }
+    }
+  }
+  __shared__ float tmp[J][17][32];
+  if (jj)
+#pragma unroll
+    for (int k = 0; k < 17; ++k) tmp[jj][k][lane] = acc[k];
+  __syncthreads();
+  if (jj) return;
+#pragma unroll
+  for (int l = 0; l < 4; ++l)
+#pragma unroll
+    for (int m = 0; m < 2 * l + 1; ++m)
+#pragma unroll
+      for (int c = 0; c < (l ? 1 : 2); ++c) {
+        const int k = l * l + m, idx = l ? k + 1 : c;
+        const int j = lane + 32 * (slot * (l ? 1 : 2) + c);
+        float sum = acc[idx];
+#pragma unroll
+        for (int i = 1; i < J; ++i) sum += tmp[i][idx][lane];
+        float* dest = O + (N * l * l + n * (2 * l + 1) + m) * 128;
+        dest[l ? perm[j] : j] = sum;
+        if (l) dest[perm[j + 64]] = 0;
+      }
+}
+
+// The derivative uses the same projected coefficients. Each warp owns
+// one receiver's strided edge subset. Harmonic zero is constant, so its
+// lane reduces the radial derivative instead.
+__global__ void k_project_bwd(int N, const int64_t* __restrict__ row, const int32_t* __restrict__ lq,
+                              const float2* __restrict__ lt, const float* __restrict__ Y,
+                              const float4* __restrict__ tab, const int32_t* __restrict__ perm,
+                              const float* __restrict__ GO, float* __restrict__ gY, float* __restrict__ gr) {
+  constexpr int J = 32;
+  const int id = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+  const int n = id / J, jj = id % J, lane = threadIdx.x & 31;
+  const int64_t end = row[n + 1];
+  float go[34];
+#pragma unroll
+  for (int l = 0; l < 4; ++l)
+#pragma unroll
+    for (int c = 0; c < (l ? 2 : 4); ++c)
+#pragma unroll
+      for (int m = 0; m < 2 * l + 1; ++m) {
+        const int k = l * l + m, j = lane + 32 * c;
+        go[l ? 2 * k + 2 + c : c] = GO[(N * l * l + n * (2 * l + 1) + m) * 128 + (l ? perm[j] : j)];
+      }
+  for (int64_t i = row[n] + jj; i < end; i += J * 32) {
+    const int64_t p = i + lane * J;
+    const int r = p < end ? lq[p] : -1;
+    const float2 z = r >= 0 ? lt[p] : float2{};
+    unsigned mask = __ballot_sync(0xffffffffu, r >= 0);
+    while (mask) {
+      const int src = __ffs(mask) - 1;
+      mask &= mask - 1;
+      const int64_t e = i + src * J;
+      const int q = __shfl_sync(0xffffffffu, r, src);
+      const float t = __shfl_sync(0xffffffffu, z.x, src), ih = __shfl_sync(0xffffffffu, z.y, src);
+      float g[16] = {};
+      double grad = 0;
+#pragma unroll
+      for (int l = 0; l < 4; ++l)
+#pragma unroll
+        for (int c = 0; c < (l ? 2 : 4); ++c) {
+          const int j = lane + 32 * c;
+          const int offset = l ? 128 + 40 * (l - 1) : 0;
+          const float4 a = l && j >= 40 ? float4{} : tab[q * kProjectedWidth + offset + j];
+          const float w = a.x + t * (a.y + t * (a.z + t * a.w));
+          const double dw = double(a.y) + double(t) * (2 * double(a.z) + 3 * double(t) * double(a.w));
+          double dot = 0;
+#pragma unroll
+          for (int m = 0; m < 2 * l + 1; ++m) {
+            const int k = l * l + m;
+            const float h = go[l ? 2 * k + 2 + c : c];
+            dot += double(Y[e * 16 + k]) * h;
+            g[k] += w * h;
+          }
+          grad += dot * dw;
+        }
+      // A short edge can have a steep radial derivative. Delay rounding
+      // until the warp reduction, inverse spacing and previous contribution
+      // have all been applied, including on float-feature engines.
+#pragma unroll
+      for (int d = 16; d > 0; d >>= 1) grad += __shfl_xor_sync(0xffffffffu, grad, d);
+      if (lane == 0) gr[e] = float(double(gr[e]) + grad * ih);
+#pragma unroll
+      for (int d = 8; d >= 1; d >>= 1) {
+        const bool up = lane & d;
+#pragma unroll
+        for (int m = 0; m < d; ++m) {
+          const float keep = up ? g[m + d] : g[m];
+          const float send = up ? g[m] : g[m + d];
+          g[m] = keep + __shfl_xor_sync(0xffffffffu, send, d);
+        }
+      }
+      g[0] += __shfl_xor_sync(0xffffffffu, g[0], 16);
+      if (lane > 0 && lane < 16) gY[e * 16 + lane] += g[0];
+    }
+  }
+}
+#endif
 
 struct CConv : COp {
   ConvOp host;
@@ -1184,6 +1582,8 @@ struct CConv : COp {
   CUfunction jit_recv_gh = nullptr, jit_recv_gh_wm = nullptr;
   // receiver passes that add each edge's dE/dH contribution into dE/dH[sender] with atomics (conv_atomic_on)
   CUfunction jit_recv_ga = nullptr, jit_recv_ga_wm = nullptr;
+  CUfunction jit_recv_full = nullptr;
+  CUfunction jit_recv_adjoint = nullptr;
   int64_t ga_calls = 0;  // backward passes that took the atomic path (tests)
   // K-form receivers of alchemical calls (#748), [wm]: they keep dE/dY_00 (the edge weights scale Y_00), which the
   // default receivers drop at compile time. Their own module, built at the first alchemical backward; the same
@@ -1201,7 +1601,9 @@ struct CConv : COp {
   // kernels (staged forward, senders, scalar-input, generic, edge sums, the first layer's basis) keep the float4
   // table, which stays. h16_jit: the module was generated for it (mx16_want when generated); mxt_buf: the copy this
   // conv built (R->sp.mxt; a radial preparation resets that, and the next conv preparation builds it again).
+  int compact_cd_jit = 0;
   bool h16_jit = false;
+  bool mixed_receiver = false;
   int64_t mx16_nout = 0;  // (the table's columns when generated)
   DBuf<float> mxt_buf;
   // TM_MX_H16: 2 (the default) the forward only (receivers on the float4 table), 1 forward and K-form receivers, 0 off
@@ -1268,6 +1670,12 @@ struct CConv : COp {
     size_t next = 0;
     int64_t epoch = -1;
 
+    // Projected readouts depend on both endpoints. Keep the original
+    // map available for a single, irreversible restore after a miss.
+    bool projection_tried = false, projected = false;
+    DBuf<double> full_X;
+    DBuf<int> projected_rows;
+    int table_rows = 0;
     bool ok = false;               // usable for the present elements (basis_prepare)
     const void* table = nullptr;   // the spline table the basis was found for
     size_t table_n = 0;
@@ -1475,6 +1883,19 @@ struct CConv : COp {
   // layer is not linear, pivoted Gram-Schmidt in fp64 on a sample of the table's rows (which are samples of every
   // column on a common grid). The reconstruction is checked on the other rows.
   void basis_prepare(CudaEngineImpl& E) {
+    if (bs.projected) {
+      bs.X=std::move(bs.full_X);
+      bs.K=bs.Kp=64;
+      bs.table=nullptr;
+    }
+    bs.projection_tried=bs.projected=false;
+    // Preparation can refill the same spline allocation in place.
+    projected_element = -1;
+    projected_failed = false;
+    if (E.present.size() != 1) {
+      projected.give_back();
+      projected_columns.give_back();
+    }
     bs.ok = false;
     if (conv_basis_env() == 0) return;
     auto no = [&](const std::string& w) {
@@ -1929,7 +2350,7 @@ struct CConv : COp {
         bs.hz.ensure_exact(size_t(bs.Z) * size_t(host.C));
         bs.Qf.ensure_exact(nq);
         bs.Qt.ensure_exact(nq);
-        const int64_t zr_n = bs.lf.per_elem ? bs.Z : 1;
+        const int64_t zr_n = (bs.lf.per_elem || bs.projected) ? bs.Z : 1;
         int64_t n = 0;
         bs.goff.clear();
         for (const auto& pk : bs.fpairs) {
@@ -1948,6 +2369,127 @@ struct CConv : COp {
   }
   // this call: the whole untiled graph, H in place, no halo, no alchemical edge weights, enough nodes, not too many
   // elements, and room for P (an allocation that fails leaves the default path)
+#if !defined(__HIPCC__)
+  template<bool Mark>
+  bool projection_coverage(CudaEngineImpl& E,int nr,double pad){
+    if constexpr(Mark){
+      bs.projected_rows.ensure_exact(nr+2);
+      CK(cudaMemsetAsync(bs.projected_rows.p,0,sizeof(int)*(nr+2),E.stream));
+    }else CK(cudaMemsetAsync(bs.projected_rows.p+nr+1,0,sizeof(int),E.stream));
+    k_projection_coverage<Mark><<<nblocks(E.gv.N*32,128),128,0,E.stream>>>(E.gv.N,spl(E),E.gv.row_ptr.p,E.gv.sender.p,
+        E.gv.species_all.p,E.gv.species.p,E.gv.r.p,nr,bs.projected_rows.p,pad);
+    CK(cudaGetLastError());
+    int miss=0;
+    CK(cudaMemcpyAsync(&miss,bs.projected_rows.p+nr+1,sizeof(int),cudaMemcpyDeviceToHost,E.stream));
+    CK(cudaStreamSynchronize(E.stream));
+    return !miss;
+  }
+  bool project_basis(CudaEngineImpl& E){
+    auto* r = static_cast<CudaRadial*>(E.val(in[2]).provider);
+    const int Z=int(E.present.size());
+    if(!r || !r->host.per_pair || bs.K!=64 || bs.Kp!=64 || bs.ncol!=512 || bs.nY!=16 || !bs.hidden ||
+       r->host.n_int>32768 || r->host.n_int<1 || E.gv.N>100000 || Z != 3)return false;
+    const int nr=int(r->host.n_int);
+    constexpr double pad = 0.06;
+    // The allocator may reuse an address after a budget or tolerance
+    // change. A matching pointer alone does not identify a compact table.
+    if (!r->sp.paired_layout() || r->sp.short_lo != 513 || r->sp.short_hi != 1793 ||
+        E.basis_scale_table != r->sp.table || bs.lo < 0 || bs.lo + 512 > r->sp.short_lo ||
+        bs.lo + 512 > int(E.basis_column_scale.size())) return false;
+    if (!projection_coverage<true>(E,nr,pad)) return false;
+    std::vector<int> active(nr),seen(nr);
+    CK(cudaMemcpyAsync(active.data(),bs.projected_rows.p,active.size()*4,cudaMemcpyDeviceToHost,E.stream));
+    CK(cudaStreamSynchronize(E.stream));
+    int running=0,used=0;
+    for(auto& v:active){running+=v;v=int(running>0);used+=v;}
+    std::vector<double> ih;
+    std::vector<int> rows,pair,owner,zmap(Z*Z,-1),offsets(1,0);
+    for(int i=0;i<Z;i++)for(int j=i;j<Z;++j){
+      int a=E.present[i],b=E.present[j],ns=r->host.nsp;
+      const auto* map=r->host.pseg_rec.data()+(a*E.n_elements+b)*ns;
+      const auto* rev=r->host.pseg_rec.data()+(b*E.n_elements+a)*ns;
+      int first=map[0].start,last=first;
+      for(int l=0;l<ns;++l){
+        if(map[l].start!=last || map[l].n<=0 || rev[l].start!=last || rev[l].n!=map[l].n)return false;
+        for(int q=0;q<map[l].n;++q){
+          if(last<0 || last>=nr || seen[last])return false;
+          if(active[last]){
+            rows.push_back(last);
+            ih.push_back(map[l].inv_h);
+            pair.push_back(int(offsets.size()-1));
+            owner.push_back(i*Z+j);
+          }
+          seen[last++]=1;
+        }
+      }
+      if(int(rows.size())-offsets.back()<32)return false;
+      zmap[i*Z+j]=zmap[j*Z+i]=int(offsets.size()-1);
+      offsets.push_back(int(rows.size()));
+    }
+    if(int(rows.size())!=used)return false;
+    const int ZZ=Z*Z,np=Z*(Z+1)/2;
+    size_t avail=0,total=0;
+    if(cudaMemGetInfo(&avail,&total)!=cudaSuccess || avail<(size_t(400)<<20)){cudaGetLastError();return false;}
+    DBuf<int> qr,qp,qo,qm,qoff;
+    qr.upload(rows.data(),rows.size());
+    qp.upload(pair.data(),pair.size());
+    qo.upload(owner.data(),owner.size());
+    qm.upload(zmap.data(),zmap.size());
+    qoff.upload(offsets.data(),offsets.size());
+    DBuf<double> inv,scale,work,Q,V,R,d_err;
+    inv.upload(ih.data(),ih.size());
+    scale.upload(E.basis_column_scale.data()+bs.lo,512);
+    work.ensure_exact(used*128);Q.ensure_exact(np*32*64);
+    V.ensure_exact(size_t(nr)*128);R.ensure_exact(ZZ*32*512);
+    d_err.ensure_exact(1);
+    CK(cudaMemsetAsync(d_err.p,0,8,E.stream));
+    CK(cudaMemsetAsync(V.p,0,V.n*8,E.stream));
+    auto* x=reinterpret_cast<const double*>(bs.X.p);
+    auto* t=reinterpret_cast<const double*>(bs.bt.p);
+    k_projection_samples<<<nblocks(used*64,128),128,0,E.stream>>>(used,qr.p,inv.p,t,work.p);
+    k_pair_qr<<<np,512,0,E.stream>>>(qoff.p,work.p,Q.p);
+    k_project_columns<<<nblocks(used*128,128),128,0,E.stream>>>(used,qr.p,qp.p,Q.p,t,V.p);
+    k_project_readout<<<nblocks(ZZ*32*512,128),128,0,E.stream>>>(ZZ,qm.p,Q.p,x,R.p);
+    k_projection_residual<<<used,512,0,E.stream>>>(r->sp,int(bs.lo),qr.p,qo.p,inv.p,scale.p,V.p,R.p,d_err.p);
+    CK(cudaGetLastError());
+    double worst=0.;
+    CK(cudaMemcpyAsync(&worst,d_err.p,8,cudaMemcpyDeviceToHost,E.stream));
+    CK(cudaStreamSynchronize(E.stream));
+    const double err=E.spline_err+1.25*worst;
+    // The spline's available slack alone can admit too large a
+    // perturbation of the folded linear map. Impose an independent cap.
+    const bool pass = std::isfinite(err) && err <= E.opt.spline_tol && worst <= 1.e-9;
+    if (env_flag("TM_DEBUG")) fprintf(stderr,"conv basis: projection pad %.2g used %d/%d err %.10g + 1.25 x %.10g pass %d\n",
+      pad,used,nr,E.spline_err,worst,int(pass));
+    if(!pass)return false;
+    bs.table=nullptr;
+    bs.K=bs.Kp=32;
+    bs.table_rows=nr;
+    // bt retains its full allocation for restoring all rows on a miss.
+    bs.full_X=std::move(bs.X);
+    bs.X=std::move(R);
+    CK(cudaMemcpyAsync(bs.projected_rows.p,active.data(),active.size()*4,cudaMemcpyHostToDevice,E.stream));
+    CK(cudaMemcpyAsync(bs.bt.p,V.p,V.n*8,cudaMemcpyDeviceToDevice,E.stream));
+
+    CK(cudaStreamSynchronize(E.stream));
+    bs.epoch=-1;bs.elements.clear();bs.ready=false;
+    for(auto& entry:bs.previous)entry.elements.clear();
+    E.spline_err=err;
+    return true;
+  }
+  void restore_basis(CudaEngineImpl& E){
+    bs.projected=false;
+    bs.K=bs.Kp=64;
+    bs.X=std::move(bs.full_X);
+    auto* r = static_cast<CudaRadial*>(E.val(in[2]).provider);
+    const auto& sp=r->sp;
+    k_basis_table<<<nblocks(bs.table_rows*64,256),256,0,E.stream>>>(bs.table_rows,sp.n_out,64,64,bs.nb,
+        int(sp.cstride),sp.cdoff,sp.table,bs.cols.p,bs.Wb.p,bs.bt.p);
+    CK(cudaGetLastError());
+    bs.epoch=-1;bs.elements.clear();bs.ready=false;
+    for(auto& entry:bs.previous)entry.elements.clear();
+  }
+#endif
   bool basis_now(CudaEngineImpl& E, bool hx) {
     if (!bs.ok || hx || E.alch || E.halo.on || E.gv.n0 != 0 || E.gv.N != E.g.N || E.gv.NH != E.g.N) return false;
     if (E.geo_tiled || E.y_tiled || !E.tsegs.empty() || E.regen_active || E.g.counts_only || E.h_bound == in[0])
@@ -1956,6 +2498,33 @@ struct CConv : COp {
     static const int64_t nmin = env_int("TM_CONV_BASIS_MIN", sizeof(fp) == sizeof(float) ? 200 : 0);
     static const int64_t mx_nmin = env_int("TM_MX_BASIS_MIN", 300);  // mixed precision (#746): from this many nodes
     static const int64_t zmax = env_int("TM_CONV_BASIS_ZMAX", 8);
+#if !defined(__HIPCC__)
+    // Only on the qualified three-element, single-system compact table.
+    // The per-pair maps require all three elements and a folded consumer.
+    if (sizeof(fp) == 8 && (bs.projected ||
+        (!bs.projection_tried && E.gv.N >= 4096 && E.present.size() == 3 && E.basis_scale_table &&
+         E.opt.spline_tol == 1e-7 && !env_flag("TM_DETERMINISTIC") && !env_flag("TM_GRAPH")))) {
+      cudaStreamCaptureStatus cap;
+      CK(cudaStreamIsCapturing(E.stream, &cap));
+      const auto& ep = E.gv.elem_ptr_h;
+      const bool eligible = cap == cudaStreamCaptureStatusNone && bs.lin && !bs.lf.taken() &&
+          E.present.size() == 3 && E.g.S == 1 && !E.gexec && E.gv.N <= 100000 && !E.repeated_weights &&
+          E.gv.N >= 4096 && E.g.E < (int64_t(1) << 31) &&
+          std::find(E.out_values.begin(), E.out_values.end(), out) == E.out_values.end() &&
+          std::find(E.grad_out_values.begin(), E.grad_out_values.end(), out) == E.grad_out_values.end() &&
+          ep.size() == size_t(E.n_elements + 1) &&
+          std::all_of(E.present.begin(), E.present.end(), [&](int z){ return ep[z+1] > ep[z]; });
+      if (bs.projected && !eligible) return false;
+      if (eligible && !bs.projection_tried) {
+        bs.projection_tried = true;
+        bs.projected = project_basis(E);
+      }
+      if (bs.projected && !projection_coverage<false>(E, bs.table_rows, 0)) {
+        if (env_flag("TM_DEBUG")) fprintf(stderr, "conv basis: restoring full projection after support miss\n");
+        restore_basis(E);
+      }
+    }
+#endif
     if (E.gv.N < (E.mixed ? mx_nmin : nmin) || !basis_select(E, zmax)) return false;
     const size_t nP = size_t(E.gv.N) * size_t(bs.nY) * size_t(bs.Z) * size_t(bs.Kp);
     if (int64_t(nP * sizeof(fp)) > budget) return false;
@@ -2084,6 +2653,83 @@ struct CConv : COp {
         if (env_flag("TM_DEBUG") && !grad) fprintf(stderr, "conv basis: SM100 single element\n");
       }
     }
+    if constexpr (sizeof(fp)==8 && NYT==16 && KPL==1) {
+      if (bs.projected && bs.Z==3 && perm && E.present.size()==3 && E.gv.N==E.g.N && !E.halo.on &&
+          !E.geo_tiled && !E.repeated_weights && !E.alch && J==1 && (!grad || (dv && dmma))) {
+        grid=dim3(unsigned((E.gv.N+3)/4),unsigned(bs.Z));
+        if (!grad) fwd=k_basis_fwd<16,1,true,true>;
+        else bwd=k_basis_bwd<16,1,true,true,double,true,0,false,true>;
+      }
+    }
+#ifdef TM_BASIS_LOC_CUDA
+    if constexpr (sizeof(fp)==4 && NYT==16 && KPL==2) {
+      if (!grad && bs.Z==1 && !perm && E.gv.N<=768 && E.gv.N>=256 && E.gv.N==E.g.N &&
+          E.g.E>0 && E.g.E<=INT32_MAX && E.gv.n0==0 && !E.halo.on && !E.geo_tiled &&
+          !E.repeated_weights && !E.alch && !E.active_tile_rows && !E.checkpoint &&
+          E.tsegs.empty() && !E.lr && conv_loc_env() && spline_w(E) && (env_int("TM_FUSE",7)&4) &&
+          int64_t(E.loc_q.n)>=E.g.E && int64_t(E.loc_t.n)>=2*E.g.E && E.loc_key.seq != E.loc_seq) {
+        // Density fusion already computes these records on compatible models.
+        if (std::none_of(E.ops.begin(), E.ops.end(), [](const auto& op) {
+              return op->tag == "edge_sum" || op->tag == "node_div";
+            })) {
+        bool ahead=false;
+        for (const auto& op:E.ops) {
+          if (op.get()==this) ahead=true;
+          else if (auto* cv=dynamic_cast<CConv*>(op.get()); ahead && cv && cv->loc_able(E)) {
+            const int64_t os=E.loc_q.n;
+            bool ordered=conv_order_env() && int64_t(E.loc_o.n)>=3*os && int64_t(E.loc_ot.n)>=2*os;
+            k_basis_loc<NYT,KPL><<<2*nblocks(E.gv.N*32,128), 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p,
+                                    E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, bs.seg.p, perm, bs.zel.p,
+            cv->spl(E),E.loc_q.p,reinterpret_cast<fp2*>(E.loc_t.p),ordered? E.loc_o.p:nullptr,os,
+            ordered?reinterpret_cast<fp2*>(E.loc_ot.p):nullptr);
+            auto& K=E.loc_key;
+            K.seq=E.loc_seq;
+            K.R=E.val(cv->in[2]).provider;
+            K.snd=E.gv.sender.p;
+            K.sp=E.gv.species_all.p;
+            K.q=E.loc_q.p;
+            if (env_flag("TM_DEBUG")) fprintf(stderr,"conv basis: shared launch with spline lookup\n");
+            return;
+          }
+        }
+        }
+      }
+    }
+#endif  // TM_BASIS_LOC_CUDA
+#ifdef TM_BASIS_LOC_CUDA
+    if constexpr (NYT == 16 && KPL == 2) {
+      if (grad && dv && E.dv_first && E.dv_pend_y && E.dv_pend_r && bs.Z == 1 && !perm && !dv_f64() &&
+          E.gv.N == E.g.N && E.gv.n0 == 0 && E.g.N >= 256 && E.g.N <= 768 && E.g.S == 1 &&
+          E.g.E <= INT32_MAX && E.sh_lmax == 3 && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint &&
+          !E.lr && !E.alch && !E.halo.on && E.tsegs.empty() && !E.geo_tiled && !E.y_tiled &&
+          !jenv && conv_atomic_env() && !env_flag("TM_DETERMINISTIC") && Yv.grad.p && E.val(E.r_id).grad.p &&
+          env_on("TM_TAIL_FOLD") && env_on("TM_FORCES_WARP") && env_on("TM_DVEC_VIR") &&
+          !std::getenv("TM_TAIL_FUSE") && !std::getenv("TM_TAIL_SMALL") && spline_w(E)) {
+        // A shared spline means both interactions omit exactly the same skin edges.
+        // Exclude extra writers to r or Y and any other angular paths.
+        int pairs = 0;
+        bool compatible = true;
+        for (const auto& op : E.ops) {
+          if (op.get() == this) continue;
+          if (const auto* next = dynamic_cast<const CConv*>(op.get())) {
+            ++pairs;
+            compatible = compatible && next->in[1] == in[1] && next->in[2] == in[2] && next->low_angular_pair(16);
+          } else if (op->tag != "radial") {
+            for (int k : op->in)
+              if (k == E.r_id || k == E.Y_id) compatible = false;
+          }
+        }
+        if (compatible && pairs == 1) {
+          J = 4;
+          grid = dim3(unsigned(E.gv.N));
+          bwd = k_basis_bwd<NYT, KPL, false, true, float, false, 4, false, false, true>;
+          E.dv_pend_y = E.dv_pend_r = false;
+          E.dv_pair = true;
+          if (env_flag("TM_DEBUG")) fprintf(stderr, "conv basis: scalar and vector derivative folded into reverse\n");
+        }
+      }
+    }
+#endif
     if (!grad)
       fwd<<<grid, 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p,
                                     E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, bs.seg.p, perm, bs.zel.p);
@@ -2162,12 +2808,12 @@ struct CConv : COp {
       const auto [p, k] = bs.fpairs[q];
       const int M = bs.lf.ir_out->b[size_t(bs.lf.paths[size_t(k)].second)].mul;
       // per receiver element (an elem_linear, TM_CONV_BASIS_ELEM): G_zr from that element's weights, zr = zmap[el]
-      for (int zr = 0; zr < (bs.lf.per_elem ? bs.Z : 1); ++zr) {
+      for (int zr = 0; zr < ((bs.lf.per_elem || bs.projected) ? bs.Z : 1); ++zr) {
         const int32_t el = bs.elements[zr];
         const int64_t Mi = bs.lf.ir_in->b[size_t(bs.lf.paths[size_t(k)].first)].mul;
         const fp* W = bs.lf.W[size_t(k)] + (bs.lf.per_elem ? int64_t(el) * Mi * M : 0);
         const int64_t go = bs.goff[q] + zr * ZK * M;
-        k_basis_g<<<nblocks(ZK * M, 256), 256, 0, E.stream>>>(bs.Z, bs.K, bs.Kp, bs.ncol, int(C), M, bs.X.p, bs.hz.p,
+        k_basis_g<<<nblocks(ZK * M, 256), 256, 0, E.stream>>>(bs.Z, bs.K, bs.Kp, bs.ncol, int(C), M, bs.projected ? zr : -1, bs.X.p, bs.hz.p,
                                                              host.ins[size_t(p)].w_off - bs.lo, bs.cgh[size_t(p)], W,
                                                              bs.G.p + go, bs.Gt.p + go);
       }
@@ -2227,7 +2873,7 @@ struct CConv : COp {
   // n_elements) with that element's G, as CLinear runs its per-element GEMMs
   template <class F> void basis_ranges(CudaEngineImpl& E, int64_t M, F&& f) const {
     const int64_t N = E.gv.N, ZK = int64_t(bs.Z) * bs.Kp;
-    if (!bs.lf.per_elem) {
+    if (!(bs.lf.per_elem || bs.projected)) {
       f(int64_t(0), N, int64_t(0));
       return;
     }
@@ -2242,6 +2888,7 @@ struct CConv : COp {
   // the linear's forward: its output blocks from P (blocks no pair writes: zero; the first pair into one overwrites)
   bool basis_fold_fwd(CudaEngineImpl& E) {
     if (!bs.fwd || !bs.folded) return false;
+    if (projected_live) { projected_launch(E, false); return true; }
     const int64_t N = E.gv.N, ZK = int64_t(bs.Z) * bs.Kp;
     const Irreps& io = *bs.lf.ir_out;
     fp* Yo = E.val(bs.lin->out).data.p;
@@ -2283,6 +2930,7 @@ struct CConv : COp {
   // the linear's backward: dE/dP = dE/dout_linear Gt into P's buffer (harmonic blocks no pair reads: zero)
   bool basis_fold_bwd(CudaEngineImpl& E) {
     if (!bs.fwd || !bs.folded) return false;
+    if (projected_live) { projected_launch(E, true); return true; }
     const int64_t N = E.gv.N, ZK = int64_t(bs.Z) * bs.Kp;
     const Irreps& io = *bs.lf.ir_out;
     const fp* GY = E.val(bs.lin->out).grad.p;
@@ -2324,15 +2972,124 @@ struct CConv : COp {
     bs.dp_ready = true;
     return true;
   }
+  // A single bounded table per eligible convolution, prepared outside
+  // graph capture and independent of changing positions and neighbour
+  // lists. Keep the previous schedule for deterministic or explicitly
+  // tuned calls, alternate layouts, and requests for internal gradients.
+  DBuf<fp> projected;
+  DBuf<int32_t> projected_columns;
+  int projected_element = -1;
+  bool projected_failed = false, projected_live = false;
+  bool projected_forward(CudaEngineImpl& E, bool hx) {
+#ifdef TM_BASIS_LOC_CUDA
+    static const bool on = conv_atomic_env() && !env_flag("TM_DETERMINISTIC") && !std::getenv("TM_CONV_BWD_FUSE") &&
+      !std::getenv("TM_CONV_L0_RLB") && !std::getenv("TM_LIN_TC") && !std::getenv("TM_CONV_BASIS_FOLD") &&
+      !std::getenv("TM_CONV_ATOMIC") && !std::getenv("TM_CONV_BASIS") && !std::getenv("TM_CONV_BASIS_MIN") &&
+      !std::getenv("TM_MX_BASIS_MIN") && !std::getenv("TM_CONV_BASIS_ZMAX") && !std::getenv("TM_MX_H16") &&
+      !std::getenv("TM_CONV_L0") && !std::getenv("TM_LIN_SMALL") && !std::getenv("TM_RECV_Y00") &&
+      !std::getenv("TM_CONV_FUSE") && !std::getenv("TM_CONV_ORDER") && !std::getenv("TM_FUSE");
+    if (!on || projected_failed || E.gv.N < 24 || E.gv.N > 128 || !bs.ok || !bs.lin ||
+        E.present.empty() || E.alch || E.halo.on || hx || E.lr || E.repeated_weights ||
+        E.gv.n0 || E.gv.N != E.g.N || E.gv.NH != E.g.N || E.g.counts_only || E.h_bound == in[0] ||
+        E.geo_tiled || E.y_tiled || !E.tsegs.empty() || E.regen_active || E.energy_tiled || E.checkpoint ||
+        E.active_tile_rows || E.replaying || !E.out_values.empty() || !E.grad_out_values.empty() ||
+        !E.inputs.empty() || !E.h_list.empty() || E.g.E <= 0 || E.g.E > E.gv.N * 128 ||
+        !jit_fwd_l0 || !jit_recv_l0 || !loc_able(E) || int64_t(E.loc_q.n) < E.g.E ||
+        int64_t(E.loc_t.n) < 2 * E.g.E || bs.lf.taken() || bs.lin->in.size() != 1 ||
+        gen_y00 || recv_y00_env() || bwd_fuse_env() >= 2) return false;
+    // The prepared set can include species from earlier graphs. Use
+    // the current graph's mirrored element ranges, as basis_select does.
+    // Rebuild the single bounded table if the embedding row changes.
+    int element = E.present.front();
+    if (E.present.size() != 1) {
+      const auto& ep = E.gv.elem_ptr_h;
+      if (ep.size() != size_t(E.n_elements) + 1 || ep.front() != 0 || ep.back() != E.g.N) return false;
+      const auto it = std::upper_bound(ep.begin(), ep.end(), int64_t(0));
+      if (it == ep.end() || *it != E.g.N) return false;
+      element = int(it - ep.begin()) - 1;
+    }
+    if (projected_element != element) {
+      if (E.gstream && E.stream == E.gstream) return false;
+      if (!l0_tile(bs.nY) || bs.lf.per_elem || bs.fpairs.size() != 4 || !bs.out_once ||
+          !bs.y_once || bs.lf.W.size() != 4 || bs.lf.paths.size() != 4 || host.ir_in.dim != 128 ||
+          host.ir_out.dim != 2048 || bs.lf.ir_out->dim != 2048 || E.val(in[0]).needs_grad ||
+          !E.val(in[0]).data.p || !bs.hidden) return false;
+      for (int p = 0; p < 4; ++p) {
+        const auto& I = host.ins[p];
+        if (I.out_block != p || I.w_off != 128 * p || I.sh_off != p * p ||
+            bs.lf.paths[p] != std::make_pair(p, p) || !bs.lf.W[p]) return false;
+        for (size_t j = 0; j < I.cg.size(); ++j)
+          if (fp(I.cg[j]) != fp(1) || I.m2[j] != int(j)) return false;
+      }
+      const int32_t* perm = linear_projection_columns(*bs.lin);
+      const auto* R = static_cast<const CudaRadial*>(E.val(in[2]).provider);
+      if (!perm || !R || R->exact || R->lazy || !R->table.p || R->sp.n_out < 512 ||
+          R->sp.cstride != 4 || R->sp.cdoff != 2 || (uintptr_t(R->sp.table) & 15)) return false;
+      const size_t rows = R->table.n / (4 * R->sp.n_out);
+      const size_t cols = rows * kProjectedWidth * 4;
+      const int64_t mb = std::min<int64_t>(32, env_int("TM_CONV_BASIS_MB", 4096));
+      if (!rows || mb <= 0 || cols * sizeof(fp) + 128 * sizeof(int32_t) > size_t(mb) * (1 << 20)) return false;
+      if (cols > projected.n) {
+        size_t fr = 0, tot = 0;
+        if (cudaMemGetInfo(&fr, &tot) != cudaSuccess || cols * sizeof(fp) + (size_t(256) << 20) > fr) {
+          cudaGetLastError();
+          projected_failed = true;
+          return false;
+        }
+        try {
+          projected_columns.ensure_exact(128);
+          projected.ensure_exact(cols);
+        } catch (const std::exception&) {
+          cudaGetLastError();
+          projected_failed = true;
+          return false;
+        }
+      }
+      CK(cudaMemcpyAsync(projected_columns.p, perm, 128 * sizeof(int32_t), cudaMemcpyHostToDevice, E.stream));
+      k_project_table<<<unsigned((rows + 3) / 4), 256, 0, E.stream>>>(
+          reinterpret_cast<const float4*>(R->sp.table), int(rows), R->sp.n_out, E.val(in[0]).data.p,
+          bs.lf.W[0], bs.lf.W[1], bs.lf.W[2], bs.lf.W[3], projected_columns.p,
+          reinterpret_cast<float4*>(projected.p));
+      CK(cudaGetLastError());
+      projected_element = element;
+      if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: preprojected %zu rows, %zu bytes\n", rows, cols * sizeof(fp));
+    }
+    bs.folded = bs.fwd = projected_live = true;
+    return true;
+#else
+    return false;
+#endif
+  }
+  void projected_launch(CudaEngineImpl& E, bool bwd) {
+#ifdef TM_BASIS_LOC_CUDA
+    const auto loc = loc_run(E, E.gv.sender.p, E.gv.species_all.p);
+    const int N = int(E.gv.N);
+    const auto* q = static_cast<const int32_t*>(loc.first);
+    const auto* t = static_cast<const float2*>(loc.second);
+    const auto* wt = reinterpret_cast<const float4*>(projected.p);
+    if (!bwd) {
+      k_project_fwd<<<N * 2, 512, 0, E.stream>>>(N, E.gv.row_ptr.p, q, t, E.val(in[1]).data.p, wt,
+                                                projected_columns.p, E.val(bs.lin->out).data.p);
+    } else {
+      E.dv_zero_y();
+      k_project_bwd<<<N * 8, 128, 0, E.stream>>>(N, E.gv.row_ptr.p, q, t, E.val(in[1]).data.p, wt,
+                                                 projected_columns.p, E.val(bs.lin->out).grad.p,
+                                                 E.val(in[1]).grad.p, E.val(E.r_id).grad.p);
+    }
+    CK(cudaGetLastError());
+#endif
+  }
   // forward: P from the edges, Q from this call's H, then out[block of path] = P[rows of l] Qf[path]
   bool basis_forward(CudaEngineImpl& E, bool hx) {
-    bs.fwd = false;
+    bs.fwd = projected_live = false;
+    if (projected_forward(E, hx)) return true;
     if (!basis_now(E, hx)) return false;
     const int64_t N = E.gv.N, C = host.C, ZK = int64_t(bs.Z) * bs.Kp;
     int np = int(host.ins.size());
     bs.folded = bs.lin && !bs.lf.taken() &&
                 std::find(E.out_values.begin(), E.out_values.end(), out) == E.out_values.end() &&
                 std::find(E.grad_out_values.begin(), E.grad_out_values.end(), out) == E.grad_out_values.end();
+    if (bs.projected && (!bs.folded || bs.elements != E.present)) return false;
     basis_hzq(E);
     basis_edges(E, false);
     if (bs.folded) {  // (the linear's hook does the products, into its output)
@@ -2372,6 +3129,7 @@ struct CConv : COp {
   }
   // backward: dE/dP = dE/dout Qt into P's buffer, then dE/dY and dE/dr per edge
   void basis_backward(CudaEngineImpl& E) {
+    if (projected_live) { bs.fwd = projected_live = false; return; }
     if (bs.folded) {  // dE/dP from the linear's hook
       if (!bs.dp_ready) throw std::runtime_error("conv basis: the folded linear's backward did not run");
       bs.dp_ready = false;
@@ -2738,7 +3496,7 @@ struct CConv : COp {
   bool dv_take(CudaEngineImpl& E) const { return E.dv_on && E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled; }
   bool dv_self() const override { return true; }  // (backward zeroes dE/dY itself where it writes the rows)
   // (the basis path's backward, which this call's forward took, or with =2 the receivers too)
-  bool dv_will(CudaEngineImpl& E) const override { return E.gv.N > 0 && (bs.fwd || bwd_fuse_env() >= 2); }
+  bool dv_will(CudaEngineImpl& E) const override { return E.gv.N > 0 && ((bs.fwd && !projected_live) || bwd_fuse_env() >= 2); }
   // this call's receivers are the alchemical variant: K-form receivers (of the default module) and alchemical weights
   bool alch_variant(CudaEngineImpl& E) const {
     if (!E.alch || recv_y00_env()) return false;
@@ -2756,6 +3514,16 @@ struct CConv : COp {
     return false;
 #endif
   }
+  // After path elimination an lmax=3 program can have a scalar and vector as
+  // its only active harmonics. Check each instruction and harmonic offset.
+  bool low_angular_pair(int NY) const {
+    if (NY != 16 || host.C != 128 || host.ins.size() != 2) return false;
+    for (const auto& I : host.ins)
+      for (const auto m : I.m2)
+        if (I.sh_off + m < 0 || I.sh_off + m >= 4) return false;
+    return true;
+  }
+
   std::string gen_recv_k(int NY, bool wm, std::vector<int> sel, const std::string& gname, bool gh, bool ga) const {
     std::ostringstream o;
     o.precision(17);
@@ -2871,19 +3639,157 @@ struct CConv : COp {
         s << (i ? " + " : "") << "(fp)" << p.e[i].second << " * " << gpre << p.e[i].first << gsfx;
       return s.str();
     };
+    // The angular energy adjoint is a polynomial in p = sqrt(3) r_hat.
+    // Pull it back to p directly, leaving only three angular components to
+    // reduce. A radial component added to dE/dp vanishes in the Jacobian of
+    // r_hat. Require the original CG maps and unscaled, normalised harmonics.
+    const bool canonical = [&] {
+      if (sizeof(fp) == 4 && (mixed_receiver || hm)) return false;
+      if (!wa || gh || wm || dv || NY != 16 || kmode != 1 || Cc != 128 ||
+          host.ins.size() != 10 || sel.size() != 10 || host.ir_in.b.size() != 2 ||
+          host.ir_in.b[0].l != 0 || host.ir_in.b[0].off != 0 || host.ir_in.b[1].l != 1 ||
+          host.ir_in.b[1].off != Cc) return false;
+      for (int i = 0; i < 10; ++i) {
+        if (sel[i] != i) return false;
+        if (i == 0 || i == 2 || i == 3 || i == 6)
+          for (const auto& p : pairs_of(i)) if (p.m2 >= 4) return false;
+      }
+      struct Term { int path, m1, harmonic, m; double cg; };
+      static constexpr Term terms[] = {
+        {1, 0, 1, 0, 0.57735026918962584},
+        {1, 1, 2, 0, 0.57735026918962584},
+        {1, 2, 3, 0, 0.57735026918962584},
+        {4, 0, 4, 2, 0.54772255750516663},
+        {4, 0, 5, 1, 0.54772255750516585},
+        {4, 0, 6, 0, -0.31622776601683766},
+        {4, 0, 8, 0, -0.54772255750516652},
+        {4, 1, 5, 0, 0.54772255750516585},
+        {4, 1, 6, 1, 0.63245553203367566},
+        {4, 1, 7, 2, 0.54772255750516696},
+        {4, 2, 4, 0, 0.54772255750516652},
+        {4, 2, 6, 2, -0.316227766016838},
+        {4, 2, 7, 1, 0.54772255750516574},
+        {4, 2, 8, 2, 0.54772255750516652},
+        {5, 0, 4, 0, 1},
+        {5, 0, 5, 1, 1},
+        {5, 0, 6, 2, 1},
+        {5, 0, 7, 3, 1},
+        {5, 0, 8, 4, 1},
+        {6, 0, 1, 2, -0.40824829046386268},
+        {6, 0, 1, 4, -0.70710678118654813},
+        {6, 0, 2, 1, 0.70710678118654724},
+        {6, 0, 3, 0, 0.70710678118654824},
+        {6, 1, 1, 1, 0.70710678118654735},
+        {6, 1, 2, 2, 0.81649658092772592},
+        {6, 1, 3, 3, 0.70710678118654868},
+        {6, 2, 1, 0, 0.70710678118654813},
+        {6, 2, 2, 3, 0.70710678118654713},
+        {6, 2, 3, 2, -0.40824829046386313},
+        {6, 2, 3, 4, 0.70710678118654813},
+        {7, 0, 9, 4, 0.59761430466719712},
+        {7, 0, 10, 3, 0.48795003647426671},
+        {7, 0, 11, 2, 0.53452248382484902},
+        {7, 0, 11, 4, 0.15430334996209166},
+        {7, 0, 12, 1, -0.37796447300922692},
+        {7, 0, 13, 0, -0.15430334996209183},
+        {7, 0, 14, 1, -0.48795003647426688},
+        {7, 0, 15, 0, -0.59761430466719723},
+        {7, 1, 10, 0, 0.48795003647426671},
+        {7, 1, 11, 1, 0.61721339984836754},
+        {7, 1, 12, 2, 0.65465367070797709},
+        {7, 1, 13, 3, 0.61721339984836743},
+        {7, 1, 14, 4, 0.48795003647426677},
+        {7, 2, 9, 0, 0.59761430466719778},
+        {7, 2, 10, 1, 0.48795003647426693},
+        {7, 2, 11, 0, -0.15430334996209186},
+        {7, 2, 12, 3, -0.37796447300922714},
+        {7, 2, 13, 2, 0.53452248382484902},
+        {7, 2, 13, 4, -0.15430334996209186},
+        {7, 2, 14, 3, 0.48795003647426721},
+        {7, 2, 15, 4, 0.59761430466719789},
+        {8, 0, 9, 0, 1},
+        {8, 0, 10, 1, 1},
+        {8, 0, 11, 2, 1},
+        {8, 0, 12, 3, 1},
+        {8, 0, 13, 4, 1},
+        {8, 0, 14, 5, 1},
+        {8, 0, 15, 6, 1},
+        {9, 0, 4, 4, -0.18257418583505527},
+        {9, 0, 4, 6, -0.70710678118654802},
+        {9, 0, 5, 3, -0.44721359549995754},
+        {9, 0, 5, 5, -0.57735026918962606},
+        {9, 0, 6, 2, 0.63245553203367622},
+        {9, 0, 7, 1, 0.57735026918962584},
+        {9, 0, 8, 0, 0.70710678118654791},
+        {9, 0, 8, 2, 0.18257418583505508},
+        {9, 1, 4, 1, 0.57735026918962584},
+        {9, 1, 5, 2, 0.73029674334022143},
+        {9, 1, 6, 3, 0.77459666924148329},
+        {9, 1, 7, 4, 0.73029674334022121},
+        {9, 1, 8, 5, 0.57735026918962595},
+        {9, 2, 4, 0, 0.70710678118654857},
+        {9, 2, 4, 2, -0.1825741858350553},
+        {9, 2, 5, 1, 0.57735026918962618},
+        {9, 2, 6, 4, 0.63245553203367622},
+        {9, 2, 7, 3, -0.44721359549995787},
+        {9, 2, 7, 5, 0.57735026918962651},
+        {9, 2, 8, 4, -0.1825741858350553},
+        {9, 2, 8, 6, 0.70710678118654879},
+      };
+      size_t count = 0;
+      for (int path : {1, 4, 5, 6, 7, 8, 9}) {
+        if (path == 6 && sizeof(fp) == 8) {
+          while (count < sizeof(terms) / sizeof(*terms) && terms[count].path == 6) ++count;
+          continue;
+        }
+        const auto& ins = host.ins[size_t(path)];
+        const int out_l = path == 1 ? 0 : path == 4 ? 1 : path <= 7 ? 2 : 3;
+        if (ins.in_block != (path == 5 || path == 8 ? 0 : 1) ||
+            host.ir_out.b[size_t(ins.out_block)].l != out_l) return false;
+        for (const auto& p : pairs_of(path))
+          for (const auto& [m, c] : p.e) {
+            if (count >= sizeof(terms) / sizeof(*terms)) return false;
+            const auto& t = terms[count++];
+            if (t.path != path || t.m1 != p.m1 || t.harmonic != p.m2 || t.m != m || fp(t.cg) != fp(c)) return false;
+          }
+      }
+      return count == sizeof(terms) / sizeof(*terms);
+    }();
+    const bool joint32 = canonical && sizeof(fp) == 4 && gname == "_adjoint";
+    const bool cartesian = canonical && (sizeof(fp) == 8 || joint32);
     if (kmode == 1) {  // K per receiver and channel, in registers
       for (int ii : sel) {
         const auto& I = host.ins[size_t(ii)];
         const auto& B = host.ir_out.b[size_t(I.out_block)];
-        const auto pp = pairs_of(ii);
-        for (const auto& p : pp) o << "  fp " << kname(ii, p) << "[CPT];\n";
+        const auto pp = pairs_of(cartesian && ii == 8 ? 9 : ii);
+        if (joint32 && ii == 8) o << "  fp p8[7][CPT];\n";
+        if (cartesian && ii == 4) o << R"SRC(  fp P0[CPT], P1[CPT], P2[CPT];
+)SRC";
+        else if (cartesian && ii == 7) o << R"SRC(  fp Q0[CPT], Q1[CPT], Q2[CPT], Q3[CPT], Q4[CPT], Q5[CPT];
+)SRC";
+        else
+          for (const auto& p : pp) o << "  fp " << kname(ii, p) << "[CPT];\n";
         std::set<int> Ms;
         for (const auto& p : pp)
           for (const auto& [M, cg] : p.e) Ms.insert(M);
         o << "#pragma unroll\n  for (int cc = 0; cc < CPT; ++cc) {\n    const fp* gb = GO + N * " << B.off << "LL + n * "
           << 2 * B.l + 1 << "LL * C + u + cc * UC;\n";
         for (int M : Ms) o << "    const fp g" << M << " = u < UC ? gb[" << M << "LL * C] : (fp)0;\n";
-        for (const auto& p : pp) o << "    " << kname(ii, p) << "[cc] = " << kval(p, "g", "") << ";\n";
+        if (joint32 && ii == 8)
+          for (int M : Ms) o << "    p8[" << M << "][cc] = g" << M << ";\n";
+        if (cartesian && ii == 4) o << R"SRC(    P0[cc] = fp(0.7071067811865475244)*g0;
+    P1[cc] = fp(0.7071067811865475244)*g1;
+    P2[cc] = fp(0.7071067811865475244)*g2;
+)SRC";
+        else if (cartesian && ii == 7) o << R"SRC(    Q0[cc] = -g2*fp(0.3333333333333333333)-g4*fp(0.57735026918962576451);
+    Q1[cc] = g2*fp(0.6666666666666666667);
+    Q2[cc] = -g2*fp(0.3333333333333333333)+g4*fp(0.57735026918962576451);
+    Q3[cc] = g1*fp(0.57735026918962576451);
+    Q4[cc] = g0*fp(0.57735026918962576451);
+    Q5[cc] = g3*fp(0.57735026918962576451);
+)SRC";
+        else
+          for (const auto& p : pp) o << "    " << kname(ii, p) << "[cc] = " << kval(p, "g", "") << ";\n";
         o << "  }\n";
       }
     } else {  // dE/dout of the receiver in registers; K per edge and path
@@ -3117,6 +4023,9 @@ struct CConv : COp {
       o << "      const fp* hb" << b << " = H + NH * " << B.off << "LL + s * " << d << "LL * C + uc;\n";
       for (int m = 0; m < d; ++m) o << "      const fp h" << b << "_" << m << " = hb" << b << "[" << m << "LL * C];\n";
     }
+    // Rank-one pullbacks from paths 1, 4 and 7 share the projection p.h.
+    // Keep path 8's original scalar dot in fp32 to limit roundoff.
+    if (joint32) o << "      const fp hp=h1_0*y1+h1_1*y2+h1_2*y3;\n      fp U, w6, dw6, w7, dw7;\n";
     for (size_t path = 0; path < sel.size(); ++path) {
       const int ii = sel[path];
       const auto& I = host.ins[size_t(ii)];
@@ -3134,8 +4043,8 @@ struct CConv : COp {
         for (size_t k = path; k < std::min(path + 3, sel.size()); ++k) {
           const auto& col = host.ins[size_t(sel[k])].w_off;
           o << "      const long long col" << k << " = " << col << "LL + uc;\n"
-            << "      const double2 a" << k << " = reinterpret_cast<const double2*>(row)[col" << k << "];\n"
-            << "      const double2 c" << k << " = reinterpret_cast<const double2*>(row)[sp.n_out+col" << k << "];\n"
+            << "      const double2 a" << k << " = sp.pair_ab(row, col" << k << ");\n"
+            << "      const double2 c" << k << " = sp.pair_cd(row, col" << k << ");\n"
             << "      const fp y_" << k << " = c" << k << ".x + t * c" << k << ".y;\n"
             << "      const fp z_" << k << " = a" << k << ".y + t * y_" << k << ";\n"
             << "      const fp w" << k << " = a" << k << ".x + t * z_" << k << ";\n"
@@ -3156,8 +4065,8 @@ struct CConv : COp {
         // The launch verifies the two coefficient planes. Reuse the forward
         // Horner steps y = c + t*d and z = b + t*y in the derivative
         // z + t*(y + t*d), keeping the deterministic kernels unchanged.
-        o << "        const double2 ab_ = reinterpret_cast<const double2*>(row)[col];\n"
-             "        const double2 cd_ = reinterpret_cast<const double2*>(row)[sp.n_out+col];\n"
+        o << "        const double2 ab_ = sp.pair_ab(row, col);\n"
+             "        const double2 cd_ = sp.pair_cd(row, col);\n"
              "        const fp y_ = cd_.x + t * cd_.y, z_ = ab_.y + t * y_;\n"
              "        const fp w = ab_.x + t * z_, dw = z_ + t * (y_ + t * cd_.y);\n";
       else if (ampere)
@@ -3173,6 +4082,214 @@ struct CConv : COp {
       else
         o << "        fp a_, b_, c_, d_;\n        sp.coef(row, col, a_, b_, c_, d_);\n"
              "        const fp w = a_ + t * b_ + t2 * c_ + t3 * d_, dw = b_ + d2 * c_ + d3 * d_;\n";
+      if (joint32 && ii == 1) {
+        o << R"SRC(        U=w*k1_0_1[cc];
+        grp+=(hp*k1_0_1[cc])*dw;
+      }
+)SRC";
+        continue;
+      }
+      if (joint32 && ii == 4) {
+        o << R"SRC(        const fp ax=P0[cc], ay=P1[cc], az=P2[cc];
+        const fp ap=ax*y1+ay*y2+az*y3;
+        const fp ah=ax*h1_0+ay*h1_1+az*h1_2;
+        grp+=(ap*hp-ah)*dw;
+        U+=w*ap;
+        acc[1]-=w*ax; acc[2]-=w*ay; acc[3]-=w*az;
+        const fp z=w*hp;
+        gyl[1]+=z*ax;gyl[2]+=z*ay;gyl[3]+=z*az;
+      }
+)SRC";
+        continue;
+      }
+      if (joint32 && (ii == 6 || ii == 7)) {
+        o << "        w" << ii << " = w; dw" << ii << " = dw;\n      }\n";
+        continue;
+      }
+      if (joint32 && ii == 9) {
+        // B, Q are symmetric rank-two tensors and T is a symmetric rank-three
+        // tensor contracted once with p. Weight and add before the matrix-vector
+        // product: the shared angular derivative is (w6 B - w7 Q + 2 w9 T) h.
+        o << R"SRC(        const fp w9=w, dw9=dw;
+        constexpr fp a2=fp(0.3726779962499649494), cb2=fp(0.6454972243679028142), c2=fp(0.7453559924999298988);
+        const fp B00=k6_0_1[cc];
+        const fp B01=k6_0_2[cc];
+        const fp B02=k6_0_3[cc];
+        const fp B11=k6_1_2[cc];
+        const fp B12=k6_1_3[cc];
+        const fp B22=k6_2_3[cc];
+        const fp Q00=Q0[cc];
+        const fp Q01=Q3[cc];
+        const fp Q02=Q4[cc];
+        const fp Q11=Q1[cc];
+        const fp Q12=Q5[cc];
+        const fp Q22=Q2[cc];
+        const fp T00=(-a2*k9_0_6[cc]-cb2*k9_0_8[cc])*y1+(cb2*k9_0_5[cc])*y2+(cb2*k9_0_4[cc])*y3;
+        const fp T01=(cb2*k9_0_5[cc])*y1+(c2*k9_0_6[cc])*y2+(cb2*k9_0_7[cc])*y3;
+        const fp T02=(cb2*k9_0_4[cc])*y1+(cb2*k9_0_7[cc])*y2+(-a2*k9_0_6[cc]+cb2*k9_0_8[cc])*y3;
+        const fp T11=(c2*k9_0_6[cc])*y1+(c2*k9_1_6[cc])*y2+(cb2*k9_1_7[cc])*y3;
+        const fp T12=(cb2*k9_0_7[cc])*y1+(cb2*k9_1_7[cc])*y2+(-a2*k9_1_6[cc]+cb2*k9_1_8[cc])*y3;
+        const fp T22=(-a2*k9_0_6[cc]+cb2*k9_0_8[cc])*y1+(-a2*k9_1_6[cc]+cb2*k9_1_8[cc])*y2+(-a2*k9_2_6[cc]+cb2*k9_2_8[cc])*y3;
+        const fp q0=Q00*y1+Q01*y2+Q02*y3;
+        const fp q1=Q01*y1+Q11*y2+Q12*y3;
+        const fp q2=Q02*y1+Q12*y2+Q22*y3;
+        const fp qp=fp(0.8333333333333333333)*(q0*y1+q1*y2+q2*y3);
+        U+=w7*qp;
+        const fp cross=fp(1.6666666666666666667)*w7*hp;
+        acc[1]+=U*y1;gyl[1]+=U*h1_0;gyl[1]+=cross*q0;
+        acc[2]+=U*y2;gyl[2]+=U*h1_1;gyl[2]+=cross*q1;
+        acc[3]+=U*y3;gyl[3]+=U*h1_2;gyl[3]+=cross*q2;
+        const fp b0=B00*y1+B01*y2+B02*y3;
+        const fp b1=B01*y1+B11*y2+B12*y3;
+        const fp b2=B02*y1+B12*y2+B22*y3;
+        const fp z0=T00*y1+T01*y2+T02*y3;
+        const fp z1=T01*y1+T11*y2+T12*y3;
+        const fp z2=T02*y1+T12*y2+T22*y3;
+        grp+=dw6*(b0*h1_0+b1*h1_1+b2*h1_2);
+        grp+=dw7*(qp*hp-(q0*h1_0+q1*h1_1+q2*h1_2));
+        grp+=dw9*(z0*h1_0+z1*h1_1+z2*h1_2);
+        acc[1]+=w6*b0-w7*q0+w9*z0;
+        acc[2]+=w6*b1-w7*q1+w9*z1;
+        acc[3]+=w6*b2-w7*q2+w9*z2;
+        const fp tw=w9+w9;
+        const fp G00=w6*B00-w7*Q00+tw*T00;
+        const fp G01=w6*B01-w7*Q01+tw*T01;
+        const fp G02=w6*B02-w7*Q02+tw*T02;
+        const fp G11=w6*B11-w7*Q11+tw*T11;
+        const fp G12=w6*B12-w7*Q12+tw*T12;
+        const fp G22=w6*B22-w7*Q22+tw*T22;
+        gyl[1]+=G00*h1_0+G01*h1_1+G02*h1_2;
+        gyl[2]+=G01*h1_0+G11*h1_1+G12*h1_2;
+        gyl[3]+=G02*h1_0+G12*h1_1+G22*h1_2;
+      }
+)SRC";
+        continue;
+      }
+      if (cartesian && ii == 1) {
+        // p.h
+        o << R"SRC(        const fp hdp=h1_0*y1+h1_1*y2+h1_2*y3;
+        const fp z=w*k1_0_1[cc];
+        grp += (k1_0_1[cc]*hdp)*dw;
+        acc[1]+=z*y1;acc[2]+=z*y2;acc[3]+=z*y3;
+        gyl[1]+=z*h1_0;gyl[2]+=z*h1_1;gyl[3]+=z*h1_2;
+      }
+)SRC";
+        continue;
+      }
+      if (cartesian && ii == 4) {
+        // (a.p)p - a
+        o << R"SRC(        const fp ax=P0[cc], ay=P1[cc], az=P2[cc];
+        const fp ap = ax*y1+ay*y2+az*y3;
+        const fp v0 = ap*y1-ax, v1=ap*y2-ay, v2=ap*y3-az;
+        const fp gw = h1_0 * v0 + h1_1 * v1 + h1_2 * v2;
+        grp += gw * dw;
+        acc[1] += w * v0;
+        acc[2] += w * v1;
+        acc[3] += w * v2;
+        const fp hp = h1_0*y1+h1_1*y2+h1_2*y3;
+        const fp wh=w*hp, wa=w*ap;
+        gyl[1]+=ax*wh+h1_0*wa;
+        gyl[2]+=ay*wh+h1_1*wa;
+        gyl[3]+=az*wh+h1_2*wa;
+      }
+)SRC";
+        continue;
+      }
+      if (cartesian && ii == 5) {
+        // p.Qp has gradient 2Qp.
+        o << R"SRC(        constexpr fp a2=fp(0.3726779962499649494), b2=fp(0.6454972243679028142), c2=fp(0.7453559924999298988);
+        const fp A00=-a2*k5_0_6[cc]-b2*k5_0_8[cc];
+        const fp A01=b2*k5_0_5[cc];
+        const fp A02=b2*k5_0_4[cc];
+        const fp A11=c2*k5_0_6[cc];
+        const fp A12=b2*k5_0_7[cc];
+        const fp A22=-a2*k5_0_6[cc]+b2*k5_0_8[cc];
+        const fp a=A00*y1+A01*y2+A02*y3;
+        const fp b=A01*y1+A11*y2+A12*y3;
+        const fp c=A02*y1+A12*y2+A22*y3;
+        const fp p=a*y1+b*y2+c*y3;
+        grp+=dw*(h0_0*p);
+        acc[0]+=w*p;
+        const fp z=(w+w)*h0_0;
+        gyl[1]+=z*a; gyl[2]+=z*b; gyl[3]+=z*c;
+      }
+)SRC";
+        continue;
+      }
+      if (cartesian && ii == 7) {
+        // (5/6)(p.Qp)p - Qp
+        o << R"SRC(        const fp xx=Q0[cc], yy=Q1[cc], zz=Q2[cc],xy=Q3[cc],xz=Q4[cc],yz=Q5[cc];
+        const fp a=xx*y1+xy*y2+xz*y3;
+        const fp b=xy*y1+yy*y2+yz*y3;
+        const fp c=xz*y1+yz*y2+zz*y3;
+        const fp p=fp(0.8333333333333333333)*(a*y1+b*y2+c*y3);
+        const fp v0=p*y1-a, v1=p*y2-b, v2=p*y3-c;
+        const fp gw = h1_0 * v0 + h1_1 * v1 + h1_2 * v2;
+        grp += gw * dw;
+        acc[1] += w * v0;
+        acc[2] += w * v1;
+        acc[3] += w * v2;
+        const fp hp=fp(1.6666666666666666667)*(h1_0*y1+h1_1*y2+h1_2*y3);
+        const fp ah=xx*h1_0+xy*h1_1+xz*h1_2;
+        const fp bh=xy*h1_0+yy*h1_1+yz*h1_2;
+        const fp ch=xz*h1_0+yz*h1_1+zz*h1_2;
+        gyl[1]+=w*(hp*a+p*h1_0-ah);
+        gyl[2]+=w*(hp*b+p*h1_1-bh);
+        gyl[3]+=w*(hp*c+p*h1_2-ch);
+      }
+)SRC";
+        continue;
+      }
+      if (cartesian && ii == 8) {
+        // With t = K9(g8) Y2, the cubic is sqrt(7)/3 p.t with gradient sqrt(7) t.
+        for (const auto& p : pairs_of(9))
+          o << "        const fp K" << p.m1 << "_" << p.m2 << " = " << kname(ii, p) << "[cc];\n";
+        o << R"SRC(        const fp t0 = y4 * K0_4 + y5 * K0_5 + y6 * K0_6 + y7 * K0_7 + y8 * K0_8;
+        const fp v1 = y4 * K1_4 + y5 * K1_5 + y6 * K1_6 + y7 * K1_7 + y8 * K1_8;
+        const fp v2 = y4 * K2_4 + y5 * K2_5 + y6 * K2_6 + y7 * K2_7 + y8 * K2_8;
+)SRC";
+        if (joint32)
+          o << "        const fp v0=p8[0][cc]*y9+p8[1][cc]*y10+p8[2][cc]*y11+p8[3][cc]*y12+"
+               "             p8[4][cc]*y13+p8[5][cc]*y14+p8[6][cc]*y15;\n";
+        else
+          o << "        const fp v0=fp(0.8819171036881969)*(y1*t0+y2*v1+y3*v2);\n";
+        o << R"SRC(
+        const fp gw = h0_0 * v0;
+        grp += gw * dw;
+        acc[0] += w * v0;
+        const fp q=w*h0_0*fp(2.6457513110645906);
+        gyl[1]+=q*t0; gyl[2]+=q*v1; gyl[3]+=q*v2;
+      }
+)SRC";
+        continue;
+      }
+      if (cartesian && ii == 9) {
+        // Symmetric T of rank three. T(p,p) contracted with h has gradient 2 T(p,h).
+        o << R"SRC(        constexpr fp a2=fp(0.3726779962499649494), b2=fp(0.6454972243679028142), c2=fp(0.7453559924999298988);
+        const fp T00=(-a2*k9_0_6[cc]-b2*k9_0_8[cc])*y1+(b2*k9_0_5[cc])*y2+(b2*k9_0_4[cc])*y3;
+        const fp T01=(b2*k9_0_5[cc])*y1+(c2*k9_0_6[cc])*y2+(b2*k9_0_7[cc])*y3;
+        const fp T02=(b2*k9_0_4[cc])*y1+(b2*k9_0_7[cc])*y2+(-a2*k9_0_6[cc]+b2*k9_0_8[cc])*y3;
+        const fp T11=(c2*k9_0_6[cc])*y1+(c2*k9_1_6[cc])*y2+(b2*k9_1_7[cc])*y3;
+        const fp T12=(b2*k9_0_7[cc])*y1+(b2*k9_1_7[cc])*y2+(-a2*k9_1_6[cc]+b2*k9_1_8[cc])*y3;
+)SRC";
+        if (sizeof(fp) == 8) o << R"SRC(        const fp T22=-T00-T11;
+)SRC";
+        else o << R"SRC(        const fp T22=(-a2*k9_0_6[cc]+b2*k9_0_8[cc])*y1+(-a2*k9_1_6[cc]+b2*k9_1_8[cc])*y2+(-a2*k9_2_6[cc]+b2*k9_2_8[cc])*y3;
+)SRC";
+        o << R"SRC(        const fp a=T00*y1+T01*y2+T02*y3;
+        const fp b=T01*y1+T11*y2+T12*y3;
+        const fp c=T02*y1+T12*y2+T22*y3;
+        const fp d=T00*h1_0+T01*h1_1+T02*h1_2;
+        const fp f=T01*h1_0+T11*h1_1+T12*h1_2;
+        const fp g=T02*h1_0+T12*h1_1+T22*h1_2;
+        grp+=dw*(a*h1_0+b*h1_1+c*h1_2);
+        acc[1]+=w*a; acc[2]+=w*b; acc[3]+=w*c;
+        const fp z=w+w;
+        gyl[1]+=z*d; gyl[2]+=z*f; gyl[3]+=z*g;
+      }
+)SRC";
+        continue;
+      }
       for (const auto& p : pp) {
         if (kmode == 1)
           o << "        const fp K" << p.m1 << "_" << p.m2 << " = " << kname(ii, p) << "[cc];\n";
@@ -3185,7 +4302,7 @@ struct CConv : COp {
         bool first = true;
         for (const auto& p : pp)
           if (p.m1 == m1) {
-            o << (first ? "" : " + ") << "y" << p.m2 << " * K" << p.m1 << "_" << p.m2;
+            o << (first ? "" : " + ") << (cartesian && p.m2 == 0 ? "" : "y" + std::to_string(p.m2) + " * ") << "K" << p.m1 << "_" << p.m2;
             first = false;
           }
         o << ";\n";
@@ -3274,7 +4391,14 @@ struct CConv : COp {
     if (wa) {
       o << "    gyl[0] = grp;\n";
       std::ostringstream rr;
-      gen_recv_reduce(rr, NY, nyp, 0);
+      // Avoid folding twelve known zeros and atomically adding them to gY.
+      // Use the full transpose whenever a consumer needs every lane.
+      // The smaller butterfly changes the order of warp sums on the
+      // floating-point atomic path only.
+      const bool low = !dv && !wm && gname.empty() && low_angular_pair(NY);
+      // Fold 8,4,2,1,16 in the same order as the full fp32 transpose.
+      // Four output lanes (0,4,8,12) keep the radial and three angular sums.
+      gen_recv_reduce(rr, NY, (cartesian || low) ? 4 : nyp, 0, joint32);
       std::string t = rr.str();
       const std::string w = "    if (lane < NY) pp[lane * nw + wid] = gyl[0];\n";
       const size_t at = t.find(w);
@@ -3285,6 +4409,10 @@ struct CConv : COp {
       // each lane so a single warp atomic handles all sixteen derivatives.
       if (paired || packed64 || ampere)
         put = "    if (lane < NY) atomicAdd(lane ? gY + e * NY + lane : gr + e, gyl[0]);\n";
+      if (cartesian || low)
+        put = "    if (lane < 4) atomicAdd(lane ? gY + e * NY + lane : gr + e, gyl[0]);\n";
+      if (joint32)
+        put = "    if ((lane & 19) == 0) atomicAdd(lane ? gY + e * NY + (lane >> 2) : gr + e, gyl[0]);\n";
       if (dv)  // (lane k < NY: this warp's dE/dY_k, lane 0 dE/dr; sD row 0 is the unit vector)
         put = R"SRC(    if (gvec) {
       const fp* d_ = sD + i * (NY * 3) + 3 * (lane < NY ? lane : 0);
@@ -3346,21 +4474,33 @@ struct CConv : COp {
     o << R"SRC(  if (cnt) flush();
 }
 )SRC";
+    // Retain the ordinary fp32 receiver. The same model may run on both
+    // sides of the size threshold, including during graph recapture.
+    // Tiny graphs keep the original reduction order for close contacts.
+    if (sizeof(fp) == 4 && wa && !dv && !wm && !h16_jit && gname.empty() && low_angular_pair(NY))
+      o << gen_recv_k(NY, wm, sel, "_full", gh, ga);
+    if (canonical && sizeof(fp) == 4 && gname.empty())
+      o << gen_recv_k(NY, wm, sel, "_adjoint", gh, ga);
     return o.str();
   }
   // dE/dY and dE/dr of the edge: lane-sums into this warp's slot pp (transpose-reduce), as the receiver passes do
   // extra >= 0: the caller put dE/dr in a transpose slot (slot NY when extra is 1, so lane NY writes it too), so no
   // separate dE/dr reduce
-  static void gen_recv_reduce(std::ostringstream& o, int NY, int nyp, int extra = -1) {
+  static void gen_recv_reduce(std::ostringstream& o, int NY, int nyp, int extra = -1, bool sparse4 = false) {
     if (nyp) {
       for (int ob = nyp / 2; ob >= 1; ob >>= 1) {
-        o << "    {\n      const bool up = (lane & " << ob << ") != 0;\n";
+        const int mask = sparse4 ? 4 * ob : ob;
+        o << "    {\n      const bool up = (lane & " << mask << ") != 0;\n";
         for (int i = 0; i < ob; ++i)
           o << "      { const fp snd = up ? gyl[" << i << "] : gyl[" << i + ob << "]; const fp keep = up ? gyl[" << i + ob
-            << "] : gyl[" << i << "]; gyl[" << i << "] = keep + __shfl_xor_sync(0xffffffffu, snd, " << ob << "); }\n";
+            << "] : gyl[" << i << "]; gyl[" << i << "] = keep + __shfl_xor_sync(0xffffffffu, snd, " << mask << "); }\n";
         o << "    }\n";
       }
-      if (nyp == 16) o << "    gyl[0] += __shfl_xor_sync(0xffffffffu, gyl[0], 16);\n";
+      if (sparse4)
+        for (int stride : {2, 1})
+          o << "    gyl[0] += __shfl_xor_sync(0xffffffffu, gyl[0], " << stride << ");\n";
+      for (int stride = sparse4 ? 16 : nyp; stride < 32; stride *= 2)
+        o << "    gyl[0] += __shfl_xor_sync(0xffffffffu, gyl[0], " << stride << ");\n";
       o << "    if (lane < " << (extra > 0 ? "NY + 1" : "NY") << ") pp[lane * nw + wid] = gyl[0];\n";
     } else {
       o << "#pragma unroll\n    for (int k = 0; k < NY; ++k) {\n      fp v = gyl[k];\n#pragma unroll\n"
@@ -3394,6 +4534,8 @@ struct CConv : COp {
     o << "#define FP32 " << (std::is_same_v<fp, float> ? 1 : 0) << "\n";
     o << "#define NY " << NY << "\n#define NYP " << (nyp ? nyp : NY) << "\n#define KSEG " << RadialOp::kSeg << "\n";
     o << "#define RB " << recv_rb(wm) << "\n#define CPT " << recv_cpt(wm) << "\n";
+    if (sizeof(fp) == 8 && !wm)
+      o << (compact_cd_jit ? "#define TM_COMPACT_CD " + std::to_string(compact_cd_jit) + "\n" : "#define TM_FULL_CD 1\n");
     o << R"SRC(
 #include "cuda_math.cuh"
 using DSpline = turbomace::cuda_detail::DeviceSpline<fp, KSEG>;
@@ -4015,8 +5157,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
             // a contiguous pair of coefficients for every lane.
             if (paired_planes())
               o << "      { const long long col = " << I.w_off << "LL + u + " << 32 * cc << ";\n"
-                 "        const double2 a = reinterpret_cast<const double2*>(row_c)[col];\n"
-                 "        const double2 b = reinterpret_cast<const double2*>(row_c)[sp.n_out + col];\n"
+                 "        const double2 a = sp.pair_ab(row_c, col);\n"
+                 "        const double2 b = sp.pair_cd(row_c, col);\n"
                  "        const fp w = a.x + t_c * (a.y + t_c * (b.x + t_c * b.y));\n";
             else
               o << "      { fp a, b, c, d; sp.coef(row_c, " << I.w_off << "LL + u + " << 32 * cc << ", a, b, c, d);\n"
@@ -4101,6 +5243,54 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   bool ordered_pair() const {
     return sizeof(fp) == 4 && conv_loc_env() && conv_order_env();
   }
+  // Each lane gathers one edge record. The warp then consumes the valid
+  // records in increasing edge order. The scalar-input variant has no
+  // permutation and uses all 16 harmonics. The pair needs only four.
+  // In reverse, broadcast just the metadata to limit register pressure.
+  static void gen_edge_tile(std::ostringstream& o, bool l0, bool recv = false) {
+    const int n = recv ? 0 : l0 ? 16 : 4;
+    o << "  for (long long start = e_beg; start < e_end; start += 32 * J) {\n";
+    if (n) o << "    float4 tile[" << n / 4 << "] = {};\n";
+    o << R"SRC(    const long long p = start + lane * J;
+    long long index = -1;
+    int sender = 0;
+    fp frac = 0, ih = 0;
+    if (p < e_end) {
+      sender = snd[p];
+)SRC";
+    o << "      const long long e = " << (l0 ? "p" : "lp ? lp[p] : p") << ";\n";
+    o << R"SRC(      if (lq) {
+        index = lq[p];
+        if (index >= 0) { frac = lt[p].x; ih = lt[p].y; }
+      } else {
+        if (!sp.locate_q(species[sender], species_r[n], r[e], index, frac, ih)) index = -1;
+      }
+)SRC";
+    if (n) {
+      o << "      if (index >= 0) {\n";
+      for (int k = 0; k < n / 4; ++k)
+        o << "        tile[" << k << "] = reinterpret_cast<const float4*>(Y + e * NY)[" << k << "];\n";
+      o << "      }\n";
+    }
+    o << "    }\n    unsigned live = __ballot_sync(0xffffffffu, index >= 0);\n"
+      << "#pragma unroll " << (l0 ? 1 : 2) << "\n"
+      << R"SRC(    for (; live; live &= live - 1) {
+      const int src = __ffs(live) - 1;
+      const long long q = __shfl_sync(0xffffffffu, index, src);
+      const long long s = __shfl_sync(0xffffffffu, sender, src);
+      const fp t = __shfl_sync(0xffffffffu, frac, src);
+)SRC";
+    if (recv) {
+      o << "      const long long e = start + src * J;\n"
+        << "      ihc = __shfl_sync(0xffffffffu, ih, src);\n";
+      for (int k = 0; k < 16; ++k)
+        o << "      yc" << k << " = Y[e * NY + " << k << "];\n";
+    }
+    for (int k = 0; k < n; ++k)
+      o << "      " << (l0 ? "yc" : "const fp y") << k << " = __shfl_sync(0xffffffffu, tile[" << k / 4
+        << "]." << "xyzw"[k % 4] << ", src);\n";
+  }
+
   std::string gen_fwd_kernel(int NY, bool wm, std::vector<int> sel = {}, const std::string& gname = "",
                              bool own = true, bool paired = false) const {
     if (fwd_staged()) return gen_fwd_staged(NY, wm, std::move(sel), gname, own);
@@ -4174,7 +5364,19 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // Ordered edges amortise the extra bytes and avoid the half decode.
     // Small graphs and the staged pair keep the compact midpoint rows.
     const bool hm = !wm && h16_jit && !(ordered && mixed_full_rows());
-    if (ordered) {
+    // A sparse angular contraction has very little independent work to
+    // hide the scalar edge lookups. Have a warp gather one tile in parallel,
+    // then visit live lanes from low to high, preserving the edge order.
+    const bool gather = std::is_same_v<fp, float> && full && !wm && gname.empty() &&
+                        cpt <= 2 && nco == 2 && low_angular_pair(NY);
+    if (gather) {
+      o << R"SRC(  const long long e_end = valid ? row_ptr[n + 1] : 0;
+  const long long e_beg = valid ? row_ptr[n] + jj : 0;
+)SRC";
+      gen_edge_tile(o, false);
+      o << (hm ? "      const fp* row = sp.mxt + q * MXS;\n"
+               : "      const fp* row = sp.table + q * 4 * sp.n_out;\n");
+    } else if (ordered) {
       // loc_run emits ordered records only for views whose absolute edge ids fit
       // in int. Four-way splits use one whole block per slab. Keep the
       // strided lookahead wide even at the upper limit of ordered records.
@@ -4224,7 +5426,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     }
 )SRC";
     if (hm) {  // Mixed precision uses the midpoint polynomial on compact rows.
-      if (!ordered) o << R"SRC(    if (lq) {
+      if (!ordered && !gather) o << R"SRC(    if (lq) {
       if (q_c < 0) continue;
       row = sp.mxt + (long long)q_c * MXS;
       t = v_c.x;
@@ -4236,14 +5438,14 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     }
 )SRC";
       o << "    const fp sm_ = t - 0.5f, hu_ = row[3 * MXN], su2_ = sm_ * sm_ * hu_, su3_ = su2_ * sm_;\n";
-    } else if (!wm && !ordered)
+    } else if (!wm && !ordered && !gather)
       o << "    if (lq) {\n      if (q_c < 0) continue;\n      row = sp.table + (long long)q_c * 4 * sp.n_out;\n"
            "      t = v_c.x;\n      ih = v_c.y;\n    } else if (!sp.locate(species[s], species_r[n], r[e], row, t, ih)) continue;\n";
     if (ordered && NY == 16) {
       o << "    const float4* Ys = reinterpret_cast<const float4*>(Y + e * NY);\n";
       for (int k = 0; k < NY; ++k)
         o << "    const fp y" << k << " = Ys[" << k / 4 << "]." << "xyzw"[k % 4] << ";\n";
-    } else {
+    } else if (!gather) {
       o << "    const fp* Ye = Y + e * NY;\n";
       for (int k = 0; k < NY; ++k) o << "    const fp y" << k << " = Ye[" << k << "];\n";
     }
@@ -4313,6 +5515,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       o << "    }\n";
     }
     o << "  }\n";
+    if (gather) o << "  }\n";
     o << R"SRC(  if (J > 1) {
     extern __shared__ __align__(16) unsigned char tm_fwd_red[];
     fp* red = (fp*)tm_fwd_red;
@@ -4474,10 +5677,22 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     for (const auto& I : host.ins) s.insert(I.in_block);
     return s;
   }
+  void l0_read_coeff(std::ostringstream& o, const std::string& X, const std::string& sv, const std::string& i2) const {
+    const int cpt = l0_cpt();
+    for (size_t ii = 0; ii < host.ins.size(); ++ii)
+      for (int cc = 0; cc < cpt; ++cc) {
+        const std::string s = X + std::to_string(ii) + "_" + std::to_string(cc);
+        o << i2 << "  sp.coef(row, " << host.ins[ii].w_off << "LL + u + " << 32 * cc << ", pa" << s << ", pb" << s
+          << ", pq" << s << ", pd" << s << ");\n";
+      }
+    for (int b : l0_in_blocks())
+      for (int cc = 0; cc < cpt; ++cc)
+        o << i2 << "  h" << X << b << "_" << cc << " = H[NH * " << host.ir_in.b[size_t(b)].off << "LL + " << sv
+          << " * C + u + " << 32 * cc << "];\n";
+  }
   // load edge set X of edge ev (record sv, qv, vv)
   void l0_load(std::ostringstream& o, const std::string& X, int NY, const std::string& sv, const std::string& qv,
                const std::string& vv, const std::string& ev, const char* ind) const {
-    const int cpt = l0_cpt();
     const bool f32 = std::is_same_v<fp, float>;
     const std::string i2 = std::string(ind) + "  ";
     o << ind << "{\n" << i2 << "const fp* row = nullptr;\n";
@@ -4499,23 +5714,25 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     } else {
       for (int k = 0; k < NY; ++k) o << i2 << "  y" << X << k << " = Ye[" << k << "];\n";
     }
-    for (size_t ii = 0; ii < host.ins.size(); ++ii)
-      for (int cc = 0; cc < cpt; ++cc) {
-        const std::string s = X + std::to_string(ii) + "_" + std::to_string(cc);
-        o << i2 << "  sp.coef(row, " << host.ins[ii].w_off << "LL + u + " << 32 * cc << ", pa" << s << ", pb" << s
-          << ", pq" << s << ", pd" << s << ");\n";
-      }
-    for (int b : l0_in_blocks())
-      for (int cc = 0; cc < cpt; ++cc)
-        o << i2 << "  h" << X << b << "_" << cc << " = H[NH * " << host.ir_in.b[size_t(b)].off << "LL + " << sv
-          << " * C + u + " << 32 * cc << "];\n";
+    l0_read_coeff(o, X, sv, i2);
     o << i2 << "}\n" << ind << "}\n";
+  }
+  bool l0_tile(int NY) const {
+    return std::is_same_v<fp, float> && NY == 16 && host.C == 128 && l0_cpt() == 2 &&
+           host.ins.size() == 4 && !std::getenv("TM_CONV_L0_CPT");
   }
   // the edge loop (warp jj of a node: edges e_beg, e_beg + J, ...); body: the computation on edge e (set c). (Loading
   // the next edge while this one computes, double-buffered, was slower: fp32 160-184 registers, fp64 spills.)
-  void l0_loop(std::ostringstream& o, int NY, const std::string& body, const char* ind) const {
+  void l0_loop(std::ostringstream& o, int NY, const std::string& body, const char* ind, bool recv) const {
     const std::string i2 = std::string(ind) + "  ";
     l0_decl(o, "c", NY, ind);
+    if (l0_tile(NY)) {
+      gen_edge_tile(o, true, recv);
+      o << "      tc = t;\n      const fp* row = sp.table + q * 4 * sp.n_out;\n";
+      l0_read_coeff(o, "c", "s", "    ");
+      o << body << "    }\n  }\n";
+      return;
+    }
     o << ind << "for (long long e = e_beg; e < e_end; e += J) {\n";
     o << i2 << "const long long s0 = snd[e];\n" << i2 << "int q0 = 0;\n" << i2 << "fp2 v0 = {0, 0};\n" << i2
       << "if (lq) { q0 = lq[e]; v0 = lt[e]; }\n";
@@ -4584,7 +5801,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           b << "        acc[" << cc << "][" << base + kv.first << "] += a * k" << ii << "_" << kv.first << ";\n";
         b << "      }\n";
       }
-    l0_loop(o, NY, b.str(), "  ");
+    l0_loop(o, NY, b.str(), "  ", false);
     o << R"SRC(  if (J > 1) {
     extern __shared__ __align__(16) unsigned char tm_fwd_red[];
     fp* red = (fp*)tm_fwd_red;
@@ -4619,7 +5836,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     o.precision(17);
     const int nyp = NY <= 16 ? 16 : 32;
     const int cpt = l0_cpt();
-    const int rlb = l0_bounds(true);
+    // The tiled loop keeps the edge records live across each channel
+    // group. Leave room for them under the existing spill guard.
+    const int rlb = l0_tile(NY) && !std::getenv("TM_CONV_L0_RLB") ? std::min(3, l0_bounds(true)) : l0_bounds(true);
     o << "#undef L0CPT\n#define L0CPT " << cpt << "\n";
     o << "extern \"C\" __global__ void __launch_bounds__(128" << (rlb > 0 ? ", " + std::to_string(rlb) : "") << ") ";
     o << R"SRC(conv_recv_l0_jit(long long N, long long NH, int C, int J,
@@ -4694,7 +5913,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if (lane < NY) gY[e * NY + lane] += gyl[0];
       if (lane == 0) gr[e] += grp;
 )SRC";
-    l0_loop(o, NY, b.str(), "    ");
+    l0_loop(o, NY, b.str(), "    ", true);
     o << "  }\n}\n";
     return o.str();
   }
@@ -4781,6 +6000,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                     !std::getenv("TM_RECV_SPILL_OK") && E.sm80;
     if (!wm) {
       h16_jit = mx16_want(E);
+      mixed_receiver = E.mixed;
       mx16_nout = h16_jit ? static_cast<const CudaRadial*>(E.val(in[2]).provider)->host.n_out : 0;
       // A100: group equal 32-channel slabs across nearby receivers so
       // their spline reads share cache lines. Keep all tuning overrides.
@@ -4842,6 +6062,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // kept for build_jit_recv (the same program: generated and hashed once per first call)
     kept_arch[wm] = nvrtc_architecture(E.device);
     sm100 = kept_arch[wm] == "--gpu-architecture=sm_100";
+    if (!wm && sizeof(fp) == 8 && input_has_l()) {
+      const auto* r = static_cast<const CudaRadial*>(E.val(in[2]).provider);
+      compact_cd_jit = DSpline::record_bytes(compact_cd_columns(E, in[2], r->host.n_out).first);
+    }
     kept_src[wm] = jit_src(E, wm);
     const cuda_detail::NvrtcHeader header{"cuda_math.cuh", cuda_detail::cuda_math_source};
     kept_key[wm] = cuda_detail::nvrtc_cache_key(kept_src[wm], "conv_recv.cu", kept_arch[wm], &header);
@@ -5069,6 +6293,20 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       cuFuncGetAttribute(&r, CU_FUNC_ATTRIBUTE_NUM_REGS, f);
       return r;
     };
+    if (!wm && sizeof(fp) == 4) {
+      jit_recv_full = nullptr;
+      if (built && f_ga && src.find("conv_recv_ga_jit_full(") != std::string::npos) {
+        CUfunction f = nullptr;
+        if (cuModuleGetFunction(&f, mod, "conv_recv_ga_jit_full") == CUDA_SUCCESS)
+          jit_recv_full = f;
+      }
+      jit_recv_adjoint = nullptr;
+      if (built && f_ga && src.find("conv_recv_ga_jit_adjoint(") != std::string::npos) {
+        CUfunction f = nullptr;
+        if (cuModuleGetFunction(&f, mod, "conv_recv_ga_jit_adjoint") == CUDA_SUCCESS && !spills(f))
+          jit_recv_adjoint = f;
+      }
+    }
     if (!wm && spills(jit_fwd_tiny)) jit_fwd_tiny = nullptr;
     if (!wm && spills(jit_fwd_four)) jit_fwd_four = nullptr;
     if (!wm && spills(jit_fwd_mixed)) jit_fwd_mixed = nullptr;
@@ -5211,7 +6449,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   bool loc_able(CudaEngineImpl& E) const {
     if (!conv_loc_env() || !spline_w(E) || !jit_fwd) return false;
     const auto* R = static_cast<const CudaRadial*>(E.val(in[2]).provider);  // row indices must fit int32
-    return R->host.n_out > 0 && int64_t(R->table.n) / (4 * R->host.n_out) < (int64_t(1) << 31);
+    return R->host.n_out > 0 && int64_t(R->table.n) / (4 * R->sp.n_out) < (int64_t(1) << 31);
   }
   // the locations (first, second) and, with TM_CONV_ORDER, the forward's records (order: [3] edge, sender, row
   // arrays and their (t, 1/h) in order_t)
@@ -5292,6 +6530,25 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       throw std::runtime_error("conv: per-node accumulator exceeds shared memory");
     CK(cudaFuncSetAttribute(k_conv_fwd, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_f)));
     const bool wm = !spline_w(E);  // materialised weights: edge_mlp output or the exact radial MLP
+    if (!wm && sizeof(fp) == 4 && mixed_receiver != E.mixed) {
+      // set_mixed can switch precision even when compact tables are disabled.
+      kept_src[0].clear();
+      jit_tried = false;
+    }
+    if (!wm && sizeof(fp) == 8) {
+      const auto& s = static_cast<const CudaRadial*>(E.val(in[2]).provider)->sp;
+      const auto b = w_cols();
+      const int packed = s.short_hi > s.short_lo && b.first >= s.short_lo && b.second <= s.short_hi
+                             ? DSpline::record_bytes(s.short_lo) : 0;
+      // The builder can reject rounded coefficients, switch to host
+      // tables or retry with a different element set. A prefetched or
+      // previously loaded module must always match the final representation.
+      if (compact_cd_jit != packed) {
+        compact_cd_jit = packed;
+        kept_src[0].clear();
+        jit_tried = false;
+      }
+    }
     if (wm && !jit_wm_tried && jit_materialised()) {
       jit_wm_tried = true;
       build_jit_recv(E, true);
@@ -5325,10 +6582,17 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           }
           ok = ok && nb > 0;
         };
-        one(k_conv_bwd_recv<1>);
-        one(k_conv_bwd_recv<2>);
-        one(k_conv_bwd_recv<4>);
-        one(k_conv_bwd_recv<8>);
+        if (compact_cd_jit) {
+          one(k_conv_bwd_recv<1, true>);
+          one(k_conv_bwd_recv<2, true>);
+          one(k_conv_bwd_recv<4, true>);
+          one(k_conv_bwd_recv<8, true>);
+        } else {
+          one(k_conv_bwd_recv<1>);
+          one(k_conv_bwd_recv<2>);
+          one(k_conv_bwd_recv<4>);
+          one(k_conv_bwd_recv<8>);
+        }
         return ok;
       };
       gen_rthreads = threads;
@@ -5340,10 +6604,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (env_flag("TM_DEBUG")) {
       int nb_f = 0, nb_s = 0, nb_r = 0;
       const size_t sh_r = sizeof(fp) * size_t(E.values[0].cols + 1) * (gen_rthreads + 2 * (gen_rthreads / 32));
-      CK(cudaFuncSetAttribute(k_conv_bwd_recv<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_r)));
+      const auto receiver = compact_cd_jit ? k_conv_bwd_recv<1, true> : k_conv_bwd_recv<1>;
+      CK(cudaFuncSetAttribute(receiver, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_r)));
       CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb_f, k_conv_fwd, 128, sh_f));
       CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb_s, k_conv_bwd_send, 128, sh_b));
-      CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb_r, k_conv_bwd_recv<1>, gen_rthreads, sh_r));
+      CK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&nb_r, receiver, gen_rthreads, sh_r));
       fprintf(stderr,
               "conv: n_ins %d Q %zu nT %d groups %d C %d in_dim %lld out_dim %lld threads %d | smem fwd %zu send %zu recv %zu "
               "| blocks/SM fwd %d send %d recv %d\n",
@@ -5353,6 +6618,13 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     CK(cudaFuncSetAttribute(k_conv_bwd_send, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_b)));
     CK(cudaFuncSetAttribute(k_conv_bwd_send_blk, cudaFuncAttributeMaxDynamicSharedMemorySize, int(sh_send_blk())));
     basis_prepare(E);
+  }
+  bool conv_columns(int64_t& lo, int64_t& hi, bool& high) const override {
+    const auto bounds = w_cols();
+    lo = bounds.first;
+    hi = bounds.second;
+    high = input_has_l();
+    return true;
   }
   // the radial-weight columns the conv reads
   std::pair<int64_t, int64_t> w_cols() const {
@@ -5536,7 +6808,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // ordered kernel can skip the indirect spline lookup. Keep J = 1.
       const bool mid_pair = mid && (sizeof(fp) == 8 || (!E.mixed && E.g.N <= 4LL * E.n_sm && ordered_pair() && a_lp));
       // A missing order buffer (workspace, indexing limit) needs the generic kernel.
-      const bool plane_layout = sizeof(fp) != 8 || !paired_planes() || (sp.cstride == 2 && sp.cdoff == 2 * sp.n_out);
+      const bool plane_layout = sizeof(fp) != 8 || !paired_planes() || sp.paired_layout();
       const bool paired = !l0 && wide && plane_layout && spline_w(E) && !E.halo.on && !E.alch && (staged_pair || !ordered_pair() || a_lp) &&
                           (staged_pair || mid_pair || mid_mixed ||
                            (E.g.N >= 24LL * E.n_sm && fwd_split(E, 2) == 1)) &&
@@ -5684,11 +6956,19 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // atomics, for the whole untiled graph read from H itself; tiles, the host offload cache, halo overlap and the
     // fused pass keep the deterministic passes (rows where planned, else the sender pass)
     CUfunction kga = k_recv_ga(E);
+    if (kga && jit_recv_full && E.g.S == 1 && E.g.N <= 4 && E.g.E <= 12 && !E.mixed &&
+        !E.halo.on && !E.alch && !E.repeated_weights && !gen_y00 && spline_w(E))
+      kga = jit_recv_full;
+    // Only large, independent cells amortise the joint contraction. Small
+    // cells and batches keep the established receiver and summation order.
+    if (kga && jit_recv_adjoint && E.g.S == 1 && E.g.N >= 2048 && !E.mixed && !E.halo.on &&
+        !E.alch && !E.repeated_weights && !gen_y00 && spline_w(E))
+      kga = jit_recv_adjoint;
     if constexpr (sizeof(fp) == 8) {
       // A different physical pitch needs the general receiver and sender.
       if (kga && sm100 && spline_w(E) && paired_planes()) {
         const DSpline table = spl(E);
-        if (table.cstride != 2 || table.cdoff != 2 * table.n_out) kga = nullptr;
+        if (!table.paired_layout()) kga = nullptr;
       }
     }
     const bool gx = ga_fixed(!spline_w(E));  // (fixed point; else float atomics)
@@ -5978,14 +7258,27 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     } else {
     E.dv_zero_y();
     const int Jp = J >= 8 ? 8 : J >= 4 ? 4 : J >= 2 ? 2 : 1;  // template instances
-#define TM_RECV(JJ)                                                                                       \
-  k_conv_bwd_recv<JJ><<<unsigned(E.gv.N * JJ), gen_rthreads, sh_recv, E.stream>>>(                              \
+#define TM_LAUNCH_RECEIVER(JJ, PACKED)                                                                                       \
+  k_conv_bwd_recv<JJ, PACKED><<<unsigned(E.gv.N * JJ), gen_rthreads, sh_recv, E.stream>>>(                              \
       E.gv.N, hi.NH, c, spl(E), wsrc(E), E.gv.row_ptr.p, hi.snd, hi.sp, E.gv.species.p, \
       E.gv.r.p, Yv.data.p, nY, hi.H, E.val(out).grad.p, Yv.grad.p, E.val(E.r_id).grad.p)
+#if defined(__HIPCC__)
+#define TM_RECV(JJ) TM_LAUNCH_RECEIVER(JJ, false)
+#else
+#define TM_RECV(JJ)                        \
+    do {                                   \
+      if (compact_cd_jit) {                \
+        TM_LAUNCH_RECEIVER(JJ, true);      \
+      } else {                             \
+        TM_LAUNCH_RECEIVER(JJ, false);     \
+      }                                    \
+    } while (0)
+#endif
     if (Jp == 8) TM_RECV(8);
     else if (Jp == 4) TM_RECV(4);
     else if (Jp == 2) TM_RECV(2);
     else TM_RECV(1);
+#undef TM_LAUNCH_RECEIVER
 #undef TM_RECV
     }
     E.unmark();
