@@ -54,7 +54,7 @@ def _subspace_on():
 
 def _basis_cols(d):
     """Columns of the basis of a system with ``d`` dense rows: half of them, none for small matrices."""
-    return d // 2 if d >= SUBSPACE_MIN_ROWS else 0
+    return d // 2 if d >= SUBSPACE_MIN_ROWS and _subspace_on() else 0
 
 
 def _orthogonalise(q, v):
@@ -100,7 +100,10 @@ class _HessianOptimizer(Optimizer):
         d, k = min(d_new, d_old), min(k_new, k_old)
         out[:, :d, :k] = q[:, :d, :k]
         st["q"] = out
-        st["nq"] = torch.where(st["nq"] > k_new, torch.full_like(st["nq"], k_new + 1), st["nq"])
+        # Growing a previously full (or untracked) basis cannot recover the directions lost
+        # before the resize. Keep those systems on dense steps when new systems enter the batch.
+        incomplete = (st["nq"] > min(k_new, k_old)) | ((k_old == 0) & st["has_prev"])
+        st["nq"] = torch.where(incomplete, torch.full_like(st["nq"], k_new + 1), st["nq"])
 
     _dense = staticmethod(BFGS._dense)
 
@@ -132,9 +135,12 @@ class _HessianOptimizer(Optimizer):
             norm = torch.linalg.vector_norm(vo, dim=-1)
             new = ok & (norm > _INDEPENDENT * torch.linalg.vector_norm(v, dim=-1))
             room = new & (nq < k)
-            idx = torch.nonzero(room).flatten()
-            if idx.numel():
-                q[idx, :, nq[idx]] = vo[idx] / norm[idx, None]
+            # Fixed-shape gather/scatter keeps the acceptance mask on the GPU. Inactive
+            # systems write their existing column back without touching the stored basis.
+            column = nq.clamp_max(k - 1)[:, None, None].expand(-1, q.shape[1], 1)
+            direction = vo / torch.where(room, norm, torch.ones_like(norm))[:, None]
+            value = torch.where(room[:, None, None], direction[:, :, None], q.gather(2, column))
+            q.scatter_(2, column, value)
             nq = torch.where(room, nq + 1, torch.where(new & (nq >= k), torch.full_like(nq, k + 1), nq))
         st["nq"] = nq
 
