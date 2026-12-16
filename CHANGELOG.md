@@ -733,6 +733,7 @@
   `tests/interfaces/test_training.py`, beside the other #805 tests (#744).
 - PIMD on CUDA with a PLUMED bias runs PLUMED on the host while the device computes the model (centroids and cells copied ahead of the force call through a pinned buffer; `TM_PIMD_BIAS_OVERLAP=0` turns it off): 1.28 to 1.21 ms per step at 8 beads, 2.05 to 1.92 at 32 (#855).
 - PLUMED in MD with replica exchange, for managed inputs without METAD (static biases such as RESTRAINT) (#853).
+- Parallel-tempering metadynamics in MD: METAD with `exchange=ReplicaExchange(...)`, each bias tied to its temperature (#853).
 - PLUMED in MD runs on the host while the device computes the model's forces: 24% faster per step at 32 structures on a
   B200 (#853, #855).
 - PLUMED in MD runs with `MonteCarloBarostat`: trial volumes include the bias, without a PLUMED update (#853).

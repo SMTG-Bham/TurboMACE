@@ -608,7 +608,7 @@ class MD(_SimulationConfig):
             every step and updated once per accepted step. The log gains a ``bias`` column (``energy`` is then the
             potential without it, ``conserved`` includes it) and each result a ``bias``. Independent structures
             on one device, without Monte Carlo moves other than ``MonteCarloBarostat``; with ``exchange`` only
-            managed inputs without METAD; with ``first_step`` only a passthrough bias with ``continuation=True``.
+            managed inputs (with METAD: parallel-tempering metadynamics, each bias at its temperature); with ``first_step`` only a passthrough bias with ``continuation=True``.
             The rest is refused.
         first_step : int, optional
             Single device: continue a run that has completed ``first_step`` steps (default 0, a fresh run). Steps
@@ -865,6 +865,8 @@ class MD(_SimulationConfig):
         if bias is not None and real != torch.float64:
             raise NotImplementedError("a PLUMED bias needs float64 MD state (not Metal's float32 state)")
         session = None if bias is None else plumed_mod.Session(bias, len(items), timestep, units.kB, first_step)
+        if session is not None and rex is not None and any(d["metad"] for d in bias._validate()[1]):
+            exchanger.plumed = session  # parallel-tempering metadynamics: the biases stay at their temperatures
         cfg = dict(
             plumed=session,
             real=real,
