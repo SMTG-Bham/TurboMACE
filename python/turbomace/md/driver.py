@@ -1617,7 +1617,7 @@ class _BatchedMDRun:
         if self.cfg.get("plumed") is not None:  # the bias at the trial geometry (no PLUMED update)
             energy = energy + self.cfg["plumed"].trial_energy(b, pos, cell, int(b.nstep))
         if b.native_bias is not None:
-            energy = energy + b.native_bias.energy(pos,cell,b.nstep)
+            energy = energy + b.native_bias.energy(pos, cell, b.nstep)
         if b.constraints is not None:  # the restraints' energy at the trial geometry
             return energy + b.constraints.restraint_energy(b, pos, cell)
         return energy
@@ -1629,7 +1629,7 @@ class _BatchedMDRun:
         if b.md_core is not None and b.W is not None:
             row = _nve_row(b, self.cfg)
             if native is not None:
-                row[:,0] -= bias_energy
+                row[:, 0] -= bias_energy
         else:
             k = integ.kinetic_energy(b.vel, b.mass, b.segments, b.S)
             temp = integ.temperature(k, b.dof, self.cfg["kB"])
@@ -1681,7 +1681,7 @@ class _BatchedMDRun:
                     host[:, 4].copy(),
                     host[:, 5].copy(),
                     host[:, 6].copy(),
-                    host[:, -1-(len(native.fields) if native else 0)].copy() if bias_energy is not None else None,
+                    host[:, -1 - (len(native.fields) if native else 0)].copy() if bias_energy is not None else None,
                 )
             )
         elif isinstance(row, tuple):

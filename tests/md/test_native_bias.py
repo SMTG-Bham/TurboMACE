@@ -19,8 +19,12 @@ def test_native_trajectory_and_colvar(tmp_path):
     native = NativeBias(Restraint(Distance(0, 1), 0.0, 0.5), colvar=file)
     got = MD(model, **cfg).run(at, steps=12, bias=native)
     np.testing.assert_allclose(got.trajectory, ref.trajectory, atol=1e-10, rtol=0)
-    np.testing.assert_allclose(got.log["energy"] + got.log["bias"], ref.log["energy"], atol=1e-10, rtol=0)
-    np.testing.assert_allclose(got.log["conserved"], ref.log["conserved"], atol=1e-10, rtol=0)
+    np.testing.assert_allclose(
+        got.log["energy"] + got.log["bias"], ref.log["energy"], atol=1e-10, rtol=0
+    )
+    np.testing.assert_allclose(
+        got.log["conserved"], ref.log["conserved"], atol=1e-10, rtol=0
+    )
     assert got.bias == got.log["bias"][-1]
     table = np.loadtxt(file)
     np.testing.assert_array_equal(table[:, 0], 4.0 * got.log["step"])
@@ -36,16 +40,26 @@ def test_walls_and_protocol_work():
         np.testing.assert_array_equal(value, expected)
         assert slope[1] == 0
     at = thermal_argon((2, 2, 2), 40.0, 1, 5.26)
-    protocol = MovingRestraint(cv, [0, 5, 10], [0.2, 0.3, 0.6], [1.0, 2.0, 0.5], name="d")
-    got = MD(LJModel(), ensemble=NVE(), timestep=1.0, log_interval=1).run(at, steps=12, bias=NativeBias(protocol))
+    protocol = MovingRestraint(
+        cv, [0, 5, 10], [0.2, 0.3, 0.6], [1.0, 2.0, 0.5], name="d"
+    )
+    got = MD(LJModel(), ensemble=NVE(), timestep=1.0, log_interval=1).run(
+        at, steps=12, bias=NativeBias(protocol)
+    )
     centers, ks = np.array([protocol.parameters(int(t)) for t in got.log["step"]]).T
     d = got.log["d"] - centers
     force = -ks * d
-    work = (force[1:] + force[:-1]) * 0.5 * np.diff(centers) + (d[1:] ** 2 + d[:-1] ** 2) * 0.25 * np.diff(ks)
-    np.testing.assert_allclose(got.log["d_work"], np.r_[0.0, np.cumsum(work)], rtol=1e-12, atol=1e-12)
+    work = (force[1:] + force[:-1]) * 0.5 * np.diff(centers) + (
+        d[1:] ** 2 + d[:-1] ** 2
+    ) * 0.25 * np.diff(ks)
+    np.testing.assert_allclose(
+        got.log["d_work"], np.r_[0.0, np.cumsum(work)], rtol=1e-12, atol=1e-12
+    )
 
 
-@pytest.mark.parametrize("kind", ["upper", "lower", "moving", "mc-volume", "continuous-volume"])
+@pytest.mark.parametrize(
+    "kind", ["upper", "lower", "moving", "mc-volume", "continuous-volume"]
+)
 def test_native_and_external_plumed(kind, tmp_path):
     from turbomace.md import Bussi, CRescale, MonteCarloBarostat, NPT
     from turbomace.pimd import PlumedBias
@@ -63,9 +77,7 @@ def test_native_and_external_plumed(kind, tmp_path):
         command = f"{kind.upper()}_WALLS ARG=d AT={center} KAPPA=0.2 EXP=2"
     elif kind == "moving":
         term = MovingRestraint(cv, [0, 5, 10], [3.0, 3.1, 2.8], [0.5, 0.7, 0.4])
-        command = (
-            "MOVINGRESTRAINT ARG=d STEP0=0 AT0=3 KAPPA0=0.5 STEP1=5 AT1=3.1 KAPPA1=0.7 STEP2=10 AT2=2.8 KAPPA2=0.4"
-        )
+        command = "MOVINGRESTRAINT ARG=d STEP0=0 AT0=3 KAPPA0=0.5 STEP1=5 AT1=3.1 KAPPA1=0.7 STEP2=10 AT2=2.8 KAPPA2=0.4"
     else:
         if kind == "mc-volume":
             barostat = MonteCarloBarostat(pressure=1.0, interval=2)
@@ -75,7 +87,9 @@ def test_native_and_external_plumed(kind, tmp_path):
         term = Restraint(cv, 0.0, 0.5)
         command = "RESTRAINT ARG=d AT=0 KAPPA=0.5"
     inp = tmp_path / "plumed.dat"
-    inp.write_text(f"UNITS LENGTH=A ENERGY=eV TIME=fs\nd: DISTANCE ATOMS=1,2\nr: {command}\n")
+    inp.write_text(
+        f"UNITS LENGTH=A ENERGY=eV TIME=fs\nd: DISTANCE ATOMS=1,2\nr: {command}\n"
+    )
     md = MD(
         LJModel(),
         ensemble=ensemble,
@@ -87,11 +101,15 @@ def test_native_and_external_plumed(kind, tmp_path):
         seed=23,
     )
     got = md.run(at, steps=14, temperature=40.0, bias=NativeBias(term))
-    ref = md.run(at, steps=14, temperature=40.0, bias=PlumedBias(inp, policy="passthrough"))
+    ref = md.run(
+        at, steps=14, temperature=40.0, bias=PlumedBias(inp, policy="passthrough")
+    )
     for col in ("bias", "energy", "conserved", "volume", "stress"):
         np.testing.assert_allclose(got.log[col], ref.log[col], rtol=1e-10, atol=1e-10)
     np.testing.assert_allclose(got.trajectory, ref.trajectory, rtol=0, atol=1e-10)
-    np.testing.assert_allclose(got.atoms.get_forces(), ref.atoms.get_forces(), rtol=0, atol=1e-10)
+    np.testing.assert_allclose(
+        got.atoms.get_forces(), ref.atoms.get_forces(), rtol=0, atol=1e-10
+    )
 
 
 @pytest.mark.slow
@@ -140,4 +158,61 @@ def test_native_umbrella_pmf():
         residual = pmf.free_energy - exact
         residual -= residual[len(residual) // 2]
         # The absolute floor covers bin integration and residual temporal correlation.
-        np.testing.assert_array_less(abs(residual), 4 * pmf.error + 0.20 * units.kB * temperature)
+        np.testing.assert_array_less(
+            abs(residual), 4 * pmf.error + 0.20 * units.kB * temperature
+        )
+
+
+@pytest.mark.parametrize("kind", ["harmonic", "lower", "upper", "moving"])
+def test_bias_force_and_pressure_from_energy(kind):
+    """Differentiate the full trial energy at fixed Cartesian and fractional positions."""
+    from types import SimpleNamespace
+
+    cv = Distance(0, 1)
+    term = {
+        "harmonic": Restraint(cv, 0.6, 1.7),
+        "lower": Wall(cv, 1.8, 1.7, side="lower"),
+        "upper": Wall(cv, 0.6, 1.7, side="upper"),
+        "moving": MovingRestraint(cv, [0, 7], [0.4, 0.8], [1.2, 1.7]),
+    }[kind]
+    xyz = torch.tensor([[0.1, 0.5, 0.3], [3.7, 1.4, 0.7]], dtype=torch.float64)
+    cell = torch.tensor(
+        [[[4.2, 0, 0], [0.7, 3.8, 0], [0.2, 0.4, 4.5]]], dtype=xyz.dtype
+    )
+    bias = NativeBias(term)
+    b = SimpleNamespace(
+        pos=xyz,
+        cell=cell,
+        S=1,
+        items=[SimpleNamespace(pbc=np.ones(3, dtype=bool))],
+        offsets=[0, 2],
+        system=torch.zeros(2, dtype=torch.long),
+    )
+    b.comp_state = [bias.init_state(b)]
+    bound = bias.bind(b)
+    energy, force, strain = (
+        xyz.new_zeros(1),
+        torch.zeros_like(xyz),
+        torch.zeros_like(cell),
+    )
+    step = 3
+    bound.apply(b, step, energy, force, strain, initial=True)
+    torch.testing.assert_close(energy, bound.energy(xyz, cell, step))
+    h = 1e-5
+    delta = xyz.new_tensor([[0.4, -0.2, 0.1], [-0.2, 0.3, 0.5]]) * h
+    cart = (
+        bound.energy(xyz + delta, cell, step) - bound.energy(xyz - delta, cell, step)
+    ) / (2 * h)
+    torch.testing.assert_close(
+        cart[0], -(force * (delta / h)).sum(), atol=1e-9, rtol=1e-9
+    )
+    volume = torch.linalg.det(cell)
+    plus = bound.energy(xyz * (1 + h), cell * (1 + h), step)
+    minus = bound.energy(xyz * (1 - h), cell * (1 - h), step)
+    pressure = -(plus - minus) / (6 * h * volume)
+    torch.testing.assert_close(
+        pressure,
+        -strain.diagonal(dim1=1, dim2=2).sum(1) / (3 * volume),
+        atol=1e-9,
+        rtol=1e-9,
+    )

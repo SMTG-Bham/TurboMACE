@@ -9,6 +9,7 @@ out. The variants:
 * ``eager``: no bias, one host sync per step (``TM_MD_SYNC=1``): what a host bias forces, without the bias;
 * ``device``: :class:`turbomace.constraints.Hookean` on the first O-H distance (a restraint on the device; any
   constraint also takes one sync per step);
+* ``native``: the same harmonic O-H restraint using the packed device CV with graph replay;
 * ``plumed``: ``MD.run(bias=PlumedBias(...))`` with DISTANCE + RESTRAINT on the same O-H distance, no output;
 * ``print``: ``plumed`` plus a PRINT of the distance and the bias at every step;
 * ``metad``: ``plumed`` plus a direct well-tempered METAD on the distance (PACE=10).
