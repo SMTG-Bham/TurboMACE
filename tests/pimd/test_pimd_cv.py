@@ -240,3 +240,39 @@ def test_bond_difference_profile_and_rate():
     w[0] = w[-1] = 0.5 * w[0]
     k_ref = np.sqrt(kt / (2 * np.pi)) * sqrt_z * units.fs / (w @ (p / p[-1]))
     assert r.k_qtst == pytest.approx(k_ref, abs=4 * r.k_qtst_error + 0.02 * k_ref)
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_packed_cv_derivatives(periodic):
+    """Directional derivatives include the current cell and atoms crossing a triclinic face."""
+    from turbomace import cv
+    import torch
+
+    rng = np.random.default_rng(728)
+    cell = torch.tensor([[[3., 0., 0.], [1.5, 2.7, 0.], [.3, .4, 3.1]]], dtype=torch.float64)
+    x = torch.from_numpy(rng.uniform(-1.8, 1.8, (6, 3)))
+    pbc = np.full((1, 3), periodic)
+    ref = rng.normal(size=(4, 3)).tolist()
+    variables = [cv.Distance(1, 2), cv.Angle(0, 2, 1), cv.Torsion(3, 0, 1, 2),
+                 cv.Cartesian(3, 2), cv.GroupDistance([0, 1], [2, 3, 4], [1, 3]),
+                 cv.GyrationRadius([0, 2, 5]), cv.RMSD([2, 0, 4, 1], ref),
+                 cv.Coordination([0, 1, 2], [0, 2, 3], 1.3, exclude=[(1, 2)]),
+                 cv.Coordination([1], [2], 1., n=5, m=8), cv.CellVolume(), cv.CellLength(1),
+                 cv.LinearCombination([cv.Distance(0, 1), cv.Cartesian(0, 0)], [2., -.3])]
+    velocity = torch.from_numpy(rng.normal(size=x.shape))
+    strain = torch.from_numpy(rng.normal(size=(3, 3)))
+    eye = torch.eye(3, dtype=torch.float64)
+    eps = 1.e-6
+    for variable in variables:
+        f = cv.from_dict(variable.to_dict()).bind([0, 6], cell, pbc)
+        v, g, tensor = f(x, cell)
+        vp = f(x+eps*velocity, cell)[0]
+        vm = f(x-eps*velocity, cell)[0]
+        torch.testing.assert_close((vp-vm)/(2*eps), (g*velocity).sum().reshape(1), atol=2e-8, rtol=2e-8)
+        plus, minus = eye+eps*strain, eye-eps*strain
+        vp, vm = f(x@plus, cell@plus)[0], f(x@minus, cell@minus)[0]
+        torch.testing.assert_close((vp-vm)/(2*eps), (tensor*strain).sum((1,2)), atol=3e-8, rtol=2e-8)
+        batched = variable.bind([0,6,13], cell.repeat(2,1,1), np.tile(pbc,(2,1)))
+        v2, g2, t2 = batched(torch.cat((x,x,x[:1])), cell.repeat(2,1,1))
+        for actual, expected in ((v2, v.repeat(2)), (g2[:6], g), (t2, tensor.repeat(2,1,1))):
+            torch.testing.assert_close(actual, expected, rtol=1e-13, atol=1e-13)
