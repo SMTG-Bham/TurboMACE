@@ -38,9 +38,41 @@ Use plain `loss.backward()`, or add the tensor to `inputs`, when anything other 
 - edge `shifts` that carry a strain for a stress loss;
 - features produced by a learned model upstream.
 
-The restricted form was not tested with `DistributedDataParallel` hooks or higher-order uses of the loss. It changes nothing in `TrainableProgram` itself. `trainable` is a snapshot: rebuild it whenever you change a weight's `requires_grad`, or a weight unfrozen later gets no gradient.
+The restricted form also works with `DistributedDataParallel` and with higher-order uses of the weight gradient: `loss.backward(inputs=trainable, create_graph=True)` followed by a second derivative (a gradient penalty, for example) gives the same result as the unrestricted call. It changes nothing in `TrainableProgram` itself. `trainable` is a snapshot: rebuild it whenever you change a weight's `requires_grad`, or a weight unfrozen later gets no gradient.
+
+Under `DistributedDataParallel`, take the energies through the wrapper and the forces with `torch.autograd.grad`:
+
+```python
+ddp = torch.nn.parallel.DistributedDataParallel(net)
+positions = args[0].requires_grad_(True)
+energies = ddp(positions, *args[1:], g.n_systems)
+forces = -torch.autograd.grad(energies.sum(), positions, create_graph=True)[0]
+loss = (energies - e_ref).square().mean() + (forces - f_ref).square().mean()
+loss.backward(inputs=trainable)  # the gradients are averaged over the ranks as with loss.backward()
+```
+
+Do not call `net.energy_forces` (or `net(...)`) on the wrapped module: that skips the wrapper's forward, and the ranks' gradients are then not averaged, with no error, whichever backward you use.
 
 The example weights the two mean-squared losses equally. Choose weights appropriate to the units and scales of your targets. Reference atomic energies are fixed by default. Enable `train_e0=True` to fit them. Weights can be frozen individually with `requires_grad_(False)`.
+
+### One composition: leave the energy offset free
+
+When every training structure has the same composition (fine-tuning on one molecule's conformers, for example), and the references come from another electronic-structure method than the model's training data, the model's energies are typically off by a near-constant offset. The total-energy MSE above then spends its early updates on that offset. `centred_energy_mse` removes it: it is the residuals' variance (the energy MSE at the best constant offset), estimated without bias from a batch drawn uniformly from the `M` training structures:
+
+```python
+from turbomace.training import centred_energy_mse
+
+e_shift = float(e_ref_train.mean())        # training references only, in float64
+e_ref = (e_ref - e_shift).to(net_dtype)    # then cast: large absolute energies lose digits in float32
+loss = centred_energy_mse(energies, e_ref, population=M, species=args[1], system=args[2]) \
+    + (forces - f_ref).square().mean()
+```
+
+- Each batch needs at least two distinct structures; one structure has no energy information left once the offset is free, and the function refuses it rather than fitting forces alone. `species` and `system` are optional; given, they check that the batch has one composition.
+- After training, fit the offset on the training residuals only, `offset = (e_ref_train - e_train).mean()`, and add it to the model's energies before comparing them with validation or test references. Calibrate any baseline you compare with the same way.
+- With gradient accumulation or `DistributedDataParallel`, compute the loss per batch (or per rank) and average as usual: each batch's estimate is unbiased, so their mean is too. Do not pool the residuals of different batches into one centring.
+- This is for one composition. Across compositions a single offset is not the only freedom: fit reference atomic energies (`train_e0=True`) instead.
+- #805 reports, for single-molecule fine-tuning of MACE-OMAT-0 medium, lower validation errors after 80 updates with the centred loss than after 160 with the total-energy loss in 17 of 18 matched cases. Unequal sampling probabilities and mixed compositions are not covered by the function.
 
 ## Choose a device and derivative
 

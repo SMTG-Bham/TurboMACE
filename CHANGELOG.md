@@ -52,6 +52,13 @@
 - Recognise decimal crystal lattices on CUDA when they reproduce the input
   geometry exactly. On SM100, try grouping regular crystals with a short
   species motif from the first call at 4,096 atoms and above (#788).
+- `turbomace.training.centred_energy_mse`: an energy loss for fine-tuning on structures of one composition that
+  leaves the energy offset free (the residuals' variance, unbiased for a batch drawn from `M` training structures),
+  with a section in the training guide on calibrating the offset on the training data afterwards (#805).
+- `PlumedBias(..., charges=...)` passes fixed atomic partial charges (elementary charges, one array per input) to
+  PLUMED for actions that read them, such as `DIPOLE`. Net charges, non-finite values, wrong lengths and model-dependent
+  charges are refused, the charges enter the restart identity, and an input that needs charges without them names
+  `charges=` in its error (#854).
 
 - Recreate the five A100 benchmark structures with `bench.compare_native --case`
   and control the warm-up duration and first engine with `--burn` and `--first` (#807).
@@ -100,7 +107,8 @@
   grid boundary (#851). Results for 15 December are in `bench/baselines/plumed-metad-grid-2026-12-15.md`.
 - `bench.plumed_walkers` (`turbomace bench plumed-walkers`) times PLUMED's per-step cost in `pimd` across walkers,
   beads and devices against the device `DistanceRestraint`, with passthrough inputs, PRINT and METAD variants (#851).
-  Results are in `bench/baselines/plumed-walkers-2026-12-15.md`.
+  Results are in `bench/baselines/plumed-walkers-2026-12-15.md`, with B200 rows: about 20 µs per walker on both devices,
+  plus about 0.1 ms per step on CUDA for the copies and synchronisation.
 - Passthrough PLUMED inputs may use `ENERGY` in one-bead PIMD runs. TurboMACE passes the model's energy, forces and,
   under a barostat, dE/dstrain, and keeps only PLUMED's added part, so a bias `B(U)` adds `dB/dU` times the model
   force once. Several beads still raise, with the reason. `evaluate_with_model` overrides may take `virial=` (#854).
@@ -549,6 +557,10 @@
   gradients and skips accumulating one into the positions: 6–8% faster per step on a B200 for MACE-OMAT-0 medium.
   The guide says when to keep plain `loss.backward()` (positions, strain shifts or upstream features that need
   gradients) (#800).
+- The training guide shows `loss.backward(inputs=trainable)` under `DistributedDataParallel` (energies through the
+  wrapper, forces by `torch.autograd.grad`) and warns that calling `net.energy_forces` on the wrapped module skips the
+  gradient averaging silently. New tests check that the restricted backward gives the averaged gradients over two gloo
+  ranks and the same second derivatives under `create_graph=True` (#800).
 - The LAMMPS guide notes that LAMMPS builds neighbour lists on one thread per rank, and that the OPENMP package's
   `package omp N` builds them on N threads with pair turbomace unchanged. On Grace, 41k-atom c-LLZO, MACE-MPA-0
   fp32, 4 ranks x 36 threads, the list builds fell from 7.3 to 0.3 ms per step and the step from 290.2 to 281.3 ms,
@@ -618,6 +630,23 @@
   `test_pimd_isotopes.py`. The same 29 tests pass; one is renamed `test_quantum_excess_argument_checks`. Two small
   bench files fold the same way: the plan-record contracts into `tests/bench/test_plan_helpers.py` and the #807 spline
   shell check into `tests/bench/test_split_radial.py` (the same 19 tests pass).
+- The CPU A/B bit-identity tests keep one home for each assertion that two tests made (#740). Removed: the Att conv's
+  `TM_CONV_INPLACE=0` test in `test_kernel_attention.py` (att_mixed in `test_cpu_exact_radial.py` reads the same
+  weights), the `TM_REX_BLOCK=0` run of the exact partial-fusion test, its 1/16-thread check (now made on the same
+  runs by `test_cpu_conv_partial_fusion`), residual, three_layers and agnesi_zbl in the CPU fused-sender test, and
+  the NUMA tiled test's `TM_CONV_TILE=1` run on one counter. Each home names what it now covers. The other claimed
+  duplicates stay: they run another ISA module, BLAS setting, model or channel layout. By code, 5 fewer children
+  in one process; under `-n 4` the exact partial-fusion test no longer starts thread runs of its own.
+- Seven MD and PIMD statistical cases whose check is asserted elsewhere move to the slow tier (#741): the rigid-dimer
+  gas under the piston, the three Eco integrator variants, the P = 8 exchange ladder, FixCom with Eco springs and the
+  `td` direct fractionation. Each mark names the test that covers it.
+- A passthrough PLUMED input that only prints `ENERGY` every third step is checked to read the model's energy on those
+  steps alone, to leave the trajectory bit for bit unchanged and to add no model evaluations (#854).
+- Gridded well-tempered METAD under the passthrough PLUMED policy, with two walkers and a resume, is checked against
+  `plumed driver` replaying each walker's COLVAR: the same hills and the same bias at every step (#850).
+- The three CPU domain-decomposition test files (`test_domain_cpu.py`, `test_longrange_domains_cpu.py`,
+  `test_md_relax_domains_cpu.py`) are one file, `tests/domain_decomposition/test_domains_cpu.py`, with the same tests
+  and port ranges (#744).
 
 ## 0.1.1 (2026-12-12)
 

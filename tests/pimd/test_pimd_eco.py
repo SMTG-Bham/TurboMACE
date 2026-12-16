@@ -271,6 +271,9 @@ def test_harmonic_trap_matches_exact_eco_values():
         assert np.mean(rg2) == pytest.approx(3 * i2, rel=0.03)
 
 
+# slow (#741): Eco only changes the frequencies given to free_ring_coefficients; the cayley step and the bcocb
+# splitting are checked in test_pimd_sampling.py, and all four combinations at three time steps in the slow test below
+@pytest.mark.slow
 @pytest.mark.parametrize("free_ring, splitting, dt", [("cayley", "obabo", 0.5), ("exact", "bcocb", 0.5),
                                                       ("cayley", "bcocb", 1.0)])
 def test_integrator_variants_sample_the_eco_ensemble(free_ring, splitting, dt):
