@@ -788,6 +788,9 @@ loss curves, the weights and the test errors. See the [16 December baseline](bas
 `--contraction reference` runs the steps with the reference contraction instead of the default projected one; the
 [combined baseline](baselines/training-graph-projected-2026-12-16-b200.md) shows replay and the projections
 composing: 3.5–6.3× over the reference eager step in fp32.
+`--contraction reference` runs the steps with the reference contraction instead of the default projected one; the
+[combined baseline](baselines/training-graph-projected-2026-12-16-b200.md) shows replay and the projections
+composing: 3.5–6.3× over the reference eager step in fp32.
 
 ## Restricted training backward
 
