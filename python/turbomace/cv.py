@@ -369,8 +369,11 @@ class RMSD(CollectiveVariable):
         weights, ref, roundoff, kernel = data
         x = _whole(x - x[:, :1], image)
         centered = x - (weights * x).sum(1, keepdim=True)
-        cov = (ref.T * weights[:, :, 0]) @ centered
-        fitted = ref @ _quaternion_rotation(cov, kernel)
+        # Keep the same arithmetic per structure. cuBLAS can select different
+        # reduction orders for a single GEMM and a strided batch of GEMMs.
+        cov = ((ref * weights)[..., None] * centered[:, :, None, :]).sum(1)
+        rotation = _quaternion_rotation(cov, kernel)
+        fitted = (ref[None, :, :, None] * rotation[:, None]).sum(2)
         delta = centered - fitted
         rmsd = (weights * delta.square()).sum((1, 2)).sqrt()
         # At exact superposition the norm has no unique derivative. Choose zero,

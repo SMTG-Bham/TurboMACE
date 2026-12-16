@@ -504,9 +504,6 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     d["threads"] = i.threads;
     return d;
   });
-  // A sufficient fixed-cell reuse test. Each component is below skin/4,
-  // so twice the largest Euclidean displacement is below sqrt(3)*skin/2.
-  // Keep the original norm test for all other cases, including NaNs.
   using CvVectors = nb::ndarray<const double, nb::shape<-1, -1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
   using CvCells = nb::ndarray<const double, nb::shape<-1, 3, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
   using CvRanks = nb::ndarray<const int32_t, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
@@ -526,6 +523,9 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     if (out.shape(0) != cov.shape(0) || out.shape(1) != 3) throw std::invalid_argument("incompatible RMSD batches");
     for (size_t s = 0; s < cov.shape(0); ++s) cv_rotation(cov.data()+9*s, out.data()+9*s);
   }, nb::arg("covariance").noconvert(), nb::arg("rotation").noconvert());
+  // A sufficient fixed-cell reuse test. Each component is below skin/4,
+  // so twice the largest Euclidean displacement is below sqrt(3)*skin/2.
+  // Keep the original norm test for all other cases, including NaNs.
   using SkinPositions = nb::ndarray<const double, nb::shape<-1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
   m.def("_skin_small_motion", [](SkinPositions pos, SkinPositions ref, double skin) {
     if (pos.shape(0) != ref.shape(0) || !(skin > 0.0 && skin < 1e150)) return false;
