@@ -87,7 +87,7 @@ class ProjectedExecutor(ReferenceExecutor):
             B = self._cached(f"__projected_conv/{op.params[f'cg_idx{k}']}/{self.dtype}",
                              lambda k=k: _conv_plan(self.p, op, k))  # [m2, mo, m1]
             if ins["in_block"] not in gathered:  # each input block gathered once per convolution
-                gathered[ins["in_block"]] = H[ins["in_block"]][snd]  # [E, d1, C]
+                gathered[ins["in_block"]] = self._sender(H[ins["in_block"]], snd)  # [E, d1, C]
             hb = gathered[ins["in_block"]]
             C = hb.shape[-1]
             w = R[:, ins["w_off"]: ins["w_off"] + C]  # [E, C]
