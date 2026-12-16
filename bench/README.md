@@ -30,6 +30,11 @@ frames and keep the same requested properties on both evaluators.
 For direct CUDA calls, compare omitted skin with explicit zero on the same
 moving and unrelated inputs. Separate first calls from verified reuse.
 See the [B200 measurements](baselines/b200-auto-skin-880.md).
+With the standalone extension on `PYTHONPATH`, run
+`turbomace bench omitted-pairs --validate` before
+`turbomace bench omitted-pairs mpa0.tmace mixed silicon.npz`.
+For [sparse omitted-pair checks](baselines/b200-sparse-796.md), compare
+against both automatic scheduling and a sweep of ordinary fixed widths.
 
 ## `turbomace bench <name>`
 
