@@ -12,7 +12,7 @@ import torch
 from ase import Atoms
 
 from support.eckart import A, MH, Eckart, exact_rate, hydrogen
-from support.pimd_helpers import C3, K3, HarmonicTrap, ohn, xi3
+from support.pimd_helpers import C3, K3, HarmonicTrap, ohn, ohn_centroids, xi3
 from turbomace import units
 from turbomace.pimd import PILE, CartesianCV, DistanceCV, kinetic_isotope_effect, rpmd_rate
 
@@ -202,12 +202,10 @@ def test_blue_moon_reweighting_of_the_flux_factor():
     r = kinetic_isotope_effect(ohn(), TransferWell(v0=0.0), {"H": MD}, beads=1, x_reactant=-0.3, x_barrier=xb,
                                cv=XI3, temperature=T, replicas=16, **dict(KW, steps=8000, discard=500.0))
     kt = units.kB * T
-    sd = np.sqrt(kt / np.array([K3[8], K3[1], K3[7]]))
-    c = np.array([C3[8], C3[1], C3[7]])
     rng = np.random.default_rng(0)
     num = den = 0.0
     for _ in range(20):
-        x = c + rng.normal(size=(500000, 3, 3)) * sd[None, :, None]
+        x = ohn_centroids(500000, rng, kt)
         x = x[np.abs(XI3.value(x) - xb) < 0.01]
         m = ohn().get_masses()
         num += np.sqrt(XI3.metric(x, m)).sum()

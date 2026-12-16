@@ -87,6 +87,7 @@ The bias acts on the centroid. Inputs may use `UNITS`, `DISTANCE`, `COMBINE`, `R
   - remove any rows and hills that PLUMED wrote after the checkpoint step, since TurboMACE does not cut them back;
   - keep the same inputs.
 - **The potential energy:** an `ENERGY` action works in one-bead runs (classical sampling with `beads=1`). TurboMACE passes the model's energy, forces and, under a barostat, its strain derivative, so a bias `B(U)` adds `dB/dU` times the model force. With several beads it raises: a bias on the bead-averaged potential is not defined here.
+- **Atomic charges:** for actions that read charges, such as `DIPOLE`, pass fixed partial charges in elementary charges with `PlumedBias(..., charges=[q_walker0, q_walker1, ...])`: one array per input, one value per atom in the walker's atom order. TurboMACE refuses a net charge, non-finite values, the wrong length and charges that depend on the model (a tensor that requires gradients). A restart refuses different charges. Without them, such an input fails at its first step and the error points to `charges=`.
 - **Not supported:** PLUMED's stop requests are not followed. TurboMACE makes no exact-recovery claim, such as `umbrella_pmf`, for these inputs.
 
 ## Replica exchange

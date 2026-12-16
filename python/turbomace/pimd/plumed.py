@@ -73,6 +73,13 @@ model's own part is taken off again, so the driver adds the bias once. Without t
 strain derivative is NaN, which nothing reads unless a barostat runs. Several beads raise: a bias on the
 bead-averaged potential needs per-bead forces, and the potential at the centroid is a different observable. The
 model is not evaluated again for PLUMED, and steps where no ENERGY action is active transfer nothing.
+
+Atomic charges (``charges=``, #854): fixed partial charges in elementary charges, one per atom of the walker in the
+walker's atom order, passed to PLUMED at every step (``setCharges``) for actions that read them (``DIPOLE``, for
+example, in passthrough inputs). They are inputs, not a model output: a net system charge, non-finite values, a
+length other than the walker's atom count, or a tensor that requires gradients (a model's charges) is refused. Their
+SHA-256 is part of the bias record, so a restart with different charges is refused. Without them, an input that
+reads charges fails at its first step with PLUMED's error and a pointer to ``charges=``; no zeros are substituted.
 """
 
 from __future__ import annotations
@@ -253,10 +260,12 @@ def _binding_version():
 class _Context:
     """One walker's PLUMED kernel and its persistent host buffers (C-contiguous float64)."""
 
-    def __init__(self, natoms, masses, cell, kt, timestep_fs, input_path, log_path, restart, kernel_path):
+    def __init__(self, natoms, masses, cell, kt, timestep_fs, input_path, log_path, restart, kernel_path,
+                 charges=None):
         from plumed import Plumed
 
         self.natoms = int(natoms)
+        self.charges = None if charges is None else np.ascontiguousarray(charges, dtype=np.float64)
         self.positions = np.zeros((self.natoms, 3))
         self.masses = np.ascontiguousarray(masses, dtype=np.float64)
         self.cell = None if cell is None else np.ascontiguousarray(cell, dtype=np.float64)
@@ -279,6 +288,8 @@ class _Context:
             self.kernel.cmd("setMDEnergyUnits", PLUMED_EV_KJMOL)
             self.kernel.cmd("setMDTimeUnits", 0.001)
             self.kernel.cmd("setMDMassUnits", 1.0)
+            if self.charges is not None:
+                self.kernel.cmd("setMDChargeUnits", 1.0)  # elementary charges
             self.kernel.cmd("setNatoms", self.natoms)
             self.kernel.cmd("setTimestep", float(timestep_fs))
             self.kernel.cmd("setKbT", float(kt))
@@ -304,6 +315,8 @@ class _Context:
         k.cmd("setStep", int(step))
         k.cmd("setPositions", self.positions)
         k.cmd("setMasses", self.masses)
+        if self.charges is not None:
+            k.cmd("setCharges", self.charges)
         if self.cell is not None:
             k.cmd("setBox", self.cell)
         k.cmd("setForces", self.forces)
@@ -379,6 +392,43 @@ def _default_log(path: Path) -> Path:
     return path.with_name(path.name + ".log") if path.suffix == ".log" else path.with_suffix(".log")
 
 
+def _atomic_charges(charges, n_inputs):
+    """``charges`` as one C-contiguous float64 array per input (None stays None); see the module docstring."""
+    if charges is None:
+        return None
+    many = isinstance(charges, (list, tuple)) and any(np.ndim(c) > 0 or callable(c) for c in charges)
+    if not many:
+        if n_inputs != 1:
+            raise ValueError(f"charges must have one array per input ({n_inputs}), got a single array")
+        charges = [charges]
+    if len(charges) != n_inputs:
+        raise ValueError(f"charges must have one array per input ({n_inputs}), got {len(charges)}")
+    out = []
+    for w, c in enumerate(charges):
+        if callable(c) or getattr(c, "requires_grad", False):
+            raise TypeError(f"the charges of input {w} must be fixed values: charges that depend on the model "
+                            "(a callable, or a tensor that requires gradients) are not supported")
+        if hasattr(c, "detach"):
+            c = c.detach().cpu().numpy()
+        a = np.asarray(c, dtype=np.float64)
+        if a.ndim != 1:
+            hint = ": a net system charge is not an atomic charge" if a.ndim == 0 else ""
+            raise ValueError(f"the charges of input {w} must be one value per atom (shape (natoms,)), got shape "
+                             f"{a.shape}{hint}")
+        if not np.isfinite(a).all():
+            raise ValueError(f"the charges of input {w} are not all finite")
+        out.append(np.ascontiguousarray(a))
+    return out
+
+
+def _needs_charges(log_path):
+    """Whether PLUMED's log says an action needed charges that were not passed."""
+    try:
+        return "charges were not passed" in Path(log_path).read_text(errors="replace")
+    except OSError:
+        return False
+
+
 class PlumedBias(CentroidBias):
     """PLUMED on the centroids of every walker, one context each.
 
@@ -400,9 +450,14 @@ class PlumedBias(CentroidBias):
     continuation : bool
         Passthrough only: resume from a checkpoint with PLUMED's ``RESTART`` behaviour. Without it, resuming a
         passthrough run raises, since TurboMACE cannot bring PLUMED's files back to the checkpoint step.
+    charges : sequence of array_like, optional
+        Fixed atomic partial charges in elementary charges, one array per input with one value per atom of that
+        walker, in its atom order (a single array for a single input). PLUMED gets them at every step for actions
+        that read charges; they enter the restart identity (module docstring).
     """
 
-    def __init__(self, inputs, logs=None, kernel=None, *, policy: str = "managed", continuation: bool = False):
+    def __init__(self, inputs, logs=None, kernel=None, *, policy: str = "managed", continuation: bool = False,
+                 charges=None):
         if isinstance(inputs, (str, os.PathLike)):
             inputs = [inputs]
         if policy not in ("managed", "passthrough"):
@@ -415,6 +470,7 @@ class PlumedBias(CentroidBias):
         self.logs = [_default_log(p) for p in self.inputs] if logs is None else [Path(p).absolute() for p in logs]
         if len(self.logs) != len(self.inputs):
             raise ValueError("logs must have one entry per input")
+        self.charges = _atomic_charges(charges, len(self.inputs))
         kernel = kernel or plumed_kernel()
         self.kernel_path = None if kernel is None else os.fspath(kernel)
         self.contexts = []
@@ -536,6 +592,8 @@ class PlumedBias(CentroidBias):
                   "binding_version": self.versions["binding"]}
         if self.policy != "managed":  # managed records keep their old form, so old checkpoints still resume
             record.update(policy=self.policy, metad=None)
+        if self.charges is not None:
+            record["charges_sha256"] = [hashlib.sha256(c.tobytes()).hexdigest() for c in self.charges]
         return record
 
     # ------------------------------------------------------------------ lifecycle
@@ -552,6 +610,11 @@ class PlumedBias(CentroidBias):
         self._ids = [int(w) for w in walkers]  # original walker indices, for messages
         self._inputs = [self.inputs[w] for w in walkers]
         self._logs = [self.logs[w] for w in walkers]
+        self._charges = [None] * len(walkers) if self.charges is None else [self.charges[w] for w in walkers]
+        for w, c in enumerate(self._charges):
+            n = state.offsets[w + 1] - state.offsets[w]
+            if c is not None and len(c) != n:
+                raise ValueError(f"the charges of walker {self._ids[w]} have {len(c)} values for its {n} atoms")
         self.pending, self.bad, self.bad_strain = None, [], []
         if not restart:
             for d in self.files:
@@ -568,7 +631,7 @@ class PlumedBias(CentroidBias):
                 try:
                     self.contexts.append(_Context(a1 - a0, masses[a0:a1], cells[w] if state.pbc[w] else None,
                                                   kts[w], timestep_fs, self._inputs[w], self._logs[w], restart,
-                                                  self.kernel_path))
+                                                  self.kernel_path, self._charges[w]))
                 except Exception as exc:
                     if self.policy != "passthrough":
                         raise
@@ -627,8 +690,11 @@ class PlumedBias(CentroidBias):
             except Exception as exc:
                 if self.policy != "passthrough" or isinstance(exc, NotImplementedError):
                     raise
+                hint = ""
+                if ctx.charges is None and _needs_charges(self._logs[w]):
+                    hint = "; the input reads atomic charges, which PlumedBias(..., charges=...) passes"
                 raise RuntimeError(f"PLUMED failed at step {step} on walker {self._ids[w]} ({self._inputs[w]}): "
-                                   f"{_last_line(exc)} (log: {self._logs[w]})") from exc
+                                   f"{_last_line(exc)} (log: {self._logs[w]}){hint}") from exc
             forces[a0:a1] = ctx.forces
             strain[w] = ctx.virial  # PLUMED's virial is +dB/dstrain, the engine's convention
         self.pending = int(step)
@@ -717,6 +783,8 @@ class PlumedBias(CentroidBias):
         self.contexts = [c for w, c in enumerate(self.contexts) if w not in drop]
         self._inputs = [p for w, p in enumerate(self._inputs) if w not in drop]
         self._logs = [p for w, p in enumerate(self._logs) if w not in drop]
+        if hasattr(self, "_charges"):
+            self._charges = [c for w, c in enumerate(self._charges) if w not in drop]
         if hasattr(self, "_ids"):
             self._ids = [i for w, i in enumerate(self._ids) if w not in drop]
         self.files = [d for w, d in enumerate(self.files) if w not in drop]

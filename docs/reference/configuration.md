@@ -195,7 +195,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `PLUMED_KERNEL=path` | Set the PLUMED kernel library path for path-integral biases. |
 | `TM_DET_SUM=0` | Use CUDA atomic per-system reductions for MD, relaxation and constraints. This changes repeatability. |
 | `TM_IPI=path`, `TM_PIMD_MODEL=path` | Choose the reference i-PI executable and model for path-integral comparison tests. |
-| `TM_MD_FUSED=0` | Use tensor operations for captured MD half steps. On SM100 this also disables direct initial mass and index uploads, fused status checks and standard logging for eligible single-system NVE runs up to 32,768 atoms. |
+| `TM_MD_FUSED=0` | Use tensor operations for captured MD half steps. On SM100 this also disables direct initial mass and index uploads, native CUB reductions, joint step counter reset, fused status checks and standard logging for eligible single-system NVE runs up to 32,768 atoms. |
 | `TM_MD_GRAPH_NPT=0` | Run CUDA NPT barostat steps eagerly. |
 | `TM_MD_GRAPH_SINGLE=0` | Run isolated MD steps eagerly between speculative CUDA chunks. |
 | `TM_MD_GRAPH_STATE=0` | Run stateful CUDA MD components eagerly. |
@@ -377,6 +377,8 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_SYMCON_TREE=0` | Use the depth-first monomial walk for CUDA symmetric contractions instead of coupling trees. |
 | `TM_SYMCON_TREE_MAX=n` | Set the largest coupling tree in product terms (default 4000). Larger trees use the depth-first walk. |
 | `TM_TABLE_DEVICE=0` | Build CUDA spline tables on the host. The default uses the GPU and falls back to the host if GPU scratch allocation fails. On SM80 and SM100, 1794-column device tables in fp32, mixed or planar fp64 can use a stride of 1800 and a 112-byte prefix for alignment. If the extra storage exceeds the spline budget, the builder first drops the padding. The interpolation grid and accuracy checks use the original columns. On SM100 the 1,794-column Agnesi search reuses identical adjacent knots within a task and batch. |
+| `TM_CUDA_PRELOAD=0` | Disable the Python file loader's background CUDA module query. With an explicit CUDA device string, the first file load per device and feature precision can preload SM100 code during host work. Mixed and fp32 share a module set. In-memory programs skip this step. |
+| `TM_TABLE_FIXED=0` | Select cuBLAS for the SM100 spline builder. By default, products with 10 inputs and 1 or 64 outputs, or 64 inputs and 64, 512 or 1,280 outputs use dedicated double-precision kernels for up to 32,768 rows and output strides up to 8,192. Other shapes keep cuBLAS. This switch leaves the adaptive grid search in place. |
 | `TM_ZERO_FLAT=0` | Use one CUDA grid row per gradient region. With flat zeroing and folded energy enabled, eligible untiled SM100 calls with one system and up to 8,192 atoms publish geometry status from the energy block when host mapping is available. On SM80 this also applies when a synchronous fp32 or mixed replay writes packed results directly to mapped host memory through 768 atoms. Turning either option off restores the separate status copy. |
 | `TM_TAIL_FOLD=0` | Run CUDA final per-system reductions separately. |
 | `TM_TAIL_SMALL=0/1` | Select the small CUDA force/virial reduction (automatic through 1280 atoms). |

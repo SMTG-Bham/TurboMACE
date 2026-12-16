@@ -42,7 +42,7 @@ the selector flags below.
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | [`quartic-mts`](baselines/b200-quartic-transfer-780.md) | `quartic_mts.py` | `--experimental --model PATH --seed N --element Si`, also Ge and C. For C use `--sample-fs 8`. Use `--controls` for matched harmonic comparisons and `--mode cost` for force timings. See the [initial Si study](baselines/b200-quartic-mts-780.md) and [long Ge and fine C controls](baselines/b200-quartic-controls-780.md). |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -57,6 +57,24 @@ Reports under `bench/results/` are ignored by Git. The inputs for the published 
 benchmark-plan results.
 
 ## CUDA startup
+
+For the [single-model MD import check](baselines/b200-overlap-896.md)
+also record whether Python can reuse bytecode. The cost of importing
+the committee module depends on it.
+
+For [overlapped CUDA startup](baselines/b200-overlap-896.md), use
+independent processes with one model each. Report the first integration
+minus the median warm time, the time to load and integrate, and the
+state of the disk kernel cache. Disable only the background query with
+`TM_CUDA_PRELOAD=0`.
+
+For [native NVE reductions](baselines/b200-reduce-896.md) compare
+the current and prior binary with the same spline settings. Setting
+`TM_MD_FUSED=0` also disables other fused operations.
+
+The [fresh-process NVE study](baselines/b200-fresh-896.md) compares
+SM100 spline preparation with cuBLAS. Alternate independent processes
+and record model loading, the first trajectory and warm trajectories.
 
 For load and first-call comparisons, alternate builds in fresh processes
 on one GPU with the same disk-cache state. Time model construction, first
@@ -690,3 +708,123 @@ centroids, every walker's evaluation and `update`, and the force on the device. 
 against the device `DistanceRestraint`, with passthrough inputs (where `PlumedBias` has them), PRINT at every step and
 a direct METAD. See the [15 December baseline](baselines/plumed-walkers-2026-12-15.md): about 20 µs per walker on a
 Xeon 8568Y+ core, independent of the bead count.
+
+## Training only the data's element rows
+
+`turbomace bench training-compact MODEL.tmace` compares `TrainableProgram(program, elements=...)` with the dense
+module on the cases of #801 (ethanol, SrTiO3 with 5 and 135 atoms). It counts parameter, cached-constant, gradient and
+Adam bytes separately, times a full force-training step and checks that the two exported programs agree. See the
+[15 December baseline](baselines/training-compact-2026-12-15.md): 12× less persistent training state for MACE-OMAT-0
+medium, with an unchanged step time.
+
+## Swap Monte Carlo prefetch
+
+`turbomace bench swap-prefetch MODEL.tmace` times `SwapMonteCarlo.run(prefetch=k)` (#793) on the cases of the issue:
+NaCl and CuNi cells from rare to frequent acceptance, `k` from 1 to 16 and `auto`, against packing 8 or 16
+independent walkers into each call. It reports ms per consumed attempt, wasted candidates, the measured block length
+against `(1 − (1 − p)^k) / p`, and whether the decisions matched `k = 1`. See the
+[15 December B200 baseline](baselines/swap-prefetch-2026-12-15.md): up to 4.2× faster when almost nothing is accepted,
+2× slower at 91% acceptance at `k = 8`, and `auto` within 2% of `k = 1` there.
+
+## Swap Monte Carlo with local energy changes
+
+`turbomace bench swap-local MODEL.tmace` times `SwapMonteCarlo.run(local=True)` (#774) against full evaluations on
+the CuNi cells of the issue, from 2,048 to 42,592 atoms. It splits each run into a fixed part (the energies and the
+cache) and a marginal cost per attempt, and checks that every decision matches the full path. See the
+[15 December baseline](baselines/swap-local-2026-12-15.md).
+
+## Block surrogate swaps
+
+`turbomace bench surrogate-swap MODEL.tmace` compares `SurrogateSwapMonteCarlo` (#794) with serial, prefetched and
+local swap MC on disordered CuNi. It reports the integrated autocorrelation times of the energy and of the
+first-shell unlike-pair count over independent chains, with their errors, and effective samples per second. See the
+[15 December baseline](baselines/surrogate-swap-2026-12-15.md).
+
+## Readout ridge fits
+
+`turbomace bench readout-ridge MODEL.tmace DATA_DIR` reruns the held-out experiment of #803 on rMD17 molecules. It
+uses split 01 NPZ files from https://github.com/andersx/rmd17-npz: train frames [0, 64) to fit, [64, 96) to
+validate, and test frames [0, 96). It compares an offset alone, full-batch Adam on the readout weights and the
+ridge path of `turbomace.readout_fit`, and checks the exported program on the engine. See the
+[15 December baseline](baselines/readout-ridge-2026-12-15.md).
+
+## Readout feature sweeps
+
+`turbomace bench readout-sweeps MODEL.tmace DATA_DIR` times `readout_features` with one pass per readout weight
+(`orientation="weights"`) against one pass per atom coordinate, seeded in every structure of a batch at once
+(`"coordinates"`, #804). It runs on the rMD17 molecules of `readout-ridge` and on 135-atom SrTiO3 cells with stress,
+where the weight sweep has fewer passes. It reports time, CUDA peak memory, the difference between the two designs
+and the choice `"auto"` makes. See the [15 December baseline](baselines/readout-sweeps-2026-12-15.md).
+
+`turbomace bench readout-stability MODEL.tmace DATA_DIR` takes `readout-ridge`'s fits away from their data: the
+penalty sweep, the fitted correction on test frames stretched ×1.5 and ×2, and Langevin NVT at 500 and 1000 K (bonds
+checked with hysteresis) and NVE for the base model, the selected fit and two stronger penalties. See the
+[16 December baseline](baselines/readout-stability-2026-12-16-b200.md): the validation-selected fits lose bonds at
+1000 K in 3/16 ethanol and uracil replicas, where the base model and λ ≥ 1e-4 stay intact.
+
+## Projected symmetric contraction in training
+
+`turbomace bench training-symcon MODEL.tmace DATA_DIR` times a full force-training step with
+`TrainableProgram(contraction="projected")`, the default, against `"reference"`, on #799's cases. It reports the time,
+the CUDA peak above the pre-step allocation and the force difference. See the
+[15 December baseline](baselines/training-symcon-2026-12-15.md) (symmetric contraction only) and the
+[16 December baseline](baselines/training-conv-2026-12-16.md) (with the convolution, #798). `turbomace bench
+training-capacity MODEL.tmace` finds the largest SrTiO₃ supercell whose training step fits on the GPU with each
+contraction.
+`turbomace bench training-symcon-orders` exports synthetic models at correlation orders 1–4 and hidden irreps up to
+`2e` and reports the plan sizes, the per-atom intermediates of both paths and the step; see the
+[16 December baseline](baselines/training-symcon-orders-2026-12-16-b200.md).
+
+## Centred energy and other fine-tuning objectives
+
+`turbomace bench centred-energy MODEL.tmace DATA_DIR` fine-tunes MACE-OMAT-0 on rMD17 molecules with four energy
+terms (total, centred, per-atom, none) plus the force MSE, using #805's second-subset protocol. It reports the
+median test MAE per objective. See the [16 December baseline](baselines/centred-energy-2026-12-16.md).
+
+## Training steps replayed as CUDA graphs
+
+`turbomace bench training-graph MODEL.tmace DATA_DIR` times #802's ethanol force-training step three ways: eager,
+eager with prepared inputs, and replayed with `GraphedStep`. It also reports the recording time and the weight
+difference after the same steps. `turbomace bench training-graph-curve` runs both for 2,000 updates and compares the
+loss curves, the weights and the test errors. See the [16 December baseline](baselines/training-graph-2026-12-16.md).
+`--contraction reference` runs the steps with the reference contraction instead of the default projected one; the
+[combined baseline](baselines/training-graph-projected-2026-12-16-b200.md) shows replay and the projections
+composing: 3.5–6.3× over the reference eager step in fp32.
+`--contraction reference` runs the steps with the reference contraction instead of the default projected one; the
+[combined baseline](baselines/training-graph-projected-2026-12-16-b200.md) shows replay and the projections
+composing: 3.5–6.3× over the reference eager step in fp32.
+
+## Restricted training backward
+
+`turbomace bench training-trace MODEL.tmace` runs one force-matching step of the training guide with
+`loss.backward()` and with `loss.backward(inputs=trainable)` (#800). It counts the autograd nodes each evaluates,
+compares every weight gradient and times both. See the
+[15 December baseline](baselines/training-backward-trace-2026-12-15.md): on PyTorch 2.3.1 to 2.9.1 the restricted
+call skips the same geometry branch (about 10% of the nodes, none added), with bitwise-identical fp64 CPU gradients.
+
+## Phonons at selected q-points
+
+`turbomace bench phonon-commensurate MODEL.tmace` times `CommensuratePhonons` (#782) on silicon: subsets of the 5³ grid,
+the commensurate points of a band path, and every point of a mesh, each in one diagonal cell, the smallest cells, the
+smallest cells with symmetry, and `auto`. See the [15 December baseline](baselines/phonon-commensurate-2026-12-15.md):
+48 points of the 5³ grid take 480 atom evaluations with symmetry against 3,000 in the diagonal cell; without symmetry
+all 124 nonzero points need more than the diagonal cell.
+
+## Phonons at any wave vector
+
+`turbomace bench phonon-bloch MODEL.tmace [--device cuda]` evaluates `turbomace.bloch.dynamical_matrices` along a
+band path of diamond Si and cubic SrTiO3, then runs `Phonons` with N × N × N supercells on the same path. It reports
+the time, the Bloch path's peak memory, and the largest difference in phonon energy along the path and at
+q-points each supercell contains. See the [15 December baseline](baselines/phonon-bloch-2026-12-15.md). The supercell
+bands converge to the Bloch ones (Si 0.05 meV and SrTiO3 0.7 meV at 6 × 6 × 6), while the Bloch path costs about
+50 ms per q-point on a B200. `--structures srtio3-triclinic` takes SrTiO3 without symmetry and `--mesh M` a Γ-centred
+mesh instead of the path. See the [16 December low-symmetry baseline](baselines/phonon-bloch-triclinic-2026-12-16-b200.md):
+the supercells need 8 × 8 × 8 (2,560 atoms) to come within 0.2 meV of the Bloch bands.
+
+## Muon on the channel matrices
+
+`turbomace bench hybrid-muon MODEL.tmace DATA_DIR` reruns the held-out fine-tuning experiment of #806 on rMD17
+molecules (split 01 NPZ files, as for `readout-ridge`). It compares Adam on every weight with
+`turbomace.optim.hybrid_optimizer`, which puts Muon on the channel matrices and Adam on the rest. Both arms start from
+the same weights and see the same batches, over three learning rates, three checkpoints and three seeds. See the
+[15 December baseline](baselines/hybrid-muon-2026-12-15.md).

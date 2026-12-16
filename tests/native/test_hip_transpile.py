@@ -38,6 +38,8 @@ def test_generated_engine_has_no_nvidia_execution_paths(tmp_path, translator):
     assert "k_edge_sum2_zbl<false, false, true," not in compiled
     assert not re.search(r"\b__shfl\w*_sync\b", compiled)
     assert "hipGraphLaunch(" not in compiled
+    assert "preload_" not in compiled
+    assert "hipFuncGetAttributes(" not in compiled
     assert "hipDevAttr" not in compiled  # HIP spells device attributes hipDeviceAttribute*
     node = (tmp_path / "hip_node_ops.hip").read_text()
     assert "E.gemm(" in node and "lsm::" not in node

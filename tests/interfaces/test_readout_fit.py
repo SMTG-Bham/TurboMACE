@@ -1,0 +1,226 @@
+"""Ridge fits of a program's final linear readouts (turbomace.readout_fit, #803)."""
+
+import numpy as np
+import pytest
+import torch
+from ase import Atoms
+
+from support.helpers import sample_structures
+from support.model_cases import variant_export
+from turbomace import TurboMACE
+from turbomace.neighbors import build_graph
+from turbomace.readout_fit import RidgeFit, apply_fit, readout_features, readout_weights, ridge_path
+
+
+def _engine(program, structures, head=None, precision="fp64"):
+    model = TurboMACE(program, radial="exact", precision=precision)
+    if head is None:
+        out = [model.compute(a) for a in structures]
+        return np.array([r["energy"] for r in out]), np.concatenate([r["forces"] for r in out])
+    g, _, _ = build_graph(structures, model.r_max, model.species_of)
+    out = model.compute_graph(g, features={"head": [head] * len(structures)})
+    return np.asarray(out["energy"]), np.asarray(out["forces"])
+
+
+def _random_fit(f, seed=0, scale=0.05):
+    rng = np.random.default_rng(seed)
+    elements = sorted({int(z) for zs in f.numbers for z in zs})
+    return RidgeFit(0.0, rng.normal(size=f.phi.shape[1]) * scale, elements, rng.normal(size=len(elements)) * 0.1,
+                    np.zeros((0, len(elements))), 1.0)
+
+
+@pytest.mark.parametrize("variant", ["residual", "nonlinear_mixed", "agnesi_zbl", "att_mixed", "density"])
+def test_features_reconstruct_the_engine_exactly(variant):
+    """E_base + phi d + n c and F_base + J d equal the native engine's energies and forces of the program with the
+    changed readouts and offsets, on periodic, triclinic and open structures, and twice the change is twice the
+    effect (the energy is affine in the readouts found from the data flow)."""
+    program = variant_export(variant)
+    names = readout_weights(program)
+    readers = {op.output: op for op in program.ops}
+    assert names and all(any(n in op.params.values() and op.op in ("linear", "elem_linear")
+                             for op in program.ops) for n in names)
+    for op in program.ops:  # the non-linear readout's first layer and every hidden map are excluded
+        if op.op == "act":
+            assert not set(readers[op.inputs[0]].params.values()) & set(names)
+    structures = sample_structures()
+    f = readout_features(program, structures, batch_size=2)
+    e0, f0 = _engine(program, structures)
+    np.testing.assert_allclose(f.energy, e0, rtol=0, atol=1e-10)
+    np.testing.assert_allclose(f.forces, f0, rtol=0, atol=1e-10)
+    for k in (1, 2):
+        fit = _random_fit(f)
+        fit.d, fit.offsets = k * fit.d, k * fit.offsets
+        e, frc = _engine(apply_fit(program, fit, f), structures)
+        pe, pf = fit.predict(f)
+        np.testing.assert_allclose(pe, e, rtol=0, atol=1e-10)
+        np.testing.assert_allclose(pf, frc, rtol=0, atol=1e-10)
+        assert np.abs(pe - f.energy).max() > 1e-3
+
+
+def test_fp32_features_and_export_match_fp64():
+    """In fp32 the features equal the fp64 ones to single-precision rounding, and a fit's exported program on the
+    fp32 engine gives the fit's fp64 predictions to the same rounding (#804: parity in both precisions). Measured:
+    1e-6 to 2e-6 relative to the largest value, against the 2e-5 tolerance."""
+    program = variant_export("nonlinear_mixed")
+    structures = sample_structures()
+    f64 = readout_features(program, structures, batch_size=2)
+    f32 = readout_features(program, structures, batch_size=2, dtype=torch.float32)
+    for name in ("energy", "forces", "phi", "jac"):
+        a, b = getattr(f64, name), getattr(f32, name)
+        np.testing.assert_allclose(b, a, rtol=0, atol=2e-5 * max(1.0, np.abs(a).max()), err_msg=name)
+    fit = _random_fit(f64)
+    pe, pf = fit.predict(f64)
+    e, frc = _engine(apply_fit(program, fit, f64), structures, precision="fp32")
+    np.testing.assert_allclose(e, pe, rtol=0, atol=2e-5 * max(1.0, np.abs(pe).max()))
+    np.testing.assert_allclose(frc, pf, rtol=0, atol=2e-5 * max(1.0, np.abs(pf).max()))
+    assert np.abs(pe - f64.energy).max() > 1e-3  # the fit changes the energies far beyond the tolerance
+
+
+def test_ridge_recovers_exact_targets_and_reports_null_offsets():
+    """Targets made by a known change are fitted to rounding at a small penalty; a single stoichiometry leaves
+    every offset direction but the composition undetermined (reported, minimum-norm, harmless to predictions);
+    the penalty shrinks |d| monotonically; held-out structures follow the same weights."""
+    program = variant_export("residual")
+    rng = np.random.default_rng(3)
+    base = Atoms("CH3OH", positions=[[0, 0, 0], [1.0, 0.2, 0], [-0.4, 0.9, 0.1], [-0.3, -0.5, 0.8],
+                                     [0.2, 0.1, -1.4], [0.9, 0.3, -1.8]])
+    structures = []
+    for i in range(10):
+        a = base.copy()
+        a.positions += 0.08 * rng.normal(size=a.positions.shape)
+        structures.append(a)
+    train, held = structures[:7], structures[7:]
+    ft, fh = readout_features(program, train), readout_features(program, held)
+    true = _random_fit(ft, seed=5, scale=0.02)
+    e_ref, f_ref = true.predict(ft)
+    fits = ridge_path(ft, e_ref, f_ref, lambdas=[1e-14, 1e-6, 1e-3, 1.0])
+    pe, pf = fits[0].predict(ft)
+    assert np.abs(pe - e_ref).max() < 1e-8 and np.abs(pf - f_ref).max() < 1e-8
+    he, hf = fits[0].predict(fh)
+    te, tf = true.predict(fh)
+    assert np.abs(hf - tf).max() < 1e-6 and np.abs((he - te) - (he - te).mean()).max() < 1e-6
+    norms = [fit.norm for fit in fits]
+    assert all(a >= b for a, b in zip(norms, norms[1:]))
+    assert fits[0].null_directions.shape == (2, 3)  # H, C, O fixed in the ratio 4:1:1
+    assert np.abs(fits[0].null_directions @ np.array([4.0, 1.0, 1.0])).max() < 1e-12
+    shifted = RidgeFit(fits[0].lam, fits[0].d, fits[0].elements, fits[0].offsets + 7 * fits[0].null_directions[0],
+                       fits[0].null_directions, fits[0].condition)
+    np.testing.assert_allclose(shifted.predict(ft)[0], pe, atol=1e-10)
+    # energies only: forces left out of the fit and of the features
+    fe = readout_features(program, train, forces=False)
+    assert fe.jac is None and ridge_path(fe, e_ref, lambdas=[1e-6])[0].d.shape == ft.phi.shape[1:]
+
+
+def test_mixed_compositions_determine_more_offsets():
+    """Two stoichiometries over three elements leave one undetermined offset direction; three span them all."""
+    program = variant_export("residual")
+    mols = [Atoms("CH4", positions=[[0, 0, 0], [0.6, 0.6, 0.6], [-0.6, -0.6, 0.6], [0.6, -0.6, -0.6],
+                                    [-0.6, 0.6, -0.6]]),
+            Atoms("H2O", positions=[[0, 0, 0], [0.96, 0, 0], [-0.24, 0.93, 0]]),
+            Atoms("CO", positions=[[0, 0, 0], [1.13, 0, 0]])]
+    f2 = readout_features(program, mols[:2], forces=False)
+    f3 = readout_features(program, mols, forces=False)
+    assert ridge_path(f2, f2.energy + 1.0, lambdas=[1e-3])[0].null_directions.shape == (1, 3)
+    fit = ridge_path(f3, f3.energy + np.array([5.0, 3.0, 2.0]), lambdas=[1e3])[0]
+    assert fit.null_directions.shape == (0, 3)
+    np.testing.assert_allclose(fit.predict(f3)[0], f3.energy + np.array([5.0, 3.0, 2.0]), atol=1e-6)
+
+
+def test_multihead_writes_the_heads_row_and_refusals():
+    """A fit for one head changes that head's offsets and readouts only; ineligible names, missing heads and
+    mismatched targets are refused."""
+    program = variant_export("bias_readout_multihead", heads="all")
+    from turbomace.embedding import program_heads
+
+    heads = program_heads(program)
+    structures = sample_structures()[:2]
+    f = readout_features(program, structures, head=heads[1])
+    used = (np.abs(f.phi).sum(0) + np.abs(f.jac).sum(0)) > 0  # head b's readouts only
+    assert 0 < used.sum() < used.size
+    assert np.all(ridge_path(f, f.energy + 1.0, f.forces + 0.1, lambdas=[1e-6])[0].d[~used] == 0)
+    fit = _random_fit(f)
+    fit.d[~used] = 0
+    out = apply_fit(program, fit, f, head=heads[1])
+    e, frc = _engine(out, structures, head=heads[1])
+    pe, pf = fit.predict(f)
+    np.testing.assert_allclose(pe, e, atol=1e-10)
+    np.testing.assert_allclose(pf, frc, atol=1e-10)
+    e_other, _ = _engine(out, structures, head=heads[0])
+    np.testing.assert_allclose(e_other, _engine(program, structures, head=heads[0])[0], atol=1e-10)
+    with pytest.raises(ValueError, match="head"):
+        apply_fit(program, fit, f)
+    plain = variant_export("residual")
+    hidden = next(n for op in plain.ops if op.op == "linear" for n in op.params.values()
+                  if n not in readout_weights(plain))
+    with pytest.raises(ValueError, match="not readout weights"):
+        readout_features(plain, structures, names=[hidden])
+    fp = readout_features(plain, structures, forces=False)
+    with pytest.raises(ValueError, match="energies"):
+        ridge_path(fp, np.zeros(5))
+    with pytest.raises(ValueError, match="forces=True"):
+        ridge_path(fp, fp.energy, np.zeros((sum(len(a) for a in structures), 3)))
+
+
+@pytest.mark.parametrize("variant", ["residual", "nonlinear_mixed"])
+def test_stress_features_reconstruct_the_engine_and_fit(variant):
+    """With stress=True the stresses and their readout derivatives reproduce the engine's stress of the changed
+    program; stress targets made by a known change are fitted; non-periodic structures are refused."""
+    program = variant_export(variant)
+    structures = sample_structures()[:2] + [sample_structures(seed=4)[0]]
+    f = readout_features(program, structures, stress=True, batch_size=2)
+    model = TurboMACE(program, radial="exact")
+    voigt = lambda m: np.array([[x[0, 0], x[1, 1], x[2, 2], x[1, 2], x[0, 2], x[0, 1]] for x in m])  # noqa: E731
+    np.testing.assert_allclose(f.stress, voigt([model.compute(a)["stress"] for a in structures]), atol=1e-10)
+    fit = _random_fit(f)
+    changed = TurboMACE(apply_fit(program, fit, f), radial="exact")
+    np.testing.assert_allclose(fit.predict_stress(f), voigt([changed.compute(a)["stress"] for a in structures]),
+                               atol=1e-10)
+    assert np.abs(fit.predict_stress(f) - f.stress).max() > 1e-4
+    fits = ridge_path(f, fit.predict(f)[0], fit.predict(f)[1], stresses=fit.predict_stress(f), lambdas=[1e-14])
+    np.testing.assert_allclose(fits[0].predict_stress(f), fit.predict_stress(f), atol=1e-8)
+    with pytest.raises(ValueError, match="periodic"):
+        readout_features(program, sample_structures(), stress=True)
+
+
+@pytest.mark.parametrize("variant", ["residual", "nonlinear_mixed", "agnesi_zbl"])
+def test_coordinate_and_weight_sweeps_agree_with_finite_differences(variant):
+    """Seeding each atom coordinate in every structure at once (#804) gives the force and stress derivatives of
+    one pass per readout weight, on structures of different sizes (16, 2 and 16 atoms); both equal central finite
+    differences of phi; "auto" picks the orientation with fewer passes."""
+    program = variant_export(variant)
+    structures = sample_structures()[:2] + [sample_structures(seed=4)[0]]
+    fw = readout_features(program, structures, stress=True, orientation="weights")
+    fc = readout_features(program, structures, stress=True, orientation="coordinates")
+    assert fw.orientation == {"weights": 1, "coordinates": 0} and fc.orientation == {"weights": 0, "coordinates": 1}
+    for name in ("energy", "forces", "phi", "jac", "stress", "sjac"):
+        a, b = getattr(fw, name), getattr(fc, name)
+        np.testing.assert_allclose(b, a, rtol=0, atol=1e-12 * max(1.0, np.abs(a).max()), err_msg=name)
+    P = fw.phi.shape[1]
+    auto = readout_features(program, structures, stress=True)
+    assert auto.orientation["coordinates" if 3 * 16 + 6 < P else "weights"] == 1
+    # finite differences of phi on one coordinate of the third structure
+    atom, comp, h = 16 + 2 + 5, 1, 1e-5
+    moved = []
+    for sign in (1, -1):
+        a = structures[2].copy()
+        a.positions[5, comp] += sign * h
+        moved.append(readout_features(program, [a], forces=False).phi[0])
+    fd = (moved[0] - moved[1]) / (2 * h)
+    np.testing.assert_allclose(-fc.jac[3 * atom + comp], fd, rtol=0, atol=1e-6 * max(1.0, np.abs(fd).max()))
+
+
+def test_cross_structure_edges_are_refused(monkeypatch):
+    """A graph whose edge joins two structures would mix their features: refused."""
+    import turbomace.neighbors as nb
+
+    program = variant_export("residual")
+    real = nb.build_graph
+
+    def joined(*args, **kw):
+        g, cells, pbcs = real(*args, **kw)
+        g.sender = np.asarray(g.sender).copy()
+        g.sender[0] = len(g.positions) - 1  # an atom of the last structure
+        return g, cells, pbcs
+    monkeypatch.setattr(nb, "build_graph", joined)
+    with pytest.raises(ValueError, match="joins two structures"):
+        readout_features(program, sample_structures()[:2], forces=False)

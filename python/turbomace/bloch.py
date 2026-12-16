@@ -1,0 +1,196 @@
+"""Phonon force constants at any wave vector from the primitive cell (#783).
+
+The force-constant matrix at a wave vector ``q`` (fractional reciprocal coordinates),
+``Phi_{a i, b j}(q) = sum_R d^2 E / du_{a i}(0) du_{b j}(R) exp(2 pi i q.R)``, is the second derivative of the energy
+for a displacement pattern ``u_b(R) = Re[v_b exp(2 pi i q.R)]``. Such a pattern needs a supercell commensurate with
+``q`` (:class:`turbomace.phonons.Phonons`); here it is the primitive cell's graph, whose message passing carries the
+phase instead. Every gather of a node quantity from an edge's sender (the edge vector's start, the convolution's
+input, an attention term) takes it from the sender's image ``R = -shift . cell^-1``, rotated by ``2 pi q.R``.
+
+The rotation is real: three copies of the cell are mixed at each gather by ``P = D + cos t (I - D) + sin t (s c^T -
+c s^T)``, with ``D = 11^T / 3``, ``c = (2, -1, -1) / sqrt 6``, ``s = (0, 1, -1) / sqrt 2``, ``t = 2 pi q.R``. The
+copies' common mode carries the unperturbed structure (``P 1 = 1``), and ``(c, s)`` the real and imaginary parts of
+a Bloch amplitude. Autograd gives the transposed (conjugate) rotation in the backward pass, so second derivatives of
+the copies' energy, seeded along ``c`` and projected on ``c`` and ``s``, are ``Re`` and ``Im Phi(q)``. All q-points
+are copies in one graph: one forward pass, one backward pass per seed direction for all of them.
+
+The evaluation is the reference executor's (plain PyTorch, exact radial MLP): a check and a tool for a few q-points or
+selected modes, much slower than the engine.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Optional
+
+import numpy as np
+import torch
+
+from .program import Program
+from .reference.executor import ReferenceExecutor
+
+__all__ = ["BlochHessian", "force_constants", "dynamical_matrices"]
+
+# ops whose gathers from senders are routed through ReferenceExecutor._sender, and which need no per-structure inputs
+_OPS = {"embed", "radial", "zbl", "linear", "elem_linear", "conv", "edge_sum", "node_div", "add", "act", "edge_mlp",
+        "gate", "symcon", "energy"}
+_C = np.array([2.0, -1.0, -1.0]) / math.sqrt(6.0)
+_S = np.array([0.0, 1.0, -1.0]) / math.sqrt(2.0)
+_D = np.full((3, 3), 1.0 / 3.0)
+
+
+class _BlochExecutor(ReferenceExecutor):
+    """The reference executor on ``nq x 3`` copies of one graph, mixing the three copies of each q-point at every
+    sender gather by that edge's rotation ``P[q, e]``."""
+
+    def __init__(self, program, P, n_atoms, n_edges, **kw):
+        super().__init__(program, **kw)
+        self.P = P  # [nq, E, 3, 3]
+        self.n_atoms, self.n_edges = n_atoms, n_edges
+
+    def _sender(self, x, snd):
+        nq, n, e = self.P.shape[0], self.n_atoms, self.n_edges
+        base = snd[:e]  # the copies' edges are the first copy's, offset by whole copies
+        xs = x.reshape(nq, 3, n, *x.shape[1:])[:, :, base]  # [nq, 3, E, ...]
+        mixed = torch.einsum("qekl,qle...->qke...", self.P, xs)
+        return mixed.reshape(nq * 3 * e, *x.shape[1:])
+
+
+class BlochHessian:
+    """Force constants ``Phi(q)`` of a structure at several wave vectors, from its primitive-cell graph.
+
+    Parameters
+    ----------
+    program : Program, TurboMACE or str
+        A program (or a loaded model's, or a ``.tmace`` path) with local message passing only: no long-range,
+        field, joint-embedding or multi-head inputs.
+    atoms : ase.Atoms
+        The (primitive) cell, periodic in all three directions, at the geometry to expand around (normally relaxed).
+    qpoints : array_like
+        Wave vectors ``(nq, 3)`` in fractional reciprocal coordinates (``q = (0.5, 0, 0)`` is the zone boundary
+        along the first reciprocal vector).
+    dtype : torch.dtype, optional
+        ``torch.float64`` (default) or ``torch.float32``.
+    device : str or torch.device, optional
+        Where to evaluate (default the CPU).
+
+    Notes
+    -----
+    The energy and its derivatives come from :class:`turbomace.reference.executor.ReferenceExecutor` with the exact
+    radial MLP. The forward pass is shared by every q-point and every product.
+    """
+
+    def __init__(self, program, atoms, qpoints, *, dtype=torch.float64, device=None):
+        from .neighbors import build_graph
+
+        if not isinstance(program, Program):
+            program = Program.load(program) if isinstance(program, str) else program.program
+        from .embedding import program_heads
+
+        if program_heads(program):
+            raise NotImplementedError("Bloch force constants do not take a head: export the model with one head")
+        bad = sorted({op.op for op in program.ops} - _OPS)
+        if bad:
+            raise NotImplementedError(f"Bloch force constants support local message passing only, not the ops {bad}")
+        if not np.all(atoms.pbc):
+            raise ValueError("Bloch force constants need a cell periodic in all three directions")
+        q = np.atleast_2d(np.asarray(qpoints, dtype=np.float64))
+        if q.ndim != 2 or q.shape[1] != 3 or not np.isfinite(q).all():
+            raise ValueError("qpoints must be finite fractional wave vectors of shape (nq, 3)")
+        numbers = [int(z) for z in program.meta["atomic_numbers"]]
+        missing = sorted(set(atoms.numbers.tolist()) - set(numbers))
+        if missing:
+            raise ValueError(f"the structure has elements {missing} the model lacks")
+        index = {z: i for i, z in enumerate(numbers)}
+        g, cells, _ = build_graph([atoms], float(program.meta["r_max"]),
+                                  lambda zs: np.array([index[int(z)] for z in zs], dtype=np.int32))
+        n, e, nq = len(atoms), len(g.sender), len(q)
+        self.atoms, self.qpoints, self.n_atoms = atoms, q, n
+        self.dtype, self.device = dtype, torch.device(device) if device is not None else torch.device("cpu")
+        shifts = np.asarray(g.shifts, dtype=np.float64)
+        images = -shifts @ np.linalg.inv(cells[0])  # the sender's lattice translation R (integers up to rounding)
+        theta = 2.0 * math.pi * (q @ images.T)  # [nq, E]
+        P = (_D[None, None] + np.cos(theta)[..., None, None] * (np.eye(3) - _D)[None, None]
+             + np.sin(theta)[..., None, None] * (np.outer(_S, _C) - np.outer(_C, _S))[None, None])
+        t = lambda a, dt=dtype: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=self.device)  # noqa: E731
+        copies = nq * 3
+        offsets = (np.arange(copies) * n)[:, None]
+        sender = (np.asarray(g.sender, np.int64)[None] + offsets).reshape(-1)
+        receiver = (np.asarray(g.receiver, np.int64)[None] + offsets).reshape(-1)
+        self._executor = _BlochExecutor(program, t(P), n, e, dtype=dtype, device=self.device)
+        self._species = t(np.tile(np.asarray(g.species, np.int64), copies), torch.long)
+        self._edges = torch.stack([t(sender, torch.long), t(receiver, torch.long)])
+        self._shifts = t(np.tile(shifts, (copies, 1)))
+        self._batch = t(np.repeat(np.arange(copies), n), torch.long)
+        self._positions = t(np.tile(np.asarray(g.positions, np.float64), (copies, 1))).requires_grad_(True)
+        energy = self._executor.energy(self._positions, self._species, self._edges, self._shifts, self._batch,
+                                       copies).sum()
+        self._gradient, = torch.autograd.grad(energy, self._positions, create_graph=True)
+        self.energy = float(energy.detach()) / copies  # the cell's energy (eV)
+        self._c, self._s = t(_C), t(_S)
+
+    def matvec(self, vectors) -> np.ndarray:
+        """``Phi(q) v`` for every q-point: ``vectors`` ``(3n,)`` or ``(3n, k)`` (complex), one set for all q-points or
+        ``(nq, 3n[, k])`` per q-point (a 2-D array is read per q-point when ``nq`` equals ``3n``). Returns ``(nq, 3n,
+        k)`` complex in eV/Angstrom^2 (``k`` = 1 for a vector)."""
+        v = np.asarray(vectors)
+        nq, m = len(self.qpoints), 3 * self.n_atoms
+        if v.ndim == 1 and v.shape == (m,):
+            v = v[None, :, None]
+        elif v.ndim == 2 and v.shape[0] == m and nq != m:
+            v = v[None]
+        elif v.ndim == 2:
+            v = v[..., None]
+        if v.ndim == 3 and v.shape[0] == 1:
+            v = np.broadcast_to(v, (nq,) + v.shape[1:])
+        if v.ndim != 3 or v.shape[:2] != (nq, m):
+            raise ValueError(f"vectors must be (3n,), (3n, k), (nq, 3n) or (nq, 3n, k) with 3n = {m}, nq = {nq}")
+        out = []
+        for column in range(v.shape[2]):
+            parts = []
+            for part in (v[:, :, column].real, v[:, :, column].imag):
+                if not np.any(part):
+                    parts.append(np.zeros((nq, m)))
+                    continue
+                seed = torch.einsum("k,qa->qka", self._c, torch.as_tensor(part, dtype=self.dtype,
+                                                                            device=self.device))
+                hv, = torch.autograd.grad(self._gradient, self._positions, grad_outputs=seed.reshape(-1, 3),
+                                          retain_graph=True)
+                hv = hv.reshape(nq, 3, m).to(torch.float64)
+                parts.append((torch.einsum("k,qka->qa", self._c.double(), hv)
+                              + 1j * torch.einsum("k,qka->qa", self._s.double(), hv)).cpu().numpy())
+            out.append(parts[0] + 1j * parts[1])
+        return np.stack(out, axis=-1)
+
+    def matrices(self) -> np.ndarray:
+        """``Phi(q)`` for every q-point, ``(nq, 3n, 3n)`` complex in eV/Angstrom^2 (rows and columns atom-major,
+        ``3 a + i``): ``3n`` products, the forward pass shared."""
+        m = 3 * self.n_atoms
+        phi = self.matvec(np.eye(m))
+        return 0.5 * (phi + phi.conj().transpose(0, 2, 1))  # Hermitian up to rounding
+
+
+def force_constants(program, atoms, qpoints, **kw) -> np.ndarray:
+    """``Phi(q)`` ``(nq, 3n, 3n)`` complex, eV/Angstrom^2: :meth:`BlochHessian.matrices`."""
+    return BlochHessian(program, atoms, qpoints, **kw).matrices()
+
+
+def dynamical_matrices(program, atoms, qpoints, masses: Optional[np.ndarray] = None, **kw):
+    """Mass-weighted ``D(q) = M^-1/2 Phi(q) M^-1/2`` and the phonon energies at each q-point.
+
+    Returns
+    -------
+    D : numpy.ndarray
+        ``(nq, 3n, 3n)`` complex, eV / (Angstrom^2 amu).
+    energies : numpy.ndarray
+        ``(nq, 3n)`` phonon energies in eV, ascending; an unstable mode has a negative value (``-hbar |omega|``).
+    """
+    from ase.units import _hbar, _amu, _e
+
+    phi = force_constants(program, atoms, qpoints, **kw)
+    m = np.asarray(atoms.get_masses() if masses is None else masses, dtype=np.float64)
+    w = np.repeat(m ** -0.5, 3)
+    D = phi * w[None, :, None] * w[None, None, :]
+    eig = np.linalg.eigvalsh(D)  # eV / (A^2 amu)
+    scale = _hbar * math.sqrt(_e / _amu) * 1e10 / _e  # hbar sqrt(eV / (A^2 amu)) in eV
+    return D, np.sign(eig) * np.sqrt(np.abs(eig)) * scale

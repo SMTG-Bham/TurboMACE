@@ -156,7 +156,9 @@ def test_paired_cost_matches_evaluated_geometries_and_standalone_results(
                 np.testing.assert_array_equal(site[:, 0], joint)
 
 
-@pytest.mark.parametrize("method, m1", [("sc", MD), ("td", M1)])
+# slow for td (#741): the per-atom td path is checked above, and the fractionation is the same combination of
+# per-atom results for both methods
+@pytest.mark.parametrize("method, m1", [("sc", MD), pytest.param("td", M1, marks=pytest.mark.slow)])
 def test_direct_fractionation_between_two_sites(method, m1):
     """The fractionation between the soft and the stiff site, ``F(heavy at the soft site) - F(heavy at the stiff
     site)``, from one all-H run with the correlation of the two averages in its error, matches the exact value with

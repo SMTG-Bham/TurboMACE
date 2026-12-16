@@ -162,11 +162,18 @@ paths also work on distorted crystals with no repeated motif.
 On B200, repeated `model.compute(atoms)` force calls on a single moving
 MP-0 or MPA-0 structure can reuse a checked neighbour list automatically.
 On small fixed periodic cells the GPU can also retain search metadata across rebuilds.
+For CUDA file loads on B200 the first model can load kernel code while
+the host reads and prepares model weights. Set `TM_CUDA_PRELOAD=0`
+before loading to disable the background query.
 On B200, CUDA prepares eligible linear layers and checks the first
 convolution's hidden basis on the GPU. Repeated model loads can reuse
 validated spline grid sizes for large sets of element pairs.
+The first spline table can also use specialised double-precision
+matrix products for the radial layers in MP-0 and MPA-0 medium.
 For a single periodic NVE system on B200, the MD driver can also
 combine its numerical checks and log calculations on the device.
+Eligible runs also initialise the chunk counters together and reduce
+masses and kinetic terms with the CUDA toolkit's segmented reduction.
 Use `skin=0` to disable list reuse. See the [eligibility rules](docs/guide/compute.md#automatic-neighbour-list-reuse).
 
 On B200, ordinary `model.compute(atoms)` also checks for an
