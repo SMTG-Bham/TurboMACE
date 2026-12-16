@@ -59,6 +59,12 @@ LOG_STRESS_DTYPE = np.dtype(LOG_DTYPE.descr + [("stress", np.float64, (3, 3))])
 
 def _is_committee(model):
     """Whether the run's potential is a :class:`turbomace.committee.Committee` (its log has ``force_dev``)."""
+    # A plain model cannot add committee diagnostics. Keep the lazy
+    # committee import for composites, subclasses and user adapters.
+    from ..model import TurboMACE
+
+    if type(model) is TurboMACE:
+        return False
     from ..committee import Committee
 
     return isinstance(model, Committee)

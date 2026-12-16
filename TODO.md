@@ -3,8 +3,9 @@
 - Measure the remaining MPA-0 first-trajectory costs in fp32 and
   mixed on B200 and check cold compilation separately. The 500-step
   [fresh-process study](bench/baselines/b200-overlap-896.md) reached
-  a 48.71 ms median across MP-0 and MPA-0. MPA-0 fp32 and mixed still
-  exceeded 50 ms. Recheck peak host memory and loading time on other
+  a 48.71 ms median across MP-0 and MPA-0. A separate single-model
+  import change reached 41.51 ms with uncached Python bytecode. Check
+  the installed-wheel results, peak host memory and loading time on other
   architectures before expanding module preloading (#896).
 
 ## CUDA startup

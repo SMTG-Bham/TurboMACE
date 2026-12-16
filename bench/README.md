@@ -56,6 +56,10 @@ benchmark-plan results.
 
 ## CUDA startup
 
+For the [single-model MD import check](baselines/b200-overlap-896.md)
+also record whether Python can reuse bytecode. The cost of importing
+the committee module depends on it.
+
 For [overlapped CUDA startup](baselines/b200-overlap-896.md), use
 independent processes with one model each. Report the first integration
 minus the median warm time, the time to load and integrate, and the

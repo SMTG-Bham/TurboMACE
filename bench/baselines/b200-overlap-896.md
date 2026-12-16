@@ -102,3 +102,33 @@ Maximum absolute errors against saved fp64 mace-torch references were
 Two concurrent B200 loaders in job 1015891 started each caller on
 the other device and selected distinct explicit device indices. Results
 matched across devices for mixed MPA-0 and fp64 and fp32 MP-0.
+
+## Single-model MD follow-up
+
+In job 1015861 an import profile of the first 16-step MPA-0 mixed run
+attributed 6.99 ms to importing the committee module and dependencies.
+The MD driver now returns early from the committee check for the exact
+TurboMACE type. Subclasses, composite potentials and adapters still go
+through the original type check. No potential or integrator changed.
+
+Jobs 1015893 and 1015896 compared 58fa4862 (`candidate`) with this
+Python-only change (`guard30`) on the same GPU within each job. The
+[24 fresh processes](b200-overlap-896-guard.csv) used the 500-step
+protocol above. The checkout disabled writing bytecode and had no
+cached committee bytecode. An installed wheel with cached bytecode
+can see a smaller benefit.
+
+| Median unless specified | Previous | Single-model guard |
+|---|---:|---:|
+| Incremental startup (ms) | 48.65 | 41.51 |
+| Load plus first trajectory (ms) | 332.00 | 324.76 |
+| Warm trajectory (ms) | 160.50 | 160.63 |
+| Warm atom-steps/s | 1,595,853 | 1,594,560 |
+| Maximum RSS (bytes) | 1,044,410,368 | 1,044,017,152 |
+| Maximum PyTorch allocation (bytes) | 1,540,096 | 1,540,096 |
+| Processes below 50 ms | 8/12 | 11/12 |
+
+One MPA-0 mixed run still took 53.86 ms extra, including a slower
+first integration. The committee and MD tests passed 67 cases with
+one skip. A separate test checks that the single-model path still
+works with the committee module unavailable.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Skip the committee import when a single TurboMACE model starts an MD run (#896).
+
 - Overlap B200 kernel loading with CUDA model file reads, defer JIT
   source generation on graph-only calls until evaluation on SM100 and
   improve locality in the CUDA hidden-basis fit (#896).
