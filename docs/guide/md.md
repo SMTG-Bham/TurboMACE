@@ -58,6 +58,43 @@ committee implementation for this check.
 
 With `trajectory_interval=N`, `result.trajectory` holds the positions every N steps as an array of shape (frames, atoms, 3) in Å. `result.trajectory_steps` gives each frame's step number. Frames store positions only, not the cell.
 
+## Sparse-output NVE
+
+On SM100 the driver automatically tunes runs of at least 128 steps on
+a single fully periodic, unconstrained structure of 256–32,768 atoms.
+It recognises the MP-0 and MPA-0 operation sequences with a 6 Å cutoff
+and spline evaluation. Use plain `NVE()`, a 1 fs step, `skin="auto"`,
+`fix_com=False` and a log interval of at least 32 steps. Trajectory
+output, callbacks, committees, restarts, dispersion, temperature ramps,
+HMA, a numeric skin or `TM_DETERMINISTIC=1` retain ordinary scheduling.
+Set `TM_MD_NVE_TUNE=0` to disable tuning. Explicit
+`TM_MD_PLAN_SAFETY` settings take precedence.
+
+Eligible runs compute the virial at logging and final steps. Below
+1,024 atoms they use a planning factor of 1.15. If the largest initial
+speed times the step is below 0.019 Å, they use a 0.64 Å skin.
+Check the selected width in the returned statistics. The prediction
+only selects the initial width. All later list validity checks still
+run. More frequent logging can make changing the captured graph costly.
+
+## Fixed-cell NVT
+
+On SM100, `MD(model)` can use the [same scheduling policy](#sparse-output-nve)
+for constant-temperature runs with the built-in `NVT(Langevin())` or
+`NVT(Bussi())`. The system, model, timestep, skin and run length requirements
+above still apply. Both settings of `fix_com` are supported and the minimum
+log interval is 10 steps, the default. Temperature ramps, replica exchange
+and other thermostats keep the ordinary schedule.
+
+For fewer than 1,024 atoms, the driver keeps the ordinary schedule if the
+fastest initial atom would travel at least 0.019 Å in one step. Otherwise
+it uses a 0.64 Å skin and the 1.15 planning factor. Larger systems keep
+their usual skin and planning factor. The driver skips unused virials,
+while still evaluating forces and checking the neighbour list every step.
+Random draws, thermostat updates and centre-of-mass projection follow the
+selected NVT integrator. Set `TM_MD_NVT_TUNE=0` to disable this schedule
+independently of NVE.
+
 ## Fixed-cell neighbour checks
 
 Fixed-cell NVIDIA CUDA runs with rebuild caching use a copy of the
@@ -97,6 +134,58 @@ continued = simulation.run(
 
 Reuse the same `MD` object, or one with the same seed, timestep, ensemble and `structure_ids`. With `noise="hash"`, the stateless thermostats (`Langevin`, `Bussi`, `Berendsen`, `Andersen` and `GJF`) reproduce one unbroken run to rounding (bit for bit on CUDA only with `TM_DETERMINISTIC=1`; see [Accuracy](../accuracy.md)). With `noise="torch"`, the random stream restarts on each call and repeats the first call's noise. Nosé–Hoover chains, barostat momenta and Monte Carlo step sizes restart with each call. `first_step` is unavailable with replica exchange and with `domains`; a `domains` run continues from its checkpoints instead (see [Simulate very large systems](large-systems.md)).
 
+## Opt-in quartic NVE
+
+Use {py:class}`turbomace.md.QuarticNVE` for an equilibrated, fixed-cell diamond crystal.
+Ordinary `MD` never selects it automatically. The driver fits a conservative approximation to the
+full potential once. Each 8 fs interval uses eight 1 fs inner Verlet steps and symmetric kicks from
+the difference between the full and fitted forces. This changes the trajectory. The energy,
+forces and stress returned at the final position come from the full model.
+
+The implementation accepts the qualified MPA-0 medium program on CUDA in fp64 with a 6 Å
+cutoff, default spline settings and no dispersion. The tested file has SHA-256
+`786188bd874031ee8b2ac45c24af2403a2c1cc11db116940eb0ba34f61696c7f`.
+The driver checks operations, element order and numerical weights independently of
+the file format. Other exports may be rejected. Use natural masses and an unstrained,
+fully periodic 8 by 8 by 8 repeat of the ASE cubic diamond cell in its original order.
+Use 5.43 Å for Si or 5.658 Å for Ge. The 4,096 atoms must have no constraints.
+
+```python
+import turbomace as tm
+from ase.build import bulk
+from turbomace.md import MD, NVE, QuarticNVE
+
+model = tm.load("mpa0.tmace", device="cuda", precision="fp64")
+reference = bulk("Si", "diamond", a=5.43, cubic=True) * 8
+# Prepare a moving state with the ordinary full-force driver.
+start = MD(model, ensemble=NVE(), timestep=1.0, seed=17, fix_com=True).run(
+    reference, temperature=600, steps=512,
+)
+if start.failed:
+    raise RuntimeError("Initial MD failed")
+split = QuarticNVE(model, reference)
+result = split.run(start.atoms, steps=6000)  # 48 ps
+print(result.energy, result.log["temperature"].mean())
+```
+
+Supply unwrapped coordinates and velocities with zero centre-of-mass motion. The example
+starts on the perfect lattice, so kinetic energy transfers to lattice vibrations during
+preparation. Check the resulting temperature before production. The input guard of 700 K
+is an instantaneous kinetic ceiling. See [accuracy](../accuracy.md#quartic-integration)
+for the tested temperatures and observables.
+
+Reuse the prepared object sequentially with the same model. To continue, pass
+`result.atoms` to another call. Each call starts its own log and energy check.
+`steps` counts outer intervals, including when using
+`observe(step, positions, velocities)` to record a trajectory. Observers receive copies
+in ASE units at step zero and at every outer endpoint. The log contains potential,
+kinetic and total energy in eV and kinetic temperature in K. Pressure and target
+temperature are unavailable. Keep observations provisional until the run succeeds.
+
+If the fixed neighbour list loses coverage or a numerical guard trips, the call raises.
+Discard the failed segment and restart with ordinary `MD` from the last accepted state.
+Use ordinary `MD` for other cells, models, defects, mixtures, liquids or constraints.
+
 ## Bias a run with PLUMED
 
 Pass a [`PlumedBias`](pimd.md) with one PLUMED input per structure. The inputs are those of PIMD: the tested subset (`DISTANCE`, `RESTRAINT`, `METAD`, `PRINT`, ...) or `policy="passthrough"`. `ENERGY` inputs (passthrough) get the model's energy, forces and virial, as in one-bead PIMD, so a bias on the potential energy scales the model's forces and virial by `1 + dB/dE`. OPES (`OPES_METAD`, ...) runs through passthrough inputs with a kernel built with PLUMED's OPES module (`PLUMED_OPES=1 bash build_tools/install_plumed.sh`). `PlumedBias(..., backend="native")` makes each step's PLUMED calls from C++ (see `build_tools/README.md`).
@@ -115,7 +204,7 @@ print(result.log["energy"], result.log["bias"])
 - **Logs and results.** The log's `energy` is the potential without the bias, the new `bias` column is the bias energy, and `conserved` includes both. `result.energy`, its forces and stress are those of the biased run; `result.bias` is the bias's part of `result.energy`.
 - **Example.** [`examples/water_metad_md.py`](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/water_metad_md.py) runs well-tempered METAD on eight water molecules in one batch.
 - **Cost.** On a B200 a bias adds about 0.7 ms per step at one structure (0.4 ms of it the lost speculation) and 0.8 ms at 32 structures. PLUMED runs on the host while the device computes the model's forces. On a CPU it is within a few percent ([benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/plumed-md-2026-12-16.md)).
-- **What is supported.** Independent structures under `NVE`, a thermostat, a continuous barostat (which reads the bias's virial; PLUMED gets the moving box at every step) or `MonteCarloBarostat` (its trial volumes include the bias, and PLUMED is calculated again at the accepted geometry before its update), fully periodic or isolated, at constant temperatures, on one device. Each structure keeps its own PLUMED context, so the run may split into several batches. Other Monte Carlo moves, `domains`, `MultiGPU`, HMA and ramps are refused before PLUMED opens a file.
+- **What is supported.** Independent structures under `NVE`, a thermostat, a continuous barostat (which reads the bias's virial; PLUMED gets the moving box at every step) or `MonteCarloBarostat` (its trial volumes include the bias, and PLUMED is calculated again at the accepted geometry before its update), fully periodic or isolated, at constant temperatures, on one device. Each structure keeps its own PLUMED context, so the run may split into several batches. Other Monte Carlo moves, `domains`, `MultiGPU` and HMA are refused before PLUMED opens a file. A `Ramp` target temperature works with managed inputs without `METAD` (a static bias does not depend on the temperature).
 - **Replica exchange.** Managed inputs only. Without `METAD`, temperatures swap between structures that keep their own bias, and the acceptance reads each structure's biased energy. With `METAD` the run is parallel-tempering metadynamics (Bussi et al. 2006): input `k` belongs to the temperature structure `k` starts at, with its `HILLS`, `COLVAR` and well-tempering kBT. PLUMED is updated before each exchange; the acceptance adds each bias at the other replica's geometry; an accepted swap moves the biases with the temperatures. `METAD` with `exchange` is refused under `MonteCarloBarostat`.
 - **Continuing a run.** `first_step` (see [Continuing a run](#continuing-a-run)) needs `PlumedBias(..., policy="passthrough", continuation=True)`. PLUMED then restarts from its own files with its `RESTART` behaviour, so they must match step `first_step`. The continued step is evaluated without a second update, so no `PRINT` row or hill is written twice.
 

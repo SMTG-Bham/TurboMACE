@@ -366,8 +366,11 @@ expand the results to the original atom order. Repeat a small ASE cell
 along periodic axes, keeping the original order. Counts may differ by
 axis. For a slab use a full-rank cell and a repeat of one along its open
 axis. A repeated vacancy or substitution must occur in the same place
-in every copy. The additional layouts require at least 32 copies of at
-most 128 sites.
+in every copy. At least 32 copies are needed for bases of up to 128
+sites. Larger bases of 129–1,024 sites need eight or more copies.
+Keep open directions inside the basis. For example, a 288-site slab
+repeated four times along each in-plane axis has 4,608 sites. The
+positions in each copy must reconstruct exactly from the same slab.
 This supports a moving basis if every copy has the same internal
 coordinates. For example, this changes the relative positions of the
 silicon sites in every cell.

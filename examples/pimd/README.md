@@ -13,6 +13,7 @@ Runnable examples of `turbomace.pimd` (see the [path-integral MD guide](https://
 | `water_spectra.py` | TRPMD against classical power spectra of liquid water: the quantum red shift of the O-H stretch |
 | `water_fractionation.py` | Liquid-vapour D/H fractionation of water from one run per phase, every H substituted on its own by free-energy perturbation (`isotope_fep(..., per_atom=True)`), against experiment |
 | `umbrella_restart.py` | Batched PLUMED umbrella windows on the malonaldehyde proton-transfer coordinate, interrupted and restarted, with MBAR/WHAM centroid PMFs, bootstrap errors and window overlap |
+| `plumed_passthrough.py` | One trusted PLUMED angle wall (passthrough input) in classical MD and on 4-bead centroids, each with its own COLVAR; `--backend native` uses the optional C++ context |
 | `malonaldehyde_kie.py` | The H/D kinetic isotope effect of malonaldehyde's intramolecular proton transfer by PI-FEP along `r(O1-H) - r(H-O2)` (`kinetic_isotope_effect(..., cv=DistanceCV(...), reactant="bound")`, #536), substituting the transferring proton only: the centroid free-energy profile, the isotope shift along it and the flux factors' ratio |
 
 They use MACE-OFF23 small from `~/.cache/mace/MACE-OFF23_small.tmace` by default (export one with
@@ -29,6 +30,7 @@ python examples/pimd/eco_water.py --out eco_water.json
 python examples/pimd/slab_hydrogen.py
 python examples/pimd/malonaldehyde_kie.py
 PLUMED_KERNEL=$PWD/.conda/plumed/lib/libplumedKernel.so python examples/pimd/umbrella_restart.py --run-dir /tmp/pt
+PLUMED_KERNEL=$PWD/.conda/plumed/lib/libplumedKernel.so python examples/pimd/plumed_passthrough.py --run-dir /tmp/angle
 ```
 
 The umbrella example needs PLUMED 2.10.2 (`build_tools/install_plumed.sh`).
