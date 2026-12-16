@@ -5,6 +5,7 @@
 - Fuse density and ZBL repulsion on more B200 MPA-0 graphs, including
   smaller fp64 systems and wider fp32 or mixed neighbour lists (#807).
 
+- Add `Committee(..., affine=True)` to recover member predictions and their variance from fewer evaluations when the final readouts share a certified affine basis (#947).
 - Skip the committee import when a single TurboMACE model starts an MD run (#896).
 
 - Overlap B200 kernel loading with CUDA model file reads, defer JIT
@@ -34,7 +35,14 @@
   when eligible automatic neighbour lists expire on SM100 (#880).
 - Measure replay on physical trajectories and compare complete NVE runs
   through ASE and the native MD driver (#893).
+- Tune fixed-cell SM100 NVT runs with Langevin or Bussi automatically.
+  Keep thermostat updates and centre-of-mass handling unchanged. Set
+  `TM_MD_NVT_TUNE=0` to retain the previous schedule (#893).
+- Automatically tune eligible SM100 single-system NVE runs with infrequent
+  logging. Select the initial skin from motion and request virials at
+  output steps (#893).
 
+- Reuse host Verlet lists through common translations and rigid cell motion when the remaining skin covers the relative atomic displacements (#948).
 - Reuse packed host buffers for validated CUDA list hits and adapt the
   padding on short-lived small-system lists (#880).
 - Recognise unequal ASE repeats, slab motifs and repeating defects on
@@ -44,8 +52,14 @@
 - Reduce SM100 first-call latency for small CUDA transfers, medium and
   large neighbour lists, fp32 linears and mixed readouts (#882).
 
+- Add opt-in `QuarticNVE` for qualified MPA-0 diamond Si and Ge systems on CUDA, with fixed-list and energy guards. Ordinary MD is unchanged (#780).
+
 - Automatically reuse validated neighbour lists for eligible SM100
   `compute(atoms)` force calls. Pass `skin=0` to disable reuse (#880).
+
+- Recognise larger repeated defect, surface and substitution patterns on
+  SM100. Verify every coordinate after recovering a rounded orthorhombic
+  cell vector (#877).
 
 - Reuse a verified periodic basis across ordinary SM100 `compute(atoms)`
   calls. Recheck the full input before each evaluation (#877).
@@ -303,6 +317,7 @@
   the weighted mean energy, forces and virial in a single call. The members' readouts are joined into one wider
   readout. A100, MACE-OMAT-0 medium, 8 heads: 7.5-7.9x faster than eight calls and averaging (SrTiO3 20,480 atoms,
   fp32 239 -> 30 ms), equal to rounding in fp64. Members whose trunks differ are refused (#791).
+- Validate compiled committee means against direct member averaging along NVE trajectories and benchmark trained multi-head models (#946).
 - CUDA `precision="mixed"` (LAMMPS `precision mixed`): the fp32 engine with its linears and first-layer basis
   products on fp16 tensor cores, each operand split into two fp16 halves, with the rounding bias corrected. Errors
   against fp64 stay at fp32 level (MACE-MP-0: forces 8.9e-7 relative, energy 1.0e-7 eV/atom; see
@@ -368,6 +383,7 @@
   and the dense step remains for small systems, a full basis and `TM_RELAX_SUBSPACE=0`. MACE-OMAT-0 medium, CPU
   fp64, 4 threads: Si 512 atoms relaxes to fmax 0.01 in 2.7 s instead of 8.5 s (same 33 steps), SrTiO3 135 atoms
   0.89 -> 0.74 s (#781).
+- Preserve the dense-solver fallback for RFO and trust-region relaxations when a batch changes size (#945).
 - CPU spline tables: the grid search rejects a trial grid when the first and last of its sampled intervals already
   fail the tolerance, before evaluating the rest (`TM_GRID_PROBE=0` restores the full check). Accepted grids, tables
   and results are bit-identical; the search evaluates 19% fewer MLP rows (fp64 161,665 -> 130,430). Ice Lake,
@@ -734,6 +750,29 @@
   from one helper, `support.pimd_helpers.ohn_centroids`, with the same random numbers as before (#741).
 - The three `CompositionOffsets` tests move from `tests/interfaces/test_composition_offsets.py` into
   `tests/interfaces/test_training.py`, beside the other #805 tests (#744).
+- PIMD on CUDA with a PLUMED bias runs PLUMED on the host while the device computes the model (centroids and cells copied ahead of the force call through a pinned buffer; `TM_PIMD_BIAS_OVERLAP=0` turns it off): 1.28 to 1.21 ms per step at 8 beads, 2.05 to 1.92 at 32 (#855).
+- PLUMED in MD with replica exchange, for managed inputs without METAD (static biases such as RESTRAINT) (#853).
+- Docs: a PLUMED options table in the configuration reference, an FAQ on existing PLUMED files, and `examples/pimd/plumed_passthrough.py` (one angle wall in MD and PIMD) (#846).
+- OPES through passthrough PLUMED inputs in MD and PIMD, tested; `PLUMED_OPES=1` (and `PLUMED_MPI=1`) in `build_tools/install_plumed.sh` (#856).
+- `PlumedBias(..., backend="native")`: an optional C++ PLUMED context (`turbomace._plumed_native`, built with `-DTURBOMACE_PLUMED_ROOT`), with the same kernel, files and results and about half the host cost per context (12.2 to 6.8 us per call and update) (#852).
+- PLUMED in MD with `Ramp` target temperatures, for managed inputs without METAD (#853).
+- Parallel-tempering metadynamics in MD: METAD with `exchange=ReplicaExchange(...)`, each bias tied to its temperature (#853).
+- PLUMED in MD runs on the host while the device computes the model's forces: 24% faster per step at 32 structures on a
+  B200 (#853, #855).
+- PLUMED in MD runs with `MonteCarloBarostat`: trial volumes include the bias, without a PLUMED update (#853).
+- PLUMED in MD continues a run with `first_step` and `PlumedBias(..., policy="passthrough", continuation=True)`, without
+  repeating the PRINT row or hill of the continued step (#853).
+- PLUMED in MD keeps one context per structure, so a run may split into batches; the bias is also cheaper per step (#853).
+- `examples/water_metad_md.py`: batched well-tempered metadynamics in classical MD with PLUMED (#853).
+- PLUMED in MD also runs under continuous barostats (tested against `Hookean` with CRescale and MTK) (#853).
+- `turbomace bench plumed-md`: what a PLUMED bias costs classical MD end to end on CPU and CUDA, with a 16 December
+  baseline (#853, #851).
+- `MD.run(..., bias=PlumedBias(...))`: a PLUMED bias on classical MD at fixed cell, updated once per accepted step,
+  with a `bias` log column and `result.bias` (#853).
+- Umbrella analysis refuses a template whose CV definition changes between windows (a placeholder outside the
+  `RESTRAINT` and `PRINT`), which the harmonic reweighting cannot combine (#849).
+- A channel sweep of the projected training path (32–256 channels, #798): the peak reduction is independent of the
+  channel count, and the 72-atom step is launch-bound at every width.
 - `turbomace bench training-graph --contraction {projected,reference}` measures CUDA-graph replay with the projected
   contraction and convolution (#802): replay takes 17–23% less time with them, 3.5–6.3× faster than the reference
   eager step in fp32.

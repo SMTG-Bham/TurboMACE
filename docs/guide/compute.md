@@ -371,8 +371,11 @@ expand the results to the original atom order. Repeat a small ASE cell
 along periodic axes, keeping the original order. Counts may differ by
 axis. For a slab use a full-rank cell and a repeat of one along its open
 axis. A repeated vacancy or substitution must occur in the same place
-in every copy. The additional layouts require at least 32 copies of at
-most 128 sites.
+in every copy. At least 32 copies are needed for bases of up to 128
+sites. Larger bases of 129–1,024 sites need eight or more copies.
+Keep open directions inside the basis. For example, a 288-site slab
+repeated four times along each in-plane axis has 4,608 sites. The
+positions in each copy must reconstruct exactly from the same slab.
 This supports a moving basis if every copy has the same internal
 coordinates. For example, this changes the relative positions of the
 silicon sites in every cell.
@@ -484,6 +487,8 @@ internal coordinates or a changing composition, use `model.compute(atoms)`.
 ## Compare or combine potentials
 
 `Committee(["m0.tmace", "m1.tmace"])` from `turbomace.committee` evaluates several models on the same structures. `compute` returns the mean, individual predictions (`*_comm`), population variances (`*_var`), and the per-atom force deviation (`force_dev`) when forces are requested.
+
+Pass `affine=True` to let the committee evaluate a smaller set of members when their final scalar readouts share an exact affine relation. The constructor compares the programs and certifies the readout weights. All member predictions and variances remain available. Full-rank committees and members with different nonlinear features run directly. MD and relaxation compute the force variance from the selected forces. Setting `max_force_dev` uses every member for the stopping decision.
 
 For additive corrections on CPU or CUDA, `tm.SumModel(first, second)` sums the predictions of its component potentials. A fixed-charge `tm.Electrostatics` component supports Ewald, particle-mesh Ewald and damped shifted-force sums. See the [potential API](../reference/modules/turbomace.rst) for charge inputs and boundary conditions.
 

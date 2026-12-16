@@ -155,3 +155,110 @@ def test_relaxations_match_the_dense_steps(cls, kw, monkeypatch):
         assert abs(d.energy - s.energy) < 1e-6, d.energy - s.energy
         assert np.allclose(d.atoms.positions, s.atoms.positions, atol=1e-4), \
             np.abs(d.atoms.positions - s.atoms.positions).max()
+
+
+@pytest.mark.parametrize("cls,kw", METHODS)
+def test_orthogonality_until_dense_fallback(cls, kw, monkeypatch):
+    ranks = []
+
+    def check(opt, state):
+        for q, rank in zip(state["q"], state["nq"].tolist()):
+            if 0 < rank <= q.shape[1]:
+                active = q[:, :rank]
+                error = torch.linalg.matrix_norm(active.T @ active - torch.eye(rank), ord=2)
+                assert error < 1e-10
+                ranks.append(rank)
+
+    _, state, _ = _drive(cls, kw, monkeypatch, subspace=True, iters=60, record=check)
+    capacity = state["q"].shape[-1]
+    assert max(ranks) >= capacity - 2
+    assert (state["nq"] > capacity).any()
+
+
+@pytest.mark.parametrize("cls,kw", METHODS)
+def test_constrained_variable_cell_steps_match_dense(cls, kw, monkeypatch):
+    from ase.build import bulk
+    from turbomace.constraints import FixAtoms
+    from turbomace.relax import UnitCell
+
+    atoms = bulk("Ar", "fcc", a=5.4, cubic=True) * (2, 2, 2)
+    atoms.rattle(0.02, seed=18)
+    results = []
+    for flag in ("0", "1"):
+        monkeypatch.setenv("TM_RELAX_SUBSPACE", flag)
+        opt = Relaxation(LJModel(), optimizer=cls(**kw), cell=UnitCell(), constraints=[FixAtoms([0])])
+        result = opt.run(atoms.copy(), fmax=1e-12, steps=8)
+        assert not result.failed and result.steps == 8
+        results.append(result)
+    dense, subspace = results
+    assert np.linalg.norm(dense.atoms.cell.array - atoms.cell.array) > 1e-6
+    np.testing.assert_allclose(subspace.atoms.cell.array, dense.atoms.cell.array, atol=1e-9, rtol=0)
+    np.testing.assert_allclose(subspace.atoms.positions, dense.atoms.positions, atol=1e-9, rtol=0)
+
+
+@pytest.mark.parametrize("cls,kw", METHODS)
+def test_restart_with_saved_subspace_state(cls, kw, monkeypatch, tmp_path):
+    """Resume two differently padded systems mid-update and compare each subsequent step."""
+    monkeypatch.setenv("TM_RELAX_SUBSPACE", "1")
+    layout, x = _systems()
+    live = torch.ones(layout.n_sys, dtype=torch.bool)
+
+    def advance(opt, state, positions):
+        e, g = rosenbrock_rows(positions)
+        opts = {"energy": layout.ssum(e)} if opt.needs_energy else {}
+        return positions + opt.step(state, layout, positions, -g, live, **opts)
+
+    original = cls(**kw).fresh()
+    state = original.new_state(len(x), layout.n_sys, layout.max_rows, x)
+    for _ in range(8):
+        x = advance(original, state, x)
+    assert (state["nq"] > 2).all()
+    path = tmp_path / "optimizer.pt"
+    torch.save((x, state), path)
+    resumed_x, resumed_state = torch.load(path, weights_only=True)
+    resumed = cls(**kw).fresh()
+    for _ in range(18):
+        x = advance(original, state, x)
+        resumed_x = advance(resumed, resumed_state, resumed_x)
+        torch.testing.assert_close(resumed_x, x, atol=0, rtol=0)
+        for key in state:
+            torch.testing.assert_close(resumed_state[key], state[key], atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("cls,kw", METHODS)
+def test_geometry_restart_reaches_same_minimum_as_dense(cls, kw, monkeypatch):
+    """Restart through Relaxation.run with the returned geometry and a fresh optimiser."""
+    monkeypatch.setenv("TM_RELAX_SUBSPACE", "1")
+    stopped = Relaxation(LJModel(), optimizer=cls(**kw), cell=NoCell()).run(_clusters()[0], steps=7, fmax=1e-6)
+    assert not stopped.failed and stopped.steps == 7
+    results = []
+    for flag in ("0", "1"):
+        monkeypatch.setenv("TM_RELAX_SUBSPACE", flag)
+        result = Relaxation(LJModel(), optimizer=cls(**kw), cell=NoCell()).run(stopped.atoms.copy(),
+                                                                              steps=1200, fmax=1e-3)
+        assert result.converged and not result.failed
+        results.append(result)
+    assert results[0].steps == results[1].steps
+    np.testing.assert_allclose(results[0].atoms.positions, results[1].atoms.positions, rtol=0, atol=1e-4)
+    assert abs(results[0].energy - results[1].energy) < 1e-6
+
+
+def test_disabled_subspace_allocates_no_basis(monkeypatch):
+    monkeypatch.setenv("TM_RELAX_SUBSPACE", "0")
+    opt = RFO()
+    state = opt.new_state(40, 2, 20, torch.zeros(1))
+    assert state["q"].numel() == 0
+    opt.resize_dense(state, 30)
+    assert state["q"].numel() == 0
+
+
+@pytest.mark.parametrize("old_rows", [10, 20])
+def test_growing_batch_keeps_dense_fallback(old_rows):
+    opt = RFO()
+    state = opt.new_state(old_rows * 2, 2, old_rows, torch.zeros(1))
+    # System 0 has accepted Hessian updates without a complete basis. System 1 is newly admitted.
+    state["has_prev"][0] = True
+    if state["q"].shape[-1]:
+        state["nq"][0] = state["q"].shape[-1] + 1
+    opt.resize_dense(state, 36)
+    assert state["nq"].tolist() == [state["q"].shape[-1] + 1, 0]

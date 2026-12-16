@@ -202,3 +202,20 @@ def test_saved_mean_program_round_trips(tmp_path, multihead):
     a = load(merged).compute(at)
     b = load(str(path)).compute(at)
     assert a["energy"] == b["energy"] and np.array_equal(a["forces"], b["forces"])
+
+
+def test_compiled_mean_nve_trajectory(multihead):
+    from turbomace.md import MD, NVE
+
+    committee = Committee([load(p, precision="fp64") for p in multihead["single"]])
+    atoms = _structures()[0]
+    runs = []
+    for model in (committee, committee.mean_model()):
+        run = MD(model, ensemble=NVE(), seed=16, timestep=0.25, log_interval=1,
+                 trajectory_interval=1).run([atoms.copy()], temperature=100, steps=32)[0]
+        assert not run.failed and run.steps == 32
+        runs.append(run)
+    reference, compiled = runs
+    for field in ("energy", "kinetic"):
+        np.testing.assert_allclose(compiled.log[field], reference.log[field], rtol=0, atol=1e-9)
+    np.testing.assert_allclose(compiled.trajectory, reference.trajectory, rtol=0, atol=1e-10)

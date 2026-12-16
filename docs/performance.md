@@ -328,7 +328,9 @@ Benchmark [automatic cell recognition](guide/compute.md#automatic-cell-recogniti
 on ordinary `compute(atoms)` calls with and without `TM_CRYSTAL_AUTO=0`.
 Include an initial repeat before applying strain. Independently moving
 controls measure the cost of declining the optimisation. Compare the
-same input interface on both sides. A resident graph already has a
+same input interface on both sides. For large periodic motifs include a
+control with one site displaced and report how many copies are evaluated.
+See the [B200 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-general-877.md). A resident graph already has a
 neighbour list and measures a different scope.
 
 ### Trajectory replay
@@ -347,6 +349,22 @@ includes force calls on identical MD frames. Compare total wall time over
 the whole sequence so neighbour rebuilds count. For small perturbations
 where every list is reusable, report the median call separately.
 For static defects include the classification call in short-run timings.
+
+### Fixed-cell NVT timing
+
+Compare `TM_MD_NVT_TUNE=0` with the unset default on the same GPU.
+Keep the initial state, seed, bath, timestep, logging and COM setting
+fixed. Include neighbour rebuilds and rejected chunks. See the
+[B200 NVT results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-nvt-893.md)
+for separate native comparisons and full simulation timings against
+Symmetrix through ASE. The latter also change the integrator implementation.
+
+### Sparse-output NVE timing
+
+When comparing `TM_MD_NVE_TUNE=0` with automatic tuning, start each run from the
+same positions and velocities. Include rebuilds, speculative replays,
+pressure logging and final output retrieval. Compare each seed separately
+and report the actual skin and the number of host synchronisations.
 
 ### CUDA MD startup
 
@@ -471,6 +489,11 @@ These were single runs on a shared cluster. The following tables include neighbo
 lists and show the exact workloads, structure sizes and software versions.
 
 [View the MD and relaxation measurements](_generated/benchmarks.md)
+
+For [quartic NVE](guide/md.md#opt-in-quartic-nve), measure physical time simulated
+per wall second including fitting and graph capture. Compare from the same initial
+state at a full-force timestep that passes the same accuracy checks. Report the
+observation interval and any differences in logging. An outer step spans 8 fs.
 
 ## Match the work in each comparison
 

@@ -18,6 +18,9 @@ Run dynamics and read results
 
 .. autoclass:: MD
 
+.. autoclass:: QuarticNVE
+   :members:
+
 .. autoclass:: MDResult
 
 .. autoclass:: MDFrame
@@ -113,6 +116,15 @@ Replica exchange, swaps and contour exploration
 .. autoclass:: Contour
 
 .. autoclass:: ContourExploration
+
+Biasing with PLUMED
+-------------------
+
+``MD.run(..., bias=PlumedBias(...))`` takes the :class:`turbomace.pimd.PlumedBias` of the PIMD driver, with one input
+per structure (:doc:`pimd`).
+
+.. automodule:: turbomace.md.plumed
+   :no-members:
 
 Harmonic mapping, masses and integration stages
 -----------------------------------------------

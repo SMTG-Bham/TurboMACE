@@ -337,12 +337,21 @@ class _Exchanger(Component):
         order = torch.argsort(kt_ext[rows], dim=1, stable=True)
         ranked = rows.gather(1, order)  # each group's rows by the temperature they hold
         i, j = ranked[gq, mq], ranked[gq, mq + 1]
-        du = st.energy[i] - st.energy[j]
+        bias = getattr(self, "plumed", None)  # parallel-tempering metadynamics: each bias stays at its temperature
+        energy = st.energy if bias is None else st.energy - st.bias_energy
+        du = energy[i] - energy[j]
         if self.pressure is not None:
             du = du + self.pressure * (st.volume[i] - st.volume[j])
         delta = (1.0 / kt[i] - 1.0 / kt[j]) * du
+        if bias is not None:  # + b_i (V_i(x_i) - V_i(x_j)) + b_j (V_j(x_j) - V_j(x_i)), V_k the bias of k's temperature
+            pairs_h = list(zip(i.tolist(), j.tolist()))
+            v_ij, v_ji = bias.cross(st, pairs_h, n)
+            bi = st.bias_energy
+            delta = delta + (bi[i] - v_ij) / kt[i] + (bi[j] - v_ji) / kt[j]
         u = hash_uniform(keys, n, exchange_stream(st.seed))
         acc = self._accept(delta, u)
+        if bias is not None:
+            bias.swap([pr for pr, a in zip(pairs_h, acc.tolist()) if a])
         perm = torch.arange(st.S, device=kt.device)
         perm = perm.index_put((i,), torch.where(acc, j, i)).index_put((j,), torch.where(acc, i, j))
         kt_new = kt[perm]

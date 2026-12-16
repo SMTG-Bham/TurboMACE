@@ -1,3 +1,13 @@
+## Fixed-cell NVT
+
+- Measure other thermostats and timesteps before expanding the SM100
+  schedule. Check replay, logged stress and the final state for each bath (#893).
+
+## Sparse-output NVE
+
+- Benchmark other timesteps and SM architectures before extending
+  automatic NVE scheduling beyond the SM100 1 fs path (#893).
+
 ## Single-system NVE on B200
 
 - Measure the remaining MPA-0 first-trajectory costs in fp32 and
@@ -7,6 +17,11 @@
   import change reached 41.51 ms with uncached Python bytecode. Check
   the installed-wheel results, peak host memory and loading time on other
   architectures before expanding module preloading (#896).
+
+## Multiple time stepping
+
+- Validate other cell sizes and potentials independently. Liquid and water
+  controls for #780 remain separate from the diamond-crystal driver.
 
 ## CUDA startup
 
@@ -25,8 +40,8 @@
 - Measure verification overhead on longer sequences of combined internal
   and homogeneous motion, including transitions between motifs (#877).
 
-- Measure break-even times for more vacancy densities and surface
-  orientations. Retain independent motion as a negative control (#877).
+- Measure symmetry overhead when the defect moves from site to site and
+  when a trajectory alternates between different surface structures (#877).
 - Investigate timing spikes on multi-element rebuilds and retest the
   SM100 results on more devices (#880).
 - Validate omitted-pair checks on diffusion, image crossings and long

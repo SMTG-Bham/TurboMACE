@@ -74,6 +74,10 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "domain-cpu": Benchmark("bench.domain.cpu_sockets", SPEED,
                             "one CPU process per socket (gloo) against one over the node; launch every rank with srun"),
     # ---- physics studies (accuracy, not speed)
+    "quartic-validation": Benchmark("bench.quartic_validation", STUDY,
+                                    "validate opt-in quartic NVE on diamond Si or Ge", needs="CUDA and fp64 MPA-0"),
+    "quartic-mts": Benchmark("bench.quartic_mts", STUDY,
+                             "experimental multiple time stepping on diamond Si, Ge or C", needs="CUDA and fp64"),
     "training-compact": Benchmark("bench.training_compact", STUDY, "force-training memory and step time with only the data's element rows trainable (elements=) against the dense module"),
     "readout-sweeps": Benchmark("bench.readout_sweeps", STUDY, "readout force features by weight sweeps against coordinate sweeps seeded across a batch (#804)"),
     "readout-ridge": Benchmark("bench.readout_ridge", STUDY, "ridge fits of the final readouts (turbomace.readout_fit) against Adam on the same weights, rMD17 molecules"),
@@ -101,6 +105,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "training-trace": Benchmark("bench.training_backward_trace", STUDY, "autograd nodes, gradients and step time of loss.backward() against backward(inputs=trainable) in force training, per PyTorch version"),
     "phonon-commensurate": Benchmark("bench.phonon_commensurate", STUDY, "phonons at selected q-points in the smallest supercells against one diagonal supercell, for q sets, a band path and a mesh"),
     "plumed-walkers": Benchmark("bench.plumed_walkers", STUDY, "PLUMED's per-step cost across walkers and beads against the device restraint, on CPU and CUDA", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
+    "plumed-md": Benchmark("bench.plumed_md", STUDY, "what a PLUMED bias costs classical MD end to end, against unbiased, one-sync and device-restraint runs", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
     # ---- tools
     "spline-shells": Benchmark("bench.spline_shells", TOOL, "count Si spline rows by neighbour shell for MP-0 and MPA-0"),
     "split-radial": Benchmark("bench.split_radial", TOOL, "write an experimental MPA-0 model with a separate final radial grid"),

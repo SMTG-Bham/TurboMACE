@@ -48,11 +48,17 @@ def _layouts(x, cell, pbc):
                     yield r, b
         yield 1, count
 
+    # Keep the existing small-cell preference. Larger cells still reduce
+    # each layer by at least eight times and obey the same geometry guards.
+    extended = []
     for i, ni in choices(0, n):
         for j, nj in choices(1, ni):
             for k, b in choices(2, nj):
                 if b <= 128 and i * j * k >= 32 and not (i == j == k and b <= 32):
                     yield (i, j, k), b
+                elif 128 < b <= 1024 and i * j * k >= 8:
+                    extended.append(((i, j, k), b))
+    yield from extended
 
 
 def _affine(x0, cell0, x, cell, matrix=None):
@@ -96,12 +102,57 @@ def _affine(x0, cell0, x, cell, matrix=None):
 _ROWS = np.indices((3, 3, 3)).reshape(3, -1).T
 
 
-def _motif(atoms, reference):
+def _verified_unit(x, cell, unit, r, b, model):
+    """Recover the original ASE unit, even if dividing the cell loses one ulp."""
+    grid = _translations(r)
+    translated = x[:b] + (grid @ unit)[:, None, :]
+    if np.array_equal(translated.reshape(-1, 3), x):
+        return unit
+    if model is not None:
+        model._crystal_mismatch = int(np.argmax(np.abs(translated.reshape(-1, 3) - x))) // 3
+    # Only diagonal cells are separable. Each coordinate is independent,
+    # so at most two other values per axis need to be tried. Even a
+    # one-ulp edit of a single site must reject the entire candidate.
+    if np.count_nonzero(unit) != 3 or not unit.diagonal().all():
+        return None
+    counts = (r, r, r) if isinstance(r, int) else r
+    for axis, count in enumerate(counts):
+        if np.array_equal(translated[:, :, axis].ravel(), x[:, axis]):
+            continue
+        for direction in (np.inf, -np.inf):
+            step = np.nextafter(unit[axis, axis], direction)
+            if step * count != cell[axis, axis]:
+                continue
+            predicted = x[:b, axis] + (grid[:, axis] * step)[:, None]
+            if np.array_equal(predicted.ravel(), x[:, axis]):
+                unit[axis, axis] = step
+                break
+        else:
+            return None
+    # The complete reconstruction, including cell entries, is authoritative.
+    if (np.array_equal(unit * _scale(r), cell)
+            and np.array_equal(x[:b] + (grid @ unit)[:, None, :], x.reshape(-1, b, 3))):
+        return unit
+    return None
+
+
+def _current_unit(reference, cell):
+    return reference[4] if np.array_equal(cell, reference[3]) else cell / _scale(reference[0])
+
+
+def _motif(atoms, reference, model=None):
     """Return (repeats per axis, basis size, reference), or None on any mismatch."""
     x, cell, z = atoms.positions, atoms.cell.array, atoms.numbers
     if z.dtype.kind not in "iu" or x.dtype != np.float64 or cell.dtype != np.float64:
         return None
     for r, b in _layouts(x, cell, atoms.pbc):
+        # A broken repeat often fails at the same site in later frames.
+        # Store only its index. A probe can reject but never accept a frame.
+        site = getattr(model, "_crystal_mismatch", None)
+        if site is not None and site < len(x):
+            predicted = x[site % b] + _translations(r)[site // b] @ (cell / _scale(r))
+            if np.max(np.abs(predicted - x[site])) > 1.e-12:
+                continue
         if not np.all(z.reshape(-1, b) == z[:b]):
             continue
         unit = cell / _scale(r)
@@ -112,15 +163,14 @@ def _motif(atoms, reference):
             continue
         # Test a certified reference before building the full translation array.
         if reference is not None and reference[:2] == (r, b):
-            x0, cell0 = reference[2:]
+            x0, cell0 = reference[2:4]
             if not np.array_equal(cell0, cell) and _affine(x0, cell0, x, cell):
                 return r, b, reference
         # Generate the translations in ASE repeat order. Test each
         # element exactly, including the last basis site of the last cell.
-        grid = _translations(r)
-        translated = x[:b] + (grid @ unit)[:, None, :]
-        if np.array_equal(translated.reshape(-1, 3), x):
-            return r, b, (r, b, x.copy(), cell.copy())
+        unit = _verified_unit(x, cell, unit, r, b, model)
+        if unit is not None:
+            return r, b, (r, b, x.copy(), cell.copy(), unit)
     return None
 
 
@@ -202,8 +252,8 @@ def prepare_basis_strain(model, atoms, cutoff):
 
     from .neighbors import build_graph
 
-    r, b, _ = matched
-    basis = Atoms(numbers=atoms.numbers[:b], positions=atoms.positions[:b], cell=atoms.cell.array / _scale(r), pbc=atoms.pbc)
+    r, b, reference = matched
+    basis = Atoms(numbers=atoms.numbers[:b], positions=atoms.positions[:b], cell=reference[4], pbc=atoms.pbc)
     g, *_ = build_graph([basis], cutoff, model.species_of)
     if not 16 * b <= len(g.sender) <= 160 * b:
         return None
@@ -228,12 +278,12 @@ class _PreparedCell:
         self.numbers = atoms.numbers.copy()
         # A bound on the length change can certify both geometry guards.
         self.gap = min(lengths.min() - 1., np.abs(lengths - cutoff).min())
-        r, _, _, cell = reference
-        self.min_axis = np.linalg.svd(cell / _scale(r), compute_uv=False)[-1]
-        self.offsets = (_translations(r) @ (cell / _scale(r)))[:, None, :]
+        r, _, _, _, unit = reference
+        self.min_axis = np.linalg.svd(unit, compute_uv=False)[-1]
+        self.offsets = (_translations(r) @ unit)[:, None, :]
 
-    def match(self, atoms, cutoff):
-        r, b, x0, cell0 = self.reference
+    def match(self, atoms, cutoff, mismatch=None):
+        r, b, x0, cell0 = self.reference[:4]
         x, cell, z = atoms.positions, atoms.cell.array, atoms.numbers
         if (x.shape != x0.shape or x.dtype != np.float64 or cell.dtype != np.float64
                 or z.dtype.kind not in "iu" or not np.array_equal(atoms.pbc, self.basis[-1])
@@ -242,6 +292,10 @@ class _PreparedCell:
             return None
         _, base, _, radius, topology, _ = self.basis
         if np.array_equal(cell, cell0):
+            if mismatch is not None and mismatch < len(x):
+                expected = x[mismatch % b] + self.offsets[mismatch // b, 0]
+                if not np.array_equal(x[mismatch], expected):
+                    return None
             if np.array_equal(x, x0):
                 return topology, True
             # Internal relaxations can move every copy of a site together.
@@ -275,23 +329,24 @@ def try_crystal(model, atoms, forces, stress, node_energy):
     plan = getattr(model, "_crystal_plan", None)
     prepared = None
     if plan is not None and plan.reference is reference and plan.basis is model._crystal_basis:
-        prepared = plan.match(atoms, model.r_max)
+        prepared = plan.match(atoms, model.r_max, getattr(model, "_crystal_mismatch", None))
     if prepared is None:
-        matched = _motif(atoms, reference)
+        matched = _motif(atoms, reference, model)
         if matched is None:
             return None
         r, b, reference = matched
-        topology = _basis_graph(model, atoms.numbers[:b], atoms.positions[:b], atoms.cell.array / _scale(r), atoms.pbc)
+        unit = _current_unit(reference, atoms.cell.array)
+        topology = _basis_graph(model, atoms.numbers[:b], atoms.positions[:b], unit, atoms.pbc)
         certified = False
     else:
         r, b = reference[:2]
+        unit = _current_unit(reference, atoms.cell.array)
         topology, certified = prepared
 
     g, images, receiver, sender = topology
     if not 16 * b <= len(g.sender) <= 160 * b:
         return None
     x = atoms.positions[:b].copy()
-    unit = atoms.cell.array / _scale(r)
     shifts = images @ unit
     if not certified:
         vec = x[receiver] - x[sender] + shifts
@@ -304,7 +359,7 @@ def try_crystal(model, atoms, forces, stress, node_energy):
         _, base, build_cell, _, _, _ = model._crystal_basis
         plan = None
         if (np.array_equal(base, x) and np.array_equal(build_cell, unit)
-                and np.array_equal(unit, reference[3] / _scale(r)) and np.array_equal(x, reference[2][:b])):
+                and np.array_equal(unit, reference[4]) and np.array_equal(x, reference[2][:b])):
             plan = _PreparedCell(atoms, reference, model._crystal_basis, np.sqrt(d2), model.r_max)
     out = _evaluate_basis(model, g, r, x, shifts, forces, stress, node_energy)
     model._crystal_reference = reference

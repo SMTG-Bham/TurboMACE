@@ -346,6 +346,24 @@ def test_umbrella_pmf_refuses_a_bias_it_does_not_rebuild(tmp_path, restraint, un
     np.testing.assert_array_equal(pmf.free_energy, direct.free_energy)
 
 
+@pytest.mark.parametrize("head", [
+    _PT_HEAD.replace("COEFFICIENTS=1,-1", "COEFFICIENTS=1,{KAPPA}"),
+    _PT_HEAD.replace("dh: DISTANCE ATOMS=1,2 NOPBC", "x: DISTANCE ATOMS=1,2 NOPBC\n"
+                     "dh: COMBINE ARG=x COEFFICIENTS={AT} PERIODIC=NO"),
+])
+def test_umbrella_pmf_refuses_a_cv_that_changes_between_windows(tmp_path, head):
+    """A placeholder in the CV's definition (not only in the RESTRAINT) makes each window sample a different CV,
+    which the harmonic reweighting cannot combine (#849, ported from codex/plumed-runtime 4d34e25f)."""
+    from turbomace.pimd.umbrella import harmonic_window_problem
+
+    template = head + "r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA}\n" + _PT_PRINT
+    assert "CV definition changes between windows" in harmonic_window_problem(template, "pt")
+    assert harmonic_window_problem(_PT_HEAD + "r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA}\n" + _PT_PRINT, "pt") is None
+    win = UmbrellaWindows(template, np.linspace(-0.8, 0.8, 3), 2.0, tmp_path, cv="pt")
+    with pytest.raises(ValueError, match="CV definition changes"):
+        umbrella_pmf(win, T, bins=np.linspace(-1.0, 1.0, 11), n_bootstrap=0)
+
+
 def test_umbrella_pmf_checks_an_explicit_bias_and_old_run_directories(tmp_path):
     """An explicit bias must be a function giving finite (windows, samples) energies; a run directory without the
     template (windows.json from before templates were recorded) needs one. Metadynamics on top of the restraint

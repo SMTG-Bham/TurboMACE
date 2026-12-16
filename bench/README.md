@@ -1,10 +1,22 @@
 # Reproducible benchmarks
 
+For [large repeated motifs](baselines/b200-general-877.md), compare
+matching host-returning calls. Report both periodic and independently
+displaced controls, and record the full and reduced atom counts.
+
 Compare [complete NVE integrations](baselines/b200-drivers-893.md)
 separately from [fixed-cell calls](baselines/b200-fixed-880.md) and
 [large trajectory replay](baselines/b200-large-final-893.md).
 Report first and subsequent integrations independently and preserve
 all rebuilds in the timed sequence.
+
+For [SM100 NVT timings](baselines/b200-nvt-893.md), compare the default
+with `TM_MD_NVT_TUNE=0` using identical seeded initial states. Record
+the thermostat, temperature, log interval, skin, rebuilds and replays.
+
+For [SM100 NVE timings](baselines/b200-auto-893.md), compare
+`TM_MD_NVE_TUNE=0` against the unset default using the same initial
+state. Report the ASE comparator separately from the native driver.
 
 See [the B200 trajectory study](baselines/b200-trajectory-880.md) for
 physical MD replay, independent structures, the moving and first-call
@@ -40,7 +52,9 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon` | |
+| [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
+| [`quartic-mts`](baselines/b200-quartic-transfer-780.md) | `quartic_mts.py` | `--experimental --model PATH --seed N --element Si`, also Ge and C. For C use `--sample-fs 8`. Use `--controls` for matched harmonic comparisons and `--mode cost` for force timings. See the [initial Si study](baselines/b200-quartic-mts-780.md) and [long Ge and fine C controls](baselines/b200-quartic-controls-780.md). |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -712,6 +726,11 @@ against the device `DistanceRestraint`, with passthrough inputs (where `PlumedBi
 a direct METAD. See the [15 December baseline](baselines/plumed-walkers-2026-12-15.md): about 20 µs per walker on a
 Xeon 8568Y+ core, independent of the bead count.
 
+`turbomace bench plumed-md --model MODEL.tmace` times a whole classical MD run with `MD.run(..., bias=PlumedBias(...))`
+against the same run unbiased, with one sync per step, and with a device `Hookean` restraint, for water boxes on CPU
+and CUDA (#853). See the [16 December baseline](baselines/plumed-md-2026-12-16.md): on a B200 the bias costs about 0.7 ms
+per step at one structure (0.4 ms of it the lost speculation) and 0.8 ms at 32, since PLUMED runs while the device computes the model.
+
 ## Training only the data's element rows
 
 `turbomace bench training-compact MODEL.tmace` compares `TrainableProgram(program, elements=...)` with the dense
@@ -777,6 +796,8 @@ contraction.
 `turbomace bench training-symcon-orders` exports synthetic models at correlation orders 1–4 and hidden irreps up to
 `2e` and reports the plan sizes, the per-atom intermediates of both paths and the step; see the
 [16 December baseline](baselines/training-symcon-orders-2026-12-16-b200.md).
+With `--channels 32`, `64` or `256`, the [channel baseline](baselines/training-symcon-channels-2026-12-16-b200.md) shows
+the same peak reduction at every channel count (2.0–3.4× at ν = 2–3).
 
 ## Centred energy and other fine-tuning objectives
 
