@@ -785,6 +785,12 @@ median test MAE per objective. See the [16 December baseline](baselines/centred-
 eager with prepared inputs, and replayed with `GraphedStep`. It also reports the recording time and the weight
 difference after the same steps. `turbomace bench training-graph-curve` runs both for 2,000 updates and compares the
 loss curves, the weights and the test errors. See the [16 December baseline](baselines/training-graph-2026-12-16.md).
+`--contraction reference` runs the steps with the reference contraction instead of the default projected one; the
+[combined baseline](baselines/training-graph-projected-2026-12-16-b200.md) shows replay and the projections
+composing: 3.5–6.3× over the reference eager step in fp32.
+`--contraction reference` runs the steps with the reference contraction instead of the default projected one; the
+[combined baseline](baselines/training-graph-projected-2026-12-16-b200.md) shows replay and the projections
+composing: 3.5–6.3× over the reference eager step in fp32.
 
 ## Restricted training backward
 

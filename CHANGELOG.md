@@ -731,6 +731,9 @@
   from one helper, `support.pimd_helpers.ohn_centroids`, with the same random numbers as before (#741).
 - The three `CompositionOffsets` tests move from `tests/interfaces/test_composition_offsets.py` into
   `tests/interfaces/test_training.py`, beside the other #805 tests (#744).
+- `turbomace bench training-graph --contraction {projected,reference}` measures CUDA-graph replay with the projected
+  contraction and convolution (#802): replay takes 17–23% less time with them, 3.5–6.3× faster than the reference
+  eager step in fp32.
 - `turbomace bench readout-stability` checks readout ridge fits away from their data (#803): the validation-selected
   penalty (λ ≈ 1e-10) breaks bonds at 1000 K in 3/16 ethanol and uracil replicas, while λ ≥ 1e-4 and the base model
   stay intact; NVE drift stays ≤ 0.014 meV/atom/ps.
