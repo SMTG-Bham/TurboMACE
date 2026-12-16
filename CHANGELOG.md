@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `TrainableProgram` evaluates the symmetric contraction by projecting the monomials onto the weight basis with a
+  dense constant map, then applying each atom's weights. This replaces expanding every sparse coupling
+  (`contraction="projected"`, the default; `"reference"` keeps the old order). Peak training-step memory falls by
+  43–44% for small molecules and by 12% for 135-atom SrTiO₃ on a B200. CPU steps are 11–32% faster, with the same
+  function to rounding (#799).
+
 - Recreate the five A100 benchmark structures with `bench.compare_native --case`
   and control the warm-up duration and first engine with `--burn` and `--first` (#807).
 

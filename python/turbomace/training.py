@@ -67,6 +67,12 @@ class TrainableProgram(torch.nn.Module):
         Whether the constants ``a = b = 1`` of the density blocks' normalisation ``1 / (a rho + b)`` are parameters
         (default ``False``: they are fixed, as in mace-torch, which does not train them). The non-linear blocks'
         ``a`` and ``b`` (mace-torch's ``beta`` and ``alpha``) are always parameters.
+    contraction : {"projected", "reference"}, optional
+        How the symmetric contraction is evaluated: ``"projected"`` (default) multiplies the monomials by a dense
+        constant map onto the weight basis and then by each atom's weights
+        (:class:`~turbomace.reference.projected.ProjectedExecutor`), which keeps smaller tensors alive in the
+        force graph; ``"reference"`` expands every sparse coupling, as the reference executor does. The two are the
+        same function, equal to rounding.
 
     Attributes
     ----------
@@ -102,8 +108,12 @@ class TrainableProgram(torch.nn.Module):
     ``train_density_norm=True``.
     """
 
-    def __init__(self, program, *, train_e0: bool = False, train_density_norm: bool = False):
+    def __init__(self, program, *, train_e0: bool = False, train_density_norm: bool = False,
+                 contraction: str = "projected"):
         super().__init__()
+        if contraction not in ("projected", "reference"):
+            raise ValueError('contraction must be "projected" or "reference"')
+        self.contraction = contraction
         if not isinstance(program, Program):
             if getattr(program, "dispersion", None) is not None:
                 raise ValueError("the training path evaluates the program only, not the model's dispersion "
@@ -199,6 +209,7 @@ class TrainableProgram(torch.nn.Module):
         """
         from .embedding import head_rows, joint_embedding, program_heads
         from .reference.executor import ReferenceExecutor
+        from .reference.projected import ProjectedExecutor
 
         if isinstance(n_systems, (bool, np.bool_)) or not isinstance(n_systems, (int, np.integer)) or n_systems < 0:
             raise TypeError("n_systems must be a nonnegative host integer")
@@ -230,7 +241,8 @@ class TrainableProgram(torch.nn.Module):
         if program_heads(program):
             inputs["head"] = head_rows(program, n_systems, (features or {}).get("head"))[batch_np]
         key = (device, dtype)
-        ex = ReferenceExecutor(self._program(), dtype=dtype, inputs=inputs, tensors=self._tensors(), device=device,
+        executor = ProjectedExecutor if self.contraction == "projected" else ReferenceExecutor
+        ex = executor(self._program(), dtype=dtype, inputs=inputs, tensors=self._tensors(), device=device,
                                consts=self._consts.get(key))
         self._consts[key] = ex.consts
         edge_index = torch.stack([sender.long(), receiver.long()])

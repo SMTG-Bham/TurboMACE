@@ -40,6 +40,8 @@ Use plain `loss.backward()`, or add the tensor to `inputs`, when anything other 
 
 The restricted form was not tested with `DistributedDataParallel` hooks or higher-order uses of the loss. It changes nothing in `TrainableProgram` itself. `trainable` is a snapshot: rebuild it whenever you change a weight's `requires_grad`, or a weight unfrozen later gets no gradient.
 
+By default the symmetric contraction is evaluated in a projected order: the monomials are multiplied by a dense constant map onto the weight basis, then by each atom's weights. This is the same function as the reference executor's order, which expands every sparse coupling. On a B200 it uses 43–44% less peak memory for small molecules and 12% less for 135-atom SrTiO₃, and it is 11–32% faster on the CPU (#799). `TrainableProgram(program, contraction="reference")` keeps the old order.
+
 The example weights the two mean-squared losses equally. Choose weights appropriate to the units and scales of your targets. Reference atomic energies are fixed by default. Enable `train_e0=True` to fit them. Weights can be frozen individually with `requires_grad_(False)`.
 
 ## Choose a device and derivative

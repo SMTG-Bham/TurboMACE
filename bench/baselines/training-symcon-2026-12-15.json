@@ -1,0 +1,126 @@
+{
+ "B200": {
+  "device": "cuda",
+  "torch": "2.9.1+cu130",
+  "threads": null,
+  "rows": [
+   {
+    "case": "ethanol",
+    "dtype": "float32",
+    "atoms": 9,
+    "reference_ms": 35.256999428384006,
+    "projected_ms": 35.599300055764616,
+    "reference_peak_mib": 120.701171875,
+    "projected_peak_mib": 67.14501953125,
+    "force_diff": 2.1457672119140625e-06
+   },
+   {
+    "case": "ethanol x8",
+    "dtype": "float32",
+    "atoms": 72,
+    "reference_ms": 35.377053543925285,
+    "projected_ms": 35.839812946505845,
+    "reference_peak_mib": 938.775390625,
+    "projected_peak_mib": 529.96044921875,
+    "force_diff": 5.9604644775390625e-06
+   },
+   {
+    "case": "SrTiO3 40",
+    "dtype": "float32",
+    "atoms": 40,
+    "reference_ms": 35.817805910483,
+    "projected_ms": 36.27378854434937,
+    "reference_peak_mib": 1338.4892578125,
+    "projected_peak_mib": 1171.67138671875,
+    "force_diff": 4.0531158447265625e-06
+   },
+   {
+    "case": "SrTiO3 135",
+    "dtype": "float32",
+    "atoms": 135,
+    "reference_ms": 38.41329796705395,
+    "projected_ms": 38.30865444615483,
+    "reference_peak_mib": 4457.07861328125,
+    "projected_peak_mib": 3903.78662109375,
+    "force_diff": 4.26173210144043e-06
+   },
+   {
+    "case": "ethanol",
+    "dtype": "float64",
+    "atoms": 9,
+    "reference_ms": 35.271767526865005,
+    "projected_ms": 35.70524347014725,
+    "reference_peak_mib": 242.71533203125,
+    "projected_peak_mib": 135.38525390625,
+    "force_diff": 1.2878587085651816e-14
+   },
+   {
+    "case": "ethanol x8",
+    "dtype": "float64",
+    "atoms": 72,
+    "reference_ms": 35.25235503911972,
+    "projected_ms": 35.75772244948894,
+    "reference_peak_mib": 1876.85205078125,
+    "projected_peak_mib": 1055.06494140625,
+    "force_diff": 1.1102230246251565e-14
+   },
+   {
+    "case": "SrTiO3 40",
+    "dtype": "float64",
+    "atoms": 40,
+    "reference_ms": 35.581416450440884,
+    "projected_ms": 36.46280255634338,
+    "reference_peak_mib": 2651.9482421875,
+    "projected_peak_mib": 2325.48583984375,
+    "force_diff": 7.771561172376096e-15
+   },
+   {
+    "case": "SrTiO3 135",
+    "dtype": "float64",
+    "atoms": 135,
+    "reference_ms": 43.260163511149585,
+    "projected_ms": 42.927925125695765,
+    "reference_peak_mib": 8884.25048828125,
+    "projected_peak_mib": 7780.0,
+    "force_diff": 1.1546319456101628e-14
+   }
+  ]
+ },
+ "CPU, 4 threads": {
+  "device": "cpu",
+  "torch": "2.8.0+cpu",
+  "threads": 4,
+  "rows": [
+   {
+    "case": "ethanol",
+    "dtype": "float32",
+    "atoms": 9,
+    "reference_ms": 91.01699548773468,
+    "projected_ms": 75.0051336362958,
+    "reference_peak_mib": null,
+    "projected_peak_mib": null,
+    "force_diff": 3.516674041748047e-06
+   },
+   {
+    "case": "ethanol x8",
+    "dtype": "float32",
+    "atoms": 72,
+    "reference_ms": 529.1908980580047,
+    "projected_ms": 361.3369829254225,
+    "reference_peak_mib": null,
+    "projected_peak_mib": null,
+    "force_diff": 6.4373016357421875e-06
+   },
+   {
+    "case": "SrTiO3 40",
+    "dtype": "float32",
+    "atoms": 40,
+    "reference_ms": 731.3581634080037,
+    "projected_ms": 653.3884559758008,
+    "reference_peak_mib": null,
+    "projected_peak_mib": null,
+    "force_diff": 3.3602118492126465e-06
+   }
+  ]
+ }
+}
