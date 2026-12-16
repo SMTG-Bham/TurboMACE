@@ -124,6 +124,13 @@ which we could not reproduce: our run of that test also stopped at 8.86 million.
 [Performance](https://turbomace.readthedocs.io/en/latest/performance.html) describes the benchmark workloads, capacity by precision, CPU comparisons and how to time your own run.
 
 On NVIDIA B200, eligible 128-channel convolutions select a forward schedule by graph size and precision.
+
+For larger B200 calculations, `TM_LIN_TC=3` enables compensated split-fp16
+linear products on eligible fp32 layers above 1,024 atoms. This can change
+rounding. Validate against fp64 before using it in production.
+See [CUDA options](docs/reference/configuration.md) and
+[B200 timings](bench/baselines/b200-tensor-929.md).
+
 Mid-sized mixed graphs can stage coupling values in shared memory.
 On small MPA-0 graphs, two warps can share density and repulsion work and reuse the same spline lookups in convolution.
 CUDA 13 can pair independent fp32 operations in the forward convolution, the receiver, first-layer basis kernels and grouped matrix products with complete tiles.

@@ -1,5 +1,10 @@
 # Reproducible benchmarks
 
+For the [B200 tensor-core comparison](baselines/b200-tensor-929.md),
+measure the fp32 default and `TM_LIN_TC=3` in separate processes with
+the same model, frames and outputs. Report the native evaluator and ASE
+calculator separately. Identify the comparison precision explicitly.
+
 Compare [complete NVE integrations](baselines/b200-drivers-893.md)
 separately from [fixed-cell calls](baselines/b200-fixed-880.md) and
 [large trajectory replay](baselines/b200-large-final-893.md).

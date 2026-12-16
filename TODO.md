@@ -1,3 +1,9 @@
+## B200 single-call inference
+
+- #929 remains open for the 50% moving-structure target. Check the
+  [tensor-core results](bench/baselines/b200-tensor-929.md) before
+  extending the fp32 option to other architectures or model families.
+
 ## Single-system NVE on B200
 
 - Measure the remaining MPA-0 first-trajectory costs in fp32 and
