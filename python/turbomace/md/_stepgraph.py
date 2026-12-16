@@ -228,6 +228,8 @@ class StepGraph:
     def _post(self):
         b = self.b
         b.nstep = self.nstep
+        if b.native_bias is not None:
+            b.native_bias.apply(b, self.nstep, self.Es, self.Fs, self.Ws)
         if self.fused_post:
             from .. import _core
 

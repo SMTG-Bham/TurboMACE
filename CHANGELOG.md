@@ -4,6 +4,10 @@
 
 - Fuse density and ZBL repulsion on more B200 MPA-0 graphs, including
   smaller fp64 systems and wider fp32 or mixed neighbour lists (#807).
+- Run native CV restraints, moving restraints and walls inside MD step graphs, including bias virials, protocol work and optional COLVAR output (#729).
+
+- Record the Ice Lake CPU convolution tile experiment and its whole-call regression on MACE-OMAT-0 medium (#775).
+- Add device collective variables for packed structures and PIMD centroids, including Cartesian and strain derivatives (#728).
 
 - Add `Committee(..., affine=True)` to recover member predictions and their variance from fewer evaluations when the final readouts share a certified affine basis (#947).
 - Skip the committee import when a single TurboMACE model starts an MD run (#896).
@@ -426,6 +430,22 @@
   are bit-identical; `TM_SPLINE_ILV_PAD=0` keeps the columns in order.
   - Grace, LAMMPS, c-LLZO, MACE-MPA-0 medium fp32, ms per step (job 6002744): 41,472 atoms -3.5% at 4 x 36 ranks x
     threads and -3.8% at 18 x 8; 1,536 atoms -3.0% at 18 x 8 and -4.1% at 4 x 36.
+- **The CPU engine orders the atoms of graphs without a halo along a Morton curve** within each system and species
+  from 3,072 atoms (`TM_MORTON_MIN`), as the CUDA engine does from 16,384, using the positions of `compute()` or of
+  the drivers' `prepare_graph`. Results change at rounding level only and per-atom outputs follow caller order. A
+  continued CPU MD run of that size agrees with an unbroken one to rounding instead of bit for bit. `TM_MORTON=0`
+  keeps input order. The LAMMPS interface keeps LAMMPS's own order.
+  - 2 x EPYC 9354 (Genoa), Python, c-LLZO, MACE-MPA-0 medium fp32 (job 96621), per call at 32 and 64 threads: 3,072
+    atoms -17.8% and -30.0% in shuffled order, -7.7% and -23.2% in the file's order; 12,288 atoms -16.6% and -32.8%
+    shuffled, -10.0% and -16.7% in the file's order.
+  - The same machine, model and threads, Li6PS5Cl at 3,328 atoms (job 96668): -10.4% and -29.6% in shuffled order,
+    -1.5% and -2.6% as a repeated cell.
+  - Grace, Python, c-LLZO, MACE-MPA-0 medium fp32 (job 6008786), per call at 72 and 144 threads: 6,144 atoms in
+    shuffled order -6.5% and -7.6%, in the file's order within 1%; 12,288 atoms -17.2% and -19.7% shuffled, -2.8% and
+    -5.5% in the file's order.
+  - Grace, Python, c-LLZO, the same model at 41,472 atoms (job 6005180): atoms in shuffled order, -12.8% per
+    call and -12.9% per MD step at 72 threads, -14.9% and -20.8% at 144; in the file's order, -0.5% and -3.9% per
+    call.
 - **LAMMPS on the CPU keeps one copy of the spline tables per NUMA node** instead of one per rank. After the first
   step the ranks of each NUMA node open an MPI-3 shared-memory window, one rank copies its table rows in, and each
   rank adopts the shared rows only if they are byte-identical to its own, then frees its copy. Ranks bound to more
