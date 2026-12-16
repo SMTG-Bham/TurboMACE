@@ -119,6 +119,11 @@ MP-0 medium benefited from zero angular weights in fp32 and mixed precision.
 Report the model and precision separately, since MPA-0 and fp64 kept the
 full calculation.
 
+For [B200 angular packing](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-packing-929.md),
+alternate `TM_PACK_ANGULAR=1` and the default in separate model loads.
+Keep the native and ASE measurements separate. The XL comparison uses
+ASE only and reports the default and staged pipelines independently.
+
 See the [B200 tensor-core study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-tensor-929.md)
 for results with and without `TM_LIN_TC=3`. Compare both to the same
 precision first. Mixed precision also changes convolution arithmetic.

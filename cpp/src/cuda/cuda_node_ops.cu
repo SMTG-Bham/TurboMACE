@@ -1243,7 +1243,7 @@ static auto dmma_kernel(const lsm::Args& a, int sc, bool sm100, int64_t nodes, i
 // Basis products with a single term may have a partial tile of rows.
 // Packed FMAs update two adjacent output columns independently, preserving each
 // accumulator's original order through K and across the terms in its segment.
-template <int BN, int SC, int K = 0, int N = 0, bool Basis = false>
+template <int BN, int SC, int K = 0, int N = 0, bool Basis = false, bool Trim = false>
 __global__ void __launch_bounds__(BN * 2) k_lin_simt(const __grid_constant__ lsm::Args a) {
   if constexpr (sizeof(fp) == 4) {
     using namespace lsm;
@@ -1330,7 +1330,11 @@ __global__ void __launch_bounds__(BN * 2) k_lin_simt(const __grid_constant__ lsm
         rsc[i] = row < S.rows ? float(1) / (a.sa * S.rs[row / S.rd] + a.sb) : 0.f;
       }
     int nst = 0;
-    if constexpr (K) nst = (K / SK) * (Basis ? 1 : S.nt);
+    // Preflight checks all four segments. Preserve full row strides and the
+    // scalar product. Angular forward writes zeros for the second N tile,
+    // and its backward needs only the first 40 terms of each K sum.
+    if constexpr (Trim) nst = si == 0 ? K / SK : K == 128 ? 40 / SK : (c0 == 0 ? K / SK : 0);
+    else if constexpr (K) nst = (K / SK) * (Basis ? 1 : S.nt);
     else {
       for (int ti = S.t0; ti < tend; ++ti) nst += (a.t[ti].K + SK - 1) / SK;
     }
@@ -1814,7 +1818,7 @@ bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, co
 // fp64 on k_lin_dmma; fp32 on k_lin_simt (plain FMAs, #747), or k_lin_tc2 with TM_REX_TC=1 (an entry alone in its C:
 // tc_gemm's bits); TM_LIN_BIG=0: neither (cuBLAS). False when it does not apply (nothing launched); the caller then
 // makes its own GEMMs.
-bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc, bool dry) {
+bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc, bool dry, bool trim40) {
   static const bool rex = env_flag("TM_REX_TC");
   static const int big = int(env_int("TM_LIN_BIG", -1));
   constexpr bool F64 = sizeof(fp) == 8;
@@ -1892,6 +1896,16 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
       k_lin_tc2<true><<<unsigned(ncta), lsm::T2THREADS, lsm::T2_SMEM, E.stream>>>(a);
     } else {
       auto kf = simt_kernel(a, sc ? sc->mode : 0, !E.mixed && E.sm100, true);
+      if (trim40 && E.sm100 && !E.mixed && !sc && a.nseg == 4) {
+        const int k = a.t[0].K, n = a.s[0].cols;
+        bool fixed = true;
+        for (int i = 0; i < 4; ++i)
+          fixed &= a.s[i].nt == 1 && a.s[i].cols == n && a.t[a.s[i].t0].K == k;
+        if (fixed && k == 64 && n == 128) kf = k_lin_simt<64, 0, 64, 128, true, true>;
+        if (fixed && k == 128 && n == 64) kf = k_lin_simt<64, 0, 128, 64, true, true>;
+        if (fixed && k == 192 && n == 128) kf = k_lin_simt<64, 0, 192, 128, true, true>;
+        if (fixed && k == 128 && n == 192) kf = k_lin_simt<64, 0, 128, 192, true, true>;
+      }
       if (sc) {
         a.scale = 1;
         a.sa = sc->a;
@@ -2111,6 +2125,20 @@ struct CLinear : COp {
   std::vector<double> ebias_h;  // its float64 table (compose_linears pushes it through the readers; then freed)
   // no TF32 (fuse_node_ops: the elem_linear that carries the linear readout, which the separate ops computed
   // in full fp32): cuBLAS above the small-row limit
+  bool trim40 = false;
+  bool zero_tail() const {
+    if (per_elem || fold || paths.size() != 4 || W_h.size() != 4 || ir_in.b.size() != 4 || ir_out.b.size() != 4)
+      return false;
+    for (int b = 0; b < 4; ++b) {
+      if (paths[b].first != b || paths[b].second != b || ir_in.b[b].mul != 128 || ir_out.b[b].mul != 128 ||
+          ir_out.b[b].l != b || W_h[b].size() != 128 * 128) return false;
+      if (b)
+        for (int row = 0; row < 128; ++row)
+          for (int col = 40; col < 128; ++col)
+            if (fp(W_h[b][128 * row + col]) != 0) return false;
+    }
+    return true;
+  }
   bool fp32_exact = false;
   std::function<bool(CudaEngineImpl&, bool)> fold_hook;  // (linear_fold) true: a conv did this call's work
   std::vector<std::vector<double>> W_h;  // the program's float64 weights (compose_linears; then freed)
@@ -3936,6 +3964,7 @@ bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&,
       L->in.size() != (L->fold ? 2u : 1u))
     return false;
   f.per_elem = L->per_elem;
+  f.trim40 = L->trim40;
   f.taken = [L] { return L->in.size() != (L->fold ? 2u : 1u); };
   f.div_fwd = [L](CudaEngineImpl& E, fp* y) {
     if (L->fold) L->fold->forward_inplace(E, y);
@@ -4474,6 +4503,10 @@ void compose_linears(CudaEngineImpl& E) {
   }
   for (auto& op : ops)  // (the float64 weights and bias tables serve only this pass)
     if (auto* L = dynamic_cast<CLinear*>(op.get())) {
+      if constexpr (sizeof(fp) == 4) {
+        // Graph-only calls can repeat this pass after releasing the host weights.
+        if (!L->W_h.empty()) L->trim40 = E.sm100 && !E.mixed && env_flag("TM_PACK_ANGULAR") && L->zero_tail();
+      }
       std::vector<std::vector<double>>().swap(L->W_h);
       std::vector<double>().swap(L->ebias_h);
     }

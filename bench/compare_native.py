@@ -15,16 +15,18 @@ from bench.suite import _peak_rss_bytes
 DTYPES = {"mixed": "float32-mixed", "fp32": "float32", "fp64": "float64"}
 WARMUP = 30
 SKIN = 0.012
-REFERENCE_CASES = {"si64": 2, "si512": 4, "si4096": 8, "si32768": 16, "bto20480": 16}
+REFERENCE_CASES = {"si64": 2, "si512": 4, "si4096": 8, "si32768": 16, "bto20480": 16,
+                   "sto5000": 10, "sto40000": 20}
 
 
 def _reference_atoms(case):
-    """Recreate the A100 inputs from #807, including the original atom order."""
+    """Recreate the A100 inputs from #807 or a displaced cubic SrTiO3 supercell."""
     from ase import Atoms
     from ase.build import bulk
 
-    if case == "bto20480":
-        unit = Atoms("BaTiO3", cell=np.eye(3) * 4.0, pbc=True,
+    if case.startswith(("sto", "bto")):
+        species, lattice = ("SrTiO3", 3.905) if case.startswith("sto") else ("BaTiO3", 4.0)
+        unit = Atoms(species, cell=np.eye(3) * lattice, pbc=True,
                      scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]])
     else:
         unit = bulk("Si", "diamond", a=5.43, cubic=True)
@@ -142,13 +144,53 @@ def _sha256(path):
     return digest.hexdigest()
 
 
+def _competitor(path, dtype, variant):
+    if variant == "experimental":
+        from symmetrix.experimental import MACEFoundation
+
+        return MACEFoundation(str(path), device="cuda", dtype=dtype), {"version": version("symmetrix")}
+
+    from symmetrix import Symmetrix, selected_backend
+
+    options = {"execution_pipeline": "staged"} if variant == "xl-staged" else {}
+    calc = Symmetrix(str(path), dtype=dtype, **options)
+    info = selected_backend()
+    if info["backend"] != "cuda" or (options and calc.execution_pipeline != "staged"):
+        calc.close()
+        raise RuntimeError("XL did not select the requested CUDA pipeline")
+    return calc, dict(version=version("symmetrix-xl"), selector=info["selector"],
+                      pipeline=calc.execution_pipeline, target=str(calc.staged_target))
+
+
+def _oracle_check(calls, atoms, pos, frames, mode, calculator):
+    """Return worst absolute component errors relative to an independent float64 checkpoint."""
+    from ase.stress import full_3x3_to_voigt_6_stress
+
+    ref = atoms.copy()
+    n, volume = len(atoms), atoms.get_volume()
+    errors = {k: np.zeros(3) for k in calls}
+    for x in (pos, frames[0], frames[1]):
+        ref.positions[:] = x
+        calculator.calculate(ref, properties=["energy", "forces", "stress"])
+        e, f, s = _outputs("oracle", calculator.results, "ase", volume, n)
+        for key, run in calls.items():
+            energy, forces, stress = _outputs(key, run(x), mode, volume, n)
+            if mode == "native":
+                stress = full_3x3_to_voigt_6_stress(stress)
+            diff = [abs(energy - e) / n, np.max(abs(forces - f)), np.max(abs(stress - s))]
+            errors[key] = np.maximum(errors[key], diff)
+    return {key: values.tolist() for key, values in errors.items()}
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--tmace", required=True, type=Path, help="TurboMACE model export")
     p.add_argument("--json", required=True, type=Path, help="Matching Symmetrix foundation model export")
+    p.add_argument("--competitor", choices=("experimental", "xl", "xl-staged"), default="experimental")
+    p.add_argument("--oracle", type=Path, help="Check both engines against this mace-torch checkpoint")
     geometry = p.add_mutually_exclusive_group(required=True)
     geometry.add_argument("--fixture", type=Path, help="ASE numbers, positions, cell and pbc in NPZ")
-    geometry.add_argument("--case", choices=REFERENCE_CASES, help="Built-in A100 benchmark structure")
+    geometry.add_argument("--case", choices=REFERENCE_CASES, help="Built-in benchmark structure")
     p.add_argument("--burn", type=float, default=0.45, help="Initial warm-up seconds per engine")
     p.add_argument("--first", choices=("tm", "sym"), default="tm", help="First engine in the alternating rounds")
     p.add_argument("--precision", choices=DTYPES, default="mixed")
@@ -158,6 +200,10 @@ def main(argv=None):
                    help="Optional absolute limits in eV/atom, eV/Å and eV/Å³")
     p.add_argument("--output", type=Path, help="Save JSON including all timed samples")
     args = p.parse_args(argv)
+    if args.competitor != "experimental" and (args.mode != "ase" or args.precision == "mixed"):
+        p.error("XL requires --mode ase and --precision fp32 or fp64")
+    if args.oracle and not args.max_diff:
+        p.error("--oracle requires --max-diff for both engines")
     if args.rounds is not None and args.rounds < 1:
         p.error("--rounds must be positive")
     if args.max_diff and not all(np.isfinite(v) and v >= 0 for v in args.max_diff):
@@ -165,6 +211,8 @@ def main(argv=None):
     if not np.isfinite(args.burn) or args.burn < 0:
         p.error("--burn must be finite and nonnegative")
     paths = {"tmace": args.tmace, "json": args.json}
+    if args.oracle:
+        paths["oracle"] = args.oracle
     if args.fixture:
         paths["fixture"] = args.fixture
     for path in paths.values():
@@ -176,7 +224,6 @@ def main(argv=None):
     import torch
     from ase import Atoms
     import turbomace as tm
-    from symmetrix.experimental import MACEFoundation
 
     if args.case:
         atoms = _reference_atoms(args.case)
@@ -194,12 +241,26 @@ def main(argv=None):
     frames = pos + np.random.default_rng(0).uniform(-0.003, 0.003, (WARMUP + count, n, 3))
     model = tm.load(str(args.tmace), device="cuda", precision=args.precision)
     dtype = DTYPES[args.precision]
-    other = MACEFoundation(str(args.json), device="cuda", dtype=dtype)
-    calls = _calls(model, other, atoms, args.mode)
-    errors = _check(calls, pos, frames, args.mode, volume)
-    if args.max_diff and np.any(np.greater(errors, args.max_diff)):
-        p.error(f"preflight E/F/S differences {errors} exceed {args.max_diff}")
-    samples = _time(calls, frames, rounds, torch.cuda.synchronize, burn=args.burn, first=args.first)
+    other, backend = _competitor(args.json, dtype, args.competitor)
+    try:
+        calls = _calls(model, other, atoms, args.mode)
+        errors = _check(calls, pos, frames, args.mode, volume)
+        if args.max_diff and np.any(np.greater(errors, args.max_diff)):
+            p.error(f"preflight E/F/S differences {errors} exceed {args.max_diff}")
+        oracle_errors = None
+        if args.oracle:
+            from mace.calculators import MACECalculator
+
+            ref = MACECalculator(model_paths=str(args.oracle), device="cuda", default_dtype="float64")
+            oracle_errors = _oracle_check(calls, atoms, pos, frames, args.mode, ref)
+            del ref
+            torch.cuda.empty_cache()
+            if any(np.any(np.greater(v, args.max_diff)) for v in oracle_errors.values()):
+                p.error(f"oracle E/F/S differences {oracle_errors} exceed {args.max_diff}")
+        samples = _time(calls, frames, rounds, torch.cuda.synchronize, burn=args.burn, first=args.first)
+    finally:
+        if args.competitor != "experimental":
+            other.close()
     med = {k: np.median(v, axis=1).tolist() for k, v in samples.items()}
     us = {k: float(np.median(v)) for k, v in med.items()}
     free, total = torch.cuda.mem_get_info()
@@ -208,7 +269,8 @@ def main(argv=None):
                   rounds=rounds, warmup=WARMUP, calls=count, us=us, median=med,
                   ratio=us["tm"] / us["sym"], atom_s={k: round(1e6 * n / v) for k, v in us.items()},
                   max_diff=errors, peak_rss_bytes=_peak_rss_bytes(), gpu_snapshot_bytes=total - free,
-                  gpu=torch.cuda.get_device_name(), torch=torch.__version__, symmetrix=version("symmetrix"),
+                  gpu=torch.cuda.get_device_name(), torch=torch.__version__, symmetrix=backend["version"],
+                  competitor=args.competitor, backend=backend, oracle_errors=oracle_errors,
                   sha256={k: _sha256(v) for k, v in paths.items()})
     print(json.dumps(result, allow_nan=False))
     if args.output:

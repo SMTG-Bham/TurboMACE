@@ -12,6 +12,13 @@ the original scalar paths and radial offsets. Different kernel choices
 can change the summation order, so compare forces, stress and energy per
 atom within tolerance. The fp64 loader uses the original weights.
 
+With `TM_PACK_ANGULAR=1`, the eligibility test uses exact zeros after casting
+to float32. Reordering channels can change rounding. A 192-frame B200
+check including strain found a peak force-component difference of
+6.43 × 10⁻⁶ eV/Å from ordinary fp32. Recheck your own export and structures.
+The offline benchmark for approximate fp64 projection writes a different
+model and bounds only the local contraction error.
+
 ## CUDA convolution on B200
 
 The paired fp32 and mixed forward kernels may factor a shared coupling

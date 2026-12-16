@@ -74,3 +74,45 @@ def prune_zero_projection(program):
                                    params=params)
             return p
     return program
+
+
+def pack_angular_channels(program):
+    """Permute a private conv→linear→symcon→linear chain to put live channels first.
+
+    The symmetric contraction never mixes channels. Permute its coefficients
+    with the projection columns and the next linear's rows to preserve the
+    external channel order. The CUDA kernel independently verifies its input.
+    """
+    ops = program.ops
+    ir = [[128, j, (-1) ** j] for j in range(4)]
+    for i in range(len(ops) - 3):
+        conv, left, sym, right = ops[i:i + 4]
+        if [op.op for op in (conv, left, sym, right)] != ["conv", "linear", "symcon", "linear"]:
+            continue
+        if any(b.inputs != [a.output] or sum(op.inputs.count(a.output) for op in ops) != 1
+               for a, b in ((conv, left), (left, sym), (sym, right))):
+            continue
+        if (left.attrs != dict(irreps_in=ir, irreps_out=ir, paths=[[j, j] for j in range(4)])
+                or right.attrs != dict(irreps_in=ir[:2], irreps_out=ir[:2], paths=[[0, 0], [1, 1]])
+                or sym.attrs["irreps_in"] != ir or sym.attrs["irreps_out"] != ir[:2]
+                or set(left.params) != {"w0", "w1", "w2", "w3"} or set(right.params) != {"w0", "w1"}):
+            continue
+        proj, middle, output = ([program.tensors[op.params[f"w{j}"]] for j in range(n)]
+                                for op, n in ((left, 4), (sym, 2), (right, 2)))
+        if any(v.shape != (128, 128) for v in proj + output) or any(v.shape[-1] != 128 for v in middle):
+            continue
+        with np.errstate(under="ignore", over="ignore"):
+            live = np.logical_or.reduce([v.astype(np.float32).any(axis=0) for v in proj[1:]])
+        if live.sum() > 40 or not live[40:].any():
+            continue
+        order = np.r_[np.flatnonzero(live), np.flatnonzero(~live)]
+        p = replace(program, tensors=program.tensors.copy(), ops=ops.copy())
+        for k, arrays in enumerate((proj, middle, output), start=i + 1):
+            op = ops[k]
+            params = op.params.copy()
+            for j, value in enumerate(arrays):
+                packed = value[order] if op is right else value[..., order]
+                params[f"w{j}"] = p.add_tensor("packed", packed, dtype=value.dtype)
+            p.ops[k] = replace(op, params=params)
+        return p
+    return program

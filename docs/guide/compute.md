@@ -80,6 +80,13 @@ precision and no other operation uses those intermediates, the loader
 can skip those angular channels. This also works for moving atoms.
 The original program is available through `model.program`.
 
+On B200, set `TM_PACK_ANGULAR=1` before loading a CUDA fp32 model to try
+packing partially active projections. The loader groups the active channels
+in a private copy and permutes the matching contraction weights and the
+next linear map. The engine checks for a zero tail before shortening the
+matrix products. Benchmark both settings for your shapes and species.
+Small systems can take longer. Unset the variable to use the original order.
+
 For B200 fp32 calculations above 1,024 atoms, try `TM_LIN_TC=3` before
 starting Python. Load the model in fp32 as usual. Eligible linear layers
 then use split-fp16 tensor products with fp32 accumulation. Compare energy,

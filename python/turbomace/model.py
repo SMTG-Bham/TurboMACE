@@ -526,6 +526,10 @@ class TurboMACE:
             from ._zero_projection import prune_zero_projection
 
             lowered_program = prune_zero_projection(program)
+            if precision == "fp32" and env_is("TM_PACK_ANGULAR", "1") and self._sm100_repeated():
+                from ._zero_projection import pack_angular_channels
+
+                lowered_program = pack_angular_channels(lowered_program)
         self.engine, self.value_ids = lower(lowered_program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget, fold=fold)

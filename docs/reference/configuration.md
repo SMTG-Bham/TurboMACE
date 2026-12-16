@@ -13,6 +13,13 @@ The CUDA loader automatically checks eligible fp32 and mixed models for
 There is no magnitude threshold or additional setting. CUDA fp64 and
 the other backends keep all paths.
 
+Set `TM_PACK_ANGULAR=1` before model loading to enable a separate CUDA fp32
+optimisation on SM100. It is off by default. For eligible 128-channel
+convolution and symmetric contraction chains, up to 40 live angular channels
+are grouped first. The shortened basis products require zero weights in
+columns 40 through 127 (zero-based) in every angular block. Other shapes
+use regular products. This can change reduction order.
+
 | Option | Default | What to set |
 | --- | --- | --- |
 | `device` | `"cpu"` | Choose `"cpu"`, `"cuda"`, `"hip"` or `"metal"`. CUDA and HIP accept an index such as `"cuda:1"`, defaulting to 0. |

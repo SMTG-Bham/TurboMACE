@@ -274,6 +274,31 @@ only on the same node type and build settings; otherwise rerun the base in the s
 
 ### Warm CUDA calls against a matching Symmetrix export
 
+See the [B200 comparison](baselines/b200-packing-929.md) for the separate
+experimental and XL baselines. Use the same checkpoint, atomic numbers and
+1,024 spline points for each competitor export. Use distinct environments
+for Symmetrix and XL. The default competitor is `experimental` (0.3.1).
+XL uses ASE with fp32 or fp64. `xl` leaves pipeline selection to the calculator,
+and `xl-staged` requires its staged pipeline. Unsupported modes fail.
+For displaced SrTiO₃ use `--case sto5000` or `--case sto40000`.
+
+```sh
+python -m bench.compare_native --tmace omat0.tmace --json omat0-sto.json \
+    --case sto5000 --precision fp32 --mode ase --competitor xl-staged \
+    --oracle omat0.model --max-diff 5e-5 1e-3 1e-4 --output bench/results/sto.json
+```
+
+The optional `--oracle` checks both engines against a trusted float64
+mace-torch checkpoint before timing and requires three limits. The example
+uses screening limits. The oracle runs on CUDA and can need much more
+memory than inference. Its allocations contribute to the process peak RSS.
+
+For a separate **approximate fp64 research model**, run
+`python -m bench.approximate_angular_projection original.tmace research.tmace`.
+It rejects unsupported models and existing destinations. Keep the original
+for validation. The local error bound does not cover final forces, stress
+or energy. Never count timings for this export as ordinary fp64 results.
+
 To reproduce one [A100 comparison](baselines/a100-native-2026-12-15.md), supply the same weights and
 species in both export formats and an external NPZ of ASE constructor arrays (`numbers`, `positions`,
 `cell`, `pbc`). Use a finite-volume cell and Symmetrix 0.3.1. No conversion or download is performed.

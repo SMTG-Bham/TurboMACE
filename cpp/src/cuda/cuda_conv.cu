@@ -2046,9 +2046,9 @@ struct CConv : COp {
   // the forward products in one launch (lin_gemms, #763): fp64, and fp32 on its plain-FMA kernel (#747); with
   // TM_REX_TC=1 fp32 would run them on 3xTF32 (k_lin_tc2), which the forward avoids (basis_gemm): one cuBLAS GEMM
   // per path there
-  static bool basis_fwd_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& lg, const LinScale* sc = nullptr) {
+  static bool basis_fwd_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& lg, const LinScale* sc = nullptr, bool trim40 = false) {
     static const bool rex = env_flag("TM_REX_TC");
-    return (std::is_same_v<fp, double> || !rex) && lin_gemms(E, lg, sc);
+    return (std::is_same_v<fp, double> || !rex) && lin_gemms(E, lg, sc, false, trim40);
   }
   // TM_BASIS_DIV (0 off): a node_div folded into the basis path's folded linear scales in the products' kernels (its
   // outputs forward, the dE/dy rows as they are read backward; the node_div's arithmetic, so the same bits) instead of
@@ -2137,6 +2137,9 @@ struct CConv : COp {
           bs.fpairs.push_back({int(p), int(k)});
         }
     if (bs.fpairs.empty()) return;
+    if (bs.fpairs.size() != 4) f.trim40 = false;
+    for (int i = 0; f.trim40 && i < 4; ++i)
+      f.trim40 = bs.fpairs[i][1] == i;
     bs.lf = f;
     bs.lin = L;
     linear_fold(*L, f, [this](CudaEngineImpl& Ex, bool bwd) { return bwd ? basis_fold_bwd(Ex) : basis_fold_fwd(Ex); });
@@ -2181,7 +2184,7 @@ struct CConv : COp {
     LinScale sc;  // (mixed, #746: the split-fp16 products do not scale; the node_div then runs as a pass)
     const bool mx = mx_basis_fwd(E, true);
     const bool scf = !mx && basis_div(E, sc, 1);
-    const bool one = mx || basis_fwd_gemms(E, lg, scf ? &sc : nullptr);
+    const bool one = mx || basis_fwd_gemms(E, lg, scf ? &sc : nullptr, bs.lf.trim40);
     for (size_t q = 0; q < bs.fpairs.size() && !one; ++q) {
       const auto& I = host.ins[size_t(bs.fpairs[q][0])];
       const int ob = bs.lf.paths[size_t(bs.fpairs[q][1])].second;
@@ -2222,7 +2225,7 @@ struct CConv : COp {
     const bool mx = bs.mxb && E.mixed;
     const bool scb = !mx && basis_div(E, sc, 2) && lin_gemms(E, lg, &sc, true);
     bs.lf.div_bwd(E, !scb);  // (a folded node_div: dE/drho, and dE/dy scaled in place to what the products read)
-    const bool one = (mx && mx_basis_bwd(E, true, GY)) || lin_gemms(E, lg, scb ? &sc : nullptr);
+    const bool one = (mx && mx_basis_bwd(E, true, GY)) || lin_gemms(E, lg, scb ? &sc : nullptr, false, bs.lf.trim40);
     if (scb && !one) throw std::runtime_error("conv basis: the products refused the node_div scale they accepted");
     if (scb) basis_div_said(2);
     const bool once = one || std::none_of(hits.begin(), hits.end(), [](int h) { return h > 1; });
