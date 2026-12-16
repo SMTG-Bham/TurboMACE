@@ -705,6 +705,13 @@ class PlumedBias(CentroidBias):
         return (torch.as_tensor(energy, device=dev), torch.as_tensor(forces, device=dev),
                 torch.as_tensor(strain, device=dev))
 
+    def discard_evaluation(self, step):
+        """Forget the evaluation of ``step`` before its update, to evaluate the step again (other coordinates, or the
+        step taken again): ``performCalcNoUpdate`` changes no PLUMED state, so nothing is written twice."""
+        if self.pending != step:
+            raise RuntimeError(f"expected a provisional PLUMED evaluation at step {step}, found {self.pending}")
+        self.pending = None
+
     def commit(self, step):
         if self.pending != int(step):
             raise RuntimeError(f"PLUMED commit for step {step}, but step {self.pending} is pending")
