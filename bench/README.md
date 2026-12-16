@@ -19,7 +19,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `hybrid-muon` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -618,3 +618,11 @@ centroids, every walker's evaluation and `update`, and the force on the device. 
 against the device `DistanceRestraint`, with passthrough inputs (where `PlumedBias` has them), PRINT at every step and
 a direct METAD. See the [15 December baseline](baselines/plumed-walkers-2026-12-15.md): about 20 µs per walker on a
 Xeon 8568Y+ core, independent of the bead count.
+
+## Muon on the channel matrices
+
+`turbomace bench hybrid-muon MODEL.tmace DATA_DIR` reruns the held-out fine-tuning experiment of #806 on rMD17
+molecules (split 01 NPZ files, as for `readout-ridge`). It compares Adam on every weight with
+`turbomace.optim.hybrid_optimizer`, which puts Muon on the channel matrices and Adam on the rest. Both arms start from
+the same weights and see the same batches, over three learning rates, three checkpoints and three seeds. See the
+[15 December baseline](baselines/hybrid-muon-2026-12-15.md).

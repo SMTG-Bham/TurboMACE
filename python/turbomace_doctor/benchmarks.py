@@ -69,6 +69,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "domain-cpu": Benchmark("bench.domain.cpu_sockets", SPEED,
                             "one CPU process per socket (gloo) against one over the node; launch every rank with srun"),
     # ---- physics studies (accuracy, not speed)
+    "hybrid-muon": Benchmark("bench.hybrid_muon", STUDY, "force fine-tuning on rMD17 with Adam everywhere against Muon on the channel matrices plus Adam (turbomace.optim)"),
     "qtb-anharmonic": Benchmark("bench.qtb_anharmonic", STUDY, "QTB leakage in a resonant anharmonic two-atom trap"),
     "qt-gle-water": Benchmark("bench.qt_gle_water", STUDY, "single-bead GLE quantum thermostat against path-integral water"),
     "gle-harmonic": Benchmark("bench.pimd_gle_harmonic", STUDY, "exact finite-timestep harmonic check of a GLE4MD/i-PI thermostat XML"),

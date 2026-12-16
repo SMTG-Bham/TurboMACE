@@ -42,6 +42,33 @@ The restricted form was not tested with `DistributedDataParallel` hooks or highe
 
 The example weights the two mean-squared losses equally. Choose weights appropriate to the units and scales of your targets. Reference atomic energies are fixed by default. Enable `train_e0=True` to fit them. Weights can be frozen individually with `requires_grad_(False)`.
 
+## Muon on the channel matrices
+
+`turbomace.optim.hybrid_optimizer` puts an orthogonalised-momentum (Muon) step on the hidden channel matrices and Adam on every other weight:
+
+```python
+from turbomace.optim import hybrid_optimizer, parameter_roles
+
+opt = hybrid_optimizer(net, lr=1e-4, elements=[1, 6, 8], adam_kwargs=dict(fused=True))  # the data's elements
+for batch in batches:
+    opt.zero_grad()
+    loss(net, batch).backward()
+    opt.step()
+```
+
+- **Roles.** `parameter_roles(net)` sorts the weights from the program's data flow:
+  - `"channel"`: the hidden `linear` maps, one matrix each, acting on channel space with the same map on every magnetic component;
+  - `"element_channel"`: the `elem_linear` maps, one matrix per element;
+  - `"readout"`: the maps that reach the energy only through linear maps and activations;
+  - `"embedding"`, `"radial"`, `"contraction"`: the remaining weights.
+
+  For MACE-OMAT-0 medium, Muon takes 25 tensors (35 matrices for H, C and O) and Adam the other 17. `elements` limits the element maps' Muon updates to the data's rows.
+- **The step.** `ChannelMuon` keeps one momentum per matrix and batches equal shapes through five Newton–Schulz iterations. It scales the step by `0.2 √max(m, n)` to match Adam's update size.
+  - A matrix with a non-finite gradient is skipped, and its momentum is kept.
+  - Frozen weights (`requires_grad=False`) are left out.
+  - `state_dict()` and `load_state_dict()` resume exactly.
+- **Results.** On #806's held-out rMD17 fine-tuning, the hybrid lowered the median test errors against Adam on every weight. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hybrid-muon-2026-12-15.md) (`turbomace bench hybrid-muon`). It is an option, not the default: three seeds on short, correlated trajectories are weak evidence.
+
 ## Choose a device and derivative
 
 - CPU and CUDA are tested in float64 and float32. Move `net` and every input to the same device. Floating inputs must match the model dtype.

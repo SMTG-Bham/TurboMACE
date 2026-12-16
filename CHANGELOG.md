@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `turbomace.optim`: `hybrid_optimizer` trains a `TrainableProgram` with Muon on its hidden channel matrices (one
+  per element for element maps, batched over equal shapes) and Adam on the other weights. `parameter_roles` assigns
+  the roles from the program's data flow (#806).
+
 - Recreate the five A100 benchmark structures with `bench.compare_native --case`
   and control the warm-up duration and first engine with `--burn` and `--first` (#807).
 
