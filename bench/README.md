@@ -10,11 +10,23 @@ measure the fp32 default and `TM_LIN_TC=3` in separate processes with
 the same model, frames and outputs. Report the native evaluator and ASE
 calculator separately. Identify the comparison precision explicitly.
 
+For [large repeated motifs](baselines/b200-general-877.md), compare
+matching host-returning calls. Report both periodic and independently
+displaced controls, and record the full and reduced atom counts.
+
 Compare [complete NVE integrations](baselines/b200-drivers-893.md)
 separately from [fixed-cell calls](baselines/b200-fixed-880.md) and
 [large trajectory replay](baselines/b200-large-final-893.md).
 Report first and subsequent integrations independently and preserve
 all rebuilds in the timed sequence.
+
+For [SM100 NVT timings](baselines/b200-nvt-893.md), compare the default
+with `TM_MD_NVT_TUNE=0` using identical seeded initial states. Record
+the thermostat, temperature, log interval, skin, rebuilds and replays.
+
+For [SM100 NVE timings](baselines/b200-auto-893.md), compare
+`TM_MD_NVE_TUNE=0` against the unset default using the same initial
+state. Report the ASE comparator separately from the native driver.
 
 See [the B200 trajectory study](baselines/b200-trajectory-880.md) for
 physical MD replay, independent structures, the moving and first-call
@@ -50,6 +62,8 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
+| [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
+| [`quartic-mts`](baselines/b200-quartic-transfer-780.md) | `quartic_mts.py` | `--experimental --model PATH --seed N --element Si`, also Ge and C. For C use `--sample-fs 8`. Use `--controls` for matched harmonic comparisons and `--mode cost` for force timings. See the [initial Si study](baselines/b200-quartic-mts-780.md) and [long Ge and fine C controls](baselines/b200-quartic-controls-780.md). |
 | studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 

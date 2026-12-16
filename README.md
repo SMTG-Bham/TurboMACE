@@ -74,7 +74,7 @@ The [user guide](https://turbomace.readthedocs.io/en/latest/guide/) covers inter
 | Dispersion and electrostatics | DFT-D2 (H through Xe), D3 with standard or modified damping, charge-dependent D4, and FourierD3 for fully periodic cells. D3 and D4 support a three-body term. CPU and CUDA can sum potentials or add fixed-charge Ewald, particle-mesh Ewald or damped shifted-force electrostatics. [Dispersion](https://turbomace.readthedocs.io/en/latest/guide/dispersion.html) |
 | Interfaces and training | Python (including prepared graphs and device-resident tensors), ASE, torch-sim, PyTorch autograd, i-PI and LAMMPS with MPI or CUDA KOKKOS. A separate CPU/CUDA PyTorch path supports energy and force fitting, weight gradients and position Hessians. [Interfaces](https://turbomace.readthedocs.io/en/latest/guide/interfaces.html) · [LAMMPS](https://turbomace.readthedocs.io/en/latest/guide/lammps.html) · [Training](https://turbomace.readthedocs.io/en/latest/guide/training.html) |
 | Geometry relaxation | Relax positions, the cell or both in batches. Choose FIRE, L-BFGS, BFGS, line searches or preconditioned optimizers. MD and relaxation accept per-structure constraints and restraints. [Relaxation](https://turbomace.readthedocs.io/en/latest/guide/relax.html) · [Constraints](https://turbomace.readthedocs.io/en/latest/guide/constraints.html) |
-| Classical dynamics and sampling | Run batched NVE, NVT or NPT trajectories with a choice of thermostats and barostats. Exchange replicas across temperatures or explore constant-energy contours. [Molecular dynamics](https://turbomace.readthedocs.io/en/latest/guide/md.html) |
+| Classical dynamics and sampling | Run batched NVE, NVT or NPT trajectories with a choice of thermostats and barostats. Opt into [quartic NVE](https://turbomace.readthedocs.io/en/latest/guide/md.html#opt-in-quartic-nve) for qualified 4,096-atom Si and Ge diamond crystals with CUDA fp64 MPA-0. Exchange replicas across temperatures or explore constant-energy contours. [Molecular dynamics](https://turbomace.readthedocs.io/en/latest/guide/md.html) |
 | Composition sampling | Sample fixed-composition Monte Carlo swaps alone or between Langevin MD steps. Scan shared or site-specific fractions and compute their energy derivatives on CPU (fp64) or CUDA (fp32 or fp64). [Swap Monte Carlo](https://turbomace.readthedocs.io/en/latest/guide/md.html#fixed-composition-swap-monte-carlo) · [Alchemical mixing](https://turbomace.readthedocs.io/en/latest/guide/compute.html#scan-continuous-composition-on-the-cpu) |
 | Nuclear quantum dynamics | Run batched path-integral MD with PIGLET thermostats, Suzuki–Chin or Eco path integrals, or use quantum thermal baths. Compute spectra with RPMD or TRPMD and export centroid forces for coarse-graining. [PIMD](https://turbomace.readthedocs.io/en/latest/guide/pimd.html) · [Quantum thermal baths](https://turbomace.readthedocs.io/en/latest/guide/quantum-thermal-bath.html) · [Centroid force matching](https://turbomace.readthedocs.io/en/latest/guide/pimd-coarse-graining.html) |
 | Free-energy profiles and reaction rates | Use centroid umbrella sampling, replica exchange and optional PLUMED biasing. Calculate isotope free energies, kinetic isotope effects, RPMD or instanton reaction rates, and ground-state tunnelling splittings. [Path-integral methods](https://turbomace.readthedocs.io/en/latest/guide/pimd.html) |
@@ -83,6 +83,11 @@ The [user guide](https://turbomace.readthedocs.io/en/latest/guide/) covers inter
 | GPU scaling | On one CUDA GPU, tiling and host offload fit larger structures. Across CUDA GPUs, distribute independent calculations or PIMD walkers, or split one fully periodic structure for MD or relaxation. HIP distributes independent inference calls. [Multi-GPU batches](https://turbomace.readthedocs.io/en/latest/guide/multi-gpu.html) · [Large structures](https://turbomace.readthedocs.io/en/latest/guide/large-systems.html) |
 
 For support by device, model and workflow, see the [backend capability matrix](https://turbomace.readthedocs.io/en/latest/reference/capabilities.html).
+
+On B200, eligible [sparse-output NVE runs](docs/guide/md.md#sparse-output-nve)
+automatically skip unused virials and tune the neighbour-list skin.
+The same optimisation applies to eligible [fixed-cell NVT runs](docs/guide/md.md#fixed-cell-nvt)
+with Langevin or Bussi, including the default thermostat and logging interval.
 
 ## Performance
 
@@ -196,7 +201,7 @@ On B200, ordinary `model.compute(atoms)` also checks for an
 [exactly repeated basis](docs/guide/compute.md#automatic-cell-recognition).
 It can handle unequal repeat counts, repeated layers in a slab,
 ordered defect patterns, uniform strain and internal motion shared by
-all copies. Large stationary cells with a few isolated defects can
+all copies. Bases with 129–1,024 sites require at least eight copies. Large stationary cells with a few isolated defects can
 also reuse verified local environments.
 Subsequent calls can reuse the prepared periodic basis after verifying
 all positions and atomic numbers. Set `TM_CRYSTAL_AUTO=0` to disable this check.

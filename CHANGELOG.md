@@ -49,6 +49,12 @@
   when eligible automatic neighbour lists expire on SM100 (#880).
 - Measure replay on physical trajectories and compare complete NVE runs
   through ASE and the native MD driver (#893).
+- Tune fixed-cell SM100 NVT runs with Langevin or Bussi automatically.
+  Keep thermostat updates and centre-of-mass handling unchanged. Set
+  `TM_MD_NVT_TUNE=0` to retain the previous schedule (#893).
+- Automatically tune eligible SM100 single-system NVE runs with infrequent
+  logging. Select the initial skin from motion and request virials at
+  output steps (#893).
 
 - Reuse host Verlet lists through common translations and rigid cell motion when the remaining skin covers the relative atomic displacements (#948).
 - Reuse packed host buffers for validated CUDA list hits and adapt the
@@ -60,8 +66,14 @@
 - Reduce SM100 first-call latency for small CUDA transfers, medium and
   large neighbour lists, fp32 linears and mixed readouts (#882).
 
+- Add opt-in `QuarticNVE` for qualified MPA-0 diamond Si and Ge systems on CUDA, with fixed-list and energy guards. Ordinary MD is unchanged (#780).
+
 - Automatically reuse validated neighbour lists for eligible SM100
   `compute(atoms)` force calls. Pass `skin=0` to disable reuse (#880).
+
+- Recognise larger repeated defect, surface and substitution patterns on
+  SM100. Verify every coordinate after recovering a rounded orthorhombic
+  cell vector (#877).
 
 - Reuse a verified periodic basis across ordinary SM100 `compute(atoms)`
   calls. Recheck the full input before each evaluation (#877).
@@ -754,8 +766,10 @@
   `tests/interfaces/test_training.py`, beside the other #805 tests (#744).
 - PIMD on CUDA with a PLUMED bias runs PLUMED on the host while the device computes the model (centroids and cells copied ahead of the force call through a pinned buffer; `TM_PIMD_BIAS_OVERLAP=0` turns it off): 1.28 to 1.21 ms per step at 8 beads, 2.05 to 1.92 at 32 (#855).
 - PLUMED in MD with replica exchange, for managed inputs without METAD (static biases such as RESTRAINT) (#853).
+- Docs: a PLUMED options table in the configuration reference, an FAQ on existing PLUMED files, and `examples/pimd/plumed_passthrough.py` (one angle wall in MD and PIMD) (#846).
 - OPES through passthrough PLUMED inputs in MD and PIMD, tested; `PLUMED_OPES=1` (and `PLUMED_MPI=1`) in `build_tools/install_plumed.sh` (#856).
 - `PlumedBias(..., backend="native")`: an optional C++ PLUMED context (`turbomace._plumed_native`, built with `-DTURBOMACE_PLUMED_ROOT`), with the same kernel, files and results and about half the host cost per context (12.2 to 6.8 us per call and update) (#852).
+- PLUMED in MD with `Ramp` target temperatures, for managed inputs without METAD (#853).
 - Parallel-tempering metadynamics in MD: METAD with `exchange=ReplicaExchange(...)`, each bias tied to its temperature (#853).
 - PLUMED in MD runs on the host while the device computes the model's forces: 24% faster per step at 32 structures on a
   B200 (#853, #855).
