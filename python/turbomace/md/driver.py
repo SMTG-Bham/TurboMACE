@@ -607,7 +607,8 @@ class MD(_SimulationConfig):
             A PLUMED bias with one input per structure (see :mod:`turbomace.md.plumed`): evaluated on the host at
             every step and updated once per accepted step. The log gains a ``bias`` column (``energy`` is then the
             potential without it, ``conserved`` includes it) and each result a ``bias``. Independent structures
-            on one device, without Monte Carlo moves, starting fresh; the rest is refused.
+            on one device, without Monte Carlo moves; with ``first_step`` only a passthrough bias with
+            ``continuation=True``. The rest is refused.
         first_step : int, optional
             Single device: continue a run that has completed ``first_step`` steps (default 0, a fresh run). Steps
             are numbered from ``first_step + 1``, so a :class:`~turbomace.md.Ramp`, counter-based noise
@@ -862,7 +863,7 @@ class MD(_SimulationConfig):
         kind = "cuda" if dev.type == "cuda" else "cpu"  # (Metal state on mps runs the CPU kind's control flow)
         if bias is not None and real != torch.float64:
             raise NotImplementedError("a PLUMED bias needs float64 MD state (not Metal's float32 state)")
-        session = None if bias is None else plumed_mod.Session(bias, len(items), timestep, units.kB)
+        session = None if bias is None else plumed_mod.Session(bias, len(items), timestep, units.kB, first_step)
         cfg = dict(
             plumed=session,
             real=real,

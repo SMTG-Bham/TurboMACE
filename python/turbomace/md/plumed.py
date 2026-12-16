@@ -15,9 +15,11 @@ accepted step.
   energy, and ``conserved`` includes both. ``result.energy``, its forces and stress are those of the biased run
   (what moved the atoms); ``result.bias`` is the bias's part of ``result.energy``.
 - **Scope.** Independent structures on one device (NVE, a thermostat, or a continuous barostat, which
-  reads the bias's virial and moves PLUMED's box), with constant target temperatures, starting fresh. Monte Carlo
-  moves, replica exchange, ``domains=``, ``MultiGPU``, HMA, ramps and ``first_step`` are refused before any PLUMED
-  file is opened. Each structure keeps its own context across batches, so the run may split into batches (device
+  reads the bias's virial and moves PLUMED's box), with constant target temperatures. Monte Carlo
+  moves, replica exchange, ``domains=``, ``MultiGPU``, HMA and ramps are refused before any PLUMED file is opened.
+- **Continuation.** ``first_step`` needs ``PlumedBias(..., policy="passthrough", continuation=True)``: PLUMED restarts
+  from its own files (``setRestart``, its RESTART behaviour), which must match step ``first_step``, and is evaluated
+  there without a second update, so no PRINT row or hill is repeated. Each structure keeps its own context across batches, so the run may split into batches (device
   memory, ``max_atoms``, ``max_systems``) and structures may finish as failed.
 """
 
@@ -31,9 +33,9 @@ def check_run(md, bias, first_step, exchange):
 
     if type(bias) is not PlumedBias:  # (not its PIMD subclasses, such as umbrella windows)
         raise TypeError(f"MD bias must be a turbomace.pimd.PlumedBias, got {type(bias).__name__}")
-    if first_step:
-        raise ValueError("first_step with a PLUMED bias: a continued run needs PLUMED's history and its last forces, "
-                         "which MD does not checkpoint yet; start the run afresh")
+    if first_step and not (bias.policy == "passthrough" and bias.continuation):
+        raise ValueError("first_step with a PLUMED bias needs PlumedBias(..., policy='passthrough', continuation=True): "
+                         "PLUMED then restarts from its own files (RESTART), which must match step first_step")
     if exchange is not None:
         raise NotImplementedError("replica exchange with a PLUMED bias is not implemented")
     if md.domains is not None or type(md.model).__name__ == "MultiGPU":
@@ -90,9 +92,12 @@ class Session:
     the structure finishes as failed or the run ends. A batch evaluates its structures' contexts on the host from one
     copy of the positions and cells, and sends their energies, forces and virials back in one copy each."""
 
-    def __init__(self, bias, n, timestep_fs, kB):
+    def __init__(self, bias, n, timestep_fs, kB, first_step=0):
         self.timestep, self.kB = float(timestep_fs), kB
         self.biases = [_child(bias, i) for i in range(n)]
+        self.restart = bool(first_step)
+        for c in self.biases:  # a continuation: the earlier call updated PLUMED at first_step, so it is not again
+            c.last_update = int(first_step) if first_step else None
         self.opened = [False] * n
         self.batch = []  # the structure indices of the current batch
 
@@ -106,7 +111,7 @@ class Session:
         self.batch = [it.index for it in b.items]
         for j, i in enumerate(self.batch):
             if not self.opened[i]:
-                self.biases[i].setup(_Host(b, j, self.kB), self.timestep, restart=False)
+                self.biases[i].setup(_Host(b, j, self.kB), self.timestep, restart=self.restart)
                 self.opened[i] = True
 
     def _discard(self, i):
