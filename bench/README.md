@@ -40,7 +40,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-sweeps`, `training-symcon`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-sweeps`, `training-symcon`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -759,3 +759,10 @@ eager with prepared inputs, and replayed with `GraphedStep`. It also reports the
 difference after the same steps. `turbomace bench training-graph-curve` runs both for 2,000 updates and compares the
 loss curves, the weights and the test errors. See the [16 December baseline](baselines/training-graph-2026-12-16.md).
 
+## Restricted training backward
+
+`turbomace bench training-trace MODEL.tmace` runs one force-matching step of the training guide with
+`loss.backward()` and with `loss.backward(inputs=trainable)` (#800). It counts the autograd nodes each evaluates,
+compares every weight gradient and times both. See the
+[15 December baseline](baselines/training-backward-trace-2026-12-15.md): on PyTorch 2.3.1 to 2.9.1 the restricted
+call skips the same geometry branch (about 10% of the nodes, none added), with bitwise-identical fp64 CPU gradients.

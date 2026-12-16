@@ -105,6 +105,8 @@
   run 2.3–4.9× faster than eager. `pad_edges` gives batches one edge count. `TrainableProgram.prepare_inputs` and
   `forward(..., inputs=)` skip the per-step host copies. The reference executor keeps its radial, transform and ZBL
   constants on the device rather than copying them each call (#802).
+- `turbomace bench training-trace` shows what `loss.backward(inputs=trainable)` prunes from a force-training step
+  on each PyTorch version, with a baseline for 2.3.1 to 2.9.1 (#800).
 
 - Recreate the five A100 benchmark structures with `bench.compare_native --case`
   and control the warm-up duration and first engine with `--burn` and `--first` (#807).
