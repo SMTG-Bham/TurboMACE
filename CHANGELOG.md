@@ -17,6 +17,9 @@
   when eligible automatic neighbour lists expire on SM100 (#880).
 - Measure replay on physical trajectories and compare complete NVE runs
   through ASE and the native MD driver (#893).
+- Automatically tune eligible SM100 single-system NVE runs with infrequent
+  logging. Select the initial skin from motion and request virials at
+  output steps (#893).
 
 - Reuse packed host buffers for validated CUDA list hits and adapt the
   padding on short-lived small-system lists (#880).

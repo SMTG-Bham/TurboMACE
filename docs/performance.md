@@ -344,6 +344,13 @@ the whole sequence so neighbour rebuilds count. For small perturbations
 where every list is reusable, report the median call separately.
 For static defects include the classification call in short-run timings.
 
+### Sparse-output NVE timing
+
+When comparing `TM_MD_NVE_TUNE=0` with automatic tuning, start each run from the
+same positions and velocities. Include rebuilds, speculative replays,
+pressure logging and final output retrieval. Compare each seed separately
+and report the actual skin and the number of host synchronisations.
+
 ### CUDA MD startup
 
 A first trajectory in a process can initialise operations that later

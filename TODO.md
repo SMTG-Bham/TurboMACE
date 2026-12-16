@@ -1,3 +1,8 @@
+## Sparse-output NVE
+
+- Benchmark other timesteps and SM architectures before extending
+  automatic NVE scheduling beyond the SM100 1 fs path (#893).
+
 ## Single-system NVE on B200
 
 - Isolate remaining CUDA runtime costs for the first trajectory in a

@@ -1,5 +1,11 @@
 # Troubleshooting
 
+## Why did the NVE run keep its usual skin?
+
+Only smaller, slower cells are candidates for a narrower list.
+An explicit skin, frequent logging or a different ensemble bypasses
+the automatic schedule. See [NVE scheduling](guide/md.md#sparse-output-nve).
+
 ## Is a first call the same as starting a fresh process?
 
 A first evaluation at a new size can include allocation and kernel setup

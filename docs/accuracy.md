@@ -3,6 +3,16 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## Sparse-output NVE
+
+The automatic SM100 schedule preserves force evaluations and the Verlet
+rebuild rule. At a fixed skin, compare pressure, stress and final forces
+against a run computing every virial. Changing the skin can change
+summation order. Validate the final geometry with a fresh calculation
+and track conservation along each trajectory separately. Set
+`TM_DETERMINISTIC=1` to retain the ordinary scheduling policy during
+reproducibility checks.
+
 ## CUDA startup checks
 
 The SM100 hidden-basis check reconstructs all four coefficients on the

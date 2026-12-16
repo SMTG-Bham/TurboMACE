@@ -84,6 +84,9 @@ The [user guide](https://turbomace.readthedocs.io/en/latest/guide/) covers inter
 
 For support by device, model and workflow, see the [backend capability matrix](https://turbomace.readthedocs.io/en/latest/reference/capabilities.html).
 
+On B200, eligible [sparse-output NVE runs](docs/guide/md.md#sparse-output-nve)
+automatically skip unused virials and tune the neighbour-list skin.
+
 ## Performance
 
 In mixed precision, eligible CUDA linear layers can switch kernels from 256 atoms on NVIDIA A100

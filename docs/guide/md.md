@@ -54,6 +54,25 @@ For a temperature ramp, import `Ramp` from `turbomace.md` and pass `temperature=
 
 With `trajectory_interval=N`, `result.trajectory` holds the positions every N steps as an array of shape (frames, atoms, 3) in Å. `result.trajectory_steps` gives each frame's step number. Frames store positions only, not the cell.
 
+## Sparse-output NVE
+
+On SM100 the driver automatically tunes runs of at least 128 steps on
+a single fully periodic, unconstrained structure of 256–32,768 atoms.
+It recognises the MP-0 and MPA-0 operation sequences with a 6 Å cutoff
+and spline evaluation. Use plain `NVE()`, a 1 fs step, `skin="auto"`,
+`fix_com=False` and a log interval of at least 32 steps. Trajectory
+output, callbacks, committees, restarts, dispersion, temperature ramps,
+HMA, a numeric skin or `TM_DETERMINISTIC=1` retain ordinary scheduling.
+Set `TM_MD_NVE_TUNE=0` to disable tuning. Explicit
+`TM_MD_PLAN_SAFETY` settings take precedence.
+
+Eligible runs compute the virial at logging and final steps. Below
+1,024 atoms they use a planning factor of 1.15. If the largest initial
+speed times the step is below 0.019 Å, they use a 0.64 Å skin.
+Check the selected width in the returned statistics. The prediction
+only selects the initial width. All later list validity checks still
+run. More frequent logging can make changing the captured graph costly.
+
 ## Fixed-cell neighbour checks
 
 Fixed-cell NVIDIA CUDA runs with rebuild caching use a copy of the
