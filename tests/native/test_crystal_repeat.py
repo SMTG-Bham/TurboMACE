@@ -70,3 +70,51 @@ def test_complete_ase_subperiods(kind):
         assert _motif(changed, reference) is None
     a.numbers[-1] = 6
     assert _motif(a, reference) is None
+
+
+def test_large_motif_recovers_rounded_cell_and_checks_all_sites():
+    unit = bulk("Si", "diamond", a=5.43, cubic=True) * (4, 4, 5)
+    unit.numbers[[1, 4, 13, 21]] = 8
+    unit.rattle(.01, seed=3)
+    a = unit * 3
+    # The conventional cell cannot be recovered by division alone.
+    assert (a.cell[2, 2] / 3) != unit.cell[2, 2]
+    r, b, reference = _motif(a, None)
+    assert (r, b) == ((3, 3, 3), 640)
+    np.testing.assert_array_equal(reference[4], unit.cell.array)
+    for i in (0, 637, 2048, len(a) - 1):
+        for axis in range(3):
+            moved = a.copy()
+            moved.positions[i, axis] = np.nextafter(moved.positions[i, axis], np.inf)
+            assert _motif(moved, reference) is None
+    a.numbers[-2] = 8
+    assert _motif(a, reference) is None
+
+
+def test_large_motif_limits():
+    unit = bulk("Si", "diamond", a=5.43, cubic=True) * (4, 4, 8)
+    unit.positions[:, 2] -= 14.
+    unit.rattle(.01, seed=2)
+    assert _motif(unit * 2, None)[:2] == ((2, 2, 2), 1024)
+    assert _motif(unit * (2, 2, 1), None) is None
+    unit += unit[0]
+    assert _motif(unit * 2, None) is None
+
+
+def test_failed_probe_is_rejection_only():
+    from types import SimpleNamespace
+
+    state = SimpleNamespace()
+    unit = bulk("Si", "diamond", a=5.43, cubic=True) * (4, 4, 5)
+    unit.rattle(.01, seed=3)
+    original = unit * 3
+    a = original.copy()
+    a.positions[5271, 0] += .0001
+    assert _motif(a, None, state) is None
+    assert state._crystal_mismatch == 5271
+    assert _motif(a, None, state) is None
+    # Repair the original mismatch while breaking a different site.
+    a = original.copy()
+    a.positions[-1, 1] = np.nextafter(a.positions[-1, 1], np.inf)
+    assert _motif(a, None, state) is None
+    assert _motif(original, None, state) is not None

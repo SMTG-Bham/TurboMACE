@@ -174,7 +174,10 @@ differ from `skin=0`, so compare within the precision tolerance.
 checks a common repeating motif in the supplied order. A stored reference
 can also certify a common linear map. Candidate factors may be adjacent
 float64 values when division reverses a rounded cell multiplication.
-The final comparison must reproduce every coordinate exactly. The basis search
+The same rule applies to a diagonal unit cell recovered from a supercell.
+Each candidate step multiplied by its copy count must reproduce the cell
+entry. A previous mismatch can guide an early rejection. Acceptance still
+requires every coordinate to match exactly. The basis search
 adds 0.35 Å to the cutoff. For a build radius R, deformation F from the
 build cell and maximum non-affine basis displacement d, an omitted
 distance is at least R times (1 minus the Frobenius norm of F minus

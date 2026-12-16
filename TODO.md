@@ -25,8 +25,8 @@
 - Measure verification overhead on longer sequences of combined internal
   and homogeneous motion, including transitions between motifs (#877).
 
-- Measure break-even times for more vacancy densities and surface
-  orientations. Retain independent motion as a negative control (#877).
+- Measure symmetry overhead when the defect moves from site to site and
+  when a trajectory alternates between different surface structures (#877).
 - Investigate timing spikes on multi-element rebuilds and retest the
   SM100 results on more devices (#880).
 - Validate omitted-pair checks on diffusion, image crossings and long

@@ -324,7 +324,9 @@ Benchmark [automatic cell recognition](guide/compute.md#automatic-cell-recogniti
 on ordinary `compute(atoms)` calls with and without `TM_CRYSTAL_AUTO=0`.
 Include an initial repeat before applying strain. Independently moving
 controls measure the cost of declining the optimisation. Compare the
-same input interface on both sides. A resident graph already has a
+same input interface on both sides. For large periodic motifs include a
+control with one site displaced and report how many copies are evaluated.
+See the [B200 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-general-877.md). A resident graph already has a
 neighbour list and measures a different scope.
 
 ### Trajectory replay

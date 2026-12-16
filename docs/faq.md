@@ -20,7 +20,8 @@ the tensor implementation.
 ## Will a defect be copied into every unit cell?
 
 Only a defect already present at the same site in every copy can pass
-the complete basis check. For a stationary crystal with a single vacancy,
+the complete basis check. Patterns of up to 1,024 sites can include
+several different defects as long as the whole pattern repeats. For a stationary crystal with a single vacancy,
 a second check can group atoms with equivalent neighbourhoods and retain
 distinct sites near the defect. Set `TM_CRYSTAL_AUTO=0` for a full-cell
 control and add `skin=0` for a fresh neighbour search.
