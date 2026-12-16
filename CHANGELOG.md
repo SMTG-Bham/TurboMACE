@@ -32,6 +32,7 @@
 - Measure replay on physical trajectories and compare complete NVE runs
   through ASE and the native MD driver (#893).
 
+- Reuse host Verlet lists through common translations and rigid cell motion when the remaining skin covers the relative atomic displacements (#948).
 - Reuse packed host buffers for validated CUDA list hits and adapt the
   padding on short-lived small-system lists (#880).
 - Recognise unequal ASE repeats, slab motifs and repeating defects on
