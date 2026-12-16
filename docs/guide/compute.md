@@ -197,6 +197,19 @@ unset to retain automatic selection.
 
 ## Preparing a CUDA model
 
+When Python loads a model file with an explicit `device="cuda"` or
+`device="cuda:N"`, a worker can ask the SM100 driver for kernel
+attributes while the host reads the weights and lowers the program.
+The worker joins before `load` returns, including on errors. This can
+initialise CUDA before file validation finishes. Set `TM_CUDA_PRELOAD=0`
+before loading to turn this off. Passing a `Program` skips the worker.
+
+On B200, eligible ten-input and 64-input radial layers use dedicated
+double-precision products to prepare spline tables. This avoids loading
+general matrix kernels during the first evaluation. Setting
+`TM_TABLE_FIXED=0` selects cuBLAS for these products. Configure it
+before loading the model when you supply `elements`.
+
 Reuse a loaded model when evaluating several structures. On B200, the
 engine can prepare large per-element matrix products, mixed-precision
 weights and the readout on the GPU. It also checks eligible hidden bases

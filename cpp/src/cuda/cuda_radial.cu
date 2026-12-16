@@ -2,6 +2,7 @@
 // (density blocks), ZBL and the attention block's edge MLP (see cuda_engine_impl.cuh).
 
 #include "cuda_engine_impl.cuh"
+#include "turbomace/cuda_preload.hpp"
 #include "cuda_kernels_common.cuh"
 
 #include <limits>
@@ -2482,6 +2483,11 @@ std::unique_ptr<COp> make_cuda_radial_op(const std::string& kind, const Params& 
   if (kind == "zbl") return std::make_unique<CZbl>(p);
   if (kind == "edge_mlp") return std::make_unique<CEdgeMlp>(p);
   return nullptr;
+}
+
+void preload_radial() {
+  cudaFuncAttributes attr;
+  (void)cudaFuncGetAttributes(&attr, k_edge_sum);
 }
 
 }  // namespace TM_NS

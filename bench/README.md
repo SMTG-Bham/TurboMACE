@@ -56,6 +56,24 @@ benchmark-plan results.
 
 ## CUDA startup
 
+For the [single-model MD import check](baselines/b200-overlap-896.md)
+also record whether Python can reuse bytecode. The cost of importing
+the committee module depends on it.
+
+For [overlapped CUDA startup](baselines/b200-overlap-896.md), use
+independent processes with one model each. Report the first integration
+minus the median warm time, the time to load and integrate, and the
+state of the disk kernel cache. Disable only the background query with
+`TM_CUDA_PRELOAD=0`.
+
+For [native NVE reductions](baselines/b200-reduce-896.md) compare
+the current and prior binary with the same spline settings. Setting
+`TM_MD_FUSED=0` also disables other fused operations.
+
+The [fresh-process NVE study](baselines/b200-fresh-896.md) compares
+SM100 spline preparation with cuBLAS. Alternate independent processes
+and record model loading, the first trajectory and warm trajectories.
+
 For load and first-call comparisons, alternate builds in fresh processes
 on one GPU with the same disk-cache state. Time model construction, first
 evaluation and steady state separately. For MD include the entire first

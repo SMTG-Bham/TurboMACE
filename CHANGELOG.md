@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Skip the committee import when a single TurboMACE model starts an MD run (#896).
+
+- Overlap B200 kernel loading with CUDA model file reads, defer JIT
+  source generation on graph-only calls until evaluation on SM100 and
+  improve locality in the CUDA hidden-basis fit (#896).
+
+- On B200, reduce single-system CUDA NVE startup by computing the mass
+  and kinetic sums directly with CUB and resetting step counters together
+  (#896).
+
+- Reduce the cost of the first spline table on B200. Eligible
+  ten-input and 64-input radial layers use dedicated double-precision
+  matrix products during CUDA setup (#896).
+
 - Reduce first-use costs on B200 for fixed-cell, single-system NVE.
   Compute velocity checks and basic observables on the GPU and distribute
   the integrator step across blocks for larger systems. Keep eligible
