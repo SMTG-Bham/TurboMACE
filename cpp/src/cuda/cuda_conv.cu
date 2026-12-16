@@ -2649,6 +2649,7 @@ struct CConv : COp {
     const bool packed64 = sm100 && ga && wa && !wm && !dv && kmode == 1 && host.C == 128 &&
                           std::is_same_v<fp, double> && NY == 16 && recv_stage(wm) == 128 && recv_rb(wm) == 8 &&
                           recv_threads(wm) == 128;
+    const bool grouped64 = packed64 && paired_planes() && host.ins.size() == 10;
     o << ") {\n";
     if (packed || packed64) o << "#if __CUDA_ARCH__ == 1000\n  C = 128;\n#endif\n";
     o << R"SRC(  extern __shared__ __align__(16) char smraw[];
@@ -2757,6 +2758,12 @@ struct CConv : COp {
   static_assert(sizeof(Record) == 96, "paired receiver record");
   Record* records = reinterpret_cast<Record*>(smraw);
 )SRC";
+      else if (grouped64)
+        o << R"SRC(  struct __align__(16) Edge { const fp* row; long long e; int sender; fp t, ih; int pad; };
+  struct Record { Edge edge; float4 y[8]; };
+  static_assert(sizeof(Record) == 176, "fp64 receiver record");
+  Record* records = reinterpret_cast<Record*>(smraw);
+)SRC";
       else
         o << R"SRC(  struct __align__(16) Edge { const fp* row; long long e; int sender; fp t, ih; int pad; };
   static_assert(sizeof(Edge) == (sizeof(fp) == 4 ? 32 : 48), "record alignment");
@@ -2785,19 +2792,19 @@ struct CConv : COp {
         t_ = v.x;
         ih_ = v.y;
       } else if (!sp.locate_q(species[s_], species_r[n], r[e], q, t_, ih_)) q = -1;
-      )SRC" << (paired ? "records[u].edge" : "edge[u]") << R"SRC( = {q < 0 ? nullptr : sp.table + q * 4 * sp.n_out, e, )SRC"
+      )SRC" << (paired || grouped64 ? "records[u].edge" : "edge[u]") << R"SRC( = {q < 0 ? nullptr : sp.table + q * 4 * sp.n_out, e, )SRC"
         << (paired ? "t_, ih_, s_" : "s_, t_, ih_") << R"SRC(, 0};
     }
     constexpr int V = NY * sizeof(fp) / 16;
     for (int k = u; k < nb * V; k += blockDim.x) {
       const int i = k / V;
       const long long e = eb + (long long)(i0 + i) * J;
-      )SRC" << (paired ? "records[i].y[k % V]" : "reinterpret_cast<float4*>(sy)[k]")
+      )SRC" << (paired || grouped64 ? "records[i].y[k % V]" : "reinterpret_cast<float4*>(sy)[k]")
         << R"SRC( = reinterpret_cast<const float4*>(Y)[e * V + k % V];
     }
     __syncthreads();
   for (int i = 0; i < nb; ++i) {
-    const Edge& entry = )SRC" << (paired ? "records[i].edge" : "edge[i]") << R"SRC(;
+    const Edge& entry = )SRC" << (paired || grouped64 ? "records[i].edge" : "edge[i]") << R"SRC(;
     const fp* row = entry.row;
     if (!row) continue;
     const long long e = entry.e;
@@ -2809,7 +2816,7 @@ struct CConv : COp {
     fp grp = 0;
     GZ_DECL
     if (u < UC) {
-      const fp* Ye = )SRC" << (paired ? "reinterpret_cast<const fp*>(records[i].y)" : "sy + i * NY") << R"SRC(;
+      const fp* Ye = )SRC" << (paired || grouped64 ? "reinterpret_cast<const fp*>(records[i].y)" : "sy + i * NY") << R"SRC(;
 )SRC";
     } else if (sb) {  // edge records of SB edges at a time in shared memory, read by every thread from there
       o << "#define SB " << sb << "\n";
@@ -2950,7 +2957,8 @@ struct CConv : COp {
       o << "      const fp* hb" << b << " = H + NH * " << B.off << "LL + s * " << d << "LL * C + uc;\n";
       for (int m = 0; m < d; ++m) o << "      const fp h" << b << "_" << m << " = hb" << b << "[" << m << "LL * C];\n";
     }
-    for (int ii : sel) {
+    for (size_t path = 0; path < sel.size(); ++path) {
+      const int ii = sel[path];
       const auto& I = host.ins[size_t(ii)];
       const int ib = I.in_block, ibase = int(host.ir_in.b[size_t(ib)].off / Cc);
       const auto pp = pairs_of(ii);
@@ -2960,8 +2968,25 @@ struct CConv : COp {
         m1s.insert(pp[i].m1);
         by_m2[pp[i].m2].push_back(i);
       }
-      o << "      {\n        const long long col = " << I.w_off << "LL + uc;\n";
-      if (wm)
+      // Keep three independent radial lookups in flight before contracting the
+      // paths. Preserve the order of the Horner steps and all accumulations.
+      if (grouped64 && path % 3 == 0) {
+        for (size_t k = path; k < std::min(path + 3, sel.size()); ++k) {
+          const auto& col = host.ins[size_t(sel[k])].w_off;
+          o << "      const long long col" << k << " = " << col << "LL + uc;\n"
+            << "      const double2 a" << k << " = reinterpret_cast<const double2*>(row)[col" << k << "];\n"
+            << "      const double2 c" << k << " = reinterpret_cast<const double2*>(row)[sp.n_out+col" << k << "];\n"
+            << "      const fp y_" << k << " = c" << k << ".x + t * c" << k << ".y;\n"
+            << "      const fp z_" << k << " = a" << k << ".y + t * y_" << k << ";\n"
+            << "      const fp w" << k << " = a" << k << ".x + t * z_" << k << ";\n"
+            << "      const fp dw" << k << " = z_" << k << " + t * (y_" << k << " + t * c" << k << ".y);\n";
+        }
+      }
+      o << "      {\n";
+      if (!grouped64) o << "        const long long col = " << I.w_off << "LL + uc;\n";
+      if (grouped64)
+        o << "        const fp w = w" << path << ", dw = dw" << path << ";\n";
+      else if (wm)
         o << "        const fp w = wm.Wm[e * wm.wstride + col], dw = wm.dWm ? wm.dWm[e * wm.wstride + col] : (fp)0;\n";
       else if (hm)
         o << "        const float2 ab_ = reinterpret_cast<const float2*>(row)[col];\n"
