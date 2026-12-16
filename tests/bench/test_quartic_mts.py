@@ -21,6 +21,19 @@ def test_opt_in_and_common_observations():
             mts.parse_args(options + suffix)
 
 
+def test_fast_modes_require_fine_controls():
+    base = ["--experimental", "--model", "test.tmace", "--seed", "5",
+            "--element", "C", "--sample-fs", "8"]
+    for flag in (["--outer-fs", "2", "--inner-fs", ".5"], ["--inner-fs", ".25"]):
+        with pytest.raises(SystemExit):
+            mts.parse_args(base + flag)
+        assert mts.parse_args(base + flag + ["--fine"]).fine
+    with pytest.raises(SystemExit):
+        mts.parse_args(base + ["--outer-fs", "2", "--inner-fs", "2", "--fine"])
+    args = mts.parse_args(base + ["--outer-fs", "2", "--inner-fs", ".25", "--fine"])
+    assert args.outer_fs / args.inner_fs == 8
+
+
 def test_fixed_topology_requires_all_atoms():
     x = np.zeros((4096, 3))
     y = x.copy()
@@ -121,21 +134,33 @@ def _verlet(x, v, spring, mass, stride, count):
     return x, v
 
 
-def test_harmonic_folding_matches_four_steps():
+def test_perturbed_reference_moves_two_atoms_without_changing_momentum():
+    x = np.ones((512, 3))
+    v = np.random.default_rng(78).random(x.shape)
+    q, w = mts.perturbed_state((x, v))
+    np.testing.assert_array_equal(x, np.ones_like(x))
+    np.testing.assert_array_equal(v, w)
+    np.testing.assert_array_equal(q.sum(axis=0), x.sum(axis=0))
+    assert np.count_nonzero(q - x) == 2
+    assert np.max(np.abs(q - x)) == pytest.approx(1.e-10, abs=1.e-15)
+
+
+@pytest.mark.parametrize("count, stride", [(4, 1.), (4, 2.), (8, 1.), (16, .25), (32, .25)])
+def test_harmonic_folding_matches_verlet(count, stride):
     rng = np.random.default_rng(20)
     x, v = rng.normal(size=(2, 8, 3))
     mass = np.ones((len(x), 1)) * 28.
     jac = (-3. * torch.eye(3, dtype=torch.complex128)).expand(2, 2, 2, 3, 3)
-    advance = mts.compose(np.zeros_like(x), mass, jac, torch.zeros_like(torch.as_tensor(x)), 4, 2)
-    y, w = advance(x, v - .5 * units.fs * 4 * 3 * x / mass)
-    w -= .5 * units.fs * 4 * 3 * y / mass
-    np.testing.assert_allclose((y, w), _verlet(x, v, 3., mass, 1, 4), rtol=0., atol=1.e-13)
+    advance = mts.compose(np.zeros_like(x), mass, jac, torch.zeros_like(torch.as_tensor(x)), count, 2, stride)
+    y, w = advance(x, v - .5 * units.fs * (stride * count) * 3 * x / mass)
+    w -= .5 * units.fs * (stride * count) * 3 * y / mass
+    np.testing.assert_allclose((y, w), _verlet(x, v, 3., mass, stride, count), rtol=0., atol=1.e-13)
 
 
 @pytest.mark.cuda
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA graph capture")
-@pytest.mark.parametrize("count", [1, 2, 4])
-@pytest.mark.parametrize("stride", [.5, 1, 2])
+@pytest.mark.parametrize("count", [1, 2, 4, 8, 16, 32])
+@pytest.mark.parametrize("stride", [.25, .5, 1, 2])
 def test_captured_interval_matches_verlet_and_reverses(count, stride):
     x, v = np.random.default_rng(91).normal(size=(2, 64, 3))
     mass = np.full((len(x), 1), 28.)

@@ -2,7 +2,7 @@
 
 Use python -m bench.quartic_mts --experimental --model PATH --seed INTEGER.
 A conservative fit supplies the inner force in a reversible split integrator.
-Full model corrections act every 4 or 8 fs. This study supports only the
+Full model corrections act every 2, 4 or 8 fs. This study supports only the
 specified periodic crystals of carbon, silicon and germanium. A passing run establishes limited NVE diagnostics for one trajectory.
 """
 
@@ -274,7 +274,7 @@ def correction(tetra, radial, params):
     return fn
 
 
-def compose(reference, mass, jac, f0, m, repeat):
+def compose(reference, mass, jac, f0, m, repeat, stride=1.):
     """Combine m harmonic Verlet steps and two subtractions of the harmonic kick.
 
     Add a full-force half kick before and after this map. In each Fourier mode
@@ -287,7 +287,7 @@ def compose(reference, mass, jac, f0, m, repeat):
     d = jac.shape[-1]
     dims = (0, 1, 2)
     shape = (repeat,) * 3
-    h = units.fs
+    h = units.fs * stride
     identity = torch.eye(2 * d + 1, dtype=jac.dtype, device=jac.device)
     kick = torch.zeros((*jac.shape[:3], 2 * d + 1, 2 * d + 1), dtype=jac.dtype, device=jac.device)
     kick[..., d:2*d, :d] = jac
@@ -430,6 +430,15 @@ def check_fit(add, state, x):
     return error
 
 
+def perturbed_state(state):
+    """Sensitivity control with the same centre of mass, velocities and total momentum."""
+    x, v = state
+    displaced = x.copy()
+    displaced[0, 0] += 1.e-10
+    displaced[1, 0] -= 1.e-10
+    return displaced, v
+
+
 def compare(model, args):
     unit = lattice(args)
     atoms = unit * args.repeat
@@ -456,6 +465,17 @@ def compare(model, args):
     names = ["reference", "verlet", "harmonic", "quartic"]
     intervals = dict(reference=.25 if args.fine else 1, verlet=.5 if args.fine else 2,
                      harmonic=4, quartic=args.outer_fs)
+    harmonic_steps = {"harmonic": 1.}
+    if args.controls:
+        # Keep the original gates and reference. These extra arms measure
+        # sampling sensitivity and whether the quartic fit earns its cost.
+        names.extend(["harmonic_matched", "reference_perturbed"])
+        intervals.update(harmonic_matched=args.outer_fs, reference_perturbed=intervals["reference"])
+        harmonic_steps["harmonic_matched"] = args.inner_fs
+        if args.inner_fs != intervals["reference"]:
+            names.append("harmonic_fine")
+            intervals["harmonic_fine"] = args.outer_fs
+            harmonic_steps["harmonic_fine"] = intervals["reference"]
     for name in (names if args.seed % 2 else names[::-1]):
         m = intervals[name]
         setup = graph
@@ -464,8 +484,9 @@ def compare(model, args):
             advance = capture_interval(lambda u: hp(u) + add(u), int(m / args.inner_fs),
                                        x, mass, args.inner_fs)
             setup += harmonic_s + fit_s
-        elif name == "harmonic":
-            advance = compose(x, mass, hp.matrix, hp.zero, m, args.repeat)
+        elif name in harmonic_steps:
+            stride = harmonic_steps[name]
+            advance = compose(x, mass, hp.matrix, hp.zero, int(m / stride), args.repeat, stride)
             setup += harmonic_s
         else:
             def advance(q, v, dt=units.fs * m):
@@ -473,11 +494,14 @@ def compare(model, args):
         advance(*state)
         setup += perf_counter() - start
         try:
-            row, _, spectra[name] = trial(state, atoms, full, advance, m, duration, args.sample_fs)
+            initial = perturbed_state(state) if name == "reference_perturbed" else state
+            row, _, spectra[name] = trial(initial, atoms, full, advance, m, duration, args.sample_fs)
         except ValueError as exc:
             raise ValueError(f"{name} trajectory failed ({exc})") from exc
         row.update(name=name, outer_fs=m, setup_s=setup, total_s=row["wall"] + setup,
                    atom_fs_per_s=duration * len(atoms) / (row["wall"] + setup))
+        if name in harmonic_steps:
+            row["inner_fs"] = harmonic_steps[name]
         rows[name] = row
     for name, row in rows.items():
         diagnostics(row, rows["reference"], spectra[name], spectra["reference"])
@@ -560,6 +584,59 @@ def residual_screen(model, args):
                 model_sha256=hashlib.sha256(args.model.read_bytes()).hexdigest())
 
 
+def cost_screen(model, args):
+    """Time inner forces and the host boundary separately from the long production runs."""
+    unit = lattice(args)
+    atoms = unit * args.repeat
+    full = force_evaluator(model, atoms)
+    x, v = equilibrate(atoms, full, args.seed, args.temperature)
+    hp = harmonic(atoms.positions, full, args.repeat)
+    params = fit_correction(model, unit)
+    add = correction(Tetrahedra(model, atoms), Radial(model, atoms), params)
+    mass = atoms.get_masses()[:, None]
+    count = int(args.outer_fs / args.inner_fs)
+    u = tensor(x - atoms.positions)
+    stream = torch.cuda.Stream()
+
+    def inner(d):
+        return hp(d) + add(d)
+
+    advance = capture_interval(inner, count, atoms.positions, mass, args.inner_fs)
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        for _ in range(5):
+            inner(u)
+    torch.cuda.current_stream().wait_stream(stream)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        force = inner(u)
+    graph.replay()
+    torch.testing.assert_close(force, inner(u), atol=1.e-10, rtol=1.e-10)
+
+    calls = dict(outer=lambda: full(x), interval=lambda: advance(x, v), inner=graph.replay)
+    samples = {name: [] for name in calls}
+    for call in calls.values():
+        for _ in range(8):
+            call()
+    for i in range(6):
+        for name in (list(calls) if i % 2 else list(calls)[::-1]):
+            begin, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
+            torch.cuda.synchronize()
+            begin.record()
+            t0 = perf_counter()
+            for _ in range(64):
+                calls[name]()
+            end.record()
+            end.synchronize()
+            elapsed = perf_counter() - t0
+            samples[name].append(begin.elapsed_time(end) * 1000 / 64 if name == "inner"
+                                 else elapsed * 1.e6 / 64)
+    times = {name: float(np.median(values)) for name, values in samples.items()}
+    return dict(seed=args.seed, temperature=args.temperature, inner_steps=count,
+                median_us=times, blocks_us=samples, job=os.getenv("SLURM_JOB_ID"),
+                model_sha256=hashlib.sha256(args.model.read_bytes()).hexdigest())
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--experimental", action="store_true", required=True,
@@ -567,8 +644,10 @@ def parse_args(argv=None):
     parser.add_argument("--element", choices=tuple(LATTICES), default="Si")
     parser.add_argument("--repeat", type=int, choices=(4, 8), default=8,
                         help="cubic conventional cells along each axis")
-    parser.add_argument("--outer-fs", type=int, choices=(4, 8), default=8)
-    parser.add_argument("--inner-fs", type=float, choices=(.5, 1., 2.), default=2.)
+    parser.add_argument("--outer-fs", type=int, choices=(2, 4, 8), default=8)
+    parser.add_argument("--inner-fs", type=float, choices=(.25, .5, 1., 2.), default=2.)
+    parser.add_argument("--controls", action="store_true",
+                        help="in compare mode add harmonic controls at the same outer step and a perturbed reference")
     parser.add_argument("--fine", action="store_true",
                         help="use a 0.25 fs reference and 0.5 fs Verlet and standard MD controls")
     parser.add_argument("--sample-fs", type=int, choices=(8, 24), default=24,
@@ -577,11 +656,15 @@ def parse_args(argv=None):
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--temperature", type=int, choices=(300, 450, 600, 750, 900), default=600)
     parser.add_argument("--ps", type=int, default=24, help="production duration, a multiple of 3 ps")
-    parser.add_argument("--mode", choices=("compare", "screen", "driver"), default="compare",
-                        help="split NVE comparison, fixed 1024 fs force screen or standard MD timing")
+    parser.add_argument("--mode", choices=("compare", "screen", "driver", "cost"), default="compare",
+                        help="split NVE comparison, force screen, standard MD timing or inner cost screen")
     args = parser.parse_args(argv)
     if args.ps < 3 or args.ps % 3 or args.seed < 0:
         parser.error("choose a positive multiple of 3 ps and a non-negative seed")
+    if args.outer_fs <= args.inner_fs:
+        parser.error("choose an inner step shorter than the correction interval")
+    if (args.outer_fs == 2 or args.inner_fs == .25) and not args.fine:
+        parser.error("use --fine for 2 fs corrections or 0.25 fs inner steps")
     if args.element == "C" and args.sample_fs != 8:
         parser.error("carbon requires --sample-fs 8 to resolve high-frequency modes")
     return args
@@ -595,7 +678,7 @@ def main():
     metadata = dict(element=args.element, lattice_A=LATTICES[args.element], atoms=8 * args.repeat ** 3,
                     sample_fs=args.sample_fs, outer_fs=args.outer_fs, inner_fs=args.inner_fs,
                     mode=args.mode, checkpoint=args.model.name, fine=args.fine)
-    fn = dict(compare=compare, driver=driver_control, screen=residual_screen)[args.mode]
+    fn = dict(compare=compare, driver=driver_control, screen=residual_screen, cost=cost_screen)[args.mode]
     try:
         report = fn(model, args)
     except ValueError as exc:
