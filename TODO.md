@@ -1,16 +1,11 @@
 ## Single-system NVE on B200
 
-- Check module loading for the node kernels and the relative size of
-  different CUDA fat binaries. The remaining target is 50 ms of extra
-  time on the first trajectory of an independent process (#896).
-
-- Measure the remaining CUDA module loads and first PyTorch reductions
-  in independent processes. Recheck the scalar projection on new CUDA
-  releases before extending the table kernels beyond SM100 (#896).
-
-- Isolate remaining CUDA runtime costs for the first trajectory in a
-  fresh process. Check other architectures before extending single-system
-  dispatch beyond SM100 (#896).
+- Measure the remaining MPA-0 first-trajectory costs in fp32 and
+  mixed on B200 and check cold compilation separately. The 500-step
+  [fresh-process study](bench/baselines/b200-overlap-896.md) reached
+  a 48.71 ms median across MP-0 and MPA-0. MPA-0 fp32 and mixed still
+  exceeded 50 ms. Recheck peak host memory and loading time on other
+  architectures before expanding module preloading (#896).
 
 ## CUDA startup
 

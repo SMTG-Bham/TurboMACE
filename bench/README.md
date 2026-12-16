@@ -56,6 +56,12 @@ benchmark-plan results.
 
 ## CUDA startup
 
+For [overlapped CUDA startup](baselines/b200-overlap-896.md), use
+independent processes with one model each. Report the first integration
+minus the median warm time, the time to load and integrate, and the
+state of the disk kernel cache. Disable only the background query with
+`TM_CUDA_PRELOAD=0`.
+
 For [native NVE reductions](baselines/b200-reduce-896.md) compare
 the current and prior binary with the same spline settings. Setting
 `TM_MD_FUSED=0` also disables other fused operations.

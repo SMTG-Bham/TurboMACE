@@ -9,6 +9,7 @@
 #include "turbomace/neighbors.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
+#include "turbomace/cuda_preload.hpp"
 #include "turbomace/cuda_md.hpp"
 #include "turbomace/cuda_neighbors.hpp"
 #include "turbomace/cuda_repeated.hpp"
@@ -690,6 +691,10 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("md_post", [](int64_t n, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass, uintptr_t nstep,
                       uintptr_t stream) { cuda_md_post(n, half, vel, forces, inv_mass, nstep, stream); });
 
+  m.def("_cuda_preload", [](int device, bool single) {
+    if (single) f32::preload_modules(device);
+    else d64::preload_modules(device);
+  }, nb::call_guard<nb::gil_scoped_release>());
   bind_cuda_engine<CudaEngine>(m, "CudaEngine");
   bind_cuda_engine<CudaEngineF32>(m, "CudaEngineF32");
   // NVRTC cubin cache (TM_KERNEL_CACHE), for tests

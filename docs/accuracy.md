@@ -5,6 +5,11 @@ your own structures, see [Export a model](guide/export.md).
 
 ## CUDA startup checks
 
+The CUDA preload worker queries compiled code without launching
+kernels or touching model weights. The CUDA hidden-basis inverse now
+accumulates a contiguous row before transposing it. The product order
+for each coefficient and the held-out acceptance checks are unchanged.
+
 The SM100 spline builder accumulates its specialised matrix products in
 double precision. The ten-input scalar density projection uses three
 partial sums. The usual spline tolerance and error checks apply. A

@@ -15,6 +15,7 @@ import re
 import sys
 import warnings
 import weakref
+from contextlib import contextmanager as _contextmanager
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence
 
@@ -2969,6 +2970,41 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
                 polar_open_cell=polar_open_cell, head=head)
 
 
+_cuda_prefetched = set()
+
+
+@_contextmanager
+def _preload_cuda(path_or_program, device, precision):
+    """Overlap first-use SM100 code loading with a file read and lowering."""
+    # Only an explicit CUDA request can initialise a device here. A failed
+    # hint leaves normal load and launch error handling in charge.
+    if (isinstance(path_or_program, Program) or not hasattr(_core, "_cuda_preload") or
+            not isinstance(device, str) or not re.fullmatch(r"cuda(?::[0-9]+)?", device) or
+            precision not in ("fp32", "mixed", "fp64") or env_is("TM_CUDA_PRELOAD", "0")):
+        yield
+        return
+    key = (int(device.partition(":")[2] or 0), precision != "fp64")
+    if key[0] > 2**31 - 1 or key in _cuda_prefetched:
+        yield
+        return
+    import threading
+
+    # A concurrent load may query the same code twice. Nothing shares a
+    # model, stream or tensor, and each load joins its own worker even if
+    # the file read fails. CUDA tracks the loaded modules per context.
+    thread = threading.Thread(target=_core._cuda_preload, args=key)
+    try:
+        thread.start()
+    except RuntimeError:
+        yield
+        return
+    try:
+        yield
+    finally:
+        thread.join()
+    _cuda_prefetched.add(key)
+
+
 def load(path_or_program, device: str = "cpu", radial: str = "spline",
          spline_tol: float = 1e-7, elements=None, precision: str = "fp64", dispersion=None,
          spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None,
@@ -3032,12 +3068,13 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     NotImplementedError
         If HIP is requested with an older development-only extension without inference support.
     """
-    prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
-        str(path_or_program))
-    if head is not None:
-        from .embedding import select_head
+    with _preload_cuda(path_or_program, device, precision):
+        prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
+            str(path_or_program))
+        if head is not None:
+            from .embedding import select_head
 
-        prog = select_head(prog, head)
-    return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
-                     elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget,
-                     num_threads=num_threads, polar_open_cell=polar_open_cell)
+            prog = select_head(prog, head)
+        return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
+                         elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget,
+                         num_threads=num_threads, polar_open_cell=polar_open_cell)

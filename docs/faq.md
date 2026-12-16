@@ -6,6 +6,10 @@ A first evaluation at a new size can include allocation and kernel setup
 even when the model is loaded. Time imports, loading, a first call at
 the target size and repeated evaluations separately.
 
+On B200 the Python file loader can use a background thread to load
+kernel code during host work. `TM_CUDA_PRELOAD=0` leaves this to the
+first use. Neither setting evaluates the model in the background.
+
 On B200 a process can pay one-time costs for CUDA module loading and
 library initialisation. Use separate processes when comparing the
 default spline builder with `TM_TABLE_FIXED=0`.

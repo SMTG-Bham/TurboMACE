@@ -162,6 +162,9 @@ paths also work on distorted crystals with no repeated motif.
 On B200, repeated `model.compute(atoms)` force calls on a single moving
 MP-0 or MPA-0 structure can reuse a checked neighbour list automatically.
 On small fixed periodic cells the GPU can also retain search metadata across rebuilds.
+For CUDA file loads on B200 the first model can load kernel code while
+the host reads and prepares model weights. Set `TM_CUDA_PRELOAD=0`
+before loading to disable the background query.
 On B200, CUDA prepares eligible linear layers and checks the first
 convolution's hidden basis on the GPU. Repeated model loads can reuse
 validated spline grid sizes for large sets of element pairs.

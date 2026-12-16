@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Overlap B200 kernel loading with CUDA model file reads, defer JIT
+  source generation on graph-only calls until evaluation on SM100 and
+  improve locality in the CUDA hidden-basis fit (#896).
+
 - On B200, reduce single-system CUDA NVE startup by computing the mass
   and kinetic sums directly with CUB and resetting step counters together
   (#896).
