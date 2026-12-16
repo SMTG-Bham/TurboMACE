@@ -40,3 +40,27 @@ Raw rows: [`training-conv-2026-12-16.json`](training-conv-2026-12-16.json).
 - **Same function.** Forces agree with the reference to 1e-14 eV/Å in fp64 and to fp32 rounding. The tests check
   energies, forces and every weight gradient on 14 architectures, and the op against the reference with duplicate
   couplings, zero features and no edges.
+
+## Largest training step that fits
+
+`python -m bench.training_capacity ~/models/omat-0-medium.tmace` on the same B200 (178 GiB), on the
+branch with both projections. It runs one fp32 force-training step (energies, forces with `create_graph=True`, and
+the backward pass of energy plus force MSE) on cubic SrTiO₃ n×n×n, rattled. Each contraction runs until a size
+fails. Raw rows: [`training-capacity-2026-12-16.json`](training-capacity-2026-12-16.json).
+
+| SrTiO₃ n³ | atoms | edges | reference peak GiB | projected peak GiB |
+|---:|---:|---:|---:|---:|
+| 6 | 1080 | 79920 | 34.8 | 15.0 |
+| 8 | 2560 | 189440 | 82.1 | 35.2 |
+| 9 | 3645 | 269730 | 116.9 | 50.2 |
+| 10 | 5000 | 370000 | 160.4 | 68.8 |
+| 11 | 6655 | 492470 | out of memory | 91.5 |
+| 12 | 8640 | 639360 | — | 118.8 |
+| 13 | 10985 | 812890 | — | 151.1 |
+| 14 | 13720 | 1015280 | — | out of memory |
+
+- **Capacity.** The largest step that fits grows from 5,000 atoms with the reference contraction to 10,985 projected,
+  2.2× more.
+- **Plan size.** The projected plans take 319 KiB (symmetric contraction)
+  and 1.9 KiB (convolution) in fp32 for MACE-OMAT-0 medium.
+

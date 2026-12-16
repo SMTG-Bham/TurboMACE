@@ -1,0 +1,113 @@
+{
+ "plan_bytes_fp32": {
+  "symcon": 326496,
+  "conv": 1944
+ },
+ "total_gib": 178.3394775390625,
+ "rows": [
+  {
+   "way": "reference",
+   "n": 6,
+   "atoms": 1080,
+   "edges": 79920,
+   "ok": true,
+   "peak_gib": 34.8115553855896
+  },
+  {
+   "way": "reference",
+   "n": 8,
+   "atoms": 2560,
+   "edges": 189440,
+   "ok": true,
+   "peak_gib": 82.1212100982666
+  },
+  {
+   "way": "reference",
+   "n": 9,
+   "atoms": 3645,
+   "edges": 269730,
+   "ok": true,
+   "peak_gib": 116.92291927337646
+  },
+  {
+   "way": "reference",
+   "n": 10,
+   "atoms": 5000,
+   "edges": 370000,
+   "ok": true,
+   "peak_gib": 160.37313604354858
+  },
+  {
+   "way": "reference",
+   "n": 11,
+   "atoms": 6655,
+   "edges": 492470,
+   "ok": false,
+   "peak_gib": null
+  },
+  {
+   "way": "projected",
+   "n": 6,
+   "atoms": 1080,
+   "edges": 79920,
+   "ok": true,
+   "peak_gib": 15.001241683959961
+  },
+  {
+   "way": "projected",
+   "n": 8,
+   "atoms": 2560,
+   "edges": 189440,
+   "ok": true,
+   "peak_gib": 35.2220892906189
+  },
+  {
+   "way": "projected",
+   "n": 9,
+   "atoms": 3645,
+   "edges": 269730,
+   "ok": true,
+   "peak_gib": 50.15295171737671
+  },
+  {
+   "way": "projected",
+   "n": 10,
+   "atoms": 5000,
+   "edges": 370000,
+   "ok": true,
+   "peak_gib": 68.77771520614624
+  },
+  {
+   "way": "projected",
+   "n": 11,
+   "atoms": 6655,
+   "edges": 492470,
+   "ok": true,
+   "peak_gib": 91.53944826126099
+  },
+  {
+   "way": "projected",
+   "n": 12,
+   "atoms": 8640,
+   "edges": 639360,
+   "ok": true,
+   "peak_gib": 118.8374719619751
+  },
+  {
+   "way": "projected",
+   "n": 13,
+   "atoms": 10985,
+   "edges": 812890,
+   "ok": true,
+   "peak_gib": 151.0950493812561
+  },
+  {
+   "way": "projected",
+   "n": 14,
+   "atoms": 13720,
+   "edges": 1015280,
+   "ok": false,
+   "peak_gib": null
+  }
+ ]
+}
