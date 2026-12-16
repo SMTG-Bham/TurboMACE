@@ -45,7 +45,7 @@ np.savez(sys.argv[1], **out)
 """
 
 
-@pytest.mark.parametrize("precision", ["fp32", "mixed"])
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
 @pytest.mark.parametrize("size", ["small", "large"])
 def test_paired_receiver_replay(tmp_path, precision, size):
     """Check the paired and ordinary warp-atomic kernels on the same changing graph."""
@@ -64,6 +64,11 @@ def test_paired_receiver_replay(tmp_path, precision, size):
         child = run_python(_CHILD, tmp_path / f"{tag}.npz", precision, size, cwd=ROOT, env=env,
                            options=("-S",) if sys.flags.no_site else ())
         assert "using the generic CUDA kernels" not in child.stderr, child.stderr[-2000:]
+        if precision == "fp64":
+            # The grouped fp64 path has no paired fp32 marker.
+            if tag == "auto":
+                assert "recv_ga_jit" in child.stderr, child.stderr[-2000:]
+            continue
         paired = "generating paired fp32 receiver FMAs" in child.stderr
         if tag == "auto" and not paired:
             pytest.skip("requires a CUDA 13 build with the paired receiver available")
@@ -76,4 +81,5 @@ def test_paired_receiver_replay(tmp_path, precision, size):
                 np.testing.assert_array_equal(auto[key], scalar[key], err_msg=key)
             else:
                 scale = max(1., np.abs(scalar[key]).max())
-                assert np.abs(auto[key] - scalar[key]).max() <= 2e-5 * scale, key
+                tol = 1e-10 if precision == "fp64" else 2e-5
+                assert np.abs(auto[key] - scalar[key]).max() <= tol * scale, key

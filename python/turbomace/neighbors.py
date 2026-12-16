@@ -1561,7 +1561,7 @@ class SkinGraphBuilder:
             radius = self.cutoff + self.skin
             if same_cell:
                 reference_pos = ref["pos"]
-                if (len(pos) >= 512 and pos.flags.c_contiguous and reference_pos.flags.c_contiguous
+                if ((self._cuda or len(pos) >= 512) and pos.flags.c_contiguous and reference_pos.flags.c_contiguous
                         and np.isfinite(radius)):
                     from . import _core
 
@@ -1661,7 +1661,7 @@ class SkinGraphBuilder:
         """An optional shorter CUDA list for dense, nearly stationary ASE workloads.
 
         Keep the original list as fallback. Try once on call 16 of a large outer
-        list or call 256 of a medium one on SM100. A failed attempt or a move
+        list or call 256 of a smaller one on SM100. A failed attempt or a move
         beyond the inner skin ends the trial until the outer list is rebuilt.
         Each graph has a distinct engine version.
         """

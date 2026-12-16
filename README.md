@@ -203,7 +203,7 @@ the energy, forces and strain derivative of the deformed structure.
 
 For dense, nearly stationary structures, the CUDA ASE calculator can use a
 [shorter neighbour list](docs/guide/compute.md#ase-calculator-lists) while retaining its outer list as a fallback.
-On B200 this includes 512 to 1,023 atoms after 256 eligible calls.
+On B200 this includes 64 to 1,023 atoms after 256 eligible calls.
 
 For short CPU fp64 runs on multi-element systems, set `TM_TABLE_REACH=1` before
 loading a model to build spline segments on demand. See the

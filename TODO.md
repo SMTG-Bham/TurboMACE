@@ -74,7 +74,7 @@
   considering an automatic split of the standard MPA-0 export (#807).
 
 - Check how long the shorter [B200 calculator list](bench/baselines/b200-ase-medium-2026-12-15.md)
-  pays off on SM80 before extending the 512 to 1,023 atom trial (#807).
+  pays off on SM80 before extending the 64 to 1,023 atom trial (#807).
 
 - Separate spline and density costs in future A100 profiles. The [fp64 density
   results](bench/baselines/b200-density-fp64-2026-12-15.md) cover B200 only.

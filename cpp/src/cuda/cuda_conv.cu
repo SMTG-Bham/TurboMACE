@@ -840,7 +840,7 @@ struct BasisReduce<0, OFF> {
 // On small graphs J warps share a (receiver, species), warp jj taking the runs of 32 / J edges jj, jj + J, ... (#767)
 // DV (TM_CONV_BWD_FUSE, #746): an edge's sums go to its staged harmonics row instead (dE/dr in slot 0: Y_00 is
 // constant), and at the end of each run lane i adds edge i's dE/dvec to gvec (sph_dvec_g): no dE/dY, dE/dr rows
-template <int nY, int KPL, bool SEG, bool DV = false, class R = double, bool Stripe = false, int Split = 0>
+template <int nY, int KPL, bool SEG, bool DV = false, class R = double, bool Stripe = false, int Split = 0, bool Single = false>
 __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row_ptr,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
@@ -855,6 +855,7 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
   // Neighbouring receivers then have similar edge counts even for unequal stoichiometries.
   static_assert(!Stripe || (SEG && DV && nY == 16 && KPL == 2));
   static_assert(!Split || (!SEG && DV && nY == 16 && KPL == 2));
+  static_assert(!Single || Split == 1);
   constexpr bool packed = Stripe || Split != 0;
   if constexpr (Split) J = Split;
   __shared__ __align__(16) BasisStage<nY, packed> stage[4];
@@ -863,8 +864,8 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
   if (w >= (Stripe ? N : N * Z * J)) return;  // (whole warps)
   auto& S = stage[threadIdx.x >> 5];
   const int jj = Stripe ? 0 : int(w % J);
-  const int64_t n = Stripe ? w : w / J / Z;
-  const int z = Stripe ? int(blockIdx.y) : int(w / J - n * Z);
+  const int64_t n = (Single || Stripe) ? w : w / J / Z;
+  const int z = Single ? 0 : (Stripe ? int(blockIdx.y) : int(w / J - n * Z));
   const int run = Stripe ? 32 : 32 / J;
   const int64_t ZK = int64_t(Z) * Kp;
   fp dk[KPL][nY];
@@ -881,7 +882,7 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
     const int64_t c1 = e0 + run < e1 ? e0 + run : e1;
     int cnt;
     if constexpr (SEG) cnt = basis_stage_seg<nY>(S, lane, e0, c1, zs, zr, Kp, sp, perm, r, Y);
-    else cnt = basis_stage<nY>(S, lane, e0, c1, z, zr, Kp, sp, snd, species, r, Y, zmap);
+    else cnt = basis_stage<nY, packed, Single>(S, lane, e0, c1, z, zr, Kp, sp, snd, species, r, Y, zmap);
     for (int i = 0; i < cnt; ++i) {
       const fp* row = bt + S.q[i];
       const fp t = S.t[i];
@@ -899,7 +900,7 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
 #pragma unroll
         for (int l = 0; l < nY; ++l) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
-          if constexpr (Stripe && sizeof(fp) == 4) {
+          if constexpr ((Stripe || Single) && sizeof(fp) == 4) {
             if (l % 2 == 0) basis_fma_pair(g[l], g[l + 1], v, dk[j][l], dk[j][l + 1]);
           } else
 #endif
@@ -1913,13 +1914,15 @@ struct CConv : COp {
     }
     if constexpr (NYT == 16 && KPL == 2) {
       // A complete one-element view needs no per-edge sender lookup. With one
-      // warp per receiver the fp64 reverse can reuse Y00 for the radial sum,
+      // warp per receiver the reverse pass can reuse Y00 for the radial sum,
       // keeping the butterfly order of the separate derivative reduction.
       if (E.sm100 && bs.Z == 1 && E.present.size() == 1 && !perm && E.gv.N >= 4096 &&
           E.gv.N == E.g.N && !E.halo.on && !E.geo_tiled && !E.repeated_weights && !E.alch) {
         if (!grad) fwd = k_basis_fwd<NYT, KPL, false, false, true>;
         if constexpr (sizeof(fp) == 8) {
-          if (dv && J == 1) bwd = k_basis_bwd<NYT, KPL, false, true, double, false, 1>;
+          if (dv && J == 1) bwd = k_basis_bwd<NYT, KPL, false, true, double, false, 1, true>;
+        } else if (dv && J == 1 && !dv_f64()) {
+          bwd = k_basis_bwd<NYT, KPL, false, true, float, false, 1, true>;
         }
         if (env_flag("TM_DEBUG") && !grad) fprintf(stderr, "conv basis: SM100 single element\n");
       }
@@ -2646,6 +2649,7 @@ struct CConv : COp {
     const bool packed64 = sm100 && ga && wa && !wm && !dv && kmode == 1 && host.C == 128 &&
                           std::is_same_v<fp, double> && NY == 16 && recv_stage(wm) == 128 && recv_rb(wm) == 8 &&
                           recv_threads(wm) == 128;
+    const bool grouped64 = packed64 && paired_planes() && host.ins.size() == 10;
     o << ") {\n";
     if (packed || packed64) o << "#if __CUDA_ARCH__ == 1000\n  C = 128;\n#endif\n";
     o << R"SRC(  extern __shared__ __align__(16) char smraw[];
@@ -2754,6 +2758,12 @@ struct CConv : COp {
   static_assert(sizeof(Record) == 96, "paired receiver record");
   Record* records = reinterpret_cast<Record*>(smraw);
 )SRC";
+      else if (grouped64)
+        o << R"SRC(  struct __align__(16) Edge { const fp* row; long long e; int sender; fp t, ih; int pad; };
+  struct Record { Edge edge; float4 y[8]; };
+  static_assert(sizeof(Record) == 176, "fp64 receiver record");
+  Record* records = reinterpret_cast<Record*>(smraw);
+)SRC";
       else
         o << R"SRC(  struct __align__(16) Edge { const fp* row; long long e; int sender; fp t, ih; int pad; };
   static_assert(sizeof(Edge) == (sizeof(fp) == 4 ? 32 : 48), "record alignment");
@@ -2782,19 +2792,19 @@ struct CConv : COp {
         t_ = v.x;
         ih_ = v.y;
       } else if (!sp.locate_q(species[s_], species_r[n], r[e], q, t_, ih_)) q = -1;
-      )SRC" << (paired ? "records[u].edge" : "edge[u]") << R"SRC( = {q < 0 ? nullptr : sp.table + q * 4 * sp.n_out, e, )SRC"
+      )SRC" << (paired || grouped64 ? "records[u].edge" : "edge[u]") << R"SRC( = {q < 0 ? nullptr : sp.table + q * 4 * sp.n_out, e, )SRC"
         << (paired ? "t_, ih_, s_" : "s_, t_, ih_") << R"SRC(, 0};
     }
     constexpr int V = NY * sizeof(fp) / 16;
     for (int k = u; k < nb * V; k += blockDim.x) {
       const int i = k / V;
       const long long e = eb + (long long)(i0 + i) * J;
-      )SRC" << (paired ? "records[i].y[k % V]" : "reinterpret_cast<float4*>(sy)[k]")
+      )SRC" << (paired || grouped64 ? "records[i].y[k % V]" : "reinterpret_cast<float4*>(sy)[k]")
         << R"SRC( = reinterpret_cast<const float4*>(Y)[e * V + k % V];
     }
     __syncthreads();
   for (int i = 0; i < nb; ++i) {
-    const Edge& entry = )SRC" << (paired ? "records[i].edge" : "edge[i]") << R"SRC(;
+    const Edge& entry = )SRC" << (paired || grouped64 ? "records[i].edge" : "edge[i]") << R"SRC(;
     const fp* row = entry.row;
     if (!row) continue;
     const long long e = entry.e;
@@ -2806,7 +2816,7 @@ struct CConv : COp {
     fp grp = 0;
     GZ_DECL
     if (u < UC) {
-      const fp* Ye = )SRC" << (paired ? "reinterpret_cast<const fp*>(records[i].y)" : "sy + i * NY") << R"SRC(;
+      const fp* Ye = )SRC" << (paired || grouped64 ? "reinterpret_cast<const fp*>(records[i].y)" : "sy + i * NY") << R"SRC(;
 )SRC";
     } else if (sb) {  // edge records of SB edges at a time in shared memory, read by every thread from there
       o << "#define SB " << sb << "\n";
@@ -2947,7 +2957,8 @@ struct CConv : COp {
       o << "      const fp* hb" << b << " = H + NH * " << B.off << "LL + s * " << d << "LL * C + uc;\n";
       for (int m = 0; m < d; ++m) o << "      const fp h" << b << "_" << m << " = hb" << b << "[" << m << "LL * C];\n";
     }
-    for (int ii : sel) {
+    for (size_t path = 0; path < sel.size(); ++path) {
+      const int ii = sel[path];
       const auto& I = host.ins[size_t(ii)];
       const int ib = I.in_block, ibase = int(host.ir_in.b[size_t(ib)].off / Cc);
       const auto pp = pairs_of(ii);
@@ -2957,8 +2968,25 @@ struct CConv : COp {
         m1s.insert(pp[i].m1);
         by_m2[pp[i].m2].push_back(i);
       }
-      o << "      {\n        const long long col = " << I.w_off << "LL + uc;\n";
-      if (wm)
+      // Keep three independent radial lookups in flight before contracting the
+      // paths. Preserve the order of the Horner steps and all accumulations.
+      if (grouped64 && path % 3 == 0) {
+        for (size_t k = path; k < std::min(path + 3, sel.size()); ++k) {
+          const auto& col = host.ins[size_t(sel[k])].w_off;
+          o << "      const long long col" << k << " = " << col << "LL + uc;\n"
+            << "      const double2 a" << k << " = reinterpret_cast<const double2*>(row)[col" << k << "];\n"
+            << "      const double2 c" << k << " = reinterpret_cast<const double2*>(row)[sp.n_out+col" << k << "];\n"
+            << "      const fp y_" << k << " = c" << k << ".x + t * c" << k << ".y;\n"
+            << "      const fp z_" << k << " = a" << k << ".y + t * y_" << k << ";\n"
+            << "      const fp w" << k << " = a" << k << ".x + t * z_" << k << ";\n"
+            << "      const fp dw" << k << " = z_" << k << " + t * (y_" << k << " + t * c" << k << ".y);\n";
+        }
+      }
+      o << "      {\n";
+      if (!grouped64) o << "        const long long col = " << I.w_off << "LL + uc;\n";
+      if (grouped64)
+        o << "        const fp w = w" << path << ", dw = dw" << path << ";\n";
+      else if (wm)
         o << "        const fp w = wm.Wm[e * wm.wstride + col], dw = wm.dWm ? wm.dWm[e * wm.wstride + col] : (fp)0;\n";
       else if (hm)
         o << "        const float2 ab_ = reinterpret_cast<const float2*>(row)[col];\n"
@@ -3440,7 +3468,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   // then one per (m1, M) pair. Forward: x = h (in m1), out M. Sender pass (send): x = g (in M), out m1.
   template <class Ins>
   static void gen_contract(std::ostringstream& o, const Ins& I, bool send, int base, int cpt = 0, bool pair_fma = false,
-                           bool pair_inner = false) {
+                           bool pair_inner = false, bool scale_input = false) {
     std::map<std::pair<int, int>, std::vector<size_t>> by_pair;
     for (size_t q = 0; q < I.cg.size(); ++q) by_pair[{I.m1[q], I.M[q]}].push_back(q);
     std::map<int, std::vector<std::pair<int, int>>> by_out;
@@ -3450,16 +3478,24 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     auto sfx = [&](int cc) { return cpt ? "_" + std::to_string(cc) : std::string(); };
     for (const auto& [out, prs] : by_out) {
       o << "      {\n";
-      for (int cc = 0; cc < nc; ++cc) o << "        fp z" << sfx(cc) << " = 0;\n";
+      if (!scale_input)
+        for (int cc = 0; cc < nc; ++cc) o << "        fp z" << sfx(cc) << " = 0;\n";
       for (const auto& pr : prs) {
         const auto& qs = by_pair[pr];
         o << "        { fp c = (fp)" << I.cg[qs[0]] << " * y" << I.sh_off + I.m2[qs[0]] << ";";
         for (size_t i = 1; i < qs.size(); ++i) o << " c += (fp)" << I.cg[qs[i]] << " * y" << I.sh_off + I.m2[qs[i]] << ";";
-        if (pair_inner)
+        if (scale_input)
+          o << " mx_acc(acc[0][" << base + out << "], acc[1][" << base + out << "], c, c, w_0*h"
+            << pr.first << "_0, w_1*h" << pr.first << "_1);";
+        else if (pair_inner)
           o << " mx_acc(z_0, z_1, c, c, h" << pr.first << "_0, h" << pr.first << "_1);";
         else for (int cc = 0; cc < nc; ++cc)
           o << " z" << sfx(cc) << " += c * " << (send ? "g" : "h") << (send ? pr.second : pr.first) << sfx(cc) << ";";
         o << " }\n";
+      }
+      if (scale_input) {
+        o << "      }\n";
+        continue;
       }
       if (pair_fma)
         o << "        mx_acc(acc[0][" << base + out << "], acc[1][" << base + out << "], w_0, w_1, z_0, z_1);\n";
@@ -3922,6 +3958,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     }
     if (blocks.empty()) nco = full ? int(host.ir_out.dim / Cc) : 1;
     const bool tiny = gname == "_tiny";
+    const bool four = gname == "_four";
     const int cpt = tiny ? 1 : paired ? 2 : fwd_cpt();
     if (!full || paired || tiny) o << "#undef NCO\n#undef FCPT\n";  // the unsplit kernel, if present, came first
     o << "#define NCO " << nco << "\n#define FCPT " << cpt << "\n";
@@ -3929,9 +3966,12 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
 )SRC";
     // launch bounds: the same occupancy as before, but ptxas may then use the registers that occupancy leaves
     // free (it kept them unused and interleaved the edge's loads with the arithmetic)
-    // Keep three blocks resident for the ordered mixed forward on SM100.
-    // The spill check guards other shapes.
-    const int lb = paired ? (h16_jit && ordered_pair() ? 3 : 0)
+    // As in the staged kernel, reuse w*h across output components. The extra live
+    // products can spill under the three-block bound, so relax it for this path.
+    // Keep the original contraction order for deterministic runs and atomic overrides.
+    const bool scale_input = paired && !four && !wm && NY == 16 && ordered_pair() && pair_channels() &&
+                             mixed_full_rows() && host.ins.size() == 10 && !std::getenv("TM_CONV_SPLIT");
+    const int lb = paired ? (h16_jit && ordered_pair() && !scale_input ? 3 : 0)
                           : (fwd_bounds_off[wm ? 1 : 0] ? 0 : fwd_min_blocks());
     o << "extern \"C\" __global__ void ";
     if (lb > 0) o << "__launch_bounds__(128, " << lb << ") ";
@@ -3941,7 +3981,6 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O, const int* __restrict__ lq,
     const fp2* __restrict__ lt, int J, long long n_beg, const int* __restrict__ lp) {
 )SRC";
-    const bool four = gname == "_four";
     if (four) o << "  C = 128; J = 4; n_beg = 0;\n";
     else if (paired) o << "  C = 128; J = 1;\n";
     o << R"SRC(  // J warps share a (node, slab) on small graphs. For J = 1 no reduction is required.
@@ -4077,10 +4116,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         o << "      const fp w_" << cc << " = pw" << ii << "_" << cc << ";\n";
         for (int m : m1s) o << "      const fp h" << m << "_" << cc << " = hv" << I.in_block << "_" << m << "_" << cc << ";\n";
       }
-      // Both channels keep their contraction order. The compact path
-      // pairs only the final update.
+      // Without input scaling, the compact path pairs only the final update.
       const bool inner = paired && !hm && !four && pair_channels();
-      gen_contract(o, I, false, cbase, cpt, inner || (paired && hm), inner);
+      gen_contract(o, I, false, cbase, cpt, inner || (paired && hm), inner, scale_input);
       o << "    }\n";
     }
     o << "  }\n";

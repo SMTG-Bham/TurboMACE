@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Extend the automatic short ASE list trial on B200 to 64–511 atoms after
+  256 eligible calls and use the conservative native motion check on small CUDA lists.
+  Reduce repeated work in the SM100 single-element basis derivative and paired forward
+  convolution, and group fp64 receiver spline loads (#929).
 - Fuse density and ZBL repulsion on more B200 MPA-0 graphs, including
   smaller fp64 systems and wider fp32 or mixed neighbour lists (#807).
 - Run native CV restraints, moving restraints and walls inside MD step graphs, including bias virials, protocol work and optional COLVAR output (#729).
