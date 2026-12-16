@@ -635,7 +635,9 @@ class MD(_SimulationConfig):
             stateless thermostats (Langevin, Bussi, Berendsen, Andersen, GJF, VEC Langevin) two calls give the
             trajectory of one: bit for bit on the CPU engine when the velocities pass through ``ase.Atoms`` unchanged, which stores
             momenta (mass times velocity; for most masses a velocity can change in the last bit, and the runs then
-            agree to rounding). The logged pressure may differ in the last bit (its virial is summed over the second
+            agree to rounding) and the batch has fewer than 3072 atoms or ``TM_MORTON=0`` is set (larger CPU graphs
+            order their atoms by the positions at each neighbour-list build, and the runs then agree to rounding).
+            The logged pressure may differ in the last bit (its virial is summed over the second
             call's fresh neighbour list). Not with ``exchange`` or ``domains`` (which resume from ``checkpoint_dir``).
         structure_ids : sequence of int, optional
             The id of each structure's initial-velocity stream (``default_rng([seed, id])``); default

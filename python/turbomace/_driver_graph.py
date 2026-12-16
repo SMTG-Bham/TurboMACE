@@ -255,15 +255,16 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
 
 
 def _order_kw(tm, positions):
-    """``positions=`` for a CUDA engine's spatial node order; nothing for other engines or stand-ins, whose
+    """``positions=`` for a CPU or CUDA engine's spatial node order; nothing for other engines or stand-ins, whose
     ``prepare_graph`` need not take the keyword."""
-    return {"positions": positions} if positions is not None and getattr(tm, "is_cuda", False) else {}
+    orders = getattr(tm, "is_cuda", False) or getattr(tm, "device", None) == "cpu"
+    return {"positions": positions} if positions is not None and orders else {}
 
 
 def graph_inputs(tm, graph, species, system, cell, n_systems, own=True, positions=None):
     """``(edges, extra kwargs)`` for ``compute_torch``, preparing engine ownership at most once per graph.
 
-    ``positions`` (the list's positions) let a CUDA engine order the atoms spatially.
+    ``positions`` (the list's positions) let a CPU or CUDA engine order the atoms spatially.
     ``own=False`` keeps the edges with the caller: the engine holds one prepared graph, so a caller alternating
     between several graphs on one model (the path-integral force microbatches) passes them explicitly."""
     if "metal_search" in graph:  # Metal: the GPU search at the positions of the rebuild

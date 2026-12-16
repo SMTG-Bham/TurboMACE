@@ -784,9 +784,9 @@ class TurboMACE:
         version : int
             Graph version (``next_graph_version()``), non-negative.
         positions : torch.Tensor, optional
-            CUDA: float64 ``(N, 3)`` positions of this list. From ``TM_MORTON_MIN`` atoms (16384) the engine then orders
-            the atoms along a Morton curve within each species, so input in any order runs as fast as spatially
-            ordered input (``TM_MORTON=0`` off). Results change at rounding level only.
+            CPU and CUDA: ``(N, 3)`` positions of this list. From ``TM_MORTON_MIN`` atoms (CPU 3072, CUDA
+            16384) the engine then orders the atoms along a Morton curve within each system and species, so input in
+            any order runs as fast as spatially ordered input (``TM_MORTON=0`` off). Results change at rounding level only.
         """
         if self.is_hip:
             from ._hip_torch import prepare_graph
@@ -807,7 +807,13 @@ class TurboMACE:
                 arrays.append(t.numpy())
             if int(version) < 0:
                 raise ValueError("prepare_graph needs a non-negative graph version")
-            self.engine.prepare_graph(*arrays, S, int(version))
+            pos = None
+            if positions is not None:
+                pos = torch.as_tensor(positions).detach().to("cpu", torch.float64).contiguous()
+                if tuple(pos.shape) != (N, 3):
+                    raise ValueError(f"positions must have shape ({N}, 3)")
+                pos = pos.numpy()
+            self.engine.prepare_graph(*arrays, S, int(version), pos)
             self._prepared = (int(version), N, E, S)
             self._prepared_counts = False
             return

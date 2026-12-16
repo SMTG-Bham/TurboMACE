@@ -2,6 +2,7 @@
 // Linked privately into each backend module; no dependency on CPU execution.
 #include "turbomace/engine.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <memory>
@@ -167,7 +168,7 @@ namespace {
 void build_graph_serial(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
                         std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E,
                         int64_t S, const int32_t* species, const int32_t* system,
-                        const int32_t* sender, const int32_t* receiver) {
+                        const int32_t* sender, const int32_t* receiver, const int64_t* order) {
   for (int64_t i = 0; i < N; ++i) {
     if (species[i] < 0 || species[i] >= n_elements)
       throw std::runtime_error("species index out of range for atom " + std::to_string(i));
@@ -196,7 +197,8 @@ void build_graph_serial(Graph& g, std::vector<int64_t>& node_perm, std::vector<i
   node_inv.resize(N);
   {
     std::vector<int64_t> cur(g.elem_ptr.begin(), g.elem_ptr.end() - 1);
-    for (int64_t i = 0; i < N; ++i) {
+    for (int64_t k = 0; k < N; ++k) {
+      const int64_t i = order ? order[k] : k;
       int64_t j = cur[species[i]]++;
       node_perm[j] = i;
       node_inv[i] = j;
@@ -245,7 +247,7 @@ void build_graph_serial(Graph& g, std::vector<int64_t>& node_perm, std::vector<i
 void build_graph_parallel(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
                           std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E, int64_t S,
                           const int32_t* species, const int32_t* system, const int32_t* sender,
-                          const int32_t* receiver, int64_t min_parallel) {
+                          const int32_t* receiver, int64_t min_parallel, const int64_t* order) {
   [[maybe_unused]] const bool par_n = detail::parallel_pass(N, min_parallel);
   [[maybe_unused]] const bool par_e = detail::parallel_pass(E, min_parallel);
   int64_t bad = N;
@@ -285,8 +287,22 @@ void build_graph_parallel(Graph& g, std::vector<int64_t>& node_perm, std::vector
   node_inv.resize(N);
   g.species.resize(N);
   g.system.resize(N);
-  detail::stable_counting_sort(N, n_elements, species, g.elem_ptr.data(), node_perm.data(), g.species.data(),
-                               min_parallel);
+  if (order) {  // the atoms visited in `order`: sort positions k by species[order[k]], then map back
+    std::vector<int32_t> sp(static_cast<size_t>(N));
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static) if (par_n)
+#endif
+    for (int64_t k = 0; k < N; ++k) sp[size_t(k)] = species[order[k]];
+    detail::stable_counting_sort(N, n_elements, sp.data(), g.elem_ptr.data(), node_perm.data(), g.species.data(),
+                                 min_parallel);
+#ifdef TURBOMACE_OPENMP
+#pragma omp parallel for schedule(static) if (par_n)
+#endif
+    for (int64_t j = 0; j < N; ++j) node_perm[size_t(j)] = order[node_perm[size_t(j)]];
+  } else {
+    detail::stable_counting_sort(N, n_elements, species, g.elem_ptr.data(), node_perm.data(), g.species.data(),
+                                 min_parallel);
+  }
 #ifdef TURBOMACE_OPENMP
 #pragma omp parallel for schedule(static) if (par_n)
 #endif
@@ -329,7 +345,7 @@ namespace detail {
 void build_graph_host_min(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
                           std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E, int64_t S,
                           const int32_t* species, const int32_t* system, const int32_t* sender,
-                          const int32_t* receiver, int64_t min_parallel) {
+                          const int32_t* receiver, int64_t min_parallel, const int64_t* order) {
   // A rejected rebuild must leave the previous cached graph and permutations intact.
   const int64_t max_index = std::numeric_limits<int32_t>::max();
   if (N < 0 || N > max_index || E < 0 || E > max_index || S < 0 || S > max_index)
@@ -338,9 +354,10 @@ void build_graph_host_min(Graph& g, std::vector<int64_t>& node_perm, std::vector
     throw std::runtime_error("graph system count must be positive for nonempty positions");
   if (parallel_pass(N, min_parallel) || parallel_pass(E, min_parallel))
     build_graph_parallel(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender, receiver,
-                         min_parallel);
+                         min_parallel, order);
   else
-    build_graph_serial(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender, receiver);
+    build_graph_serial(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender, receiver,
+                       order);
 }
 
 }  // namespace detail
@@ -348,9 +365,49 @@ void build_graph_host_min(Graph& g, std::vector<int64_t>& node_perm, std::vector
 void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
                       std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E,
                       int64_t S, const int32_t* species, const int32_t* system,
-                      const int32_t* sender, const int32_t* receiver) {
+                      const int32_t* sender, const int32_t* receiver, const int64_t* order) {
   detail::build_graph_host_min(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender,
-                               receiver, detail::parallel_graph_min());
+                               receiver, detail::parallel_graph_min(), order);
+}
+
+std::vector<int64_t> morton_order(int64_t N, const int32_t* system, const double* pos) {
+  std::vector<int64_t> order;
+  if (N <= 0 || !pos) return order;
+  double lo[3], hi[3];
+  for (int a = 0; a < 3; ++a) {
+    lo[a] = std::numeric_limits<double>::infinity();
+    hi[a] = -std::numeric_limits<double>::infinity();
+  }
+  for (int64_t i = 0; i < N; ++i)
+    for (int a = 0; a < 3; ++a) {
+      const double x = pos[3 * i + a];
+      if (std::isfinite(x)) {
+        lo[a] = std::min(lo[a], x);
+        hi[a] = std::max(hi[a], x);
+      }
+    }
+  auto spread10 = [](uint64_t x) {  // 10 bits to every third bit
+    x &= 0x3ff;
+    x = (x | (x << 16)) & 0x030000FF;
+    x = (x | (x << 8)) & 0x0300F00F;
+    x = (x | (x << 4)) & 0x030C30C3;
+    return (x | (x << 2)) & 0x09249249;
+  };
+  std::vector<std::pair<uint64_t, int64_t>> key(static_cast<size_t>(N));
+  for (int64_t i = 0; i < N; ++i) {
+    uint64_t m = 0;
+    for (int a = 0; a < 3; ++a) {
+      const double ext = hi[a] - lo[a], x = pos[3 * i + a];
+      double q = ext > 0 && std::isfinite(x) ? (x - lo[a]) / ext * 1024.0 : 0.0;
+      q = std::min(std::max(q, 0.0), 1023.0);
+      m |= spread10(uint64_t(q)) << a;
+    }
+    key[size_t(i)] = {(uint64_t(uint32_t(system[i])) << 30) | m, i};
+  }
+  std::sort(key.begin(), key.end());  // (key, index): ties keep the input order
+  order.resize(size_t(N));
+  for (int64_t k = 0; k < N; ++k) order[size_t(k)] = key[size_t(k)].second;
+  return order;
 }
 
 void build_graph_host_split(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
