@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "turbomace/neighbors.hpp"
-#include "turbomace/cv_image.hpp"
+#include "turbomace/cv_geometry.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_preload.hpp"
@@ -522,6 +522,10 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       }
     }
   }, nb::arg("vectors").noconvert(), nb::arg("cell").noconvert(), nb::arg("rank").noconvert(), nb::arg("output").noconvert());
+  m.def("_cv_rotation", [](CvCells cov, CvOutput out) {
+    if (out.shape(0) != cov.shape(0) || out.shape(1) != 3) throw std::invalid_argument("incompatible RMSD batches");
+    for (size_t s = 0; s < cov.shape(0); ++s) cv_rotation(cov.data()+9*s, out.data()+9*s);
+  }, nb::arg("covariance").noconvert(), nb::arg("rotation").noconvert());
   using SkinPositions = nb::ndarray<const double, nb::shape<-1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
   m.def("_skin_small_motion", [](SkinPositions pos, SkinPositions ref, double skin) {
     if (pos.shape(0) != ref.shape(0) || !(skin > 0.0 && skin < 1e150)) return false;
@@ -697,6 +701,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_rw("scratch", &MdPreArgs::scratch)
       .def_rw("ticket", &MdPreArgs::ticket);
   m.def("md_pre_split", &cuda_md_pre_split);
+  m.def("_cuda_cv_rotation", &cuda_cv_rotation);
   m.def("_cuda_cv_images", &cuda_cv_images);
   m.def("md_flags", &cuda_md_flags);
   m.def("md_status", &cuda_md_status);

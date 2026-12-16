@@ -299,54 +299,15 @@ class CellLength(CollectiveVariable):
         return r[:, 0], x, _strain(a, u)
 
 
-def _quaternion_rotation(cov, identity):
-    """Horn's symmetric quaternion matrix. Fixed Jacobi sweeps avoid a host eigensolver."""
-    s = cov
-    tr = s.diagonal(dim1=1, dim2=2).sum(-1)
-    skew = torch.stack((s[:, 1, 2] - s[:, 2, 1], s[:, 2, 0] - s[:, 0, 2], s[:, 0, 1] - s[:, 1, 0]), 1)
-    k = torch.cat(
-        (
-            torch.cat((tr[:, None], skew), 1)[:, None],
-            torch.cat(
-                (
-                    skew[:, :, None],
-                    s + s.transpose(1, 2) - tr[:, None, None] * identity[:3, :3],
-                ),
-                2,
-            ),
-        ),
-        1,
-    )
-    vectors = identity.expand(len(s), -1, -1)
-    for _ in range(7):
-        for i, j, p, q in ((0, 1, 2, 3), (0, 2, 1, 3), (0, 3, 1, 2)):
-            rot = torch.zeros_like(k)
-            for a, b in ((i, j), (p, q)):
-                off = k[:, a, b]
-                delta = (k[:, b, b] - k[:, a, a]) * 0.5
-                den = delta.abs() + torch.hypot(delta, off)
-                t = torch.where(delta < 0, -off, off) / torch.where(den > 0, den, 1)
-                c = torch.rsqrt(1 + t * t)
-                rot[:, a, a] = rot[:, b, b] = c
-                rot[:, a, b], rot[:, b, a] = c * t, -c * t
-            vectors = vectors @ rot
-            k = rot.transpose(1, 2) @ k @ rot
-    col = k.diagonal(dim1=1, dim2=2).argmax(1)
-    w, x, y, z = vectors.gather(2, col[:, None, None].expand(-1, 4, 1)).squeeze(2).unbind(1)
-    return torch.stack(
-        (
-            1 - 2 * (y * y + z * z),
-            2 * (x * y + w * z),
-            2 * (x * z - w * y),
-            2 * (x * y - w * z),
-            1 - 2 * (x * x + z * z),
-            2 * (y * z + w * x),
-            2 * (x * z + w * y),
-            2 * (y * z - w * x),
-            1 - 2 * (x * x + y * y),
-        ),
-        1,
-    ).reshape(-1, 3, 3)
+def _quaternion_rotation(cov, kernel):
+    matrix = cov.double().contiguous()
+    result = torch.empty_like(matrix)
+    if matrix.is_cuda:
+        with torch.cuda.device(matrix.device):
+            kernel(len(matrix), matrix.data_ptr(), result.data_ptr(), torch.cuda.current_stream(matrix.device).cuda_stream)
+    else:
+        kernel(matrix.detach().numpy(), result.numpy())
+    return result.to(cov.dtype)
 
 
 @dataclass
@@ -360,6 +321,8 @@ class RMSD(CollectiveVariable):
         return self.atoms
 
     def prepare(self, cells):
+        from . import _core
+
         w = _weights(self.weights, len(self.atoms))
         ref = np.asarray(self.reference, dtype=float)
         if ref.shape != (len(w), 3) or not np.isfinite(ref).all():
@@ -367,15 +330,15 @@ class RMSD(CollectiveVariable):
         return (
             cells.new_tensor(w)[None, :, None],
             cells.new_tensor(ref - w @ ref),
-            torch.eye(4, device=cells.device, dtype=cells.dtype),
+            _core._cuda_cv_rotation if cells.is_cuda else _core._cv_rotation,
         )
 
     def terms(self, x, cell, image, data):
-        weights, ref, identity = data
+        weights, ref, kernel = data
         x = _whole(x, image)
         centered = x - (weights * x).sum(1, keepdim=True)
         cov = (ref.T * weights[:, :, 0]) @ centered
-        fitted = ref @ _quaternion_rotation(cov, identity)
+        fitted = ref @ _quaternion_rotation(cov, kernel)
         delta = centered - fitted
         rmsd = (weights * delta.square()).sum((1, 2)).sqrt()
         g = weights * delta / torch.where(rmsd > 0, rmsd, 1)[:, None, None]

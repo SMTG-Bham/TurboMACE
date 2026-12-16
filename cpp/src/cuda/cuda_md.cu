@@ -12,7 +12,7 @@ namespace cub = CUB_NS_QUALIFIER;
 #include <string>
 
 #include "turbomace/cuda_md.hpp"
-#include "turbomace/cv_image.hpp"
+#include "turbomace/cv_geometry.hpp"
 #include "cuda_buffer.hpp"
 
 namespace turbomace {
@@ -25,6 +25,11 @@ constexpr int kBlock = 256;
 struct MdSum {
   __host__ __device__ double operator()(double a, double b) const { return a + b; }
 };
+
+__global__ void k_cv_rotation(int64_t size, const double* cov, double* out) {
+  for (int64_t i = int64_t(blockIdx.x)*blockDim.x+threadIdx.x; i < size; i += int64_t(gridDim.x)*blockDim.x)
+    cv_rotation(cov+9*i,out+9*i);
+}
 
 __global__ void k_cv_images(int64_t size, int64_t pairs, const double* d, const double* cells,
                             const int32_t* ranks, double* output) {
@@ -320,6 +325,13 @@ void cuda_md_twice_ke(int n, uintptr_t vel, uintptr_t mass, uintptr_t terms, uin
   k_md_twice_ke<<<(n + kBlock - 1) / kBlock, kBlock, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
       n, P<const double>(vel), P<const double>(mass), P<double>(terms));
   check_launch("kinetic");
+}
+
+void cuda_cv_rotation(int64_t batches, uintptr_t cov, uintptr_t output, uintptr_t stream) {
+  if (!batches) return;
+  const int blocks = int(std::min<int64_t>((batches+31)/32, 65535));
+  k_cv_rotation<<<blocks, 32, 0, reinterpret_cast<cudaStream_t>(stream)>>>(batches, P<const double>(cov), P<double>(output));
+  check_launch("CV optimal rotation");
 }
 
 void cuda_cv_images(int64_t batches, int64_t pairs, uintptr_t d, uintptr_t cells, uintptr_t ranks,
