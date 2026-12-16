@@ -6,7 +6,6 @@ the scalar per system, its Cartesian gradient, and d(value)/d(strain).
 """
 
 from dataclasses import asdict, dataclass
-from itertools import product
 from numbers import Integral
 
 import numpy as np
@@ -54,57 +53,59 @@ class _Images:
         from ase.geometry import minkowski_reduce
         from ase.geometry.cell import complete_cell
 
-        device = cells.device
-        mask = np.broadcast_to(np.asarray(pbc, dtype=bool), (len(cells), 3)).copy()
-        self.periodic = torch.as_tensor(mask, device=device)
-        basis = []
-        fill = []
-        for cell, axes in zip(cells.detach().cpu().numpy(), mask):
+        from . import _core
+
+        mask = np.broadcast_to(np.asarray(pbc, dtype=bool), (len(cells), 3))
+        transforms = np.zeros((len(cells), 3, 3))
+        for i, (cell, axes) in enumerate(zip(cells.detach().cpu().numpy(), mask)):
+            active = cell[axes]
+            if len(active) and np.linalg.matrix_rank(active) < len(active):
+                raise ValueError("periodic cell vectors must be linearly independent")
             complete = complete_cell(np.where(axes[:, None], cell, 0.0))
-            basis.append(minkowski_reduce(complete, pbc=axes)[1])
-            fill.append(np.where(axes[:, None], 0.0, complete))
-        self.basis = cells.new_tensor(np.array(basis))
-        self.fill = cells.new_tensor(np.array(fill))
-        self.shifts = cells.new_tensor(list(product((0, -1, 1), repeat=3)))
+            basis = minkowski_reduce(complete, pbc=axes)[1]
+            transforms[i, : len(active)] = basis[axes]
+        self.transform = torch.as_tensor(transforms, device=cells.device, dtype=torch.float64)
+        self.rank = torch.as_tensor(mask.sum(1).astype(np.int32), device=cells.device)
+        self.cuda = cells.device.type == "cuda"
+        self.image = _core._cuda_cv_images if self.cuda else _core._cv_images
 
     def __call__(self, d, cells):
-        lattice = self.basis @ (torch.where(self.periodic[..., None], cells, self.fill))
-        frac = d @ torch.linalg.inv_ex(lattice).inverse
-        d = d - (frac.round() * self.periodic[:, None]) @ lattice
-        shifts = (self.shifts * self.periodic[:, None]) @ lattice
-        candidates = d[:, :, None] + shifts[:, None]
-        best = candidates.square().sum(-1).argmin(2)
-        return candidates.gather(2, best[..., None, None].expand(-1, -1, 1, 3)).squeeze(
-            2
-        )
+        # A setup-time reduction makes the search short. The exact closest-vector
+        # search remains valid even when a barostat subsequently shears this basis.
+        lattice = self.transform @ cells.double()
+        delta = d.to(torch.float64).contiguous()
+        output = torch.empty_like(delta)
+        if self.cuda:
+            with torch.cuda.device(d.device):
+                self.image(
+                    len(cells),
+                    d.shape[1],
+                    delta.data_ptr(),
+                    lattice.data_ptr(),
+                    self.rank.data_ptr(),
+                    output.data_ptr(),
+                    torch.cuda.current_stream(d.device).cuda_stream,
+                )
+        else:
+            self.image(delta.detach().numpy(), lattice.detach().numpy(), self.rank.numpy(), output.numpy())
+        return output.to(d.dtype)
 
 
 class _Bound:
     def __init__(self, cv, offsets, cells, pbc):
         self.cv = cv
         offsets = np.asarray(offsets)
-        if (
-            offsets.ndim != 1
-            or len(offsets) != len(cells) + 1
-            or offsets[0] != 0
-            or (np.diff(offsets) < 0).any()
-        ):
-            raise ValueError(
-                "expected cumulative atom offsets, including the final atom count"
-            )
+        if offsets.ndim != 1 or len(offsets) != len(cells) + 1 or offsets[0] != 0 or (np.diff(offsets) < 0).any():
+            raise ValueError("expected cumulative atom offsets, including the final atom count")
         ids = cv.indices()
-        if any(
-            isinstance(i, bool) or not isinstance(i, Integral) or i < 0 for i in ids
-        ):
+        if any(isinstance(i, bool) or not isinstance(i, Integral) or i < 0 for i in ids):
             raise ValueError("CV atom indices must be nonnegative integers")
         ids = np.asarray(ids, dtype=np.int64)
         if len(ids) and (np.diff(offsets) <= ids.max()).any():
             raise ValueError("CV atom index exceeds the size of a structure")
         self.idx = torch.as_tensor(offsets[:-1, None] + ids, device=cells.device)
         self.groups = []
-        unique, inverse, counts = np.unique(
-            ids, return_inverse=True, return_counts=True
-        )
+        unique, inverse, counts = np.unique(ids, return_inverse=True, return_counts=True)
         order = np.argsort(inverse, kind="stable")
         starts = np.cumsum(counts) - counts
         for count in np.unique(counts):
@@ -117,9 +118,7 @@ class _Bound:
                     torch.as_tensor(slots, device=cells.device),
                 )
             )
-        self.images = (
-            _Images(cells, pbc) if getattr(cv, "mic", False) and np.any(pbc) else None
-        )
+        self.images = _Images(cells, pbc) if getattr(cv, "mic", False) and np.any(pbc) else None
         self.data = cv.prepare(cells) if hasattr(cv, "prepare") else None
 
     def __call__(self, pos, cells):
@@ -177,7 +176,7 @@ class Angle(CollectiveVariable):
         return [self.i, self.j, self.k]
 
     def terms(self, x, cell, image, data):
-        arms = image(x[:, (0, 2)] - x[:, 1:2])
+        arms = image(torch.stack((x[:, 0], x[:, 2]), 1) - x[:, 1:2])
         lengths, u = _unit(arms)
         a, b = u.unbind(1)
         sin, normal = _unit(torch.linalg.cross(a, b))
@@ -215,10 +214,7 @@ class Torsion(CollectiveVariable):
         angle = torch.where(angle >= torch.pi, angle - 2 * torch.pi, angle)
         ga = n * (length / n.square().sum(-1))[:, None]
         gc = m * (length / m.square().sum(-1))[:, None]
-        gb = (
-            -ga * ((a * axis).sum(-1) / length)[:, None]
-            - gc * ((c * axis).sum(-1) / length)[:, None]
-        )
+        gb = -ga * ((a * axis).sum(-1) / length)[:, None] - gc * ((c * axis).sum(-1) / length)[:, None]
         return (
             angle,
             torch.stack((-ga, ga - gb, gb - gc, gc), 1),
@@ -253,10 +249,7 @@ class GroupDistance(CollectiveVariable):
     def terms(self, x, cell, image, weights):
         a, b = x.split((len(self.group_a), len(self.group_b)), 1)
         wa, wb = weights
-        d = image(
-            (_whole(b, image) * wb).sum(1, keepdim=True)
-            - (_whole(a, image) * wa).sum(1, keepdim=True)
-        )
+        d = image((_whole(b, image) * wb).sum(1, keepdim=True) - (_whole(a, image) * wa).sum(1, keepdim=True))
         r, u = _unit(d)
         return r[:, 0], torch.cat((-wa * u, wb * u), 1), _strain(d, u)
 
@@ -310,9 +303,7 @@ def _quaternion_rotation(cov, identity):
     """Horn's symmetric quaternion matrix. Fixed Jacobi sweeps avoid a host eigensolver."""
     s = cov
     tr = s.diagonal(dim1=1, dim2=2).sum(-1)
-    skew = torch.stack(
-        (s[:, 1, 2] - s[:, 2, 1], s[:, 2, 0] - s[:, 0, 2], s[:, 0, 1] - s[:, 1, 0]), 1
-    )
+    skew = torch.stack((s[:, 1, 2] - s[:, 2, 1], s[:, 2, 0] - s[:, 0, 2], s[:, 0, 1] - s[:, 1, 0]), 1)
     k = torch.cat(
         (
             torch.cat((tr[:, None], skew), 1)[:, None],
@@ -341,9 +332,7 @@ def _quaternion_rotation(cov, identity):
             vectors = vectors @ rot
             k = rot.transpose(1, 2) @ k @ rot
     col = k.diagonal(dim1=1, dim2=2).argmax(1)
-    w, x, y, z = (
-        vectors.gather(2, col[:, None, None].expand(-1, 4, 1)).squeeze(2).unbind(1)
-    )
+    w, x, y, z = vectors.gather(2, col[:, None, None].expand(-1, 4, 1)).squeeze(2).unbind(1)
     return torch.stack(
         (
             1 - 2 * (y * y + z * z),
@@ -374,9 +363,7 @@ class RMSD(CollectiveVariable):
         w = _weights(self.weights, len(self.atoms))
         ref = np.asarray(self.reference, dtype=float)
         if ref.shape != (len(w), 3) or not np.isfinite(ref).all():
-            raise ValueError(
-                "reference must contain a finite 3-vector for each selected atom"
-            )
+            raise ValueError("reference must contain a finite 3-vector for each selected atom")
         return (
             cells.new_tensor(w)[None, :, None],
             cells.new_tensor(ref - w @ ref),
@@ -404,27 +391,33 @@ class Coordination(CollectiveVariable):
     n: int = 6
     m: int = 12
     exclude: tuple = ()
+    cutoff: float | None = None
     mic: bool = True
 
     def indices(self):
         if not np.isfinite([self.r0, self.d0]).all() or self.r0 <= 0 or self.d0 < 0:
             raise ValueError("r0 must be positive and d0 nonnegative")
-        if (
-            not all(isinstance(v, Integral) for v in (self.n, self.m))
-            or not 1 < self.n < self.m
-        ):
+        if not all(isinstance(v, Integral) for v in (self.n, self.m)) or not 1 < self.n < self.m:
             raise ValueError("rational switch needs integer powers 1 < n < m")
         excluded = {tuple(sorted(pair)) for pair in self.exclude}
-        pairs = sorted(
-            {
-                tuple(sorted((i, j)))
-                for i in self.group_a
-                for j in self.group_b
-                if i != j
-            }
-            - excluded
-        )
+        pairs = sorted({tuple(sorted((i, j))) for i in self.group_a for j in self.group_b if i != j} - excluded)
         return [atom for pair in pairs for atom in pair]
+
+    def prepare(self, cells):
+        # Match the finite range of PLUMED COORDINATION's R_0/NN/MM form.
+        cutoff = self.cutoff
+        if cutoff is None:
+            cutoff = self.d0 + self.r0 * (1.0e-5 ** (1.0 / (self.n - self.m)))
+        if not np.isfinite(cutoff) or cutoff <= self.d0:
+            raise ValueError("cutoff must be finite and greater than d0")
+        z = (cutoff - self.d0) / self.r0
+        if z == 1:
+            last = self.n / self.m
+        elif z > 1:
+            last = z ** (self.n - self.m) * (1 - z ** (-self.n)) / (1 - z ** (-self.m))
+        else:
+            last = (1 - z**self.n) / (1 - z**self.m)
+        return cutoff, last
 
     def terms(self, x, cell, image, data):
         d = image(x[:, 1::2] - x[:, ::2])
@@ -457,6 +450,9 @@ class Coordination(CollectiveVariable):
             )
             val = torch.where(near, n / m * (1 + t * (a + t * (b + t * c))), val)
             slope = torch.where(near, n / m * (a + t * (2 * b + 3 * t * c)), slope)
+        cutoff, last = data
+        val = torch.where(r < cutoff, (val - last) / (1 - last), 0.0)
+        slope = torch.where(r < cutoff, slope / (1 - last), 0.0)
         g = u * (slope / self.r0)[..., None]
         return val.sum(1), torch.stack((-g, g), 2).reshape_as(x), _strain(d, g)
 
@@ -480,10 +476,7 @@ class LinearCombination(CollectiveVariable):
             or not np.isfinite(self.coefficients).all()
         ):
             raise ValueError("supply a finite coefficient per collective variable")
-        terms = [
-            (c, v.bind(offsets, cells, pbc))
-            for c, v in zip(self.coefficients, self.variables)
-        ]
+        terms = [(c, v.bind(offsets, cells, pbc)) for c, v in zip(self.coefficients, self.variables)]
 
         def evaluate(pos, cells):
             values = [(c, f(pos, cells)) for c, f in terms]

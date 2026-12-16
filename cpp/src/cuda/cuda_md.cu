@@ -12,6 +12,7 @@ namespace cub = CUB_NS_QUALIFIER;
 #include <string>
 
 #include "turbomace/cuda_md.hpp"
+#include "turbomace/cv_image.hpp"
 #include "cuda_buffer.hpp"
 
 namespace turbomace {
@@ -24,6 +25,14 @@ constexpr int kBlock = 256;
 struct MdSum {
   __host__ __device__ double operator()(double a, double b) const { return a + b; }
 };
+
+__global__ void k_cv_images(int64_t size, int64_t pairs, const double* d, const double* cells,
+                            const int32_t* ranks, double* output) {
+  for (int64_t i = int64_t(blockIdx.x)*blockDim.x+threadIdx.x; i < size; i += int64_t(gridDim.x)*blockDim.x) {
+    const int64_t s = i/pairs;
+    cv_image(d+3*i, cells+9*s, ranks[s], output+3*i);
+  }
+}
 
 __global__ void k_md_begin(int64_t* slot, int64_t* nstep, int64_t step) {
   *slot = 0;
@@ -311,6 +320,16 @@ void cuda_md_twice_ke(int n, uintptr_t vel, uintptr_t mass, uintptr_t terms, uin
   k_md_twice_ke<<<(n + kBlock - 1) / kBlock, kBlock, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
       n, P<const double>(vel), P<const double>(mass), P<double>(terms));
   check_launch("kinetic");
+}
+
+void cuda_cv_images(int64_t batches, int64_t pairs, uintptr_t d, uintptr_t cells, uintptr_t ranks,
+                    uintptr_t output, uintptr_t stream) {
+  const int64_t size = batches*pairs;
+  if (!size) return;
+  const int blocks = int(std::min<int64_t>((size+127)/128, 65535));
+  k_cv_images<<<blocks, 128, 0, reinterpret_cast<cudaStream_t>(stream)>>>(size, pairs, P<const double>(d),
+      P<const double>(cells), P<const int32_t>(ranks), P<double>(output));
+  check_launch("CV minimum image");
 }
 
 void cuda_md_log(uintptr_t twice_ke, uintptr_t energy, uintptr_t virial, uintptr_t volume, double dof,

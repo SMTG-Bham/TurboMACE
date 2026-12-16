@@ -10,6 +10,9 @@
 
 namespace turbomace {
 
+void cuda_cv_images(int64_t batches, int64_t pairs, uintptr_t displacements, uintptr_t cells,
+                    uintptr_t ranks, uintptr_t output, uintptr_t stream);
+
 struct MdPreArgs {
   int64_t n_atoms;     // atoms, sorted by system
   int64_t n_systems;
