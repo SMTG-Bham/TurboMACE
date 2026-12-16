@@ -30,6 +30,11 @@ propagation. Log calculations retain the per-system kinetic-energy
 reduction. Small rounding differences in observable sums are possible
 with different PyTorch releases.
 
+On SM100, a single NVE system can use a native segmented reduction
+with a double-precision addition operator. It reproduced the PyTorch
+kinetic and mass sums exactly in the tested CUDA versions. The reduction
+tree may change between toolkit releases.
+
 ## Partial CPU spline tables
 
 With `TM_TABLE_REACH=1`, each stored segment uses the original grid search,

@@ -9,6 +9,9 @@ the target size and repeated evaluations separately.
 On B200 a process can pay one-time costs for CUDA module loading and
 library initialisation. Use separate processes when comparing the
 default spline builder with `TM_TABLE_FIXED=0`.
+The B200 NVE driver also reduces one-time PyTorch costs for eligible
+systems. Set `TM_MD_FUSED=0` to compare all fused MD operations with
+the tensor implementation.
 
 ## Will a defect be copied into every unit cell?
 

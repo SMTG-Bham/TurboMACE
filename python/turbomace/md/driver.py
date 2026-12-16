@@ -260,7 +260,13 @@ class _Batch(MDState):
             self.inv_mass = 1.0 / self.mass
         # atoms are sorted by system: the segments come from the host offsets (no sort)
         self._segments = Segments(self.system, S, offsets=t(self.offsets, torch.int64))
-        self.total_mass = integ.system_sum(self.mass, self.segments, S)
+        self.md_reduction = None
+        if host_setup and self.segments.offsets is not None:
+            from .. import _core
+
+            if hasattr(_core, "md_sum"):
+                self.md_reduction = torch.empty(256, dtype=torch.uint8, device=dev)
+        self.total_mass = _nve_sum(self, self.mass)
         self.cell = geometry.cell
         self.cell_ref = t(np.stack([it.cell if it.cell_ref is None else it.cell_ref for it in items]))
         pbc = np.stack([it.pbc for it in items])
@@ -1986,12 +1992,26 @@ def _nve_flags(b, final=False):
     return flags if final else flags[0]
 
 
+def _nve_sum(b, values):
+    """Reduce one contiguous double vector on the same stream as the MD state."""
+    scratch = getattr(b, "md_reduction", None)
+    if scratch is not None:
+        from .. import _core
+
+        total = values.new_empty(1)
+        with torch.cuda.device(values.device):
+            if _core.md_sum(values.data_ptr(), b.segments.offsets.data_ptr(), total.data_ptr(),
+                            scratch.data_ptr(), scratch.numel(), torch.cuda.current_stream().cuda_stream):
+                return total
+    return integ.system_sum(values, b.segments, b.segments.n)
+
+
 def _nve_row(b, cfg):
     """Keep the same per-system reduction and asynchronously queue the seven NVE observables."""
     stream = torch.cuda.current_stream(b.pos.device).cuda_stream
     terms = torch.empty_like(b.mass)
     b.md_core.md_twice_ke(b.n_atoms, b.vel.data_ptr(), b.mass.data_ptr(), terms.data_ptr(), stream)
-    twice_ke = integ.system_sum(terms, b.segments, 1)
+    twice_ke = _nve_sum(b, terms)
     row = b.vel.new_empty((1, 7))
     b.md_core.md_log(twice_ke.data_ptr(), b.energy.data_ptr(), b.W.data_ptr(), b.volume.data_ptr(),
                      b.items[0].dof, cfg["kB"], cfg["GPa"], b.items[0].kt, row.data_ptr(), stream)

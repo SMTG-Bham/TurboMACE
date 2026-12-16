@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On B200, reduce single-system CUDA NVE startup by computing the mass
+  and kinetic sums directly with CUB and resetting step counters together
+  (#896).
+
 - Reduce the cost of the first spline table on B200. Eligible
   ten-input and 64-input radial layers use dedicated double-precision
   matrix products during CUDA setup (#896).

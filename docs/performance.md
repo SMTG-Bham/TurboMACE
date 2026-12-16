@@ -346,6 +346,10 @@ For static defects include the classification call in short-run timings.
 
 ### CUDA MD startup
 
+For a single periodic NVE system on B200, profile the initial reductions
+and graph setup separately. The [native reduction measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-reduce-896.md)
+use a separate process for each run, including the tensor control.
+
 Use a fresh process for each value of `TM_TABLE_FIXED` on B200. The
 specialised kernels avoid the first use of some cuBLAS routines. When
 the library is warm, the general products can prepare a table faster.

@@ -1,5 +1,9 @@
 ## Single-system NVE on B200
 
+- Check module loading for the node kernels and the relative size of
+  different CUDA fat binaries. The remaining target is 50 ms of extra
+  time on the first trajectory of an independent process (#896).
+
 - Measure the remaining CUDA module loads and first PyTorch reductions
   in independent processes. Recheck the scalar projection on new CUDA
   releases before extending the table kernels beyond SM100 (#896).

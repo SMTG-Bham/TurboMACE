@@ -71,6 +71,12 @@ and other ensembles retain the ordinary checks. Set `TM_MD_FUSED=0`
 for the tensor implementation. Force evaluations still use the selected
 model and precision.
 
+The single-system NVE path can call CUB directly for the total mass and
+kinetic energy. It runs on the current CUDA stream. If no deterministic
+segment offsets are available or the requested workspace exceeds 256 bytes,
+the driver uses the tensor reduction. A fused launch resets the step
+number and snapshot slot before each eligible chunk.
+
 For short runs in fresh processes, include the first radial table in
 your timing. On B200, compare the [table preparation paths](compute.md#preparing-a-cuda-model)
 using independent processes for each configuration.

@@ -56,6 +56,10 @@ benchmark-plan results.
 
 ## CUDA startup
 
+For [native NVE reductions](baselines/b200-reduce-896.md) compare
+the current and prior binary with the same spline settings. Setting
+`TM_MD_FUSED=0` also disables other fused operations.
+
 The [fresh-process NVE study](baselines/b200-fresh-896.md) compares
 SM100 spline preparation with cuBLAS. Alternate independent processes
 and record model loading, the first trajectory and warm trajectories.
