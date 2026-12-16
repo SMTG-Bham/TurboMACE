@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+import torch
 from ase import Atoms
 
 from support.helpers import sample_structures
@@ -11,8 +12,8 @@ from turbomace.neighbors import build_graph
 from turbomace.readout_fit import RidgeFit, apply_fit, readout_features, readout_weights, ridge_path
 
 
-def _engine(program, structures, head=None):
-    model = TurboMACE(program, radial="exact")
+def _engine(program, structures, head=None, precision="fp64"):
+    model = TurboMACE(program, radial="exact", precision=precision)
     if head is None:
         out = [model.compute(a) for a in structures]
         return np.array([r["energy"] for r in out]), np.concatenate([r["forces"] for r in out])
@@ -54,6 +55,25 @@ def test_features_reconstruct_the_engine_exactly(variant):
         np.testing.assert_allclose(pe, e, rtol=0, atol=1e-10)
         np.testing.assert_allclose(pf, frc, rtol=0, atol=1e-10)
         assert np.abs(pe - f.energy).max() > 1e-3
+
+
+def test_fp32_features_and_export_match_fp64():
+    """In fp32 the features equal the fp64 ones to single-precision rounding, and a fit's exported program on the
+    fp32 engine gives the fit's fp64 predictions to the same rounding (#804: parity in both precisions). Measured:
+    1e-6 to 2e-6 relative to the largest value, against the 2e-5 tolerance."""
+    program = variant_export("nonlinear_mixed")
+    structures = sample_structures()
+    f64 = readout_features(program, structures, batch_size=2)
+    f32 = readout_features(program, structures, batch_size=2, dtype=torch.float32)
+    for name in ("energy", "forces", "phi", "jac"):
+        a, b = getattr(f64, name), getattr(f32, name)
+        np.testing.assert_allclose(b, a, rtol=0, atol=2e-5 * max(1.0, np.abs(a).max()), err_msg=name)
+    fit = _random_fit(f64)
+    pe, pf = fit.predict(f64)
+    e, frc = _engine(apply_fit(program, fit, f64), structures, precision="fp32")
+    np.testing.assert_allclose(e, pe, rtol=0, atol=2e-5 * max(1.0, np.abs(pe).max()))
+    np.testing.assert_allclose(frc, pf, rtol=0, atol=2e-5 * max(1.0, np.abs(pf).max()))
+    assert np.abs(pe - f64.energy).max() > 1e-3  # the fit changes the energies far beyond the tolerance
 
 
 def test_ridge_recovers_exact_targets_and_reports_null_offsets():
