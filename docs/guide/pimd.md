@@ -103,3 +103,33 @@ turbomace-ipi --model model.tmace --structure init.xyz --unix driver --device cp
 ```
 
 The client handles one bead per request. Native PIMD can batch all beads of a walker, so compare the two workflows with their actual socket and batching overheads. The [i-PI API](../reference/modules/ipi.rst) covers the socket client.
+
+### Device collective variables
+
+`turbomace.cv` evaluates one variable per structure in a packed batch on CPU
+or CUDA. Atom indices start at zero within each structure. Bind a variable at
+setup, before CUDA graph capture. Each evaluation returns the value, its
+gradient over the packed positions, and its derivative with respect to a
+homogeneous strain applied to both positions and cell.
+
+```python
+from turbomace.cv import Distance
+
+distance = Distance(0, 1, mic=True)
+evaluate = distance.bind_centroids(state)
+value, gradient, strain = evaluate(state.centroid(), state.cells)
+```
+
+For ordinary MD positions use `distance.bind(offsets, cells, pbc)`, with the
+final atom count included in the offsets and one three-axis periodicity mask
+per structure. Distances, angles, torsions (radians), weighted group distances,
+gyration radii, optimally aligned RMSDs, rational coordination sums, Cartesian
+components, cell lengths and volumes can also be combined with
+`LinearCombination`. Supply contiguous molecular order within a periodic group
+so consecutive atoms identify the intended images. `mic=False` uses continuous
+coordinates. `cv.from_dict(variable.to_dict())` restores a variable.
+
+For a vector of `d` CVs, call `cv.bind_many(variables, offsets, cells, pbc)`
+once. The resulting callable takes the current positions and cells and returns
+values of shape `(systems, d)`, gradients of shape `(atoms, d, 3)` and strain
+derivatives of shape `(systems, d, 3, 3)`. Columns follow the input order.
