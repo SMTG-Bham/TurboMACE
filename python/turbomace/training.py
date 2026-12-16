@@ -79,8 +79,9 @@ class TrainableProgram(torch.nn.Module):
         the program's, and :meth:`to_program` returns the full program. A graph with another element is refused.
         Default: every element is trained.
     contraction : {"projected", "reference"}, optional
-        How the symmetric contraction is evaluated: ``"projected"`` (default) multiplies the monomials by a dense
-        constant map onto the weight basis and then by each atom's weights
+        How the symmetric contraction and the convolution are evaluated: ``"projected"`` (default) multiplies the
+        monomials by a dense constant map onto the weight basis and then by each atom's weights, and forms each
+        convolution message by one batched product with a packed coupling table
         (:class:`~turbomace.reference.projected.ProjectedExecutor`), which keeps smaller tensors alive in the
         force graph; ``"reference"`` expands every sparse coupling, as the reference executor does. The two are the
         same function, equal to rounding.

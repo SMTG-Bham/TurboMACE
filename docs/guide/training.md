@@ -53,7 +53,11 @@ loss.backward(inputs=trainable)  # the gradients are averaged over the ranks as 
 
 Do not call `net.energy_forces` (or `net(...)`) on the wrapped module: that skips the wrapper's forward, and the ranks' gradients are then not averaged, with no error, whichever backward you use.
 
-By default the symmetric contraction is evaluated in a projected order: the monomials are multiplied by a dense constant map onto the weight basis, then by each atom's weights. This is the same function as the reference executor's order, which expands every sparse coupling. On a B200 it uses 43–44% less peak memory for small molecules and 12% less for 135-atom SrTiO₃, and it is 11–32% faster on the CPU (#799). `TrainableProgram(program, contraction="reference")` keeps the old order.
+By default the training path evaluates two operations in a projected order:
+- **The symmetric contraction:** the monomials are multiplied by a dense constant map onto the weight basis, then by each atom's weights (#799).
+- **The convolution:** each instruction's couplings are packed into a dense table, and the messages are formed by one batched product with the sender's features (#798).
+
+It is the same function as the reference executor's order, which expands every sparse coupling across the channels. On a B200 a MACE-OMAT-0 force-training step is 9–21% faster and peaks 54–57% lower, and on the CPU it is 1.3–2.1× faster. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/training-conv-2026-12-16.md). `TrainableProgram(program, contraction="reference")` keeps the old order.
 
 The example weights the two mean-squared losses equally. Choose weights appropriate to the units and scales of your targets. Reference atomic energies are fixed by default. Enable `train_e0=True` to fit them. Weights can be frozen individually with `requires_grad_(False)`.
 

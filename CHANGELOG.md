@@ -85,6 +85,11 @@
   The exact derivatives are cached once, one SVD serves every penalty, and the offsets are fitted only where the
   data identify them. The result is exported into a copy of the program. On rMD17 molecules it halves the test error
   of Adam on the same 144 weights of MACE-OMAT-0 medium (#803).
+- The projected training path also packs each convolution instruction's Clebsch–Gordan entries into a dense table
+  and forms the messages by one batched product per instruction. With #799's contraction, a MACE-OMAT-0 force-training
+  step on a B200 is 9–21% faster and peaks 54–57% lower than the reference order. On the CPU it is 1.3–2.1× faster
+  (#798).
+
 - `TrainableProgram` evaluates the symmetric contraction by projecting the monomials onto the weight basis with a
   dense constant map, then applying each atom's weights. This replaces expanding every sparse coupling
   (`contraction="projected"`, the default; `"reference"` keeps the old order). Peak training-step memory falls by
