@@ -772,6 +772,8 @@ contraction.
 `turbomace bench training-symcon-orders` exports synthetic models at correlation orders 1–4 and hidden irreps up to
 `2e` and reports the plan sizes, the per-atom intermediates of both paths and the step; see the
 [16 December baseline](baselines/training-symcon-orders-2026-12-16-b200.md).
+With `--channels 32`, `64` or `256`, the [channel baseline](baselines/training-symcon-channels-2026-12-16-b200.md) shows
+the same peak reduction at every channel count (2.0–3.4× at ν = 2–3).
 
 ## Centred energy and other fine-tuning objectives
 

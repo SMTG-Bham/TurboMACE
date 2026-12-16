@@ -731,6 +731,8 @@
   from one helper, `support.pimd_helpers.ohn_centroids`, with the same random numbers as before (#741).
 - The three `CompositionOffsets` tests move from `tests/interfaces/test_composition_offsets.py` into
   `tests/interfaces/test_training.py`, beside the other #805 tests (#744).
+- A channel sweep of the projected training path (32–256 channels, #798): the peak reduction is independent of the
+  channel count, and the 72-atom step is launch-bound at every width.
 - `turbomace bench training-graph --contraction {projected,reference}` measures CUDA-graph replay with the projected
   contraction and convolution (#802): replay takes 17–23% less time with them, 3.5–6.3× faster than the reference
   eager step in fp32.
