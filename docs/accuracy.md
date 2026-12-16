@@ -410,6 +410,28 @@ TM_QUAL_CHECKPOINT=/path/to/model.model TM_QUAL_DIR=scan-results \
 The suite also checks finite-difference forces and stress, periodic images, model heads
 and batch composition. [Qualification tests](https://github.com/SMTG-Bham/TurboMACE/tree/main/tests/qualification)
 
+## Quartic integration
+
+The public schedule was checked on 4,096-atom diamond Si at 300, 450 and 600 K
+and diamond Ge at 600 K with MPA-0 medium in CUDA fp64. Two independent 48 ps
+runs per condition passed the criteria below. See the
+[validation protocol and measured errors](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-quartic-nve-780.md).
+The estimates apply to the sampled observables and conditions.
+
+The [opt-in split integrator](guide/md.md#opt-in-quartic-nve) changes the numerical
+integration protocol. It checks that every atom remains less than 1 Å from its reference
+site at full evaluations, keeping the fixed 2 Å neighbour skin valid. Each run checks
+finite forces and total energy, energy excursion below 0.1 meV/atom from step zero and,
+from 3 ps onward, an absolute fitted drift below 0.01 meV/atom/ps at completion.
+
+Qualification additionally compares against full-force 1 fs Verlet from the same
+equilibrated state. Use an 8 fs observation grid, 128 sampled sites and a Hann window.
+Require velocity-spectrum total variation below 0.05, relative mean temperature
+difference below 2% and relative RMS displacement difference below 5%. These
+offline checks are independent of the runtime guards. Verify new observables and
+longer trajectories against full-force controls. Passing endpoint energy checks alone
+cannot establish agreement of dynamical observables.
+
 ## Known limits
 
 - **Hessians and phonons.** Check a displacement sweep with fp64 exact radial evaluation before interpreting a soft mode. Splines have piecewise curvature, and small displacements amplify force errors. See [Vibrations, phonons and thermochemistry](guide/vibrations.md).

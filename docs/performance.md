@@ -486,6 +486,11 @@ lists and show the exact workloads, structure sizes and software versions.
 
 [View the MD and relaxation measurements](_generated/benchmarks.md)
 
+For [quartic NVE](guide/md.md#opt-in-quartic-nve), measure physical time simulated
+per wall second including fitting and graph capture. Compare from the same initial
+state at a full-force timestep that passes the same accuracy checks. Report the
+observation interval and any differences in logging. An outer step spans 8 fs.
+
 ## Match the work in each comparison
 
 Measure a force call on a fresh composition and again after another composition has used the same model. CUDA selects the first-layer basis from the active species. The prepared spline tables can still grow. Include alternating compositions to measure cache reuse. Keep graph construction, requested outputs, model precision and repeated-environment settings identical. Separate setup from steady-state calls.

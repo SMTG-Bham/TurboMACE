@@ -82,6 +82,13 @@ program without dispersion or extra inputs. Supply a real host array of
 shape `(len(mobile), 3)` to the [prepared evaluator](../guide/compute.md#fixed-background-updates).
 It uses a fixed cell and ignores subsequent changes to the original atoms.
 
+## Quartic NVE
+
+Construct {py:class}`turbomace.md.QuarticNVE` explicitly to enable the
+[diamond-crystal integration protocol](../guide/md.md#opt-in-quartic-nve).
+The 8 fs outer and 1 fs inner intervals are fixed. No environment variable
+or ordinary `MD` option enables this method.
+
 ## Engine settings
 
 Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) for backend support.

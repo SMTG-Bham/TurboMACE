@@ -48,6 +48,13 @@ geometry. A rebuild can keep the bin table on the GPU while replacing
 the neighbour indices and periodic images. Set `skin=0` to disable list reuse or choose a positive width.
 See [automatic neighbour-list reuse](guide/compute.md#automatic-neighbour-list-reuse).
 
+## Does quartic NVE speed up individual force evaluations?
+
+The [opt-in integrator](guide/md.md#opt-in-quartic-nve) reduces how often MD calls
+the full model. The individual force evaluation is unchanged. Short runs may spend
+more time fitting the inner potential than they save during integration. Use the
+ordinary driver for unsupported systems and to validate observables.
+
 ## My device is missing
 
 Run `turbomace version` to see which backends were compiled, then `turbomace doctor` on the machine where the calculation will run. On a cluster, run the latter inside a compute job with a GPU allocation.

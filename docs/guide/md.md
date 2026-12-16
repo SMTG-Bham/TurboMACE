@@ -134,6 +134,58 @@ continued = simulation.run(
 
 Reuse the same `MD` object, or one with the same seed, timestep, ensemble and `structure_ids`. With `noise="hash"`, the stateless thermostats (`Langevin`, `Bussi`, `Berendsen`, `Andersen` and `GJF`) reproduce one unbroken run to rounding (bit for bit on CUDA only with `TM_DETERMINISTIC=1`; see [Accuracy](../accuracy.md)). With `noise="torch"`, the random stream restarts on each call and repeats the first call's noise. Nosé–Hoover chains, barostat momenta and Monte Carlo step sizes restart with each call. `first_step` is unavailable with replica exchange and with `domains`; a `domains` run continues from its checkpoints instead (see [Simulate very large systems](large-systems.md)).
 
+## Opt-in quartic NVE
+
+Use {py:class}`turbomace.md.QuarticNVE` for an equilibrated, fixed-cell diamond crystal.
+Ordinary `MD` never selects it automatically. The driver fits a conservative approximation to the
+full potential once. Each 8 fs interval uses eight 1 fs inner Verlet steps and symmetric kicks from
+the difference between the full and fitted forces. This changes the trajectory. The energy,
+forces and stress returned at the final position come from the full model.
+
+The implementation accepts the qualified MPA-0 medium program on CUDA in fp64 with a 6 Å
+cutoff, default spline settings and no dispersion. The tested file has SHA-256
+`786188bd874031ee8b2ac45c24af2403a2c1cc11db116940eb0ba34f61696c7f`.
+The driver checks operations, element order and numerical weights independently of
+the file format. Other exports may be rejected. Use natural masses and an unstrained,
+fully periodic 8 by 8 by 8 repeat of the ASE cubic diamond cell in its original order.
+Use 5.43 Å for Si or 5.658 Å for Ge. The 4,096 atoms must have no constraints.
+
+```python
+import turbomace as tm
+from ase.build import bulk
+from turbomace.md import MD, NVE, QuarticNVE
+
+model = tm.load("mpa0.tmace", device="cuda", precision="fp64")
+reference = bulk("Si", "diamond", a=5.43, cubic=True) * 8
+# Prepare a moving state with the ordinary full-force driver.
+start = MD(model, ensemble=NVE(), timestep=1.0, seed=17, fix_com=True).run(
+    reference, temperature=600, steps=512,
+)
+if start.failed:
+    raise RuntimeError("Initial MD failed")
+split = QuarticNVE(model, reference)
+result = split.run(start.atoms, steps=6000)  # 48 ps
+print(result.energy, result.log["temperature"].mean())
+```
+
+Supply unwrapped coordinates and velocities with zero centre-of-mass motion. The example
+starts on the perfect lattice, so kinetic energy transfers to lattice vibrations during
+preparation. Check the resulting temperature before production. The input guard of 700 K
+is an instantaneous kinetic ceiling. See [accuracy](../accuracy.md#quartic-integration)
+for the tested temperatures and observables.
+
+Reuse the prepared object sequentially with the same model. To continue, pass
+`result.atoms` to another call. Each call starts its own log and energy check.
+`steps` counts outer intervals, including when using
+`observe(step, positions, velocities)` to record a trajectory. Observers receive copies
+in ASE units at step zero and at every outer endpoint. The log contains potential,
+kinetic and total energy in eV and kinetic temperature in K. Pressure and target
+temperature are unavailable. Keep observations provisional until the run succeeds.
+
+If the fixed neighbour list loses coverage or a numerical guard trips, the call raises.
+Discard the failed segment and restart with ordinary `MD` from the last accepted state.
+Use ordinary `MD` for other cells, models, defects, mixtures, liquids or constraints.
+
 ## Bias a run with PLUMED
 
 Pass a [`PlumedBias`](pimd.md) with one PLUMED input per structure. The inputs are those of PIMD: the tested subset (`DISTANCE`, `RESTRAINT`, `METAD`, `PRINT`, ...) or `policy="passthrough"`. `ENERGY` inputs (passthrough) get the model's energy, forces and virial, as in one-bead PIMD, so a bias on the potential energy scales the model's forces and virial by `1 + dB/dE`. OPES (`OPES_METAD`, ...) runs through passthrough inputs with a kernel built with PLUMED's OPES module (`PLUMED_OPES=1 bash build_tools/install_plumed.sh`). `PlumedBias(..., backend="native")` makes each step's PLUMED calls from C++ (see `build_tools/README.md`).
