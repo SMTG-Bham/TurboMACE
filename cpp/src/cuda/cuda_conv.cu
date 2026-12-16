@@ -3440,7 +3440,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   // then one per (m1, M) pair. Forward: x = h (in m1), out M. Sender pass (send): x = g (in M), out m1.
   template <class Ins>
   static void gen_contract(std::ostringstream& o, const Ins& I, bool send, int base, int cpt = 0, bool pair_fma = false,
-                           bool pair_inner = false) {
+                           bool pair_inner = false, bool scale_input = false) {
     std::map<std::pair<int, int>, std::vector<size_t>> by_pair;
     for (size_t q = 0; q < I.cg.size(); ++q) by_pair[{I.m1[q], I.M[q]}].push_back(q);
     std::map<int, std::vector<std::pair<int, int>>> by_out;
@@ -3450,16 +3450,24 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     auto sfx = [&](int cc) { return cpt ? "_" + std::to_string(cc) : std::string(); };
     for (const auto& [out, prs] : by_out) {
       o << "      {\n";
-      for (int cc = 0; cc < nc; ++cc) o << "        fp z" << sfx(cc) << " = 0;\n";
+      if (!scale_input)
+        for (int cc = 0; cc < nc; ++cc) o << "        fp z" << sfx(cc) << " = 0;\n";
       for (const auto& pr : prs) {
         const auto& qs = by_pair[pr];
         o << "        { fp c = (fp)" << I.cg[qs[0]] << " * y" << I.sh_off + I.m2[qs[0]] << ";";
         for (size_t i = 1; i < qs.size(); ++i) o << " c += (fp)" << I.cg[qs[i]] << " * y" << I.sh_off + I.m2[qs[i]] << ";";
-        if (pair_inner)
+        if (scale_input)
+          o << " mx_acc(acc[0][" << base + out << "], acc[1][" << base + out << "], c, c, w_0*h"
+            << pr.first << "_0, w_1*h" << pr.first << "_1);";
+        else if (pair_inner)
           o << " mx_acc(z_0, z_1, c, c, h" << pr.first << "_0, h" << pr.first << "_1);";
         else for (int cc = 0; cc < nc; ++cc)
           o << " z" << sfx(cc) << " += c * " << (send ? "g" : "h") << (send ? pr.second : pr.first) << sfx(cc) << ";";
         o << " }\n";
+      }
+      if (scale_input) {
+        o << "      }\n";
+        continue;
       }
       if (pair_fma)
         o << "        mx_acc(acc[0][" << base + out << "], acc[1][" << base + out << "], w_0, w_1, z_0, z_1);\n";
@@ -3922,6 +3930,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     }
     if (blocks.empty()) nco = full ? int(host.ir_out.dim / Cc) : 1;
     const bool tiny = gname == "_tiny";
+    const bool four = gname == "_four";
     const int cpt = tiny ? 1 : paired ? 2 : fwd_cpt();
     if (!full || paired || tiny) o << "#undef NCO\n#undef FCPT\n";  // the unsplit kernel, if present, came first
     o << "#define NCO " << nco << "\n#define FCPT " << cpt << "\n";
@@ -3929,9 +3938,12 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
 )SRC";
     // launch bounds: the same occupancy as before, but ptxas may then use the registers that occupancy leaves
     // free (it kept them unused and interleaved the edge's loads with the arithmetic)
-    // Keep three blocks resident for the ordered mixed forward on SM100.
-    // The spill check guards other shapes.
-    const int lb = paired ? (h16_jit && ordered_pair() ? 3 : 0)
+    // As in the staged kernel, reuse w*h across output components. The extra live
+    // products can spill under the three-block bound, so relax it for this path.
+    // Keep the original contraction order for deterministic runs and atomic overrides.
+    const bool scale_input = paired && !four && !wm && NY == 16 && ordered_pair() && pair_channels() &&
+                             mixed_full_rows() && host.ins.size() == 10 && !std::getenv("TM_CONV_SPLIT");
+    const int lb = paired ? (h16_jit && ordered_pair() && !scale_input ? 3 : 0)
                           : (fwd_bounds_off[wm ? 1 : 0] ? 0 : fwd_min_blocks());
     o << "extern \"C\" __global__ void ";
     if (lb > 0) o << "__launch_bounds__(128, " << lb << ") ";
@@ -3941,7 +3953,6 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O, const int* __restrict__ lq,
     const fp2* __restrict__ lt, int J, long long n_beg, const int* __restrict__ lp) {
 )SRC";
-    const bool four = gname == "_four";
     if (four) o << "  C = 128; J = 4; n_beg = 0;\n";
     else if (paired) o << "  C = 128; J = 1;\n";
     o << R"SRC(  // J warps share a (node, slab) on small graphs. For J = 1 no reduction is required.
@@ -4077,10 +4088,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         o << "      const fp w_" << cc << " = pw" << ii << "_" << cc << ";\n";
         for (int m : m1s) o << "      const fp h" << m << "_" << cc << " = hv" << I.in_block << "_" << m << "_" << cc << ";\n";
       }
-      // Both channels keep their contraction order. The compact path
-      // pairs only the final update.
+      // Without input scaling, the compact path pairs only the final update.
       const bool inner = paired && !hm && !four && pair_channels();
-      gen_contract(o, I, false, cbase, cpt, inner || (paired && hm), inner);
+      gen_contract(o, I, false, cbase, cpt, inner || (paired && hm), inner, scale_input);
       o << "    }\n";
     }
     o << "  }\n";
