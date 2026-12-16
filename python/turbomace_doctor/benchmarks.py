@@ -70,6 +70,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
                             "one CPU process per socket (gloo) against one over the node; launch every rank with srun"),
     # ---- physics studies (accuracy, not speed)
     "training-graph": Benchmark("bench.training_graph", STUDY, "force-training step replayed as a CUDA graph against the eager step (#802)"),
+    "training-graph-curve": Benchmark("bench.training_graph_curve", STUDY, "2,000-update fine-tuning curves, replayed CUDA-graph steps against eager steps (#802)"),
     "qtb-anharmonic": Benchmark("bench.qtb_anharmonic", STUDY, "QTB leakage in a resonant anharmonic two-atom trap"),
     "qt-gle-water": Benchmark("bench.qt_gle_water", STUDY, "single-bead GLE quantum thermostat against path-integral water"),
     "gle-harmonic": Benchmark("bench.pimd_gle_harmonic", STUDY, "exact finite-timestep harmonic check of a GLE4MD/i-PI thermostat XML"),

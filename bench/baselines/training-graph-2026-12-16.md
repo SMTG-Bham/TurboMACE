@@ -36,3 +36,22 @@ The times are medians of 20 steps after 4, interleaved in shuffled order. Raw ro
   Their weights then differ by at most 1–2e-7 in fp32 and 2.5e-10 in fp64. Fused and capturable Adam round
   differently, and at a learning rate of 1e-6 the difference is far below a step. The CUDA tests compare replay with
   eager steps that use the same (capturable) Adam, to 1e-10 relative in fp64.
+
+## Long runs
+
+`python -m bench.training_graph_curve ~/models/omat-0-medium.tmace DATA --steps 2000 --dtype float32` (and
+`float64`) fine-tunes two copies of the model on rMD17 ethanol, train-file frames [0, 512), for 2,000 updates of 8
+frames. One copy takes eager steps with prepared inputs and the other replays `GraphedStep`. Both use capturable Adam
+at 1e-4 on the same batches. The test MAE is on test-file frames [0, 256) after a train-only offset fit, in meV per
+molecule / meV/Å. Raw curves: [`training-graph-curve-2026-12-16.json`](training-graph-curve-2026-12-16.json).
+
+| dtype | final loss eager / replay | largest relative loss difference (every 50 steps) | largest weight difference (largest weight) | test MAE eager | test MAE replay | seconds eager / replay |
+|---|---:|---:|---:|---:|---:|---:|
+| float32 | 0.0004595 / 0.0004596 | 9.6e-03 | 1.8e-05 (10.2) | 5.07 / 18.14 | 5.07 / 18.14 | 65.0 / 20.0 |
+| float64 | 0.0004591 / 0.0004591 | 8.7e-12 | 2.3e-14 (10.2) | 5.06 / 18.14 | 5.06 / 18.14 | 64.1 / 22.5 |
+
+- **fp64.** Replay follows the eager run to rounding for the whole run: weights within 2e-14 after 2,000 updates.
+- **fp32.** CUDA's atomic sums make the two runs differ from the first step. Over 2,000 updates the largest loss
+  difference at any logged step is 1%, the final losses agree to four digits, and the test errors are identical.
+- **Wall time.** The 2,000 updates take 65 s eager and 20–22 s replayed.
+
