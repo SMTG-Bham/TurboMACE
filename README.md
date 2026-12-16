@@ -191,6 +191,11 @@ On B200, a first call on a new structure can use compact host transfers
 for small inputs and a stable GPU bin sort for larger systems. These
 paths also work on distorted crystals with no repeated motif.
 
+For eligible CUDA fp64 models, the spline builder can refine coarse
+Bessel segments to reduce accumulated energy and stress errors. Small
+single-species CUDA calculations can share work between two projections
+of the same features. See the [calculation guide](docs/guide/compute.md#preparing-a-cuda-model).
+
 On B200, repeated `model.compute(atoms)` force calls on a single moving
 MP-0 or MPA-0 structure can reuse a checked neighbour list automatically.
 On small fixed periodic cells the GPU can also retain search metadata across rebuilds.

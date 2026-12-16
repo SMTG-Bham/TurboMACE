@@ -243,6 +243,17 @@ unset to retain automatic selection.
 
 ## Preparing a CUDA model
 
+CUDA can spend a little more time preparing an fp64 model with an
+untransformed Bessel radial basis. The [accuracy guide](../accuracy.md#cuda-bessel-tables)
+describes when it refines the spline grid and how to check the result.
+
+For a single species in one system of up to 768 atoms, eligible fp32 and
+mixed force calls can evaluate adjacent readout and interaction projections
+together. They retain separate outputs and share the input gradient update.
+The independent paths remain available when the layout or accumulation
+mode requires them, including deterministic runs. The optimisation needs
+no model conversion.
+
 When Python loads a model file with an explicit `device="cuda"` or
 `device="cuda:N"`, a worker can ask the SM100 driver for kernel
 attributes while the host reads the weights and lowers the program.

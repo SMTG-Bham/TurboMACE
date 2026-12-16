@@ -375,6 +375,13 @@ to check complete tiles. Both controls can change other work, so also compare un
 
 For [A100 single calls](baselines/a100-small-2026-12-15.md), compare 255, 256 and 257 atoms in mixed precision.
 
+For the [CUDA Bessel and small projection checks](baselines/cuda-round42-929.md),
+set `TM_REPEATED_MP0` and `TM_REPEATED_MPA0` to matching medium exports.
+Run `tests/backends/cuda/test_cuda_bessel_grid.py` and
+`tests/backends/cuda/test_cuda_shared_projection.py`. Compare the full
+moving matrix in both orders, include the 768/769 boundary, and report
+table preparation and the hot and quenched trajectory replays separately.
+
 For [the B200 single-pair grid](baselines/b200-grid-2026-12-15.md),
 set `TM_REPEATED_MPA0` to the original MPA-0 medium export and run
 `tests/backends/cuda/test_cuda_single_pair_grid.py`. Compare the default

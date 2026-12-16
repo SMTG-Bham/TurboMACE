@@ -107,6 +107,16 @@ def adapt(name: str, source: str) -> str:
                         "// HIP generic linear uses strict hipBLAS S/Dgemm; no NVIDIA PTX.\n\n")
         a, b = source.index("struct CLinear : COp {"), source.index("struct CAdd : COp {")
         linear = source[a:b]
+        # HIP runs these projections independently through hipBLAS. The
+        # CUDA sibling dispatch relies on the small-row descriptors.
+        linear = region(linear, "  // The composed readout and the next interaction",
+                        "  void forward(CudaEngineImpl& E) override {", "")
+        for reverse in ("false", "true"):
+            begin = f"    if (auto* u = sibling(E, {reverse})) {{"
+            end = "      return;\n    }\n"
+            i = linear.index(begin)
+            j = linear.index(end, i) + len(end)
+            linear = linear[:i] + linear[j:]
         linear = region(linear, "    // the small-row kernel needs every multiplicity",
                         "  void declare(CudaEngineImpl& E) override {", "  }\n")
         source = source[:a] + linear + source[b:]

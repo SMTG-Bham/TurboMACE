@@ -161,6 +161,13 @@ and transferring the spline columns for the first convolution even
 when the compiled kernels are cached. Time the first call on a new model
 separately from calls that reuse those results.
 
+Measure the one-time cost of CUDA fp64 Bessel grid refinement separately
+from warm inference. To measure shared small projections, compare identical
+single-species graphs in fp32 and mixed with 512, 768 and 769 atoms. Keep
+the output requests and reduction mode fixed. The
+[Round 42 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-round42-929.md)
+separate native resident calls from ASE and include accuracy checks.
+
 For single-element MPA-0 medium in fp64, time preparation separately
 from warm calls. On B200 the [single-pair grid study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-grid-2026-12-15.md)
 reduced the silicon table from 2,248 to 1,541 intervals. Compare with

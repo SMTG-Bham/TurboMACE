@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Refine coarse segments of eligible CUDA fp64 Bessel spline tables within
+  the configured memory budget. Combine compatible small CUDA projections
+  that share their input on single-species graphs (#929).
+
 - Reduce repeated CUDA ASE overhead by checking short-list coverage once
   when possible and using the current stream address for pinned transfers.
   Preserve the cell condition and refresh coordinate bounds after a CUDA

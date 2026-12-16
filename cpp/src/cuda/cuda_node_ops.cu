@@ -350,8 +350,8 @@ __device__ __forceinline__ void lsm_dmma(float&, float&, float, float) {}
 // Full fixes K and the output width at 128. Tail keeps the row checks
 // for partial fp32 tiles while retaining the same packed column arithmetic.
 template <int KS, int KCD, int RM, bool SC = false, bool DB = false, bool Full = false, bool Tail = false,
-          bool Square = false>
-__global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ lsm::Args a) {
+          bool Square = false, bool Separate = false>
+__device__ __forceinline__ void lin_small_pass(const lsm::Args& a, int pass) {
   using namespace lsm;
   constexpr bool F64 = sizeof(fp) == 8;  // fp64: DMMA m8n8k4 tensor-core multiply-adds (exact fp64 FMAs)
   // For a complete 64 x 64 fp32 tile, assign each thread eight rows
@@ -382,6 +382,11 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
   int si = 0;
   while (si + 1 < a.nseg && a.s[si + 1].cta0 <= b) ++si;
   Seg S = a.s[si];
+  if constexpr (Separate) {
+    if (pass >= S.nt) return;  // uniform within a block
+    S.t0 += pass;
+    S.nt = 1;
+  }
   if constexpr (Full) S.cols = 128;
   const int tiles_n = (S.cols + TN - 1) / TN;
   const int local = (b - S.cta0) / step;
@@ -587,8 +592,21 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ l
       if (S.bias) v += S.bias[c];
       if constexpr (SC) v = v * inv;
       fp* yp = S.y + int64_t(r) * S.cols + c;
-      *yp = a.acc ? *yp + v : v;
+      *yp = (a.acc || (Separate && pass)) ? *yp + v : v;
     }
+  }
+}
+
+template <int KS, int KCD, int RM, bool SC = false, bool DB = false, bool Full = false, bool Tail = false,
+          bool Square = false, bool Separate = false>
+__global__ void __launch_bounds__(lsm::NT) k_lin_small(const __grid_constant__ lsm::Args a) {
+  // The two reverse maps must finish their own K reductions before
+  // addition. Keep the scalar tiles in one block across both passes.
+  lin_small_pass<KS, KCD, RM, SC, DB, Full, Tail, Square, Separate>(a, 0);
+  if constexpr (Separate) {
+    static_assert(!Full && !SC && !DB);
+    __syncthreads();
+    lin_small_pass<KS, KCD, RM, SC, DB, Full, Tail, Square, Separate>(a, 1);
   }
 }
 
@@ -2501,7 +2519,7 @@ struct CLinear : COp {
   // one segment per output block (forward) or input block (backward) and element range, its terms the paths into it
   // rs (forward, not narrow): the outputs of node n times 1 / (a rho_n + b) of the folded node_div (rho = rs)
   void run_small(CudaEngineImpl& E, bool bwd, const fp* x, fp* y, bool accumulate, bool tc = false,
-                 bool narrow = false, const fp* rs = nullptr) {
+                 bool narrow = false, const fp* rs = nullptr, CLinear* extra = nullptr) {
     const int64_t N = E.gv.N;
     std::vector<std::pair<int64_t, int64_t>> rng;  // node ranges and their element
     std::vector<int> rel;
@@ -2516,6 +2534,8 @@ struct CLinear : COp {
           rel.push_back(int(e % size_t(E.n_elements)));
         }
     }
+    const auto& ep = E.gv.elem_ptr_h;
+    const int element = extra ? int(std::upper_bound(ep.begin(), ep.end(), int64_t(0)) - ep.begin()) - 1 : 0;
     lsm::Args A{};
     A.trans = bwd ? 1 : 0;
     A.acc = accumulate ? 1 : 0;
@@ -2721,6 +2741,14 @@ struct CLinear : COp {
                           : (ks == 4 ? k_lin_small<4, 1, 2, SC> : ks == 2 ? k_lin_small<2, 1, 2, SC> : k_lin_small<1, 1, 2, SC>);
         };
         auto kf = scf ? pick(std::true_type{}) : pick(std::false_type{});
+        if constexpr (sizeof(fp) == 4)
+          if (extra && bwd) {
+            constexpr bool no = false;
+            kf = rm == 2 ? k_lin_small<4, 2, 2, no, no, no, no, no, true>
+               : ks == 4 ? k_lin_small<4, 2, 4, no, no, no, no, no, true>
+               : ks == 2 ? k_lin_small<2, 2, 4, no, no, no, no, no, true>
+                         : k_lin_small<1, 2, 4, no, no, no, no, no, true>;
+          }
         kf<<<unsigned(ncta), lsm::NT, 0, E.stream>>>(A);
       }
       A.nseg = 0;
@@ -2756,7 +2784,7 @@ struct CLinear : COp {
         s.cols = By.mul;
         s.cta0 = narrow ? int(nout) : ncta;
         s.t0 = nterm;
-        s.nt = np;
+        s.nt = np + (extra && bwd && !by ? 1 : 0);
         nout += rows * By.mul;
         ncta += mx ? int((rows + lsm::MXM - 1) / lsm::MXM) * ((By.mul + mbn - 1) / mbn)
               : bg ? int((rows + bbm - 1) / bbm) * ((By.mul + bbn - 1) / bbn)
@@ -2779,7 +2807,29 @@ struct CLinear : COp {
           }
           kmax = std::max(kmax, t.K);
         }
+        if (extra && bwd && !by) {
+          auto& entry = A.t[nterm++];
+          entry.x = E.val(extra->out).grad.p;
+          entry.K = 20;
+          entry.w = (use_wt ? extra->Wt[0].p : extra->W[0].p) + element * 128 * 20;
+        }
       }
+    }
+    if (extra && !bwd) {
+      auto& seg = A.s[A.nseg++];
+      seg.y = E.val(extra->out).data.p;
+      seg.bias = extra->ebias.p ? extra->ebias.p + element * 20 : nullptr;
+      seg.rd = 1;
+      seg.rows = int(N);
+      seg.cols = 20;
+      seg.cta0 = ncta;
+      seg.t0 = nterm;
+      seg.nt = 1;
+      ncta += int((N + tm - 1) / tm);
+      auto& entry = A.t[nterm++];
+      entry.x = x;
+      entry.K = 128;
+      entry.w = extra->W[0].p + element * 128 * 20;
     }
     flush();
   }
@@ -2821,9 +2871,65 @@ struct CLinear : COp {
     v.push_back(out);  // (the node_div's backward reads y and rho)
     v.push_back(fold->rho);
   }
+  // The composed readout and the next interaction both project the same
+  // features. On a single element the weights are constant over the graph.
+  // Join adjacent projections in the existing small-row descriptor, keeping
+  // their distinct output views. The reverse reads both upstream gradients
+  // and adds their independently reduced scalar contributions in order.
+  CLinear* sibling(CudaEngineImpl& E, bool reverse) {
+    if constexpr (sizeof(fp) != 4) return nullptr;
+    if (in.size() != 1 || ir_in.dim != 512 || (ir_out.dim != 20 && ir_out.dim != 512) ||
+        E.gv.N < 1 || E.gv.N > 768 || E.gv.N != E.g.N || E.gv.n0 || E.g.S != 1 ||
+        !conv_atomic_on() || E.checkpoint || E.replaying || E.active_tile_rows ||
+        E.halo.on || E.alch || E.repeated_weights || E.regen_active || !E.tsegs.empty() ||
+        E.g.counts_only || !E.last_grads || E.lr || E.energy_tiled) return nullptr;
+    if (ls_rm != 4 || ls_kcd != 2) return nullptr;
+    // Forward shares the K partition only when both projections use four
+    // groups. Reverse has the same output shape for both projections.
+    if (!reverse && 8 * ((E.g.N + 31) / 32 + (3 * E.g.N + 31) / 32) > int64_t(E.n_sm) * ls_cta)
+      return nullptr;
+    const auto& ep = E.gv.elem_ptr_h;
+    if (ep.size() != size_t(E.n_elements + 1) || ep.back() != E.gv.N ||
+        std::any_of(ep.begin(), ep.end(), [&](int64_t v) { return v != 0 && v != E.gv.N; })) return nullptr;
+    const size_t i = size_t(std::find_if(E.ops.begin(), E.ops.end(), [&](const auto& op) {
+      return op.get() == this;
+    }) - E.ops.begin());
+    const size_t j = i + size_t(per_elem);
+    if (!j || j >= E.ops.size() || j >= E.zero_before.size() ||
+        !E.zero_before[j - 1].empty() || !E.zero_before[j].empty()) return nullptr;
+    auto* u = dynamic_cast<CLinear*>(E.ops[j - 1].get());
+    auto* p = dynamic_cast<CLinear*>(E.ops[j].get());
+    if (!u || !p || !u->per_elem || p->per_elem || p->in != u->in || u->ir_out.dim != 20 ||
+        u->ir_out.b.size() != 1 || u->ir_out.b[0].l || u->paths.size() != 1 || p->paths.size() != 2 ||
+        u->paths[0] != std::make_pair(0, 0) || p->paths[0] != std::make_pair(0, 0) ||
+        p->paths[1] != std::make_pair(1, 1) || u->fold || p->fold || u->fold_hook || p->fold_hook ||
+        !u->bias.empty() || !p->bias.empty() || (u->ebias.p && u->ebias_block != 0)) return nullptr;
+    for (const auto* ir : {&u->ir_in, &p->ir_in, &p->ir_out})
+      if (ir->b.size() != 2 || ir->b[0].l || ir->b[0].mul != 128 ||
+          ir->b[1].l != 1 || ir->b[1].mul != 128) return nullptr;
+
+    const auto& x = E.val(in[0]);
+    const auto& z = E.val(u->out);
+    const auto& y = E.val(p->out);
+    auto ptr = [&](const auto& v) { return reverse ? v.grad.p : v.data.p; };
+    auto alias = [&](const auto& a, const auto& b) {
+      const std::less<const fp*> lt;
+      return lt(ptr(a), ptr(b) + E.gv.N * b.width()) && lt(ptr(b), ptr(a) + E.gv.N * a.width());
+    };
+    if (!ptr(x) || !ptr(z) || !ptr(y) || alias(x, z) || alias(y, z) || alias(x, y) ||
+        !u->use_small(E, ptr(x), ptr(z)) || !p->use_small(E, ptr(x), ptr(y)) ||
+        p->use_tc(E, ptr(x), ptr(y), reverse) || u->use_tc(E, ptr(x), ptr(z), reverse)) return nullptr;
+    if (reverse && (!p->ovw(0) || u->ovw(0) || !x.needs_grad || !y.needs_grad || !z.needs_grad ||
+                    u->Wt.size() != 1 || p->Wt.size() != 2)) return nullptr;
+    return u;
+  }
   void forward(CudaEngineImpl& E) override {
     if (fold) fold->consumer_fwd(E);  // (TM_SYMCON_DIVF: when true, y's reader does the node_div; x written unscaled)
     if (fold_hook && fold_hook(E, false)) return;
+    if (auto* u = sibling(E, false)) {
+      if (u != this) run_small(E, false, E.val(in[0]).data.p, E.val(out).data.p, false, false, false, nullptr, u);
+      return;
+    }
     const int64_t N = E.gv.N;
     const fp* x = E.val(in[0]).data.p;
     fp* y = E.val(out).data.p;
@@ -2886,6 +2992,10 @@ struct CLinear : COp {
   }
   void backward(CudaEngineImpl& E) override {
     if (fold_hook && fold_hook(E, true)) return;
+    if (auto* u = sibling(E, true)) {
+      if (u != this) run_small(E, true, E.val(out).grad.p, E.val(in[0]).grad.p, false, false, false, nullptr, u);
+      return;
+    }
     DValue& X = E.val(in[0]);
     const int64_t N = E.gv.N;
     const fp* gy = E.val(out).grad.p;
