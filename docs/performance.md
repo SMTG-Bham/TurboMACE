@@ -167,6 +167,10 @@ Pairing harmonic sums on BaTiO₃ with 20,480 atoms reduced first-layer basis ke
 MPA-0 in fp32 and mixed precision. These shared-node measurements include moving host coordinates,
 energy, forces and strain derivatives. Graph upload and initial preparation were excluded.
 
+For [B200 density fusion](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-wide-807.md),
+compare equal skins on the same moving frames. Time both density and
+repulsion together because the candidate can combine their kernels.
+
 For the [B200 packed density measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-packed-2026-12-15.md),
 test both single-element and multi-element graphs in all three precisions.
 Measure both first-call preparation and warm calls. For the

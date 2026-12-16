@@ -115,6 +115,11 @@ when there are 32–64 edges per atom on average. This applies at 64–768 atoms
 fp32 or mixed and 384–768 in fp64. All three precisions can also use the shared
 traversal at 1,536–4,096 atoms with automatic convolution settings.
 
+For the standard MPA-0 medium export on B200, automatic density and
+repulsion fusion covers complete graphs of 64–4,096 atoms with an
+average of 32–64 edges per atom in fp64 or 32–96 in fp32 and mixed.
+The wider range can help when the neighbour list includes a skin.
+
 On B200, set `TM_GRID_STEPS=2` before preparing an fp64 MPA-0 medium
 model to try a smaller spline table for a single element pair. Check the
 warm timing on your material. Diamond carbon took slightly longer.

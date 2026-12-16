@@ -347,7 +347,24 @@ void Engine::build_graph_checked(int64_t N, int64_t E, int64_t S, const int32_t*
   for (int64_t i = 0; split && i < N; ++i) split = species[i] >= 0 && species[i] < n_elements;  // else: exact error
   for (int32_t r : halo.recv_user) split = split && r >= 0 && r < N;
   if (!split) {
-    build_graph_host(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender, receiver);
+    // Without a halo the nodes follow a Morton curve of the positions within each system and species, so atoms
+    // given in any order sit near their neighbours in memory. By default from TM_MORTON_MIN atoms (3072), counted over
+    // all systems: smaller graphs gain little and keep the input order, so a continued MD run repeats the unbroken one
+    // bit for bit. TM_MORTON=1: at every size, 0: never. A halo's rows keep the caller's order.
+    static const int mode = [] {
+      const char* v = std::getenv("TM_MORTON");
+      return v && *v ? std::atoi(v) : -1;
+    }();
+    static const int64_t min_n = [] {
+      const char* v = std::getenv("TM_MORTON_MIN");
+      return v && *v ? std::atoll(v) : int64_t(3072);
+    }();
+    const bool morton = spatial_order_ && order_pos_ && !halo.on && mode != 0 && (mode == 1 || N >= min_n);
+    bool valid = morton;  // an invalid system index: no order, the build reports it
+    for (int64_t i = 0; valid && i < N; ++i) valid = system[i] >= 0 && system[i] < S;
+    const std::vector<int64_t> order = valid ? morton_order(N, system, order_pos_) : std::vector<int64_t>();
+    build_graph_host(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender, receiver,
+                     order.empty() ? nullptr : order.data());
     return;
   }
   std::vector<int32_t> key(species, species + N);  // class 1: the halo's receive rows (each once)
@@ -364,7 +381,13 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
   if (nl_version < 0) throw std::invalid_argument("prepare_graph needs a non-negative graph version");
   if (E > 0 && !image_shifts) throw std::invalid_argument("prepare_graph needs the image shifts");
   blas::ThreadScope threads(num_threads_);
-  build_graph(N, E, S, species, system, sender, receiver);  // validates; a rejected build keeps the old graph
+  {
+    struct OrderPos {  // set_order_positions serves this build only
+      const double*& p;
+      ~OrderPos() { p = nullptr; }
+    } order_guard{order_pos_};
+    build_graph(N, E, S, species, system, sender, receiver);  // validates; a rejected build keeps the old graph
+  }
   outputs_ready = false;  // the node order changed
   note_split();
   // no graph until the image indices below are in place: a failed resize must not leave an owned graph without
@@ -809,7 +832,14 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   if ((use_owned || images) && E > 0 && !image_cells)
     throw std::invalid_argument("integer image shifts need cells (set_image_cells)");
   if (!use_owned && (rebuild || want_split != split_built)) {
-    build_graph(N, E, S, species, system, sender, receiver);
+    {
+      struct OrderPos {  // this call's positions order the nodes of its graph
+        const double*& p;
+        ~OrderPos() { p = nullptr; }
+      } order_guard{order_pos_};
+      order_pos_ = positions;
+      build_graph(N, E, S, species, system, sender, receiver);
+    }
     note_split();  // (want_split)
     graph_version = nl_version;
     halo.mapped_version = -2;
