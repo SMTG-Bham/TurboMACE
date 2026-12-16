@@ -480,6 +480,8 @@ internal coordinates or a changing composition, use `model.compute(atoms)`.
 
 `Committee(["m0.tmace", "m1.tmace"])` from `turbomace.committee` evaluates several models on the same structures. `compute` returns the mean, individual predictions (`*_comm`), population variances (`*_var`), and the per-atom force deviation (`force_dev`) when forces are requested.
 
+Pass `affine=True` to let the committee evaluate a smaller set of members when their final scalar readouts share an exact affine relation. The constructor compares the programs and certifies the readout weights. All member predictions and variances remain available. Full-rank committees and members with different nonlinear features run directly. MD and relaxation compute the force variance from the selected forces. Setting `max_force_dev` uses every member for the stopping decision.
+
 For additive corrections on CPU or CUDA, `tm.SumModel(first, second)` sums the predictions of its component potentials. A fixed-charge `tm.Electrostatics` component supports Ewald, particle-mesh Ewald and damped shifted-force sums. See the [potential API](../reference/modules/turbomace.rst) for charge inputs and boundary conditions.
 
 <a id="scan-continuous-composition-on-the-cpu"></a>

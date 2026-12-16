@@ -1010,3 +1010,42 @@ def test_exchange_bookkeeping_matches_the_logged_energies():
         assert np.allclose(info["uphill_acceptance"], up, rtol=1e-12, atol=1e-12)
         swaps += acc.sum()
     assert swaps > 50
+
+
+def test_parallel_tempering_metadynamics_acceptance_reads_the_cross_biases():
+    """With biases tied to temperatures (a ``plumed`` hook), D = (b_i - b_j)(U_i - U_j) + b_i (V_i(x_i) - V_i(x_j))
+    + b_j (V_j(x_j) - V_j(x_i)) on the unbiased energies U (Bussi et al. 2006), and accepted pairs are reported to the
+    hook. Group 0's cross biases turn a certain acceptance into a certain rejection; group 1's the opposite."""
+    kb = units.kB
+    kt = kb * np.array([100.0, 200.0, 300.0, 100.0, 200.0])
+    bias = np.array([0.5, 0.0, 0.0, 0.0, 0.0])  # each structure's own bias V_i(x_i)
+    u = np.array([1.0, 0.0, 7.0, 0.0, 50.0])  # unbiased: D > 0 for group 0, D << 0 for group 1
+
+    class Hook:
+        swapped = None
+
+        def cross(self, st, pairs, step):
+            assert pairs == [(0, 1), (3, 4)]  # rows held by the colder and the hotter member of each group
+            v_ij = torch.tensor([60.0, -60.0], dtype=torch.float64)  # V_i(x_j)
+            v_ji = torch.tensor([0.0, 60.0], dtype=torch.float64)  # V_j(x_i)
+            return v_ij, v_ji
+
+        def swap(self, pairs):
+            self.swapped = pairs
+
+    counts = [2, 2, 3, 2, 2]
+    st = _State(kt.copy(), u + bias, np.ones(5), counts, [10, 11, 5, 20, 21], 1)
+    st.bias_energy = torch.tensor(bias, dtype=torch.float64)
+    members = {10: (0, 10, 0), 11: (0, 10, 1), 20: (1, 20, 0), 21: (1, 20, 1)}
+    ex = _Exchanger(1, members, None, NoseHooverChain(tau=50.0, chain_length=2))
+    ex.plumed = hook = Hook()
+    xi = torch.arange(10.0).reshape(5, 2)
+    st.comp_state = [{"xi": xi.clone(), "p_xi": -xi.clone()}, ex.init_state(st)]
+    st.cstate = st.comp_state[1]
+    ex.apply(st, None)
+    b = 1.0 / kt
+    d0 = (b[0] - b[1]) * (u[0] - u[1]) + b[0] * (bias[0] - 60.0) + b[1] * (bias[1] - 0.0)
+    d1 = (b[3] - b[4]) * (u[3] - u[4]) + b[3] * (bias[3] + 60.0) + b[4] * (bias[4] - 60.0)
+    assert d0 < -100 and d1 > 100  # the cross terms decide both
+    assert hook.swapped == [(3, 4)]
+    assert torch.equal(st.kt, torch.as_tensor(kt)[[0, 1, 2, 4, 3]])

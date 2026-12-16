@@ -167,6 +167,20 @@ if(TURBOMACE_OPENMP)
   endif()
 endif()
 
+# Optional native PLUMED context (#852). PLUMED's wrapper loads the user's kernel at runtime, so the default build
+# has no PLUMED dependency; pass -DTURBOMACE_PLUMED_ROOT=<PLUMED prefix> (with include/plumed/wrapper/Plumed.h and
+# lib/libplumedWrapper.a) to build turbomace._plumed_native.
+set(TURBOMACE_PLUMED_ROOT "" CACHE PATH "Optional PLUMED installation with the wrapper header and archive")
+if(TURBOMACE_PLUMED_ROOT)
+  find_path(TM_PLUMED_INCLUDE plumed/wrapper/Plumed.h PATHS "${TURBOMACE_PLUMED_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
+  find_file(TM_PLUMED_WRAPPER libplumedWrapper.a PATHS "${TURBOMACE_PLUMED_ROOT}/lib" "${TURBOMACE_PLUMED_ROOT}/lib64"
+            NO_DEFAULT_PATH REQUIRED)
+  nanobind_add_module(_plumed_native NB_STATIC cpp/bindings/plumed.cpp)
+  target_include_directories(_plumed_native SYSTEM PRIVATE "${TM_PLUMED_INCLUDE}")
+  target_link_libraries(_plumed_native PRIVATE "${TM_PLUMED_WRAPPER}" ${CMAKE_DL_LIBS})
+  install(TARGETS _plumed_native LIBRARY DESTINATION turbomace COMPONENT plumed)
+endif()
+
 # ---------------------------------------------------------------- shared host mesh code
 # cpp/src/mesh: the host FFT (FourierD3) and the opt-in particle-mesh path of the MACELES lr_les op. One
 # static library per CPU module flavour (baseline and the ISA variants below), compiled with the flags the FourierD3

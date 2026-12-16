@@ -709,8 +709,8 @@ Xeon 8568Y+ core, independent of the bead count.
 
 `turbomace bench plumed-md --model MODEL.tmace` times a whole classical MD run with `MD.run(..., bias=PlumedBias(...))`
 against the same run unbiased, with one sync per step, and with a device `Hookean` restraint, for water boxes on CPU
-and CUDA (#853). See the [16 December baseline](baselines/plumed-md-2026-12-16.md): on a B200 the bias costs a fixed
-0.8 ms per step (0.39 ms of it the lost speculation) plus about 21 µs per structure.
+and CUDA (#853). See the [16 December baseline](baselines/plumed-md-2026-12-16.md): on a B200 the bias costs about 0.7 ms
+per step at one structure (0.4 ms of it the lost speculation) and 0.8 ms at 32, since PLUMED runs while the device computes the model.
 
 ## Training only the data's element rows
 
