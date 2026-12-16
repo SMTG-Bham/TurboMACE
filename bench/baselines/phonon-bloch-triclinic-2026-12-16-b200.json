@@ -1,0 +1,204 @@
+{
+ "device": "cuda",
+ "torch": "2.9.1+cu130",
+ "runs": [
+  {
+   "arguments": "--points 60 --supercells 2 3 4 5 6",
+   "rows": [
+    {
+     "structure": "srtio3-triclinic",
+     "atoms": 5,
+     "method": "bloch",
+     "supercell": null,
+     "qpoints": 71,
+     "seconds": 7.197737962938845,
+     "peak_mib": 9164.67333984375,
+     "chunk": 8,
+     "path_error_mev": 0.0,
+     "commensurate_error_mev": 0.0,
+     "lowest_mev": -17.149475669299107
+    },
+    {
+     "structure": "srtio3-triclinic",
+     "atoms": 5,
+     "method": "phonons",
+     "supercell": 2,
+     "mean_images": true,
+     "qpoints": 71,
+     "seconds": 0.16891723894514143,
+     "peak_mib": null,
+     "path_error_mev": 18.043379106714774,
+     "commensurate_error_mev": 0.352825350543464,
+     "lowest_mev": -17.146992721024574
+    },
+    {
+     "structure": "srtio3-triclinic",
+     "atoms": 5,
+     "method": "phonons",
+     "supercell": 3,
+     "mean_images": true,
+     "qpoints": 71,
+     "seconds": 0.27159494208171964,
+     "peak_mib": null,
+     "path_error_mev": 22.63453560807975,
+     "commensurate_error_mev": 0.039591789292551735,
+     "lowest_mev": -17.609917129972334
+    },
+    {
+     "structure": "srtio3-triclinic",
+     "atoms": 5,
+     "method": "phonons",
+     "supercell": 4,
+     "mean_images": true,
+     "qpoints": 71,
+     "seconds": 0.5964494729414582,
+     "peak_mib": null,
+     "path_error_mev": 25.2519134315727,
+     "commensurate_error_mev": 0.14213646783191486,
+     "lowest_mev": -19.387764161441638
+    },
+    {
+     "structure": "srtio3-triclinic",
+     "atoms": 5,
+     "method": "phonons",
+     "supercell": 5,
+     "mean_images": true,
+     "qpoints": 71,
+     "seconds": 1.1410916240420192,
+     "peak_mib": null,
+     "path_error_mev": 13.339685457938382,
+     "commensurate_error_mev": 0.03940317926892471,
+     "lowest_mev": -17.135183608687473
+    },
+    {
+     "structure": "srtio3-triclinic",
+     "atoms": 5,
+     "method": "phonons",
+     "supercell": 6,
+     "mean_images": true,
+     "qpoints": 71,
+     "seconds": 2.0843199470546097,
+     "peak_mib": null,
+     "path_error_mev": 7.79081962620788,
+     "commensurate_error_mev": 0.0641577217858356,
+     "lowest_mev": -17.146147226130896
+    }
+   ]
+  },
+  {
+   "arguments": "--points 60 --supercells 7 8 9",
+   "rows": [
+    {
+     "structure": "srtio3-triclinic",
+     "atoms": 5,
+     "method": "bloch",
+     "supercell": null,
+     "qpoints": 67,
+     "seconds": 6.3881310450378805,
+     "peak_mib": 9164.67333984375,
+     "chunk": 8,
+     "path_error_mev": 0.0,
+     "commensurate_error_mev": 0.0,
+     "lowest_mev": -17.149475669299104
+    },
+    {
+     "structure": "srtio3-triclinic",
+     "atoms": 5,
+     "method": "phonons",
+     "supercell": 7,
+     "mean_images": true,
+     "qpoints": 67,
+     "seconds": 3.1183215738274157,
+     "peak_mib": null,
+     "path_error_mev": 3.895213271559935,
+     "commensurate_error_mev": 0.03940306421692033,
+     "lowest_mev": -17.155289443859036
+    },
+    {
+     "structure": "srtio3-triclinic",
+     "atoms": 5,
+     "method": "phonons",
+     "supercell": 8,
+     "mean_images": true,
+     "qpoints": 67,
+     "seconds": 4.53081141714938,
+     "peak_mib": null,
+     "path_error_mev": 0.16786252463081444,
+     "commensurate_error_mev": 0.03937112508698576,
+     "lowest_mev": -17.146177381148377
+    },
+    {
+     "structure": "srtio3-triclinic",
+     "atoms": 5,
+     "method": "phonons",
+     "supercell": 9,
+     "mean_images": true,
+     "qpoints": 67,
+     "seconds": 6.450408141827211,
+     "peak_mib": null,
+     "path_error_mev": 0.039403064218684544,
+     "commensurate_error_mev": 0.03940306421868975,
+     "lowest_mev": -17.14708839171943
+    }
+   ]
+  },
+  {
+   "arguments": "--mesh 8 --chunk 16 --supercells 4 8 9",
+   "rows": [
+    {
+     "structure": "srtio3-triclinic",
+     "atoms": 5,
+     "method": "bloch",
+     "supercell": null,
+     "qpoints": 519,
+     "mesh": 8,
+     "seconds": 30.38042646110989,
+     "peak_mib": 18185.4130859375,
+     "chunk": 16,
+     "path_error_mev": 0.0,
+     "commensurate_error_mev": 0.0,
+     "lowest_mev": -17.149475669299072
+    },
+    {
+     "structure": "srtio3-triclinic",
+     "atoms": 5,
+     "method": "phonons",
+     "supercell": 4,
+     "mean_images": true,
+     "qpoints": 519,
+     "seconds": 3.8877761729527265,
+     "peak_mib": null,
+     "path_error_mev": 24.874910978797114,
+     "commensurate_error_mev": 0.14213625778655148,
+     "lowest_mev": -18.285805234293854
+    },
+    {
+     "structure": "srtio3-triclinic",
+     "atoms": 5,
+     "method": "phonons",
+     "supercell": 8,
+     "mean_images": true,
+     "qpoints": 519,
+     "seconds": 30.29219954321161,
+     "peak_mib": null,
+     "path_error_mev": 0.42515556210608135,
+     "commensurate_error_mev": 0.03937112507910144,
+     "lowest_mev": -17.14617738114686
+    },
+    {
+     "structure": "srtio3-triclinic",
+     "atoms": 5,
+     "method": "phonons",
+     "supercell": 9,
+     "mean_images": true,
+     "qpoints": 519,
+     "seconds": 43.05038184695877,
+     "peak_mib": null,
+     "path_error_mev": 0.4155953215543949,
+     "commensurate_error_mev": 0.039403064213575784,
+     "lowest_mev": -17.14708839172323
+    }
+   ]
+  }
+ ]
+}

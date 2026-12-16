@@ -43,6 +43,18 @@ def adapt(name: str, source: str) -> str:
     # These edits are intentionally before API/name translation so their anchors
     # are directly reviewable against the canonical CUDA files.
     from hip_generic_ops import transform, _function
+    # The SM100 file-loader hint probes NVIDIA kernel entry points. Remove it
+    # before selecting the portable operations, including in the fp32 wrappers.
+    preload = {
+        "cuda_engine.cu": "preload_engine()",
+        "cuda_graph.cu": "preload_graph()",
+        "cuda_conv.cu": "preload_conv()",
+        "cuda_radial.cu": "preload_radial()",
+        "cuda_node_ops.cu": "preload_modules(int device)",
+    }.get(name)
+    if preload:
+        source = once(source, '#include "turbomace/cuda_preload.hpp"\n', "")
+        source = once(source, _function(source, "void " + preload), "")
     source = transform(name, source)
     if name == "cuda_graph.cu":
         # Large counts-only graphs and tile-local ids have separate HIP gates.

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Skip the committee import when a single TurboMACE model starts an MD run (#896).
+
+- Overlap B200 kernel loading with CUDA model file reads, defer JIT
+  source generation on graph-only calls until evaluation on SM100 and
+  improve locality in the CUDA hidden-basis fit (#896).
+
+- On B200, reduce single-system CUDA NVE startup by computing the mass
+  and kinetic sums directly with CUB and resetting step counters together
+  (#896).
+
+- Reduce the cost of the first spline table on B200. Eligible
+  ten-input and 64-input radial layers use dedicated double-precision
+  matrix products during CUDA setup (#896).
+
 - Reduce first-use costs on B200 for fixed-cell, single-system NVE.
   Compute velocity checks and basic observables on the GPU and distribute
   the integrator step across blocks for larger systems. Keep eligible
@@ -55,6 +69,71 @@
 - Recognise decimal crystal lattices on CUDA when they reproduce the input
   geometry exactly. On SM100, try grouping regular crystals with a short
   species motif from the first call at 4,096 atoms and above (#788).
+- `TrainableProgram(program, elements=[...])` trains only the per-element weight rows of the listed elements and
+  exports the full program with the other rows unchanged. For MACE-OMAT-0 medium and three elements, trainable
+  parameters, gradients and Adam's state shrink 12× (9.06 M → 0.75 M parameters), with the same training (#801).
+- `turbomace.training.CompositionOffsets` fits per-element energy offsets to training residuals alone. It is
+  rank-aware: only the composition directions the training set identifies are fitted, and compositions outside
+  them are refused. `composition_counts` builds the composition matrix from a batch graph. The new
+  `turbomace bench centred-energy` reproduces #805's comparison of total, centred, per-atom and force-only
+  objectives on rMD17 (#805).
+
+- `turbomace.training.centred_energy_mse`: an energy loss for fine-tuning on structures of one composition that
+  leaves the energy offset free (the residuals' variance, unbiased for a batch drawn from `M` training structures),
+  with a section in the training guide on calibrating the offset on the training data afterwards (#805).
+- `PlumedBias(..., charges=...)` passes fixed atomic partial charges (elementary charges, one array per input) to
+  PLUMED for actions that read them, such as `DIPOLE`. Net charges, non-finite values, wrong lengths and model-dependent
+  charges are refused, the charges enter the restart identity, and an input that needs charges without them names
+  `charges=` in its error (#854).
+- `SurrogateSwapMonteCarlo` samples fixed-site swaps in blocks of cheap Metropolis steps on a frozen occupation energy
+  (`ShellSurrogate`, fitted to a discarded pilot), with one corrected model energy per block. It is exact for any
+  surrogate. On 256-atom CuNi it gave about 1.3–3× serial's effective samples per second; it is a study tool, not
+  yet a recommendation (#794).
+
+- `SwapMonteCarlo.run(local=True)` evaluates each swap's energy change from the atoms within two message-passing hops
+  of the swapped sites, on a cached graph, instead of the whole cell. Decisions are those of full evaluations
+  (near-threshold ones are rechecked with them). A swap costs 5.4× less at 19,652 atoms on 12 CPU threads, and 2.1× less
+  at 42,592 atoms on a B200 (#774).
+
+- `SwapMonteCarlo.run(prefetch=k)` evaluates up to `k` of a walker's next swap proposals in one model call
+  and replays the serial chain, rewinding each random stream. `prefetch="auto"` chooses `k` from the run's
+  acceptance and timings. On a B200, a mostly rejecting walker runs up to about 4× faster (#793).
+- `readout_features` evaluates every structure's energy derivatives in one backward pass and sweeps the force
+  derivatives by atom coordinate across a batch when that takes fewer passes than the readout weights
+  (`orientation="auto"`). rMD17 features are 4.5–5.2× faster on a B200 and 11× faster on the CPU, with the same
+  design to rounding (#804).
+
+- `turbomace.readout_fit` fits a program's final linear readouts to energies and forces by ridge regression.
+  The exact derivatives are cached once, one SVD serves every penalty, and the offsets are fitted only where the
+  data identify them. The result is exported into a copy of the program. On rMD17 molecules it halves the test error
+  of Adam on the same 144 weights of MACE-OMAT-0 medium (#803).
+- The projected training path also packs each convolution instruction's Clebsch–Gordan entries into a dense table
+  and forms the messages by one batched product per instruction. With #799's contraction, a MACE-OMAT-0 force-training
+  step on a B200 is 9–21% faster and peaks 54–57% lower than the reference order. On the CPU it is 1.3–2.1× faster
+  (#798).
+
+- `TrainableProgram` evaluates the symmetric contraction by projecting the monomials onto the weight basis with a
+  dense constant map, then applying each atom's weights. This replaces expanding every sparse coupling
+  (`contraction="projected"`, the default; `"reference"` keeps the old order). Peak training-step memory falls by
+  43–44% for small molecules and by 12% for 135-atom SrTiO₃ on a B200. CPU steps are 11–32% faster, with the same
+  function to rounding (#799).
+- `turbomace.training_graph.GraphedStep` records a whole force-training step (energies, forces, loss, backward,
+  capturable optimiser) as a CUDA graph and replays it per batch. On a B200, MACE-OMAT-0 steps on ethanol batches
+  run 2.3–4.9× faster than eager. `pad_edges` gives batches one edge count. `TrainableProgram.prepare_inputs` and
+  `forward(..., inputs=)` skip the per-step host copies. The reference executor keeps its radial, transform and ZBL
+  constants on the device rather than copying them each call (#802).
+- `turbomace bench training-trace` shows what `loss.backward(inputs=trainable)` prunes from a force-training step
+  on each PyTorch version, with a baseline for 2.3.1 to 2.9.1 (#800).
+- `turbomace.phonons.CommensuratePhonons` computes phonons at selected commensurate wave vectors, each in the smallest
+  supercell that contains its phases (`commensurate_supercell`), grouped by shared cells and symmetry, with a
+  diagonal cell when that is cheaper (#782).
+- `turbomace.bloch` gives exact force constants and phonon energies at any wave vector from the primitive cell's
+  graph. Message passing carries the Bloch phase of each edge's lattice translation, so no supercell is needed. It
+  matches supercell Hessians to 1e-14 eV/Å² at commensurate wave vectors, and supercell phonons converge to it
+  (#783).
+- `turbomace.optim`: `hybrid_optimizer` trains a `TrainableProgram` with Muon on its hidden channel matrices (one
+  per element for element maps, batched over equal shapes) and Adam on the other weights. `parameter_roles` assigns
+  the roles from the program's data flow (#806).
 
 - Recreate the five A100 benchmark structures with `bench.compare_native --case`
   and control the warm-up duration and first engine with `--burn` and `--first` (#807).
@@ -103,7 +182,8 @@
   grid boundary (#851). Results for 15 December are in `bench/baselines/plumed-metad-grid-2026-12-15.md`.
 - `bench.plumed_walkers` (`turbomace bench plumed-walkers`) times PLUMED's per-step cost in `pimd` across walkers,
   beads and devices against the device `DistanceRestraint`, with passthrough inputs, PRINT and METAD variants (#851).
-  Results are in `bench/baselines/plumed-walkers-2026-12-15.md`.
+  Results are in `bench/baselines/plumed-walkers-2026-12-15.md`, with B200 rows: about 20 µs per walker on both devices,
+  plus about 0.1 ms per step on CUDA for the copies and synchronisation.
 - Passthrough PLUMED inputs may use `ENERGY` in one-bead PIMD runs. TurboMACE passes the model's energy, forces and,
   under a barostat, dE/dstrain, and keeps only PLUMED's added part, so a bias `B(U)` adds `dB/dU` times the model
   force once. Several beads still raise, with the reason. `evaluate_with_model` overrides may take `virial=` (#854).
@@ -534,6 +614,8 @@
   raises at the restart. Before, a checkpoint whose HILLS snapshot had lost or repeated a hill, or held another
   walker's history, resumed silently. Walkers whose METAD deposits at the checkpoint step, or sets the HILLS `FMT=`,
   are not compared (#735).
+- Metal: evaluate the polynomial cutoff in a form without cancellation near its end. The expanded form
+  made ZBL forces between atoms just inside the sum of their covalent radii less accurate in float32.
 - ASE calculator on CUDA: asking for per-atom stresses or energies between ordinary calls on the same neighbour
   list no longer crashes the process with an illegal memory access (#762).
 - CUDA fp64: a convolution layer with 257-512 channels that are not a multiple of 64 (for example 300) no longer
@@ -552,6 +634,10 @@
   gradients and skips accumulating one into the positions: 6–8% faster per step on a B200 for MACE-OMAT-0 medium.
   The guide says when to keep plain `loss.backward()` (positions, strain shifts or upstream features that need
   gradients) (#800).
+- The training guide shows `loss.backward(inputs=trainable)` under `DistributedDataParallel` (energies through the
+  wrapper, forces by `torch.autograd.grad`) and warns that calling `net.energy_forces` on the wrapped module skips the
+  gradient averaging silently. New tests check that the restricted backward gives the averaged gradients over two gloo
+  ranks and the same second derivatives under `create_graph=True` (#800).
 - The LAMMPS guide notes that LAMMPS builds neighbour lists on one thread per rank, and that the OPENMP package's
   `package omp N` builds them on N threads with pair turbomace unchanged. On Grace, 41k-atom c-LLZO, MACE-MPA-0
   fp32, 4 ranks x 36 threads, the list builds fell from 7.3 to 0.3 ms per step and the step from 290.2 to 281.3 ms,
@@ -621,6 +707,46 @@
   `test_pimd_isotopes.py`. The same 29 tests pass; one is renamed `test_quantum_excess_argument_checks`. Two small
   bench files fold the same way: the plan-record contracts into `tests/bench/test_plan_helpers.py` and the #807 spline
   shell check into `tests/bench/test_split_radial.py` (the same 19 tests pass).
+- The CPU A/B bit-identity tests keep one home for each assertion that two tests made (#740). Removed: the Att conv's
+  `TM_CONV_INPLACE=0` test in `test_kernel_attention.py` (att_mixed in `test_cpu_exact_radial.py` reads the same
+  weights), the `TM_REX_BLOCK=0` run of the exact partial-fusion test, its 1/16-thread check (now made on the same
+  runs by `test_cpu_conv_partial_fusion`), residual, three_layers and agnesi_zbl in the CPU fused-sender test, and
+  the NUMA tiled test's `TM_CONV_TILE=1` run on one counter. Each home names what it now covers. The other claimed
+  duplicates stay: they run another ISA module, BLAS setting, model or channel layout. By code, 5 fewer children
+  in one process; under `-n 4` the exact partial-fusion test no longer starts thread runs of its own.
+- Seven MD and PIMD statistical cases whose check is asserted elsewhere move to the slow tier (#741): the rigid-dimer
+  gas under the piston, the three Eco integrator variants, the P = 8 exchange ladder, FixCom with Eco springs and the
+  `td` direct fractionation. Each mark names the test that covers it.
+- A passthrough PLUMED input that only prints `ENERGY` every third step is checked to read the model's energy on those
+  steps alone, to leave the trajectory bit for bit unchanged and to add no model evaluations (#854).
+- Gridded well-tempered METAD under the passthrough PLUMED policy, with two walkers and a resume, is checked against
+  `plumed driver` replaying each walker's COLVAR: the same hills and the same bias at every step (#850).
+- The three CPU domain-decomposition test files (`test_domain_cpu.py`, `test_longrange_domains_cpu.py`,
+  `test_md_relax_domains_cpu.py`) are one file, `tests/domain_decomposition/test_domains_cpu.py`, with the same tests
+  and port ranges (#744).
+- `PlumedBias` is checked against `plumed driver` on identical frames (#854): two walkers in a triclinic periodic
+  cell, each with its own fixed charges, under the managed and the passthrough policy. The CVs, the bias energy,
+  every atom's force and the virial agree to 1e-12 at every step; a dipole restraint reads the charges.
+  `tests/support/plumed_replay.py` has the driver call (`drive_frames`).
+- `turbomace.readout_fit` is checked in fp32: the features equal the fp64 ones, and a fit's exported program on the
+  fp32 engine gives the fit's predictions, both to about 1e-6 relative (#804).
+- The blue-moon tests of `test_pimd_cv.py` and `test_pimd_kie.py` draw the exact centroid density of the O-H-N traps
+  from one helper, `support.pimd_helpers.ohn_centroids`, with the same random numbers as before (#741).
+- The three `CompositionOffsets` tests move from `tests/interfaces/test_composition_offsets.py` into
+  `tests/interfaces/test_training.py`, beside the other #805 tests (#744).
+- The projected training path's forces, virial, Hessian-vector products and force-loss weight gradients are checked
+  against finite differences of its own energy and loss, not only against the reference contraction (#798).
+- `centred_energy_mse(..., weights=1 / p)` handles batches drawn with unequal probabilities: a self-normalised
+  weighted variance, exactly offset-invariant per batch and consistent for the training set's variance (#805).
+- `turbomace bench phonon-bloch` gains `--structures srtio3-triclinic` (SrTiO3 without symmetry) and `--mesh M`; the
+  baseline shows supercell phonons converging to the Bloch result only at 8 × 8 × 8 on that cell (#783).
+- The thermodynamic isotope estimator `isotope_fep(..., method="td")` is checked against i-PI's `isotope_zetatd` on a
+  hydrogen in a harmonic trap (P = 8): both give the exact finite-P H -> D free energy within errors (slow, `TM_IPI`;
+  #528).
+- `turbomace bench training-symcon-orders` measures the projected symmetric contraction at correlation orders 1-4
+  (#799): at order 4 with `1o` or `2e` hidden irreps the training step's CUDA peak falls 5-7× and the step is about
+  2× faster (2.9× and 1.25× with `0e` alone); the dense plans stay below 34 MiB, and the shared monomials are the
+  largest per-atom tensor at every order from 2.
 
 ## 0.1.1 (2026-12-12)
 

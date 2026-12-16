@@ -2,6 +2,7 @@
 // NonLinear block's nl_gate, energy readout and node inputs (see cuda_engine_impl.cuh).
 
 #include "cuda_engine_impl.cuh"
+#include "turbomace/cuda_preload.hpp"
 #include "cuda_kernels_common.cuh"
 
 #include <cmath>
@@ -4503,6 +4504,22 @@ std::unique_ptr<COp> make_cuda_node_op(const std::string& kind, const Params& p)
   if (kind == "node_input") return std::make_unique<CNodeInput>(p);
   if (kind == "field_input") return std::make_unique<CFieldInput>(p);
   return nullptr;
+}
+
+// Called only on a short-lived loader thread. Querying attributes makes the
+// driver load the code objects without launching a kernel or touching weights.
+// A failed hint leaves the regular checked launch responsible for diagnostics.
+void preload_modules(int device) {
+  int major = 0, minor = 0;
+  if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device) != cudaSuccess ||
+      cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device) != cudaSuccess ||
+      major != 10 || minor != 0 || cudaSetDevice(device) != cudaSuccess) return;
+  cudaFuncAttributes attr;
+  (void)cudaFuncGetAttributes(&attr, k_embed);
+  preload_graph();
+  preload_engine();
+  preload_conv();
+  preload_radial();
 }
 
 }  // namespace TM_NS

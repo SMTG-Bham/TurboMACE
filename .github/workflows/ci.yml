@@ -76,7 +76,8 @@ jobs:
       - name: Polar response and MACELES against their oracles
         run: >-
           python -m pytest -q -W ignore tests/parity/test_polar_response.py tests/parity/test_polar_pair_repulsion.py
-          tests/parity/test_maceles.py tests/domain_decomposition/test_longrange_domains_cpu.py
+          tests/parity/test_maceles.py
+          tests/domain_decomposition/test_domains_cpu.py::test_two_cpu_domains_match_one_process_for_long_range_models
           -m "not cuda and not slow and not metal" --durations=20
           --cov=turbomace --cov-append --cov-report=
       # Install the multi-head metatrain release after the oracles: its MACE extra uses mace-torch 0.3.14 and vesin 0.6.x.

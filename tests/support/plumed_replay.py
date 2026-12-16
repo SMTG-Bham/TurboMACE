@@ -120,3 +120,43 @@ def assert_replays(input_path, kt_ev, timestep_fs, workdir, rtol=1e-10):
         scale = max(1e-300, float(np.abs(r["bias_replay"]).max(initial=0.0)))
         np.testing.assert_allclose(r["bias_run"], r["bias_replay"], rtol=0, atol=rtol * scale,
                                    err_msg=f"{label}: bias at every COLVAR row")
+
+
+def drive_frames(input_path, frames, cell, masses, charges, workdir, timestep_fs=0.5):
+    """Run ``plumed driver`` with atoms on fixed frames of one system, as direct PLUMED's answer for them (#854).
+
+    ``frames`` ``[n, A, 3]`` in A, ``cell`` the 3x3 lattice vectors (rows, A; fixed), ``masses`` in amu and
+    ``charges`` in e (or None). The input's own outputs go where it says, so give the driver its own copy of an input
+    that writes files. Returns the bias forces ``[n, A, 3]`` (eV/A) and PLUMED's virials ``[n, 3, 3]`` (eV), which
+    is the convention of the bias's strain derivative."""
+    exe = plumed_binary()
+    if exe is None:
+        raise FileNotFoundError("no plumed executable (PLUMED_KERNEL's bin/plumed or PATH)")
+    frames = np.asarray(frames, dtype=np.float64)
+    n, natoms = frames.shape[:2]
+    work = Path(workdir)
+    work.mkdir(parents=True, exist_ok=True)
+    with open(work / "frames.xyz", "w") as f:
+        for x in frames:
+            f.write(f"{natoms}\n\n" + "".join("X " + " ".join(repr(float(v)) for v in r) + "\n" for r in x))
+    q = np.zeros(natoms) if charges is None else np.asarray(charges, dtype=np.float64)
+    (work / "mc.dat").write_text("#! FIELDS index mass charge\n" + "".join(
+        f"{i} {float(m)!r} {float(c)!r}\n" for i, (m, c) in enumerate(zip(masses, q))))
+    env = dict(os.environ)
+    if plumed_kernel():
+        env["PLUMED_KERNEL"] = plumed_kernel()
+    cmd = [exe, "driver", "--plumed", str(input_path), "--ixyz", str(work / "frames.xyz"), "--length-units", "A",
+           "--box", ",".join(repr(float(v)) for v in np.asarray(cell, dtype=np.float64).ravel()),
+           "--mc", str(work / "mc.dat"), "--timestep", repr(timestep_fs / 1000), "--dump-forces",
+           str(work / "forces"), "--dump-forces-fmt", FULL, "--dump-full-virial"]
+    out = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True)
+    if out.returncode:
+        raise RuntimeError(f"plumed driver failed ({out.returncode}):\n{out.stdout[-2000:]}\n{out.stderr[-2000:]}")
+    lines = (work / "forces").read_text().splitlines()
+    block = natoms + 2
+    if len(lines) != n * block:
+        raise RuntimeError(f"plumed driver wrote {len(lines)} force lines for {n} frames of {natoms} atoms")
+    forces = np.array([[[float(v) for v in lines[k * block + 2 + i].split()[1:]] for i in range(natoms)]
+                       for k in range(n)])
+    virials = np.array([[float(v) for v in lines[k * block + 1].split()] for k in range(n)]).reshape(n, 3, 3)
+    return forces / PLUMED_EV_KJMOL, virials / PLUMED_EV_KJMOL

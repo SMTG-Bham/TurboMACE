@@ -81,13 +81,16 @@ def _only(results, names):
 
 
 NAMES = ["residual", "plain_first", "agnostic", "three_layers", "agnesi_zbl", "density"]
+# residual, three_layers and agnesi_zbl (and an edge removed) are test_cpu_conv_partial_fusion's, in every ISA (#740)
+CPU_NAMES = ["plain_first", "agnostic", "density"]
 
 
 def test_cpu_fused_sender_matches(tmp_path):
-    """The fused sender pass agrees with TM_CONV_FUSE=0 to rounding, on symmetric lists and with one edge removed
-    (the partial fusion; its fallback with TM_CONV_FUSE_PART=0 is test_cpu_conv_partial_fusion), fp64 and fp32."""
-    ref = _run(tmp_path, NAMES, "cpu", {"TM_CONV_FUSE": "0"}, drop=["residual"])
-    _close(_run(tmp_path, NAMES, "cpu", {}, drop=["residual"]), ref)
+    """The fused sender pass agrees with TM_CONV_FUSE=0 to rounding on the symmetric lists of the sample
+    structures, for the models test_cpu_conv_partial_fusion does not run (a plain first block, agnostic, density),
+    fp64 and fp32."""
+    ref = _run(tmp_path, CPU_NAMES, "cpu", {"TM_CONV_FUSE": "0"})
+    _close(_run(tmp_path, CPU_NAMES, "cpu", {}), ref)
 
 
 SIMD_NAMES = ["residual", "hidden_l2", "three_layers", "density"]
@@ -407,21 +410,30 @@ def test_cpu_conv_partial_fusion(tmp_path, part_programs, isa):
     - Materialised weights (attention) and radial weights that depend on the direction (the NonLinear block)
       keep the two passes: byte-identical to TM_CONV_FUSE=0.
     - Results do not depend on the thread count (1, 4 and 16), nor on the calls an engine has seen before: a
-      reverse-edge map kept from the previous call gives the bytes of a new engine's scan.
-    Each ISA module this machine loads, both precisions (in one process), one engine over six calls."""
+      reverse-edge map kept from the previous call gives the bytes of a new engine's scan. The thread counts are
+      checked for the exact radial cases of test_cpu_exact_radial_partial_fusion too, which these runs compute (#740).
+    Each ISA module this machine loads, both precisions (in one process), one engine over six calls. Also covers the
+    fused sender against the two passes for residual, three_layers and agnesi_zbl, which test_cpu_fused_sender_matches
+    ran on the sample structures (#740)."""
     env = {"TM_ISA": isa}
     run = lambda **kw: _only(_run_part(tmp_path, part_programs, dict(env, **kw))[0], PART_NAMES)  # noqa: E731
     two_pass = run(OMP_NUM_THREADS="4", TM_CONV_FUSE="0")
     whole = run(OMP_NUM_THREADS="4", TM_CONV_FUSE_PART="0")
-    got = {t: run(OMP_NUM_THREADS=t) for t in ("1", "4", "16")}
+    got = {t: _run_part(tmp_path, part_programs, dict(env, OMP_NUM_THREADS=t))[0] for t in ("1", "4", "16")}
     same = lambda a, b: a.dtype == b.dtype and a.tobytes() == b.tobytes()  # noqa: E731
     for t in ("1", "16"):
         assert got[t].keys() == got["4"].keys()
         for k in got[t]:
+            name = k.split("/")[1]
             # not "att": main's attention path already depends on the thread count in the last bits (c6f5b6b,
             # fp64, relative 1e-17 to 1e-16 on forces and virial), with or without this change
-            assert k.split("/")[1] == "att" or same(got[t][k], got["4"][k]), (t, k)
-    part = got["4"]
+            # not exact_c12 in the base module: there main (c6f5b6b) already depends on the thread count, with the
+            # spline tables too and on the periodic list (its linear layers through OpenBLAS in row chunks per
+            # thread; 12 channels only, the 8- and 16-channel models do not)
+            if name == "att" or (isa == "base" and name == "exact_c12"):
+                continue
+            assert same(got[t][k], got["4"][k]), (t, k)
+    part = _only(got["4"], PART_NAMES)
     _close(part, two_pass)
     assert whole.keys() == part.keys()
     for k in whole:
@@ -474,13 +486,15 @@ def test_cpu_exact_radial_partial_fusion(tmp_path, part_programs, isa):
     duplicated edge and a symmetric list (the calls of PART_SCRIPT), read in place, at 16 and 12 channels and
     with sender groups of more than 8 pairs.
     - Old against new through the switches: the default against TM_REX_BLOCK=0 with TM_CONV_FUSE_PART=0 (the
-      materialised weights and the whole-graph fallback to two passes), and against each switch alone, to rounding.
+      materialised weights and the whole-graph fallback to two passes) and against TM_CONV_FUSE=0, to rounding
+      (TM_REX_BLOCK=0 alone is test_blocked_exact_against_materialised's, #740).
     - TM_CONV_FUSE_PART=0 runs the two passes of TM_CONV_FUSE=0 on every list with an unpaired edge (byte-identical)
       and the fused pass of the default on symmetric lists (byte-identical); the default differs from the two passes
       on the asymmetric lists (the partial fusion ran). The residual sender pass takes its blocks from the sender's
       whole edge list, so its rows are those of the two-pass sender pass.
     - TM_CONV_INPLACE=0 (rows copied into scratch from the same blocks) is byte-identical.
-    - The default gives the same bytes at 1, 4 and 16 threads, and a kept reverse-edge map the bytes of a new scan.
+    - A kept reverse-edge map gives the bytes of a new scan. The default at 1, 4 and 16 threads: those runs are
+      test_cpu_conv_partial_fusion's, which checks these cases too (#740).
     Each ISA module (the last layer on the packed-weight kernel in v3 and v4, through the BLAS in base), fp64 and fp32
     (in one process). The default, TM_CONV_FUSE=0 and TM_CONV_FUSE_PART=0 runs are those of the partial-fusion test;
     the other settings run the exact radial cases only."""
@@ -489,19 +503,8 @@ def test_cpu_exact_radial_partial_fusion(tmp_path, part_programs, isa):
     own = lambda **kw: _run_part(tmp_path, part_programs, dict(env, **kw), names=XPART_NAMES)[0]  # noqa: E731
     same = lambda a, b: a.dtype == b.dtype and a.tobytes() == b.tobytes()  # noqa: E731
     got = shared()
-    for t in ("1", "16"):
-        other = shared(OMP_NUM_THREADS=t)
-        assert other.keys() == got.keys()
-        for k in got:
-            # not exact_c12 in the base module: there main (c6f5b6b) already depends on the thread count, with the
-            # spline tables too and on the periodic list (its linear layers through OpenBLAS in row chunks per
-            # thread; 12 channels only, the 8- and 16-channel models do not)
-            if isa == "base" and k.split("/")[1] == "exact_c12":
-                continue
-            assert same(other[k], got[k]), (t, k)
     old = own(TM_REX_BLOCK="0", TM_CONV_FUSE_PART="0")
     _close(got, old)
-    _close(got, own(TM_REX_BLOCK="0"))
     two_pass = shared(TM_CONV_FUSE="0")
     _close(got, two_pass)
     whole = shared(TM_CONV_FUSE_PART="0")
@@ -688,6 +691,7 @@ def test_cpu_conv_tile_bit_identical(tmp_path, tile_programs, isa):
       under TM_DEBUG, and the tiled paths ran.
     - v4 module: the kernel on 64-byte vectors (TM_CONV_TILE_ZMM=1) and on 32-byte vectors give the same bytes.
     - TM_CONV_TILE=2 (one term at a time) agrees to rounding.
+    - Also covers TM_CONV_TILE=1 against 0 at 16 threads for test_numa_split_with_tiled_forward_bit_identical (#740).
     Both precisions run in one process per setting; a setting is run once (the 4-thread TM_CONV_TILE=0 and =2
     runs serve several checks), and TM_CONV_TILE_ZMM=0 runs only in the v4 module (elsewhere it is TM_CONV_TILE=1)."""
     def run(precisions=BOTH, **kw):

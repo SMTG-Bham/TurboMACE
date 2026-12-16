@@ -45,7 +45,8 @@ def by_temperature(res, temps, name, skip):
     return out
 
 
-@pytest.mark.parametrize("P", [8, 32])
+# slow at P = 8 (#741): P = 32 is the harder acceptance case
+@pytest.mark.parametrize("P", [pytest.param(8, marks=pytest.mark.slow), 32])
 def test_ladder_keeps_every_temperature_exact(P):
     """Trapped hydrogens on a ladder of four temperatures (two groups): with an attempt every 20 steps each
     temperature's potential and centroid-virial kinetic energy are its exact finite-P values within errors, and

@@ -361,3 +361,247 @@ def test_passthrough_energy_bias_under_a_barostat_follows_the_biased_potential(t
     np.testing.assert_allclose(run.beads, ref.beads, rtol=0, atol=1e-10)
     np.testing.assert_allclose(run.log["volume"], ref.log["volume"], rtol=1e-10)
     np.testing.assert_allclose(run.log["potential"] + run.log["bias"], ref.log["potential"], rtol=1e-10)
+
+
+# ------------------------------------------------------------------------------- fixed atomic charges (#854)
+Q = [np.array([0.4, -0.4, 0.3, -0.3]), np.array([0.25, 0.25, -0.1, -0.4])]  # e, neutral walkers
+D_K = 0.6  # eV/(e A)^2
+
+
+def dipole_input(d):
+    """A restraint on the dipole of all four atoms (PLUMED's DIPOLE reads the charges)."""
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "plumed.dat"
+    p.write_text(f"""UNITS LENGTH=A ENERGY=eV TIME=fs
+mu: DIPOLE GROUP=1-4
+r: RESTRAINT ARG=mu AT=0 KAPPA={D_K}
+PRINT ARG=mu,r.bias STRIDE=1 FILE={d}/COLVAR FMT=%.17g
+""")
+    return p
+
+
+def test_passthrough_passes_fixed_atomic_charges(tmp_path):
+    """Two walkers with their own charges: PLUMED's dipole is |sum_i q_i x_i| of the logged centroids (e A) and the
+    restraint on it is the logged bias, every step."""
+    inputs = [dipole_input(tmp_path / f"w{w}") for w in range(2)]
+    frames = []
+    res = pimd([chain(), chain(0.4)], HarmonicTrap(0.2), beads=4, steps=8, temperature=300.0, timestep=0.5, seed=3,
+               log_interval=1, init="free", callback=frames.append,
+               bias=PlumedBias(inputs, policy="passthrough", charges=Q))
+    assert len(res[0].config["bias"]["charges_sha256"]) == 2
+    for f in frames:
+        for i, c in zip(f.indices, f.centroids):
+            mu = np.linalg.norm(Q[i] @ c)
+            row = np.flatnonzero(res[i].log["step"] == f.step)[0]
+            assert res[i].log["bias"][row] == pytest.approx(0.5 * D_K * mu ** 2, rel=1e-10, abs=1e-14)
+            col = read_colvar(tmp_path / f"w{i}" / "COLVAR")
+            assert col["mu"][np.flatnonzero(np.isclose(col["time"], 0.5 * f.step))[0]] == pytest.approx(mu, rel=1e-10)
+
+
+def test_passthrough_charge_forces_are_analytic(tmp_path):
+    """The dipole restraint's centroid forces are ``-k q_i mu`` with each walker's own charges."""
+    state = state_from([chain(0.6), chain(0.1)], P=3)
+    state.q += 0.05 * torch.randn(state.q.shape, generator=torch.Generator().manual_seed(2))
+    bias = PlumedBias([dipole_input(tmp_path / f"w{w}") for w in range(2)], policy="passthrough", charges=Q)
+    bias.setup(state, 0.5)
+    try:
+        E, F, _ = bias.evaluate(0, state)
+    finally:
+        bias.close()
+    cent = state.centroid().numpy()
+    for w in range(2):
+        mu = Q[w] @ cent[4 * w:4 * w + 4]
+        assert float(E[w]) == pytest.approx(0.5 * D_K * mu @ mu, rel=1e-12)
+        np.testing.assert_allclose(F[4 * w:4 * w + 4].numpy(), -D_K * np.outer(Q[w], mu), rtol=1e-10, atol=1e-14)
+
+
+def test_passthrough_without_charges_points_to_them(tmp_path):
+    """An input that reads charges fails at its first step with PLUMED's error and the pointer to ``charges=``."""
+    with pytest.raises(RuntimeError, match=r"walker 0 .*charges=") as e:
+        pimd([chain()], HarmonicTrap(0.2), beads=2, steps=1,
+             bias=PlumedBias(dipole_input(tmp_path), policy="passthrough"))
+    assert "plumed.log" in str(e.value)
+
+
+def test_charges_are_checked(tmp_path):
+    """Charges are fixed per-atom values, one array per input, matching the walker's atom count."""
+    p = dipole_input(tmp_path)
+    two = [p, dipole_input(tmp_path / "b")]
+    for charges, err, match in [
+            (0.0, ValueError, "net system charge"),
+            (np.zeros((1, 4)), ValueError, "per atom"),  # a 2-D array for one input
+            ([0.1, np.nan, 0.0, -0.1], ValueError, "finite"),
+            (torch.zeros(4, requires_grad=True), TypeError, "depend on the model"),
+            (lambda: np.zeros(4), TypeError, "depend on the model")]:
+        with pytest.raises(err, match=match):
+            PlumedBias(p, policy="passthrough", charges=charges)
+    with pytest.raises(ValueError, match="one array per input"):
+        PlumedBias(two, policy="passthrough", charges=Q[0])
+    with pytest.raises(ValueError, match="one array per input"):
+        PlumedBias(two, policy="passthrough", charges=Q[:1])
+    with pytest.raises(ValueError, match="have 3 values for its 4 atoms"):
+        pimd([chain()], HarmonicTrap(0.2), beads=2, steps=1,
+             bias=PlumedBias(p, policy="passthrough", charges=[0.1, -0.1, 0.0]))
+    b = PlumedBias(p, policy="passthrough", charges=torch.tensor(Q[0]))  # a detached tensor is a fixed input
+    np.testing.assert_array_equal(b.charges[0], Q[0])
+
+
+def test_restart_refuses_other_charges(tmp_path):
+    """The charges are part of the bias record: a checkpoint resumes with the same charges and not with others."""
+    kw = dict(beads=2, temperature=300.0, timestep=0.5, seed=4, init="free")
+    p, ck = dipole_input(tmp_path / "run"), tmp_path / "ck"
+    pimd([chain()], HarmonicTrap(0.2), steps=3, checkpoint_dir=ck, bias=PlumedBias(p, policy="passthrough",
+                                                                                     charges=Q[0]), **kw)
+    with pytest.raises(ValueError, match="different"):
+        pimd([chain()], HarmonicTrap(0.2), steps=6, checkpoint_dir=ck,
+             bias=PlumedBias(p, policy="passthrough", continuation=True, charges=Q[1]), **kw)
+    res = pimd([chain()], HarmonicTrap(0.2), steps=6, checkpoint_dir=ck,
+               bias=PlumedBias(p, policy="passthrough", continuation=True, charges=Q[0]), **kw)
+    assert res[0].steps == 6
+
+
+def test_passthrough_energy_print_alone_changes_nothing(tmp_path, monkeypatch):
+    """PRINT of ENERGY every third step and no bias on it (one bead): PLUMED asks for the model's energy on those
+    steps only, the trajectory is bit for bit the unbiased one, the model is evaluated as often as without PLUMED
+    (the energy it gets is the step's own), and the printed energies are the logged potentials (#854)."""
+    from turbomace.pimd import plumed as plumed_module
+
+    d = tmp_path / "w0"
+    d.mkdir()
+    p = d / "plumed.dat"
+    p.write_text(f"UNITS LENGTH=A ENERGY=eV TIME=fs\ne: ENERGY\nPRINT ARG=e STRIDE=3 FILE={d}/COLVAR FMT=%.17g\n")
+    handed = []
+    model_of = plumed_module.PlumedBias._model_of
+
+    def counted(self, state, w, a0, a1):
+        model = model_of(self, state, w, a0, a1)
+        if model is None:
+            return None
+
+        def wrapped():
+            handed.append(int(self._step))
+            return model()
+        return wrapped
+
+    evaluate = plumed_module.PlumedBias.evaluate
+
+    def evaluate_at(self, step, *args, **kw):
+        self._step = step
+        return evaluate(self, step, *args, **kw)
+
+    monkeypatch.setattr(plumed_module.PlumedBias, "_model_of", counted)
+    monkeypatch.setattr(plumed_module.PlumedBias, "evaluate", evaluate_at)
+    kw = dict(beads=1, temperature=300.0, timestep=0.5, seed=5, log_interval=1, init="free", steps=10)
+    plain, plumed_trap = HarmonicTrap(0.2), HarmonicTrap(0.2)
+    ref, = pimd([chain(0.3)], plain, **kw)
+    run, = pimd([chain(0.3)], plumed_trap, bias=PlumedBias(p, policy="passthrough"), **kw)
+    np.testing.assert_array_equal(run.beads, ref.beads)
+    np.testing.assert_array_equal(run.log["potential"], ref.log["potential"])
+    assert np.all(run.log["bias"] == 0)
+    assert plumed_trap.calls == plain.calls
+    assert handed == [0, 3, 6, 9]
+    col = read_colvar(d / "COLVAR")
+    np.testing.assert_allclose(col["time"], 0.5 * np.array([0, 3, 6, 9]))
+    rows = [np.flatnonzero(run.log["step"] == s)[0] for s in (0, 3, 6, 9)]
+    np.testing.assert_allclose(col["e"], run.log["potential"][rows], rtol=1e-12, atol=1e-15)
+
+
+def _needs_driver():
+    if not _has_plumed():
+        return True
+    from support.plumed_replay import plumed_binary
+
+    return plumed_binary() is None
+
+
+@pytest.mark.skipif(_needs_driver(), reason="needs PLUMED's driver")
+def test_passthrough_gridded_metad_replays_through_the_plumed_driver(tmp_path):
+    """Direct PLUMED as the reference (#850): two independent walkers run gridded well-tempered METAD under the
+    passthrough policy, stop at a checkpoint and resume with ``continuation=True``. ``plumed driver``, fed each
+    walker's COLVAR, rebuilds the same hills (times exactly) and the same bias at every step to 1e-10."""
+    from support.plumed_replay import assert_replays
+    from turbomace import units
+
+    def gridded(d):
+        d.mkdir(parents=True)
+        p = d / "plumed.dat"
+        p.write_text(f"""UNITS LENGTH=A ENERGY=eV TIME=fs
+d: DISTANCE ATOMS=1,4 NOPBC
+m: METAD ARG=d SIGMA=0.05 HEIGHT=0.01 PACE=3 BIASFACTOR=8 GRID_MIN=0 GRID_MAX=8 GRID_BIN=800 FILE={d}/HILLS FMT=%24.17g
+PRINT ARG=d,m.bias STRIDE=1 FILE={d}/COLVAR FMT=%24.17g
+""")
+        return p
+
+    inputs = [gridded(tmp_path / f"w{w}") for w in range(2)]
+    kw = dict(beads=4, temperature=300.0, timestep=0.5, seed=3, log_interval=1, init="free",
+              checkpoint_dir=tmp_path / "ck")
+    systems = [chain(), chain(0.3)]
+    pimd(systems, HarmonicTrap(0.2), steps=13, bias=PlumedBias(inputs, policy="passthrough"), **kw)
+    pimd(systems, HarmonicTrap(0.2), steps=27, bias=PlumedBias(inputs, policy="passthrough", continuation=True),
+         **kw)
+    for w, p in enumerate(inputs):
+        hills = np.loadtxt(tmp_path / f"w{w}" / "HILLS", comments="#")
+        np.testing.assert_allclose(hills[:, 0], 0.5 * np.arange(3, 28, 3))  # one hill per PACE, none repeated
+        assert_replays(p, units.kB * kw["temperature"], kw["timestep"], tmp_path / f"replay{w}")
+
+
+CELL = np.array([[6.0, 0.0, 0.0], [1.2, 6.5, 0.0], [-0.8, 0.9, 7.0]])  # A, triclinic
+
+
+def frames_input(d, policy):
+    """CVs under periodic boundaries, written to ``d`` for one reader (TurboMACE or the driver). Managed: distances
+    and a combination of them. Passthrough adds a torsion, a wall and a dipole restraint, which reads the charges."""
+    d.mkdir(parents=True, exist_ok=True)
+    if policy == "managed":
+        body = ("d: DISTANCE ATOMS=1,4\ne: DISTANCE ATOMS=2,3\nc: COMBINE ARG=d,e COEFFICIENTS=1,-0.5 PERIODIC=NO\n"
+                "r: RESTRAINT ARG=d,c AT=2.0,0.5 KAPPA=0.3,0.2\nPRINT ARG=d,c,r.bias STRIDE=1 FILE=@/COLVAR FMT=%.17g\n")
+    else:
+        body = ("d: DISTANCE ATOMS=1,4\nt: TORSION ATOMS=1,2,3,4\nmu: DIPOLE GROUP=1-4\n"
+                "r: RESTRAINT ARG=d,t,mu AT=2.0,1.0,0.0 KAPPA=0.3,0.05,%K\nuw: UPPER_WALLS ARG=d AT=2.5 KAPPA=0.4 EXP=2\n"
+                "PRINT ARG=d,t,mu,r.bias,uw.bias STRIDE=1 FILE=@/COLVAR FMT=%.17g\n").replace("%K", repr(D_K))
+    p = d / "plumed.dat"
+    p.write_text("UNITS LENGTH=A ENERGY=eV TIME=fs\n" + body.replace("@", str(d)))
+    return p
+
+
+@pytest.mark.skipif(_needs_driver(), reason="needs PLUMED's driver")
+@pytest.mark.parametrize("policy", ["managed", "passthrough"])
+def test_bias_matches_the_plumed_driver_on_identical_frames(tmp_path, policy):
+    """Direct PLUMED as the reference on identical frames (#854): two walkers in a triclinic periodic cell, each with
+    its own charges (read by the passthrough input's dipole restraint), go through the same six frames in
+    ``PlumedBias`` and in ``plumed driver``. The CVs, the bias energy, every atom's force and the virial (the strain
+    derivative) agree at every step."""
+    from support.plumed_replay import drive_frames
+
+    rng = np.random.default_rng(5)
+    frames = [np.array([a.positions + rng.normal(0, 0.15, (4, 3)) for _ in range(6)]) for a in (chain(), chain(0.4))]
+    systems = [Atoms("H4", positions=f[0], cell=CELL, pbc=True) for f in frames]
+    state = state_from(systems, P=1)
+    charges = Q if policy == "passthrough" else None
+    bias = PlumedBias([frames_input(tmp_path / f"tm{w}", policy) for w in range(2)], policy=policy, charges=charges)
+    bias.setup(state, 0.5)
+    got = []
+    try:
+        for step in range(6):
+            state.q[0] = torch.as_tensor(np.concatenate([f[step] for f in frames]))
+            E, F, S = bias.evaluate(step, state)
+            bias.commit(step)
+            got.append((E.numpy().copy(), F.numpy().copy(), S.numpy().copy()))
+    finally:
+        bias.close()
+    for w in range(2):
+        forces, virials = drive_frames(frames_input(tmp_path / f"drv{w}", policy), frames[w], CELL,
+                                       systems[w].get_masses(), None if charges is None else charges[w],
+                                       tmp_path / f"run{w}")
+        ours, theirs = read_colvar(tmp_path / f"tm{w}" / "COLVAR"), read_colvar(tmp_path / f"drv{w}" / "COLVAR")
+        names = theirs.dtype.names
+        cvs = [k for k in names if k != "time" and not k.endswith(".bias")]
+        for k in cvs:
+            np.testing.assert_allclose(ours[k], theirs[k], rtol=1e-12, atol=1e-14, err_msg=k)
+        drv_bias = sum(theirs[k] for k in names if k.endswith(".bias"))
+        assert drv_bias.min() > 1e-3  # every frame is biased
+        for step, (E, F, S) in enumerate(got):
+            assert E[w] == pytest.approx(drv_bias[step], rel=1e-12)
+            scale = np.abs(forces[step]).max()
+            np.testing.assert_allclose(F[4 * w:4 * w + 4], forces[step], rtol=0, atol=1e-12 * scale)
+            np.testing.assert_allclose(S[w], virials[step], rtol=0, atol=1e-12 * np.abs(virials[step]).max())
