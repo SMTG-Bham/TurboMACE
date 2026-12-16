@@ -52,6 +52,10 @@ For a temperature ramp, import `Ramp` from `turbomace.md` and pass `temperature=
 
 `result.log` is a NumPy structured array with one row every `log_interval` steps (default 10) and at the last step. Its fields are `step`, `energy` (potential, eV), `kinetic` (eV), `temperature` (K), `pressure` (GPa), `volume` (Å³), `conserved` (eV) and `target_temperature` (K). Pressure and volume are NaN unless the structure is periodic in all three directions. `conserved` adds the thermostat and barostat energy to the total energy, so it should stay constant for `NVE()` and Nosé–Hoover chains. Pass `log_stress=True` to `MD` to add the 3×3 `stress` tensor in GPa.
 
+A committee also logs the largest force deviation among its members
+in `force_dev`. Running a single TurboMACE model skips loading the
+committee implementation for this check.
+
 With `trajectory_interval=N`, `result.trajectory` holds the positions every N steps as an array of shape (frames, atoms, 3) in Å. `result.trajectory_steps` gives each frame's step number. Frames store positions only, not the cell.
 
 ## Fixed-cell neighbour checks
@@ -70,6 +74,16 @@ bounds before it accepts the step. Stress logging, additional estimators
 and other ensembles retain the ordinary checks. Set `TM_MD_FUSED=0`
 for the tensor implementation. Force evaluations still use the selected
 model and precision.
+
+The single-system NVE path can call CUB directly for the total mass and
+kinetic energy. It runs on the current CUDA stream. If no deterministic
+segment offsets are available or the requested workspace exceeds 256 bytes,
+the driver uses the tensor reduction. A fused launch resets the step
+number and snapshot slot before each eligible chunk.
+
+For short runs in fresh processes, include the first radial table in
+your timing. On B200, compare the [table preparation paths](compute.md#preparing-a-cuda-model)
+using independent processes for each configuration.
 
 ## Continuing a run
 
@@ -131,5 +145,48 @@ print(sample.accepted, sample.attempts, sample.energy)
 ```
 
 The model must contain copper and gold. `sample.atoms` holds the final configuration. Each block of dynamics draws fresh velocities, so this samples configurations rather than a continuous trajectory.
+
+### Prefetching rejected swaps
+
+Each swap attempt costs one model call. When most swaps are rejected, set `prefetch` to evaluate several of a walker's next proposals in one call. A rejected swap leaves the structure unchanged, so the next `k` proposals can be drawn at once; the sampler uses them in order up to the first acceptance and discards the rest.
+
+```python
+sample = sampler.run(alloy, temperature=300, cycles=20, swaps_per_cycle=200, prefetch="auto")
+```
+
+- **Same chain.** Each walker's random stream is rewound to where one-at-a-time sampling would be, so the proposals, decisions and final configuration are those of `prefetch=1` given the same energies. The energies come from batches of another shape, so a decision within rounding of the Metropolis threshold can differ, most likely in fp32. This is why the default stays `prefetch=1`.
+- **`prefetch="auto"`** picks `k` (at most 16) from the run's acceptance and its measured time per round. It uses `k = 1` when prefetching loses, for example at high acceptance or when many walkers already fill the device. An integer fixes `k`.
+- **When it pays.** On one B200 with MACE-OMAT-0 medium, a single walker that accepts almost nothing runs about 4× faster per attempt with `k = 16`. At 91% acceptance, `k = 8` is twice as slow as `k = 1`. Several independent walkers in one call (pass a list of structures) give a similar gain without speculation, so prefetch matters most when there are few walkers. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/swap-prefetch-2026-12-15.md) (`turbomace bench swap-prefetch`).
+- If a prefetched call fails (for example out of memory), the sampler rewinds, halves `k` with a `RuntimeWarning` and retries. A non-finite energy is an error only for a candidate the chain uses.
+
+### Local energy changes in large cells
+
+A swap changes the energies of atoms near the two swapped sites only. With `local=True` the sampler evaluates just that neighbourhood. It caches the walker's neighbour graph and per-atom energies. For each proposal it then recomputes the atoms within two message-passing hops of either site, from the part of the graph within four hops.
+
+```python
+sample = sampler.run(big_alloy, temperature=1000, cycles=10, swaps_per_cycle=2000, local=True)
+```
+
+- **Same decisions.** The energy changes equal full evaluations to about 1e-11 eV in fp64, and to fp32's own rounding in fp32. A decision within `recheck` of its Metropolis threshold is made again from two full evaluations. So in fp64 the chain is that of full evaluations. In fp32 a decision within rounding of the threshold can still differ, as with `prefetch`, although none did in runs of 3,000 swaps at 19,652 and 42,592 atoms. The returned energies are full evaluations of the final structures.
+- **When it pays.** The neighbourhood of a swap in an fcc metal is about 6,000 atoms with MACE-OMAT-0 medium (6 Å cutoff). On 12 CPU threads a swap costs 5.4× less at 19,652 atoms and 3.1× less at 10,976. A B200 evaluates whole cells so quickly that local evaluation helps only from about 20,000 atoms (2.1× at 42,592). A walker whose neighbourhood is more than 60% of its cell (a third on CUDA) keeps the full path. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/swap-local-2026-12-15.md) (`turbomace bench swap-local`).
+- **Costs.** The cache is rebuilt after every MD block, which costs about one full evaluation plus some host work (0.1–0.9 s at 20,000 atoms). It holds the graph, about 50 MiB at 20,000 atoms.
+- **Models.** It needs a TurboMACE model whose energy is a sum of local per-atom energies. Dispersion, charges, fields, multi-head selection, attention and gated readouts keep the full path with a warning, as do wrappers and other calculators.
+- It combines with `prefetch`: the prefetched candidates' neighbourhoods go to the model in one call.
+
+### Blocks of cheap swaps with one corrected energy
+
+`SurrogateSwapMonteCarlo` samples the same fixed-site distribution with fewer model calls. A block makes `steps` ordinary Metropolis swaps on a cheap occupation energy H, then accepts the block's endpoint with the model energy and a correction for H. If the block returns to where it started, it costs no model call. The result is exact for any H, because the cheap chain is reversible for H; a poor H only lowers the acceptance. Fit H once, on a pilot set that is then discarded, and never change it during sampling.
+
+```python
+from turbomace.md import SurrogateSwapMonteCarlo
+
+sampler = SurrogateSwapMonteCarlo("model.tmace", seed=0)
+fit = sampler.fit(alloy, samples=64)          # first- and second-shell pair counts, least squares on model energies
+sample = sampler.run(alloy, temperature=300, blocks=5000, steps=4, surrogate=fit)
+```
+
+- **Fixed sites.** A swap exchanges the atomic numbers of two sites. The structure must carry no other per-atom data and no constraints, and temperatures must be positive. There are no MD blocks. Any callable of the occupation can serve as H.
+- **One observation per block.** `sample.energies` holds the model energy after each block, and `observe=` records your own observables.
+- **Measured, not recommended yet.** On 256-atom CuNi at 300 K on a B200 with MACE-OMAT-0 medium, `steps` = 1–4 gave about 1.3–3× serial's effective samples per second for the energy and the chemical order. The spread is the uncertainty of the autocorrelation times. Longer blocks lose acceptance as the shell surrogate's error adds up. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/surrogate-swap-2026-12-15.md) (`turbomace bench surrogate-swap`).
 
 See the [MD API](../reference/modules/md.rst) for every ensemble and option, and [Split independent structures across GPUs](multi-gpu.md) to spread structures over several GPUs.

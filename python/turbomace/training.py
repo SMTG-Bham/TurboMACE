@@ -13,6 +13,7 @@ MLP exactly (no splines) and is much slower than the engine: it is for training 
 
 from __future__ import annotations
 
+import operator
 import re
 from copy import deepcopy
 from typing import Dict, Optional
@@ -22,7 +23,7 @@ import torch
 
 from .program import Op, Program
 
-__all__ = ["TrainableProgram"]
+__all__ = ["TrainableProgram", "centred_energy_mse", "CompositionOffsets", "composition_counts"]
 
 # the op kinds the training path evaluates; the polar long-range ops mix numpy into the reference executor
 _OPS = {"embed", "radial", "zbl", "linear", "elem_linear", "conv", "edge_sum", "node_div", "add", "act", "edge_mlp",
@@ -34,6 +35,10 @@ _FIXED_ROLES = {"conv": re.compile(r"cg_(idx|val)\d+"), "symcon": re.compile(r"(
 # non-linear blocks' (mace-torch's trainable beta and alpha) are always parameters; the density blocks' constants
 # 1 and 1 only with train_density_norm=True
 _ATTR_WEIGHTS = {"node_div": ("a", "b")}
+# program tensors indexed by an atom's element (or an edge end's), by op and role: with ``elements`` only the rows of
+# those elements are parameters (#801). Every other tensor is shared by all elements and stays whole.
+_ELEMENT_ROLES = {"embed": re.compile(r"table"), "radial": re.compile(r"g\d+_(src|tgt)"),
+                  "elem_linear": re.compile(r"w\d+"), "symcon": re.compile(r"w\d+"), "energy": re.compile(r"e0")}
 
 
 def _nonlinear_node_divs(program: Program) -> set:
@@ -67,6 +72,19 @@ class TrainableProgram(torch.nn.Module):
         Whether the constants ``a = b = 1`` of the density blocks' normalisation ``1 / (a rho + b)`` are parameters
         (default ``False``: they are fixed, as in mace-torch, which does not train them). The non-linear blocks'
         ``a`` and ``b`` (mace-torch's ``beta`` and ``alpha``) are always parameters.
+    elements : sequence of int, optional
+        Atomic numbers of the training data (the union over every structure, chosen once). Only these elements' rows
+        of the per-element weights (embedding, element-dependent linears and symmetric-contraction weights, pair
+        embeddings, ``e0``) are parameters, and the module runs on species renumbered to them; the other rows stay
+        the program's, and :meth:`to_program` returns the full program. A graph with another element is refused.
+        Default: every element is trained.
+    contraction : {"projected", "reference"}, optional
+        How the symmetric contraction and the convolution are evaluated: ``"projected"`` (default) multiplies the
+        monomials by a dense constant map onto the weight basis and then by each atom's weights, and forms each
+        convolution message by one batched product with a packed coupling table
+        (:class:`~turbomace.reference.projected.ProjectedExecutor`), which keeps smaller tensors alive in the
+        force graph; ``"reference"`` expands every sparse coupling, as the reference executor does. The two are the
+        same function, equal to rounding.
 
     Attributes
     ----------
@@ -81,13 +99,22 @@ class TrainableProgram(torch.nn.Module):
         Parameter key -> ``(op index, attribute)`` for the weights stored as op attributes: ``a`` and ``b`` of each
         non-linear block's ``node_div`` op, and of the density blocks' with ``train_density_norm=True`` (the
         density normalisation ``1 / (a rho + b)``; key ``"node_div_<index>_a"``).
+    active_numbers : list of int or None
+        The selected elements (``elements``), sorted, or ``None``.
+    element_shapes : dict of str to tuple
+        Parameter key -> program shape of each weight held as the selected rows only. Such a parameter has the
+        selected elements' rows (``e0``: their entries, per head) in place of all of them.
+    element_rows : torch.Tensor
+        Buffer (with ``elements``): the model element index of each selected element, saved in ``state_dict()``. A
+        state with other rows is refused on loading.
 
     Raises
     ------
     NotImplementedError
         If the program has ops this path does not evaluate (the long-range ops of polar models).
     ValueError
-        If a model with a dispersion correction is given.
+        If a model with a dispersion correction is given, or ``elements`` is empty or names an element the model
+        lacks.
 
     Notes
     -----
@@ -102,8 +129,12 @@ class TrainableProgram(torch.nn.Module):
     ``train_density_norm=True``.
     """
 
-    def __init__(self, program, *, train_e0: bool = False, train_density_norm: bool = False):
+    def __init__(self, program, *, train_e0: bool = False, train_density_norm: bool = False, elements=None,
+                 contraction: str = "projected"):
         super().__init__()
+        if contraction not in ("projected", "reference"):
+            raise ValueError('contraction must be "projected" or "reference"')
+        self.contraction = contraction
         if not isinstance(program, Program):
             if getattr(program, "dispersion", None) is not None:
                 raise ValueError("the training path evaluates the program only, not the model's dispersion "
@@ -137,6 +168,7 @@ class TrainableProgram(torch.nn.Module):
             self.tensor_names[key] = name
             self.weights[key] = torch.nn.Parameter(torch.tensor(np.asarray(program.tensors[name]),
                                                                 dtype=torch.float64))
+        self._compact(program, elements)
         self.attr_names: Dict[str, tuple] = {}
         nonlinear = _nonlinear_node_divs(program)
         for index, op in enumerate(program.ops):
@@ -150,24 +182,138 @@ class TrainableProgram(torch.nn.Module):
                 self.attr_names[key] = (index, attr)
                 self.weights[key] = torch.nn.Parameter(torch.tensor(float(op.attrs[attr]), dtype=torch.float64))
 
+    def _compact(self, program, elements):
+        """Keep only the rows of ``elements`` of the element-indexed weights (#801).
+
+        The executor then runs a compact program: those tensors (trainable or not) and the per-element op
+        attributes (radial transform radii, ZBL charges and radii) cut to the selected elements, on species
+        renumbered to them. :meth:`to_program` puts the rows back into the full tensors.
+        """
+        self._base = program  # the program the executor runs
+        self.element_shapes: Dict[str, tuple] = {}  # key -> program shape of each compact weight
+        self.active_numbers = None
+        if elements is None:
+            return
+        numbers = [int(z) for z in program.meta["atomic_numbers"]]
+        wanted = sorted({operator.index(z) for z in elements})
+        missing = [z for z in wanted if z not in numbers]
+        if not wanted or missing:
+            raise ValueError(f"elements must be atomic numbers of the model ({numbers}); not in it: {missing}"
+                             if missing else "elements must name at least one atomic number")
+        rows = [numbers.index(z) for z in wanted]
+        n_el = len(numbers)
+        self._n_elements, self._rows = n_el, np.asarray(rows)
+        self._e0 = {op.params["e0"] for op in program.ops if op.op == "energy" and "e0" in op.params}
+        roles: Dict[str, set] = {}
+        for op in program.ops:
+            pattern = _ELEMENT_ROLES.get(op.op)
+            agnostic = op.op == "symcon" and op.attrs.get("agnostic")
+            for role, name in op.params.items():
+                roles.setdefault(name, set()).add(pattern is not None and not agnostic
+                                                  and pattern.fullmatch(role) is not None)
+        tensors = dict(program.tensors)
+        for name, kinds in roles.items():
+            if True not in kinds:
+                continue
+            if kinds != {True}:  # read per element by one op and as a whole by another
+                raise ValueError(f"program tensor {name} is element-indexed in one op and shared in another; "
+                                 "elements= cannot select its rows")
+            full = np.asarray(program.tensors[name])
+            if name in self._e0:  # per element, or per head and element (heads first)
+                if full.size % n_el:
+                    raise ValueError(f"program tensor {name} has {full.size} entries for {n_el} elements")
+                part = full.reshape(-1, n_el)[:, rows]
+                tensors[name] = np.ascontiguousarray(part.reshape(-1) if full.ndim == 1 else part)
+            elif full.ndim == 0 or full.shape[0] != n_el:
+                raise ValueError(f"program tensor {name} has shape {full.shape}, not one row per element ({n_el})")
+            else:
+                tensors[name] = np.ascontiguousarray(full[rows])
+        for key, name in self.tensor_names.items():
+            if tensors[name] is not program.tensors[name]:
+                self.element_shapes[key] = tuple(np.asarray(program.tensors[name]).shape)
+                self.weights[key] = torch.nn.Parameter(torch.tensor(tensors[name], dtype=torch.float64))
+
+        def cut(values, what):
+            values = list(values)
+            if len(values) != n_el:
+                raise ValueError(f"{what} has {len(values)} entries for {n_el} elements")
+            return [values[i] for i in rows]
+        ops = []
+        for op in program.ops:
+            attrs = op.attrs
+            transform = attrs.get("transform") if op.op in ("radial", "edge_mlp") else None
+            if transform is not None and transform.get("type", "none") != "none":
+                attrs = dict(attrs, transform=dict(transform, radii=cut(transform["radii"], "transform radii")))
+            if op.op == "zbl":
+                attrs = dict(attrs, Z=cut(attrs["Z"], "ZBL Z"), radii=cut(attrs["radii"], "ZBL radii"))
+            ops.append(op if attrs is op.attrs else Op(op.op, op.inputs, op.output, attrs, op.params))
+        self._base = Program(program.meta, ops, tensors)
+        self.register_buffer("element_rows", torch.tensor(rows, dtype=torch.long))
+        index = torch.full((n_el,), -1, dtype=torch.long)
+        index[self.element_rows] = torch.arange(len(rows))
+        self.register_buffer("element_index", index, persistent=False)  # model element -> compact row, or -1
+        self.active_numbers = wanted
+        self._register_load_state_dict_pre_hook(self._check_rows)
+
+    def _check_rows(self, state_dict, prefix, *args):
+        stored = state_dict.get(prefix + "element_rows")
+        if stored is not None and not torch.equal(stored.cpu(), self.element_rows.cpu()):
+            numbers = self.program.meta["atomic_numbers"]
+            raise ValueError(f"the state was trained on the elements {[numbers[i] for i in stored.tolist()]}, "
+                             f"this module selects {self.active_numbers}")
+
     # ------------------------------------------------------------------
     def _tensors(self) -> Dict[str, torch.Tensor]:
         return {name: self.weights[key] for key, name in self.tensor_names.items()}
 
     def _program(self) -> Program:
         """The program with the attribute weights replaced by the parameters (ops copied where they change)."""
+        base = self._base
         if not self.attr_names:
-            return self.program
-        ops = list(self.program.ops)
+            return base
+        ops = list(base.ops)
         for key, (index, attr) in self.attr_names.items():
             op = ops[index]
-            if op is self.program.ops[index]:
+            if op is base.ops[index]:
                 op = ops[index] = Op(op.op, op.inputs, op.output, dict(op.attrs), op.params)
             op.attrs[attr] = self.weights[key]
-        return Program(self.program.meta, ops, self.program.tensors)
+        return Program(base.meta, ops, base.tensors)
+
+    def prepare_inputs(self, system, n_systems: int, features: Optional[dict] = None) -> dict:
+        """The executor's per-atom inputs of a batch (joint embedding, head rows) as tensors on the weights' device
+        and dtype, for :meth:`forward`'s ``inputs`` (no host copy per step, as CUDA graph capture needs, #802).
+
+        Parameters
+        ----------
+        system : array_like or torch.Tensor
+            System index of each atom.
+        n_systems : int
+            Number of systems.
+        features : dict, optional
+            As for :meth:`forward`.
+
+        Returns
+        -------
+        dict
+            Name to tensor, for ``forward(..., inputs=...)``; reusable for every batch with the same systems,
+            features and heads.
+        """
+        from .embedding import head_rows, joint_embedding, program_heads
+
+        weight = next(iter(self.weights.values()))
+        batch_np = np.asarray(system.detach().cpu() if torch.is_tensor(system) else system).astype(np.int64)
+        feats = {k: (v.detach().cpu().numpy() if torch.is_tensor(v) else v)
+                 for k, v in (features or {}).items() if k != "head"}
+        inputs = {"joint_embedding": joint_embedding(self.program, batch_np, int(n_systems), feats)}
+        if program_heads(self.program):
+            inputs["head"] = head_rows(self.program, int(n_systems), (features or {}).get("head"))[batch_np]
+        return {k: (None if v is None else
+                    torch.as_tensor(np.ascontiguousarray(v), device=weight.device,
+                                    dtype=weight.dtype if np.issubdtype(np.asarray(v).dtype, np.floating) else None))
+                for k, v in inputs.items()}
 
     def forward(self, positions, species, system, sender, receiver, shifts, n_systems: int, *,
-                features: Optional[dict] = None) -> torch.Tensor:
+                features: Optional[dict] = None, inputs: Optional[dict] = None) -> torch.Tensor:
         """Per-system energies, differentiable to any order with respect to positions, shifts and weights.
 
         Parameters
@@ -185,6 +331,9 @@ class TrainableProgram(torch.nn.Module):
         features : dict, optional
             Joint-embedding features (fixed inputs) and, for a program with several heads, ``"head"``: as in
             :meth:`~turbomace.model.TurboMACE.compute_torch`.
+        inputs : dict, optional
+            :meth:`prepare_inputs` of this batch, used instead of ``features``: the call then copies nothing to or
+            from the host.
 
         Returns
         -------
@@ -199,6 +348,7 @@ class TrainableProgram(torch.nn.Module):
         """
         from .embedding import head_rows, joint_embedding, program_heads
         from .reference.executor import ReferenceExecutor
+        from .reference.projected import ProjectedExecutor
 
         if isinstance(n_systems, (bool, np.bool_)) or not isinstance(n_systems, (int, np.integer)) or n_systems < 0:
             raise TypeError("n_systems must be a nonnegative host integer")
@@ -221,23 +371,37 @@ class TrainableProgram(torch.nn.Module):
                 or receiver.shape != (e,):
             raise ValueError("expected positions (N, 3), species and system (N,), sender and receiver (E,) and "
                              "shifts (E, 3)")
+        species = species.long()
+        if self.active_numbers is not None:  # renumber to the compact rows
+            compact = self.element_index[species]
+            if bool((compact < 0).any()):
+                numbers = self.program.meta["atomic_numbers"]
+                present = sorted({numbers[i] for i in torch.unique(species).tolist()})
+                raise ValueError(f"the graph has elements {present}; this module trains only "
+                                 f"{self.active_numbers} (elements=): build it with the union of the elements of "
+                                 "every structure")
+            species = compact
         program = self.program
         batch = system.long()
-        batch_np = batch.cpu().numpy()
-        feats = {k: (v.detach().cpu().numpy() if torch.is_tensor(v) else v)
-                 for k, v in (features or {}).items() if k != "head"}
-        inputs = {"joint_embedding": joint_embedding(program, batch_np, n_systems, feats)}
-        if program_heads(program):
-            inputs["head"] = head_rows(program, n_systems, (features or {}).get("head"))[batch_np]
+        if inputs is None:
+            batch_np = batch.cpu().numpy()
+            feats = {k: (v.detach().cpu().numpy() if torch.is_tensor(v) else v)
+                     for k, v in (features or {}).items() if k != "head"}
+            inputs = {"joint_embedding": joint_embedding(program, batch_np, n_systems, feats)}
+            if program_heads(program):
+                inputs["head"] = head_rows(program, n_systems, (features or {}).get("head"))[batch_np]
+        elif features is not None:
+            raise ValueError("give features or inputs (prepare_inputs), not both")
         key = (device, dtype)
-        ex = ReferenceExecutor(self._program(), dtype=dtype, inputs=inputs, tensors=self._tensors(), device=device,
+        executor = ProjectedExecutor if self.contraction == "projected" else ReferenceExecutor
+        ex = executor(self._program(), dtype=dtype, inputs=inputs, tensors=self._tensors(), device=device,
                                consts=self._consts.get(key))
         self._consts[key] = ex.consts
         edge_index = torch.stack([sender.long(), receiver.long()])
-        return ex.energy(positions, species.long(), edge_index, shifts, batch, n_systems)
+        return ex.energy(positions, species, edge_index, shifts, batch, n_systems)
 
     def energy_forces(self, positions, species, system, sender, receiver, shifts, n_systems: int, *,
-                      features: Optional[dict] = None, create_graph: bool = True):
+                      features: Optional[dict] = None, create_graph: bool = True, inputs: Optional[dict] = None):
         """Energies and forces, the forces differentiable in turn (for force-matching losses).
 
         Takes the arguments of :meth:`forward`; ``positions`` need not require gradients (a leaf copy that does is
@@ -250,7 +414,8 @@ class TrainableProgram(torch.nn.Module):
         """
         if not positions.requires_grad:
             positions = positions.detach().requires_grad_(True)
-        energy = self(positions, species, system, sender, receiver, shifts, n_systems, features=features)
+        energy = self(positions, species, system, sender, receiver, shifts, n_systems, features=features,
+                      inputs=inputs)
         grad, = torch.autograd.grad(energy.sum(), positions, create_graph=create_graph)
         return energy, -grad
 
@@ -264,9 +429,201 @@ class TrainableProgram(torch.nn.Module):
         """
         tensors = dict(self.program.tensors)
         for key, name in self.tensor_names.items():
-            tensors[name] = np.ascontiguousarray(self.weights[key].detach().cpu().numpy().astype(np.float64))
+            value = self.weights[key].detach().cpu().numpy().astype(np.float64)
+            if key in self.element_shapes:  # the trained rows into a copy of the full tensor
+                full = np.array(self.program.tensors[name], dtype=np.float64)
+                if name in self._e0:
+                    view = full.reshape(-1, self._n_elements)
+                    view[:, self._rows] = value.reshape(view.shape[0], -1)
+                else:
+                    full[self._rows] = value
+                value = full
+            tensors[name] = np.ascontiguousarray(value)
         out = Program(deepcopy(self.program.meta), deepcopy(self.program.ops), tensors)
         for key, (index, attr) in self.attr_names.items():
             out.ops[index].attrs[attr] = float(self.weights[key].detach())
         out._counter = self.program._counter
         return out
+
+
+def centred_energy_mse(energies: torch.Tensor, references: torch.Tensor, *, population: Optional[int] = None,
+                       weights: Optional[torch.Tensor] = None, species: Optional[torch.Tensor] = None,
+                       system: Optional[torch.Tensor] = None) -> torch.Tensor:
+    """Energy loss for fine-tuning on structures of one composition, with the energy offset left free (#805).
+
+    When every training structure has the same composition, a constant offset between the model's energies and the
+    references (another electronic-structure method, for example) is one free intercept. Minimising the energy MSE
+    over it leaves the variance of the residuals ``r = energies - references``. This returns the unbiased estimate of
+    that variance from a batch of ``b`` distinct structures drawn uniformly from a training set of ``M``
+    (``population``) structures::
+
+        mean((r - mean(r))**2) * b (M - 1) / (M (b - 1))
+
+    Averaged over every batch of the training set it is the training set's variance ``mean_M((r - mean_M(r))**2)``,
+    and a batch of the whole set (``b = M``) gives that variance, whose gradient is that of the energy MSE at its
+    optimal intercept. ``population=None`` takes the training set as infinite (factor ``b / (b - 1)``). A constant
+    added to ``references`` changes nothing, so large absolute references can be shifted by their training mean (in
+    float64) before casting to float32.
+
+    When structures are drawn with unequal probabilities ``p_i`` (a weighted sampler, with replacement), pass the
+    importance weights ``weights = 1 / p_i`` (any common scale). The loss is then the self-normalised weighted
+    variance with the reliability-weights correction::
+
+        sum(w (r - rw)**2) / (sum(w) - sum(w**2) / sum(w)),    rw = sum(w r) / sum(w)
+
+    Uniform weights give the ``population=None`` loss. Each batch's loss is exactly invariant to a constant added
+    to ``references``, so it stays safe with large absolute references. It estimates the training set's variance
+    consistently, with a bias of order ``1/b`` when the weights differ; the unweighted loss under such a sampler
+    estimates a different, sampler-weighted variance. An exactly unbiased form exists but loses the per-batch
+    invariance (its offset terms cancel only on average), so it is not offered.
+
+    The loss is in eV^2, like the energy MSE it replaces: weigh it against the force MSE in the same way. The
+    intercept is not fitted: after training, take it from the training residuals alone,
+    ``offset = (references - energies).mean()`` over the training set, and add it to the model's energies before
+    comparing them with validation or test references (see the training guide).
+
+    Parameters
+    ----------
+    energies, references : torch.Tensor
+        Model and reference energies ``(b,)`` in eV, one per structure of the batch (``b >= 2``).
+    population : int, optional
+        The number of structures ``M >= b`` in the training set the batch is drawn from.
+    weights : torch.Tensor, optional
+        ``(b,)`` positive importance weights ``1 / p_i`` for a batch drawn with unequal probabilities ``p_i``.
+        Not with ``population``, which describes uniform draws without replacement.
+    species, system : torch.Tensor, optional
+        The batch graph's species and system index of each atom. Given together, they check that every structure
+        has the same composition.
+
+    Returns
+    -------
+    torch.Tensor
+        The scalar loss, differentiable with respect to ``energies``.
+
+    Raises
+    ------
+    ValueError
+        If the batch has fewer than two structures (a single structure's centred residual is zero, so its energy
+        would not be fitted at all), ``population`` is smaller than the batch, the shapes do not match, the
+        weights are not positive and finite or come with ``population``, or the structures differ in composition.
+    """
+    if energies.dim() != 1 or energies.shape != references.shape:
+        raise ValueError(f"energies and references must be (b,) tensors of one shape, got {tuple(energies.shape)} "
+                         f"and {tuple(references.shape)}")
+    b = int(energies.shape[0])
+    if b < 2:
+        raise ValueError("the centred energy loss needs at least two structures per batch: a single structure's "
+                         "centred residual is zero, so its energy would not be fitted")
+    if population is None:
+        factor = b / (b - 1)
+    else:
+        if isinstance(population, (bool, np.bool_)) or not isinstance(population, (int, np.integer)) \
+                or population < b:
+            raise ValueError(f"population must be an integer of at least the batch size {b}, got {population!r}")
+        factor = b * (int(population) - 1) / (int(population) * (b - 1))
+    if (species is None) != (system is None):
+        raise ValueError("give species and system together (the batch graph's) to check the composition")
+    if species is not None:
+        if species.shape != system.shape or species.numel() == 0 or int(system.max()) >= b or int(system.min()) < 0:
+            raise ValueError(f"species and system must be (N,) tensors of one shape with system indices below {b}")
+        n_species = int(species.max()) + 1
+        counts = torch.bincount(system.long() * n_species + species.long(), minlength=b * n_species)
+        if not bool((counts.reshape(b, n_species) == counts.reshape(b, n_species)[:1]).all()):
+            raise ValueError("the structures of the batch differ in composition: the centred energy loss is for one "
+                             "composition, where a single offset is the only freedom")
+    r = energies - references
+    if weights is not None:
+        if population is not None:
+            raise ValueError("give weights (unequal draws with replacement) or population (uniform draws without "
+                             "replacement), not both")
+        weights = torch.as_tensor(weights, dtype=r.dtype, device=r.device)
+        if weights.shape != r.shape or not bool(torch.isfinite(weights).all()) or not bool((weights > 0).all()):
+            raise ValueError(f"weights must be a ({b},) tensor of positive finite importance weights")
+        w = weights / weights.sum()  # the scale cancels; normalised first so the correction stays in range
+        mean = (w * r).sum()
+        return (w * (r - mean).square()).sum() / (1.0 - w.square().sum())
+    return (r - r.mean()).square().mean() * factor
+
+
+def composition_counts(species, system, n_systems: int, n_elements: int) -> np.ndarray:
+    """Atoms of each model element per structure: ``(n_systems, n_elements)`` float64, from a batch graph's species and
+    system index of each atom (for :class:`CompositionOffsets`)."""
+    sp = np.asarray(species.detach().cpu() if torch.is_tensor(species) else species).astype(np.int64)
+    sy = np.asarray(system.detach().cpu() if torch.is_tensor(system) else system).astype(np.int64)
+    out = np.zeros((int(n_systems), int(n_elements)))
+    np.add.at(out, (sy, sp), 1.0)
+    return out
+
+
+class CompositionOffsets:
+    """Per-element energy offsets fitted to training residuals alone, in the subspace the training compositions
+    identify (#805).
+
+    A model fine-tuned on another electronic-structure reference, or trained with :func:`centred_energy_mse`, is
+    off by an energy that depends on composition. With per-element offsets ``w``, the fit minimises
+    ``sum_i (residual_i - counts_i . w)^2`` over the training structures. Only the components of ``w`` in the row
+    space of the training composition matrix are identified (its rank ``k``; one composition gives ``k = 1``, a
+    single intercept per atom count). Those components are fitted, and the rest are zero (the least-norm solution,
+    from an SVD with relative cutoff ``rcond``). Applying the offsets to a composition outside that row space is
+    refused: its offset is not determined by the training data.
+
+    Per-element offsets cancel in every energy difference that conserves atoms: formation and reaction energies,
+    and differences between structures of one composition. Fitting them changes none of those.
+
+    Parameters
+    ----------
+    counts : array_like
+        ``(M, Z)`` atoms of each element per training structure (:func:`composition_counts`).
+    residuals : array_like
+        ``(M,)`` reference minus model energies of the training structures, in eV (float64 recommended).
+    rcond : float
+        Singular values below ``rcond`` times the largest are treated as zero.
+
+    Attributes
+    ----------
+    weights : numpy.ndarray
+        ``(Z,)`` least-norm offsets per element, in eV per atom.
+    basis : numpy.ndarray
+        ``(Z, k)`` orthonormal basis of the identified composition directions.
+    rank : int
+        ``k``.
+    rms : float
+        Root-mean-square training residual left after the fit, in eV.
+
+    Raises
+    ------
+    ValueError
+        If the shapes do not match, or there are no training structures.
+    """
+
+    def __init__(self, counts, residuals, rcond: float = 1e-10):
+        N = np.asarray(counts, dtype=np.float64)
+        r = np.asarray(residuals, dtype=np.float64)
+        if N.ndim != 2 or r.shape != (N.shape[0],) or N.shape[0] == 0:
+            raise ValueError(f"expected counts (M, Z) and residuals (M,) with M > 0, got {N.shape} and {r.shape}")
+        U, S, Vt = np.linalg.svd(N, full_matrices=False)
+        k = int((S > rcond * S.max()).sum()) if S.size and S.max() > 0 else 0
+        self.rank = k
+        self.basis = Vt[:k].T
+        self.weights = self.basis @ ((U[:, :k].T @ r) / S[:k]) if k else np.zeros(N.shape[1])
+        self.rms = float(np.sqrt(np.mean((r - N @ self.weights) ** 2)))
+        self._tol = 1e-8 * (float(np.abs(N).max()) if N.size else 1.0)
+
+    def __call__(self, counts) -> np.ndarray:
+        """Offsets ``counts @ weights`` in eV, one per structure: add them to the model's energies.
+
+        Raises
+        ------
+        ValueError
+            If a composition has a component outside the training compositions' span.
+        """
+        N = np.atleast_2d(np.asarray(counts, dtype=np.float64))
+        if N.shape[1] != self.weights.shape[0]:
+            raise ValueError(f"counts must have {self.weights.shape[0]} columns, got {N.shape[1]}")
+        outside = N - (N @ self.basis) @ self.basis.T
+        bad = np.flatnonzero(np.abs(outside).max(axis=1) > self._tol * max(1.0, float(np.abs(N).max())))
+        if bad.size:
+            raise ValueError(f"structures {bad.tolist()[:5]} have compositions outside the span of the training "
+                             f"compositions (rank {self.rank}): their offsets are not identified by the training data")
+        return N @ self.weights
+

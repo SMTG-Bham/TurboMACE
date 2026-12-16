@@ -12,6 +12,7 @@
 // and the op factory; the other stages are in the files listed in cuda_engine_impl.cuh.
 
 #include "cuda_engine_impl.cuh"
+#include "turbomace/cuda_preload.hpp"
 #include "cuda_kernels_common.cuh"
 
 namespace turbomace {
@@ -1001,6 +1002,11 @@ struct CudaProf {
 };
 }  // namespace
 
+void preload_engine() {
+  cudaFuncAttributes attr;
+  (void)cudaFuncGetAttributes(&attr, k_own_shifts_packed);
+}
+
 }  // namespace TM_NS
 using namespace TM_NS;
 
@@ -1800,7 +1806,10 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     compose_linears(E);
     fuse_edge_sums(E);
   }
-  if (!E.prepared && cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the graph build and the spline tables
+  // A graph-only call returns before preparation. Generating and hashing
+  // every JIT source here would repeat that work at the first evaluation.
+  // The evaluation still prefetches before constructing its spline tables.
+  if (!E.prepared && !(E.sm100 && E.graph_only) && cuda_detail::NvrtcPrefetch::threads() > 1) {
     for (auto& op : E.ops) op->prefetch_jit(E, N);
     cuda_detail::NvrtcPrefetch::get().flush();
   }

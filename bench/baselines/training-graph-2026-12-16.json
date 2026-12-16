@@ -1,0 +1,92 @@
+{
+ "float32": {
+  "torch": "2.9.1+cu130",
+  "device": "NVIDIA B200",
+  "rows": [
+   {
+    "size": 1,
+    "edges": 72,
+    "dtype": "float32",
+    "record_ms": 477.2109428886324,
+    "weight_diff": 2.0209699869155884e-07,
+    "eager_ms": 35.05941748153418,
+    "prepared_ms": 35.02491756808013,
+    "replay_ms": 7.186566013842821,
+    "eager_peak_mib": 85.15576171875,
+    "prepared_peak_mib": 85.94140625,
+    "recorded_mib": 248.982421875
+   },
+   {
+    "size": 8,
+    "edges": 576,
+    "dtype": "float32",
+    "record_ms": 52.95311217196286,
+    "weight_diff": 1.5739351511001587e-07,
+    "eager_ms": 35.48266494181007,
+    "prepared_ms": 35.460769082419574,
+    "replay_ms": 9.967240504920483,
+    "eager_peak_mib": 902.9130859375,
+    "prepared_peak_mib": 905.33984375,
+    "recorded_mib": 235.19873046875
+   },
+   {
+    "size": 16,
+    "edges": 1152,
+    "dtype": "float32",
+    "record_ms": 59.64529886841774,
+    "weight_diff": 1.1920928955078125e-07,
+    "eager_ms": 35.82848107907921,
+    "prepared_ms": 35.77758849132806,
+    "replay_ms": 13.0859644850716,
+    "eager_peak_mib": 1833.73681640625,
+    "prepared_peak_mib": 1834.09423828125,
+    "recorded_mib": 231.5078125
+   }
+  ]
+ },
+ "float64": {
+  "torch": "2.9.1+cu130",
+  "device": "NVIDIA B200",
+  "rows": [
+   {
+    "size": 1,
+    "edges": 72,
+    "dtype": "float64",
+    "record_ms": 478.7120409309864,
+    "weight_diff": 2.386541936294506e-10,
+    "eager_ms": 34.63310596998781,
+    "prepared_ms": 34.58050941117108,
+    "replay_ms": 7.5834785820916295,
+    "eager_peak_mib": 172.82275390625,
+    "prepared_peak_mib": 172.29833984375,
+    "recorded_mib": 454.0390625
+   },
+   {
+    "size": 8,
+    "edges": 576,
+    "dtype": "float64",
+    "record_ms": 58.7083890568465,
+    "weight_diff": 2.507841642684916e-10,
+    "eager_ms": 34.9668845301494,
+    "prepared_ms": 34.94272253010422,
+    "replay_ms": 11.275210534222424,
+    "eager_peak_mib": 1799.38623046875,
+    "prepared_peak_mib": 1801.96142578125,
+    "recorded_mib": 451.4208984375
+   },
+   {
+    "size": 16,
+    "edges": 1152,
+    "dtype": "float64",
+    "record_ms": 68.3706880081445,
+    "weight_diff": 2.7308124858627103e-10,
+    "eager_ms": 35.50504648592323,
+    "prepared_ms": 35.48118949402124,
+    "replay_ms": 15.631087473593652,
+    "eager_peak_mib": 3667.9482421875,
+    "prepared_peak_mib": 3668.2646484375,
+    "recorded_mib": 440.9482421875
+   }
+  ]
+ }
+}

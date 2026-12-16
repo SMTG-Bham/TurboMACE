@@ -540,17 +540,22 @@ struct ZblDev {
   fp a_exp, a_pref, r_cut;
   int p;
 };
+// The polynomial cutoff 1 - c1 u^p + c2 u^(p+1) - c3 u^(p+2) in a form without cancellation near r_max, where the
+// expanded sum loses about 3 digits in float32: f = (1-u)^3 sum_{k<p} C(k+2,2) u^k,
+// df/du = -p(p+1)(p+2)/2 u^(p-1) (1-u)^2.
 inline void d_poly_cutoff(fp r, fp r_max, int p, thread fp& f, thread fp& df) {
   if (r >= r_max) {
     f = 0;
     df = 0;
     return;
   }
-  const fp pf = fp(p);
-  const fp u = r / r_max, up = pow(u, pf);
-  const fp c1 = (pf + 1.0f) * (pf + 2.0f) / 2.0f, c2 = pf * (pf + 2.0f), c3 = pf * (pf + 1.0f) / 2.0f;
-  f = 1.0f - c1 * up + c2 * up * u - c3 * up * u * u;
-  df = u == 0 ? 0.0f : (-c1 * pf * up / u + c2 * (pf + 1.0f) * up - c3 * (pf + 2.0f) * up * u) / r_max;
+  const fp u = r / r_max, w = 1.0f - u;
+  fp q = 0;
+  for (int k = p - 1; k >= 0; --k) q = q * u + 0.5f * fp(k + 1) * fp(k + 2);
+  fp upm1 = 1;
+  for (int k = 1; k < p; ++k) upm1 *= u;
+  f = w * w * w * q;
+  df = -0.5f * fp(p) * fp(p + 1) * fp(p + 2) * upm1 * w * w / r_max;
 }
 inline void d_zbl(constant ZblDev& z, device const fp* radii, device const fp* Zs, int si, int ri, fp r,
                   thread fp& V, thread fp& dV) {
@@ -1466,23 +1471,6 @@ struct RexLayerDev {
 struct RexOutDev {
   int ld, ncol, col, post;
 };
-// The polynomial cutoff of d_poly_cutoff in a form without cancellation near r_max (there the expanded
-// 1 - c1 u^p + c2 u^(p+1) - c3 u^(p+2) loses about 3 digits in float32, which the spline tables, built in
-// float64, never see): f = (1-u)^3 sum_{k<p} C(k+2,2) u^k, df/du = -p(p+1)(p+2)/2 u^(p-1) (1-u)^2.
-inline void rex_cutoff(fp r, fp r_max, int p, thread fp& f, thread fp& df) {
-  if (!(r < r_max)) {
-    f = 0;
-    df = 0;
-    return;
-  }
-  const fp u = r / r_max, w = 1.0f - u;
-  fp q = 0;
-  for (int k = p - 1; k >= 0; --k) q = q * u + 0.5f * fp(k + 1) * fp(k + 2);
-  fp upm1 = 1;
-  for (int k = 1; k < p; ++k) upm1 *= u;
-  f = w * w * w * q;
-  df = -0.5f * fp(p) * fp(p + 1) * fp(p + 2) * upm1 * w * w / r_max;
-}
 
 // basis (cutoff included when apply_cutoff) and the per-element pair inputs, which do not depend on r
 kernel void k_rex_in(constant long& m [[buffer(0)]], constant long& e0 [[buffer(1)]],
@@ -1501,9 +1489,9 @@ kernel void k_rex_in(constant long& m [[buffer(0)]], constant long& e0 [[buffer(
   device fp* hv = H + i * w;
   device fp* hd = H + (m + i) * w;
   d_basis(B, bw, radii, r[e], s, t, hv, hd);  // B.apply_cutoff = 0: the raw basis
-  if (cut_in) {  // the cutoff applied here, with rex_cutoff
+  if (cut_in) {  // the cutoff applied here, with d_poly_cutoff
     fp c, dc;
-    rex_cutoff(r[e], B.cut_rmax, B.cut_p, c, dc);
+    d_poly_cutoff(r[e], B.cut_rmax, B.cut_p, c, dc);
     for (int k = 0; k < B.n_basis; ++k) {
       hd[k] = hd[k] * c + hv[k] * dc;
       hv[k] *= c;
@@ -1589,7 +1577,7 @@ kernel void k_rex_out(constant long& m [[buffer(0)]], constant long& e0 [[buffer
   }
   if (!B.apply_cutoff) {
     fp c, dc;
-    rex_cutoff(r[e], B.cut_rmax, B.cut_p, c, dc);
+    d_poly_cutoff(r[e], B.cut_rmax, B.cut_p, c, dc);
     d = d * c + v * dc;
     v = v * c;
   }

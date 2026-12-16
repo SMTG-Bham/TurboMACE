@@ -2,6 +2,7 @@
 // kernels (gen_recv_src, gen_fwd_kernel, gen_send_kernel; see cuda_engine_impl.cuh).
 
 #include "cuda_engine_impl.cuh"
+#include "turbomace/cuda_preload.hpp"
 
 #include <cfenv>
 #include <cstring>
@@ -1477,11 +1478,17 @@ struct CConv : COp {
           }
         }
         Wb.assign(size_t(ncol) * size_t(K), 0.0);  // Wb[j][k] = M[k][j] = sum_c Ri[k][c] Qm[c][j]
-        for (int k = 0; k < K; ++k)
+        // Accumulate a contiguous row before transposing it into Wb. Each
+        // coefficient sees the same products and increasing c order.
+        std::vector<double> row(size_t(ncol), 0.0);
+        for (int k = 0; k < K; ++k) {
+          std::fill(row.begin(), row.end(), 0.0);
           for (int c = k; c < K; ++c) {
             const double r = Ri[size_t(k) * size_t(K) + size_t(c)];
-            for (int64_t j = 0; j < ncol; ++j) Wb[size_t(j) * size_t(K) + size_t(k)] += r * Qm[size_t(c) * size_t(ncol) + size_t(j)];
+            for (int64_t j = 0; j < ncol; ++j) row[size_t(j)] += r * Qm[size_t(c) * size_t(ncol) + size_t(j)];
           }
+          for (int64_t j = 0; j < ncol; ++j) Wb[size_t(j) * size_t(K) + size_t(k)] = row[size_t(j)];
+        }
         if (reuse) last = Projection{U, Wb};
         Xd = std::move(U);
         return "";
@@ -5981,6 +5988,11 @@ void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled) {
 std::unique_ptr<COp> make_cuda_conv_op(const std::string& kind, const Params& p) {
   if (kind == "conv") return std::make_unique<CConv>(p);
   return nullptr;
+}
+
+void preload_conv() {
+  cudaFuncAttributes attr;
+  (void)cudaFuncGetAttributes(&attr, k_sym_check);
 }
 
 }  // namespace TM_NS

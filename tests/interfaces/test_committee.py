@@ -16,6 +16,16 @@ def members():
             load(export_model(make_model(seed=2, r_max=3.7)))]
 
 
+def test_plain_md_skips_committee_import(members, monkeypatch):
+    import sys
+
+    from turbomace.md.driver import _is_committee
+
+    assert _is_committee(Committee(members))
+    monkeypatch.setitem(sys.modules, "turbomace.committee", None)
+    assert not _is_committee(members[0])
+
+
 def test_mean_members_and_variance_equal_separate_calls(members):
     ats = sample_structures()
     c = Committee(members)

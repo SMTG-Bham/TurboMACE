@@ -12,7 +12,7 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import C3, K3, HarmonicTrap, ohn, xi3
+from support.pimd_helpers import C3, K3, HarmonicTrap, ohn, ohn_centroids, xi3
 from turbomace import units
 from turbomace.pimd import CartesianCV, DistanceCV, pimd, rpmd_rate
 
@@ -193,9 +193,7 @@ XI3 = xi3()  # r_OH - r_HN
 
 def _gaussian_centroids(n, seed=0, kt=units.kB * 300.0):
     """Samples of the exact centroid density of ``SpeciesTraps(K3, C3)`` (any P): ``[n, 3, 3]``."""
-    sd = np.sqrt(kt / np.array([K3[8], K3[1], K3[7]]))
-    c = np.array([C3[8], C3[1], C3[7]])
-    return c + np.random.default_rng(seed).normal(size=(n, 3, 3)) * sd[None, :, None]
+    return ohn_centroids(n, np.random.default_rng(seed), kt)
 
 
 def test_constraint_samples_the_blue_moon_weight():
