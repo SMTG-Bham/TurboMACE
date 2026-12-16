@@ -128,3 +128,8 @@ components, cell lengths and volumes can also be combined with
 `LinearCombination`. Supply contiguous molecular order within a periodic group
 so consecutive atoms identify the intended images. `mic=False` uses continuous
 coordinates. `cv.from_dict(variable.to_dict())` restores a variable.
+
+For a vector of `d` CVs, call `cv.bind_many(variables, offsets, cells, pbc)`
+once. The resulting callable takes the current positions and cells and returns
+values of shape `(systems, d)`, gradients of shape `(atoms, d, 3)` and strain
+derivatives of shape `(systems, d, 3, 3)`. Columns follow the input order.

@@ -456,6 +456,12 @@ def test_packed_cv_layout_and_centroid_binding():
     evaluate = var.bind_centroids(state)
     value, _, _ = evaluate(xyz, cell)
     assert (value > 0).all()
+    variables = [var, cv.Cartesian(0, 1)]
+    multiple = cv.bind_many(variables, state.offsets, cell, False)(xyz, cell)
+    assert [a.shape for a in multiple] == [(2, 2), (6, 2, 3), (2, 2, 3, 3)]
+    for i, variable in enumerate(variables):
+        for columns, one in zip(multiple, variable.bind_centroids(state)(xyz, cell)):
+            assert torch.equal(columns[:, i], one)
     for x, c in ((xyz[:-1], cell), (xyz, cell[:1]), (xyz.float(), cell)):
         with pytest.raises(ValueError, match="bound batch"):
             evaluate(x, c)

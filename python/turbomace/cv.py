@@ -55,6 +55,19 @@ class CollectiveVariable:
         return _Bound(self, offsets, cells, pbc)
 
 
+def bind_many(variables, offsets, cells, pbc):
+    """Bind d CVs, returning values [S,d], gradients [N,d,3] and strain [S,d,3,3]."""
+    functions = [v.bind(offsets, cells, pbc) for v in variables]
+    if not functions:
+        raise ValueError("supply at least one collective variable")
+
+    def evaluate(pos, cells):
+        results = [f(pos, cells) for f in functions]
+        return tuple(torch.stack(v, dim=1) for v in zip(*results))
+
+    return evaluate
+
+
 class _Images:
     def __init__(self, cells, pbc):
         from ase.geometry import minkowski_reduce
@@ -469,7 +482,7 @@ class LinearCombination(CollectiveVariable):
         return dict(
             type="LinearCombination",
             variables=[v.to_dict() for v in self.variables],
-            coefficients=list(self.coefficients),
+            coefficients=np.asarray(self.coefficients).tolist(),
         )
 
     def bind(self, offsets, cells, pbc):
