@@ -152,3 +152,25 @@ def test_cuda_engine_restraint_matches_hookean(tmp_path):
     np.testing.assert_allclose(got.trajectory, ref.trajectory, rtol=0, atol=1e-9)
     np.testing.assert_allclose(got.log["energy"] + got.log["bias"], ref.log["energy"], rtol=0, atol=1e-8)
     np.testing.assert_array_equal(table(tmp_path / "COLVAR")[:, 0], 0.5 * np.arange(21))
+
+
+def test_energy_restraint_scales_the_model_forces_and_virial(tmp_path):
+    """RESTRAINT on ENERGY (passthrough): the bias force and virial are k (E - E0) times the model's, the bias energy
+    k (E - E0)^2 / 2, at step 0 and through a short run (one PRINT row per step)."""
+    at = thermal_argon((2, 2, 2), 40.0, 1, 5.26)
+    md = MD(LJModel(), ensemble=NVE(), timestep=DT, log_interval=1)
+    ref = md.run(at, steps=0)
+    k, gap = 2.0, 0.1
+    inp = write(tmp_path, f"""e: ENERGY
+r: RESTRAINT ARG=e AT={ref.energy - gap!r} KAPPA={k}
+PRINT ARG=e,r.bias STRIDE=1 FILE={tmp_path}/COLVAR
+""")
+    got = md.run(at, steps=0, bias=PlumedBias(inp, policy="passthrough"))
+    scale = 1.0 + k * gap
+    assert got.bias == pytest.approx(0.5 * k * gap**2, rel=1e-9)
+    assert got.energy == pytest.approx(ref.energy + got.bias, rel=0, abs=1e-12)
+    np.testing.assert_allclose(got.atoms.get_forces(), scale * ref.atoms.get_forces(), rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(got.atoms.get_stress(), scale * ref.atoms.get_stress(), rtol=1e-9, atol=1e-12)
+    run = md.run(at, steps=5, bias=PlumedBias(inp, policy="passthrough"))
+    assert not run.failed and run.steps == 5
+    np.testing.assert_array_equal(table(tmp_path / "COLVAR")[:, 0], DT * np.arange(6))
