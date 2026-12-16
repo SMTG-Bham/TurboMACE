@@ -76,6 +76,11 @@
 - `SwapMonteCarlo.run(prefetch=k)` evaluates up to `k` of a walker's next swap proposals in one model call
   and replays the serial chain, rewinding each random stream. `prefetch="auto"` chooses `k` from the run's
   acceptance and timings. On a B200, a mostly rejecting walker runs up to about 4× faster (#793).
+- `readout_features` evaluates every structure's energy derivatives in one backward pass and sweeps the force
+  derivatives by atom coordinate across a batch when that takes fewer passes than the readout weights
+  (`orientation="auto"`). rMD17 features are 4.5–5.2× faster on a B200 and 11× faster on the CPU, with the same
+  design to rounding (#804).
+
 - `turbomace.readout_fit` fits a program's final linear readouts to energies and forces by ridge regression.
   The exact derivatives are cached once, one SVD serves every penalty, and the offsets are fitted only where the
   data identify them. The result is exported into a copy of the program. On rMD17 molecules it halves the test error

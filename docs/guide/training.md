@@ -109,7 +109,11 @@ apply_fit(program, best, train).save("refit.tmace")
 - **Objective.** The fit minimises energy and force-component mean-squared errors, each divided by its own count, plus `lambda |d|^2`. It also fits one unpenalised energy offset per element. Only the combinations of offsets that the training compositions determine are fitted: a single stoichiometry fixes only their composition-weighted sum. `fit.null_directions` lists the undetermined directions. `apply_fit` writes the minimum-norm offsets into `e0`.
 - **Exactness.** Predictions from the cached features equal the exported program on the engine to rounding (2e-12 eV in fp64).
 - **Results.** On rMD17 ethanol, malonaldehyde and uracil (64 frames to fit, 32 to validate), MACE-OMAT-0 medium's test errors fall from 48–67 meV and 262–314 meV/Å with an offset only to 11–22 meV and 50–66 meV/Å. That beats Adam on the same weights (21–29 meV, 66–79 meV/Å).
-- **Cost.** Features take 6–8 s per molecule on a B200, and each solve takes milliseconds. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/readout-ridge-2026-12-15.md) (`turbomace bench readout-ridge`).
+- **Cost.** Features dominate the cost, and each solve takes milliseconds.
+  - One backward pass gives every structure's `dE/dw` in a batch.
+  - The force derivatives need one more pass per readout weight, or one per atom coordinate seeded in every structure at once. `orientation="auto"` takes the one with fewer passes.
+  - For the rMD17 molecules (192 frames) this takes 1.3–2.1 s per molecule on a B200 and 33 s on 10 CPU threads. Sweeping the 144 weights instead would take 6 s and 6 minutes.
+  - See the baselines [readout-ridge](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/readout-ridge-2026-12-15.md) and [readout-sweeps](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/readout-sweeps-2026-12-15.md).
 - **Limits.** Small penalties give large weight changes: |d| ≈ 460 for ethanol, against weights of order 1. Check force stability and out-of-distribution geometries before running dynamics with the result. Full fine-tuning reaches lower errors; this is a fast baseline or a starting point.
 
 ## Choose a device and derivative
