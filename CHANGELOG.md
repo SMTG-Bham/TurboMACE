@@ -709,6 +709,8 @@
   cell, each with its own fixed charges, under the managed and the passthrough policy. The CVs, the bias energy,
   every atom's force and the virial agree to 1e-12 at every step; a dipole restraint reads the charges.
   `tests/support/plumed_replay.py` has the driver call (`drive_frames`).
+- `turbomace.readout_fit` is checked in fp32: the features equal the fp64 ones, and a fit's exported program on the
+  fp32 engine gives the fit's predictions, both to about 1e-6 relative (#804).
 
 ## 0.1.1 (2026-12-12)
 
