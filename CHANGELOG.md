@@ -731,6 +731,9 @@
   from one helper, `support.pimd_helpers.ohn_centroids`, with the same random numbers as before (#741).
 - The three `CompositionOffsets` tests move from `tests/interfaces/test_composition_offsets.py` into
   `tests/interfaces/test_training.py`, beside the other #805 tests (#744).
+- `turbomace bench readout-stability` checks readout ridge fits away from their data (#803): the validation-selected
+  penalty (λ ≈ 1e-10) breaks bonds at 1000 K in 3/16 ethanol and uracil replicas, while λ ≥ 1e-4 and the base model
+  stay intact; NVE drift stays ≤ 0.014 meV/atom/ps.
 - The projected training path's forces, virial, Hessian-vector products and force-loss weight gradients are checked
   against finite differences of its own energy and loss, not only against the reference contraction (#798).
 - `centred_energy_mse(..., weights=1 / p)` handles batches drawn with unequal probabilities: a self-normalised
