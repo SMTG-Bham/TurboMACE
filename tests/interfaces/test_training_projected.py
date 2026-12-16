@@ -115,3 +115,40 @@ def test_op_level_zeros_repeats_and_empty_inputs():
     assert n_comp is None or n_comp > 0
     with pytest.raises(ValueError, match="contraction"):
         TrainableProgram(program, contraction="dense")
+
+
+def _strained(net, args, eps, features=None):
+    pos, species, system, snd, rcv, shifts, n = args
+    F = torch.eye(3, dtype=pos.dtype) + eps
+    pos = (pos @ F).detach().requires_grad_(True) if not eps.requires_grad else pos @ F
+    return net(pos, species, system, snd, rcv, shifts @ F, n, features=features)
+
+
+@pytest.mark.parametrize("variant", ["residual", "corr4", "agnostic", "nonlinear_mixed"])
+def test_stress_losses_and_hessian_products_equal_the_reference(variant):
+    """A strain derivative (virial), the weight gradient of a loss on it, and a position Hessian-vector product agree
+    with the reference contraction (fp64, and fp32 to single precision)."""
+    program = variant_export(variant)
+    args = _args(program, sample_structures())
+    out = {}
+    for dtype in (torch.float64, torch.float32):
+        a = tuple(x.to(dtype) if torch.is_tensor(x) and x.is_floating_point() else x for x in args)
+        for way in ("reference", "projected"):
+            net = TrainableProgram(program, contraction=way).to(dtype=dtype)
+            eps = torch.zeros(3, 3, dtype=dtype, requires_grad=True)
+            e = _strained(net, a, eps)
+            vir, = torch.autograd.grad(e.sum(), eps, create_graph=True)
+            gw = torch.autograd.grad((vir ** 2).sum(), list(net.weights.values()), allow_unused=True)
+            pos = a[0].detach().requires_grad_(True)
+            e2 = net(pos, *a[1:])
+            g, = torch.autograd.grad(e2.sum(), pos, create_graph=True)
+            v = torch.linspace(-1.0, 1.0, pos.numel(), dtype=dtype).reshape(pos.shape)
+            hv, = torch.autograd.grad((g * v).sum(), pos)
+            out[(dtype, way)] = (vir.detach(), [x for x in gw if x is not None], hv)
+        tol = 1e-10 if dtype == torch.float64 else 2e-4
+        (v0, g0, h0), (v1, g1, h1) = out[(dtype, "reference")], out[(dtype, "projected")]
+        torch.testing.assert_close(v1, v0, rtol=tol, atol=tol * max(1.0, float(v0.abs().max())))
+        torch.testing.assert_close(h1, h0, rtol=tol, atol=tol * max(1.0, float(h0.abs().max())))
+        assert len(g0) == len(g1)
+        for x, y in zip(g0, g1):
+            torch.testing.assert_close(y, x, rtol=tol, atol=tol * max(1.0, float(x.abs().max())))
