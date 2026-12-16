@@ -715,6 +715,8 @@
   fp32 engine gives the fit's predictions, both to about 1e-6 relative (#804).
 - The blue-moon tests of `test_pimd_cv.py` and `test_pimd_kie.py` draw the exact centroid density of the O-H-N traps
   from one helper, `support.pimd_helpers.ohn_centroids`, with the same random numbers as before (#741).
+- The three `CompositionOffsets` tests move from `tests/interfaces/test_composition_offsets.py` into
+  `tests/interfaces/test_training.py`, beside the other #805 tests (#744).
 
 ## 0.1.1 (2026-12-12)
 
