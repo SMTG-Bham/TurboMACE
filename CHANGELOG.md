@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `Committee(..., affine=True)` to recover member predictions and their variance from fewer evaluations when the final readouts share a certified affine basis (#947).
 - Skip the committee import when a single TurboMACE model starts an MD run (#896).
 
 - Overlap B200 kernel loading with CUDA model file reads, defer JIT
