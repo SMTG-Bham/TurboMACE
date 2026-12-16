@@ -14,7 +14,7 @@ from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 from support.devices import requires_cuda
 from support.relax_helpers import LJModel, thermal_argon
 from turbomace.constraints import Hookean
-from turbomace.md import MD, NPT, NVE, NVT, CRescale, Langevin, ReplicaExchange
+from turbomace.md import MD, NPT, NVE, NVT, CRescale, Langevin, MonteCarloBarostat, ReplicaExchange
 from turbomace.pimd import PlumedBias
 from turbomace.pimd.plumed import plumed_kernel
 
@@ -108,15 +108,15 @@ def test_metad_deposits_once_per_pace_through_a_dropped_structure(tmp_path):
     assert len(table(tmp_path / "wild" / "COLVAR")) == 1  # its step 0, and nothing from the abandoned step
 
 
-@pytest.mark.parametrize("case", ["npt", "first_step", "exchange", "inputs", "batches", "type"])
+@pytest.mark.parametrize("case", ["montecarlo", "first_step", "exchange", "inputs", "batches", "type"])
 def test_refusals_before_any_plumed_file(tmp_path, case):
     ats = [thermal_argon((2, 2, 2), 40.0, s, 5.26) for s in (1, 2)]
     inputs = [restraint(tmp_path / "a"), restraint(tmp_path / "b")]
     md_kw, run_kw = dict(ensemble=NVT(Langevin(0.02)), timestep=DT), dict(steps=3, temperature=40.0)
     bias = PlumedBias(inputs)
     err = NotImplementedError
-    if case == "npt":
-        md_kw["ensemble"] = NPT(Langevin(0.02), CRescale(pressure=1.0, compressibility=0.05, tau=50.0))
+    if case == "montecarlo":
+        md_kw["ensemble"] = NPT(Langevin(0.02), MonteCarloBarostat(pressure=1.0, interval=2, max_dv=0.3))
     elif case == "first_step":
         run_kw["first_step"], err = 5, ValueError
     elif case == "exchange":
@@ -174,3 +174,26 @@ PRINT ARG=e,r.bias STRIDE=1 FILE={tmp_path}/COLVAR
     run = md.run(at, steps=5, bias=PlumedBias(inp, policy="passthrough"))
     assert not run.failed and run.steps == 5
     np.testing.assert_array_equal(table(tmp_path / "COLVAR")[:, 0], DT * np.arange(6))
+
+
+@pytest.mark.parametrize("barostat", ["crescale", "mtk"])
+def test_npt_restraint_matches_the_same_hookean_spring(tmp_path, barostat):
+    """Under a continuous barostat the bias's virial drives the cell: the cell and the trajectory match Hookean's,
+    whose pair virial a barostat reads (PLUMED gets the moving box at every step)."""
+    from turbomace.md import MTK, Bussi, NoseHooverChain
+
+    at = thermal_argon((2, 2, 2), 40.0, 1, 5.26)
+    if barostat == "crescale":
+        ens = NPT(Bussi(), CRescale(pressure=1.0, compressibility=0.05, tau=50.0))
+    else:
+        ens = NPT(NoseHooverChain(), MTK(pressure=1.0, tau=200.0))
+    kw = dict(ensemble=ens, timestep=DT, log_interval=1, trajectory_interval=1, seed=5, noise="hash")
+    ref = MD(LJModel(), constraints=Hookean(0, 1, k=K), **kw).run(at, steps=25, temperature=40.0)
+    got = MD(LJModel(), constraints=None, **kw).run(at, steps=25, temperature=40.0,
+                                                    bias=PlumedBias(restraint(tmp_path)))
+    assert not got.failed and got.steps == 25
+    assert abs(got.log["volume"][-1] - got.log["volume"][0]) > 1e-6  # the cell moved
+    np.testing.assert_allclose(got.log["volume"], ref.log["volume"], rtol=1e-10)
+    np.testing.assert_allclose(got.atoms.cell.array, ref.atoms.cell.array, rtol=0, atol=1e-10)
+    np.testing.assert_allclose(got.trajectory, ref.trajectory, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(got.log["conserved"], ref.log["conserved"], rtol=0, atol=1e-9)

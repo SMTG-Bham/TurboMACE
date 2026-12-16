@@ -14,9 +14,10 @@ accepted step.
 - **Logs and results.** The log's ``energy`` column is the potential without the bias, its ``bias`` column the bias
   energy, and ``conserved`` includes both. ``result.energy``, its forces and stress are those of the biased run
   (what moved the atoms); ``result.bias`` is the bias's part of ``result.energy``.
-- **First slice.** Independent structures in one batch on one device, at fixed cells (NVE or a thermostat), with
-  constant target temperatures, starting fresh. Barostats, Monte Carlo moves, replica exchange, ``domains=``,
-  ``MultiGPU``, HMA, ramps, ``first_step`` and batches that split are refused before any PLUMED file is opened.
+- **Scope.** Independent structures in one batch on one device (NVE, a thermostat, or a continuous barostat, which
+  reads the bias's virial and moves PLUMED's box), with constant target temperatures, starting fresh. Monte Carlo
+  moves, replica exchange, ``domains=``, ``MultiGPU``, HMA, ramps, ``first_step`` and batches that split are refused
+  before any PLUMED file is opened.
 """
 
 
@@ -35,8 +36,6 @@ def check_run(md, bias, first_step, exchange):
         raise NotImplementedError("a PLUMED bias needs a single-device run (not domains= or MultiGPU)")
     if md.hma is not None:
         raise NotImplementedError("HMA with a PLUMED bias is not implemented")
-    if md.ensemble.barostat is not None:
-        raise NotImplementedError("a PLUMED bias with a barostat is not tested yet: run at fixed cell (NVE or NVT)")
     if any(getattr(c, "evaluates", False) for c in md.ensemble.components):
         raise NotImplementedError("a PLUMED bias with components that evaluate trial geometries (Monte Carlo moves) "
                                   "is not implemented")
