@@ -624,4 +624,5 @@ Xeon 8568Y+ core, independent of the bead count.
 `turbomace bench training-symcon MODEL.tmace DATA_DIR` times a full force-training step with
 `TrainableProgram(contraction="projected")`, the default, against `"reference"`, on #799's cases. It reports the time,
 the CUDA peak above the pre-step allocation and the force difference. See the
-[15 December baseline](baselines/training-symcon-2026-12-15.md).
+[15 December baseline](baselines/training-symcon-2026-12-15.md) (symmetric contraction only) and the
+[16 December baseline](baselines/training-conv-2026-12-16.md) (with the convolution, #798).

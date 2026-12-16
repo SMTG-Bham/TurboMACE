@@ -11,11 +11,11 @@ from support.model_cases import variant_export
 from turbomace import load
 from turbomace.neighbors import build_graph
 from turbomace.reference.executor import ReferenceExecutor
-from turbomace.reference.projected import ProjectedExecutor, symcon_plan_bytes
+from turbomace.reference.projected import ProjectedExecutor, conv_plan_bytes, symcon_plan_bytes
 from turbomace.training import TrainableProgram
 
 CASES = ["residual", "corr2_lmax2", "corr4", "hidden_l2", "per_layer_corr", "agnostic", "nonlinear_mixed",
-         "density", "three_layers", "scalar_only"]
+         "density", "three_layers", "scalar_only", "att_mixed", "agnesi_zbl", "plain_first", "one_layer"]
 
 
 def _args(program, structures):
@@ -55,7 +55,9 @@ def test_projected_training_equals_the_reference_contraction(variant):
     _step(new, args)
     assert sum(k.startswith("__projected_symcon/") for k in new._consts[(torch.device("cpu"), torch.float64)][0]) \
         == len(plans)
-    assert symcon_plan_bytes(program) > 0
+    assert symcon_plan_bytes(program) > 0 and conv_plan_bytes(program) > 0
+    assert sum(k.startswith("__projected_conv/") for k in consts[0]) == sum(
+        len(op.attrs["instructions"]) for op in program.ops if op.op == "conv")
 
 
 def test_mixed_heads_and_float32():
@@ -115,3 +117,44 @@ def test_op_level_zeros_repeats_and_empty_inputs():
     assert n_comp is None or n_comp > 0
     with pytest.raises(ValueError, match="contraction"):
         TrainableProgram(program, contraction="dense")
+
+
+@pytest.mark.parametrize("variant", ["hidden_l2", "corr2_lmax2"])
+def test_conv_op_level_duplicates_zeros_and_no_edges(variant):
+    """Directly on the convolution op: Clebsch-Gordan entries split into duplicates (summed in the packed table),
+    sender features with exact zeros, and a graph without edges give the reference op's outputs and the gradients
+    with respect to features, harmonics and radial weights."""
+    program = copy.deepcopy(variant_export(variant))
+    for op in program.ops:
+        if op.op != "conv":
+            continue
+        for k in range(len(op.attrs["instructions"])):
+            ci, cv = op.params[f"cg_idx{k}"], op.params[f"cg_val{k}"]
+            program.tensors[ci] = np.concatenate([program.tensors[ci]] * 2)
+            program.tensors[cv] = np.concatenate([program.tensors[cv] * 0.25, program.tensors[cv] * 0.75])
+        torch.manual_seed(1)
+        N = 6
+        for E in (14, 0):
+            H = [torch.randn(N, 2 * l + 1, mul, dtype=torch.float64, requires_grad=True)
+                 for mul, l, _ in op.attrs["irreps_in"]]
+            with torch.no_grad():
+                H[0][2] = 0.0
+            sh = op.attrs["sh_lmax"]
+            Y = torch.randn(E, (sh + 1) ** 2, dtype=torch.float64, requires_grad=True)
+            width = max(i["w_off"] + op.attrs["irreps_in"][i["in_block"]][0] for i in op.attrs["instructions"])
+            R = torch.randn(E, width, dtype=torch.float64, requires_grad=True)
+            snd = torch.randint(0, N, (E,))
+            rcv = torch.randint(0, N, (E,))
+            res = []
+            for cls in (ReferenceExecutor, ProjectedExecutor):
+                ex = cls(program, dtype=torch.float64)
+                outs = ex.op_conv(op, {op.inputs[0]: H, op.inputs[1]: Y, op.inputs[2]: R}, snd=snd, rcv=rcv, N=N)
+                total = sum((o * (k + 1)).sum() for k, o in enumerate(outs))
+                grads = torch.autograd.grad(total, H + [Y, R], allow_unused=True)
+                res.append(([o.detach() for o in outs], grads))
+            for a, b in zip(res[0][0], res[1][0]):
+                np.testing.assert_allclose(b, a, rtol=0, atol=1e-12)
+            for a, b in zip(res[0][1], res[1][1]):
+                if a is not None:
+                    np.testing.assert_allclose(b, a, rtol=0, atol=1e-12)
+        break
