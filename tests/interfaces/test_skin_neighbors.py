@@ -57,11 +57,13 @@ def test_reuse_and_rebuild_rules():
     moved = at.copy()
     moved.positions[0] += [0.2, 0.0, 0.0]  # 2 * 0.2 < 0.5
     assert b(moved)[0].version == g0.version
-    moved.positions[0] += [0.1, 0.0, 0.0]  # 2 * 0.3 > 0.5
+    moved.positions[0] += [0.1, 0.0, 0.0]  # only one atom moved 0.3: two distinct residuals still fit
+    assert b(moved)[0].version == g0.version
+    moved.positions[0] += [0.3, 0.0, 0.0]  # relative motion of 0.6 exceeds the skin
     assert b(moved)[0].version != g0.version and b.n_builds == 2
     v = b.version
     assert b(strained(moved, np.diag([1.001] * 3)))[0].version == v  # tiny strain: reused
-    assert b(strained(moved, np.diag([1.2] * 3)))[0].version != v  # large strain: rebuilt
+    assert b(strained(moved, np.diag([1.2] * 3)))[0].version == v  # uniform expansion keeps omitted pairs outside the cutoff
     n = b.n_builds
     other = at.copy()
     other.numbers[0] = 29
@@ -210,8 +212,8 @@ def test_compute_skin_reuses_the_list_and_matches_fresh_lists(model):
             cur.positions += rng.normal(scale=0.01, size=cur.positions.shape)
             _close(model.compute(cur, skin=0.5, **kw), model.compute(cur, **kw))
         assert nl.n_builds == 1 and model._skin_nl is nl
-        cases = [at.copy(), strained(at, np.diag([1.2] * 3)), at.copy(), at.copy()]
-        cases[0].positions[0] += [0.3, 0.0, 0.0]  # 2 * 0.3 > 0.5
+        cases = [at.copy(), strained(at, np.diag([0.76] * 3)), at.copy(), at.copy()]
+        cases[0].positions[0] += [0.65, 0.0, 0.0]  # exceeds the skin even for a two-atom list
         cases[2].numbers[0] = 6 if at.numbers[0] != 6 else 8
         cases[3].pbc = [True, True, False]
         for k, cur in enumerate(cases):
@@ -323,7 +325,8 @@ def test_large_motion_check(periodic):
     b(at)
     ref = at.positions.copy()
     for x, expected in ((0.0, True), (0.124, True), (0.125, True), (0.24, True),
-                        (np.nextafter(.25, 0.), True), (.25, False), (.26, False),
+                        (np.nextafter(.25, 0.), True), (.25, periodic), (.26, periodic),
+                        (.49, periodic), (.51, False),
                         (np.nan, False), (np.inf, False)):
         at.positions[0, 0] = x
         assert _core._skin_small_motion(at.positions, ref, SKIN) == (x < SKIN / 4)
@@ -332,16 +335,17 @@ def test_large_motion_check(periodic):
     at.positions[-1] += [.124] * 3
     assert b.reusable(at)
     at.positions[-1] += [.025] * 3
-    assert not b.reusable(at)
+    assert b.reusable(at) is periodic
     at.positions[:] = ref
     at.arrays["positions"] = np.asfortranarray(ref)
     assert b.reusable(at)
     at.positions[0] = [.20, .20, .20]
-    assert not b.reusable(at)
+    assert b.reusable(at) is periodic
     if periodic:
         at.positions[:] = ref
         assert b.reusable(strained(at, np.eye(3) * 1.001))
-        assert not b.reusable(strained(at, np.eye(3) * 1.2))
+        assert b.reusable(strained(at, np.eye(3) * 1.2))
+        assert not b.reusable(strained(at, np.eye(3) * 0.8))
 
 
 def test_fixed_motion_uses_all_coordinates_and_a_strict_bound():
@@ -364,3 +368,31 @@ def test_fixed_motion_uses_all_coordinates_and_a_strict_bound():
         limit = 2. * np.linalg.norm(x - ref, axis=1).max()
         assert not _core._skin_fixed_motion(x, ref, limit)
         assert _core._skin_fixed_motion(x, ref, limit * 1.001)
+
+
+@pytest.mark.parametrize("pbc", [(True, True, True), (True, False, True)])
+def test_rigid_motion_keeps_image_pairs(pbc):
+    atoms = cu()
+    atoms.pbc = pbc
+    builder = SkinGraphBuilder(CUT, species_of, skin=SKIN)
+    builder(atoms)
+    atoms.rotate(57, "z", rotate_cell=True)
+    atoms.translate([12, -9, 4])
+    assert pairs_within(builder, atoms) == fresh_pairs(atoms)
+    assert builder.n_builds == 1
+
+
+def test_wrap_and_extreme_offset_do_not_allow_unsafe_reuse():
+    atoms = cu()
+    builder = SkinGraphBuilder(CUT, species_of, skin=SKIN)
+    builder(atoms)
+    wrapped = atoms.copy()
+    wrapped.positions[0] += atoms.cell[0]
+    assert not builder.reusable(wrapped)
+    assert pairs_within(builder, wrapped) == fresh_pairs(wrapped)
+    distant = wrapped.copy()
+    distant.translate([1e15, 0, 0])
+    assert not builder.reusable(distant)
+    compressed = wrapped.copy()
+    compressed.set_cell(wrapped.cell.array @ np.diag([1e-10, 1, 1]), scale_atoms=True)
+    assert not builder.reusable(compressed)
