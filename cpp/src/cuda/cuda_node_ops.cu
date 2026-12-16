@@ -1461,8 +1461,10 @@ static auto simt_kernel(const lsm::Args& a, int sc, bool sm100, bool basis = fal
 // SC as k_lin_tc2's: 1, the outputs times 1 / (a rho + b) (forward); 2, the A rows times it as they are read.
 namespace lsm {
 constexpr int MXM = 128, MXK = 32, MXAS = MXK + 8, MXBS = MXK + 8;  // rows per CTA, K chunk, smem row strides
-template <int BN> constexpr int mx_stage() { return MXM * MXAS * 4 + 2 * BN * MXBS * 2; }  // bytes per stage
-template <int BN> constexpr int mx_smem() { return 2 * mx_stage<BN>(); }
+template <int BN, int Rows = MXM> constexpr int mx_stage() {
+  return Rows * MXAS * 4 + 2 * BN * MXBS * 2;  // bytes per stage
+}
+template <int BN, int Rows = MXM> constexpr int mx_smem() { return 2 * mx_stage<BN, Rows>(); }
 }  // namespace lsm
 // TM_MX_FIX=0: no rounding correction of the fragments (k_lin_mx); 1 (default) +1 ulp where the last bit is odd
 // (+1/2 on average), 2 +1 ulp and +1 more where odd (+3/2), 3 +1, 4 +2, 5 +5/2 (fragments of more products,
@@ -1499,8 +1501,9 @@ __device__ __forceinline__ int mx_shift(float m) {
 // row tiles. Multi advances both the load and compute indices at each
 // term boundary so that each term reads its own weights and scale.
 template <int BN, int SC, int KS = 1, bool Full = false, int K = 0, int N = 0, bool Multi = false,
-          bool WideWarp = false, bool BasisTrim = false, bool Separate = false, bool Angular = false>
-__global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::Args a) {
+          bool WideWarp = false, bool BasisTrim = false, bool Separate = false, bool Angular = false,
+          int Rows = lsm::MXM>
+__global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ lsm::Args a) {
   if constexpr (sizeof(fp) == 4) {
     using namespace lsm;
     // B200: a full-width warp scales and splits each A fragment once per CTA. Pair the two
@@ -1511,7 +1514,9 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
     constexpr bool wide = WideWarp;
 #endif
     constexpr int MT = wide ? 1 : 2, WN = wide ? BN : BN / 2, NT = WN / 8, ST = 2;
-    constexpr int A_STAGE = MXM * MXAS, B_STAGE = BN * MXBS;  // floats, halves
+    static_assert(Rows == 128 || (Rows == 64 && Full && BN == 64));
+    constexpr int Threads = 2 * Rows;
+    constexpr int A_STAGE = Rows * MXAS, B_STAGE = BN * MXBS;  // floats, halves
     extern __shared__ __align__(16) unsigned char smx[];
     float* As = reinterpret_cast<float*>(smx);
     uint16_t* Bs = reinterpret_cast<uint16_t*>(smx + ST * A_STAGE * 4);  // per stage: hi [BN][MXBS], lo [BN][MXBS]
@@ -1521,7 +1526,7 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
     Seg S = a.s[si];
     if constexpr (K) S.cols = N;
     const int tiles_n = (S.cols + BN - 1) / BN;
-    const int r0 = (b - S.cta0) / tiles_n * MXM, c0 = (b - S.cta0) % tiles_n * BN;
+    const int r0 = (b - S.cta0) / tiles_n * Rows, c0 = (b - S.cta0) % tiles_n * BN;
     const int tid = int(threadIdx.x), lane = tid & 31, warp = tid >> 5;
     const int wm = wide ? warp : warp >> 1, wn = wide ? 0 : warp & 1, g = lane >> 2, t = lane & 3;
     const int tend = S.t0 + S.nt;
@@ -1562,14 +1567,14 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
       uint16_t* Bh = Bs + buf * 2 * B_STAGE;
       const uint16_t* wh = reinterpret_cast<const uint16_t*>(T.w);
 #pragma unroll
-      for (int j = 0; j < MXM * 8 / 256; ++j) {  // A: 128 rows x 8 vectors of 4
-        const int idx = tid + 256 * j, row = idx >> 3, kv = (idx & 7) * 4, k = lk + kv;
+      for (int j = 0; j < Rows * 8 / Threads; ++j) {  // A: eight vectors of four per row
+        const int idx = tid + Threads * j, row = idx >> 3, kv = (idx & 7) * 4, k = lk + kv;
         const bool ok = r0 + row < S.rows && (K || k < T.K);
         tc_cp16(&Ad[row * MXAS + kv], ok ? T.x + int64_t(r0 + row) * T.K + k : T.x, ok);
       }
 #pragma unroll
-      for (int j = 0; j < 2 * BN * 4 / 256; ++j) {  // B hi, then lo: BN n x 4 vectors of 8 halves each
-        const int idx = tid + 256 * j, half = idx / (BN * 4), q = idx % (BN * 4), n = q >> 2, kv = (q & 3) * 8;
+      for (int j = 0; j < 2 * BN * 4 / Threads; ++j) {  // B hi, then lo: BN n x 4 vectors of 8 halves each
+        const int idx = tid + Threads * j, half = idx / (BN * 4), q = idx % (BN * 4), n = q >> 2, kv = (q & 3) * 8;
         const int k = lk + kv, c = c0 + n;
         const bool ok = K || (k < T.K && c < S.cols);
         const uint16_t* src = wh + (half ? a.hoff : 0) + int64_t(c) * T.K + k;
@@ -2589,6 +2594,7 @@ struct CLinear : COp {
         // specialise complete 128x128 channel blocks without changing the
         // tile width, the treatment of partial row tiles or the K32 sum.
         const bool wide_mx = mid_linear && !mx_bn && mbn == 128;
+        bool half_rows = false;
         const bool small_mx = (mid_linear || ampere_mx) && mbn == 64 && E.g.N <= 1024;
         // Reuse each scaled activation across all 128 output columns on SM80.
         const bool rolled_mx = sm80_mixed && !mx_bn && mbn == 128 && E.g.N >= 1536 &&
@@ -2608,15 +2614,29 @@ struct CLinear : COp {
                         : k_lin_mx<128, 0, 2, true, 128, 128, true, false, false, true>;
           else if (fixed && wide_mx)
             kf = single ? k_lin_mx<128, 0, 2, true, 128, 128> : k_lin_mx<128, 0, 2, true, 128, 128, true>;
-          else if (fixed && ampere_mx)
+          else if (fixed && small_mx && mid_linear && E.mixed && !mx_bn && E.g.N >= 512 && E.g.N <= 768 &&
+                   !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint) {
+            // On SM100, four warps per CTA expose more independent work in
+            // the early mixed window. Keep two columns of CTAs per segment
+            // and the same K32 arithmetic, including on partial row tiles.
+            half_rows = true;
+            ncta = 0;
+            for (int i = 0; i < A.nseg; ++i) {
+              A.s[i].cta0 = ncta;
+              ncta += 2 * ((A.s[i].rows + 63) / 64);
+            }
+            kf = single ? k_lin_mx<64, 0, 2, true, 128, 128, false, false, false, false, false, 64>
+                        : k_lin_mx<64, 0, 2, true, 128, 128, true, false, false, false, false, 64>;
+          } else if (fixed && ampere_mx)
             kf = single ? k_lin_mx<64, 0, 2, true, 128, 128, false, true>
                         : k_lin_mx<64, 0, 2, true, 128, 128, true, true>;
           else if (fixed)
             kf = single ? k_lin_mx<64, 0, 2, true, 128, 128> : k_lin_mx<64, 0, 2, true, 128, 128, true>;
         }
-        const int smem = mbn == 128 ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
+        const int smem = half_rows ? lsm::mx_smem<64, 64>()
+                                    : mbn == 128 ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
         CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));  // (above 48 KB)
-        kf<<<unsigned(ncta), 256, size_t(smem), E.stream>>>(A);
+        kf<<<unsigned(ncta), half_rows ? 128 : 256, size_t(smem), E.stream>>>(A);
       } else if (A.nseg && ncta && bg) {
         const int sc = scb ? 2 : scf ? 1 : 0;
         if constexpr (sizeof(fp) == 8) {

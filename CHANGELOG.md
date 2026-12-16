@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recover B200 mixed throughput for 512–768 atoms and overlap harmonic
+  loads with basis evaluation on grouped fp32 and mixed graphs (#929).
 - Combine small B200 density and repulsion passes on eligible wide neighbour
   lists and vectorise fp64 basis derivatives on SM100 with CUDA 13 (#929).
 

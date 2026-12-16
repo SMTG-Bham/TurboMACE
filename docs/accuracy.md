@@ -13,6 +13,13 @@ with `TM_CONV_BASIS_J=1`, including partial tiles, inactive edges and
 multiple species. Use `TM_CONV_ORDER=1` to disable automatic density
 location sharing when checking that optimisation.
 
+The B200 mixed 64-row linear tile retains the same 32-channel summation
+chunks. The ordered mixed forward kernel can use fp32 spline coefficients
+in place of compact rows. Check energies, forces and strain derivatives
+against the exact radial model around three and four receivers per SM.
+For grouped harmonic copies, compare with `TM_CONV_BASIS_SEG=0` on
+structures with partial warps and inactive skin edges.
+
 ## CUDA projections with zero weights
 
 In eligible fp32 and mixed models, the Python loader checks angular weights

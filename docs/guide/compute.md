@@ -85,6 +85,13 @@ MPA-0 graphs, including wide Verlet lists. With CUDA 13, the fp64
 tensor-core basis derivative can load four doubles at once. Both
 optimisations work independently of angular packing.
 
+With automatic scheduling, eligible B200 mixed linears use 64-row tiles
+at 512–768 atoms. For grouped fp32 and mixed views on B200 with CUDA 13,
+the engine starts copying angular features while locating the radial
+interval. For complete fp32 and mixed graphs of at least 4,096 atoms, a
+call with one species can still use the single-element basis kernel after
+a multi-element call. The model keeps the other tables available for reuse.
+
 On B200, set `TM_PACK_ANGULAR=1` before loading a CUDA fp32 or mixed model to try
 packing partially active projections. The loader groups the active channels
 in a private copy and permutes the matching contraction weights and the

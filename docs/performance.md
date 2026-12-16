@@ -52,6 +52,12 @@ timings because profiling disables CUDA graph replay.
 
 ## Repeated calls through ASE
 
+When testing B200 mixed precision, include partial species ranges near
+512 and 768 atoms. For large fp32 and mixed structures, compare single-
+and multi-element inputs. Record compiler flags and basis register use
+alongside end-to-end time, since a rebuild can change occupancy. Include
+a return to pure silicon after a multi-element input on the same model.
+
 On B200, record the number of edges before and after list shortening.
 Small MPA-0 systems can switch density kernels as this count changes.
 Report time per call across the transition as well as the steady state.

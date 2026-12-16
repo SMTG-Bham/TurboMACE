@@ -104,6 +104,9 @@ On A100, eligible fp32 and mixed calls can reuse a CUDA graph through 4,096 atom
 On B200, eligible small MPA-0 graphs can combine density and repulsion even
 when a wide neighbour list contains over 64 edges per atom on average.
 CUDA 13 builds also use wider loads in eligible B200 fp64 basis derivatives.
+Eligible B200 mixed calculations also use smaller matrix tiles at
+512–768 atoms. Large multi-element systems can overlap transfers of
+angular features with radial lookup in fp32 and mixed precision.
 Eligible A100 calls can combine MPA-0 density and repulsion for small graphs
 and for graphs of 1,536–4,096 atoms. The average neighbour count also matters.
 For eligible fp32 and fp64 graphs with 2,048–32,768 atoms, nearby receivers

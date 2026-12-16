@@ -15,7 +15,9 @@ blocks in MP-0 medium. All 128 were active in MPA-0 and OMAT-0.
 
 With automatic skin selection, a fixed cell with little motion can switch
 to a shorter neighbour list. On B200, this can also change which density
-kernel runs. Include the list build in trajectory timings and use an
+kernel runs. With mixed precision on eligible graphs, a shorter list can
+also switch the forward convolution to ordered fp32 spline rows.
+Include the list build in trajectory timings and use an
 explicit positive skin to measure a fixed list policy.
 
 ## Does direct ASE output require angular packing?

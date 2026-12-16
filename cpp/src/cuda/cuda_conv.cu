@@ -671,6 +671,18 @@ __device__ __forceinline__ int basis_stage_seg(BasisStage<nY, Stripe>& S, int la
                                                const double* __restrict__ r, const fp* __restrict__ Y) {
   if (p0 + lane < p1) {
     const int64_t e = perm[p0 + lane];
+#ifdef TM_BASIS_SM100_F32
+    // Start moving the aligned harmonic row while looking up the radial interval.
+    if constexpr (Stripe && nY == 16 && sizeof(fp) == 4) {
+#pragma unroll
+      for (int v = 0; v < 4; ++v) {
+        const unsigned dst = unsigned(__cvta_generic_to_shared(&S.Y[lane][4 * v]));
+        const fp* src = Y + 16 * e + 4 * v;
+        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" :: "r"(dst), "l"(src) : "memory");
+      }
+      asm volatile("cp.async.commit_group;");
+    }
+#endif
     long long q = 0;
     fp t = 0, ih = 0;
     sp.locate_q(zs, zr, r[e], q, t, ih);  // (true: k_basis_seg kept only edges inside the cutoff)
@@ -680,6 +692,11 @@ __device__ __forceinline__ int basis_stage_seg(BasisStage<nY, Stripe>& S, int la
     S.e[lane] = e;
     using V = std::conditional_t<sizeof(fp) == sizeof(float), float4, double2>;
     constexpr int VW = int(sizeof(V) / sizeof(fp));
+#ifdef TM_BASIS_SM100_F32
+    if constexpr (Stripe && nY == 16 && sizeof(fp) == 4) {
+      asm volatile("cp.async.wait_group 0;" ::: "memory");
+    } else
+#endif
     if constexpr (nY % VW == 0) {
       const V* src = reinterpret_cast<const V*>(Y + e * nY);
       V* dst = reinterpret_cast<V*>(&S.Y[lane][0]);
@@ -747,9 +764,17 @@ __device__ __forceinline__ void basis_fma_pair(float& x, float& y, float a, floa
       : "+f"(x), "+f"(y) : "f"(a), "f"(b), "f"(c));
 }
 #endif
+// On B200 keep the two 16-harmonic paths at seven blocks per SM.
+// The grouped forward loop needs less unrolling to fit its 32 accumulators
+// alongside the spline lookup. Apply the same occupancy bound in reverse.
 // Lane owns columns lane + 32 j (j < KPL) and sums col_k(r) Y_l over the staged edges, in edge order.
 template <int nY, int KPL, bool SEG, bool Stripe = false, bool Single = false>
-__global__ void __launch_bounds__(128) k_basis_fwd(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
+#ifdef TM_BASIS_SM100_F32
+__global__ void __launch_bounds__(128, (nY == 16 && KPL == 2 && (Stripe || Single) ? 7 : 1))
+#else
+__global__ void __launch_bounds__(128)
+#endif
+k_basis_fwd(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
                                                    const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
@@ -776,7 +801,11 @@ __global__ void __launch_bounds__(128) k_basis_fwd(int64_t N, int Z, DSpline sp,
     int cnt;
     if constexpr (SEG) cnt = basis_stage_seg<nY>(S, lane, e0, e0 + 32 < e1 ? e0 + 32 : e1, zs, zr, Kp, sp, perm, r, Y);
     else cnt = basis_stage<nY, Stripe, Single>(S, lane, e0, e1, z, zr, Kp, sp, snd, species, r, Y, zmap);
+#ifdef TM_BASIS_SM100_F32
+#pragma unroll (Stripe ? 1 : 2)
+#else
 #pragma unroll 2
+#endif
     for (int i = 0; i < cnt; ++i) {
       const fp* row = bt + S.q[i];
       const fp t = S.t[i];
@@ -855,7 +884,12 @@ struct BasisReduce<0, OFF> {
 // constant), and at the end of each run lane i adds edge i's dE/dvec to gvec (sph_dvec_g): no dE/dY, dE/dr rows
 template <int nY, int KPL, bool SEG, bool DV = false, class R = double, bool Stripe = false, int Split = 0,
           bool Single = false, bool Tensor = false>
-__global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row_ptr,
+#ifdef TM_BASIS_SM100_F32
+__global__ void __launch_bounds__(128, (nY == 16 && KPL == 2 && (Stripe || Single) && std::is_same_v<R, float> ? 7 : 1))
+#else
+__global__ void __launch_bounds__(128)
+#endif
+k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row_ptr,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
                                                    const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
@@ -923,11 +957,18 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
       for (int j = 0; j < KPL; ++j) dk[j][l] = D[basis_row(N, n, l) * ZK + int64_t(z) * Kp + lane + 32 * j];
   }
   const int zr = species_r[n];
-  const int64_t e1 = SEG ? seg[n * (Z + 1) + z + 1] : row_ptr[n + 1];  // (as in k_basis_fwd)
+  // Segmented edge positions fit in signed 32 bits. Unsigned arithmetic
+  // also accommodates the final step beyond the last partial warp.
+#ifdef TM_BASIS_SM100_F32
+  using EdgeIndex = std::conditional_t<Stripe, uint32_t, int64_t>;
+#else
+  using EdgeIndex = int64_t;
+#endif
+  const EdgeIndex e1 = SEG ? seg[n * (Z + 1) + z + 1] : row_ptr[n + 1];  // (as in k_basis_fwd)
   const int zs = SEG ? zel[z] : 0;
   const int idx = BasisReduce<V / 2, 16>::idx(lane);
   const bool writer = idx < nY && (lane & (32 / V - 1)) == 0;
-  for (int64_t e0 = (SEG ? seg[n * (Z + 1) + z] : row_ptr[n]) + int64_t(jj) * run; e0 < e1; e0 += (Stripe ? 32 : int64_t(run) * J)) {
+  for (EdgeIndex e0 = (SEG ? seg[n * (Z + 1) + z] : row_ptr[n]) + int64_t(jj) * run; e0 < e1; e0 += (Stripe ? 32 : int64_t(run) * J)) {
     const int64_t c1 = e0 + run < e1 ? e0 + run : e1;
     int cnt;
     if constexpr (SEG) cnt = basis_stage_seg<nY>(S, lane, e0, c1, zs, zr, Kp, sp, perm, r, Y);
@@ -1118,7 +1159,7 @@ struct CConv : COp {
   CUfunction jit_fwd_tiny = nullptr;  // one channel per lane on short SM80 mixed graphs
   CUfunction jit_fwd_four = nullptr;  // Four warps reduce one 64-channel slab on small SM100 graphs.
   CUfunction jit_fwd_pair = nullptr;  // Two channels per lane on SM100.
-  CUfunction jit_fwd_mixed = nullptr;  // Unstaged large mixed views on SM100.
+  CUfunction jit_fwd_mixed = nullptr;  // Unstaged ordered mixed views on SM100.
   CUfunction jit_fwd_l0 = nullptr, jit_recv_l0 = nullptr;  // scalar-input forward and receiver (TM_CONV_L0, #767)
   bool l0_bounds_off = false;    // they spilled under their launch bounds: compiled without
   int64_t l0_calls[2] = {0, 0};                             // their passes ([forward, receiver]; TM_DEBUG notes the first)
@@ -2027,7 +2068,10 @@ struct CConv : COp {
       // A complete one-element view needs no per-edge sender lookup. With one
       // warp per receiver the reverse pass can reuse Y00 for the radial sum,
       // keeping the butterfly order of the separate derivative reduction.
-      if (E.sm100 && bs.Z == 1 && E.present.size() == 1 && !perm && E.gv.N >= 4096 &&
+      // basis_select counts the species in this complete view. A previous
+      // graph can leave extra species in the prepared spline tables.
+      const bool single = bs.Z == 1 && (sizeof(fp) == 4 || E.present.size() == 1);
+      if (E.sm100 && single && !perm && E.gv.N >= 4096 &&
           E.gv.N == E.g.N && !E.halo.on && !E.geo_tiled && !E.repeated_weights && !E.alch) {
         if (!grad) fwd = k_basis_fwd<NYT, KPL, false, false, true>;
         if constexpr (sizeof(fp) == 8) {
@@ -5480,7 +5524,13 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                         E.g.N <= 6LL * E.n_sm && host.ir_out.dim / host.C == 40 &&
                         pair_eligible() && ordered_pair() && a_lp && !split_on(E, 'f') &&
                         (E.mixed ? h16_jit : jit_fwd_four != nullptr);
-      const bool staged_pair = !four && mid && E.mixed && h16_jit;
+      // With three to four receivers per SM the ordered mixed kernel
+      // avoids staging two copies of the coupling rows. Use it only for
+      // the aligned 1794-column density table and a complete order buffer.
+      const bool mid_mixed = mid && E.mixed && h16_jit && E.g.N <= 4LL * E.n_sm &&
+                             mx16_nout == 1794 && host.ins.size() == 10 && jit_fwd_mixed &&
+                             ordered_pair() && mixed_full_rows() && a_lp && !split_on(E, 'f');
+      const bool staged_pair = !four && !mid_mixed && mid && E.mixed && h16_jit;
       CUfunction wide = E.mixed && !staged_pair ? jit_fwd_mixed : jit_fwd_pair;
       // At three to four rows per SM, pair fp32 columns only if the
       // ordered kernel can skip the indirect spline lookup. Keep J = 1.
@@ -5488,7 +5538,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // A missing order buffer (workspace, indexing limit) needs the generic kernel.
       const bool plane_layout = sizeof(fp) != 8 || !paired_planes() || (sp.cstride == 2 && sp.cdoff == 2 * sp.n_out);
       const bool paired = !l0 && wide && plane_layout && spline_w(E) && !E.halo.on && !E.alch && (staged_pair || !ordered_pair() || a_lp) &&
-                          (staged_pair || mid_pair ||
+                          (staged_pair || mid_pair || mid_mixed ||
                            (E.g.N >= 24LL * E.n_sm && fwd_split(E, 2) == 1)) &&
                           !split_on(E, 'f');
       // The ordinary mixed kernel already handles two channels per lane.

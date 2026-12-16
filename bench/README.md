@@ -1,5 +1,9 @@
 # Reproducible benchmarks
 
+For the [B200 regression checks](baselines/b200-recovery-929.md), use
+the same compiler settings and report packed and default timings separately.
+Warm through automatic list shortening before measuring steady state.
+
 For [B200 density and fp64 basis measurements](baselines/b200-density-929.md),
 compare the same MPA-0 export across moving ASE and native calls. Include
 both sides of the small-list transition and keep the displacement amplitude

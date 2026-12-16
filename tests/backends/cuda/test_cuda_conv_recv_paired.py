@@ -23,7 +23,12 @@ small = sys.argv[3] == "small"
 atoms = bulk("Si", "diamond", a=5.43, cubic=True) * ((4, 4, 5) if small else 9)
 del atoms[71]
 # Include multiple element pairs at similar distances on the mixed path.
-if sys.argv[3] == "ternary":
+if sys.argv[3] == "cached":
+    # Populate the tables with a different species before returning to pure Si.
+    alloy = atoms.copy()
+    alloy.numbers[::5] = 6
+    model.compute(alloy)
+elif sys.argv[3] == "ternary":
     atoms.numbers[::5] = 6
     atoms.numbers[1::8] = 8
 elif small or sys.argv[2] == "mixed" or sys.argv[3] == "alloy":
@@ -106,3 +111,30 @@ def test_fp64_basis_derivative_replay(tmp_path, size):
         for key in auto.files:
             assert np.isfinite(auto[key]).all()
             np.testing.assert_allclose(auto[key], scalar[key], atol=1e-10, rtol=1e-11, err_msg=key)
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed"])
+@pytest.mark.parametrize("size", ["ternary", "cached"])
+def test_striped_basis_replay(tmp_path, precision, size):
+    """Check partial grouped harmonic copies against the ungrouped edge scan."""
+    import torch
+
+    if torch.cuda.get_device_capability() != (10, 0) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM100 and the MPA-0 export")
+    # A vacancy, unequal populations and inactive skin edges exercise partial warps.
+    remove = tuple(k for k in os.environ if k.startswith(("TM_CONV_", "TM_RECV_")))
+    for tag, grouped in (("grouped", "1"), ("scan", "0")):
+        env = python_env({"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0",
+                          "TM_CONV_BASIS_SEG": grouped}, remove=remove)
+        child = run_python(_CHILD, tmp_path / f"{tag}.npz", precision, size, cwd=ROOT, env=env,
+                           options=("-S",) if sys.flags.no_site else ())
+        if size == "cached":
+            assert ("conv basis: SM100 single element" in child.stderr) == (tag == "scan"), child.stderr[-2000:]
+    with np.load(tmp_path / "grouped.npz") as got, np.load(tmp_path / "scan.npz") as ref:
+        assert got.files == ref.files and got.files
+        for key in ref.files:
+            assert np.isfinite(got[key]).all()
+            if key.endswith(("/energy", "/node_energy")):
+                np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
+            else:
+                np.testing.assert_allclose(got[key], ref[key], atol=2e-5, rtol=2e-5, err_msg=key)

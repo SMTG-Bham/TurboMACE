@@ -1,5 +1,7 @@
 ## B200 single-call inference
 
+- Track SM100 basis register use across CUDA compiler releases. Check
+  single-element and grouped multi-element views separately (#929).
 - Recheck wide neighbour lists on small MPA-0 cells under sustained motion.
   Track the cost of the transition to a shorter list separately (#929).
 
