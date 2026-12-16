@@ -840,7 +840,7 @@ struct BasisReduce<0, OFF> {
 // On small graphs J warps share a (receiver, species), warp jj taking the runs of 32 / J edges jj, jj + J, ... (#767)
 // DV (TM_CONV_BWD_FUSE, #746): an edge's sums go to its staged harmonics row instead (dE/dr in slot 0: Y_00 is
 // constant), and at the end of each run lane i adds edge i's dE/dvec to gvec (sph_dvec_g): no dE/dY, dE/dr rows
-template <int nY, int KPL, bool SEG, bool DV = false, class R = double, bool Stripe = false, int Split = 0>
+template <int nY, int KPL, bool SEG, bool DV = false, class R = double, bool Stripe = false, int Split = 0, bool Single = false>
 __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row_ptr,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
@@ -855,6 +855,7 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
   // Neighbouring receivers then have similar edge counts even for unequal stoichiometries.
   static_assert(!Stripe || (SEG && DV && nY == 16 && KPL == 2));
   static_assert(!Split || (!SEG && DV && nY == 16 && KPL == 2));
+  static_assert(!Single || Split == 1);
   constexpr bool packed = Stripe || Split != 0;
   if constexpr (Split) J = Split;
   __shared__ __align__(16) BasisStage<nY, packed> stage[4];
@@ -863,8 +864,8 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
   if (w >= (Stripe ? N : N * Z * J)) return;  // (whole warps)
   auto& S = stage[threadIdx.x >> 5];
   const int jj = Stripe ? 0 : int(w % J);
-  const int64_t n = Stripe ? w : w / J / Z;
-  const int z = Stripe ? int(blockIdx.y) : int(w / J - n * Z);
+  const int64_t n = (Single || Stripe) ? w : w / J / Z;
+  const int z = Single ? 0 : (Stripe ? int(blockIdx.y) : int(w / J - n * Z));
   const int run = Stripe ? 32 : 32 / J;
   const int64_t ZK = int64_t(Z) * Kp;
   fp dk[KPL][nY];
@@ -881,7 +882,7 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
     const int64_t c1 = e0 + run < e1 ? e0 + run : e1;
     int cnt;
     if constexpr (SEG) cnt = basis_stage_seg<nY>(S, lane, e0, c1, zs, zr, Kp, sp, perm, r, Y);
-    else cnt = basis_stage<nY>(S, lane, e0, c1, z, zr, Kp, sp, snd, species, r, Y, zmap);
+    else cnt = basis_stage<nY, packed, Single>(S, lane, e0, c1, z, zr, Kp, sp, snd, species, r, Y, zmap);
     for (int i = 0; i < cnt; ++i) {
       const fp* row = bt + S.q[i];
       const fp t = S.t[i];
@@ -899,7 +900,7 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
 #pragma unroll
         for (int l = 0; l < nY; ++l) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
-          if constexpr (Stripe && sizeof(fp) == 4) {
+          if constexpr ((Stripe || Single) && sizeof(fp) == 4) {
             if (l % 2 == 0) basis_fma_pair(g[l], g[l + 1], v, dk[j][l], dk[j][l + 1]);
           } else
 #endif
@@ -1913,13 +1914,15 @@ struct CConv : COp {
     }
     if constexpr (NYT == 16 && KPL == 2) {
       // A complete one-element view needs no per-edge sender lookup. With one
-      // warp per receiver the fp64 reverse can reuse Y00 for the radial sum,
+      // warp per receiver the reverse pass can reuse Y00 for the radial sum,
       // keeping the butterfly order of the separate derivative reduction.
       if (E.sm100 && bs.Z == 1 && E.present.size() == 1 && !perm && E.gv.N >= 4096 &&
           E.gv.N == E.g.N && !E.halo.on && !E.geo_tiled && !E.repeated_weights && !E.alch) {
         if (!grad) fwd = k_basis_fwd<NYT, KPL, false, false, true>;
         if constexpr (sizeof(fp) == 8) {
-          if (dv && J == 1) bwd = k_basis_bwd<NYT, KPL, false, true, double, false, 1>;
+          if (dv && J == 1) bwd = k_basis_bwd<NYT, KPL, false, true, double, false, 1, true>;
+        } else if (dv && J == 1 && !dv_f64()) {
+          bwd = k_basis_bwd<NYT, KPL, false, true, float, false, 1, true>;
         }
         if (env_flag("TM_DEBUG") && !grad) fprintf(stderr, "conv basis: SM100 single element\n");
       }
