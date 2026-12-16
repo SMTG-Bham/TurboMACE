@@ -114,6 +114,15 @@ Replica exchange, swaps and contour exploration
 
 .. autoclass:: ContourExploration
 
+Biasing with PLUMED
+-------------------
+
+``MD.run(..., bias=PlumedBias(...))`` takes the :class:`turbomace.pimd.PlumedBias` of the PIMD driver, with one input
+per structure (:doc:`pimd`).
+
+.. automodule:: turbomace.md.plumed
+   :no-members:
+
 Harmonic mapping, masses and integration stages
 -----------------------------------------------
 

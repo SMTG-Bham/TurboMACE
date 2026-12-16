@@ -731,6 +731,7 @@
   from one helper, `support.pimd_helpers.ohn_centroids`, with the same random numbers as before (#741).
 - The three `CompositionOffsets` tests move from `tests/interfaces/test_composition_offsets.py` into
   `tests/interfaces/test_training.py`, beside the other #805 tests (#744).
+- `examples/water_metad_md.py`: batched well-tempered metadynamics in classical MD with PLUMED (#853).
 - PLUMED in MD also runs under continuous barostats (tested against `Hookean` with CRescale and MTK) (#853).
 - `turbomace bench plumed-md`: what a PLUMED bias costs classical MD end to end on CPU and CUDA, with a 16 December
   baseline (#853, #851).
