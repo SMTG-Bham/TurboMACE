@@ -52,6 +52,12 @@ timings because profiling disables CUDA graph replay.
 
 ## Repeated calls through ASE
 
+For the [moving-frame comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-portable-929.md)
+time the ASE calculator and native resident graph separately. The ASE
+calculator checks the host coordinates and can reuse pinned input and
+output slots on the current CUDA stream. The native benchmark supplies a
+valid topology. Include the cost of building it for a cold-call measurement.
+
 When testing B200 mixed precision, include partial species ranges near
 512 and 768 atoms. For large fp32 and mixed structures, compare single-
 and multi-element inputs. Record compiler flags and basis register use

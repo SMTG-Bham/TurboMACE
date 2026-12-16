@@ -50,6 +50,12 @@ reference. A new GPU search uses the current positions. The calculator
 keeps the shorter list only if it removes at least 15% of the edges and
 the list is nonempty.
 
+When the distance between the two reference structures leaves enough
+of the outer skin for all motion allowed by the shorter list, one scan
+can validate both lists. The calculator still checks species, atom
+count, periodic flags and the cell. If the bound fails, it checks the
+outer list independently and rebuilds it when necessary.
+
 Every subsequent use checks the fixed cell and the same component limit
 against the shorter list's own reference positions. A failed check returns
 to the ordinary list for the remainder of its lifetime. The two lists have

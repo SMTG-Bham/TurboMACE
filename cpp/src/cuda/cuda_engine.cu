@@ -286,8 +286,32 @@ __device__ __forceinline__ bool dvec_edge(int64_t e, const double* __restrict__ 
   if (r[e] > 0) {
     double u[3];
     edge_unit(vec, r, e, u);
-    if (gY) add_angular_dvec<LF>(L, nY, u, 1.0 / r[e], gY + e * nY, out, yzx);
-    for (int k = 0; k < 3; ++k) out[k] += gr[e] * u[k];
+    // Differentiate the degree-three polynomial sum before projecting onto
+    // the sphere. A complete row fits four float4 or eight double2 loads.
+    if (LF == 3 && nY == 16 && gY && !yzx && (reinterpret_cast<uintptr_t>(gY) & 15) == 0) {
+      fp g[16];
+      if constexpr (sizeof(fp) == 4) {
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+          const float4 q = reinterpret_cast<const float4*>(gY + 16 * e)[j];
+          g[4 * j] = q.x;
+          g[4 * j + 1] = q.y;
+          g[4 * j + 2] = q.z;
+          g[4 * j + 3] = q.w;
+        }
+      } else {
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+          const double2 q = reinterpret_cast<const double2*>(gY + 16 * e)[j];
+          g[2 * j] = q.x;
+          g[2 * j + 1] = q.y;
+        }
+      }
+      cuda_detail::sph_dvec_g<3, double>(u[0], u[1], u[2], 1.0 / r[e], g, double(gr[e]), out);
+    } else {
+      if (gY) add_angular_dvec<LF>(L, nY, u, 1.0 / r[e], gY + e * nY, out, yzx);
+      for (int k = 0; k < 3; ++k) out[k] += gr[e] * u[k];
+    }
   }
   for (int k = 0; k < 3; ++k) gvec[3 * e + k] = gY && !acc ? out[k] : gvec[3 * e + k] + out[k];
   return true;

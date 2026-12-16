@@ -1,5 +1,10 @@
 # Reproducible benchmarks
 
+For [portable CUDA changes](baselines/b200-portable-929.md), compare
+automatic and explicit ASE skins on moving coordinates. Include a stream
+switch, a cell change and a return to Si after BaTiO₃. Keep the native
+resident graph results separate.
+
 For the [B200 regression checks](baselines/b200-recovery-929.md), use
 the same compiler settings and report packed and default timings separately.
 Warm through automatic list shortening before measuring steady state.

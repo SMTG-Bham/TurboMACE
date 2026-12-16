@@ -2100,13 +2100,14 @@ class TurboMACE:
                 or self.takes_system_inputs or N > _PACKED_IO_MAX_ATOMS):
             return None
         io = self._io()
-        # one stream lookup and one read of TM_IO_VIEWS for the call (the staging buffers' stream, as stage and fetch
-        # take it; the launch takes the inputs' device's, the same one unless a caller switched devices)
-        cached = _cuda_io._views_cached()
-        st = torch.cuda.current_stream(io.device)
+        # On a hit we only need the current stream address. The staging path
+        # also needs a torch stream object for event recording and copies.
+        st = cached = None
         td = getattr(self, "_topo_dev", None)
         restaged = td is None or td[0] != ver or self._prepared != (ver, N, E, 1)
         if restaged:
+            cached = _cuda_io._views_cached()
+            st = torch.cuda.current_stream(io.device)
             edges = ref.engine_edges(self._cuda_index())  # the GPU search's device arrays as they are (#762)
             host = [e for e in edges if isinstance(e, np.ndarray)]  # or host arrays: staged with the species
             sp, sy, *staged = io.stage([ref["species"], ref["system"]] + host, st, cached)
@@ -2118,30 +2119,35 @@ class TurboMACE:
             from .embedding import features_from_atoms
 
             features = features_from_atoms(self.program, [atoms])
-        rec = self._skin_io_record(io, N, stress, st)
+        index = io.device.index if io.device.index is not None else torch.cuda.current_device()
+        rec = self._skin_io_record(io, N, stress, index)
         if rec is not None:
             # (#765) the positions and the cell go into the pinned staging buffer here and the engine copies them in,
             # runs, and copies the outputs back in one call; _collect_skin_cuda synchronizes (finish_io)
+            stream = st.cuda_stream if restaged else _raw_stream(torch, index)
             if restaged:
                 io._ev.synchronize()  # (the topology's copy out of the staging buffer)
             np.copyto(rec["h_pos"], pos)
-            np.copyto(rec["h_cell"], np.reshape(cell, (3, 3)))
+            np.copyto(rec["h_cell"], cell)
             _keep = self._set_features(ref["system"], 1, features)  # (td[2]'s host copy: no device read)
             try:
                 self.engine.compute_io(N, E, 1, rec["d_pos"], td[1].data_ptr(), td[2].data_ptr(), 0, 0, 0, ver, True,
-                                       stress, *rec["outs"], st.cuda_stream, rec["in_ptr"], rec["d_pos"],
+                                       stress, *rec["outs"], stream, rec["in_ptr"], rec["d_pos"],
                                        rec["in_bytes"], rec["out_ptr"],
                                        0 if (N <= 1280 and stress and rec["outs"][0] == rec["d_out"]
                                              and getattr(_core, "_packed_host_output", False)) else rec["d_out"],
                                        rec["out_bytes"],
-                                       os.environ.get("TM_STATIC_IO", "").strip() != "0", rec["d_cell"], False)
+                                       (env_get("TM_STATIC_IO") or "").strip() != "0", rec["d_cell"], False)
             except RuntimeError as exc:
                 self._skin_rec = None
                 if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
                     raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
                 raise
             self._flush_notices()
-            return (st, cached, cell, pbc, stress, volume, _keep, rec)
+            return (stream, cached, cell, pbc, stress, volume, _keep, rec)
+        if st is None:
+            cached = _cuda_io._views_cached()
+            st = torch.cuda.current_stream(io.device)
         pos_t, cell_t = io.stage([np.ascontiguousarray(pos), np.ascontiguousarray(cell).reshape(1, 3, 3)], st, cached)
         views = io.outputs(N, 1, True, stress, cached=cached)
         if features is None:
@@ -2168,25 +2174,27 @@ class TurboMACE:
             self._flush_notices()
         return (st, cached, cell, pbc, stress, volume, _keep, None)
 
-    def _skin_io_record(self, io, N, stress, st):
+    def _skin_io_record(self, io, N, stress, stream_index):
         """The pinned slots of :meth:`_launch_skin_cuda`'s ``compute_io`` call for ``N`` atoms, kept between calls while
         the staging buffers are the same; ``None`` where the call stages through :meth:`._cuda_io.CudaIO.stage`
         (``TM_CG_LEAN=0``, a ROCm torch, an engine without ``compute_io``, or buffers on another device)."""
         import torch
 
+        if (env_get("TM_CG_LEAN") or "").strip() == "0":
+            self._skin_rec = None
+            return None
         rec = getattr(self, "_skin_rec", None)
         if (rec is not None and rec["key"] == (N, bool(stress)) and io._in_host is rec["in_host"]
-                and io._out_host is rec["out_host"] and st.device_index == rec["index"] == self._cuda_index()):
+                and io._out_host is rec["out_host"] and stream_index == rec["index"] == self._cuda_index()):
             return rec
         self._skin_rec = None
-        if (os.environ.get("TM_CG_LEAN", "").strip() == "0" or getattr(torch.version, "hip", None)
-                or not hasattr(self.engine, "compute_io")):
+        if getattr(torch.version, "hip", None) or not hasattr(self.engine, "compute_io"):
             return None
         views = io.outputs(N, 1, True, stress)
         (h_pos, h_cell), (d_pos, d_cell), in_ptr, _, in_bytes = io.slots([((N, 3), np.float64),
                                                                           ((3, 3), np.float64)])
         index = self._cuda_index()
-        if d_pos.device.index != index or st.device_index != index:
+        if d_pos.device.index != index or stream_index != index:
             return None
         h_out, out_ptr, d_out, out_bytes = io.out_slots()
         rec = dict(key=(N, bool(stress)), index=index, h_pos=h_pos, h_cell=h_cell, d_pos=d_pos.data_ptr(),
@@ -2202,7 +2210,7 @@ class TurboMACE:
         :meth:`_finish` (one structure; formed here directly, the same bits)."""
         st, cached, cell, pbc, stress, volume, _, rec = pending
         if rec is not None:  # compute_io: the outputs are in the pinned buffer once the stream is done
-            self.engine.finish_io(st.cuda_stream)
+            self.engine.finish_io(st)
             hv = rec["h_out"]
             out = {"energy": hv["e"][0], "forces": hv["f"].copy()}
             if stress:

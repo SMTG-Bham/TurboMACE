@@ -1657,6 +1657,26 @@ class SkinGraphBuilder:
             ref["version"] = next_graph_version() if self.skin > 0 else -1
         return ref, cell, pbc, pos
 
+    def _ase_topology(self, atoms):
+        """Check the narrow list first when its displacement budget fits inside the outer one."""
+        ref = self._ref
+        inner = ref.get("inner") if ref is not None else None
+        if isinstance(inner, dict) and inner.get("contained") and self._auto:
+            from . import _core
+
+            pos = np.asarray(atoms.positions, dtype=np.float64)
+            cell = np.asarray(atoms.cell.array, dtype=np.float64)
+            pbc = np.asarray(atoms.pbc, dtype=bool)
+            if (len(pos) == ref["n"] and pos.flags.c_contiguous
+                    and self.skin == resolve_skin("auto", len(pos), self._cuda)
+                    and cell.tobytes() == ref["cell"].tobytes()
+                    and _same_flags(pbc, ref["pbc"]) and _same_flags(atoms.numbers, ref["numbers"])
+                    and env_get("TM_DETERMINISTIC") in (None, "", "0")
+                    and _core._skin_small_motion(pos, inner["pos"], inner["contained"])):
+                return inner, cell, pbc, pos
+        ref, cell, pbc, pos = self.topology(atoms)
+        return self._ase_inner(atoms, ref, cell, pos), cell, pbc, pos
+
     def _ase_inner(self, atoms, ref, cell, pos):
         """An optional shorter CUDA list for dense, nearly stationary ASE workloads.
 
@@ -1709,6 +1729,15 @@ class SkinGraphBuilder:
             return ref
         inner = _SkinRecord(dev=dev, pos=pos.copy(), version=next_graph_version(),
                             species=ref["species"], system=ref["system"])
+        # Both tests bound each component by a quarter of their skin.
+        # By the triangle inequality, a hit around the new anchor also
+        # passes the outer test if the two displacement budgets fit.
+        if ("roundoff" in ref and ref["condition"] * np.sqrt(np.finfo(float).eps) < 1
+                and np.isfinite(self.cutoff + self.skin) and ref["pos"].flags.c_contiguous):
+            guard = ref["roundoff"] * (self.cutoff + 2 * self.skin + ref["position_scale"])
+            remaining = self.skin - guard - skin
+            if remaining > 0 and _core._skin_small_motion(pos, ref["pos"], remaining):
+                inner["contained"] = skin
         ref["inner"] = inner
         return inner
 

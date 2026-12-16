@@ -17,6 +17,10 @@ With automatic skin selection, a fixed cell with little motion can switch
 to a shorter neighbour list. On B200, this can also change which density
 kernel runs. With mixed precision on eligible graphs, a shorter list can
 also switch the forward convolution to ordered fp32 spline rows.
+A short-list hit can also avoid a second scan of the positions. The
+calculator checks the current stream on each call and copies forces out
+of its reusable buffer, so a later call leaves earlier forces intact.
+
 Include the list build in trajectory timings and use an
 explicit positive skin to measure a fixed list policy.
 

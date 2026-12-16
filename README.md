@@ -141,6 +141,10 @@ rounds to zero in fp32 or mixed precision. This speeds up the tested MP-0
 medium model on moving structures. See the
 [B200 measurements](bench/baselines/b200-projection-929.md).
 
+On CUDA, the ASE calculator can check one displacement bound for both
+neighbour lists when the shorter list fits inside the outer one. It still
+checks every atom. See the [moving-frame results](bench/baselines/b200-portable-929.md).
+
 For large MP-0 medium systems on B200, try `TM_PACK_ANGULAR=1` before
 loading a CUDA fp32 or mixed model. [Angular packing measurements](bench/baselines/b200-packing-929.md)
 include the overhead on small systems. Eligible B200 ASE calls can return

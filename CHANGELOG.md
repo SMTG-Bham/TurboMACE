@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Reduce repeated CUDA ASE overhead by checking short-list coverage once
+  when possible and using the current stream address for pinned transfers.
+  Preserve the cell condition and refresh coordinate bounds after a CUDA
+  neighbour rebuild. Project degree-three angular derivatives together
+  before the existing force and virial reduction (#929).
+
 - Recover B200 mixed throughput for 512–768 atoms and overlap harmonic
   loads with basis evaluation on grouped fp32 and mixed graphs (#929).
 - Combine small B200 density and repulsion passes on eligible wide neighbour

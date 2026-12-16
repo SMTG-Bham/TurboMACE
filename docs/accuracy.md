@@ -173,6 +173,15 @@ On B200 the fp64 linear kernels can share the result of a double-precision
 division across lanes that scale the same row. This preserves the
 normalisation formula and the order of the matrix products.
 
+## Degree-three CUDA force derivatives
+
+For an aligned row of 16 spherical harmonic gradients in the standard
+axis order, the force kernel differentiates the summed polynomial before
+projecting it onto the unit sphere. The gather still sums contributions
+in the original order. Compare force components and strain derivatives
+at fixed precision and reduction mode. Expect some rounding differences
+from the earlier per-term projection.
+
 ## Shorter ASE neighbour lists
 
 The CUDA calculator's optional 0.1 Å inner skin limits each Cartesian

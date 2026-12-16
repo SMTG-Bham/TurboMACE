@@ -1,5 +1,9 @@
 ## B200 single-call inference
 
+- Measure short-list reuse and degree-three projection on other CUDA
+  devices. Check the MP-0 mixed stress and fp64 spline errors on displaced
+  structures before claiming full checkpoint accuracy (#929).
+
 - Track SM100 basis register use across CUDA compiler releases. Check
   single-element and grouped multi-element views separately (#929).
 - Recheck wide neighbour lists on small MPA-0 cells under sustained motion.
