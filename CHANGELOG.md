@@ -731,6 +731,8 @@
   from one helper, `support.pimd_helpers.ohn_centroids`, with the same random numbers as before (#741).
 - The three `CompositionOffsets` tests move from `tests/interfaces/test_composition_offsets.py` into
   `tests/interfaces/test_training.py`, beside the other #805 tests (#744).
+- `turbomace bench plumed-md`: what a PLUMED bias costs classical MD end to end on CPU and CUDA, with a 16 December
+  baseline (#853, #851).
 - `MD.run(..., bias=PlumedBias(...))`: a PLUMED bias on classical MD at fixed cell, updated once per accepted step,
   with a `bias` log column and `result.bias` (#853).
 - Umbrella analysis refuses a template whose CV definition changes between windows (a placeholder outside the

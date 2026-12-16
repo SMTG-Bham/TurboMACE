@@ -40,7 +40,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -706,6 +706,11 @@ centroids, every walker's evaluation and `update`, and the force on the device. 
 against the device `DistanceRestraint`, with passthrough inputs (where `PlumedBias` has them), PRINT at every step and
 a direct METAD. See the [15 December baseline](baselines/plumed-walkers-2026-12-15.md): about 20 µs per walker on a
 Xeon 8568Y+ core, independent of the bead count.
+
+`turbomace bench plumed-md --model MODEL.tmace` times a whole classical MD run with `MD.run(..., bias=PlumedBias(...))`
+against the same run unbiased, with one sync per step, and with a device `Hookean` restraint, for water boxes on CPU
+and CUDA (#853). See the [16 December baseline](baselines/plumed-md-2026-12-16.md): on a B200 the bias costs a fixed
+0.8 ms per step (0.39 ms of it the lost speculation) plus about 21 µs per structure.
 
 ## Training only the data's element rows
 

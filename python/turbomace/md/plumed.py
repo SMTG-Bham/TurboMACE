@@ -7,7 +7,7 @@ accepted step.
 - **Evaluation.** Every evaluation is exact and eager: a host bias turns off speculative chunks and step graphs, so a
   step costs one host round trip, which the PLUMED call needs anyway. The bias force is added to the model's before
   constraints project the forces, and ``dB/dstrain`` to the virial whenever the run computes it. ``ENERGY`` inputs
-  get the model's energy, forces and virial, as in one-bead PIMD (untested in MD so far).
+  get the model's energy, forces and virial, as in one-bead PIMD.
 - **Commit once per accepted step.** A step that is taken again (a structure blew up and was dropped, or the batch
   went back to the state before the step) evaluates PLUMED again without updating it in between: PLUMED changes no
   state before ``update``, so no PRINT row or hill is written twice.
@@ -57,14 +57,18 @@ def check_structures(bias, structures, ramps):
 class _View:
     """The batch as the PIMD bias reads a state: one walker per structure, the positions as the centroids."""
 
-    def __init__(self, b, kB):
+    def __init__(self, b, kB):  # once per batch: no host sync per step beyond PLUMED's own copies
         self.b = b
         self.W, self.A = b.S, b.n_atoms
         self.offsets = b.offsets
-        self.masses, self.cells = b.mass, b.cell
+        self.masses = b.mass
         self.pbc = b.pbc.reshape(b.S, -1).all(1).tolist()  # (a device tensor)
         self.device = b.pos.device
         self.temperature = b.kt / kB
+
+    @property
+    def cells(self):
+        return self.b.cell
 
     def kt(self):
         return self.b.kt
@@ -94,8 +98,9 @@ class Session:
             raise NotImplementedError(
                 f"MD with a PLUMED bias runs every structure in one batch; this batch holds structures {idx} of "
                 f"{self.walkers}. Raise max_atoms or max_systems (or give the device more memory)")
+        self.view = _View(b, self.kB)
         if not self.opened:
-            self.bias.setup(_View(b, self.kB), self.timestep, restart=False)
+            self.bias.setup(self.view, self.timestep, restart=False)
             self.opened = True
 
     def discard(self):
@@ -106,7 +111,7 @@ class Session:
     def apply(self, b, step):
         """Add the bias at ``b.pos`` to the model's energy, forces and virial (``b.bias_energy`` keeps its energy)."""
         self.discard()
-        B, F, S = self.bias.evaluate_with_model(step, _View(b, self.kB), b.energy[None], b.forces[None],
+        B, F, S = self.bias.evaluate_with_model(step, self.view, b.energy[None], b.forces[None],
                                                 virial=None if b.W is None else b.W[None])
         b.bias_energy = B.to(b.energy.dtype)
         b.energy = b.energy + b.bias_energy
