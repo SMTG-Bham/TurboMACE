@@ -107,6 +107,9 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "plumed-walkers": Benchmark("bench.plumed_walkers", STUDY, "PLUMED's per-step cost across walkers and beads against the device restraint, on CPU and CUDA", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
     "plumed-md": Benchmark("bench.plumed_md", STUDY, "what a PLUMED bias costs classical MD end to end, against unbiased, one-sync and device-restraint runs", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
     # ---- tools
+    "omitted-pairs": Benchmark("bench.omitted_pairs.replay", STUDY, "replay fixed-cell trajectories with sparse pair checks",
+                               (("--validate", "bench.omitted_pairs.validate", "compare against complete image tuples"),),
+                               needs="standalone _omitted extension on PYTHONPATH"),
     "spline-shells": Benchmark("bench.spline_shells", TOOL, "count Si spline rows by neighbour shell for MP-0 and MPA-0"),
     "approximate-angular": Benchmark("bench.approximate_angular_projection", TOOL,
                                      "write a separate approximate fp64 angular projection model for research"),

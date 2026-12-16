@@ -2120,12 +2120,18 @@ struct CZbl : COp {
                          E.gv.N < 1024 && E.gv.N == E.g.N && !E.geo_tiled && !E.repeated_weights &&
                          !E.halo.on && !E.active_tile_rows && !E.checkpoint &&
                          E.gv.E >= 32 * E.gv.N && E.gv.E <= 96 * E.gv.N;
+    // Complement the small packed pass for complete 1794-column MPA-0
+    // graphs with longer fp32 or mixed neighbour lists.
+    const bool wide_mpa = !medium && sm100_pair && sizeof(fp) == 4 &&
+                          E.gv.N >= 1024 && E.gv.N <= 4096 && E.gv.N == E.g.N &&
+                          !E.geo_tiled && !E.repeated_weights && !E.halo.on &&
+                          !E.active_tile_rows && !E.checkpoint &&
+                          E.gv.E > 64 * E.gv.N && E.gv.E <= 96 * E.gv.N;
     // A small split export can use one pass even with a longer skin.
-    // Keep the degree limit for every other provider and precision.
     const bool wide_split = small_split && E.gv.N >= 64 && E.gv.N < 512 &&
                             E.gv.E > 64 * E.gv.N && E.gv.E <= 96 * E.gv.N &&
                             E.gv.N == E.g.N && !E.geo_tiled && !E.repeated_weights;
-    if (!on || E.alch || E.gv.N == 0 || (use_block(E.gv.N) && !medium && !compact && !wide_split && !sm80_extended(E)))
+    if (!on || E.alch || E.gv.N == 0 || (use_block(E.gv.N) && !medium && !compact && !wide_mpa && !wide_split && !sm80_extended(E)))
       return nullptr;
     int me = -1, first_reader = int(E.ops.size());
     for (int i = 0; i < int(E.ops.size()); ++i) {
@@ -2142,8 +2148,8 @@ struct CZbl : COp {
         }
         // Only a verified second table can consume the extra indices.
         if (small_split && E.gv.N < 512 && es->split_conv) return es;
-        if (wide_split) continue;
         if (!use_block(E.gv.N) || (!es->rad(E).exact && es->rad(E).host.n_out == 1794)) return es;
+        if (wide_split || wide_mpa) continue;
         if (sm100_pair && E.gv.N >= 512 && es->split_density(E)) return es;
       }
     return nullptr;

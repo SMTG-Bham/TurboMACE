@@ -20,9 +20,10 @@ from turbomace.neighbors import build_graph
 
 m = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=sys.argv[2])
 out = {}
-for n, cutoff in ((63, 6.45), (64, 6.45), (65, 6.45), (512, 6.66), (512, 6.80),
+for n, cutoff in ((63, 6.45), (64, 6.45), (65, 6.45), (512, 6.66), (512, 6.80), (512, 8.1),
                   (513, 6.45), (768, 6.45), (769, 6.45),
                   (1023, 6.80), (1024, 6.80), (1024, 6.45), (1025, 6.45), (2048, 6.45), (2049, 6.45),
+                  (2048, 6.80), (2048, 8.1),
                   (1535, 6.45), (1536, 6.45), (4096, 6.45), (4097, 6.45), (4097, 6.8),
                   (4099, 6.45), (64, 6.45)):
     print("LOC CASE", n, cutoff, file=sys.stderr, flush=True)
@@ -49,6 +50,8 @@ for n, cutoff in ((63, 6.45), (64, 6.45), (65, 6.45), (512, 6.66), (512, 6.80),
         assert 32 <= degree.mean() <= 64 < degree.max()
     elif cutoff == 6.80:
         assert 64 < degree.mean() <= 96
+    elif cutoff == 8.1:
+        assert degree.mean() > 96
     else:
         assert 32 <= degree.mean() <= 64
     d = m.device_graph(g, repeated=False)
@@ -78,7 +81,7 @@ def test_density_conv_locations(tmp_path, precision):
         env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **switches}, remove=remove)
         child = run_python(_RUN, tmp_path / f"{tag}.npz", precision, cwd=ROOT, env=env)
         cases = child.stderr.split("LOC CASE ")[1:]
-        assert len(cases) == 21
+        assert len(cases) == 24
         for case in cases:
             n, cutoff = case.splitlines()[0].split()
             n, cutoff = int(n), float(cutoff)
@@ -94,7 +97,8 @@ def test_density_conv_locations(tmp_path, precision):
                 sms = torch.cuda.get_device_properties(0).multi_processor_count
                 eligible = (3 * sms <= n <= 4 * sms if precision == "fp64" else
                             64 <= n <= (1024 if precision == "mixed" else 2048))
-                paired = tag == "auto" and eligible and cutoff < 6.80
+                wide = 1024 <= n <= 4096 and cutoff == 6.80 and precision != "fp64"
+                paired = tag == "auto" and eligible and (cutoff < 6.80 or wide)
                 assert ("two warps per density pair on SM100" in case) == paired, (n, cutoff)
                 active = paired and precision != "fp64"
             # Below the first-layer basis threshold the first convolution
@@ -105,7 +109,7 @@ def test_density_conv_locations(tmp_path, precision):
             if arch == (10, 0):
                 # The small packed pass handles dense skin lists in all three
                 # precisions and fp64 below the two-warp threshold.
-                compact = 64 <= n < 1024 and (cutoff == 6.80 or (precision == "fp64" and n < 3 * sms))
+                compact = 64 <= n < 1024 and (cutoff == 6.80 or (cutoff < 6.80 and precision == "fp64" and n < 3 * sms))
                 if n >= 4096 or compact:
                     writes = tag == "auto"
             assert ("density writes convolution locations" in case) == writes, (n, cutoff)
