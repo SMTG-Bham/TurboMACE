@@ -740,6 +740,7 @@
 - Docs: a PLUMED options table in the configuration reference, an FAQ on existing PLUMED files, and `examples/pimd/plumed_passthrough.py` (one angle wall in MD and PIMD) (#846).
 - OPES through passthrough PLUMED inputs in MD and PIMD, tested; `PLUMED_OPES=1` (and `PLUMED_MPI=1`) in `build_tools/install_plumed.sh` (#856).
 - `PlumedBias(..., backend="native")`: an optional C++ PLUMED context (`turbomace._plumed_native`, built with `-DTURBOMACE_PLUMED_ROOT`), with the same kernel, files and results and about half the host cost per context (12.2 to 6.8 us per call and update) (#852).
+- PLUMED in MD with `Ramp` target temperatures, for managed inputs without METAD (#853).
 - Parallel-tempering metadynamics in MD: METAD with `exchange=ReplicaExchange(...)`, each bias tied to its temperature (#853).
 - PLUMED in MD runs on the host while the device computes the model's forces: 24% faster per step at 32 structures on a
   B200 (#853, #855).
