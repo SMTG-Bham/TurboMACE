@@ -40,7 +40,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-sweeps`, `training-symcon`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -745,6 +745,9 @@ the CUDA peak above the pre-step allocation and the force difference. See the
 [16 December baseline](baselines/training-conv-2026-12-16.md) (with the convolution, #798). `turbomace bench
 training-capacity MODEL.tmace` finds the largest SrTiO₃ supercell whose training step fits on the GPU with each
 contraction.
+`turbomace bench training-symcon-orders` exports synthetic models at correlation orders 1–4 and hidden irreps up to
+`2e` and reports the plan sizes, the per-atom intermediates of both paths and the step; see the
+[16 December baseline](baselines/training-symcon-orders-2026-12-16-b200.md).
 
 ## Centred energy and other fine-tuning objectives
 
