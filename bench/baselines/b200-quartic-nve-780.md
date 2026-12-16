@@ -135,6 +135,47 @@ excludes these smaller systems, other models,
 strained crystals, liquids, higher temperatures, transport
 properties and arbitrary run lengths.
 
+## Diamond carbon follow-up
+
+We tested four new seeds at 512 atoms with MPA-0 in CUDA fp64 on
+Baskerville B200. All three methods used a 0.25 fs step for their
+inner or full reference integration. Each trajectory lasted 48 ps.
+The harmonic and quartic splits received full-force corrections at
+the same outer interval. We used the six limits above unchanged.
+TV is the velocity spectrum distance to full 0.25 fs Verlet.
+
+| K | Seed | Outer (fs) | Quartic excursion (meV/atom) | Quartic TV | Harmonic TV | Quartic (s) | Full (s) | Quartic result |
+|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 300 | 15931 | 4 | 0.021194 | 0.003744 | 0.237244 | 39.95 | 224.43 | pass |
+| 300 | 15932 | 2 | 0.007598 | 0.000627 | 0.061833 | 57.15 | 224.39 | pass |
+| 600 | 15933 | 2 | 0.019583 | 0.033272 | 0.116040 | 57.12 | 224.42 | pass |
+| 600 | 15934 | 2 | 0.016275 | 0.027216 | 0.112355 | 57.29 | 225.03 | pass |
+
+All four quartic trajectories passed. The harmonic splits ran faster
+but all four missed the 0.05 spectrum bound. Three also exceeded the
+energy excursion bound. At 600 K, both new seeds passed with a 2 fs
+outer interval, consistent with the earlier 2 fs result on seed 3002.
+The earlier 4 fs failure at that temperature still rules out using
+the longer interval unconditionally. The 300 K trials have different
+seeds, so their difference cannot be attributed solely to the interval.
+
+[Full carbon measurements](b200-carbon-780.csv) include fitting,
+integration and list setup costs, process peak RSS and peak PyTorch
+allocation across arms. The timers exclude the common initial
+equilibration and model loading. Each row compares three arms on the
+same GPU. The full reference ran through the benchmark's Python
+Verlet loop. These timings do not establish a speedup over native MD.
+
+To reproduce the three relevant arms of jobs 1016027, 1016029,
+1016030 and 1016031, run `python -m bench.quartic_mts --experimental
+--model mpa0.tmace --element C --repeat 4 --fine --controls
+--inner-fs 0.25 --sample-fs 8 --ps 48` with `--temperature`, `--seed`
+and `--outer-fs` from the table. The jobs ran only the reference,
+quartic and matched harmonic arms from the shared routine, in that
+order on odd seeds and reversed on even seeds. The CSV labels the
+matched harmonic arm `harmonic`. Carbon remains outside the public
+driver.
+
 ## Reproduction
 
 Use Baskerville B200, CUDA 13.3, fp64 and the MPA-0 export with SHA-256
