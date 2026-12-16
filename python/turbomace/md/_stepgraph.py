@@ -247,6 +247,16 @@ class StepGraph:
         # the batch's generator is registered: replays draw torch.randn noise as the eager step does
         return _graphed.capture(body, torch.cuda.Stream(b.pos.device), self.pool, generator=b.gen)
 
+    def _begin_chunk(self, step):
+        core = getattr(self.b, "md_core", None)
+        if core is not None and hasattr(core, "md_begin"):
+            with torch.cuda.device(self.slot.device):
+                core.md_begin(self.slot.data_ptr(), self.nstep.data_ptr(), step,
+                              torch.cuda.current_stream().cuda_stream)
+        else:
+            self.slot.zero_()
+            self.nstep.fill_(step)
+
     def _warm(self):
         """Run both halves eagerly once on a copy of the state (lazy kernels, cached constants, cuBLAS handles),
         then put the state, counters and the generator back."""
@@ -255,8 +265,7 @@ class StepGraph:
         saved = self.blob.clone()  # cell, volume and component state too
         others = {kn: self.state_v[kn].clone() for kn in self.other_keys}
         gst = b.gen.get_state() if b.gen is not None else None
-        self.slot.zero_()
-        self.nstep.fill_(1)
+        self._begin_chunk(1)
         side = torch.cuda.Stream(b.pos.device)
         side.wait_stream(torch.cuda.current_stream(b.pos.device))
         with torch.cuda.stream(side):
@@ -300,8 +309,7 @@ class StepGraph:
         self.ready()
         if self.var_cell:  # after ready(): its warm-up runs the halves, whose post recomputes these from its own cell
             self._cell_ref()
-        self.slot.zero_()
-        self.nstep.fill_(b.step + 1)
+        self._begin_chunk(b.step + 1)
 
     def _set_ref(self, b):
         """The skin bound's reference for the current list: ``bound = 2 max|x - anchor| + extra`` (the values

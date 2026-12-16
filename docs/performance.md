@@ -346,6 +346,21 @@ For static defects include the classification call in short-run timings.
 
 ### CUDA MD startup
 
+Use a separate process for each CUDA preload setting and include
+model loading in the total. See the
+[SM100 file load measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-overlap-896.md).
+On SM100, graph-only preparation defers JIT source generation to
+the first evaluation. A cold compiler cache can still dominate it.
+
+For a single periodic NVE system on B200, profile the initial reductions
+and graph setup separately. The [native reduction measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-reduce-896.md)
+use a separate process for each run, including the tensor control.
+
+Use a fresh process for each value of `TM_TABLE_FIXED` on B200. The
+specialised kernels avoid the first use of some cuBLAS routines. When
+the library is warm, the general products can prepare a table faster.
+Measure setup and integration separately.
+
 A first trajectory in a process can initialise operations that later
 models share. Report the first case in each process separately from
 the median across all cases. Include the same logging, rebuilds, final

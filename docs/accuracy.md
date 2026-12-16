@@ -5,6 +5,17 @@ your own structures, see [Export a model](guide/export.md).
 
 ## CUDA startup checks
 
+The CUDA preload worker queries compiled code without launching
+kernels or touching model weights. The CUDA hidden-basis inverse now
+accumulates a contiguous row before transposing it. The product order
+for each coefficient and the held-out acceptance checks are unchanged.
+
+The SM100 spline builder accumulates its specialised matrix products in
+double precision. The ten-input scalar density projection uses three
+partial sums. The usual spline tolerance and error checks apply. A
+different cuBLAS release can change reduction order, so compare results
+within tolerance when switching table builders.
+
 The SM100 hidden-basis check reconstructs all four coefficients on the
 same held-out rows as the host check. It uses double accumulation, rounds
 the projection and weights to feature precision and retains the existing
@@ -23,6 +34,11 @@ coordinates and velocities. It combines displacement maxima with NaN
 propagation. Log calculations retain the per-system kinetic-energy
 reduction. Small rounding differences in observable sums are possible
 with different PyTorch releases.
+
+On SM100, a single NVE system can use a native segmented reduction
+with a double-precision addition operator. It reproduced the PyTorch
+kinetic and mass sums exactly in the tested CUDA versions. The reduction
+tree may change between toolkit releases.
 
 ## Partial CPU spline tables
 

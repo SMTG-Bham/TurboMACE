@@ -40,7 +40,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-sweeps`, `training-symcon`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -55,6 +55,24 @@ Reports under `bench/results/` are ignored by Git. The inputs for the published 
 benchmark-plan results.
 
 ## CUDA startup
+
+For the [single-model MD import check](baselines/b200-overlap-896.md)
+also record whether Python can reuse bytecode. The cost of importing
+the committee module depends on it.
+
+For [overlapped CUDA startup](baselines/b200-overlap-896.md), use
+independent processes with one model each. Report the first integration
+minus the median warm time, the time to load and integrate, and the
+state of the disk kernel cache. Disable only the background query with
+`TM_CUDA_PRELOAD=0`.
+
+For [native NVE reductions](baselines/b200-reduce-896.md) compare
+the current and prior binary with the same spline settings. Setting
+`TM_MD_FUSED=0` also disables other fused operations.
+
+The [fresh-process NVE study](baselines/b200-fresh-896.md) compares
+SM100 spline preparation with cuBLAS. Alternate independent processes
+and record model loading, the first trajectory and warm trajectories.
 
 For load and first-call comparisons, alternate builds in fresh processes
 on one GPU with the same disk-cache state. Time model construction, first
@@ -745,6 +763,9 @@ the CUDA peak above the pre-step allocation and the force difference. See the
 [16 December baseline](baselines/training-conv-2026-12-16.md) (with the convolution, #798). `turbomace bench
 training-capacity MODEL.tmace` finds the largest SrTiO₃ supercell whose training step fits on the GPU with each
 contraction.
+`turbomace bench training-symcon-orders` exports synthetic models at correlation orders 1–4 and hidden irreps up to
+`2e` and reports the plan sizes, the per-atom intermediates of both paths and the step; see the
+[16 December baseline](baselines/training-symcon-orders-2026-12-16-b200.md).
 
 ## Centred energy and other fine-tuning objectives
 
@@ -782,7 +803,9 @@ band path of diamond Si and cubic SrTiO3, then runs `Phonons` with N × N × N s
 the time, the Bloch path's peak memory, and the largest difference in phonon energy along the path and at
 q-points each supercell contains. See the [15 December baseline](baselines/phonon-bloch-2026-12-15.md). The supercell
 bands converge to the Bloch ones (Si 0.05 meV and SrTiO3 0.7 meV at 6 × 6 × 6), while the Bloch path costs about
-50 ms per q-point on a B200.
+50 ms per q-point on a B200. `--structures srtio3-triclinic` takes SrTiO3 without symmetry and `--mesh M` a Γ-centred
+mesh instead of the path. See the [16 December low-symmetry baseline](baselines/phonon-bloch-triclinic-2026-12-16-b200.md):
+the supercells need 8 × 8 × 8 (2,560 atoms) to come within 0.2 meV of the Bloch bands.
 
 ## Muon on the channel matrices
 

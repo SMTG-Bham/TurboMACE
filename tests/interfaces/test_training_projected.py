@@ -194,3 +194,70 @@ def test_stress_losses_and_hessian_products_equal_the_reference(variant):
         assert len(g0) == len(g1)
         for x, y in zip(g0, g1):
             torch.testing.assert_close(y, x, rtol=tol, atol=tol * max(1.0, float(x.abs().max())))
+
+
+@pytest.mark.parametrize("variant", ["hidden_l2", "corr4", "nonlinear_mixed"])
+def test_projected_derivatives_match_finite_differences(variant):
+    """#798 box 1 against the function itself rather than the reference contraction: the projected path's forces,
+    virial, a position Hessian-vector product and the weight gradient of a force loss along a random direction
+    agree with central differences of its own energy, forces and loss (fp64, step 1e-5)."""
+    program = variant_export(variant)
+    args = _args(program, sample_structures()[:2])
+    pos, rest = args[0], args[1:]
+    net = TrainableProgram(program)
+    gen = torch.Generator().manual_seed(798)
+    h = 1e-5
+
+    def energy(p, eps=None):
+        if eps is None:
+            return net(p, *rest).sum()
+        F = torch.eye(3, dtype=p.dtype) + eps
+        return net(p @ F, *rest[:4], rest[4] @ F, rest[5]).sum()
+
+    x = pos.detach().requires_grad_(True)
+    g, = torch.autograd.grad(energy(x), x, create_graph=True)
+    v = torch.randn(pos.shape, generator=gen, dtype=pos.dtype)
+    hv, = torch.autograd.grad((g * v).sum(), x)
+    with torch.no_grad():
+        for k in torch.randperm(pos.numel(), generator=gen)[:4].tolist():
+            d = torch.zeros_like(pos).reshape(-1)
+            d[k] = h
+            d = d.reshape(pos.shape)
+            fd = (energy(pos + d) - energy(pos - d)) / (2 * h)
+            assert float(g.reshape(-1)[k]) == pytest.approx(float(fd), rel=1e-6, abs=1e-8)
+    xp = (pos + h * v).requires_grad_(True)
+    xm = (pos - h * v).requires_grad_(True)
+    gp, = torch.autograd.grad(energy(xp), xp)
+    gm, = torch.autograd.grad(energy(xm), xm)
+    torch.testing.assert_close(hv, (gp - gm) / (2 * h), rtol=1e-5, atol=1e-6 * float(hv.abs().max()))
+
+    eps = torch.zeros(3, 3, dtype=pos.dtype, requires_grad=True)
+    vir, = torch.autograd.grad(energy(pos, eps), eps)
+    with torch.no_grad():
+        for i, j in ((0, 0), (1, 2), (2, 1)):
+            d = torch.zeros(3, 3, dtype=pos.dtype)
+            d[i, j] = h
+            fd = (energy(pos, d) - energy(pos, -d)) / (2 * h)
+            assert float(vir[i, j]) == pytest.approx(float(fd), rel=1e-6, abs=1e-8)
+
+    weights = [w for w in net.weights.values() if w.requires_grad]
+    direction = [torch.randn(w.shape, generator=gen, dtype=w.dtype) for w in weights]
+
+    def force_loss():
+        e, f = net.energy_forces(*args)
+        return (e ** 2).mean() + (f ** 2).mean()
+
+    grads = torch.autograd.grad(force_loss(), weights)
+    analytic = sum(float((a * d).sum()) for a, d in zip(grads, direction))
+    with torch.no_grad():
+        for w, d in zip(weights, direction):
+            w.add_(h * d)
+    up = float(force_loss())
+    with torch.no_grad():
+        for w, d in zip(weights, direction):
+            w.sub_(2 * h * d)
+    down = float(force_loss())
+    with torch.no_grad():
+        for w, d in zip(weights, direction):
+            w.add_(h * d)
+    assert analytic == pytest.approx((up - down) / (2 * h), rel=1e-6)

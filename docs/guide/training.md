@@ -77,6 +77,7 @@ loss = centred_energy_mse(energies, e_ref, population=M, species=args[1], system
 - Each batch needs at least two distinct structures; one structure has no energy information left once the offset is free, and the function refuses it rather than fitting forces alone. `species` and `system` are optional; given, they check that the batch has one composition.
 - After training, fit the offset on the training residuals only, `offset = (e_ref_train - e_train).mean()`, and add it to the model's energies before comparing them with validation or test references. Calibrate any baseline you compare with the same way.
 - With gradient accumulation or `DistributedDataParallel`, compute the loss per batch (or per rank) and average as usual: each batch's estimate is unbiased, so their mean is too. Do not pool the residuals of different batches into one centring.
+- With a weighted sampler (structures drawn with replacement with probabilities `p_i`), pass `weights=1 / p` for the batch instead of `population`. Without them the loss fits the sampler-weighted variance, not the training set's. The weighted loss stays exactly invariant to the offset on every batch; its bias is of order `1/b`, so prefer batches of more than a few structures.
 - This is for one composition. Across compositions a single offset is not the only freedom: fit reference atomic energies (`train_e0=True`) instead.
 
 ### Calibrate per-element offsets on the training set

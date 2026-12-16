@@ -29,6 +29,26 @@ def test_metal_matches_mace(name, variant_cases):
         assert all(r[k].dtype == np.float64 for k in ("energy", "forces", "stress"))
 
 
+def test_metal_zbl_forces_near_its_cutoff(variant_cases):
+    """Isolated pairs of atoms from 0.8 to 1 times the sum of their covalent radii, where the ZBL envelope goes to
+    zero: the float32 forces stay within rounding of the CPU's in float64."""
+    from ase import Atoms
+    from ase.data import covalent_radii
+
+    (prog, _), = variant_cases("plain_mace")
+    cpu = load(prog, device="cpu", precision="fp64")
+    metal = load(prog, device="metal", precision="fp32")
+    x = np.linspace(0.8, 1.0, 64, endpoint=False)
+    sites = 12.0 * np.stack(np.meshgrid(*3 * [np.arange(4)], indexing="ij"), -1).reshape(-1, 3) + 3.0
+    u = np.array([2.0, 3.0, 6.0]) / 7.0
+    for a, b in ((1, 6), (1, 8), (6, 6), (6, 8), (8, 8)):
+        r = x * (covalent_radii[a] + covalent_radii[b])
+        atoms = Atoms(numbers=[a] * 64 + [b] * 64, positions=np.concatenate([sites, sites + r[:, None] * u]),
+                      cell=3 * [48.0], pbc=True)
+        error = np.abs(metal.compute(atoms)["forces"] - cpu.compute(atoms)["forces"])
+        assert error.max() < 6e-6, (a, b, error.max())
+
+
 def test_metal_conv_compile_failure_warns_once_and_uses_generic_kernels(variant_cases, monkeypatch, capfd):
     (prog, oracle), = variant_cases()
     monkeypatch.setenv("TM_JIT", "1")

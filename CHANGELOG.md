@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Skip the committee import when a single TurboMACE model starts an MD run (#896).
+
+- Overlap B200 kernel loading with CUDA model file reads, defer JIT
+  source generation on graph-only calls until evaluation on SM100 and
+  improve locality in the CUDA hidden-basis fit (#896).
+
+- On B200, reduce single-system CUDA NVE startup by computing the mass
+  and kinetic sums directly with CUB and resetting step counters together
+  (#896).
+
+- Reduce the cost of the first spline table on B200. Eligible
+  ten-input and 64-input radial layers use dedicated double-precision
+  matrix products during CUDA setup (#896).
+
 - Reduce first-use costs on B200 for fixed-cell, single-system NVE.
   Compute velocity checks and basic observables on the GPU and distribute
   the integrator step across blocks for larger systems. Keep eligible
@@ -597,6 +611,8 @@
   raises at the restart. Before, a checkpoint whose HILLS snapshot had lost or repeated a hill, or held another
   walker's history, resumed silently. Walkers whose METAD deposits at the checkpoint step, or sets the HILLS `FMT=`,
   are not compared (#735).
+- Metal: evaluate the polynomial cutoff in a form without cancellation near its end. The expanded form
+  made ZBL forces between atoms just inside the sum of their covalent radii less accurate in float32.
 - ASE calculator on CUDA: asking for per-atom stresses or energies between ordinary calls on the same neighbour
   list no longer crashes the process with an illegal memory access (#762).
 - CUDA fp64: a convolution layer with 257-512 channels that are not a multiple of 64 (for example 300) no longer
@@ -709,6 +725,25 @@
   cell, each with its own fixed charges, under the managed and the passthrough policy. The CVs, the bias energy,
   every atom's force and the virial agree to 1e-12 at every step; a dipole restraint reads the charges.
   `tests/support/plumed_replay.py` has the driver call (`drive_frames`).
+- `turbomace.readout_fit` is checked in fp32: the features equal the fp64 ones, and a fit's exported program on the
+  fp32 engine gives the fit's predictions, both to about 1e-6 relative (#804).
+- The blue-moon tests of `test_pimd_cv.py` and `test_pimd_kie.py` draw the exact centroid density of the O-H-N traps
+  from one helper, `support.pimd_helpers.ohn_centroids`, with the same random numbers as before (#741).
+- The three `CompositionOffsets` tests move from `tests/interfaces/test_composition_offsets.py` into
+  `tests/interfaces/test_training.py`, beside the other #805 tests (#744).
+- The projected training path's forces, virial, Hessian-vector products and force-loss weight gradients are checked
+  against finite differences of its own energy and loss, not only against the reference contraction (#798).
+- `centred_energy_mse(..., weights=1 / p)` handles batches drawn with unequal probabilities: a self-normalised
+  weighted variance, exactly offset-invariant per batch and consistent for the training set's variance (#805).
+- `turbomace bench phonon-bloch` gains `--structures srtio3-triclinic` (SrTiO3 without symmetry) and `--mesh M`; the
+  baseline shows supercell phonons converging to the Bloch result only at 8 × 8 × 8 on that cell (#783).
+- The thermodynamic isotope estimator `isotope_fep(..., method="td")` is checked against i-PI's `isotope_zetatd` on a
+  hydrogen in a harmonic trap (P = 8): both give the exact finite-P H -> D free energy within errors (slow, `TM_IPI`;
+  #528).
+- `turbomace bench training-symcon-orders` measures the projected symmetric contraction at correlation orders 1-4
+  (#799): at order 4 with `1o` or `2e` hidden irreps the training step's CUDA peak falls 5-7× and the step is about
+  2× faster (2.9× and 1.25× with `0e` alone); the dense plans stay below 34 MiB, and the shared monomials are the
+  largest per-atom tensor at every order from 2.
 
 ## 0.1.1 (2026-12-12)
 

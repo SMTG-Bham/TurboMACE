@@ -52,6 +52,10 @@ For a temperature ramp, import `Ramp` from `turbomace.md` and pass `temperature=
 
 `result.log` is a NumPy structured array with one row every `log_interval` steps (default 10) and at the last step. Its fields are `step`, `energy` (potential, eV), `kinetic` (eV), `temperature` (K), `pressure` (GPa), `volume` (Å³), `conserved` (eV) and `target_temperature` (K). Pressure and volume are NaN unless the structure is periodic in all three directions. `conserved` adds the thermostat and barostat energy to the total energy, so it should stay constant for `NVE()` and Nosé–Hoover chains. Pass `log_stress=True` to `MD` to add the 3×3 `stress` tensor in GPa.
 
+A committee also logs the largest force deviation among its members
+in `force_dev`. Running a single TurboMACE model skips loading the
+committee implementation for this check.
+
 With `trajectory_interval=N`, `result.trajectory` holds the positions every N steps as an array of shape (frames, atoms, 3) in Å. `result.trajectory_steps` gives each frame's step number. Frames store positions only, not the cell.
 
 ## Fixed-cell neighbour checks
@@ -70,6 +74,16 @@ bounds before it accepts the step. Stress logging, additional estimators
 and other ensembles retain the ordinary checks. Set `TM_MD_FUSED=0`
 for the tensor implementation. Force evaluations still use the selected
 model and precision.
+
+The single-system NVE path can call CUB directly for the total mass and
+kinetic energy. It runs on the current CUDA stream. If no deterministic
+segment offsets are available or the requested workspace exceeds 256 bytes,
+the driver uses the tensor reduction. A fused launch resets the step
+number and snapshot slot before each eligible chunk.
+
+For short runs in fresh processes, include the first radial table in
+your timing. On B200, compare the [table preparation paths](compute.md#preparing-a-cuda-model)
+using independent processes for each configuration.
 
 ## Continuing a run
 

@@ -17,7 +17,7 @@ from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 from turbomace.program import Op, Program
-from turbomace.training import TrainableProgram, centred_energy_mse
+from turbomace.training import CompositionOffsets, TrainableProgram, centred_energy_mse, composition_counts
 
 
 def _graph(program, structures):
@@ -571,6 +571,50 @@ def test_centred_energy_mse_is_unbiased_for_the_training_set_variance():
                                                                      rel=1e-13)
 
 
+def test_centred_energy_mse_with_unequal_sampling_probabilities():
+    """Batches drawn with replacement with unequal probabilities p (#805, box 2). With importance weights 1 / p the
+    exact expectation over every batch approaches the training set's variance as b grows (the bias is of order
+    1 / b); without them it is the sampler-weighted variance at every b. Uniform weights give the unweighted loss,
+    the weights' scale and a constant added to the references change nothing, and on one batch the gradient is that
+    of the weighted energy MSE at its best intercept, times the correction."""
+    import itertools
+
+    gen = torch.Generator().manual_seed(805)
+    m = 5
+    e = torch.randn(m, generator=gen, dtype=torch.float64)
+    ref = e + 0.2 * torch.randn(m, generator=gen, dtype=torch.float64) - 1234.5
+    r = e - ref
+    variance = float((r - r.mean()).square().mean())
+    p = torch.tensor([0.4, 0.3, 0.15, 0.1, 0.05], dtype=torch.float64)
+    sampler_variance = float((p * (r - (p * r).sum()).square()).sum())
+    bias = []
+    for b in (3, 6):
+        weighted = unweighted = 0.0
+        for t in itertools.product(range(m), repeat=b):
+            i = list(t)
+            prob = float(p[i].prod())
+            weighted += prob * float(centred_energy_mse(e[i], ref[i], weights=1 / p[i]))
+            unweighted += prob * float(centred_energy_mse(e[i], ref[i]))
+        assert unweighted == pytest.approx(sampler_variance, rel=1e-12)
+        bias.append(abs(weighted / variance - 1))
+    assert abs(sampler_variance / variance - 1) > 0.2  # the case is one where the weights matter
+    assert bias[1] < 0.6 * bias[0] and bias[1] < 0.07
+    i = [0, 0, 1, 3, 4, 2, 1]
+    w = 1 / p[i]
+    loss = centred_energy_mse(e[i], ref[i], weights=w)
+    assert float(centred_energy_mse(e[i], ref[i], weights=torch.ones(7, dtype=torch.float64))) == pytest.approx(
+        float(centred_energy_mse(e[i], ref[i])), rel=1e-13)
+    assert float(centred_energy_mse(e[i], ref[i], weights=37.0 * w)) == pytest.approx(float(loss), rel=1e-13)
+    assert float(centred_energy_mse(e[i], ref[i] + 1e4, weights=w)) == pytest.approx(float(loss), rel=1e-9)
+    x = e[i].clone().requires_grad_(True)
+    centred_energy_mse(x, ref[i], weights=w).backward()
+    y = e[i].clone().requires_grad_(True)
+    wn = w / w.sum()
+    c = (wn * (ref[i] - y)).sum().detach()  # the intercept minimising the weighted MSE, held fixed
+    ((wn * (y + c - ref[i]).square()).sum() / (1 - wn.square().sum())).backward()
+    torch.testing.assert_close(x.grad, y.grad, rtol=1e-9, atol=1e-12)
+
+
 def test_centred_energy_mse_gives_the_weight_gradient_of_the_best_intercept_objective():
     """Through a model, on conformers of one structure: the whole training set as one batch gives the weight
     gradient of the energy MSE with the intercept minimised explicitly (and held at its optimum), and shifting the
@@ -608,8 +652,8 @@ def test_centred_energy_mse_gives_the_weight_gradient_of_the_best_intercept_obje
 
 
 def test_centred_energy_mse_refusals():
-    """One structure, a population smaller than the batch, mismatched shapes and mixed compositions are refused;
-    species and system of one composition pass (#805)."""
+    """One structure, a population smaller than the batch, mismatched shapes, bad weights or weights with a
+    population, and mixed compositions are refused; species and system of one composition pass (#805)."""
     e = torch.zeros(3, dtype=torch.float64)
     with pytest.raises(ValueError, match="at least two structures"):
         centred_energy_mse(e[:1], e[:1])
@@ -630,6 +674,15 @@ def test_centred_energy_mse_refusals():
         centred_energy_mse(e, e, species=torch.tensor([0, 1, 1, 0, 1, 1, 1, 1, 1]), system=system)
     with pytest.raises(ValueError, match="together"):
         centred_energy_mse(e, e, species=species)
+    w = torch.ones(3, dtype=torch.float64)
+    with pytest.raises(ValueError, match="not both"):
+        centred_energy_mse(e, e, population=3, weights=w)
+    for bad in (torch.ones(2), torch.tensor([1.0, 0.0, 1.0]), torch.tensor([1.0, -1.0, 1.0]),
+                torch.tensor([1.0, float("nan"), 1.0]), torch.tensor([1.0, float("inf"), 1.0])):
+        with pytest.raises(ValueError, match="positive finite importance weights"):
+            centred_energy_mse(e, e, weights=bad)
+    with pytest.raises(ValueError, match="at least two structures"):
+        centred_energy_mse(e[:1], e[:1], weights=w[:1])  # a singleton is never fitted silently, weighted or not
     with pytest.raises(ValueError, match="system indices below 2"):
         centred_energy_mse(e[:2], e[:2], species=species, system=system)
     _, g, args = _graph(variant_export("residual"), _conformers(3))
@@ -741,3 +794,64 @@ def test_compact_element_rows_policy():
     e32 = net.to(torch.float32)(*to32(args))
     ref32 = TrainableProgram(program).to(torch.float32)(*to32(args))
     torch.testing.assert_close(e32, ref32, rtol=1e-6, atol=1e-5)
+
+
+# Train-only, rank-aware per-element energy offsets (CompositionOffsets, #805)
+
+
+def test_one_composition_is_the_mean_residual():
+    """One composition: rank 1, and the offset of every structure is the mean training residual."""
+    rng = np.random.default_rng(0)
+    N = np.tile([2.0, 6.0, 1.0], (20, 1))
+    r = 3.7 + 0.01 * rng.normal(size=20)
+    fit = CompositionOffsets(N, r)
+    assert fit.rank == 1
+    np.testing.assert_allclose(fit(N[:3]), r.mean(), rtol=0, atol=1e-12)
+    np.testing.assert_allclose(fit.rms, r.std(), rtol=1e-12)
+    with pytest.raises(ValueError, match="outside the span"):
+        fit([[2.0, 6.0, 2.0]])  # another composition: its offset is not identified by one composition
+
+
+def test_mixed_compositions_recover_element_offsets_and_keep_reaction_energies():
+    """Full-rank compositions recover the per-element offsets exactly; a rank-deficient set (every structure AB2
+    multiples plus C) fits its identified directions, leaves the rest at zero (least norm) and refuses compositions
+    outside its span; atom-conserving energy differences are unchanged by the correction."""
+    rng = np.random.default_rng(1)
+    w = np.array([-1.5, 0.25, 3.0])
+    N = rng.integers(1, 9, size=(40, 3)).astype(float)
+    r = N @ w + 1e-3 * rng.normal(size=40)
+    fit = CompositionOffsets(N, r)
+    assert fit.rank == 3
+    np.testing.assert_allclose(fit.weights, w, atol=1e-3)
+    # rank 2: A and B always in ratio 1:2
+    k = rng.integers(1, 5, size=30).astype(float)
+    c = rng.integers(0, 4, size=30).astype(float)
+    N2 = np.stack([k, 2 * k, c], axis=1)
+    r2 = N2 @ w
+    fit2 = CompositionOffsets(N2, r2)
+    assert fit2.rank == 2
+    np.testing.assert_allclose(fit2(N2), r2, atol=1e-10)
+    np.testing.assert_allclose(fit2.weights @ np.array([2.0, -1.0, 0.0]), 0.0, atol=1e-12)  # least norm
+    np.testing.assert_allclose(fit2([[3.0, 6.0, 5.0]]), [[3.0, 6.0, 5.0]] @ w, atol=1e-10)
+    with pytest.raises(ValueError, match="outside the span"):
+        fit2([[1.0, 1.0, 0.0]])
+    # a reaction A + 2 B -> AB2 conserves atoms: its energy is unchanged by the per-element correction
+    reactants, product = np.array([[1.0, 0, 0], [0, 2.0, 0]]), np.array([[1.0, 2.0, 0]])
+    e_react, e_prod = np.array([-3.0, -5.0]), np.array([-9.0])
+    fit3 = CompositionOffsets(np.vstack([reactants, product, N]), rng.normal(size=43))
+    before = e_prod.sum() - e_react.sum()
+    after = (e_prod + fit3(product)).sum() - (e_react + fit3(reactants)).sum()
+    np.testing.assert_allclose(after, before, atol=1e-12)
+
+
+def test_counts_from_a_batch_graph_and_refusals():
+    species = torch.tensor([0, 1, 1, 2, 0, 0, 1])
+    system = torch.tensor([0, 0, 0, 0, 1, 1, 1])
+    np.testing.assert_array_equal(composition_counts(species, system, 2, 4), [[1, 2, 1, 0], [2, 1, 0, 0]])
+    with pytest.raises(ValueError, match="expected counts"):
+        CompositionOffsets(np.ones((3, 2)), np.ones(2))
+    fit = CompositionOffsets(np.ones((3, 2)), np.ones(3))
+    with pytest.raises(ValueError, match="columns"):
+        fit(np.ones((1, 3)))
+    zero = CompositionOffsets(np.zeros((2, 2)), np.ones(2))
+    assert zero.rank == 0 and not zero.weights.any()

@@ -1,5 +1,9 @@
 // Fused integrator halves of an MD step (see turbomace/cuda_md.hpp).
 #include <cuda_runtime.h>
+#include <cub/device/device_segmented_reduce.cuh>
+#ifdef CUB_WRAPPED_NAMESPACE
+namespace cub = CUB_NS_QUALIFIER;
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -14,6 +18,17 @@ namespace turbomace {
 namespace {
 
 constexpr int kBlock = 256;
+
+// A generic sum operation selects the segmented reduction used by the
+// tensor implementation. The built-in CUB Sum uses a different tree.
+struct MdSum {
+  __host__ __device__ double operator()(double a, double b) const { return a + b; }
+};
+
+__global__ void k_md_begin(int64_t* slot, int64_t* nstep, int64_t step) {
+  *slot = 0;
+  *nstep = step;
+}
 
 template <class T>
 __host__ __device__ __forceinline__ T* P(uintptr_t p) {
@@ -236,6 +251,25 @@ inline void check_launch(const char* what) {
 }
 
 }  // namespace
+
+bool cuda_md_sum(uintptr_t values, uintptr_t offsets, uintptr_t total, uintptr_t work, size_t bytes, uintptr_t stream) {
+  const int64_t* off = P<const int64_t>(offsets);
+  auto reduce = [&](void* scratch, size_t& size) {
+    auto err = cub::DeviceSegmentedReduce::Reduce(scratch, size, P<const double>(values), P<double>(total), int64_t(1),
+                                                  off, off + 1, MdSum{}, 0., reinterpret_cast<cudaStream_t>(stream));
+    if (err != cudaSuccess) cuda_detail::throw_cuda_error(err, cudaGetErrorString(err));
+  };
+  size_t needed = 0;
+  reduce(nullptr, needed);
+  if (!work || bytes < needed) return false;
+  reduce(P<void>(work), bytes);
+  return true;
+}
+
+void cuda_md_begin(uintptr_t slot, uintptr_t nstep, int64_t step, uintptr_t stream) {
+  k_md_begin<<<1, 1, 0, reinterpret_cast<cudaStream_t>(stream)>>>(P<int64_t>(slot), P<int64_t>(nstep), step);
+  check_launch("begin");
+}
 
 void cuda_md_pre(const MdPreArgs& a, uintptr_t stream) {
   if (a.n_systems <= 0) return;
