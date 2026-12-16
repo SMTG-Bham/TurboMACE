@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add an opt-in split-fp16 linear kernel for eligible B200 fp32 calls
+  (`TM_LIN_TC=3`). Reuse angular factors in paired CUDA convolutions and
+  evaluate large B200 basis derivatives with fp64 tensor cores (#929).
+
 - Extend the automatic short ASE list trial on B200 to 64–511 atoms after
   256 eligible calls and use the conservative native motion check on small CUDA lists.
   Reduce repeated work in the SM100 single-element basis derivative and paired forward

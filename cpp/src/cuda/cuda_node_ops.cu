@@ -1495,7 +1495,7 @@ __device__ __forceinline__ int mx_shift(float m) {
 // row tiles. Multi advances both the load and compute indices at each
 // term boundary so that each term reads its own weights and scale.
 template <int BN, int SC, int KS = 1, bool Full = false, int K = 0, int N = 0, bool Multi = false,
-          bool WideWarp = false, bool BasisTrim = false>
+          bool WideWarp = false, bool BasisTrim = false, bool Separate = false>
 __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::Args a) {
   if constexpr (sizeof(fp) == 4) {
     using namespace lsm;
@@ -1533,7 +1533,7 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
 #pragma unroll
         for (int q = 0; q < 4; ++q) acc[i][j][q] = 0.f;
     // the fragments' bias correction (Args::fix; -1: by KS): + (last bit & fodd) + fone ulp
-    const int fx = Full ? 4 : a.fix < 0 ? (KS == 2 ? 4 : 1) : a.fix;
+    const int fx = Separate ? 3 : Full ? 4 : a.fix < 0 ? (KS == 2 ? 4 : 1) : a.fix;
     const unsigned fodd = fx == 1 || fx == 2 || fx == 5 ? 1u : 0u, fone = fx >= 4 ? 2u : fx >= 2 ? 1u : 0u;
     float rsc[MT][2];  // (SC == 2) the scales of this thread's A rows
 #pragma unroll
@@ -1633,7 +1633,9 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
 #pragma unroll
         for (int nt = 0; nt < NT; ++nt) {
           const int n = wn * WN + nt * 8 + g;
-          float tmp[MT][4];
+          // Split-fp16 fp32 opt-in: keep both cross terms away from the
+          // larger high product until a rounded fp32 add at the end of K32.
+          float tmp[MT][4], high[MT][4] = {};
 #pragma unroll
           for (int mt = 0; mt < MT; ++mt)
 #pragma unroll
@@ -1651,15 +1653,19 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
 #pragma unroll
             for (int mt = 0; mt < MT; ++mt) mx_mma(tmp[mt], ah[ks][mt], bl0, bl1);
 #pragma unroll
-            for (int mt = 0; mt < MT; ++mt) mx_mma(tmp[mt], ah[ks][mt], bh0, bh1);
+            for (int mt = 0; mt < MT; ++mt) {
+              if constexpr (Separate) mx_mma(high[mt], ah[ks][mt], bh0, bh1);
+              else mx_mma(tmp[mt], ah[ks][mt], bh0, bh1);
+            }
           }
           if (fx) {  // the MMAs truncate (toward zero): +1/2 ulp on average takes that bias out of the sums
 #pragma unroll
             for (int mt = 0; mt < MT; ++mt)
 #pragma unroll
               for (int q = 0; q < 4; ++q) {
-                const unsigned b = __float_as_uint(tmp[mt][q]);
-                tmp[mt][q] = __uint_as_float(b + (b & fodd) + fone);
+                const unsigned b = __float_as_uint(Separate ? high[mt][q] : tmp[mt][q]);
+                const float corrected = __uint_as_float(b + (b & fodd) + fone);
+                tmp[mt][q] = Separate ? corrected + tmp[mt][q] : corrected;
               }
           }
 #pragma unroll
@@ -2142,6 +2148,10 @@ struct CLinear : COp {
     const char* vr = std::getenv("TM_LIN_SMALL_RM");
     ls_rm = vr && std::atoi(vr) == 2 ? 2 : 4;
     const char* vt = std::getenv("TM_LIN_TC");
+    // TM_LIN_TC=3 opts into compensated split-fp16 on SM100 fp32 linears.
+    // Treat it as unset for the TF32 and mixed-precision policies.
+    split_fp32 = vt && std::atoi(vt) == 3;
+    if (split_fp32) vt = nullptr;
     tc_mode = vt ? std::atoi(vt) : 0;
     mx_tc = vt ? std::atoi(vt) : -1;
     const char* vh = std::getenv("TM_LIN_TC_CHAIN");
@@ -2241,7 +2251,11 @@ struct CLinear : COp {
       // avoids the first large SGEMM loading a new library kernel.
       big_max_n = 32768;
     }
-    if (!E.mixed || sizeof(fp) != 4 || !ls_ok) return;
+    if (sizeof(fp) != 4 || !ls_ok) return;
+    if (!E.mixed && (!split_fp32 || !E.sm100 || E.tf32 || fp32_exact || !mid_linear ||
+                     big_mode >= 0 || std::getenv("TM_LIN_BIG_BN") || std::getenv("TM_LIN_BIG_N") ||
+                     std::getenv("TM_LIN_BIG_SUM") || std::getenv("TM_MX_BN") || std::getenv("TM_MX_FIX") ||
+                     std::getenv("TM_MX_K32"))) return;
     // The fused readout always needs fp32 arithmetic. For its single
     // narrow output block the small-row FMA kernel avoids the only
     // remaining SGEMM on these mixed graphs, including its cold setup.
@@ -2270,6 +2284,10 @@ struct CLinear : COp {
     for (const Irreps* ir : {&ir_in, &ir_out})
       for (const auto& B : ir->b)
         if (B.mul % 8) mx_kind = mx_kind == 1 ? 3 : mx_kind;  // (k_lin_mx loads its weights 8 halves at a time)
+    if (!E.mixed && mx_kind != 1) {  // retain normal fp32 dispatch for embeddings and non-aligned channels
+      mx_kind = 0;
+      return;
+    }
     mx_bn = int(env_int("TM_MX_BN", 0));
     int optin = 0;  // (the 128-column tile takes 80 KB of shared memory: devices with less take the 64-column one)
     CK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, E.device));
@@ -2364,6 +2382,7 @@ struct CLinear : COp {
   // atoms, but their truncating MMA sums give MACE-MP-0 ~4x the energy and ~2x the stress error against fp64 there);
   // 2, forced at any size
   int tc_mode = 0;
+  bool split_fp32 = false;
   // mixed precision (#746) reads TM_LIN_TC as set, not plain fp32's default: tensor cores on unless it is 0, and 1
   // takes them on small graphs too (-1: unset). Mixed keeps its tensor cores whatever plain fp32's default is.
   int mx_tc = -1;
@@ -2399,9 +2418,16 @@ struct CLinear : COp {
   int64_t big_max_n = 16384;  // 32768 on SM100 in fp64
   bool sum_fwd = false, sum_bwd = false;  // (set_ok) some output (input) block is written by more than one path
   bool big() const { return sizeof(fp) == 8 || tc_mode == 0; }  // the "tc" path runs the kernels without TF32
+  // A prepared split weight does not force its use. Keep the normal
+  // small-row and SIMT schedules whenever this call is ineligible.
+  bool split_rows(const CudaEngineImpl& E) const {
+    return !E.tf32 && E.g.N > 1024 && !small_rows(E) && !E.halo.on && !E.alch &&
+           !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
+  }
   bool use_tc(const CudaEngineImpl& E, const void* x, const void* y, bool bwd = false) const {
     if (!ls_ok || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
-    if (mx_kind)
+    if (mx_kind && !E.mixed && split_rows(E)) return true;
+    if (mx_kind && E.mixed)
       return !fp32_exact && (mx_tc >= 1 || !small_rows(E) ||
                              (mid_linear && E.g.N >= 512 && early_mixed(E)));
     if (big())
@@ -2447,7 +2473,7 @@ struct CLinear : COp {
     lsm::Args A{};
     A.trans = bwd ? 1 : 0;
     A.acc = accumulate ? 1 : 0;
-    const int mk = tc ? mx_kind : 0;          // mixed precision: this linear's kernel
+    const int mk = tc && mx_kind && (E.mixed || split_rows(E)) ? mx_kind : 0;
     const bool mx = mk == 1;                  // k_lin_mx
     const bool bg = tc && !mx && (mk ? mk == 3 : big());  // k_lin_dmma / k_lin_simt
     // (TM_LIN_WT; never k_lin_mx: bg and !tc are both false there)
@@ -2536,6 +2562,9 @@ struct CLinear : COp {
           for (int i = 0; i < nterm; ++i) fixed &= A.t[i].K == 128;
           if (fixed && rolled_mx)
             kf = k_lin_mx<128, 0, 2, true, 128, 128, true, true>;
+          else if (fixed && wide_mx && !E.mixed)
+            kf = single ? k_lin_mx<128, 0, 2, true, 128, 128, false, false, false, true>
+                        : k_lin_mx<128, 0, 2, true, 128, 128, true, false, false, true>;
           else if (fixed && wide_mx)
             kf = single ? k_lin_mx<128, 0, 2, true, 128, 128> : k_lin_mx<128, 0, 2, true, 128, 128, true>;
           else if (fixed && ampere_mx)

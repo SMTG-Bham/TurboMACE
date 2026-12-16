@@ -1,5 +1,7 @@
 """Mid-sized CUDA linears on complete and partial species ranges."""
 
+import os
+
 import numpy as np
 import pytest
 
@@ -25,7 +27,9 @@ crossover = sys.argv[2:] == ["crossover"]
 for prec in (("fp32", "fp64") if crossover else ("fp32", "fp64", "mixed")):
     model = load(program, device="cuda", precision=prec, elements=[6, 14])
     counts = (511, 512, 513, 768, 769, 648)
-    if sys.argv[2:] == ["sm80"]:
+    if sys.argv[2:] == ["split"]:
+        counts = (1024, 1025, 4096)
+    elif sys.argv[2:] == ["sm80"]:
         counts = (255, 256, 257, 431, 432, 511, 512, 513, 640, 648, 767, 768, 769, 1296, 1297)
     elif crossover:
         counts = (768, 769, 1000, 1023, 1024, 1025)
@@ -135,3 +139,31 @@ def test_sm80_small_graph_accuracy(tmp_path):
             else:
                 error = np.linalg.norm(x - ref) / max(1e-12, np.linalg.norm(ref))
                 assert error < 2e-5, (key, error)
+
+
+def test_split_fp32_linear_crossover(tmp_path):
+    """Split products should affect only eligible fp32 calls, including graph replay."""
+    import torch
+
+    if torch.cuda.get_device_capability() != (10, 0):
+        pytest.skip("requires SM100")
+    remove = tuple(k for k in os.environ if k.startswith(("TM_LIN_", "TM_MX_", "TM_CONV_")))
+    for name, mode in (("default", {}), ("split", {"TM_LIN_TC": "3"})):
+        env = python_env({"TM_GRAPH": "1", "TM_DETERMINISTIC": "1", **mode}, remove=remove)
+        run_python(_RUN, tmp_path / f"{name}.npz", "split", cwd=ROOT, env=env)
+    changed = False
+    with np.load(tmp_path / "default.npz") as ref, np.load(tmp_path / "split.npz") as got:
+        assert got.files == ref.files
+        for key in ref.files:
+            precision, n, _, output = key.split("/")
+            if precision != "fp32" or int(n) <= 1024:
+                np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
+                continue
+            changed |= not np.array_equal(got[key], ref[key])
+            fp64 = ref[key.replace("fp32/", "fp64/")]
+            if output == "energy":
+                assert abs(got[key][0] - fp64[0]) / int(n) < 1e-6, key
+            else:
+                error = np.linalg.norm(got[key] - fp64) / max(1e-12, np.linalg.norm(fp64))
+                assert error < 2e-5, (key, error)
+    assert changed, "split-fp16 path did not change any eligible fp32 outputs"

@@ -1,5 +1,10 @@
 # Reproducible benchmarks
 
+For the [B200 tensor-core comparison](baselines/b200-tensor-929.md),
+measure the fp32 default and `TM_LIN_TC=3` in separate processes with
+the same model, frames and outputs. Report the native evaluator and ASE
+calculator separately. Identify the comparison precision explicitly.
+
 For [large repeated motifs](baselines/b200-general-877.md), compare
 matching host-returning calls. Report both periodic and independently
 displaced controls, and record the full and reduced atom counts.

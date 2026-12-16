@@ -114,6 +114,10 @@ with MP-0 and 3.7% with MPA-0. The neighbouring 511- and 513-atom cells benefite
 
 ## Single-call timing on B200
 
+See the [B200 tensor-core study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-tensor-929.md)
+for results with and without `TM_LIN_TC=3`. Compare both to the same
+precision first. Mixed precision also changes convolution arithmetic.
+
 The [B200 replay of the five A100 structures](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-fixtures-b200-2026-12-15.md)
 uses moving inputs and default Symmetrix calculator settings. With matching exports,
 run `python -m bench.compare_native` with `--case si512 --burn 0.6 --rounds 3`

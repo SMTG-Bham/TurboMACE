@@ -73,6 +73,12 @@ Structures and atoms keep their input order. For CUDA batches using the device n
 
 ## Choose an engine
 
+For B200 fp32 calculations above 1,024 atoms, try `TM_LIN_TC=3` before
+starting Python. Load the model in fp32 as usual. Eligible linear layers
+then use split-fp16 tensor products with fp32 accumulation. Compare energy,
+forces and stress with fp64 on representative frames, including close
+contacts. Leave the variable unset for the usual fp32 calculation.
+
 `tm.load` defaults to CPU, fp64 features and spline radial functions. Select `device="cuda:0"` for NVIDIA, `device="metal", precision="fp32"` for Apple, or `device="hip:0"` for AMD. Set `elements=[...]` to prepare tables for known atomic numbers. CUDA selects first-layer basis columns from the current graph and caches products for up to three previous compositions. For numerical comparisons, `radial="exact"` evaluates the radial network on CPU, CUDA, HIP or Metal. Metal exact evaluation still uses fp32. Read [Options and environment variables](../reference/configuration.md) for table budgets and load options, and [Accuracy and validation](../accuracy.md) for measured tolerances.
 
 Set `num_threads` for CPU allocations, `head` for multihead checkpoints and `polar_open_cell` to override the exported open-cell convention.

@@ -5,6 +5,19 @@ your own structures, see [Export a model](guide/export.md).
 
 ## CUDA convolution on B200
 
+The paired fp32 and mixed forward kernels may factor a shared coupling
+magnitude out of the sum over neighbours. For eligible large fp64 graphs,
+the reverse basis kernel contracts the spline values and their derivatives
+with the same 16-by-64 gradient using fp64 tensor cores. These operations
+change summation order. Deterministic mode retains the previous reductions.
+
+With `TM_LIN_TC=3` on B200, eligible fp32 linear layers split operands into
+scaled high and residual fp16 components. Three tensor products contribute
+to an fp32 sum. The specialised 128-channel kernel accumulates the leading
+product separately from the two cross terms. This omits the product of
+the two residuals and can change numerical errors. Compare to fp64 over
+a representative range of forces before adopting the option.
+
 The automatic paired fp32 and mixed forward kernels can multiply the
 radial weight by the input before accumulating angular components.
 This changes rounding. Deterministic execution retains the previous
