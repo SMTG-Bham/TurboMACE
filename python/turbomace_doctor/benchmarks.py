@@ -77,6 +77,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "training-compact": Benchmark("bench.training_compact", STUDY, "force-training memory and step time with only the data's element rows trainable (elements=) against the dense module"),
     "readout-sweeps": Benchmark("bench.readout_sweeps", STUDY, "readout force features by weight sweeps against coordinate sweeps seeded across a batch (#804)"),
     "readout-ridge": Benchmark("bench.readout_ridge", STUDY, "ridge fits of the final readouts (turbomace.readout_fit) against Adam on the same weights, rMD17 molecules"),
+    "readout-stability": Benchmark("bench.readout_stability", STUDY, "readout ridge fits away from their data: penalty sweep, correction on stretched frames, NVT bond stability and NVE drift (#803)"),
     "training-capacity": Benchmark("bench.training_capacity", STUDY, "largest SrTiO3 force-training step that fits on the GPU, reference against projected contraction (#798, #799)"),
     "training-symcon": Benchmark("bench.training_symcon", STUDY, "force-training step time and peak memory with the projected symmetric contraction against the reference one (#799)"),
     "training-symcon-orders": Benchmark("bench.training_symcon_orders", STUDY, "projected symmetric contraction at correlation orders 1-4 and hidden irreps up to 2e: plan storage, per-atom intermediates, step time and peak memory (#799)"),
