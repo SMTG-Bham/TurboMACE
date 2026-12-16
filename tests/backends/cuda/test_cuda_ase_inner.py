@@ -73,6 +73,7 @@ def _compare(precision):
         from ase.build import bulk
 
         _compare_cell(precision, bulk("Si", "diamond", a=5.43, cubic=True) * 4, 1., 256)
+        _compare_cell(precision, bulk("Si", "diamond", a=5.43, cubic=True) * 2, 1., 256)
 
 
 def _compare_cell(precision, a, skin, calls):

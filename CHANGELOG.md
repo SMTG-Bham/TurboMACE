@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Extend the automatic short ASE list trial on B200 to 64–511 atoms after
+  256 eligible calls and use the conservative native motion check on small CUDA lists.
+  Reduce repeated work in the SM100 single-element basis derivative and paired forward
+  convolution, and group fp64 receiver spline loads (#929).
+
 - Skip the committee import when a single TurboMACE model starts an MD run (#896).
 
 - Overlap B200 kernel loading with CUDA model file reads, defer JIT

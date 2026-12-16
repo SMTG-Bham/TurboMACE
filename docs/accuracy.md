@@ -3,6 +3,17 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## CUDA convolution on B200
+
+The automatic paired fp32 and mixed forward kernels can multiply the
+radial weight by the input before accumulating angular components.
+This changes rounding. Deterministic execution retains the previous
+contraction order. The grouped fp64 receiver keeps the original spline
+arithmetic and accumulation order. For a complete single-element view,
+the fused reverse basis kernel can store the radial derivative in the
+unused gradient slot of the constant spherical harmonic. Check energy,
+forces and stress against the same model with exact radial evaluation.
+
 ## CUDA startup checks
 
 The CUDA preload worker queries compiled code without launching
@@ -95,7 +106,7 @@ The CUDA calculator's optional 0.1 Å inner skin limits each Cartesian
 component of displacement to less than 0.025 Å at fixed cell. The change
 in pair distance is below 2 × √3 × 0.025 Å, which leaves every omitted
 pair beyond the cutoff. Different lists can change floating-point summation
-order. The same checks apply to the SM100 trial at 512 to 1,023 atoms.
+order. The same checks apply to the SM100 trial at 64 to 1,023 atoms.
 Deterministic mode disables this optimisation.
 
 ## Repeated environments

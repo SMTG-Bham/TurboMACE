@@ -313,13 +313,14 @@ def test_auto_skin_in_the_builder_and_the_drivers():
 
 
 @pytest.mark.parametrize("periodic", [True, False])
-def test_large_motion_check(periodic):
+@pytest.mark.parametrize("cuda, repeat", [(False, (8, 4, 4)), (True, (4, 2, 2))])
+def test_large_motion_check(periodic, cuda, repeat):
     """The sufficient test must fall back near the exact boundary."""
     from turbomace import _core
 
-    at = bulk("Cu", cubic=True, a=4.0) * (8, 4, 4)
+    at = bulk("Cu", cubic=True, a=4.0) * repeat
     at.pbc = periodic
-    b = SkinGraphBuilder(CUT, species_of, skin=SKIN)
+    b = SkinGraphBuilder(CUT, species_of, skin=SKIN, cuda=cuda)
     b(at)
     ref = at.positions.copy()
     for x, expected in ((0.0, True), (0.124, True), (0.125, True), (0.24, True),
