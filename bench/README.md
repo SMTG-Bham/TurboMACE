@@ -56,6 +56,10 @@ benchmark-plan results.
 
 ## CUDA startup
 
+The [fresh-process NVE study](baselines/b200-fresh-896.md) compares
+SM100 spline preparation with cuBLAS. Alternate independent processes
+and record model loading, the first trajectory and warm trajectories.
+
 For load and first-call comparisons, alternate builds in fresh processes
 on one GPU with the same disk-cache state. Time model construction, first
 evaluation and steady state separately. For MD include the entire first

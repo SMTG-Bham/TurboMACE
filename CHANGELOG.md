@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reduce the cost of the first spline table on B200. Eligible
+  ten-input and 64-input radial layers use dedicated double-precision
+  matrix products during CUDA setup (#896).
+
 - Reduce first-use costs on B200 for fixed-cell, single-system NVE.
   Compute velocity checks and basic observables on the GPU and distribute
   the integrator step across blocks for larger systems. Keep eligible

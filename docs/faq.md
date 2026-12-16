@@ -6,6 +6,10 @@ A first evaluation at a new size can include allocation and kernel setup
 even when the model is loaded. Time imports, loading, a first call at
 the target size and repeated evaluations separately.
 
+On B200 a process can pay one-time costs for CUDA module loading and
+library initialisation. Use separate processes when comparing the
+default spline builder with `TM_TABLE_FIXED=0`.
+
 ## Will a defect be copied into every unit cell?
 
 Only a defect already present at the same site in every copy can pass

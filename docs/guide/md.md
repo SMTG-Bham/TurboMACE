@@ -71,6 +71,10 @@ and other ensembles retain the ordinary checks. Set `TM_MD_FUSED=0`
 for the tensor implementation. Force evaluations still use the selected
 model and precision.
 
+For short runs in fresh processes, include the first radial table in
+your timing. On B200, compare the [table preparation paths](compute.md#preparing-a-cuda-model)
+using independent processes for each configuration.
+
 ## Continuing a run
 
 To continue the example above, pass the returned atoms and the number of steps already completed. `steps` is the number of **additional** steps.

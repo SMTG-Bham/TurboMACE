@@ -5,6 +5,12 @@ your own structures, see [Export a model](guide/export.md).
 
 ## CUDA startup checks
 
+The SM100 spline builder accumulates its specialised matrix products in
+double precision. The ten-input scalar density projection uses three
+partial sums. The usual spline tolerance and error checks apply. A
+different cuBLAS release can change reduction order, so compare results
+within tolerance when switching table builders.
+
 The SM100 hidden-basis check reconstructs all four coefficients on the
 same held-out rows as the host check. It uses double accumulation, rounds
 the projection and weights to feature precision and retains the existing

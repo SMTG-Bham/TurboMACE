@@ -1,5 +1,9 @@
 ## Single-system NVE on B200
 
+- Measure the remaining CUDA module loads and first PyTorch reductions
+  in independent processes. Recheck the scalar projection on new CUDA
+  releases before extending the table kernels beyond SM100 (#896).
+
 - Isolate remaining CUDA runtime costs for the first trajectory in a
   fresh process. Check other architectures before extending single-system
   dispatch beyond SM100 (#896).

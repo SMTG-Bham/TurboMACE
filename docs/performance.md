@@ -346,6 +346,11 @@ For static defects include the classification call in short-run timings.
 
 ### CUDA MD startup
 
+Use a fresh process for each value of `TM_TABLE_FIXED` on B200. The
+specialised kernels avoid the first use of some cuBLAS routines. When
+the library is warm, the general products can prepare a table faster.
+Measure setup and integration separately.
+
 A first trajectory in a process can initialise operations that later
 models share. Report the first case in each process separately from
 the median across all cases. Include the same logging, rebuilds, final
