@@ -63,6 +63,9 @@
   PLUMED for actions that read them, such as `DIPOLE`. Net charges, non-finite values, wrong lengths and model-dependent
   charges are refused, the charges enter the restart identity, and an input that needs charges without them names
   `charges=` in its error (#854).
+- `SwapMonteCarlo.run(prefetch=k)` evaluates up to `k` of a walker's next swap proposals in one model call
+  and replays the serial chain, rewinding each random stream. `prefetch="auto"` chooses `k` from the run's
+  acceptance and timings. On a B200, a mostly rejecting walker runs up to about 4× faster (#793).
 
 - Recreate the five A100 benchmark structures with `bench.compare_native --case`
   and control the warm-up duration and first engine with `--burn` and `--first` (#807).

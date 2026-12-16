@@ -40,7 +40,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -696,3 +696,12 @@ module on the cases of #801 (ethanol, SrTiO3 with 5 and 135 atoms). It counts pa
 Adam bytes separately, times a full force-training step and checks that the two exported programs agree. See the
 [15 December baseline](baselines/training-compact-2026-12-15.md): 12× less persistent training state for MACE-OMAT-0
 medium, with an unchanged step time.
+
+## Swap Monte Carlo prefetch
+
+`turbomace bench swap-prefetch MODEL.tmace` times `SwapMonteCarlo.run(prefetch=k)` (#793) on the cases of the issue:
+NaCl and CuNi cells from rare to frequent acceptance, `k` from 1 to 16 and `auto`, against packing 8 or 16
+independent walkers into each call. It reports ms per consumed attempt, wasted candidates, the measured block length
+against `(1 − (1 − p)^k) / p`, and whether the decisions matched `k = 1`. See the
+[15 December B200 baseline](baselines/swap-prefetch-2026-12-15.md): up to 4.2× faster when almost nothing is accepted,
+2× slower at 91% acceptance at `k = 8`, and `auto` within 2% of `k = 1` there.
