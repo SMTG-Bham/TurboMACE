@@ -51,6 +51,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   hi_float_used = false;
   // pack_rows: the fill writes the packed rows (RadialOp::packed) itself, so the double table never exists
   const bool fill_packed = std::is_same_v<real, double> && pack_rows && hi_float;
+  const bool fill_floats = store_float && bool(float_buffer);  // the rows go to the caller's float buffer
   struct {
     int n_elements;
     const Options& opt;
@@ -155,8 +156,9 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   std::vector<int64_t> old_of(size_t(P), -1);  // index of the table's entry in table_cache, or -1: build it
   // the cached rows are still held, in the form this build writes (packed rows, or the table)
   const bool rows_held =
-      table_cache.packed == fill_packed &&
-      (fill_packed ? packed_stride == packed_row_bytes(n_out) && packed_rows == table_cache.rows && table.empty()
+      table_cache.packed == fill_packed && table_cache.floats == fill_floats &&
+      (fill_floats ? float_rows != nullptr
+       : fill_packed ? packed_stride == packed_row_bytes(n_out) && packed_rows == table_cache.rows && table.empty()
                    : packed_stride == 0 && int64_t(table.size()) == table_cache.rows * nk * n_out);
   if (want_incr && table_cache.valid && table_cache.store_float == store_float && table_cache.hi_float == hi_float &&
       table_cache.tol == eng.opt.spline_tol && table_cache.rmin == rmin && table_cache.NS == NS &&
@@ -595,8 +597,12 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   table.shrink_to_fit();
   drop_packed();
   // every entry is written by the fill tasks below: rows of the table [nk][n_out], or packed rows (fill_packed)
-  const size_t row_bytes = fill_packed ? size_t(packed_row_bytes(n_out)) : size_t(nk * n_out) * sizeof(real);
-  if (fill_packed) {
+  const size_t row_bytes = fill_packed ? size_t(packed_row_bytes(n_out))
+                                       : size_t(nk * n_out) * (fill_floats ? sizeof(float) : sizeof(real));
+  float* floats = nullptr;
+  if (fill_floats) {
+    floats = float_buffer(rows_all * nk * n_out);
+  } else if (fill_packed) {
     packed_stride = packed_row_bytes(n_out);
     packed_rows = rows_all;
     packed.resize(size_t(rows_all) * row_bytes);
@@ -605,7 +611,9 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     table.resize(size_t(rows_all * nk * n_out));
     if (!par_alloc) std::fill(table.begin(), table.end(), real(0));
   }
-  unsigned char* const rows_base = fill_packed ? packed.data() : reinterpret_cast<unsigned char*>(table.data());
+  unsigned char* const rows_base = fill_floats   ? reinterpret_cast<unsigned char*>(floats)
+                                   : fill_packed ? packed.data()
+                                                 : reinterpret_cast<unsigned char*>(table.data());
   // Stored-table error: the fill tasks record per column the largest |difference| they measure (infinite when it is
   // not finite), per (table, segment) slot when reused tables must keep theirs, else in one slot; the quotient by the
   // column scale is taken at the end (the maximum of the quotients is the quotient of the maximum, so the value is the
@@ -615,7 +623,9 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   auto slot_of = [&](int64_t pi, int sgi) { return want_incr ? size_t(pi) * size_t(NS) + size_t(sgi) : size_t(0); };
   if (n_reused > 0) {  // clean segments of reused tables: rows to their place in the new layout, and their error
     const unsigned char* const old_base =
-        fill_packed ? old_packed.data() : reinterpret_cast<const unsigned char*>(old_table.data());
+        fill_floats   ? reinterpret_cast<const unsigned char*>(float_rows)
+        : fill_packed ? old_packed.data()
+                      : reinterpret_cast<const unsigned char*>(old_table.data());
     std::vector<int64_t> old_seg0(size_t(P) * size_t(NS), 0);  // first old row of the segment
     for (int64_t pi = 0; pi < P; ++pi) {
       if (old_of[size_t(pi)] < 0) continue;
@@ -732,7 +742,8 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     RexBuf<double> buf;
     std::vector<double> rr, Y, D, te, Ye, De;
     std::vector<int64_t> tl;
-    std::vector<real> rowbuf(fill_packed ? size_t(4 * n_out) : 0);  // fill_packed: the row before it is packed
+    // fill_packed, fill_floats: the row before it is packed or interleaved
+    std::vector<real> rowbuf(fill_packed || fill_floats ? size_t(nk * n_out) : 0);
     {
       const int64_t nl = std::min(kFill, ns - l0);
       const int64_t nrow = nl + 1 + (quintic ? nl : 0);  // the knots, then the quintic's midpoints
@@ -776,7 +787,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
         const double* d0 = &D[size_t(k * n_out)];
         const double* y1 = y0 + n_out;
         const double* d1 = d0 + n_out;
-        real* dst = fill_packed ? rowbuf.data() : table.data() + size_t(i) * nk * n_out;
+        real* dst = fill_packed || fill_floats ? rowbuf.data() : table.data() + size_t(i) * nk * n_out;
         if (quintic) {
           const double* ym = &Y[size_t((nl + 1 + k) * n_out)];
           const double* dm = &D[size_t((nl + 1 + k) * n_out)];
@@ -834,6 +845,11 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
         for (; ti < tl.size() && tl[ti] / nt == k; ++ti)
           measure(kTs[tl[ti] % nt], &Ye[ti * size_t(n_out)], &De[ti * size_t(n_out)]);
         if (fill_packed) pack_row(dst, n_out, int64_t(row_bytes), rows_base + size_t(i) * row_bytes);
+        if (fill_floats) {
+          float* row = floats + i * nk * n_out;
+          for (int64_t c = 0; c < n_out; ++c)
+            for (int q = 0; q < nk; ++q) row[nk * c + q] = float(dst[q * n_out + c]);
+        }
       }
     }
     double* slot = seg_sc.data() + slot_of(pi, sgi) * size_t(n_out);
@@ -888,6 +904,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     nc.NS = NS;
     nc.n_out = n_out;
     nc.packed = fill_packed;
+    nc.floats = fill_floats;
     nc.rows = rows_all;
     nc.colmax = colmax;
     nc.entries.resize(size_t(P));
@@ -907,6 +924,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     }
     table_cache = std::move(nc);
   }
+  float_rows = floats;
   last_err = std::max(last_err, stored_err);
   int capped_count = 0;  // segments capped in any table
   for (int sgi = 0; sgi < NS; ++sgi) {
@@ -943,6 +961,14 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
       std::vector<real> row(size_t(4 * n_out));
       for (int64_t q = 0; q < rows_all; ++q) {
         unpack_row(packed.data() + size_t(q) * row_bytes, n_out, row.data());
+        mix(row.data(), row.size() * sizeof(real));
+      }
+    } else if (fill_floats) {  // likewise
+      std::vector<real> row(size_t(nk * n_out));
+      for (int64_t q = 0; q < rows_all; ++q) {
+        const float* f = floats + q * nk * n_out;
+        for (int64_t c = 0; c < n_out; ++c)
+          for (int k = 0; k < nk; ++k) row[size_t(k * n_out + c)] = real(f[nk * c + k]);
         mix(row.data(), row.size() * sizeof(real));
       }
     } else {

@@ -386,6 +386,8 @@
 
 ### Performance
 
+- **Metal keeps one copy of the radial spline tables**: the builder writes the float32 rows straight into the Metal
+  buffer, instead of a float64 host table that was converted and then kept. The results are bit-identical.
 - **Metal uses quintic radial spline tables when the cubic ones exceed `spline_mem_budget`**, instead of falling back
   to the exact radial MLP. They meet the same `spline_tol` in less memory, so models with many element pairs keep
   tabulated radials. The exact MLP is used only when neither fits. `TM_METAL_QUINTIC=1` always uses the quintic

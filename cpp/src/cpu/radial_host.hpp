@@ -95,7 +95,7 @@ struct RadialOp : Op, RadialFn {
   int64_t seg_start[kSeg + 1] = {};  // first interval of each segment
   int32_t seg_n[kSeg] = {};          // intervals in each segment
   double seg_inv_h[kSeg] = {};
-  // Match CPU feature precision. CUDA/Metal can request float-rounded coefficients
+  // Match CPU feature precision. CUDA can request float-rounded coefficients
   // in the double host copy before converting them on upload.
   // Non-initialising resize: the table build's parallel fill tasks write (and first-touch) every entry, instead of
   // one thread zeroing up to 1.8 GB first (TM_TABLE_PAR=0 zeroes, A/B). AlignedAlloc (turbomace/aligned_alloc.hpp):
@@ -114,6 +114,11 @@ struct RadialOp : Op, RadialFn {
   // O(h^2) and O(h^3), so their rounding is far below the tolerance. When the stored-table error with float C, D
   // still exceeds spline_tol, the table is rebuilt in double and pack_notice says so.
   std::vector<unsigned char, AlignedAlloc<unsigned char, true>> packed;
+  // Float rows in a buffer of the caller (Metal): when set, prepare_tables asks it for room for n floats and writes the
+  // rows there as [n_out][coefficient] with store_float, and `table` stays empty. The buffer of the last build
+  // (float_rows) must stay valid during the next one, which copies the rows it keeps from it.
+  std::function<float*(int64_t n)> float_buffer;
+  const float* float_rows = nullptr;
   int64_t packed_stride = 0;  // bytes per packed row (0: no packed copy, spline_eval reads `table`)
   int64_t packed_rows = 0;
   bool hi_float_used = false;   // the last prepare_tables rounded C and D to float
@@ -361,7 +366,8 @@ struct RadialOp : Op, RadialFn {
   };
   struct TableCache {
     bool valid = false, store_float = false, hi_float = false, fine_steps = false, dedup = false, quintic = false;
-    bool packed = false;  // the rows are in `packed` (pack_rows), else in `table`
+    bool packed = false;  // the rows are in `packed` (pack_rows), else in `table` or
+    bool floats = false;  // in the caller's float_rows
     double tol = 0, rmin = 0;
     int NS = 0;
     int64_t n_out = 0;
