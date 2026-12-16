@@ -1,0 +1,154 @@
+"""A PLUMED bias on classical MD (#853): forces, energies and the virial against an analytic restraint, PLUMED
+updated once per accepted step (PRINT rows and METAD hills) through a dropped structure, and the refusals of the
+first slice."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+from ase import units
+from ase.geometry import find_mic
+from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
+
+from support.devices import requires_cuda
+from support.relax_helpers import LJModel, thermal_argon
+from turbomace.constraints import Hookean
+from turbomace.md import MD, NPT, NVE, NVT, CRescale, Langevin, ReplicaExchange
+from turbomace.pimd import PlumedBias
+from turbomace.pimd.plumed import plumed_kernel
+
+torch.set_default_dtype(torch.float64)
+
+
+def _has_plumed():
+    try:
+        import plumed  # noqa: F401
+    except ImportError:
+        return False
+    k = plumed_kernel()
+    return bool(k) and Path(k).exists()
+
+
+pytestmark = pytest.mark.skipif(not _has_plumed(), reason="needs PLUMED's binding and kernel (PLUMED_KERNEL)")
+DT = 4.0
+K = 0.5  # eV/A^2
+
+
+def write(d, body):
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "plumed.dat"
+    p.write_text("UNITS LENGTH=A ENERGY=eV TIME=fs\n" + body)
+    return p
+
+
+def restraint(d):
+    return write(d, f"""d1: DISTANCE ATOMS=1,2
+r: RESTRAINT ARG=d1 AT=0.0 KAPPA={K}
+PRINT ARG=d1,r.bias STRIDE=1 FILE={d}/COLVAR
+""")
+
+
+def metad(d, pace=5):
+    return write(d, f"""d1: DISTANCE ATOMS=1,2
+m: METAD ARG=d1 SIGMA=0.05 HEIGHT=0.002 PACE={pace} BIASFACTOR=8 FILE={d}/HILLS
+PRINT ARG=d1,m.bias STRIDE=1 FILE={d}/COLVAR
+""")
+
+
+def table(path):
+    return np.array([[float(x) for x in line.split()] for line in Path(path).read_text().splitlines()
+                     if line and not line.startswith("#")])
+
+
+def test_restraint_matches_the_same_hookean_spring(tmp_path):
+    """RESTRAINT AT=0 on a minimum-image distance is Hookean(k, rt=0): same forces (trajectory) and energies, and the
+    spring's virial in the stress; the log's energy leaves the bias out and conserved keeps it."""
+    at = thermal_argon((2, 2, 2), 40.0, 1, 5.26)
+    kw = dict(ensemble=NVE(), timestep=DT, log_interval=1, trajectory_interval=1, log_stress=True)
+    ref = MD(LJModel(), constraints=Hookean(0, 1, k=K), **kw).run(at, steps=25)
+    got = MD(LJModel(), constraints=None, **kw).run(at, steps=25, bias=PlumedBias(restraint(tmp_path)))
+    assert not got.failed and got.steps == 25
+    np.testing.assert_allclose(got.trajectory, ref.trajectory, rtol=0, atol=1e-10)
+    np.testing.assert_allclose(got.atoms.get_forces(), ref.atoms.get_forces(), rtol=0, atol=1e-9)
+    # The bias's virial dB/dstrain = K r (x) r enters the stress (Hookean adds its own only for a barostat)
+    frames = np.concatenate([at.positions[None], got.trajectory])
+    r, _ = find_mic(frames[:, 1] - frames[:, 0], at.cell, pbc=True)
+    spring = K * r[:, :, None] * r[:, None, :] / at.get_volume() / units.GPa
+    np.testing.assert_allclose(got.log["stress"] - ref.log["stress"], spring, rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(got.log["energy"] + got.log["bias"], ref.log["energy"], rtol=0, atol=1e-10)
+    np.testing.assert_allclose(got.log["conserved"], ref.log["conserved"], rtol=0, atol=1e-10)
+    d = np.linalg.norm(at.get_distance(0, 1, mic=True))
+    assert got.log["bias"][0] == pytest.approx(0.5 * K * d**2, rel=1e-12)
+    assert got.bias == pytest.approx(got.log["bias"][-1], rel=0, abs=0)
+    assert got.energy == pytest.approx(ref.energy, rel=0, abs=1e-10)  # the biased run's energy, bias included
+    colvar = table(tmp_path / "COLVAR")
+    np.testing.assert_array_equal(colvar[:, 0], DT * np.arange(26))  # one row per step, step 0 included
+    np.testing.assert_allclose(colvar[:, 2], got.log["bias"], rtol=1e-6)
+
+
+def test_metad_deposits_once_per_pace_through_a_dropped_structure(tmp_path):
+    """A structure that blows up in the first step is dropped and the step taken again for the other: its PLUMED
+    is evaluated twice at that step but updated once, so its COLVAR and HILLS are those of the run alone."""
+    ok = thermal_argon((2, 2, 2), 40.0, 1, 5.26)
+    wild = thermal_argon((2, 2, 2), 40.0, 2, 5.26)
+    wild.set_velocities(wild.get_velocities() * 1e12)
+    md = MD(LJModel(), ensemble=NVT(Langevin(0.02)), timestep=DT, log_interval=5, seed=3, noise="hash")
+    alone = md.run(ok, temperature=40.0, steps=20, structure_ids=[0], bias=PlumedBias(metad(tmp_path / "alone")))
+    with pytest.warns(UserWarning):
+        both = md.run([ok, wild], temperature=40.0, steps=20, structure_ids=[0, 1],
+                      bias=PlumedBias([metad(tmp_path / "ok"), metad(tmp_path / "wild")]))
+    assert not both[0].failed and both[0].steps == 20
+    assert both[1].failed and both[1].bias is None
+    np.testing.assert_array_equal(both[0].atoms.positions, alone.atoms.positions)
+    for name in ("COLVAR", "HILLS"):
+        np.testing.assert_array_equal(table(tmp_path / "ok" / name), table(tmp_path / "alone" / name))
+    np.testing.assert_array_equal(table(tmp_path / "ok" / "COLVAR")[:, 0], DT * np.arange(21))
+    np.testing.assert_array_equal(table(tmp_path / "ok" / "HILLS")[:, 0], DT * np.array([5, 10, 15, 20]))
+    assert len(table(tmp_path / "wild" / "COLVAR")) == 1  # its step 0, and nothing from the abandoned step
+
+
+@pytest.mark.parametrize("case", ["npt", "first_step", "exchange", "inputs", "batches", "type"])
+def test_refusals_before_any_plumed_file(tmp_path, case):
+    ats = [thermal_argon((2, 2, 2), 40.0, s, 5.26) for s in (1, 2)]
+    inputs = [restraint(tmp_path / "a"), restraint(tmp_path / "b")]
+    md_kw, run_kw = dict(ensemble=NVT(Langevin(0.02)), timestep=DT), dict(steps=3, temperature=40.0)
+    bias = PlumedBias(inputs)
+    err = NotImplementedError
+    if case == "npt":
+        md_kw["ensemble"] = NPT(Langevin(0.02), CRescale(pressure=1.0, compressibility=0.05, tau=50.0))
+    elif case == "first_step":
+        run_kw["first_step"], err = 5, ValueError
+    elif case == "exchange":
+        run_kw["exchange"] = ReplicaExchange(interval=2)
+    elif case == "inputs":
+        bias, err = PlumedBias(inputs[:1]), ValueError
+    elif case == "batches":
+        md_kw["max_systems"] = 1
+    else:
+        bias, err = object(), TypeError
+    with pytest.raises(err):
+        MD(LJModel(), **md_kw).run(ats, bias=bias, **run_kw)
+    if case != "batches":  # (refused at the second batch, after the first opened its context)
+        assert not (tmp_path / "a" / "COLVAR").exists()
+
+
+@requires_cuda
+@pytest.mark.cuda
+def test_cuda_engine_restraint_matches_hookean(tmp_path):
+    """The same comparison on the CUDA engine (a device batch): the bias's host round trip at every step."""
+    from support.helpers import make_model, sample_structures
+    from turbomace import load
+    from turbomace.export.mace_export import export_model
+
+    tm = load(export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2)), device="cuda",
+              radial="exact")
+    at = sample_structures()[0]
+    MaxwellBoltzmannDistribution(at, temperature_K=300, rng=np.random.default_rng(0))
+    Stationary(at)
+    kw = dict(ensemble=NVE(), timestep=0.5, log_interval=1, trajectory_interval=1)
+    ref = MD(tm, constraints=Hookean(0, 1, k=K), **kw).run(at, steps=20)
+    got = MD(tm, constraints=None, **kw).run(at, steps=20, bias=PlumedBias(restraint(tmp_path)))
+    np.testing.assert_allclose(got.trajectory, ref.trajectory, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(got.log["energy"] + got.log["bias"], ref.log["energy"], rtol=0, atol=1e-8)
+    np.testing.assert_array_equal(table(tmp_path / "COLVAR")[:, 0], 0.5 * np.arange(21))

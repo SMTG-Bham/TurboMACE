@@ -137,12 +137,6 @@ class _PlumedWindowBias(PlumedBias):
         value, _ = self.cv.torch_terms(state.centroid(), base)
         return value, self._at, self._kappa
 
-    def discard_evaluation(self, step):
-        """Replace this step's calcNoUpdate with one at the accepted coordinates before its single update."""
-        if self.pending != step:
-            raise RuntimeError(f"expected a provisional PLUMED evaluation at step {step}, found {self.pending}")
-        self.pending = None
-
     def drop(self, walkers):
         keep = np.setdiff1d(np.arange(len(self._at)), walkers).tolist()
         self._at, self._kappa = self._at[keep], self._kappa[keep]

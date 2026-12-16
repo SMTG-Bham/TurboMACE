@@ -97,6 +97,24 @@ continued = simulation.run(
 
 Reuse the same `MD` object, or one with the same seed, timestep, ensemble and `structure_ids`. With `noise="hash"`, the stateless thermostats (`Langevin`, `Bussi`, `Berendsen`, `Andersen` and `GJF`) reproduce one unbroken run to rounding (bit for bit on CUDA only with `TM_DETERMINISTIC=1`; see [Accuracy](../accuracy.md)). With `noise="torch"`, the random stream restarts on each call and repeats the first call's noise. Nosé–Hoover chains, barostat momenta and Monte Carlo step sizes restart with each call. `first_step` is unavailable with replica exchange and with `domains`; a `domains` run continues from its checkpoints instead (see [Simulate very large systems](large-systems.md)).
 
+## Bias a run with PLUMED
+
+Pass a [`PlumedBias`](pimd.md) with one PLUMED input per structure. The inputs are those of PIMD: the tested subset (`DISTANCE`, `RESTRAINT`, `METAD`, `PRINT`, ...) or `policy="passthrough"`. The MD tests cover `RESTRAINT` and `METAD`; `ENERGY` inputs get the model's energy, forces and virial as in one-bead PIMD, but have no MD test yet.
+
+```python
+from turbomace.md import MD, NVT, Langevin
+from turbomace.pimd import PlumedBias
+
+result = MD(model, ensemble=NVT(Langevin(0.01)), timestep=1.0).run(
+    atoms, temperature=300, steps=10000, bias=PlumedBias("plumed.dat"),
+)
+print(result.log["energy"], result.log["bias"])
+```
+
+- **Evaluation and updates.** PLUMED is called on the host at every step, so the run takes one step per sync (no speculative chunks or step graphs). Its force is added before constraints project the forces, and its virial `dB/dstrain` to the stress. PLUMED is updated, which writes its `PRINT` rows and deposits `METAD` hills, once per accepted step from step 0. A step taken again after a structure blew up and was dropped is evaluated again without a second update.
+- **Logs and results.** The log's `energy` is the potential without the bias, the new `bias` column is the bias energy, and `conserved` includes both. `result.energy`, its forces and stress are those of the biased run; `result.bias` is the bias's part of `result.energy`.
+- **What is supported.** Independent structures at fixed cells (`NVE` or a thermostat), fully periodic or isolated, at constant temperatures, in one batch on one device, starting fresh. Barostats, Monte Carlo moves, replica exchange, `domains`, `MultiGPU`, HMA, ramps and `first_step` are refused before PLUMED opens a file. A run whose structures do not fit in one batch stops at the second batch: raise `max_atoms` or `max_systems`.
+
 ## Exchange temperatures between replicas
 
 Replica exchange runs copies of a structure at a ladder of temperatures in one batch. Every `interval` steps it tries to swap the temperatures of neighbouring replicas, which helps them cross energy barriers. This example reuses `model` and `atoms` from the first example.
