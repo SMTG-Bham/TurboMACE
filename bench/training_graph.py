@@ -1,6 +1,6 @@
 """Full force-training step replayed as a CUDA graph against the eager step (#802).
 
-``python -m bench.training_graph MODEL.tmace DATA_DIR [--sizes 1 8 16] [--dtype float32]``
+``python -m bench.training_graph MODEL.tmace DATA_DIR [--sizes 1 8 16] [--dtype float32] [--contraction projected]``
 
 #802's protocol: rMD17 ethanol train split 01 (``DATA_DIR`` as for ``bench.readout_ridge``), four different prebuilt
 batches of ``size`` structures cycled; energy labels minus one offset fitted to them; a step copies the batch from
@@ -10,6 +10,9 @@ energy plus force MSE and steps Adam at 1e-6. Three ways:
 * ``eager``: ``TrainableProgram.energy_forces`` as documented, fused Adam;
 * ``prepared``: the same with :meth:`~turbomace.training.TrainableProgram.prepare_inputs` (no host copy), fused Adam;
 * ``replay``: :class:`~turbomace.training_graph.GraphedStep` with capturable Adam.
+
+All three use ``TrainableProgram(contraction=--contraction)``: ``projected`` (the default, #798 and #799) or
+``reference``.
 
 Medians of ``--rounds`` steps after ``--warmup``, the three ways interleaved in shuffled order per round. Also
 reports the recording time, the eager steps' CUDA peak above the pre-step allocation, the memory the recorded step
@@ -39,6 +42,7 @@ def main(argv=None):
     p.add_argument("--dtype", default="float32")
     p.add_argument("--rounds", type=int, default=20)
     p.add_argument("--warmup", type=int, default=4)
+    p.add_argument("--contraction", choices=["projected", "reference"], default="projected")
     p.add_argument("--json")
     a = p.parse_args(argv)
     import torch
@@ -68,7 +72,7 @@ def main(argv=None):
                                 energy=t(d["energies"][sl] * KCAL), forces=t(d["forces"][sl].reshape(-1, 3) * KCAL)))
         n_edges = max(b["sender"].shape[0] for b in batches)
         batches = [pad_edges(b, n_edges, tm.r_max) for b in batches]
-        base = TrainableProgram(program).to(dev, dtype)
+        base = TrainableProgram(program, contraction=a.contraction).to(dev, dtype)
         e0 = torch.cat([base.energy_forces(b["positions"], b["species"], b["system"], b["sender"], b["receiver"],
                                            b["shifts"], size, create_graph=False)[0].detach() for b in batches])
         offset = float((e0 - torch.cat([b["energy"] for b in batches])).mean())
@@ -125,7 +129,7 @@ def main(argv=None):
                         peaks[w] = max(peaks[w], (torch.cuda.max_memory_allocated() - before) / 2 ** 20)
         diff = max(float((x - y).abs().max()) for x, y in zip(nets["prepared"].weights.values(),
                                                               nets["replay"].weights.values()))
-        row = dict(size=size, edges=int(n_edges), dtype=a.dtype, record_ms=graphed.record_seconds * 1e3,
+        row = dict(size=size, edges=int(n_edges), dtype=a.dtype, contraction=a.contraction, record_ms=graphed.record_seconds * 1e3,
                    weight_diff=diff, **{f"{w}_ms": float(np.median(times[w]) * 1e3) for w in steps},
                    **{f"{w}_peak_mib": peaks[w] for w in peaks}, recorded_mib=kept)
         rows.append(row)
