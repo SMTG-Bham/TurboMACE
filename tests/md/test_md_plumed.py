@@ -119,8 +119,9 @@ def test_refusals_before_any_plumed_file(tmp_path, case):
         run_kw["temperature"] = Ramp(40.0, 60.0)
     elif case == "first_step":  # (a managed bias: only passthrough inputs with continuation=True continue)
         run_kw["first_step"], err = 5, ValueError
-    elif case == "exchange":
+    elif case == "exchange":  # (with METAD: its history and temperature would move with the structure)
         run_kw["exchange"] = ReplicaExchange(interval=2)
+        bias = PlumedBias([metad(tmp_path / "a"), metad(tmp_path / "b")])
     elif case == "inputs":
         bias, err = PlumedBias(inputs[:1]), ValueError
     else:
@@ -300,3 +301,22 @@ def test_monte_carlo_barostat_includes_the_bias_in_trial_volumes(tmp_path):
     scale = (volumes / volumes[0]) ** (1 / 3)
     d = [np.linalg.norm(find_mic(f[1] - f[0], at.cell.array * s, pbc=True)[0]) for f, s in zip(frames, scale)]
     np.testing.assert_allclose(colvar[:, 1], d, rtol=1e-6)  # PRINT saw the accepted geometry, not a trial one
+
+
+def test_replica_exchange_with_a_restraint_matches_hookean(tmp_path):
+    """Temperature swaps between structures that keep their own static bias: the acceptance reads the biased
+    energies, so the swaps, targets and trajectories are those of the same Hookean spring on each replica."""
+    ats = [thermal_argon((2, 2, 2), 40.0, 1, 5.26) for _ in range(4)]
+    kw = dict(ensemble=NVT(Langevin(0.05)), timestep=DT, log_interval=1, trajectory_interval=1, seed=7, noise="hash")
+    run = dict(temperature=[30.0, 40.0, 55.0, 75.0], steps=40, exchange=ReplicaExchange(interval=2))
+    ref = MD(LJModel(), constraints=Hookean(0, 1, k=K), **kw).run(ats, **run)
+    got = MD(LJModel(), constraints=None, **kw).run(
+        ats, bias=PlumedBias([restraint(tmp_path / f"r{i}") for i in range(4)]), **run)
+    swaps = sum(np.count_nonzero(np.diff(r.log["target_temperature"])) for r in got)
+    assert swaps > 0  # some temperatures moved
+    for a, b in zip(got, ref):
+        assert not a.failed
+        np.testing.assert_array_equal(a.log["target_temperature"], b.log["target_temperature"])
+        np.testing.assert_allclose(a.trajectory, b.trajectory, rtol=0, atol=1e-10)
+        np.testing.assert_allclose(a.log["energy"] + a.log["bias"], b.log["energy"], rtol=0, atol=1e-10)
+    np.testing.assert_array_equal(got[0].exchange["acceptance"], ref[0].exchange["acceptance"])
