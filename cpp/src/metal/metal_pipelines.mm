@@ -4,13 +4,17 @@
 
 namespace turbomace {
 
-id<MTLComputePipelineState> MetalEngineImpl::pso(const std::string& name, id<MTLLibrary> from) {
-  const std::string key = name + "@" + (from ? std::to_string(reinterpret_cast<uintptr_t>((__bridge void*)from)) : "");
+id<MTLComputePipelineState> MetalEngineImpl::pso(const std::string& name, id<MTLLibrary> from, bool quintic) {
+  const std::string key = name + (quintic ? "#q@" : "@") + (from ? std::to_string(reinterpret_cast<uintptr_t>((__bridge void*)from)) : "");
   auto it = psos.find(key);
   if (it != psos.end()) return it->second;
-  id<MTLFunction> fn = [(from ? from : lib) newFunctionWithName:[NSString stringWithUTF8String:name.c_str()]];
-  if (!fn) fail("kernel " + name + " not found");
   NSError* err = nil;
+  MTLFunctionConstantValues* cv = [MTLFunctionConstantValues new];
+  [cv setConstantValue:&quintic type:MTLDataTypeBool atIndex:0];  // sp_quintic (spline_msl.inc)
+  id<MTLFunction> fn = [(from ? from : lib) newFunctionWithName:[NSString stringWithUTF8String:name.c_str()]
+                                                constantValues:cv
+                                                         error:&err];
+  if (!fn) fail("kernel " + name + " not found" + (err ? std::string(": ") + [[err localizedDescription] UTF8String] : ""));
   id<MTLComputePipelineState> p = [dev newComputePipelineStateWithFunction:fn error:&err];
   if (!p) fail("pipeline " + name + ": " + (err ? [[err localizedDescription] UTF8String] : "?"));
   if (env_flag("TM_DEBUG"))

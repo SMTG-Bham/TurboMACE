@@ -440,7 +440,7 @@ kernel void k_node_div_es_v(constant long& N [[buffer(0)]], constant NdBlocksDev
     for (int e = row_ptr[n] + int(tid); e < row_ptr[n + 1]; e += 32) {
       const int li = loc_idx[e];
       if (li < 0) continue;
-      device const fp* row = table + ulong(li) * 4 * ulong(n_out);
+      device const fp* row = table + ulong(li) * sp_nk * ulong(n_out);
       s += sp_val(row, loc_t[e], col, n_out);
     }
     s = simd_tree_sum(s);
@@ -504,7 +504,7 @@ kernel void k_node_div_bwd_v(constant long& N [[buffer(0)]], constant NdBlocksDe
   for (int e = row_ptr[n] + int(tid); e < row_ptr[n + 1]; e += int(B)) {
     const int li = loc_idx[e];
     if (li < 0) continue;
-    device const fp* row = table + ulong(li) * 4 * ulong(n_out);
+    device const fp* row = table + ulong(li) * sp_nk * ulong(n_out);
     gr[e] += go * sp_der(row, loc_t[e], loc_ih[e], col, n_out);
   }
 }
@@ -524,7 +524,7 @@ kernel void k_edge_sum(constant long& N [[buffer(0)]], constant long& n_out [[bu
   for (int e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
     const int li = loc_idx[e];
     if (li < 0) continue;
-    device const fp* row = table + ulong(li) * 4 * ulong(n_out);
+    device const fp* row = table + ulong(li) * sp_nk * ulong(n_out);
     if (bwd) gr[e] += go[n] * sp_der(row, loc_t[e], loc_ih[e], col, n_out);
     else s += sp_val(row, loc_t[e], col, n_out);
   }
@@ -858,7 +858,7 @@ kernel void k_conv_fwd(constant long& N [[buffer(0)]], constant ConvDev& c [[buf
     if (!c.use_wm) {
       const int li = loc_idx[e];
       if (li < 0) continue;  // uniform across the threadgroup
-      row = table + ulong(li) * 4 * ulong(n_out);
+      row = table + ulong(li) * sp_nk * ulong(n_out);
       t = loc_t[e];
     }
     threadgroup fp* Ts = Tbuf + par * c.nT;
@@ -932,7 +932,7 @@ kernel void k_conv_bwd_recv(constant long& N [[buffer(0)]], constant ConvDev& c 
     if (!c.use_wm) {
       const int li = loc_idx[e];
       if (li < 0) continue;  // uniform across the threadgroup
-      row = table + ulong(li) * 4 * ulong(n_out);
+      row = table + ulong(li) * sp_nk * ulong(n_out);
       t = loc_t[e];
       ih = loc_ih[e];
     }
@@ -1044,7 +1044,7 @@ kernel void k_conv_bwd_send_blk(constant long& N [[buffer(0)]], constant ConvDev
     if (!c.use_wm) {
       const int li = loc_idx[e];
       if (li < 0) continue;  // uniform
-      row = table + ulong(li) * 4 * ulong(n_out);
+      row = table + ulong(li) * sp_nk * ulong(n_out);
       t = loc_t[e];
     }
     threadgroup fp* Ts = Tbuf + par * c.nT;
@@ -1118,7 +1118,7 @@ kernel void k_conv_bwd_send(constant long& N [[buffer(0)]], constant ConvDev& c 
     if (!c.use_wm) {
       const int li = loc_idx[e];
       if (li < 0) continue;
-      row = table + ulong(li) * 4 * ulong(n_out);
+      row = table + ulong(li) * sp_nk * ulong(n_out);
       t = loc_t[e];
     }
     threadgroup fp* Ts = wbase + par * c.nT;
