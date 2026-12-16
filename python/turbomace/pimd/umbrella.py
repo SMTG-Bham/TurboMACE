@@ -47,13 +47,23 @@ _NOT_BIASES = {"UNITS", "DISTANCE", "COMBINE", "PRINT", "ENDPLUMED"}  # the test
 def harmonic_window_problem(template, cv, time=False):
     """Why the windows' bias is not the one harmonic restraint ``KAPPA/2 (cv - AT)^2`` in eV that the analysis
     rebuilds (``None`` when it is): one ``RESTRAINT ARG=<cv> AT={AT} KAPPA={KAPPA}`` without ``SLOPE``, no other
-    biasing action, and ``UNITS LENGTH=A ENERGY=eV`` (with ``time``, also ``TIME=fs``)."""
+    biasing action, the same CV in every window (no placeholder in its definition), and ``UNITS LENGTH=A
+    ENERGY=eV`` (with ``time``, also ``TIME=fs``)."""
     if template is None:
         return "the run directory records no template"
     actions = parse_input(template)
     others = sorted({name for name, *_ in actions if name not in _NOT_BIASES and name != "RESTRAINT"})
     if others:
         return f"it also applies {', '.join(others)}"
+
+    def definitions(token):  # the CV's actions with every placeholder set to one value (the parser strips braces)
+        text = template
+        for name in ("{AT}", "{KAPPA}", "{DIR}", "{STRIDE}"):
+            text = text.replace(name, token)
+        return [a for a in parse_input(text) if a[0] not in ("RESTRAINT", "PRINT")]
+
+    if definitions("1") != definitions("2"):
+        return "its CV definition changes between windows (a placeholder outside the RESTRAINT and PRINT)"
     restraints = [keys for name, _, keys, _, _ in actions if name == "RESTRAINT"]
     if len(restraints) != 1:
         return f"it has {len(restraints)} RESTRAINT actions"
