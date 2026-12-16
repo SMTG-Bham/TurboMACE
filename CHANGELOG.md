@@ -52,6 +52,10 @@
 - Recognise decimal crystal lattices on CUDA when they reproduce the input
   geometry exactly. On SM100, try grouping regular crystals with a short
   species motif from the first call at 4,096 atoms and above (#788).
+- `TrainableProgram(program, elements=[...])` trains only the per-element weight rows of the listed elements and
+  exports the full program with the other rows unchanged. For MACE-OMAT-0 medium and three elements, trainable
+  parameters, gradients and Adam's state shrink 12× (9.06 M → 0.75 M parameters), with the same training (#801).
+
 - `turbomace.training.centred_energy_mse`: an energy loss for fine-tuning on structures of one composition that
   leaves the energy offset free (the residuals' variance, unbiased for a batch drawn from `M` training structures),
   with a section in the training guide on calibrating the offset on the training data afterwards (#805).

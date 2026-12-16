@@ -74,6 +74,22 @@ loss = centred_energy_mse(energies, e_ref, population=M, species=args[1], system
 - This is for one composition. Across compositions a single offset is not the only freedom: fit reference atomic energies (`train_e0=True`) instead.
 - #805 reports, for single-molecule fine-tuning of MACE-OMAT-0 medium, lower validation errors after 80 updates with the centred loss than after 160 with the total-energy loss in 17 of 18 matched cases. Unequal sampling probabilities and mixed compositions are not covered by the function.
 
+### Train only the elements in your data
+
+A foundation model carries weights for every element it knows: 89 for MACE-OMAT-0, most of them in per-element tables. Fine-tuning data usually has a few elements, and the rows of the others get no gradient. Pass the data's elements to keep only their rows as parameters:
+
+```python
+elements = sorted({int(z) for atoms in training_set for z in atoms.numbers})  # every shard, chosen once
+net = TrainableProgram(program, elements=elements)
+...
+net.to_program().save("trained.tmace")  # the full model: the other elements' rows unchanged, bit for bit
+```
+
+- **What changes:** the per-element weights (embedding, element-dependent linears and symmetric-contraction weights, pair embeddings and, with `train_e0=True`, `e0`) hold only the selected rows. Everything shared by all elements stays whole. For MACE-OMAT-0 medium and three elements, trainable parameters fall from 9.06 M to 0.75 M, and gradients and Adam's state fall by the same factor. The module's cached copies of the weights fall from 104 to 9 MiB in fp32. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/training-compact-2026-12-15.md) (`turbomace bench training-compact`).
+- **Same training:** energies, forces, gradients and the exported program equal those of the full module trained the same way. A selected element missing from some batches keeps its optimiser state, as in the full module. Step time is unchanged on a B200 and on the CPU, so this saves memory, not time.
+- **Choose the set once,** from all the training data, before building the optimiser. A graph with any other element is refused with an error rather than evaluated with frozen rows. The selection (`net.element_rows`) is part of `state_dict()`, and loading a state trained on other elements is refused.
+- The exported program is the complete model: inference on any element works as before, with the untouched rows exactly the original ones.
+
 ## Choose a device and derivative
 
 - CPU and CUDA are tested in float64 and float32. Move `net` and every input to the same device. Floating inputs must match the model dtype.
