@@ -14,31 +14,58 @@ accepted step.
 - **Logs and results.** The log's ``energy`` column is the potential without the bias, its ``bias`` column the bias
   energy, and ``conserved`` includes both. ``result.energy``, its forces and stress are those of the biased run
   (what moved the atoms); ``result.bias`` is the bias's part of ``result.energy``.
-- **Scope.** Independent structures in one batch on one device (NVE, a thermostat, or a continuous barostat, which
-  reads the bias's virial and moves PLUMED's box), with constant target temperatures, starting fresh. Monte Carlo
-  moves, replica exchange, ``domains=``, ``MultiGPU``, HMA, ramps, ``first_step`` and batches that split are refused
-  before any PLUMED file is opened.
+- **Scope.** Independent structures on one device under NVE, a thermostat, a continuous barostat (which reads the
+  bias's virial and moves PLUMED's box) or ``MonteCarloBarostat`` (whose trial volumes include the bias), at constant
+  target temperatures. Each structure keeps its own context across batches, so the run may split into batches
+  (device memory, ``max_atoms``, ``max_systems``) and structures may finish as failed.
+- **Replica exchange** (managed inputs). Without METAD each structure keeps its own bias as temperatures swap, and the
+  acceptance reads each structure's biased energy. With METAD the run is parallel-tempering metadynamics (Bussi et
+  al., JACS 128, 13435 (2006)): input ``k`` belongs to the ``k``-th structure's starting temperature (its HILLS,
+  COLVAR and well-tempering kBT), PLUMED is updated before the exchange, the acceptance adds each bias at the other
+  replica's geometry, and an accepted swap moves the biases with the temperatures. Passthrough inputs are refused
+  with exchange, and METAD with exchange under ``MonteCarloBarostat``.
+- **Continuation.** ``first_step`` needs ``PlumedBias(..., policy="passthrough", continuation=True)``: PLUMED restarts
+  from its own files (``setRestart``, its RESTART behaviour), which must match step ``first_step``, and is evaluated
+  there without a second update, so no PRINT row or hill is repeated.
+- **Refused** before any PLUMED file is opened: other Monte Carlo moves, ``domains=``, ``MultiGPU``, HMA and ramps.
 """
+
+import numpy as np
+import torch
 
 
 def check_run(md, bias, first_step, exchange):
-    """Refuse what the first slice does not cover, before anything is opened."""
+    """Refuse what MD with PLUMED does not cover yet, before anything is opened."""
     from ..pimd.plumed import PlumedBias
 
-    if not isinstance(bias, PlumedBias):
+    if type(bias) is not PlumedBias:  # (not its PIMD subclasses, such as umbrella windows)
         raise TypeError(f"MD bias must be a turbomace.pimd.PlumedBias, got {type(bias).__name__}")
-    if first_step:
-        raise ValueError("first_step with a PLUMED bias: a continued run needs PLUMED's history and its last forces, "
-                         "which MD does not checkpoint yet; start the run afresh")
+    if first_step and not (bias.policy == "passthrough" and bias.continuation):
+        raise ValueError("first_step with a PLUMED bias needs PlumedBias(..., policy='passthrough', continuation=True): "
+                         "PLUMED then restarts from its own files (RESTART), which must match step first_step")
     if exchange is not None:
-        raise NotImplementedError("replica exchange with a PLUMED bias is not implemented")
+        # Without METAD each structure keeps its own bias as temperatures swap, and the acceptance (Sugita and
+        # Okamoto) reads each structure's biased energy: exact for a bias of the positions only. With METAD each
+        # bias stays at its temperature (parallel-tempering metadynamics, Bussi et al. 2006): the structures swap
+        # their contexts and the acceptance includes each bias at the other replica's geometry (Session.cross).
+        if bias.policy != "managed":
+            raise NotImplementedError("replica exchange with a passthrough PLUMED input is not implemented (only "
+                                      "managed inputs)")
+        from .montecarlo import MonteCarloBarostat
+
+        _, info = bias._validate()
+        if any(d["metad"] for d in info) and isinstance(md.ensemble.barostat, MonteCarloBarostat):
+            raise NotImplementedError("parallel-tempering metadynamics with MonteCarloBarostat is not implemented "
+                                      "(PLUMED is updated at the exchange, before the barostat's trial volumes)")
     if md.domains is not None or type(md.model).__name__ == "MultiGPU":
         raise NotImplementedError("a PLUMED bias needs a single-device run (not domains= or MultiGPU)")
     if md.hma is not None:
         raise NotImplementedError("HMA with a PLUMED bias is not implemented")
-    if any(getattr(c, "evaluates", False) for c in md.ensemble.components):
-        raise NotImplementedError("a PLUMED bias with components that evaluate trial geometries (Monte Carlo moves) "
-                                  "is not implemented")
+    from .montecarlo import MonteCarloBarostat
+
+    if any(getattr(c, "evaluates", False) and not isinstance(c, MonteCarloBarostat) for c in md.ensemble.components):
+        raise NotImplementedError("a PLUMED bias with components that evaluate trial geometries (other than "
+                                  "MonteCarloBarostat) is not implemented")
 
 
 def check_structures(bias, structures, ramps):
@@ -53,85 +80,200 @@ def check_structures(bias, structures, ramps):
     bias.describe()  # the binding, the kernel and the inputs, before any file is opened
 
 
-class _View:
-    """The batch as the PIMD bias reads a state: one walker per structure, the positions as the centroids."""
+class _Host:
+    """One structure of a batch as ``PlumedBias.setup`` reads a state: one walker, on the host."""
 
-    def __init__(self, b, kB):  # once per batch: no host sync per step beyond PLUMED's own copies
-        self.b = b
-        self.W, self.A = b.S, b.n_atoms
-        self.offsets = b.offsets
-        self.masses = b.mass
-        self.pbc = b.pbc.reshape(b.S, -1).all(1).tolist()  # (a device tensor)
-        self.device = b.pos.device
-        self.temperature = b.kt / kB
-
-    @property
-    def cells(self):
-        return self.b.cell
+    def __init__(self, b, j, kB):
+        o0, o1 = int(b.offsets[j]), int(b.offsets[j + 1])
+        self.W, self.A = 1, o1 - o0
+        self.offsets = np.array([0, self.A])
+        # copies: on the CPU ``.cpu()`` shares memory, and the context keeps the cell array as its box buffer
+        self.masses = b.mass[o0:o1].detach().cpu().clone()
+        self.pbc = [bool(b.pbc[j].all())]
+        self.device = torch.device("cpu")
+        self.cells = b.cell[j:j + 1].detach().cpu().clone()
+        self._kt = b.kt[j:j + 1].detach().cpu()
+        self.temperature = self._kt / kB
 
     def kt(self):
-        return self.b.kt
+        return self._kt
 
-    def centroid(self):
-        return self.b.pos
+
+def _child(bias, i):
+    """A single-structure bias for input ``i`` of ``bias`` (whose inputs were validated together)."""
+    from ..pimd.plumed import PlumedBias
+
+    c = PlumedBias([bias.inputs[i]], [bias.logs[i]], bias.kernel_path, policy=bias.policy,
+                   continuation=bias.continuation, charges=None if bias.charges is None else [bias.charges[i]],
+                   backend=bias.backend)
+    c.versions = bias.versions
+    return c
 
 
 class Session:
-    """The run's PLUMED contexts, one per structure in input order, opened at the first batch."""
+    """The run's PLUMED contexts: one single-structure bias per structure, opened at its first batch and closed when
+    the structure finishes as failed or the run ends. A batch evaluates its structures' contexts on the host from one
+    copy of the positions and cells, and sends their energies, forces and virials back in one copy each."""
 
-    def __init__(self, bias, n, timestep_fs, kB):
-        self.bias, self.timestep, self.kB = bias, float(timestep_fs), kB
-        self.walkers = list(range(n))  # structure index of each open context
-        self.opened = False
+    def __init__(self, bias, n, timestep_fs, kB, first_step=0):
+        self.timestep, self.kB = float(timestep_fs), kB
+        self.biases = [_child(bias, i) for i in range(n)]
+        self.restart = bool(first_step)
+        for c in self.biases:  # a continuation: the earlier call updated PLUMED at first_step, so it is not again
+            c.last_update = int(first_step) if first_step else None
+        self.opened = [False] * n
+        self.batch = []  # the structure indices of the current batch
+        self.stale = False  # PLUMED's last calculation was at a trial geometry (trial_energy)
 
     def start(self, b, results):
-        """A batch starts: open the contexts, or drop those of structures that finished as failed."""
-        idx = [it.index for it in b.items]
-        if self.opened:
-            gone = [w for w, i in enumerate(self.walkers) if i not in idx and results[i] is not None]
-            if gone:
-                self.discard()
-                self.bias.drop(gone)
-                self.walkers = [i for w, i in enumerate(self.walkers) if w not in gone]
-        if idx != self.walkers:
-            raise NotImplementedError(
-                f"MD with a PLUMED bias runs every structure in one batch; this batch holds structures {idx} of "
-                f"{self.walkers}. Raise max_atoms or max_systems (or give the device more memory)")
-        self.view = _View(b, self.kB)
-        if not self.opened:
-            self.bias.setup(self.view, self.timestep, restart=False)
-            self.opened = True
+        """A batch starts: open its structures' contexts; close those of structures that finished as failed."""
+        for i, done in enumerate(results):
+            if done is not None and self.opened[i]:
+                self._discard(i)
+                self.biases[i].close()
+                self.opened[i] = False
+        self.batch = [it.index for it in b.items]
+        for j, i in enumerate(self.batch):
+            if not self.opened[i]:
+                self.biases[i].setup(_Host(b, j, self.kB), self.timestep, restart=self.restart)
+                self.opened[i] = True
 
-    def discard(self):
+    def _discard(self, i):
         """Forget an evaluation that was not committed (its step is taken again): PLUMED changed nothing yet."""
-        if self.bias.pending is not None:
-            self.bias.discard_evaluation(self.bias.pending)
+        bias = self.biases[i]
+        if bias.pending is not None:
+            bias.discard_evaluation(bias.pending)
+
+    def stage(self, b):
+        """Copy the positions and cells to the host before the model is launched (they are final then), so that
+        :meth:`apply` runs PLUMED on the host while the device computes the model's forces (#855)."""
+        self.staged = (b.pos.detach().cpu().numpy().copy(),
+                       b.cell.detach().cpu().numpy().copy() if b.any_periodic else None)
 
     def apply(self, b, step):
-        """Add the bias at ``b.pos`` to the model's energy, forces and virial (``b.bias_energy`` keeps its energy)."""
-        self.discard()
-        B, F, S = self.bias.evaluate_with_model(step, self.view, b.energy[None], b.forces[None],
-                                                virial=None if b.W is None else b.W[None])
-        b.bias_energy = B.to(b.energy.dtype)
-        b.energy = b.energy + b.bias_energy
-        b.forces = b.forces + F.to(b.forces.dtype)
+        """Add the bias at ``b.pos`` to the model's energy, forces and virial (``b.bias_energy`` keeps its energy).
+
+        Each structure's context is called directly (``PlumedBias.evaluate`` for one walker, without its tensor
+        wrapping): host buffers filled in place, one device copy each. The positions and cells are those
+        :meth:`stage` copied before the model's launch; only ``ENERGY`` inputs wait for the model's results."""
+        staged, self.staged = getattr(self, "staged", None), None
+        if staged is None:
+            self.stage(b)
+            staged, self.staged = self.staged, None
+        pos, cells = staged
+        energy, forces, strain = np.zeros(b.S), np.zeros((b.n_atoms, 3)), np.zeros((b.S, 3, 3))
+        for j, i in enumerate(self.batch):
+            bias = self.biases[i]
+            self._discard(i)
+            ctx = bias.contexts[0]
+            o0, o1 = int(b.offsets[j]), int(b.offsets[j + 1])
+            if ctx.cell is not None:
+                ctx.cell[...] = cells[j]
+            ctx.model = self._model(b, j, o0, o1)
+            try:
+                energy[j] = ctx.calc(step, pos[o0:o1], False)
+            except Exception as exc:
+                if bias.policy != "passthrough" or isinstance(exc, NotImplementedError):
+                    raise
+                raise RuntimeError(f"PLUMED failed at step {step} on structure {i} ({bias.inputs[0]}): {exc} "
+                                   f"(log: {bias.logs[0]})") from exc
+            finally:
+                ctx.model = None
+            forces[o0:o1] = ctx.forces
+            strain[j] = ctx.virial  # +dB/dstrain, the engine's convention
+            bias.pending = int(step)
+        self.stale = False
+        B = torch.as_tensor(energy).to(b.energy.device, b.energy.dtype)
+        b.bias_energy = B
+        b.energy = b.energy + B
+        b.forces = b.forces + torch.as_tensor(forces).to(b.forces.device, b.forces.dtype)
         if b.W is not None:
-            b.W = b.W + S.to(b.W.dtype)
+            b.W = b.W + torch.as_tensor(strain).to(b.W.device, b.W.dtype)
+
+    @staticmethod
+    def _model(b, j, o0, o1):
+        """The model's energy, forces and dE/dstrain of structure ``j``, which PLUMED asks for only for ``ENERGY``."""
+        def model():
+            W = b.W
+            return (float(b.energy[j]), b.forces[o0:o1].detach().cpu().numpy(),
+                    None if W is None else W[j].detach().cpu().numpy())
+        return model
+
+    def _calc(self, b, pos, cell, step):
+        """Each structure's bias energy at ``pos``/``cell`` (no model energy: ``ENERGY`` inputs raise), on the host."""
+        pos = pos.detach().cpu().numpy()
+        cells = cell.detach().cpu().numpy() if b.any_periodic else None
+        energy = np.zeros(b.S)
+        for j, i in enumerate(self.batch):
+            ctx = self.biases[i].contexts[0]
+            o0, o1 = int(b.offsets[j]), int(b.offsets[j + 1])
+            if ctx.cell is not None:
+                ctx.cell[...] = cells[j]
+            ctx.model = None
+            energy[j] = ctx.calc(step, pos[o0:o1], False)
+        return energy
+
+    def trial_energy(self, b, pos, cell, step):
+        """The bias at a Monte Carlo trial geometry of step ``step`` (``performCalcNoUpdate``: no PLUMED state
+        changes). PLUMED is calculated again at the accepted geometry before its update (:meth:`commit`)."""
+        energy = self._calc(b, pos, cell, step)
+        self.stale = True
+        return torch.as_tensor(energy).to(b.energy.device, b.energy.dtype)
 
     def started(self, step):
         """After a batch's first evaluation: update PLUMED at a fresh start, not at a step it already has."""
-        if self.bias.last_update == step:
-            self.discard()
-        else:
-            self.bias.commit(step)
+        for i in self.batch:
+            if self.biases[i].last_update == step:
+                self._discard(i)
+            else:
+                self.biases[i].commit(step)
 
-    def commit(self, step):
-        self.bias.commit(step)
+    def cross(self, b, pairs, step):
+        """Parallel-tempering metadynamics (Bussi et al., JACS 128, 13435 (2006)): for each pair ``(i, j)`` of batch
+        rows, the bias of ``i``'s context at ``j``'s geometry and that of ``j``'s at ``i``'s, for the acceptance.
+
+        PLUMED is first updated at the step's evaluated geometries (as an MD code updates it in its force call,
+        before the exchange), so the trial calculations that follow change nothing and the step's commit is done."""
+        for k in self.batch:
+            self.biases[k].commit(step)
+        self.early = int(step)
+        pos = b.pos.detach().cpu().numpy()
+        cells = b.cell.detach().cpu().numpy() if b.any_periodic else None
+        v_ij, v_ji = np.zeros(len(pairs)), np.zeros(len(pairs))
+        for q, (i, j) in enumerate(pairs):
+            oi, oj = (int(b.offsets[i]), int(b.offsets[i + 1])), (int(b.offsets[j]), int(b.offsets[j + 1]))
+            if oi[1] - oi[0] != oj[1] - oj[0]:
+                raise NotImplementedError("parallel-tempering metadynamics needs replicas with the same atoms")
+            for out, a, (o0, o1), w in ((v_ij, i, oj, j), (v_ji, j, oi, i)):
+                ctx = self.biases[self.batch[a]].contexts[0]
+                if ctx.cell is not None:
+                    ctx.cell[...] = cells[w]
+                ctx.model = None
+                out[q] = ctx.calc(step, pos[o0:o1], False)
+        t = lambda v: torch.as_tensor(v).to(b.energy.device, b.energy.dtype)  # noqa: E731
+        return t(v_ij), t(v_ji)
+
+    def swap(self, pairs):
+        """Accepted exchanges: each structure takes the bias (context, files, METAD history) of its new temperature."""
+        for i, j in pairs:
+            si, sj = self.batch[i], self.batch[j]
+            self.biases[si], self.biases[sj] = self.biases[sj], self.biases[si]
+
+    def commit(self, step, b):
+        if getattr(self, "early", None) == step:  # cross() updated PLUMED at this step's evaluation already
+            self.early = None
+            return
+        if self.stale:  # a trial geometry was calculated last and no evaluation followed: the accepted one again
+            self._calc(b, b.pos, b.cell, step)
+            self.stale = False
+        for i in self.batch:
+            self.biases[i].commit(step)
 
     def close(self):
-        if self.opened:
-            self.bias.close()
-            self.opened = False
+        for i, bias in enumerate(self.biases):
+            if self.opened[i]:
+                bias.close()
+                self.opened[i] = False
 
 
 __all__ = ["Session", "check_run", "check_structures"]
