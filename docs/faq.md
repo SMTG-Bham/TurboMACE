@@ -7,6 +7,28 @@ convolution round entirely to zero in float32. The Python loader can
 remove their inputs and dependent products. MPA-0 uses those projections.
 Eligibility depends on the actual weights and operations in your export.
 
+The optional `TM_PACK_ANGULAR=1` optimisation targets the first projection
+on B200 in fp32 and mixed precision. Only 38 of 128 channels were active across its angular
+blocks in MP-0 medium. All 128 were active in MPA-0 and OMAT-0.
+
+## Why can small MPA-0 timings change during an ASE run?
+
+With automatic skin selection, a fixed cell with little motion can switch
+to a shorter neighbour list. On B200, this can also change which density
+kernel runs. With mixed precision on eligible graphs, a shorter list can
+also switch the forward convolution to ordered fp32 spline rows.
+A short-list hit can also avoid a second scan of the positions. The
+calculator checks the current stream on each call and copies forces out
+of its reusable buffer, so a later call leaves earlier forces intact.
+
+Include the list build in trajectory timings and use an
+explicit positive skin to measure a fixed list policy.
+
+## Does direct ASE output require angular packing?
+
+No. On B200, a small single-system replay can skip a copy independently
+of the model weights. Set `TM_STATIC_IO=0` to compare with staged output.
+
 ## Why can fp32 timings change with TM_LIN_TC=3?
 
 This setting opts into split-fp16 matrix products on eligible B200 fp32
@@ -245,6 +267,14 @@ Yes, if all fractional coordinates stay fixed. Use
 [homogeneous strain](guide/compute.md#homogeneous-strain) with a
 reference crystal and supply the full deformation matrix on each call.
 Prepare a new reference when the internal coordinates change.
+
+## Why can a CUDA fp64 result change at the same spline tolerance?
+
+A coarse Bessel segment may get more intervals when the table has spare
+capacity. Repeated neighbour distances can amplify a small interpolation
+error. Check the [grid criteria](accuracy.md#cuda-bessel-tables) and
+compare with the exact radial network when a result is sensitive to the
+table budget.
 
 ## Why can the result change after evaluating another material?
 

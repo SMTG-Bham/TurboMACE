@@ -242,6 +242,7 @@ struct CSymcon : COp {
   // (k_node_div_bwd_v; MACE-MPA-0, both layers); rho's edge_sum then runs its own backward kernel. Untiled calls,
   // C dividing 128 (a node's threads in one block), the input gradient overwritten (this op its first writer).
   COp* nd_op = nullptr;  // the linear
+  bool angular_tail = false;
   bool nd_full_block = false;  // one 128-thread SM100 block per density row
   bool nd_gen = false;   // the backward source has the kernel
   CUfunction jit_bwd_nd = nullptr;
@@ -269,6 +270,11 @@ struct CSymcon : COp {
     if (nd_op && nd_op->div_fold()) nd_op->div_fold()->consumer_fwd_ok = nullptr;
     nd_op = nullptr;
     nd_full_block = E.sm100 && host.C == 128;
+    angular_tail = false;
+    if (sizeof(fp) == 4 && nd_full_block && host.n_comp == 16 && host.ir_in.b.size() == 4 &&
+        host.ir_in.b[0].l == 0 && host.ir_in.b[1].l == 1 && host.ir_in.b[2].l == 2 && host.ir_in.b[3].l == 3)
+      for (const auto& op : E.ops)
+        if (op->out == in[0]) angular_tail = linear_trim40(*op);
     nd_gen = false;
     ndf_gen = false;
     if (!on || host.C <= 0 || host.C % 32 != 0 || 128 % host.C != 0) return;
@@ -960,7 +966,19 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
     // (ro: GO is the forward's output x, the readout's input; the readout's dE/dx is computed below)
     // With 128 channels, both density launches use exactly N blocks.
     // Every thread owns a valid channel, including on the last node.
-    if (nd_full_block && nd && !ro)
+    if (angular_tail && !nd && !ro) {
+      // Pack four eight-channel groups in a warp, leaving five whole warps
+      // for the first 40 channels of each four-atom group. CUDA sectors
+      // stay aligned. For a partial final group use the standard indexing.
+      o << "  if (gid >= N * C) return;\n"
+        << "  long long n = gid / C; int u = int(gid % C);\n"
+        << "  const long long n0 = n & ~3LL;\n"
+        << "  if (n0 + 3 < N) {\n"
+        << "    const int k = int(gid % (4 * C));\n"
+        << "    n = n0 + (k < 128 ? k / 32 : (k / 8) % 4);\n"
+        << "    u = k < 128 ? k % 32 : (k / 32) * 8 + k % 8;\n"
+        << "  }\n";
+    } else if (nd_full_block && nd && !ro)
       o << "  const bool valid = true; const long long n = blockIdx.x; const int u = threadIdx.x;\n";
     else if ((nd && !fwd) || ro)  // (every thread reaches the block's barrier: past the last node, the last node's values, nothing written)
       o << "  const bool valid = gid < N * C;\n  const long long n = valid ? gid / C : N - 1;\n  const int u = (int)(gid % C);\n";
@@ -986,6 +1004,32 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
       return std::string(arr) + "[N * " + std::to_string(host.ir_out.b[size_t(b)].off) + "LL + (n * " +
              std::to_string(dd) + "LL + " + std::to_string(s - host.slot_base[size_t(b)]) + ") * C + u]";
     };
+    // A product of two angular inputs and all its first derivatives vanish when
+    // those inputs vanish. Keep one-angular terms backward, including their
+    // contribution to dE/dx. Test the actual values for the active kernel.
+    const bool packed = angular_tail && !ro && !nd;
+    std::vector<int> angular;
+    if (packed) {
+      for (const auto& node : T.nodes) {
+        int parent = node.parent < 0 ? int(node.parent != -1) : angular[size_t(node.parent)];
+        angular.push_back(parent + int(node.j != 0));
+      }
+      o << "  const bool zeros = (u >= 40)";
+      for (int j = 1; j < 16; ++j) o << " & (" << xs(j) << " == (fp)0)";
+      o << ";\n";
+    }
+    bool sparse = false;
+    auto emit_roots = [&](auto& visit) {
+      if (packed) {
+        o << "  if (zeros) {\n";
+        sparse = true;
+        for (int r : T.roots) visit(r);
+        sparse = false;
+        o << "  } else {\n";
+      }
+      for (int r : T.roots) visit(r);
+      if (packed) o << "  }\n";
+    };
     auto input_weights = [&](bool f) {  // degree-1 weights: the input blocks themselves
       for (const auto& [node, es] : wts) {
         if (node >= 0) continue;
@@ -1005,6 +1049,7 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
       for (int s = 0; s < host.n_out; ++s) o << "  fp a" << s << " = 0;\n";
       input_weights(true);
       std::function<void(int)> walk = [&](int i) {
+        if (sparse && angular[size_t(i)] > int(!fwd)) return;
         const auto& nd = T.nodes[size_t(i)];
         o << "{\n";
         values(nd);
@@ -1018,7 +1063,7 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
         for (int k : nd.kids) walk(k);
         o << "}\n";
       };
-      for (int r : T.roots) walk(r);
+      emit_roots(walk);
       for (int s = 0; s < host.n_out; ++s) o << "  " << (ro ? "if (valid) " : "") << out_at(s, "O") << " = a" << s << ";\n";
       if (ro)  // (TM_SYMLIN) the node's x in shared memory, the readout forward by the node's first warp
         o << "  __shared__ fp ro_x[128];\n  __shared__ fp ro_zs[(128 / C) * RO_HB];\n  ro_x[threadIdx.x] = a0;\n"
@@ -1042,6 +1087,7 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
       for (int i = 0; i < int(host.n_comp); ++i) o << "  fp gx" << i << " = 0;\n";
       input_weights(false);
       std::function<void(int)> walk = [&](int i) {
+        if (sparse && angular[size_t(i)] > int(!fwd)) return;
         const auto& nd = T.nodes[size_t(i)];
         const int d = nd.depth;
         o << "{\n";
@@ -1063,7 +1109,7 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
         }
         o << "}\n";
       };
-      for (int r : T.roots) walk(r);
+      emit_roots(walk);
       if (nd) {  // the node_div's backward: dE/dx = dE/dy inv, dE/drho = -a inv sum(dE/dy y) over the node
         o << "  const fp inv = (fp)1 / (a * rho[n] + b);\n  fp dot = 0;\n";
         for (int i = 0; i < int(host.n_comp); ++i) o << "  dot += gx" << i << " * " << xs(i) << ";\n";

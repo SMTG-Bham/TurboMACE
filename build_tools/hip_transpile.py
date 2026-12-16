@@ -107,6 +107,16 @@ def adapt(name: str, source: str) -> str:
                         "// HIP generic linear uses strict hipBLAS S/Dgemm; no NVIDIA PTX.\n\n")
         a, b = source.index("struct CLinear : COp {"), source.index("struct CAdd : COp {")
         linear = source[a:b]
+        # HIP runs these projections independently through hipBLAS. The
+        # CUDA sibling dispatch relies on the small-row descriptors.
+        linear = region(linear, "  // The composed readout and the next interaction",
+                        "  void forward(CudaEngineImpl& E) override {", "")
+        for reverse in ("false", "true"):
+            begin = f"    if (auto* u = sibling(E, {reverse})) {{"
+            end = "      return;\n    }\n"
+            i = linear.index(begin)
+            j = linear.index(end, i) + len(end)
+            linear = linear[:i] + linear[j:]
         linear = region(linear, "    // the small-row kernel needs every multiplicity",
                         "  void declare(CudaEngineImpl& E) override {", "  }\n")
         source = source[:a] + linear + source[b:]
@@ -250,7 +260,7 @@ def adapt(name: str, source: str) -> str:
                       "  int64_t n0 = 0, nodes = 0;\n"
                       "};\n"
                       "// (dry: only whether the call would take the products, nothing launched; sc: LinScale)\n"
-                      "bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc = nullptr, bool dry = false);\n",
+                      "bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc = nullptr, bool dry = false, bool trim40 = false);\n",
                       "")
         # Polar ops and the long-range entry points are defined only in cuda_polar.cu, which HIP does not compile.
         source = once(source,

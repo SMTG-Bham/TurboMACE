@@ -52,6 +52,22 @@ timings because profiling disables CUDA graph replay.
 
 ## Repeated calls through ASE
 
+For the [moving-frame comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-portable-929.md)
+time the ASE calculator and native resident graph separately. The ASE
+calculator checks the host coordinates and can reuse pinned input and
+output slots on the current CUDA stream. The native benchmark supplies a
+valid topology. Include the cost of building it for a cold-call measurement.
+
+When testing B200 mixed precision, include partial species ranges near
+512 and 768 atoms. For large fp32 and mixed structures, compare single-
+and multi-element inputs. Record compiler flags and basis register use
+alongside end-to-end time, since a rebuild can change occupancy. Include
+a return to pure silicon after a multi-element input on the same model.
+
+On B200, record the number of edges before and after list shortening.
+Small MPA-0 systems can switch density kernels as this count changes.
+Report time per call across the transition as well as the steady state.
+
 For dense fixed cells, time the full sequence including both list builds
 before comparing warm calls. For 64 to 1,023 atoms on B200, compare
 `skin="auto"` with `skin=1.0` after 330 warm-ups. See the
@@ -119,6 +135,16 @@ MP-0 medium benefited from zero angular weights in fp32 and mixed precision.
 Report the model and precision separately, since MPA-0 and fp64 kept the
 full calculation.
 
+For [B200 angular packing](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-packing-929.md),
+alternate `TM_PACK_ANGULAR=1` and the default in separate model loads
+for each of fp32 and mixed precision.
+Keep the native and ASE measurements separate. The XL comparison uses
+ASE only and reports the default and staged pipelines independently.
+
+Small B200 ASE calls can also save a device-to-host copy on static replay.
+Include the calculator snapshot and completion wait in the wall time.
+Measure moving coordinates separately from fixed-geometry timing checks.
+
 See the [B200 tensor-core study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-tensor-929.md)
 for results with and without `TM_LIN_TC=3`. Compare both to the same
 precision first. Mixed precision also changes convolution arithmetic.
@@ -134,6 +160,13 @@ cache. A fresh model can spend time composing the per-element matrices
 and transferring the spline columns for the first convolution even
 when the compiled kernels are cached. Time the first call on a new model
 separately from calls that reuse those results.
+
+Measure the one-time cost of CUDA fp64 Bessel grid refinement separately
+from warm inference. To measure shared small projections, compare identical
+single-species graphs in fp32 and mixed with 512, 768 and 769 atoms. Keep
+the output requests and reduction mode fixed. The
+[Round 42 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-round42-929.md)
+separate native resident calls from ASE and include accuracy checks.
 
 For single-element MPA-0 medium in fp64, time preparation separately
 from warm calls. On B200 the [single-pair grid study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-grid-2026-12-15.md)

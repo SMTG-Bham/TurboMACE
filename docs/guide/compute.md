@@ -50,6 +50,12 @@ reference. A new GPU search uses the current positions. The calculator
 keeps the shorter list only if it removes at least 15% of the edges and
 the list is nonempty.
 
+When the distance between the two reference structures leaves enough
+of the outer skin for all motion allowed by the shorter list, one scan
+can validate both lists. The calculator still checks species, atom
+count, periodic flags and the cell. If the bound fails, it checks the
+outer list independently and rebuilds it when necessary.
+
 Every subsequent use checks the fixed cell and the same component limit
 against the shorter list's own reference positions. A failed check returns
 to the ordinary list for the remainder of its lifetime. The two lists have
@@ -79,6 +85,33 @@ contraction. If all angular projection weights become zero in the engine
 precision and no other operation uses those intermediates, the loader
 can skip those angular channels. This also works for moving atoms.
 The original program is available through `model.program`.
+
+B200 automatically combines density and repulsion for eligible small
+MPA-0 graphs, including wide Verlet lists. With CUDA 13, the fp64
+tensor-core basis derivative can load four doubles at once. Both
+optimisations work independently of angular packing.
+
+With automatic scheduling, eligible B200 mixed linears use 64-row tiles
+at 512–768 atoms. For grouped fp32 and mixed views on B200 with CUDA 13,
+the engine starts copying angular features while locating the radial
+interval. For complete fp32 and mixed graphs of at least 4,096 atoms, a
+call with one species can still use the single-element basis kernel after
+a multi-element call. The model keeps the other tables available for reuse.
+
+On B200, set `TM_PACK_ANGULAR=1` before loading a CUDA fp32 or mixed model to try
+packing partially active projections. The loader groups the active channels
+in a private copy and permutes the matching contraction weights and the
+next linear map. The engine checks for a zero tail before shortening the
+matrix products. The first symmetric contraction can skip products when
+all angular inputs to a channel are exactly zero. The backward pass still
+evaluates terms with a single angular factor because their derivatives
+can be nonzero. Benchmark both settings for your shapes and species.
+Small systems can take longer. Unset the variable to use the original order.
+
+Independently of packing, a small B200 ASE call can return energy, forces
+and stress directly to pinned host buffers on graph replay. The calculator
+waits for completion before returning. Switching buffers or using a different
+graph remains supported.
 
 For B200 fp32 calculations above 1,024 atoms, try `TM_LIN_TC=3` before
 starting Python. Load the model in fp32 as usual. Eligible linear layers
@@ -214,6 +247,17 @@ You can reuse a model as the batch size changes. Leave the [convolution override
 unset to retain automatic selection.
 
 ## Preparing a CUDA model
+
+CUDA can spend a little more time preparing an fp64 model with an
+untransformed Bessel radial basis. The [accuracy guide](../accuracy.md#cuda-bessel-tables)
+describes when it refines the spline grid and how to check the result.
+
+For a single species in one system of up to 768 atoms, eligible fp32 and
+mixed force calls can evaluate adjacent readout and interaction projections
+together. They retain separate outputs and share the input gradient update.
+The independent paths remain available when the layout or accumulation
+mode requires them, including deterministic runs. The optimisation needs
+no model conversion.
 
 When Python loads a model file with an explicit `device="cuda"` or
 `device="cuda:N"`, a worker can ask the SM100 driver for kernel

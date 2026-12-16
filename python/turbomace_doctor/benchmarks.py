@@ -111,6 +111,8 @@ BENCHMARKS: Dict[str, Benchmark] = {
                                (("--validate", "bench.omitted_pairs.validate", "compare against complete image tuples"),),
                                needs="standalone _omitted extension on PYTHONPATH"),
     "spline-shells": Benchmark("bench.spline_shells", TOOL, "count Si spline rows by neighbour shell for MP-0 and MPA-0"),
+    "approximate-angular": Benchmark("bench.approximate_angular_projection", TOOL,
+                                     "write a separate approximate fp64 angular projection model for research"),
     "split-radial": Benchmark("bench.split_radial", TOOL, "write an experimental MPA-0 model with a separate final radial grid"),
     "report": Benchmark("bench.report", TOOL, "regenerate the benchmark tables and plots of the docs from archived result sets"),
     "stats": Benchmark("bench.repeat_stats", TOOL, "median and spread of independent repeats of one comparison"),

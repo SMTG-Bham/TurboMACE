@@ -101,6 +101,12 @@ On A100 and B200, complete 128-channel fp32 matrix tiles can reduce the cost of 
 Synchronous graph replays can return energy, forces and virial directly to pinned
 host memory for one system. Eligible calls include those on A100 through 768 atoms in fp32, mixed and fp64 and on B200 through 1,280 atoms in all three precisions.
 On A100, eligible fp32 and mixed calls can reuse a CUDA graph through 4,096 atoms.
+On B200, eligible small MPA-0 graphs can combine density and repulsion even
+when a wide neighbour list contains over 64 edges per atom on average.
+CUDA 13 builds also use wider loads in eligible B200 fp64 basis derivatives.
+Eligible B200 mixed calculations also use smaller matrix tiles at
+512–768 atoms. Large multi-element systems can overlap transfers of
+angular features with radial lookup in fp32 and mixed precision.
 Eligible A100 calls can combine MPA-0 density and repulsion for small graphs
 and for graphs of 1,536–4,096 atoms. The average neighbour count also matters.
 For eligible fp32 and fp64 graphs with 2,048–32,768 atoms, nearby receivers
@@ -134,6 +140,15 @@ The Python CUDA loader skips angular channels whose entire projection
 rounds to zero in fp32 or mixed precision. This speeds up the tested MP-0
 medium model on moving structures. See the
 [B200 measurements](bench/baselines/b200-projection-929.md).
+
+On CUDA, the ASE calculator can check one displacement bound for both
+neighbour lists when the shorter list fits inside the outer one. It still
+checks every atom. See the [moving-frame results](bench/baselines/b200-portable-929.md).
+
+For large MP-0 medium systems on B200, try `TM_PACK_ANGULAR=1` before
+loading a CUDA fp32 or mixed model. [Angular packing measurements](bench/baselines/b200-packing-929.md)
+include the overhead on small systems. Eligible B200 ASE calls can return
+energy, forces and stress through pinned host buffers on CUDA graph replay.
 
 For larger B200 calculations, `TM_LIN_TC=3` enables compensated split-fp16
 linear products on eligible fp32 layers above 1,024 atoms. This can change
@@ -176,6 +191,11 @@ Use `repeated=False` to keep the full graph. For moving structures on CPU or CUD
 On B200, a first call on a new structure can use compact host transfers
 for small inputs and a stable GPU bin sort for larger systems. These
 paths also work on distorted crystals with no repeated motif.
+
+For eligible CUDA fp64 models, the spline builder can refine coarse
+Bessel segments to reduce accumulated energy and stress errors. Small
+single-species CUDA calculations can share work between two projections
+of the same features. See the [calculation guide](docs/guide/compute.md#preparing-a-cuda-model).
 
 On B200, repeated `model.compute(atoms)` force calls on a single moving
 MP-0 or MPA-0 structure can reuse a checked neighbour list automatically.

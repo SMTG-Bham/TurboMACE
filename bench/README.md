@@ -1,5 +1,19 @@
 # Reproducible benchmarks
 
+For [portable CUDA changes](baselines/b200-portable-929.md), compare
+automatic and explicit ASE skins on moving coordinates. Include a stream
+switch, a cell change and a return to Si after BaTiO₃. Keep the native
+resident graph results separate.
+
+For the [B200 regression checks](baselines/b200-recovery-929.md), use
+the same compiler settings and report packed and default timings separately.
+Warm through automatic list shortening before measuring steady state.
+
+For [B200 density and fp64 basis measurements](baselines/b200-density-929.md),
+compare the same MPA-0 export across moving ASE and native calls. Include
+both sides of the small-list transition and keep the displacement amplitude
+fixed within each comparison.
+
 For the [CUDA projection comparison](baselines/b200-projection-929.md), use
 the same MP-0 medium export in both processes. Set `TM_REPEATED_MP0` to its
 path for `tests/backends/cuda/test_zero_projection.py`. Include MPA-0 and
@@ -293,6 +307,39 @@ only on the same node type and build settings; otherwise rerun the base in the s
 
 ### Warm CUDA calls against a matching Symmetrix export
 
+For the SM100 ASE output path, run both Si 64 and Si 512 in all three
+precisions. Check replay after changing pinned buffers with
+`tests/backends/cuda/test_cuda_compute_graph_reuse.py`. Use a separate
+process with `TM_STATIC_IO=0` to exercise the staging fallback.
+
+See the [B200 comparison](baselines/b200-packing-929.md) for the separate
+experimental and XL baselines. For MP-0 CUDA fp32 and mixed, compare
+`TM_PACK_ANGULAR=1` with the default in separate model loads. Use the
+same checkpoint, atomic numbers and
+1,024 spline points for each competitor export. Use distinct environments
+for Symmetrix and XL. The default competitor is `experimental` (0.3.1).
+XL uses ASE with fp32 or fp64. `xl` leaves pipeline selection to the calculator,
+and `xl-staged` requires its staged pipeline. Unsupported modes fail.
+For displaced SrTiO₃ use `--case sto5000` or `--case sto40000`.
+
+```sh
+python -m bench.compare_native --tmace omat0.tmace --json omat0-sto.json \
+    --case sto5000 --precision fp32 --mode ase --competitor xl-staged \
+    --oracle omat0.model --max-diff 5e-5 1e-3 1e-4 --output bench/results/sto.json
+```
+
+The optional `--oracle` checks both engines against a trusted float64
+mace-torch checkpoint before timing and requires three limits. The example
+uses screening limits. The oracle runs on CUDA and can need much more
+memory than inference. Its allocations contribute to the process peak RSS.
+
+For a separate **approximate fp64 research model**, run
+`python -m bench.approximate_angular_projection original.tmace research.tmace`.
+The same tool is available as `turbomace bench approximate-angular`.
+It rejects unsupported models and existing destinations. Keep the original
+for validation. The local error bound does not cover final forces, stress
+or energy. Never count timings for this export as ordinary fp64 results.
+
 To reproduce one [A100 comparison](baselines/a100-native-2026-12-15.md), supply the same weights and
 species in both export formats and an external NPZ of ASE constructor arrays (`numbers`, `positions`,
 `cell`, `pbc`). Use a finite-volume cell and Symmetrix 0.3.1. No conversion or download is performed.
@@ -332,6 +379,13 @@ On A100, compare with `TM_STATIC_IO=0` to check the transfer cost and `TM_LIN_SM
 to check complete tiles. Both controls can change other work, so also compare unmodified builds.
 
 For [A100 single calls](baselines/a100-small-2026-12-15.md), compare 255, 256 and 257 atoms in mixed precision.
+
+For the [CUDA Bessel and small projection checks](baselines/cuda-round42-929.md),
+set `TM_REPEATED_MP0` and `TM_REPEATED_MPA0` to matching medium exports.
+Run `tests/backends/cuda/test_cuda_bessel_grid.py` and
+`tests/backends/cuda/test_cuda_shared_projection.py`. Compare the full
+moving matrix in both orders, include the 768/769 boundary, and report
+table preparation and the hot and quenched trajectory replays separately.
 
 For [the B200 single-pair grid](baselines/b200-grid-2026-12-15.md),
 set `TM_REPEATED_MPA0` to the original MPA-0 medium export and run

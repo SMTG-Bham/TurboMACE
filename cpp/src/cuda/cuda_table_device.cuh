@@ -966,6 +966,34 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
       open.swap(still);
     }
   }
+  // The global per-column scale can hide interpolation errors in weak
+  // Bessel tails. A shell near the cutoff can repeat that error many times
+  // in the energy and stress. Recheck coarse segments on a finer grid if
+  // the additional rows fit both the user's budget and 1% of this table.
+  if (!store_float && P == 1 && !h.pair_dependent && h.basis == BASIS_BESSEL &&
+      h.transform == TRANSFORM_NONE && h.apply_cutoff && tol == 1e-7) {
+    constexpr int32_t floor_n = 16;  // maximum interval width r_max / 512
+    std::vector<Task> tasks;
+    int64_t rows = 0, extra = 0;
+    for (int s = 0; s < NS; ++s) {
+      rows += nseg[s];
+      if (nseg[s] < floor_n && (s + 1) * SL > rmin) {
+        tasks.push_back({s, floor_n, 0});
+        extra += floor_n - nseg[s];
+      }
+    }
+    if (extra && extra <= rows / 100 && rows + extra <= opt.spline_mem_budget / (4 * no * int64_t(sizeof(T)))) {
+      std::vector<double> trial;
+      seg_errs(tasks, trial);
+      for (size_t i = 0; i < tasks.size(); ++i) {
+        const int s = tasks[i].sgi;
+        if (trial[i] <= tol && trial[i] < gerr[s]) {
+          nseg[s] = floor_n;
+          gerr[s] = trial[i];
+        }
+      }
+    }
+  }
   double err_all = 0;
   for (double e : gerr) err_all = std::max(err_all, e);
   if (!std::isfinite(err_all)) throw std::runtime_error("radial spline preparation encountered nonfinite values or derivatives");

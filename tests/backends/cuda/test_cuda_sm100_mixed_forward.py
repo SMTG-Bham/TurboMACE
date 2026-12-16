@@ -47,8 +47,9 @@ def test_ordered_mixed_forward(tmp_path, model):
 
     if torch.cuda.get_device_capability() != (10, 0) or not os.getenv(model):
         pytest.skip(f"requires SM100 and {model} pointing to the exported model")
-    threshold = 24 * torch.cuda.get_device_properties(0).multi_processor_count
-    sizes = (512, threshold - 1, threshold, threshold + 1, 512)
+    sms = torch.cuda.get_device_properties(0).multi_processor_count
+    threshold = 24 * sms
+    sizes = (3 * sms - 1, 3 * sms, 512, 4 * sms, 4 * sms + 1, threshold - 1, threshold, threshold + 1, 512)
     controls = ("TM_DETERMINISTIC", "TM_MX_H16", "TM_CONV_ORDER", "TM_CONV_LOC", "TM_CONV_SPLIT",
                 "TM_FWD_J", "TM_FWD_JW", "TM_FWD_CPT", "TM_FWD_STAGE", "TM_FWD_SB", "TM_FWD_PF",
                 "TM_CONV_FWD_BOUNDS", "TM_JIT", "TM_CONV_ATOMIC")
@@ -66,7 +67,8 @@ def test_ordered_mixed_forward(tmp_path, model):
         cases = child.stderr.split("PAIR CASE ")[1:]
         assert len(cases) == len(sizes), child.stderr
         for n, case in zip(sizes, cases):
-            assert (marker in case) == (tag == "auto" and n >= threshold), (tag, n, case)
+            density = model == "TM_REPEATED_MPA0" and 3 * sms <= n <= 4 * sms
+            assert (marker in case) == (tag == "auto" and (density or n >= threshold)), (tag, n, case)
     with np.load(tmp_path / "exact.npz") as ref:
         for tag in ("auto", "compact", "deterministic"):
             with np.load(tmp_path / f"{tag}.npz") as got:

@@ -671,6 +671,18 @@ __device__ __forceinline__ int basis_stage_seg(BasisStage<nY, Stripe>& S, int la
                                                const double* __restrict__ r, const fp* __restrict__ Y) {
   if (p0 + lane < p1) {
     const int64_t e = perm[p0 + lane];
+#ifdef TM_BASIS_SM100_F32
+    // Start moving the aligned harmonic row while looking up the radial interval.
+    if constexpr (Stripe && nY == 16 && sizeof(fp) == 4) {
+#pragma unroll
+      for (int v = 0; v < 4; ++v) {
+        const unsigned dst = unsigned(__cvta_generic_to_shared(&S.Y[lane][4 * v]));
+        const fp* src = Y + 16 * e + 4 * v;
+        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" :: "r"(dst), "l"(src) : "memory");
+      }
+      asm volatile("cp.async.commit_group;");
+    }
+#endif
     long long q = 0;
     fp t = 0, ih = 0;
     sp.locate_q(zs, zr, r[e], q, t, ih);  // (true: k_basis_seg kept only edges inside the cutoff)
@@ -680,6 +692,11 @@ __device__ __forceinline__ int basis_stage_seg(BasisStage<nY, Stripe>& S, int la
     S.e[lane] = e;
     using V = std::conditional_t<sizeof(fp) == sizeof(float), float4, double2>;
     constexpr int VW = int(sizeof(V) / sizeof(fp));
+#ifdef TM_BASIS_SM100_F32
+    if constexpr (Stripe && nY == 16 && sizeof(fp) == 4) {
+      asm volatile("cp.async.wait_group 0;" ::: "memory");
+    } else
+#endif
     if constexpr (nY % VW == 0) {
       const V* src = reinterpret_cast<const V*>(Y + e * nY);
       V* dst = reinterpret_cast<V*>(&S.Y[lane][0]);
@@ -747,9 +764,17 @@ __device__ __forceinline__ void basis_fma_pair(float& x, float& y, float a, floa
       : "+f"(x), "+f"(y) : "f"(a), "f"(b), "f"(c));
 }
 #endif
+// On B200 keep the two 16-harmonic paths at seven blocks per SM.
+// The grouped forward loop needs less unrolling to fit its 32 accumulators
+// alongside the spline lookup. Apply the same occupancy bound in reverse.
 // Lane owns columns lane + 32 j (j < KPL) and sums col_k(r) Y_l over the staged edges, in edge order.
 template <int nY, int KPL, bool SEG, bool Stripe = false, bool Single = false>
-__global__ void __launch_bounds__(128) k_basis_fwd(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
+#ifdef TM_BASIS_SM100_F32
+__global__ void __launch_bounds__(128, (nY == 16 && KPL == 2 && (Stripe || Single) ? 7 : 1))
+#else
+__global__ void __launch_bounds__(128)
+#endif
+k_basis_fwd(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
                                                    const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
@@ -776,7 +801,11 @@ __global__ void __launch_bounds__(128) k_basis_fwd(int64_t N, int Z, DSpline sp,
     int cnt;
     if constexpr (SEG) cnt = basis_stage_seg<nY>(S, lane, e0, e0 + 32 < e1 ? e0 + 32 : e1, zs, zr, Kp, sp, perm, r, Y);
     else cnt = basis_stage<nY, Stripe, Single>(S, lane, e0, e1, z, zr, Kp, sp, snd, species, r, Y, zmap);
+#ifdef TM_BASIS_SM100_F32
+#pragma unroll (Stripe ? 1 : 2)
+#else
 #pragma unroll 2
+#endif
     for (int i = 0; i < cnt; ++i) {
       const fp* row = bt + S.q[i];
       const fp t = S.t[i];
@@ -855,7 +884,12 @@ struct BasisReduce<0, OFF> {
 // constant), and at the end of each run lane i adds edge i's dE/dvec to gvec (sph_dvec_g): no dE/dY, dE/dr rows
 template <int nY, int KPL, bool SEG, bool DV = false, class R = double, bool Stripe = false, int Split = 0,
           bool Single = false, bool Tensor = false>
-__global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row_ptr,
+#ifdef TM_BASIS_SM100_F32
+__global__ void __launch_bounds__(128, (nY == 16 && KPL == 2 && (Stripe || Single) && std::is_same_v<R, float> ? 7 : 1))
+#else
+__global__ void __launch_bounds__(128)
+#endif
+k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row_ptr,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
                                                    const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
@@ -893,11 +927,29 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
   if constexpr (dmma) {
     // A warp holds the complete 16 x 64 basis gradient across all chunks.
     static_assert(nY == 16 && KPL == 2 && DV && packed);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
+    // Transpose the two low two-bit indices in both operands of each K16 tile.
+    // One aligned load fetches four consecutive basis coefficients per lane.
+    // D and bt are dedicated CUDA allocations. Kp == 64, so every
+    // gradient and table row starts on a 32-byte boundary.
+#pragma unroll
+    for (int j = 0; j < 16; j += 4)
+#pragma unroll
+      for (int t = 0; t < 2; ++t) {
+        const auto* row = D + basis_row(N, n, lane / 4 + 8 * t) * ZK + int64_t(z) * Kp;
+        const auto v = reinterpret_cast<const double4_32a*>(row)[j + lane % 4];
+        rhs[j][t] = v.x;
+        rhs[j + 1][t] = v.y;
+        rhs[j + 2][t] = v.z;
+        rhs[j + 3][t] = v.w;
+      }
+#else
 #pragma unroll
     for (int j = 0; j < 16; ++j)
 #pragma unroll
       for (int t = 0; t < 2; ++t)
         rhs[j][t] = D[basis_row(N, n, lane / 4 + 8 * t) * ZK + int64_t(z) * Kp + 4 * j + lane % 4];
+#endif
   } else {
 #pragma unroll
     for (int l = 0; l < nY; ++l)
@@ -905,11 +957,18 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
       for (int j = 0; j < KPL; ++j) dk[j][l] = D[basis_row(N, n, l) * ZK + int64_t(z) * Kp + lane + 32 * j];
   }
   const int zr = species_r[n];
-  const int64_t e1 = SEG ? seg[n * (Z + 1) + z + 1] : row_ptr[n + 1];  // (as in k_basis_fwd)
+  // Segmented edge positions fit in signed 32 bits. Unsigned arithmetic
+  // also accommodates the final step beyond the last partial warp.
+#ifdef TM_BASIS_SM100_F32
+  using EdgeIndex = std::conditional_t<Stripe, uint32_t, int64_t>;
+#else
+  using EdgeIndex = int64_t;
+#endif
+  const EdgeIndex e1 = SEG ? seg[n * (Z + 1) + z + 1] : row_ptr[n + 1];  // (as in k_basis_fwd)
   const int zs = SEG ? zel[z] : 0;
   const int idx = BasisReduce<V / 2, 16>::idx(lane);
   const bool writer = idx < nY && (lane & (32 / V - 1)) == 0;
-  for (int64_t e0 = (SEG ? seg[n * (Z + 1) + z] : row_ptr[n]) + int64_t(jj) * run; e0 < e1; e0 += (Stripe ? 32 : int64_t(run) * J)) {
+  for (EdgeIndex e0 = (SEG ? seg[n * (Z + 1) + z] : row_ptr[n]) + int64_t(jj) * run; e0 < e1; e0 += (Stripe ? 32 : int64_t(run) * J)) {
     const int64_t c1 = e0 + run < e1 ? e0 + run : e1;
     int cnt;
     if constexpr (SEG) cnt = basis_stage_seg<nY>(S, lane, e0, c1, zs, zr, Kp, sp, perm, r, Y);
@@ -927,6 +986,21 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
 #pragma unroll
         for (int j = 0; j < 16; j += 4) {
           double v[4], dv[4];
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
+          const auto* q = reinterpret_cast<const double4_32a*>(row) + 2 * (j + lane % 4);
+#pragma unroll
+          for (int r = 0; r < 2; ++r) {
+            const auto ab = q[r], cd = q[r + 32];
+#pragma unroll
+            for (int u = 0; u < 2; ++u) {
+              const double a = u ? ab.z : ab.x, b = u ? ab.w : ab.y;
+              const double c = u ? cd.z : cd.x, d = u ? cd.w : cd.y;
+              const double y = c + t * d, z0 = b + t * y;
+              v[2 * r + u] = a + t * z0;
+              dv[2 * r + u] = z0 + t * (y + t * d);
+            }
+          }
+#else
 #pragma unroll
           for (int p = 0; p < 4; ++p) {
             fp a, b, c, d;
@@ -935,6 +1009,7 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
             v[p] = a + t * z0;
             dv[p] = z0 + t * (y + t * d);
           }
+#endif
           basis_dmma(g, rhs + j, v);
           basis_dmma(h, rhs + j, dv);
         }
@@ -1084,7 +1159,7 @@ struct CConv : COp {
   CUfunction jit_fwd_tiny = nullptr;  // one channel per lane on short SM80 mixed graphs
   CUfunction jit_fwd_four = nullptr;  // Four warps reduce one 64-channel slab on small SM100 graphs.
   CUfunction jit_fwd_pair = nullptr;  // Two channels per lane on SM100.
-  CUfunction jit_fwd_mixed = nullptr;  // Unstaged large mixed views on SM100.
+  CUfunction jit_fwd_mixed = nullptr;  // Unstaged ordered mixed views on SM100.
   CUfunction jit_fwd_l0 = nullptr, jit_recv_l0 = nullptr;  // scalar-input forward and receiver (TM_CONV_L0, #767)
   bool l0_bounds_off = false;    // they spilled under their launch bounds: compiled without
   int64_t l0_calls[2] = {0, 0};                             // their passes ([forward, receiver]; TM_DEBUG notes the first)
@@ -1305,7 +1380,7 @@ struct CConv : COp {
                      N * (2 * B.l + 1), ZK, C, i});
       }
     }
-    return mx_gemms(E, g, bs.mxboff, bs.mxbs.p);
+    return mx_gemms(E, g, bs.mxboff, bs.mxbs.p, fold && bs.lf.trim40);
   }
   // the forward products, out (C) = sum of P[rows of l] times Qf / G, on k_lin_mx; false: not taken (nothing launched)
   bool mx_basis_fwd(CudaEngineImpl& E, bool fold) {
@@ -1335,7 +1410,7 @@ struct CConv : COp {
                      N * (2 * B.l + 1), C, ZK, i});
       }
     }
-    return mx_gemms(E, g, bs.mxoff, bs.mxs.p);
+    return mx_gemms(E, g, bs.mxoff, bs.mxs.p, fold && bs.lf.trim40);
   }
   // TM_CONV_BASIS=0 turns the path off; TM_CONV_BASIS_MIN (nodes) and TM_CONV_BASIS_ZMAX (present elements) bound
   // where it is used. On an A100 (MACE-MP-0 medium and MACE-MPA-0; Si and BaTiO3, each structure in its own process,
@@ -1993,7 +2068,10 @@ struct CConv : COp {
       // A complete one-element view needs no per-edge sender lookup. With one
       // warp per receiver the reverse pass can reuse Y00 for the radial sum,
       // keeping the butterfly order of the separate derivative reduction.
-      if (E.sm100 && bs.Z == 1 && E.present.size() == 1 && !perm && E.gv.N >= 4096 &&
+      // basis_select counts the species in this complete view. A previous
+      // graph can leave extra species in the prepared spline tables.
+      const bool single = bs.Z == 1 && (sizeof(fp) == 4 || E.present.size() == 1);
+      if (E.sm100 && single && !perm && E.gv.N >= 4096 &&
           E.gv.N == E.g.N && !E.halo.on && !E.geo_tiled && !E.repeated_weights && !E.alch) {
         if (!grad) fwd = k_basis_fwd<NYT, KPL, false, false, true>;
         if constexpr (sizeof(fp) == 8) {
@@ -2046,9 +2124,9 @@ struct CConv : COp {
   // the forward products in one launch (lin_gemms, #763): fp64, and fp32 on its plain-FMA kernel (#747); with
   // TM_REX_TC=1 fp32 would run them on 3xTF32 (k_lin_tc2), which the forward avoids (basis_gemm): one cuBLAS GEMM
   // per path there
-  static bool basis_fwd_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& lg, const LinScale* sc = nullptr) {
+  static bool basis_fwd_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& lg, const LinScale* sc = nullptr, bool trim40 = false) {
     static const bool rex = env_flag("TM_REX_TC");
-    return (std::is_same_v<fp, double> || !rex) && lin_gemms(E, lg, sc);
+    return (std::is_same_v<fp, double> || !rex) && lin_gemms(E, lg, sc, false, trim40);
   }
   // TM_BASIS_DIV (0 off): a node_div folded into the basis path's folded linear scales in the products' kernels (its
   // outputs forward, the dE/dy rows as they are read backward; the node_div's arithmetic, so the same bits) instead of
@@ -2137,6 +2215,9 @@ struct CConv : COp {
           bs.fpairs.push_back({int(p), int(k)});
         }
     if (bs.fpairs.empty()) return;
+    if (bs.fpairs.size() != 4) f.trim40 = false;
+    for (int i = 0; f.trim40 && i < 4; ++i)
+      f.trim40 = bs.fpairs[i][1] == i;
     bs.lf = f;
     bs.lin = L;
     linear_fold(*L, f, [this](CudaEngineImpl& Ex, bool bwd) { return bwd ? basis_fold_bwd(Ex) : basis_fold_fwd(Ex); });
@@ -2181,7 +2262,7 @@ struct CConv : COp {
     LinScale sc;  // (mixed, #746: the split-fp16 products do not scale; the node_div then runs as a pass)
     const bool mx = mx_basis_fwd(E, true);
     const bool scf = !mx && basis_div(E, sc, 1);
-    const bool one = mx || basis_fwd_gemms(E, lg, scf ? &sc : nullptr);
+    const bool one = mx || basis_fwd_gemms(E, lg, scf ? &sc : nullptr, bs.lf.trim40);
     for (size_t q = 0; q < bs.fpairs.size() && !one; ++q) {
       const auto& I = host.ins[size_t(bs.fpairs[q][0])];
       const int ob = bs.lf.paths[size_t(bs.fpairs[q][1])].second;
@@ -2222,7 +2303,7 @@ struct CConv : COp {
     const bool mx = bs.mxb && E.mixed;
     const bool scb = !mx && basis_div(E, sc, 2) && lin_gemms(E, lg, &sc, true);
     bs.lf.div_bwd(E, !scb);  // (a folded node_div: dE/drho, and dE/dy scaled in place to what the products read)
-    const bool one = (mx && mx_basis_bwd(E, true, GY)) || lin_gemms(E, lg, scb ? &sc : nullptr);
+    const bool one = (mx && mx_basis_bwd(E, true, GY)) || lin_gemms(E, lg, scb ? &sc : nullptr, false, bs.lf.trim40);
     if (scb && !one) throw std::runtime_error("conv basis: the products refused the node_div scale they accepted");
     if (scb) basis_div_said(2);
     const bool once = one || std::none_of(hits.begin(), hits.end(), [](int h) { return h > 1; });
@@ -5443,7 +5524,13 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                         E.g.N <= 6LL * E.n_sm && host.ir_out.dim / host.C == 40 &&
                         pair_eligible() && ordered_pair() && a_lp && !split_on(E, 'f') &&
                         (E.mixed ? h16_jit : jit_fwd_four != nullptr);
-      const bool staged_pair = !four && mid && E.mixed && h16_jit;
+      // With three to four receivers per SM the ordered mixed kernel
+      // avoids staging two copies of the coupling rows. Use it only for
+      // the aligned 1794-column density table and a complete order buffer.
+      const bool mid_mixed = mid && E.mixed && h16_jit && E.g.N <= 4LL * E.n_sm &&
+                             mx16_nout == 1794 && host.ins.size() == 10 && jit_fwd_mixed &&
+                             ordered_pair() && mixed_full_rows() && a_lp && !split_on(E, 'f');
+      const bool staged_pair = !four && !mid_mixed && mid && E.mixed && h16_jit;
       CUfunction wide = E.mixed && !staged_pair ? jit_fwd_mixed : jit_fwd_pair;
       // At three to four rows per SM, pair fp32 columns only if the
       // ordered kernel can skip the indirect spline lookup. Keep J = 1.
@@ -5451,7 +5538,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // A missing order buffer (workspace, indexing limit) needs the generic kernel.
       const bool plane_layout = sizeof(fp) != 8 || !paired_planes() || (sp.cstride == 2 && sp.cdoff == 2 * sp.n_out);
       const bool paired = !l0 && wide && plane_layout && spline_w(E) && !E.halo.on && !E.alch && (staged_pair || !ordered_pair() || a_lp) &&
-                          (staged_pair || mid_pair ||
+                          (staged_pair || mid_pair || mid_mixed ||
                            (E.g.N >= 24LL * E.n_sm && fwd_split(E, 2) == 1)) &&
                           !split_on(E, 'f');
       // The ordinary mixed kernel already handles two channels per lane.

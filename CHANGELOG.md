@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Refine coarse segments of eligible CUDA fp64 Bessel spline tables within
+  the configured memory budget. Combine compatible small CUDA projections
+  that share their input on single-species graphs (#929).
+
+- Reduce repeated CUDA ASE overhead by checking short-list coverage once
+  when possible and using the current stream address for pinned transfers.
+  Preserve the cell condition and refresh coordinate bounds after a CUDA
+  neighbour rebuild. Project degree-three angular derivatives together
+  before the existing force and virial reduction (#929).
+
+- Recover B200 mixed throughput for 512–768 atoms and overlap harmonic
+  loads with basis evaluation on grouped fp32 and mixed graphs (#929).
+- Combine small B200 density and repulsion passes on eligible wide neighbour
+  lists and vectorise fp64 basis derivatives on SM100 with CUDA 13 (#929).
+
+- Return small SM100 ASE results directly to pinned host slots when CUDA
+  graph replay permits it. Keep device outputs for explicit graph calls (#929).
+
+- Add optional SM100 fp32 and mixed angular channel packing (`TM_PACK_ANGULAR=1`),
+  comparisons with Symmetrix-XL and a separate benchmark for approximate
+  fp64 exports (#929). Normal fp64 loading is unchanged.
+
 - Skip unused angular projections, their convolution paths and contraction
   terms for eligible CUDA fp32 and mixed models at load time (#929).
   Saving the model preserves the original weights.

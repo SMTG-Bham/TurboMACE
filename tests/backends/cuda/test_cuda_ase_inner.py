@@ -18,7 +18,7 @@ def _cell():
     return unit * 10
 
 
-@pytest.mark.parametrize("change", ["motion", "strain", "determinism", "species"])
+@pytest.mark.parametrize("change", ["motion", "strain", "determinism", "species", "pbc"])
 def test_inner_list_falls_back(monkeypatch, change):
     monkeypatch.setenv("TM_DETERMINISTIC", "0")
     monkeypatch.setenv("TM_ASE_DEVICE_LIST", "1")
@@ -27,8 +27,7 @@ def test_inner_list_falls_back(monkeypatch, change):
     nl.device_lists = len(a)
 
     def current():
-        ref, cell, _, pos = nl.topology(a)
-        return nl._ase_inner(a, ref, cell, pos)
+        return nl._ase_topology(a)[0]
 
     outer = current()
     for _ in range(14):
@@ -42,6 +41,10 @@ def test_inner_list_falls_back(monkeypatch, change):
         a.positions[0, 0] += .02
     elif change == "strain":
         a.cell[1, 0] += .001
+    elif change == "pbc":
+        a.pbc[2] = False
+        assert current() is not outer and nl.n_builds == 2
+        return
     elif change == "species":
         a.numbers[0] = 38
         assert current() is not outer and nl.n_builds == 2
@@ -90,9 +93,16 @@ def _compare_cell(precision, a, skin, calls):
     assert calc.neighbors._ref["inner"] == calls - 1
     calc.calculate(a)
     assert isinstance(calc.neighbors._ref["inner"], dict)
+    import torch
+
+    saved = calc.results["forces"]
+    expected = saved.copy()
+    stream = torch.cuda.Stream()
     for step in (.01, -.02, .15):
         a.positions[0] += step
-        calc.calculate(a)
+        with torch.cuda.stream(stream):
+            calc.calculate(a)
+        np.testing.assert_array_equal(saved, expected)
         full.calculate(a)
         for key in ("energy", "forces", "stress"):
             scale = len(a) if key == "energy" else 1

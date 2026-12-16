@@ -1,5 +1,22 @@
 ## B200 single-call inference
 
+- Check small CUDA projection throughput and short-list reuse on other
+  devices. Investigate MP-0 mixed BaTiO₃ stress and the remaining errors
+  on compressed Al and strongly displaced Si. Include a fresh set of
+  frames and repeat the original oracle before changing grid policy (#929).
+
+- Track SM100 basis register use across CUDA compiler releases. Check
+  single-element and grouped multi-element views separately (#929).
+- Recheck wide neighbour lists on small MPA-0 cells under sustained motion.
+  Track the cost of the transition to a shorter list separately (#929).
+
+- Measure host-output replay on other GPU architectures before extending
+  the SM100 asynchronous image-cell path (#929).
+
+- #929 remains open. [Packing](bench/baselines/b200-packing-929.md) helps
+  large MP-0 fp32 and mixed calls. Profile the remaining convolution work for MPA-0,
+  OMAT-0 and liquid aluminium. Repeat the screening on an idle B200.
+
 - Extend the [zero projection study](bench/baselines/b200-projection-929.md)
   to additional checkpoints. MPA-0 has live angular paths and still needs
   faster forward and reverse convolutions.

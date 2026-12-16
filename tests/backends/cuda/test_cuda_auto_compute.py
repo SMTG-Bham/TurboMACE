@@ -281,8 +281,11 @@ def test_automatic_width_responds_to_short_lived_lists(model):
     a = _atoms(4)
     x = a.positions.copy()
     widths = set()
+    # A common translation preserves every pair. Move two sublattices
+    # in opposite directions so that the skin really is exhausted.
     for i in range(48):
-        a.positions[:, 0] = x[:, 0] + .03 * i
+        a.positions[::2, 0] = x[::2, 0] + .03 * i
+        a.positions[1::2, 0] = x[1::2, 0] - .03 * i
         model.compute(a)
         if model._auto_nl is not None:
             widths.add(model._auto_nl.skin)
@@ -293,7 +296,7 @@ def test_automatic_width_responds_to_short_lived_lists(model):
     _compare(model, a)
     assert model._auto_nl is not wide
     # A genuinely unrelated geometry should still revert to the tight path.
-    a.positions[:, 0] += 2.
+    a.positions[::2, 0] += 2.
     _compare(model, a)
     assert model._auto_nl is None
 
@@ -315,6 +318,7 @@ def test_fixed_cell_rebuild_keeps_only_invariant_inputs(model, monkeypatch):
     a.positions[-1] += a.cell[1]
     model.compute(a)
     ref = model._auto_nl._ref
+    assert ref["position_scale"] == np.max(np.abs(a.positions))
     assert ref["direct"] != ref["version"] != old["version"]
     assert model._topo_dev[1] is species
     assert ref["dev"][2] is not old["dev"][2]

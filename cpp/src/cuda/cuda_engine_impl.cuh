@@ -1412,7 +1412,7 @@ struct LinGemm {
   int64_t n0 = 0, nodes = 0;
 };
 // (dry: only whether the call would take the products, nothing launched; sc: LinScale)
-bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc = nullptr, bool dry = false);
+bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc = nullptr, bool dry = false, bool trim40 = false);
 // cuda_node_ops.cu, mixed precision (#746, fp32): mx_split_b writes B [k, n] (row-major) as split-fp16 weights for
 // k_lin_mx ([n][k] high halves at w, the low ones at w + hoff) and their exponent to *sh (amax: scratch), all on the
 // stream; mx_gemms: each distinct C (row stride n) = the sum of its entries' A B on k_lin_mx (B: such weights, their
@@ -1426,7 +1426,7 @@ struct MxGemm {
 };
 void mx_split_b(CudaEngineImpl& E, const fp* B, int64_t k, int64_t n, uint16_t* w, int64_t hoff, unsigned* amax,
                 int* sh);
-bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh);
+bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh, bool trim40);
 // exact radial MLP (cuda_radial.cu): is op an exact-mode radial; planned and held bytes (see rex_scratch)
 bool radial_exact(const COp& op);
 int64_t rex_need(const CudaEngineImpl& E, int64_t Ne);
@@ -1485,6 +1485,7 @@ struct LinearFoldView {
   const Irreps* ir_out = nullptr;
   std::vector<std::pair<int, int>> paths;  // (input block, output block)
   std::vector<const fp*> W;                // per path: [mul_in][mul_out], row-major (per_elem: [n_elements] of them)
+  bool trim40 = false;  // nonscalar W columns [40,128) are zero in feature precision
   bool per_elem = false;                   // an elem_linear (TM_CONV_BASIS_ELEM)
   std::function<bool()> taken;             // true when the linear's inputs are no longer x (and a folded rho)
   // the folded node_div (none: no-ops): its scale on the linear's output y in place; and its backward, dE/drho and
@@ -1495,6 +1496,7 @@ struct LinearFoldView {
   std::function<void(CudaEngineImpl&, bool)> div_bwd;
   std::function<bool(CudaEngineImpl&, LinScale&)> div_scale;
 };
+bool linear_trim40(const COp& op);
 bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&, bool)> hook);
 
 }  // namespace TM_NS

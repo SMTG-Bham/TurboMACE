@@ -175,7 +175,7 @@ def _referenced(name, code):
 # linear region) and the polar factory and long-range entry points (cuda_polar.cu, not compiled for HIP).
 OMITTED_HIP_DEFINITIONS = ("tc_gemm", "make_cuda_polar_op", "lr_begin", "lr_backward_begin", "lr_geom_bytes")
 # also in the removed linear region, called only by CUDA code HIP does not port (the conv basis products, #763)
-OMITTED_HIP_LINEAR = ("lin_gemms",)
+OMITTED_HIP_LINEAR = ("lin_gemms", "run_small", "use_small", "use_tc")
 
 
 def _generated(tmp_path, translator):

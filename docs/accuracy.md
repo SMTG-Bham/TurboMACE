@@ -3,6 +3,23 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## B200 density and basis derivatives
+
+The small fused density kernel keeps the original radial coefficients.
+On SM100 with CUDA 13, the fp64 basis derivative permutes both operands
+of each 16-term dot product in the same way. This preserves the products
+and can change the last bits of a sum. Compare against the scalar path
+with `TM_CONV_BASIS_J=1`, including partial tiles, inactive edges and
+multiple species. Use `TM_CONV_ORDER=1` to disable automatic density
+location sharing when checking that optimisation.
+
+The B200 mixed 64-row linear tile retains the same 32-channel summation
+chunks. The ordered mixed forward kernel can use fp32 spline coefficients
+in place of compact rows. Check energies, forces and strain derivatives
+against the exact radial model around three and four receivers per SM.
+For grouped harmonic copies, compare with `TM_CONV_BASIS_SEG=0` on
+structures with partial warps and inactive skin edges.
+
 ## CUDA projections with zero weights
 
 In eligible fp32 and mixed models, the Python loader checks angular weights
@@ -11,6 +28,20 @@ subnormal, keeps the full projection. The reduced convolution retains
 the original scalar paths and radial offsets. Different kernel choices
 can change the summation order, so compare forces, stress and energy per
 atom within tolerance. The fp64 loader uses the original weights.
+
+With `TM_PACK_ANGULAR=1`, the eligibility test uses exact zeros after casting
+to float32. Reordering channels can change rounding. A 192-frame B200
+check including strain found a peak force-component difference of
+6.43 × 10⁻⁶ eV/Å from ordinary fp32. With the additional sparse contraction,
+a second check against full TurboMACE fp64 measured peak differences of
+7.85 × 10⁻⁶ eV/Å in fp32 and 6.72 × 10⁻⁶ eV/Å in mixed precision.
+
+For mapped ASE outputs on SM100, test changing positions, replacing the
+pinned host buffer, interleaving graph calls and retaining earlier results.
+A geometry failure must still be reported before returning any arrays.
+Recheck your own export and structures.
+The offline benchmark for approximate fp64 projection writes a different
+model and bounds only the local contraction error.
 
 ## CUDA convolution on B200
 
@@ -102,6 +133,22 @@ on a miss. Native lookup rejects a missing segment. When a smaller table fits
 `spline_mem_budget` and a full table would exceed it, the two settings can use
 different radial methods and produce different round-off and interpolation errors.
 
+## CUDA Bessel tables
+
+An interpolation error near the cutoff can accumulate when many neighbours
+have similar distances. At `spline_tol=1e-7` the fp64 device builder
+rechecks coarse active segments of a single shared, untransformed Bessel
+table with a cutoff. It proposes 16 intervals for segments with fewer
+than 16. The full proposal must fit `spline_mem_budget` and add at most
+1% to the interval count. Only segments whose sampled errors decrease
+and meet the tolerance change. Plain fp32, mixed and pair-dependent
+tables keep their original grids.
+
+The sampled error test does not bound the total energy, forces or stress.
+Validate strongly distorted and compressed structures against a float64
+reference. Compare with `radial="exact"` to isolate interpolation effects.
+The exact radial network still uses the selected feature precision.
+
 ## Changing composition on CUDA
 
 For deterministic comparisons across different call orders, predeclare all
@@ -141,6 +188,15 @@ original model with `radial="exact"`. Expect small interpolation differences.
 On B200 the fp64 linear kernels can share the result of a double-precision
 division across lanes that scale the same row. This preserves the
 normalisation formula and the order of the matrix products.
+
+## Degree-three CUDA force derivatives
+
+For an aligned row of 16 spherical harmonic gradients in the standard
+axis order, the force kernel differentiates the summed polynomial before
+projecting it onto the unit sphere. The gather still sums contributions
+in the original order. Compare force components and strain derivatives
+at fixed precision and reduction mode. Expect some rounding differences
+from the earlier per-term projection.
 
 ## Shorter ASE neighbour lists
 
