@@ -717,6 +717,8 @@
   from one helper, `support.pimd_helpers.ohn_centroids`, with the same random numbers as before (#741).
 - The three `CompositionOffsets` tests move from `tests/interfaces/test_composition_offsets.py` into
   `tests/interfaces/test_training.py`, beside the other #805 tests (#744).
+- `centred_energy_mse(..., weights=1 / p)` handles batches drawn with unequal probabilities: a self-normalised
+  weighted variance, exactly offset-invariant per batch and consistent for the training set's variance (#805).
 - `turbomace bench phonon-bloch` gains `--structures srtio3-triclinic` (SrTiO3 without symmetry) and `--mesh M`; the
   baseline shows supercell phonons converging to the Bloch result only at 8 × 8 × 8 on that cell (#783).
 - The thermodynamic isotope estimator `isotope_fep(..., method="td")` is checked against i-PI's `isotope_zetatd` on a
