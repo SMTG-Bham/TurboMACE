@@ -711,6 +711,8 @@
   cell, each with its own fixed charges, under the managed and the passthrough policy. The CVs, the bias energy,
   every atom's force and the virial agree to 1e-12 at every step; a dipole restraint reads the charges.
   `tests/support/plumed_replay.py` has the driver call (`drive_frames`).
+- The blue-moon tests of `test_pimd_cv.py` and `test_pimd_kie.py` draw the exact centroid density of the O-H-N traps
+  from one helper, `support.pimd_helpers.ohn_centroids`, with the same random numbers as before (#741).
 
 ## 0.1.1 (2026-12-12)
 
