@@ -80,6 +80,11 @@ precision and no other operation uses those intermediates, the loader
 can skip those angular channels. This also works for moving atoms.
 The original program is available through `model.program`.
 
+B200 automatically combines density and repulsion for eligible small
+MPA-0 graphs, including wide Verlet lists. With CUDA 13, the fp64
+tensor-core basis derivative can load four doubles at once. Both
+optimisations work independently of angular packing.
+
 On B200, set `TM_PACK_ANGULAR=1` before loading a CUDA fp32 or mixed model to try
 packing partially active projections. The loader groups the active channels
 in a private copy and permutes the matching contraction weights and the

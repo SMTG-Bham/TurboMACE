@@ -23,7 +23,10 @@ small = sys.argv[3] == "small"
 atoms = bulk("Si", "diamond", a=5.43, cubic=True) * ((4, 4, 5) if small else 9)
 del atoms[71]
 # Include multiple element pairs at similar distances on the mixed path.
-if small or sys.argv[2] == "mixed" or sys.argv[3] == "alloy":
+if sys.argv[3] == "ternary":
+    atoms.numbers[::5] = 6
+    atoms.numbers[1::8] = 8
+elif small or sys.argv[2] == "mixed" or sys.argv[3] == "alloy":
     atoms.numbers[::5] = 6
 atoms.rattle(.03, seed=42)
 graph, *_ = build_graph([atoms], model.r_max + 1.2, model.species_of)
@@ -85,15 +88,14 @@ def test_paired_receiver_replay(tmp_path, precision, size):
                 assert np.abs(auto[key] - scalar[key]).max() <= tol * scale, key
 
 
-@pytest.mark.parametrize("alloy", [False, True])
-def test_fp64_basis_derivative_replay(tmp_path, alloy):
+@pytest.mark.parametrize("size", ["large", "alloy", "ternary"])
+def test_fp64_basis_derivative_replay(tmp_path, size):
     """Compare the SM100 MMA derivative with the single-warp scalar reduction."""
     import torch
 
     if torch.cuda.get_device_capability() != (10, 0) or not os.getenv("TM_REPEATED_MPA0"):
         pytest.skip("requires SM100 and the MPA-0 export")
     # A vacancy and inactive skin edges exercise partial eight-edge MMA tiles.
-    size = "alloy" if alloy else "large"
     remove = tuple(k for k in os.environ if k.startswith(("TM_CONV_", "TM_RECV_")))
     for tag, extra in (("auto", {}), ("scalar", {"TM_CONV_BASIS_J": "1"})):
         env = python_env({"TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **extra}, remove=remove)

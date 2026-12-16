@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Combine small B200 density and repulsion passes on eligible wide neighbour
+  lists and vectorise fp64 basis derivatives on SM100 with CUDA 13 (#929).
+
 - Return small SM100 ASE results directly to pinned host slots when CUDA
   graph replay permits it. Keep device outputs for explicit graph calls (#929).
 

@@ -1581,7 +1581,7 @@ struct CEdgeSum : COp {
   // Only the density pair reads the compact rows. The interval index and
   // interpolation parameters are identical to those of the full table.
   bool packed_density(CudaEngineImpl& E, DSpline& s, int64_t c1, int64_t c2) const {
-    if (!E.sm100 || E.gv.N < 4096 || c1 != kDensity0) return false;
+    if (!E.sm100 || (E.gv.N < 4096 && !small_packed) || c1 != kDensity0) return false;
     if (c2 != kDensity1 && !(c2 == 513 && rad(E).host.n_out == 514)) return false;
     const auto& R = rad(E);
     if (R.exact || !R.owner) return false;
@@ -1637,6 +1637,7 @@ struct CEdgeSum : COp {
     if (loc.q) return k_edge_sum2_zbl<BWD, true, true>;
     return two_warps ? k_edge_sum2_zbl<BWD, true> : k_edge_sum2_zbl<BWD>;
   }
+  bool small_packed = false;  // automatic SM100 short-list density and ZBL fusion
   bool two_warps = false;  // this call's paired density and ZBL launch on SM80 or SM100
   bool zdv_act = false;  // (dv of the active edges only: the backward fused too)
   // this op's forward will launch k_edge_sum2 for both columns (CEdgeSum::forward's choice)
@@ -1660,7 +1661,7 @@ struct CEdgeSum : COp {
       if (zgo && lead->zdv) {  // (TM_ZBL_BWD_ES: and the ZBL op's backward, from its stored dv)
         ZLoc loc = lead->locations(E, true);
         DSpline sp = ew.first;
-        const bool packed = packed_density(E, sp, lead->col, col);
+        const bool packed = lead->packed_density(E, sp, lead->col, col);
         auto kernel = lead->density_kernel<true>(E, packed, loc);
         const unsigned grid = lead->two_warps ? unsigned(E.gv.N) : nblocks(E.gv.N * 32, 128);
         kernel<<<grid, lead->two_warps ? 64 : 128, 0, E.stream>>>(
@@ -2112,12 +2113,19 @@ struct CZbl : COp {
                        !E.active_tile_rows && !E.checkpoint;
     const bool medium = ((fuse_medium && E.gv.N >= min_nodes) || small) &&
                         E.gv.E >= 32 * E.gv.N && E.gv.E <= 64 * E.gv.N;
+    // A wide Verlet skin can put small systems over 64 neighbours per atom.
+    // Use one warp per receiver for these rows and for small fp64 graphs
+    // below the two-warp threshold. Keep the previous split-table policy.
+    const bool compact = !medium && sm100_pair && !small_split && E.gv.N >= 64 &&
+                         E.gv.N < 1024 && E.gv.N == E.g.N && !E.geo_tiled && !E.repeated_weights &&
+                         !E.halo.on && !E.active_tile_rows && !E.checkpoint &&
+                         E.gv.E >= 32 * E.gv.N && E.gv.E <= 96 * E.gv.N;
     // A small split export can use one pass even with a longer skin.
     // Keep the degree limit for every other provider and precision.
     const bool wide_split = small_split && E.gv.N >= 64 && E.gv.N < 512 &&
                             E.gv.E > 64 * E.gv.N && E.gv.E <= 96 * E.gv.N &&
                             E.gv.N == E.g.N && !E.geo_tiled && !E.repeated_weights;
-    if (!on || E.alch || E.gv.N == 0 || (use_block(E.gv.N) && !medium && !wide_split && !sm80_extended(E)))
+    if (!on || E.alch || E.gv.N == 0 || (use_block(E.gv.N) && !medium && !compact && !wide_split && !sm80_extended(E)))
       return nullptr;
     int me = -1, first_reader = int(E.ops.size());
     for (int i = 0; i < int(E.ops.size()); ++i) {
@@ -2127,6 +2135,11 @@ struct CZbl : COp {
     }
     for (int i = me + 1; me >= 0 && i < first_reader; ++i)
       if (auto* es = dynamic_cast<CEdgeSum*>(E.ops[size_t(i)].get()); es && es->pair && es->pair_fwd_now(E)) {
+        es->small_packed = compact && !es->rad(E).exact && es->rad(E).host.n_out == 1794;
+        if (compact) {
+          if (es->small_packed) return es;
+          continue;
+        }
         // Only a verified second table can consume the extra indices.
         if (small_split && E.gv.N < 512 && es->split_conv) return es;
         if (wide_split) continue;
@@ -2153,7 +2166,7 @@ struct CZbl : COp {
       const bool short_pair = sm100_pair && E.gv.N == E.g.N && !E.geo_tiled && !E.repeated_weights &&
                               (sizeof(fp) == 4 ? E.gv.N <= (E.mixed ? 1024 : 2048)
                                                : E.gv.N <= 4LL * E.n_sm);
-      es->two_warps = (sm80_pair || short_pair) && use_block(E.gv.N);
+      es->two_warps = !es->small_packed && (sm80_pair || short_pair) && use_block(E.gv.N);
       es->zout = out;
       es->zp = z;
       es->zo = E.val(out).data.p;

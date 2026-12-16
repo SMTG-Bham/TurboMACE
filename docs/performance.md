@@ -52,6 +52,10 @@ timings because profiling disables CUDA graph replay.
 
 ## Repeated calls through ASE
 
+On B200, record the number of edges before and after list shortening.
+Small MPA-0 systems can switch density kernels as this count changes.
+Report time per call across the transition as well as the steady state.
+
 For dense fixed cells, time the full sequence including both list builds
 before comparing warm calls. For 64 to 1,023 atoms on B200, compare
 `skin="auto"` with `skin=1.0` after 330 warm-ups. See the

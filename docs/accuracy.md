@@ -3,6 +3,16 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## B200 density and basis derivatives
+
+The small fused density kernel keeps the original radial coefficients.
+On SM100 with CUDA 13, the fp64 basis derivative permutes both operands
+of each 16-term dot product in the same way. This preserves the products
+and can change the last bits of a sum. Compare against the scalar path
+with `TM_CONV_BASIS_J=1`, including partial tiles, inactive edges and
+multiple species. Use `TM_CONV_ORDER=1` to disable automatic density
+location sharing when checking that optimisation.
+
 ## CUDA projections with zero weights
 
 In eligible fp32 and mixed models, the Python loader checks angular weights

@@ -893,11 +893,29 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
   if constexpr (dmma) {
     // A warp holds the complete 16 x 64 basis gradient across all chunks.
     static_assert(nY == 16 && KPL == 2 && DV && packed);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
+    // Transpose the two low two-bit indices in both operands of each K16 tile.
+    // One aligned load fetches four consecutive basis coefficients per lane.
+    // D and bt are dedicated CUDA allocations. Kp == 64, so every
+    // gradient and table row starts on a 32-byte boundary.
+#pragma unroll
+    for (int j = 0; j < 16; j += 4)
+#pragma unroll
+      for (int t = 0; t < 2; ++t) {
+        const auto* row = D + basis_row(N, n, lane / 4 + 8 * t) * ZK + int64_t(z) * Kp;
+        const auto v = reinterpret_cast<const double4_32a*>(row)[j + lane % 4];
+        rhs[j][t] = v.x;
+        rhs[j + 1][t] = v.y;
+        rhs[j + 2][t] = v.z;
+        rhs[j + 3][t] = v.w;
+      }
+#else
 #pragma unroll
     for (int j = 0; j < 16; ++j)
 #pragma unroll
       for (int t = 0; t < 2; ++t)
         rhs[j][t] = D[basis_row(N, n, lane / 4 + 8 * t) * ZK + int64_t(z) * Kp + 4 * j + lane % 4];
+#endif
   } else {
 #pragma unroll
     for (int l = 0; l < nY; ++l)
@@ -927,6 +945,21 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
 #pragma unroll
         for (int j = 0; j < 16; j += 4) {
           double v[4], dv[4];
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
+          const auto* q = reinterpret_cast<const double4_32a*>(row) + 2 * (j + lane % 4);
+#pragma unroll
+          for (int r = 0; r < 2; ++r) {
+            const auto ab = q[r], cd = q[r + 32];
+#pragma unroll
+            for (int u = 0; u < 2; ++u) {
+              const double a = u ? ab.z : ab.x, b = u ? ab.w : ab.y;
+              const double c = u ? cd.z : cd.x, d = u ? cd.w : cd.y;
+              const double y = c + t * d, z0 = b + t * y;
+              v[2 * r + u] = a + t * z0;
+              dv[2 * r + u] = z0 + t * (y + t * d);
+            }
+          }
+#else
 #pragma unroll
           for (int p = 0; p < 4; ++p) {
             fp a, b, c, d;
@@ -935,6 +968,7 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
             v[p] = a + t * z0;
             dv[p] = z0 + t * (y + t * d);
           }
+#endif
           basis_dmma(g, rhs + j, v);
           basis_dmma(h, rhs + j, dv);
         }

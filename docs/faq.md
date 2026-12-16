@@ -11,6 +11,13 @@ The optional `TM_PACK_ANGULAR=1` optimisation targets the first projection
 on B200 in fp32 and mixed precision. Only 38 of 128 channels were active across its angular
 blocks in MP-0 medium. All 128 were active in MPA-0 and OMAT-0.
 
+## Why can small MPA-0 timings change during an ASE run?
+
+With automatic skin selection, a fixed cell with little motion can switch
+to a shorter neighbour list. On B200, this can also change which density
+kernel runs. Include the list build in trajectory timings and use an
+explicit positive skin to measure a fixed list policy.
+
 ## Does direct ASE output require angular packing?
 
 No. On B200, a small single-system replay can skip a copy independently

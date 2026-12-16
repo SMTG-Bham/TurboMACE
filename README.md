@@ -101,6 +101,9 @@ On A100 and B200, complete 128-channel fp32 matrix tiles can reduce the cost of 
 Synchronous graph replays can return energy, forces and virial directly to pinned
 host memory for one system. Eligible calls include those on A100 through 768 atoms in fp32, mixed and fp64 and on B200 through 1,280 atoms in all three precisions.
 On A100, eligible fp32 and mixed calls can reuse a CUDA graph through 4,096 atoms.
+On B200, eligible small MPA-0 graphs can combine density and repulsion even
+when a wide neighbour list contains over 64 edges per atom on average.
+CUDA 13 builds also use wider loads in eligible B200 fp64 basis derivatives.
 Eligible A100 calls can combine MPA-0 density and repulsion for small graphs
 and for graphs of 1,536–4,096 atoms. The average neighbour count also matters.
 For eligible fp32 and fp64 graphs with 2,048–32,768 atoms, nearby receivers

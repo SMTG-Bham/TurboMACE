@@ -1,5 +1,10 @@
 # Reproducible benchmarks
 
+For [B200 density and fp64 basis measurements](baselines/b200-density-929.md),
+compare the same MPA-0 export across moving ASE and native calls. Include
+both sides of the small-list transition and keep the displacement amplitude
+fixed within each comparison.
+
 For the [CUDA projection comparison](baselines/b200-projection-929.md), use
 the same MP-0 medium export in both processes. Set `TM_REPEATED_MP0` to its
 path for `tests/backends/cuda/test_zero_projection.py`. Include MPA-0 and

@@ -1,5 +1,8 @@
 ## B200 single-call inference
 
+- Recheck wide neighbour lists on small MPA-0 cells under sustained motion.
+  Track the cost of the transition to a shorter list separately (#929).
+
 - Measure host-output replay on other GPU architectures before extending
   the SM100 asynchronous image-cell path (#929).
 
