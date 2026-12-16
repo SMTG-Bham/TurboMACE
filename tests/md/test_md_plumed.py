@@ -380,3 +380,46 @@ def test_native_context_gives_the_python_binding_s_run(tmp_path, ensemble):
 def test_native_backend_is_checked():
     with pytest.raises(ValueError, match="backend"):
         PlumedBias([], backend="fast")
+
+
+def _opes_input(d):
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "plumed.dat"
+    p.write_text(f"""UNITS LENGTH=A ENERGY=eV TIME=fs
+d1: DISTANCE ATOMS=1,2
+opes: OPES_METAD ARG=d1 PACE=2 BARRIER=0.05 SIGMA=0.05 FILE={d}/KERNELS STATE_WFILE={d}/STATE STATE_WSTRIDE=10
+PRINT ARG=d1,opes.bias STRIDE=1 FILE={d}/COLVAR FMT=%.17g
+""")
+    return p
+
+
+def _needs_opes(tmp_path):
+    """Skip unless the PLUMED kernel has the OPES module (PLUMED_OPES=1 bash build_tools/install_plumed.sh)."""
+    from turbomace.pimd.plumed import _Context
+
+    try:
+        _Context(2, np.ones(2), None, 0.01, 1.0, _opes_input(tmp_path / "probe"), tmp_path / "probe.log", False,
+                 plumed_kernel()).close()
+    except Exception:
+        pytest.skip("needs a PLUMED kernel with the OPES module")
+
+
+@pytest.mark.parametrize("backend", ["python", "native"])
+def test_opes_metad_passthrough_in_md(tmp_path, backend):
+    """OPES (#856) through a passthrough input: each structure's logged bias is the one OPES printed at that step,
+    the bias grows from zero as kernels are deposited, and OPES writes its kernels and state."""
+    _needs_opes(tmp_path)
+    if backend == "native":
+        pytest.importorskip("turbomace._plumed_native")
+    ats = [thermal_argon((2, 2, 2), 40.0, s, 5.26) for s in (1, 2)]
+    bias = PlumedBias([_opes_input(tmp_path / f"s{i}") for i in range(2)], policy="passthrough", backend=backend)
+    out = MD(LJModel(), ensemble=NVT(Langevin(0.05)), timestep=DT, log_interval=1, seed=3).run(
+        ats, bias=bias, temperature=40.0, steps=40)
+    for i, r in enumerate(out):
+        assert not r.failed
+        col = table(tmp_path / f"s{i}" / "COLVAR")
+        for row, step in enumerate(r.log["step"]):
+            line = col[np.isclose(col[:, 0], step * DT)]
+            np.testing.assert_allclose(r.log["bias"][row], line[-1, 2], rtol=1e-12, atol=1e-15)
+        assert np.ptp(r.log["bias"]) > 0
+        assert (tmp_path / f"s{i}" / "KERNELS").stat().st_size > 0 and (tmp_path / f"s{i}" / "STATE").exists()
