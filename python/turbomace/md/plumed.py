@@ -14,9 +14,9 @@ accepted step.
 - **Logs and results.** The log's ``energy`` column is the potential without the bias, its ``bias`` column the bias
   energy, and ``conserved`` includes both. ``result.energy``, its forces and stress are those of the biased run
   (what moved the atoms); ``result.bias`` is the bias's part of ``result.energy``.
-- **Scope.** Independent structures on one device (NVE, a thermostat, or a continuous barostat, which
-  reads the bias's virial and moves PLUMED's box), with constant target temperatures. Monte Carlo
-  moves, replica exchange, ``domains=``, ``MultiGPU``, HMA and ramps are refused before any PLUMED file is opened.
+- **Scope.** Independent structures on one device (NVE, a thermostat, a continuous barostat, which reads the bias's
+  virial and moves PLUMED's box, or ``MonteCarloBarostat``, whose trial volumes include the bias), with constant
+  target temperatures. Other Monte Carlo moves, replica exchange, ``domains=``, ``MultiGPU``, HMA and ramps are refused before any PLUMED file is opened.
 - **Continuation.** ``first_step`` needs ``PlumedBias(..., policy="passthrough", continuation=True)``: PLUMED restarts
   from its own files (``setRestart``, its RESTART behaviour), which must match step ``first_step``, and is evaluated
   there without a second update, so no PRINT row or hill is repeated. Each structure keeps its own context across batches, so the run may split into batches (device
@@ -42,9 +42,11 @@ def check_run(md, bias, first_step, exchange):
         raise NotImplementedError("a PLUMED bias needs a single-device run (not domains= or MultiGPU)")
     if md.hma is not None:
         raise NotImplementedError("HMA with a PLUMED bias is not implemented")
-    if any(getattr(c, "evaluates", False) for c in md.ensemble.components):
-        raise NotImplementedError("a PLUMED bias with components that evaluate trial geometries (Monte Carlo moves) "
-                                  "is not implemented")
+    from .montecarlo import MonteCarloBarostat
+
+    if any(getattr(c, "evaluates", False) and not isinstance(c, MonteCarloBarostat) for c in md.ensemble.components):
+        raise NotImplementedError("a PLUMED bias with components that evaluate trial geometries (other than "
+                                  "MonteCarloBarostat) is not implemented")
 
 
 def check_structures(bias, structures, ramps):
@@ -66,10 +68,11 @@ class _Host:
         o0, o1 = int(b.offsets[j]), int(b.offsets[j + 1])
         self.W, self.A = 1, o1 - o0
         self.offsets = np.array([0, self.A])
-        self.masses = b.mass[o0:o1].detach().cpu()
+        # copies: on the CPU ``.cpu()`` shares memory, and the context keeps the cell array as its box buffer
+        self.masses = b.mass[o0:o1].detach().cpu().clone()
         self.pbc = [bool(b.pbc[j].all())]
         self.device = torch.device("cpu")
-        self.cells = b.cell[j:j + 1].detach().cpu()
+        self.cells = b.cell[j:j + 1].detach().cpu().clone()
         self._kt = b.kt[j:j + 1].detach().cpu()
         self.temperature = self._kt / kB
 
@@ -100,6 +103,7 @@ class Session:
             c.last_update = int(first_step) if first_step else None
         self.opened = [False] * n
         self.batch = []  # the structure indices of the current batch
+        self.stale = False  # PLUMED's last calculation was at a trial geometry (trial_energy)
 
     def start(self, b, results):
         """A batch starts: open its structures' contexts; close those of structures that finished as failed."""
@@ -148,6 +152,7 @@ class Session:
             forces[o0:o1] = ctx.forces
             strain[j] = ctx.virial  # +dB/dstrain, the engine's convention
             bias.pending = int(step)
+        self.stale = False
         B = torch.as_tensor(energy).to(b.energy.device, b.energy.dtype)
         b.bias_energy = B
         b.energy = b.energy + B
@@ -164,6 +169,27 @@ class Session:
                     None if W is None else W[j].detach().cpu().numpy())
         return model
 
+    def _calc(self, b, pos, cell, step):
+        """Each structure's bias energy at ``pos``/``cell`` (no model energy: ``ENERGY`` inputs raise), on the host."""
+        pos = pos.detach().cpu().numpy()
+        cells = cell.detach().cpu().numpy() if b.any_periodic else None
+        energy = np.zeros(b.S)
+        for j, i in enumerate(self.batch):
+            ctx = self.biases[i].contexts[0]
+            o0, o1 = int(b.offsets[j]), int(b.offsets[j + 1])
+            if ctx.cell is not None:
+                ctx.cell[...] = cells[j]
+            ctx.model = None
+            energy[j] = ctx.calc(step, pos[o0:o1], False)
+        return energy
+
+    def trial_energy(self, b, pos, cell, step):
+        """The bias at a Monte Carlo trial geometry of step ``step`` (``performCalcNoUpdate``: no PLUMED state
+        changes). PLUMED is calculated again at the accepted geometry before its update (:meth:`commit`)."""
+        energy = self._calc(b, pos, cell, step)
+        self.stale = True
+        return torch.as_tensor(energy).to(b.energy.device, b.energy.dtype)
+
     def started(self, step):
         """After a batch's first evaluation: update PLUMED at a fresh start, not at a step it already has."""
         for i in self.batch:
@@ -172,7 +198,10 @@ class Session:
             else:
                 self.biases[i].commit(step)
 
-    def commit(self, step):
+    def commit(self, step, b):
+        if self.stale:  # a trial geometry was calculated last and no evaluation followed: the accepted one again
+            self._calc(b, b.pos, b.cell, step)
+            self.stale = False
         for i in self.batch:
             self.biases[i].commit(step)
 
