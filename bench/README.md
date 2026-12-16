@@ -295,6 +295,7 @@ memory than inference. Its allocations contribute to the process peak RSS.
 
 For a separate **approximate fp64 research model**, run
 `python -m bench.approximate_angular_projection original.tmace research.tmace`.
+The same tool is available as `turbomace bench approximate-angular`.
 It rejects unsupported models and existing destinations. Keep the original
 for validation. The local error bound does not cover final forces, stress
 or energy. Never count timings for this export as ordinary fp64 results.

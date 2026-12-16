@@ -104,6 +104,8 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "plumed-md": Benchmark("bench.plumed_md", STUDY, "what a PLUMED bias costs classical MD end to end, against unbiased, one-sync and device-restraint runs", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
     # ---- tools
     "spline-shells": Benchmark("bench.spline_shells", TOOL, "count Si spline rows by neighbour shell for MP-0 and MPA-0"),
+    "approximate-angular": Benchmark("bench.approximate_angular_projection", TOOL,
+                                     "write a separate approximate fp64 angular projection model for research"),
     "split-radial": Benchmark("bench.split_radial", TOOL, "write an experimental MPA-0 model with a separate final radial grid"),
     "report": Benchmark("bench.report", TOOL, "regenerate the benchmark tables and plots of the docs from archived result sets"),
     "stats": Benchmark("bench.repeat_stats", TOOL, "median and spread of independent repeats of one comparison"),
