@@ -108,7 +108,7 @@ def test_metad_deposits_once_per_pace_through_a_dropped_structure(tmp_path):
     assert len(table(tmp_path / "wild" / "COLVAR")) == 1  # its step 0, and nothing from the abandoned step
 
 
-@pytest.mark.parametrize("case", ["montecarlo", "first_step", "exchange", "inputs", "batches", "type"])
+@pytest.mark.parametrize("case", ["montecarlo", "first_step", "exchange", "inputs", "type"])
 def test_refusals_before_any_plumed_file(tmp_path, case):
     ats = [thermal_argon((2, 2, 2), 40.0, s, 5.26) for s in (1, 2)]
     inputs = [restraint(tmp_path / "a"), restraint(tmp_path / "b")]
@@ -123,14 +123,29 @@ def test_refusals_before_any_plumed_file(tmp_path, case):
         run_kw["exchange"] = ReplicaExchange(interval=2)
     elif case == "inputs":
         bias, err = PlumedBias(inputs[:1]), ValueError
-    elif case == "batches":
-        md_kw["max_systems"] = 1
     else:
         bias, err = object(), TypeError
     with pytest.raises(err):
         MD(LJModel(), **md_kw).run(ats, bias=bias, **run_kw)
-    if case != "batches":  # (refused at the second batch, after the first opened its context)
-        assert not (tmp_path / "a" / "COLVAR").exists()
+    assert not (tmp_path / "a" / "COLVAR").exists()
+
+
+def test_batches_that_split_keep_each_structure_s_plumed(tmp_path):
+    """With one structure per batch, each structure's context waits while the other runs: the same COLVAR, HILLS and
+    trajectories as one batch of both."""
+    ats = [thermal_argon((2, 2, 2), 40.0, s, 5.26) for s in (1, 2)]
+    kw = dict(ensemble=NVT(Langevin(0.02)), timestep=DT, seed=3, noise="hash", log_interval=5)
+    run = dict(temperature=40.0, steps=20, structure_ids=[0, 1])
+    one = MD(LJModel(), **kw).run(ats, bias=PlumedBias([metad(tmp_path / "one" / f"s{i}") for i in (0, 1)]), **run)
+    split, stats = MD(LJModel(), max_systems=1, **kw).run(
+        ats, bias=PlumedBias([metad(tmp_path / "split" / f"s{i}") for i in (0, 1)]), return_stats=True, **run)
+    assert stats.batches == 2
+    for i in (0, 1):
+        np.testing.assert_array_equal(split[i].atoms.positions, one[i].atoms.positions)
+        np.testing.assert_array_equal(split[i].log["bias"], one[i].log["bias"])
+        for name in ("COLVAR", "HILLS"):
+            np.testing.assert_array_equal(table(tmp_path / "split" / f"s{i}" / name),
+                                          table(tmp_path / "one" / f"s{i}" / name))
 
 
 @requires_cuda
