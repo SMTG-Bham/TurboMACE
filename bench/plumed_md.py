@@ -11,6 +11,7 @@ out. The variants:
   constraint also takes one sync per step);
 * ``native``: the same harmonic O-H restraint using the packed device CV with graph replay;
 * ``plumed``: ``MD.run(bias=PlumedBias(...))`` with DISTANCE + RESTRAINT on the same O-H distance, no output;
+* ``plumed-cpp``: the same PLUMED input through the optional C++ host interface (opt-in);
 * ``print``: ``plumed`` plus a PRINT of the distance and the bias at every step;
 * ``metad``: ``plumed`` plus a direct well-tempered METAD on the distance (PACE=10).
 
@@ -62,7 +63,10 @@ def _run(tm, structures, variant, steps, root):
 
         run["bias"] = NativeBias(Restraint(Distance(0, 1), AT, KAPPA))
     elif variant not in ("none", "eager"):
-        run["bias"] = PlumedBias([_input(root / f"s{i}", variant) for i in range(len(structures))])
+        run["bias"] = PlumedBias(
+            [_input(root / f"s{i}", variant) for i in range(len(structures))],
+            backend="native" if variant == "plumed-cpp" else "python",
+        )
     t0 = time.perf_counter()
     MD(tm, **kw).run(structures, **run)
     return time.perf_counter() - t0
@@ -94,7 +98,7 @@ def main(argv=None):
     p.add_argument("--device", nargs="+", default=["cpu"], choices=["cpu", "cuda"])
     p.add_argument("--structures", type=int, nargs="+", default=[1, 8, 32])
     p.add_argument("--molecules", type=int, default=32)
-    p.add_argument("--variants", nargs="+", default=list(VARIANTS), choices=VARIANTS)
+    p.add_argument("--variants", nargs="+", default=list(VARIANTS), choices=(*VARIANTS, "plumed-cpp"))
     p.add_argument("--steps", type=int, default=220)
     p.add_argument("--short", type=int, default=20)
     p.add_argument("--repeats", type=int, default=3)
