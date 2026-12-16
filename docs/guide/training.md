@@ -72,7 +72,21 @@ loss = centred_energy_mse(energies, e_ref, population=M, species=args[1], system
 - After training, fit the offset on the training residuals only, `offset = (e_ref_train - e_train).mean()`, and add it to the model's energies before comparing them with validation or test references. Calibrate any baseline you compare with the same way.
 - With gradient accumulation or `DistributedDataParallel`, compute the loss per batch (or per rank) and average as usual: each batch's estimate is unbiased, so their mean is too. Do not pool the residuals of different batches into one centring.
 - This is for one composition. Across compositions a single offset is not the only freedom: fit reference atomic energies (`train_e0=True`) instead.
-- #805 reports, for single-molecule fine-tuning of MACE-OMAT-0 medium, lower validation errors after 80 updates with the centred loss than after 160 with the total-energy loss in 17 of 18 matched cases. Unequal sampling probabilities and mixed compositions are not covered by the function.
+
+### Calibrate per-element offsets on the training set
+
+`CompositionOffsets` fits per-element energy offsets to the training residuals alone, by least squares in the composition directions the training set identifies. With one composition it is the mean offset above. With mixed compositions it fits as many directions as the rank of the training composition matrix and leaves the rest at zero. Applying it to a composition outside that span raises `ValueError`, because the training data do not determine that offset.
+
+```python
+from turbomace.training import CompositionOffsets, composition_counts
+
+counts = composition_counts(species, system, n_train, n_elements)  # (M, Z), from the training graph
+fit = CompositionOffsets(counts, e_ref_train - e_train)            # float64 residuals, training structures only
+e_test_calibrated = e_test + fit(composition_counts(species_test, system_test, n_test, n_elements))
+```
+
+Per-element offsets cancel in every energy difference that conserves atoms, such as formation and reaction energies and differences between structures of one composition, so the calibration changes none of them. `fit.rank` and `fit.rms` report the identified directions and the training residual left.
+- #805 reports, for single-molecule fine-tuning of MACE-OMAT-0 medium, lower validation errors after 80 updates with the centred loss than after 160 with the total-energy loss in 17 of 18 matched cases. This repository's `turbomace bench centred-energy` reproduces that comparison's second subset on a B200 ([baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/centred-energy-2026-12-16.md)). Unequal sampling probabilities are not covered by the function; for mixed compositions calibrate with `CompositionOffsets` below.
 
 ## Choose a device and derivative
 

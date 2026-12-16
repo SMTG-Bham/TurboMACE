@@ -22,7 +22,7 @@ import torch
 
 from .program import Op, Program
 
-__all__ = ["TrainableProgram", "centred_energy_mse"]
+__all__ = ["TrainableProgram", "centred_energy_mse", "CompositionOffsets", "composition_counts"]
 
 # the op kinds the training path evaluates; the polar long-range ops mix numpy into the reference executor
 _OPS = {"embed", "radial", "zbl", "linear", "elem_linear", "conv", "edge_sum", "node_div", "add", "act", "edge_mlp",
@@ -343,4 +343,87 @@ def centred_energy_mse(energies: torch.Tensor, references: torch.Tensor, *, popu
                              "composition, where a single offset is the only freedom")
     r = energies - references
     return (r - r.mean()).square().mean() * factor
+
+
+def composition_counts(species, system, n_systems: int, n_elements: int) -> np.ndarray:
+    """Atoms of each model element per structure: ``(n_systems, n_elements)`` float64, from a batch graph's species and
+    system index of each atom (for :class:`CompositionOffsets`)."""
+    sp = np.asarray(species.detach().cpu() if torch.is_tensor(species) else species).astype(np.int64)
+    sy = np.asarray(system.detach().cpu() if torch.is_tensor(system) else system).astype(np.int64)
+    out = np.zeros((int(n_systems), int(n_elements)))
+    np.add.at(out, (sy, sp), 1.0)
+    return out
+
+
+class CompositionOffsets:
+    """Per-element energy offsets fitted to training residuals alone, in the subspace the training compositions
+    identify (#805).
+
+    A model fine-tuned on another electronic-structure reference, or trained with :func:`centred_energy_mse`, is
+    off by an energy that depends on composition. With per-element offsets ``w``, the fit minimises
+    ``sum_i (residual_i - counts_i . w)^2`` over the training structures. Only the components of ``w`` in the row
+    space of the training composition matrix are identified (its rank ``k``; one composition gives ``k = 1``, a
+    single intercept per atom count). Those components are fitted, and the rest are zero (the least-norm solution,
+    from an SVD with relative cutoff ``rcond``). Applying the offsets to a composition outside that row space is
+    refused: its offset is not determined by the training data.
+
+    Per-element offsets cancel in every energy difference that conserves atoms: formation and reaction energies,
+    and differences between structures of one composition. Fitting them changes none of those.
+
+    Parameters
+    ----------
+    counts : array_like
+        ``(M, Z)`` atoms of each element per training structure (:func:`composition_counts`).
+    residuals : array_like
+        ``(M,)`` reference minus model energies of the training structures, in eV (float64 recommended).
+    rcond : float
+        Singular values below ``rcond`` times the largest are treated as zero.
+
+    Attributes
+    ----------
+    weights : numpy.ndarray
+        ``(Z,)`` least-norm offsets per element, in eV per atom.
+    basis : numpy.ndarray
+        ``(Z, k)`` orthonormal basis of the identified composition directions.
+    rank : int
+        ``k``.
+    rms : float
+        Root-mean-square training residual left after the fit, in eV.
+
+    Raises
+    ------
+    ValueError
+        If the shapes do not match, or there are no training structures.
+    """
+
+    def __init__(self, counts, residuals, rcond: float = 1e-10):
+        N = np.asarray(counts, dtype=np.float64)
+        r = np.asarray(residuals, dtype=np.float64)
+        if N.ndim != 2 or r.shape != (N.shape[0],) or N.shape[0] == 0:
+            raise ValueError(f"expected counts (M, Z) and residuals (M,) with M > 0, got {N.shape} and {r.shape}")
+        U, S, Vt = np.linalg.svd(N, full_matrices=False)
+        k = int((S > rcond * S.max()).sum()) if S.size and S.max() > 0 else 0
+        self.rank = k
+        self.basis = Vt[:k].T
+        self.weights = self.basis @ ((U[:, :k].T @ r) / S[:k]) if k else np.zeros(N.shape[1])
+        self.rms = float(np.sqrt(np.mean((r - N @ self.weights) ** 2)))
+        self._tol = 1e-8 * (float(np.abs(N).max()) if N.size else 1.0)
+
+    def __call__(self, counts) -> np.ndarray:
+        """Offsets ``counts @ weights`` in eV, one per structure: add them to the model's energies.
+
+        Raises
+        ------
+        ValueError
+            If a composition has a component outside the training compositions' span.
+        """
+        N = np.atleast_2d(np.asarray(counts, dtype=np.float64))
+        if N.shape[1] != self.weights.shape[0]:
+            raise ValueError(f"counts must have {self.weights.shape[0]} columns, got {N.shape[1]}")
+        outside = N - (N @ self.basis) @ self.basis.T
+        bad = np.flatnonzero(np.abs(outside).max(axis=1) > self._tol * max(1.0, float(np.abs(N).max())))
+        if bad.size:
+            raise ValueError(f"structures {bad.tolist()[:5]} have compositions outside the span of the training "
+                             f"compositions (rank {self.rank}): their offsets are not identified by the training data")
+        return N @ self.weights
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `turbomace.training.CompositionOffsets` fits per-element energy offsets to training residuals alone. It is
+  rank-aware: only the composition directions the training set identifies are fitted, and compositions outside
+  them are refused. `composition_counts` builds the composition matrix from a batch graph. The new
+  `turbomace bench centred-energy` reproduces #805's comparison of total, centred, per-atom and force-only
+  objectives on rMD17 (#805).
+
 - `turbomace.training.centred_energy_mse`: an energy loss for fine-tuning on structures of one composition that
   leaves the energy offset free (the residuals' variance, unbiased for a batch drawn from `M` training structures),
   with a section in the training guide on calibrating the offset on the training data afterwards (#805).
