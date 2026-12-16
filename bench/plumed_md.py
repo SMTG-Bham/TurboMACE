@@ -30,7 +30,7 @@ import tempfile
 import time
 from pathlib import Path
 
-VARIANTS = ("none", "eager", "device", "plumed", "print", "metad")
+VARIANTS = ("none", "eager", "device", "native", "plumed", "print", "metad")
 AT, KAPPA, T, DT = 0.96, 20.0, 300.0, 0.5
 
 
@@ -55,6 +55,11 @@ def _run(tm, structures, variant, steps, root):
     run = dict(steps=steps, temperature=T)
     if variant == "device":
         kw["constraints"] = Hookean(0, 1, k=KAPPA, rt=AT)
+    elif variant == "native":
+        from turbomace.cv import Distance
+        from turbomace.md import NativeBias, Restraint
+
+        run["bias"] = NativeBias(Restraint(Distance(0, 1), AT, KAPPA))
     elif variant not in ("none", "eager"):
         run["bias"] = PlumedBias([_input(root / f"s{i}", variant) for i in range(len(structures))])
     t0 = time.perf_counter()
@@ -83,7 +88,7 @@ def measure(tm, structures, variant, steps, short, repeats):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--model", required=True)
+    p.add_argument("--model", required=True, help="compiled .tmace program or trusted local .model checkpoint")
     p.add_argument("--precision", default="fp32")
     p.add_argument("--device", nargs="+", default=["cpu"], choices=["cpu", "cuda"])
     p.add_argument("--structures", type=int, nargs="+", default=[1, 8, 32])
@@ -112,9 +117,13 @@ def main(argv=None):
         meta["plumed_binding"] = _binding_version()
     except Exception:  # noqa: BLE001 - only recorded
         pass
+    model = a.model
+    if Path(model).suffix == ".model":
+        from turbomace.export import export_model_file
+        model = export_model_file(model)
     rows = []
     for device in a.device:
-        tm = load(a.model, device=device, precision=a.precision)
+        tm = load(model, device=device, precision=a.precision)
         for n in a.structures:
             structures = [water_box(a.molecules, seed=s) for s in range(n)]
             base = None

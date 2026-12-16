@@ -632,3 +632,30 @@ def test_cuda_md_single_structure_retries_an_out_of_memory_call(synthetic, monke
     calls["n"], calls["failing"] = 0, {at_call, at_call + 1}  # the retry of the same step runs out of memory too
     got = config.run([a], steps=12, temperature=600)[0]
     assert got.failed
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA graph capture")
+def test_native_graph_capture(synthetic, monkeypatch):
+    from turbomace.cv import Distance
+    from turbomace.md import MovingRestraint, NativeBias
+    from support.helpers import sample_structures
+    from turbomace import load
+
+    at = next(a for a in sample_structures() if a.pbc.all())
+    tm = load(synthetic, device="cuda", precision="fp64")
+    md = MD(tm, ensemble=NVE(), skin=1.5, timestep=0.2, log_interval=4, trajectory_interval=4, seed=8)
+    kwargs = dict(steps=40, temperature=150.0, return_stats=True)
+    monkeypatch.setenv("TM_MD_SYNC", "8")
+    monkeypatch.setenv("TM_MD_GRAPH", "1")
+    _, plain = md.run(at, **kwargs)
+    term = MovingRestraint(Distance(0, 1), [0, 20, 40], [1.0, 1.2, 1.1], [0.12, 0.1, 0.18])
+    got, graphed = md.run(at, bias=NativeBias(term), **kwargs)
+    assert graphed.graph_chunks == plain.graph_chunks > 0
+    assert graphed.host_syncs == plain.host_syncs
+    monkeypatch.setenv("TM_MD_GRAPH", "0")
+    ref, eager = md.run(at, bias=NativeBias(term), **kwargs)
+    assert eager.graph_chunks == 0
+    np.testing.assert_array_equal(got.trajectory, ref.trajectory)
+    for name in ("bias", "cv", "cv_work", "conserved"):
+        np.testing.assert_array_equal(got.log[name], ref.log[name])

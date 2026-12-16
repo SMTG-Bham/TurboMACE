@@ -70,7 +70,7 @@ def _is_committee(model):
     return isinstance(model, Committee)
 
 
-def _log_array(rows, stress, hma=False, qtb=False, force_dev=False, bias=False):
+def _log_array(rows, stress, hma=False, qtb=False, force_dev=False, bias=False, bias_fields=()):
     """Restore the stress tensor and optional estimator columns in the structured log."""
     dtype = LOG_STRESS_DTYPE if stress else LOG_DTYPE
     if hma:
@@ -83,6 +83,8 @@ def _log_array(rows, stress, hma=False, qtb=False, force_dev=False, bias=False):
         dtype = np.dtype(dtype.descr + [("force_dev", np.float64)])
     if bias:  # a PLUMED bias: its energy (the energy column is the model's; conserved includes both)
         dtype = np.dtype(dtype.descr + [("bias", np.float64)])
+    if bias_fields:
+        dtype = np.dtype(dtype.descr + [(f, np.float64) for f in bias_fields])
     if stress:
         return np.array([tuple(r[:8]) + (np.reshape(np.asarray(r[8:17], dtype=np.float64), (3, 3)),)
                          + tuple(r[17:]) for r in rows], dtype=dtype)
@@ -330,6 +332,11 @@ class _Batch(MDState):
             self.constraints.adjust_positions(self, self.pos.clone(), self.pos)
             self.constraints.project(self, self.vel, self.pos)
         self.comps = cfg["ensemble"].components
+        self.native_bias = None
+        if cfg.get("native_bias") is not None:
+            native = cfg["native_bias"]
+            self.native_bias = native.bind(self)
+            self.comps = [*self.comps, native]
         self.comp_state = [c.init_state(self) for c in self.comps]
         for k, c in enumerate(self.comps):  # requeued structures bring their rows back
             for j, it in enumerate(items):
@@ -603,7 +610,10 @@ class MD(_SimulationConfig):
             stores the schedule and refuses another moving one).
         steps : int, optional
             Number of steps (default 1000).
-        bias : turbomace.pimd.PlumedBias, optional
+        bias : turbomace.md.NativeBias or turbomace.pimd.PlumedBias, optional
+            A NativeBias adds restraints and walls on device collective variables, includes their
+            virial in pressure and adds their named columns to the run log.
+
             A PLUMED bias with one input per structure (see :mod:`turbomace.md.plumed`): evaluated on the host at
             every step and updated once per accepted step. The log gains a ``bias`` column (``energy`` is then the
             potential without it, ``conserved`` includes it) and each result a ``bias``. Independent structures
@@ -675,6 +685,13 @@ class MD(_SimulationConfig):
         if not math.isfinite(first_step) or int(first_step) != first_step or first_step < 0:
             raise ValueError("first_step must be a nonnegative integer")
         first_step = int(first_step)
+        native = None
+        if bias is not None:
+            from .bias import NativeBias
+            if isinstance(bias, NativeBias):
+                if self.domains is not None or type(self.model).__name__ == "MultiGPU":
+                    raise NotImplementedError("native biases require one device per run")
+                native, bias = bias, None
         if bias is not None:
             from . import plumed as plumed_mod
 
@@ -787,6 +804,15 @@ class MD(_SimulationConfig):
         # a float, a Ramp, or one of either per structure: (start, end, hold, length) per structure
         sched, ramps = resolve_schedule(temperature, len(structures), int(steps), first_step)
         warn_unfollowed(ramps, ensemble)
+        if native is not None:
+            if native.paths is not None and len(native.paths) != len(structures):
+                raise ValueError("supply a distinct COLVAR path per structure")
+            reserved = set(LOG_STRESS_DTYPE.names) | {"bias", "force_dev", "qtb_fdt", "time"}
+            if self.hma is not None:
+                from .hma import HMA_FIELDS
+                reserved.update(k for k, _ in HMA_FIELDS)
+            if reserved.intersection(native.fields):
+                raise ValueError("bias field names must differ from standard log fields")
         if bias is not None:
             plumed_mod.check_structures(bias, structures, ramps)
         temps = np.array([s[0] for s in sched], dtype=np.float64)
@@ -867,7 +893,10 @@ class MD(_SimulationConfig):
         session = None if bias is None else plumed_mod.Session(bias, len(items), timestep, units.kB, first_step)
         if session is not None and rex is not None and any(d["metad"] for d in bias._validate()[1]):
             exchanger.plumed = session  # parallel-tempering metadynamics: the biases stay at their temperatures
+        if native is not None and real != torch.float64:
+            raise NotImplementedError("native biases require float64 MD state")
         cfg = dict(
+            native_bias=native, has_bias=session is not None or native is not None,
             plumed=session,
             real=real,
             exchange_index=None if rex is None else rex[1],
@@ -1038,7 +1067,7 @@ class _BatchedMDRun:
         self.r_list = self.tm.r_max + self.cfg["skin"]
         self.stepper = MDStepper(self.cfg["ensemble"])
         self.varies_cell = self.stepper.varies_cell
-        self.stateful = any(
+        self.stateful = self.cfg.get("native_bias") is not None or any(
             tag != "step" for c in self.cfg["ensemble"].components for tag in c.state_tags.values()
         )
         # components that evaluate trial geometries inside a step (MonteCarloBarostat): one sync per step,
@@ -1117,7 +1146,7 @@ class _BatchedMDRun:
         if plumed is not None:
             plumed.start(b, self.results)
         try:
-            self.evaluate(b, True, b.any_periodic, log=True)
+            self.evaluate(b, True, b.any_periodic, log=True, initial=True)
             if plumed is not None:
                 plumed.started(b.step)
         except _Runaway:  # a structure came in already blown up: it finishes as failed, the rest start again
@@ -1461,7 +1490,7 @@ class _BatchedMDRun:
         for it in items:
             self.finish(it, True)
 
-    def evaluate(self, b, rebuild, virial, exact=True, probe=True, out=None, log=False, step=None):
+    def evaluate(self, b, rebuild, virial, exact=True, probe=True, out=None, log=False, step=None, initial=False):
         """Forces at the current positions. ``exact=False`` (inside a speculative chunk) leaves ``b.bad`` to
         :func:`_bad_of` and returns a cheap non-finite probe instead (a 0-d tensor that is non-finite if the energy
         or a force is; it may also overflow for huge finite values, which only costs a replay). ``out``: the step
@@ -1499,6 +1528,13 @@ class _BatchedMDRun:
         b.node_energy = res.get("node_energy") if node else None
         if plumed is not None:  # (eager steps only: a host bias turns speculation off)
             plumed.apply(b, b.step if step is None else step)
+        if b.native_bias is not None and out is None:
+            # Graphed steps add this same bias to the static outputs inside the post graph.
+            b.energy, b.forces = b.energy.clone(), b.forces.clone()
+            if b.W is not None:
+                b.W = b.W.clone()
+            number = b.step if initial else b.nstep if step is None else step
+            b.native_bias.apply(b, number, b.energy, b.forces, b.W, initial=initial)
         if b.constraints is not None:
             b.energy, b.forces = b.energy.clone(), b.forces.clone()
             self.stepper.constrain_forces(b)
@@ -1580,14 +1616,20 @@ class _BatchedMDRun:
         energy = res["energy"]
         if self.cfg.get("plumed") is not None:  # the bias at the trial geometry (no PLUMED update)
             energy = energy + self.cfg["plumed"].trial_energy(b, pos, cell, int(b.nstep))
+        if b.native_bias is not None:
+            energy = energy + b.native_bias.energy(pos,cell,b.nstep)
         if b.constraints is not None:  # the restraints' energy at the trial geometry
             return energy + b.constraints.restraint_energy(b, pos, cell)
         return energy
 
     def record(self, b):
         """Queue a log row (and run the callback) for the current step."""
+        native = self.cfg.get("native_bias")
+        bias_energy = b.comp_state[-1]["energy"] if native is not None else getattr(b, "bias_energy", None)
         if b.md_core is not None and b.W is not None:
             row = _nve_row(b, self.cfg)
+            if native is not None:
+                row[:,0] -= bias_energy
         else:
             k = integ.kinetic_energy(b.vel, b.mass, b.segments, b.S)
             temp = integ.temperature(k, b.dof, self.cfg["kB"])
@@ -1598,7 +1640,7 @@ class _BatchedMDRun:
                 pressure = torch.full_like(k, float("nan"))
             ext = self.stepper.extended_energy(b)
             # a PLUMED bias has its own column: energy is the potential without it, conserved includes it
-            pot = b.energy if self.cfg.get("plumed") is None else b.energy - b.bias_energy
+            pot = b.energy if bias_energy is None else b.energy - bias_energy
             row = torch.stack(
                 [pot, k, temp, pressure, b.volume, b.energy + k + (0 if ext is None else ext), b.kt / self.cfg["kB"]], 1
             )
@@ -1616,8 +1658,10 @@ class _BatchedMDRun:
             row = torch.cat([row, bath.deviation(b)[:, None]], 1)
         if self.cfg.get("force_dev"):  # a Committee: kept on the batch by its evaluator at the last evaluation
             row = torch.cat([row, b.force_dev.to(row.dtype)[:, None]], 1)
-        if self.cfg.get("plumed") is not None:
-            row = torch.cat([row, b.bias_energy.to(row.dtype)[:, None]], 1)
+        if bias_energy is not None:
+            row = torch.cat([row, bias_energy.to(row.dtype)[:, None]], 1)
+        if native is not None:
+            row = torch.cat([row, torch.stack([b.comp_state[-1][f] for f in native.fields], 1)], 1)
         if b.pos_lo is not None:  # float32 state (Metal): the energy columns are summed in float64 on the host
             ke = 0.5 * b.mass * (b.vel * b.vel).sum(1)
             atoms = ke[None] if b.node_energy is None else torch.stack([ke, b.node_energy])
@@ -1637,7 +1681,7 @@ class _BatchedMDRun:
                     host[:, 4].copy(),
                     host[:, 5].copy(),
                     host[:, 6].copy(),
-                    host[:, -1].copy() if self.cfg.get("plumed") is not None else None,
+                    host[:, -1-(len(native.fields) if native else 0)].copy() if bias_energy is not None else None,
                 )
             )
         elif isinstance(row, tuple):
@@ -1709,9 +1753,14 @@ class _BatchedMDRun:
             if not failed and self.cfg["hash_noise"] and len(self.cfg["ensemble"].components) == 1:
                 at.info[bath.restart_key] = bath.restart_record(it, self.cfg["timestep"], self.cfg["seed"],
                                                                self.cfg["fix_com"])
+        native = self.cfg.get("native_bias")
         log = _log_array(it.log, self.cfg["log_stress"], self.cfg.get("hma") is not None,
                          isinstance(bath, AdaptiveQTB), self.cfg.get("force_dev", False),
-                         self.cfg.get("plumed") is not None)
+                         self.cfg["has_bias"], native.fields if native else ())
+        if native is not None and native.paths is not None:
+            names = [*native.fields, "bias"]
+            data = np.column_stack([log["step"] * self.cfg["timestep"], *[log[f] for f in names]])
+            np.savetxt(native.paths[it.index], data, header="time " + " ".join(names), comments="#! FIELDS ")
         traj = np.stack(it.frames) if it.frames else None
         self.results[it.index] = MDResult(
             at,
@@ -1743,7 +1792,10 @@ class _BatchedMDRun:
         items_now = self.to_items(b, b.pos, b.vel)
         e, f = b.energy.cpu().numpy().astype(np.float64), b.forces.cpu().numpy().astype(np.float64)
         # a PLUMED bias: the results are those of the biased run, result.bias the bias's part of the energy
-        bias_e = b.bias_energy.cpu().numpy() if self.cfg.get("plumed") is not None else [None] * b.S
+        if b.native_bias is not None:
+            bias_e = b.comp_state[-1]["energy"].cpu().numpy()
+        else:
+            bias_e = b.bias_energy.cpu().numpy() if self.cfg.get("plumed") is not None else [None] * b.S
         if b.node_energy is not None:  # float32 state: the last (log) step's energies summed in float64
             e = _system_sums(b, b.node_energy)
         W = b.W.cpu().numpy().astype(np.float64) if b.W is not None else None
