@@ -521,7 +521,12 @@ class TurboMACE:
             raise NotImplementedError("a program with more than one lr_les op is not supported")
         # CPU engines take the linear compositions from the lowering (#771); CUDA composes its own
         fold = not (self.is_cuda or self.is_hip or self.is_metal) and _lin_fold_enabled()
-        self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
+        lowered_program = program
+        if self.is_cuda and engine_precision == "fp32" and not self.takes_system_inputs:
+            from ._zero_projection import prune_zero_projection
+
+            lowered_program = prune_zero_projection(program)
+        self.engine, self.value_ids = lower(lowered_program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget, fold=fold)
         if precision == "mixed":  # before the first preparation, which chooses its kernels and tables

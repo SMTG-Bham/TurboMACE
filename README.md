@@ -130,6 +130,11 @@ which we could not reproduce: our run of that test also stopped at 8.86 million.
 
 On NVIDIA B200, eligible 128-channel convolutions select a forward schedule by graph size and precision.
 
+The Python CUDA loader skips angular channels whose entire projection
+rounds to zero in fp32 or mixed precision. This speeds up the tested MP-0
+medium model on moving structures. See the
+[B200 measurements](bench/baselines/b200-projection-929.md).
+
 For larger B200 calculations, `TM_LIN_TC=3` enables compensated split-fp16
 linear products on eligible fp32 layers above 1,024 atoms. This can change
 rounding. Validate against fp64 before using it in production.

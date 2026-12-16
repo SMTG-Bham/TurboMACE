@@ -8,6 +8,11 @@ from turbomace import load
 model = load("model.tmace", device="cpu", precision="fp64")
 ```
 
+The CUDA loader automatically checks eligible fp32 and mixed models for
+[zero angular projections](../guide/compute.md#choose-an-engine).
+There is no magnitude threshold or additional setting. CUDA fp64 and
+the other backends keep all paths.
+
 | Option | Default | What to set |
 | --- | --- | --- |
 | `device` | `"cpu"` | Choose `"cpu"`, `"cuda"`, `"hip"` or `"metal"`. CUDA and HIP accept an index such as `"cuda:1"`, defaulting to 0. |

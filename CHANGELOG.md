@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Skip unused angular projections, their convolution paths and contraction
+  terms for eligible CUDA fp32 and mixed models at load time (#929).
+  Saving the model preserves the original weights.
+
 - Add an opt-in split-fp16 linear kernel for eligible B200 fp32 calls
   (`TM_LIN_TC=3`). Reuse angular factors in paired CUDA convolutions and
   evaluate large B200 basis derivatives with fp64 tensor cores (#929).

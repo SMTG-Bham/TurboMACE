@@ -114,6 +114,11 @@ with MP-0 and 3.7% with MPA-0. The neighbouring 511- and 513-atom cells benefite
 
 ## Single-call timing on B200
 
+In the [B200 projection measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-projection-929.md),
+MP-0 medium benefited from zero angular weights in fp32 and mixed precision.
+Report the model and precision separately, since MPA-0 and fp64 kept the
+full calculation.
+
 See the [B200 tensor-core study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-tensor-929.md)
 for results with and without `TM_LIN_TC=3`. Compare both to the same
 precision first. Mixed precision also changes convolution arithmetic.

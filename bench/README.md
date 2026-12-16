@@ -1,5 +1,10 @@
 # Reproducible benchmarks
 
+For the [CUDA projection comparison](baselines/b200-projection-929.md), use
+the same MP-0 medium export in both processes. Set `TM_REPEATED_MP0` to its
+path for `tests/backends/cuda/test_zero_projection.py`. Include MPA-0 and
+fp64 as controls. Measure the native evaluator and ASE separately.
+
 For the [B200 tensor-core comparison](baselines/b200-tensor-929.md),
 measure the fp32 default and `TM_LIN_TC=3` in separate processes with
 the same model, frames and outputs. Report the native evaluator and ASE
