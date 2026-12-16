@@ -647,6 +647,10 @@
 - The three CPU domain-decomposition test files (`test_domain_cpu.py`, `test_longrange_domains_cpu.py`,
   `test_md_relax_domains_cpu.py`) are one file, `tests/domain_decomposition/test_domains_cpu.py`, with the same tests
   and port ranges (#744).
+- `PlumedBias` is checked against `plumed driver` on identical frames (#854): two walkers in a triclinic periodic
+  cell, each with its own fixed charges, under the managed and the passthrough policy. The CVs, the bias energy,
+  every atom's force and the virial agree to 1e-12 at every step; a dipole restraint reads the charges.
+  `tests/support/plumed_replay.py` has the driver call (`drive_frames`).
 
 ## 0.1.1 (2026-12-12)
 

@@ -543,3 +543,65 @@ PRINT ARG=d,m.bias STRIDE=1 FILE={d}/COLVAR FMT=%24.17g
         hills = np.loadtxt(tmp_path / f"w{w}" / "HILLS", comments="#")
         np.testing.assert_allclose(hills[:, 0], 0.5 * np.arange(3, 28, 3))  # one hill per PACE, none repeated
         assert_replays(p, units.kB * kw["temperature"], kw["timestep"], tmp_path / f"replay{w}")
+
+
+CELL = np.array([[6.0, 0.0, 0.0], [1.2, 6.5, 0.0], [-0.8, 0.9, 7.0]])  # A, triclinic
+
+
+def frames_input(d, policy):
+    """CVs under periodic boundaries, written to ``d`` for one reader (TurboMACE or the driver). Managed: distances
+    and a combination of them. Passthrough adds a torsion, a wall and a dipole restraint, which reads the charges."""
+    d.mkdir(parents=True, exist_ok=True)
+    if policy == "managed":
+        body = ("d: DISTANCE ATOMS=1,4\ne: DISTANCE ATOMS=2,3\nc: COMBINE ARG=d,e COEFFICIENTS=1,-0.5 PERIODIC=NO\n"
+                "r: RESTRAINT ARG=d,c AT=2.0,0.5 KAPPA=0.3,0.2\nPRINT ARG=d,c,r.bias STRIDE=1 FILE=@/COLVAR FMT=%.17g\n")
+    else:
+        body = ("d: DISTANCE ATOMS=1,4\nt: TORSION ATOMS=1,2,3,4\nmu: DIPOLE GROUP=1-4\n"
+                "r: RESTRAINT ARG=d,t,mu AT=2.0,1.0,0.0 KAPPA=0.3,0.05,%K\nuw: UPPER_WALLS ARG=d AT=2.5 KAPPA=0.4 EXP=2\n"
+                "PRINT ARG=d,t,mu,r.bias,uw.bias STRIDE=1 FILE=@/COLVAR FMT=%.17g\n").replace("%K", repr(D_K))
+    p = d / "plumed.dat"
+    p.write_text("UNITS LENGTH=A ENERGY=eV TIME=fs\n" + body.replace("@", str(d)))
+    return p
+
+
+@pytest.mark.skipif(_needs_driver(), reason="needs PLUMED's driver")
+@pytest.mark.parametrize("policy", ["managed", "passthrough"])
+def test_bias_matches_the_plumed_driver_on_identical_frames(tmp_path, policy):
+    """Direct PLUMED as the reference on identical frames (#854): two walkers in a triclinic periodic cell, each with
+    its own charges (read by the passthrough input's dipole restraint), go through the same six frames in
+    ``PlumedBias`` and in ``plumed driver``. The CVs, the bias energy, every atom's force and the virial (the strain
+    derivative) agree at every step."""
+    from support.plumed_replay import drive_frames
+
+    rng = np.random.default_rng(5)
+    frames = [np.array([a.positions + rng.normal(0, 0.15, (4, 3)) for _ in range(6)]) for a in (chain(), chain(0.4))]
+    systems = [Atoms("H4", positions=f[0], cell=CELL, pbc=True) for f in frames]
+    state = state_from(systems, P=1)
+    charges = Q if policy == "passthrough" else None
+    bias = PlumedBias([frames_input(tmp_path / f"tm{w}", policy) for w in range(2)], policy=policy, charges=charges)
+    bias.setup(state, 0.5)
+    got = []
+    try:
+        for step in range(6):
+            state.q[0] = torch.as_tensor(np.concatenate([f[step] for f in frames]))
+            E, F, S = bias.evaluate(step, state)
+            bias.commit(step)
+            got.append((E.numpy().copy(), F.numpy().copy(), S.numpy().copy()))
+    finally:
+        bias.close()
+    for w in range(2):
+        forces, virials = drive_frames(frames_input(tmp_path / f"drv{w}", policy), frames[w], CELL,
+                                       systems[w].get_masses(), None if charges is None else charges[w],
+                                       tmp_path / f"run{w}")
+        ours, theirs = read_colvar(tmp_path / f"tm{w}" / "COLVAR"), read_colvar(tmp_path / f"drv{w}" / "COLVAR")
+        names = theirs.dtype.names
+        cvs = [k for k in names if k != "time" and not k.endswith(".bias")]
+        for k in cvs:
+            np.testing.assert_allclose(ours[k], theirs[k], rtol=1e-12, atol=1e-14, err_msg=k)
+        drv_bias = sum(theirs[k] for k in names if k.endswith(".bias"))
+        assert drv_bias.min() > 1e-3  # every frame is biased
+        for step, (E, F, S) in enumerate(got):
+            assert E[w] == pytest.approx(drv_bias[step], rel=1e-12)
+            scale = np.abs(forces[step]).max()
+            np.testing.assert_allclose(F[4 * w:4 * w + 4], forces[step], rtol=0, atol=1e-12 * scale)
+            np.testing.assert_allclose(S[w], virials[step], rtol=0, atol=1e-12 * np.abs(virials[step]).max())
