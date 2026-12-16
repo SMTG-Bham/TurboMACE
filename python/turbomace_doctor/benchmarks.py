@@ -82,6 +82,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "centred-energy": Benchmark("bench.centred_energy", STUDY, "force fine-tuning objectives on rMD17: total, centred, per-atom energy and forces only (#805)"),
     "training-graph": Benchmark("bench.training_graph", STUDY, "force-training step replayed as a CUDA graph against the eager step (#802)"),
     "training-graph-curve": Benchmark("bench.training_graph_curve", STUDY, "2,000-update fine-tuning curves, replayed CUDA-graph steps against eager steps (#802)"),
+    "phonon-bloch": Benchmark("bench.phonon_bloch", STUDY, "exact force constants at any wave vector from the primitive cell (turbomace.bloch) against supercell phonons: time, memory, band error"),
     "qtb-anharmonic": Benchmark("bench.qtb_anharmonic", STUDY, "QTB leakage in a resonant anharmonic two-atom trap"),
     "qt-gle-water": Benchmark("bench.qt_gle_water", STUDY, "single-bead GLE quantum thermostat against path-integral water"),
     "gle-harmonic": Benchmark("bench.pimd_gle_harmonic", STUDY, "exact finite-timestep harmonic check of a GLE4MD/i-PI thermostat XML"),

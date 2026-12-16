@@ -90,11 +90,16 @@ class ReferenceExecutor:
             self.T[key] = t
         return t
 
+    def _sender(self, x, snd):
+        """Each edge's sender row of the node quantity ``x``: every gather from senders goes through here (the
+        Bloch-phase executor of :mod:`turbomace.bloch` mixes copies at these points)."""
+        return x[snd]
+
     # ------------------------------------------------------------------
     def energy(self, positions, species, edge_index, shifts, batch, n_systems):
         """Per-system energies. ``edge_index[0]`` = sender, ``[1]`` = receiver."""
         snd, rcv = edge_index[0], edge_index[1]
-        vec = positions[rcv] - positions[snd] + shifts
+        vec = positions[rcv] - self._sender(positions, snd) + shifts
         r = torch.linalg.norm(vec, dim=-1)
         N = positions.shape[0]
         V: Dict[str, object] = {"vec": vec, "r": r, "pos": positions}
@@ -225,7 +230,7 @@ class ReferenceExecutor:
         for k, ins in enumerate(op.attrs["instructions"]):
             idx = self.T[op.params[f"cg_idx{k}"]].long()
             val = self.t(op.params[f"cg_val{k}"])
-            hb = H[ins["in_block"]][snd]  # [E, d1, C]
+            hb = self._sender(H[ins["in_block"]], snd)  # [E, d1, C]
             C = hb.shape[-1]
             w = R[:, ins["w_off"]: ins["w_off"] + C]  # [E, C]
             y = Y[:, ins["sh_off"]: ins["sh_off"] + 2 * ins["sh_l"] + 1]
@@ -257,7 +262,7 @@ class ReferenceExecutor:
         feats, cut = self._radial_feats(a, r, species, snd, rcv)
         A = V[op.inputs[1]][0][:, 0, :]
         B = V[op.inputs[2]][0][:, 0, :]
-        h = feats @ self.t(op.params["w_r"]) + A[snd] + B[rcv]
+        h = feats @ self.t(op.params["w_r"]) + self._sender(A, snd) + B[rcv]
         for j, act in enumerate(a["acts"]):
             if j > 0:
                 h = h @ self.t(op.params[f"w{j}"])
