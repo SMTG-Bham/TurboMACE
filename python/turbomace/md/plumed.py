@@ -27,7 +27,9 @@ accepted step.
 - **Continuation.** ``first_step`` needs ``PlumedBias(..., policy="passthrough", continuation=True)``: PLUMED restarts
   from its own files (``setRestart``, its RESTART behaviour), which must match step ``first_step``, and is evaluated
   there without a second update, so no PRINT row or hill is repeated.
-- **Refused** before any PLUMED file is opened: other Monte Carlo moves, ``domains=``, ``MultiGPU``, HMA and ramps.
+- **Ramps** (``Ramp`` target temperatures) only with managed inputs without METAD, whose bias does not depend on the
+  temperature.
+- **Refused** before any PLUMED file is opened: other Monte Carlo moves, ``domains=``, ``MultiGPU`` and HMA.
 """
 
 import numpy as np
@@ -70,10 +72,13 @@ def check_run(md, bias, first_step, exchange):
 
 def check_structures(bias, structures, ramps):
     """The checks that need the structures and the resolved temperatures; validates the inputs."""
-    if ramps:
-        raise NotImplementedError("a PLUMED bias with a moving target temperature (Ramp) is not implemented")
     if len(bias.inputs) != len(structures):
         raise ValueError(f"PlumedBias has {len(bias.inputs)} inputs for {len(structures)} structures")
+    if ramps and (bias.policy != "managed" or any(d["metad"] for d in bias._validate()[1])):
+        # A static bias does not depend on the temperature; METAD's well-tempering kBT is set once, at setup, and a
+        # passthrough input may read kBT (OPES, well-tempered METAD), so neither would follow a ramp.
+        raise NotImplementedError("a PLUMED bias with a moving target temperature (Ramp) needs managed inputs "
+                                  "without METAD (static biases such as RESTRAINT)")
     for i, at in enumerate(structures):
         if at.pbc.any() and not at.pbc.all():
             raise ValueError(f"structure {i} is periodic in some directions only, which PLUMED's box cannot describe")

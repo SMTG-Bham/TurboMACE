@@ -115,8 +115,9 @@ def test_refusals_before_any_plumed_file(tmp_path, case):
     md_kw, run_kw = dict(ensemble=NVT(Langevin(0.02)), timestep=DT), dict(steps=3, temperature=40.0)
     bias = PlumedBias(inputs)
     err = NotImplementedError
-    if case == "ramp":
+    if case == "ramp":  # (with METAD: its well-tempering kBT is set once)
         run_kw["temperature"] = Ramp(40.0, 60.0)
+        bias = PlumedBias([metad(tmp_path / "a"), metad(tmp_path / "b")])
     elif case == "first_step":  # (a managed bias: only passthrough inputs with continuation=True continue)
         run_kw["first_step"], err = 5, ValueError
     elif case == "exchange":  # (passthrough: TurboMACE cannot tell where its biases belong)
@@ -423,3 +424,17 @@ def test_opes_metad_passthrough_in_md(tmp_path, backend):
             np.testing.assert_allclose(r.log["bias"][row], line[-1, 2], rtol=1e-12, atol=1e-15)
         assert np.ptp(r.log["bias"]) > 0
         assert (tmp_path / f"s{i}" / "KERNELS").stat().st_size > 0 and (tmp_path / f"s{i}" / "STATE").exists()
+
+
+def test_a_ramp_with_a_restraint_matches_hookean(tmp_path):
+    """A static bias under a moving target temperature: the same trajectories and energies as the Hookean spring."""
+    ats = [thermal_argon((2, 2, 2), 40.0, s, 5.26) for s in (1, 2)]
+    kw = dict(ensemble=NVT(Langevin(0.05)), timestep=DT, log_interval=1, trajectory_interval=1, seed=4, noise="hash")
+    run = dict(temperature=Ramp(30.0, 90.0), steps=40)
+    ref = MD(LJModel(), constraints=Hookean(0, 1, k=K), **kw).run(ats, **run)
+    got = MD(LJModel(), **kw).run(ats, bias=PlumedBias([restraint(tmp_path / f"r{i}") for i in range(2)]), **run)
+    for a, b in zip(got, ref):
+        assert np.ptp(a.log["target_temperature"]) > 50
+        np.testing.assert_array_equal(a.log["target_temperature"], b.log["target_temperature"])
+        np.testing.assert_allclose(a.trajectory, b.trajectory, rtol=0, atol=1e-10)
+        np.testing.assert_allclose(a.log["energy"] + a.log["bias"], b.log["energy"], rtol=0, atol=1e-10)
