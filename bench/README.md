@@ -40,7 +40,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-sweeps`, `training-symcon`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-sweeps`, `training-symcon`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -766,3 +766,11 @@ loss curves, the weights and the test errors. See the [16 December baseline](bas
 compares every weight gradient and times both. See the
 [15 December baseline](baselines/training-backward-trace-2026-12-15.md): on PyTorch 2.3.1 to 2.9.1 the restricted
 call skips the same geometry branch (about 10% of the nodes, none added), with bitwise-identical fp64 CPU gradients.
+
+## Phonons at selected q-points
+
+`turbomace bench phonon-commensurate MODEL.tmace` times `CommensuratePhonons` (#782) on silicon: subsets of the 5³ grid,
+the commensurate points of a band path, and every point of a mesh, each in one diagonal cell, the smallest cells, the
+smallest cells with symmetry, and `auto`. See the [15 December baseline](baselines/phonon-commensurate-2026-12-15.md):
+48 points of the 5³ grid take 480 atom evaluations with symmetry against 3,000 in the diagonal cell; without symmetry
+all 124 nonzero points need more than the diagonal cell.

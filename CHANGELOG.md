@@ -107,6 +107,9 @@
   constants on the device rather than copying them each call (#802).
 - `turbomace bench training-trace` shows what `loss.backward(inputs=trainable)` prunes from a force-training step
   on each PyTorch version, with a baseline for 2.3.1 to 2.9.1 (#800).
+- `turbomace.phonons.CommensuratePhonons` computes phonons at selected commensurate wave vectors, each in the smallest
+  supercell that contains its phases (`commensurate_supercell`), grouped by shared cells and symmetry, with a
+  diagonal cell when that is cheaper (#782).
 
 - Recreate the five A100 benchmark structures with `bench.compare_native --case`
   and control the warm-up duration and first engine with `--burn` and `--first` (#807).
