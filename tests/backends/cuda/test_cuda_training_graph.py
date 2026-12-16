@@ -1,0 +1,86 @@
+"""A replayed CUDA-graph training step (turbomace.training_graph.GraphedStep, #802) trains as the eager step does:
+same losses, energies, forces and weights after several batches of different geometry and edge count."""
+
+import copy
+
+import numpy as np
+import pytest
+import torch
+
+from support.helpers import sample_structures
+from support.model_cases import variant_export
+from turbomace import load
+from turbomace.neighbors import build_graph
+from turbomace.training import TrainableProgram
+from turbomace.training_graph import GraphedStep, pad_edges
+
+pytestmark = [pytest.mark.cuda, pytest.mark.usefixtures("cuda_device")]
+
+
+def _batches(program, dtype, k=4):
+    tm = load(program, radial="exact")
+    out = []
+    for seed in range(k):
+        structures = sample_structures(seed=seed)
+        g, _, _ = build_graph(structures, tm.r_max, tm.species_of)
+        t = lambda a, dt=None: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device="cuda")  # noqa: E731
+        rng = np.random.default_rng(seed)
+        out.append(dict(positions=t(g.positions, dtype), species=t(g.species), system=t(g.system),
+                        sender=t(g.sender), receiver=t(g.receiver), shifts=t(g.shifts, dtype),
+                        energy=t(rng.normal(size=g.n_systems), dtype),
+                        forces=t(rng.normal(size=(len(g.positions), 3)), dtype)))
+    sizes = {b["positions"].shape for b in out}
+    assert len(sizes) == 1, "the seeds must give batches of one atom count"
+    e = max(b["sender"].shape[0] for b in out)
+    return [pad_edges(b, e, tm.r_max) for b in out], g.n_systems
+
+
+def _loss(e, f, b):
+    return ((e - b["energy"]) ** 2).mean() + 10.0 * ((f - b["forces"]) ** 2).mean()
+
+
+def _close(a, b, tol, msg=None):
+    """Within ``tol`` of the larger magnitude: CUDA's atomic sums differ in order between the two runs, and the
+    random structures give forces up to 1e9 eV/Angstrom (ZBL)."""
+    torch.testing.assert_close(a, b, rtol=tol, atol=tol * max(1.0, float(b.abs().max())), msg=msg)
+
+
+def _eager(net, opt, b, n, features):
+    opt.zero_grad(set_to_none=True)
+    e, f = net.energy_forces(b["positions"], b["species"], b["system"], b["sender"], b["receiver"], b["shifts"], n,
+                             features=features)
+    loss = _loss(e, f, b)
+    loss.backward()
+    opt.step()
+    return loss.detach(), e.detach(), f.detach()
+
+
+@pytest.mark.parametrize("variant,features", [("residual", None), ("agnesi_zbl", None), ("att", None),
+                                              ("bias_readout_multihead", {"head": ["b", "a", "c"]})])
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32], ids=["fp64", "fp32"])
+def test_replayed_steps_train_as_the_eager_steps(variant, features, dtype):
+    if variant == "att" and dtype == torch.float32:
+        pytest.skip("the random attention model's force loss overflows float32 (NaN in the eager step too)")
+    program = variant_export(variant, heads="all" if features else None)
+    batches, n = _batches(program, dtype)
+    assert len({b["sender"].shape[0] for b in batches}) == 1
+    net_e = TrainableProgram(program).to("cuda", dtype)
+    net_g = copy.deepcopy(net_e)
+    opt_e = torch.optim.Adam(net_e.parameters(), lr=1e-3, capturable=True)
+    opt_g = torch.optim.Adam(net_g.parameters(), lr=1e-3, capturable=True)
+    tol = 1e-10 if dtype == torch.float64 else 1e-3
+    step = GraphedStep(net_g, opt_g, _loss, batches[0], n_systems=n, features=features, warmup=2)
+    for _ in range(2):
+        _eager(net_e, opt_e, batches[0], n, features)
+    replays = batches[1:] + batches[:2]
+    for b in replays:
+        le, ee, fe = _eager(net_e, opt_e, b, n, features)
+        lg = step(b)
+        _close(lg, le, tol)
+        _close(step.energy, ee, tol)
+        _close(step.forces, fe, tol)
+    for (k, a), c in zip(net_e.weights.items(), net_g.weights.values()):
+        _close(c, a, tol, msg=k)
+    assert float(opt_g.state[next(iter(net_g.parameters()))]["step"]) == 2 + len(replays)
+    with pytest.raises(ValueError, match="shape"):
+        step({**batches[0], "sender": batches[0]["sender"][:-1]})

@@ -19,7 +19,7 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-graph` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -618,3 +618,10 @@ centroids, every walker's evaluation and `update`, and the force on the device. 
 against the device `DistanceRestraint`, with passthrough inputs (where `PlumedBias` has them), PRINT at every step and
 a direct METAD. See the [15 December baseline](baselines/plumed-walkers-2026-12-15.md): about 20 µs per walker on a
 Xeon 8568Y+ core, independent of the bead count.
+
+## Training steps replayed as CUDA graphs
+
+`turbomace bench training-graph MODEL.tmace DATA_DIR` times #802's ethanol force-training step three ways: eager,
+eager with prepared inputs, and replayed with `GraphedStep`. It also reports the recording time and the weight
+difference after the same steps. See the [16 December baseline](baselines/training-graph-2026-12-16.md).
+

@@ -166,8 +166,41 @@ class TrainableProgram(torch.nn.Module):
             op.attrs[attr] = self.weights[key]
         return Program(self.program.meta, ops, self.program.tensors)
 
+    def prepare_inputs(self, system, n_systems: int, features: Optional[dict] = None) -> dict:
+        """The executor's per-atom inputs of a batch (joint embedding, head rows) as tensors on the weights' device
+        and dtype, for :meth:`forward`'s ``inputs`` (no host copy per step, as CUDA graph capture needs, #802).
+
+        Parameters
+        ----------
+        system : array_like or torch.Tensor
+            System index of each atom.
+        n_systems : int
+            Number of systems.
+        features : dict, optional
+            As for :meth:`forward`.
+
+        Returns
+        -------
+        dict
+            Name to tensor, for ``forward(..., inputs=...)``; reusable for every batch with the same systems,
+            features and heads.
+        """
+        from .embedding import head_rows, joint_embedding, program_heads
+
+        weight = next(iter(self.weights.values()))
+        batch_np = np.asarray(system.detach().cpu() if torch.is_tensor(system) else system).astype(np.int64)
+        feats = {k: (v.detach().cpu().numpy() if torch.is_tensor(v) else v)
+                 for k, v in (features or {}).items() if k != "head"}
+        inputs = {"joint_embedding": joint_embedding(self.program, batch_np, int(n_systems), feats)}
+        if program_heads(self.program):
+            inputs["head"] = head_rows(self.program, int(n_systems), (features or {}).get("head"))[batch_np]
+        return {k: (None if v is None else
+                    torch.as_tensor(np.ascontiguousarray(v), device=weight.device,
+                                    dtype=weight.dtype if np.issubdtype(np.asarray(v).dtype, np.floating) else None))
+                for k, v in inputs.items()}
+
     def forward(self, positions, species, system, sender, receiver, shifts, n_systems: int, *,
-                features: Optional[dict] = None) -> torch.Tensor:
+                features: Optional[dict] = None, inputs: Optional[dict] = None) -> torch.Tensor:
         """Per-system energies, differentiable to any order with respect to positions, shifts and weights.
 
         Parameters
@@ -185,6 +218,9 @@ class TrainableProgram(torch.nn.Module):
         features : dict, optional
             Joint-embedding features (fixed inputs) and, for a program with several heads, ``"head"``: as in
             :meth:`~turbomace.model.TurboMACE.compute_torch`.
+        inputs : dict, optional
+            :meth:`prepare_inputs` of this batch, used instead of ``features``: the call then copies nothing to or
+            from the host.
 
         Returns
         -------
@@ -223,12 +259,15 @@ class TrainableProgram(torch.nn.Module):
                              "shifts (E, 3)")
         program = self.program
         batch = system.long()
-        batch_np = batch.cpu().numpy()
-        feats = {k: (v.detach().cpu().numpy() if torch.is_tensor(v) else v)
-                 for k, v in (features or {}).items() if k != "head"}
-        inputs = {"joint_embedding": joint_embedding(program, batch_np, n_systems, feats)}
-        if program_heads(program):
-            inputs["head"] = head_rows(program, n_systems, (features or {}).get("head"))[batch_np]
+        if inputs is None:
+            batch_np = batch.cpu().numpy()
+            feats = {k: (v.detach().cpu().numpy() if torch.is_tensor(v) else v)
+                     for k, v in (features or {}).items() if k != "head"}
+            inputs = {"joint_embedding": joint_embedding(program, batch_np, n_systems, feats)}
+            if program_heads(program):
+                inputs["head"] = head_rows(program, n_systems, (features or {}).get("head"))[batch_np]
+        elif features is not None:
+            raise ValueError("give features or inputs (prepare_inputs), not both")
         key = (device, dtype)
         ex = ReferenceExecutor(self._program(), dtype=dtype, inputs=inputs, tensors=self._tensors(), device=device,
                                consts=self._consts.get(key))
@@ -237,7 +276,7 @@ class TrainableProgram(torch.nn.Module):
         return ex.energy(positions, species.long(), edge_index, shifts, batch, n_systems)
 
     def energy_forces(self, positions, species, system, sender, receiver, shifts, n_systems: int, *,
-                      features: Optional[dict] = None, create_graph: bool = True):
+                      features: Optional[dict] = None, create_graph: bool = True, inputs: Optional[dict] = None):
         """Energies and forces, the forces differentiable in turn (for force-matching losses).
 
         Takes the arguments of :meth:`forward`; ``positions`` need not require gradients (a leaf copy that does is
@@ -250,7 +289,8 @@ class TrainableProgram(torch.nn.Module):
         """
         if not positions.requires_grad:
             positions = positions.detach().requires_grad_(True)
-        energy = self(positions, species, system, sender, receiver, shifts, n_systems, features=features)
+        energy = self(positions, species, system, sender, receiver, shifts, n_systems, features=features,
+                      inputs=inputs)
         grad, = torch.autograd.grad(energy.sum(), positions, create_graph=create_graph)
         return energy, -grad
 

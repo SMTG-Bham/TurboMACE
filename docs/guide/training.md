@@ -48,3 +48,33 @@ The example weights the two mean-squared losses equally. Choose weights appropri
 - For position Hessians from `torch_op.energy`, load a CPU or CUDA fp64 model with `radial="exact"` and request a derivative graph. Higher derivatives use the slower PyTorch implementation.
 - For a strain derivative, apply the same differentiable strain to positions and Cartesian edge shifts before calling `net`. The energy gradient with respect to strain is stress times volume.
 - This training path excludes polar electrostatics and external dispersion corrections. See the [training API](../reference/modules/training.rst) for parameter names and model restrictions.
+
+## Replay a step as a CUDA graph
+
+On a GPU, a small batch's training step is mostly kernel launches: MACE-OMAT-0 medium takes about 35 ms per step on a B200 for one ethanol molecule or for sixteen. `GraphedStep` records one whole step as a CUDA graph and replays it for each new batch of the same shape. The step covers clearing the gradients, energies and forces with `create_graph=True`, the loss, the backward pass to the parameters and the optimiser step.
+
+```python
+import torch
+from turbomace.training import TrainableProgram
+from turbomace.training_graph import GraphedStep, pad_edges
+
+net = TrainableProgram(program).to("cuda", torch.float32)
+opt = torch.optim.Adam(net.parameters(), lr=1e-4, capturable=True)
+
+def loss_fn(energy, forces, batch):
+    return ((energy - batch["energy"]) ** 2).mean() + ((forces - batch["forces"]) ** 2).mean()
+
+# batches: dicts of CUDA tensors (positions, species, system, sender, receiver, shifts, energy, forces)
+n_edges = max(b["sender"].shape[0] for b in batches)
+batches = [pad_edges(b, n_edges, r_max) for b in batches]
+step = GraphedStep(net, opt, loss_fn, batches[0])
+for batch in batches:
+    loss = step(batch)  # a CUDA tensor; .item() synchronises
+```
+
+- **Speed.** On a B200, replay is 4.9× faster for one ethanol in fp32 (7.2 ms against 35.1 ms), 3.6× for 8 and 2.7× for 16 ([baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/training-graph-2026-12-16.md)). Recording takes about 60 ms.
+- **Fixed shapes.** Every batch must have the recorded shapes, dtypes, number of systems, features and heads. `pad_edges` brings batches to one edge count. Its extra edges join atom 0 to itself beyond the cutoff, so they change no energy, force or gradient.
+- **Warm-up steps train.** `GraphedStep` runs `warmup` ordinary steps (default 3) on the example batch before recording, as PyTorch's capture needs, so the weights move.
+- **Optimiser and loss.** The optimiser must step on the device: create Adam or AdamW with `capturable=True`. The loss function must not synchronise with the host, so no `.item()` and no boolean indexing.
+- **Prepared inputs.** `net.prepare_inputs(system, n_systems, features)` builds the joint-embedding and head inputs on the device once. `net(..., inputs=...)` then makes no host copy. `GraphedStep` uses this for you.
+
