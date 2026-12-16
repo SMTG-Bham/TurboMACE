@@ -726,3 +726,42 @@ def test_static_defect_promotion(model, monkeypatch):
     for _ in range(4):
         model.compute(a)
     assert "subset_plan" not in model._auto_nl._ref
+
+
+@pytest.mark.parametrize("kind", ["large_slab", "large_vacancy", "large_partial"])
+def test_large_periodic_basis(model, monkeypatch, kind):
+    from turbomace import _crystal
+
+    unit = bulk("Si", "diamond", a=5.43, cubic=True)
+    if kind == "large_slab":
+        unit *= (3, 3, 4)
+        unit.center(vacuum=4.5, axis=2)
+        unit.pbc[2] = False
+        repeats = (4, 4, 1)
+    elif kind == "large_vacancy":
+        unit *= (4, 3, 3)
+        del unit[15]
+        repeats = (4, 4, 4)
+    else:
+        unit *= (4, 4, 5)
+        unit.numbers[[1, 4, 13, 21]] = 8
+        unit.rattle(.01, seed=3)
+        repeats = (3, 3, 3)
+    a = unit * repeats
+    monkeypatch.setattr(type(model), "_sm100_repeated", lambda self: True)
+    monkeypatch.delenv("TM_CRYSTAL_AUTO", raising=False)
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    strained = a.copy()
+    strained.set_cell(a.cell.array * 1.002, scale_atoms=True)
+    moved = unit.copy()
+    moved.positions[-1, 1] += .01
+    for frame in (a, strained, moved * repeats, a):
+        out = model.compute(frame, node_energy=True)
+        assert model._crystal_plan.reference[:2] == (repeats, len(unit))
+        with monkeypatch.context() as control:
+            control.setenv("TM_CRYSTAL_AUTO", "0")
+            full = model.compute(frame, node_energy=True, skin=0.)
+        for key, value in full.items():
+            np.testing.assert_allclose(out[key], value, atol=1.e-10 * (len(a) if key == "energy" else 1), rtol=0)
+    a.positions[len(a) // 2, 0] += 1.e-7
+    assert _crystal.try_crystal(model, a, True, True, False) is None

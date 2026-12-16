@@ -105,6 +105,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "training-trace": Benchmark("bench.training_backward_trace", STUDY, "autograd nodes, gradients and step time of loss.backward() against backward(inputs=trainable) in force training, per PyTorch version"),
     "phonon-commensurate": Benchmark("bench.phonon_commensurate", STUDY, "phonons at selected q-points in the smallest supercells against one diagonal supercell, for q sets, a band path and a mesh"),
     "plumed-walkers": Benchmark("bench.plumed_walkers", STUDY, "PLUMED's per-step cost across walkers and beads against the device restraint, on CPU and CUDA", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
+    "plumed-md": Benchmark("bench.plumed_md", STUDY, "what a PLUMED bias costs classical MD end to end, against unbiased, one-sync and device-restraint runs", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
     # ---- tools
     "spline-shells": Benchmark("bench.spline_shells", TOOL, "count Si spline rows by neighbour shell for MP-0 and MPA-0"),
     "split-radial": Benchmark("bench.split_radial", TOOL, "write an experimental MPA-0 model with a separate final radial grid"),

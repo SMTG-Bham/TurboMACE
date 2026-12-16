@@ -31,7 +31,7 @@ The base installation (`pip install turbomace`) includes NumPy, safetensors and 
 
 ## Build from source
 
-Build from source for AMD HIP, NVIDIA GPUs older than compute capability 8.0, or to change compile options. You need Linux or macOS with a C++20 compiler, CMake 3.24 or newer and BLAS development libraries. On Linux, GCC 13 is a tested compiler choice. Install OpenBLAS and its CBLAS headers. For example, on Ubuntu 24.04 use `sudo apt install build-essential cmake libopenblas-dev python3-venv python3-dev`. On macOS, install the Xcode Command Line Tools for Accelerate and Metal.
+Build from source for AMD HIP or to change compile options. The CUDA engine needs compute capability 8.0 or newer from source as well: older NVIDIA GPUs such as the V100 (sm_70) are not supported (#186). You need Linux or macOS with a C++20 compiler, CMake 3.24 or newer and BLAS development libraries. On Linux, GCC 13 is a tested compiler choice. Install OpenBLAS and its CBLAS headers. For example, on Ubuntu 24.04 use `sudo apt install build-essential cmake libopenblas-dev python3-venv python3-dev`. On macOS, install the Xcode Command Line Tools for Accelerate and Metal.
 
 ```bash
 git clone https://github.com/SMTG-Bham/TurboMACE.git

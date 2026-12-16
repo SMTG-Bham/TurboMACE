@@ -3,6 +3,26 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## Fixed-cell NVT scheduling
+
+Compare seeded Langevin and Bussi runs at the same skin, including a
+neighbour rebuild inside a speculative chunk. Check logged kinetic energy,
+temperature, pressure and stress and compare final positions, velocities,
+forces and stress even when the last step is between log records. A change
+of skin can change summation order. Recompute each endpoint with fresh
+neighbours in fp64. The thermostat exchanges energy with the system, so
+total energy conservation is unsuitable as an NVT acceptance test.
+
+## Sparse-output NVE
+
+The automatic SM100 schedule preserves force evaluations and the Verlet
+rebuild rule. At a fixed skin, compare pressure, stress and final forces
+against a run computing every virial. Changing the skin can change
+summation order. Validate the final geometry with a fresh calculation
+and track conservation along each trajectory separately. Set
+`TM_DETERMINISTIC=1` to retain the ordinary scheduling policy during
+reproducibility checks.
+
 ## CUDA startup checks
 
 The CUDA preload worker queries compiled code without launching
@@ -174,7 +194,10 @@ differ from `skin=0`, so compare within the precision tolerance.
 checks a common repeating motif in the supplied order. A stored reference
 can also certify a common linear map. Candidate factors may be adjacent
 float64 values when division reverses a rounded cell multiplication.
-The final comparison must reproduce every coordinate exactly. The basis search
+The same rule applies to a diagonal unit cell recovered from a supercell.
+Each candidate step multiplied by its copy count must reproduce the cell
+entry. A previous mismatch can guide an early rejection. Acceptance still
+requires every coordinate to match exactly. The basis search
 adds 0.35 Å to the cutoff. For a build radius R, deformation F from the
 build cell and maximum non-affine basis displacement d, an omitted
 distance is at least R times (1 minus the Frobenius norm of F minus

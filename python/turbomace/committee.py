@@ -37,6 +37,9 @@ class Committee:
         In the MD and relaxation drivers: a structure whose largest per-atom force deviation (eV/Angstrom, below)
         exceeds this value stops, as a failed structure, at its last step below it (an out-of-distribution guard
         for active learning). ``None`` (default) never stops.
+    affine : bool, optional
+        Evaluate a certified affine basis of final readouts when available. Full-rank or unsupported
+        committees use direct evaluation. Force-deviation stopping decisions always use direct members.
     **load_options
         Options of :func:`turbomace.load` (``device``, ``precision``, ...) for the members given as paths, by the rule
         of :func:`~turbomace.model.as_model`.
@@ -52,7 +55,7 @@ class Committee:
 
     supports_domains = False
 
-    def __init__(self, models, max_force_dev=None, **load_options):
+    def __init__(self, models, max_force_dev=None, *, affine=False, **load_options):
         from .model import as_model
 
         models = list(models)
@@ -76,6 +79,10 @@ class Committee:
         self.r_max = max(m.r_max for m in self.models)
         self.precision = "fp32" if all(m.precision in ("fp32", "mixed") for m in self.models) else "fp64"
 
+        from ._committee_affine import model_basis
+
+        self._basis = model_basis(self.models) if affine else None
+
     def __len__(self):
         return len(self.models)
 
@@ -97,8 +104,7 @@ class Committee:
 
         atoms_list, single = _atoms_sequence(atoms_list)
         graphs = {}  # one graph per species mapping and position format, at the largest cutoff of its members
-        members = []
-        for m in self.models:
+        def evaluate(m):
             images = not m.is_cuda
             key = (tuple(int(z) for z in m.meta["atomic_numbers"]), images)
             if key not in graphs:
@@ -106,14 +112,42 @@ class Committee:
                              if (tuple(int(z) for z in o.meta["atomic_numbers"]), not o.is_cuda) == key)
                 graphs[key] = build_graph(atoms_list, cutoff, m.species_of, images=images)
             g, cells, pbcs = graphs[key]
-            members.append(m._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single))
+            return m._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)
+
+        basis = self._basis if self.max_force_dev is None else None
+        if basis is None:
+            members = [evaluate(m) for m in self.models]
+        else:
+            members = [evaluate(self.models[i]) for i in basis[0]]
+            # If subtracting absolute energies loses half the available digits or more,
+            # differences between members may be dominated by native summation roundoff.
+            # Recover the remaining members directly, reusing the graph and selected results.
+            unit = np.finfo(np.float32 if self.precision == "fp32" else np.float64).eps
+            unstable = False
+            for key in ("energy", "node_energy"):
+                if len(members) > 1 and key in members[0]:
+                    values = np.stack([m[key] for m in members])
+                    unstable |= bool(np.any(np.ptp(values, axis=0) < np.sqrt(unit) * np.abs(values[0])))
+            if unstable or any(not np.isfinite(value).all() for member in members for value in member.values()):
+                known = dict(zip(basis[0], members))
+                members = [known[i] if i in known else evaluate(m) for i, m in enumerate(self.models)]
+                basis = None
+
         out = {}
         for k in _KEYS + _LES_KEYS:
             if all(k in r for r in members):
                 comm = np.stack([np.asarray(r[k], dtype=np.float64) for r in members])
-                out[k] = comm.mean(0)
+                if basis is not None:
+                    selected = comm
+                    comm = selected[0] + np.tensordot(basis[1], selected - selected[0], axes=1)
+                    comm[basis[0]] = selected
+                    offsets = comm - comm[0]
+                    out[k] = comm[0] + offsets.mean(0)
+                    out[k + "_var"] = offsets.var(0)
+                else:
+                    out[k] = comm.mean(0)
+                    out[k + "_var"] = comm.var(0)
                 out[k + "_comm"] = comm
-                out[k + "_var"] = comm.var(0)
         if forces:
             out["force_dev"] = np.sqrt(out["forces_var"].sum(-1))
         if single:
@@ -137,18 +171,32 @@ class Committee:
 
     def _batched_evaluator(self, structures, r_list, stats, *, fixed_cell=False):
         skin = r_list - self.r_max
-        terms = [(m, 1.0 / len(self.models), make_evaluator(m, structures, m.r_max + skin, stats,
-                                                           fixed_cell=fixed_cell)) for m in self.models]
-        return _CommitteeEvaluator(terms, self.max_force_dev)
+        # Native force and accumulation rounding is geometry-dependent. Preserve the exact
+        # reference decision for any configured stopping threshold, including equality.
+        basis = self._basis if self.max_force_dev is None else None
+        if basis is None:
+            models, weights = self.models, np.full(len(self), 1.0 / len(self))
+        else:
+            models = [self.models[i] for i in basis[0]]
+            weights = basis[1].mean(0)
+        terms = [(m, float(w), make_evaluator(m, structures, m.r_max + skin, stats, fixed_cell=fixed_cell))
+                 for m, w in zip(models, weights)]
+        return _CommitteeEvaluator(terms, self.max_force_dev, None if basis is None else basis[1])
 
 
 class _CommitteeEvaluator(_SumEvaluator):
-    """The drivers' evaluator: the members' mean (``SumModel``'s evaluator with weights ``1/n``), and per structure the
-    largest per-atom force deviation, kept on the batch as ``force_dev`` for the MD log (no host sync)."""
+    """Mean potential and maximum population force deviation per structure."""
 
-    def __init__(self, terms, max_force_dev):
+    def __init__(self, terms, max_force_dev, coefficients=None):
         super().__init__(terms)
         self.max_force_dev = max_force_dev
+        self.covariance = None
+        if coefficients is not None:
+            import torch
+
+            centred = coefficients - coefficients.mean(0)
+            self.covariance = torch.as_tensor(centred.T @ centred / len(coefficients),
+                                              device=terms[0][0].device, dtype=torch.float64)
 
     def evaluate(self, batch, positions, cell, *, rebuild, virial, forces=True, node_energy=False,
                  out=None, cache=None, reserve=None, reserve_bytes=0):
@@ -160,12 +208,26 @@ class _CommitteeEvaluator(_SumEvaluator):
                                      forces=forces, node_energy=node_energy), weight)
                  for slot, (_, weight, evaluator) in zip(slots, self.terms)]
         keys = ["energy"] + (["forces"] if forces else []) + (["dE_dstrain"] if virial else [])
-        result = _sum_outputs(parts, keys + (["node_energy"] if node_energy else []))
+        if node_energy:
+            keys.append("node_energy")
+        if self.covariance is None:
+            result = _sum_outputs(parts, keys)
+        else:
+            result = {}
+            for key in keys:
+                anchor = parts[0][0][key]
+                correction = sum(weight * (part[key].double() - anchor.double()) for part, weight in parts[1:])
+                result[key] = (anchor.double() + correction).to(anchor.dtype)
         if rebuild:
             batch.nl = dict(ref=slots[0].nl["ref"], version=slots[0].nl["version"], components=slots)
         if forces:
             f = torch.stack([r["forces"] for r, _ in parts])
-            dev_atom = (f - f.mean(0)).square().mean(0).sum(-1).sqrt()
+            if self.covariance is None:
+                dev_atom = (f - f.mean(0)).square().mean(0).sum(-1).sqrt()
+            else:
+                delta = f.double() - f[0].double()
+                variance = torch.einsum("iac,ij,jac->a", delta, self.covariance, delta)
+                dev_atom = variance.clamp_min(0).sqrt().to(f.dtype)
             system = batch.system.to(dev_atom.device).long()
             dev = torch.zeros(len(batch.counts), dtype=dev_atom.dtype, device=dev_atom.device)
             batch.force_dev = dev.scatter_reduce(0, system, dev_atom, reduce="amax", include_self=True)

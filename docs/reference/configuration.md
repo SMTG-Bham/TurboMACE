@@ -66,8 +66,9 @@ accepts `forces=True`, `virial=True` and `node_energy=False` as keyword options.
 defect grouping in `compute(atoms)`. The default on SM100 checks one
 ASE object with 4,096–131,072 atoms using supported 6 Å MP-0 and MPA-0
 programs. Equal repeats can use a basis of 1–32 sites. Additional layouts
-permit 32 or more copies of up to 128 sites along periodic axes, with
-open axes retained in the basis. A stationary lattice of at least 24,576
+permit 32 or more copies of up to 128 sites, or at least eight copies of
+129–1,024 sites. Only periodic axes may repeat. Open axes stay inside
+the basis. A stationary lattice of at least 24,576
 atoms can also qualify for local grouping with automatic list reuse.
 Batches, explicit atom budgets, positive skin,
 per-atom virials, deterministic mode, unsupported model options and
@@ -192,7 +193,8 @@ Set these before launching Python. The timing of reads varies by switch. This li
 
 | Setting | Effect |
 | --- | --- |
-| `PLUMED_KERNEL=path` | Set the PLUMED kernel library path for path-integral biases. |
+| `PLUMED_KERNEL=path` | PLUMED kernel library for MD and PIMD biases. An explicit `PlumedBias(..., kernel=)` takes precedence. |
+| `PLUMED_OPES=1`, `PLUMED_MPI=1` | Build switches of `build_tools/install_plumed.sh`: add PLUMED's OPES module, or build with the MPI compilers. Both off by default. |
 | `TM_DET_SUM=0` | Use CUDA atomic per-system reductions for MD, relaxation and constraints. This changes repeatability. |
 | `TM_IPI=path`, `TM_PIMD_MODEL=path` | Choose the reference i-PI executable and model for path-integral comparison tests. |
 | `TM_MD_FUSED=0` | Use tensor operations for captured MD half steps. On SM100 this also disables direct initial mass and index uploads, native CUB reductions, joint step counter reset, fused status checks and standard logging for eligible single-system NVE runs up to 32,768 atoms. |
@@ -201,10 +203,13 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_MD_GRAPH_STATE=0` | Run stateful CUDA MD components eagerly. |
 | `TM_MD_GRAPH=0` | Disable CUDA graph replay of the MD integrator. |
 | `TM_MD_MC_CHUNKS=0` | Synchronise Monte Carlo barostat runs on every step. |
-| `TM_MD_PLAN_SAFETY=f` | Set the growth safety factor used to predict a speculative MD chunk (default 1.0 up to 256 atoms, then 1.5). |
+| `TM_MD_PLAN_SAFETY=f` | Set the growth safety factor used to predict a speculative MD chunk (default 1.0 up to 256 atoms, then 1.5, with 1.15 for automatically tuned NVE below 1,024 atoms). |
 | `TM_MD_REBUILD_CACHE=0` | Rebuild host neighbour-search and skin data on fixed-cell MD rebuilds. The default NVIDIA CUDA cache checks displacements directly in Cartesian coordinates. |
+| `TM_MD_NVT_TUNE=0` | Disable automatic [fixed-cell NVT scheduling](../guide/md.md#fixed-cell-nvt) on SM100 with Langevin or Bussi. Enabled by default for eligible runs with automatic skin. |
+| `TM_MD_NVE_TUNE=0` | Disable the automatic [sparse-output NVE schedule](../guide/md.md#sparse-output-nve) on eligible single-system SM100 runs. Explicit numeric skins bypass it. |
 | `TM_MD_SYNC=n` | Maximum MD steps between host skin and finite-value checks (default 16 on CUDA and Metal, 1 on CPU). |
 | `TM_PIMD_CENTROID=1` | Enable centroid-based candidate-pair lists for path-integral MD on CPU or CUDA. |
+| `TM_PIMD_BIAS_OVERLAP=0` | On CUDA, compute a PLUMED bias after the model's results reach the host instead of while the device computes them. |
 | `TM_PIMD_GRAPH=0` | Execute CUDA path-integral integrator steps eagerly. |
 | `TM_PIMD_SYNC=n` | Maximum path-integral steps between host skin and finite-value checks (default 16 on CUDA, 1 on CPU). |
 | `TM_PY_GRAPH_PAD=0` | Capture exact batch shapes for CUDA relaxation graphs. |
@@ -513,6 +518,22 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 Qualification and limitations are in [Test experimental HIP execution modes](../guide/hip-runtime-preparation.md).
 
 </details>
+
+## External PLUMED biases
+
+[Classical MD](../guide/md.md#bias-a-run-with-plumed) and [PIMD](../guide/pimd.md#use-a-plumed-centroid-bias) both take
+`bias=PlumedBias(inputs, ...)`, one input per structure or walker. PLUMED is optional.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `policy` | `"managed"` | Check the tested input subset, with TurboMACE's checkpoints. `"passthrough"` hands a trusted file to PLUMED unchanged. |
+| `continuation` | `False` | Passthrough only: resume with PLUMED's `RESTART` behaviour (MD `first_step`, PIMD checkpoints). |
+| `backend` | `"python"` | PLUMED's Python binding; `"native"` for the optional C++ context; `"auto"` for native when it is installed. |
+| `kernel`, `logs` | `None` | Override the kernel (default `PLUMED_KERNEL`) and the per-input log paths. |
+| `charges` | `None` | Fixed atomic charges in elementary charges, one array per input. |
+
+The native context is built only with `-DTURBOMACE_PLUMED_ROOT=/path/to/plumed` at CMake configuration; see
+[the build instructions](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md#optional-native-plumed-context-852).
 
 ## Build options
 
