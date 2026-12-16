@@ -361,18 +361,22 @@ class RMSD(CollectiveVariable):
         return (
             cells.new_tensor(w)[None, :, None],
             cells.new_tensor(ref - w @ ref),
+            16 * torch.finfo(cells.dtype).eps * np.linalg.norm(ref - w @ ref, axis=1).max(),
             _core._cuda_cv_rotation if cells.is_cuda else _core._cv_rotation,
         )
 
     def terms(self, x, cell, image, data):
-        weights, ref, kernel = data
-        x = _whole(x, image)
+        weights, ref, roundoff, kernel = data
+        x = _whole(x - x[:, :1], image)
         centered = x - (weights * x).sum(1, keepdim=True)
         cov = (ref.T * weights[:, :, 0]) @ centered
         fitted = ref @ _quaternion_rotation(cov, kernel)
         delta = centered - fitted
         rmsd = (weights * delta.square()).sum((1, 2)).sqrt()
-        g = weights * delta / torch.where(rmsd > 0, rmsd, 1)[:, None, None]
+        # At exact superposition the norm has no unique derivative. Choose zero,
+        # including residuals at the precision of the rotation and centering.
+        rmsd = torch.where(rmsd <= roundoff, 0.0, rmsd)
+        g = weights * delta / torch.where(rmsd == 0, torch.inf, rmsd)[:, None, None]
         return rmsd, g, _strain(centered, g)
 
 

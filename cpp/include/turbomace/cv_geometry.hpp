@@ -46,12 +46,24 @@ TM_CV_INLINE void cv_image(const double* d, const double* cell, int rank, double
   if (rank > 1) {
     const double radius = sqrt(radius2);
     const double hi = rank == 3 ? floor((z[2] + radius) / r[2][2]) : 0;
-    for (double k = rank == 3 ? ceil((z[2] - radius) / r[2][2]) : 0; k <= hi; ++k) {
+    const double lo = rank == 3 ? ceil((z[2] - radius) / r[2][2]) : 0;
+    // A unit increment cannot enumerate every integer outside this range.
+    constexpr double exact_integer_limit = 0x1p53;
+    if (lo <= -exact_integer_limit || hi >= exact_integer_limit) {
+      for (int axis = 0; axis < 3; ++axis) out[axis] = NAN;
+      return;
+    }
+    for (double k = lo; k <= hi; ++k) {
       const double dz = z[2] - r[2][2] * k;
       if (dz * dz > radius2) continue;
       const double y = z[1] - r[1][2] * k, reach = sqrt(radius2 - dz * dz);
       const double top = floor((y + reach) / r[1][1]);
-      for (double j = ceil((y - reach) / r[1][1]); j <= top; ++j) {
+      const double bottom = ceil((y - reach) / r[1][1]);
+      if (bottom <= -exact_integer_limit || top >= exact_integer_limit) {
+        for (int axis = 0; axis < 3; ++axis) out[axis] = NAN;
+        return;
+      }
+      for (double j = bottom; j <= top; ++j) {
         const double dy = y - r[1][1] * j, x = z[0] - r[0][2] * k - r[0][1] * j;
         const double i = nearbyint(x / r[0][0]), dx = x - r[0][0] * i;
         const double s = dx * dx + dy * dy + dz * dz;

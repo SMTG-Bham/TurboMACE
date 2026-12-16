@@ -417,6 +417,12 @@ def test_packed_cv_graph_capture():
     x[2, 1] += 0.17
     dev.copy_(x)
     graph.replay()
+    packed = torch.cat((dev, dev + 0.27))
+    packed_cells = dc.repeat(2, 1, 1)
+    for variable, single in zip(variables, functions):
+        many = variable.bind([0, 8, 16], packed_cells, np.repeat(axes, 2, axis=0))(packed, packed_cells)
+        for a, b in zip(single(dev, dc), many):
+            assert torch.equal(a, b[: len(a)]), type(variable).__name__
     refs = chain.from_iterable(v.bind([0, 8], cell, axes)(x, cell) for v in variables)
     for output, reference in zip(outputs, refs):
         torch.testing.assert_close(output.cpu(), reference, atol=1e-11, rtol=1e-11)
@@ -453,3 +459,17 @@ def test_packed_cv_layout_and_centroid_binding():
     for x, c in ((xyz[:-1], cell), (xyz, cell[:1]), (xyz.float(), cell)):
         with pytest.raises(ValueError, match="bound batch"):
             evaluate(x, c)
+
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_packed_rmsd_exact_superposition(dtype):
+    from turbomace.cv import RMSD
+
+    ref = np.random.default_rng(728).normal(size=(9, 3))
+    rotation, _ = np.linalg.qr(np.random.default_rng(71).normal(size=(3, 3)))
+    x = torch.tensor(ref @ rotation + [1.0, -2.5, 0.7], dtype=dtype)
+    cell = torch.eye(3, dtype=dtype)[None]
+    value, gradient, strain = RMSD(list(range(9)), ref, mic=False).bind([0, 9], cell, False)(x, cell)
+    for output in (value, gradient, strain):
+        assert torch.count_nonzero(output) == 0
