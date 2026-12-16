@@ -6,6 +6,7 @@ import torch
 from ase import units
 
 from bench import quartic_mts as mts
+from turbomace.md import _quartic as core
 
 
 def test_opt_in_and_common_observations():
@@ -38,11 +39,11 @@ def test_fixed_topology_requires_all_atoms():
     x = np.zeros((4096, 3))
     y = x.copy()
     y[-1] = [.5, .5, .5]
-    assert mts.check_positions(y, x) == pytest.approx(np.sqrt(.75))
+    assert core.check_positions(y, x) == pytest.approx(np.sqrt(.75))
     for displacement in (1., np.nan, np.inf):
         y[-1] = [0., 0., displacement]
         with pytest.raises(ValueError, match="fixed list"):
-            mts.check_positions(y, x)
+            core.check_positions(y, x)
 
 
 def test_diagnostics_reject_energy_drift_and_spectrum_failures():
@@ -64,29 +65,29 @@ def test_fitted_energy_gradient_and_translation(monkeypatch, element):
         def species_of(z):
             return np.zeros_like(z, dtype=np.int32)
 
-    monkeypatch.setattr(mts, "tensor", torch.as_tensor)
+    monkeypatch.setattr(core, "tensor", torch.as_tensor)
     args = mts.parse_args(["--experimental", "--model", "test.tmace", "--seed", "92", "--temperature", "900",
                            "--element", element, "--outer-fs", "4", "--inner-fs", "1", "--sample-fs", "8"])
     atoms = mts.lattice(args) * 4
     assert set(atoms.get_chemical_symbols()) == {element}
-    tetra = mts.Tetrahedra(MockModel(), atoms)
-    radial = mts.Radial(MockModel(), atoms)
+    tetra = core.Tetrahedra(MockModel(), atoms)
+    radial = core.Radial(MockModel(), atoms)
     rng = np.random.default_rng(88)
     u = torch.as_tensor(rng.normal(0, .02, atoms.positions.shape))
-    z = tetra.features(u) / mts.STEP
+    z = tetra.features(u) / core.STEP
     mats = {}
     for degree in (3, 4):
-        terms = mts.derivatives(degree)
+        terms = core.derivatives(degree)
         w = torch.as_tensor(rng.normal(0, .01, len(terms[0][0])))
-        mats[degree] = mts.coefficients(w, terms)
-        torch.testing.assert_close(tetra.force(mts.grad(z, mats[degree])).flatten(),
-                                   mts.design(tetra, z, terms) @ w)
+        mats[degree] = core.coefficients(w, terms)
+        torch.testing.assert_close(tetra.force(core.grad(z, mats[degree])).flatten(),
+                                   core.design(tetra, z, terms) @ w)
     if element == "Si":
         assert len(radial.counts) == 5
     if element == "C":
         assert len(radial.counts) > 5
-    coeffs = torch.as_tensor(rng.normal(0, .01, (len(radial.counts), mts.DEGREES)))
-    add = mts.correction(tetra, radial, (mats, coeffs))
+    coeffs = torch.as_tensor(rng.normal(0, .01, (len(radial.counts), core.DEGREES)))
+    add = core.correction(tetra, radial, (mats, coeffs))
     u.requires_grad_()
     force, energy = add(u, energy=True)
     torch.testing.assert_close(force, -torch.autograd.grad(energy, u)[0])
@@ -164,7 +165,7 @@ def test_harmonic_folding_matches_verlet(count, stride):
 def test_captured_interval_matches_verlet_and_reverses(count, stride):
     x, v = np.random.default_rng(91).normal(size=(2, 64, 3))
     mass = np.full((len(x), 1), 28.)
-    advance = mts.capture_interval(lambda q: -3. * q, count, np.zeros_like(x), mass, stride)
+    advance = core.capture_interval(lambda q: -3. * q, count, np.zeros_like(x), mass, stride)
 
     def step(q, u):
         y, w = advance(q, u - .5 * units.fs * (stride * count) * 3 * q / mass)

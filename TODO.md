@@ -4,6 +4,11 @@
   fresh process. Check other architectures before extending single-system
   dispatch beyond SM100 (#896).
 
+## Multiple time stepping
+
+- Validate other cell sizes and potentials independently. Liquid and water
+  controls for #780 remain separate from the diamond-crystal driver.
+
 ## CUDA startup
 
 - Measure first native MD runs in fresh processes separately from later

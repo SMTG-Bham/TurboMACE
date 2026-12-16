@@ -74,6 +74,8 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "domain-cpu": Benchmark("bench.domain.cpu_sockets", SPEED,
                             "one CPU process per socket (gloo) against one over the node; launch every rank with srun"),
     # ---- physics studies (accuracy, not speed)
+    "quartic-validation": Benchmark("bench.quartic_validation", STUDY,
+                                    "validate opt-in quartic NVE on diamond Si or Ge", needs="CUDA and fp64 MPA-0"),
     "quartic-mts": Benchmark("bench.quartic_mts", STUDY,
                              "experimental multiple time stepping on diamond Si, Ge or C", needs="CUDA and fp64"),
     "qtb-anharmonic": Benchmark("bench.qtb_anharmonic", STUDY, "QTB leakage in a resonant anharmonic two-atom trap"),

@@ -18,6 +18,9 @@ Run dynamics and read results
 
 .. autoclass:: MD
 
+.. autoclass:: QuarticNVE
+   :members:
+
 .. autoclass:: MDResult
 
 .. autoclass:: MDFrame

@@ -27,6 +27,8 @@
 - Reduce SM100 first-call latency for small CUDA transfers, medium and
   large neighbour lists, fp32 linears and mixed readouts (#882).
 
+- Add opt-in `QuarticNVE` for qualified MPA-0 diamond Si and Ge systems on CUDA, with fixed-list and energy guards. Ordinary MD is unchanged (#780).
+
 - Automatically reuse validated neighbour lists for eligible SM100
   `compute(atoms)` force calls. Pass `skin=0` to disable reuse (#880).
 
