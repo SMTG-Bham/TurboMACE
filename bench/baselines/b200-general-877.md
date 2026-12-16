@@ -2,7 +2,8 @@
 
 The extended basis search reduced warm wall time in all 24 newly
 eligible static cases. The median speedup was 5.66× over 46dd32f9
-and 6.15× over Symmetrix 0.3.1. A single independent motion breaks
+and 6.15× over the experimental Symmetrix 0.3.1 CUDA calculator.
+A single independent motion breaks
 the complete repeat. The algorithm checks a previously failing site
 early, then checks every site before accepting any repeat.
 
@@ -48,7 +49,7 @@ and 1015685–1015690 (moving) ran on shared nodes. MP-0 medium and
 MPA-0 each ran in fp32, mixed and fp64. Each job used a single GPU.
 Times cover synchronised host-returning energy, forces and stress calls
 using ordinary TurboMACE compute on ASE structures and the public
-Symmetrix MACEFoundation evaluator on the corresponding host arrays.
+`symmetrix.experimental.MACEFoundation` evaluator on the corresponding host arrays.
 Each implementation manages its own neighbours. No model loading is
 timed. The first call may include compilation or initialise shared
 resources. Its time appears separately in the CSV.
