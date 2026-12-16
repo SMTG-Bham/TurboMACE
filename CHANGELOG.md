@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fuse density and ZBL repulsion on more B200 MPA-0 graphs, including
+  smaller fp64 systems and wider fp32 or mixed neighbour lists (#807).
 - Run native CV restraints, moving restraints and walls inside MD step graphs, including bias virials, protocol work and optional COLVAR output (#729).
 
 - Record the Ice Lake CPU convolution tile experiment and its whole-call regression on MACE-OMAT-0 medium (#775).
