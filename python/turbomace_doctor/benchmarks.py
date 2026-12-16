@@ -102,6 +102,9 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "phonon-commensurate": Benchmark("bench.phonon_commensurate", STUDY, "phonons at selected q-points in the smallest supercells against one diagonal supercell, for q sets, a band path and a mesh"),
     "plumed-walkers": Benchmark("bench.plumed_walkers", STUDY, "PLUMED's per-step cost across walkers and beads against the device restraint, on CPU and CUDA", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
     # ---- tools
+    "omitted-pairs": Benchmark("bench.omitted_pairs.replay", STUDY, "replay fixed-cell trajectories with sparse pair checks",
+                               (("--validate", "bench.omitted_pairs.validate", "compare against complete image tuples"),),
+                               needs="standalone _omitted extension on PYTHONPATH"),
     "spline-shells": Benchmark("bench.spline_shells", TOOL, "count Si spline rows by neighbour shell for MP-0 and MPA-0"),
     "split-radial": Benchmark("bench.split_radial", TOOL, "write an experimental MPA-0 model with a separate final radial grid"),
     "report": Benchmark("bench.report", TOOL, "regenerate the benchmark tables and plots of the docs from archived result sets"),
