@@ -785,7 +785,9 @@ band path of diamond Si and cubic SrTiO3, then runs `Phonons` with N × N × N s
 the time, the Bloch path's peak memory, and the largest difference in phonon energy along the path and at
 q-points each supercell contains. See the [15 December baseline](baselines/phonon-bloch-2026-12-15.md). The supercell
 bands converge to the Bloch ones (Si 0.05 meV and SrTiO3 0.7 meV at 6 × 6 × 6), while the Bloch path costs about
-50 ms per q-point on a B200.
+50 ms per q-point on a B200. `--structures srtio3-triclinic` takes SrTiO3 without symmetry and `--mesh M` a Γ-centred
+mesh instead of the path. See the [16 December low-symmetry baseline](baselines/phonon-bloch-triclinic-2026-12-16-b200.md):
+the supercells need 8 × 8 × 8 (2,560 atoms) to come within 0.2 meV of the Bloch bands.
 
 ## Muon on the channel matrices
 
