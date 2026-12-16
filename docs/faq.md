@@ -8,6 +8,20 @@ with unsuitable channel dimensions can keep the usual kernels. The option
 can change rounding and uses extra storage for the packed weights.
 Benchmark again with the variable unset in a fresh process.
 
+## Why did my NVT skin stay the same?
+
+For at least 1,024 atoms the [SM100 schedule](guide/md.md#fixed-cell-nvt)
+can skip unused virials without changing the skin. Smaller cells keep
+the ordinary schedule for fast initial motion. A numeric skin, logging
+more often than every 10 steps or using a different thermostat from
+Langevin or Bussi also bypasses tuning.
+
+## Why did the NVE run keep its usual skin?
+
+Only smaller, slower cells are candidates for a narrower list.
+An explicit skin, frequent logging or a different ensemble bypasses
+the automatic schedule. See [NVE scheduling](guide/md.md#sparse-output-nve).
+
 ## Is a first call the same as starting a fresh process?
 
 A first evaluation at a new size can include allocation and kernel setup
@@ -28,7 +42,8 @@ the tensor implementation.
 ## Will a defect be copied into every unit cell?
 
 Only a defect already present at the same site in every copy can pass
-the complete basis check. For a stationary crystal with a single vacancy,
+the complete basis check. Patterns of up to 1,024 sites can include
+several different defects as long as the whole pattern repeats. For a stationary crystal with a single vacancy,
 a second check can group atoms with equivalent neighbourhoods and retain
 distinct sites near the defect. Set `TM_CRYSTAL_AUTO=0` for a full-cell
 control and add `skin=0` for a fresh neighbour search.
@@ -40,6 +55,13 @@ it against the new structure. It recomputes the forces using the new
 geometry. A rebuild can keep the bin table on the GPU while replacing
 the neighbour indices and periodic images. Set `skin=0` to disable list reuse or choose a positive width.
 See [automatic neighbour-list reuse](guide/compute.md#automatic-neighbour-list-reuse).
+
+## Does quartic NVE speed up individual force evaluations?
+
+The [opt-in integrator](guide/md.md#opt-in-quartic-nve) reduces how often MD calls
+the full model. The individual force evaluation is unchanged. Short runs may spend
+more time fitting the inner potential than they save during integration. Use the
+ordinary driver for unsupported systems and to validate observables.
 
 ## My device is missing
 
@@ -249,3 +271,14 @@ For second derivatives through the PyTorch op, use a CPU or CUDA float64 model w
 ## Why did a large CUDA calculation slow down after offloading?
 
 The calculator can rebuild neighbours to avoid holding a large explicit edge list. An explicit positive ASE skin retains the list if it fits. With `TM_H_STREAM_FWD=1`, sender rows also move back from host memory during the forward pass. Leave this option off when ordinary tiling fits. See [large systems](guide/large-systems.md).
+
+## Can I use an existing PLUMED file?
+
+Yes. Pass a trusted file with `PlumedBias("plumed.dat", policy="passthrough")` as `bias=` to `MD.run` or `pimd`, with a
+kernel that includes the modules the file uses (OPES, for example, needs `PLUMED_OPES=1 bash
+build_tools/install_plumed.sh`). PLUMED reads the input and owns its files. Actions still need the data the driver
+supplies: fixed charges come from `charges=`, and `ENERGY` gets the model's energy (one bead in PIMD). The guides list
+what each driver supports: [MD](guide/md.md#bias-a-run-with-plumed) and [PIMD](guide/pimd.md#use-a-plumed-centroid-bias).
+The [angle wall example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/plumed_passthrough.py) runs one
+file in both drivers.
+

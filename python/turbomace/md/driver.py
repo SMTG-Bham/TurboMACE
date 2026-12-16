@@ -33,7 +33,7 @@ import torch
 from .._batching import (_atom_budget, _element_groups, _halved_budget,
                          _is_cuda_oom, _set_present_elements, _structure_list, _validate_batch_limits)
 from .._driver_graph import EngineReserve
-from .._env import env_off
+from .._env import env_off, env_set
 from .._evaluation import make_evaluator
 from .._segsum import Segments
 from .._threads import omp_threads
@@ -45,7 +45,7 @@ from .ensembles import NVE, NVT, as_ensemble
 from .stepper import MDState, MDStepper
 from .schedule import KtSchedule, resolve as resolve_schedule, target_at, warn_unfollowed
 from ._stepgraph import StepGraph
-from .thermostats import Langevin
+from .thermostats import Bussi, Langevin
 from .qtb import AdaptiveQTB, BathState, QTB
 from .component import RestartableBath
 
@@ -415,9 +415,9 @@ class MD(_SimulationConfig):
     skin : float or "auto", optional
         Verlet skin in Angstrom: the neighbour list reaches ``r_max + skin`` and is rebuilt when an atom
         has moved half of it. The default ``"auto"`` is 1.0 on a CUDA model when an engine call of the run
-        has under 1024 atoms, and 0.5 otherwise (larger batches, other devices, ``domains``). Small GPU
-        calls are limited by their launches, not by their pairs, so the wider skin costs little there and
-        saves most rebuilds; ``stats.skin`` reports the value used.
+        has under 1024 atoms, and 0.5 otherwise (larger batches, other devices, ``domains``). Eligible
+        sparse-output NVE runs on SM100 can select 0.64 for slower systems of 256 to 1023 atoms.
+        The returned ``stats.skin`` reports the value used.
     max_atoms : int, optional
         Atom budget of a batch. Default: from free device memory on CUDA (halved and retried after
         an out-of-memory error), 4096 on the CPU.
@@ -961,6 +961,46 @@ def _admit(queue, budget, max_systems, units=None):
     return taken
 
 
+def _fixed_cell_tuning(cfg, items, dev, model):
+    """Choose a skin and sparse virial schedule for eligible SM100 runs."""
+    ensemble = cfg["ensemble"]
+    if type(ensemble) is NVE:
+        if cfg["fix_com"] or cfg["log_interval"] < 32 or env_off("TM_MD_NVE_TUNE"):
+            return None
+    elif type(ensemble) is NVT and type(ensemble.thermostat) in (Langevin, Bussi):
+        # These fixed-cell thermostats never consume stress. Keep the normal
+        # thermostat, noise, COM projection and replay paths in both cases.
+        if cfg["log_interval"] < 10 or cfg.get("exchange_index") is not None or env_off("TM_MD_NVT_TUNE"):
+            return None
+    else:
+        return None
+    if (dev.type != "cuda" or torch.version.hip is not None
+            or (env_set("TM_DETERMINISTIC") and not env_off("TM_DETERMINISTIC"))
+            or len(items) != 1 or cfg["skin"] != "auto"
+            or cfg["traj_interval"] or cfg["callback"] is not None
+            or cfg["steps"] < 128 or cfg["force_dev"] or cfg["hma"] is not None
+            or cfg["timestep"] != 1. or torch.cuda.get_device_capability(dev) != (10, 0)):
+        return None
+    item = items[0]
+    if (not 256 <= item.n <= 32768 or item.cons or item.steps_done or not item.pbc.all()
+            or item.schedule is not None or model.r_max != 6. or getattr(model, "dispersion", None) is not None):
+        return None
+    from .._repeated import _MP, _MPA
+    from ..model import TurboMACE
+
+    if (type(model) is not TurboMACE or model.radial != "spline"
+            or " ".join(op.op for op in model.program.ops) not in (_MP, _MPA)):
+        return None
+    if item.n >= AUTO_SKIN_ATOMS:
+        return resolve_skin("auto", item.n, True)
+    # The initial displacement predicts cost only. Every step still checks the Verlet bound.
+    step = np.linalg.norm(item.velocities, axis=1).max() * cfg["dt"]
+    if step < .019:
+        return .64
+    # Fast small NVT cells saw no gain even with the original width.
+    return None if type(ensemble) is NVT else resolve_skin("auto", item.n, True)
+
+
 @dataclass(eq=False, repr=False)
 class _BatchedMDRun:
     """State of one execution; never retained by its configuration object."""
@@ -990,7 +1030,10 @@ class _BatchedMDRun:
                 if it.index in units:
                     group[units[it.index]] = group.get(units[it.index], 0) + it.n
             n_call = max([n_call, *group.values()])
-        self.cfg = dict(self.cfg, skin=resolve_skin(self.cfg["skin"], n_call, self.kind == "cuda"))
+        tuned = _fixed_cell_tuning(self.cfg, self.items, self.dev, self.tm) if len(self.structures) == 1 else None
+        self.tuned_fixed_cell = tuned is not None
+        width = tuned if self.tuned_fixed_cell else resolve_skin(self.cfg["skin"], n_call, self.kind == "cuda")
+        self.cfg = dict(self.cfg, skin=width)
         self.stats.skin = self.cfg["skin"]
         self.r_list = self.tm.r_max + self.cfg["skin"]
         self.stepper = MDStepper(self.cfg["ensemble"])
@@ -1006,11 +1049,11 @@ class _BatchedMDRun:
             self.movers = None
         self.traj_every = self.cfg["traj_interval"]
         sync_max = _sync_interval(self.sync_kind)
-        # CUDA: ask for the virial of periodic systems on every step, not only on log steps, so the engine's captured
+        # Outside tuned fixed-cell runs, CUDA asks for the virial on every step so the captured
         # graph keeps one key (the virial is a few small kernels; switching it every log step re-captured the graph).
         # Trial-evaluating components already switch to energy-only calls; honour their virial requirement so the
         # Monte-Carlo barostat only computes stress for logging and the final result.
-        self.virial_always = self.kind == "cuda" and not self.evaluates
+        self.virial_always = self.kind == "cuda" and not self.evaluates and not self.tuned_fixed_cell
         self.rb_cache = not self.varies_cell and _rebuild_cache_on()
         self.evaluator = make_evaluator(
             self.tm, self.structures, self.r_list, self.stats, fixed_cell=not self.varies_cell
@@ -1063,6 +1106,8 @@ class _BatchedMDRun:
         if self.rb_cache and self.kind == "cuda" and torch.version.hip is None:
             b.rb_cache["ref"] = {"system": b.system, "ref": ("cell_must_match", b.cell.clone(), None)}
         self.cfg["plan_safety"] = _plan_safety(b.n_atoms)
+        if self.tuned_fixed_cell and b.n_atoms < AUTO_SKIN_ATOMS and not env_set("TM_MD_PLAN_SAFETY"):
+            self.cfg["plan_safety"] = 1.15
         b.x0.copy_(b.pos)
         _keep_lo(b)
         b.v0.copy_(b.vel)
