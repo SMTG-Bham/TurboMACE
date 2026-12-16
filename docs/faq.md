@@ -1,5 +1,12 @@
 # Troubleshooting
 
+## Why does MP-0 speed up more than MPA-0 on CUDA?
+
+In the tested MP-0 medium checkpoint, eight projections after the second
+convolution round entirely to zero in float32. The Python loader can
+remove their inputs and dependent products. MPA-0 uses those projections.
+Eligibility depends on the actual weights and operations in your export.
+
 ## Why can fp32 timings change with TM_LIN_TC=3?
 
 This setting opts into split-fp16 matrix products on eligible B200 fp32

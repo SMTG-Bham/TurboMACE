@@ -73,6 +73,13 @@ Structures and atoms keep their input order. For CUDA batches using the device n
 
 ## Choose an engine
 
+With CUDA and `precision="fp32"` or `"mixed"`, the Python loader checks for
+a convolution followed by a linear projection and a scalar symmetric
+contraction. If all angular projection weights become zero in the engine
+precision and no other operation uses those intermediates, the loader
+can skip those angular channels. This also works for moving atoms.
+The original program is available through `model.program`.
+
 For B200 fp32 calculations above 1,024 atoms, try `TM_LIN_TC=3` before
 starting Python. Load the model in fp32 as usual. Eligible linear layers
 then use split-fp16 tensor products with fp32 accumulation. Compare energy,

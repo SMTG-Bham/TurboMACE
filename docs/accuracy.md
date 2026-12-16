@@ -3,6 +3,15 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## CUDA projections with zero weights
+
+In eligible fp32 and mixed models, the Python loader checks angular weights
+after conversion to float32. A single nonzero value, including a surviving
+subnormal, keeps the full projection. The reduced convolution retains
+the original scalar paths and radial offsets. Different kernel choices
+can change the summation order, so compare forces, stress and energy per
+atom within tolerance. The fp64 loader uses the original weights.
+
 ## CUDA convolution on B200
 
 The paired fp32 and mixed forward kernels may factor a shared coupling
