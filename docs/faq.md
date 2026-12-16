@@ -241,3 +241,14 @@ For second derivatives through the PyTorch op, use a CPU or CUDA float64 model w
 ## Why did a large CUDA calculation slow down after offloading?
 
 The calculator can rebuild neighbours to avoid holding a large explicit edge list. An explicit positive ASE skin retains the list if it fits. With `TM_H_STREAM_FWD=1`, sender rows also move back from host memory during the forward pass. Leave this option off when ordinary tiling fits. See [large systems](guide/large-systems.md).
+
+## Can I use an existing PLUMED file?
+
+Yes. Pass a trusted file with `PlumedBias("plumed.dat", policy="passthrough")` as `bias=` to `MD.run` or `pimd`, with a
+kernel that includes the modules the file uses (OPES, for example, needs `PLUMED_OPES=1 bash
+build_tools/install_plumed.sh`). PLUMED reads the input and owns its files. Actions still need the data the driver
+supplies: fixed charges come from `charges=`, and `ENERGY` gets the model's energy (one bead in PIMD). The guides list
+what each driver supports: [MD](guide/md.md#bias-a-run-with-plumed) and [PIMD](guide/pimd.md#use-a-plumed-centroid-bias).
+The [angle wall example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/plumed_passthrough.py) runs one
+file in both drivers.
+

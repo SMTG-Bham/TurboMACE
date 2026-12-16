@@ -185,7 +185,8 @@ Set these before launching Python. The timing of reads varies by switch. This li
 
 | Setting | Effect |
 | --- | --- |
-| `PLUMED_KERNEL=path` | Set the PLUMED kernel library path for path-integral biases. |
+| `PLUMED_KERNEL=path` | PLUMED kernel library for MD and PIMD biases. An explicit `PlumedBias(..., kernel=)` takes precedence. |
+| `PLUMED_OPES=1`, `PLUMED_MPI=1` | Build switches of `build_tools/install_plumed.sh`: add PLUMED's OPES module, or build with the MPI compilers. Both off by default. |
 | `TM_DET_SUM=0` | Use CUDA atomic per-system reductions for MD, relaxation and constraints. This changes repeatability. |
 | `TM_IPI=path`, `TM_PIMD_MODEL=path` | Choose the reference i-PI executable and model for path-integral comparison tests. |
 | `TM_MD_FUSED=0` | Use tensor operations for captured MD half steps. On SM100 this also disables direct initial mass and index uploads, native CUB reductions, joint step counter reset, fused status checks and standard logging for eligible single-system NVE runs up to 32,768 atoms. |
@@ -507,6 +508,22 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 Qualification and limitations are in [Test experimental HIP execution modes](../guide/hip-runtime-preparation.md).
 
 </details>
+
+## External PLUMED biases
+
+[Classical MD](../guide/md.md#bias-a-run-with-plumed) and [PIMD](../guide/pimd.md#use-a-plumed-centroid-bias) both take
+`bias=PlumedBias(inputs, ...)`, one input per structure or walker. PLUMED is optional.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `policy` | `"managed"` | Check the tested input subset, with TurboMACE's checkpoints. `"passthrough"` hands a trusted file to PLUMED unchanged. |
+| `continuation` | `False` | Passthrough only: resume with PLUMED's `RESTART` behaviour (MD `first_step`, PIMD checkpoints). |
+| `backend` | `"python"` | PLUMED's Python binding; `"native"` for the optional C++ context; `"auto"` for native when it is installed. |
+| `kernel`, `logs` | `None` | Override the kernel (default `PLUMED_KERNEL`) and the per-input log paths. |
+| `charges` | `None` | Fixed atomic charges in elementary charges, one array per input. |
+
+The native context is built only with `-DTURBOMACE_PLUMED_ROOT=/path/to/plumed` at CMake configuration; see
+[the build instructions](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md#optional-native-plumed-context-852).
 
 ## Build options
 
