@@ -18,9 +18,12 @@ accepted step.
   bias's virial and moves PLUMED's box) or ``MonteCarloBarostat`` (whose trial volumes include the bias), at constant
   target temperatures. Each structure keeps its own context across batches, so the run may split into batches
   (device memory, ``max_atoms``, ``max_systems``) and structures may finish as failed.
-- **Replica exchange** swaps temperatures between structures that keep their own bias, so the acceptance reads each
-  structure's biased energy: exact for managed inputs without METAD (static biases such as RESTRAINT). METAD and
-  passthrough inputs are refused with exchange.
+- **Replica exchange** (managed inputs). Without METAD each structure keeps its own bias as temperatures swap, and the
+  acceptance reads each structure's biased energy. With METAD the run is parallel-tempering metadynamics (Bussi et
+  al., JACS 128, 13435 (2006)): input ``k`` belongs to the ``k``-th structure's starting temperature (its HILLS,
+  COLVAR and well-tempering kBT), PLUMED is updated before the exchange, the acceptance adds each bias at the other
+  replica's geometry, and an accepted swap moves the biases with the temperatures. Passthrough inputs are refused
+  with exchange, and METAD with exchange under ``MonteCarloBarostat``.
 - **Continuation.** ``first_step`` needs ``PlumedBias(..., policy="passthrough", continuation=True)``: PLUMED restarts
   from its own files (``setRestart``, its RESTART behaviour), which must match step ``first_step``, and is evaluated
   there without a second update, so no PRINT row or hill is repeated.
@@ -41,18 +44,19 @@ def check_run(md, bias, first_step, exchange):
         raise ValueError("first_step with a PLUMED bias needs PlumedBias(..., policy='passthrough', continuation=True): "
                          "PLUMED then restarts from its own files (RESTART), which must match step first_step")
     if exchange is not None:
-        # Temperature swaps keep each structure's own bias, so the acceptance (Sugita and Okamoto) reads each
-        # structure's biased energy, which is exact for a bias that depends on the positions only. METAD (its
-        # history and its well-tempering kBT) and untested passthrough inputs would follow the structure to a new
-        # temperature, which is not the standard parallel-tempering metadynamics: refused.
+        # Without METAD each structure keeps its own bias as temperatures swap, and the acceptance (Sugita and
+        # Okamoto) reads each structure's biased energy: exact for a bias of the positions only. With METAD each
+        # bias stays at its temperature (parallel-tempering metadynamics, Bussi et al. 2006): the structures swap
+        # their contexts and the acceptance includes each bias at the other replica's geometry (Session.cross).
         if bias.policy != "managed":
             raise NotImplementedError("replica exchange with a passthrough PLUMED input is not implemented (only "
-                                      "managed inputs without METAD)")
+                                      "managed inputs)")
+        from .montecarlo import MonteCarloBarostat
+
         _, info = bias._validate()
-        if any(d["metad"] for d in info):
-            raise NotImplementedError("replica exchange with a METAD bias is not implemented: the history and its "
-                                      "temperature would move with the structure (only static biases, such as "
-                                      "RESTRAINT)")
+        if any(d["metad"] for d in info) and isinstance(md.ensemble.barostat, MonteCarloBarostat):
+            raise NotImplementedError("parallel-tempering metadynamics with MonteCarloBarostat is not implemented "
+                                      "(PLUMED is updated at the exchange, before the barostat's trial volumes)")
     if md.domains is not None or type(md.model).__name__ == "MultiGPU":
         raise NotImplementedError("a PLUMED bias needs a single-device run (not domains= or MultiGPU)")
     if md.hma is not None:
@@ -223,7 +227,41 @@ class Session:
             else:
                 self.biases[i].commit(step)
 
+    def cross(self, b, pairs, step):
+        """Parallel-tempering metadynamics (Bussi et al., JACS 128, 13435 (2006)): for each pair ``(i, j)`` of batch
+        rows, the bias of ``i``'s context at ``j``'s geometry and that of ``j``'s at ``i``'s, for the acceptance.
+
+        PLUMED is first updated at the step's evaluated geometries (as an MD code updates it in its force call,
+        before the exchange), so the trial calculations that follow change nothing and the step's commit is done."""
+        for k in self.batch:
+            self.biases[k].commit(step)
+        self.early = int(step)
+        pos = b.pos.detach().cpu().numpy()
+        cells = b.cell.detach().cpu().numpy() if b.any_periodic else None
+        v_ij, v_ji = np.zeros(len(pairs)), np.zeros(len(pairs))
+        for q, (i, j) in enumerate(pairs):
+            oi, oj = (int(b.offsets[i]), int(b.offsets[i + 1])), (int(b.offsets[j]), int(b.offsets[j + 1]))
+            if oi[1] - oi[0] != oj[1] - oj[0]:
+                raise NotImplementedError("parallel-tempering metadynamics needs replicas with the same atoms")
+            for out, a, (o0, o1), w in ((v_ij, i, oj, j), (v_ji, j, oi, i)):
+                ctx = self.biases[self.batch[a]].contexts[0]
+                if ctx.cell is not None:
+                    ctx.cell[...] = cells[w]
+                ctx.model = None
+                out[q] = ctx.calc(step, pos[o0:o1], False)
+        t = lambda v: torch.as_tensor(v).to(b.energy.device, b.energy.dtype)  # noqa: E731
+        return t(v_ij), t(v_ji)
+
+    def swap(self, pairs):
+        """Accepted exchanges: each structure takes the bias (context, files, METAD history) of its new temperature."""
+        for i, j in pairs:
+            si, sj = self.batch[i], self.batch[j]
+            self.biases[si], self.biases[sj] = self.biases[sj], self.biases[si]
+
     def commit(self, step, b):
+        if getattr(self, "early", None) == step:  # cross() updated PLUMED at this step's evaluation already
+            self.early = None
+            return
         if self.stale:  # a trial geometry was calculated last and no evaluation followed: the accepted one again
             self._calc(b, b.pos, b.cell, step)
             self.stale = False

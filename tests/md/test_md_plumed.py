@@ -119,9 +119,9 @@ def test_refusals_before_any_plumed_file(tmp_path, case):
         run_kw["temperature"] = Ramp(40.0, 60.0)
     elif case == "first_step":  # (a managed bias: only passthrough inputs with continuation=True continue)
         run_kw["first_step"], err = 5, ValueError
-    elif case == "exchange":  # (with METAD: its history and temperature would move with the structure)
+    elif case == "exchange":  # (passthrough: TurboMACE cannot tell where its biases belong)
         run_kw["exchange"] = ReplicaExchange(interval=2)
-        bias = PlumedBias([metad(tmp_path / "a"), metad(tmp_path / "b")])
+        bias = PlumedBias([metad(tmp_path / "a"), metad(tmp_path / "b")], policy="passthrough")
     elif case == "inputs":
         bias, err = PlumedBias(inputs[:1]), ValueError
     else:
@@ -320,3 +320,32 @@ def test_replica_exchange_with_a_restraint_matches_hookean(tmp_path):
         np.testing.assert_allclose(a.trajectory, b.trajectory, rtol=0, atol=1e-10)
         np.testing.assert_allclose(a.log["energy"] + a.log["bias"], b.log["energy"], rtol=0, atol=1e-10)
     np.testing.assert_array_equal(got[0].exchange["acceptance"], ref[0].exchange["acceptance"])
+
+
+def test_metad_with_replica_exchange_keeps_each_bias_at_its_temperature(tmp_path):
+    """Parallel-tempering metadynamics: each well-tempered METAD (its HILLS, COLVAR and kBT) belongs to a
+    temperature, and a structure that takes another temperature takes its bias. Each structure's logged bias is the
+    one PLUMED printed for the temperature it held at that step, and every swap moved a bias."""
+    temps = [30.0, 40.0, 55.0, 75.0]
+    ats = [thermal_argon((2, 2, 2), 40.0, 1, 5.26) for _ in range(4)]
+    kw = dict(ensemble=NVT(Langevin(0.05)), timestep=DT, log_interval=1, trajectory_interval=1, seed=7, noise="hash")
+    inputs = [write(tmp_path / f"t{k}", f"""d1: DISTANCE ATOMS=1,2
+m: METAD ARG=d1 SIGMA=0.05 HEIGHT=0.002 PACE=2 BIASFACTOR=8 FILE={tmp_path}/t{k}/HILLS
+PRINT ARG=d1,m.bias STRIDE=1 FILE={tmp_path}/t{k}/COLVAR FMT=%.17g
+""") for k in range(4)]
+    out = MD(LJModel(), **kw).run(ats, bias=PlumedBias(inputs),
+                                  temperature=temps, steps=60, exchange=ReplicaExchange(interval=2))
+    colvar = [table(tmp_path / f"t{k}" / "COLVAR") for k in range(4)]  # time, d1, m.bias of each temperature
+    held = np.array([[temps.index(t) for t in np.round(r.log["target_temperature"], 6)] for r in out])
+    assert np.any(held != held[:, :1])  # temperatures moved
+    assert all(sorted(col) == [0, 1, 2, 3] for col in held.T)  # each temperature held by one structure at a time
+    for s, r in enumerate(out):
+        assert not r.failed
+        for row in range(len(r.log["step"])):
+            k, step = held[s, row], int(r.log["step"][row])
+            # the bias of step n was evaluated before step n's exchange, at the temperature held after step n-1
+            k = held[s, row - 1] if row and step % 2 == 0 else k
+            line = colvar[k][np.isclose(colvar[k][:, 0], step * DT)]
+            np.testing.assert_allclose(r.log["bias"][row], line[-1, 2], rtol=1e-9, atol=1e-12)
+    for k in range(4):
+        assert (tmp_path / f"t{k}" / "HILLS").exists()
