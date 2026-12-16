@@ -117,7 +117,7 @@ def test_refusals_before_any_plumed_file(tmp_path, case):
     err = NotImplementedError
     if case == "montecarlo":
         md_kw["ensemble"] = NPT(Langevin(0.02), MonteCarloBarostat(pressure=1.0, interval=2, max_dv=0.3))
-    elif case == "first_step":
+    elif case == "first_step":  # (a managed bias: only passthrough inputs with continuation=True continue)
         run_kw["first_step"], err = 5, ValueError
     elif case == "exchange":
         run_kw["exchange"] = ReplicaExchange(interval=2)
@@ -256,3 +256,23 @@ def test_bias_matches_one_bead_pimd_at_the_same_geometry(tmp_path):
     assert md.log["bias"][0] == pytest.approx(float(pi.log["bias"][0]), rel=1e-12)
     np.testing.assert_allclose(table(tmp_path / "md" / "COLVAR")[0], table(tmp_path / "pimd" / "COLVAR")[0],
                                rtol=1e-9)
+
+
+def test_passthrough_continuation_repeats_no_row_or_hill(tmp_path):
+    """20 steps, then 20 more with first_step=20 and continuation=True, give the HILLS and COLVAR of 40 steps in one
+    call: no row or hill repeated at step 20, and the trajectory continues (PLUMED reads its hills back as text)."""
+    at = thermal_argon((2, 2, 2), 40.0, 1, 5.26)
+    md = MD(LJModel(), ensemble=NVE(), timestep=DT, log_interval=5)
+    whole = md.run(at, steps=40, bias=PlumedBias(metad(tmp_path / "whole"), policy="passthrough"))
+    part = md.run(at, steps=20, bias=PlumedBias(metad(tmp_path / "part"), policy="passthrough"))
+    rest = md.run(part.atoms, steps=20, first_step=20,
+                  bias=PlumedBias(tmp_path / "part" / "plumed.dat", policy="passthrough", continuation=True))
+    assert not rest.failed and rest.steps == 40
+    a, b = table(tmp_path / "whole" / "HILLS"), table(tmp_path / "part" / "HILLS")
+    np.testing.assert_array_equal(b[:, 0], DT * np.array([5, 10, 15, 20, 25, 30, 35, 40]))
+    np.testing.assert_array_equal(b[:, 0], a[:, 0])
+    np.testing.assert_allclose(b[:, 1:], a[:, 1:], rtol=1e-9, atol=1e-12)
+    colvar = table(tmp_path / "part" / "COLVAR")
+    np.testing.assert_array_equal(colvar[:, 0], DT * np.arange(41))  # step 20 once
+    np.testing.assert_allclose(colvar, table(tmp_path / "whole" / "COLVAR"), rtol=1e-8, atol=1e-10)
+    np.testing.assert_allclose(rest.atoms.positions, whole.atoms.positions, rtol=0, atol=1e-8)
