@@ -1,5 +1,24 @@
 # Reproducible benchmarks
 
+Compare [complete NVE integrations](baselines/b200-drivers-893.md)
+separately from [fixed-cell calls](baselines/b200-fixed-880.md) and
+[large trajectory replay](baselines/b200-large-final-893.md).
+Report first and subsequent integrations independently and preserve
+all rebuilds in the timed sequence.
+
+See [the B200 trajectory study](baselines/b200-trajectory-880.md) for
+physical MD replay, independent structures, the moving and first-call
+matrices, and mace-torch validation. Report mean time including rebuilds
+on physical trajectories and retain setup costs for static defects.
+
+See [first calls and independent inputs](baselines/b200-startup-882.md)
+for SM100 measurements. Benchmark a new size before timing repeated
+frames and keep the same requested properties on both evaluators.
+
+For direct CUDA calls, compare omitted skin with explicit zero on the same
+moving and unrelated inputs. Separate first calls from verified reuse.
+See the [B200 measurements](baselines/b200-auto-skin-880.md).
+
 ## `turbomace bench <name>`
 
 Every benchmark runs by name: `turbomace bench --list` lists them, with the devices and packages each needs, and
@@ -9,6 +28,8 @@ the selector flags below.
 | Name | Driver | Selector flags |
 |---|---|---|
 | `engine` | built in (`turbomace_doctor`): `turbomace bench engine MODEL.tmace` | |
+| `crystal-auto`, `crystal-strain`, `crystal-locality`, `crystal-updates` | CUDA crystal and local-update studies | |
+| `crystal-taylor` | experimental approximation study | |
 | `suite` | `suite.py` (`run --config NAME`, `list`, `compare`, `qtb-water`); `suite hip ...` runs `hip.py` | a config name stands for `bench/configs/NAME.json` |
 | `smoke` | `suite.py run --config smoke` (default `--output bench/results/smoke.json`) | |
 | `cpu-gate`, `serial`, `batched`, `neighbors`, `memory`, `multi-gpu`, `capacity`, `pimd-ipi`, `qtb` | `cpu_gate.py`, `compare_serial.py`, `compare_batched.py`, `bench_neighbors.py`, `memory_breakdown.py`, `multi_gpu.py`, `plan/capacity.py`, `pimd_ipi.py`, `qtb_water.py` | |
@@ -32,6 +53,19 @@ Run from the repository root in the development environment from [build_tools/RE
 Reports under `bench/results/` are ignored by Git. The inputs for the published tables are in
 [`tests/fixtures/benchmarks/`](../tests/fixtures/benchmarks/). Set `TM_BENCH_OUT` to a writable directory for new
 benchmark-plan results.
+
+## CUDA startup
+
+For load and first-call comparisons, alternate builds in fresh processes
+on one GPU with the same disk-cache state. Time model construction, first
+evaluation and steady state separately. For MD include the entire first
+trajectory and compare it with a repeat from identical initial conditions.
+See [B200 startup](baselines/b200-startup-896.md) for measurements.
+
+The [B200 NVE comparison](baselines/b200-nve-896.md) separates first
+use in a process from the first integration of each model. Verify
+trajectory and observable parity in deterministic runs before timing
+with the ordinary reduction settings.
 
 ## The regression suite
 
@@ -454,6 +488,39 @@ Compare Si, BaTiO₃ and Si again on one model instance. Record the species
 prepared at load and the species in each graph. Include graph upload when
 measuring one call per composition and report warm graph replay separately.
 
+## CUDA crystal motion
+
+The [B200 automatic reuse tests](baselines/b200-promotion-877.md)
+compare static, uniformly deformed, periodically moving and independently
+moving structures after an initial repeat. Check the output on a newly
+built full graph near cutoff crossings.
+
+When comparing with Symmetrix, separate default `compute`, explicit skin
+reuse and resident graphs. See [paired moving and crystal cases](baselines/b200-paths-877.md).
+
+Run `python -m bench.crystal_updates --model /path/to/mpa0.tmace --precision fp64`
+on CUDA to measure local and full graph preparation, warm evaluations and
+maximum discrepancies. Compare the single, clustered, scattered and
+rattled cases separately. See the [B200 results](baselines/b200-reuse-877.md).
+The `relax` case below includes a constrained periodic basis comparison.
+
+Use `python -m bench.crystal_auto --model /path/to/mpa0.tmace --cases strain direct moving basis relax`
+on SM100 to compare automatic repeating-cell evaluation with the full
+path, including a basis-constrained BFGS relaxation. The force tolerance
+for that relaxation is 1e-4 eV/Å. The benchmark rebuilds the full graph
+to check the final residual. See [the results](baselines/b200-auto-877.md).
+
+Run `python -m bench.crystal_strain --model /path/to/mpa0.tmace --precision fp64`
+for homogeneous scans on two silicon sizes and BaTiO₃. Pass matching
+`--sym-si` and `--sym-bto` JSON exports for the optional public Symmetrix
+comparison. The `full` and `compact` arms have prepared graphs. The
+`rebuild` and `symmetrix` arms take the changed cell and coordinates.
+
+`python -m bench.crystal_taylor --model /path/to/mpa0.tmace` screens an
+experimental harmonic approximation against fp64. Check errors before
+interpreting timings. The approximation failed on independently moving
+fixtures. See the [five motion experiments](baselines/b200-motion-877.md).
+
 ## Exact repeated environments on CUDA
 
 Build the CUDA extension normally. To time the resident graph option on an MP-0
@@ -470,8 +537,11 @@ deforming-cell calls and full NVE runs, including a molten aluminium fixture. It
 graph construction, upload plus first call, two warm timing blocks in opposite
 order, peak process RSS, peak Torch allocation during warm calls and a device
 memory snapshot. For operation profiles run with `TM_PROFILE=1` and `--profile`.
-The [eligibility conditions](../docs/guide/compute.md#repeated-crystals) include
-exact edge-vector equality. Rows with more than 64 neighbours are supported.
+The [eligibility conditions](../docs/guide/compute.md#repeated-crystals) allow
+integer displacement comparison for verified regular lattices and exact
+float64 vector equality otherwise. Inspect the first automatic call on
+the 5.43 Å decimal case and compare with the disordered control. Rows with more than 64 neighbours are supported.
+See the [B200 decimal-lattice results](baselines/b200-crystal-788-2026-12-15.md) for paired first-call and warm measurements.
 The JSON reports raw maximum absolute differences from the full graph in
 `errors` for explicit grouping and `automatic_errors` across the first eight
 automatic calls, including the switch to grouping when eligible. The checks

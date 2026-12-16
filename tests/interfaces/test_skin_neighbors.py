@@ -342,3 +342,25 @@ def test_large_motion_check(periodic):
         at.positions[:] = ref
         assert b.reusable(strained(at, np.eye(3) * 1.001))
         assert not b.reusable(strained(at, np.eye(3) * 1.2))
+
+
+def test_fixed_motion_uses_all_coordinates_and_a_strict_bound():
+    from turbomace import _core
+
+    ref = np.zeros((512, 3))
+    x = ref.copy()
+    x[-1, 0] = .199
+    assert not _core._skin_small_motion(x, ref, .4)
+    assert _core._skin_fixed_motion(x, ref, .4)
+    for bad in ([.2, 0., 0.], [.16, .12, 0.], [.15, .14, 0.],
+                [0., 0., np.nan], [np.inf, 0., 0.]):
+        x[-1] = bad
+        assert not _core._skin_fixed_motion(x, ref, .4)
+    assert not _core._skin_fixed_motion(ref[:-1], ref, .4)
+    assert not _core._skin_fixed_motion(ref, ref, 0.)
+    rng = np.random.default_rng(26)
+    for _ in range(64):
+        x = rng.normal(0., .04, ref.shape)
+        limit = 2. * np.linalg.norm(x - ref, axis=1).max()
+        assert not _core._skin_fixed_motion(x, ref, limit)
+        assert _core._skin_fixed_motion(x, ref, limit * 1.001)

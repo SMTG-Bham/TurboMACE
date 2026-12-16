@@ -3,6 +3,27 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## CUDA startup checks
+
+The SM100 hidden-basis check reconstructs all four coefficients on the
+same held-out rows as the host check. It uses double accumulation, rounds
+the projection and weights to feature precision and retains the existing
+per-column acceptance limits. Contraction of floating-point operations
+can change the last digits of the measured error. Other shapes retain the
+host check. Loading another model with matching weights can reuse the
+hidden projection. The engine checks the new coefficients again and
+never reuses an acceptance decision. A cached grid supplies interval counts only. The engine checks
+their range and budget, re-evaluates interpolation errors, builds fresh
+coefficients and measures storage error. An invalid hint triggers a search.
+
+For single-system CUDA NVE, a non-finite force or energy still triggers
+the failure path. The velocity check includes the final half kick.
+The multi-block pre-step saves the original state before writing updated
+coordinates and velocities. It combines displacement maxima with NaN
+propagation. Log calculations retain the per-system kinetic-energy
+reduction. Small rounding differences in observable sums are possible
+with different PyTorch releases.
+
 ## Partial CPU spline tables
 
 With `TM_TABLE_REACH=1`, each stored segment uses the original grid search,
@@ -63,14 +84,30 @@ Deterministic mode disables this optimisation.
 
 ## Repeated environments
 
-Automatic and explicit grouping require equal
-species and edge vectors, including periodic images. A hash match alone
-cannot merge rows. The dictionary stores the actual double-precision
-components and never snaps coordinates to a grid. Four rounds cover the forward and reverse dependencies
+Grouping compares species and directed edge vectors, including periodic images.
+A hash match alone cannot merge rows. Ordinarily the dictionary compares
+the original displacements exactly in float64.
+
+For a regular lattice the classifier can instead use integer displacements.
+On each axis the smallest positive coordinate must be between 0.5 and 6 Å.
+One construction must reproduce **every** coordinate on that axis exactly
+in float64, using either integer multiples of this spacing or a cell
+translation plus a half-cell or quarter-cell basis offset. Positions must
+lie in [0, 256] Å. Every signed image component must be an exact multiple
+of the spacing in float64 and at most 256 Å in magnitude.
+
+The compact graph converts integer differences back to Å. This avoids
+cancellation between translated coordinates. If any component changes by
+more than `2^-44` Å, the lattice path declines. It also declines if a changed
+vector is shorter than 1 Å or its squared length lies within `1e-10` Å² of
+the 6 Å cutoff squared. These limits apply to geometry only. The engine keeps
+the original arrays for bitwise change checks.
+
+Four rounds cover the forward and reverse dependencies
 of a two-interaction force on a symmetric graph. Two more preserve the
 endpoints needed to differentiate translations of a whole force class.
 The engine sums each class's forces and divides by its population.
-The classifier compares the three components independently in float64.
+The three components have independent dictionaries.
 If any one axis exceeds the dictionary capacity the full evaluation runs.
 
 The grouped and original paths can use different kernels, reduction orders
@@ -84,6 +121,72 @@ of at most 128 members to reduce rounding in weighted gradients. Use the
 ordinary graph (`repeated=False`) when comparing against an existing bitwise reference.
 The default skips automatic grouping in deterministic mode. A positive CUDA
 skin can also change the reduction order relative to a freshly built list.
+
+For [homogeneous strain](guide/compute.md#homogeneous-strain), the same
+linear map acts on every edge. Two identical vectors therefore stay
+identical, and the engine evaluates the radial functions again at their
+new lengths. If the spectral norm of `F - I` is at most `s`, no distance
+shrinks below `1 - s` times its original length. Preparing neighbours to
+`r_max / (1 - s)` with an additional rounding margin includes shells
+that can cross the cutoff. A different summation order and transforming
+edge vectors directly can change the last bits.
+
+The SM100 stable bin sort preserves the full list's indices and integer
+images in order. A compact first call can form shifts from those images
+on the GPU. SM100 fp32 linears and the mixed 20-channel readout can
+use different product accumulation orders. Compare within the precision
+tolerance, including forces and stress. The readout retains fp32 products.
+
+Automatic slab recognition keeps all layers along the open axis and
+checks every copy in the periodic plane. Cached plans include periodic
+flags. For isolated defects the local classifier must verify lattice
+coordinates, shifts and neighbourhoods before reducing the graph.
+A changed coordinate invalidates the static plan. No prior energy,
+force or stress is returned for a new geometry.
+
+Automatic neighbour-list reuse uses the same cutoff and displacement
+and strain checks as explicit list reuse. A position sample can inform the
+padding width. Only a check covering every position, the cell, periodicity
+and atomic numbers can authorise reuse. At a fixed cell, the fast check tests each
+squared displacement against one quarter of the squared padding, with
+a margin for rounding. Borderline cases go through the ordinary bound.
+Rebuilt lists receive new graph versions, including when device tensors
+are passed directly. Summation order can
+differ from `skin=0`, so compare within the precision tolerance.
+
+[Automatic cell recognition](guide/compute.md#automatic-cell-recognition)
+checks a common repeating motif in the supplied order. A stored reference
+can also certify a common linear map. Candidate factors may be adjacent
+float64 values when division reverses a rounded cell multiplication.
+The final comparison must reproduce every coordinate exactly. The basis search
+adds 0.35 Å to the cutoff. For a build radius R, deformation F from the
+build cell and maximum non-affine basis displacement d, an omitted
+distance is at least R times (1 minus the Frobenius norm of F minus
+identity), less 2d. Reuse requires this bound to exceed the cutoff plus
+1e-9 Å. Image shifts and positions are updated every evaluation. Short contacts
+below 1 Å and shells within 1e-9 Å² of the squared cutoff force ordinary
+evaluation. Tilings, reduction order and cancellation in the full
+supercell can still give slightly different results.
+
+A prepared periodic basis stores the smallest distance margin to the
+cutoff and the 1 Å short-contact limit. A bound on edge-length change
+comes from the build radius times the Frobenius norm of the deformation
+relative to identity, plus twice the largest internal displacement.
+When that bound plus 1e-9 Å lies below both margins, the edge checks
+are already satisfied. Otherwise the model checks the current basis
+edges directly or rebuilds if the padded list could omit a neighbour.
+The bounds always refer to the build geometry.
+
+[Fixed background updates](guide/compute.md#fixed-background-updates)
+extend the search radius by twice the maximum displacement plus a rounding
+margin. In a local input region, an edge needs one displacement
+allowance per mobile endpoint. A frozen pair outside the cutoff and
+rounding margin can never enter the cutoff. For two interactions, a moving site can affect site energies up
+to two edges away. Their evaluation requires another two layers of input
+sites. Subtracting the reference contribution and adding the current one
+includes the forces across that boundary and the strain derivative.
+Cancellation and reduction order can change the last digits. No Taylor
+approximation or force extrapolation is used.
 
 ## How close to mace-torch
 

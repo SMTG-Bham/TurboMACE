@@ -1,5 +1,27 @@
 # Troubleshooting
 
+## Is a first call the same as starting a fresh process?
+
+A first evaluation at a new size can include allocation and kernel setup
+even when the model is loaded. Time imports, loading, a first call at
+the target size and repeated evaluations separately.
+
+## Will a defect be copied into every unit cell?
+
+Only a defect already present at the same site in every copy can pass
+the complete basis check. For a stationary crystal with a single vacancy,
+a second check can group atoms with equivalent neighbourhoods and retain
+distinct sites near the defect. Set `TM_CRYSTAL_AUTO=0` for a full-cell
+control and add `skin=0` for a fresh neighbour search.
+
+## Does calling compute again reuse the previous forces?
+
+No. On eligible B200 calls TurboMACE can keep a neighbour list and verify
+it against the new structure. It recomputes the forces using the new
+geometry. A rebuild can keep the bin table on the GPU while replacing
+the neighbour indices and periodic images. Set `skin=0` to disable list reuse or choose a positive width.
+See [automatic neighbour-list reuse](guide/compute.md#automatic-neighbour-list-reuse).
+
 ## My device is missing
 
 Run `turbomace version` to see which backends were compiled, then `turbomace doctor` on the machine where the calculation will run. On a cluster, run the latter inside a compute job with a GPU allocation.
@@ -27,6 +49,17 @@ A later call can also pay a one-time capture cost. Eligible medium-sized mixed C
 A CUDA model may also need CPU time to prepare the first layer. For large MPA-0 weight matrices an OpenMP build can divide the work by element. Keep the thread count within your CPU allocation.
 
 The first call can build spline tables and compile model-specific GPU kernels. Warm up with the same model and elements before measuring throughput. To include neighbour-list construction in a benchmark, time the whole call to `compute`. See [timing and profiling](performance.md).
+
+A CUDA kernel cache hit still leaves model preparation and allocation.
+On B200, the engine can reuse validated spline interval counts for some
+alloys. Each load still creates coefficients from the current weights.
+The first write can cost more than an uncached search. Use
+`TM_TABLE_CACHE=0` to measure this effect separately.
+
+Even with disk-cache hits, the first MD trajectory can initialise
+tensor operations and CUDA libraries. To measure that cost, start each
+trial in a new process. A new model in an existing process can reuse
+those libraries.
 
 ## How can I shorten the first CPU call?
 
@@ -86,9 +119,9 @@ handles one atom. It works independently of how the neighbour list is split.
 On smaller MPA-0 graphs, B200 can split a neighbour list across two warps per receiver. Increasing the atom count or widening the skin can change the schedule. See the [density and repulsion settings](reference/configuration.md).
 
 A repeated unit can contain more than 511 distinct displacement magnitudes
-in total. Each axis has its own limit of 511 nonzero values. The coordinates
-still need to produce exactly matching vectors. Small differences from decimal
-lattice constants can prevent grouping.
+in total. Each axis has its own limit of 511 nonzero values. Many decimal crystals qualify when a single lattice construction
+reproduces the original coordinates and shifts exactly. Otherwise, the
+directly computed vectors must match exactly.
 
 On A100 and B200, removing one atom can leave a species range with an incomplete matrix
 tile. An eligible 512-atom fp32 graph can therefore take less time than a 511-atom graph.
@@ -125,9 +158,40 @@ displacements, floating-point differences between translated cells and
 asymmetric neighbour lists can
 prevent [exact grouping](guide/compute.md#repeated-crystals). If at least 90%
 of first-round labels or 50% of final labels are distinct, the full graph runs.
-The automatic SM100 path also requires stable positions and at least
-fourfold compression of both rows and edges. For a moving structure use
+Automatic grouping on SM100 requires at least fourfold compression of
+both rows and edges. A verified lattice with a short species motif can
+qualify on the first call from 4,096 atoms. Other inputs need repeated calls
+at unchanged positions. For a moving structure use
 `compute(atoms, skin=0.5)` on CPU or CUDA to reuse the neighbour list.
+
+## Why is a strain scan faster than passing deformed atoms?
+
+The explicit scan already knows that the deformation applies everywhere.
+For eligible SM100 repeats, the explicit scan verifies the periodic
+basis once. The [automatic check](guide/compute.md#automatic-cell-recognition)
+reads all positions and verifies every copy on each call. It can reuse
+the small neighbour list when the deformation stays within its bounds. Rattled sites or independently rounded coordinates
+may require the ordinary full evaluation.
+
+## Does the prepared basis cache energy or forces?
+
+No. Every call verifies the incoming geometry and species and evaluates
+the model again. The prepared data describe the periodic basis, its
+reference geometry and its neighbour list.
+
+## Can I combine automatic cell recognition with resident graph grouping?
+
+Yes. They use different entry points and can run successively on the
+same model. The reduced basis already represents every translation, so
+the two speedups do not multiply. For individual moves in an otherwise
+fixed cell, see [fixed background updates](guide/compute.md#fixed-background-updates).
+
+## Can the cell change during a grouped calculation?
+
+Yes, if all fractional coordinates stay fixed. Use
+[homogeneous strain](guide/compute.md#homogeneous-strain) with a
+reference crystal and supply the full deformation matrix on each call.
+Prepare a new reference when the internal coordinates change.
 
 ## Why can the result change after evaluating another material?
 

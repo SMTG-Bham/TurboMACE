@@ -3,10 +3,11 @@
 // cpp/src/cuda/cuda_neighbors.cu). All pointers are device pointers, ``stream`` is a cudaStream_t.
 //
 // The Python layer (turbomace.neighbors.cuda_neighbor_list) builds one NlSys per system on the host
-// (frame, bin grid, reach), assigns atoms to bins, sorts them with torch (stable, hence
+// (frame, bin grid, reach), assigns atoms to bins, sorts them by bin (stable, hence
 // deterministic) and calls cuda_nl_pairs twice: once to count the neighbours of each atom and once
 // to fill the edges. Edge order is therefore fixed: atoms in index order, then neighbouring bins in
 // loop order, then atoms in a bin in index order.
+#include <cstddef>
 #include <cstdint>
 
 namespace turbomace {
@@ -45,6 +46,10 @@ void cuda_nl_pairs(bool fill, int64_t n_atoms, uintptr_t pos, uintptr_t system, 
 void cuda_nl_prep_small(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t tab, int64_t total_bins,
                         uintptr_t bin_id, uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start,
                         uintptr_t status, uintptr_t stream);
+// SM100 medium-size lists. Query scratch storage with workspace=0.
+// Reuse counts and starts as sorted keys and input indices before the pair pass.
+size_t cuda_nl_radix(int n, int bins, uintptr_t keys, uintptr_t sorted, uintptr_t ids, uintptr_t order,
+                     uintptr_t offsets, uintptr_t status, uintptr_t workspace, size_t bytes, uintptr_t stream);
 void cuda_nl_scan(int64_t n_atoms, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream);
 
 // Up to 262144 atoms: the fractional extent of every system's atoms in one block. ``cinv`` is float64

@@ -1,3 +1,46 @@
+## Single-system NVE on B200
+
+- Isolate remaining CUDA runtime costs for the first trajectory in a
+  fresh process. Check other architectures before extending single-system
+  dispatch beyond SM100 (#896).
+
+## CUDA startup
+
+- Measure first native MD runs in fresh processes separately from later
+  model instances. Investigate lazy library costs and shared filesystem
+  stalls before extending the SM100 setup paths to other GPUs (#896).
+
+## Repeated crystal environments
+
+- Separate cold process startup from the first evaluation at a new size on
+  other GPU architectures before widening the B200 dispatch (#882).
+
+- Measure the automatic list policy on additional GPUs and larger
+  displacements before expanding the SM100 dispatch (#880).
+
+- Measure verification overhead on longer sequences of combined internal
+  and homogeneous motion, including transitions between motifs (#877).
+
+- Measure break-even times for more vacancy densities and surface
+  orientations. Retain independent motion as a negative control (#877).
+- Investigate timing spikes on multi-element rebuilds and retest the
+  SM100 results on more devices (#880).
+- Validate omitted-pair checks on diffusion, image crossings and long
+  trajectories before considering automatic activation (#796).
+
+- Qualify direct periodic basis strain preparation on additional cell
+  layouts and GPU models before broadening the SM100 check (#877).
+
+- Measure preparation break-even for local updates on other GPU models
+  and for different mobile-site distributions (#877).
+
+- Qualify homogeneous strain on SM80 and measure whether sparse-motion
+  geometry updates repay their bookkeeping in full inference (#877).
+
+- Measure first-call grouping on SM80 before extending automatic admission
+  beyond SM100. Include disordered species on a regular lattice, moving
+  coordinates and host and device inputs (#788).
+
 ## MPA-0 convolution
 
 - Repeat the [five archived inputs](bench/baselines/a100-fixtures-b200-2026-12-15.md)

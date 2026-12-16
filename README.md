@@ -147,11 +147,46 @@ when you prepare several compositions with `elements=`.
 
 For a crystal with exactly repeated local environments, CUDA can reuse a
 [compressed graph](docs/guide/compute.md#repeated-crystals) across calls with
-`model.device_graph(graph)`. SM100 tries grouping after several unchanged calls.
-It considers 512 to 1,048,576 atoms and stores up to 511 nonzero displacement magnitudes per axis.
-Edge vectors must match exactly. The classifier never rounds positions.
+`model.device_graph(graph)`. On SM100, regular crystals with a short species
+motif can group on the first call from 4,096 atoms. Other eligible graphs
+wait for reuse. CUDA can recognise a decimal lattice when it reproduces
+all input coordinates and periodic shifts exactly. The representative
+vectors can differ from ordinary subtraction by roundoff.
 Use `repeated=False` to keep the full graph. For moving structures on CPU or CUDA,
 `model.compute(atoms, skin=0.5)` reuses a neighbour list while its displacement and strain bound holds.
+
+On B200, a first call on a new structure can use compact host transfers
+for small inputs and a stable GPU bin sort for larger systems. These
+paths also work on distorted crystals with no repeated motif.
+
+On B200, repeated `model.compute(atoms)` force calls on a single moving
+MP-0 or MPA-0 structure can reuse a checked neighbour list automatically.
+On small fixed periodic cells the GPU can also retain search metadata across rebuilds.
+On B200, CUDA prepares eligible linear layers and checks the first
+convolution's hidden basis on the GPU. Repeated model loads can reuse
+validated spline grid sizes for large sets of element pairs.
+For a single periodic NVE system on B200, the MD driver can also
+combine its numerical checks and log calculations on the device.
+Use `skin=0` to disable list reuse. See the [eligibility rules](docs/guide/compute.md#automatic-neighbour-list-reuse).
+
+On B200, ordinary `model.compute(atoms)` also checks for an
+[exactly repeated basis](docs/guide/compute.md#automatic-cell-recognition).
+It can handle unequal repeat counts, repeated layers in a slab,
+ordered defect patterns, uniform strain and internal motion shared by
+all copies. Large stationary cells with a few isolated defects can
+also reuse verified local environments.
+Subsequent calls can reuse the prepared periodic basis after verifying
+all positions and atomic numbers. Set `TM_CRYSTAL_AUTO=0` to disable this check.
+
+If only a few sites move within a fixed background, CUDA users can
+[prepare local updates](docs/guide/compute.md#fixed-background-updates)
+to obtain forces on all atoms. This also works in disordered structures.
+
+For a series of [uniform deformations](docs/guide/compute.md#homogeneous-strain)
+of one CUDA crystal, prepare `strain = model.prepare_crystal_strain(atoms)`
+once. For eligible repeated cells on B200, preparation builds only the
+periodic basis. Each `strain(F)` applies the deformation and returns
+the energy, forces and strain derivative of the deformed structure.
 
 For dense, nearly stationary structures, the CUDA ASE calculator can use a
 [shorter neighbour list](docs/guide/compute.md#ase-calculator-lists) while retaining its outer list as a fallback.

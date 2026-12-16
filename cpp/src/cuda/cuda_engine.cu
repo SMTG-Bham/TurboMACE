@@ -1089,7 +1089,17 @@ static void prepare_ops(CudaEngineImpl& E) {
   E.spline_err = 0.0;
   cuda_detail::NvrtcPrefetch::current_owner() = &E;  // compile_nvrtc takes this engine's prefetched programs
   try {
-    for (auto& op : E.ops) op->prepare(E);
+    const bool profile = env_flag("TM_PROFILE");
+    for (auto& op : E.ops) {
+      if (!profile) {
+        op->prepare(E);
+        continue;
+      }
+      const auto start = std::chrono::steady_clock::now();
+      op->prepare(E);
+      const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+      fprintf(stderr, "CUDA prepare %s: %.3f ms (host)\n", op->tag.c_str(), ms);
+    }
   } catch (...) {
     cuda_detail::NvrtcPrefetch::current_owner() = nullptr;
     cuda_detail::NvrtcPrefetch::get().drop(&E);

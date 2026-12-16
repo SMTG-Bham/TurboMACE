@@ -2,6 +2,57 @@
 
 ## Unreleased
 
+- Reduce first-use costs on B200 for fixed-cell, single-system NVE.
+  Compute velocity checks and basic observables on the GPU and distribute
+  the integrator step across blocks for larger systems. Keep eligible
+  embedding and folded linear products on the device, reuse identical
+  hidden projections and pack shared mixed weights there (#896).
+- Accelerate eligible CUDA linear, readout and hidden-basis preparation
+  on B200. Recheck cached spline grid sizes for multi-element models
+  and report preparation timings with `TM_PROFILE=1` (#896).
+- Avoid a fractional coordinate round trip in cached fixed-cell CUDA MD
+  skin checks. Rounding can change at a rebuild boundary (#896).
+
+- Speed up fixed-cell displacement checks and reuse CUDA search metadata
+  when eligible automatic neighbour lists expire on SM100 (#880).
+- Measure replay on physical trajectories and compare complete NVE runs
+  through ASE and the native MD driver (#893).
+
+- Reuse packed host buffers for validated CUDA list hits and adapt the
+  padding on short-lived small-system lists (#880).
+- Recognise unequal ASE repeats, slab motifs and repeating defects on
+  SM100. Group verified local environments in large static defective
+  lattices when the compact graph is sufficiently small (#877).
+
+- Reduce SM100 first-call latency for small CUDA transfers, medium and
+  large neighbour lists, fp32 linears and mixed readouts (#882).
+
+- Automatically reuse validated neighbour lists for eligible SM100
+  `compute(atoms)` force calls. Pass `skin=0` to disable reuse (#880).
+
+- Reuse a verified periodic basis across ordinary SM100 `compute(atoms)`
+  calls. Recheck the full input before each evaluation (#877).
+
+- Prepare strain scans directly on verified SM100 periodic bases and
+  tighten the reach of fixed-background edges using the displacement
+  bound of each endpoint (#877).
+
+- Reuse the neighbour topology for verified repeated cells while a
+  deformation bound permits it. Add CUDA `prepare_local_updates` for
+  bounded motion in a fixed background (#877).
+
+- Recognise repeated ASE cells, homogeneous deformations and shared basis
+  updates in eligible B200 `compute(atoms)` calls. Disable with
+  `TM_CRYSTAL_AUTO=0` (#877).
+
+- Add `prepare_crystal_strain` for repeated homogeneous deformation of
+  periodic CUDA crystals. A single reference graph covers a bounded
+  range of compressions and shears (#877).
+
+- Recognise decimal crystal lattices on CUDA when they reproduce the input
+  geometry exactly. On SM100, try grouping regular crystals with a short
+  species motif from the first call at 4,096 atoms and above (#788).
+
 - Recreate the five A100 benchmark structures with `bench.compare_native --case`
   and control the warm-up duration and first engine with `--burn` and `--first` (#807).
 

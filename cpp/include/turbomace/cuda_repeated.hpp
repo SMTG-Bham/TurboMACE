@@ -4,6 +4,10 @@
 
 namespace turbomace {
 
+// On success, ticks and images are integer coordinates in units of pitch[3].
+void cuda_repeated_lattice(int n, int e, uintptr_t src, uintptr_t dst, uintptr_t pos, uintptr_t shift,
+                           uintptr_t ticks, uintptr_t images, uintptr_t pitch, uintptr_t failed, uintptr_t stream);
+
 // Compare two sets of contiguous inputs. Set the device int changed on any bit difference.
 void cuda_repeated_changed(int n, int e, uintptr_t pos, uintptr_t sp, uintptr_t sys, uintptr_t src,
                            uintptr_t dst, uintptr_t shift, uintptr_t x0, uintptr_t s0, uintptr_t y0,

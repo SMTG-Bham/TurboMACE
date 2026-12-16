@@ -1718,6 +1718,34 @@ __global__ void __launch_bounds__(256, 2) k_lin_mx(const __grid_constant__ lsm::
   }
 }
 
+// One block per element. Split each weight once and populate both packed layouts.
+__global__ void k_mx_elem_pack(const float* w, int ki, int ko, int64_t hoff, uint16_t* hf, uint16_t* hb, int* shifts) {
+  const int64_t n = int64_t(ki) * ko, base = blockIdx.x * n;
+  const int t = threadIdx.x;
+  __shared__ float maxima[256];
+  float m = 0;
+  for (int64_t i = t; i < n; i += 256) m = fmaxf(m, fabsf(w[base + i]));
+  maxima[t] = m;
+  __syncthreads();
+  for (int stride = 128; stride; stride /= 2) {
+    if (t < stride) maxima[t] = fmaxf(maxima[t], maxima[t + stride]);
+    __syncthreads();
+  }
+  const int sh = maxima[0] > 0 ? min(max(mx_shift(maxima[0]), -20), 25) : 0;
+  if (t == 0) shifts[blockIdx.x] = sh;
+  for (int64_t i = t; i < n; i += 256) {
+    const float v = w[base + i] * mx_pow2(sh);
+    unsigned short h, l;
+    asm("cvt.rn.f16.f32 %0, %1;" : "=h"(h) : "f"(v));
+    float f;
+    asm("cvt.f32.f16 %0, %1;" : "=f"(f) : "h"(h));
+    asm("cvt.rn.f16.f32 %0, %1;" : "=h"(l) : "f"(v - f));
+    const int64_t j = (i % ko) * ki + i / ko;
+    hf[base + j] = hb[base + i] = h;
+    hf[hoff + base + j] = hb[hoff + base + i] = l;
+  }
+}
+
 // mx_split_b: a row-major B [k][n] as k_lin_mx's weights: [n][k] fp16 halves (high, then the low ones hoff halves
 // later), scaled by the power of two (*sh) that puts its largest |value| in [2^14, 2^15). k_mx_bmax: the largest |B|
 // as float bits; k_mx_bsplit: the halves, and the exponent (from that maximum, in every thread; one writes it)
@@ -2208,8 +2236,19 @@ struct CLinear : COp {
       for (const Irreps* ir : {&ir_in, &ir_out})
         for (const auto& b : ir->b) fixed &= b.mul == 128;
       ls_max_n = fixed ? 1024 : 768;
+      // Keep the SM100 fp32 products on SIMT through 32k rows. This
+      // avoids the first large SGEMM loading a new library kernel.
+      big_max_n = 32768;
     }
     if (!E.mixed || sizeof(fp) != 4 || !ls_ok) return;
+    // The fused readout always needs fp32 arithmetic. For its single
+    // narrow output block the small-row FMA kernel avoids the only
+    // remaining SGEMM on these mixed graphs, including its cold setup.
+    if (mid_linear && fp32_exact && conv_atomic_on() && paths.size() == 1 &&
+        ir_out.b.size() == 1 && ir_out.b[0].mul == 20 && big_mode < 0 &&
+        !std::getenv("TM_LIN_BIG_N") && !std::getenv("TM_LIN_BIG_BN") &&
+        !std::getenv("TM_LIN_BIG_SUM"))
+      ls_max_n = 32768;
     int index = 0;  // this linear's position among the linears
     for (const auto& op : E.ops) {
       if (op.get() == this) break;
@@ -2234,7 +2273,30 @@ struct CLinear : COp {
     int optin = 0;  // (the 128-column tile takes 80 KB of shared memory: devices with less take the 64-column one)
     CK(cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, E.device));
     if (optin < lsm::mx_smem<128>()) mx_bn = 64;
-    if (mx_kind == 1) {
+    // A shared matrix is a single block of weights. Packing it here also
+    // avoids copying the original weights back for each non-element path.
+    if (mx_kind == 1 && E.sm100 && E.n_elements >= 8 && !paths.empty()) {
+      const int nb = per_elem ? E.n_elements : 1;
+      mx_off.assign(paths.size(), 0);
+      mx_hoff = 0;
+      for (size_t k = 0; k < paths.size(); ++k) {
+        mx_off[k] = mx_hoff;
+        mx_hoff += int64_t(nb) * ir_in.b[size_t(paths[k].first)].mul * ir_out.b[size_t(paths[k].second)].mul;
+      }
+      mx_w[0].ensure_exact(2 * mx_hoff);
+      mx_w[1].ensure_exact(2 * mx_hoff);
+      DBuf<int> shifts;
+      shifts.ensure_exact(nb * paths.size());
+      mx_sh.assign(paths.size(), std::vector<int>(nb));
+      for (size_t k = 0; k < paths.size(); ++k) {
+        const int ki = ir_in.b[size_t(paths[k].first)].mul, ko = ir_out.b[size_t(paths[k].second)].mul;
+        k_mx_elem_pack<<<nb, 256, 0, E.stream>>>(reinterpret_cast<const float*>(W[k].p), ki, ko, mx_hoff,
+            mx_w[0].p + mx_off[k], mx_w[1].p + mx_off[k], shifts.p + k * nb);
+        CK(cudaGetLastError());
+        CK(cudaMemcpyAsync(mx_sh[k].data(), shifts.p + k * nb, nb * sizeof(int), cudaMemcpyDeviceToHost, E.stream));
+      }
+      CK(cudaStreamSynchronize(E.stream));
+    } else if (mx_kind == 1) {
       const int64_t nb = per_elem ? E.n_elements : 1;
       std::vector<std::vector<float>> wv(paths.size());
       int64_t total = 0;
@@ -3477,6 +3539,47 @@ std::vector<double> fuse_weights(const CLinear& L, size_t k, int e) {
   const size_t n = size_t(L.ir_in.b[size_t(bi)].mul) * size_t(L.ir_out.b[size_t(bo)].mul);
   return fuse_download(L.W[k].p + (L.per_elem ? size_t(e) * n : 0), n);
 }
+
+#if defined(__CUDACC__) && !defined(__HIPCC__)
+// Fold a single element-specific embedding path on device. Its source
+// table and weights already hold the feature-precision inputs. Preserve
+// the original inner product order and download only the resulting bias.
+static __global__ void k_prepare_embedding_bias(const fp* table, const fp* w, double* out) {
+  const int e = blockIdx.x, c = threadIdx.x;
+  double v = 0.;
+  for (int i = 0; i < 128; ++i) {
+    const double x = table[e * 128 + i], y = w[(e * 128 + i) * 128 + c];
+    v = __dadd_rn(v, __dmul_rn(x, y));
+  }
+  out[e * 128 + c] = v;
+}
+
+// Build [S W1 | L0] directly from the feature-precision device weights,
+// avoiding a separate synchronous download for every element.
+template <bool Fuse>
+static __global__ void k_prepare_readout(int n, int ks, int kh, int h, int uw, const fp* s,
+                                        const fp* w1, const fp* l0, double* out) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  const int row = i / uw, q = i % uw;
+  double v = 0.;
+  if (q < h) {
+    for (int c = 0; c < kh; ++c) {
+      const double x = s[row * kh + c], y = w1[c * h + q];
+      if constexpr (Fuse) v = __fma_rn(x, y, v);
+      else v = __dadd_rn(v, __dmul_rn(x, y));
+    }
+  } else if (q == h) {
+    v = l0[row % ks];
+  }
+  out[i] = v;
+}
+#if defined(__FP_FAST_FMA)
+constexpr bool host_fma = true;
+#else
+constexpr bool host_fma = false;
+#endif
+#endif
 }  // namespace
 
 // TM_FUSE (bit mask, default 3; 0 runs the program's ops as given, bit-identical to before #760):
@@ -3600,13 +3703,28 @@ void fuse_node_ops(CudaEngineImpl& E) {
         for (int q = 0; q < H; ++q) A[size_t(k) * HB + q] += wp[size_t(k) * Kh + c] * w1[size_t(c) * H + q];
     const int nel = E.n_elements;
     std::vector<double> M(size_t(nel) * Ks * UW, 0.0);
-    for (int e = 0; e < nel; ++e) {
-      const std::vector<double> ws = fuse_weights(*S, 0, S->per_elem ? e : 0);
-      double* m = M.data() + size_t(e) * Ks * UW;
-      for (int k = 0; k < Ks; ++k) {
-        for (int c = 0; c < Kh; ++c)
-          for (int q = 0; q < H; ++q) m[size_t(k) * UW + q] += ws[size_t(k) * Kh + c] * w1[size_t(c) * H + q];
-        m[size_t(k) * UW + H] = wl0[size_t(k)];
+    bool packed = false;
+#if defined(__CUDACC__) && !defined(__HIPCC__)
+    if (E.sm100 && S->per_elem && nel >= 8 && nel <= 128 && Ks == 128 && Kh == 128 && H == 16) {
+      DBuf<double> tmp;
+      tmp.ensure_exact(M.size());
+      k_prepare_readout<host_fma><<<unsigned((M.size() + 255) / 256), 256, 0, E.stream>>>(
+          int(M.size()), Ks, Kh, H, UW, S->W[0].p, L1->W[0].p, L0->W[0].p, tmp.p);
+      CK(cudaGetLastError());
+      CK(cudaMemcpyAsync(M.data(), tmp.p, M.size() * sizeof(double), cudaMemcpyDeviceToHost, E.stream));
+      CK(cudaStreamSynchronize(E.stream));
+      packed = true;
+    }
+#endif
+    if (!packed) {
+      for (int e = 0; e < nel; ++e) {
+        const std::vector<double> ws = fuse_weights(*S, 0, S->per_elem ? e : 0);
+        double* m = M.data() + size_t(e) * Ks * UW;
+        for (int k = 0; k < Ks; ++k) {
+          for (int c = 0; c < Kh; ++c)
+            for (int q = 0; q < H; ++q) m[size_t(k) * UW + q] += ws[size_t(k) * Kh + c] * w1[size_t(c) * H + q];
+          m[size_t(k) * UW + H] = wl0[size_t(k)];
+        }
       }
     }
     fuse_flush(A);
@@ -3618,7 +3736,7 @@ void fuse_node_ops(CudaEngineImpl& E) {
     pu.I["irreps_in"] = fl;
     pu.I["irreps_out"] = {int64_t(UW), 0, 1};
     pu.I["paths"] = {int64_t(b0), 0};
-    pu.F["w0"] = M;
+    pu.F["w0"] = std::move(M);
     auto ra = make_cuda_node_op("elem_linear", pu);
     if (auto* rl = dynamic_cast<CLinear*>(ra.get())) rl->fp32_exact = true;
     ra->tag = "elem_linear";
@@ -3723,22 +3841,36 @@ void fuse_node_ops(CudaEngineImpl& E) {
         fprintf(stderr, "fuse: embedding linear not folded (%s)\n", ok ? "embedding table size" : "not scalar blocks");
       continue;
     }
-    const std::vector<double> T = fuse_download(Em->table.p, size_t(nel) * size_t(D));
     std::vector<double> tab(size_t(nel) * mo, 0.0);
-    for (int e = 0; e < nel; ++e) {
-      double* t = tab.data() + size_t(e) * mo;
-      for (size_t k = 0; k < S->paths.size(); ++k) {
-        const auto& Bi = S->ir_in.b[size_t(S->paths[k].first)];
-        const std::vector<double> w = fuse_weights(*S, k, S->per_elem ? e : 0);
-        for (int c = 0; c < mo; ++c) {
-          double s = 0;
-          for (int i = 0; i < Bi.mul; ++i) s += T[size_t(e) * D + size_t(Bi.off) + size_t(i)] * w[size_t(i) * mo + c];
-          t[c] += s;
+#if defined(__CUDACC__) && !defined(__HIPCC__)
+    if (E.sm100 && S->per_elem && S->paths.size() == 1 && S->bias.empty() && D == 128 && mo == 128 &&
+        nel >= 8 && nel <= 128 && S->ir_in.b.size() == 1 && S->W[0].n >= size_t(nel) * 128 * 128) {
+      DBuf<double> tmp;
+      tmp.ensure_exact(tab.size());
+      k_prepare_embedding_bias<<<nel, 128, 0, E.stream>>>(Em->table.p, S->W[0].p, tmp.p);
+      CK(cudaGetLastError());
+      CK(cudaMemcpyAsync(tab.data(), tmp.p, tab.size() * sizeof(double), cudaMemcpyDeviceToHost, E.stream));
+      CK(cudaStreamSynchronize(E.stream));
+      if (env_flag("TM_PROFILE")) fprintf(stderr, "CUDA prepared embedding bias directly\n");
+    } else
+#endif
+    {
+      const std::vector<double> T = fuse_download(Em->table.p, size_t(nel) * size_t(D));
+      for (int e = 0; e < nel; ++e) {
+        double* t = tab.data() + size_t(e) * mo;
+        for (size_t k = 0; k < S->paths.size(); ++k) {
+          const auto& Bi = S->ir_in.b[size_t(S->paths[k].first)];
+          const std::vector<double> w = fuse_weights(*S, k, S->per_elem ? e : 0);
+          for (int c = 0; c < mo; ++c) {
+            double s = 0;
+            for (int i = 0; i < Bi.mul; ++i) s += T[size_t(e) * D + size_t(Bi.off) + size_t(i)] * w[size_t(i) * mo + c];
+            t[c] += s;
+          }
         }
-      }
-      for (const auto& bb : S->bias) {
-        const std::vector<double> b = fuse_download(bb.second.p, size_t(mo));
-        for (int c = 0; c < mo; ++c) t[c] += b[size_t(c)];
+        for (const auto& bb : S->bias) {
+          const std::vector<double> b = fuse_download(bb.second.p, size_t(mo));
+          for (int c = 0; c < mo; ++c) t[c] += b[size_t(c)];
+        }
       }
     }
     fuse_flush(tab);
@@ -3813,6 +3945,116 @@ bool linear_fold(COp& op, LinearFoldView& f, std::function<bool(CudaEngineImpl&,
 // linear and the readout tail's elem_linear, as symmetrix composes them (its H1).
 static bool elem_bias(const CLinear& L) { return L.ebias.p != nullptr; }
 
+#if defined(__CUDACC__) && !defined(__HIPCC__)
+// Compose large element batches at load time. Preserve path and reduction order.
+// Match the host GCC build's default contraction on FMA and non-FMA targets.
+template <bool Fuse>
+static __global__ void k_compose_elements(int n, int mi, int mm, int mo, const double* p, const double* r, double* out) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  const int c = i % mo, row = i / mo, a = row % mi, e = row / mi;
+  double v = out[i];
+  for (int m = 0; m < mm; ++m) {
+    const double x = p[a * mm + m], y = r[(e * mm + m) * mo + c];
+    if constexpr (Fuse) v = __fma_rn(x, y, v);
+    else v = __dadd_rn(v, __dmul_rn(x, y));
+  }
+  out[i] = v;
+}
+
+static bool compose_elements(CudaEngineImpl& E, size_t ne, size_t mi, size_t mm, size_t mo,
+                             const double* p, const double* r, double* out) {
+  if (!E.sm100 || ne < 8 || ne > 128 || mi > 256 || mm > 256 || mo > 256 || ne * mi * mm * mo < 8388608)
+    return false;
+  const size_t np = mi * mm, nr = ne * mm * mo, n = ne * mi * mo;
+  const size_t bytes = (np + nr + n) * sizeof(double);
+  size_t free_bytes, total;
+  CK(cudaMemGetInfo(&free_bytes, &total));
+  if (bytes > free_bytes / 2) return false;
+  DBuf<double> tmp;
+  tmp.ensure_exact(np + nr + n);
+  double* dp = tmp.p;
+  double* dr = dp + np;
+  double* dst = dr + nr;
+  CK(cudaMemcpyAsync(dp, p, np * sizeof(double), cudaMemcpyHostToDevice, E.stream));
+  CK(cudaMemcpyAsync(dr, r, nr * sizeof(double), cudaMemcpyHostToDevice, E.stream));
+  CK(cudaMemcpyAsync(dst, out, n * sizeof(double), cudaMemcpyHostToDevice, E.stream));
+  k_compose_elements<host_fma><<<unsigned((n + 255) / 256), 256, 0, E.stream>>>(
+      int(n), int(mi), int(mm), int(mo), dp, dr, dst);
+  CK(cudaGetLastError());
+  CK(cudaMemcpyAsync(out, dst, n * sizeof(double), cudaMemcpyDeviceToHost, E.stream));
+  CK(cudaStreamSynchronize(E.stream));
+  return true;
+}
+
+// Once the node_div is folded into an element linear its weights cannot
+// feed a further composition. For one product per destination, write the
+// final device storage directly instead of staging through a host matrix.
+template <bool Fuse>
+static __global__ void k_fold_product(const double* p, const double* r, fp* out) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  const int e = i / (128 * 128), a = (i / 128) % 128, c = i % 128;
+  double v = 0.;
+  for (int m = 0; m < 128; ++m) {
+    const double x = p[a * 128 + m], y = r[(e * 128 + m) * 128 + c];
+    if constexpr (Fuse) v = __fma_rn(x, y, v);
+    else v = __dadd_rn(v, __dmul_rn(x, y));
+  }
+  out[i] = fabs(v) < double(std::numeric_limits<fp>::min()) ? fp(0) : fp(v);
+}
+
+static bool fold_products(CudaEngineImpl& E, const CLinear& P, CLinear& R, size_t nel) {
+  if (!E.sm100 || nel < 8 || nel > 128 || P.paths.empty() || P.paths.size() != R.paths.size()) return false;
+  std::vector<std::pair<int, int>> paths;
+  std::vector<std::pair<size_t, size_t>> products;
+  for (size_t kp = 0; kp < P.paths.size(); ++kp)
+    for (size_t kr = 0; kr < R.paths.size(); ++kr) {
+      const auto [bi, bm] = P.paths[kp];
+      if (R.paths[kr].first != bm) continue;
+      const int bo = R.paths[kr].second;
+      if (P.ir_in.b[size_t(bi)].mul != 128 || P.ir_out.b[size_t(bm)].mul != 128 ||
+          R.ir_out.b[size_t(bo)].mul != 128 ||
+          std::find(paths.begin(), paths.end(), std::make_pair(bi, bo)) != paths.end())
+        return false;
+      paths.emplace_back(bi, bo);
+      products.emplace_back(kp, kr);
+    }
+  if (products.size() != R.paths.size()) return false;
+  constexpr size_t n = 128 * 128;
+  const size_t tmp_bytes = sizeof(fp) == sizeof(double) ? 0 : (1 + nel) * n * sizeof(double);
+  size_t avail, total;
+  CK(cudaMemGetInfo(&avail, &total));
+  if (tmp_bytes + nel * n * products.size() * sizeof(fp) > avail / 2) return false;
+  DBuf<double> tmp;
+  if (tmp_bytes) tmp.ensure_exact(tmp_bytes / sizeof(double));
+  std::vector<DBuf<fp>> weights(products.size());
+  for (size_t k = 0; k < products.size(); ++k) {
+    const auto [kp, kr] = products[k];
+    weights[k].ensure_exact(nel * n);
+    const double *p, *r;
+    if constexpr (sizeof(fp) == sizeof(double)) {
+      p = reinterpret_cast<const double*>(P.W[kp].p);
+      r = reinterpret_cast<const double*>(R.W[kr].p);
+    } else {
+      // The source model is double precision even in mixed and fp32 modes.
+      CK(cudaMemcpyAsync(tmp.p, P.W_h[kp].data(), n * sizeof(double), cudaMemcpyHostToDevice, E.stream));
+      CK(cudaMemcpyAsync(tmp.p + n, R.W_h[kr].data(), nel * n * sizeof(double), cudaMemcpyHostToDevice, E.stream));
+      p = tmp.p;
+      r = tmp.p + n;
+    }
+    k_fold_product<host_fma><<<unsigned(nel * n / 256), 256, 0, E.stream>>>(p, r, weights[k].p);
+    CK(cudaGetLastError());
+  }
+  CK(cudaStreamSynchronize(E.stream));
+  R.W = std::move(weights);
+  R.W_h.clear();
+  R.paths = std::move(paths);
+  R.ir_in = P.ir_in;
+  if (env_flag("TM_PROFILE")) fprintf(stderr, "CUDA prepared %zu folded products directly\n", R.paths.size());
+  return true;
+}
+#endif
+
 // TM_LIN_COMPOSE_DIV (#746; 0 off): a linear P with a folded node_div (fold_node_divs; no per-element weights, bias or
 // hook) whose output is read by one elem_linear R alone (one input, no bias, nothing folded) and is no output of the
 // call is composed into R: R reads P's input with the weights W_P W_R[e] of every path pair through P's output blocks
@@ -3869,48 +4111,56 @@ static void compose_div_linears(CudaEngineImpl& E) {
     CLinear *P, *R;
     if (!pair(j, P, R)) continue;
     const int v = P->out;
-    std::vector<std::pair<int, int>> np;
-    std::vector<std::vector<double>> nw;
-    for (size_t kp = 0; kp < P->paths.size(); ++kp)
-      for (size_t kr = 0; kr < R->paths.size(); ++kr) {
-        const auto [bi, bm] = P->paths[kp];
-        if (R->paths[kr].first != bm) continue;
-        const int bo = R->paths[kr].second;
-        const size_t MI = size_t(P->ir_in.b[size_t(bi)].mul), MM = size_t(P->ir_out.b[size_t(bm)].mul),
-                     MO = size_t(R->ir_out.b[size_t(bo)].mul);
-        size_t q = 0;
-        while (q < np.size() && np[q] != std::make_pair(bi, bo)) ++q;
-        if (q == np.size()) {
-          np.push_back({bi, bo});
-          nw.emplace_back(nel * MI * MO, 0.0);
-        }
-        const double* wp = P->W_h[kp].data();
-        const double* weights = R->W_h[kr].data();
-        double* product = nw[q].data();
-        // Each species owns a separate matrix. Keep the path order and
-        // the summation order within each output entry unchanged.
+#if defined(__CUDACC__) && !defined(__HIPCC__)
+    if (!fold_products(E, *P, *R, nel))
+#endif
+    {
+      std::vector<std::pair<int, int>> np;
+      std::vector<std::vector<double>> nw;
+      for (size_t kp = 0; kp < P->paths.size(); ++kp)
+        for (size_t kr = 0; kr < R->paths.size(); ++kr) {
+          const auto [bi, bm] = P->paths[kp];
+          if (R->paths[kr].first != bm) continue;
+          const int bo = R->paths[kr].second;
+          const size_t MI = size_t(P->ir_in.b[size_t(bi)].mul), MM = size_t(P->ir_out.b[size_t(bm)].mul),
+                       MO = size_t(R->ir_out.b[size_t(bo)].mul);
+          size_t q = 0;
+          while (q < np.size() && np[q] != std::make_pair(bi, bo)) ++q;
+          if (q == np.size()) {
+            np.push_back({bi, bo});
+            nw.emplace_back(nel * MI * MO, 0.0);
+          }
+          const double* wp = P->W_h[kp].data();
+          const double* weights = R->W_h[kr].data();
+          double* product = nw[q].data();
+#if defined(__CUDACC__) && !defined(__HIPCC__)
+          if (compose_elements(E, nel, MI, MM, MO, wp, weights, product)) continue;
+#endif
+          // Each species owns a separate matrix. Keep the path order and
+          // the summation order within each output entry unchanged.
 #ifdef TURBOMACE_OPENMP
 #pragma omp parallel for schedule(static) if (nel >= 8 && nel * MI * MM * MO >= 8388608)
 #endif
-        for (size_t e = 0; e < nel; ++e) {
-          const double* wr = weights + e * MM * MO;
-          double* o = product + e * MI * MO;
-          for (size_t a = 0; a < MI; ++a)
-            for (size_t m = 0; m < MM; ++m) {
-              const double f = wp[a * MM + m];
-              for (size_t c = 0; c < MO; ++c) o[a * MO + c] += f * wr[m * MO + c];
-            }
+          for (size_t e = 0; e < nel; ++e) {
+            const double* wr = weights + e * MM * MO;
+            double* o = product + e * MI * MO;
+            for (size_t a = 0; a < MI; ++a)
+              for (size_t m = 0; m < MM; ++m) {
+                const double f = wp[a * MM + m];
+                for (size_t c = 0; c < MO; ++c) o[a * MO + c] += f * wr[m * MO + c];
+              }
+          }
         }
+      for (auto& w : nw) fuse_flush(w);
+      R->ir_in = P->ir_in;
+      R->paths = np;
+      R->W_h = std::move(nw);
+      R->W.clear();
+      for (const auto& w : R->W_h) {
+        DBuf<fp> d;
+        d.upload(w);
+        R->W.push_back(std::move(d));
       }
-    for (auto& w : nw) fuse_flush(w);
-    R->ir_in = P->ir_in;
-    R->paths = np;
-    R->W_h = std::move(nw);
-    R->W.clear();
-    for (const auto& w : R->W_h) {
-      DBuf<fp> d;
-      d.upload(w);
-      R->W.push_back(std::move(d));
     }
     R->set_ok();  // (compose_div_linears)
     R->in = P->in;  // (x, rho)
@@ -4037,6 +4287,9 @@ void compose_linears(CudaEngineImpl& E) {
               nw.emplace_back(ne * MI * MO, 0.0);
             }
             const double* wp = P->W_h[kp].data();
+#if defined(__CUDACC__) && !defined(__HIPCC__)
+            if (compose_elements(E, ne, MI, MM, MO, wp, R->W_h[kr].data(), nw[q].data())) continue;
+#endif
             for (size_t e = 0; e < ne; ++e) {
               const double* wr = R->W_h[kr].data() + e * MM * MO;
               double* o = nw[q].data() + e * MI * MO;
@@ -4049,9 +4302,9 @@ void compose_linears(CudaEngineImpl& E) {
           }
         R->ir_in = P->ir_in;
         R->paths = np;
-        R->W_h = nw;
+        R->W_h = std::move(nw);
         R->W.clear();
-        for (const auto& w : nw) {
+        for (const auto& w : R->W_h) {
           DBuf<fp> d;
           d.upload(w);
           R->W.push_back(std::move(d));

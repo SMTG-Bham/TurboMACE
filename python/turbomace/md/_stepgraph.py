@@ -95,8 +95,8 @@ class StepGraph:
     def _init_fused(self, b, stepper):
         """TM_MD_FUSED: the halves as the fused kernels of ``cuda_md.cu`` when the ensemble is plain velocity Verlet
         (optionally with Langevin noise from the batch generator and centre-of-mass removal) on a batch without
-        constraints, systems of at most ``_FUSED_MAX_ATOMS`` atoms; a half that has components of its own (the
-        thermostats acting after the step) stays on the torch kernels."""
+        constraints. The single-system SM100 NVE path splits larger systems across blocks. The ordinary pre-step
+        handles at most ``_FUSED_MAX_ATOMS`` per system. Halves with additional components use torch kernels."""
         self.fused_pre = self.fused_post = False
         self.args = None
         if not _fused_on() or b.constraints is not None or b.kt_schedule is not None:
@@ -118,8 +118,13 @@ class StepGraph:
                 lang = mid[0][1] if pre_ok else None
             offs = b.segments.offsets
             counts = b.counts
+            # The single-system NVE kernel snapshots disjoint slices and
+            # combines the maximum displacement once at the end of a step.
+            self.blocks = 1
+            if getattr(b, "md_core", None) is not None and lang is None and b.n_atoms > _FUSED_MAX_ATOMS:
+                self.blocks = (b.n_atoms + 255) // 256
             pre_ok = (pre_ok and offs is not None and b.segments.perm is None and len(counts) > 0
-                      and max(counts) <= _FUSED_MAX_ATOMS)
+                      and (self.blocks > 1 or max(counts) <= _FUSED_MAX_ATOMS))
             self.fused_post = not at[Stage.POST_STEP]
             if not pre_ok:
                 return
@@ -130,7 +135,7 @@ class StepGraph:
             a.langevin, a.fix_com = int(lang is not None), int(bool(b.fix_com))
             a.half, a.dt = 0.5 * b.dt, b.dt
             self.noise = torch.zeros((N, 3), dtype=_F64, device=b.pos.device)
-            self.scratch = torch.zeros(2 * S, dtype=_F64, device=b.pos.device)
+            self.scratch = torch.zeros(2 * max(S, self.blocks), dtype=_F64, device=b.pos.device)
             self.ticket = torch.zeros(1, dtype=torch.int32, device=b.pos.device)
             sigma = None
             if lang is not None:
@@ -200,7 +205,11 @@ class StepGraph:
                 self.other_rings[kn].index_copy_(0, self.slot, self.state_v[kn][None])
             if self.lang is not None:
                 self.noise.normal_(0.0, 1.0, generator=b.gen)
-            _core_md_pre(self.args, torch.cuda.current_stream(b.pos.device).cuda_stream)
+            stream = torch.cuda.current_stream(b.pos.device).cuda_stream
+            if self.blocks > 1:
+                b.md_core.md_pre_split(self.args, self.blocks, stream)
+            else:
+                _core_md_pre(self.args, stream)
             return
         b, i = self.b, self.slot
         self.ring.index_copy_(0, i, self.blob[None])
@@ -336,7 +345,7 @@ class StepGraph:
             b.comp_state[k][name] = v
 
 
-_FUSED_MAX_ATOMS = 1280  # one block per system in the fused pre kernel (neutral at 1080 atoms): longer systems keep the torch kernels
+_FUSED_MAX_ATOMS = 1280  # one block per system in the fused pre kernel (neutral at 1080 atoms): larger NVE systems can use split blocks
 
 
 def _fused_on():

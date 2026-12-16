@@ -33,7 +33,7 @@ full signatures.
 | `node_energy=True` | Return per-atom energies in input order. |
 | `atom_virial=True` | Return per-atom strain derivatives in eV, shape `(N, 3, 3)`, on CPU, CUDA or Metal. Unavailable on polar or MACELES models, with dispersion, or with reusable `out=` buffers. |
 | `max_atoms` | Target atom count for CUDA GPU-neighbour batches and HIP host-input batches. Smaller CUDA host-neighbour calls do not use it. The automatic target depends on memory. A single larger structure runs alone. |
-| `skin` | Single-structure CPU and CUDA `compute` accepts a positive neighbour-list skin in Å. The default of zero rebuilds the list each call. |
+| `skin` | Single-structure CPU and CUDA `compute` accepts a positive neighbour-list skin in Å. The default (`None`) enables [automatic reuse](../guide/compute.md#automatic-neighbour-list-reuse) on eligible SM100 force calls. For eligible 128–1,024 atom fixed cells automatic padding can grow to 1 Å. Rebuilds on fully periodic fixed cells of up to 1,024 atoms can reuse device metadata with unchanged species. Zero disables list reuse and the static defect classifier. Complete basis recognition is independent. |
 | `response=True` | Request field-response properties for polar and MACEField models. This requires six additional field evaluations. |
 | `features` | Pass model-specific graph features explicitly. `compute` reads features from the structures. |
 | `check_geometry=True` | Synchronise the CUDA or resident HIP tensor call to check geometry. The default trusts the supplied geometry. |
@@ -45,12 +45,41 @@ calls. The trial starts on eligible call 256 for 512 to 1,023 atoms on
 SM100 and on call 16 for 4,096 to 65,536 atoms on CUDA. An explicit
 numeric skin disables this trial.
 
-`device_graph(graph, repeated=None)` selects automatic exact
+`device_graph(graph, repeated=None)` selects automatic
 [environment grouping](../guide/compute.md#repeated-crystals) on SM100.
+From 4,096 atoms a verified regular lattice with a short species motif
+can group on the first call. Other eligible graphs wait for reuse.
 `False` always uses the full graph. `True` tries eligible CUDA calls immediately.
 Automatic grouping is disabled with `TM_DETERMINISTIC=1`. If the graph has
 more than 511 distinct nonzero absolute edge components on any one axis, the
 engine uses the full graph.
+
+`model.prepare_crystal_strain(atoms, max_strain=0.02)` opts into
+[homogeneous strain](../guide/compute.md#homogeneous-strain) on CUDA.
+The bound is in [0, 0.1] and limits the spectral norm of `F - I`.
+On SM100, eligible periodic repeats of 4,096–131,072 atoms use a
+verified periodic basis. Other cases use resident graph classification.
+The returned callable takes a real host matrix of shape (3, 3) and
+accepts `forces=True`, `virial=True` and `node_energy=False` as keyword options.
+
+`TM_CRYSTAL_AUTO=0` disables automatic basis recognition and static
+defect grouping in `compute(atoms)`. The default on SM100 checks one
+ASE object with 4,096–131,072 atoms using supported 6 Å MP-0 and MPA-0
+programs. Equal repeats can use a basis of 1–32 sites. Additional layouts
+permit 32 or more copies of up to 128 sites along periodic axes, with
+open axes retained in the basis. A stationary lattice of at least 24,576
+atoms can also qualify for local grouping with automatic list reuse.
+Batches, explicit atom budgets, positive skin,
+per-atom virials, deterministic mode, unsupported model options and
+failed geometry checks use the ordinary path. This setting is separate
+from `device_graph(repeated=...)` and explicit strain preparation.
+
+`prepare_local_updates(atoms, mobile, *, max_displacement=0.16)` accepts
+unique, zero-based integer indices and a positive bound in Å up to the
+6 Å cutoff. It requires a supported two-interaction CUDA MP-0 or MPA-0
+program without dispersion or extra inputs. Supply a real host array of
+shape `(len(mobile), 3)` to the [prepared evaluator](../guide/compute.md#fixed-background-updates).
+It uses a fixed cell and ignores subsequent changes to the original atoms.
 
 ## Engine settings
 
@@ -112,9 +141,11 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_GRID_PROBE=0` | Turn off early rejection in the CPU spline grid search. By default a trial grid is first checked on two of its sampled intervals and dropped when they already miss the tolerance, so fewer radial MLP rows are evaluated; the tables are the same bits (MACE-OMAT-0 medium first call 11-17% faster). |
 | `TM_ISA=base/v3/v4` | Force the baseline, AVX2 (v3) or AVX-512 (v4) CPU module. By default the best supported module loads. |
 | `TM_JIT=0` | Disable model-specialised CUDA or Metal kernels. |
+| `TM_BASIS_CHECK_DEVICE=0` | Run the hidden-basis reconstruction check on the host and disable projection reuse. The default SM100 path can retain one 512 KiB host entry per thread and feature precision for byte-identical projection inputs. By default SM100 uses the GPU for 64 hidden channels, 512 columns and up to 2,048 held-out rows. Debug mode uses the host for extra diagnostics. |
+| `TM_TABLE_CACHE=0` | Disable spline interval-count caching. By default eligible SM100 device tables with 1,794 columns, the Agnesi transform, per-pair refinement and at least eight distinct pair tables reuse checked `.grid` hints in the kernel cache. `TM_KERNEL_CACHE=0` disables both disk caches. |
 | `TM_KERNEL_CACHE=dir` | Set the CUDA kernel cache directory. The default is $XDG_CACHE_HOME/turbomace/kernels or ~/.cache/turbomace/kernels. Use 0 to disable disk caching. |
 | `TM_METAL_STATE=cpu/mps` | Choose host or resident MPS integrator state for Metal MD and relaxation. The default auto selects by run type and size. |
-| `TM_PROFILE=1` | Print per-operation timings and stages of host dispersion. CUDA profiling disables graph replay. |
+| `TM_PROFILE=1` | Print per-operation timings and stages of host dispersion. CUDA profiling reports host time spent preparing each operation and the basis reconstruction error. It disables graph replay. |
 
 <details>
 <summary>Data transfer and neighbour lists</summary>
@@ -132,7 +163,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_MORTON=0/1`, `TM_MORTON_MIN=n` | Control Morton ordering for CUDA graphs. By default it starts at 16,384 atoms. A value of 1 forces ordering and 0 keeps input order. Per-atom outputs still follow caller order. |
 | `TM_NL_EXTENT_KERNEL=0` | Use torch operations to measure open-axis extents of device-only batches up to 4096 atoms. |
 | `TM_NL_EXTENT_MB=0` | Use torch operations for open-axis extents of larger device-only batches. |
-| `TM_NL_FUSE_SMALL=0` | Disable the fused small-system CUDA neighbour search. |
+| `TM_NL_FUSE_SMALL=0` | Disable the fused small-system CUDA neighbour search and the SM100 stable GPU bin sort for eligible single-system searches at 4,097 to 131,072 atoms. |
 | `TM_NL_HOST_EXTENT=0` | Compute open-axis extents on the GPU even when host coordinates are available. |
 | `TM_NL_IMAGES=0` | Materialise Cartesian shifts in the CPU compute path. |
 | `TM_NL_MAX_POINTS=n` | Limit CPU neighbour-search candidate points per structure (default 2²⁸), also for CPU dispersion. |
@@ -157,14 +188,14 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `PLUMED_KERNEL=path` | Set the PLUMED kernel library path for path-integral biases. |
 | `TM_DET_SUM=0` | Use CUDA atomic per-system reductions for MD, relaxation and constraints. This changes repeatability. |
 | `TM_IPI=path`, `TM_PIMD_MODEL=path` | Choose the reference i-PI executable and model for path-integral comparison tests. |
-| `TM_MD_FUSED=0` | Use separate CUDA integrator kernels for captured MD half steps. |
+| `TM_MD_FUSED=0` | Use tensor operations for captured MD half steps. On SM100 this also disables direct initial mass and index uploads, fused status checks and standard logging for eligible single-system NVE runs up to 32,768 atoms. |
 | `TM_MD_GRAPH_NPT=0` | Run CUDA NPT barostat steps eagerly. |
 | `TM_MD_GRAPH_SINGLE=0` | Run isolated MD steps eagerly between speculative CUDA chunks. |
 | `TM_MD_GRAPH_STATE=0` | Run stateful CUDA MD components eagerly. |
 | `TM_MD_GRAPH=0` | Disable CUDA graph replay of the MD integrator. |
 | `TM_MD_MC_CHUNKS=0` | Synchronise Monte Carlo barostat runs on every step. |
 | `TM_MD_PLAN_SAFETY=f` | Set the growth safety factor used to predict a speculative MD chunk (default 1.0 up to 256 atoms, then 1.5). |
-| `TM_MD_REBUILD_CACHE=0` | Rebuild host neighbour-search and skin data on fixed-cell MD rebuilds. |
+| `TM_MD_REBUILD_CACHE=0` | Rebuild host neighbour-search and skin data on fixed-cell MD rebuilds. The default NVIDIA CUDA cache checks displacements directly in Cartesian coordinates. |
 | `TM_MD_SYNC=n` | Maximum MD steps between host skin and finite-value checks (default 16 on CUDA and Metal, 1 on CPU). |
 | `TM_PIMD_CENTROID=1` | Enable centroid-based candidate-pair lists for path-integral MD on CPU or CUDA. |
 | `TM_PIMD_GRAPH=0` | Execute CUDA path-integral integrator steps eagerly. |
@@ -327,7 +358,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_PREPARE_AT_LOAD=0` | Defer CUDA preparation from load time to the first call when elements were supplied. |
 | `TM_RECV_K=0/1/2`, `TM_RECV_RB=n`, `TM_RECV_STAGE=n` | Choose the CUDA receiver passes of convolutions on l > 0 input: 0 the CG form, 1 per-receiver K products in registers, 2 K products per edge. fp32 uses 1 where it fits and 2 otherwise. fp64 uses 1 for up to 96 pairs and 256 channels when the automatic schedule selects one or two channels per thread, and 0 otherwise. Register pressure can trigger a fallback. RB sets edges per barrier (default 8 for the K form, 4 otherwise). STAGE sets how many edge records a block stages in shared memory (default 32, 128 in fp64; 0 disables staging). On SM100, the 128-thread fp32 atomic spline kernel with 128 channels and 16 harmonics can reuse reduction storage for 64 records when STAGE is 32 and RB is 8. The corresponding mixed schedule holds 74 records. For 32–96 edges per atom on average, eligible SM100 paired fp32 and mixed atomic kernels use two blocks per receiver at three to four rows per SM and four blocks above four through five rows per SM. It can use one block per receiver from 12 rows per SM at up to 64 edges per atom on average. The eligible fp64 atomic K schedule packs 128 records with STAGE 128 and RB 8. It can also use one block per receiver from 12 rows per SM for 32–64 edges per atom on average. |
 | `TM_LIN_BIG_BN=64/128` | Override the grouped linear output tile width where supported. Leave unset for SM100 fp32 specialisation on full 128-row segments with common 64, 128 or 192 channel dimensions. Set 64 to measure the generic kernel at the same width. On SM100 the 64-column fp64 path also specialises common shapes with partial rows and 128-by-128 products with multiple terms. Use 128 to compare with the wider fp64 kernel. Explicit width selection also bypasses the automatic SM100 partial-row fp32 basis specialisation. |
-| `TM_LIN_BIG_N=n` | Upper node threshold for automatic large grouped CUDA linears. The default is 32,768 for fp64 on SM100 and 16,384 otherwise. Complete 64-column fp64 tiles on SM100 skip bounds checks when all segments have complete rows and reduction tiles. Eligible single-term 128 by 128 products use four stages and 75,776 bytes of shared memory per block. |
+| `TM_LIN_BIG_N=n` | Upper node threshold for automatic large grouped CUDA linears. The default is 32,768 for fp64 on SM100 and eligible fp32 SM100 linears with automatic tuning and floating atomic reductions. Other configurations default to 16,384. The mixed 20-channel readout can separately use the small-row fp32 kernel through 32,768 atoms. Explicit `TM_LIN_BIG_N` disables that shortcut. Complete 64-column fp64 tiles on SM100 skip bounds checks when all segments have complete rows and reduction tiles. Eligible single-term 128 by 128 products use four stages and 75,776 bytes of shared memory per block. |
 | `TM_RECV_WARP_ATOMIC=0` | Restore the CUDA K-form receivers' per-edge partial-sum ring: by default (atomics variant, not `TM_DETERMINISTIC=1`) each warp adds its sums of an edge's harmonics and distance gradients to their rows with atomics, without the ring's block barriers (MACE-MP-0 BaTiO3 20,480 atoms on an A100: receiver 19.35 -> 18.10 ms fp64, 8.18 -> 7.67 ms mixed; rounding-level change). |
 | `TM_RECV_Y00=1` | Keep dE/dY_00 in every CUDA K-form receiver pass (fp32, convolutions on l > 0 input). By default it is dropped at compile time and alchemical calls, whose edge weights scale Y_00, take a second receiver variant built at their first call. |
 | `TM_REX_TC=1` | Use the compensated TF32 tensor-core kernel for CUDA's exact radial products (instead of cuBLAS fp32) and the first-layer basis path's backward products (instead of the plain-FMA kernel). |

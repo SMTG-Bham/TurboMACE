@@ -297,8 +297,9 @@ it. For arrays with a repeating motif, count distinct absolute displacement
 values separately on each axis. A large total can still fit all three tables.
 
 Measure the first several calls together when benchmarking the automatic path.
-It waits for reuse before paying the cost of classification. For an isolated
-call or a changing trajectory, use `repeated=False` as the control. For moving
+On SM100, regular crystals from 4,096 atoms can pay for classification
+on the first call. Time a fresh device graph separately from reuse of its
+classification. For an isolated call or a changing trajectory, use `repeated=False` as the control. For moving
 cells compare `compute(atoms, skin=0.5)` with fresh evaluations including all
 uploads, neighbour rebuilds and returned forces and stress.
 
@@ -311,6 +312,91 @@ derivatives against the same graph with grouping disabled. Use a separate
 run for `TM_PROFILE=1`. The [benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/repeated_788.py)
 reports construction and first-call costs and compares warm calls in both
 orders on perfect, defective and disordered silicon.
+
+For a [strain scan](guide/compute.md#homogeneous-strain), time
+`model.prepare_crystal_strain` separately. Compare against a full
+resident graph with the same enlarged cutoff, transforming positions
+and shifts on every frame. Also measure the ordinary changing-cell
+interface when comparing total cost. The scan assumes fixed fractional
+coordinates. Independent motion can destroy all of these repetitions.
+
+Benchmark [automatic cell recognition](guide/compute.md#automatic-cell-recognition)
+on ordinary `compute(atoms)` calls with and without `TM_CRYSTAL_AUTO=0`.
+Include an initial repeat before applying strain. Independently moving
+controls measure the cost of declining the optimisation. Compare the
+same input interface on both sides. A resident graph already has a
+neighbour list and measures a different scope.
+
+### Trajectory replay
+
+Time complete integrations separately from replay. The
+[B200 driver comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-drivers-893.md)
+uses the same ASE integrator for both calculators and shows native MD
+separately. Include integrator setup and distinguish the first run after
+loading from subsequent runs. For host calls, the
+[fixed-cell rebuild measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-fixed-880.md)
+and [large trajectory results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-large-final-893.md)
+report total call time including list changes.
+
+The [B200 trajectory comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-trajectory-880.md)
+includes force calls on identical MD frames. Compare total wall time over
+the whole sequence so neighbour rebuilds count. For small perturbations
+where every list is reusable, report the median call separately.
+For static defects include the classification call in short-run timings.
+
+### CUDA MD startup
+
+A first trajectory in a process can initialise operations that later
+models share. Report the first case in each process separately from
+the median across all cases. Include the same logging, rebuilds, final
+force access and initial velocities in both arms. The
+[B200 NVE comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-nve-896.md)
+reports the ASE and native drivers separately.
+
+### First calls and unrelated structures
+
+Measure the first integration on a newly loaded model and a warm
+integration of equal length from identical inputs. Report model loading
+separately. Their time difference estimates startup overhead, including
+stalls. Keep process order and disk cache state explicit. The host times
+printed by `TM_PROFILE=1` include waits and can overlap asynchronous GPU
+work. Disable profiling for throughput measurements.
+
+See the [B200 startup measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-startup-896.md)
+for the complete integration and load-plus-first-compute protocols.
+
+For [B200 first-call measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-startup-882.md)
+the model was already loaded and had evaluated a different size.
+Measure each implementation in a fresh process when comparing two builds
+of TurboMACE. Reverse the order of the two evaluators. Check the returned
+energy, forces and stress on exactly the same coordinates.
+For unrelated structures, keep both neighbour policies at their defaults
+and verify that actual neighbours change between frames.
+
+### Repeated cells and local movement
+
+Time the first call separately from subsequent verified reuse. In a
+changing-cell comparison, distinguish automatic verification of all
+coordinates from passing a known deformation to a prepared scan.
+For small independent movements, compare both default ASE calculators
+with the same requested properties. Benchmark direct `compute(atoms)` separately.
+On eligible SM100 inputs compare automatic reuse with `skin=0` on
+identical frames. Report the first call, list build, warm hits and
+unrelated inputs separately. See the [B200 moving-frame measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-auto-skin-880.md).
+See the [B200 comparisons](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-promotion-877.md).
+
+For a fixed repeated crystal, time ordinary cell recognition against a
+resident graph with unchanged geometry. For a known deformation scan,
+include the cost of preparing the reference and report the number of
+calls. For independent motion, state whether each method reuses a
+neighbour list. See the [paired B200 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-paths-877.md).
+
+Time shape changes separately from independent motion, which usually
+fails automatic recognition. For a known symmetry constraint, working
+directly on the periodic basis also avoids rebuilding the supercell.
+For bounded local movement, compare preparation and warm calls against
+the same padded full graph. Scattered mobile sites can remove the saving.
+See the [B200 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-reuse-877.md).
 
 ## Initial MI210 measurements
 

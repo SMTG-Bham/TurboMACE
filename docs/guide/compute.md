@@ -195,6 +195,23 @@ CUDA builds with OpenMP can also prepare the large element-dependent weight matr
 You can reuse a model as the batch size changes. Leave the [convolution overrides](../reference/configuration.md)
 unset to retain automatic selection.
 
+## Preparing a CUDA model
+
+Reuse a loaded model when evaluating several structures. On B200, the
+engine can prepare large per-element matrix products, mixed-precision
+weights and the readout on the GPU. It also checks eligible hidden bases
+against held-out spline coefficients there. A change of elements can
+still require new tables. For some multi-element models, later processes
+can reuse interval counts after checking them against the current model.
+
+On B200, eligible embedding biases and folded linear layers with 128
+channels use weights already on the device. The engine keeps the
+original path for other dimensions and for products that must be
+combined before rounding. When loading another model, the calling
+thread can reuse the last 64-by-512 hidden projection for that feature
+precision if every input weight matches. Each table still needs its own
+reconstruction check.
+
 ## Short CPU jobs
 
 Set `TM_TABLE_REACH=1` before loading a CPU fp64 model to prepare just the spline
@@ -238,14 +255,18 @@ For tensor inputs, prepared graphs, image shifts or output buffers, see the [mod
 
 ### Repeated crystals
 
-On SM100, `model.device_graph(graph)` starts with the full graph. With
-512–1,048,576 atoms and 16–128 directed edges per atom on average, it tries
-grouping on the eighth unchanged call below 4,096 atoms, the fifth call from
-4,096 through 16,383 atoms, and the third call from 16,384 atoms. It keeps the plan only if both rows and edges shrink by a
-factor of at least four. These thresholds estimate when setup may pay off.
-They cannot predict how many more calls will use the same geometry.
+On SM100, `model.device_graph(graph)` can group a regular crystal on the
+first call from 4,096 atoms. The first 96 species must show a repeating
+motif of at most 32 atoms. This inexpensive check decides when to try.
+Every atom and neighbour still participates in classification. Reordering
+the atoms can delay the attempt.
 
-A failed trial or detected movement stops automatic grouping for that graph.
+Other eligible graphs try on the eighth unchanged call below 4,096 atoms,
+the fifth through 16,383 atoms and the third above that. Automatic grouping
+requires 512–1,048,576 atoms, 16–128 directed edges per atom on average
+and at least fourfold compression of both rows and edges. A failed lattice
+check leaves the delayed exact-vector path available. A failed classification
+or any subsequent movement stops automatic grouping for that graph.
 Prepare a new device graph to try again. Deterministic mode and other GPUs
 keep the full graph by default. Use `repeated=False` to skip the trial or
 `repeated=True` to try immediately and retry after changes.
@@ -255,8 +276,8 @@ dg = model.device_graph(graph, repeated=True)
 out = model.compute_graph(dg, forces=True, virial=True, node_energy=True)
 ```
 
-The classifier groups rows by species and exact directed neighbour
-vectors. Six rounds of comparing complete rows preserve the force neighbourhood
+The classifier groups rows by species and directed neighbour vectors.
+Six rounds of comparing complete rows preserve the force neighbourhood
 of the two-interaction network. Every call recomputes the model outputs and
 returns all site energies and forces in the original order. Reusing a graph
 saves grouping work when the positions, shifts, topology, species, systems and
@@ -270,10 +291,11 @@ The option targets two-interaction MP-0 and MPA-0 programs with a 6 Å cutoff in
 fp64, fp32 or mixed precision. It requires 512–1,048,576 atoms, one system, fewer
 than 2²⁹ edges and a reverse edge for each forward edge. The classifier can
 represent up to 511 distinct nonzero displacement magnitudes on each Cartesian
-axis independently. It compares the double-precision vectors used by the engine
-exactly. A periodic structure built from a decimal lattice constant can have
-slightly different displacements in different cells and fail to compress.
-Coordinates are never rounded to fit. Rows can have more than 64 neighbours.
+axis independently. Decimal lattice constants such as 5.43 Å can work
+when the coordinates are constructed from exact repeats of a unit cell.
+The lattice check recognises positions built from whole, half or quarter
+cell steps. Other inputs use direct float64 vector equality. The engine
+never modifies the supplied positions. See the [numerical limits](../accuracy.md#repeated-environments).
 
 The full graph runs when grouping is unsuitable, including duplicate vectors
 in a row, insufficient repetition, external weights, explicit tiling, domain
@@ -281,6 +303,165 @@ halos, per-atom virials, nonlocal terms and other backends. For moving atoms
 or disordered inputs the checks can cost more than they save. Compare with the
 full path using the [timing guidance](../performance.md#timing-repeated-crystals).
 See [accuracy](../accuracy.md#repeated-environments) for rounding differences.
+
+### First evaluation on a new structure
+
+On SM100, eligible direct force calls with 64 to 127 atoms and no
+reusable list can pack the native search results, integer image offsets
+and cell for one engine call. The small-input shortcut requires default
+skin selection, packed transfers and the current CUDA device.
+It falls back to the ordinary path for empty lists or unsupported options.
+
+For a trusted single-system GPU search with 4,097 to 131,072 atoms,
+the engine can sort bins directly on the GPU and reuse temporary
+storage before counting neighbours. This works even when every frame
+needs a new list. It preserves the atom order within each bin. Neither
+optimisation depends on translational symmetry.
+
+### Automatic neighbour-list reuse
+
+For a sequence of nearby structures, keep the model and call
+`model.compute(atoms)` at each step. With the default `skin=None`, the
+first eligible call uses a fresh search. A subsequent nearby input can
+build a list padded by 0.04 to 0.32 Å. For 128–1,024 atoms in a fixed
+cell, an expired list that served 1–11 reuse calls can double its padding
+up to 1 Å when the next input is related. Each reuse still checks every
+atom. A matching graph, device, output layout and staging buffers let
+the model submit and collect a force call synchronously.
+
+For up to 1,024 atoms with an unchanged, fully periodic cell and unchanged
+species, a rebuild can reuse the CUDA search table and system indices on
+the same device. A new search still generates fresh edges and image
+offsets. A change in padding invalidates the table. The rebuilt list
+can supply device tensors directly to the engine. Other calls retain
+the ordinary list preparation path. Energies, forces and requested stresses are recalculated
+from the current coordinates. The list takes extra memory and may add work
+when inputs change rapidly. Use `skin=0` for unrelated structures or a
+positive skin to manage the width explicitly.
+
+This policy targets SM100 CUDA with packed transfers, one ASE structure of
+64 to 131,072 atoms, 6 Å MP-0 or MPA-0 operation layouts and forces with
+optional stress. Batches, explicit atom budgets, per-atom outputs, deterministic
+mode, counts-only execution, dispersion and extra model inputs bypass it.
+Automatic cell recognition has priority and its switch is independent.
+The ASE calculator and simulation drivers keep their own list policies.
+
+### Automatic cell recognition
+
+On SM100, `model.compute(atoms)` can evaluate one repeating basis and
+expand the results to the original atom order. Repeat a small ASE cell
+along periodic axes, keeping the original order. Counts may differ by
+axis. For a slab use a full-rank cell and a repeat of one along its open
+axis. A repeated vacancy or substitution must occur in the same place
+in every copy. The additional layouts require at least 32 copies of at
+most 128 sites.
+This supports a moving basis if every copy has the same internal
+coordinates. For example, this changes the relative positions of the
+silicon sites in every cell.
+
+```python
+from ase.build import bulk
+
+unit = bulk("Si", "diamond", a=5.43, cubic=True)
+unit.positions[1, 0] += 0.01
+crystal = unit * 16
+reference = model.compute(crystal)
+crystal.set_cell(crystal.cell * 1.005, scale_atoms=True)
+expanded = model.compute(crystal)
+```
+
+Evaluate the original repeat first if the entire supercell will be
+deformed. Recognition checks every position and atomic number. An
+independent displacement or a different order can cause an ordinary full
+evaluation. The automatic check never imposes symmetry on an optimiser.
+To preserve equivalent internal sites during relaxation, optimise the
+basis coordinates and build each supercell from the updated basis.
+Use [the explicit scan](#homogeneous-strain) for a known series of
+deformations. It avoids verifying all positions at each step.
+
+After a successful check, the model keeps one prepared basis when the
+reference frame matches the neighbour-list build. Subsequent calls check
+every atomic number and coordinate against the reference, a common
+deformation or repeated basis positions. The model computes new outputs
+each time. A failed check returns to ordinary classification and then
+full evaluation if no repeat can be established. For a known strain
+scan, passing the matrix directly still avoids the supercell check.
+
+For a large stationary periodic cell with isolated defects, the automatic
+list can also group identical local environments. From 24,576 atoms,
+two unchanged reuse calls can trigger a single classification on the next
+eligible call. The cell must be rectangular and match a verified point
+lattice. The reduced graph must have at most one quarter of the original
+sites and edges. Every evaluation checks the complete stored positions,
+element order, periodicity and cell. An edit discards this grouping.
+Classification adds setup time and can outweigh the saving in short runs.
+
+The automatic check and resident graph grouping can share a model.
+A successful check already reduces the cell, so it runs the basis with
+grouping disabled. Changing the resident grouping policy does not disable
+cell recognition. Use `TM_CRYSTAL_AUTO=0` for that comparison.
+
+### Fixed background updates
+
+For a series of small moves in one fixed cell, choose the mobile indices
+once. This example uses a supported CUDA MP-0 or MPA-0 model.
+
+```python
+mobile = [7, 2]
+evaluate = model.prepare_local_updates(atoms, mobile, max_displacement=0.16)
+x = atoms.positions[mobile].copy()
+x[0, 0] += 0.03
+out = evaluate(x)
+energy = out["energy"][0]
+forces = out["forces"]
+strain_derivative = out["dE_dstrain"]
+```
+
+Supply unwrapped Cartesian positions in Å in the original index order.
+The bound applies to each atom's distance from its **initial** position.
+A move beyond the bound raises an error. The callable uses a snapshot.
+Prepare again after changing the cell, species, frozen positions, mobile
+set or model settings. Forces include the frozen sites.
+
+Preparation includes a neighbour search and can cost more than a single
+full evaluation. When the region covers most atoms, the callable evaluates
+the full prepared graph. Use ordinary `compute` for unrestricted motion.
+
+### Homogeneous strain
+
+If all atoms follow the same cell deformation, equal neighbour vectors
+stay equal. On CUDA, prepare the crystal once and evaluate each deformation
+relative to that reference. The following scan mixes uniaxial strain and shear.
+
+```python
+import numpy as np
+from ase.build import bulk
+
+atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 8
+strain = model.prepare_crystal_strain(atoms, max_strain=0.02)
+for value in np.linspace(-0.01, 0.01, 21):
+    F = np.eye(3)
+    F[0, 0] += value
+    F[0, 1] = 0.005
+    result = strain(F)
+    volume = atoms.get_volume() * np.linalg.det(F)
+    stress = result["dE_dstrain"][0] / volume
+    print(value, result["energy"][0], stress[0, 0])
+```
+
+The convention is `positions @ F` and `cell @ F`. Edits to
+`atoms` after preparation have no effect. Each result has the same
+units, shapes and output flags as `compute_graph` for one system.
+Forces are Cartesian in the deformed frame. Use the deformed volume to
+obtain stress. Call `strain(F, node_energy=True)` for individual site energies.
+
+This explicit path requires a fully periodic crystal. On SM100, a
+verified periodic ASE repeat with 4,096–131,072 atoms can use its
+small periodic basis directly. The original basis and image shifts are
+transformed for each matrix, including shells that can cross the cutoff.
+Other structures must qualify for `repeated=True`. Unsupported graphs and out-of-range deformations raise
+`ValueError`. To include independent atomic displacements, relaxation of
+internal coordinates or a changing composition, use `model.compute(atoms)`.
 
 ## Compare or combine potentials
 

@@ -241,12 +241,12 @@ inline bool write_all(int fd, const void* src, size_t n) {
 #endif
 
 // Cached cubin for `key` into `cubin`; false (and `cubin` untouched) on any miss or error.
-inline bool load(const Key& key, std::vector<char>& cubin) {
+inline bool load(const Key& key, std::vector<char>& cubin, const char* suffix = ".cubin", size_t expected = 0) {
 #if defined(TM_KERNEL_CACHE_POSIX)
   try {
     const std::string dir = directory();
     if (dir.empty()) return false;
-    const std::string path = dir + "/" + key.hex() + ".cubin";
+    const std::string path = dir + "/" + key.hex() + suffix;
     const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
     struct Closer {
@@ -257,7 +257,8 @@ inline bool load(const Key& key, std::vector<char>& cubin) {
     FileHeader hd;
     if (fstat(fd, &st) != 0 || size_t(st.st_size) < sizeof hd || !read_all(fd, &hd, sizeof hd) ||
         std::memcmp(hd.magic, kMagic, sizeof kMagic) != 0 || hd.format != kFormat ||
-        std::memcmp(hd.key, key.digest, 32) != 0 || hd.size == 0 || hd.size != uint64_t(st.st_size) - sizeof hd) {
+        std::memcmp(hd.key, key.digest, 32) != 0 || hd.size == 0 || (expected && hd.size != expected) ||
+        hd.size != uint64_t(st.st_size) - sizeof hd) {
       debug("ignoring invalid file", path);
       return false;
     }
@@ -301,7 +302,7 @@ inline bool exists(const Key& key) {
 
 // Store `cubin` under `key` (atomically: unique temporary file, then rename); false on any error (ignored by
 // the caller).
-inline bool store(const Key& key, const std::vector<char>& cubin) {
+inline bool store(const Key& key, const std::vector<char>& cubin, const char* suffix = ".cubin") {
 #if defined(TM_KERNEL_CACHE_POSIX)
   try {
     if (cubin.empty()) return false;
@@ -312,7 +313,7 @@ inline bool store(const Key& key, const std::vector<char>& cubin) {
       return false;
     }
     static std::atomic<unsigned> counter{0};
-    const std::string path = dir + "/" + key.hex() + ".cubin";
+    const std::string path = dir + "/" + key.hex() + suffix;
     const std::string tmp = path + ".tmp." + std::to_string(long(getpid())) + "." + std::to_string(counter++) +
                             "." + std::to_string(uint64_t(std::chrono::steady_clock::now().time_since_epoch().count()));
     const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);

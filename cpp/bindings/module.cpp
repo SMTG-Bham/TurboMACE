@@ -516,6 +516,20 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     for (size_t i = 0; i < count; ++i) ok &= std::abs(p[i] - q[i]) < limit;
     return ok != 0;
   }, nb::arg("positions").noconvert(), nb::arg("reference").noconvert(), nb::arg("skin"));
+  // Test the actual Verlet bound for fixed cells before falling back to
+  // SkinGraphBuilder.reusable. Leave near-boundary cases to that test.
+  m.def("_skin_fixed_motion", [](SkinPositions pos, SkinPositions ref, double skin) {
+    if (pos.shape(0) != ref.shape(0) || !(skin > 0.0 && skin < 1e150)) return false;
+    const double *p = pos.data(), *q = ref.data();
+    if ((reinterpret_cast<uintptr_t>(p) | reinterpret_cast<uintptr_t>(q)) % alignof(double)) return false;
+    const double limit = (0.25 - 1e-12) * skin * skin;
+    int ok = 1;
+    for (size_t i = 0; i < 3 * pos.shape(0); i += 3) {
+      const double x = p[i] - q[i], y = p[i + 1] - q[i + 1], z = p[i + 2] - q[i + 2];
+      ok &= x * x + y * y + z * z < limit;
+    }
+    return ok != 0;
+  }, nb::arg("positions").noconvert(), nb::arg("reference").noconvert(), nb::arg("skin"));
   m.def("neighbor_list", [](F64 pos, F64 cell, std::vector<bool> pbc, double cutoff) {
     if (pos.ndim() != 2 || pos.shape(1) != 3)
       throw nb::value_error("neighbour list: positions must have shape [N, 3]");
@@ -574,6 +588,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #endif
 
 #ifdef TURBOMACE_CUDA
+  m.def("_repeated_lattice", &cuda_repeated_lattice, nb::call_guard<nb::gil_scoped_release>());
   m.def("_repeated_changed", &cuda_repeated_changed, nb::call_guard<nb::gil_scoped_release>());
   m.def("_repeated_lift", &cuda_repeated_lift, nb::call_guard<nb::gil_scoped_release>());
   m.def("_repeated_axis_compact", &cuda_repeated_compact, nb::call_guard<nb::gil_scoped_release>());
@@ -605,6 +620,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
           nb::gil_scoped_release release;
           cuda_nl_prep_small(n, pos, system, tab, total_bins, bin_id, wrap, xw, order, bin_start, status, stream);
         });
+  m.def("_nl_radix", &cuda_nl_radix, nb::call_guard<nb::gil_scoped_release>());
   m.def("nl_scan", [](int64_t n, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream) {
     nb::gil_scoped_release release;
     cuda_nl_scan(n, counts, starts, status, stream);
@@ -663,6 +679,11 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_rw("chk", &MdPreArgs::chk)
       .def_rw("scratch", &MdPreArgs::scratch)
       .def_rw("ticket", &MdPreArgs::ticket);
+  m.def("md_pre_split", &cuda_md_pre_split);
+  m.def("md_flags", &cuda_md_flags);
+  m.def("md_status", &cuda_md_status);
+  m.def("md_twice_ke", &cuda_md_twice_ke);
+  m.def("md_log", &cuda_md_log);
   m.def("md_pre", [](const MdPreArgs& a, uintptr_t stream) { cuda_md_pre(a, stream); });
   m.def("md_post", [](int64_t n, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass, uintptr_t nstep,
                       uintptr_t stream) { cuda_md_post(n, half, vel, forces, inv_mass, nstep, stream); });
