@@ -1,5 +1,9 @@
 # Reproducible benchmarks
 
+For [large repeated motifs](baselines/b200-general-877.md), compare
+matching host-returning calls. Report both periodic and independently
+displaced controls, and record the full and reduced atom counts.
+
 Compare [complete NVE integrations](baselines/b200-drivers-893.md)
 separately from [fixed-cell calls](baselines/b200-fixed-880.md) and
 [large trajectory replay](baselines/b200-large-final-893.md).

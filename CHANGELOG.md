@@ -30,6 +30,10 @@
 - Automatically reuse validated neighbour lists for eligible SM100
   `compute(atoms)` force calls. Pass `skin=0` to disable reuse (#880).
 
+- Recognise larger repeated defect, surface and substitution patterns on
+  SM100. Verify every coordinate after recovering a rounded orthorhombic
+  cell vector (#877).
+
 - Reuse a verified periodic basis across ordinary SM100 `compute(atoms)`
   calls. Recheck the full input before each evaluation (#877).
 

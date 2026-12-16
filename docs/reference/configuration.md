@@ -66,8 +66,9 @@ accepts `forces=True`, `virial=True` and `node_energy=False` as keyword options.
 defect grouping in `compute(atoms)`. The default on SM100 checks one
 ASE object with 4,096–131,072 atoms using supported 6 Å MP-0 and MPA-0
 programs. Equal repeats can use a basis of 1–32 sites. Additional layouts
-permit 32 or more copies of up to 128 sites along periodic axes, with
-open axes retained in the basis. A stationary lattice of at least 24,576
+permit 32 or more copies of up to 128 sites, or at least eight copies of
+129–1,024 sites. Only periodic axes may repeat. Open axes stay inside
+the basis. A stationary lattice of at least 24,576
 atoms can also qualify for local grouping with automatic list reuse.
 Batches, explicit atom budgets, positive skin,
 per-atom virials, deterministic mode, unsupported model options and

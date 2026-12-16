@@ -173,7 +173,7 @@ On B200, ordinary `model.compute(atoms)` also checks for an
 [exactly repeated basis](docs/guide/compute.md#automatic-cell-recognition).
 It can handle unequal repeat counts, repeated layers in a slab,
 ordered defect patterns, uniform strain and internal motion shared by
-all copies. Large stationary cells with a few isolated defects can
+all copies. Bases with 129–1,024 sites require at least eight copies. Large stationary cells with a few isolated defects can
 also reuse verified local environments.
 Subsequent calls can reuse the prepared periodic basis after verifying
 all positions and atomic numbers. Set `TM_CRYSTAL_AUTO=0` to disable this check.
