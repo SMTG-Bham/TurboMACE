@@ -725,8 +725,9 @@
   hydrogen in a harmonic trap (P = 8): both give the exact finite-P H -> D free energy within errors (slow, `TM_IPI`;
   #528).
 - `turbomace bench training-symcon-orders` measures the projected symmetric contraction at correlation orders 1-4
-  (#799): at order 4 the training step's CUDA peak falls 5-7× and the step is about 2× faster; the dense plans stay
-  below 34 MiB, and the shared monomials become the largest per-atom tensor.
+  (#799): at order 4 with `1o` or `2e` hidden irreps the training step's CUDA peak falls 5-7× and the step is about
+  2× faster (2.9× and 1.25× with `0e` alone); the dense plans stay below 34 MiB, and the shared monomials are the
+  largest per-atom tensor at every order from 2.
 
 ## 0.1.1 (2026-12-12)
 
