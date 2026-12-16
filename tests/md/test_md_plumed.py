@@ -212,3 +212,47 @@ def test_npt_restraint_matches_the_same_hookean_spring(tmp_path, barostat):
     np.testing.assert_allclose(got.atoms.cell.array, ref.atoms.cell.array, rtol=0, atol=1e-10)
     np.testing.assert_allclose(got.trajectory, ref.trajectory, rtol=0, atol=1e-9)
     np.testing.assert_allclose(got.log["conserved"], ref.log["conserved"], rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize("case", ["skewed", "bond"])
+def test_restraint_matches_hookean_in_a_skewed_cell_and_with_a_rigid_bond(tmp_path, case):
+    """The comparison of the first test in a triclinic cell (PLUMED's minimum image through a skewed box), and with
+    a RATTLE bond elsewhere in the structure (the bias force is projected with the model's)."""
+    from turbomace.constraints import FixBondLengths
+
+    at = thermal_argon((2, 2, 2), 40.0, 1, 5.26)
+    extra = []
+    if case == "skewed":
+        at.set_cell(at.cell.array @ np.array([[1.0, 0.0, 0.0], [0.18, 1.0, 0.0], [-0.12, 0.09, 1.0]]),
+                    scale_atoms=True)
+    else:
+        extra = [FixBondLengths([(2, 3)])]
+    kw = dict(ensemble=NVE(), timestep=DT, log_interval=1, trajectory_interval=1)
+    ref = MD(LJModel(), constraints=[Hookean(0, 1, k=K)] + extra, **kw).run(at, steps=25)
+    got = MD(LJModel(), constraints=extra or None, **kw).run(at, steps=25, bias=PlumedBias(restraint(tmp_path)))
+    assert not got.failed and got.steps == 25
+    np.testing.assert_allclose(got.trajectory, ref.trajectory, rtol=0, atol=1e-10)
+    np.testing.assert_allclose(got.log["energy"] + got.log["bias"], ref.log["energy"], rtol=0, atol=1e-10)
+    np.testing.assert_allclose(got.log["conserved"], ref.log["conserved"], rtol=0, atol=1e-10)
+    r, _ = find_mic(at.positions[1] - at.positions[0], at.cell, pbc=True)
+    assert got.log["bias"][0] == pytest.approx(0.5 * K * (r @ r), rel=1e-12)
+    if case == "bond":
+        frames = got.trajectory
+        lengths = np.linalg.norm(find_mic(frames[:, 3] - frames[:, 2], at.cell, pbc=True)[0], axis=1)
+        np.testing.assert_allclose(lengths, at.get_distance(2, 3, mic=True), rtol=1e-9)
+
+
+def test_bias_matches_one_bead_pimd_at_the_same_geometry(tmp_path):
+    """The same input on the same structure gives the same bias in MD and in one-bead PIMD at step 0 (where both
+    sit at the input geometry), and the same first COLVAR row."""
+    from turbomace.pimd import pimd
+
+    at = thermal_argon((2, 2, 2), 40.0, 1, 5.26)
+    md = MD(LJModel(), ensemble=NVE(), timestep=DT, log_interval=1).run(
+        at, steps=0, bias=PlumedBias(restraint(tmp_path / "md")))
+    pi = pimd([at], LJModel(), beads=1, steps=0, temperature=40.0, timestep=DT, log_interval=1,
+              bias=PlumedBias(restraint(tmp_path / "pimd")))
+    pi = pi[0] if isinstance(pi, list) else pi
+    assert md.log["bias"][0] == pytest.approx(float(pi.log["bias"][0]), rel=1e-12)
+    np.testing.assert_allclose(table(tmp_path / "md" / "COLVAR")[0], table(tmp_path / "pimd" / "COLVAR")[0],
+                               rtol=1e-9)
