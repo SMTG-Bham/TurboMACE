@@ -74,7 +74,7 @@ for batch in batches:
 ```
 
 - **Speed.** On a B200, replay is 4.9× faster for one ethanol in fp32 (7.2 ms against 35.1 ms), 3.6× for 8 and 2.7× for 16 ([baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/training-graph-2026-12-16.md)). Recording takes about 60 ms.
-- **Fixed shapes.** Every batch must have the recorded shapes, dtypes, number of systems, features and heads. `pad_edges` brings batches to one edge count. Its extra edges join atom 0 to itself beyond the cutoff, so they change no energy, force or gradient.
+- **Fixed shapes.** Every batch must have the recorded shapes, dtypes and number of systems. Features and heads are fixed too, unless every batch carries its own `"inputs"` from `net.prepare_inputs(system, n_systems, features)`; those are copied in per replay, so each batch can use its own heads. `pad_edges` brings batches to one edge count. Its extra edges join atom 0 to itself beyond the cutoff, so they change no energy, force or gradient.
 - **Warm-up steps train.** `GraphedStep` runs `warmup` ordinary steps (default 3) on the example batch before recording, as PyTorch's capture needs, so the weights move.
 - **Optimiser and loss.** The optimiser must step on the device: create Adam or AdamW with `capturable=True`. The loss function must not synchronise with the host, so no `.item()` and no boolean indexing.
 - **Learning rate.** A float learning rate is recorded as a constant, so a later change wouldn't reach the replay. `GraphedStep` raises `ValueError` if one changes. To schedule the rate, pass a device tensor as `lr` and change it in place; PyTorch's schedulers do this for tensor rates.

@@ -117,3 +117,33 @@ def test_learning_rate_tensor_is_live_and_a_changed_float_rate_is_refused():
     with pytest.raises(ValueError, match="capturable"):
         GraphedStep(net2, torch.optim.Adam(net2.parameters()), _loss, batches[0], n_systems=n)
 
+
+def test_heads_can_change_per_replay_through_batch_inputs():
+    """Batches carrying their own prepared inputs (here each structure's head) replay with those heads: the replayed
+    steps match eager steps given the same heads as features; a batch without inputs, or with inputs of other names
+    or shapes, is refused."""
+    program = variant_export("bias_readout_multihead", heads="all")
+    batches, n = _batches(program, torch.float64)
+    heads = [["b", "a", "c"], ["a", "c", "b"], ["c", "c", "a"], ["a", "b", "b"]]
+    net_e = TrainableProgram(program).to("cuda", torch.float64)
+    net_g = copy.deepcopy(net_e)
+    for b, h in zip(batches, heads):
+        b["inputs"] = net_g.prepare_inputs(b["system"], n, {"head": h})
+    opt_e = torch.optim.Adam(net_e.parameters(), lr=1e-3, capturable=True)
+    opt_g = torch.optim.Adam(net_g.parameters(), lr=1e-3, capturable=True)
+    step = GraphedStep(net_g, opt_g, _loss, batches[0], n_systems=n, warmup=1)
+    _eager(net_e, opt_e, batches[0], n, {"head": heads[0]})
+    for b, h in zip(batches[1:], heads[1:]):
+        le, ee, fe = _eager(net_e, opt_e, b, n, {"head": h})
+        step(b)
+        _close(step.energy, ee, 1e-10)
+        _close(step.forces, fe, 1e-10)
+    for a, c in zip(net_e.weights.values(), net_g.weights.values()):
+        _close(c, a, 1e-10)
+    with pytest.raises(ValueError, match="per-batch inputs"):
+        step({k: v for k, v in batches[1].items() if k != "inputs"})
+    with pytest.raises(ValueError, match="recorded inputs"):
+        step({**batches[1], "inputs": {}})
+    with pytest.raises(ValueError, match="not both"):
+        GraphedStep(net_g, opt_g, _loss, batches[0], n_systems=n, features={"head": heads[0]})
+
