@@ -99,7 +99,7 @@ Reuse the same `MD` object, or one with the same seed, timestep, ensemble and `s
 
 ## Bias a run with PLUMED
 
-Pass a [`PlumedBias`](pimd.md) with one PLUMED input per structure. The inputs are those of PIMD: the tested subset (`DISTANCE`, `RESTRAINT`, `METAD`, `PRINT`, ...) or `policy="passthrough"`. `ENERGY` inputs (passthrough) get the model's energy, forces and virial, as in one-bead PIMD, so a bias on the potential energy scales the model's forces and virial by `1 + dB/dE`.
+Pass a [`PlumedBias`](pimd.md) with one PLUMED input per structure. The inputs are those of PIMD: the tested subset (`DISTANCE`, `RESTRAINT`, `METAD`, `PRINT`, ...) or `policy="passthrough"`. `ENERGY` inputs (passthrough) get the model's energy, forces and virial, as in one-bead PIMD, so a bias on the potential energy scales the model's forces and virial by `1 + dB/dE`. OPES (`OPES_METAD`, ...) runs through passthrough inputs with a kernel built with PLUMED's OPES module (`PLUMED_OPES=1 bash build_tools/install_plumed.sh`). `PlumedBias(..., backend="native")` makes each step's PLUMED calls from C++ (see `build_tools/README.md`).
 
 ```python
 from turbomace.md import MD, NVT, Langevin
