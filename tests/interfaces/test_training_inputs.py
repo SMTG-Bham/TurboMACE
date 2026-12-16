@@ -72,14 +72,9 @@ def test_padded_edges_change_nothing(variant):
         pad_edges(b, b["sender"].shape[0] - 1, r_max)
 
 
-def test_graphed_step_refuses_cpu_weights_and_non_capturable_optimisers():
+def test_graphed_step_refuses_cpu_weights():
     program = variant_export("residual")
     b, n, _ = _batch(program, sample_structures())
     net = TrainableProgram(program)
     with pytest.raises(ValueError, match="CUDA"):
         GraphedStep(net, torch.optim.Adam(net.parameters(), capturable=True), lambda e, f, s: e.sum(), b)
-    if torch.cuda.is_available():
-        net = net.to("cuda")
-        with pytest.raises(ValueError, match="capturable"):
-            GraphedStep(net, torch.optim.Adam(net.parameters()), lambda e, f, s: e.sum(),
-                        {k: v.cuda() for k, v in b.items()})

@@ -31,7 +31,7 @@ The times are medians of 20 steps after 4, interleaved in shuffled order. Raw ro
 - **Recording** takes 53–71 ms, plus about 0.4 s the first time in a process.
 - **Memory.** "Allocated by recording" is what stays allocated after recording: the input buffers, the graph's
   outputs and both models' Adam state. The memory the graph's private pool reserves for the step's intermediates is
-  not counted. It is about the eager peak.
+  not counted, and it wasn't measured.
 - **Weight differences.** The prepared eager model and the replayed one take the same steps on the same batches.
   Their weights then differ by at most 1–2e-7 in fp32 and 2.5e-10 in fp64. Fused and capturable Adam round
   differently, and at a learning rate of 1e-6 the difference is far below a step. The CUDA tests compare replay with

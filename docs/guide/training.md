@@ -59,7 +59,8 @@ from turbomace.training import TrainableProgram
 from turbomace.training_graph import GraphedStep, pad_edges
 
 net = TrainableProgram(program).to("cuda", torch.float32)
-opt = torch.optim.Adam(net.parameters(), lr=1e-4, capturable=True)
+lr = torch.tensor(1e-4, device="cuda")  # a tensor, so schedules reach the replayed step
+opt = torch.optim.Adam(net.parameters(), lr=lr, capturable=True)
 
 def loss_fn(energy, forces, batch):
     return ((energy - batch["energy"]) ** 2).mean() + ((forces - batch["forces"]) ** 2).mean()
@@ -76,5 +77,6 @@ for batch in batches:
 - **Fixed shapes.** Every batch must have the recorded shapes, dtypes, number of systems, features and heads. `pad_edges` brings batches to one edge count. Its extra edges join atom 0 to itself beyond the cutoff, so they change no energy, force or gradient.
 - **Warm-up steps train.** `GraphedStep` runs `warmup` ordinary steps (default 3) on the example batch before recording, as PyTorch's capture needs, so the weights move.
 - **Optimiser and loss.** The optimiser must step on the device: create Adam or AdamW with `capturable=True`. The loss function must not synchronise with the host, so no `.item()` and no boolean indexing.
+- **Learning rate.** A float learning rate is recorded as a constant, so a later change wouldn't reach the replay. `GraphedStep` raises `ValueError` if one changes. To schedule the rate, pass a device tensor as `lr` and change it in place; PyTorch's schedulers do this for tensor rates.
 - **Prepared inputs.** `net.prepare_inputs(system, n_systems, features)` builds the joint-embedding and head inputs on the device once. `net(..., inputs=...)` then makes no host copy. `GraphedStep` uses this for you.
 

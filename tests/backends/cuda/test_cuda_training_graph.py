@@ -84,3 +84,36 @@ def test_replayed_steps_train_as_the_eager_steps(variant, features, dtype):
     assert float(opt_g.state[next(iter(net_g.parameters()))]["step"]) == 2 + len(replays)
     with pytest.raises(ValueError, match="shape"):
         step({**batches[0], "sender": batches[0]["sender"][:-1]})
+
+
+def test_learning_rate_tensor_is_live_and_a_changed_float_rate_is_refused():
+    """A tensor learning rate changed in place (by hand or by a scheduler) reaches the replayed step; a float rate is
+    a constant of the recording, so changing it raises instead of training at the old rate; a non-capturable
+    optimiser is refused."""
+    program = variant_export("residual")
+    batches, n = _batches(program, torch.float64, k=2)
+    net = TrainableProgram(program).to("cuda", torch.float64)
+    lr = torch.tensor(1e-3, device="cuda", dtype=torch.float64)
+    opt = torch.optim.Adam(net.parameters(), lr=lr, capturable=True)
+    step = GraphedStep(net, opt, _loss, batches[0], n_systems=n, warmup=1)
+    sched = torch.optim.lr_scheduler.StepLR(opt, step_size=1, gamma=0.5)
+    sched.step()
+    assert opt.param_groups[0]["lr"] is lr and float(lr) == pytest.approx(5e-4)
+    lr.fill_(0.0)
+    before = [w.detach().clone() for w in net.weights.values()]
+    step(batches[1])
+    assert all(torch.equal(a, w) for a, w in zip(before, net.weights.values()))
+    lr.fill_(1e-3)
+    step(batches[1])
+    assert any(not torch.equal(a, w) for a, w in zip(before, net.weights.values()))
+
+    net2 = TrainableProgram(program).to("cuda", torch.float64)
+    opt2 = torch.optim.Adam(net2.parameters(), lr=1e-3, capturable=True)
+    step2 = GraphedStep(net2, opt2, _loss, batches[0], n_systems=n, warmup=1)
+    step2(batches[1])
+    opt2.param_groups[0]["lr"] = 1e-4
+    with pytest.raises(ValueError, match="learning rate"):
+        step2(batches[1])
+    with pytest.raises(ValueError, match="capturable"):
+        GraphedStep(net2, torch.optim.Adam(net2.parameters()), _loss, batches[0], n_systems=n)
+

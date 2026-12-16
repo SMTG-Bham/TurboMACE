@@ -82,7 +82,7 @@ class ReferenceExecutor:
     def _attr(self, values, dtype):
         """An op attribute (a list of numbers) as a device tensor, made once and kept with the executor's constants:
         no host-to-device copy per call (CUDA graph capture of a training step allows none, #802)."""
-        key = f"__attr/{values!r}/{dtype}"
+        key = f"__attr/{np.asarray(values).tolist()!r}/{dtype}"  # exact: Python floats repr round-trip
         t = self.T.get(key)
         if t is None:
             with torch.inference_mode(False):

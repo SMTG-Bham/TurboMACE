@@ -8,7 +8,8 @@ batch into the recorded input buffers first.
 ::
 
     net = TrainableProgram(program).to("cuda", torch.float32)
-    opt = torch.optim.Adam(net.parameters(), lr=1e-4, capturable=True)
+    lr = torch.tensor(1e-4, device="cuda")              # a tensor: the replay reads it, so it can change
+    opt = torch.optim.Adam(net.parameters(), lr=lr, capturable=True)
 
     def loss_fn(energy, forces, batch):
         return ((energy - batch["energy"]) ** 2).mean() + ((forces - batch["forces"]) ** 2).mean()
@@ -83,8 +84,11 @@ class GraphedStep:
         On a CUDA device.
     optimizer : torch.optim.Optimizer
         Over parameters of ``net``; one that steps on the device without host synchronisation, such as
-        ``torch.optim.Adam(..., capturable=True)`` (its learning rate and step count stay on the device). A group
-        with ``capturable=False`` is refused.
+        ``torch.optim.Adam(..., capturable=True)``. A group with ``capturable=False`` is refused. **A float learning
+        rate is recorded as a constant:** to change it during training (schedules, warm-up), create the optimiser
+        with a device tensor, ``lr=torch.tensor(1e-4, device="cuda")``, and change that tensor in place
+        (``group["lr"].fill_(...)``; PyTorch's schedulers do this for tensor rates). A call after a float rate has
+        been changed raises ``ValueError`` rather than training at the old rate.
     loss_fn : callable
         ``loss_fn(energy, forces, batch)`` to a scalar tensor; it must not synchronise with the host (no ``.item()``,
         no boolean indexing).
@@ -113,7 +117,8 @@ class GraphedStep:
     Raises
     ------
     ValueError
-        If ``net`` is not on a CUDA device, the optimiser is not capturable, or a batch has the wrong shape.
+        If ``net`` is not on a CUDA device, the optimiser is not capturable, a batch has the wrong shape, or a
+        float learning rate has changed since recording.
     """
 
     def __init__(self, net, optimizer, loss_fn: Callable, example: dict, *, n_systems: Optional[int] = None,
@@ -155,6 +160,7 @@ class GraphedStep:
             self.loss, self.energy, self.forces = self._step()
         torch.cuda.synchronize(weight.device)
         self.record_seconds = time.perf_counter() - t0
+        self._float_lr = [(i, g["lr"]) for i, g in enumerate(optimizer.param_groups) if not torch.is_tensor(g["lr"])]
 
     def _check(self, batch):
         for k, v in self.static.items():
@@ -179,6 +185,12 @@ class GraphedStep:
     def __call__(self, batch: dict) -> torch.Tensor:
         """Copy ``batch`` into the recorded buffers and replay the step; returns :attr:`loss` (on the device)."""
         self._check(batch)
+        for i, lr in self._float_lr:
+            if self.optimizer.param_groups[i]["lr"] != lr:
+                raise ValueError(f"the learning rate of group {i} changed from {lr} to "
+                                 f"{self.optimizer.param_groups[i]['lr']}, but a float rate is a constant of the "
+                                 "recorded step: create the optimiser with lr=torch.tensor(..., device=...) and "
+                                 "change it in place")
         for k, v in self.static.items():
             if torch.is_tensor(v):
                 v.copy_(batch[k], non_blocking=True)
