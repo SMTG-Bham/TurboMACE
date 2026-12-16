@@ -719,6 +719,9 @@
   `tests/interfaces/test_training.py`, beside the other #805 tests (#744).
 - `turbomace bench phonon-bloch` gains `--structures srtio3-triclinic` (SrTiO3 without symmetry) and `--mesh M`; the
   baseline shows supercell phonons converging to the Bloch result only at 8 × 8 × 8 on that cell (#783).
+- The thermodynamic isotope estimator `isotope_fep(..., method="td")` is checked against i-PI's `isotope_zetatd` on a
+  hydrogen in a harmonic trap (P = 8): both give the exact finite-P H -> D free energy within errors (slow, `TM_IPI`;
+  #528).
 - `turbomace bench training-symcon-orders` measures the projected symmetric contraction at correlation orders 1-4
   (#799): at order 4 the training step's CUDA peak falls 5-7× and the step is about 2× faster; the dense plans stay
   below 34 MiB, and the shared monomials become the largest per-atom tensor.
