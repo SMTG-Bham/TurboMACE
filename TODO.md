@@ -1,3 +1,8 @@
+## Fixed-cell NVT
+
+- Measure other thermostats and timesteps before expanding the SM100
+  schedule. Check replay, logged stress and the final state for each bath (#893).
+
 ## Sparse-output NVE
 
 - Benchmark other timesteps and SM architectures before extending

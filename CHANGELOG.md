@@ -31,6 +31,9 @@
   when eligible automatic neighbour lists expire on SM100 (#880).
 - Measure replay on physical trajectories and compare complete NVE runs
   through ASE and the native MD driver (#893).
+- Tune fixed-cell SM100 NVT runs with Langevin or Bussi automatically.
+  Keep thermostat updates and centre-of-mass handling unchanged. Set
+  `TM_MD_NVT_TUNE=0` to retain the previous schedule (#893).
 - Automatically tune eligible SM100 single-system NVE runs with infrequent
   logging. Select the initial skin from motion and request virials at
   output steps (#893).

@@ -344,6 +344,15 @@ the whole sequence so neighbour rebuilds count. For small perturbations
 where every list is reusable, report the median call separately.
 For static defects include the classification call in short-run timings.
 
+### Fixed-cell NVT timing
+
+Compare `TM_MD_NVT_TUNE=0` with the unset default on the same GPU.
+Keep the initial state, seed, bath, timestep, logging and COM setting
+fixed. Include neighbour rebuilds and rejected chunks. See the
+[B200 NVT results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-nvt-893.md)
+for separate native comparisons and full simulation timings against
+Symmetrix through ASE. The latter also change the integrator implementation.
+
 ### Sparse-output NVE timing
 
 When comparing `TM_MD_NVE_TUNE=0` with automatic tuning, start each run from the

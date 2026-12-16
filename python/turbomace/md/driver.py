@@ -45,7 +45,7 @@ from .ensembles import NVE, NVT, as_ensemble
 from .stepper import MDState, MDStepper
 from .schedule import KtSchedule, resolve as resolve_schedule, target_at, warn_unfollowed
 from ._stepgraph import StepGraph
-from .thermostats import Langevin
+from .thermostats import Bussi, Langevin
 from .qtb import AdaptiveQTB, BathState, QTB
 from .component import RestartableBath
 
@@ -933,13 +933,24 @@ def _admit(queue, budget, max_systems, units=None):
     return taken
 
 
-def _nve_tuning(cfg, items, dev, model):
-    """Select the initial skin for sparse-output, single-cell SM100 NVE, or None."""
-    if (dev.type != "cuda" or torch.version.hip is not None or env_off("TM_MD_NVE_TUNE")
+def _fixed_cell_tuning(cfg, items, dev, model):
+    """Choose a skin and sparse virial schedule for eligible SM100 runs."""
+    ensemble = cfg["ensemble"]
+    if type(ensemble) is NVE:
+        if cfg["fix_com"] or cfg["log_interval"] < 32 or env_off("TM_MD_NVE_TUNE"):
+            return None
+    elif type(ensemble) is NVT and type(ensemble.thermostat) in (Langevin, Bussi):
+        # These fixed-cell thermostats never consume stress. Keep the normal
+        # thermostat, noise, COM projection and replay paths in both cases.
+        if cfg["log_interval"] < 10 or cfg.get("exchange_index") is not None or env_off("TM_MD_NVT_TUNE"):
+            return None
+    else:
+        return None
+    if (dev.type != "cuda" or torch.version.hip is not None
             or (env_set("TM_DETERMINISTIC") and not env_off("TM_DETERMINISTIC"))
-            or type(cfg["ensemble"]) is not NVE or len(items) != 1 or cfg["skin"] != "auto"
-            or cfg["fix_com"] or cfg["traj_interval"] or cfg["callback"] is not None
-            or cfg["steps"] < 128 or cfg["log_interval"] < 32 or cfg["force_dev"] or cfg["hma"] is not None
+            or len(items) != 1 or cfg["skin"] != "auto"
+            or cfg["traj_interval"] or cfg["callback"] is not None
+            or cfg["steps"] < 128 or cfg["force_dev"] or cfg["hma"] is not None
             or cfg["timestep"] != 1. or torch.cuda.get_device_capability(dev) != (10, 0)):
         return None
     item = items[0]
@@ -956,7 +967,10 @@ def _nve_tuning(cfg, items, dev, model):
         return resolve_skin("auto", item.n, True)
     # The initial displacement predicts cost only. Every step still checks the Verlet bound.
     step = np.linalg.norm(item.velocities, axis=1).max() * cfg["dt"]
-    return .64 if step < .019 else resolve_skin("auto", item.n, True)
+    if step < .019:
+        return .64
+    # Fast small NVT cells saw no gain even with the original width.
+    return None if type(ensemble) is NVT else resolve_skin("auto", item.n, True)
 
 
 @dataclass(eq=False, repr=False)
@@ -988,9 +1002,9 @@ class _BatchedMDRun:
                 if it.index in units:
                     group[units[it.index]] = group.get(units[it.index], 0) + it.n
             n_call = max([n_call, *group.values()])
-        tuned = _nve_tuning(self.cfg, self.items, self.dev, self.tm) if len(self.structures) == 1 else None
-        self.tuned_nve = tuned is not None
-        width = tuned if self.tuned_nve else resolve_skin(self.cfg["skin"], n_call, self.kind == "cuda")
+        tuned = _fixed_cell_tuning(self.cfg, self.items, self.dev, self.tm) if len(self.structures) == 1 else None
+        self.tuned_fixed_cell = tuned is not None
+        width = tuned if self.tuned_fixed_cell else resolve_skin(self.cfg["skin"], n_call, self.kind == "cuda")
         self.cfg = dict(self.cfg, skin=width)
         self.stats.skin = self.cfg["skin"]
         self.r_list = self.tm.r_max + self.cfg["skin"]
@@ -1007,11 +1021,11 @@ class _BatchedMDRun:
             self.movers = None
         self.traj_every = self.cfg["traj_interval"]
         sync_max = _sync_interval(self.sync_kind)
-        # CUDA: ask for the virial of periodic systems on every step, not only on log steps, so the engine's captured
+        # Outside tuned fixed-cell runs, CUDA asks for the virial on every step so the captured
         # graph keeps one key (the virial is a few small kernels; switching it every log step re-captured the graph).
         # Trial-evaluating components already switch to energy-only calls; honour their virial requirement so the
         # Monte-Carlo barostat only computes stress for logging and the final result.
-        self.virial_always = self.kind == "cuda" and not self.evaluates and not self.tuned_nve
+        self.virial_always = self.kind == "cuda" and not self.evaluates and not self.tuned_fixed_cell
         self.rb_cache = not self.varies_cell and _rebuild_cache_on()
         self.evaluator = make_evaluator(
             self.tm, self.structures, self.r_list, self.stats, fixed_cell=not self.varies_cell
@@ -1064,7 +1078,7 @@ class _BatchedMDRun:
         if self.rb_cache and self.kind == "cuda" and torch.version.hip is None:
             b.rb_cache["ref"] = {"system": b.system, "ref": ("cell_must_match", b.cell.clone(), None)}
         self.cfg["plan_safety"] = _plan_safety(b.n_atoms)
-        if self.tuned_nve and b.n_atoms < AUTO_SKIN_ATOMS and not env_set("TM_MD_PLAN_SAFETY"):
+        if self.tuned_fixed_cell and b.n_atoms < AUTO_SKIN_ATOMS and not env_set("TM_MD_PLAN_SAFETY"):
             self.cfg["plan_safety"] = 1.15
         b.x0.copy_(b.pos)
         _keep_lo(b)

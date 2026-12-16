@@ -1,4 +1,4 @@
-"""SM100 automatic sparse-output NVE. Compare the same numerical skin."""
+"""SM100 automatic fixed-cell scheduling. Compare the same numerical skin."""
 import os
 
 import numpy as np
@@ -6,7 +6,7 @@ import pytest
 from ase.build import bulk
 from support.devices import requires_cuda
 
-from turbomace.md import MD, NVE
+from turbomace.md import MD, NVE, NVT, Bussi, Langevin
 
 pytestmark = [pytest.mark.cuda, requires_cuda]
 
@@ -56,3 +56,36 @@ def test_tuned_nve_preserves_log_and_final_state(model, monkeypatch, steps, log_
         np.testing.assert_allclose(getattr(a.atoms, key)(), getattr(b.atoms, key)(), rtol=0, atol=1.e-9)
     assert run(None, .42)[1].skin == .42
     assert run("0", "auto")[1].skin == 1.
+
+
+@pytest.mark.parametrize("bath", [Langevin, Bussi])
+@pytest.mark.parametrize("noise,fix_com", [("torch", True), ("hash", False)])
+def test_tuned_nvt_replay(model, monkeypatch, bath, noise, fix_com):
+    """Stress is sparse. A rejected chunk must still restore the thermostat RNG."""
+    from turbomace.md import driver
+
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 4
+    atoms.rattle(.02, seed=17)
+    atoms.set_velocities(np.random.default_rng(4).normal(0., .036, (len(atoms), 3)))
+    # Keep the native deterministic setting as in the NVE check above.
+    env_set = driver.env_set
+    monkeypatch.setattr(driver, "env_set", lambda key: key != "TM_DETERMINISTIC" and env_set(key))
+    monkeypatch.delenv("TM_MD_NVT_TUNE", raising=False)
+    monkeypatch.setenv("TM_MD_SYNC", "16")
+    monkeypatch.setattr(driver, "_plan_chunk", lambda last, step, bound, vmax, cfg:
+                        ((step, bound, step if bound == 0.0 else last[2]), 1 << 20))
+
+    def run(skin):
+        md = MD(model, ensemble=NVT(bath()), seed=54, noise=noise, fix_com=fix_com,
+                log_stress=True, skin=skin)
+        r, stats = md.run(atoms.copy(), temperature=600., steps=137, return_stats=True)
+        assert not r.failed and r.steps == 137
+        assert stats.skin == .64 and stats.rebuilds > 1 and stats.replays > 0
+        return r
+
+    tuned = run("auto")
+    control = run(.64)
+    for field in ("energy", "kinetic", "temperature", "pressure", "stress"):
+        np.testing.assert_allclose(tuned.log[field], control.log[field], rtol=0, atol=1.e-9)
+    for key in ("get_positions", "get_velocities", "get_forces", "get_stress"):
+        np.testing.assert_allclose(getattr(tuned.atoms, key)(), getattr(control.atoms, key)(), rtol=0, atol=1.e-9)
