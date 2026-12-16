@@ -3,7 +3,7 @@
 ``python -m bench.training_symcon MODEL.tmace DATA_DIR [--device cuda] [--dtype float32 float64]``
 
 #799's cases: ethanol (first frame of rMD17 train split 01, ``DATA_DIR`` as for ``bench.readout_ridge``), eight
-ethanol frames, cubic SrTiO3 2x2x1 (40 atoms) and 3x3x3 (135 atoms), rattled 0.02 Angstrom (seed 0). A step clears
+ethanol frames, cubic SrTiO3 2x2x2 (40 atoms) and 3x3x3 (135 atoms), rattled 0.02 Angstrom (seed 0). A step clears
 the gradients, evaluates energies and forces with ``create_graph=True``, back-propagates energy plus force MSE against
 seeded Gaussian residuals (0.03 eV, 0.1 eV/Angstrom) and steps fused Adam at 1e-6. Reports the median step time
 (rounds alternate the two contractions), the peak memory above the pre-step allocation on CUDA, and the largest
