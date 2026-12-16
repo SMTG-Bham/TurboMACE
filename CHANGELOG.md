@@ -531,6 +531,8 @@
   raises at the restart. Before, a checkpoint whose HILLS snapshot had lost or repeated a hill, or held another
   walker's history, resumed silently. Walkers whose METAD deposits at the checkpoint step, or sets the HILLS `FMT=`,
   are not compared (#735).
+- Metal: evaluate the polynomial cutoff in a form without cancellation near its end. The expanded form
+  made ZBL forces between atoms just inside the sum of their covalent radii less accurate in float32.
 - ASE calculator on CUDA: asking for per-atom stresses or energies between ordinary calls on the same neighbour
   list no longer crashes the process with an illegal memory access (#762).
 - CUDA fp64: a convolution layer with 257-512 channels that are not a multiple of 64 (for example 300) no longer
