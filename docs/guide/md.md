@@ -159,4 +159,20 @@ sample = sampler.run(big_alloy, temperature=1000, cycles=10, swaps_per_cycle=200
 - **Models.** It needs a TurboMACE model whose energy is a sum of local per-atom energies. Dispersion, charges, fields, multi-head selection, attention and gated readouts keep the full path with a warning, as do wrappers and other calculators.
 - It combines with `prefetch`: the prefetched candidates' neighbourhoods go to the model in one call.
 
+### Blocks of cheap swaps with one corrected energy
+
+`SurrogateSwapMonteCarlo` samples the same fixed-site distribution with fewer model calls. A block makes `steps` ordinary Metropolis swaps on a cheap occupation energy H, then accepts the block's endpoint with the model energy and a correction for H. If the block returns to where it started, it costs no model call. The result is exact for any H, because the cheap chain is reversible for H; a poor H only lowers the acceptance. Fit H once, on a pilot set that is then discarded, and never change it during sampling.
+
+```python
+from turbomace.md import SurrogateSwapMonteCarlo
+
+sampler = SurrogateSwapMonteCarlo("model.tmace", seed=0)
+fit = sampler.fit(alloy, samples=64)          # first- and second-shell pair counts, least squares on model energies
+sample = sampler.run(alloy, temperature=300, blocks=5000, steps=4, surrogate=fit)
+```
+
+- **Fixed sites.** A swap exchanges the atomic numbers of two sites. The structure must carry no other per-atom data and no constraints, and temperatures must be positive. There are no MD blocks. Any callable of the occupation can serve as H.
+- **One observation per block.** `sample.energies` holds the model energy after each block, and `observe=` records your own observables.
+- **Measured, not recommended yet.** On 256-atom CuNi at 300 K on a B200 with MACE-OMAT-0 medium, `steps` = 1–4 gave about 1.3–3× serial's effective samples per second for the energy and the chemical order. The spread is the uncertainty of the autocorrelation times. Longer blocks lose acceptance as the shell surrogate's error adds up. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/surrogate-swap-2026-12-15.md) (`turbomace bench surrogate-swap`).
+
 See the [MD API](../reference/modules/md.rst) for every ensemble and option, and [Split independent structures across GPUs](multi-gpu.md) to spread structures over several GPUs.

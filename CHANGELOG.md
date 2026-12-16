@@ -63,6 +63,11 @@
   PLUMED for actions that read them, such as `DIPOLE`. Net charges, non-finite values, wrong lengths and model-dependent
   charges are refused, the charges enter the restart identity, and an input that needs charges without them names
   `charges=` in its error (#854).
+- `SurrogateSwapMonteCarlo` samples fixed-site swaps in blocks of cheap Metropolis steps on a frozen occupation energy
+  (`ShellSurrogate`, fitted to a discarded pilot), with one corrected model energy per block. It is exact for any
+  surrogate. On 256-atom CuNi it gave about 1.3–3× serial's effective samples per second; it is a study tool, not
+  yet a recommendation (#794).
+
 - `SwapMonteCarlo.run(local=True)` evaluates each swap's energy change from the atoms within two message-passing hops
   of the swapped sites, on a cached graph, instead of the whole cell. Decisions are those of full evaluations
   (near-threshold ones are rechecked with them). A swap costs 5.4× less at 19,652 atoms on 12 CPU threads, and 2.1× less
