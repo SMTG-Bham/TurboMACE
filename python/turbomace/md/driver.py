@@ -1422,6 +1422,9 @@ class _BatchedMDRun:
         ``step``: the number of the step these positions end (default ``b.step``), for a PLUMED bias."""
         virial = virial or (self.virial_always and b.any_periodic)
         node = log and b.pos_lo is not None
+        plumed = self.cfg.get("plumed")
+        if plumed is not None:  # the positions to the host before the model's launch: PLUMED overlaps the model
+            plumed.stage(b)
         try:
             res = self.evaluator.evaluate(
                 b,
@@ -1446,7 +1449,6 @@ class _BatchedMDRun:
         b.energy, b.forces = res["energy"], res["forces"]
         b.W = res.get("dE_dstrain") if virial else None
         b.node_energy = res.get("node_energy") if node else None
-        plumed = self.cfg.get("plumed")
         if plumed is not None:  # (eager steps only: a host bias turns speculation off)
             plumed.apply(b, b.step if step is None else step)
         if b.constraints is not None:

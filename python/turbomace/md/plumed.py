@@ -124,13 +124,23 @@ class Session:
         if bias.pending is not None:
             bias.discard_evaluation(bias.pending)
 
+    def stage(self, b):
+        """Copy the positions and cells to the host before the model is launched (they are final then), so that
+        :meth:`apply` runs PLUMED on the host while the device computes the model's forces (#855)."""
+        self.staged = (b.pos.detach().cpu().numpy().copy(),
+                       b.cell.detach().cpu().numpy().copy() if b.any_periodic else None)
+
     def apply(self, b, step):
         """Add the bias at ``b.pos`` to the model's energy, forces and virial (``b.bias_energy`` keeps its energy).
 
         Each structure's context is called directly (``PlumedBias.evaluate`` for one walker, without its tensor
-        wrapping): one host copy of the positions and cells, host buffers filled in place, one device copy each."""
-        pos = b.pos.detach().cpu().numpy()
-        cells = b.cell.detach().cpu().numpy() if b.any_periodic else None
+        wrapping): host buffers filled in place, one device copy each. The positions and cells are those
+        :meth:`stage` copied before the model's launch; only ``ENERGY`` inputs wait for the model's results."""
+        staged, self.staged = getattr(self, "staged", None), None
+        if staged is None:
+            self.stage(b)
+            staged, self.staged = self.staged, None
+        pos, cells = staged
         energy, forces, strain = np.zeros(b.S), np.zeros((b.n_atoms, 3)), np.zeros((b.S, 3, 3))
         for j, i in enumerate(self.batch):
             bias = self.biases[i]
