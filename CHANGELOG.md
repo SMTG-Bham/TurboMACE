@@ -717,6 +717,8 @@
   from one helper, `support.pimd_helpers.ohn_centroids`, with the same random numbers as before (#741).
 - The three `CompositionOffsets` tests move from `tests/interfaces/test_composition_offsets.py` into
   `tests/interfaces/test_training.py`, beside the other #805 tests (#744).
+- `turbomace bench phonon-bloch` gains `--structures srtio3-triclinic` (SrTiO3 without symmetry) and `--mesh M`; the
+  baseline shows supercell phonons converging to the Bloch result only at 8 × 8 × 8 on that cell (#783).
 - `turbomace bench training-symcon-orders` measures the projected symmetric contraction at correlation orders 1-4
   (#799): at order 4 the training step's CUDA peak falls 5-7× and the step is about 2× faster; the dense plans stay
   below 34 MiB, and the shared monomials become the largest per-atom tensor.
