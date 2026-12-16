@@ -607,7 +607,7 @@ class MD(_SimulationConfig):
             A PLUMED bias with one input per structure (see :mod:`turbomace.md.plumed`): evaluated on the host at
             every step and updated once per accepted step. The log gains a ``bias`` column (``energy`` is then the
             potential without it, ``conserved`` includes it) and each result a ``bias``. Independent structures
-            on one device, without Monte Carlo moves; with ``first_step`` only a passthrough bias with
+            on one device, without Monte Carlo moves other than ``MonteCarloBarostat``; with ``first_step`` only a passthrough bias with
             ``continuation=True``. The rest is refused.
         first_step : int, optional
             Single device: continue a run that has completed ``first_step`` steps (default 0, a fresh run). Steps
@@ -1527,9 +1527,12 @@ class _BatchedMDRun:
         A rejected move then meets the usual skin test."""
         ok = self.cfg["skin"] > 0 and bool(skin_bound(pos, cell, b.nl["ref"], self.r_list, fixed_cell=False) < self.cfg["skin"])
         res = self.evaluator.evaluate(b, pos, cell, rebuild=not ok, virial=False, forces=False)
+        energy = res["energy"]
+        if self.cfg.get("plumed") is not None:  # the bias at the trial geometry (no PLUMED update)
+            energy = energy + self.cfg["plumed"].trial_energy(b, pos, cell, int(b.nstep))
         if b.constraints is not None:  # the restraints' energy at the trial geometry
-            return res["energy"] + b.constraints.restraint_energy(b, pos, cell)
-        return res["energy"]
+            return energy + b.constraints.restraint_energy(b, pos, cell)
+        return energy
 
     def record(self, b):
         """Queue a log row (and run the callback) for the current step."""
@@ -1744,12 +1747,12 @@ class _BatchedMDRun:
             b.forces_pending = None
             if bool(pend.any()):
                 rebuild = self.cfg["skin"] <= 0 or not bool(self.bound_of(b) < self.cfg["skin"])
-                self.evaluate(b, rebuild, b.any_periodic and (log_now or self.stepper.needs_virial))
+                self.evaluate(b, rebuild, b.any_periodic and (log_now or self.stepper.needs_virial), step=b.nstep)
 
     def finish_step(self, b, nxt, log_now):
         """Commit the completed step's counters, log row and trajectory frame (and update a PLUMED bias)."""
         if self.cfg.get("plumed") is not None:
-            self.cfg["plumed"].commit(nxt)
+            self.cfg["plumed"].commit(nxt, b)
         b.step = nxt
         self.stats.steps += 1
         self.stats.atom_steps += b.n_atoms

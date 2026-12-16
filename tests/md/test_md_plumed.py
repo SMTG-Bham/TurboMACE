@@ -14,7 +14,7 @@ from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 from support.devices import requires_cuda
 from support.relax_helpers import LJModel, thermal_argon
 from turbomace.constraints import Hookean
-from turbomace.md import MD, NPT, NVE, NVT, CRescale, Langevin, MonteCarloBarostat, ReplicaExchange
+from turbomace.md import MD, NPT, NVE, NVT, CRescale, Langevin, MonteCarloBarostat, Ramp, ReplicaExchange
 from turbomace.pimd import PlumedBias
 from turbomace.pimd.plumed import plumed_kernel
 
@@ -108,15 +108,15 @@ def test_metad_deposits_once_per_pace_through_a_dropped_structure(tmp_path):
     assert len(table(tmp_path / "wild" / "COLVAR")) == 1  # its step 0, and nothing from the abandoned step
 
 
-@pytest.mark.parametrize("case", ["montecarlo", "first_step", "exchange", "inputs", "type"])
+@pytest.mark.parametrize("case", ["ramp", "first_step", "exchange", "inputs", "type"])
 def test_refusals_before_any_plumed_file(tmp_path, case):
     ats = [thermal_argon((2, 2, 2), 40.0, s, 5.26) for s in (1, 2)]
     inputs = [restraint(tmp_path / "a"), restraint(tmp_path / "b")]
     md_kw, run_kw = dict(ensemble=NVT(Langevin(0.02)), timestep=DT), dict(steps=3, temperature=40.0)
     bias = PlumedBias(inputs)
     err = NotImplementedError
-    if case == "montecarlo":
-        md_kw["ensemble"] = NPT(Langevin(0.02), MonteCarloBarostat(pressure=1.0, interval=2, max_dv=0.3))
+    if case == "ramp":
+        run_kw["temperature"] = Ramp(40.0, 60.0)
     elif case == "first_step":  # (a managed bias: only passthrough inputs with continuation=True continue)
         run_kw["first_step"], err = 5, ValueError
     elif case == "exchange":
@@ -276,3 +276,27 @@ def test_passthrough_continuation_repeats_no_row_or_hill(tmp_path):
     np.testing.assert_array_equal(colvar[:, 0], DT * np.arange(41))  # step 20 once
     np.testing.assert_allclose(colvar, table(tmp_path / "whole" / "COLVAR"), rtol=1e-8, atol=1e-10)
     np.testing.assert_allclose(rest.atoms.positions, whole.atoms.positions, rtol=0, atol=1e-8)
+
+
+def test_monte_carlo_barostat_includes_the_bias_in_trial_volumes(tmp_path):
+    """MonteCarloBarostat with a PLUMED restraint against the same Hookean spring (whose energy the trial volumes
+    include): the same accepted moves, cells and trajectory. A PRINT at every step shows the accepted geometry once
+    per step, also after a rejected trial (PLUMED is calculated at the accepted geometry again before its update)."""
+    at = thermal_argon((2, 2, 2), 40.0, 1, 5.26)
+    baro = dict(pressure=1.0, interval=1, max_dv=0.3, adapt=False)
+    kw = dict(timestep=DT, log_interval=1, trajectory_interval=1, seed=5, noise="hash")
+    ref = MD(LJModel(), ensemble=NPT(Langevin(0.02), MonteCarloBarostat(**baro)), constraints=Hookean(0, 1, k=K),
+             **kw).run(at, steps=30, temperature=40.0)
+    got = MD(LJModel(), ensemble=NPT(Langevin(0.02), MonteCarloBarostat(**baro)), constraints=None, **kw).run(
+        at, steps=30, temperature=40.0, bias=PlumedBias(restraint(tmp_path)))
+    assert not got.failed and got.steps == 30
+    volumes = got.log["volume"]
+    assert 0 < np.count_nonzero(np.diff(volumes)) < 30  # some moves accepted, some rejected
+    np.testing.assert_allclose(volumes, ref.log["volume"], rtol=1e-12)
+    np.testing.assert_allclose(got.trajectory, ref.trajectory, rtol=0, atol=1e-10)
+    colvar = table(tmp_path / "COLVAR")
+    np.testing.assert_array_equal(colvar[:, 0], DT * np.arange(31))
+    frames = np.concatenate([at.positions[None], got.trajectory])
+    scale = (volumes / volumes[0]) ** (1 / 3)
+    d = [np.linalg.norm(find_mic(f[1] - f[0], at.cell.array * s, pbc=True)[0]) for f, s in zip(frames, scale)]
+    np.testing.assert_allclose(colvar[:, 1], d, rtol=1e-6)  # PRINT saw the accepted geometry, not a trial one
