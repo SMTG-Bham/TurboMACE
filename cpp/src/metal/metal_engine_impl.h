@@ -105,7 +105,9 @@ struct MBuf {
   T* p() const { return buf ? reinterpret_cast<T*>(static_cast<char*>([buf contents]) + off) : nullptr; }
   void ensure(size_t m) {  // grow-only; contents are not preserved when it grows
     if (m <= n && buf) return;
-    const size_t cap = std::max<size_t>(m + m / 4, 4);
+    allocate(std::max<size_t>(m + m / 4, 4));
+  }
+  void allocate(size_t cap) {  // a new buffer of this capacity
     if (cap > SIZE_MAX / sizeof(T) || cap * sizeof(T) > [g_device maxBufferLength])
       fail("buffer of " + std::to_string(cap * sizeof(T) >> 20) + " MB exceeds the device limit");
     buf = [g_device newBufferWithLength:cap * sizeof(T) options:MTLResourceStorageModeShared];
@@ -661,6 +663,13 @@ struct MRadialOp : MOp {
     const char* const force = std::getenv("TM_METAL_QUINTIC");
     const bool choose = !(force && *force) && E.opt.spline;
     bool quintic = force && *force && env_on("TM_METAL_QUINTIC");
+    // The builder writes the float32 rows straight into a Metal buffer; the one in use stays until it has copied the
+    // rows it keeps.
+    MBuf<float> next;
+    R.host.float_buffer = [&next](int64_t n) {
+      next.allocate(size_t(std::max<int64_t>(n, 1)));
+      return next.p();
+    };
     auto tables = [&] {
       R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, true, RadialOp::pair_grid_enabled(), true,
                             false, false, nullptr, quintic, choose && !quintic);
@@ -679,6 +688,7 @@ struct MRadialOp : MOp {
       quintic = true;
       tables();
     }
+    R.host.float_buffer = nullptr;
     if (!R.host.accuracy_notice.empty()) E.notify(R.host.accuracy_notice);
     if (!R.host.storage_notice.empty()) E.notify(R.host.storage_notice);
     R.exact = !R.host.use_spline;
@@ -687,20 +697,7 @@ struct MRadialOp : MOp {
       exact_radial_prepare(E, R);
       return;
     }
-    // interleave the coefficients: [table][interval][nk][n_out] -> [table][interval][n_out][nk]
-    {
-      const auto& src = R.host.table;
-      const int64_t n_out = R.host.n_out, nk = quintic ? 6 : 4, rows = int64_t(src.size()) / (nk * n_out);
-      R.table.ensure(src.size());
-      float* dst = R.table.p();
-      const double* sp = src.data();
-      par_for(rows, [&](int64_t r) {
-        const double* a = sp + r * nk * n_out;
-        float* b = dst + r * nk * n_out;
-        for (int64_t c = 0; c < n_out; ++c)
-          for (int64_t k = 0; k < nk; ++k) b[nk * c + k] = float(a[k * n_out + c]);
-      });
-    }
+    R.table = std::move(next);
     R.fill_sploc();
   }
   void forward(Eng& E) override {
