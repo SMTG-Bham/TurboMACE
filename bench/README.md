@@ -976,3 +976,6 @@ The optional `--method buffered` caches an outer shell up to 1.5 Å wider than t
 current centroid search. A rebuild reuses that shell only if every wrapped bead still
 lies inside its original displacement budget. The rebuild microbenchmark holds the
 coordinates fixed, so it measures a cache hit. The trajectories include misses.
+
+See the [Baskerville results and qualification limits](baselines/cuda-pimd-797.md)
+before interpreting a narrow-skin gain as a change to the best trajectory time.
