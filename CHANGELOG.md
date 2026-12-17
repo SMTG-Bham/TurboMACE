@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Count retained cell rows in the dense Hessian budget on relaxation refills (#961).
+
 - Automatically select compact Hessian storage for large CUDA RFO and trust-region batches. Use `TM_RELAX_SUBSPACE=1` to retain the previous storage. Reconstruct dense Hessians on basis overflow (#961).
 
 - Refine coarse segments of eligible CUDA fp64 Bessel spline tables within

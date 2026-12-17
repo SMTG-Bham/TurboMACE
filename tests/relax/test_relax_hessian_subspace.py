@@ -392,3 +392,20 @@ def test_automatic_refill_and_retry_preserve_history(monkeypatch):
     opt.align_fresh(state, fresh)
     assert not hessian._compact(fresh) and fresh["q"].shape[2] == 0
     torch.testing.assert_close(fresh["b"][0], 3 * torch.eye(93))
+
+
+@pytest.mark.parametrize("variable", [False, True])
+def test_refill_reserves_padded_fallback_for_retained_system(monkeypatch, variable):
+    from types import SimpleNamespace
+
+    from turbomace.relax import driver
+
+    # The retained structure is bigger than the incoming one. Both Hessians
+    # use its padded dimension, including any cell rows.
+    item = SimpleNamespace(n=64)
+    run = SimpleNamespace(relax_cell=variable, queue=[item], max_systems=None, budget=1024, bfgs=True)
+    needed = 2 * (3 * (512 + 3 * int(variable))) ** 2 * 8
+    monkeypatch.setattr(driver, "BFGS_BUDGET", needed - 1)
+    assert driver._BatchedRelaxRun.admit(run, [512]) == []
+    monkeypatch.setattr(driver, "BFGS_BUDGET", needed)
+    assert driver._BatchedRelaxRun.admit(run, [512]) == [item]
