@@ -405,6 +405,8 @@ use SrTiO₃ with OMAT-0 medium in 13³ and 20³ cubic cells (10,985 and
 64-channel blocks per edge group and should be absent on silicon.
 Check for `SM86 spline row reuse` on both materials. To isolate this change,
 compare against the preceding revision with forward scheduling enabled.
+See the [receiver and spline reuse measurements](baselines/sm86-receiver-reuse-2026-12-17.md)
+for separate kernel timings, whole steps and the repeated regression checks.
 
 For [SM86 single-pair measurements](baselines/sm86-single-pair-2026-12-17.md),
 set `TM_REPEATED_MPA0` to the original MPA-0 medium export and
