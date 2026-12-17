@@ -1,5 +1,14 @@
 # Reproducible benchmarks
 
+For the CUDA minimum-stretch experiment (#960), build the standalone
+kernel with the command in [skin_stretch.py](skin_stretch.py) and run
+`python -m bench.skin_stretch --model mp0_medium.tmace --rounds 6`.
+Use the architecture of the allocated GPU. The benchmark checks fresh
+image tuples, energy, forces, strain and speculative rollback before
+timing the three rules in every order. Keep the imposed motion cases
+separate from ordinary MD and relaxation. The extra check runs only
+inside this benchmark.
+
 For [portable CUDA changes](baselines/b200-portable-929.md), compare
 automatic and explicit ASE skins on moving coordinates. Include a stream
 switch, a cell change and a return to Si after BaTiO₃. Keep the native
