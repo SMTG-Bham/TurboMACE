@@ -254,7 +254,7 @@ additions can change. Set `TM_RECV_STAGE=32` to compare against the
 single-block receiver. Include skin lists on either side of the mean
 limits of 64 edges for silicon and 100 for SrTiO₃.
 
-On SM86 the fp32 device builder first tries 1,792 intervals for a
+On SM80 and SM86 the fp32 device builder first tries 1,792 intervals for a
 single 1,794-column Agnesi table at the default tolerance of 1e-7
 over 0.4 to 6 Å. Both the interpolation check and the sampled error
 after storing the coefficients in fp32 must pass. If either fails or

@@ -13,15 +13,16 @@ from turbomace.neighbors import build_graph
 pytestmark = pytest.mark.cuda
 
 
-def test_mpa_sm86_fp32_grid(monkeypatch, capfd):
+def test_mpa_ampere_fp32_grid(monkeypatch, capfd):
     """Validate the automatic grid, explicit rollback and the exact memory boundary."""
     import torch
     from ase.build import bulk
 
     skip_unless_cuda()
     path = os.getenv("TM_REPEATED_MPA0")
-    if not path or torch.cuda.get_device_capability() != (8, 6):
-        pytest.skip("requires SM86 and TM_REPEATED_MPA0 pointing to MPA-0 medium")
+    cap = torch.cuda.get_device_capability()
+    if not path or cap not in ((8, 0), (8, 6)):
+        pytest.skip("requires SM80 or SM86 and TM_REPEATED_MPA0 pointing to MPA-0 medium")
     for key in ("TM_DEBUG", "TM_TABLE_DEVICE", "TM_DETERMINISTIC"):
         monkeypatch.setenv(key, "1")
     monkeypatch.setenv("TM_CUDA_QUINTIC", "0")  # isolate the cubic budget boundary
@@ -30,7 +31,7 @@ def test_mpa_sm86_fp32_grid(monkeypatch, capfd):
     ref = load(path, device="cpu", radial="exact", precision="fp64")
     graph, *_ = build_graph([atoms], ref.r_max + 0.012, ref.species_of)
     oracle = ref.compute_graph(graph, forces=True, virial=True)
-    marker = "fixed single-pair grid on SM86, 1792 intervals"
+    marker = f"fixed single-pair grid on SM8{cap[1]}, 1792 intervals"
     limit = 1792 * 1794 * 4 * 4
 
     def run(mode=None, *, precision="fp32", **kwargs):

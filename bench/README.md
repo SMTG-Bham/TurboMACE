@@ -477,6 +477,10 @@ separately and include a run with the permutation disabled to test fallback.
 See the [thermal frame measurements](baselines/sm86-thermal-2026-12-17.md)
 for the trajectory recipe, instruction counts and paired resident checks.
 
+On A100, compare single-element MPA-0 medium fp32 with `TM_GRID_STEPS` unset and
+with `TM_GRID_STEPS=1`. Use `TM_DEBUG=1` for an untimed call to verify the
+selected grid and check the fitted error. Include moving as well as rattled cells.
+
 For [SM86 single-pair measurements](baselines/sm86-single-pair-2026-12-17.md),
 set `TM_REPEATED_MPA0` to the original MPA-0 medium export and
 run `tests/backends/cuda/test_cuda_single_pair_grid.py`. Compare fp32

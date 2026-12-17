@@ -1,5 +1,8 @@
 ## CUDA spline measurements
 
+- Keep the SM80 single-pair fp32 grid paired with `TM_GRID_STEPS=1` in A100 checks.
+  Check both median call time and mean time including list rebuilds for hot silicon.
+
 - Measure the cost of filtering an existing ASE neighbour list on A100
   when motion invalidates the shorter list just after it was built.
 

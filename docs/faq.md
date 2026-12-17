@@ -330,7 +330,7 @@ In default mixed precision, `SM86 spline row reuse` means the forward
 pass reads the original fp32 coefficients. Set `TM_FWD_CPT=2` to keep
 the compact forward kernel while retaining receiver grouping.
 
-On SM86, a single-element fp32 MPA-0 model can use a different grid
+On SM80 and SM86, a single-element fp32 MPA-0 model can use a different grid
 from the host builder. Set `TM_GRID_STEPS=1` before loading for the
 ordinary adaptive search on both. Check `TM_DEBUG=1` for the selected
 interval count.

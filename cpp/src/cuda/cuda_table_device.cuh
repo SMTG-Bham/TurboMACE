@@ -18,7 +18,7 @@
 // sampled error lies within that rounding of spline_tol can choose another interval count. The host build stays the
 // fallback. TM_GRID_STEPS=2 also tests an intermediate single-pair grid on SM100 for fp64 MPA-0 (#807).
 // Mode 3 tries a fixed interval budget and a nonuniform distance map on SM100.
-// SM86 tries the same checked map by default for an unsplit fp32 Agnesi table.
+// SM80 and SM86 try the same checked map by default for an unsplit fp32 Agnesi table.
 // tests/backends/cuda/test_cuda_table_device.py compares the two builds.
 
 struct TbBasis {
@@ -955,11 +955,10 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
     if (!allow_fixed || P != 1 || (!split && no != 1794) || h.transform != TRANSFORM_AGNESI ||
         tol != 1e-7 || rmin != 0.4 || r_max != 6.0 || opt.spline_mem_budget < rows * 4 * no * int64_t(sizeof(T)))
       return false;
-    // On SM86 the smaller working set helps the fp32 convolution on single-species
-    // graphs. Keep the SM100 opt-in and the adaptive search on other devices.
-    const bool sm86 = !E.sm100 && !split && store_float && !E.mixed &&
-                      nvrtc_architecture(E.device) == "--gpu-architecture=sm_86";
-    if ((!sm86 && !E.sm100) || env_int("TM_GRID_STEPS", sm86 ? 3 : 1) != 3) return false;
+    // Only unsplit single-pair fp32 graphs on SM80 and SM86 opt in by default.
+    const bool ampere = !E.sm100 && !split && store_float && !E.mixed &&
+                        (E.sm80 || nvrtc_architecture(E.device) == "--gpu-architecture=sm_86");
+    if ((!ampere && !E.sm100) || env_int("TM_GRID_STEPS", ampere ? 3 : 1) != 3) return false;
     std::vector<Task> tasks;
     for (int i = 0; i < NS; ++i)
       if (i * SL + SL > rmin) tasks.push_back({i, 32, 0});
@@ -1364,7 +1363,7 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
   if ((fixed || hi > lo) && stored_err > tol) return false;
   if (fixed && env_flag("TM_DEBUG"))
     fprintf(stderr, "spline (device): fixed single-pair grid on %s, %lld intervals\n",
-            E.sm100 ? "SM100" : "SM86", (long long)h.n_int);
+            E.sm100 ? "SM100" : E.sm80 ? "SM80" : "SM86", (long long)h.n_int);
   if (incremental)
     previous = {NS, prefix, pitch, planes, Quintic, rmin, tol, h.pair_table, nseg, h.pseg_start, std::move(sc), lo, hi};
   if (DSpline::record_bytes(lo) == 16 && per_pair && E.present.size() == 3) {

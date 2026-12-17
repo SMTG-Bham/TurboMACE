@@ -203,7 +203,7 @@ Automatic selection counts skin edges towards the
 mean edge limits of 32–64 and 64–100 per atom, respectively. See the [CUDA configuration](../reference/configuration.md)
 for the graph and model limits.
 
-On SM86 GPUs such as the RTX 3060, the CUDA device builder automatically
+On SM80 and SM86 GPUs such as the A100 and RTX 3060, the CUDA device builder automatically
 tries 1,792 intervals for single-element MPA-0 medium in fp32 at the
 default tolerance. It checks the stored coefficients before accepting
 the grid. Set `TM_GRID_STEPS=1` before loading to use the ordinary search.
