@@ -53,7 +53,25 @@ for index, repeat in enumerate((4, large, large, large, large, 4)):
         # Thermal lists just inside and outside the per-species density limit.
         del atoms[-(index - 1):]
         skin = 0.50 if thermal_si else 0.48 if index == 3 else 0.60
-    graph, _, _ = build_graph([atoms, isolated], model.r_max + skin, model.species_of)
+    # Exercise full and partial 16-edge loads. The central atom of each
+    # cluster has exactly the specified degree. Keep the same odd total
+    # size so the last warp also contains a padded receiver.
+    clusters = []
+    if index == 1:
+        for count in (15, 16, 17, 31, 32, 33):
+            angle = 2 * np.pi * np.arange(count) / count
+            shell = np.column_stack((4.5 * np.cos(angle), 4.5 * np.sin(angle), np.zeros(count)))
+            cluster = Atoms(numbers=[8 if sto else 14] * (count + 1),
+                            positions=np.vstack((np.zeros(3), shell)), cell=[24] * 3)
+            clusters.append(cluster)
+            del atoms[-len(cluster):]
+    graph, _, _ = build_graph([atoms, *clusters, isolated], model.r_max + skin, model.species_of)
+    if clusters:
+        counts = np.bincount(graph.receiver, minlength=len(graph.positions))
+        start = len(atoms)
+        for cluster in clusters:
+            assert counts[start] == len(cluster) - 1
+            start += len(cluster)
     if index in (3, 4):
         degree = len(graph.sender) / len(graph.positions)
         lower, upper = (96, 100) if sto else (52, 64)
@@ -98,6 +116,7 @@ def test_sm86_large_replay(tmp_path, material, large, small):
             for n in (small, large - 1, large - 3):
                 assert f"{schedule}, N={n}" not in log
         if name == "auto":
+            assert f"SM86 spline row reuse, N={large}, channels=16" in log
             assert f"{slabs}, N={large - 2}, channels={channels}" in log
 
     # Without the permutation, only three-species graphs still group channels.
@@ -105,6 +124,7 @@ def test_sm86_large_replay(tmp_path, material, large, small):
     assert (f"{slabs}, N={large - 2}" in fallback) == (material == "sto")
     assert f"SM86 split receiver, N={large - 2}" in fallback
     assert ordered not in fallback
+    assert "SM86 spline row reuse" not in fallback
 
     with np.load(tmp_path / "linear.npz") as ref, np.load(tmp_path / "auto.npz") as got:
         assert got.files == ref.files

@@ -291,8 +291,9 @@ before the first call. CUDA still uses only active elements for the first-layer 
 
 For large SM86 fp32 graphs, `SM86 slab grid` in the debug output describes
 how the GPU schedules forward convolution. `SM86 spline row reuse` means
-the kernel can keep coefficients across consecutive lookups. Each edge
-still uses its own distance. Set `TM_FWD_CPT=1` in a fresh
+the kernel can keep coefficients across consecutive lookups. The
+`channels=16` label counts the channels in each half warp. Each receiver
+uses its own edge list and each edge still uses its own distance. Set `TM_FWD_CPT=1` in a fresh
 process to compare schedules while keeping the same spline coefficients.
 To isolate the backward pass, set only `TM_RECV_STAGE=32` and check that
 both `SM86 split receiver` and `SM86 receiver slabs` disappear from the

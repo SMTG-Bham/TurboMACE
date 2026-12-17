@@ -186,8 +186,11 @@ For large SM86 cells, time the default against `TM_FWD_CPT=1` in fresh
 processes with the same prepared species and neighbour lists. Compare the
 forward kernel and full step separately. The 2,048-receiver schedule targets
 reuse of spline coefficients between receivers with the same channels.
-The SM86 forward kernel can also reuse a row within one receiver. Include
-both nearly equal bond lengths and disordered structures when timing it.
+The SM86 forward kernel can also reuse a row within one receiver.
+Check for `SM86 spline row reuse` with `channels=16` in an untimed run.
+Include nearly equal bond lengths and disordered structures. Compare
+with the preceding revision to isolate the effect of processing two
+receivers per warp.
 Time the receiver independently with `TM_RECV_STAGE=32`. The automatic
 edge split can cover up to 64 edges per receiver in one stage per block.
 Check for `SM86 receiver slabs` and measure the 32-thread single-species

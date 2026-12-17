@@ -309,16 +309,18 @@ Mixed precision, split kernels, halo exchange, tiling, checkpointing, repeated w
 and alchemical inputs retain the general schedule. Setting `TM_FWD_CPT=1` explicitly
 keeps the original grid for this comparison. This does not change the spline grid.
 
-SM86 uses the same forward mapping and exclusions with 2,048 receivers per
-tile. It requires fp32 and 8,192–65,536 atoms. The mean number of directed
+SM86 uses the same exclusions with 2,048 receivers per forward tile. It requires fp32 and 8,192–65,536 atoms. The mean number of directed
 edges per atom, including any skin, must be 32–64 for one prepared species
 or 64–100 for three prepared species. Other species counts keep the general
 schedule.
-The ordered fp32 forward kernel can keep the last valid spline row in
-registers across consecutive lookups. It still evaluates each distance
-separately. If this kernel spills or is unavailable, the ordinary slab
-kernel reads the coefficients again. `TM_DEBUG=1` prints `SM86 slab grid`
-on launch or capture and `SM86 spline row reuse` for the reuse kernel.
+The ordered fp32 forward kernel can process two receivers per warp.
+Each half warp covers 16 channels of one receiver and loads up to 16
+edge records together. It keeps the last valid spline row in registers
+across consecutive lookups and evaluates each distance separately.
+If this kernel spills or is unavailable, the 32-channel slab kernel
+reads the coefficients again. `TM_DEBUG=1` prints `SM86 slab grid`
+on launch or capture and `SM86 spline row reuse` with `channels=16`
+for the half-warp kernel.
 Set `TM_FWD_CPT=1` before starting the process to retain the linear grid.
 
 In the same SM86 size, density and species range, the fp32 atomic spline

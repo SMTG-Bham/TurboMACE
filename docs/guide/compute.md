@@ -161,8 +161,8 @@ average of 32–64 edges per atom in fp64 or 32–96 in fp32 and mixed.
 The wider range can help when the neighbour list includes a skin.
 
 On SM86, large fp32 graphs with one species or three species at higher
-neighbour density can group the same 32 channels across nearby atoms
-during forward convolution. Consecutive neighbours in the same spline
+neighbour density can process two atoms per warp during forward
+convolution. Each half warp shares edge data across 16 channels. Consecutive neighbours in the same spline
 interval can share coefficients for a given species pair. The backward pass can
 also split a receiver’s neighbours into two groups and visit them in
 the spline order prepared for the forward pass. Each group can use

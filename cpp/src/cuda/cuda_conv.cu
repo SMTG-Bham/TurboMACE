@@ -4155,8 +4155,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // Leave deterministic and explicitly tuned calls on the original contraction order.
     const bool scale_input = paired && !four && !wm && NY == 16 && ordered_pair() && pair_channels() &&
                              mixed_full_rows() && host.ins.size() == 10 && !std::getenv("TM_CONV_SPLIT");
+    // Leave room for the saved coefficient row and per-lane edge records.
+    const int min_blocks = reuse ? 3 : fwd_min_blocks();
     const int lb = paired ? (h16_jit && ordered_pair() && !scale_input ? 3 : 0)
-                          : (fwd_bounds_off[wm ? 1 : 0] ? 0 : fwd_min_blocks());
+                          : (fwd_bounds_off[wm ? 1 : 0] ? 0 : min_blocks);
     o << "extern \"C\" __global__ void ";
     if (lb > 0) o << "__launch_bounds__(128, " << lb << ") ";
     o << "conv_fwd_jit" << (wm ? "_wm" : "") << gname << R"SRC((long long N, long long NH, int C, DSpline sp,
@@ -4169,7 +4171,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     else if (paired) o << "  C = 128; J = 1;\n";
     o << R"SRC(  // J warps share a (node, slab) on small graphs. For J = 1 no reduction is required.
 )SRC";
-    gen_fwd_warp(o, wm, full);
+    if (!reuse) gen_fwd_warp(o, wm, full);
     if (paired && !four) o << R"SRC(  // Visit the same 64 channels across a tile before switching slabs.
   // Keep the partial tile in row order.
   constexpr int T = 2048;
@@ -4177,7 +4179,16 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   const int slot = int(wid - base);
   if (base + 2 * T <= 2 * N) wid = base + 2 * (slot % T) + slot / T;
 )SRC";
-    o << R"SRC(  const int lane = threadIdx.x & 31;
+    if (reuse) {
+      // Eight receivers per block. The launch is always a complete 128-channel
+      // view with J=1. A partial tile may have just one live half of a warp.
+      o << R"SRC(  C = 128;
+  const long long n = ((long long)blockIdx.z * gridDim.x + blockIdx.x) * 8 + threadIdx.x / 16;
+  if (n >= N) return;
+  const int lane = threadIdx.x & 15;
+  const int u = blockIdx.y * 16 + lane;
+)SRC";
+    } else o << R"SRC(  const int lane = threadIdx.x & 31;
   const int jj = (int)(wid % J);
   const int slabs = (C + 32 * FCPT - 1) / (32 * FCPT);
   const long long n = n_beg + (wid / J) / slabs;  // (rows n_beg .. N: TM_HALO_OVERLAP runs a range)
@@ -4185,22 +4196,46 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   const int u = (int)((wid / J) % slabs) * 32 * FCPT + lane;
   if (J == 1 && u >= C) return;
   const bool valid = n < N && u < C;
-  fp acc[FCPT][NCO];
+)SRC";
+    o << R"SRC(  fp acc[FCPT][NCO];
 #pragma unroll
   for (int cc = 0; cc < FCPT; ++cc)
 #pragma unroll
     for (int k = 0; k < NCO; ++k) acc[cc][k] = 0;
 )SRC";
-    // One warp visits the same ordered edge list for all 32 channels.
+    // Each half warp visits its own ordered edge list for 16 channels.
     // Cache only the coefficients. Even neighbours in one interval use
     // different local coordinates, so always recompute the polynomial.
     if (reuse) o << "  const fp* previous = nullptr; float4 coeff[" << sel.size() << "];\n";
-    const bool ordered = paired && ordered_pair();
+    const bool ordered = reuse || (paired && ordered_pair());
     // In the large SM100 mixed kernel, reuse the receiver's float4 table.
     // Ordered edges amortise the extra bytes and avoid the half decode.
     // Small graphs and the staged pair keep the compact midpoint rows.
     const bool hm = !wm && h16_jit && !(ordered && mixed_full_rows());
-    if (ordered) {
+    if (reuse) {
+      // loc_run only supplies the permutation for 32-bit edge ids. Load
+      // consecutive records together, then broadcast them in original
+      // spline order. Each half warp can have a different edge count.
+      o << R"SRC(  const unsigned mask = 0xffffu << (threadIdx.x & 16);
+  const int begin = int(row_ptr[n]), end = int(row_ptr[n + 1]);
+  int sender = 0, edge = 0, interval = 0;
+  fp local_t = 0;
+  for (int p = begin; p < end; ++p) {
+    const int slot = (p - begin) & 15;
+    if (slot == 0 && lane < end - p) {
+      sender = snd[p + lane];
+      edge = lp[p + lane];
+      interval = lq[p + lane];
+      local_t = lt[p + lane].x;
+    }
+    const int q = __shfl_sync(mask, interval, slot, 16);
+    if (q < 0) continue;
+    const int s = __shfl_sync(mask, sender, slot, 16);
+    const long long e = __shfl_sync(mask, edge, slot, 16);
+    const fp t = __shfl_sync(mask, local_t, slot, 16);
+    const fp* row = sp.table + (long long)q * 4 * sp.n_out;
+)SRC";
+    } else if (ordered) {
       // loc_run emits ordered records only for views whose absolute edge ids fit
       // in int. Four-way splits use one whole block per slab. Keep the
       // strided lookahead wide even at the upper limit of ordered records.
@@ -4265,7 +4300,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     } else if (!wm && !ordered)
       o << "    if (lq) {\n      if (q_c < 0) continue;\n      row = sp.table + (long long)q_c * 4 * sp.n_out;\n"
            "      t = v_c.x;\n      ih = v_c.y;\n    } else if (!sp.locate(species[s], species_r[n], r[e], row, t, ih)) continue;\n";
-    if (ordered && NY == 16) {
+    if (ordered && !reuse && NY == 16) {
       o << "    const float4* Ys = reinterpret_cast<const float4*>(Y + e * NY);\n";
       for (int k = 0; k < NY; ++k)
         o << "    const fp y" << k << " = Ys[" << k / 4 << "]." << "xyzw"[k % 4] << ";\n";
@@ -4349,7 +4384,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       o << "    }\n";
     }
     o << "  }\n";
-    o << R"SRC(  if (J > 1) {
+    if (!reuse) o << R"SRC(  if (J > 1) {
     extern __shared__ __align__(16) unsigned char tm_fwd_red[];
     fp* red = (fp*)tm_fwd_red;
     const int w = threadIdx.x >> 5;
@@ -5663,7 +5698,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         for (CUfunction f : kfs) {
           if (grid.y == 4 && jit_fwd_reuse && a_lq && kfs.size() == 1) {
             f = jit_fwd_reuse;
-            if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM86 spline row reuse, N=%lld\n", (long long)r1);
+            grid = dim3(slab_rows / 8, 8, grid.z);
+            if (env_flag("TM_DEBUG"))
+              fprintf(stderr, "conv: SM86 spline row reuse, N=%lld, channels=16\n", (long long)r1);
           }
           if (shb > 48 * 1024) cuFuncSetAttribute(f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, int(shb));
           if (cuLaunchKernel(f, grid.x, grid.y, grid.z, 128, 1, 1, shb, E.stream, args, nullptr) != CUDA_SUCCESS)
