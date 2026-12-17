@@ -354,6 +354,14 @@ def test_structural_source_changes_require_port_review(translator):
         translator.adapt("cuda_node_ops.cu", changed)
 
 
+def test_generic_symcon_keeps_a_separate_backward(tmp_path, translator):
+    translator.generate(ROOT, tmp_path)
+    symcon = (tmp_path / "hip_symcon.hip").read_text()
+    assert "static constexpr bool joint_fb() { return false; }" in symcon
+    assert "fb_did" not in symcon
+    assert "jit_joint" not in symcon
+
+
 def test_generic_port_preserves_checkpoint_backward_reads_and_replay(tmp_path, translator):
     translator.generate(ROOT, tmp_path)
     # These declarations control which layer intermediates the planner must

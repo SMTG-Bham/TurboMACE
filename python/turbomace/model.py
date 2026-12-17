@@ -2136,20 +2136,17 @@ class TurboMACE:
             np.copyto(rec["h_pos"], pos)
             np.copyto(rec["h_cell"], cell)
             _keep = self._set_features(ref["system"], 1, features)  # (td[2]'s host copy: no device read)
-            try:
-                self.engine.compute_io(N, E, 1, rec["d_pos"], td[1].data_ptr(), td[2].data_ptr(), 0, 0, 0, ver, True,
-                                       stress, *rec["outs"], stream, rec["in_ptr"], rec["d_pos"],
-                                       rec["in_bytes"], rec["out_ptr"],
-                                       0 if (N <= 1280 and stress and rec["outs"][0] == rec["d_out"]
-                                             and getattr(_core, "_packed_host_output", False)) else rec["d_out"],
-                                       rec["out_bytes"],
-                                       (env_get("TM_STATIC_IO") or "").strip() != "0", rec["d_cell"], False)
-            except RuntimeError as exc:
-                self._skin_rec = None
-                if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
-                    raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
-                raise
-            self._flush_notices()
+            # Only the current stream and the per-call static-I/O switch
+            # can change while this record and topology are both current.
+            before = (N, E, 1, rec["d_pos"], td[1].data_ptr(), td[2].data_ptr(),
+                      0, 0, 0, ver, True, stress, *rec["outs"])
+            copies = (rec["in_ptr"], rec["d_pos"], rec["in_bytes"], rec["out_ptr"],
+                      0 if (N <= 1280 and stress and rec["outs"][0] == rec["d_out"]
+                            and getattr(_core, "_packed_host_output", False)) else rec["d_out"],
+                      rec["out_bytes"])
+            if ref.get("contained") and stress and index == io.device.index:
+                rec["fixed"] = (self._prepared, td, before, copies)
+            self._submit_skin_io(io, rec, before, copies, stream)
             return (stream, cached, cell, pbc, stress, volume, _keep, rec)
         if st is None:
             cached = _cuda_io._views_cached()
@@ -2179,6 +2176,37 @@ class TurboMACE:
                               cell_t.data_ptr(), os.environ.get("TM_STATIC_IO", "").strip() != "0")
             self._flush_notices()
         return (st, cached, cell, pbc, stress, volume, _keep, None)
+
+    def _launch_fixed_ase(self, ref, cell, pbc, pos, volume):
+        """Submit a previously staged narrow list after the calculator has checked its geometry."""
+        rec = getattr(self, "_skin_rec", None)
+        plan = rec.get("fixed") if rec is not None else None
+        if plan is None:
+            return None
+        prepared, td, before, copies = plan
+        io = self._cuda_io
+        if (prepared is not self._prepared or td is not self._topo_dev or ref["version"] != td[0]
+                or rec["key"] != (len(pos), True) or io._in_host is not rec["in_host"]
+                or io._out_host is not rec["out_host"] or io.device.index != rec["index"]
+                or self._cuda_device_index != rec["index"] or self._head_id is not None or self._hx_id is not None
+                or not _cuda_io.enabled() or (env_get("TM_CG_LEAN") or "").strip() == "0"):
+            return None
+        stream = _raw_stream(io.torch, rec["index"])
+        np.copyto(rec["h_pos"], pos)
+        np.copyto(rec["h_cell"], cell)
+        self._submit_skin_io(io, rec, before, copies, stream)
+        return stream, None, cell, pbc, True, volume, None, rec
+
+    def _submit_skin_io(self, io, rec, before, copies, stream):
+        try:
+            self.engine.compute_io(*before, stream, *copies,
+                                   (env_get("TM_STATIC_IO") or "").strip() != "0", rec["d_cell"], False)
+        except RuntimeError as exc:
+            self._skin_rec = None
+            if _is_oom(exc) and not isinstance(exc, io.torch.cuda.OutOfMemoryError):
+                raise io.torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
+            raise
+        self._flush_notices()
 
     def _skin_io_record(self, io, N, stress, stream_index):
         """The pinned slots of :meth:`_launch_skin_cuda`'s ``compute_io`` call for ``N`` atoms, kept between calls while

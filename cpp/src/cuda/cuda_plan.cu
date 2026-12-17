@@ -1007,7 +1007,18 @@ int64_t CudaEngineImpl::choose_tile_rows(int64_t N, int64_t Ne, bool grads) {
   // Near the capacity limit (chosen_fallback) the choice stands while Ne stays within 0.1% of the Ne it was made for:
   // MD steps and jittered calls change Ne slightly, and re-choosing from the estimate each call would undo the regrown
   // tiles (the edge count moves the graph's memory by a few MB there, far inside the reserves).
-  const bool same_ne = key[1] == Ne || (chosen_fallback && std::llabs(key[1] - Ne) * 1000 <= key[1]);
+  // Small moving structures rebuild the list with a different number of
+  // edges. A previous untiled plan already fitted the larger list. Keep its high
+  // water mark, so growth still goes through the full free-memory check. Offload,
+  // tiled and capacity-limited decisions retain their original keys.
+  bool covered = false;
+#if !defined(__HIPCC__)
+  covered = !chosen && !chosen_fallback && !h_chosen && !lr && !halo.on && est_S == 1 &&
+            N <= 8192 && Ne > 0 && key[1] <= 1048576 && Ne < key[1] &&
+            key[1] - Ne <= key[1] / 2;
+#endif
+  const bool same_ne = key[1] == Ne || covered ||
+                       (chosen_fallback && std::llabs(key[1] - Ne) * 1000 <= key[1]);
   if (key[0] == N && same_ne && key[2] == int64_t(grads) && key[3] == int64_t(checkpoint)) {
     h_offload = h_chosen;
     if (!chosen_fallback || regrown || last_free_after < 0 || !regrow_tiles) return chosen;
