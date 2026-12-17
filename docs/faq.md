@@ -314,6 +314,13 @@ For second derivatives through the PyTorch op, use a CPU or CUDA float64 model w
 
 The calculator can rebuild neighbours to avoid holding a large explicit edge list. An explicit positive ASE skin retains the list if it fits. With `TM_H_STREAM_FWD=1`, sender rows also move back from host memory during the forward pass. Leave this option off when ordinary tiling fits. See [large systems](guide/large-systems.md).
 
+## Do several OPES walkers share their history automatically?
+
+Each ordinary `PlumedBias` input has its own context. To share a history, use
+[`PlumedReplicas`](guide/pimd.md#share-an-opes-bias-across-mpi-walkers) with
+`OPES_METAD WALKERS_MPI`. Use one bead for classical dynamics through this interface.
+Pointing independent walkers at the same output file risks corrupting it.
+
 ## Can I use an existing PLUMED file?
 
 Yes. Pass a trusted file with `PlumedBias("plumed.dat", policy="passthrough")` as `bias=` to `MD.run` or `pimd`, with a

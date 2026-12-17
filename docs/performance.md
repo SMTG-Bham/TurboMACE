@@ -43,6 +43,13 @@ Record wall time, atom-steps/s and peak memory. The smoke suite checks synthetic
 timings because profiling disables CUDA graph replay.
 [Benchmark suite](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md)
 
+## Timing shared OPES walkers
+
+Measure elapsed time across the slowest MPI rank. Report both the trajectory
+length per walker and the sum across walkers. The group coordinates before each
+bias evaluation and update. This path skips speculative PLUMED evaluation on CUDA.
+The independent walker benchmark excludes these communication costs.
+
 ## Choosing settings for speed and memory
 
 - **CPU.** Set `num_threads` to the cores available to the model. For several CPU jobs, bind each job to its own cores. On NUMA machines also bind its memory to the same socket.

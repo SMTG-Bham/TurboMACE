@@ -1,3 +1,9 @@
+## Shared OPES walkers
+
+For #974, validate GPU placement and scaling on a cluster. Before allowing
+continuation, test a collective checkpoint against an uninterrupted history
+on both sides of a deposition step.
+
 ## B200 single-call inference
 
 - Check small CUDA projection throughput and short-list reuse on other

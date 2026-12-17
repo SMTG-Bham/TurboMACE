@@ -3,6 +3,17 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## Shared OPES walkers
+
+With `TM_PLUMED_MPI_KERNEL` set to the MPI and OPES enabled kernel, run
+`python -m pytest -q tests/pimd/test_plumed_replicas.py`. The integration test
+uses four CPU ranks in two groups. For one and eight beads, each group replays
+the measured centroids directly through PLUMED. It checks the bias within
+1e-11 eV, the bias forces within 1e-10 eV/Å, and the times and centres of
+the shared kernels. Each walker's bias must also differ from an independent
+replay. This tests the interface on a harmonic model. It does not establish
+free-energy convergence.
+
 ## B200 density and basis derivatives
 
 The small fused density kernel keeps the original radial coefficients.

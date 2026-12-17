@@ -789,6 +789,10 @@ per-call cost, and their force differences stop at the step that PLUMED's stretc
 
 ## PLUMED per step across walkers
 
+These measurements cover independent contexts. For shared OPES, time
+[`opes_walkers.py`](../examples/pimd/opes_walkers.py) across all ranks and
+report the rank count, beads per walker, MPI implementation and deposition interval.
+
 `turbomace bench plumed-walkers` times what `pimd` does per batch step with a PLUMED bias, without the model:
 centroids, every walker's evaluation and `update`, and the force on the device. It sweeps walkers, beads and devices
 against the device `DistanceRestraint`, with passthrough inputs (where `PlumedBias` has them), PRINT at every step and

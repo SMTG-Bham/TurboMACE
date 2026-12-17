@@ -212,6 +212,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `PLUMED_KERNEL=path` | PLUMED kernel library for MD and PIMD biases. An explicit `PlumedBias(..., kernel=)` takes precedence. |
 | `PLUMED_OPES=1`, `PLUMED_MPI=1` | Build switches of `build_tools/install_plumed.sh`: add PLUMED's OPES module, or build with the MPI compilers. Both off by default. |
 | `TM_DET_SUM=0` | Use CUDA atomic per-system reductions for MD, relaxation and constraints. This changes repeatability. |
+| `TM_PLUMED_MPI_KERNEL=path` | Enable the shared OPES integration test with an MPI and OPES enabled PLUMED kernel. `MPIEXEC` selects the launcher (default `mpiexec`). |
 | `TM_IPI=path`, `TM_PIMD_MODEL=path` | Choose the reference i-PI executable and model for path-integral comparison tests. |
 | `TM_MD_FUSED=0` | Use tensor operations for captured MD half steps. On SM100 this also disables direct initial mass and index uploads, native CUB reductions, joint step counter reset, fused status checks and standard logging for eligible single-system NVE runs up to 32,768 atoms. |
 | `TM_MD_GRAPH_NPT=0` | Run CUDA NPT barostat steps eagerly. |
@@ -548,6 +549,11 @@ Qualification and limitations are in [Test experimental HIP execution modes](../
 | `backend` | `"python"` | PLUMED's Python binding; `"native"` for the optional C++ context; `"auto"` for native when it is installed. |
 | `kernel`, `logs` | `None` | Override the kernel (default `PLUMED_KERNEL`) and the per-input log paths. |
 | `charges` | `None` | Fixed atomic charges in elementary charges, one array per input. |
+
+For [a shared OPES history](../guide/pimd.md#share-an-opes-bias-across-mpi-walkers), pass an
+`mpi4py` intracommunicator of at least two ranks to `PlumedReplicas`. Its `run` method takes
+one ASE structure, one model, `bias=PlumedBias(..., policy="passthrough", backend="python")`
+and fixed-cell `pimd` options per rank. It assigns `structure_ids` by group rank.
 
 The native context is built only with `-DTURBOMACE_PLUMED_ROOT=/path/to/plumed` at CMake configuration; see
 [the build instructions](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md#optional-native-plumed-context-852).

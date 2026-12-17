@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `PlumedReplicas.run` for fixed-cell walkers sharing a PLUMED OPES bias
+  over MPI, with one or more beads per rank and fresh input files (#974).
+
 - Refine coarse segments of eligible CUDA fp64 Bessel spline tables within
   the configured memory budget. Combine compatible small CUDA projections
   that share their input on single-species graphs (#929).

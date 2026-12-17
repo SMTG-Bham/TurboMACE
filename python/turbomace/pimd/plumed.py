@@ -257,11 +257,15 @@ def _binding_version():
         return None
 
 
+class ReplicaError(RuntimeError):
+    """A coordinated run failed at a rendezvous on all participating ranks."""
+
+
 class _Context:
     """One walker's PLUMED kernel and its persistent host buffers (C-contiguous float64)."""
 
     def __init__(self, natoms, masses, cell, kt, timestep_fs, input_path, log_path, restart, kernel_path,
-                 charges=None, backend="python"):
+                 charges=None, backend="python", replicas=None):
         self._native = None
         native = _native_context(backend)
         if native is not None:  # the C++ context (#852): same buffers and calls, one Python call per step
@@ -296,6 +300,8 @@ class _Context:
             if api[0] < 4:
                 raise RuntimeError(f"PLUMED API {api[0]} is too old (4 or later is needed)")
             self.kernel.cmd("setMDEngine", "turbomace")
+            if replicas is not None:
+                replicas._connect(self.kernel)
             self.kernel.cmd("setMDLengthUnits", 0.1)
             self.kernel.cmd("setMDEnergyUnits", PLUMED_EV_KJMOL)
             self.kernel.cmd("setMDTimeUnits", 0.001)
@@ -593,7 +599,9 @@ class PlumedBias(CentroidBias):
                 actions = parse_input(t)
             except ValueError:
                 continue  # PLUMED reports its own syntax errors
-            for name, label, keys, _, n in actions:
+            for name, label, keys, flags, n in actions:
+                if ("WALKERS_MPI" in flags or "WALKERS_MPI" in keys) and not hasattr(self, "_replicas"):
+                    raise ValueError("WALKERS_MPI needs an MPI communicator. Use PlumedReplicas.run for OPES_METAD")
                 outs = [("STATE_WFILE", keys["STATE_WFILE"])] if "STATE_WFILE" in keys else []
                 f = keys.get("FILE", "HILLS" if name == "METAD" else None)  # METAD writes HILLS by default
                 if f is not None and name not in _PASSTHROUGH_READERS:
@@ -694,7 +702,10 @@ class PlumedBias(CentroidBias):
                 try:
                     self.contexts.append(_Context(a1 - a0, masses[a0:a1], cells[w] if state.pbc[w] else None,
                                                   kts[w], timestep_fs, self._inputs[w], self._logs[w], restart,
-                                                  self.kernel_path, self._charges[w], self.backend))
+                                                  self.kernel_path, self._charges[w], self.backend,
+                                                  replicas=getattr(self, "_replicas", None)))
+                except ReplicaError:
+                    raise  # peers have already received this failure
                 except Exception as exc:
                     if self.policy != "passthrough":
                         raise
