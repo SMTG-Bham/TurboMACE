@@ -400,7 +400,9 @@ Record graph and moving ASE timings separately. Set `TM_RECV_STAGE=32`
 to suppress automatic receiver splitting. Set both overrides to compare
 against the earlier large-cell schedule. For [dense three-element graphs](baselines/sm86-ternary-2026-12-17.md),
 use SrTiO₃ with OMAT-0 medium in 13³ and 20³ cubic cells (10,985 and
-40,000 atoms). Check both debug messages in an untimed run.
+40,000 atoms). Check for `SM86 slab grid`, `SM86 split receiver` and
+`SM86 receiver slabs` in an untimed run. The last message indicates two
+64-channel blocks per edge group and should be absent on silicon.
 
 For [SM86 single-pair measurements](baselines/sm86-single-pair-2026-12-17.md),
 set `TM_REPEATED_MPA0` to the original MPA-0 medium export and

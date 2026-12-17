@@ -163,7 +163,8 @@ The wider range can help when the neighbour list includes a skin.
 On SM86, large fp32 graphs with one species or three species at higher
 neighbour density can group the same 32 channels across nearby atoms
 during forward convolution. The backward pass can
-also divide a receiver’s neighbours between two blocks. Selection is automatic
+also split a receiver’s neighbours into two groups. Dense three-species
+cells can work on each group in two halves of 64 channels. Selection is automatic
 and follows the current graph size. See the [CUDA configuration](../reference/configuration.md)
 for the graph and model limits.
 

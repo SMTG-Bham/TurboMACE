@@ -286,7 +286,8 @@ For large SM86 fp32 graphs, `SM86 slab grid` in the debug output describes
 how the GPU schedules forward convolution. Set `TM_FWD_CPT=1` in a fresh
 process to compare schedules while keeping the same spline coefficients.
 To isolate the backward pass, set only `TM_RECV_STAGE=32` and check that
-`SM86 split receiver` disappears from the debug output. For SrTiO₃, check
+both `SM86 split receiver` and `SM86 receiver slabs` disappear from the
+debug output. For SrTiO₃, check
 that the model has three prepared species and the neighbour list averages
 64–96 directed edges per atom, including skin edges.
 

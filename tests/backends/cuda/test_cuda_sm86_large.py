@@ -33,8 +33,13 @@ else:
     unit = bulk("Si", "diamond", a=5.43, cubic=True)
 isolated = Atoms("O" if sto else "Si", cell=[24, 24, 24])
 outputs = {}
-for index, repeat in enumerate((4, 12 if sto else 11, 4)):
+# A partial 512-row tile, then the same size at a lower density. Reuse
+# the model so a shape-only dispatch or stale graph capture is visible.
+for index, repeat in enumerate((4, 12 if sto else 11, 12 if sto else 11, 4)):
     atoms = unit * repeat
+    if index == 2:
+        atoms.set_cell(atoms.cell * 1.3, scale_atoms=True)
+        del atoms[-1]  # distinct size for checking the sparse dispatch
     atoms.rattle(0.03, seed=9)
     graph, _, _ = build_graph([atoms, isolated], model.r_max + 0.02, model.species_of)
     dg = model.device_graph(graph)
@@ -67,6 +72,10 @@ def test_sm86_large_replay(tmp_path, material, large, small):
         for schedule in ("SM86 slab grid", "SM86 split receiver"):
             assert (f"{schedule}, N={large}" in result.stderr) == (name == "auto"), result.stderr
             assert f"{schedule}, N={small}" not in result.stderr
+        slabs = "SM86 receiver slabs"
+        assert (f"{slabs}, N={large}" in result.stderr) == (material == "sto" and name == "auto")
+        for n in (small, large - 1):
+            assert f"{slabs}, N={n}" not in result.stderr
 
     with np.load(tmp_path / "linear.npz") as ref, np.load(tmp_path / "auto.npz") as got:
         assert got.files == ref.files

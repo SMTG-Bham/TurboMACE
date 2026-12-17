@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-- Enable SM86 fp32 channel grouping and two-block receivers on large three-species graphs averaging 64–96 directed edges per atom.
+- Group eligible SM86 fp32 atomic receivers into 64-channel blocks on dense three-species graphs.
 
-- Divide large SM86 fp32 atomic receiver workloads between two blocks per atom.
+- Enable SM86 fp32 channel grouping and receiver edge splitting on large three-species graphs averaging 64–96 directed edges per atom.
+
+- Divide large SM86 fp32 atomic receiver workloads into two edge groups per atom.
 
 - Group large single-species SM86 fp32 forward convolutions by 32-channel slabs for spline reuse.
 

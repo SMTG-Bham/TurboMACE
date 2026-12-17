@@ -183,7 +183,9 @@ processes with the same prepared species and neighbour lists. Compare the
 forward kernel and full step separately. The 2,048-receiver schedule targets
 reuse of spline coefficients between receivers with the same channels.
 Time the receiver independently with `TM_RECV_STAGE=32`. The automatic
-two-block launch can cover up to 64 edges per receiver in one stage per block.
+edge split can cover up to 64 edges per receiver in one stage per block.
+On dense three-species inputs, check for `SM86 receiver slabs` and measure
+the 64-thread receiver separately from the full step.
 The density check uses the mean, so individual receivers can need more stages.
 For dense three-species cells such as SrTiO₃, expect some blocks to process
 a second stage. Compare both schedules on identical moving frames.

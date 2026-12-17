@@ -304,9 +304,12 @@ schedule.
 Set `TM_FWD_CPT=1` before starting the process to retain the linear grid.
 
 In the same SM86 size, density and species range, the fp32 atomic spline
-receiver can use two blocks per atom. Each block handles alternating edges
-in 32-edge stages. This applies to the untiled 128-channel, ten-path shape
-above with 16 harmonics, 128 threads and eight edges per batch. Halo,
+receiver can split alternating edges into two groups with 32-edge stages.
+For one species each group uses a 128-thread block. For three species the
+register-resident K kernel can use two 64-thread blocks per group, with
+512 receivers per tile. `TM_DEBUG=1` prints `SM86 receiver slabs` for this
+four-block schedule. Both require the untiled 128-channel, ten-path shape
+above with 16 harmonics and eight edges per batch. Halo,
 alchemical, checkpointed, repeated-weight and split receiver kernels are
 excluded. Set `TM_RECV_STAGE=32` explicitly to retain one block per atom
 in this range. The receiver and forward overrides are independent.

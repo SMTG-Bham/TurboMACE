@@ -2815,8 +2815,19 @@ struct CConv : COp {
     o << R"SRC(  extern __shared__ __align__(16) char smraw[];
   long long* eids = reinterpret_cast<long long*>(smraw);  // [2][RB] edge of each slot
   fp* part = reinterpret_cast<fp*>(smraw + sizeof(long long) * 2 * RB);  // [2][RB][(NY+1) * nw]
-  const long long n = GN0 + blockIdx.x / J;
-  const int chunk = blockIdx.x % J;
+)SRC";
+    // The same kernel handles changing graph sizes. In a one-dimensional launch
+    // both extra indices are zero. A padded slab must exit before reading row_ptr.
+    if (ga && sm86_receiver && !wm && kmode == 1)
+      o << R"SRC(  const long long n = ((long long)blockIdx.z * gridDim.x + blockIdx.x) / J;
+  if (n >= N) return;
+  const int channel = blockIdx.y * blockDim.x + threadIdx.x;
+)SRC";
+    else
+      o << R"SRC(  const long long n = GN0 + blockIdx.x / J;
+  const int channel = threadIdx.x;
+)SRC";
+    o << R"SRC(  const int chunk = blockIdx.x % J;
   const int u = threadIdx.x, lane = u & 31, wid = u >> 5, nw = blockDim.x >> 5;
   const int UC = C / CPT;
   int par = 0, cnt = 0;
@@ -2881,7 +2892,7 @@ struct CConv : COp {
         for (const auto& p : pp)
           for (const auto& [M, cg] : p.e) Ms.insert(M);
         o << "#pragma unroll\n  for (int cc = 0; cc < CPT; ++cc) {\n    const fp* gb = GO + N * " << B.off << "LL + n * "
-          << 2 * B.l + 1 << "LL * C + u + cc * UC;\n";
+          << 2 * B.l + 1 << "LL * C + channel + cc * UC;\n";
         for (int M : Ms) o << "    const fp g" << M << " = u < UC ? gb[" << M << "LL * C] : (fp)0;\n";
         for (const auto& p : pp) o << "    " << kname(ii, p) << "[cc] = " << kval(p, "g", "") << ";\n";
         o << "  }\n";
@@ -3106,7 +3117,7 @@ struct CConv : COp {
       o << "      const fp t2 = t * t, t3 = t2 * t, d2 = t + t, d3 = (fp)3 * t2;\n";
     std::set<int> blocks_used;
     for (int ii : sel) blocks_used.insert(host.ins[size_t(ii)].in_block);
-    o << "#pragma unroll\n      for (int cc = 0; cc < CPT; ++cc) {\n      const int uc = u + cc * UC;\n";
+    o << "#pragma unroll\n      for (int cc = 0; cc < CPT; ++cc) {\n      const int uc = channel + cc * UC;\n";
     if (gh || ga) {
       o << "      fp acc[" << nci << "];\n";
       for (int k = 0; k < nci; ++k) o << "      acc[" << k << "] = 0;\n";
@@ -5710,10 +5721,12 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
     if (ga && !gx && mid_size(E) && spline_w(E) && recv_stage(false)) J = 2;
     // Two interleaved chunks share the receiver work across blocks on SM86.
+    bool receiver_slabs = false;
     if (sm86_receiver && ga && !gx && sm86_large_graph(E) && !E.halo.on && !E.alch &&
         !E.repeated_weights && !E.active_tile_rows && !E.checkpoint && nY == 16 && spline_w(E) &&
         recv_rb(false) == 8 && recv_stage(false) == 32 && recv_threads(false) == 128) {
       J = 2;
+      receiver_slabs = E.present.size() == 3 && recv_kmode(false) == 1 && recv_cpt(false) == 1;
       if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM86 split receiver, N=%lld\n", (long long)E.g.N);
     }
     // Two SM80 blocks can each cover half a typical shell in a single stage.
@@ -5897,7 +5910,17 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const unsigned sh = unsigned(recv_shmem(!spline_w(E), nY));
       auto launch = [&](CUfunction f, unsigned grid, void** a) {
         if (sh > 48 * 1024) cuFuncSetAttribute(f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, int(sh));
-        const CUresult rc = cuLaunchKernel(f, grid, 1, 1, unsigned(rthreads), 1, 1, sh, E.stream, a, nullptr);
+        dim3 blocks(grid);
+        unsigned threads = unsigned(rthreads);
+        if (receiver_slabs) {
+          // Visit the same 64 channels across 512 receivers before the next
+          // half. Each warp still adds its own gradient to the original edge.
+          constexpr unsigned rows = 512;
+          blocks = dim3(rows * J, 2, unsigned((Nn + rows - 1) / rows));
+          threads = 64;
+          if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM86 receiver slabs, N=%lld\n", Nn);
+        }
+        const CUresult rc = cuLaunchKernel(f, blocks.x, blocks.y, blocks.z, threads, 1, 1, sh, E.stream, a, nullptr);
         if (rc == CUDA_SUCCESS) return;
         const char* name = nullptr;
         cuGetErrorName(rc, &name);
@@ -5907,7 +5930,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         throw cuda_detail::RuntimeError(
             "NVRTC receiver kernel launch failed: " + std::string(name ? name : "unknown error") + " (C " +
             std::to_string(c.C) + ", " + std::to_string(recv_cpt(!spline_w(E))) + " channels per thread, " +
-            std::to_string(rthreads) + " threads per block, kernel max " + std::to_string(maxt) + ", " +
+            std::to_string(threads) + " threads per block, kernel max " + std::to_string(maxt) + ", " +
             std::to_string(regs) + " registers, " + std::to_string(sh) + " bytes of shared memory, NY " +
             std::to_string(nY) + ", " + (std::is_same_v<fp, double> ? "fp64" : "fp32") + ")");
       };
