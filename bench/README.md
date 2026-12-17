@@ -1,5 +1,9 @@
 # Reproducible benchmarks
 
+For [six-pair CUDA preparation](baselines/cuda-six-pair-929.md),
+separate the first cache write from subsequent model loads. Compare
+first evaluations on the same structures with the same kernel cache.
+
 For the [moving CUDA comparison](baselines/cuda-round44-929.md), keep
 the order of structures fixed. Report the first call after changing
 species separately from warm calls. Use the same frames and requested

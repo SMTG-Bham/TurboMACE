@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reuse checked interval counts when preparing six compact fp64
+  pair tables on B200, including MPA-0 BaTiO₃ (#929).
+
 - Check a smaller fp64 basis on three-element CUDA calls, refine mixed
   Bessel interpolation near the cutoff and reuse eligible untiled
   decisions on shorter neighbour lists. Evaluate compatible receiver

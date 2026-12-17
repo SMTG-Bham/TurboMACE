@@ -112,6 +112,9 @@ and for graphs of 1,536–4,096 atoms. The average neighbour count also matters.
 For eligible fp32 and fp64 graphs with 2,048–32,768 atoms, nearby receivers
 process the same group of channels together to improve reuse of spline data.
 Use a resident topology and update the positions between calls.
+Repeated loads of MPA-0 fp64 on B200 can reuse checked interval counts
+for three-element systems such as BaTiO₃. See [timing guidance](docs/performance.md).
+
 See [A100 single-call measurements](docs/performance.md#single-call-timing-on-a100).
 
 On NVIDIA B200, a reusable CUDA graph can reduce the cost of mixed-precision calls. Use `model.device_graph` to keep the topology on the device and update positions within the neighbour skin. The engine selects the linear and convolution kernels automatically. Eligible 128-channel mixed linear layers can use fixed matrix dimensions on large graphs. See [single-call measurements](docs/performance.md#single-call-timing-on-b200).
