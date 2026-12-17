@@ -3,7 +3,7 @@
 - Check overlap and sampling efficiency on longer molecular distance
   profiles using the batched umbrella workflow (#962).
 
-# B200 single-call inference
+## B200 single-call inference
 
 - Check small CUDA projection throughput and short-list reuse on other
   devices. Investigate MP-0 mixed BaTiO₃ stress and the remaining errors
