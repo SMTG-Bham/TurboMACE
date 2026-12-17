@@ -1,5 +1,11 @@
 # Reproducible benchmarks
 
+For the [moving CUDA comparison](baselines/cuda-round44-929.md), keep
+the order of structures fixed. Report the first call after changing
+species separately from warm calls. Use the same frames and requested
+outputs for both calculators. Include ASE list rebuilds and time the
+native resident graph independently.
+
 For the CUDA minimum-stretch experiment (#960), build the standalone
 kernel with the command in [skin_stretch.py](skin_stretch.py) and run
 `python -m bench.skin_stretch --model mp0_medium.tmace --rounds 6`.
@@ -21,12 +27,6 @@ replays, including those inside the relaxation optimiser.
 
 Review [the A100 and B200 measurements](baselines/skin-stretch-960.md)
 before enabling a new rule. Ordinary NPT saw no reliable gain.
-
-For the [moving CUDA comparison](baselines/cuda-round44-929.md), keep
-the order of structures fixed. Report the first call after changing
-species separately from warm calls. Use the same frames and requested
-outputs for both calculators. Include ASE list rebuilds and time the
-native resident graph independently.
 
 For [portable CUDA changes](baselines/b200-portable-929.md), compare
 automatic and explicit ASE skins on moving coordinates. Include a stream

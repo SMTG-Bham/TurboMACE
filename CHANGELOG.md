@@ -30,6 +30,18 @@
 
 - Build CUDA fp32 host spline rows in upload order and allocate the device table to size (#972).
 
+- Check a smaller fp64 basis on three-element CUDA calls, refine mixed
+  Bessel interpolation near the cutoff and reuse eligible untiled
+  decisions on shorter neighbour lists. Evaluate compatible receiver
+  gradients in Cartesian coordinates and share density and geometry
+  launches on small graphs (#807, #929).
+
+- Reduce CUDA work on moving graphs by projecting sparse first-layer
+  spline tables, combining eligible scalar readout derivatives and
+  overlapping spline lookup with geometry or basis work. Handle partial
+  projection tiles and reuse validated ASE launch arguments. Large fp64
+  angular tables can use checked compact coefficients (#807, #929).
+
 - Compare both split orders and allow staggered cuts automatically for
   load balancing on eligible four-GPU grids. Keep explicit controls (#515).
 
@@ -44,18 +56,6 @@
 - Reuse CUDA MD neighbour lists during collective motion in small periodic
   batches after repeated rebuilds or rollbacks. Set `TM_MD_STRETCH=0` to
   keep the previous rebuild schedule (#960).
-
-- Check a smaller fp64 basis on three-element CUDA calls, refine mixed
-  Bessel interpolation near the cutoff and reuse eligible untiled
-  decisions on shorter neighbour lists. Evaluate compatible receiver
-  gradients in Cartesian coordinates and share density and geometry
-  launches on small graphs (#807, #929).
-
-- Reduce CUDA work on moving graphs by projecting sparse first-layer
-  spline tables, combining eligible scalar readout derivatives and
-  overlapping spline lookup with geometry or basis work. Handle partial
-  projection tiles and reuse validated ASE launch arguments. Large fp64
-  angular tables can use checked compact coefficients (#807, #929).
 
 - Refine coarse segments of eligible CUDA fp64 Bessel spline tables within
   the configured memory budget. Combine compatible small CUDA projections
