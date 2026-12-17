@@ -104,6 +104,12 @@ Construct {py:class}`turbomace.md.QuarticNVE` explicitly to enable the
 The 8 fs outer and 1 fs inner intervals are fixed. No environment variable
 or ordinary `MD` option enables this method.
 
+## Domain partitions
+
+`DomainSystem.rebalance(staggered=False)` and `Grid.balance(staggered=False)`
+use one set of planes per axis. Pass `staggered=True` to allow a separate row of
+cuts per slab on the second split axis. See [large systems](../guide/large-systems.md#checkpoint-and-balance-long-runs).
+
 ## Engine settings
 
 Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) for backend support.

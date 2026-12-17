@@ -487,6 +487,11 @@ The report records owned device memory and process RSS separately. The later con
 
 ## Single-GPU capacity and multi-GPU scaling
 
+When the work varies along two axes, compare ordinary and staggered cuts on
+the same ranks. Time the slowest rank and include the initial redistribution
+cost over the intended number of steps. Check ghost memory as well as the
+ratio of maximum to mean edge count.
+
 On an 80 GB A100, the tiled engine completed three consecutive energy, force and stress
 calls on 25.74 million atoms in fp32 and 13.05 million in fp64 (SrTiO₃, MACE-OMAT-0
 medium). Untiled capacities were 1.60 million and 0.847 million respectively. The 25,738,940-atom probe took 118.97 s for its third call and used 65.89 GB of pinned host memory. The 26.19 million-atom probe exceeded available memory.

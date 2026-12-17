@@ -324,3 +324,8 @@ what each driver supports: [MD](guide/md.md#bias-a-run-with-plumed) and [PIMD](g
 The [angle wall example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/plumed_passthrough.py) runs one
 file in both drivers.
 
+## Why does one rank still dominate after balancing the slabs?
+
+Dense regions can lie on opposite sides of a cut in adjacent slabs. Try
+[staggered cuts](guide/large-systems.md#checkpoint-and-balance-long-runs)
+when two or more axes are split. Check the transfer cost and time per step.

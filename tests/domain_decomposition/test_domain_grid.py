@@ -262,3 +262,68 @@ def test_grid_rejects_bad_shapes_and_thin_domains():
         grid.set_cell(np.diag([11.0, 20.0, 20.0]))
     np.testing.assert_array_equal(grid.cell, np.diag([13.0, 20.0, 20.0]))
     grid.set_cell(np.diag([13.0, 2.0, 20.0]))  # an axis with one domain has no halo test
+
+
+@pytest.mark.parametrize("dims", [(3, 4, 1), (1, 2, 3), (2, 1, 2), (2, 2, 2)])
+def test_staggered_halo_and_checkpoint(dims):
+    import torch
+
+    cell = np.array([[80., 2., 0.], [1., 74., 0.], [2., 6., 70.]])
+    grid = Grid(cell, int(np.prod(dims)), 6., dims=dims)
+    first, second = np.flatnonzero(np.array(dims) > 1)[:2]
+    x = np.random.default_rng(123).random((1100, 3))
+    w = 1. + 9. * ((x[:, first] > .5) == (x[:, second] > .5))
+    cuts = grid.balance(torch.from_numpy(x), torch.from_numpy(w), staggered=True)
+    grid.set_cuts(cuts)
+    assert grid.staggered
+    boundaries = np.tile([.2, .2, .2], (grid.P, 1))
+    for rank in range(grid.P):
+        boundaries[rank] = grid.bounds(rank)[0]
+    x = np.vstack([x, boundaries])
+    owner = grid.owner(x)
+    np.testing.assert_array_equal(owner[-grid.P:], np.arange(grid.P))
+    np.testing.assert_array_equal(owner, grid.owner(torch.from_numpy(x)))
+    saved = [c.tolist() for c in grid.cuts]
+    for rank in range(grid.P):
+        lo, hi = _bounds(dims, rank, saved)
+        np.testing.assert_array_equal(owner == rank, np.all((x >= lo) & (x < hi), axis=1))
+        here = x[owner == rank]
+        peers, _, images = grid.neighbours(rank)
+        masks = grid.send_mask(rank, torch.from_numpy(here))
+        # Check every possible peer, even ones outside the stencil, against
+        # a brute force minimum-image distance in fractional plane spacings.
+        for peer in range(grid.P):
+            lower, upper = grid.bounds(peer)
+            centre = (lower + upper) / 2
+            shift = np.rint(here - centre).astype(int)
+            shift[:, grid.periodic_local] = 0
+            dist = abs(here - centre - shift) - (upper - lower) / 2
+            needed = np.all(dist < grid.halo, axis=1)
+            sent = np.zeros(len(here), dtype=bool)
+            for dst, image, mask in zip(peers, images, masks):
+                if dst == peer:
+                    sent |= mask.numpy() & np.all(image == shift, axis=1)
+            if peer != rank:
+                assert not np.any(needed & ~sent)
+    assert grid.owner(torch.empty((0, 3))).shape == (0,)
+
+
+def test_staggered_load_and_invalid_changes():
+    import torch
+
+    grid = Grid(np.eye(3) * 100, 4, 5., dims=(2, 2, 1))
+    x = torch.rand((20000, 3), generator=torch.Generator().manual_seed(8), dtype=torch.float64)
+    w = 1. + 9. * ((x[:, 0] > .5) == (x[:, 1] > .5)).double()
+    peak = []
+    for staggered in (False, True):
+        grid.set_cuts(grid.balance(x, w, staggered=staggered))
+        peak.append(torch.bincount(grid.owner(x), weights=w).max())
+    assert peak[1] < .75 * peak[0]
+    before = grid.owner(x)
+    with pytest.raises(ValueError, match="thinner"):
+        grid.set_cell(np.eye(3) * 12)
+    np.testing.assert_array_equal(before, grid.owner(x))
+    grid = Grid(np.eye(3) * 100, 6, 5., dims=(2, 3, 1))
+    with pytest.raises(ValueError, match="thinner"):
+        grid.set_cuts([[0, .5, 1], [[0, .1, .4, 1], [0, .39, .8, 1]], [0, 1]])
+    assert grid.uniform

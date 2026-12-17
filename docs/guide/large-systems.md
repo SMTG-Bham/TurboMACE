@@ -131,6 +131,19 @@ To save trajectories without gathering, set `trajectory_interval` on `MD` and pa
 
 ## Checkpoint and balance long runs
 
+If empty regions fall in different places in neighbouring slabs, a single cut
+across the entire cell can leave one rank with most of the work. With the
+low-level `DomainSystem` API, call `dom.rebalance(by="edges", staggered=True)` on
+all ranks at the same time. For a 2 × 2 × 1 grid the two x slabs can then use
+different y cuts. The first two split axes are taken in x, y, z order. With
+fewer than two split axes, this uses ordinary slab balancing.
+
+The cuts leave at least one halo between successive cut bands, so the same
+neighbouring ranks suffice. A shrinking cell can exhaust that clearance.
+Checkpoint files preserve the cut rows. Use this version or later to read a
+staggered partition. A subsequent ordinary rebalance restores shared cut
+planes. Automatic MD and relaxation balancing still use shared planes.
+
 With `checkpoint_dir`, MD saves every `checkpoint_interval` steps and at the end. Running the same script again with the same directory resumes from the last complete checkpoint and continues to `steps` in total, so one script can be resubmitted as a chain of jobs. The new job can use a different number of ranks.
 
 For MD, set `balance` on `MD` to an imbalance threshold such as 1.1. The domain boundaries then move at the start and whenever the slowest rank's compute time exceeds the mean by that factor.
