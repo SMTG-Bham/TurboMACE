@@ -1,6 +1,6 @@
 """Optimisers with a dense model Hessian per system: :class:`RFO` and :class:`TrustRegionQuasiNewton`.
 
-By default both keep the Hessian ``B`` itself (not its inverse) of every system as a dense ``[3 n, 3 n]`` matrix over its padded
+Both model the Hessian ``B`` itself (not its inverse) of every system over its padded
 rows (``n`` the largest number of rows in the batch), start it at ``alpha I`` and update it with the BFGS formula
 for the Hessian (J. Nocedal and S. J. Wright, *Numerical Optimization*, 2nd ed., Springer 2006, eq. 6.19)::
 
@@ -27,12 +27,11 @@ as they are accepted). With the step's gradient ``g`` appended to ``Q`` (as ``Qe
 ``Qe`` has curvature ``alpha`` and no gradient, so both steps lie in ``Qe``: the RFO eigenvector of the lowest
 eigenvalue (which is at most 0, below ``alpha``) and the trust-region step ``-(B + lam I)^-1 g``, whose spectrum
 outside ``Qe`` is ``alpha``. The steps are solved with ``Qe^T B Qe`` (``k + 1`` rows for ``k`` accepted directions)
-instead of ``B`` (``3 n`` rows) and are the dense ones up to rounding. ``B`` itself stays dense and is updated as
-before, so batching, refills and the dense fallback are unchanged. The basis holds up to half of a system's rows;
+instead of ``B`` (``3 n`` rows) and are the dense ones up to rounding. The basis holds up to half the coordinates;
 a batch in which a system has filled it, or whose matrices have fewer than ``SUBSPACE_MIN_ROWS`` rows, takes the
 dense step.
 
-With ``TM_RELAX_SUBSPACE=compact``, store only ``H = Q^T B Q`` and update it in basis coordinates.
+Large CUDA batches (or ``TM_RELAX_SUBSPACE=compact``) store only ``H = Q^T B Q`` and update it in basis coordinates.
 Extending Q adds uncoupled rows of curvature alpha. Reconstruct ``B = alpha I + Q (H - alpha I) Q^T``
 before a dense fallback. The shapes of b and q distinguish compact and legacy dense restart state.
 """
@@ -69,6 +68,17 @@ def _orthogonalise(q, v):
     return v
 
 
+def _compact_on(d, n_sys, like):
+    """Choose storage once per fresh batch. The padded matrix size predicts the cost of dense updates."""
+    mode = os.environ.get("TM_RELAX_SUBSPACE", "").strip()
+    if mode not in ("", "auto"):
+        return mode == "compact"
+    # Avoid changing the short CPU and small-batch paths. Eight Si-512 matrices
+    # need 144 MiB even before the basis or transient updates are allocated.
+    return (like.is_cuda and torch.version.hip is None and like.dtype == torch.float64
+            and d >= 3 * 512 and n_sys * d * d * 8 >= (144 << 20))
+
+
 def _compact(st):
     return st["b"].shape[-1] != st["q"].shape[1]
 
@@ -80,7 +90,7 @@ def _initial_matrix(count, size, scale, like):
 
 
 class _HessianOptimizer(Optimizer):
-    """Dense model Hessian ``B`` per system with BFGS updates (see the module docstring)."""
+    """Model Hessian ``B`` per system with BFGS updates (see the module docstring)."""
 
     tags = {"b": "dense", "q": "dense", "nq": "sys", "prev_x": "row", "prev_g": "row", "has_prev": "sys"}
     params = ("maxstep", "alpha")
@@ -96,7 +106,7 @@ class _HessianOptimizer(Optimizer):
         z = like.new_zeros
         d = 3 * max_rows
         k = _basis_cols(d)
-        if k and os.environ.get("TM_RELAX_SUBSPACE", "").strip() == "compact":
+        if k and _compact_on(d, n_sys, like):
             k = min(k, 16)
             b = _initial_matrix(n_sys, k, self.alpha, like)
         else:
@@ -126,7 +136,7 @@ class _HessianOptimizer(Optimizer):
         dense = _initial_matrix(q.shape[0], q.shape[1], self.alpha, q)
         st["b"] = dense.baddbmm_(correction, q.transpose(1, 2))
         st["q"] = q.new_empty(q.shape[0], q.shape[1], 0)
-        st["nq"].zero_()
+        st["nq"] = torch.zeros_like(st["nq"])
 
     def align_fresh(self, st, fresh):
         """A refill inherits the retained systems' storage mode and spare capacity."""
@@ -148,7 +158,8 @@ class _HessianOptimizer(Optimizer):
                 self._resize_compact(st, d, min(limit, max(k, int(st["nq"].max()) + 2)))
                 return
             self._materialise(st)
-        if not st["q"].shape[2] and os.environ.get("TM_RELAX_SUBSPACE", "").strip() == "compact":
+        if not st["q"].shape[2] and (st["q"].shape[1] >= SUBSPACE_MIN_ROWS
+                                     or os.environ.get("TM_RELAX_SUBSPACE", "").strip() == "compact"):
             # Once a batch has fallen back keep its dense representation through refills.
             _resize_dense(st, "b", self.alpha, max_rows)
             st["q"] = st["q"].new_empty(len(st["b"]), d, 0)
@@ -205,6 +216,10 @@ class _HessianOptimizer(Optimizer):
         k = q.shape[2]
         if k == 0:
             return
+        if compact:
+            # The driver saves a shallow snapshot for a CUDA OOM retry. Scatter
+            # into a fresh basis so the snapshot still matches its rank and H.
+            st["q"] = q = q.clone()
         for v in (s, y):
             vo = _orthogonalise(q, v)
             norm = torch.linalg.vector_norm(vo, dim=-1)

@@ -108,7 +108,9 @@ Import optimisers from `turbomace.relax` and pass an instance as `optimizer`. Ea
 
 `MDMin`, `GradientDescent`, `GPMin`, `RFO` and `TrustRegionQuasiNewton` are also available. See the [relaxation API](../reference/modules/relax.rst) for every parameter.
 
-For large RFO or trust-region batches, set `TM_RELAX_SUBSPACE=compact` before starting a run to store the model Hessian in the update basis. The basis and projected matrix start with room for 16 directions and grow together. A system that exceeds half the padded coordinate count triggers dense reconstruction for the batch. Matrices below 48 coordinates use dense storage from the start. The driver keeps its dense batch budget so that a fallback can still fit. Earlier dense optimiser states remain usable. Keep the same setting through a run, including restarts.
+RFO and trust-region relaxation automatically store the Hessian in the update basis for large CUDA batches with float64 optimiser state. The rule uses the initial batch shape. With S systems and R padded rows per system (largest atom count plus three rows when relaxing the cell), it requires R of at least 512 and S × (3R)² × 8 of at least 144 MiB. For example, eight fixed-cell structures with 512 atoms each qualify. Refills and saved states preserve the existing representation unless dense fallback is needed. This rule concerns the optimiser tensors, independently of the model feature precision.
+
+Use `TM_RELAX_SUBSPACE=1` for the previous projected solver with dense storage, `0` for dense steps or `compact` to request compact storage even on smaller batches. The basis and projected matrix start with room for 16 directions and grow together. A system that exceeds half the padded coordinate count triggers dense reconstruction for the batch. Matrices below 48 coordinates use dense storage from the start. Refills keep the dense fallback budget, including the three cell rows of retained variable-cell systems. It covers padded Hessian matrices only. Factor in the model and temporary storage separately. Earlier dense optimiser states remain usable. Keep the same setting through a run, including restarts.
 
 <a id="relax-batching"></a>
 

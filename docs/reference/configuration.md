@@ -241,7 +241,9 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_REFILL_RULE=timed` | Base automatic relaxation refills on observed wall times. The default uses deterministic modelled costs. |
 | `TM_RELAX_RESTRAINT_VIRIAL=0` | Exclude atom-pair restraint virials from variable-cell relaxation. The default includes them in the enthalpy gradient. |
 | `TM_RELAX_LOCAL=0` | Disable automatic local evaluation for supported CUDA fp64 fixed-cell relaxations with a small mobile subset. |
-| `TM_RELAX_SUBSPACE=compact` | Store and update RFO and trust-region Hessians in the growing update basis. The default retains dense storage. See [relaxation](../guide/relax.md). |
+| `TM_RELAX_SUBSPACE=auto` | Default. Use compact RFO and trust-region Hessian storage for fresh CUDA batches with float64 optimiser state, at least 512 padded rows per system and at least 144 MiB of padded Hessians. Otherwise keep dense storage. See [relaxation](../guide/relax.md). |
+| `TM_RELAX_SUBSPACE=1` | Retain dense storage and use projected steps where eligible. |
+| `TM_RELAX_SUBSPACE=compact` | Request compact storage for every eligible subspace, including CPU and smaller CUDA batches. |
 | `TM_RELAX_SUBSPACE=0` | Diagonalise the dense model Hessian at every `RFO` and `TrustRegionQuasiNewton` step. The default solves each step in the subspace of the BFGS updates (the same step up to rounding). |
 | `TM_TORCHSIM_QUAL_MODEL=path`, `TM_TORCHSIM_QUAL_STEPS=n` | Choose the trained test model and step count for torch-sim autobatching qualification. |
 | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` | Allow older trusted mace-torch checkpoint formats with PyTorch 2.6 or later. The exporter sets this flag. |

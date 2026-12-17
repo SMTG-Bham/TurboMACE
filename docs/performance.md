@@ -16,7 +16,7 @@ The {download}`figure provenance record <_static/paper/PROVENANCE.txt>` identifi
 
 ## Measuring relaxation memory
 
-Use `TM_RELAX_SUBSPACE=compact` with RFO or trust-region relaxation to reduce optimiser state while the update rank stays small. For D padded coordinates and K allocated directions, the basis and matrix use D × K + K² values per system. Compare time to the same force threshold against the default and L-BFGS. Include spare columns, dense fallback and model workspace when measuring peak memory.
+RFO and trust-region relaxation select compact storage automatically for [large CUDA batches](guide/relax.md). Use `TM_RELAX_SUBSPACE=1` as the dense storage control while keeping the same projected steps. For D padded coordinates and K allocated directions, the basis and matrix use D × K + K² values per system. Compare time to the same force threshold against the default and L-BFGS. Include spare columns, dense fallback and model workspace when measuring peak memory.
 
 ## Measuring CPU spline preparation
 
