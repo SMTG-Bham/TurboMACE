@@ -4,6 +4,8 @@ import json
 import sys
 from types import SimpleNamespace
 
+import pytest
+
 from bench import md_skin_pilot as pilot
 
 
@@ -35,3 +37,11 @@ def test_pilot_cannot_see_long_runs(monkeypatch, capsys):
     assert rows["policy"]["inclusive"] == 11.
     assert rows["policy"]["atom_steps_s"] == 512 * 2048 / 11.
     assert rows["auto"]["inclusive"] == 3.
+
+
+@pytest.mark.parametrize("values", [["1", "1"], ["nan"], ["0"]])
+def test_invalid_pilot_widths(monkeypatch, values):
+    monkeypatch.setattr(sys, "argv", ["pilot", "unused", "--case", "water", "--widths", *values])
+    with pytest.raises(SystemExit) as exc:
+        pilot.main()
+    assert exc.value.code == 2

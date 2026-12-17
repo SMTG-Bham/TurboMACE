@@ -74,6 +74,7 @@ def main():
     ap.add_argument("--case", choices=("si512", "si4096", "al500", "water"), required=True)
     ap.add_argument("--ensemble", choices=("nve", "nvt"), default="nvt")
     ap.add_argument("--precision", choices=("fp32", "fp64"), default="fp32")
+    ap.add_argument("--widths", type=float, nargs="+", default=[.25, .5, 1.])
     ap.add_argument("--pilot", type=int, default=128)
     ap.add_argument("--steps", type=int, default=2048)
     ap.add_argument("--repeats", type=int, default=3)
@@ -81,10 +82,12 @@ def main():
     if args.pilot < 128 or args.steps < args.pilot or args.repeats < 1:
         ap.error("need 128 <= pilot <= steps and at least one repeat")
 
+    if len(set(args.widths)) != len(args.widths) or not all(np.isfinite(w) and w > 0 for w in args.widths):
+        ap.error("pilot widths must be positive, finite and distinct")
     atoms, temperature, timestep = _structure(args.case)
     model = load(args.model, device="cuda", precision=args.precision, elements=sorted(set(map(int, atoms.numbers))))
     settings = (model, atoms, temperature, timestep, args.ensemble)
-    widths = ["auto", .25, .5, 1.]
+    widths = ["auto", *args.widths]
     # Prime the default once. The policy pays for any additional graph setup.
     _measure(*settings, 72, args.pilot, "auto")
     for i in range(args.repeats):
@@ -93,7 +96,7 @@ def main():
         # Interleave the full policy with independent long controls. The
         # decision gets only the pilot durations, never a full control.
         arms = list(reversed(order))
-        arms.insert((2 * i) % (len(widths) + 1), "policy")
+        arms.insert((i * len(widths)) // max(1, args.repeats - 1), "policy")
         records, endpoints = {}, {}
         for arm in arms:
             if arm == "policy":
