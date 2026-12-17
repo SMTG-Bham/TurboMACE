@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Let each slab choose its own second-axis boundary when calling
+  `DomainSystem.rebalance(staggered=True)` on a distributed structure (#515).
+
 - Refine coarse segments of eligible CUDA fp64 Bessel spline tables within
   the configured memory budget. Combine compatible small CUDA projections
   that share their input on single-species graphs (#929).

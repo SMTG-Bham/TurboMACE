@@ -1,3 +1,7 @@
+## Domain decomposition
+
+- Measure staggered load balancing on multi-node trajectories before considering automatic selection (#515).
+
 ## B200 single-call inference
 
 - Check small CUDA projection throughput and short-list reuse on other

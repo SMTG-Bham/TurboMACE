@@ -436,13 +436,14 @@ class DomainSystem:
         if self.version is not None:
             self.cell_t = torch.as_tensor(self.grid.cell, dtype=torch.float64, device=self.atoms.device)[None].contiguous()
 
-    def rebalance(self, by: str = "auto", extra=None):
+    def rebalance(self, by: str = "auto", extra=None, *, staggered: bool = False):
         """Move the grid's cut planes so every slab of ranks along each axis has the same work, send the atoms to
         their new owners and rebuild.
 
         ``by="edges"`` weighs each atom by its edges (neighbours within cutoff plus skin); ``"time"`` also
         scales each rank's atoms by its measured compute time per edge (it accounts for per-atom work and
         uneven devices); ``"auto"`` uses time when calls were timed since the last :meth:`reset_timing`.
+        With staggered=True the second split axis can use different cuts in each first-axis slab.
         Every rank calls it together. The domains stay at least one halo thick. ``extra``: per-atom tensors that
         move with their atoms (returned in the new order; the return value is then ``(cuts, extra)``)."""
         import torch
@@ -460,7 +461,7 @@ class DomainSystem:
             w = w * per_edge
         elif by != "edges":
             raise ValueError("by must be 'auto', 'edges' or 'time'")
-        cuts = self.grid.balance(torch.remainder(at.frac(), 1.0), w, self.comm)
+        cuts = self.grid.balance(torch.remainder(at.frac(), 1.0), w, self.comm, staggered=staggered)
         self.grid.set_cuts(cuts)
         moved = _redistribute(self, extra)
         self.build()

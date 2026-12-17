@@ -718,6 +718,11 @@ python -m bench.bench_dispersion --models d3 d4 --repeats 3 4 --samples 15 --out
 OMP_NUM_THREADS=16 python -m bench.dispersion_cpu --sizes 2 4 8 --cases d3 d3_atm d4_noatm d4 --repeat 3
 ```
 
+Run `torchrun --standalone --nproc-per-node=4 -m bench.domain_staggered mp0_medium.tmace`
+on four CUDA GPUs to compare shared and staggered cuts for uniform Si, diagonal
+density variation and a cavity. The script verifies energy, forces and stress,
+then reports setup, slowest-rank time, throughput and peak Torch allocation.
+
 **Domain decomposition.** `turbomace bench domain REPS STEPS` times MD of one structure over the ranks, one engine
 memory mode per series (`--mode untiled|tiled|tiled-keep|offload`, `--grid PxxPyxPz`). `--capacity` searches the
 largest system per mode and `--check RECORDS --require 1,3,6,9` requires the same energy on every GPU count. Every
