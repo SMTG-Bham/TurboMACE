@@ -110,6 +110,10 @@ turbomace.pimd.umbrella
 
 .. currentmodule:: turbomace.pimd.umbrella
 
+.. autofunction:: harmonic_window_problem
+
+.. autofunction:: require_harmonic_windows
+
 .. py:data:: PROTON_TRANSFER_TEMPLATE
 
    PLUMED input template for a proton-transfer umbrella window.

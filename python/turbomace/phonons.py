@@ -654,6 +654,8 @@ class CommensuratePhonons:
     max_denominator : int
         Largest denominator of a requested coordinate (default 64).
 
+    Notes
+    -----
     The input cell must be periodic, unconstrained, and relaxed with the same model. The polar non-analytic
     correction is zero at every point a supercell contains except Gamma, so these energies are complete for
     q != 0; for the direction-dependent Gamma limit use :meth:`PhononResult.gamma_limit`. The energies are those
