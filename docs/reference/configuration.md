@@ -462,7 +462,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_SYMCON_TASKS=n` | Set the nodes-per-thread threshold for splitting contractions into channel tasks (default 8). |
 | `TM_TABLE_HASH=1` | Print hashes and achieved error after CPU table builds. |
 | `TM_TABLE_REACH=1` | Opt in before model loading to CPU fp64 distance-limited spline tables (default off). Requires incremental per-pair grids with direct packed fill and multiple tables. Prepare a 0.30 Å margin rounded up plus one bin on both sides, check current distances every call and extend coverage as needed. Empty graphs, unsupported configurations and coverage of at least 87.5% use ordinary preparation. The usual budget fallbacks still apply. |
-| `TM_TABLE_INCR=0` | Rebuild all pair spline tables when a new element appears. |
+| `TM_TABLE_INCR=0` | Rebuild all pair spline tables when a new element appears. CUDA normally searches the current grid and reuses device rows for pairs with unchanged segment counts. |
 | `TM_TABLE_PACK_FILL=0` | Build a double table before packing CPU fp64 spline rows. |
 | `TM_TABLE_RELEASE=0` | Retain old spline-table pages throughout an incremental Linux rebuild. |
 | `TM_XTABLE=1` / `=0` | Force (1) or disable (0) the shared transformed-distance spline table for eligible CPU models. By default it is tried when pair tables exceed the budget. |

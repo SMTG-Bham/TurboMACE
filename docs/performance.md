@@ -546,3 +546,5 @@ observation interval and any differences in logging. An outer step spans 8 fs.
 Measure a force call on a fresh composition and again after another composition has used the same model. CUDA selects the first-layer basis from the active species. The prepared spline tables can still grow. Include alternating compositions to measure cache reuse. Keep graph construction, requested outputs, model precision and repeated-environment settings identical. Separate setup from steady-state calls.
 
 For displacements include graph searches and unpacking. For constrained relaxation time the full run to the same force threshold and record rebuilds. For large CUDA systems report device memory, host pinned memory and elapsed time separately. Streamed offload trades additional transfers for a smaller node arena.
+
+For CUDA device builds, compare element additions with and without `TM_TABLE_INCR=0`. The profile reports how many pair tables were copied. Include both buffers in peak VRAM measurements.

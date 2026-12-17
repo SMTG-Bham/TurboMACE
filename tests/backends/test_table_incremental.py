@@ -3,7 +3,7 @@ against the full rebuild (TM_TABLE_INCR=0), on the CPU and on CUDA. The tables t
 the table bytes, the pair index and the grids, with the stored-table error) and every result must be bit-identical.
 
 On CUDA this is the host build (TM_TABLE_DEVICE=0), which reuses the rows of the pairs it has, as on the CPU. The GPU
-build, the default there, does not reuse rows (tests/backends/cuda/test_cuda_table_device.py).
+build has a separate comparison against a fresh device build below.
 """
 import json
 import re
@@ -46,12 +46,12 @@ def run(device, variant, precision, env):
                     "stages": STAGES}
     env = dict(env, TM_TABLE_HASH="1", TM_PROFILE="1")
     if device == "cuda":
-        env["TM_TABLE_DEVICE"] = "0"  # the host build (the GPU build is the default and does not reuse rows)
+        env.setdefault("TM_TABLE_DEVICE", "0")
     p = run_python(code, env=python_env(env))
     line = [ln for ln in p.stdout.splitlines() if ln.startswith("RESULT")][0]
     hashes = re.findall(r"TABLE_HASH (\w+) rows (\d+) tables (\d+) err (\S+)", p.stderr)
     reused = [int(m) for m in re.findall(r"\((\d+) reused,", p.stderr)]
-    if device == "cuda" and precision == "fp32":
+    if device == "cuda" and precision == "fp32" and env["TM_TABLE_DEVICE"] == "0":
         assert ("direct fp32 upload" in p.stderr) == (env.get("TM_TABLE_PAR") != "0")
     return json.loads(line[6:]), hashes, reused
 
@@ -89,3 +89,24 @@ def test_cuda_direct_host_fill(variant):
     new = run("cuda", variant, "fp32", {"TM_TABLE_PAR": "1"})
     assert len(new[1]) == len(STAGES) and any(new[2])
     assert new == old
+
+@pytest.mark.cuda
+@requires_cuda
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_cuda_device_reuse(precision):
+    """Device reuse follows the full grid search and must retain the measured error."""
+    import numpy as np
+
+    def prepared(incr):
+        return run("cuda", "nonlinear", precision, {"TM_TABLE_DEVICE": "1", "TM_TABLE_INCR": incr})
+
+    ref, _, old_counts = prepared("0")
+    out, _, counts = prepared("1")
+    assert len(counts) == len(STAGES) and not any(old_counts)
+    assert counts[0] == 0 and any(counts)
+    tol = 1e-12 if precision == "fp64" else 1e-6
+    for actual, expected in zip(out, ref, strict=True):
+        for key in ("e", "f", "s", "serr"):
+            def values(row):
+                return [float.fromhex(x) for x in np.atleast_1d(row[key])]
+            np.testing.assert_allclose(values(actual), values(expected), atol=tol, rtol=tol)

@@ -572,3 +572,5 @@ Here `dE_dx` is the energy derivative for replacing Sr with Ba while the fractio
 ## CUDA table preparation
 
 CUDA normally prepares radial spline tables on the GPU. If the build needs more scratch memory than is available, it can build on the host and upload the result. This can raise host memory use during the first call.
+
+When an element appears, the CUDA device builder searches the updated grids before reusing unchanged pair tables. If keeping the previous buffer causes an allocation failure, it retries without retaining it.

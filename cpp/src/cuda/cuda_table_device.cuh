@@ -11,7 +11,7 @@
 // powers of two, the 5/8, 3/4, 7/8 steps, the cap at 4096, the column scale, the memory budget and the notices) in the
 // order and with the rules of the host build. It mirrors the host default path: per-pair grids (TM_PAIR_GRID),
 // TM_GRID_STEPS, TM_PAIR_DEDUP, TM_PAIR_SEGS; the host-only switches (TM_TABLE_LEVEL, TM_TABLE_BATCH, TM_TABLE_SIMD,
-// TM_TABLE_PAR) do not apply, and there is no incremental reuse of an earlier build.
+// TM_TABLE_PAR) do not apply, and unchanged per-pair grids can reuse device rows after the search.
 //
 // Not bit-identical to the host build: the MLP's sums run in another order (cuBLAS against OpenBLAS) and the device's
 // exp/sin/tanh/pow round differently from glibc's, so the table values differ at rounding level, and a segment whose
@@ -302,7 +302,7 @@ __device__ __forceinline__ double tb_meas(const double* cf, double tq, double hh
 struct TbFill {
   int64_t q, k0;
   double hh;
-  int32_t emask, pad;  // bit 0: measure at t = 0, bit 1: at t = 1 (the end lies in [rmin, r_max))
+  int32_t emask, pair;  // bit 0: measure at t = 0, bit 1: at t = 1 (the end lies in [rmin, r_max))
 };
 // coefficients of each interval into the device table (float-rounded for the measure when store_float), and the
 // stored error at both ends: per-column maxima into colerr (block per kTbPer intervals)
@@ -315,6 +315,10 @@ __global__ void k_tb_fill(int64_t n_iv, int64_t n_out, int64_t pitch, const TbFi
     double m = 0;
     for (int64_t q = q0; q < q1; ++q) {
       const TbFill f = fl[q];
+      if (q > q0 && f.pair != fl[q - 1].pair) {
+        tb_atomic_max(colerr + fl[q - 1].pair * n_out + c, m);
+        m = 0;
+      }
       const double A = Y[f.k0 * n_out + c], d0 = D[f.k0 * n_out + c];
       const double B = Y[(f.k0 + 1) * n_out + c], d1 = D[(f.k0 + 1) * n_out + c];
       const double m0 = f.hh * d0, m1 = f.hh * d1;
@@ -327,13 +331,14 @@ __global__ void k_tb_fill(int64_t n_iv, int64_t n_out, int64_t pitch, const TbFi
       if (f.emask & 1) m = fmax(m, tb_meas(cf, 0.0, f.hh, A, d0));
       if (f.emask & 2) m = fmax(m, tb_meas(cf, 1.0, f.hh, B, d1));
     }
-    tb_atomic_max(colerr + c, m);
+    tb_atomic_max(colerr + fl[q1 - 1].pair * n_out + c, m);
   }
 }
 // a sampled test point of the fill: table row q, t in the interval, its row i of the batch
 struct TbTest {
   int64_t q;
   double tq, hh;
+  int64_t pair;
 };
 template <class T>
 __global__ void k_tb_test(int64_t n_pt, int64_t n_out, int64_t pitch, const TbTest* __restrict__ pt, const double* __restrict__ Y,
@@ -344,11 +349,15 @@ __global__ void k_tb_test(int64_t n_pt, int64_t n_out, int64_t pitch, const TbTe
     double m = 0;
     for (int64_t p = p0; p < p1; ++p) {
       const TbTest t = pt[p];
+      if (p > p0 && t.pair != pt[p - 1].pair) {
+        tb_atomic_max(colerr + pt[p - 1].pair * n_out + c, m);
+        m = 0;
+      }
       double cf[4];
       for (int k = 0; k < 4; ++k) cf[k] = double(table[tb_dix(t.q, c, k, pitch, planes)]);
       m = fmax(m, tb_meas(cf, t.tq, t.hh, Y[p * n_out + c], D[p * n_out + c]));
     }
-    tb_atomic_max(colerr + c, m);
+    tb_atomic_max(colerr + pt[p1 - 1].pair * n_out + c, m);
   }
 }
 
@@ -601,12 +610,24 @@ static cuda_detail::kernel_cache::Key tb_grid_key(const RadialOp& h, const CudaE
   return key;
 }
 
+// One cache per radial op. Only the last successful device build owns reusable
+// rows. Unscaled per-pair errors can be reduced again with a new column scale.
+struct TbPrevious {
+  int ns = 0, prefix = 0;
+  int64_t pitch = 0;
+  bool planes = false;
+  double rmin = 0, tol = 0;
+  std::vector<int32_t> lookup, counts;
+  std::vector<int64_t> starts;
+  std::vector<double> errors;
+};
+
 // RadialOp::prepare_tables on the device (see the top of this file). Sets the same host fields (grids, pair tables,
 // notices; `h.table` stays empty) and writes the coefficients into `table` in the device layout (planes: the fp64
 // [a, b | c, d] planes of TM_SPLINE_PLANES). Returns false, with nothing changed, when it does not apply (splines off).
 template <class T>
 bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes, int& prefix, int64_t& pitch,
-                             bool allow_fixed) {
+                             bool allow_fixed, TbPrevious& previous, DBuf<T>& old) {
   const Options& opt = E.opt;
   if (!opt.spline) return false;
   const bool store_float = std::is_same_v<T, float>;
@@ -1065,10 +1086,50 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
     pitch = no;
     prefix = opt.spline_mem_budget - bytes >= 16 ? int(16 / sizeof(T)) : 0;
   }
+  // The search above always uses the current column maxima. Copy a pair only
+  // if all its segment counts agree, so the coefficients and sampled radii
+  // are unchanged. Pair lookup also handles reordering and radius aliases.
+  const bool incremental = per_pair && env_on("TM_TABLE_INCR");
+  const int64_t slots = incremental ? P : 1;
+  std::vector<double> sc(size_t(no * slots), 0.0);
+  std::vector<int> keep(size_t(P), -1);
+  int reused = 0;
+  if (old.p && incremental && previous.ns == NS && previous.pitch == pitch &&
+      previous.planes == planes && previous.rmin == rmin && previous.tol == tol) {
+    for (int64_t pi = 0; pi < P; ++pi) {
+      const auto& pair = pairs[size_t(pi)];
+      const int id = previous.lookup[size_t(pair.first * n_el + pair.second)];
+      if (id < 0 || !std::equal(nseg.begin() + pi * NS, nseg.begin() + (pi + 1) * NS,
+                                 previous.counts.begin() + int64_t(id) * NS)) continue;
+      keep[size_t(pi)] = id;
+      ++reused;
+    }
+  }
+  if (!reused) old = DBuf<T>();
   table.ensure_exact(size_t(std::max<int64_t>(rows_all * 4 * pitch, 1)) + prefix);
+  if (reused) {
+    for (int64_t pi = 0; pi < P; ++pi) {
+      const int id = keep[size_t(pi)];
+      if (id < 0) continue;
+      const int64_t dst = h.pseg_start[pi * (NS + 1)];
+      const int64_t rows = h.pseg_start[pi * (NS + 1) + NS] - dst;
+      const int64_t src = previous.starts[int64_t(id) * (NS + 1)];
+      CK(cudaMemcpyAsync(table.p + prefix + dst * 4 * pitch, old.p + previous.prefix + src * 4 * pitch,
+                         size_t(rows * 4 * pitch) * sizeof(T), cudaMemcpyDeviceToDevice, E.stream));
+      std::copy_n(previous.errors.data() + id * no, no, sc.data() + pi * no);
+    }
+    CK(cudaStreamSynchronize(E.stream));
+    old = DBuf<T>();
+  }
+  if (prof || env_flag("TM_DEBUG"))
+    fprintf(stderr, "spline tables (device): %lld pairs (%d reused, %lld built)\n",
+            (long long)P, reused, (long long)(P - reused));
   DBuf<double> colerr;
-  colerr.ensure_exact(size_t(no));
-  CK(cudaMemsetAsync(colerr.p, 0, size_t(no) * sizeof(double), E.stream));
+  colerr.ensure_exact(sc.size());
+  if (reused)
+    CK(cudaMemcpyAsync(colerr.p, sc.data(), sc.size() * sizeof(double), cudaMemcpyHostToDevice, E.stream));
+  else
+    CK(cudaMemsetAsync(colerr.p, 0, sc.size() * sizeof(double), E.stream));
   auto seg_row0 = [&](int64_t pi, int sgi) {
     return per_pair ? h.pseg_start[pi * (NS + 1) + sgi] : pi * h.n_int + h.seg_start[sgi];
   };
@@ -1092,6 +1153,7 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
     clear_rows();
     for (int64_t pi = 0; pi < P; ++pi)
       for (int sgi = 0; sgi < NS; ++sgi) {
+        if (keep[size_t(pi)] >= 0) continue;
         const int64_t ns = seg_cnt(pi, sgi);
         if (int64_t(rr.size()) + ns + 1 > cap) flush();
         const double hh = SL / ns;
@@ -1106,7 +1168,7 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
           if (!(r0 < rmin || r0 >= r_max)) mask |= 1;
           const double r1 = r0 + 1.0 * hh;
           if (!(r1 < rmin || r1 >= r_max)) mask |= 2;
-          fl.push_back(TbFill{row0 + local, k0 + local, hh, mask, 0});
+          fl.push_back(TbFill{row0 + local, k0 + local, hh, mask, incremental ? int(pi) : 0});
         }
       }
     flush();
@@ -1130,6 +1192,7 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
     clear_rows();
     for (int64_t pi = 0; pi < P; ++pi)
       for (int sgi = 0; sgi < NS; ++sgi) {
+        if (keep[size_t(pi)] >= 0) continue;
         const int64_t ns = seg_cnt(pi, sgi), row0 = seg_row0(pi, sgi);
         const double hh = SL / ns;
         const int64_t stride = std::max<int64_t>(1, ns / 64);
@@ -1141,16 +1204,17 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
             if (r < rmin || r >= r_max) continue;
             if (int64_t(rr.size()) + 1 > cap) flush();
             push_row(r, pairs[size_t(pi)]);
-            pts.push_back(TbTest{row0 + local, kTs[j], hh});
+            pts.push_back(TbTest{row0 + local, kTs[j], hh, incremental ? pi : 0});
           }
         }
       }
     flush();
   }
-  std::vector<double> sc(static_cast<size_t>(no));
-  CK(cudaMemcpy(sc.data(), colerr.p, size_t(no) * sizeof(double), cudaMemcpyDeviceToHost));
+  CK(cudaMemcpy(sc.data(), colerr.p, sc.size() * sizeof(double), cudaMemcpyDeviceToHost));
   double stored_err = 0;
-  for (int64_t c = 0; c < no; ++c) stored_err = std::max(stored_err, RadialOp::scaled_error(sc[size_t(c)], colmax[size_t(c)]));
+  for (int64_t i = 0; i < slots; ++i)
+    for (int64_t c = 0; c < no; ++c)
+      stored_err = std::max(stored_err, RadialOp::scaled_error(sc[size_t(i * no + c)], colmax[size_t(c)]));
   if (prof) {
     prof_mark("spline tables end (device)");
     fprintf(stderr, "spline tables (device): %lld pair(s), %lld intervals, %lld columns: colmax %.1f ms, search %.1f ms, "
@@ -1161,6 +1225,8 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
   if (fixed && stored_err > tol) return false;
   if (fixed && env_flag("TM_DEBUG"))
     fprintf(stderr, "spline (device): fixed single-pair grid on SM100, %lld intervals\n", (long long)h.n_int);
+  if (incremental)
+    previous = {NS, prefix, pitch, planes, rmin, tol, h.pair_table, nseg, h.pseg_start, std::move(sc)};
   last_err = std::max(last_err, stored_err);
   int capped_count = 0;
   for (int sgi = 0; sgi < NS; ++sgi) {
@@ -1199,15 +1265,15 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
 }
 
 template <class T>
-bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes, int& prefix, int64_t& pitch) {
+bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes, int& prefix, int64_t& pitch, TbPrevious& previous, DBuf<T>& old) {
   if (!E.opt.spline) return false;
   const int original_prefix = prefix;
   const int64_t original_pitch = pitch;
-  if (try_build_tables_device(E, h, last_err, table, planes, prefix, pitch, true)) return true;
+  if (try_build_tables_device(E, h, last_err, table, planes, prefix, pitch, true, previous, old)) return true;
   // Rounding the proposed coefficients exceeded the tolerance. Release all
   // temporary storage before repeating the standard search and budget check.
   table = DBuf<T>();
   prefix = original_prefix;
   pitch = original_pitch;
-  return try_build_tables_device(E, h, last_err, table, planes, prefix, pitch, false);
+  return try_build_tables_device(E, h, last_err, table, planes, prefix, pitch, false, previous, old);
 }

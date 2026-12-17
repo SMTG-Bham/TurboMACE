@@ -554,3 +554,7 @@ size, sampling and, for path integrals, the bead count. See [Molecular dynamics]
 With a fixed edge order, the serial buffered sender pass carries the running sum across receiver chunks when the destination starts at zero and no other gradient has contributed. The tested fp32 and fp64 calls reproduced the full-buffer bytes. Tiles, checkpoints, halos, recomputation, alternate kernels and other devices may use different reduction orders.
 
 Check grouped displacements against individual displacements before and after the acoustic sum rule. Check local relaxation energies and mobile forces at rebuilds against full evaluations. Differences at rounding level are possible even when support is exact. No accuracy threshold is relaxed.
+
+### CUDA device table reuse
+
+The device builder recomputes the column scales and interval counts for the current element set. It carries unscaled sampled errors with retained rows and applies the new scale. Changes in cuBLAS batch dimensions can affect the last bits.

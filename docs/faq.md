@@ -328,3 +328,6 @@ what each driver supports: [MD](guide/md.md#bias-a-run-with-plumed) and [PIMD](g
 The [angle wall example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/plumed_passthrough.py) runs one
 file in both drivers.
 
+## Why does CUDA search the grid again when I add an element?
+
+A new pair can change the column maxima used to scale interpolation errors. A pair can reuse its coefficients after the search confirms the same grid.

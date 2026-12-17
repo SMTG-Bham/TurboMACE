@@ -210,3 +210,5 @@
 ## CUDA spline preparation
 
 - Repeat the host fp32 upload comparison on A100 and B200 with large element sets (#972).
+
+- Check incremental device build time and old plus new peak VRAM on A100 and B200 (#971).

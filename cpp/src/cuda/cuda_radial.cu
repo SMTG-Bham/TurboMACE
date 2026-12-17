@@ -1113,6 +1113,9 @@ struct CRadial : COp {
   DBuf<fp> density;
   bool dv_self() const override { return true; }  // (no backward: the convs take the distances' gradient)
   CudaRadial R;
+#ifndef __HIPCC__
+  TbPrevious previous;
+#endif
   // Host builds only. Keep reusable fp32 rows in upload order, as on Metal.
   std::unique_ptr<float[]> host_rows;
   size_t host_count = 0;
@@ -1219,11 +1222,14 @@ struct CRadial : COp {
     // bit-identical to the host build). TM_TABLE_DEVICE=0: the host build (A/B and fallback). Read at every
     // preparation, so a test can build both in one process.
     bool dev = false;
+    TbPrevious reuse = std::exchange(previous, TbPrevious{});
     if (env_on("TM_TABLE_DEVICE") && E.opt.spline) {
       host_rows.reset();
       R.host.float_rows = nullptr;
       host_count = 0;
-      R.table = DBuf<fp>();  // the old table first
+      DBuf<fp> old;
+      if (reuse.ns && env_on("TM_TABLE_INCR")) old = std::move(R.table);
+      else R.table = DBuf<fp>();
       try {
         // MPA-0 convolution starts at column 513. Align its first 16-byte vector
         // to 128 bytes in every row (and in both fp64 planes). Only the stored
@@ -1233,7 +1239,25 @@ struct CRadial : COp {
           pitch = 1800;
           prefix = int(112 / sizeof(fp));
         }
-        dev = build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes, prefix, pitch);
+        const int initial_prefix = prefix;
+        const int64_t initial_pitch = pitch;
+        auto build = [&] {
+          return build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes, prefix, pitch, reuse, old);
+        };
+        try {
+          dev = build();
+        } catch (const cuda_detail::OutOfMemory&) {
+          if (!old.p && !reuse.ns) throw;
+          // Never require two resident tables to prepare a larger element set.
+          old = DBuf<fp>();
+          R.table = DBuf<fp>();
+          reuse = TbPrevious{};
+          prefix = initial_prefix;
+          pitch = initial_pitch;
+          dev = build();
+        }
+        if (dev && R.host.use_spline && R.host.per_pair && env_on("TM_TABLE_INCR"))
+          previous = std::move(reuse);
         if (dev && R.host.use_spline && pitch != R.host.n_out && env_flag("TM_DEBUG"))
           fprintf(stderr, "spline (device): padded MPA-0 row to %lld columns\n", (long long)pitch);
       } catch (const cuda_detail::OutOfMemory&) {  // its scratch did not fit: the host build
