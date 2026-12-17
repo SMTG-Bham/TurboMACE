@@ -13,7 +13,78 @@ batching windows or averaging heads cannot be applied to a single-model call.
 - [Compact curvature in relaxation](relax-compact-961.md) (#961)
 - [Independent umbrella windows](umbrella-windows-962.md) (#962)
 
-## Comparison with main
+## Automatic selection on CUDA
+
+The follow-up changes in `e37cdb8c817e68d3af52a7738fa2370593ac3b83`
+supersede the initial opt-in policies below. See the dedicated measurements
+for [compact Hessians](relax-auto-961.md), [domain partitions](domain-staggered-515.md)
+and [collective motion](skin-stretch-960.md). The [skin pilot](md-skin-pilot-960.md)
+remains a benchmark only. All timings in this section compare TurboMACE
+configurations on Baskerville.
+
+### Regression measurements after enabling automatic selection
+
+Job 1021094 repeated the protocol below against `a4c1f14c` on a shared B200
+node, using `python -m bench.suite compare base.json pre47.json`. The
+candidate used the integration tree `fc5f6bf9` with the CUDA and Python
+dispatch changes from `96ce999f`. The only Python package difference
+from the merged revision above was explanatory text in the MD driver's
+module docstring. All native sources matched. Build 1021038 produced
+`ec6675a0d48d9c7c192beeb3ae21f6735f3dc2ff2111c1e1cb23cc29e76fd8fa`.
+All 16 comparisons passed the 3% threshold. The median change was
+−0.02%, with the largest increase at 0.80%. These measurements check
+ordinary inference for regressions. They do not measure simulation speedups.
+
+| Model | System | Precision | Time (µs) | Million atom-steps/s | Peak RSS (MiB) | Peak Torch (MiB) | Time change |
+|---|---|---|---:|---:|---:|---:|---:|
+| MPA-0 | Si 64 | fp32 | 164.24 → 165.14 | 0.390 → 0.388 | 1132 → 1291 | 0.16 → 0.16 | +0.55% |
+| MPA-0 | Si 64 | fp64 | 194.74 → 192.73 | 0.329 → 0.332 | 1086 → 1241 | 0.16 → 0.16 | -1.04% |
+| MPA-0 | Si 512 | fp32 | 325.34 → 324.06 | 1.574 → 1.580 | 1158 → 1158 | 1.26 → 1.26 | -0.39% |
+| MPA-0 | Si 512 | fp64 | 480.25 → 479.21 | 1.066 → 1.068 | 1112 → 1112 | 1.26 → 1.26 | -0.22% |
+| MPA-0 | Si 4096 | fp32 | 2142.89 → 2160.02 | 1.911 → 1.896 | 1863 → 1861 | 4.08 → 4.08 | +0.80% |
+| MPA-0 | Si 4096 | fp64 | 3160.31 → 3154.50 | 1.296 → 1.298 | 1817 → 1817 | 4.08 → 4.08 | -0.18% |
+| MPA-0 | SrTiO₃ 8640 | fp32 | 6292.87 → 6285.58 | 1.373 → 1.375 | 3379 → 3378 | 13.58 → 13.58 | -0.12% |
+| MPA-0 | SrTiO₃ 8640 | fp64 | 9327.84 → 9332.17 | 0.926 → 0.926 | 3335 → 3334 | 13.58 → 13.58 | +0.05% |
+| MP-0 | Si 64 | fp32 | 137.46 → 137.50 | 0.466 → 0.465 | 979 → 1088 | 0.16 → 0.16 | +0.03% |
+| MP-0 | Si 64 | fp64 | 184.35 → 183.62 | 0.347 → 0.349 | 940 → 1053 | 0.16 → 0.16 | -0.40% |
+| MP-0 | Si 512 | fp32 | 220.70 → 221.27 | 2.320 → 2.314 | 1069 → 1069 | 1.26 → 1.26 | +0.26% |
+| MP-0 | Si 512 | fp64 | 448.84 → 450.28 | 1.141 → 1.137 | 1027 → 1027 | 1.26 → 1.26 | +0.32% |
+| MP-0 | Si 4096 | fp32 | 1544.70 → 1543.49 | 2.652 → 2.654 | 1779 → 1778 | 4.08 → 4.08 | -0.08% |
+| MP-0 | Si 4096 | fp64 | 3070.97 → 3073.43 | 1.334 → 1.333 | 1733 → 1730 | 4.08 → 4.08 | +0.08% |
+| MP-0 | SrTiO₃ 8640 | fp32 | 4413.57 → 4417.41 | 1.958 → 1.956 | 3213 → 3216 | 13.58 → 13.58 | +0.09% |
+| MP-0 | SrTiO₃ 8640 | fp64 | 8914.85 → 8896.61 | 0.969 → 0.971 | 3174 → 3173 | 13.58 → 13.58 | -0.20% |
+
+### Automatic fallback under frequent rebuilds
+
+Job 1021103 used the merged build on a shared B200. Run MPA-0 fp64
+fixed-cell NVE with centre-of-mass projection disabled on the silicon
+and aluminium fixtures in `bench.md_skin_pilot`. Alternate the order
+of the original schedule (`TM_MD_STRETCH=0`) and the automatic one.
+Use one 96-step warmup per arm and four paired 512-step trials with
+seeds 74–77. Check the final forces against a fresh zero-skin evaluation
+at the same geometry. The maximum difference was below 1e-15 eV/Å.
+A probe counted successful alternate graph captures and reversions.
+An earlier probe (1021098) watched the wrong callback for reversions.
+Only the corrected run is tabulated.
+
+| Structure | Skin | Control ms | Automatic ms | Paired time saved | Activations | Reversions |
+|---|---|---:|---:|---:|---:|---:|
+| Si 512, 300 K | auto | 227.81 | 230.63 | −0.59% | 0 | 0 |
+| Si 512, 300 K | 0.25 Å | 250.47 | 251.22 | −0.30% | 4 | 4 |
+| Al 500, 1200 K | auto | 281.91 | 281.88 | +0.01% | 0 | 0 |
+| Al 500, 1200 K | 0.25 Å | 300.73 | 301.28 | −0.18% | 4 | 4 |
+
+The medians of the individual times and paired savings are computed
+separately. Each narrow-skin trial switched back when frequent rebuilds
+persisted. No discarded pilot is run during production MD.
+
+Job 1021092 passed 296 tests with six skips on the B200 candidate,
+including both activation modes and periodic image checks. The CPU job
+1021099 tested the merged revision, passing 890 with 30 skips. The CPU
+run included six additional checks of the event detector and fallback.
+The strict documentation build reproduced the same 38 warnings as main.
+
+## Earlier comparison with main
 
 The control was main at `a4c1f14c`. The candidate was `be9666fe`, which
 includes every production change. The compiled sources are identical. Both
