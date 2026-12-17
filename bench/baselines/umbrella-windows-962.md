@@ -95,13 +95,23 @@ Torch live allocation counter before and after Python garbage collection
 outside each timed call. On B200 (PyTorch 2.15.0) all 20 readings were zero
 both before and after collection.
 
+On BlueBEAR A100-SXM4-80GB (PyTorch 2.7.1, 64983088, `5cfb0734`) the
+15-pair repeat gave 47.51 ms for scalar input and 47.34 ms for one-element
+vectors. Peak Torch allocations rose in both paths, reaching 268.164 MiB
+on the 20th call and staying there through the 30th. In the separate
+20-call diagnostic, live Torch allocations climbed from 56.875 to 268.125 MiB.
+Each reading was unchanged by garbage collection. This shows bounded peak
+usage over the measured calls only. The two platforms used different
+PyTorch versions, so the comparison cannot isolate a hardware effect.
+
 ## Correctness
 
 On B200, 1020437 passed 454 MD tests with 31 skips and 15 deselected slow
 tests. A separate run including the slow PMF test, graph replay and
 out-of-memory retries passed 32 with five optional PLUMED skips (1020431).
 The same focused tests passed 32 with five optional skips on A100 (64982390).
-The final singleton check raised this to 33 passes with five skips (1020460).
+The final singleton check raised this to 33 passes with five skips on both
+B200 and A100 (1020460 and 64983088).
 The harmonic PMF test ran 200 replicas at five interleaved centres and
 reconstructed the profile with WHAM and MBAR using the COLVAR files.
 The requeue test found an omitted initial row when a failed structure left
