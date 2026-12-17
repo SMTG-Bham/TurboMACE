@@ -5,6 +5,8 @@
 - Let each slab choose its own second-axis boundary when calling
   `DomainSystem.rebalance(staggered=True)` on a distributed structure (#515).
 
+- Add optional compact Hessian updates for RFO and trust-region relaxation with dense reconstruction on overflow (#961).
+
 - Refine coarse segments of eligible CUDA fp64 Bessel spline tables within
   the configured memory budget. Combine compatible small CUDA projections
   that share their input on single-species graphs (#929).

@@ -2,6 +2,10 @@
 
 - Measure staggered load balancing on multi-node trajectories before considering automatic selection (#515).
 
+## Relaxation
+
+- Measure compact Hessian storage on longer variable-cell runs before changing the default or the dense admission budget (#961).
+
 ## B200 single-call inference
 
 - Check small CUDA projection throughput and short-list reuse on other

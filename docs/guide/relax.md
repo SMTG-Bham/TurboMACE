@@ -108,6 +108,8 @@ Import optimisers from `turbomace.relax` and pass an instance as `optimizer`. Ea
 
 `MDMin`, `GradientDescent`, `GPMin`, `RFO` and `TrustRegionQuasiNewton` are also available. See the [relaxation API](../reference/modules/relax.rst) for every parameter.
 
+For large RFO or trust-region batches, set `TM_RELAX_SUBSPACE=compact` before starting a run to store the model Hessian in the update basis. The basis and projected matrix start with room for 16 directions and grow together. A system that exceeds half the padded coordinate count triggers dense reconstruction for the batch. Matrices below 48 coordinates use dense storage from the start. The driver keeps its dense batch budget so that a fallback can still fit. Earlier dense optimiser states remain usable. Keep the same setting through a run, including restarts.
+
 <a id="relax-batching"></a>
 
 ## Batching

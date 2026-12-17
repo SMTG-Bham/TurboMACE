@@ -306,6 +306,10 @@ For a batch using CUDA’s device neighbour list or HIP host inputs, lower `max_
 
 Use `radial="exact"` or, if host memory permits, raise the budget above the 4 GiB default with `spline_mem_budget=8 << 30`. To reduce initial table preparation, load only the elements the intended structures use. See [configuration](reference/configuration.md).
 
+## Can I reduce memory during RFO relaxation?
+
+Set `TM_RELAX_SUBSPACE=compact` to retain the basis and a smaller model Hessian. Plan for a dense fallback if the update rank grows. For long runs with limited memory, consider L-BFGS.
+
 ## I need a Hessian or gradients of the weights
 
 For second derivatives through the PyTorch op, use a CPU or CUDA float64 model with `radial="exact"`. For weight gradients and force matching, use the differentiable training implementation. See [training and higher derivatives](guide/training.md).
