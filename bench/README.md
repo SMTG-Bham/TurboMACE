@@ -444,6 +444,8 @@ for block sizes, override timings and the staged XL comparison.
 Check for `SM86 spline row reuse` with `channels=16` on both materials.
 Compare against the preceding revision with 32 channels per warp and
 forward scheduling enabled. Include an odd atom count for the tail.
+See the [forward edge measurements](baselines/sm86-forward-edges-2026-12-17.md)
+for the group-size screen and paired thermal comparisons.
 See the [receiver and spline reuse measurements](baselines/sm86-receiver-reuse-2026-12-17.md)
 for separate kernel timings, whole steps and the repeated regression checks.
 Include 300, 600 and 1,200 K SrTiO₃ frames with a 0.5 Å skin to exercise
