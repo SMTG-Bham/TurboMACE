@@ -119,3 +119,29 @@ def test_scalar_basis_reverse(tmp_path):
         scale = 5.43 ** 3 * 64 if name.endswith("/dE_dstrain") else 511 if name.endswith("/energy") else 1
         tol = 5e-8 if name.endswith("/dE_dstrain") else 1e-5
         np.testing.assert_allclose(actual[name] / scale, ref / scale, atol=tol, rtol=0, err_msg=name)
+
+
+@pytest.mark.cuda
+@requires_cuda
+def test_short_force_rows(tmp_path):
+    """The row-local gather preserves the force and virial trees on replay."""
+    model = _scalar_model(tmp_path)
+    # The 63-atom vacancy graph fits the 32-block virial tree. Add a
+    # denser 32-atom case whose rows extend beyond two warps.
+    for i, source in enumerate((_SCRIPT, _SCRIPT.replace(
+            'a=5.43, cubic=True) * 2', 'a=4.55, cubic=True) * (2, 2, 1)'))):
+        outputs = []
+        for tag, switch in (("independent", {}), ("tickets", {"TM_TAIL_FUSE": "1"}),
+                            ("separate", {"TM_TAIL_FUSE": "0"})):
+            env = python_env({"TM_DETERMINISTIC": "1", "TM_GRAPH": "1", **switch},
+                             remove=("TM_TAIL_FUSE", "TM_FORCES_WARP", "TM_SPH_FIXL", "TM_DVEC_VIR",
+                                     "TM_TAIL_SMALL", "TM_CONV_BWD_FUSE"))
+            path = tmp_path / f"rows-{i}-{tag}.npz"
+            run_python(source, model, path, cwd=ROOT, env=env)
+            with np.load(path) as data:
+                outputs.append(dict(data))
+        assert outputs[0]
+        for result in outputs[1:]:
+            assert result.keys() == outputs[0].keys()
+            for k, v in outputs[0].items():
+                np.testing.assert_array_equal(result[k], v, err_msg=k)

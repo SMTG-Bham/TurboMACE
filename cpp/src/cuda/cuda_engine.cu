@@ -335,13 +335,13 @@ __global__ void k_dvec_add(int64_t e0, int64_t n, const double* __restrict__ vec
 // (y, z, x) (PolarMACE), their gradient mapped back to (x, y, z). Dead skin slots (r >= r_dead, set gY only): their
 // dE/dY and dE/dr are zero, so is dE/dvec, written without reading the rows (their vec is stale)
 // one edge of k_dvec; returns false for a dead slot (its dE/dvec written as zero)
-template <int LF>
+template <int LF, bool Store = true>
 __device__ __forceinline__ bool dvec_edge(int64_t e, const double* __restrict__ vec, const double* __restrict__ r,
                                           const fp* __restrict__ gY, const fp* __restrict__ gr, double* gvec, int L,
                                           int nY, int yzx, double r_dead, double out[3], bool acc = false) {
   out[0] = out[1] = out[2] = 0;
   if (gY && r[e] >= r_dead) {
-    if (!acc)
+    if (Store && !acc)
       for (int k = 0; k < 3; ++k) gvec[3 * e + k] = 0;
     return false;
   }
@@ -375,7 +375,8 @@ __device__ __forceinline__ bool dvec_edge(int64_t e, const double* __restrict__ 
       for (int k = 0; k < 3; ++k) out[k] += gr[e] * u[k];
     }
   }
-  for (int k = 0; k < 3; ++k) gvec[3 * e + k] = gY && !acc ? out[k] : gvec[3 * e + k] + out[k];
+  if constexpr (Store)
+    for (int k = 0; k < 3; ++k) gvec[3 * e + k] = gY && !acc ? out[k] : gvec[3 * e + k] + out[k];
   return true;
 }
 // acc (TM_CONV_BWD_FUSE): dE/dvec holds the fused convs' part; the rows' part is added to it
@@ -473,7 +474,7 @@ __device__ __forceinline__ void reduce_virial(double (&v)[9], double* sh) {
 // is the same; dE/dvec (and so the forces) has the same bits.
 constexpr int kDvecVirBlocks = 2048;
 // k_dvec_vir's work as block b of nb (k_dvec_vir_forces hands the blocks out by ticket)
-template <int LF>
+template <int LF, bool Short = false>
 __device__ __forceinline__ void dvec_vir_block(unsigned b, unsigned nb, int64_t E, const double* __restrict__ vec,
                                                const double* __restrict__ r, const fp* __restrict__ gY,
                                                const fp* __restrict__ gr, double* gvec, int L, int nY, int yzx,
@@ -505,6 +506,25 @@ __device__ __forceinline__ void dvec_vir_block(unsigned b, unsigned nb, int64_t 
   if (!last) return;
   __threadfence();
   const volatile double* q = part;  // (other blocks' partials: volatile, past every cache)
+  if constexpr (Short) {
+    // At most 32 partials. Omit the stride-64 and stride-32 additions
+    // of zero and perform the same lower strides within one warp.
+    const unsigned lane = threadIdx.x;
+    if (lane < 32) {
+      double v[9];
+#pragma unroll
+      for (int k = 0; k < 9; ++k) v[k] = lane < nb ? q[9 * lane + k] : 0;
+#pragma unroll
+      for (int d = 16; d; d >>= 1)
+        for (int k = 0; k < 9; ++k) v[k] += __shfl_down_sync(0xffffffffu, v[k], d);
+      if (!lane) {
+        for (int a = 0; a < 3; ++a)
+          for (int c = 0; c < 3; ++c) virial[3 * a + c] = 0.5 * (v[3 * a + c] + v[3 * c + a]);
+        *fin = 0;
+      }
+    }
+    return;
+  }
   double V[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
   for (int c = threadIdx.x; c < int(nb); c += blockDim.x)
     for (int k = 0; k < 9; ++k) V[k] += q[9 * c + k];
@@ -577,6 +597,55 @@ __global__ void __launch_bounds__(128) k_dvec_vir_forces(
     cnt[1] = 0;
     cnt[2] = 0;
   }
+}
+
+// For short degree-three graphs use otherwise idle threads to re-evaluate
+// the edge derivative in each force row. The first blocks retain the virial
+// tree and sole ownership of gvec. The force blocks never read that buffer
+// and can finish in parallel with the last block of the virial reduction.
+__global__ void __launch_bounds__(128) k_dvec_rows(
+    int64_t E, const double* __restrict__ vec, const double* __restrict__ r, const fp* __restrict__ gY,
+    const fp* __restrict__ gr, double* gvec, double r_dead, double* part, unsigned* fin,
+    double* virial, unsigned nb, const int64_t* __restrict__ row_ptr,
+    const int64_t* __restrict__ send_ptr, const int32_t* __restrict__ send_edges,
+    const int64_t* __restrict__ node_perm, double* forces) {
+  extern __shared__ double sh[];
+  if (blockIdx.x < nb) {
+    dvec_vir_block<3, true>(blockIdx.x, nb, E, vec, r, gY, gr, gvec, 3, 16, 0, r_dead, part, fin, virial, 0, sh, nullptr);
+    return;
+  }
+  const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+  const bool send = warp >= 2;
+  const int j = int(blockIdx.x - nb);
+  const int64_t* ptr = send ? send_ptr : row_ptr;
+  double f[3] = {};
+  const int64_t end = ptr[j + 1];
+  // Two warps start each row. Fold offset 32 first, then let the
+  // first warp continue at offset 64, in the original lane order.
+  const int64_t row_edge = ptr[j] + (t & 63);
+  if (row_edge < end) {
+    const int64_t e = send ? send_edges[row_edge] : row_edge;
+    dvec_edge<3, false>(e, vec, r, gY, gr, nullptr, 3, 16, 0, r_dead, f);
+  }
+  for (int k = 0; k < 3; ++k) sh[128 * k + t] = f[k];
+  __syncthreads();
+  if (!(warp & 1)) {
+    for (int k = 0; k < 3; ++k) f[k] += sh[128 * k + t + 32];
+    for (int64_t q = row_edge + 64; q < end; q += 32) {
+      const int64_t e = send ? send_edges[q] : q;
+      double v[3];
+      dvec_edge<3, false>(e, vec, r, gY, gr, nullptr, 3, 16, 0, r_dead, v);
+      for (int k = 0; k < 3; ++k) f[k] += v[k];
+    }
+#pragma unroll
+    for (int delta = 16; delta; delta >>= 1)
+      for (int k = 0; k < 3; ++k) f[k] += __shfl_xor_sync(0xffffffffu, f[k], delta);
+    if (!lane)
+      for (int k = 0; k < 3; ++k) sh[k + warp * 3] = f[k];
+  }
+  __syncthreads();
+  if (t < 3)
+    forces[3 * node_perm[j] + t] = sh[6 + t] - sh[t];
 }
 
 // one tile's receiver virials (wt, [nt][9]) added to their systems' sums (block per system, fixed order)
@@ -3180,17 +3249,30 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       E.dvec_fin.ensure(1);
       CK(cudaMemsetAsync(E.dvec_fin.p, 0, sizeof(unsigned), E.stream));
     }
-    if (!E.tail_cnt.p) {
-      E.tail_cnt.ensure(3);
-      CK(cudaMemsetAsync(E.tail_cnt.p, 0, 3 * sizeof(unsigned), E.stream));
+    // Limit redundant arithmetic to short graphs with spare block capacity.
+#if !defined(__HIPCC__)
+    static const bool fixed_degree = env_on("TM_SPH_FIXL");
+    if (tail_fuse_mode < 0 && fixed_degree && E.sh_lmax == 3 && nY == 16 && !E.sh_yzx && !E.dv_on &&
+        N >= 16 && N <= 128 && nb <= 32 && Ne <= 96 * N && N + nb <= 2 * E.n_sm) {
+      k_dvec_rows<<<nb + unsigned(N), 128, 9 * 128 * sizeof(double), E.stream>>>(
+          Ne, g.vec.p, g.r.p, E.values[0].grad.p, E.values[1].grad.p, E.g_vec.p, E.r_dead, E.vir_part.p,
+          E.dvec_fin.p, (double*)vi_p, nb, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
+          g.node_perm.p, (double*)fo_p);
+    } else
+#endif
+    {
+      if (!E.tail_cnt.p) {
+        E.tail_cnt.ensure(3);
+        CK(cudaMemsetAsync(E.tail_cnt.p, 0, 3 * sizeof(unsigned), E.stream));
+      }
+      const unsigned nfb = unsigned((N + 3) / 4);
+      sph_launch_L(E.sh_lmax, [&](auto lf) {
+        k_dvec_vir_forces<decltype(lf)::value><<<nb + nfb, 128, 9 * 128 * sizeof(double), E.stream>>>(
+            Ne, g.vec.p, g.r.p, E.dv_on && !E.dv_pend_y ? nullptr : E.values[0].grad.p, E.values[1].grad.p, E.g_vec.p,
+            E.sh_lmax, nY, int(E.sh_yzx), E.r_dead, E.vir_part.p, E.dvec_fin.p, (double*)vi_p, int(E.dv_on), nb,
+            E.tail_cnt.p, N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p, g.node_perm.p, (double*)fo_p);
+      });
     }
-    const unsigned nfb = unsigned((N + 3) / 4);
-    sph_launch_L(E.sh_lmax, [&](auto lf) {
-      k_dvec_vir_forces<decltype(lf)::value><<<nb + nfb, 128, 9 * 128 * sizeof(double), E.stream>>>(
-          Ne, g.vec.p, g.r.p, E.dv_on && !E.dv_pend_y ? nullptr : E.values[0].grad.p, E.values[1].grad.p, E.g_vec.p,
-          E.sh_lmax, nY, int(E.sh_yzx), E.r_dead, E.vir_part.p, E.dvec_fin.p, (double*)vi_p, int(E.dv_on), nb,
-          E.tail_cnt.p, N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p, g.node_perm.p, (double*)fo_p);
-    });
   } else if (dvec_vir) {
     const unsigned nb = unsigned(std::min<int64_t>((Ne + 127) / 128, kDvecVirBlocks));
     E.vir_part.ensure(size_t(nb) * 9);

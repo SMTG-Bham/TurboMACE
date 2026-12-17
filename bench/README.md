@@ -1,5 +1,7 @@
 # Reproducible benchmarks
 
+Compare short CUDA force and virial calls with the default, `TM_TAIL_FUSE=1` and `TM_TAIL_FUSE=0` in separate processes. Include a graph with a row longer than 64 edges and a graph above 4,096 edges.
+
 For the [moving CUDA comparison](baselines/cuda-round44-929.md), keep
 the order of structures fixed. Report the first call after changing
 species separately from warm calls. Use the same frames and requested

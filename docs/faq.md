@@ -11,6 +11,10 @@ The optional `TM_PACK_ANGULAR=1` optimisation targets the first projection
 on B200 in fp32 and mixed precision. Only 38 of 128 channels were active across its angular
 blocks in MP-0 medium. All 128 were active in MPA-0 and OMAT-0.
 
+## Why can a larger skin affect a short CUDA force call?
+
+The GPU can overlap force rows with the virial reduction when all the virial partial sums fit in one warp. Even inactive skin edges count towards the 4,096-edge limit.
+
 ## Why does reusing a CUDA model affect single-element timings?
 
 The model can retain spline tables for previously encountered elements.

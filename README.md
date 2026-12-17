@@ -145,6 +145,8 @@ On CUDA, the ASE calculator can check one displacement bound for both
 neighbour lists when the shorter list fits inside the outer one. It still
 checks every atom. See the [moving-frame results](bench/baselines/b200-portable-929.md).
 
+On short CUDA graphs, force rows can run in parallel with the virial reduction. See [short force reductions](docs/accuracy.md#short-cuda-force-reductions).
+
 For small single-element CUDA graphs, eligible fp32 and mixed models
 can combine the first projection with spline interpolation. In fp64,
 large angular tables can use shorter records after a stored-value and

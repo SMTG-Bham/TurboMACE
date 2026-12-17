@@ -1,5 +1,7 @@
 ## B200 single-call inference
 
+- Check the independent force rows on smaller GPUs and irregular graphs near the 4,096-edge limit (#929).
+
 - Recheck the [moving CUDA changes](bench/baselines/cuda-round44-929.md)
   on another GPU and with long runs alternating pure species. Continue
   measuring MPA-0 receiver time and stress errors on short contacts

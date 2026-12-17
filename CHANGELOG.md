@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Overlap the force gather and virial reduction on short CUDA graphs while keeping the deterministic reduction order (#929).
+
 - Check a smaller fp64 basis on three-element CUDA calls, refine mixed
   Bessel interpolation near the cutoff and reuse eligible untiled
   decisions on shorter neighbour lists. Evaluate compatible receiver
