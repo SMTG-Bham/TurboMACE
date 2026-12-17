@@ -1,4 +1,4 @@
-"""B200 spline grid selection for the exported MPA-0 medium model (#807)."""
+"""CUDA spline grid selection for the exported MPA-0 medium model (#807)."""
 
 import os
 import re
@@ -11,6 +11,58 @@ from turbomace import TurboMACEWarning, load
 from turbomace.neighbors import build_graph
 
 pytestmark = pytest.mark.cuda
+
+
+def test_mpa_sm86_fp32_grid(monkeypatch, capfd):
+    """Validate the automatic grid, explicit rollback and the exact memory boundary."""
+    import torch
+    from ase.build import bulk
+
+    skip_unless_cuda()
+    path = os.getenv("TM_REPEATED_MPA0")
+    if not path or torch.cuda.get_device_capability() != (8, 6):
+        pytest.skip("requires SM86 and TM_REPEATED_MPA0 pointing to MPA-0 medium")
+    for key in ("TM_DEBUG", "TM_TABLE_DEVICE", "TM_DETERMINISTIC"):
+        monkeypatch.setenv(key, "1")
+    monkeypatch.setenv("TM_CUDA_QUINTIC", "0")  # isolate the cubic budget boundary
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 2
+    atoms.rattle(0.03, seed=0)
+    ref = load(path, device="cpu", radial="exact", precision="fp64")
+    graph, *_ = build_graph([atoms], ref.r_max + 0.012, ref.species_of)
+    oracle = ref.compute_graph(graph, forces=True, virial=True)
+    marker = "fixed single-pair grid on SM86, 1792 intervals"
+    limit = 1792 * 1794 * 4 * 4
+
+    def run(mode=None, *, precision="fp32", **kwargs):
+        if mode is None:
+            monkeypatch.delenv("TM_GRID_STEPS", raising=False)
+        else:
+            monkeypatch.setenv("TM_GRID_STEPS", mode)
+        capfd.readouterr()
+        model = load(path, device="cuda", precision=precision, **kwargs)
+        result = model.compute_graph(graph, forces=True, virial=True)
+        log = capfd.readouterr().err
+        if marker in log:
+            assert 0 < model.spline_error <= model.spline_tol
+        return result, log
+
+    auto, log = run()
+    assert marker in log
+    assert np.max(abs(auto["energy"] - oracle["energy"])) / len(atoms) < 1e-6
+    assert np.max(abs(auto["forces"] - oracle["forces"])) < 1e-5
+    assert np.max(abs(auto["dE_dstrain"] - oracle["dE_dstrain"])) / atoms.get_volume() < 1e-6
+    tight, log = run("3", spline_mem_budget=limit)
+    assert marker in log
+    for key in ("energy", "forces", "dE_dstrain"):
+        np.testing.assert_array_equal(tight[key], auto[key])
+    with pytest.warns(TurboMACEWarning, match="spline memory budget.*exact radial MLP"):
+        assert marker not in run(spline_mem_budget=limit - 1)[1]
+    _, adaptive = run("1")
+    assert marker not in adaptive
+    assert int(re.search(r"1 pair tables x (\d+) intervals", adaptive)[1]) > 1792
+    assert marker not in run(elements=[8, 14])[1]
+    assert marker not in run(precision="mixed")[1]
+    assert marker not in run(precision="fp64")[1]
 
 
 def test_mpa_single_pair_grid(monkeypatch, capfd):

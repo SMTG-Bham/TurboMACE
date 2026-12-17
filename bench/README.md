@@ -387,6 +387,13 @@ Run `tests/backends/cuda/test_cuda_bessel_grid.py` and
 moving matrix in both orders, include the 768/769 boundary, and report
 table preparation and the hot and quenched trajectory replays separately.
 
+For [SM86 single-pair measurements](baselines/sm86-single-pair-2026-12-17.md),
+set `TM_REPEATED_MPA0` to the original MPA-0 medium export and
+run `tests/backends/cuda/test_cuda_single_pair_grid.py`. Compare fp32
+`si512` and `si4096` with `TM_GRID_STEPS` unset and set to `1`. Record
+the table size and sampled error with `TM_DEBUG=1` in an untimed run.
+Use the same displaced frames and check energies, forces and stress.
+
 For [the B200 single-pair grid](baselines/b200-grid-2026-12-15.md),
 set `TM_REPEATED_MPA0` to the original MPA-0 medium export and run
 `tests/backends/cuda/test_cuda_single_pair_grid.py`. Compare the default

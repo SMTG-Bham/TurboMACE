@@ -160,6 +160,11 @@ repulsion fusion covers complete graphs of 64–4,096 atoms with an
 average of 32–64 edges per atom in fp64 or 32–96 in fp32 and mixed.
 The wider range can help when the neighbour list includes a skin.
 
+On SM86 GPUs such as the RTX 3060, the CUDA device builder automatically
+tries 1,792 intervals for single-element MPA-0 medium in fp32 at the
+default tolerance. It checks the stored coefficients before accepting
+the grid. Set `TM_GRID_STEPS=1` before loading to use the ordinary search.
+
 On B200, set `TM_GRID_STEPS=2` before preparing an fp64 MPA-0 medium
 model to try a smaller spline table for a single element pair. Check the
 warm timing on your material. Diamond carbon took slightly longer.

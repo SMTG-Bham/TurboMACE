@@ -282,6 +282,11 @@ Adding a new element can change the radial spline grid. For reproducible
 comparisons, [prepare the full set of elements](accuracy.md#changing-composition-on-cuda)
 before the first call. CUDA still uses only active elements for the first-layer basis.
 
+On SM86, a single-element fp32 MPA-0 model can use a different grid
+from the host builder. Set `TM_GRID_STEPS=1` before loading for the
+ordinary adaptive search on both. Check `TM_DEBUG=1` for the selected
+interval count.
+
 If you set `TM_GRID_STEPS=2`, the B200 device builder can use a smaller
 grid than the host builder for single-element fp64 MPA-0 medium. Unset
 it on both runs for a direct comparison. The same applies to the optional

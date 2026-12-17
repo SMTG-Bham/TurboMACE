@@ -18,6 +18,7 @@
 // sampled error lies within that rounding of spline_tol can choose another interval count. The host build stays the
 // fallback. TM_GRID_STEPS=2 also tests an intermediate single-pair grid on SM100 for fp64 MPA-0 (#807).
 // Mode 3 tries a fixed interval budget and a nonuniform distance map on SM100.
+// SM86 tries the same checked map by default for an unsplit fp32 Agnesi table.
 // tests/backends/cuda/test_cuda_table_device.py compares the two builds.
 
 struct TbBasis {
@@ -860,9 +861,14 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
     // Fit and validate each table independently, including coefficient rounding.
     const bool split = no == 514 || no == 1280;
     const int rows = split && no == 1280 ? 1536 : 1792;
-    if (!allow_fixed || !E.sm100 || P != 1 || (!split && no != 1794) || h.transform != TRANSFORM_AGNESI ||
-        tol != 1e-7 || rmin != 0.4 || r_max != 6.0 || opt.spline_mem_budget < rows * 4 * no * int64_t(sizeof(T)) ||
-        env_int("TM_GRID_STEPS", 1) != 3) return false;
+    if (!allow_fixed || P != 1 || (!split && no != 1794) || h.transform != TRANSFORM_AGNESI ||
+        tol != 1e-7 || rmin != 0.4 || r_max != 6.0 || opt.spline_mem_budget < rows * 4 * no * int64_t(sizeof(T)))
+      return false;
+    // On SM86 the smaller working set helps the fp32 convolution on single-species
+    // graphs. Keep the SM100 opt-in and the adaptive search on other devices.
+    const bool sm86 = !E.sm100 && !split && store_float && !E.mixed &&
+                      nvrtc_architecture(E.device) == "--gpu-architecture=sm_86";
+    if ((!sm86 && !E.sm100) || env_int("TM_GRID_STEPS", sm86 ? 3 : 1) != 3) return false;
     std::vector<Task> tasks;
     for (int i = 0; i < NS; ++i)
       if (i * SL + SL > rmin) tasks.push_back({i, 32, 0});
@@ -1252,7 +1258,8 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
   if (!std::isfinite(stored_err)) throw std::runtime_error("radial spline storage produced nonfinite values or derivatives");
   if (fixed && stored_err > tol) return false;
   if (fixed && env_flag("TM_DEBUG"))
-    fprintf(stderr, "spline (device): fixed single-pair grid on SM100, %lld intervals\n", (long long)h.n_int);
+    fprintf(stderr, "spline (device): fixed single-pair grid on %s, %lld intervals\n",
+            E.sm100 ? "SM100" : "SM86", (long long)h.n_int);
   if (incremental)
     previous = {NS, prefix, pitch, planes, Quintic, rmin, tol, h.pair_table, nseg, h.pseg_start, std::move(sc)};
   last_err = std::max(last_err, stored_err);

@@ -1,3 +1,8 @@
+## CUDA spline measurements
+
+- Repeat the RTX 3060 single-pair fp32 timing on other SM86 devices and
+  on compressed and disordered cells before expanding the grid policy.
+
 ## B200 single-call inference
 
 - Check small CUDA projection throughput and short-list reuse on other
