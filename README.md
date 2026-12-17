@@ -149,6 +149,8 @@ For a single system of at least 2,048 atoms, compatible fp32 and mixed
 CUDA convolutions can reduce angular derivatives directly in Cartesian
 coordinates. This applies to MPA-0 medium with moving atoms.
 
+Eligible resident CUDA calls can combine position upload with embedding. On short CUDA graphs, force rows can run in parallel with the virial reduction. See [short force reductions](docs/accuracy.md#short-cuda-force-reductions).
+
 For small single-element CUDA graphs, eligible fp32 and mixed models
 can combine the first projection with spline interpolation. In fp64,
 large angular tables can use shorter records after a stored-value and

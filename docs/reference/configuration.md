@@ -194,13 +194,14 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_NL_PREP=0` | Prepare each CUDA neighbour and skin cell separately. |
 | `TM_NL_TABLE=0` | Build CUDA neighbour-search bin tables using NumPy. |
 | `TM_NL_TRUSTED=0` | Revalidate CUDA system indices on driver-generated neighbour lists. |
+| `TM_TAIL_FUSE=0` / `=1` | Use separate CUDA force and virial kernels or force the ticket-based fused kernel where eligible. By default, short single-system degree-three graphs can evaluate force rows independently during the virial reduction. This requires 16–128 atoms, at most 4,096 edges and 96 edges per atom on average, and enough spare GPU blocks. |
 | `TM_CG_LEAN=0` | Use staged CUDA transfers instead of the direct pinned-buffer call for eligible ASE calculations. The direct path queries the current stream on each call. |
 | `TM_PACKED_IO=0` | Transfer CUDA host-array inputs and outputs one array at a time. This also disables the combined output transfer after lifting repeated forces. |
 | `TM_PARALLEL_GRAPH=0` / `=n` | Set the threshold for parallel host graph builds in atoms or edges (default 32,768). Use 0 for serial construction. |
 | `TM_SKIN_HOST=0` | Compute skin-reference determinants and inverses on the GPU. |
 | `TM_SKIN_TABLE=0` | Copy skin-reference arrays separately during CUDA rebuilds. |
 | `TM_SORTED_OFFSETS=0` | Build sorted CUDA graph offsets using atomic counts. |
-| `TM_STATIC_IO=0` | Stage CUDA graph inputs and outputs for compute_torch calls with reusable output buffers. This also disables direct writes to mapped host memory on A100 and B200. For one system, eligible synchronous packed graph replays can return energy, forces and virial this way on A100 through 768 atoms in fp32, mixed and fp64 and on B200 through 1,280 atoms in all three precisions. The host launch checks this setting on every call. The graph must be untiled and free of long-range terms. On SM100 through 1,280 atoms, an asynchronous ASE image-cell call requesting host-only energy, forces and virial may also write pinned host slots directly. Other asynchronous calls and explicit device destinations keep device outputs. |
+| `TM_STATIC_IO=0` | Disable position uploads during embedding on eligible synchronous resident-graph calls with mapped pinned input. Stage CUDA graph inputs and outputs for compute_torch calls with reusable output buffers. This also disables direct writes to mapped host memory on A100 and B200. For one system, eligible synchronous packed graph replays can return energy, forces and virial this way on A100 through 768 atoms in fp32, mixed and fp64 and on B200 through 1,280 atoms in all three precisions. The host launch checks this setting on every call. The graph must be untiled and free of long-range terms. On SM100 through 1,280 atoms, an asynchronous ASE image-cell call requesting host-only energy, forces and virial may also write pinned host slots directly. Other asynchronous calls and explicit device destinations keep device outputs. |
 
 </details>
 

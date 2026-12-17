@@ -16,6 +16,10 @@ The {download}`figure provenance record <_static/paper/PROVENANCE.txt>` identifi
 
 ## Moving structures on CUDA
 
+On eligible 16–128 atom fp32 and mixed resident graphs, embedding can upload the pinned coordinates before geometry runs. The first list build and calls with device positions use different transfer paths.
+
+For short force and stress calls, record the edge count as well as the atom count. Above 4,096 edges the independent force rows no longer apply. A larger skin can change both the list length and the reduction method.
+
 Report preparation, warm calls and whole trajectories separately. A
 small first projection can need up to 32 MiB of extra coefficients.
 Include a change of element and a return to the original one when timing

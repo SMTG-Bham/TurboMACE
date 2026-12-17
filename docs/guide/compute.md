@@ -35,6 +35,10 @@ the list. A list containing one structure preserves the batch axis. For larger
 than 262,144 atoms, dispersion, system inputs or disabled packed transfers,
 CUDA falls back to ordinary computation without a retained skin list.
 
+When you request both forces and stress on a small CUDA system, the engine may evaluate the force rows alongside the virial. A forces-only call follows a different schedule.
+
+For repeated `compute_graph` calls with a fixed CUDA device graph and host positions, the engine can stage coordinates while embedding the species. The call still waits for the results and returns independent arrays.
+
 ## ASE calculator lists
 
 `TurboMACECalculator(model, skin="auto")` keeps a 1.0 Å outer skin below

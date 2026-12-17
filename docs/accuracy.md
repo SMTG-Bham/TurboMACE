@@ -3,6 +3,12 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## Short CUDA force reductions
+
+Mapped host positions reach the same device buffer as the ordinary upload and retain float64 precision. The geometry checks run after the transfer.
+
+On eligible degree-three graphs, each force row recomputes its edge derivatives. The virial pass still owns the stored edge gradients. Both use the same derivative formula and preserve the summation order. With at most 32 virial partials, a single warp can finish the tree by skipping two levels that add only zeros. Compare both paths on the same GPU with deterministic evaluation enabled.
+
 ## CUDA angular spline storage
 
 With fp64 and `spline_tol=1e-7`, CUDA can compress the 1,280 angular
