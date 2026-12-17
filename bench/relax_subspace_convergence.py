@@ -13,6 +13,9 @@ from turbomace import load
 from turbomace.relax import LBFGS, NoCell, Relaxation
 
 parser = argparse.ArgumentParser()
+parser.add_argument("--count", type=int, default=4)
+parser.add_argument("--size", type=int, default=2)
+parser.add_argument("--trace", action="store_true", help="trace optimizer storage in a separate run")
 parser.add_argument("device")
 parser.add_argument("method")
 parser.add_argument("mode")
@@ -22,11 +25,12 @@ cls = {"rfo": hessian.RFO, "trust": hessian.TrustRegionQuasiNewton, "lbfgs": LBF
 os.environ["TM_RELAX_SUBSPACE"] = args.mode
 model = load(args.model, device=args.device, precision="fp64")
 structures = []
-for seed in range(4):
-    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * (2, 2, 2)
+for seed in range(args.count):
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * ((args.size,) * 3)
     atoms.rattle(0.055, seed=seed)
     structures.append(atoms)
 model.compute(structures)
+print("batch", len(structures), "atoms per structure", len(structures[0]))
 for trial in range(3):
     if args.device == "cuda":
         torch.cuda.synchronize()
@@ -66,3 +70,24 @@ if args.device == "cuda":
             if len(fields) == 2 and fields[0] == str(os.getpid()) and fields[1].isdigit():
                 memory.append(int(fields[1]))
         print("sampled total process GPU MiB", max(memory, default=None), "samples", len(memory))
+
+
+if args.trace:
+    from unittest.mock import patch
+
+    step = cls.step
+    points = []
+
+    def trace(self, st, lay, *a, **kw):
+        result = step(self, st, lay, *a, **kw)
+        state_bytes = sum(t.numel() * t.element_size() for t in st.values())
+        rank = int(st["nq"].max()) if "nq" in st else 0
+        capacity = st["q"].shape[-1] if "q" in st else 0
+        points.append((lay.n_sys, rank, capacity, state_bytes))
+        return result
+
+    with patch.object(cls, "step", trace):
+        checked = Relaxation(model, optimizer=cls(), cell=NoCell()).run(
+            [a.copy() for a in structures], fmax=0.01, steps=200)
+    assert all(r.converged for r in checked)
+    print("storage (systems, max rank, capacity, bytes)", points, flush=True)

@@ -549,6 +549,8 @@ python -m bench.compare_batched --device gpu --sizes 64 --batches 1,8,64,256 --m
 TurboMACE's batched `compute([atoms, ...])` and serial loops, and records the largest energy, force and stress
 differences.
 
+**Relaxation Hessian storage.** Run `python bench/relax_subspace_convergence.py cuda rfo compact MODEL.tmace --trace`. Repeat for modes `1` (projected steps with dense storage) and `0` (dense steps), method `trust` and `lbfgs 1`. Set `--size` for cubic Si repeats and `--count` for batch size. The separate trace records allocated optimiser bytes including spare basis columns.
+
 **MD and relaxation.** `compare_md` and `sweep_md` time `turbomace.md` against torch-sim's `integrate` and ASE
 integrators driving TurboMACE, with the same model, ensemble, temperature, time step and steps. `compare_md` also
 reports NVE drift and NVT temperature and energy agreement. `compare_relax` and `sweep_relax` time

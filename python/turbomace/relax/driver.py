@@ -443,6 +443,8 @@ def _merge(old: Optional[_Batch], keep: List[int], new: Optional[_Batch], opt, d
         opt.resize_dense(st, max_rows)
         if new is not None:
             opt.resize_dense(new.opt_state, max_rows)
+            if hasattr(opt, "align_fresh"):
+                opt.align_fresh(st, new.opt_state)
     for k, tag in opt.tags.items():
         if tag in ("row", "hist_row"):
             dim = 1 if tag == "hist_row" else 0
