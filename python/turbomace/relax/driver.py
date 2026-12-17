@@ -443,6 +443,8 @@ def _merge(old: Optional[_Batch], keep: List[int], new: Optional[_Batch], opt, d
         opt.resize_dense(st, max_rows)
         if new is not None:
             opt.resize_dense(new.opt_state, max_rows)
+            if hasattr(opt, "align_fresh"):
+                opt.align_fresh(st, new.opt_state)
     for k, tag in opt.tags.items():
         if tag in ("row", "hist_row"):
             dim = 1 if tag == "hist_row" else 0
@@ -1091,14 +1093,17 @@ class _BatchedRelaxRun:
     def admit(self, kept_counts):
         """Pop the queued items that fit next to ``kept_counts``."""
         taken, atoms, n_sys = [], sum(kept_counts), len(kept_counts)
-        biggest = max(kept_counts, default=0)
+        # Retained counts are atom counts. Include their cell rows as well as
+        # incoming ones when reserving the padded dense fallback.
+        cell_rows = 3 if self.relax_cell else 0
+        biggest = max(kept_counts, default=0) + cell_rows
         looked = 0
         i = 0
         while i < len(self.queue) and looked < LOOKAHEAD:
             it = self.queue[i]
             if self.max_systems is not None and n_sys >= self.max_systems:
                 break
-            rows = it.n + (3 if self.relax_cell else 0)
+            rows = it.n + cell_rows
             big = max(biggest, rows)
             fits = atoms + it.n <= self.budget
             if self.bfgs:

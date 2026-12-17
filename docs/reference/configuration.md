@@ -104,6 +104,16 @@ Construct {py:class}`turbomace.md.QuarticNVE` explicitly to enable the
 The 8 fs outer and 1 fs inner intervals are fixed. No environment variable
 or ordinary `MD` option enables this method.
 
+## Domain partitions
+
+`DomainSystem.rebalance(staggered="auto")` compares both split orders with
+shared cuts for imbalanced CUDA grids with four ranks, two split axes and
+at least 16,384 atoms. The lower-level `Grid.balance` defaults to shared
+cuts and accepts `"auto"` to compare both orders on a 2 × 2 grid without
+the device, imbalance and size checks. Pass `staggered=False` for shared
+planes or `True` to allow a separate row of cuts per slab on the second
+split axis. See [large systems](../guide/large-systems.md#checkpoint-and-balance-long-runs).
+
 ## Engine settings
 
 Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) for backend support.
@@ -214,6 +224,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_DET_SUM=0` | Use CUDA atomic per-system reductions for MD, relaxation and constraints. This changes repeatability. |
 | `TM_IPI=path`, `TM_PIMD_MODEL=path` | Choose the reference i-PI executable and model for path-integral comparison tests. |
 | `TM_MD_FUSED=0` | Use tensor operations for captured MD half steps. On SM100 this also disables direct initial mass and index uploads, native CUB reductions, joint step counter reset, fused status checks and standard logging for eligible single-system NVE runs up to 32,768 atoms. |
+| `TM_MD_STRETCH=0` | Disable the automatic check for [collective motion](../guide/md.md#collective-motion) after frequent CUDA MD rebuilds or rollbacks. Deterministic mode also disables it. |
 | `TM_MD_GRAPH_NPT=0` | Run CUDA NPT barostat steps eagerly. |
 | `TM_MD_GRAPH_SINGLE=0` | Run isolated MD steps eagerly between speculative CUDA chunks. |
 | `TM_MD_GRAPH_STATE=0` | Run stateful CUDA MD components eagerly. |
@@ -235,6 +246,9 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_REFILL_RULE=timed` | Base automatic relaxation refills on observed wall times. The default uses deterministic modelled costs. |
 | `TM_RELAX_RESTRAINT_VIRIAL=0` | Exclude atom-pair restraint virials from variable-cell relaxation. The default includes them in the enthalpy gradient. |
 | `TM_RELAX_LOCAL=0` | Disable automatic local evaluation for supported CUDA fp64 fixed-cell relaxations with a small mobile subset. |
+| `TM_RELAX_SUBSPACE=auto` | Default. Use compact RFO and trust-region Hessian storage for fresh CUDA batches with float64 optimiser state, at least 512 padded rows per system and at least 144 MiB of padded Hessians. Otherwise keep dense storage. See [relaxation](../guide/relax.md). |
+| `TM_RELAX_SUBSPACE=1` | Retain dense storage and use projected steps where eligible. |
+| `TM_RELAX_SUBSPACE=compact` | Request compact storage for every eligible subspace, including CPU and smaller CUDA batches. |
 | `TM_RELAX_SUBSPACE=0` | Diagonalise the dense model Hessian at every `RFO` and `TrustRegionQuasiNewton` step. The default solves each step in the subspace of the BFGS updates (the same step up to rounding). |
 | `TM_TORCHSIM_QUAL_MODEL=path`, `TM_TORCHSIM_QUAL_STEPS=n` | Choose the trained test model and step count for torch-sim autobatching qualification. |
 | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` | Allow older trusted mace-torch checkpoint formats with PyTorch 2.6 or later. The exporter sets this flag. |
@@ -561,6 +575,13 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 Qualification and limitations are in [Test experimental HIP execution modes](../guide/hip-runtime-preparation.md).
 
 </details>
+
+## Classical umbrella windows
+
+For `MD.run(..., bias=NativeBias(...))`, static `Restraint` and `Wall`
+accept a finite scalar or one finite value per input structure for each of
+`at` and `kappa`. Stiffnesses must be nonnegative. Supply distinct COLVAR
+paths in the same input order. See [the worked example](../guide/md.md#batch-independent-umbrella-windows).
 
 ## External PLUMED biases
 

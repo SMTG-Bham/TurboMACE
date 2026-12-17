@@ -18,6 +18,10 @@ The {download}`figure provenance record <_static/paper/PROVENANCE.txt>` identifi
 
 Set `TM_TABLE_DEVICE=0` and time the first call and each extension of the element set. The fp32 host builder retains one upload-ready coefficient array for reuse. Measure host RSS and peak VRAM separately.
 
+## Measuring relaxation memory
+
+RFO and trust-region relaxation select compact storage automatically for [large CUDA batches](guide/relax.md). Use `TM_RELAX_SUBSPACE=1` as the dense storage control while keeping the same projected steps. For D padded coordinates and K allocated directions, the basis and matrix use D × K + K² values per system. Compare time to the same force threshold against the default and L-BFGS. Include spare columns, dense fallback and model workspace when measuring peak memory.
+
 ## Measuring CPU spline preparation
 
 Time the first evaluation after loading a fresh engine separately from warm calls.
@@ -431,6 +435,14 @@ same positions and velocities. Include rebuilds, speculative replays,
 pressure logging and final output retrieval. Compare each seed separately
 and report the actual skin and the number of host synchronisations.
 
+### CUDA MD with collective motion
+
+Compare `TM_MD_STRETCH=0` against the default on identical trajectories.
+Include graph capture, retries and rebuilds. Record `rebuilds`, `replays`
+and `host_syncs` with `return_stats=True`. Separate imposed drift and
+cell rotation from ordinary thermal motion. The extra graph has a setup
+cost, so a short run may end before it saves time.
+
 ### CUDA MD startup
 
 Use a separate process for each CUDA preload setting and include
@@ -510,6 +522,15 @@ The report records owned device memory and process RSS separately. The later con
 
 ## Single-GPU capacity and multi-GPU scaling
 
+When the work varies along two axes, compare ordinary and staggered cuts on
+the same ranks. Time the slowest rank and include the initial redistribution
+cost over the intended number of steps. Check ghost memory as well as the
+ratio of maximum to mean edge count. For an automatic trial on four
+ranks, the selector adds half the maximum incoming ghost count and one
+sixteenth of the maximum incoming migration count, each divided by mean
+owned atoms, to peak work divided by mean work. These weights are
+heuristics. Check the actual cost on your interconnect.
+
 On an 80 GB A100, the tiled engine completed three consecutive energy, force and stress
 calls on 25.74 million atoms in fp32 and 13.05 million in fp64 (SrTiO₃, MACE-OMAT-0
 medium). Untiled capacities were 1.60 million and 0.847 million respectively. The 25,738,940-atom probe took 118.97 s for its third call and used 65.89 GB of pinned host memory. The 26.19 million-atom probe exceeded available memory.
@@ -547,6 +568,12 @@ on one Xeon socket. The controlled CPU runs use commit `30d33575` and GCC 13.3. 
 </details>
 
 ## Batched relaxation and MD
+
+Independent [umbrella windows](guide/md.md#batch-independent-umbrella-windows)
+can share a force evaluation. A single window uses scalar parameters even
+when supplied as one-element lists. Time the whole batch and divide by its window
+count for amortised time per window. Compare `MDStats.graph_chunks` and
+`host_syncs` at matching log intervals and include any automatic splits.
 
 For rattled 512-atom MgO cells, fp32 on one A100-80GB, the native drivers took
 0.668 s per structure for relaxation and 2.13 s per structure for 1,000 MD steps.
