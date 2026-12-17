@@ -265,3 +265,68 @@ python -m pytest -q -W ignore tests/backends/cuda/test_cuda_md_fused.py \
     tests/backends/cuda/test_cuda_rebuild_path.py tests/md/test_md.py \
     -k "fused or step_graph or rebuild_path"
 ```
+
+## Follow-up on NVIDIA A100-SXM4-80GB
+
+BlueBEAR job 64982370 ran the final revision `037fd618` of both protocols,
+including the drift case and separate PyTorch replay counts. Maximum
+differences were 2.274e-13 eV for energy, 3.059e-14 eV/Å for a force
+component and 6.217e-14 eV for a strain derivative.
+
+### Always on with replay audit
+
+| Case | Rule | ms | Rebuilds | Syncs | Replays | Undos | M atom-steps/s | Peak MiB | Time saved | Wins |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| fixed | current | 140.64 | 7 | 38 | 384 | 0 | 0.437 | 41.38 | — | — |
+| fixed | translation | 143.93 | 7 | 40 | 384 | 0 | 0.427 | 41.38 | -2.10% | 0/6 |
+| fixed | stretch | 142.71 | 7 | 40 | 384 | 0 | 0.431 | 41.38 | -1.99% | 0/6 |
+| npt | current | 170.33 | 8 | 44 | 384 | 0 | 0.361 | 268.90 | — | — |
+| npt | translation | 173.17 | 8 | 47 | 384 | 0 | 0.355 | 268.90 | -1.73% | 1/6 |
+| npt | stretch | 173.41 | 8 | 46 | 384 | 0 | 0.354 | 268.90 | -2.04% | 1/6 |
+| rotation | current | 477.96 | 39 | 79 | 1078 | 38 | 0.129 | 268.90 | — | — |
+| rotation | translation | 486.36 | 39 | 79 | 1080 | 38 | 0.126 | 268.90 | -1.70% | 0/6 |
+| rotation | stretch | 174.38 | 7 | 44 | 384 | 0 | 0.352 | 268.90 | 63.48% | 6/6 |
+| translation | current | 411.71 | 34 | 69 | 941 | 33 | 0.149 | 268.90 | — | — |
+| translation | translation | 173.01 | 8 | 47 | 384 | 0 | 0.355 | 268.90 | 57.95% | 6/6 |
+| translation | stretch | 173.61 | 8 | 46 | 384 | 0 | 0.354 | 268.90 | 57.85% | 6/6 |
+| shear | current | 176.11 | 10 | 48 | 384 | 0 | 0.349 | 268.94 | — | — |
+| shear | translation | 179.03 | 10 | 50 | 384 | 0 | 0.343 | 268.94 | -1.66% | 0/6 |
+| shear | stretch | 177.69 | 9 | 46 | 384 | 0 | 0.346 | 268.94 | -0.78% | 0/6 |
+| drift | current | 173.16 | 33 | 130 | 384 | 0 | 0.355 | 268.87 | — | — |
+| drift | translation | 147.40 | 7 | 39 | 384 | 0 | 0.417 | 268.87 | 14.83% | 6/6 |
+| drift | stretch | 147.15 | 7 | 39 | 384 | 0 | 0.418 | 268.87 | 15.03% | 6/6 |
+| relax-fixed | current | 105.59 | 1 | 38 | 37 | 0 | 0.107 | 270.14 | — | — |
+| relax-fixed | translation | 106.15 | 1 | 38 | 37 | 0 | 0.107 | 270.13 | -0.64% | 0/6 |
+| relax-fixed | stretch | 106.04 | 1 | 38 | 37 | 0 | 0.107 | 270.13 | -0.54% | 0/6 |
+| relax-cell | current | 135.91 | 1 | 38 | 113 | 0 | 0.085 | 270.97 | — | — |
+| relax-cell | translation | 135.28 | 1 | 38 | 113 | 0 | 0.085 | 270.97 | 0.47% | 6/6 |
+| relax-cell | stretch | 135.42 | 1 | 38 | 113 | 0 | 0.085 | 270.97 | 0.38% | 6/6 |
+
+### Selective with replay audit
+
+| Case | Rule | ms | Rebuilds | Syncs | Replays | Undos | M atom-steps/s | Peak MiB | Time saved | Wins |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| fixed | current | 139.45 | 7 | 38 | 384 | 0 | 0.441 | 106.38 | — | — |
+| fixed | translation | 139.45 | 7 | 38 | 384 | 0 | 0.441 | 106.38 | 0.01% | 6/12 |
+| fixed | stretch | 139.32 | 7 | 38 | 384 | 0 | 0.441 | 106.38 | 0.07% | 9/12 |
+| npt | current | 169.15 | 8 | 44 | 384 | 0 | 0.363 | 268.90 | — | — |
+| npt | translation | 169.18 | 8 | 44 | 384 | 0 | 0.363 | 268.90 | -0.03% | 5/12 |
+| npt | stretch | 169.26 | 8 | 44 | 384 | 0 | 0.363 | 268.90 | -0.06% | 5/12 |
+| rotation | current | 476.94 | 39 | 79 | 1078 | 38 | 0.129 | 268.90 | — | — |
+| rotation | translation | 476.90 | 39 | 79 | 1078 | 38 | 0.129 | 268.90 | -0.02% | 5/12 |
+| rotation | stretch | 185.55 | 8 | 43 | 412 | 2 | 0.331 | 268.90 | 61.07% | 12/12 |
+| translation | current | 410.60 | 34 | 69 | 941 | 33 | 0.150 | 268.90 | — | — |
+| translation | translation | 182.20 | 8 | 45 | 410 | 2 | 0.337 | 268.90 | 55.63% | 12/12 |
+| translation | stretch | 182.23 | 8 | 44 | 410 | 2 | 0.337 | 268.90 | 55.68% | 12/12 |
+| shear | current | 175.40 | 10 | 48 | 384 | 0 | 0.350 | 268.94 | — | — |
+| shear | translation | 175.67 | 10 | 48 | 384 | 0 | 0.350 | 268.94 | -0.05% | 4/12 |
+| shear | stretch | 175.57 | 10 | 48 | 384 | 0 | 0.350 | 268.94 | -0.05% | 4/12 |
+| drift | current | 172.90 | 33 | 130 | 384 | 0 | 0.355 | 268.87 | — | — |
+| drift | translation | 149.90 | 9 | 48 | 384 | 0 | 0.410 | 268.87 | 13.19% | 12/12 |
+| drift | stretch | 149.94 | 9 | 48 | 384 | 0 | 0.410 | 268.87 | 13.14% | 12/12 |
+| relax-fixed | current | 104.74 | 1 | 38 | 37 | 0 | 0.108 | 270.14 | — | — |
+| relax-fixed | translation | 104.75 | 1 | 38 | 37 | 0 | 0.108 | 270.14 | -0.01% | 6/12 |
+| relax-fixed | stretch | 104.81 | 1 | 38 | 37 | 0 | 0.108 | 270.14 | -0.04% | 5/12 |
+| relax-cell | current | 135.09 | 1 | 38 | 113 | 0 | 0.085 | 270.97 | — | — |
+| relax-cell | translation | 135.16 | 1 | 38 | 113 | 0 | 0.085 | 270.97 | -0.08% | 3/12 |
+| relax-cell | stretch | 135.15 | 1 | 38 | 113 | 0 | 0.085 | 270.97 | -0.03% | 5/12 |
