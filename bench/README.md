@@ -445,6 +445,8 @@ Include 300, 600 and 1,200 K SrTiO₃ frames with a 0.5 Å skin to exercise
 lists averaging more than 96 and at most 100 directed edges per atom.
 Check for `SM86 ordered receiver` on those lists. Time the backward kernel
 separately and include a run with the permutation disabled to test fallback.
+See the [thermal frame measurements](baselines/sm86-thermal-2026-12-17.md)
+for the trajectory recipe, instruction counts and paired resident checks.
 
 For [SM86 single-pair measurements](baselines/sm86-single-pair-2026-12-17.md),
 set `TM_REPEATED_MPA0` to the original MPA-0 medium export and
