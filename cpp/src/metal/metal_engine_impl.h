@@ -105,7 +105,9 @@ struct MBuf {
   T* p() const { return buf ? reinterpret_cast<T*>(static_cast<char*>([buf contents]) + off) : nullptr; }
   void ensure(size_t m) {  // grow-only; contents are not preserved when it grows
     if (m <= n && buf) return;
-    const size_t cap = std::max<size_t>(m + m / 4, 4);
+    allocate(std::max<size_t>(m + m / 4, 4));
+  }
+  void allocate(size_t cap) {  // a new buffer of this capacity
     if (cap > SIZE_MAX / sizeof(T) || cap * sizeof(T) > [g_device maxBufferLength])
       fail("buffer of " + std::to_string(cap * sizeof(T) >> 20) + " MB exceeds the device limit");
     buf = [g_device newBufferWithLength:cap * sizeof(T) options:MTLResourceStorageModeShared];
@@ -474,7 +476,8 @@ struct MetalEngineImpl {
       }
   }
 
-  id<MTLComputePipelineState> pso(const std::string& name, id<MTLLibrary> from = nil);  // metal_pipelines.mm
+  // quintic: the kernel reads the six-coefficient spline rows (MRadial::quintic)
+  id<MTLComputePipelineState> pso(const std::string& name, id<MTLLibrary> from = nil, bool quintic = false);  // metal_pipelines.mm
   // fast_math only for sources without transcendental functions (the specialised conv / symmetric
   // contraction kernels are pure multiply-adds): it lets the compiler fuse them into FMAs
   id<MTLLibrary> compile(const std::string& src, const char* what, bool fast_math = false);  // metal_pipelines.mm
@@ -557,6 +560,12 @@ struct MRadialExact;  // metal_radial_exact.mm
 struct MRadial {
   RadialOp host;
   bool exact = false;
+  bool quintic = false;  // the table rows hold six coefficients per column (else four, as the exact mode's rows)
+  struct {                // the cubic tables of these elements exceeded the budget at this tolerance
+    std::vector<int32_t> present;
+    int64_t budget = -1;
+    double tol = 0, rmin = 0;
+  } cubic_over;
   std::shared_ptr<MRadialExact> ex;
   MBuf<float> table;
   MBuf<int32_t> loc_idx;
@@ -649,28 +658,46 @@ struct MRadialOp : MOp {
   void prepare(Eng& E) override {
     // per-pair grids as on the CPU and CUDA (TM_PAIR_GRID=0: one grid shared by every pair); a larger
     // element set reuses the tables of the pairs it has (TM_TABLE_INCR)
-    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, true, RadialOp::pair_grid_enabled(), true);
+    // Cubic tables when they fit the memory budget, else quintic ones, which need fewer intervals for the same
+    // tolerance but cost more per read, else the exact radial. TM_METAL_QUINTIC=0: never quintic, =1: always.
+    const char* const force = std::getenv("TM_METAL_QUINTIC");
+    const bool choose = !(force && *force) && E.opt.spline;
+    bool quintic = force && *force && env_on("TM_METAL_QUINTIC");
+    // The builder writes the float32 rows straight into a Metal buffer; the one in use stays until it has copied the
+    // rows it keeps.
+    MBuf<float> next;
+    R.host.float_buffer = [&next](int64_t n) {
+      next.allocate(size_t(std::max<int64_t>(n, 1)));
+      return next.p();
+    };
+    auto tables = [&] {
+      R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, true, RadialOp::pair_grid_enabled(), true,
+                            false, false, nullptr, quintic, choose && !quintic);
+    };
+    if (choose) {
+      // more elements only add tables: do not try the cubic ones again (it would drop the quintic ones to extend)
+      auto& o = R.cubic_over;
+      quintic = o.budget == E.opt.spline_mem_budget && o.tol == E.opt.spline_tol && o.rmin == E.opt.spline_rmin &&
+                std::all_of(o.present.begin(), o.present.end(), [&](int32_t z) {
+                  return std::find(E.present.begin(), E.present.end(), z) != E.present.end();
+                });
+    }
+    tables();
+    if (choose && !quintic && !R.host.use_spline) {
+      R.cubic_over = {E.present, E.opt.spline_mem_budget, E.opt.spline_tol, E.opt.spline_rmin};
+      quintic = true;
+      tables();
+    }
+    R.host.float_buffer = nullptr;
     if (!R.host.accuracy_notice.empty()) E.notify(R.host.accuracy_notice);
     if (!R.host.storage_notice.empty()) E.notify(R.host.storage_notice);
     R.exact = !R.host.use_spline;
+    R.quintic = quintic && !R.exact;
     if (R.exact) {
       exact_radial_prepare(E, R);
       return;
     }
-    // interleave the coefficients: [table][interval][4][n_out] -> [table][interval][n_out][4]
-    {
-      const auto& src = R.host.table;
-      const int64_t n_out = R.host.n_out, rows = int64_t(src.size()) / (4 * n_out);
-      R.table.ensure(src.size());
-      float* dst = R.table.p();
-      const double* sp = src.data();
-      par_for(rows, [&](int64_t r) {
-        const double* a = sp + r * 4 * n_out;
-        float* b = dst + r * 4 * n_out;
-        for (int64_t c = 0; c < n_out; ++c)
-          for (int k = 0; k < 4; ++k) b[4 * c + k] = float(a[k * n_out + c]);
-      });
-    }
+    R.table = std::move(next);
     R.fill_sploc();
   }
   void forward(Eng& E) override {

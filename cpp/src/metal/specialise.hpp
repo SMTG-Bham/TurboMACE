@@ -43,7 +43,7 @@ inline std::string gen_conv_src(const ConvOp& host, int NY, bool fuse, bool wm =
   // the per-edge prologue (weights row) and the weight of column `col`
   const char* row_spline = R"MSL(    const int li = loc_idx[e];
     if (li < 0) continue;  // uniform
-    device const fp* row = table + ulong(li) * 4 * ulong(n_out);
+    device const fp* row = table + ulong(li) * sp_nk * ulong(n_out);
 )MSL";
   const char* row_wm = "    device const fp* row = table + long(e) * n_out;\n";
   auto wval = [&](const std::string& col) {

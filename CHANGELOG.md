@@ -460,6 +460,12 @@
 
 ### Performance
 
+- **Metal keeps one copy of the radial spline tables**: the builder writes the float32 rows straight into the Metal
+  buffer, instead of a float64 host table that was converted and then kept. The results are bit-identical.
+- **Metal uses quintic radial spline tables when the cubic ones exceed `spline_mem_budget`**, instead of falling back
+  to the exact radial MLP. They meet the same `spline_tol` in less memory, so models with many element pairs keep
+  tabulated radials. The exact MLP is used only when neither fits. `TM_METAL_QUINTIC=1` always uses the quintic
+  tables and `=0` never does.
 - **Each radial group starts a new 16-column chunk in the interleaved fp32 CPU spline rows**, so the tiled CPU
   convolution reads whole vectors from every group. MACE-MPA-0's density blocks put one-column groups at columns 512
   and 1793, which placed its layer-2 group at column 513 and sent that layer's forward to the per-edge path; it now

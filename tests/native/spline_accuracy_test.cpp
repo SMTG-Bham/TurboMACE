@@ -170,6 +170,70 @@ void check_pair_grids(bool rounded_float) {
 }
 
 #ifndef TM_CPU_F32
+// The quintic tables (Metal): 200 points in every interval against the exact radial function, continuity at the
+// interval ends, and fewer intervals than the cubic for the same tolerance.
+void check_quintic_table(bool pairs) {
+  auto p = parameters();
+  if (pairs) {
+    p.I["transform"] = {TRANSFORM_AGNESI};
+    p.F["t_q"] = {4};
+    p.F["t_p"] = {1};
+    p.F["t_a"] = {1};
+    p.F["radii"] = {1, 1, 2};
+  }
+  Options opt;
+  opt.spline_tol = 1e-12;  // tight enough that most segments need several intervals
+  const std::vector<int32_t> present = pairs ? std::vector<int32_t>{0, 1, 2} : std::vector<int32_t>{0};
+  const int n_el = int(present.size());
+  Radial quintic(p), cubic(p);
+  double error = 0, cubic_error = 0;
+  quintic.prepare_tables(n_el, opt, present, error, false, true, false, false, false, nullptr, true);
+  cubic.prepare_tables(n_el, opt, present, cubic_error, false, true);
+  assert(quintic.use_spline && quintic.per_pair && quintic.accuracy_notice.empty() && quintic.storage_notice.empty());
+  assert(std::isfinite(error) && error <= opt.spline_tol);
+  assert(int64_t(quintic.table.size()) == 6 * quintic.n_int);
+  assert(quintic.n_int < cubic.n_int);
+  const int NS = quintic.nsp;
+  double scale = 0, worst = 0, jump_y = 0, jump_d = 0;
+  for (int s = 0; s < n_el; ++s)
+    for (int t = 0; t < n_el; ++t)
+      for (int k = 0; k < 600; ++k) {
+        double y;
+        quintic.exact(0.4 + (4.5 - 0.4) * (k + 0.5) / 600, s, t, &y, nullptr);
+        scale = std::max(scale, std::abs(y));
+      }
+  for (int s = 0; s < n_el; ++s)
+    for (int t = 0; t < n_el; ++t) {
+      double end_y = 0, end_d = 0;
+      for (int sg = 0; sg < NS; ++sg) {
+        const auto& q = quintic.pseg_rec[size_t((s * n_el + t) * NS + sg)];
+        for (int k = 0; k < q.n; ++k) {
+          const double* a = quintic.table.data() + 6 * int64_t(q.start + k);
+          const double r0 = sg * quintic.pseg_len + k / q.inv_h;
+          if (r0 > opt.spline_rmin + quintic.pseg_len) {
+            jump_y = std::max(jump_y, std::abs(Radial::quintic_val(a, 1, 0) - end_y) / scale);
+            jump_d = std::max(jump_d, std::abs(Radial::quintic_der(a, 1, 0) * q.inv_h - end_d) / scale);
+          }
+          end_y = Radial::quintic_val(a, 1, 1);
+          end_d = Radial::quintic_der(a, 1, 1) * q.inv_h;
+          for (int j = 0; j < 200; ++j) {
+            const double x = (j + 0.5) / 200, r = r0 + x / q.inv_h;
+            if (r < opt.spline_rmin || r >= 4.5) continue;
+            double y, d;
+            quintic.exact(r, s, t, &y, &d);
+            worst = std::max(worst, std::abs(Radial::quintic_val(a, 1, x) - y) / scale);
+            worst = std::max(worst, 0.1 * std::abs(Radial::quintic_der(a, 1, x) * q.inv_h - d) / scale);
+          }
+        }
+      }
+    }
+  std::cout << "quintic " << (pairs ? "pairs" : "single") << " error=" << error << " dense_error=" << worst
+            << " value_jump=" << jump_y << " derivative_jump=" << jump_d << " rows=" << quintic.n_int << " (cubic "
+            << cubic.n_int << ")\n";
+  assert(worst <= 1.1 * opt.spline_tol);  // the sampled points come within 5% of the leading error's extrema
+  assert(jump_y < 1e-13 && jump_d < 1e-11);
+}
+
 // The packed fp64 CPU table: float C and D in the grid search, the stored table and the 24-byte rows.
 void check_packed_table() {
   Options opt;  // the default spline_tol
@@ -265,6 +329,8 @@ int main(int argc, char** argv) {
   check_storage_and_continuity(false);
   check_pair_grids(false);
   check_packed_table();
+  check_quintic_table(false);
+  check_quintic_table(true);
 #endif
   check_storage_and_continuity(true);
   check_pair_grids(true);
