@@ -568,3 +568,7 @@ dE_dx = mixed["dE_dlambda"][1] - mixed["dE_dlambda"][0]
 ```
 
 Here `dE_dx` is the energy derivative for replacing Sr with Ba while the fractions sum to one. A vector mixes the sites together. A matrix supplies independent fractions per site, with one row per mixed site in atom order. This can require one joint state per candidate assignment (default limit 256). Create a new scan if the positions, cell or atom identities change. A CPU reference implementation accepts a `Program` through `turbomace.reference.AlchemicalReference`. See the [alchemical API](../reference/modules/alchemical.rst).
+
+## CUDA table preparation
+
+CUDA normally prepares radial spline tables on the GPU. If the build needs more scratch memory than is available, it can build on the host and upload the result. This can raise host memory use during the first call.

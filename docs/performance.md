@@ -14,6 +14,10 @@ The {download}`figure provenance record <_static/paper/PROVENANCE.txt>` identifi
 
 ![Prepared-graph throughput on one A100 by size and precision](_static/paper/throughput.svg)
 
+## Measuring CUDA host preparation
+
+Set `TM_TABLE_DEVICE=0` and time the first call and each extension of the element set. The fp32 host builder retains one upload-ready coefficient array for reuse. Measure host RSS and peak VRAM separately.
+
 ## Measuring CPU spline preparation
 
 Time the first evaluation after loading a fresh engine separately from warm calls.

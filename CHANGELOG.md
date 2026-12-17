@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Build CUDA fp32 host spline rows in upload order and allocate the device table to size (#972).
+
 - Refine coarse segments of eligible CUDA fp64 Bessel spline tables within
   the configured memory budget. Combine compatible small CUDA projections
   that share their input on single-species graphs (#929).

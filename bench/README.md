@@ -921,3 +921,7 @@ molecules (split 01 NPZ files, as for `readout-ridge`). It compares Adam on ever
 `turbomace.optim.hybrid_optimizer`, which puts Muon on the channel matrices and Adam on the rest. Both arms start from
 the same weights and see the same batches, over three learning rates, three checkpoints and three seeds. See the
 [15 December baseline](baselines/hybrid-muon-2026-12-15.md).
+
+## CUDA host spline uploads
+
+With `TM_TABLE_DEVICE=0`, compare the default fp32 fill against `TM_TABLE_PAR=0` in separate processes. Use `TM_PROFILE=1` for fill and upload times. Record peak RSS and VRAM on the first call and when adding elements.

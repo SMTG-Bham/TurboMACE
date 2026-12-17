@@ -206,3 +206,7 @@
 - Track transient peaks when preparing projection matrices. Measure basis cache turnover on workflows with more than four element sets.
 - Extend the [80 GB A100 offload tests](bench/baselines/capacity-2026-12-15.md) to disordered systems, chunked registrations and other models. The backward gradient remains a full allocation. Check whole-process peak memory before increasing advertised limits.
 - Evaluate grouped sender traffic with hardware counters where permitted. Keep the tested implementation experimental while full calls and dynamics regress.
+
+## CUDA spline preparation
+
+- Repeat the host fp32 upload comparison on A100 and B200 with large element sets (#972).

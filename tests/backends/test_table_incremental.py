@@ -51,6 +51,8 @@ def run(device, variant, precision, env):
     line = [ln for ln in p.stdout.splitlines() if ln.startswith("RESULT")][0]
     hashes = re.findall(r"TABLE_HASH (\w+) rows (\d+) tables (\d+) err (\S+)", p.stderr)
     reused = [int(m) for m in re.findall(r"\((\d+) reused,", p.stderr)]
+    if device == "cuda" and precision == "fp32":
+        assert ("direct fp32 upload" in p.stderr) == (env.get("TM_TABLE_PAR") != "0")
     return json.loads(line[6:]), hashes, reused
 
 
@@ -76,3 +78,14 @@ def test_packed_fill_bit_identical(variant):
     assert len(new_hashes) == len(STAGES) and new_hashes == ref_hashes
     assert new == ref
     assert new_reused == ref_reused and any(new_reused)
+
+
+@pytest.mark.cuda
+@requires_cuda
+@pytest.mark.parametrize("variant", ["agnesi_zbl", "nonlinear"])
+def test_cuda_direct_host_fill(variant):
+    """The float upload rows and the previous interleave agree throughout incremental growth."""
+    old = run("cuda", variant, "fp32", {"TM_TABLE_PAR": "0"})
+    new = run("cuda", variant, "fp32", {"TM_TABLE_PAR": "1"})
+    assert len(new[1]) == len(STAGES) and any(new[2])
+    assert new == old

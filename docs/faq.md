@@ -302,6 +302,10 @@ sharing the density scale across output channels.
 
 For a batch using CUDA’s device neighbour list or HIP host inputs, lower `max_atoms` to limit atoms per engine call. A single structure must still fit by itself. For a large structure, check [tiling and domain decomposition](guide/large-systems.md). Use the [capability matrix](reference/capabilities.md) to check device support.
 
+## Why does a CUDA model keep spline data in host memory?
+
+If GPU preparation runs out of scratch space or you set `TM_TABLE_DEVICE=0`, the host builder retains rows to reuse when the element set grows. The default fp32 host path keeps these rows in the same order as the GPU.
+
 ## My CPU spline tables exceed their budget
 
 Use `radial="exact"` or, if host memory permits, raise the budget above the 4 GiB default with `spline_mem_budget=8 << 30`. To reduce initial table preparation, load only the elements the intended structures use. See [configuration](reference/configuration.md).

@@ -1113,6 +1113,33 @@ struct CRadial : COp {
   DBuf<fp> density;
   bool dv_self() const override { return true; }  // (no backward: the convs take the distances' gradient)
   CudaRadial R;
+  // Host builds only. Keep reusable fp32 rows in upload order, as on Metal.
+  std::unique_ptr<float[]> host_rows;
+  size_t host_count = 0;
+  void prepare_host(CudaEngineImpl& E) {
+    const bool direct = std::is_same_v<fp, float> && env_on("TM_TABLE_PAR");
+    std::unique_ptr<float[]> next;
+    size_t count = 0;
+    if (direct) {
+      R.host.float_buffer = [&](int64_t n) {
+        count = size_t(n);
+        next.reset(new float[count]);
+        return next.get();
+      };
+    }
+    try {
+      R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>,
+                            RadialOp::pair_grid_enabled(), true);
+    } catch (...) {
+      R.host.float_buffer = nullptr;
+      R.host.table_cache.valid = false;
+      throw;
+    }
+    R.host.float_buffer = nullptr;
+    host_rows = std::move(next);
+    host_count = count;
+    R.host.float_rows = host_rows.get();
+  }
   // exact mode: device copies of the MLP and the basis. The forward-mode activations [2 chunk, max_width] (twice:
   // input and output of a layer) live in the engine's shared E.rex_scratch, evaluated chunk by chunk of edges
   struct DLayer {
@@ -1193,6 +1220,9 @@ struct CRadial : COp {
     // preparation, so a test can build both in one process.
     bool dev = false;
     if (env_on("TM_TABLE_DEVICE") && E.opt.spline) {
+      host_rows.reset();
+      R.host.float_rows = nullptr;
+      host_count = 0;
       R.table = DBuf<fp>();  // the old table first
       try {
         // MPA-0 convolution starts at column 513. Align its first 16-byte vector
@@ -1211,11 +1241,8 @@ struct CRadial : COp {
         if (env_flag("TM_DEBUG")) fprintf(stderr, "radial: device table build out of memory, building on the host\n");
       }
     }
-    // incremental: a larger element set reuses the host rows of the pairs it has (R.host.table stays on
-    // the host after the upload; a device build above empties it); the whole table is still laid out and uploaded again
-    if (!dev)
-      R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>,
-                            RadialOp::pair_grid_enabled(), true);
+    // incremental: preserve the previous host rows through the fill, then upload the new table once.
+    if (!dev) prepare_host(E);
     if (std::string n = R.host.fallback_notice; !n.empty()) {  // the CPU's slowdown figure does not apply here
       if (const size_t at = n.find(RadialOp::kExactCostCpu), close = n.find(')', at);
           at != std::string::npos && close != std::string::npos) {
@@ -1252,7 +1279,16 @@ struct CRadial : COp {
     R.v_stamp = -1;
     s.cstride = planes ? 2 : 4;
     s.cdoff = planes ? 2 * s.n_out : 2;
-    if (!dev) {  // host rows are [4][n_out]; the device keeps [n_out][4] (one vector load per column; fp64: planes)
+    if (!dev && host_rows) {
+      const auto start = std::chrono::steady_clock::now();
+      if (R.table.n != host_count) R.table = DBuf<fp>();
+      R.table.ensure_exact(host_count);
+      CK(cudaMemcpy(R.table.p, host_rows.get(), host_count * sizeof(float), cudaMemcpyHostToDevice));
+      if (env_flag("TM_PROFILE"))
+        fprintf(stderr, "spline tables: direct fp32 upload %.1f ms (%.0f MB)\n",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(),
+                double(host_count) * sizeof(float) / 1048576.0);
+    } else if (!dev) {  // host rows are [4][n_out]; the device keeps [n_out][4] (one vector load per column; fp64: planes)
       const auto t_il0 = std::chrono::steady_clock::now();
       const int64_t no = R.host.n_out, rows = no ? int64_t(R.host.table.size()) / (4 * no) : 0;
       auto dix = [no, planes](int64_t q, int64_t c, int k) -> size_t {

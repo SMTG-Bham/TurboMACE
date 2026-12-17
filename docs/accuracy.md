@@ -124,6 +124,10 @@ with a double-precision addition operator. It reproduced the PyTorch
 kinetic and mass sums exactly in the tested CUDA versions. The reduction
 tree may change between toolkit releases.
 
+## CUDA host table storage
+
+The fp32 host builder computes coefficients in double precision and rounds each to float before measuring the stored error. Filling in upload order leaves this rounding unchanged.
+
 ## Partial CPU spline tables
 
 With `TM_TABLE_REACH=1`, each stored segment uses the original grid search,
