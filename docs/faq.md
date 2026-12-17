@@ -11,6 +11,10 @@ The optional `TM_PACK_ANGULAR=1` optimisation targets the first projection
 on B200 in fp32 and mixed precision. Only 38 of 128 channels were active across its angular
 blocks in MP-0 medium. All 128 were active in MPA-0 and OMAT-0.
 
+## Why can a larger skin affect a short CUDA force call?
+
+The GPU can overlap force rows with the virial reduction when all the virial partial sums fit in one warp. Even inactive skin edges count towards the 4,096-edge limit.
+
 ## Why does reusing a CUDA model affect single-element timings?
 
 The model can retain spline tables for previously encountered elements.
@@ -40,6 +44,10 @@ of its reusable buffer, so a later call leaves earlier forces intact.
 
 Include the list build in trajectory timings and use an
 explicit positive skin to measure a fixed list policy.
+
+## Do new host positions invalidate CUDA replay?
+
+New coordinates are copied on each call. A resident graph reading a mapped staging buffer checks its address before replay. Replacing that buffer can require recapture.
 
 ## Does direct ASE output require angular packing?
 
@@ -146,7 +154,8 @@ The first call can build spline tables and compile model-specific GPU kernels. W
 
 A CUDA kernel cache hit still leaves model preparation and allocation.
 On B200, the engine can reuse validated spline interval counts for some
-alloys. Each load still creates coefficients from the current weights.
+alloys and three-element fp64 materials such as BaTiO₃. Each load still
+creates coefficients from the current weights.
 The first write can cost more than an uncached search. Use
 `TM_TABLE_CACHE=0` to measure this effect separately.
 
@@ -214,6 +223,11 @@ The standard B200 MPA-0 schedule accepts a wider list in fp32 and mixed
 than in fp64. The mean degree includes neighbours in the skin. A graph
 with 70 neighbours per atom may therefore use a shared pass only in
 the lower precisions.
+
+On a single system with at least 2,048 atoms, the fp32 and mixed
+receivers can reduce three Cartesian angular derivatives directly.
+This requires the original angular coupling coefficients. Batches and
+modified coupling maps retain the general reduction.
 
 On smaller MPA-0 graphs, B200 can split a neighbour list across two warps per receiver. Increasing the atom count or widening the skin can change the schedule. See the [density and repulsion settings](reference/configuration.md).
 

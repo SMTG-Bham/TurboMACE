@@ -1,10 +1,20 @@
 # Reproducible benchmarks
 
+For CUDA resident inputs, time host and device positions separately. Include a stream change and replace the pinned input while leaving the device storage in place. Compare energy, forces and virial with `TM_STATIC_IO=0`.
+
+Compare short CUDA force and virial calls with the default, `TM_TAIL_FUSE=1` and `TM_TAIL_FUSE=0` in separate processes. Include a graph with a row longer than 64 edges and a graph above 4,096 edges.
+
+For [six-pair CUDA preparation](baselines/cuda-six-pair-929.md),
+separate the first cache write from subsequent model loads. Compare
+first evaluations on the same structures with the same kernel cache.
+
 For the [moving CUDA comparison](baselines/cuda-round44-929.md), keep
 the order of structures fixed. Report the first call after changing
 species separately from warm calls. Use the same frames and requested
 outputs for both calculators. Include ASE list rebuilds and time the
-native resident graph independently.
+native resident graph independently. For MPA-0 mixed, profile the second
+receiver on both sides of 2,048 atoms and include a batch of small cells
+with the same total atom count.
 
 For the CUDA minimum-stretch experiment (#960), build the standalone
 kernel with the command in [skin_stretch.py](skin_stretch.py) and run
