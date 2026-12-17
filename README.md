@@ -107,6 +107,12 @@ which we could not reproduce: our run of that test also stopped at 8.86 million.
 
 [Performance](https://turbomace.readthedocs.io/en/latest/performance.html) describes the benchmark workloads, capacity by precision, CPU comparisons and how to time your own run.
 
+For small single-element CUDA graphs, eligible fp32 and mixed models
+can combine the first projection with spline interpolation. In fp64,
+large angular tables can use shorter records after a stored-value and
+derivative check. See [CUDA accuracy](docs/accuracy.md#cuda-angular-spline-storage)
+and the [moving-structure benchmarks](bench/baselines/cuda-round44-929.md).
+
 ## Documentation
 
 Browse the [documentation](https://turbomace.readthedocs.io/en/latest/) in the repository. To build the searchable HTML manual and full API reference, run these commands with Python 3.12 and open `docs/_build/html/index.html`.

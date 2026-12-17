@@ -179,6 +179,9 @@ def _symcon(source: str) -> str:
     # (TM_SYMCON_DIV: the node_div's backward rides on the NVRTC tree kernel only, never found here)
     fields = _replace(fields, "  int bwd_grad_extra() const override {",
                       "  COp* nd_op = nullptr;\n  int bwd_grad_extra() const override {")
+    # Generic HIP runs the readout separately. Keep the checkpoint read
+    # declarations intact, but never select the joint NVRTC kernel.
+    fields += "  static constexpr bool joint_fb() { return false; }\n"
     prepare = _function(source, "  void prepare(")
     prepare = _remove_scope(prepare, "    if (!jit_tried)")
     prepare = _remove_scope(prepare, "    if (tree_live) {")
@@ -188,6 +191,7 @@ def _symcon(source: str) -> str:
     # (TM_SYMCON_DIVF: the node_div's forward rides on the NVRTC tree kernels only, never asked for here)
     forward = _replace(forward, "    fwd_div_now = false;\n", "")
     forward = _remove_scope(forward, "    if (nd_op && nd_op->div_fold() && nd_op->div_fold()->fwd_by_consumer) {")
+    backward = _replace(backward, "    if (fb_did) return;\n", "")
     backward = _remove_scope(backward, "    if (fwd_div_now) {")
     backward = _remove_scope(backward, "    if (extra_ovw && !nd_now(E))")
     members = "".join(_function(source, sig) for sig in (

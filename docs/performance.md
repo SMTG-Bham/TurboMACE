@@ -18,6 +18,27 @@ The {download}`figure provenance record <_static/paper/PROVENANCE.txt>` identifi
 
 Set `TM_TABLE_DEVICE=0` and time the first call and each extension of the element set. The fp32 host builder retains one upload-ready coefficient array for reuse. Measure host RSS and peak VRAM separately.
 
+## Moving structures on CUDA
+
+Report preparation, warm calls and whole trajectories separately. A
+small first projection can need up to 32 MiB of extra coefficients.
+Include a change of element and a return to the original one when timing
+the table build. Record which elements the model has already prepared.
+They can affect the spline grid and the time to evaluate the same geometry.
+
+Measure the resident native graph separately from `compute(atoms)`
+and ASE. For trajectories, include neighbour rebuilds and synchronisation
+stalls. The [moving-structure report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-round44-929.md)
+gives the protocol and separates the two checkpoints.
+
+To time a moving system, report the median of complete timed streams as
+well as the median individual call. A memory query during a list rebuild
+can stall the host for much longer than one evaluation. For previously
+untiled CUDA systems up to 8,192 atoms with at most 1,048,576 edges, a
+shorter list with at least half as many edges can reuse that decision.
+The atom count, gradient request and checkpoint choice must match.
+Tile, offload, halo and long-range paths keep their existing checks.
+
 ## Measuring relaxation memory
 
 RFO and trust-region relaxation select compact storage automatically for [large CUDA batches](guide/relax.md). Use `TM_RELAX_SUBSPACE=1` as the dense storage control while keeping the same projected steps. For D padded coordinates and K allocated directions, the basis and matrix use D × K + K² values per system. Compare time to the same force threshold against the default and L-BFGS. Include spare columns, dense fallback and model workspace when measuring peak memory.

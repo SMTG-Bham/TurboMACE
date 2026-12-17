@@ -7,6 +7,9 @@
 
 namespace turbomace {
 namespace TM_NS {
+bool linear_readout_bind(COp& op, std::function<bool(CudaEngineImpl&, bool)> hook);
+bool linear_readout_args(CudaEngineImpl& E, COp& op, const fp** weights);
+
 namespace {
 
 // ============================================================================ kernels
@@ -203,6 +206,9 @@ struct CSymcon : COp {
     if (ro_op) {  // (TM_SYMLIN: the fused readout's backward reads x and U)
       v.push_back(out);
       v.push_back(ro_op->in[1]);
+      // The joint terminal kernel reads the additional energy before
+      // it writes X's gradient. Those ranges must stay disjoint.
+      if (joint_fb()) v.push_back(ro_op->in[2]);
     }
   }
   void bwd_grad_reads(std::vector<int>& v) const override {
@@ -307,6 +313,129 @@ struct CSymcon : COp {
   // product is spread over the node's warps (ro_zpart), each lane's chain and the lanes' butterfly as ro_node's.
   SymRoShape ro_sh;
   CUfunction jit_fwd_ro = nullptr, jit_bwd_ro = nullptr, jit_bwd_nd_ro = nullptr;
+  // A scalar polynomial followed by the terminal readout can do both
+  // passes in one warp. Keep explicit TM_SYMLIN controls on the existing
+  // kernels. The scalar path also respects the TM_RO_FB opt-out.
+  // One block can also own the preceding 2 x 128 -> 128 projection.
+  // Its two input rows may alias their own gradients, so each block
+  // stages both rows before writing either gradient. No row may alias
+  // a different node or the readout's other inputs and gradients.
+  CUfunction jit_fbl = nullptr;
+  COp* fbl_op = nullptr;
+  const fp* fbl_w[4] = {};
+  bool fbl_did = false;
+  bool check_fbl(CudaEngineImpl& E) {
+    if (!jit_fbl || !fbl_op || !scalar_ok(E) || E.ops.size() < 3 || !fbl_op->ovw(0) || E.gv.N <= 0 || E.gv.N > 128 ||
+        fbl_op->in.size() != 1 || E.ops[E.ops.size() - 3].get() != fbl_op ||
+        !linear_readout_args(E, *fbl_op, fbl_w)) return false;
+    const auto& R = E.val(fbl_op->in[0]);
+    const auto& U = E.val(ro_op->in[1]);
+    const int64_t n = E.gv.N;
+    const size_t idx = E.ops.size() - 3;
+    if (!R.data.p || !R.grad.p || !R.needs_grad || R.width() != 256 || !E.zero_before[idx].empty() ||
+        (idx < E.replay_before.size() && !E.replay_before[idx].empty())) return false;
+    const fp* g = R.grad.p;
+    auto overlaps = [&](const fp* p, int64_t count) { return g < p + count && p < g + n * 256; };
+    if ((g != R.data.p && overlaps(R.data.p, n * 256)) || overlaps(U.data.p, n * U.width()) ||
+        overlaps(U.grad.p, n * U.width()) || overlaps(E.val(E.E_id).grad.p, n)) return false;
+    if (R.data.p < U.grad.p + n * U.width() && U.grad.p < R.data.p + n * 256) return false;
+    for (const auto& [p, count] : E.zero_init)
+      if (overlaps(p, count)) return false;
+    return true;
+  }
+  void find_fbl(CudaEngineImpl& E, int me) {
+    if (!scalar_fb() || sizeof(fp) != 4 || me < 2 || E.ops[me - 1]->out != in[0] ||
+        E.ops[me - 1]->tag != "linear" || E.ops[me - 1]->in.size() != 1 || E.ops[me - 2]->tag != "conv" ||
+        E.ops[me - 2]->out != E.ops[me - 1]->in[0]) return;
+    COp* p = E.ops[me - 1].get();
+    if (p == fbl_op) return;
+    if (!linear_readout_bind(*p, [this](CudaEngineImpl& Ex, bool bwd) {
+          if (!bwd) fbl_did = check_fbl(Ex);
+          return fbl_did;
+        })) return;
+    fbl_op = p;
+  }
+  CUfunction jit_fb = nullptr;
+  // A density-normalized contraction can finish the last readout
+  // and return both gradients in one block per 128-channel row.
+  CUfunction jit_joint = nullptr;
+  bool joint_fb() const {
+    static const bool on = env_on("TM_RO_FB") && !env_flag("TM_DETERMINISTIC") &&
+                           !std::getenv("TM_SYMLIN_MAXN") && !std::getenv("TM_SYMLIN");
+    return on && ro_op && nd_op && nd_gen && sizeof(fp) == 4 && host.C == 128 && host.n_comp == 16 &&
+           ro_sh.HB == 16 && ro_sh.n_in == 3 && ro_sh.kind[0] == 2 && ro_sh.kind[1] == 0 &&
+           ro_sh.kind[2] == 1 && ro_op->in.size() == 3;
+  }
+  bool joint_ok(CudaEngineImpl& E) const {
+    const size_t k = E.ops.size();
+    if (!jit_joint || !joint_fb() || !E.last_grads || E.replaying || E.checkpoint || E.energy_tiled || E.halo.on ||
+        E.lr || E.alch || E.repeated_weights || E.active_tile_rows || !E.tsegs.empty() || !E.out_values.empty() ||
+        !E.grad_out_values.empty() || E.gv.n0 != 0 || E.gv.N != E.g.N || E.gv.N > 256 || k < 2 ||
+        E.ops[k - 2].get() != this || E.ops.back().get() != ro_op || ro_op->out != E.E_id || E.zero_before.size() < k)
+      return false;
+    NodeDivFold* f = nd_now(E);
+    if (!f || !ro_ok(E, true) || !ro_ok(E, false)) return false;
+    const DValue& X = E.val(in[0]);
+    const DValue& U = E.val(ro_op->in[1]);
+    const DValue& Z = E.val(ro_op->in[2]);
+    const DValue& R = E.val(f->rho);
+    const DValue& Y = E.val(E.E_id);
+    const int64_t n = E.gv.N;
+    for (auto x : {&X, &U, &Z, &R})
+      if (!x->needs_grad || !x->data.p || !x->grad.p || x->grad.p == x->grad.own.p) return false;
+    if (!ovw(0) || !ro_op->ovw(1) || !ro_op->ovw(2) || !extra_ovw || !E.val(out).needs_grad || !Y.grad.p) return false;
+    auto safe = [&](const DValue& x) {
+      const fp* b = x.grad.p;
+      const fp* e = b + n * x.width();
+      auto overlaps = [&](const fp* p, int64_t len) { return p < e && b < p + len; };
+      if (overlaps(Y.grad.p, n)) return false;
+      for (auto y : {&X, &U, &Z, &R})
+        if (overlaps(y->data.p, n * y->width()) || (&x != y && overlaps(y->grad.p, n * y->width()))) return false;
+      for (const auto& [p, count] : E.zero_init)
+        if (overlaps(p, count)) return false;
+      return true;
+    };
+    for (size_t i = k - 2; i < k; ++i)
+      if (!E.zero_before[i].empty() || (i < E.replay_before.size() && !E.replay_before[i].empty())) return false;
+    return safe(X) && safe(U) && safe(Z) && safe(R);
+  }
+  bool scalar_fb() const {
+    static const bool on = env_on("TM_RO_FB") && !std::getenv("TM_SYMLIN_MAXN") && !std::getenv("TM_SYMLIN");
+    return on && ro_op && !nd_op && host.n_comp == 1 && host.C == 128 &&
+           ro_sh.HB == 16 && ro_sh.n_in == 2 && ro_sh.kind[0] != 2 && ro_sh.kind[1] != 2 &&
+           ro_op->in.size() == 2;
+  }
+  // Same unit energy seed as CReadout::fb_ok. The last two ops end in
+  // final_node_energy and consume no external per-node energy terms.
+  bool scalar_ok(CudaEngineImpl& E) const {
+    const size_t k = E.ops.size();
+    if (!jit_fb || !scalar_fb() || !E.last_grads || E.replaying || E.checkpoint || E.energy_tiled || E.halo.on ||
+        E.lr || E.alch || E.repeated_weights || E.active_tile_rows || !E.tsegs.empty() || !E.out_values.empty() ||
+        !E.grad_out_values.empty() || E.gv.n0 != 0 || E.gv.N != E.g.N || E.gv.N > 2048 || k < 2 ||
+        E.ops[k - 2].get() != this || E.ops.back().get() != ro_op || ro_op->out != E.E_id || E.zero_before.size() < k)
+      return false;
+    for (size_t i = k - 2; i < k; ++i)
+      if (!E.zero_before[i].empty() || (i < E.replay_before.size() && !E.replay_before[i].empty())) return false;
+    const DValue& X = E.val(in[0]);
+    const DValue& U = E.val(ro_op->in[1]);
+    const DValue& Y = E.val(E.E_id);
+    const int64_t n = E.gv.N;
+    if (!ovw(0) || !ro_op->ovw(1) || !E.val(out).needs_grad || !Y.grad.p) return false;
+    // Two forward inputs stay live in this kernel. Their gradients must
+    // survive the gradient resets and unit seed between the passes.
+    auto safe = [&](const DValue& x) {
+      const fp* b = x.grad.p;
+      if (!x.needs_grad || !b || b == x.grad.own.p) return false;
+      const fp* e = b + n * x.width();
+      auto overlaps = [&](const fp* p, int64_t len) { return p < e && b < p + len; };
+      if (overlaps(X.data.p, n * X.width()) || overlaps(U.data.p, n * U.width()) || overlaps(Y.grad.p, n))
+        return false;
+      for (const auto& [p, count] : E.zero_init)
+        if (overlaps(p, count)) return false;
+      return true;
+    };
+    return safe(X) && safe(U) && (X.grad.p + n * X.width() <= U.grad.p || U.grad.p + n * U.width() <= X.grad.p);
+  }
   void ro_find(CudaEngineImpl& E) {
     static const bool on = env_int("TM_SYMLIN", 1) != 0;
     if (ro_op) ro_op->ro_by = nullptr;
@@ -343,6 +472,7 @@ struct CSymcon : COp {
     ro_op = r;
     r->ro_by = this;
     ro_sh = sh;
+    find_fbl(E, me);
   }
   bool ro_ok(CudaEngineImpl& E, bool bwd) const {
     // (TM_SYMLIN=1, the default: graphs of up to TM_SYMLIN_MAXN nodes, 256 by default; past ~512 the per-node
@@ -356,8 +486,13 @@ struct CSymcon : COp {
     return E.val(in[0]).needs_grad && (nd_now(E) ? jit_bwd_nd_ro : jit_bwd_ro) != nullptr;
   }
   // the forward: whether this call's forward did it (not in a replay: the energy's other inputs may be gone then)
-  bool ro_did = false;
-  bool ro_fused(CudaEngineImpl& E, bool bwd) const override { return bwd ? ro_ok(E, true) : ro_did && !E.replaying; }
+  bool ro_did = false, fb_did = false, fb_reported = false;
+  bool ro_fused(CudaEngineImpl& E, bool bwd) const override {
+    return bwd ? fb_did || ro_ok(E, true) : ro_did && !E.replaying;
+  }
+  // FB takes the preactivation and returns its derivative in registers.
+  // Only final_node_energy is live. The temporary energy slot can alias
+  // the gradient of the scalar input and must not be written here.
   // the readout's device code (from k_readout's ro_node, its activation from d_act / d_dact) for the tree programs
   std::string ro_text() const {
     const SymRoShape& r = ro_sh;
@@ -400,21 +535,23 @@ struct CSymcon : COp {
   }
 }
 // z_h of node n in lane l (lane h * 32 / HB; 0 past H), zs the node's sums from ro_zpart
+template <bool FB = false>
 __device__ __forceinline__ fp ro_z(long long n, int l, const SymRoArgs& a, const fp* zs, int& h, bool& mine) {
   const int o_rest = RO_HB == 32 ? 0 : 32 / RO_HB;
   h = l / (32 / RO_HB);
   mine = h < RO_H && (l & (o_rest ? o_rest - 1 : 0)) == 0;
   fp z = 0;
   if (h < RO_H) {
-    z = zs[h] + a.U[n * RO_UW + h];
+    z = zs[FB ? 0 : h] + a.U[n * RO_UW + h];
     if (a.b1) z += a.b1[h];
   }
   return z;
 }
+template <bool FB = false, bool Joint = false>
 __device__ __forceinline__ void ro_fwd(long long n, int l, const SymRoArgs& a, const fp* zs, const int* species) {
   int h;
   bool mine;
-  const fp z = ro_z(n, l, a, zs, h, mine);
+  const fp z = ro_z<FB>(n, l, a, zs, h, mine);
   ro_T t = mine ? ro_T(a.cst) * ro_T(ro_act(z)) * ro_T(a.w2[h]) : ro_T(0);
 #pragma unroll
   for (int o = 16; o > 0; o >>= 1) t += __shfl_xor_sync(0xffffffffu, t, o);
@@ -434,16 +571,17 @@ __device__ __forceinline__ void ro_fwd(long long n, int l, const SymRoArgs& a, c
         ov = fp(f);
       }
     a.fin[n] = f;
-    a.o[n] = ov;
+    if (!FB && !Joint) a.o[n] = ov;
   }
 }
 // the backward's first part (one warp per node): dE/dU, dE/d the energy's other inputs, and dz into dzs[0, HB)
+template <bool FB = false, bool Joint = false>
 __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, const fp* zs, fp* dzs) {
   int h;
   bool mine;
-  const fp z = ro_z(n, l, a, zs, h, mine);
+  const fp z = ro_z<FB>(n, l, a, zs, h, mine);
   fp a1 = 0, a0 = 0;
-  const fp g = a.gE[n];
+  const fp g = FB || Joint ? fp(1) : a.gE[n];
 #pragma unroll
   for (int k = 0; k < 4; ++k)
     if (k < RO_NIN) {
@@ -466,7 +604,8 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
     *gg = a.owU ? e : *gg + e;
   }
   const fp d = __shfl_sync(0xffffffffu, dzl, (l % RO_HB) * (32 / RO_HB));
-  if (l < RO_HB) dzs[l] = d;
+  if (FB) *dzs = d;
+  else if (l < RO_HB) dzs[l] = d;
 }
 )";
     return o.str();
@@ -894,7 +1033,8 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
   // divf (TM_SYMCON_DIVF): nd kernels that read x and scale it (forward symcon_fwd_tree_nd, backward symcon_bwd_tree_ndf)
   // ro (TM_SYMLIN): the variant that does the fused readout's pass too (symcon_*_ro; one 0e output slot; never divf:
   // ndf_ok leaves the calls that fuse the readout to the nd kernels)
-  std::string gen_tree(bool fwd, bool nd = false, bool plain = false, bool divf = false, bool ro = false) const {
+  std::string gen_tree(bool fwd, bool nd = false, bool plain = false, bool divf = false, bool ro = false,
+                       bool fb = false, bool pair = false, bool joint = false) const {
     auto body = [](const std::string& k) { return k.substr(k.find('\n') + 1); };  // (without the typedef)
     if (!nd && !plain && !divf && !ro) {  // the program: one typedef, then its kernels
       std::string s;
@@ -908,10 +1048,19 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
       if (ro_op) {  // (TM_SYMLIN) the readout's code and the fused kernels
         s += ro_text() + body(gen_tree(fwd, false, false, false, true));
         if (!fwd && nd_gen) s += body(gen_tree(false, true, false, false, true));
+        if (!fwd && joint_fb()) s += body(gen_tree(false, true, false, false, true, false, false, true));
+        if (!fwd && scalar_fb()) {
+          s += body(gen_tree(false, false, false, false, true, true));
+          if (fbl_op) s += body(gen_tree(false, false, false, false, true, true, true));
+        }
       }
       return s;
     }
-    const std::string sfx = ro ? "_ro" : "", ro_arg = ro ? ", const SymRoArgs ra" : "";
+    const std::string sfx = joint ? "_joint" : pair ? "_fbl" : fb ? "_fb" : ro ? "_ro" : "";
+    std::string ro_arg = ro ? ", const SymRoArgs ra" : "";
+    if (pair)
+      ro_arg += ", const fp* __restrict__ w0, const fp* __restrict__ w1, "
+                "const fp* __restrict__ t0, const fp* __restrict__ t1";
     const auto& T = tree;
     std::ostringstream o;
     o.precision(17);
@@ -946,7 +1095,7 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
         o << (any ? "" : "(fp)0") << ";\n";
       }
     };
-    o << "extern \"C\" __global__ void __launch_bounds__(128) "
+    o << "extern \"C\" __global__ void __launch_bounds__(" << (pair ? 512 : 128) << ") "
       << (fwd && nd ? "symcon_fwd_tree_nd(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, "
                       "const fp* __restrict__ in, fp* __restrict__ O, const fp* __restrict__ wt, const fp* __restrict__ rho, "
                       "fp a, fp b) {\n"
@@ -958,15 +1107,61 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
               : nd ? "symcon_bwd_tree_nd" + sfx + "(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, "
                      "const fp* __restrict__ in, const fp* __restrict__ GO, fp* __restrict__ GX, const fp* __restrict__ wt, "
                      "int ovw, const fp* __restrict__ rho, fp a, fp b, fp* __restrict__ grho, int set_grho" + ro_arg + ") {\n"
-                   : "symcon_bwd_tree" + sfx + "(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, "
-                     "const fp* __restrict__ in, const fp* __restrict__ GO, fp* __restrict__ GX, const fp* __restrict__ wt, "
+                   : "symcon_bwd_tree" + sfx + "(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, " +
+                     (pair ? "const fp* in, const fp* __restrict__ GO, fp* GX, const fp* __restrict__ wt, " :
+                             "const fp* __restrict__ in, const fp* __restrict__ GO, fp* __restrict__ GX, const fp* __restrict__ wt, ") +
                      "int ovw" + ro_arg + ") {\n")
       << "  const int C = " << C << ";\n"
       << "  const long long gid = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n";
     // (ro: GO is the forward's output x, the readout's input; the readout's dE/dx is computed below)
     // With 128 channels, both density launches use exactly N blocks.
     // Every thread owns a valid channel, including on the last node.
-    if (angular_tail && !nd && !ro) {
+    if (fb) {
+      if (pair) {
+        // Match k_lin_small<4,2,...> in both directions. Each of the
+        // four groups consumes 16 successive features per 64-column
+        // chunk, then the partial sums are added in group order.
+        o << R"(  const int n = blockIdx.x, tx = threadIdx.x, k = tx % 128, jj = tx / 128;
+  constexpr int S = 4;
+  __shared__ fp xx[2][128], p[S][128], gs[128];
+  fp* ps = p[0];
+  if (!jj) {
+    xx[0][k] = in[n * 128 + k];
+    xx[1][k] = in[(N + n) * 128 + k];
+  }
+  __syncthreads();
+  fp a0x = 0;
+#pragma unroll
+  for (int r = 0; r < 4; ++r) {
+    const fp* w = (r < 2) ? w0 : w1;
+    const int off = 64 * (r & 1) + 16 * jj;
+#pragma unroll
+    for (int i = 0; i < 16; ++i)
+      a0x = fma(xx[r >> 1][off + i], w[(off + i) * 128 + k], a0x);
+  }
+  p[jj][k] = a0x;
+  __syncthreads();
+  if (!jj) {
+    fp v = ps[k];
+#pragma unroll
+    for (int j = 1; j < S; ++j) v += p[j][k];
+    ps[k] = v;
+  }
+  __syncthreads();
+  if (tx < 32) {
+)";
+      } else {
+        o << "  const long long n = gid >> 5;\n  if (n >= N) return;\n";
+      }
+      o << R"(
+  const bool valid = true;
+  const int lane = threadIdx.x & 31;
+  fp ar[4][16], v[16] = {};
+#pragma unroll
+  for (int j = 0; j < 4; ++j) {
+    const int u = lane + 32 * j;
+)";
+    } else if (angular_tail && !nd && !ro) {
       // Pack four eight-channel groups in a warp, leaving five whole warps
       // for the first 40 channels of each four-atom group. CUDA sectors
       // stay aligned. For a partial final group use the standard indexing.
@@ -983,20 +1178,27 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
     else if ((nd && !fwd) || ro)  // (every thread reaches the block's barrier: past the last node, the last node's values, nothing written)
       o << "  const bool valid = gid < N * C;\n  const long long n = valid ? gid / C : N - 1;\n  const int u = (int)(gid % C);\n";
     else o << "  if (gid >= N * C) return;\n  const long long n = gid / C;\n  const int u = (int)(gid % C);\n";
-    // (divf: y = x * (1 / (a rho + b)), as k_node_div_v and the linears' scaled outputs compute it)
-    // (the scale is not kept through the walk: the backward recomputes it, the same value, for its outputs)
-    if (divf) {
-      for (int i = 0; i < int(host.n_comp); ++i) o << "  fp " << xs(i) << ";\n";
-      o << "  {\n    const fp inv0 = (fp)1 / (a * rho[n] + b);\n";
-    }
-    for (int i = 0; i < int(host.n_comp); ++i) {
-      const auto& B = host.ir_in.b[size_t(host.comp_block[size_t(i)])];
-      o << (divf ? "    " : "  const fp ") << xs(i) << " = in[N * " << B.off << "LL + (n * " << 2 * B.l + 1 << "LL + "
-        << host.comp_m[size_t(i)] << ") * C + u]" << (divf ? " * inv0" : "") << ";\n";
-    }
-    if (divf) o << "  }\n";
-    o << "  const fp* w = wt + (long long)el_slot[" << (host.agnostic ? "0" : "species[n]") << "] * " << nw * size_t(C)
-      << "LL + u;\n";
+    auto inputs = [&]() {
+      // (divf: y = x * (1 / (a rho + b)), as k_node_div_v and the linears' scaled outputs compute it)
+      // (the scale is not kept through the walk: the backward recomputes it, the same value, for its outputs)
+      if (divf) {
+        for (int i = 0; i < int(host.n_comp); ++i) o << "  fp " << xs(i) << ";\n";
+        o << "  {\n    const fp inv0 = (fp)1 / (a * rho[n] + b);\n";
+      }
+      for (int i = 0; i < int(host.n_comp); ++i) {
+        const auto& B = host.ir_in.b[size_t(host.comp_block[size_t(i)])];
+        if (pair) {
+          o << "  const fp " << xs(i) << " = ps[u];\n";
+          continue;
+        }
+        o << (divf ? "    " : "  const fp ") << xs(i) << " = in[N * " << B.off << "LL + (n * " << 2 * B.l + 1 << "LL + "
+          << host.comp_m[size_t(i)] << ") * C + u]" << (divf ? " * inv0" : "") << ";\n";
+      }
+      if (divf) o << "  }\n";
+      o << "  const fp* w = wt + (long long)el_slot[" << (host.agnostic ? "0" : "species[n]") << "] * " << nw * size_t(C)
+        << "LL + u;\n";
+    };
+    inputs();
     auto out_at = [&](int s, const char* arr) {
       int b = 0;
       while (b + 1 < int(host.slot_base.size()) && host.slot_base[size_t(b + 1)] <= s) ++b;
@@ -1045,7 +1247,7 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
     };
     // (TM_SYMLIN) every warp of the node its share of the readout's z, from x in ro_x
     const char* zpart = "  ro_zpart((threadIdx.x % C) >> 5, threadIdx.x & 31, ra, ro_x + (threadIdx.x / C) * C, ro_zs + (threadIdx.x / C) * RO_HB);\n  __syncthreads();\n";
-    if (fwd) {
+    if (fwd || fb || joint) {
       for (int s = 0; s < host.n_out; ++s) o << "  fp a" << s << " = 0;\n";
       input_weights(true);
       std::function<void(int)> walk = [&](int i) {
@@ -1064,19 +1266,72 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
         o << "}\n";
       };
       emit_roots(walk);
-      for (int s = 0; s < host.n_out; ++s) o << "  " << (ro ? "if (valid) " : "") << out_at(s, "O") << " = a" << s << ";\n";
-      if (ro)  // (TM_SYMLIN) the node's x in shared memory, the readout forward by the node's first warp
-        o << "  __shared__ fp ro_x[128];\n  __shared__ fp ro_zs[(128 / C) * RO_HB];\n  ro_x[threadIdx.x] = a0;\n"
-          << "  __syncthreads();\n" << zpart
-          << "  if (((threadIdx.x >> 5) * 32) % C == 0) {\n    const int j = (threadIdx.x >> 5) * 32 / C;\n"
-          << "    const long long nn = (long long)blockIdx.x * (128 / C) + j;\n"
-          << "    if (nn < N) ro_fwd(nn, threadIdx.x & 31, ra, ro_zs + j * RO_HB, species);\n  }\n";
-    } else if (ro) {  // (TM_SYMLIN) the readout backward's dE/dx of this (node, channel), from x and dz
+      if (fb) {
+        // One warp per node. Keep the 4 channel rows of A in registers
+        // for the reverse. Fold pairs of hidden columns while exchanging
+        // partial sums so lane 2*h receives column h in the usual order.
+        if constexpr (std::is_same_v<fp, double>)
+          o << R"(
+#pragma unroll
+    for (int k = 0; k < 8; ++k) {
+      const double2 q = reinterpret_cast<const double2*>(ra.A + u * 16)[k];
+      ar[j][2 * k] = q.x; ar[j][2 * k + 1] = q.y;
+    }
+)";
+        else
+          o << R"(
+#pragma unroll
+    for (int k = 0; k < 4; ++k) {
+      const float4 q = reinterpret_cast<const float4*>(ra.A + u * 16)[k];
+      ar[j][4 * k] = q.x; ar[j][4 * k + 1] = q.y;
+      ar[j][4 * k + 2] = q.z; ar[j][4 * k + 3] = q.w;
+    }
+)";
+        o << R"(#pragma unroll
+    for (int k = 0; k < 16; ++k) v[k] = fma(a0, ar[j][k], v[k]);
+  }
+#pragma unroll
+  for (int d = 16; d > 1; d >>= 1) {
+    const bool hi = (lane & d) != 0;
+#pragma unroll
+    for (int k = 0; k < d / 2; ++k) {
+      const fp a = hi ? v[k] : v[k + d / 2], b = hi ? v[k + d / 2] : v[k];
+      v[k] = b + __shfl_xor_sync(0xffffffffu, a, d);
+    }
+  }
+  v[0] += __shfl_xor_sync(0xffffffffu, v[0], 1);
+  ro_fwd<true>(n, lane, ra, v, species);
+  fp dz;
+  ro_bwd<true>(n, lane, ra, v, &dz);
+  fp da[16];
+#pragma unroll
+  for (int k = 0; k < 16; ++k) da[k] = __shfl_sync(0xffffffffu, dz, k);
+#pragma unroll
+  for (int j = 0; j < 4; ++j) {
+    const int u = lane + 32 * j;
+    fp go0 = 0;
+#pragma unroll
+    for (int k = 0; k < 16; ++k) go0 = fma(ar[j][k], da[k], go0);
+)";
+        inputs();
+      } else if (!joint) {
+        for (int s = 0; s < host.n_out; ++s) o << "  " << (ro ? "if (valid) " : "") << out_at(s, "O") << " = a" << s << ";\n";
+        if (ro)  // (TM_SYMLIN) the node's x in shared memory, the readout forward by the node's first warp
+          o << "  __shared__ fp ro_x[128];\n  __shared__ fp ro_zs[(128 / C) * RO_HB];\n  ro_x[threadIdx.x] = a0;\n"
+            << "  __syncthreads();\n" << zpart
+            << "  if (((threadIdx.x >> 5) * 32) % C == 0) {\n    const int j = (threadIdx.x >> 5) * 32 / C;\n"
+            << "    const long long nn = (long long)blockIdx.x * (128 / C) + j;\n"
+            << "    if (nn < N) ro_fwd(nn, threadIdx.x & 31, ra, ro_zs + j * RO_HB, species);\n  }\n";
+      }
+    }
+    if (!fwd && !fb && ro) {  // (TM_SYMLIN) the readout backward's dE/dx of this (node, channel), from x and dz
       o << "  __shared__ fp ro_x[128];\n  __shared__ fp ro_zs[(128 / C) * RO_HB];\n  __shared__ fp ro_dz[(128 / C) * RO_HB];\n"
-        << "  ro_x[threadIdx.x] = " << out_at(0, "GO") << ";\n  __syncthreads();\n" << zpart
+        << "  ro_x[threadIdx.x] = " << (joint ? "a0" : out_at(0, "GO")) << ";\n  __syncthreads();\n" << zpart
         << "  if (((threadIdx.x >> 5) * 32) % C == 0) {\n    const int j = (threadIdx.x >> 5) * 32 / C;\n"
         << "    const long long nn = (long long)blockIdx.x * (128 / C) + j;\n"
-        << "    if (nn < N) ro_bwd(nn, threadIdx.x & 31, ra, ro_zs + j * RO_HB, ro_dz + j * RO_HB);\n  }\n  __syncthreads();\n"
+        << (joint ? "    if (nn < N) ro_fwd<false, true>(nn, threadIdx.x & 31, ra, ro_zs + j * RO_HB, species);\n" : "")
+        << "    if (nn < N) ro_bwd" << (joint ? "<false, true>" : "")
+        << "(nn, threadIdx.x & 31, ra, ro_zs + j * RO_HB, ro_dz + j * RO_HB);\n  }\n  __syncthreads();\n"
         << "  fp go0 = 0;\n  {\n    const fp* dz = ro_dz + (threadIdx.x / C) * RO_HB;\n"
         << "    const fp* ar = ra.A + (long long)u * RO_HB;\n#pragma unroll\n"
         << "    for (int q = 0; q < RO_HB; ++q) go0 = fma(ar[q], dz[q], go0);\n  }\n";
@@ -1118,7 +1373,8 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
         const auto& B = host.ir_in.b[size_t(host.comp_block[size_t(i)])];
         const std::string at = "GX[N * " + std::to_string(B.off) + "LL + (n * " + std::to_string(2 * B.l + 1) + "LL + " +
                                std::to_string(host.comp_m[size_t(i)]) + ") * C + u]";
-        if (nd) o << "  if (valid) " << at << " = gx" << i << " * inv;\n";
+        if (pair) o << "  gs[u] = fp(0) + gx" << i << ";\n";
+        else if (nd) o << "  if (valid) " << at << " = gx" << i << " * inv;\n";
         else o << "  " << (ro ? "if (valid) " : "") << at << " = (ovw ? (fp)0 : " << at << ") + gx" << i << ";\n";
       }
       if (nd)
@@ -1128,6 +1384,34 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
           << "    for (int wi = 0; wi < C / 32; ++wi) t += ws[(threadIdx.x >> 5) + wi];\n"
           << "    grho[n] = (set_grho ? (fp)0 : grho[n]) + -a * t * inv;\n  }\n";
     }
+    if (fb) o << "  }\n";
+    if (pair) o << R"(  }
+  __syncthreads();
+  fp ga = 0, gb = 0;
+#pragma unroll
+  for (int r = 0; r < 2; ++r) {
+    const int off = 64 * r + 16 * jj;
+#pragma unroll
+    for (int i = 0; i < 16; ++i) {
+      fp g = gs[off + i];
+      ga = fma(g, t0[(off + i) * 128 + k], ga);
+      gb = fma(g, t1[(off + i) * 128 + k], gb);
+    }
+  }
+  __shared__ fp h[S][128];
+  p[jj][k] = ga;
+  h[jj][k] = gb;
+  __syncthreads();
+  if (!jj) {
+#pragma unroll
+    for (int i = 1; i < S; ++i) {
+      ga += p[i][k];
+      gb += h[i][k];
+    }
+    GX[n * 128 + k] = ga;
+    GX[(N + n) * 128 + k] = gb;
+  }
+)";
     o << "}\n";
     return o.str();
   }
@@ -1440,8 +1724,16 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
         (cuModuleGetFunction(&jit_fwd_nd, *part_mods[0], "symcon_fwd_tree_nd") != CUDA_SUCCESS ||
          cuModuleGetFunction(&jit_bwd_ndf, *part_mods[1], "symcon_bwd_tree_ndf") != CUDA_SUCCESS))
       jit_fwd_nd = jit_bwd_ndf = nullptr;
-    jit_fwd_ro = jit_bwd_ro = jit_bwd_nd_ro = nullptr;  // (TM_SYMLIN: the fused readout's kernels, when generated)
+    jit_fb = jit_fwd_ro = jit_bwd_ro = jit_bwd_nd_ro = nullptr;  // (TM_SYMLIN: the fused readout's kernels, when generated)
     if (tree_state == 1 && ro_op && part_mods.size() >= 2) {
+      jit_joint = nullptr;
+      if (joint_fb() && cuModuleGetFunction(&jit_joint, *part_mods[1], "symcon_bwd_tree_nd_joint") != CUDA_SUCCESS)
+        jit_joint = nullptr;
+      jit_fbl = nullptr;
+      if (fbl_op && cuModuleGetFunction(&jit_fbl, *part_mods[1], "symcon_bwd_tree_fbl") != CUDA_SUCCESS)
+        jit_fbl = nullptr;
+      if (scalar_fb() && cuModuleGetFunction(&jit_fb, *part_mods[1], "symcon_bwd_tree_fb") != CUDA_SUCCESS)
+        jit_fb = nullptr;
       if (cuModuleGetFunction(&jit_fwd_ro, *part_mods[0], "symcon_fwd_tree_ro") != CUDA_SUCCESS ||
           cuModuleGetFunction(&jit_bwd_ro, *part_mods[1], "symcon_bwd_tree_ro") != CUDA_SUCCESS)
         jit_fwd_ro = jit_bwd_ro = nullptr;
@@ -1559,7 +1851,7 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
     if (jit_fwd) {
       long long Nn = E.gv.N;
       int Ci = d.C;
-      if (!E.replaying) ro_did = false;
+      if (!E.replaying) ro_did = fb_did = false;
       if (tree_live) {
         const void* a_sp = E.gv.species.p; const void* a_el = el_slot.p; const void* a_in = E.val(in[0]).data.p;
         void* a_O = E.val(out).data.p; const void* a_w = tree_w.p;
@@ -1573,6 +1865,55 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
           fwd_div_now = true;
           if (f->consumer_fwd_calls++ == 0 && env_flag("TM_DEBUG"))
             fprintf(stderr, "symcon: the node_div forward in the tree kernel (TM_SYMCON_DIVF)\n");
+          return;
+        }
+        if (joint_ok(E)) {
+          NodeDivFold* f = nd_now(E);
+          const void* a_rho = E.val(f->rho).data.p; void* a_grho = E.val(f->rho).grad.p;
+          fp a_a = f->a, a_b = f->b;
+          int set_i = 1, ovw_i = 1;
+          void* a_GX = E.val(in[0]).grad.p;
+          const void* a_GO = nullptr;
+          SymRoArgs ra{};
+          ro_op->ro_args(E, true, ra);
+          ra.fin = E.final_node_energy.p + E.gv.n0;
+          void* nargs[] = {&Nn, &a_sp, &a_el, &a_in, &a_GO, &a_GX, &a_w, &ovw_i, &a_rho, &a_a, &a_b, &a_grho, &set_i, &ra};
+          if (cuLaunchKernel(jit_joint, unsigned(Nn), 1, 1, 128, 1, 1, 0, E.stream, nargs, nullptr) != CUDA_SUCCESS)
+            throw cuda_detail::RuntimeError("NVRTC symcon joint launch failed");
+          f->by_consumer = true;
+          if (f->consumer_calls++ == 0 && env_flag("TM_DEBUG"))
+            fprintf(stderr, "symcon: both readout passes and density gradient in a single block\n");
+          ro_did = fb_did = true;
+          return;
+        }
+        if (scalar_ok(E)) {
+          SymRoArgs ra{};
+          ro_op->ro_args(E, true, ra);
+          ra.fin = E.final_node_energy.p + E.gv.n0;
+          int ow = 1;
+          void* gx = E.val(in[0]).grad.p;
+          if (fbl_did) {
+            const void* v = E.val(fbl_op->in[0]).data.p;
+            void* gv = E.val(fbl_op->in[0]).grad.p;
+            void* args[] = {&Nn, &a_sp, &a_el, &v, &a_O, &gv, &a_w, &ow, &ra,
+                            &fbl_w[0], &fbl_w[1], &fbl_w[2], &fbl_w[3]};
+            if (cuLaunchKernel(jit_fbl, unsigned(Nn), 1, 1, 512, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
+              throw cuda_detail::RuntimeError("NVRTC projected scalar readout launch failed");
+            if (!fb_reported && env_flag("TM_DEBUG")) {
+              fprintf(stderr, "symcon: scalar polynomial and readout in one forward-backward pass with two projections\n");
+              fb_reported = true;
+            }
+            ro_did = fb_did = true;
+            return;
+          }
+          void* args[] = {&Nn, &a_sp, &a_el, &a_in, &a_O, &gx, &a_w, &ow, &ra};
+          if (cuLaunchKernel(jit_fb, unsigned((Nn + 3) / 4), 1, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
+            throw cuda_detail::RuntimeError("NVRTC scalar readout launch failed");
+          if (!fb_reported && env_flag("TM_DEBUG")) {
+            fprintf(stderr, "symcon: scalar polynomial and readout in one forward-backward pass (TM_SYMLIN, TM_RO_FB)\n");
+            fb_reported = true;
+          }
+          ro_did = fb_did = true;
           return;
         }
         if (ro_ok(E, false)) {  // (TM_SYMLIN: and the readout's forward)
@@ -1621,6 +1962,7 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
     return f && E.val(f->rho).needs_grad && E.val(f->rho).grad.p ? f : nullptr;
   }
   void backward(CudaEngineImpl& E) override {
+    if (fb_did) return;
     if (fwd_div_now) {  // (TM_SYMCON_DIVF; ndf_ok: never; the linear's node_div backward would read x as y)
       if (!nd_now(E)) throw std::runtime_error("symcon: the forward did the node_div (TM_SYMCON_DIVF) but this backward cannot");
     }

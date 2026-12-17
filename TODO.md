@@ -27,6 +27,11 @@
 
 ## B200 single-call inference
 
+- Recheck the [moving CUDA changes](bench/baselines/cuda-round44-929.md)
+  on another GPU and with long runs alternating pure species. Continue
+  measuring MPA-0 receiver time and stress errors on short contacts
+  against the original checkpoint (#807, #929).
+
 - Check small CUDA projection throughput and short-list reuse on other
   devices. Investigate MP-0 mixed BaTiO₃ stress and the remaining errors
   on compressed Al and strongly displaced Si. Include a fresh set of
