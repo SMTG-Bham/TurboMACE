@@ -326,7 +326,11 @@ receiver can split alternating edges into two groups with 32-edge stages.
 For one species each group uses a 128-thread block. For three species the
 register-resident K kernel can use two 64-thread blocks per group, with
 512 receivers per tile. `TM_DEBUG=1` prints `SM86 receiver slabs` for this
-four-block schedule. Both require the untiled 128-channel, ten-path shape
+four-block schedule. With the forward edge permutation available, this
+schedule can visit edges in spline row order (`SM86 ordered receiver`).
+It keeps list order if the permutation is absent, `TM_CONV_ORDER=0` is set
+or the ordered kernel is unavailable or spills registers.
+Both schedules require the untiled 128-channel, ten-path shape
 above with 16 harmonics and eight edges per batch. Halo,
 alchemical, checkpointed, repeated-weight and split receiver kernels are
 excluded. Set `TM_RECV_STAGE=32` explicitly to retain one block per atom

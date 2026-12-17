@@ -1185,6 +1185,7 @@ struct CConv : COp {
   CUfunction jit_recv_gh = nullptr, jit_recv_gh_wm = nullptr;
   // receiver passes that add each edge's dE/dH contribution into dE/dH[sender] with atomics (conv_atomic_on)
   CUfunction jit_recv_ga = nullptr, jit_recv_ga_wm = nullptr;
+  CUfunction jit_recv_ordered = nullptr;  // SM86 atomic receiver in forward spline order
   int64_t ga_calls = 0;  // backward passes that took the atomic path (tests)
   // K-form receivers of alchemical calls (#748), [wm]: they keep dE/dY_00 (the edge weights scale Y_00), which the
   // default receivers drop at compile time. Their own module, built at the first alchemical backward; the same
@@ -2796,6 +2797,8 @@ struct CConv : COp {
     if (gh) o << ", fp* __restrict__ GE, long long gn0, int ghz";
     if (gx) o << ", unsigned long long* __restrict__ GX, int* __restrict__ gxf";
     else if (ga) o << ", fp* __restrict__ GH";
+    const bool ordered = gname == "_ordered";
+    if (ordered) o << ", const int* __restrict__ perm";
     // (dv: gvec null keeps the dE/dY / dE/dr rows; else each slot's sums go to its edge's staged harmonics row, and
     // every chunk of SB edges ends with their dE/dvec added to gvec)
     if (dv) o << ", const double* __restrict__ vec, double* __restrict__ gvec, int dvset";
@@ -3004,6 +3007,12 @@ struct CConv : COp {
   int* ss = reinterpret_cast<int*>(sq + SB);  // [SB] sender
   long long eb = row_ptr[n] + chunk, ee = row_ptr[n + 1];
 )SRC";
+      // Only the visit order changes. Use original edge ids for the location,
+      // sender, harmonics and all gradient writes, including skin edges.
+      auto edge = [ordered](const char* index) {
+        std::string pos = std::string("eb + (long long)(i0 + ") + index + ") * J";
+        return ordered ? "perm[" + pos + "]" : pos;
+      };
       // Contiguous halves coalesce the staged records. Only the atomic
       // receiver can change edge order without changing a fixed reduction.
       if (ga && !gx && !wm && host.C == 128)
@@ -3022,7 +3031,7 @@ struct CConv : COp {
     const int nb = min(SB, ne - i0);
     __syncthreads();  // the previous records are read
     for (int k = u; k < nb; k += blockDim.x) {
-      const long long e = eb + (long long)(i0 + k) * J;
+      const long long e = )SRC" << edge("k") << R"SRC(;
       const int s_ = snd[e];
       ss[k] = s_;
 )SRC";
@@ -3072,13 +3081,13 @@ struct CConv : COp {
 )SRC";
       o << R"SRC(    for (int k = u; k < nb * NY; k += blockDim.x) {
       const int i = k / NY;
-      sy[k] = Y[(eb + (long long)(i0 + i) * J) * NY + (k - i * NY)];
+      sy[k] = Y[()SRC" << edge("i") << R"SRC() * NY + (k - i * NY)];
     }
 )SRC";
       if (packed) o << "#endif\n";
       o << R"SRC(    __syncthreads();
   for (int i = 0; i < nb; ++i) {
-    const long long e = eb + (long long)(i0 + i) * J;
+    const long long e = )SRC" << edge("i") << R"SRC(;
     if (sq[i] < 0) {
 )SRC";
       o << zr.str() << "      continue;\n    }\n";
@@ -4844,6 +4853,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       src += (h16_jit || sizeof(fp) == 8) ? gen_fwd_staged(NY, false, {}, "_pair", true)
                      : gen_fwd_kernel(NY, false, {}, "_pair", true, true);
     if (!wm && slab_rows && !E.sm80) src += gen_fwd_kernel(NY, false, {}, "_reuse");
+    if (!wm && sm86_receiver && ga_on(false) && !ga_fixed(false) && recv_kmode(false) == 1 &&
+        NY == 16 && recv_stage(false) == 32 && !dv_gen(false, NY) && conv_order_env())
+      src += gen_recv_src(NY, false, false, false, {}, "_ordered", false, true);
     if (!wm && sm80_tiny) src += gen_fwd_kernel(NY, false, {}, "_tiny");
     if (!wm && sizeof(fp) == 4 && !h16_jit && pair_eligible() && ordered_pair())
       src += gen_fwd_kernel(NY, false, {}, "_four", true, true);
@@ -4932,6 +4944,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         if (load_failed || !slab_rows || E.sm80 ||
             cuModuleGetFunction(&jit_fwd_reuse, mod, "conv_fwd_jit_reuse") != CUDA_SUCCESS)
           jit_fwd_reuse = nullptr;
+        if (load_failed || !sm86_receiver ||
+            cuModuleGetFunction(&jit_recv_ordered, mod, "conv_recv_ga_jit_ordered") != CUDA_SUCCESS)
+          jit_recv_ordered = nullptr;
         if (load_failed || !sm80_tiny ||
             cuModuleGetFunction(&jit_fwd_tiny, mod, "conv_fwd_jit_tiny") != CUDA_SUCCESS)
           jit_fwd_tiny = nullptr;
@@ -4951,6 +4966,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if (load_failed) {
         f_recv = f_fwd = f_send = f_gh = f_ga = nullptr;
         if (!wm) {
+          jit_recv_ordered = nullptr;
           jit_fwd_reuse = jit_recv_fused = jit_fwd_tiny = jit_fwd_four = jit_fwd_pair = nullptr;
           jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
         }
@@ -5085,6 +5101,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                " threads has): using the generic CUDA kernels, which are several times slower");
       f_recv = f_fwd = f_send = f_gh = f_ga = nullptr;
       if (!wm) {
+        jit_recv_ordered = nullptr;
         jit_fwd_reuse = jit_recv_fused = jit_fwd_tiny = jit_fwd_four = jit_fwd_pair = nullptr;
         jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
       }
@@ -5111,6 +5128,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       return r;
     };
     if (!wm && spills(jit_fwd_reuse)) jit_fwd_reuse = nullptr;
+    if (!wm && spills(jit_recv_ordered)) jit_recv_ordered = nullptr;
     if (!wm && spills(jit_fwd_tiny)) jit_fwd_tiny = nullptr;
     if (!wm && spills(jit_fwd_four)) jit_fwd_four = nullptr;
     if (!wm && spills(jit_fwd_mixed)) jit_fwd_mixed = nullptr;
@@ -5993,8 +6011,15 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         return;
       }
       if (ga) {
+        // The ordered kernel takes the permutation instead of fused vector arguments.
+        const bool ordered = receiver_slabs && loc.order && jit_recv_ordered && !dvk;
+        const void* edge_arg = ordered ? loc.order : a_vec;
+        if (ordered) {
+          kga = jit_recv_ordered;
+          if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM86 ordered receiver, N=%lld\n", Nn);
+        }
         void* args_ga[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
-                           &a_gr, &a_lq, &a_lt, &a_GH, &a_vec, &a_gvec, &a_dvset};
+                           &a_gr, &a_lq, &a_lt, &a_GH, &edge_arg, &a_gvec, &a_dvset};
         launch(kga, unsigned(E.gv.N * J), args_ga);
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))
           fprintf(stderr, "conv: receiver pass adds dE/dH to the senders atomically (the default; "

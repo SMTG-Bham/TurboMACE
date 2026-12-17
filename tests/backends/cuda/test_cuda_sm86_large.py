@@ -87,13 +87,27 @@ def test_sm86_large_replay(tmp_path, material, large, small):
         assert (f"{reuse}, N={large}" in result.stderr) == (name == "auto"), result.stderr
         slabs = "SM86 receiver slabs"
         assert (f"{slabs}, N={large}" in result.stderr) == (material == "sto" and name == "auto")
+        ordered = "SM86 ordered receiver"
+        assert (f"{ordered}, N={large}" in result.stderr) == (material == "sto" and name == "auto")
         if material == "sto":
-            for schedule in ("SM86 slab grid", "SM86 split receiver", reuse, slabs):
+            for schedule in ("SM86 slab grid", "SM86 split receiver", reuse, slabs, ordered):
                 assert (f"{schedule}, N={large - 2}" in result.stderr) == (name == "auto")
                 assert f"{schedule}, N={large - 3}" not in result.stderr
         for n in (small, large - 1):
+            assert f"{ordered}, N={n}" not in result.stderr
             assert f"{slabs}, N={n}" not in result.stderr
             assert f"{reuse}, N={n}" not in result.stderr
+
+    if material == "sto":
+        # Without the permutation, the same four blocks must use list order.
+        env = python_env(
+            {"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0", "TM_CONV_ORDER": "0"},
+            remove=[k for k in os.environ if k.startswith(("TM_FWD_", "TM_RECV_", "TM_CONV_", "TM_JIT",
+                                                          "TM_SPLINE_PLANES", "TM_MX_H16"))],
+        )
+        fallback = run_python(_RUN, tmp_path / "fallback.npz", material, cwd=ROOT, env=env)
+        assert f"{slabs}, N={large - 2}" in fallback.stderr
+        assert ordered not in fallback.stderr
 
     with np.load(tmp_path / "linear.npz") as ref, np.load(tmp_path / "auto.npz") as got:
         assert got.files == ref.files

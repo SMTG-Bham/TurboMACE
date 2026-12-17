@@ -189,8 +189,9 @@ preserves the local coordinate and polynomial evaluation for each edge.
 Compare energies exactly against
 `TM_FWD_CPT=1` and allow for the usual atomic reduction order in derivatives.
 Splitting SM86 receivers across edges or 64-channel groups can also change
-that order. Set
-`TM_RECV_STAGE=32` to compare against the single-block receiver. The same
+that order. The ordered three-species receiver uses the original edge
+index for each sender, harmonic and gradient. Only the order of atomic
+additions can change. Set `TM_RECV_STAGE=32` to compare against the single-block receiver. The same
 checks apply to dense three-species graphs such as SrTiO₃, including
 skin lists on either side of the 100-edge mean.
 
