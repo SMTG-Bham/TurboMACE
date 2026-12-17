@@ -302,8 +302,8 @@ Set these before launching Python. The timing of reads varies by switch. This li
 <summary>CUDA compilation and kernels</summary>
 
 The SM80 forward schedule can process one 32-channel group across a tile of 128
-receivers in fp32 and fp64. It applies to a complete ordered spline graph of
-2,048–32,768 atoms with 128 channels, ten paths, 40 output components per channel
+receivers for 1,024–32,768 atoms in fp32 and 2,048–32,768 atoms in fp64.
+It requires a complete ordered spline graph with 128 channels, ten paths, 40 output components per channel
 and one warp per group. It requires automatic tuning and floating-point atomics.
 Mixed precision, split kernels, halo exchange, tiling, checkpointing, repeated weights
 and alchemical inputs retain the general schedule. Setting `TM_FWD_CPT=1` explicitly

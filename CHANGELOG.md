@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Start the A100 fp32 forward convolution tile schedule at 1,024 atoms.
+
 - Enable CUDA graph replay for stable SM80 fp32 image lists at 1,280–2,048 atoms.
 
 - Combine angular derivatives in eligible small, dense A100 fp32 backward passes.

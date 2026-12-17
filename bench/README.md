@@ -439,6 +439,7 @@ table preparation and the hot and quenched trajectory replays separately.
 
 For [A100 fp64 convolution](baselines/sm80-fp64-2026-12-17.md), check
 `SM80 slab grid` and its row count with `TM_DEBUG=1` before timing.
+For fp32 use 1,023, 1,024 and 1,080 atoms to check the lower boundary.
 Report the mean edge count including the skin. Use the previous revision
 for the 128-row control because `TM_FWD_CPT=1` disables both tile sizes.
 

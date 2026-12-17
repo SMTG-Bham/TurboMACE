@@ -1,5 +1,7 @@
 ## CUDA spline measurements
 
+- Test the 1,024-atom SM80 fp32 forward crossover on other channel counts before extending it.
+
 - Include the first four eager calls and capture cost when timing short A100 ASE trajectories.
 
 - Check sustained fp32 timings near 1,024 atoms when tuning the small SM80 angular receiver.

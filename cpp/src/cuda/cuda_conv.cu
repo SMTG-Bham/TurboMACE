@@ -6963,7 +6963,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         dim3 grid(unsigned((warps + 3) / 4));
         // Four warps per block cover four receivers in the same channel slab.
         // The J=1 kernel drops spare warps in the last tile.
-        const bool slab_size = E.sm80 ? r1 >= 2048 && r1 <= 32768
+        // On A100, 1,024 rows already fill eight fp32 tiles per channel slab.
+        const int slab_min = sizeof(fp) == 4 && !E.mixed ? 1024 : 2048;
+        const bool slab_size = E.sm80 ? r1 >= slab_min && r1 <= 32768
             : ampere_large_graph(E);
         const bool reuse = jit_fwd_reuse && a_lq && kfs.size() == 1;
         if (slab_rows && slab_size && Ji == 1 && (E.mixed ? reuse : cpt == 1) && !l0 && spline_w(E) && a_lp &&

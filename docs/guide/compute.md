@@ -270,8 +270,9 @@ and three to four atoms per streaming multiprocessor in fp64. The fp32 and
 mixed paths can share the convolution lookup cache. The engine selects this
 schedule only for full graphs with automatic fusion settings.
 
-From 2,048 to 32,768 atoms, eligible fp32 and fp64 forward convolutions on A100
-process a group of 32 channels across up to 128 receivers at a time. This works with
+On A100, eligible forward convolutions can process a group of 32 channels
+across 128 receivers from 1,024 atoms in fp32 and 2,048 in fp64.
+The upper limit is 32,768 atoms in both precisions. This works with
 moving atoms. It requires neither repeated geometry nor a change to the neighbour skin.
 You can update positions on every call. See [A100 timing](../performance.md#single-call-timing-on-a100).
 
