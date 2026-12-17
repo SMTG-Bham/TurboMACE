@@ -1,21 +1,29 @@
 """End-to-end host ASE timing and fresh-list parity on physical and rigidly rotated NPT frames."""
+import argparse
 import importlib.util
 from pathlib import Path
-import sys
 from statistics import median
 from time import perf_counter
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("model", metavar="MODEL.tmace")
+parser.add_argument("baseline", type=Path, metavar="BASELINE_PYTHON", help="directory containing turbomace/neighbors.py")
+args = parser.parse_args()
 
 import numpy as np
 from turbomace import load
 from turbomace.ase import TurboMACECalculator
 from turbomace.neighbors import SkinGraphBuilder
-from skin_trajectories import sample
+if __package__:
+    from .skin_trajectories import sample
+else:
+    from skin_trajectories import sample
 
-baseline = Path(sys.argv[2]) / "turbomace/neighbors.py"
+baseline = args.baseline / "turbomace/neighbors.py"
 spec = importlib.util.spec_from_file_location("turbomace._baseline_neighbors", baseline)
 old = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(old)
-model = load(sys.argv[1], device="cpu", precision="fp64")
+model = load(args.model, device="cpu", precision="fp64")
 raw = sample(model, "NPT")[::4]
 for repeat in (1, 2):
     for angle in (0., 2.):

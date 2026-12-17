@@ -447,3 +447,37 @@ def test_automatic_counts_only_choice_stores_edges_where_every_rank_has_room(mon
     peer_no_room = 0
     assert not choose(system(size=8, stats=last), True, rows, 6 * GiB)
     assert reduced == ["max"] * 3
+
+
+def test_auto_staggered_feedback(no_cuda):
+    cell = np.diag([40., 40., 10.])
+    atoms = _structure(cell, 512, seed=33)
+    x, y, _ = atoms.get_scaled_positions().T
+    atoms = atoms[((x < .5) == (y < .5)) | (np.arange(len(x)) % 5 == 0)]
+
+    def rank_main(rank, comm):
+        grid = Grid(cell, 4, R_MAX + SKIN, dims=(2, 2, 1))
+        tm = _PairModel()
+        at = DistributedAtoms.from_replicated(atoms, grid, rank, "cpu")
+        dom = DomainSystem(tm, at, comm, skin=SKIN)
+        tm.dom = dom
+        dom.build()
+        dom.rebalance("edges")
+        assert not grid.staggered  # small batch
+        dom._global_owned = 20000  # exercise the large-job decision with a small test
+        dom._elapsed, dom._calls = 8., 8
+        _, moved = dom.rebalance("edges", extra={"ids_copy": at.ids.clone()})
+        assert torch.equal(moved["ids_copy"], at.ids)
+        assert grid.staggered
+        out = dom.compute(), at.ids.clone()
+        dom._elapsed, dom._calls = 8. * (1.1 if rank == 1 else .9), 8
+        dom.imbalance()
+        assert dom._reject_staggered  # slowest rank determines the fallback on all ranks
+        dom._global_owned = 20000
+        dom.rebalance("edges")
+        assert not grid.staggered
+        return out, (dom.compute(), at.ids.clone())
+
+    results = run_ok(4, rank_main)
+    for outputs in zip(*results):
+        _check(outputs, atoms)

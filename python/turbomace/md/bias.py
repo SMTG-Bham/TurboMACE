@@ -1,5 +1,7 @@
 """Native biases on packed collective variables, evaluated with the force model."""
 
+from collections.abc import Sequence
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -10,22 +12,50 @@ import torch
 from ..cv import CollectiveVariable
 
 
+def _parameter(value, name):
+    x = np.asarray(value, dtype=np.float64)
+    if x.ndim > 1 or not x.size or not np.isfinite(x).all():
+        raise ValueError(f"{name} must be a finite scalar or a nonempty vector")
+    if name == "kappa" and (x < 0).any():
+        raise ValueError("restraint stiffness must be nonnegative")
+    return float(x) if x.ndim == 0 else tuple(x.tolist())
+
+
 @dataclass
 class Restraint:
+    """A static harmonic bias. Each parameter is shared or follows the input structures."""
+
     cv: CollectiveVariable
-    at: float
-    kappa: float
+    at: float | Sequence[float]
+    kappa: float | Sequence[float]
     name: str = "cv"
 
     def __post_init__(self):
-        if not np.isfinite([self.at, self.kappa]).all() or self.kappa < 0:
-            raise ValueError(
-                "restraint centre must be finite and stiffness nonnegative"
-            )
+        self.at = _parameter(self.at, "at")
+        self.kappa = _parameter(self.kappa, "kappa")
+
+    def _bind(self, b):
+        # Packed rows and random stream ids may differ from input indices.
+        # Keep the original term intact for retries, splits and subsequent runs.
+        term = copy(self)
+        for name in ("at", "kappa"):
+            values = getattr(self, name)
+            if isinstance(values, tuple):
+                packed = [values[it.index] for it in b.items]
+                # A singleton (including a split tail) can use the original scalar path.
+                setattr(term, name, packed[0] if len(packed) == 1 else b.pos.new_tensor(packed))
+        return term
+
+    def _parameters(self, s):
+        # Direct potential() calls have no batch. MD already bound vectors on device.
+        at = s.new_tensor(self.at) if isinstance(self.at, tuple) else self.at
+        k = s.new_tensor(self.kappa) if isinstance(self.kappa, tuple) else self.kappa
+        return at, k
 
     def potential(self, s, step):
-        d = _displacement(self.cv, s, self.at)
-        return self.kappa * 0.5 * d.square(), self.kappa * d
+        at, k = self._parameters(s)
+        d = _displacement(self.cv, s, at)
+        return k * 0.5 * d.square(), k * d
 
 
 @dataclass
@@ -49,10 +79,9 @@ class Wall(Restraint):
 
     def potential(self, s, step):
         sign = 1 if self.side == "upper" else -1
-        x = (sign * _displacement(self.cv, s, self.at) / self.scale).clamp_min(0)
-        return self.kappa * x.pow(
-            self.exponent
-        ), sign * self.kappa * self.exponent * x.pow(self.exponent - 1) / self.scale
+        at, k = self._parameters(s)
+        x = (sign * _displacement(self.cv, s, at) / self.scale).clamp_min(0)
+        return k * x.pow(self.exponent), sign * k * self.exponent * x.pow(self.exponent - 1) / self.scale
 
 
 @dataclass
@@ -145,14 +174,27 @@ class NativeBias:
         ):
             raise ValueError("bias field names must be distinct")
 
+    def check_count(self, n):
+        if self.paths is not None and len(self.paths) != n:
+            raise ValueError("supply a distinct COLVAR path per structure")
+        for term in self.terms:
+            if isinstance(term, Restraint):
+                for name in ("at", "kappa"):
+                    values = getattr(term, name)
+                    if isinstance(values, tuple) and len(values) != n:
+                        raise ValueError(f"{term.name}.{name} needs one value per structure ({n})")
+
     def init_state(self, b):
         return {name: b.pos.new_zeros(b.S) for name in self.state_tags}
 
     def bind(self, b):
         pbc = np.stack([it.pbc for it in b.items])
-        return BoundBias(
-            [(term, term.cv.bind(b.offsets, b.cell, pbc)) for term in self.terms]
-        )
+        terms = []
+        for term in self.terms:
+            if isinstance(term, Restraint):
+                term = term._bind(b)
+            terms.append((term, term.cv.bind(b.offsets, b.cell, pbc)))
+        return BoundBias(terms)
 
 
 class BoundBias:

@@ -948,6 +948,13 @@ const tm_lammps_api kApi = {TM_LAMMPS_API_VERSION, tm_load, tm_destroy, tm_info,
 
 extern "C" __attribute__((visibility("default"))) const tm_lammps_api* turbomace_lammps_api(void) { return &kApi; }
 
+extern "C" __attribute__((visibility("default"))) const char* turbomace_lammps_build(void) {
+  static const std::string text = std::string(TM_BUILD_INFO_VERSION) + " (commit " +
+                                  std::string(TM_BUILD_INFO_COMMIT).substr(0, 8) +
+                                  (std::string(TM_BUILD_INFO_DIRTY) == "true" ? ", modified)" : ")");
+  return text.c_str();
+}
+
 // compute turbomace/timing, outside the table (see lammps_api.h)
 static_assert(int(TmStageTiming::NStages) == int(TM_TIMING_CALLS) && int(TmStageTiming::Graph) == int(TM_TIMING_GRAPH) &&
                   int(TmStageTiming::CommRev) == int(TM_TIMING_COMM_REV),

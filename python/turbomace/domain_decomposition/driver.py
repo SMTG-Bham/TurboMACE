@@ -102,6 +102,9 @@ class DomainSystem:
         self.stats = {}
         self._busy = 0.0  # seconds this rank computed (excluding waits in the exchange) since reset_timing
         self._calls = 0
+        self._elapsed = 0.
+        self._trial_reference = None
+        self._reject_staggered = False
 
     # ---------------------------------------------------------------- halo
     def _exchange_rows(self, send_rows, values, recv_counts, width, dtype):
@@ -224,6 +227,7 @@ class DomainSystem:
         mx = tot.clone()
         self.comm.allreduce(tot)
         self.comm.allreduce(mx, "max")
+        self._global_owned = int(tot[0])
         P = self.comm.size
         for k, name in enumerate(("owned", "ghosts", "edges")):
             self.stats[f"{name}_imbalance"] = float(mx[k] * P / tot[k]) if float(tot[k]) > 0 else 1.0
@@ -408,7 +412,7 @@ class DomainSystem:
 
     # ---------------------------------------------------------------- load balance
     def reset_timing(self):
-        self._busy, self._calls = 0.0, 0
+        self._busy, self._calls, self._elapsed = 0.0, 0, 0.0
 
     def imbalance(self) -> dict:
         """Load imbalance over the ranks (max / mean, 1 is perfect) of the measured compute time per call since
@@ -417,11 +421,18 @@ class DomainSystem:
         import torch
 
         busy = self._busy / max(self._calls, 1)
-        t = torch.tensor([busy], dtype=torch.float64, device=self.atoms.device)
+        t = torch.tensor([busy, self._elapsed / max(self._calls, 1)],
+                         dtype=torch.float64, device=self.atoms.device)
         mx = t.clone()
         self.comm.allreduce(t)
         self.comm.allreduce(mx, "max")
         ti = float(mx[0] * self.comm.size / t[0]) if self._calls and float(t[0]) > 0 else 1.0
+        # The same max on every rank, including waits for the halo. A
+        # noisy short epoch is insufficient evidence to reverse a move.
+        if self._trial_reference is not None and self._calls >= 8:
+            if float(mx[1]) > 1.03 * self._trial_reference:
+                self._reject_staggered = True
+            self._trial_reference = None
         self.stats.update(time_imbalance=ti, busy_ms=busy * 1e3)
         return dict(time=ti, edges=self.stats.get("edges_imbalance", 1.0))
 
@@ -436,13 +447,15 @@ class DomainSystem:
         if self.version is not None:
             self.cell_t = torch.as_tensor(self.grid.cell, dtype=torch.float64, device=self.atoms.device)[None].contiguous()
 
-    def rebalance(self, by: str = "auto", extra=None):
+    def rebalance(self, by: str = "auto", extra=None, *, staggered: bool | str = "auto"):
         """Move the grid's cut planes so every slab of ranks along each axis has the same work, send the atoms to
         their new owners and rebuild.
 
         ``by="edges"`` weighs each atom by its edges (neighbours within cutoff plus skin); ``"time"`` also
         scales each rank's atoms by its measured compute time per edge (it accounts for per-atom work and
         uneven devices); ``"auto"`` uses time when calls were timed since the last :meth:`reset_timing`.
+        By default compare conditional cuts for unbalanced four-GPU two-axis grids. Pass
+        ``staggered=False`` for shared cuts or True for the first two split axes in order.
         Every rank calls it together. The domains stay at least one halo thick. ``extra``: per-atom tensors that
         move with their atoms (returned in the new order; the return value is then ``(cuts, extra)``)."""
         import torch
@@ -460,8 +473,21 @@ class DomainSystem:
             w = w * per_edge
         elif by != "edges":
             raise ValueError("by must be 'auto', 'edges' or 'time'")
-        cuts = self.grid.balance(torch.remainder(at.frac(), 1.0), w, self.comm)
+        # Decide from collective statistics only. Neither a rank's local
+        # atom count nor its local timing may decide whether to communicate.
+        automatic = staggered == "auto"
+        if automatic and (self.cpu or self.comm.size != 4 or len(self.grid._split) != 2
+                          or self._global_owned < 16384 or self._reject_staggered
+                          or (not self.grid.staggered and self.stats["edges_imbalance"] < 1.2)):
+            staggered = False
+        cuts = self.grid.balance(torch.remainder(at.frac(), 1.0), w, self.comm, staggered=staggered)
+        previous = self.grid.staggered
         self.grid.set_cuts(cuts)
+        if not (automatic and self.grid.staggered):
+            self._trial_reference = None
+        elif not previous and self._calls >= 8:
+            wall = torch.tensor([self._elapsed / self._calls], device=at.device, dtype=torch.float64)
+            self._trial_reference = float(self.comm.allreduce(wall, "max")[0])
         moved = _redistribute(self, extra)
         self.build()
         self.reset_timing()
@@ -508,7 +534,9 @@ class DomainSystem:
             torch.cuda.synchronize(dev)
         finally:
             tm.engine.clear_halo()
-        self._busy += time.perf_counter() - t0 - self._wait  # this rank's own work, not the waits for others
+        elapsed = time.perf_counter() - t0
+        self._elapsed += elapsed
+        self._busy += elapsed - self._wait
         return res
 
     def _allreduce_host(self, ptr, n):

@@ -95,6 +95,20 @@ Random draws, thermostat updates and centre-of-mass projection follow the
 selected NVT integrator. Set `TM_MD_NVT_TUNE=0` to disable this schedule
 independently of NVE.
 
+## Collective motion
+
+CUDA graph MD starts with the usual skin check. In a fully periodic
+batch of up to eight systems and 2,048 atoms total, two speculative
+rollbacks within 16 steps can trigger a second check for a moving cell.
+For a fixed cell with `fix_com=False`, two list rebuilds within 16 steps
+can trigger the same change. The second check discounts common translation
+separately in each system and bounds contraction of a changing cell.
+
+This can avoid rebuilding during drift or cell rotation. It keeps the
+same cutoff, skin, snapshot and rollback procedure. The driver switches
+back if frequent failures persist. Set `TM_MD_STRETCH=0` to retain the
+original rebuild schedule. Deterministic mode also keeps that schedule.
+
 ## Fixed-cell neighbour checks
 
 Fixed-cell NVIDIA CUDA runs with rebuild caching use a copy of the
@@ -214,6 +228,45 @@ Results report biased forces and stress. The optional COLVAR output writes these
 CVs, work and bias at the log stride, with time in fs. For a batch, supply a
 distinct path per input structure. The CUDA step graphs include the restraint
 with the integrator; trial-volume evaluations include it in their energy.
+
+### Batch independent umbrella windows
+
+Give each structure its own static `at` and `kappa` in input order. A scalar
+shares that parameter across all structures. Both forms work with `Restraint`
+and `Wall`. Lists passed to `MovingRestraint` still describe a time schedule.
+
+This example uses a model and a periodic structure with a bond near 1.1 Å
+between atoms 0 and 1. It fits a bond-distance profile at 300 K from five
+independent windows. Adjust centres, spring constants, equilibration and run
+length to suit the system.
+
+```python
+import numpy as np
+from turbomace.cv import Distance
+from turbomace.md import MD, NVT, Langevin, NativeBias, Restraint
+from turbomace.pimd.analysis import free_energy_profile, harmonic_bias, read_colvar
+
+centres = np.linspace(1.0, 1.2, 5)
+springs = np.array([10., 9., 8., 9., 10.])
+paths = [f"COLVAR-{i}" for i in range(len(centres))]
+bias = NativeBias(Restraint(Distance(0, 1), centres, springs, name="bond"),
+                  colvar=paths)
+md = MD(model, ensemble=NVT(Langevin(0.02)), timestep=0.5, log_interval=10,
+        noise="hash", seed=23)
+runs = md.run([atoms.copy() for _ in centres], steps=20000,
+              temperature=300., bias=bias)
+if any(run.failed for run in runs):
+    raise RuntimeError("Check the failed windows before fitting")
+samples = [read_colvar(path)["bond"][401:] for path in paths]
+for method in ("mbar", "wham"):
+    pmf = free_energy_profile(samples, harmonic_bias(centres, springs),
+                              300., bins=30, method=method)
+    print(method, pmf.grid, pmf.free_energy, pmf.error)
+```
+
+Check neighbouring window overlap and convergence before interpreting the
+profile. The harmonic analysis above uses a nonperiodic distance. A torsion
+needs an analysis bias with the angular displacement wrapped as in the run.
 
 ## Bias a run with PLUMED
 

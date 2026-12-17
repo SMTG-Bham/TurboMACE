@@ -213,3 +213,34 @@ def test_native_sum_without_offsets(monkeypatch):
     cfg = dict(fix_com=False, dt=0.1, timestep=1.0, seed=1, hash_noise=False, ensemble=NVE())
     b = _Batch([item], torch.device("cuda"), lambda z: z - 1, cfg)
     assert b.md_reduction is None and b.total_mass.item() == n
+
+
+@pytest.mark.skipif(torch.version.hip is not None, reason="NVIDIA CUDA graphs")
+def test_md_stretch_periodic_images_and_distinct_atoms():
+    # The second system has a single atom. Its self-image can move with
+    # the cell, but a displacement of that atom cannot shorten the pair.
+    cell = torch.eye(3, **F64).repeat(2, 1, 1) * 6.6
+    inv = torch.linalg.inv(cell)
+    system = torch.tensor([0, 0, 0, 1], device="cuda", dtype=torch.int64)
+    pos = torch.tensor([[1., 0., 0.], [1.1, 0., 0.], [0.9, 0., 0.], [-3., 0., 0.]], **F64)
+    anchor = torch.zeros_like(pos)
+    out = torch.empty(2, **F64)
+
+    def bound(current):
+        core._md_stretch(4, 2, 6.5, pos.data_ptr(), anchor.data_ptr(), system.data_ptr(), inv.data_ptr(),
+                         cell.data_ptr(), current.data_ptr(), out.data_ptr(), torch.cuda.current_stream().cuda_stream)
+        return out.cpu().numpy()
+
+    rot = torch.tensor([[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]], **F64)
+    rotated = cell @ rot
+    np.testing.assert_allclose(bound(rotated), [.2, 0.], atol=1.e-9)
+    rotated[1, 0, 1] = 5.9  # image absent at radius 6.5 now inside the cutoff 6
+    assert bound(rotated)[1] > .5
+    pos[0, 1] += 6.6  # one atom changed its image independently
+    assert bound(cell)[0] > .5
+    for x in (float("nan"), float("inf"), 1.e-10):
+        bad = cell.clone()
+        bad[0, 0, 0] = x
+        assert not bound(bad)[0] < .5
+    pos[0, 1] = float("nan")
+    assert not bound(cell)[0] < .5

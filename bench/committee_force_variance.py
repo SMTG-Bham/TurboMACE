@@ -1,8 +1,12 @@
 """Measure variance-only contraction against materialising every member's force."""
+import argparse
 import gc
 from statistics import median
 from time import perf_counter
 import tracemalloc
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.parse_args()
 
 import numpy as np
 
