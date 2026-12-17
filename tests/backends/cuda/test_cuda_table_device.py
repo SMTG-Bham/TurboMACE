@@ -3,9 +3,11 @@
 The device build runs the host build's algorithm (column scale, level-synchronous interval search, 5/8-3/4-7/8 steps,
 fill, stored-table error, budget and notices) with the radial MLP on cuBLAS and device kernels. Its values differ from
 the host build at rounding level (another summation order, device exp/sin/tanh), so the two are compared within the
-spline tolerance, not bit for bit; the device build is the default and ``TM_TABLE_DEVICE=0`` the host build. Over the memory budget both fall back to the
-exact MLP, which is the same code: there the results are bit-identical.
+spline tolerance, not bit for bit; the device build is the default and ``TM_TABLE_DEVICE=0`` the host build. Over the cubic budget both try quintic tables,
+then the same exact MLP if neither table fits.
 """
+
+import re
 
 import numpy as np
 import pytest
@@ -111,3 +113,64 @@ def test_device_tables_over_budget_fall_back_like_the_host(precision, variant_ca
     assert h.notices == d.notices
     for k in ("energy", "forces", "stress"):
         np.testing.assert_array_equal(a[k], b[k], err_msg=k)  # the same exact MLP
+
+
+@pytest.mark.parametrize("device_tables", [True, False])
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_quintic_budget_transitions(device_tables, precision, monkeypatch, capfd):
+    """Check inclusive byte thresholds, replay and switching back to the original cubic table."""
+    from support.helpers import make_model
+    from support.model_cases import VARIANTS
+    from turbomace.export.mace_export import export_model
+
+    prog = export_model(make_model(**VARIANTS["agnesi_zbl"]))
+    at = _atoms([1, 6, 8])
+    monkeypatch.setenv("TM_TABLE_DEVICE", str(int(device_tables)))
+    monkeypatch.setenv("TM_DEBUG", "1")
+    monkeypatch.delenv("TM_CUDA_QUINTIC", raising=False)
+    tm = load(prog, device="cuda", precision=precision, spline_mem_budget=1 << 30)
+
+    def run(budget, mode):
+        capfd.readouterr()
+        tm.engine.set_options(True, tm.spline_tol, budget)
+        result = tm.compute(at, forces=True, stress=True)
+        log = capfd.readouterr().err
+        match = re.search(r"CUDA radial: (\w+), (\d+) coefficient bytes", log)
+        assert match and match[1] == mode, log
+        assert ("radial (device build)" in log) == (device_tables and mode != "exact")
+        for key, value in tm.compute(at, forces=True, stress=True).items():
+            if key in ("energy", "forces", "stress"):
+                np.testing.assert_array_equal(value, result[key])
+        return result, int(match[2])
+
+    cubic, nc = run(1 << 30, "cubic")
+    quintic, nq = run(nc - 1, "quintic")
+    assert 0 < nq < nc
+    assert 0 < tm.spline_error < 2 * tm.spline_tol
+    again, _ = run(nq, "quintic")
+    with pytest.warns(TurboMACEWarning, match="exact radial MLP"):
+        exact, _ = run(nq - 1, "exact")
+    restored, _ = run(nc, "cubic")
+    ref = load(prog, device="cpu", precision="fp64", radial="exact").compute(at, forces=True, stress=True)
+    for key in ("energy", "forces", "stress"):
+        np.testing.assert_array_equal(again[key], quintic[key])
+        np.testing.assert_array_equal(restored[key], cubic[key])
+        for result in (quintic, exact):
+            assert rel(np.asarray(result[key]), np.asarray(ref[key])) < (1e-5 if precision == "fp32" else 1e-6)
+
+
+@pytest.mark.parametrize("name", ["density", "nonlinear", "residual"])
+@pytest.mark.parametrize("jit", ["0", "1"])
+def test_quintic_consumers(name, jit, variant_cases, monkeypatch):
+    prog, o = variant_cases(name)[0]
+    monkeypatch.setenv("TM_CUDA_QUINTIC", "1")
+    monkeypatch.setenv("TM_JIT", jit)
+    model = load(prog, device="cuda", precision="fp32")
+    ref = engine_on_oracle_graph(load(prog, device="cpu", precision="fp64", radial="exact"), o)
+    for tile in (0, 4):
+        model.engine.tile_rows = tile
+        result = engine_on_oracle_graph(model, o)
+        assert model.spline_error > 0
+        for key in ("energy", "forces", "stress"):
+            if key in ref:
+                assert rel(result[key], ref[key]) < 1e-5, key

@@ -202,6 +202,10 @@ with a double-precision addition operator. It reproduced the PyTorch
 kinetic and mass sums exactly in the tested CUDA versions. The reduction
 tree may change between toolkit releases.
 
+## CUDA host table storage
+
+The fp32 host builder computes coefficients in double precision and rounds each to float before measuring the stored error. Filling in upload order leaves this rounding unchanged.
+
 ## Partial CPU spline tables
 
 With `TM_TABLE_REACH=1`, each stored segment uses the original grid search,
@@ -240,6 +244,35 @@ segment and batch. All interior test points still contribute to the error
 check. A different batch shape can change cuBLAS rounding. The first
 convolution can copy a subset of columns to the host for fitting, with
 the original coefficient precision and reconstruction checks.
+
+On smaller SM80 fp32 graphs the joint angular derivative and the two-block
+receiver can change rounding in forces and stress. Deterministic mode excludes
+this atomic path. Check replay across changes of size and neighbour count.
+
+Larger SM80 fp64 forward tiles change the order in which blocks are
+scheduled. Each channel retains its spline coefficients, arithmetic and
+neighbour order. The backward pass retains its usual atomic rounding.
+
+Grouping receivers by channel in the large SM86 fp32 forward convolution
+preserves each receiver’s edge order. The two halves of a warp share
+no edge data, even with unequal neighbour counts or only one active
+receiver in the final warp. Reusing the last spline row also
+preserves the local coordinate and polynomial evaluation for each edge.
+Compare energies exactly against
+`TM_FWD_CPT=1` and allow for the usual atomic reduction order in derivatives.
+In fp32 and default mixed precision, splitting SM86 receivers across
+edges or groups of 32 or 64 channels can also change that order. The ordered receiver uses the original edge
+index for each sender, harmonic and gradient. Only the order of atomic
+additions can change. Set `TM_RECV_STAGE=32` to compare against the
+single-block receiver. Include skin lists on either side of the mean
+limits of 64 edges for silicon and 100 for SrTiO₃.
+
+On SM80 and SM86 the fp32 device builder first tries 1,792 intervals for a
+single 1,794-column Agnesi table at the default tolerance of 1e-7
+over 0.4 to 6 Å. Both the interpolation check and the sampled error
+after storing the coefficients in fp32 must pass. If either fails or
+the table exceeds the budget, the ordinary search runs. The grid can
+change rounded outputs. Use `TM_GRID_STEPS=1` to skip the trial.
 
 On SM100, `TM_GRID_STEPS=2` lets the fp64 device builder test an intermediate interval count
 for a single 1,794-column Agnesi table. A prediction based on cubic
@@ -282,7 +315,8 @@ The CUDA calculator's optional 0.1 Å inner skin limits each Cartesian
 component of displacement to less than 0.025 Å at fixed cell. The change
 in pair distance is below 2 × √3 × 0.025 Å, which leaves every omitted
 pair beyond the cutoff. Different lists can change floating-point summation
-order. The same checks apply to the SM100 trial at 64 to 1,023 atoms.
+order. The same checks apply to small cells on SM80 (384 to 2,047 atoms)
+and SM100 (64 to 1,023 atoms).
 Deterministic mode disables this optimisation.
 
 ## Repeated environments
@@ -535,7 +569,7 @@ and ungrouped basis edges, and checks floating-point atomics separately.
 
 On B200, skipping the initial compilation attempt leaves the mixed kernel arithmetic unchanged. The deterministic startup checks compare all outputs byte for byte.
 
-On SM100 the large ordered mixed forward kernel evaluates the original fp32 cubic
+On SM86 and SM100 the large ordered mixed forward kernel can evaluate the original fp32 cubic
 in place of the compact midpoint polynomial. This changes rounding without changing
 the spline grid or tolerance. Deterministic calls keep compact coefficients.
 Compare against exact fp64 with the mixed error bounds.
@@ -560,7 +594,7 @@ and two close-contact cells, A100): relative force and stress errors and energy 
 The plain float32 rows are for comparison; the mixed rows were measured with `TM_MX_K32=0 TM_MX_H16=0` (the
 linears' rows scaled per 16-wide K chunk, the float32 spline table everywhere). Mixed precision's defaults are
 `TM_MX_K32=1` (the linears' rows scaled per 32-wide K chunk) and `TM_MX_H16=2` (the layer convolutions'
-forward generally reads a compact radial spline table with the quadratic and cubic terms in fp16, with the SM100 exception above; `=1` also its K-form receivers;
+forward generally reads a compact radial spline table with the quadratic and cubic terms in fp16, with the SM86 and SM100 exceptions above; `=1` also its K-form receivers;
 see the configuration reference). With these defaults the largest force error on Si 64-32,768 atoms and BaTiO₃ (no
 close contacts) is 3.6 × 10⁻⁶ eV/Å (MACE-MP-0; 3.0 × 10⁻⁶ with `TM_MX_K32=0 TM_MX_H16=0`) and 3.1 × 10⁻⁶ eV/Å
 (MACE-MPA-0), stress 1.7 × 10⁻⁶ and 9.9 × 10⁻⁷ relative, energy 1.1 × 10⁻⁷ eV/atom. For comparison, symmetrix `float32-mixed` against its own fp64 on those structures: MACE-MP-0 forces 5.0 × 10⁻⁶ eV/Å at most, stress 1.9 × 10⁻⁶, energy 1.2 × 10⁻⁷ eV/atom; MACE-MPA-0 5.7 × 10⁻⁶ eV/Å, 3.8 × 10⁻⁶, 4.2 × 10⁻⁸ eV/atom. Plain fp32 and fp64 results are unchanged by the mode. `TM_LIN_TC=0`
@@ -642,3 +676,11 @@ For automatic cuts check both split orders and a return to shared planes.
 With a fixed edge order, the serial buffered sender pass carries the running sum across receiver chunks when the destination starts at zero and no other gradient has contributed. The tested fp32 and fp64 calls reproduced the full-buffer bytes. Tiles, checkpoints, halos, recomputation, alternate kernels and other devices may use different reduction orders.
 
 Check grouped displacements against individual displacements before and after the acoustic sum rule. Check local relaxation energies and mobile forces at rebuilds against full evaluations. Differences at rounding level are possible even when support is exact. No accuracy threshold is relaxed.
+
+### CUDA device table reuse
+
+The device builder recomputes the column scales and interval counts for the current element set. It carries unscaled sampled errors with retained rows and applies the new scale. Changes in cuBLAS batch dimensions can affect the last bits.
+
+### CUDA quintic tables
+
+Each interval fits the radial value and first derivative at both endpoints and the midpoint. The search samples interior fractions 0.1, 0.2, 0.8 and 0.9. The stored-error check includes coefficient rounding and the endpoints. As with cubic tables, the reported error is a sampled estimate.

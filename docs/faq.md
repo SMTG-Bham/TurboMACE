@@ -258,8 +258,9 @@ This override leaves the receiver and first-layer basis schedules in place. It a
 ## Why can an ASE call take longer after several small displacements?
 
 The default CUDA calculator may build a second, shorter list on the 16th
-eligible call for 4,096 to 65,536 atoms or on the 256th for 64 to 1,023
-atoms on B200. Further calls can recover that cost if the positions
+eligible call for 4,096 to 65,536 atoms and for 384 to 2,047 atoms on
+A100. For 64 to 1,023 atoms on B200 the trial runs on the 256th call.
+Further calls can recover that cost if the positions
 remain close and the cell stays fixed. For short sequences, set the outer
 skin explicitly to keep just the ordinary list. Use `skin=1.0` below
 1,024 atoms and `skin=0.5` above that range.
@@ -320,6 +321,37 @@ Adding a new element can change the radial spline grid. For reproducible
 comparisons, [prepare the full set of elements](accuracy.md#changing-composition-on-cuda)
 before the first call. CUDA still uses only active elements for the first-layer basis.
 
+On A100, `SM80 small joint receiver` in `TM_DEBUG=1` output means that the fp32
+backward pass combines angular derivatives for a single dense graph below 2,048 atoms.
+
+On A100, `SM80 slab grid` shows the forward tile size. Eligible large
+fp64 graphs use `rows=2048`. Changing the neighbour skin can move the mean
+edge count outside the eligible range and restore `rows=128`.
+
+For large SM86 fp32 graphs, `SM86 slab grid` in the debug output describes
+how the GPU schedules forward convolution. `SM86 spline row reuse` means
+the kernel can keep coefficients across consecutive lookups. The
+`channels=16` label counts the channels in each half warp. Each receiver
+uses its own edge list and each edge still uses its own distance. Set `TM_FWD_CPT=1` in a fresh
+process to compare schedules while keeping the same spline coefficients.
+To isolate the backward pass, set only `TM_RECV_STAGE=32` and check that
+both `SM86 split receiver` and `SM86 receiver slabs` disappear from the
+debug output. For SrTiO₃, check
+that the model has three prepared species and the neighbour list averages
+64–100 directed edges per atom, including skin edges.
+`SM86 ordered receiver` means that the backward pass also uses the
+forward permutation. On silicon, look for `channels=32` and a mean of
+32–64 directed edges per atom. With `TM_CONV_ORDER=0` the receiver
+visits neighbours in list order and only groups channels for three species.
+In default mixed precision, `SM86 spline row reuse` means the forward
+pass reads the original fp32 coefficients. Set `TM_FWD_CPT=2` to keep
+the compact forward kernel while retaining receiver grouping.
+
+On SM80 and SM86, a single-element fp32 MPA-0 model can use a different grid
+from the host builder. Set `TM_GRID_STEPS=1` before loading for the
+ordinary adaptive search on both. Check `TM_DEBUG=1` for the selected
+interval count.
+
 If you set `TM_GRID_STEPS=2`, the B200 device builder can use a smaller
 grid than the host builder for single-element fp64 MPA-0 medium. Unset
 it on both runs for a direct comparison. The same applies to the optional
@@ -339,6 +371,10 @@ sharing the density scale across output channels.
 ## My calculation runs out of GPU memory
 
 For a batch using CUDA’s device neighbour list or HIP host inputs, lower `max_atoms` to limit atoms per engine call. A single structure must still fit by itself. For a large structure, check [tiling and domain decomposition](guide/large-systems.md). Use the [capability matrix](reference/capabilities.md) to check device support.
+
+## Why does a CUDA model keep spline data in host memory?
+
+If GPU preparation runs out of scratch space or you set `TM_TABLE_DEVICE=0`, the host builder retains rows to reuse when the element set grows. The default fp32 host path keeps these rows in the same order as the GPU.
 
 ## My CPU spline tables exceed their budget
 
@@ -371,6 +407,14 @@ supplies: fixed charges come from `charges=`, and `ENERGY` gets the model's ener
 what each driver supports: [MD](guide/md.md#bias-a-run-with-plumed) and [PIMD](guide/pimd.md#use-a-plumed-centroid-bias).
 The [angle wall example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/plumed_passthrough.py) runs one
 file in both drivers.
+
+## Why does CUDA search the grid again when I add an element?
+
+A new pair can change the column maxima used to scale interpolation errors. A pair can reuse its coefficients after the search confirms the same grid.
+
+## Why does CUDA use a spline after the cubic table exceeds the budget?
+
+Quintic tables use six coefficients per column but may need far fewer intervals. Set `TM_CUDA_QUINTIC=0` before loading to go directly from over-budget cubic tables to the exact network.
 
 ## Why does one rank still dominate after balancing the slabs?
 

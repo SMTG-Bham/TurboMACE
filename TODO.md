@@ -1,3 +1,25 @@
+## CUDA spline measurements
+
+- Check sustained fp32 timings near 1,024 atoms when tuning the small SM80 angular receiver.
+
+- Keep the SM80 single-pair fp32 grid paired with `TM_GRID_STEPS=1` in A100 checks.
+  Check both median call time and mean time including list rebuilds for hot silicon.
+
+- Measure the cost of filtering an existing ASE neighbour list on A100 at both automatic skins
+  when motion invalidates the shorter list just after it was built.
+
+- Measure the SM80 fp64 forward tile crossover on more trajectories, particularly
+  near-crystalline cells where the 128-row tile can still be faster.
+
+- Measure the crossover between compact and fp32 forward rows on other SM86 GPUs.
+- Profile the ordered SM86 receiver in fp32 and mixed precision on other three-species models and cards.
+- Check the SM86 three-species limit on compressed thermal cells above 100 edges per atom.
+- Check the SM86 half-warp forward schedule and 32- and 64-channel
+  backward groups on other cards and additional single-element melts.
+
+- Repeat the RTX 3060 single-pair fp32 timing on other SM86 devices and
+  on compressed and disordered cells before expanding the grid policy.
+
 ## Domain decomposition
 
 - Measure the four-rank cost heuristic across nodes and qualify larger grids before extending automatic selection (#515).
@@ -237,3 +259,11 @@ variable-cell trajectories before expanding its eligibility (#960).
 - Track transient peaks when preparing projection matrices. Measure basis cache turnover on workflows with more than four element sets.
 - Extend the [80 GB A100 offload tests](bench/baselines/capacity-2026-12-15.md) to disordered systems, chunked registrations and other models. The backward gradient remains a full allocation. Check whole-process peak memory before increasing advertised limits.
 - Evaluate grouped sender traffic with hardware counters where permitted. Keep the tested implementation experimental while full calls and dynamics regress.
+
+## CUDA spline preparation
+
+- Repeat the host fp32 upload comparison on A100 and B200 with large element sets (#972).
+
+- Check incremental device build time and old plus new peak VRAM on A100 and B200 (#971).
+
+- Compare CUDA quintic fallback with the exact MLP and direct cubic readers on A100 and B200, including tiled peak VRAM (#970).

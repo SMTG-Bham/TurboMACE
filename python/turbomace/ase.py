@@ -17,7 +17,7 @@ from ._env import env_get
 from .model import _PACKED_IO_MAX_ATOMS, resolve_potential
 from ._threads import omp_threads
 from ._stress import stress_volume
-from .neighbors import AUTO_SKIN_ATOMS, SkinGraphBuilder, check_neighbor_backend
+from .neighbors import ASE_INNER_LIMIT, SkinGraphBuilder, check_neighbor_backend
 
 #: The keywords of ASE's ``Calculator.__init__`` the calculator passes on; any other raises ``TypeError``.
 _ASE_KEYWORDS = frozenset(("restart", "ignore_bad_restart_file", "label", "atoms", "directory"))
@@ -125,9 +125,11 @@ class TurboMACECalculator(Calculator):
         list on every call. For large CUDA graphs eligible for tiled edge
         regeneration, the default and zero skin use the model's capacity-aware
         neighbour search. An explicit positive skin retains Verlet reuse.
-        For dense CUDA systems of 4096 to 65536 atoms, automatic skin can
-        try a second 0.1 Angstrom list after 16 calls at almost unchanged
-        positions and fixed cell. An explicit skin disables this trial.
+        For dense CUDA systems of 4096 to 65536 atoms and SM80 systems of
+        384 to 2047 atoms, automatic skin can try a second 0.1 Angstrom list
+        on call 16 at almost unchanged positions and fixed cell. On SM100
+        with 64 to 1023 atoms it can try on call 256. An explicit skin
+        disables this trial.
     neighbor_backend : str, optional
         ``"native"`` (C++ on the CPU), ``"vesin"`` or ``"cuda"`` (the GPU cell list, needs a
         CUDA build and device); another name raises ``ValueError``. The default is ``"cuda"`` for a
@@ -358,7 +360,7 @@ class TurboMACECalculator(Calculator):
         large = self.model.is_cuda and len(src) > _PACKED_IO_MAX_ATOMS and self._large_cuda_search(len(src))
         try:
             if not large and self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
-                if not want_energies and (4096 <= len(src) <= 65536 or 64 <= len(src) < AUTO_SKIN_ATOMS):
+                if not want_energies and (4096 <= len(src) <= 65536 or 64 <= len(src) < ASE_INNER_LIMIT):
                     ref, cell, pbc, pos = self.neighbors._ase_topology(src)
                 else:
                     ref, cell, pbc, pos = self.neighbors.topology(src)

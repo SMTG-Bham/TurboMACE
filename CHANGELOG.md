@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+- Combine angular derivatives in eligible small, dense A100 fp32 backward passes.
+
+- Try the checked 1,792-interval fp32 grid on SM80 for eligible single-pair Agnesi tables.
+
+- Try a shorter neighbour list on eligible A100 ASE calls with 384–2,047 atoms and automatic skin.
+
+- Use larger fp64 forward tiles on A100 for eligible single-species and dense three-species graphs.
+
+- Reuse ordered fp32 spline rows in the default mixed forward pass on eligible large SM86 graphs.
+
+- Group the atomic backward pass by channel on eligible large SM86 graphs in default mixed precision.
+
+- Load ordered edges in groups of 16 for two independent receivers per warp in large SM86 fp32 forward convolutions.
+
+- Group ordered SM86 fp32 backward convolutions into 32-channel blocks for large single-element graphs.
+
+- Reuse the forward spline order in eligible SM86 fp32 atomic backward convolutions on dense three-species cells.
+
+- Reuse the last spline coefficient row during eligible SM86 fp32 forward convolutions.
+
+- Group eligible SM86 fp32 atomic receivers into 64-channel blocks on dense three-species graphs.
+
+- Enable SM86 fp32 channel grouping and receiver edge splitting on large three-species graphs averaging 64–100 directed edges per atom including the neighbour skin.
+
+- Divide large SM86 fp32 atomic receiver workloads into two edge groups per atom.
+
+- Group large single-species SM86 fp32 forward convolutions by 32-channel slabs for spline reuse.
+
+- Try a checked 1,792-interval grid for single-pair fp32 MPA-0-style radial tables on SM86 CUDA GPUs.
+
+- CUDA tries quintic radial tables before the exact MLP when cubic tables exceed the budget (#970).
+
+- Reuse unchanged CUDA spline rows when additional element pairs are prepared on the GPU (#971).
+
+- Build CUDA fp32 host spline rows in upload order and allocate the device table to size (#972).
+
 - Extend the Cartesian CUDA receiver to eligible mixed-precision
   convolutions on single systems with at least 2,048 atoms (#807).
 
@@ -23,6 +59,7 @@
   overlapping spline lookup with geometry or basis work. Handle partial
   projection tiles and reuse validated ASE launch arguments. Large fp64
   angular tables can use checked compact coefficients (#807, #929).
+
 - Compare both split orders and allow staggered cuts automatically for
   load balancing on eligible four-GPU grids. Keep explicit controls (#515).
 

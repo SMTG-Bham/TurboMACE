@@ -1109,10 +1109,67 @@ __global__ void k_pack_density(DSpline s, int rows, fp* dst) {
   }
 }
 
+// Six coefficients per column. Feed the existing materialised-weight consumers,
+// including per-view replay. No cubic kernel ever receives a quintic row.
+__global__ void k_quintic_weights(DSpline sp, int64_t ne, int64_t e0, int64_t width, int64_t col,
+                                  const int32_t* sender, const int32_t* receiver, const int32_t* species,
+                                  const int64_t* ptr, int64_t nrow, const int32_t* local, const double* r,
+                                  fp* weights, fp* derivatives) {
+  const int64_t e = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) / 32;
+  if (e >= ne) return;
+  const int s = species[sender[e0 + e]];
+  const int t = receiver ? species[receiver[e0 + e]] : local[csr_row(ptr, nrow, e0 + e)];
+  long long q;
+  fp u, ih;
+  const bool active = sp.locate_q(s, t, r[e0 + e], q, u, ih);
+  for (int64_t j = threadIdx.x % 32; j < width; j += 32) {
+    fp v = 0, d = 0;
+    if (active) {
+      const fp* a = sp.table + (q * sp.n_out + col + j) * 6;
+      v = a[0] + u * (a[1] + u * (a[2] + u * (a[3] + u * (a[4] + u * a[5]))));
+      if (derivatives)
+        d = ih * (a[1] + u * (2 * a[2] + u * (3 * a[3] + u * (4 * a[4] + u * 5 * a[5]))));
+    }
+    weights[e * width + j] = v;
+    if (derivatives) derivatives[e * width + j] = d;
+  }
+}
+
 struct CRadial : COp {
+  bool quintic = false;
   DBuf<fp> density;
   bool dv_self() const override { return true; }  // (no backward: the convs take the distances' gradient)
   CudaRadial R;
+#ifndef __HIPCC__
+  TbPrevious previous;
+#endif
+  // Host builds only. Keep reusable fp32 rows in upload order, as on Metal.
+  std::unique_ptr<float[]> host_rows;
+  size_t host_count = 0;
+  void prepare_host(CudaEngineImpl& E, bool use_five) {
+    const bool direct = std::is_same_v<fp, float> && env_on("TM_TABLE_PAR");
+    std::unique_ptr<float[]> next;
+    size_t count = 0;
+    if (direct) {
+      R.host.float_buffer = [&](int64_t n) {
+        count = size_t(n);
+        next.reset(new float[count]);
+        return next.get();
+      };
+    }
+    try {
+      R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>,
+                            RadialOp::pair_grid_enabled(), true, false, false, nullptr, use_five);
+    } catch (...) {
+      R.host.float_buffer = nullptr;
+      R.host.table_cache.valid = false;
+      throw;
+    }
+    R.host.float_buffer = nullptr;
+    host_rows = std::move(next);
+    host_count = count;
+    R.host.float_rows = host_rows.get();
+  }
   // exact mode: device copies of the MLP and the basis. The forward-mode activations [2 chunk, max_width] (twice:
   // input and output of a layer) live in the engine's shared E.rex_scratch, evaluated chunk by chunk of edges
   struct DLayer {
@@ -1188,13 +1245,23 @@ struct CRadial : COp {
     int prefix = 0;
     int64_t pitch = R.host.n_out;
     density = DBuf<fp>();
+    bool use_five = false, automatic = false;
     int short_lo = 0, short_hi = 0;
     // The tables are built on the GPU by default, straight into the device layout (cuda_table_device.cuh; not
     // bit-identical to the host build). TM_TABLE_DEVICE=0: the host build (A/B and fallback). Read at every
     // preparation, so a test can build both in one process.
+    const char* force = std::getenv("TM_CUDA_QUINTIC");
+    automatic = E.opt.spline && !(force && *force);
+    use_five = E.opt.spline && !automatic && env_on("TM_CUDA_QUINTIC");
     bool dev = false;
+    TbPrevious reuse = std::exchange(previous, TbPrevious{});
     if (env_on("TM_TABLE_DEVICE") && E.opt.spline) {
-      R.table = DBuf<fp>();  // the old table first
+      host_rows.reset();
+      R.host.float_rows = nullptr;
+      host_count = 0;
+      DBuf<fp> old;
+      if (reuse.ns && env_on("TM_TABLE_INCR")) old = std::move(R.table);
+      else R.table = DBuf<fp>();
       try {
         // MPA-0 convolution starts at column 513. Align its first 16-byte vector
         // to 128 bytes in every row (and in both fp64 planes). Only the stored
@@ -1209,7 +1276,33 @@ struct CRadial : COp {
           short_lo = cols.first;
           short_hi = cols.second;
         }
-        dev = build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes, prefix, pitch, short_lo, short_hi);
+        const int initial_prefix = prefix;
+        const int64_t initial_pitch = pitch;
+        auto build = [&] {
+          auto attempt = [&] {
+            return build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes, prefix, pitch, reuse, old, use_five, short_lo, short_hi);
+          };
+          if (!attempt()) return false;
+          if (automatic && !use_five && !R.host.use_spline && E.opt.spline_mem_budget) {
+            use_five = true;
+            return attempt();
+          }
+          return true;
+        };
+        try {
+          dev = build();
+        } catch (const cuda_detail::OutOfMemory&) {
+          if (!old.p && !reuse.ns) throw;
+          // Never require two resident tables to prepare a larger element set.
+          old = DBuf<fp>();
+          R.table = DBuf<fp>();
+          reuse = TbPrevious{};
+          prefix = initial_prefix;
+          pitch = initial_pitch;
+          dev = build();
+        }
+        if (dev && R.host.use_spline && R.host.per_pair && env_on("TM_TABLE_INCR"))
+          previous = std::move(reuse);
         if (dev && R.host.use_spline && pitch != R.host.n_out && env_flag("TM_DEBUG"))
           fprintf(stderr, "spline (device): padded MPA-0 row to %lld columns\n", (long long)pitch);
       } catch (const cuda_detail::OutOfMemory&) {  // its scratch did not fit: the host build
@@ -1217,11 +1310,19 @@ struct CRadial : COp {
         if (env_flag("TM_DEBUG")) fprintf(stderr, "radial: device table build out of memory, building on the host\n");
       }
     }
-    // incremental: a larger element set reuses the host rows of the pairs it has (R.host.table stays on
-    // the host after the upload; a device build above empties it); the whole table is still laid out and uploaded again
-    if (!dev)
-      R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>,
-                            RadialOp::pair_grid_enabled(), true);
+    // incremental: preserve the previous host rows through the fill, then upload the new table once.
+    if (!dev) {
+      prepare_host(E, use_five);
+      if (automatic && !use_five && !R.host.use_spline && E.opt.spline_mem_budget) {
+        use_five = true;
+        prepare_host(E, true);
+      }
+    }
+    quintic = use_five && R.host.use_spline;
+    if (env_flag("TM_DEBUG") || env_flag("TM_PROFILE"))
+      fprintf(stderr, "CUDA radial: %s, %lld coefficient bytes\n",
+              quintic ? "quintic" : R.host.use_spline ? "cubic" : "exact",
+              R.host.use_spline ? (long long)((dev ? R.table.n : host_rows ? host_count : R.host.table.size()) * sizeof(fp)) : 0LL);
     if (std::string n = R.host.fallback_notice; !n.empty()) {  // the CPU's slowdown figure does not apply here
       if (const size_t at = n.find(RadialOp::kExactCostCpu), close = n.find(')', at);
           at != std::string::npos && close != std::string::npos) {
@@ -1238,8 +1339,10 @@ struct CRadial : COp {
     if (!R.host.accuracy_notice.empty()) E.notify(R.host.accuracy_notice);
     if (!R.host.storage_notice.empty()) E.notify(R.host.storage_notice);
     const bool exact = !R.host.use_spline;
-    if (exact != R.exact) E.plan_key[0] = -1;  // the exact MLP reads graph-sized geometry (no geometry tiles)
-    R.exact = exact;
+    // The planner and weight consumers use R.exact for graph- or tile-sized
+    // weights. Quintic interpolation and the exact MLP share that layout.
+    if ((exact || quintic) != R.exact) E.plan_key[0] = -1;
+    R.exact = exact || quintic;
     DSpline& s = R.sp;
     s = DSpline{};
     s.n_out = dev && !exact ? pitch : R.host.n_out;
@@ -1266,10 +1369,21 @@ struct CRadial : COp {
         fprintf(stderr, "spline (device): compact fp64 columns [%d, %d), %zu bytes\n",
                 short_lo, short_hi, R.table.n * sizeof(fp));
     }
-    if (!dev) {  // host rows are [4][n_out]; the device keeps [n_out][4] (one vector load per column; fp64: planes)
+    if (!dev && host_rows) {
+      const auto start = std::chrono::steady_clock::now();
+      if (R.table.n != host_count) R.table = DBuf<fp>();
+      R.table.ensure_exact(host_count);
+      CK(cudaMemcpy(R.table.p, host_rows.get(), host_count * sizeof(float), cudaMemcpyHostToDevice));
+      if (env_flag("TM_PROFILE"))
+        fprintf(stderr, "spline tables: direct fp32 upload %.1f ms (%.0f MB)\n",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(),
+                double(host_count) * sizeof(float) / 1048576.0);
+    } else if (!dev) {  // host rows are [4][n_out]; the device keeps [n_out][4] (one vector load per column; fp64: planes)
       const auto t_il0 = std::chrono::steady_clock::now();
-      const int64_t no = R.host.n_out, rows = no ? int64_t(R.host.table.size()) / (4 * no) : 0;
-      auto dix = [no, planes](int64_t q, int64_t c, int k) -> size_t {
+      const int nk = quintic ? 6 : 4;
+      const int64_t no = R.host.n_out, rows = no ? int64_t(R.host.table.size()) / (nk * no) : 0;
+      auto dix = [no, planes, nk](int64_t q, int64_t c, int k) -> size_t {
+        if (nk == 6) return size_t((q * no + c) * nk + k);
         return planes ? size_t(q * 4 * no + (k >> 1) * 2 * no + c * 2 + (k & 1)) : size_t((q * no + c) * 4 + k);
       };
       // TM_TABLE_PAR=0 (A/B): the serial interleave into a zeroed vector plus the converting copy of
@@ -1286,13 +1400,13 @@ struct CRadial : COp {
 #endif
         for (int64_t q = 0; q < rows; ++q)
           for (int64_t c = 0; c < no; ++c)
-            for (int k = 0; k < 4; ++k) dst[dix(q, c, k)] = fp(src[size_t((q * 4 + k) * no + c)]);
+            for (int k = 0; k < nk; ++k) dst[dix(q, c, k)] = fp(src[size_t((q * nk + k) * no + c)]);
         R.table.upload(il.get(), n);
       } else {
         std::vector<std::decay_t<decltype(R.host.table[0])>> il(R.host.table.size());
         for (int64_t q = 0; q < rows; ++q)
           for (int64_t c = 0; c < no; ++c)
-            for (int k = 0; k < 4; ++k) il[dix(q, c, k)] = R.host.table[size_t((q * 4 + k) * no + c)];
+            for (int k = 0; k < nk; ++k) il[dix(q, c, k)] = R.host.table[size_t((q * nk + k) * no + c)];
         R.table.upload(il);
       }
       if (env_flag("TM_PROFILE"))
@@ -1304,7 +1418,7 @@ struct CRadial : COp {
     s.table = dev && prefix ? R.table.p + prefix : R.table.p;
     const bool split = pitch == 514 && R.host.transform == TRANSFORM_AGNESI &&
                        env_int("TM_GRID_STEPS", 1) == 3;
-    if (E.sm100 && dev && (split || (pitch == 1800 && R.host.n_out == 1794 && prefix))) {
+    if (!quintic && E.sm100 && dev && (split || (pitch == 1800 && R.host.n_out == 1794 && prefix))) {
       const int64_t rows = int64_t(R.table.n - prefix) / (4 * s.n_out);
       // Limit the auxiliary copy to 1 MiB and honour the table budget.
       constexpr int64_t max_rows = (1 << 20) / (8 * sizeof(fp));
@@ -1446,6 +1560,13 @@ struct CRadial : COp {
   // coff] (and dWm) for absolute columns col; der false: the values only (GEMMs over the value rows, no dWm)
   void run(CudaEngineImpl& E, int64_t ebase, int64_t Ne, fp* Wm, fp* dWm, int64_t ld, int64_t coff, size_t g0,
            size_t g1, bool der) {
+    if (quintic) {
+      k_quintic_weights<<<nblocks(Ne * 32, 128), 128, 0, E.stream>>>(
+          R.sp, Ne, ebase, ld, coff, E.gv.sender.p, E.gv.receiver.p, E.gv.species_all.p,
+          E.gv.row_ptr.p, E.gv.N, E.gv.species.p, E.gv.r.p, Wm, der ? dWm : nullptr);
+      CK(cudaGetLastError());
+      return;
+    }
     const int64_t mw = scratch_width(R.host);
     const int64_t chunk = std::min(Ne, chunk_edges(mw)), half = 2 * chunk * mw;
     // groups without pair inputs share one basis input [2 chunk, n_basis] (TM_REX_DIRECT=0: per group, as before)

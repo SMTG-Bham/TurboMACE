@@ -22,6 +22,7 @@ def test_mp0_bessel_tail(monkeypatch, capfd):
         pytest.skip("requires TM_REPEATED_MP0 medium")
     monkeypatch.setenv("TM_DEBUG", "1")
     monkeypatch.setenv("TM_TABLE_DEVICE", "1")
+    monkeypatch.setenv("TM_CUDA_QUINTIC", "0")  # isolate the cubic grid and its exact fallback
     monkeypatch.setenv("TM_DETERMINISTIC", "1")
     # A near-cutoff shell repeats the same interpolation error at many sites.
     atoms = Atoms("BaTiO3", cell=4 * np.eye(3), pbc=True,
