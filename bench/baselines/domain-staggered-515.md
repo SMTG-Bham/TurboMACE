@@ -79,3 +79,40 @@ Keep staggered cuts opt-in. A poor choice of axes can increase halo traffic.
 The extra histogram and redistribution must pay for themselves over the
 remaining steps. These single-node measurements do not establish multi-node
 performance or speedups for independent inference calls.
+
+## Automatic selection
+
+Commit `a74ec0e9` adds the automatic policy to requested load balancing.
+The earlier manual results above used the same partition geometry on the
+diagonal case. They exclude the cost of choosing between geometries.
+
+Start from shared cuts. On CUDA with four ranks, two split axes, at least
+16,384 atoms and peak edge count at least 1.2 times the mean, compare both
+orientations with the shared option. Count the target work, incoming ghost
+rows including periodic images and atoms to migrate before moving any data.
+A candidate needs over 10% less peak work and over 10% lower combined cost.
+The estimate weights an incoming ghost as half an average owned row and
+amortises migration over 16 calls. Neither factor is a fitted latency.
+The cost gate can decline a useful move. For instance, on the cavity it
+retains shared planes even though the earlier manual fp64 trajectory saved
+4.88%. Initial selection has no measured timing reference. For a later switch
+in balanced MD, a measured rise above 3% in the slowest mean engine time
+(including halo waits, at least eight calls per interval) disables further
+automatic trials and requests shared cuts at the next balance check.
+
+Baskerville job 1021058 passed 89 focused CPU tests. These include
+reconstruction from cut rows in both orders, exact ownership of boundary
+atoms, skewed periodic cells and a forced slowdown on just one rank.
+Job 1021081 independently reproduced the selector's choices on the three
+benchmark geometries with a periodic CPU neighbour search at 6.4 Å.
+
+Job 1021097 ran the same four ranks with Gloo on a single B200 for accuracy
+only. It checked one warm call per configuration and eight MD steps in fp64.
+With the diagonal structure the automatic partition reduced the peak/mean
+edge count from 1.753 to 1.036. Relative to the initial uniform partition
+its maximum force component differences were 1.14e-15 eV/Å in fp64 and
+7.27e-7 eV/Å in fp32. A pre-existing sampled fp32 spline warning reported
+1.1e-7 against a requested 1e-7. Compared with shared cuts, the maximum
+difference in final positions and velocities in ASE units was 7.11e-15.
+Uniform and cavity runs retained shared planes. The single-device Gloo
+check provides no estimate of multi-GPU throughput.
