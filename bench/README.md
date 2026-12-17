@@ -439,6 +439,8 @@ use SrTiO₃ with OMAT-0 medium in 13³ and 20³ cubic cells (10,985 and
 SrTiO₃ and `channels=32` on silicon with the ordered receiver.
 Replay both thermal crystalline and quenched silicon. Disabling
 `TM_CONV_ORDER` should disable channel grouping on silicon.
+See the [silicon receiver measurements](baselines/sm86-silicon-receiver-2026-12-17.md)
+for block sizes, override timings and the staged XL comparison.
 Check for `SM86 spline row reuse` on both materials. To isolate this change,
 compare against the preceding revision with forward scheduling enabled.
 See the [receiver and spline reuse measurements](baselines/sm86-receiver-reuse-2026-12-17.md)
