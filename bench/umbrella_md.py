@@ -51,11 +51,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--repeat-cell", type=int, default=1, help="cubic Si cells per side")
     parser.add_argument("--steps", type=int, default=64)
     parser.add_argument("--repeats", type=int, default=3)
     args = parser.parse_args()
+    if min(args.repeat_cell, args.steps, args.repeats) < 1:
+        parser.error("repeat-cell, steps and repeats must be positive")
     cuda = args.device == "cuda"
-    atoms = bulk("Si", "diamond", a=5.43, cubic=True)
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True).repeat((args.repeat_cell,) * 3)
     model = load(args.model, device=args.device, precision="fp64", elements=[14])
     md = MD(model, ensemble=NVT(Langevin(0.02)), noise="hash", seed=962,
             timestep=0.5, log_interval=8, skin=1.0)
