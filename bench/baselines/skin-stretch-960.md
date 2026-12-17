@@ -1,6 +1,43 @@
 # Device Verlet reuse under translations and cell motion
 
-17 December 2026 · #960 · MP-0 medium, fp64 · driver experiment only
+17 December 2026 · #960 · MP-0 medium, fp64
+
+## Packaged CUDA MD detector
+
+Baskerville B200 job 1021089 tested the implementation at
+`96ce999f828b34550402e4105fe152601d5c396c` with CUDA 13.3,
+PyTorch 2.15.0+cu132 and the two Si structures described below.
+The fixed-cell case accepts the cached Cartesian reference directly.
+Run `python -m bench.skin_stretch_driver --model mp0_medium.tmace --rounds 12`.
+Every pair measures `TM_MD_STRETCH=0` and the default in alternating
+order, including setup and capture. Each uses the same initial conditions
+for 192 steps. These observations on a shared node measure MD wall time.
+They do not establish a speedup for ordinary force calls.
+
+Columns show the original and automatic medians for wall time,
+throughput and list builds. Peak PyTorch allocation is the maximum
+over runs, excluding native allocations. Time saved is the median of
+the 12 paired savings, so its sign may differ from the change between
+individual medians. Wins count the pairs in which the default was faster.
+
+| Motion | Wall ms | Atom-steps/s | List builds | Peak MiB | Time saved | Wins |
+|---|---:|---:|---:|---:|---:|---:|
+| NVE | 73.97 → 74.07 | 830644 → 829500 | 7 → 7 | 0.875 → 0.875 | −0.13% | 4/12 |
+| NPT | 101.46 → 101.26 | 605531 → 606729 | 8 → 8 | 32.887 → 32.887 | −0.70% | 5/12 |
+| Imposed shear | 106.62 → 106.84 | 576256 → 575049 | 10 → 10 | 32.922 → 32.922 | 0.07% | 6/12 |
+| Imposed rotation | 291.80 → 111.27 | 210555 → 552165 | 39 → 8 | 32.888 → 32.888 | 61.80% | 11/12 |
+| Imposed translation | 252.92 → 109.83 | 242920 → 559460 | 34 → 8 | 32.887 → 32.888 | 56.63% | 12/12 |
+| NVE with drift | 98.62 → 83.10 | 622969 → 739376 | 33 → 9 | 0.856 → 0.856 | 16.02% | 11/12 |
+
+Rollbacks fell from 38 to 2 under rotation and from 33 to 2 under
+translation. Both drift runs had zero rollbacks. Separate 48-step
+checks compared the final geometries and recomputed the model outputs
+with zero skin. Maximum absolute differences were 3.56e-15 Å in positions,
+5.69e-14 eV in total energy, 2.74e-14 eV/Å in forces and 2.00e-17 eV/Å³
+in stress. The packaged path was tested on B200. The A100 numbers below
+are for the standalone prototype only.
+
+## Earlier standalone experiment
 
 Keep the current rule for ordinary simulations. Paying for a tighter test on
 every step slowed fixed-cell MD and NPT. Frequent speculative rollbacks can
