@@ -323,8 +323,12 @@ on launch or capture and `SM86 spline row reuse` with `channels=16`
 for the half-warp kernel.
 Set `TM_FWD_CPT=1` before starting the process to retain the linear grid.
 
-In the same SM86 size, density and species range, the fp32 atomic spline
-receiver can split alternating edges into two groups with 32-edge stages.
+In the same SM86 size, density and species range, the atomic spline
+receiver can split alternating edges into two groups with 32-edge stages
+in fp32 and default mixed precision. Mixed precision keeps the compact
+forward rows and reads the original fp32 rows in the receiver. Setting
+`TM_MX_H16` explicitly disables this mixed receiver schedule, including
+when set to `2` for a comparison with the same forward coefficients.
 The register-resident K kernel can reuse the forward permutation to
 visit edges in spline row order. For one species, each edge group uses
 four 32-thread blocks across tiles of 2,048 receivers. For three species

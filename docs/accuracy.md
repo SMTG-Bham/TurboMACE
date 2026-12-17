@@ -190,8 +190,8 @@ receiver in the final warp. Reusing the last spline row also
 preserves the local coordinate and polynomial evaluation for each edge.
 Compare energies exactly against
 `TM_FWD_CPT=1` and allow for the usual atomic reduction order in derivatives.
-Splitting SM86 receivers across edges or groups of 32 or 64 channels can
-also change that order. The ordered receiver uses the original edge
+In fp32 and default mixed precision, splitting SM86 receivers across
+edges or groups of 32 or 64 channels can also change that order. The ordered receiver uses the original edge
 index for each sender, harmonic and gradient. Only the order of atomic
 additions can change. Set `TM_RECV_STAGE=32` to compare against the
 single-block receiver. Include skin lists on either side of the mean

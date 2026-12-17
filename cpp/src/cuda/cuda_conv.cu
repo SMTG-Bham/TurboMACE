@@ -4856,10 +4856,13 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       mx16_nout = h16_jit ? static_cast<const CudaRadial*>(E.val(in[2]).provider)->host.n_out : 0;
       // Group equal 32-channel slabs across receivers for spline cache reuse.
       // Select the same mapping at JIT prefetch and on synchronous compilation.
-      const bool sm86 = sizeof(fp) == 4 && !E.mixed && nvrtc_architecture(E.device) == "--gpu-architecture=sm_86";
-      sm86_receiver = sm86 && receiver_auto && host.C == 128 && host.ins.size() == 10 &&
+      const bool sm86 = sizeof(fp) == 4 && nvrtc_architecture(E.device) == "--gpu-architecture=sm_86";
+      // Default mixed precision packs only the forward rows. Its atomic
+      // receiver still reads the same fp32 coefficients and gradients.
+      const bool full_receiver = !E.mixed || (h16_jit && !std::getenv("TM_MX_H16"));
+      sm86_receiver = sm86 && full_receiver && receiver_auto && host.C == 128 && host.ins.size() == 10 &&
                       host.ir_out.dim == 40 * host.C && input_has_l();
-      const bool ampere_auto = (E.sm80 || sm86) && host.C == 128 && host.ins.size() == 10 &&
+      const bool ampere_auto = (E.sm80 || (sm86 && !E.mixed)) && host.C == 128 && host.ins.size() == 10 &&
                   host.ir_out.dim == 40 * host.C && input_has_l() &&
                   conv_atomic_env() && !std::getenv("TM_CONV_ATOMIC") && !std::getenv("TM_CONV_SPLIT") &&
                   !std::getenv("TM_FWD_CPT") && !std::getenv("TM_FWD_STAGE") && !std::getenv("TM_FWD_SB") &&

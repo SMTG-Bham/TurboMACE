@@ -25,7 +25,7 @@ torch.set_default_dtype(torch.float64)
 sto = sys.argv[2] == "sto"
 program = export_model(make_model(seed=9, hidden="128x0e+128x1o", zs=(8, 22, 38) if sto else (14,),
                                   r_max=6.0, radial_MLP=(64, 64, 64)))
-model = load(program, device="cuda", precision="fp32")
+model = load(program, device="cuda", precision=sys.argv[3])
 if sto:
     unit = Atoms("SrTiO3", cell=[3.905] * 3, pbc=True,
                  scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]])
@@ -91,7 +91,8 @@ np.savez(sys.argv[1], **outputs)
 
 
 @pytest.mark.parametrize("material,large,small", [("si", 10649, 513), ("sto", 8641, 321)])
-def test_sm86_large_replay(tmp_path, material, large, small):
+@pytest.mark.parametrize("precision", ["fp32", "mixed"])
+def test_sm86_large_replay(tmp_path, material, large, small, precision):
     import torch
 
     if torch.cuda.get_device_capability() != (8, 6):
@@ -103,20 +104,25 @@ def test_sm86_large_replay(tmp_path, material, large, small):
             remove=[k for k in os.environ if k.startswith(("TM_FWD_", "TM_RECV_", "TM_CONV_", "TM_JIT",
                                                           "TM_SPLINE_PLANES", "TM_MX_H16"))],
         )
-        return run_python(_RUN, tmp_path / f"{name}.npz", material, cwd=ROOT, env=env).stderr
+        return run_python(_RUN, tmp_path / f"{name}.npz", material, precision, cwd=ROOT, env=env).stderr
 
     slabs = "SM86 receiver slabs"
     ordered = "SM86 ordered receiver"
     channels = 64 if material == "sto" else 32
-    for name, override in [("auto", {}), ("linear", {"TM_FWD_CPT": "1", "TM_RECV_STAGE": "32"})]:
+    # Keep the compact forward path identical across mixed precision runs.
+    linear = {"TM_MX_H16": "2"} if precision == "mixed" else {"TM_FWD_CPT": "1", "TM_RECV_STAGE": "32"}
+    for name, override in [("auto", {}), ("linear", linear)]:
         log = evaluate(name, override)
         for schedule in ("SM86 slab grid", "SM86 split receiver", "SM86 spline row reuse", slabs, ordered):
+            forward = schedule in ("SM86 slab grid", "SM86 spline row reuse")
+            expected = name == "auto" and (not forward or precision == "fp32")
             for n in (large, large - 2):
-                assert (f"{schedule}, N={n}" in log) == (name == "auto"), log
+                assert (f"{schedule}, N={n}" in log) == expected, log
             for n in (small, large - 1, large - 3):
                 assert f"{schedule}, N={n}" not in log
         if name == "auto":
-            assert f"SM86 spline row reuse, N={large}, channels=16" in log
+            if precision == "fp32":
+                assert f"SM86 spline row reuse, N={large}, channels=16" in log
             assert f"{slabs}, N={large - 2}, channels={channels}" in log
 
     # Without the permutation, only three-species graphs still group channels.

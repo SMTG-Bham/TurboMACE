@@ -442,6 +442,8 @@ Replay both thermal crystalline and quenched silicon. Disabling
 See the [silicon receiver measurements](baselines/sm86-silicon-receiver-2026-12-17.md)
 for block sizes, override timings and the staged XL comparison.
 Check for `SM86 spline row reuse` with `channels=16` on both materials.
+For mixed precision, check only the receiver messages. Compare the
+default against explicit `TM_MX_H16=2` with the same compact forward path.
 Compare against the preceding revision with 32 channels per warp and
 forward scheduling enabled. Include an odd atom count for the tail.
 See the [forward edge measurements](baselines/sm86-forward-edges-2026-12-17.md)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Group the atomic backward pass by channel on eligible large SM86 graphs in default mixed precision.
+
 - Load ordered edges in groups of 16 for two independent receivers per warp in large SM86 fp32 forward convolutions.
 
 - Group ordered SM86 fp32 backward convolutions into 32-channel blocks for large single-element graphs.

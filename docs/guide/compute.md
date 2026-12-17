@@ -167,7 +167,9 @@ interval can share coefficients for a given species pair. The backward pass can
 also split a receiver’s neighbours into two groups and visit them in
 the spline order prepared for the forward pass. Each group can use
 four blocks of 32 channels for one species or two blocks of 64 channels
-for three species. Automatic selection counts skin edges towards the
+for three species. Default mixed precision can use the same backward
+schedule while retaining its compact forward coefficients.
+Automatic selection counts skin edges towards the
 mean edge limits of 32–64 and 64–100 per atom, respectively. See the [CUDA configuration](../reference/configuration.md)
 for the graph and model limits.
 
