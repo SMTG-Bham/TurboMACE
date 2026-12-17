@@ -161,7 +161,8 @@ number of edges per atom across the batch. Four 64-atom structures can reach the
 Above 64 edges per atom on average, both keep the small-row kernel through 768 atoms.
 For one system with stable device buffers and a versioned topology, eligible fp32 and mixed
 calls at 1,280–4,096 atoms can capture on the fifth use. Keep the graph object and update
-its positions between calls. A topology change restarts the count. Explicit graph limits
+its positions between calls. In fp32 this also covers prepared lists with integer image
+shifts at 1,280–2,048 atoms on SM80. A topology change restarts the count. Explicit graph limits
 take precedence. See [CUDA settings](../reference/configuration.md) for eligibility.
 On A100 the backward convolution also considers the average neighbour count in all three precisions.
 For single-system fp32 graphs with at least 32 edges per atom and at least two atoms

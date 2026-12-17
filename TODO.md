@@ -1,5 +1,7 @@
 ## CUDA spline measurements
 
+- Include the first four eager calls and capture cost when timing short A100 ASE trajectories.
+
 - Check sustained fp32 timings near 1,024 atoms when tuning the small SM80 angular receiver.
 
 - Keep the SM80 single-pair fp32 grid paired with `TM_GRID_STEPS=1` in A100 checks.

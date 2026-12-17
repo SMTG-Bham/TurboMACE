@@ -169,7 +169,8 @@ respectively. With more than 64 directed edges per atom on average, they keep th
 small-row path through 768 atoms. A larger skin can delay the switch.
 Small fp32 and fp64 graphs can change how many warps share a forward sum.
 For repeated fp32 and mixed calls at 1,280–4,096 atoms, the fifth call can include CUDA
-graph capture. Warm up on the same topology before measuring steady-state latency.
+graph capture. This includes eligible fp32 ASE calls with prepared image shifts at
+1,280–2,048 atoms on SM80. Warm up on the same topology before measuring steady-state latency.
 For larger fp32 and fp64 calls, the forward pass can schedule the same 32 channels
 across nearby receivers. This depends on the number of atoms and the convolution shape.
 It works on disordered structures as well as crystals.

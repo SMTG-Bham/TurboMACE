@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Enable CUDA graph replay for stable SM80 fp32 image lists at 1,280–2,048 atoms.
+
 - Combine angular derivatives in eligible small, dense A100 fp32 backward passes.
 
 - Try the checked 1,792-interval fp32 grid on SM80 for eligible single-pair Agnesi tables.

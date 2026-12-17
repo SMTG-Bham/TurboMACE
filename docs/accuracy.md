@@ -240,6 +240,10 @@ On smaller SM80 fp32 graphs the joint angular derivative and the two-block
 receiver can change rounding in forces and stress. Deterministic mode excludes
 this atomic path. Check replay across changes of size and neighbour count.
 
+On SM80 the fp32 image-list replay test changes the positions, cell and stream
+and rebuilds the list. It compares forces, energies and stresses with automatic
+replay limited to graphs below 1,280 atoms.
+
 Larger SM80 fp64 forward tiles change the order in which blocks are
 scheduled. Each channel retains its spline coefficients, arithmetic and
 neighbour order. The backward pass retains its usual atomic rounding.

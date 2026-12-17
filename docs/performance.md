@@ -70,6 +70,9 @@ python -m bench.suite compare baseline.json candidate.json
 
 Record wall time, atom-steps/s and peak memory. The smoke suite checks synthetic workloads. For an engine timing on a compatible Sr/Ti/O checkpoint, run `turbomace bench engine model.tmace --device cuda`. Use `TM_PROFILE=1` separately to inspect per-op
 timings because profiling disables CUDA graph replay.
+For SM80 fp32 ASE systems of 1,280–2,048 atoms with prepared image shifts,
+measure calls one through five separately from replay. Use `TM_GRAPH_MAX=1280`
+for a comparison without extended replay.
 [Benchmark suite](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md)
 
 ## Choosing settings for speed and memory
