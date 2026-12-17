@@ -1,9 +1,16 @@
 """Fit bootstrap OMAT scalar readouts to local DFT phonon forces and validate held-out configurations."""
+import argparse
 import gc
 from pathlib import Path
-import sys
 from time import perf_counter
 from statistics import median
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("model", metavar="MODEL.tmace")
+parser.add_argument("data", type=Path, metavar="DATA_DIR")
+parser.add_argument("--all-readouts", action="store_true")
+parser.add_argument("--md", action="store_true")
+args = parser.parse_args()
 
 import numpy as np
 import yaml
@@ -58,13 +65,13 @@ def features(frames, width):
     return responses[0], np.moveaxis(responses[1:] - responses[0], 0, -1)
 
 
-base = Program.load(sys.argv[1])
+base = Program.load(args.model)
 energy = next(o for o in base.ops if o.op == "energy")
 names = [op.params["w0"] for op in base.ops if op.op == "linear" and op.output in energy.inputs]
 original = np.concatenate([np.asarray(base.tensors[name], dtype=float).ravel() for name in names])
-widths = (original.size,) if "--all-readouts" in sys.argv else (1, 6)
+widths = (original.size,) if args.all_readouts else (1, 6)
 for dataset in ("IrO2", "Ba4IrO6"):
-    frames, labels = displacements(Path(sys.argv[2]) / dataset)
+    frames, labels = displacements(args.data / dataset)
     baseline, design = features(frames, max(widths))
     rng = np.random.default_rng(792)
     for width in widths:
@@ -102,11 +109,11 @@ for dataset in ("IrO2", "Ba4IrO6"):
         print(dataset, width, "held-out max reconstructed force error", np.max(abs(recovered["forces_comm"]-ordinary["forces_comm"])),
               "compiled mean force error", np.max(abs(mean["forces"]-ordinary["forces"])),
               "mean vs DFT force RMSE", np.mean((mean["forces"]-labels[-1])**2)**0.5, flush=True)
-        if "--md" in sys.argv:
+        if args.md:
             from ase.io import read
             from turbomace.md import MD, NVE
 
-            unit_cell = read(Path(sys.argv[2]) / dataset / "POSCAR")
+            unit_cell = read(args.data / dataset / "POSCAR")
             unit_cell.rattle(0.015, seed=791)
             runs = [MD(m, ensemble=NVE(), timestep=0.25, seed=791, log_interval=1, trajectory_interval=1)
                     .run([unit_cell.copy()], temperature=150, steps=32)[0] for m in (direct, merged_model, fast)]

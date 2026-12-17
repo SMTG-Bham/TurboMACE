@@ -1,8 +1,14 @@
 """Compare host Verlet reuse with fresh graphs along OMAT silicon NPT and cell-relaxation trajectories."""
+import argparse
 import importlib.util
 from pathlib import Path
-import sys
 from time import perf_counter
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model", metavar="MODEL.tmace")
+    parser.add_argument("baseline", type=Path, metavar="BASELINE_PYTHON", help="directory containing turbomace/neighbors.py")
+    args = parser.parse_args()
 
 import numpy as np
 from ase import units
@@ -41,11 +47,11 @@ def replay(cls, model, frames):
 
 
 if __name__ == "__main__":
-    base = Path(sys.argv[2]) / "turbomace" / "neighbors.py"
+    base = args.baseline / "turbomace" / "neighbors.py"
     spec = importlib.util.spec_from_file_location("turbomace._original_neighbors", base)
     original = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(original)
-    model = load(sys.argv[1], device="cpu", precision="fp64")
+    model = load(args.model, device="cpu", precision="fp64")
     for mode in ("NPT", "cell relaxation"):
         frames = sample(model, mode)
         timings = {"original": [], "candidate": []}

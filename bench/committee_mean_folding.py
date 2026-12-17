@@ -1,7 +1,11 @@
 """Time the compiled OMAT committee mean with CPU linear folding enabled and disabled."""
+import argparse
 import os
-import sys
 from time import perf_counter
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("model", metavar="MODEL.tmace")
+args = parser.parse_args()
 
 import numpy as np
 from ase.build import bulk
@@ -9,7 +13,7 @@ from turbomace import Program, load
 from turbomace.committee import mean_program
 from turbomace.neighbors import build_graph
 
-base = Program.load(sys.argv[1])
+base = Program.load(args.model)
 energy = next(op for op in base.ops if op.op == "energy")
 readout = next(op for op in base.ops if op.output in energy.inputs and op.op == "linear")
 name = readout.params["w0"]

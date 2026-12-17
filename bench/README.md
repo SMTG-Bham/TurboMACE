@@ -1,5 +1,27 @@
 # Reproducible benchmarks
 
+For the CUDA minimum-stretch experiment (#960), build the standalone
+kernel with the command in [skin_stretch.py](skin_stretch.py) and run
+`python -m bench.skin_stretch --model mp0_medium.tmace --rounds 6`.
+Use the architecture of the allocated GPU. The benchmark checks fresh
+image tuples, energy, forces, strain and speculative rollback before
+timing the three rules in every order. Keep the imposed motion cases
+separate from ordinary MD and relaxation. For the packaged detector, run
+`python -m bench.skin_stretch_driver --model mp0_medium.tmace --rounds 12`.
+It alternates the default and `TM_MD_STRETCH=0` on the same build, reports
+wall time, atom-steps/s and peak PyTorch allocation and audits final
+outputs separately. Only the standalone comparison requires nvcc.
+
+Pass `--adaptive` to switch after two nearby rollbacks in a changing
+cell or two nearby rebuilds when fixed-cell motion retains the system
+momentum. The `drift` case gives the two NVE crystals different boosts
+at startup. Timings include graph capture, switching and fallback costs.
+Use `--count-replays` for a separate untimed count of PyTorch CUDA graph
+replays, including those inside the relaxation optimiser.
+
+Review [the A100 and B200 measurements](baselines/skin-stretch-960.md)
+before enabling a new rule. Ordinary NPT saw no reliable gain.
+
 For [portable CUDA changes](baselines/b200-portable-929.md), compare
 automatic and explicit ASE skins on moving coordinates. Include a stream
 switch, a cell change and a return to Si after BaTiO₃. Keep the native
@@ -76,6 +98,13 @@ the selector flags below.
 | `cpu-gate`, `serial`, `batched`, `neighbors`, `memory`, `multi-gpu`, `capacity`, `pimd-ipi`, `qtb` | `cpu_gate.py`, `compare_serial.py`, `compare_batched.py`, `bench_neighbors.py`, `memory_breakdown.py`, `multi_gpu.py`, `plan/capacity.py`, `pimd_ipi.py`, `qtb_water.py` | |
 | `cold-start`, `ase`, `export`, `lammps` | `cold_start.py` (fresh-process import, load, first and second call), `ase_overhead.py` (ASE calculator vs `compute()` vs the engine on small cells), `export_time.py` (`turbomace-export` time and size), `lammps_md.py` (`pair_style turbomace` NVE atom-steps/s) | `neighbors --device cpu`: the native list against ASE, vesin and matscipy |
 | `md`, `relax` | `compare_md.py`, `compare_relax.py` | `--sweep`: `sweep_md.py`, `sweep_relax.py` |
+| `collective-variables`, `umbrella-md` | `collective_variables.py`, `umbrella_md.py` | Collective variable costs and batched umbrella windows |
+| `domain-staggered`, `md-skin-pilot`, `pimd-compact` | `domain_staggered.py`, `md_skin_pilot.py`, `pimd_compact.py` | CUDA. Staggered domains use four ranks and compact PIMD needs Triton. |
+| `relax-subspace`, `relax-subspace-convergence` | `relax_subspace.py`, `relax_subspace_convergence.py` | Individual steps and full relaxations |
+| `skin-ase-timing`, `skin-crossover`, `skin-trajectories` | `skin_ase_timing.py`, `skin_crossover.py`, `skin_trajectories.py` | Pass `MODEL.tmace BASELINE_PYTHON` where the second path contains `turbomace/neighbors.py`. |
+| `skin-stretch`, `skin-stretch-driver` | `skin_stretch.py`, `skin_stretch_driver.py` | CUDA kernel (needs `nvcc`) and full MD driver |
+| `committee-force-variance`, `committee-mean-folding` | `committee_force_variance.py`, `committee_mean_folding.py` | Variance takes no arguments. Folding takes `MODEL.tmace`. |
+| `committee-trained-mean`, `committee-trained-readouts` | `committee_trained_mean.py`, `committee_trained_readouts.py` | Readouts take `MODEL.tmace DATA_DIR` and optionally `--all-readouts` and `--md`. |
 | `dispersion` | `bench_dispersion.py` | `--host`: `dispersion_cpu.py` |
 | `polar` | `polar.py` | `--outputs`: `polar_outputs.py`; `--cpu`: `polar_cpu.py` |
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
@@ -96,6 +125,11 @@ Run from the repository root in the development environment from [build_tools/RE
 Reports under `bench/results/` are ignored by Git. The inputs for the published tables are in
 [`tests/fixtures/benchmarks/`](../tests/fixtures/benchmarks/). Set `TM_BENCH_OUT` to a writable directory for new
 benchmark-plan results.
+
+## Trained committees
+
+See the [MH-1 and fitted readout benchmark](baselines/committee-crossover-959.md) for setup,
+warm calls, screening, complete trajectories and the direct stopping rule.
 
 ## CUDA startup
 
@@ -549,6 +583,8 @@ python -m bench.compare_batched --device gpu --sizes 64 --batches 1,8,64,256 --m
 TurboMACE's batched `compute([atoms, ...])` and serial loops, and records the largest energy, force and stress
 differences.
 
+**Relaxation Hessian storage.** Run `python bench/relax_subspace_convergence.py cuda rfo auto MODEL.tmace --trace --size 4 --count 12`. Repeat for `compact` (request compact storage), modes `1` (projected steps with dense storage) and `0` (dense steps), method `trust` and `lbfgs 1`. Set `--size` for cubic Si repeats and `--count` for batch size. The separate trace records allocated optimiser bytes including spare basis columns.
+
 **MD and relaxation.** `compare_md` and `sweep_md` time `turbomace.md` against torch-sim's `integrate` and ASE
 integrators driving TurboMACE, with the same model, ensemble, temperature, time step and steps. `compare_md` also
 reports NVE drift and NVT temperature and energy agreement. `compare_relax` and `sweep_relax` time
@@ -718,6 +754,13 @@ python -m bench.bench_dispersion --models d3 d4 --repeats 3 4 --samples 15 --out
 OMP_NUM_THREADS=16 python -m bench.dispersion_cpu --sizes 2 4 8 --cases d3 d3_atm d4_noatm d4 --repeat 3
 ```
 
+Run `torchrun --standalone --nproc-per-node=4 -m bench.domain_staggered mp0_medium.tmace`
+on four CUDA GPUs to compare shared and staggered cuts for uniform Si, diagonal
+density variation and a cavity. The script verifies energy, forces and stress,
+then reports setup, slowest-rank time, throughput and peak Torch allocation.
+Add `--auto --steps 256` to compare the automatic selector with shared cuts,
+including complete fp64 NVE trajectories.
+
 **Domain decomposition.** `turbomace bench domain REPS STEPS` times MD of one structure over the ranks, one engine
 memory mode per series (`--mode untiled|tiled|tiled-keep|offload`, `--grid PxxPyxPz`). `--capacity` searches the
 largest system per mode and `--check RECORDS --require 1,3,6,9` requires the same energy on every GPU count. Every
@@ -786,6 +829,14 @@ For receiver chunks compare full buffering, several chunk lengths and recomputat
 at fixed histories and reports the differences from the direct sum. See the
 [15 December comparison](baselines/plumed-metad-grid-2026-12-15.md): spline grids keep evaluation at the fixed
 per-call cost, and their force differences stop at the step that PLUMED's stretched hills have at their cutoff.
+
+## Independent classical umbrella windows
+
+Run `python -m bench.umbrella_md --model mp0_medium.tmace --device cuda`
+or select `--device cpu`. The comparison uses the same initial geometry and
+random streams for separate and packed NVT trajectories. It reports setup
+and propagation together, amortised time per window, total atom-steps/s,
+host syncs and CUDA graph chunks for 1, 8 and 32 windows.
 
 ## PLUMED per step across walkers
 
@@ -921,3 +972,25 @@ molecules (split 01 NPZ files, as for `readout-ridge`). It compares Adam on ever
 `turbomace.optim.hybrid_optimizer`, which puts Muon on the channel matrices and Adam on the rest. Both arms start from
 the same weights and see the same batches, over three learning rates, three checkpoints and three seeds. See the
 [15 December baseline](baselines/hybrid-muon-2026-12-15.md).
+
+## CUDA bead neighbour compaction experiment
+
+With Triton installed, run `python -m bench.pimd_compact /path/to/omat0.tmace --material water`
+and repeat with `--material oxide`. This single-process benchmark compares independent bead lists,
+replicated centroid candidates and per-bead filtering of centroid candidates at cutoff plus skin.
+It prints one JSON record per bead count and skin, with all six execution orders. The optional
+kernels run only during the experiment. No installed driver defaults change.
+
+Times include setup of each trajectory. Rebuild times use 32 iterations after warm-up.
+The scalar count covers PyTorch scalar reads during one rebuild. The separate driver count
+excludes these reads. Peak Torch allocation is in bytes. Engine bytes report retained buffers
+after the run, including earlier high-water marks. Compare the same precision and skin and
+also compare the best skin per method.
+
+The optional `--method buffered` caches an outer shell up to 1.5 Å wider than the
+current centroid search. A rebuild reuses that shell only if every wrapped bead still
+lies inside its original displacement budget. The rebuild microbenchmark holds the
+coordinates fixed, so it measures a cache hit. The trajectories include misses.
+
+See the [Baskerville results and qualification limits](baselines/cuda-pimd-797.md)
+before interpreting a narrow-skin gain as a change to the best trajectory time.

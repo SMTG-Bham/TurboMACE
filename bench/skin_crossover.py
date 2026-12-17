@@ -1,14 +1,22 @@
 """Same physical OMAT NPT and cell-relaxation frames observed in translating or rotating coordinates."""
-import sys
+import argparse
+import importlib.util
+from pathlib import Path
 from statistics import median
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("model", metavar="MODEL.tmace")
+parser.add_argument("baseline", type=Path, metavar="BASELINE_PYTHON", help="directory containing turbomace/neighbors.py")
+args = parser.parse_args()
 
 import numpy as np
 from turbomace import load
 from turbomace.neighbors import SkinGraphBuilder
 
-from skin_trajectories import sample, replay
-import importlib.util
-from pathlib import Path
+if __package__:
+    from .skin_trajectories import sample, replay
+else:
+    from skin_trajectories import sample, replay
 
 
 def transform(frames, repeats, step, angle):
@@ -22,8 +30,8 @@ def transform(frames, repeats, step, angle):
     return output
 
 
-model = load(sys.argv[1], device="cpu", precision="fp64")
-base = Path(sys.argv[2]) / "turbomace/neighbors.py"
+model = load(args.model, device="cpu", precision="fp64")
+base = args.baseline / "turbomace/neighbors.py"
 spec = importlib.util.spec_from_file_location("turbomace._baseline_neighbors", base)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
