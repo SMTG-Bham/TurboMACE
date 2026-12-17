@@ -71,3 +71,65 @@ def test_limits(experiment):
     assert not experiment._fits(2**30, 4, 1, 1)
     assert not experiment._fits(2**24, 64, 1, 1)
     assert experiment._fits(0, 32, 512, 3)
+
+
+def test_skin_fallback_and_retry(experiment, variant_cases, monkeypatch):
+    from ase import Atoms
+    from turbomace import load
+
+    model = load(variant_cases("residual")[0][0], device="cuda", precision="fp64", radial="exact")
+    skin = .5
+    pair = Atoms("H2", positions=[[0, 0, 0], [model.r_max + skin - .01, 0, 0]])
+    with experiment.path("compact"):
+        state = state_from([pair], P=4, device="cuda")
+        compact = BeadForces(model, state, skin=skin)
+        compact.rebuild(state)
+        assert len(_edges(compact)) == 8
+        # At the old radius these were outside the model but inside the skin.
+        # Only the first bead enters the cutoff.
+        state.q[0, 0, 0] += .249
+        state.q[0, 1, 0] -= .249
+        assert float(compact.skin_bound(state)) < skin
+        with experiment.path("plain"):
+            fresh = BeadForces(model, state, skin=0.)
+            fresh.rebuild(state, wrap=False)
+            assert len(_edges(fresh)) == 2
+            assert all(e in _edges(compact) for e in _edges(fresh))
+        state.q[0, 0, 0] += .002
+        assert float(compact.skin_bound(state)) >= skin
+        state.q[0, 0, 0] += 20.
+        compact.rebuild(state)
+        assert compact._centroid is None
+
+        state = state_from([Atoms("H2", positions=[[0, 0, 0], [1, 0, 0]])], P=2, device="cuda")
+        state.q[1] = state.q[0].flip(0)
+        compact = BeadForces(model, state, skin=skin)
+        compact.rebuild(state)
+        assert compact._centroid is None
+        state.q[1] = state.q[0]
+        compact.rebuild(state)
+        assert _edges(compact)
+        original = compact._call
+
+        def fail_once(p, x, virial):
+            if compact.n_parts == 1:
+                raise torch.cuda.OutOfMemoryError("CUDA out of memory (injected)")
+            return original(p, x, virial)
+
+        monkeypatch.setattr(compact, "_call", fail_once)
+        split = compact(state, virial=True)
+        assert compact.retries == 1 and compact.n_parts == 2
+        with experiment.path("plain"):
+            plain = BeadForces(model, state, skin=skin)
+            for got, ref in zip(split, plain(state, virial=True)):
+                torch.testing.assert_close(got, ref, rtol=1e-9, atol=1e-9)
+
+        empty = state_from([Atoms("H")], P=4, device="cuda")
+        bf = BeadForces(model, empty, skin=skin)
+        bf.rebuild(empty)
+        assert _edges(bf) == []
+        model.engine.regen_edges = 1
+        monkeypatch.setenv("TM_MD_REGEN", "1")
+        regen = BeadForces(model, state, skin=skin)
+        regen.rebuild(state)
+        assert regen._centroid is None and regen.parts[0]["graph"]["counts_only"]
