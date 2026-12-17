@@ -11,7 +11,10 @@ uses four CPU ranks in two groups. For one and eight beads, each group replays
 the measured centroids directly through PLUMED. It checks the bias within
 1e-11 eV, the bias forces within 1e-10 eV/Å, and the times and centres of
 the shared kernels. Each walker's bias must also differ from an independent
-replay. This tests the interface on a harmonic model. It does not establish
+replay. Resuming after step four must reproduce the bias, beads and kernel
+records through step eight. The test also rejects a missing rank checkpoint,
+an altered state and a kernel list with extra records.
+This tests the interface on a harmonic model. It does not establish
 free-energy convergence.
 
 ## B200 density and basis derivatives

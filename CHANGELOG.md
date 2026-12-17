@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Add `PlumedReplicas.run` for fixed-cell walkers sharing a PLUMED OPES bias
-  over MPI, with one or more beads per rank and fresh input files (#974).
+  over MPI, with one or more beads per rank and checks for coordinated restart (#974).
 
 - Compare both split orders and allow staggered cuts automatically for
   load balancing on eligible four-GPU grids. Keep explicit controls (#515).

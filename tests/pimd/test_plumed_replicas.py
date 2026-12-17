@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from turbomace.pimd import PlumedBias, PlumedReplicas, ReplicaError
-from turbomace.pimd.replicas import _SharedBias, _check_opes
+from turbomace.pimd.replicas import _SharedBias, _check_opes, _checkpoint_files
 
 
 def test_no_implicit_mpi(tmp_path):
@@ -33,6 +33,17 @@ def test_no_implicit_mpi(tmp_path):
 def test_protocol_rejections(text, match):
     with pytest.raises(ValueError, match=match):
         _check_opes(text)
+
+
+@pytest.mark.parametrize("change", [
+    {"STATE_RFILE": "/tmp/different"}, {"SIGMA": ""}, {"PACE": "1"}, {"STATE_WSTRIDE": "3"},
+    {"STATE_WSTRIDE": "8"}, {"FILE": "/tmp/state"},
+])
+def test_unsafe_state_schedule(change):
+    keys = dict(FILE="/tmp/kernels", STATE_WFILE="/tmp/state", STATE_RFILE="/tmp/state",
+                PACE="2", STATE_WSTRIDE="4", SIGMA="0.12")
+    with pytest.raises(ValueError):
+        _checkpoint_files({**keys, **change}, 8, 4)
 
 
 def test_shared_opes(tmp_path):
@@ -111,6 +122,49 @@ def _replay(root, comm, atoms, frames, shared):
     return np.asarray(values), np.asarray(forces)
 
 
+def _restart(group, path, atoms, beads, opts, full):
+    from support.pimd_helpers import HarmonicTrap
+
+    comm = group.comm
+    dat = _input(path, comm)
+    state = path / "STATE"
+    dat.write_text(dat.read_text().replace(
+        "WALKERS_MPI", f"WALKERS_MPI STATE_WFILE={state} STATE_RFILE={state} STATE_WSTRIDE=4"))
+    directory = path / f"ck{comm.rank}"
+
+    def run(stop, resume, folder=directory):
+        bias = PlumedBias(dat, policy="passthrough", continuation=resume)
+        return group.run(atoms, HarmonicTrap(.01), bias=bias, beads=beads, checkpoint_dir=folder,
+                         checkpoint_interval=4, **{**opts, "steps": stop})
+
+    with pytest.raises(ReplicaError, match="separate checkpoint"):
+        run(4, False, path)
+    run(4, False)
+    with pytest.raises(ReplicaError, match="continuation=True"):
+        run(8, True, path / "missing" if comm.rank else directory)
+    split = run(8, True)
+    np.testing.assert_allclose(split.log["bias"], full.log["bias"], atol=1e-11, rtol=0)
+    np.testing.assert_allclose(split.beads, full.beads, atol=1e-11, rtol=0)
+    np.testing.assert_allclose(np.loadtxt(path / "KERNELS"), np.loadtxt(path.parent / "run/KERNELS"),
+                               atol=1e-10, rtol=0)
+    np.testing.assert_allclose(np.loadtxt(path / f"col.{comm.rank}")[:, 0], np.arange(9) * .1)
+    comm.Barrier()
+    if not comm.rank:
+        with (path / "KERNELS").open("ab") as stream:
+            stream.write(b"extra record\n")
+    comm.Barrier()
+    with pytest.raises(ReplicaError, match="does not match"):
+        run(12, True)
+    comm.Barrier()
+    if not comm.rank:
+        kernels = path / "KERNELS"
+        kernels.write_bytes(kernels.read_bytes().removesuffix(b"extra record\n"))
+        state.write_text("wrong history")
+    comm.Barrier()
+    with pytest.raises(ReplicaError, match="does not match"):
+        run(12, True)
+
+
 def _worker(root):
     from ase import Atoms
     from mpi4py import MPI
@@ -156,6 +210,7 @@ def _worker(root):
         col = np.loadtxt(path / f"run/col.{comm.rank}")
         np.testing.assert_allclose(col[:, 2], ref, atol=1.e-11, rtol=0)
         np.testing.assert_allclose(kernels, np.loadtxt(path / "ref/KERNELS"), atol=1.e-10, rtol=0)
+        _restart(group, path / "split", atoms, beads, opts, result)
 
     with pytest.raises(ReplicaError, match="checkpoint"):
         group.run(atoms, HarmonicTrap(.01), beads=1, bias=bias, checkpoint_dir=root if comm.rank else None, **opts)

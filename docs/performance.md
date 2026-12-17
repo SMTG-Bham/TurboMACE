@@ -53,6 +53,8 @@ Measure elapsed time across the slowest MPI rank. Report both the trajectory
 length per walker and the sum across walkers. The group coordinates before each
 bias evaluation and update. This path skips speculative PLUMED evaluation on CUDA.
 The independent walker benchmark excludes these communication costs.
+Include the checkpoint interval when reporting throughput. Each rank reads
+the shared OPES state to verify its digest at every checkpoint.
 
 ## Choosing settings for speed and memory
 

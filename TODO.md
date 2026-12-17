@@ -1,8 +1,7 @@
 ## Shared OPES walkers
 
-For #974, validate GPU placement and scaling on a cluster. Before allowing
-continuation, test a collective checkpoint against an uninterrupted history
-on both sides of a deposition step.
+For #974, repeat GPU scaling and restart tests on the integrated implementation.
+Measure the cost of shared state checks on longer runs and across nodes.
 
 ## Domain decomposition
 

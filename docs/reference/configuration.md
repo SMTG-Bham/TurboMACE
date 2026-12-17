@@ -575,6 +575,9 @@ For [a shared OPES history](../guide/pimd.md#share-an-opes-bias-across-mpi-walke
 `mpi4py` intracommunicator of at least two ranks to `PlumedReplicas`. Its `run` method takes
 one ASE structure, one model, `bias=PlumedBias(..., policy="passthrough", backend="python")`
 and fixed-cell `pimd` options per rank. It assigns `structure_ids` by group rank.
+For [coordinated continuation](../guide/pimd.md#resume-a-shared-opes-run), set
+`continuation=True` only when all per-rank checkpoints and the shared PLUMED
+files match. The driver reads the state paths from the OPES action.
 
 The native context is built only with `-DTURBOMACE_PLUMED_ROOT=/path/to/plumed` at CMake configuration; see
 [the build instructions](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md#optional-native-plumed-context-852).

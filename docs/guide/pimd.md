@@ -129,11 +129,41 @@ result = group.run(atoms, model, beads=8, bias=bias, temperature=300,
   `COLVAR.1` files. TurboMACE appends `.rank0`, `.rank1`, etc. to the logs.
   For independent groups use `MPI.COMM_WORLD.Split` and a separate directory
   and seed for each group. The caller owns the communicator.
-- Use fresh fixed-cell runs with the Python PLUMED backend. Checkpoints, continuation,
-  replica exchange, dropping a walker and splitting a walker across GPUs are unsupported.
+- Use fixed-cell runs with the Python PLUMED backend. Replica exchange, dropping
+  a walker and splitting a walker across GPUs are unsupported.
   Do not use `INCLUDE`, `LOAD` or restart directives. A failed walker stops the group
   at a coordination point with `ReplicaError`. A lost rank or failure inside a native
   collective may still require the MPI launcher to terminate the job.
+
+### Resume a shared OPES run
+
+Give each rank its own checkpoint directory and all ranks the same two absolute
+paths for the kernel list and the OPES state. Start with unused paths. For example,
+after defining the collective variable `angle` in radians with energies in eV, use
+
+```text
+opes: OPES_METAD ARG=angle SIGMA=0.05 PACE=5 BARRIER=0.1 WALKERS_MPI FILE=/shared/run/KERNELS STATE_WFILE=/shared/run/STATE STATE_RFILE=/shared/run/STATE STATE_WSTRIDE=100
+```
+
+Use an explicit `SIGMA`, `PACE` of at least two and a positive `STATE_WSTRIDE`
+divisible by `PACE`. Make the final step and checkpoint interval multiples of
+`STATE_WSTRIDE`. PLUMED skips deposition on the first update after restart.
+These settings place that update between depositions.
+
+```python
+options = dict(beads=8, temperature=300, timestep=0.25, seed=23,
+               checkpoint_interval=100, checkpoint_dir=f"ck-{group.rank}")
+group.run(atoms, model, steps=500, bias=bias, **options)
+resume = PlumedBias("plumed.dat", policy="passthrough", continuation=True)
+result = group.run(atoms, model, steps=1000, bias=resume, **options)
+```
+
+The second call advances another 500 steps. Keep the original rank ordering,
+input files and model. The driver checks the common checkpoint step, group size,
+SHA-256 of `STATE` and byte count of `KERNELS`. A kernel list alone cannot
+restore OPES. PLUMED owns both files and any printed records. Save matching
+copies if you need to roll back. TurboMACE neither repairs those files nor
+guarantees an atomic checkpoint across ranks after a crash.
 
 ## Replica exchange
 
