@@ -11,16 +11,16 @@ batching windows or averaging heads cannot be applied to a single-model call.
 - [Trained committee means and readout reconstruction](committee-crossover-959.md) (#959)
 - [Device displacement bounds in MD and relaxation](skin-stretch-960.md) (#960)
 - [Compact curvature in relaxation](relax-compact-961.md) (#961)
-- [Independent umbrella windows](../../docs/guide/md.md#batch-independent-umbrella-windows) (#962)
+- [Independent umbrella windows](umbrella-windows-962.md) (#962)
 
 ## Comparison with main
 
-The control was main at `a4c1f14c`. The candidate was `e373ca38`, which
+The control was main at `a4c1f14c`. The candidate was `be9666fe`, which
 includes every production change. The compiled sources are identical. Both
 arms loaded native library `4234b2e805d7d25403c0b1051dc04cc6d8af41b9d4e37e5d88dea147cf40fa80`
 from build job 1020412 in the same Conda environment. The source archives
 lack Git metadata, so the recorded revisions identify the input to each
-archive. Job 1020452 ran both arms in order on an exclusive B200 node with
+archive. Job 1020464 ran both arms in order on an exclusive B200 node with
 zero GPU memory use at entry. The suite recorded `controlled=false`.
 The timings include energy, forces and stress. Each case uses two CPU
 threads. For each precision and model, warm the two small cases with 100
@@ -28,33 +28,42 @@ calls each and measure seven blocks of 80 calls. For the large Si and
 oxide cases use 80 and 45 warmups followed by five blocks of 40 and
 32 calls respectively. Use the default spline budget and the native
 neighbour backend. Compare the paired JSON reports with
-`python -m bench.suite compare base.json union.json`. The smaller cells use ASE
+`python -m bench.suite compare base.json final.json`. The smaller cells use ASE
 and the larger cells use end-to-end calls. Si has 64, 512 or 4,096 atoms
 and SrTiO₃ has 8,640. Each row compares baseline with candidate. Peak RSS
 includes imports and validation. Torch peaks exclude native CUDA allocations.
 
 | Model | System | Precision | Time (µs) | Million atom-steps/s | Peak RSS (MiB) | Peak Torch (MiB) | Time change |
 |---|---|---|---:|---:|---:|---:|---:|
-| MPA-0 | Si 4096 | fp32 | 2157.63 → 2157.97 | 1.898 → 1.898 | 1863 → 1861 | 4.08 → 4.08 | +0.02% |
-| MPA-0 | Si 4096 | fp64 | 3157.46 → 3169.76 | 1.297 → 1.292 | 1818 → 1817 | 4.08 → 4.08 | +0.39% |
-| MPA-0 | SrTiO₃ 8640 | fp32 | 6301.53 → 6303.72 | 1.371 → 1.371 | 3378 → 3376 | 13.58 → 13.58 | +0.03% |
-| MPA-0 | SrTiO₃ 8640 | fp64 | 9322.77 → 9331.57 | 0.927 → 0.926 | 3336 → 3335 | 13.58 → 13.58 | +0.09% |
-| MPA-0 | Si 64 | fp32 | 164.63 → 165.03 | 0.389 → 0.388 | 1287 → 1287 | 0.16 → 0.16 | +0.24% |
-| MPA-0 | Si 64 | fp64 | 194.99 → 194.75 | 0.328 → 0.329 | 1239 → 1241 | 0.16 → 0.16 | -0.12% |
-| MPA-0 | Si 512 | fp32 | 325.55 → 325.39 | 1.573 → 1.574 | 1157 → 1159 | 1.26 → 1.26 | -0.05% |
-| MPA-0 | Si 512 | fp64 | 481.61 → 482.26 | 1.063 → 1.062 | 1113 → 1111 | 1.26 → 1.26 | +0.13% |
-| MP-0 | Si 4096 | fp32 | 1559.43 → 1550.12 | 2.627 → 2.642 | 1781 → 1779 | 4.08 → 4.08 | -0.60% |
-| MP-0 | Si 4096 | fp64 | 3083.41 → 3091.86 | 1.328 → 1.325 | 1733 → 1732 | 4.08 → 4.08 | +0.27% |
-| MP-0 | SrTiO₃ 8640 | fp32 | 4376.52 → 4440.56 | 1.974 → 1.946 | 3209 → 3215 | 13.58 → 13.58 | +1.46% |
-| MP-0 | SrTiO₃ 8640 | fp64 | 8860.58 → 8917.31 | 0.975 → 0.969 | 3171 → 3172 | 13.58 → 13.58 | +0.64% |
-| MP-0 | Si 64 | fp32 | 141.27 → 140.51 | 0.453 → 0.455 | 1087 → 1088 | 0.16 → 0.16 | -0.54% |
-| MP-0 | Si 64 | fp64 | 184.64 → 185.01 | 0.347 → 0.346 | 1051 → 1050 | 0.16 → 0.16 | +0.20% |
-| MP-0 | Si 512 | fp32 | 223.22 → 224.97 | 2.294 → 2.276 | 1068 → 1069 | 1.26 → 1.26 | +0.79% |
-| MP-0 | Si 512 | fp64 | 450.50 → 449.18 | 1.137 → 1.140 | 1027 → 1026 | 1.26 → 1.26 | -0.29% |
+| MPA-0 | Si 64 | fp32 | 164.72 → 166.10 | 0.389 → 0.385 | 1132 → 1289 | 0.16 → 0.16 | +0.83% |
+| MPA-0 | Si 64 | fp64 | 195.80 → 194.65 | 0.327 → 0.329 | 1083 → 1244 | 0.16 → 0.16 | -0.58% |
+| MPA-0 | Si 512 | fp32 | 325.48 → 325.94 | 1.573 → 1.571 | 1155 → 1159 | 1.26 → 1.26 | +0.14% |
+| MPA-0 | Si 512 | fp64 | 481.95 → 480.97 | 1.062 → 1.065 | 1110 → 1111 | 1.26 → 1.26 | -0.20% |
+| MPA-0 | Si 4096 | fp32 | 2166.36 → 2161.45 | 1.891 → 1.895 | 1864 → 1862 | 4.08 → 4.08 | -0.23% |
+| MPA-0 | Si 4096 | fp64 | 3159.10 → 3174.25 | 1.297 → 1.290 | 1819 → 1819 | 4.08 → 4.08 | +0.48% |
+| MPA-0 | SrTiO₃ 8640 | fp32 | 6305.42 → 6285.91 | 1.370 → 1.375 | 3379 → 3376 | 13.58 → 13.58 | -0.31% |
+| MPA-0 | SrTiO₃ 8640 | fp64 | 9350.61 → 9330.94 | 0.924 → 0.926 | 3334 → 3335 | 13.58 → 13.58 | -0.21% |
+| MP-0 | Si 64 | fp32 | 140.23 → 140.16 | 0.456 → 0.457 | 978 → 1090 | 0.16 → 0.16 | -0.05% |
+| MP-0 | Si 64 | fp64 | 184.28 → 184.63 | 0.347 → 0.347 | 938 → 1053 | 0.16 → 0.16 | +0.19% |
+| MP-0 | Si 512 | fp32 | 222.27 → 222.99 | 2.304 → 2.296 | 1069 → 1069 | 1.26 → 1.26 | +0.32% |
+| MP-0 | Si 512 | fp64 | 450.05 → 449.44 | 1.138 → 1.139 | 1027 → 1027 | 1.26 → 1.26 | -0.14% |
+| MP-0 | Si 4096 | fp32 | 1556.61 → 1553.39 | 2.631 → 2.637 | 1779 → 1779 | 4.08 → 4.08 | -0.21% |
+| MP-0 | Si 4096 | fp64 | 3078.10 → 3071.77 | 1.331 → 1.333 | 1732 → 1739 | 4.08 → 4.08 | -0.21% |
+| MP-0 | SrTiO₃ 8640 | fp32 | 4429.94 → 4440.58 | 1.950 → 1.946 | 3214 → 3215 | 13.58 → 13.58 | +0.24% |
+| MP-0 | SrTiO₃ 8640 | fp64 | 8870.56 → 8914.16 | 0.974 → 0.969 | 3173 → 3171 | 13.58 → 13.58 | +0.49% |
 
 All 16 comparisons passed the 3% gate with `python -m bench.suite compare`.
-The median change was +0.11% and the largest slowdown was 1.46%.
+The median change was -0.09% and the largest slowdown was 0.83%.
+The earlier run at `e373ca38` (1020452), before the singleton bias adjustment,
+also passed all 16 checks. Median time rose 0.11% and the largest increase was 1.46%.
 The small shifts on ordinary calls do not establish an inference improvement.
+
+Peak RSS grew by 112 to 161 MiB in the four Si 64 rows. Job 1020471
+repeated just those rows in reverse order with both kernel caches populated.
+For MPA-0, peak RSS in MiB went from 1132.9 to 1133.2 in fp32 and 1085.6 to
+1085.1 in fp64. MP-0 went from 980.6 to 982.2 and 939.2 to 940.8 respectively.
+The increase did not reproduce. The repeat changes both order and cache
+state, so it cannot isolate the cause. All four timings passed the 3% gate.
 
 ## What changes at runtime
 
@@ -70,11 +79,11 @@ are confined to the benchmark directory. Neither changes ordinary MD.
 
 ## Integration checks
 
-B200 job 1020455 ran the combined checkout at `3e75060c` with 267 passed
-and six skipped. This revision adds the trained committee study, the
-umbrella benchmark and measurement records to `e373ca38`. It has the
-same Python package and compiled sources. The checks covered domain
-ownership, halo geometry, restarts and migration, native bias and MD,
-Hessian storage and relaxation, committee fitting and PIMD screening.
+B200 job 1020463 ran the combined checkout at `be9666fe` with 268 passed, 6 skipped.
+CPU job 1020465 ran the non-slow MD, relaxation and domain suites plus
+committee fitting and PIMD neighbour checks with 867 passed, 30 skipped.
+The two runs cover overlapping tests. The B200 checks included halo geometry,
+checkpoint redistribution, native bias and MD, Hessian storage, committee
+fitting and PIMD candidate screening.
 The strict Sphinx build emitted the same 38 warnings as `a4c1f14c`.
 The documentation check therefore remains unsuccessful.
