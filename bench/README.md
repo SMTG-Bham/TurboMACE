@@ -432,10 +432,10 @@ Run `tests/backends/cuda/test_cuda_bessel_grid.py` and
 moving matrix in both orders, include the 768/769 boundary, and report
 table preparation and the hot and quenched trajectory replays separately.
 
-For [A100 fp64 convolution](baselines/sm80-fp64-2026-12-17.md), compare
-default settings with `TM_RECV_STAGE=128` in a separate process. Check
-`SM80 receiver slabs` on silicon and `SM80 ordered receiver` on SrTiO3 with
-`TM_DEBUG=1` before timing. Report the mean edge count including the skin.
+For [A100 fp64 convolution](baselines/sm80-fp64-2026-12-17.md), check
+`SM80 slab grid` and its row count with `TM_DEBUG=1` before timing.
+Report the mean edge count including the skin. Use the previous revision
+for the 128-row control because `TM_FWD_CPT=1` disables both tile sizes.
 
 For the [SM86 large-cell schedules](baselines/sm86-large-conv-2026-12-17.md),
 compare automatic dispatch with

@@ -77,7 +77,7 @@ unit = (Atoms("SrTiO3", scaled_positions=[[0,0,0],[.5,.5,.5],[.5,.5,0],[.5,0,.5]
               cell=[3.905]*3, pbc=True) if sto else bulk("Si", "diamond", a=5.43, cubic=True))
 out = {}
 # One model sees both sides of the lower size and mean degree boundaries.
-# Drop one atom to exercise incomplete 512- and 2048-row tiles.
+# Drop one atom to exercise incomplete 128- and 2048-row tiles.
 for i, (repeat, scale) in enumerate([(4, 1.), (12, 1.), (12, 1.4), (12, 1.), (4, 1.)]):
     atoms = unit * repeat
     del atoms[-1]
@@ -103,27 +103,25 @@ np.savez(sys.argv[1], **out)
 
 
 @pytest.mark.parametrize("material,checkpoint", [("si", "TM_REPEATED_MPA0"), ("sto", "TM_OMAT_TMACE")])
-def test_sm80_large_fp64_receiver(tmp_path, material, checkpoint):
-    """Check the automatic receiver, replay, partial tiles and a return to the original dispatch."""
+def test_sm80_large_fp64_forward(tmp_path, material, checkpoint):
+    """Check the forward tile, replay, partial tiles and a return to the original dispatch."""
     import torch
 
     if torch.cuda.get_device_capability() != (8, 0) or not os.getenv(checkpoint):
         pytest.skip(f"requires SM80 and {checkpoint} pointing to the medium model")
-    single = "SM80 receiver slabs"
-    ordered = "SM80 ordered receiver"
-    active, other = (single, ordered) if material == "si" else (ordered, single)
     controls = [k for k in os.environ if k.startswith(("TM_FWD_", "TM_RECV_", "TM_CONV_", "TM_JIT",
                                                        "TM_SPLINE_PLANES", "TM_MX_H16"))]
-    for name, options in (("auto", {}), ("reference", {"TM_RECV_STAGE": "128"}),
+    # Set the default prefetch value explicitly to disable slab scheduling
+    # while keeping the automatic split for small graphs (unlike TM_FWD_CPT).
+    for name, options in (("auto", {}), ("reference", {"TM_FWD_PF": "0"}),
                           ("det", {"TM_DETERMINISTIC": "1"}), ("no_order", {"TM_CONV_ORDER": "0"})):
         env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **options}, remove=controls)
         child = run_python(_LARGE, tmp_path / f"{name}.npz", os.environ[checkpoint], material, cwd=ROOT, env=env)
         cases = child.stderr.split("FP64 CASE ")[1:]
-        assert [active in c for c in cases] == ([False, True, False, True, False] if name == "auto"
-                                                else [False] * 5), child.stderr
-        assert other not in child.stderr
-        if name == "auto" and material == "si":
-            assert "SM80 receiver slabs, N=13823, channels=64" in child.stderr
+        wide = ["SM80 slab grid" in c and ", rows=2048" in c for c in cases]
+        assert wide == ([False, True, False, True, False] if name == "auto" else [False] * 5), child.stderr
+        if name == "auto":
+            assert "SM80 slab grid" in cases[2] and ", rows=128" in cases[2]
     with np.load(tmp_path / "auto.npz") as got, np.load(tmp_path / "reference.npz") as ref:
         assert got.files == ref.files and got.files
         for k in got.files:

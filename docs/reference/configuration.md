@@ -309,15 +309,10 @@ Mixed precision, split kernels, halo exchange, tiling, checkpointing, repeated w
 and alchemical inputs retain the general schedule. Setting `TM_FWD_CPT=1` explicitly
 keeps the original grid for this comparison. This does not change the spline grid.
 
-For SM80 fp64 with automatic receiver settings, the forward tile grows to
-2,048 receivers at 8,192–32,768 atoms when the mean number of directed edges
-per atom (including skin) is 32–64 for one prepared species or 64–100 for
-three. In the same density ranges, from 8,192 through 65,536 atoms the
-unsplit atomic backward pass can use 64-channel groups in list order for
-one species or a full 128-channel block in forward spline order for three.
-This requires the ordered spline path described above. Setting
-`TM_RECV_STAGE=128` explicitly restores the 128-row forward tile and
-the original backward schedule.
+For SM80 fp64, the forward tile grows to 2,048 receivers at 8,192–32,768
+atoms when the mean number of directed edges per atom (including skin) is
+32–64 for one prepared species or 64–100 for three. The other conditions
+above still apply. `TM_DEBUG=1` prints the row count on launch or capture.
 
 SM86 uses 2,048 receivers per forward tile in fp32 and default mixed precision.
 The other exclusions above still apply. It requires 8,192–65,536 atoms. The mean number of directed

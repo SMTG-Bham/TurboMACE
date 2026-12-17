@@ -306,10 +306,9 @@ Adding a new element can change the radial spline grid. For reproducible
 comparisons, [prepare the full set of elements](accuracy.md#changing-composition-on-cuda)
 before the first call. CUDA still uses only active elements for the first-layer basis.
 
-On A100, `SM80 receiver slabs` with `channels=64` identifies the large
-single-species fp64 backward pass. `SM80 ordered receiver` identifies the
-dense three-species version. A change in neighbour skin can move a graph
-outside the eligible range, even at the same atom count.
+On A100, `SM80 slab grid` shows the forward tile size. Eligible large
+fp64 graphs use `rows=2048`. Changing the neighbour skin can move the mean
+edge count outside the eligible range and restore `rows=128`.
 
 For large SM86 fp32 graphs, `SM86 slab grid` in the debug output describes
 how the GPU schedules forward convolution. `SM86 spline row reuse` means
