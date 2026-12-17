@@ -98,6 +98,13 @@ the selector flags below.
 | `cpu-gate`, `serial`, `batched`, `neighbors`, `memory`, `multi-gpu`, `capacity`, `pimd-ipi`, `qtb` | `cpu_gate.py`, `compare_serial.py`, `compare_batched.py`, `bench_neighbors.py`, `memory_breakdown.py`, `multi_gpu.py`, `plan/capacity.py`, `pimd_ipi.py`, `qtb_water.py` | |
 | `cold-start`, `ase`, `export`, `lammps` | `cold_start.py` (fresh-process import, load, first and second call), `ase_overhead.py` (ASE calculator vs `compute()` vs the engine on small cells), `export_time.py` (`turbomace-export` time and size), `lammps_md.py` (`pair_style turbomace` NVE atom-steps/s) | `neighbors --device cpu`: the native list against ASE, vesin and matscipy |
 | `md`, `relax` | `compare_md.py`, `compare_relax.py` | `--sweep`: `sweep_md.py`, `sweep_relax.py` |
+| `collective-variables`, `umbrella-md` | `collective_variables.py`, `umbrella_md.py` | Collective variable costs and batched umbrella windows |
+| `domain-staggered`, `md-skin-pilot`, `pimd-compact` | `domain_staggered.py`, `md_skin_pilot.py`, `pimd_compact.py` | CUDA. Staggered domains use four ranks and compact PIMD needs Triton. |
+| `relax-subspace`, `relax-subspace-convergence` | `relax_subspace.py`, `relax_subspace_convergence.py` | Individual steps and full relaxations |
+| `skin-ase-timing`, `skin-crossover`, `skin-trajectories` | `skin_ase_timing.py`, `skin_crossover.py`, `skin_trajectories.py` | Pass `MODEL.tmace BASELINE_PYTHON` where the second path contains `turbomace/neighbors.py`. |
+| `skin-stretch`, `skin-stretch-driver` | `skin_stretch.py`, `skin_stretch_driver.py` | CUDA kernel (needs `nvcc`) and full MD driver |
+| `committee-force-variance`, `committee-mean-folding` | `committee_force_variance.py`, `committee_mean_folding.py` | Variance takes no arguments. Folding takes `MODEL.tmace`. |
+| `committee-trained-mean`, `committee-trained-readouts` | `committee_trained_mean.py`, `committee_trained_readouts.py` | Readouts take `MODEL.tmace DATA_DIR` and optionally `--all-readouts` and `--md`. |
 | `dispersion` | `bench_dispersion.py` | `--host`: `dispersion_cpu.py` |
 | `polar` | `polar.py` | `--outputs`: `polar_outputs.py`; `--cpu`: `polar_cpu.py` |
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
