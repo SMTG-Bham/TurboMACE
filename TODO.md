@@ -1,5 +1,7 @@
 ## B200 single-call inference
 
+- Repeat the mapped input tests on PCIe and NUMA configurations with higher host-memory latency (#929).
+
 - Check the independent force rows on smaller GPUs and irregular graphs near the 4,096-edge limit (#929).
 
 - Recheck the [moving CUDA changes](bench/baselines/cuda-round44-929.md)

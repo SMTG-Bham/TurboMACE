@@ -45,6 +45,10 @@ of its reusable buffer, so a later call leaves earlier forces intact.
 Include the list build in trajectory timings and use an
 explicit positive skin to measure a fixed list policy.
 
+## Do new host positions invalidate CUDA replay?
+
+New coordinates are copied on each call. A resident graph reading a mapped staging buffer checks its address before replay. Replacing that buffer can require recapture.
+
 ## Does direct ASE output require angular packing?
 
 No. On B200, a small single-system replay can skip a copy independently

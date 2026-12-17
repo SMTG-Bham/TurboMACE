@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Stage pinned host coordinates during embedding on eligible short CUDA graph replays. Replacing the pinned input refreshes the graph bindings (#929).
+
 - Overlap the force gather and virial reduction on short CUDA graphs while keeping the deterministic reduction order (#929).
 
 - Check a smaller fp64 basis on three-element CUDA calls, refine mixed

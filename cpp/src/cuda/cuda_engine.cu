@@ -17,7 +17,7 @@
 
 namespace turbomace {
 namespace TM_NS {
-bool embed_reset(CudaEngineImpl& E, COp* op);
+bool embed_reset(CudaEngineImpl& E, COp* op, const double* src, double* dst);
 
 namespace {
 
@@ -1859,10 +1859,29 @@ void CudaEngineT<Impl>::compute_io(int64_t N, int64_t Ne, int64_t S, uintptr_t p
   auto& E = *impl;
   E.require_usable(!E.graph_only);
   const cudaStream_t st = reinterpret_cast<cudaStream_t>(stream);
+  static const bool gx_defer = env_on("TM_GX_DEFER");
+  uintptr_t packed_input = 0;
   if (in_bytes > 0) {
     try {
       CK(cudaSetDevice(E.device));
-      CK(cudaMemcpyAsync((void*)in_dev, (const void*)in_host, size_t(in_bytes), cudaMemcpyHostToDevice, st));
+#if !defined(__HIPCC__)
+      // A resident graph with scratch outputs and just host positions as input.
+      // A rebuild can order nodes before the geometry launch, so upload those
+      // calls eagerly. Only borrow mapped memory through synchronous completion.
+      if (sync && gx_defer && !out_dev && out_host && out_bytes > 0 && static_io && !image_cells &&
+          need_forces && need_virial && S == 1 && N >= 16 && N <= 128 && in_host && in_dev == positions &&
+          in_bytes == 24 * N && nl_version >= 0 && nl_version == E.version && E.prepared &&
+          N == E.g.N && Ne == E.g.E && E.g.S == S && !E.lr && !E.halo.on && !E.active_tile_rows &&
+          !E.split_rows(N) && E.g.owned_built == -1 && !E.g.split3 && !E.g.internal_shifts &&
+          E.inputs.empty() && !E.stage_hook && !E.graph_only && E.geometry_error_mapped &&
+          sizeof(fp) == 4 && E.sh_lmax == 3) {
+        cudaPointerAttributes attr{};
+        CK(cudaPointerGetAttributes(&attr, reinterpret_cast<void*>(in_host)));
+        if (attr.type == cudaMemoryTypeHost && uintptr_t(attr.devicePointer) == in_host) packed_input = in_host;
+      }
+#endif
+      if (!packed_input)
+        CK(cudaMemcpyAsync((void*)in_dev, (const void*)in_host, size_t(in_bytes), cudaMemcpyHostToDevice, st));
     } catch (const cuda_detail::ContextLost&) {
       E.fail(st, true);
     } catch (const cuda_detail::RuntimeError&) {
@@ -1894,7 +1913,6 @@ void CudaEngineT<Impl>::compute_io(int64_t N, int64_t Ne, int64_t S, uintptr_t p
   };
   // TM_GX_DEFER (#746; 0 off): a synchronised call reads the fixed-point flags (#766) after its own synchronisation
   // instead of compute's extra one (conv_gx_overflow); a flagged call is computed again as compute would, same bits
-  static const bool gx_defer = env_on("TM_GX_DEFER");
   // The ASE image-cell path consumes only host outputs. Other asynchronous
   // callers still need the device results, including explicit device graphs.
   if ((sync || (host_only && image_cells && E.sm100)) && gx_defer) {
@@ -1903,7 +1921,7 @@ void CudaEngineT<Impl>::compute_io(int64_t N, int64_t Ne, int64_t S, uintptr_t p
                         forces >= energy && virial >= energy && out_bytes >= 24 * N + 80 &&
                         forces - energy <= uintptr_t(out_bytes - 24 * N) && virial - energy <= uintptr_t(out_bytes - 72);
     compute_once(N, Ne, S, positions, species, system, sender, receiver, shifts, nl_version, need_forces, need_virial,
-                 energy, forces, virial, 0, stream, packed ? &out_host : nullptr);
+                 energy, forces, virial, 0, stream, packed ? &out_host : nullptr, packed_input);
     if (packed && !out_host) out_bytes = 0;  // replay already wrote the host slots
     int nf = 0;
     if (!E.graph_only && E.outputs_ready) {
@@ -1998,7 +2016,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
                          uintptr_t system, uintptr_t sender, uintptr_t receiver, uintptr_t shifts,
                          int64_t nl_version, bool need_forces, bool need_virial, uintptr_t energy,
                          uintptr_t forces, uintptr_t virial, uintptr_t node_energy,
-                         uintptr_t stream, uintptr_t* packed_output) {
+                         uintptr_t stream, uintptr_t* packed_output, uintptr_t packed_input) {
   auto& E = *impl;
   struct OrderPos {  // the spatial order's positions serve this call's graph build only
     CudaEngineImpl& e;
@@ -2635,7 +2653,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     return R;
   };
   const auto* spline = early_spline();
-  const bool early_embed = spline && embed_reset(E, E.ops[emb_idx].get());
+  const bool early_embed = spline && embed_reset(E, E.ops[emb_idx].get(), (const double*)packed_input,
+                                                (double*)pos_p);
+  // Every alternate path still gets the ordinary position upload.
+  if (packed_input && !early_embed)
+    CK(cudaMemcpyAsync((void*)pos_p, (const void*)packed_input, 24 * N, cudaMemcpyHostToDevice, E.stream));
   if (!early_embed) CK(cudaMemsetAsync(E.geometry_error.p, 0, sizeof(int), E.stream));
   E.cur_pos = (const double*)pos_p;
   E.cur_shifts = (const double*)shifts_p;
@@ -3469,7 +3491,13 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
                             std::all_of(E.gio, E.gio + 6, [](int64_t a) { return a == 0; });
   const bool sio = E.static_io && E.inputs.empty() && node_energy == 0 && positions && energy &&
                    (g.internal_shifts || (sio_edges && io_repeat && (shifts || !Ne) && !staged_graph));
-  int64_t io[6] = {0, 0, 0, 0, 0, 0};
+  if (packed_input && !sio) {
+    // Staged graphs copy device positions before capture. Fill those first.
+    CK(cudaMemcpyAsync((void*)positions, (const void*)packed_input, 24 * N, cudaMemcpyHostToDevice, E.stream));
+    packed_input = 0;
+  }
+  // A new pinned input allocation also invalidates replay.
+  int64_t io[7] = {0, 0, 0, 0, 0, 0, int64_t(packed_input)};
   if (sio) std::copy(io_now, io_now + 6, io);
   // The final kernels write each result exactly once on an untiled
   // single system. Include the actual mapped addresses in the replay key.
@@ -3488,7 +3516,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       *packed_output = 0;
     }
   }
-  const bool replay = E.gexec && same(E.gkey) && inputs_same && std::equal(io, io + 6, E.gio);
+  const bool replay = E.gexec && same(E.gkey) && inputs_same && std::equal(io, io + 7, E.gio);
   if (extended_window && !same(E.gwarm)) E.replay_warm_calls = 0;
   if (!replay && (!same(E.gwarm) || (extended_window && E.replay_warm_calls < 4))) {
     // Run the first four calls of a new extended-window key eagerly, or
@@ -3564,7 +3592,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       fprintf(stderr, "cuda graph: %s (update result %d, static io %d)\n", updated ? "updated in place" : "instantiated",
               why, int(sio));
     std::copy(key, key + 9, E.gkey);
-    std::copy(io, io + 6, E.gio);
+    std::copy(io, io + 7, E.gio);
     std::copy(key, key + 9, E.gwarm);
     // what the executable graph now reads (set after it is instantiated or updated in place, whichever path
     // made it; a stale st_in_cap would recapture every call)
