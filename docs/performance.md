@@ -26,6 +26,10 @@ Include a change of element and a return to the original one when timing
 the table build. Record which elements the model has already prepared.
 They can affect the spline grid and the time to evaluate the same geometry.
 
+On B200, measure fresh and cached builds of three-element MPA-0 fp64
+systems separately. The six-pair grid search can reuse validated interval
+counts. Keep the kernel cache warm when isolating the table cost.
+
 Measure the resident native graph separately from `compute(atoms)`
 and ASE. For trajectories, include neighbour rebuilds and synchronisation
 stalls. The [moving-structure report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-round44-929.md)

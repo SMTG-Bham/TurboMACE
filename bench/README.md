@@ -4,6 +4,10 @@ For CUDA resident inputs, time host and device positions separately. Include a s
 
 Compare short CUDA force and virial calls with the default, `TM_TAIL_FUSE=1` and `TM_TAIL_FUSE=0` in separate processes. Include a graph with a row longer than 64 edges and a graph above 4,096 edges.
 
+For [six-pair CUDA preparation](baselines/cuda-six-pair-929.md),
+separate the first cache write from subsequent model loads. Compare
+first evaluations on the same structures with the same kernel cache.
+
 For the [moving CUDA comparison](baselines/cuda-round44-929.md), keep
 the order of structures fixed. Report the first call after changing
 species separately from warm calls. Use the same frames and requested

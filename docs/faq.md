@@ -147,7 +147,8 @@ The first call can build spline tables and compile model-specific GPU kernels. W
 
 A CUDA kernel cache hit still leaves model preparation and allocation.
 On B200, the engine can reuse validated spline interval counts for some
-alloys. Each load still creates coefficients from the current weights.
+alloys and three-element fp64 materials such as BaTiO₃. Each load still
+creates coefficients from the current weights.
 The first write can cost more than an uncached search. Use
 `TM_TABLE_CACHE=0` to measure this effect separately.
 

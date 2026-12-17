@@ -194,6 +194,10 @@ repulsion fusion covers complete graphs of 64–4,096 atoms with an
 average of 32–64 edges per atom in fp64 or 32–96 in fp32 and mixed.
 The wider range can help when the neighbour list includes a skin.
 
+For an fp64 MPA-0 system such as BaTiO₃, the B200 device builder can
+reuse the six pair grids from a previous preparation. It checks the
+interval counts and builds new coefficients before evaluation.
+
 On B200, set `TM_GRID_STEPS=2` before preparing an fp64 MPA-0 medium
 model to try a smaller spline table for a single element pair. Check the
 warm timing on your material. Diamond carbon took slightly longer.
