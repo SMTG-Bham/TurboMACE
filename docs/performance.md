@@ -182,6 +182,12 @@ reduced the silicon table from 2,248 to 1,541 intervals. Compare with
 `TM_GRID_STEPS=2` and the default in fresh processes. The smaller grid
 improved the first call. Warm diamond carbon calls were slightly slower.
 
+For large A100 fp64 cells, compare automatic scheduling with
+`TM_RECV_STAGE=128` in fresh processes. Keep the neighbour skin fixed.
+Time both lightly displaced crystals and thermal frames. In the
+[BlueBEAR measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/sm80-fp64-2026-12-17.md)
+the gains were concentrated in the thermal cases.
+
 For large SM86 cells, time the default against `TM_FWD_CPT=1` in fresh
 processes with the same prepared species and neighbour lists. Compare the
 forward kernel and full step separately. The 2,048-receiver schedule targets

@@ -160,6 +160,11 @@ repulsion fusion covers complete graphs of 64–4,096 atoms with an
 average of 32–64 edges per atom in fp64 or 32–96 in fp32 and mixed.
 The wider range can help when the neighbour list includes a skin.
 
+On A100, the fp64 backward pass can process one group of 64 channels at a
+time for single-element cells. For dense three-element cells it keeps all
+128 channels together and visits neighbours in the forward spline order.
+The engine checks the atom and edge counts each time the graph changes.
+
 On SM86, large fp32 and mixed graphs with one species or three species at higher
 neighbour density can process two atoms per warp during forward
 convolution. Each half warp shares edge data across 16 channels. Consecutive neighbours in the same spline

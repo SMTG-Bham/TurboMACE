@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tune fp64 spline convolution on A100 for large single-species and dense three-species graphs.
+
 - Reuse ordered fp32 spline rows in the default mixed forward pass on eligible large SM86 graphs.
 
 - Group the atomic backward pass by channel on eligible large SM86 graphs in default mixed precision.

@@ -183,6 +183,12 @@ check. A different batch shape can change cuBLAS rounding. The first
 convolution can copy a subset of columns to the host for fitting, with
 the original coefficient precision and reconstruction checks.
 
+The large SM80 fp64 receiver shares intermediate terms when evaluating a
+cubic spline and its derivative. This keeps the same coefficients and fp64
+precision. Floating-point rounding and the order of atomic additions can
+change the last bits of forces and virials. Identical-run mode bypasses
+these receiver schedules.
+
 Grouping receivers by channel in the large SM86 fp32 forward convolution
 preserves each receiver’s edge order. The two halves of a warp share
 no edge data, even with unequal neighbour counts or only one active
