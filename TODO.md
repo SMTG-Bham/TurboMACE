@@ -13,10 +13,18 @@
 
 ## B200 single-call inference
 
+- Repeat the mapped input tests on PCIe and NUMA configurations with higher host-memory latency (#929).
+
+- Check the independent force rows on smaller GPUs and irregular graphs near the 4,096-edge limit (#929).
+
+- Measure the cost of storing six-pair grid hints on slow network
+  filesystems and compare against the saved search time (#929).
+
 - Recheck the [moving CUDA changes](bench/baselines/cuda-round44-929.md)
   on another GPU and with long runs alternating pure species. Continue
   measuring MPA-0 receiver time and stress errors on short contacts
-  against the original checkpoint (#807, #929).
+  against the original checkpoint (#807, #929). Recheck the mixed
+  Cartesian receiver on other GPUs and compiler versions.
 
 - Check small CUDA projection throughput and short-list reuse on other
   devices. Investigate MP-0 mixed BaTiO₃ stress and the remaining errors

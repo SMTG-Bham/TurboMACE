@@ -429,7 +429,7 @@ struct CudaEngineImpl {
   bool static_io = false;  // CudaEngine::set_static_io
   // the position, energy, force, virial, cell and (edge-array graphs) shift addresses the captured graph uses (static
   // IO), and those of the last graph-eligible call (static IO of edge-array graphs needs two equal calls in a row)
-  int64_t gio[6] = {0, 0, 0, 0, 0, 0};
+  int64_t gio[7] = {};  // also key the mapped input address when embedding uploads positions
   int64_t io_last[6] = {0, 0, 0, 0, 0, 0};
   DBuf<double> st_pos, st_shift, st_en, st_fo, st_vi, st_ne;
   void drop_graph() {

@@ -16,16 +16,28 @@ The {download}`figure provenance record <_static/paper/PROVENANCE.txt>` identifi
 
 ## Moving structures on CUDA
 
+On eligible 16–128 atom fp32 and mixed resident graphs, embedding can upload the pinned coordinates before geometry runs. The first list build and calls with device positions use different transfer paths.
+
+For short force and stress calls, record the edge count as well as the atom count. Above 4,096 edges the independent force rows no longer apply. A larger skin can change both the list length and the reduction method.
+
 Report preparation, warm calls and whole trajectories separately. A
 small first projection can need up to 32 MiB of extra coefficients.
 Include a change of element and a return to the original one when timing
 the table build. Record which elements the model has already prepared.
 They can affect the spline grid and the time to evaluate the same geometry.
 
+On B200, measure fresh and cached builds of three-element MPA-0 fp64
+systems separately. The six-pair grid search can reuse validated interval
+counts. Keep the kernel cache warm when isolating the table cost.
+
 Measure the resident native graph separately from `compute(atoms)`
 and ASE. For trajectories, include neighbour rebuilds and synchronisation
 stalls. The [moving-structure report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-round44-929.md)
 gives the protocol and separates the two checkpoints.
+
+When timing MPA-0 in mixed precision, record the number of systems in
+each call. At 2,048 atoms, a single system can switch to the Cartesian
+receiver. A batch with the same total atom count keeps the full reduction.
 
 To time a moving system, report the median of complete timed streams as
 well as the median individual call. A memory query during a list rebuild

@@ -151,6 +151,7 @@ def test_striped_basis_replay(tmp_path, precision, size):
 @pytest.mark.parametrize("precision,size", [
     ("fp64", "large"), ("fp64", "changed"),
     ("fp32", "large"), ("fp32", "changed"), ("fp32", "changed6"),
+    ("mixed", "large"), ("mixed", "changed"), ("mixed", "changed6"),
 ])
 def test_cartesian_receiver(tmp_path, precision, size):
     """Check register contraction against per-edge CGs with original and modified maps."""

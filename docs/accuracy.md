@@ -3,6 +3,12 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## Short CUDA force reductions
+
+Mapped host positions reach the same device buffer as the ordinary upload and retain float64 precision. The geometry checks run after the transfer.
+
+On eligible degree-three graphs, each force row recomputes its edge derivatives. The virial pass still owns the stored edge gradients. Both use the same derivative formula and preserve the summation order. With at most 32 virial partials, a single warp can finish the tree by skipping two levels that add only zeros. Compare both paths on the same GPU with deterministic evaluation enabled.
+
 ## CUDA angular spline storage
 
 With fp64 and `spline_tol=1e-7`, CUDA can compress the 1,280 angular
@@ -46,7 +52,9 @@ Deterministic mode retains the previous mixed grid.
 
 When the angular coupling coefficients match the supported Cartesian
 form exactly, the receiver can evaluate its adjoint directly. The fp32
-specialisation requires a single system with at least 2,048 atoms.
+and mixed kernels require a single system with at least 2,048 atoms.
+Both read the original fp32 spline coefficients for the reverse pass.
+Mixed precision with compact receiver coefficients keeps the full reduction.
 Floating-point accumulation order can affect components close to the
 tolerance. Test distorted and hot structures as well as crystals.
 
@@ -179,6 +187,7 @@ hidden projection. The engine checks the new coefficients again and
 never reuses an acceptance decision. A cached grid supplies interval counts only. The engine checks
 their range and budget, re-evaluates interpolation errors, builds fresh
 coefficients and measures storage error. An invalid hint triggers a search.
+The same checks apply to six-pair fp64 tables with compact angular coefficients.
 
 For single-system CUDA NVE, a non-finite force or energy still triggers
 the failure path. The velocity check includes the final half kick.
