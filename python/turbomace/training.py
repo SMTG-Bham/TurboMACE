@@ -447,7 +447,8 @@ class TrainableProgram(torch.nn.Module):
 
 
 def centred_energy_mse(energies: torch.Tensor, references: torch.Tensor, *, population: Optional[int] = None,
-                       species: Optional[torch.Tensor] = None, system: Optional[torch.Tensor] = None) -> torch.Tensor:
+                       weights: Optional[torch.Tensor] = None, species: Optional[torch.Tensor] = None,
+                       system: Optional[torch.Tensor] = None) -> torch.Tensor:
     """Energy loss for fine-tuning on structures of one composition, with the energy offset left free (#805).
 
     When every training structure has the same composition, a constant offset between the model's energies and the
@@ -464,6 +465,18 @@ def centred_energy_mse(energies: torch.Tensor, references: torch.Tensor, *, popu
     added to ``references`` changes nothing, so large absolute references can be shifted by their training mean (in
     float64) before casting to float32.
 
+    When structures are drawn with unequal probabilities ``p_i`` (a weighted sampler, with replacement), pass the
+    importance weights ``weights = 1 / p_i`` (any common scale). The loss is then the self-normalised weighted
+    variance with the reliability-weights correction::
+
+        sum(w (r - rw)**2) / (sum(w) - sum(w**2) / sum(w)),    rw = sum(w r) / sum(w)
+
+    Uniform weights give the ``population=None`` loss. Each batch's loss is exactly invariant to a constant added
+    to ``references``, so it stays safe with large absolute references. It estimates the training set's variance
+    consistently, with a bias of order ``1/b`` when the weights differ; the unweighted loss under such a sampler
+    estimates a different, sampler-weighted variance. An exactly unbiased form exists but loses the per-batch
+    invariance (its offset terms cancel only on average), so it is not offered.
+
     The loss is in eV^2, like the energy MSE it replaces: weigh it against the force MSE in the same way. The
     intercept is not fitted: after training, take it from the training residuals alone,
     ``offset = (references - energies).mean()`` over the training set, and add it to the model's energies before
@@ -475,6 +488,9 @@ def centred_energy_mse(energies: torch.Tensor, references: torch.Tensor, *, popu
         Model and reference energies ``(b,)`` in eV, one per structure of the batch (``b >= 2``).
     population : int, optional
         The number of structures ``M >= b`` in the training set the batch is drawn from.
+    weights : torch.Tensor, optional
+        ``(b,)`` positive importance weights ``1 / p_i`` for a batch drawn with unequal probabilities ``p_i``.
+        Not with ``population``, which describes uniform draws without replacement.
     species, system : torch.Tensor, optional
         The batch graph's species and system index of each atom. Given together, they check that every structure
         has the same composition.
@@ -488,8 +504,8 @@ def centred_energy_mse(energies: torch.Tensor, references: torch.Tensor, *, popu
     ------
     ValueError
         If the batch has fewer than two structures (a single structure's centred residual is zero, so its energy
-        would not be fitted at all), ``population`` is smaller than the batch, the shapes do not match, or the
-        structures differ in composition.
+        would not be fitted at all), ``population`` is smaller than the batch, the shapes do not match, the
+        weights are not positive and finite or come with ``population``, or the structures differ in composition.
     """
     if energies.dim() != 1 or energies.shape != references.shape:
         raise ValueError(f"energies and references must be (b,) tensors of one shape, got {tuple(energies.shape)} "
@@ -516,6 +532,16 @@ def centred_energy_mse(energies: torch.Tensor, references: torch.Tensor, *, popu
             raise ValueError("the structures of the batch differ in composition: the centred energy loss is for one "
                              "composition, where a single offset is the only freedom")
     r = energies - references
+    if weights is not None:
+        if population is not None:
+            raise ValueError("give weights (unequal draws with replacement) or population (uniform draws without "
+                             "replacement), not both")
+        weights = torch.as_tensor(weights, dtype=r.dtype, device=r.device)
+        if weights.shape != r.shape or not bool(torch.isfinite(weights).all()) or not bool((weights > 0).all()):
+            raise ValueError(f"weights must be a ({b},) tensor of positive finite importance weights")
+        w = weights / weights.sum()  # the scale cancels; normalised first so the correction stays in range
+        mean = (w * r).sum()
+        return (w * (r - mean).square()).sum() / (1.0 - w.square().sum())
     return (r - r.mean()).square().mean() * factor
 
 

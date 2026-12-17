@@ -2,9 +2,11 @@
 // kernels (gen_recv_src, gen_fwd_kernel, gen_send_kernel; see cuda_engine_impl.cuh).
 
 #include "cuda_engine_impl.cuh"
+#include "turbomace/cuda_preload.hpp"
 
 #include <cfenv>
 #include <cstring>
+#include <limits>
 
 namespace turbomace {
 namespace TM_NS {
@@ -669,6 +671,18 @@ __device__ __forceinline__ int basis_stage_seg(BasisStage<nY, Stripe>& S, int la
                                                const double* __restrict__ r, const fp* __restrict__ Y) {
   if (p0 + lane < p1) {
     const int64_t e = perm[p0 + lane];
+#ifdef TM_BASIS_SM100_F32
+    // Start moving the aligned harmonic row while looking up the radial interval.
+    if constexpr (Stripe && nY == 16 && sizeof(fp) == 4) {
+#pragma unroll
+      for (int v = 0; v < 4; ++v) {
+        const unsigned dst = unsigned(__cvta_generic_to_shared(&S.Y[lane][4 * v]));
+        const fp* src = Y + 16 * e + 4 * v;
+        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" :: "r"(dst), "l"(src) : "memory");
+      }
+      asm volatile("cp.async.commit_group;");
+    }
+#endif
     long long q = 0;
     fp t = 0, ih = 0;
     sp.locate_q(zs, zr, r[e], q, t, ih);  // (true: k_basis_seg kept only edges inside the cutoff)
@@ -678,6 +692,11 @@ __device__ __forceinline__ int basis_stage_seg(BasisStage<nY, Stripe>& S, int la
     S.e[lane] = e;
     using V = std::conditional_t<sizeof(fp) == sizeof(float), float4, double2>;
     constexpr int VW = int(sizeof(V) / sizeof(fp));
+#ifdef TM_BASIS_SM100_F32
+    if constexpr (Stripe && nY == 16 && sizeof(fp) == 4) {
+      asm volatile("cp.async.wait_group 0;" ::: "memory");
+    } else
+#endif
     if constexpr (nY % VW == 0) {
       const V* src = reinterpret_cast<const V*>(Y + e * nY);
       V* dst = reinterpret_cast<V*>(&S.Y[lane][0]);
@@ -745,9 +764,17 @@ __device__ __forceinline__ void basis_fma_pair(float& x, float& y, float a, floa
       : "+f"(x), "+f"(y) : "f"(a), "f"(b), "f"(c));
 }
 #endif
+// On B200 keep the two 16-harmonic paths at seven blocks per SM.
+// The grouped forward loop needs less unrolling to fit its 32 accumulators
+// alongside the spline lookup. Apply the same occupancy bound in reverse.
 // Lane owns columns lane + 32 j (j < KPL) and sums col_k(r) Y_l over the staged edges, in edge order.
 template <int nY, int KPL, bool SEG, bool Stripe = false, bool Single = false>
-__global__ void __launch_bounds__(128) k_basis_fwd(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
+#ifdef TM_BASIS_SM100_F32
+__global__ void __launch_bounds__(128, (nY == 16 && KPL == 2 && (Stripe || Single) ? 7 : 1))
+#else
+__global__ void __launch_bounds__(128)
+#endif
+k_basis_fwd(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
                                                    const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
@@ -774,7 +801,11 @@ __global__ void __launch_bounds__(128) k_basis_fwd(int64_t N, int Z, DSpline sp,
     int cnt;
     if constexpr (SEG) cnt = basis_stage_seg<nY>(S, lane, e0, e0 + 32 < e1 ? e0 + 32 : e1, zs, zr, Kp, sp, perm, r, Y);
     else cnt = basis_stage<nY, Stripe, Single>(S, lane, e0, e1, z, zr, Kp, sp, snd, species, r, Y, zmap);
+#ifdef TM_BASIS_SM100_F32
+#pragma unroll (Stripe ? 1 : 2)
+#else
 #pragma unroll 2
+#endif
     for (int i = 0; i < cnt; ++i) {
       const fp* row = bt + S.q[i];
       const fp t = S.t[i];
@@ -807,6 +838,18 @@ __global__ void __launch_bounds__(128) k_basis_fwd(int64_t N, int Z, DSpline sp,
 #pragma unroll
     for (int j = 0; j < KPL; ++j) P[basis_row(N, n, l) * ZK + int64_t(z) * Kp + lane + 32 * j] = acc[j][l];
 }
+// FP64 MMA, one 16-harmonic by 8-edge tile over 16 basis columns.
+__device__ __forceinline__ void basis_dmma(double (&out)[2][2], const double (*a)[2], const double (&b)[4]) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+  asm volatile("mma.sync.aligned.m16n8k16.row.col.f64.f64.f64.f64 {%0,%1,%2,%3}, "
+               "{%4,%5,%6,%7,%8,%9,%10,%11}, {%12,%13,%14,%15}, {%0,%1,%2,%3};"
+               : "+d"(out[0][0]), "+d"(out[0][1]), "+d"(out[1][0]), "+d"(out[1][1])
+               : "d"(a[0][0]), "d"(a[0][1]), "d"(a[1][0]), "d"(a[1][1]),
+                 "d"(a[2][0]), "d"(a[2][1]), "d"(a[3][0]), "d"(a[3][1]),
+                 "d"(b[0]), "d"(b[1]), "d"(b[2]), "d"(b[3]));
+#endif
+}
+
 // Sum v[0..2H) over the warp, transposed: each step trades half of the values left with the partner lane (lane ^ OFF),
 // so that afterwards lane L holds the total of v[0] for index BasisReduce::idx(L); then a butterfly over the lane
 // bits left. 2H - 1 + (5 - log2 2H) shuffles. (Template recursion: every index into v is a compile-time constant.)
@@ -839,8 +882,14 @@ struct BasisReduce<0, OFF> {
 // On small graphs J warps share a (receiver, species), warp jj taking the runs of 32 / J edges jj, jj + J, ... (#767)
 // DV (TM_CONV_BWD_FUSE, #746): an edge's sums go to its staged harmonics row instead (dE/dr in slot 0: Y_00 is
 // constant), and at the end of each run lane i adds edge i's dE/dvec to gvec (sph_dvec_g): no dE/dY, dE/dr rows
-template <int nY, int KPL, bool SEG, bool DV = false, class R = double, bool Stripe = false, int Split = 0>
-__global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row_ptr,
+template <int nY, int KPL, bool SEG, bool DV = false, class R = double, bool Stripe = false, int Split = 0,
+          bool Single = false, bool Tensor = false>
+#ifdef TM_BASIS_SM100_F32
+__global__ void __launch_bounds__(128, (nY == 16 && KPL == 2 && (Stripe || Single) && std::is_same_v<R, float> ? 7 : 1))
+#else
+__global__ void __launch_bounds__(128)
+#endif
+k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row_ptr,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
                                                    const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
@@ -854,6 +903,7 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
   // Neighbouring receivers then have similar edge counts even for unequal stoichiometries.
   static_assert(!Stripe || (SEG && DV && nY == 16 && KPL == 2));
   static_assert(!Split || (!SEG && DV && nY == 16 && KPL == 2));
+  static_assert(!Single || Split == 1);
   constexpr bool packed = Stripe || Split != 0;
   if constexpr (Split) J = Split;
   __shared__ __align__(16) BasisStage<nY, packed> stage[4];
@@ -862,26 +912,126 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
   if (w >= (Stripe ? N : N * Z * J)) return;  // (whole warps)
   auto& S = stage[threadIdx.x >> 5];
   const int jj = Stripe ? 0 : int(w % J);
-  const int64_t n = Stripe ? w : w / J / Z;
-  const int z = Stripe ? int(blockIdx.y) : int(w / J - n * Z);
+  const int64_t n = (Single || Stripe) ? w : w / J / Z;
+  const int z = Single ? 0 : (Stripe ? int(blockIdx.y) : int(w / J - n * Z));
   const int run = Stripe ? 32 : 32 / J;
   const int64_t ZK = int64_t(Z) * Kp;
+  // Older PTX targets retain the original reduction even on a newer device.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+  constexpr bool dmma = Tensor;
+#else
+  constexpr bool dmma = false;
+#endif
+  double rhs[16][2];
   fp dk[KPL][nY];
+  if constexpr (dmma) {
+    // A warp holds the complete 16 x 64 basis gradient across all chunks.
+    static_assert(nY == 16 && KPL == 2 && DV && packed);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
+    // Transpose the two low two-bit indices in both operands of each K16 tile.
+    // One aligned load fetches four consecutive basis coefficients per lane.
+    // D and bt are dedicated CUDA allocations. Kp == 64, so every
+    // gradient and table row starts on a 32-byte boundary.
 #pragma unroll
-  for (int l = 0; l < nY; ++l)
+    for (int j = 0; j < 16; j += 4)
 #pragma unroll
-    for (int j = 0; j < KPL; ++j) dk[j][l] = D[basis_row(N, n, l) * ZK + int64_t(z) * Kp + lane + 32 * j];
+      for (int t = 0; t < 2; ++t) {
+        const auto* row = D + basis_row(N, n, lane / 4 + 8 * t) * ZK + int64_t(z) * Kp;
+        const auto v = reinterpret_cast<const double4_32a*>(row)[j + lane % 4];
+        rhs[j][t] = v.x;
+        rhs[j + 1][t] = v.y;
+        rhs[j + 2][t] = v.z;
+        rhs[j + 3][t] = v.w;
+      }
+#else
+#pragma unroll
+    for (int j = 0; j < 16; ++j)
+#pragma unroll
+      for (int t = 0; t < 2; ++t)
+        rhs[j][t] = D[basis_row(N, n, lane / 4 + 8 * t) * ZK + int64_t(z) * Kp + 4 * j + lane % 4];
+#endif
+  } else {
+#pragma unroll
+    for (int l = 0; l < nY; ++l)
+#pragma unroll
+      for (int j = 0; j < KPL; ++j) dk[j][l] = D[basis_row(N, n, l) * ZK + int64_t(z) * Kp + lane + 32 * j];
+  }
   const int zr = species_r[n];
-  const int64_t e1 = SEG ? seg[n * (Z + 1) + z + 1] : row_ptr[n + 1];  // (as in k_basis_fwd)
+  // Segmented edge positions fit in signed 32 bits. Unsigned arithmetic
+  // also accommodates the final step beyond the last partial warp.
+#ifdef TM_BASIS_SM100_F32
+  using EdgeIndex = std::conditional_t<Stripe, uint32_t, int64_t>;
+#else
+  using EdgeIndex = int64_t;
+#endif
+  const EdgeIndex e1 = SEG ? seg[n * (Z + 1) + z + 1] : row_ptr[n + 1];  // (as in k_basis_fwd)
   const int zs = SEG ? zel[z] : 0;
   const int idx = BasisReduce<V / 2, 16>::idx(lane);
   const bool writer = idx < nY && (lane & (32 / V - 1)) == 0;
-  for (int64_t e0 = (SEG ? seg[n * (Z + 1) + z] : row_ptr[n]) + int64_t(jj) * run; e0 < e1; e0 += (Stripe ? 32 : int64_t(run) * J)) {
+  for (EdgeIndex e0 = (SEG ? seg[n * (Z + 1) + z] : row_ptr[n]) + int64_t(jj) * run; e0 < e1; e0 += (Stripe ? 32 : int64_t(run) * J)) {
     const int64_t c1 = e0 + run < e1 ? e0 + run : e1;
     int cnt;
     if constexpr (SEG) cnt = basis_stage_seg<nY>(S, lane, e0, c1, zs, zr, Kp, sp, perm, r, Y);
-    else cnt = basis_stage<nY>(S, lane, e0, c1, z, zr, Kp, sp, snd, species, r, Y, zmap);
-    for (int i = 0; i < cnt; ++i) {
+    else cnt = basis_stage<nY, packed, Single>(S, lane, e0, c1, z, zr, Kp, sp, snd, species, r, Y, zmap);
+    if constexpr (dmma) {
+      // Contract both the spline and its derivative with the same gradient.
+      // Inactive columns of a partial tile read a valid edge and discard the result.
+      for (int off = 0; off < cnt; off += 8) {
+        const int i = off + lane / 4;
+        const int col = 2 * (lane % 4);
+        const int src = i < cnt ? i : off;
+        const fp* row = bt + S.q[src];
+        const double t = S.t[src];
+        double g[2][2] = {}, h[2][2] = {};
+#pragma unroll
+        for (int j = 0; j < 16; j += 4) {
+          double v[4], dv[4];
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
+          const auto* q = reinterpret_cast<const double4_32a*>(row) + 2 * (j + lane % 4);
+#pragma unroll
+          for (int r = 0; r < 2; ++r) {
+            const auto ab = q[r], cd = q[r + 32];
+#pragma unroll
+            for (int u = 0; u < 2; ++u) {
+              const double a = u ? ab.z : ab.x, b = u ? ab.w : ab.y;
+              const double c = u ? cd.z : cd.x, d = u ? cd.w : cd.y;
+              const double y = c + t * d, z0 = b + t * y;
+              v[2 * r + u] = a + t * z0;
+              dv[2 * r + u] = z0 + t * (y + t * d);
+            }
+          }
+#else
+#pragma unroll
+          for (int p = 0; p < 4; ++p) {
+            fp a, b, c, d;
+            basis_coef(row, 64, 4 * (j + p) + lane % 4, a, b, c, d);
+            const double y = c + t * d, z0 = b + t * y;
+            v[p] = a + t * z0;
+            dv[p] = z0 + t * (y + t * d);
+          }
+#endif
+          basis_dmma(g, rhs + j, v);
+          basis_dmma(h, rhs + j, dv);
+        }
+        // Each lane owns two edges and harmonics l and l+8. Write the
+        // angular gradient back in place after consuming both Y values.
+        const int l = lane / 4;
+#pragma unroll
+        for (int c = 0; c < 2; ++c) {
+          const int edge = off + col + c;
+          double dr = 0;
+          if (edge < cnt) {
+            dr = h[0][c] * S.Y[edge][l] + h[1][c] * S.Y[edge][l + 8];
+            S.Y[edge][l + 8] = g[1][c];
+            if (l) S.Y[edge][l] = g[0][c];
+          }
+#pragma unroll
+          for (int mask = 16; mask >= 4; mask >>= 1)
+            dr += __shfl_xor_sync(0xffffffffu, dr, mask);
+          if (l == 0 && edge < cnt) S.Y[edge][0] = dr * S.ih[edge];
+        }
+      }
+    } else for (int i = 0; i < cnt; ++i) {
       const fp* row = bt + S.q[i];
       const fp t = S.t[i];
       fp g[V];
@@ -898,7 +1048,7 @@ __global__ void __launch_bounds__(128) k_basis_bwd(int64_t N, int Z, int J, DSpl
 #pragma unroll
         for (int l = 0; l < nY; ++l) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000 && __CUDACC_VER_MAJOR__ >= 13
-          if constexpr (Stripe && sizeof(fp) == 4) {
+          if constexpr ((Stripe || Single) && sizeof(fp) == 4) {
             if (l % 2 == 0) basis_fma_pair(g[l], g[l + 1], v, dk[j][l], dk[j][l + 1]);
           } else
 #endif
@@ -1009,7 +1159,7 @@ struct CConv : COp {
   CUfunction jit_fwd_tiny = nullptr;  // one channel per lane on short SM80 mixed graphs
   CUfunction jit_fwd_four = nullptr;  // Four warps reduce one 64-channel slab on small SM100 graphs.
   CUfunction jit_fwd_pair = nullptr;  // Two channels per lane on SM100.
-  CUfunction jit_fwd_mixed = nullptr;  // Unstaged large mixed views on SM100.
+  CUfunction jit_fwd_mixed = nullptr;  // Unstaged ordered mixed views on SM100.
   CUfunction jit_fwd_l0 = nullptr, jit_recv_l0 = nullptr;  // scalar-input forward and receiver (TM_CONV_L0, #767)
   bool l0_bounds_off = false;    // they spilled under their launch bounds: compiled without
   int64_t l0_calls[2] = {0, 0};                             // their passes ([forward, receiver]; TM_DEBUG notes the first)
@@ -1230,7 +1380,7 @@ struct CConv : COp {
                      N * (2 * B.l + 1), ZK, C, i});
       }
     }
-    return mx_gemms(E, g, bs.mxboff, bs.mxbs.p);
+    return mx_gemms(E, g, bs.mxboff, bs.mxbs.p, fold && bs.lf.trim40);
   }
   // the forward products, out (C) = sum of P[rows of l] times Qf / G, on k_lin_mx; false: not taken (nothing launched)
   bool mx_basis_fwd(CudaEngineImpl& E, bool fold) {
@@ -1260,7 +1410,7 @@ struct CConv : COp {
                      N * (2 * B.l + 1), C, ZK, i});
       }
     }
-    return mx_gemms(E, g, bs.mxoff, bs.mxs.p);
+    return mx_gemms(E, g, bs.mxoff, bs.mxs.p, fold && bs.lf.trim40);
   }
   // TM_CONV_BASIS=0 turns the path off; TM_CONV_BASIS_MIN (nodes) and TM_CONV_BASIS_ZMAX (present elements) bound
   // where it is used. On an A100 (MACE-MP-0 medium and MACE-MPA-0; Si and BaTiO3, each structure in its own process,
@@ -1477,11 +1627,17 @@ struct CConv : COp {
           }
         }
         Wb.assign(size_t(ncol) * size_t(K), 0.0);  // Wb[j][k] = M[k][j] = sum_c Ri[k][c] Qm[c][j]
-        for (int k = 0; k < K; ++k)
+        // Accumulate a contiguous row before transposing it into Wb. Each
+        // coefficient sees the same products and increasing c order.
+        std::vector<double> row(size_t(ncol), 0.0);
+        for (int k = 0; k < K; ++k) {
+          std::fill(row.begin(), row.end(), 0.0);
           for (int c = k; c < K; ++c) {
             const double r = Ri[size_t(k) * size_t(K) + size_t(c)];
-            for (int64_t j = 0; j < ncol; ++j) Wb[size_t(j) * size_t(K) + size_t(k)] += r * Qm[size_t(c) * size_t(ncol) + size_t(j)];
+            for (int64_t j = 0; j < ncol; ++j) row[size_t(j)] += r * Qm[size_t(c) * size_t(ncol) + size_t(j)];
           }
+          for (int64_t j = 0; j < ncol; ++j) Wb[size_t(j) * size_t(K) + size_t(k)] = row[size_t(j)];
+        }
         if (reuse) last = Projection{U, Wb};
         Xd = std::move(U);
         return "";
@@ -1884,6 +2040,8 @@ struct CConv : COp {
                    : (dv ? (dv_f64() ? k_basis_bwd<NYT, KPL, false, true> : k_basis_bwd<NYT, KPL, false, true, RD>)
                          : k_basis_bwd<NYT, KPL, false>);
     dim3 grid(nb);
+    const bool dmma = sizeof(fp) == 8 && E.sm100 && conv_atomic_env() && !jenv &&
+                      E.gv.N == E.g.N && !E.halo.on && !E.geo_tiled && !E.repeated_weights && !E.alch;
     if constexpr (std::is_same_v<fp, float> && NYT == 16 && KPL == 2) {
       // Specialise the existing split for each (receiver, species) warp group.
       // The packed radial reduction also covers dense shells without a permutation.
@@ -1900,19 +2058,28 @@ struct CConv : COp {
       const bool large_three = E.sm80 && bs.Z == 3 && E.gv.N >= 16384;
       if ((sm100 || large_three) && perm && (!grad || dv) && J == 1 && bs.Z > 1 && E.gv.N >= 2000) {
         grid = dim3(unsigned((E.gv.N + 3) / 4), unsigned(bs.Z));
-        if (grad) bwd = k_basis_bwd<NYT, KPL, true, true, RD, true>;
+        if (grad && dmma)
+          bwd = k_basis_bwd<NYT, KPL, true, true, RD, true, 0, false, true>;
+        else if (grad) bwd = k_basis_bwd<NYT, KPL, true, true, RD, true>;
         else fwd = k_basis_fwd<NYT, KPL, true, true>;
       }
     }
     if constexpr (NYT == 16 && KPL == 2) {
       // A complete one-element view needs no per-edge sender lookup. With one
-      // warp per receiver the fp64 reverse can reuse Y00 for the radial sum,
+      // warp per receiver the reverse pass can reuse Y00 for the radial sum,
       // keeping the butterfly order of the separate derivative reduction.
-      if (E.sm100 && bs.Z == 1 && E.present.size() == 1 && !perm && E.gv.N >= 4096 &&
+      // basis_select counts the species in this complete view. A previous
+      // graph can leave extra species in the prepared spline tables.
+      const bool single = bs.Z == 1 && (sizeof(fp) == 4 || E.present.size() == 1);
+      if (E.sm100 && single && !perm && E.gv.N >= 4096 &&
           E.gv.N == E.g.N && !E.halo.on && !E.geo_tiled && !E.repeated_weights && !E.alch) {
         if (!grad) fwd = k_basis_fwd<NYT, KPL, false, false, true>;
         if constexpr (sizeof(fp) == 8) {
-          if (dv && J == 1) bwd = k_basis_bwd<NYT, KPL, false, true, double, false, 1>;
+          if (dv && J == 1)
+            bwd = dmma ? k_basis_bwd<NYT, KPL, false, true, double, false, 1, true, true>
+                       : k_basis_bwd<NYT, KPL, false, true, double, false, 1, true>;
+        } else if (dv && J == 1 && !dv_f64()) {
+          bwd = k_basis_bwd<NYT, KPL, false, true, float, false, 1, true>;
         }
         if (env_flag("TM_DEBUG") && !grad) fprintf(stderr, "conv basis: SM100 single element\n");
       }
@@ -1957,9 +2124,9 @@ struct CConv : COp {
   // the forward products in one launch (lin_gemms, #763): fp64, and fp32 on its plain-FMA kernel (#747); with
   // TM_REX_TC=1 fp32 would run them on 3xTF32 (k_lin_tc2), which the forward avoids (basis_gemm): one cuBLAS GEMM
   // per path there
-  static bool basis_fwd_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& lg, const LinScale* sc = nullptr) {
+  static bool basis_fwd_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& lg, const LinScale* sc = nullptr, bool trim40 = false) {
     static const bool rex = env_flag("TM_REX_TC");
-    return (std::is_same_v<fp, double> || !rex) && lin_gemms(E, lg, sc);
+    return (std::is_same_v<fp, double> || !rex) && lin_gemms(E, lg, sc, false, trim40);
   }
   // TM_BASIS_DIV (0 off): a node_div folded into the basis path's folded linear scales in the products' kernels (its
   // outputs forward, the dE/dy rows as they are read backward; the node_div's arithmetic, so the same bits) instead of
@@ -2048,6 +2215,9 @@ struct CConv : COp {
           bs.fpairs.push_back({int(p), int(k)});
         }
     if (bs.fpairs.empty()) return;
+    if (bs.fpairs.size() != 4) f.trim40 = false;
+    for (int i = 0; f.trim40 && i < 4; ++i)
+      f.trim40 = bs.fpairs[i][1] == i;
     bs.lf = f;
     bs.lin = L;
     linear_fold(*L, f, [this](CudaEngineImpl& Ex, bool bwd) { return bwd ? basis_fold_bwd(Ex) : basis_fold_fwd(Ex); });
@@ -2092,7 +2262,7 @@ struct CConv : COp {
     LinScale sc;  // (mixed, #746: the split-fp16 products do not scale; the node_div then runs as a pass)
     const bool mx = mx_basis_fwd(E, true);
     const bool scf = !mx && basis_div(E, sc, 1);
-    const bool one = mx || basis_fwd_gemms(E, lg, scf ? &sc : nullptr);
+    const bool one = mx || basis_fwd_gemms(E, lg, scf ? &sc : nullptr, bs.lf.trim40);
     for (size_t q = 0; q < bs.fpairs.size() && !one; ++q) {
       const auto& I = host.ins[size_t(bs.fpairs[q][0])];
       const int ob = bs.lf.paths[size_t(bs.fpairs[q][1])].second;
@@ -2133,7 +2303,7 @@ struct CConv : COp {
     const bool mx = bs.mxb && E.mixed;
     const bool scb = !mx && basis_div(E, sc, 2) && lin_gemms(E, lg, &sc, true);
     bs.lf.div_bwd(E, !scb);  // (a folded node_div: dE/drho, and dE/dy scaled in place to what the products read)
-    const bool one = (mx && mx_basis_bwd(E, true, GY)) || lin_gemms(E, lg, scb ? &sc : nullptr);
+    const bool one = (mx && mx_basis_bwd(E, true, GY)) || lin_gemms(E, lg, scb ? &sc : nullptr, false, bs.lf.trim40);
     if (scb && !one) throw std::runtime_error("conv basis: the products refused the node_div scale they accepted");
     if (scb) basis_div_said(2);
     const bool once = one || std::none_of(hits.begin(), hits.end(), [](int h) { return h > 1; });
@@ -2639,6 +2809,7 @@ struct CConv : COp {
     const bool packed64 = sm100 && ga && wa && !wm && !dv && kmode == 1 && host.C == 128 &&
                           std::is_same_v<fp, double> && NY == 16 && recv_stage(wm) == 128 && recv_rb(wm) == 8 &&
                           recv_threads(wm) == 128;
+    const bool grouped64 = packed64 && paired_planes() && host.ins.size() == 10;
     o << ") {\n";
     if (packed || packed64) o << "#if __CUDA_ARCH__ == 1000\n  C = 128;\n#endif\n";
     o << R"SRC(  extern __shared__ __align__(16) char smraw[];
@@ -2747,6 +2918,12 @@ struct CConv : COp {
   static_assert(sizeof(Record) == 96, "paired receiver record");
   Record* records = reinterpret_cast<Record*>(smraw);
 )SRC";
+      else if (grouped64)
+        o << R"SRC(  struct __align__(16) Edge { const fp* row; long long e; int sender; fp t, ih; int pad; };
+  struct Record { Edge edge; float4 y[8]; };
+  static_assert(sizeof(Record) == 176, "fp64 receiver record");
+  Record* records = reinterpret_cast<Record*>(smraw);
+)SRC";
       else
         o << R"SRC(  struct __align__(16) Edge { const fp* row; long long e; int sender; fp t, ih; int pad; };
   static_assert(sizeof(Edge) == (sizeof(fp) == 4 ? 32 : 48), "record alignment");
@@ -2775,19 +2952,19 @@ struct CConv : COp {
         t_ = v.x;
         ih_ = v.y;
       } else if (!sp.locate_q(species[s_], species_r[n], r[e], q, t_, ih_)) q = -1;
-      )SRC" << (paired ? "records[u].edge" : "edge[u]") << R"SRC( = {q < 0 ? nullptr : sp.table + q * 4 * sp.n_out, e, )SRC"
+      )SRC" << (paired || grouped64 ? "records[u].edge" : "edge[u]") << R"SRC( = {q < 0 ? nullptr : sp.table + q * 4 * sp.n_out, e, )SRC"
         << (paired ? "t_, ih_, s_" : "s_, t_, ih_") << R"SRC(, 0};
     }
     constexpr int V = NY * sizeof(fp) / 16;
     for (int k = u; k < nb * V; k += blockDim.x) {
       const int i = k / V;
       const long long e = eb + (long long)(i0 + i) * J;
-      )SRC" << (paired ? "records[i].y[k % V]" : "reinterpret_cast<float4*>(sy)[k]")
+      )SRC" << (paired || grouped64 ? "records[i].y[k % V]" : "reinterpret_cast<float4*>(sy)[k]")
         << R"SRC( = reinterpret_cast<const float4*>(Y)[e * V + k % V];
     }
     __syncthreads();
   for (int i = 0; i < nb; ++i) {
-    const Edge& entry = )SRC" << (paired ? "records[i].edge" : "edge[i]") << R"SRC(;
+    const Edge& entry = )SRC" << (paired || grouped64 ? "records[i].edge" : "edge[i]") << R"SRC(;
     const fp* row = entry.row;
     if (!row) continue;
     const long long e = entry.e;
@@ -2799,7 +2976,7 @@ struct CConv : COp {
     fp grp = 0;
     GZ_DECL
     if (u < UC) {
-      const fp* Ye = )SRC" << (paired ? "reinterpret_cast<const fp*>(records[i].y)" : "sy + i * NY") << R"SRC(;
+      const fp* Ye = )SRC" << (paired || grouped64 ? "reinterpret_cast<const fp*>(records[i].y)" : "sy + i * NY") << R"SRC(;
 )SRC";
     } else if (sb) {  // edge records of SB edges at a time in shared memory, read by every thread from there
       o << "#define SB " << sb << "\n";
@@ -2940,7 +3117,8 @@ struct CConv : COp {
       o << "      const fp* hb" << b << " = H + NH * " << B.off << "LL + s * " << d << "LL * C + uc;\n";
       for (int m = 0; m < d; ++m) o << "      const fp h" << b << "_" << m << " = hb" << b << "[" << m << "LL * C];\n";
     }
-    for (int ii : sel) {
+    for (size_t path = 0; path < sel.size(); ++path) {
+      const int ii = sel[path];
       const auto& I = host.ins[size_t(ii)];
       const int ib = I.in_block, ibase = int(host.ir_in.b[size_t(ib)].off / Cc);
       const auto pp = pairs_of(ii);
@@ -2950,8 +3128,25 @@ struct CConv : COp {
         m1s.insert(pp[i].m1);
         by_m2[pp[i].m2].push_back(i);
       }
-      o << "      {\n        const long long col = " << I.w_off << "LL + uc;\n";
-      if (wm)
+      // Keep three independent radial lookups in flight before contracting the
+      // paths. Preserve the order of the Horner steps and all accumulations.
+      if (grouped64 && path % 3 == 0) {
+        for (size_t k = path; k < std::min(path + 3, sel.size()); ++k) {
+          const auto& col = host.ins[size_t(sel[k])].w_off;
+          o << "      const long long col" << k << " = " << col << "LL + uc;\n"
+            << "      const double2 a" << k << " = reinterpret_cast<const double2*>(row)[col" << k << "];\n"
+            << "      const double2 c" << k << " = reinterpret_cast<const double2*>(row)[sp.n_out+col" << k << "];\n"
+            << "      const fp y_" << k << " = c" << k << ".x + t * c" << k << ".y;\n"
+            << "      const fp z_" << k << " = a" << k << ".y + t * y_" << k << ";\n"
+            << "      const fp w" << k << " = a" << k << ".x + t * z_" << k << ";\n"
+            << "      const fp dw" << k << " = z_" << k << " + t * (y_" << k << " + t * c" << k << ".y);\n";
+        }
+      }
+      o << "      {\n";
+      if (!grouped64) o << "        const long long col = " << I.w_off << "LL + uc;\n";
+      if (grouped64)
+        o << "        const fp w = w" << path << ", dw = dw" << path << ";\n";
+      else if (wm)
         o << "        const fp w = wm.Wm[e * wm.wstride + col], dw = wm.dWm ? wm.dWm[e * wm.wstride + col] : (fp)0;\n";
       else if (hm)
         o << "        const float2 ab_ = reinterpret_cast<const float2*>(row)[col];\n"
@@ -3433,7 +3628,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   // then one per (m1, M) pair. Forward: x = h (in m1), out M. Sender pass (send): x = g (in M), out m1.
   template <class Ins>
   static void gen_contract(std::ostringstream& o, const Ins& I, bool send, int base, int cpt = 0, bool pair_fma = false,
-                           bool pair_inner = false) {
+                           bool pair_inner = false, bool scale_input = false, const double* post = nullptr) {
     std::map<std::pair<int, int>, std::vector<size_t>> by_pair;
     for (size_t q = 0; q < I.cg.size(); ++q) by_pair[{I.m1[q], I.M[q]}].push_back(q);
     std::map<int, std::vector<std::pair<int, int>>> by_out;
@@ -3443,16 +3638,25 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     auto sfx = [&](int cc) { return cpt ? "_" + std::to_string(cc) : std::string(); };
     for (const auto& [out, prs] : by_out) {
       o << "      {\n";
-      for (int cc = 0; cc < nc; ++cc) o << "        fp z" << sfx(cc) << " = 0;\n";
+      if (!scale_input)
+        for (int cc = 0; cc < nc; ++cc) o << "        fp z" << sfx(cc) << " = 0;\n";
       for (const auto& pr : prs) {
         const auto& qs = by_pair[pr];
-        o << "        { fp c = (fp)" << I.cg[qs[0]] << " * y" << I.sh_off + I.m2[qs[0]] << ";";
-        for (size_t i = 1; i < qs.size(); ++i) o << " c += (fp)" << I.cg[qs[i]] << " * y" << I.sh_off + I.m2[qs[i]] << ";";
-        if (pair_inner)
+        auto cg = [&](size_t q) { return post ? I.cg[q] / post[base + out] : I.cg[q]; };
+        o << "        { fp c = (fp)" << cg(qs[0]) << " * y" << I.sh_off + I.m2[qs[0]] << ";";
+        for (size_t i = 1; i < qs.size(); ++i) o << " c += (fp)" << cg(qs[i]) << " * y" << I.sh_off + I.m2[qs[i]] << ";";
+        if (scale_input)
+          o << " mx_acc(acc[0][" << base + out << "], acc[1][" << base + out << "], c, c, w_0*h"
+            << pr.first << "_0, w_1*h" << pr.first << "_1);";
+        else if (pair_inner)
           o << " mx_acc(z_0, z_1, c, c, h" << pr.first << "_0, h" << pr.first << "_1);";
         else for (int cc = 0; cc < nc; ++cc)
           o << " z" << sfx(cc) << " += c * " << (send ? "g" : "h") << (send ? pr.second : pr.first) << sfx(cc) << ";";
         o << " }\n";
+      }
+      if (scale_input) {
+        o << "      }\n";
+        continue;
       }
       if (pair_fma)
         o << "        mx_acc(acc[0][" << base + out << "], acc[1][" << base + out << "], w_0, w_1, z_0, z_1);\n";
@@ -3915,6 +4119,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     }
     if (blocks.empty()) nco = full ? int(host.ir_out.dim / Cc) : 1;
     const bool tiny = gname == "_tiny";
+    const bool four = gname == "_four";
     const int cpt = tiny ? 1 : paired ? 2 : fwd_cpt();
     if (!full || paired || tiny) o << "#undef NCO\n#undef FCPT\n";  // the unsplit kernel, if present, came first
     o << "#define NCO " << nco << "\n#define FCPT " << cpt << "\n";
@@ -3924,7 +4129,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // free (it kept them unused and interleaved the edge's loads with the arithmetic)
     // Keep three blocks resident for the ordered mixed forward on SM100.
     // The spill check guards other shapes.
-    const int lb = paired ? (h16_jit && ordered_pair() ? 3 : 0)
+    // Like the staged forward, reuse w*h for every output component of a path.
+    // Leave deterministic and explicitly tuned calls on the original contraction order.
+    const bool scale_input = paired && !four && !wm && NY == 16 && ordered_pair() && pair_channels() &&
+                             mixed_full_rows() && host.ins.size() == 10 && !std::getenv("TM_CONV_SPLIT");
+    const int lb = paired ? (h16_jit && ordered_pair() && !scale_input ? 3 : 0)
                           : (fwd_bounds_off[wm ? 1 : 0] ? 0 : fwd_min_blocks());
     o << "extern \"C\" __global__ void ";
     if (lb > 0) o << "__launch_bounds__(128, " << lb << ") ";
@@ -3934,7 +4143,6 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O, const int* __restrict__ lq,
     const fp2* __restrict__ lt, int J, long long n_beg, const int* __restrict__ lp) {
 )SRC";
-    const bool four = gname == "_four";
     if (four) o << "  C = 128; J = 4; n_beg = 0;\n";
     else if (paired) o << "  C = 128; J = 1;\n";
     o << R"SRC(  // J warps share a (node, slab) on small graphs. For J = 1 no reduction is required.
@@ -4060,6 +4268,34 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         o << "    const fp hv" << b << "_" << m << "_" << cc << " = H[NH * " << in_off << "LL + s * " << d1 << "LL * C + u + "
           << m << "LL * C + " << 32 * cc << "];\n";
     }
+    // Pull a common CG magnitude out of the edge sum. Choose the most frequent one
+    // in fp32 so its terms become +/-Y. All paths writing a component must use the
+    // same divisor. The scale is restored once, after reducing over neighbours.
+    std::vector<double> post;
+    if (scale_input) {
+      post.assign(nco, 1.);
+      std::vector<std::map<float, int>> counts(nco);
+      std::vector<int> best(nco, 0);
+      for (int ii : sel) {
+        const auto& I = host.ins[size_t(ii)];
+        const int base = lbase.at(I.out_block);
+        for (size_t q = 0; q < I.cg.size(); ++q) {
+          const int k = base + I.M[q];
+          const double mag = std::abs(I.cg[q]);
+          if (mag == 0) continue;
+          if (!(mag >= 1e-3 && mag <= 1e3)) {  // Keep the entire component unscaled for extreme custom couplings.
+            post[k] = 1.;
+            best[k] = std::numeric_limits<int>::max();
+            continue;
+          }
+          const int count = ++counts[k][float(mag)];
+          if (count > best[k]) {
+            best[k] = count;
+            post[k] = mag;
+          }
+        }
+      }
+    }
     for (int ii : sel) {
       const auto& I = host.ins[size_t(ii)];
       const int cbase = lbase.at(I.out_block);
@@ -4073,7 +4309,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // Both channels keep their contraction order. The compact path
       // pairs only the final update.
       const bool inner = paired && !hm && !four && pair_channels();
-      gen_contract(o, I, false, cbase, cpt, inner || (paired && hm), inner);
+      gen_contract(o, I, false, cbase, cpt, inner || (paired && hm), inner, scale_input, scale_input ? post.data() : nullptr);
       o << "    }\n";
     }
     o << "  }\n";
@@ -4096,6 +4332,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   }
   if (!valid) return;
 )SRC";
+    for (size_t k = 0; k < post.size(); ++k)
+      if (float(post[k]) != 1.f)
+        for (int cc = 0; cc < cpt; ++cc)
+          o << "  acc[" << cc << "][" << k << "] *= (fp)" << post[k] << ";\n";
     for (const auto& [b, base] : blocks) {
       const auto& B = host.ir_out.b[size_t(b)];
       const int d = 2 * B.l + 1;
@@ -5284,7 +5524,13 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                         E.g.N <= 6LL * E.n_sm && host.ir_out.dim / host.C == 40 &&
                         pair_eligible() && ordered_pair() && a_lp && !split_on(E, 'f') &&
                         (E.mixed ? h16_jit : jit_fwd_four != nullptr);
-      const bool staged_pair = !four && mid && E.mixed && h16_jit;
+      // With three to four receivers per SM the ordered mixed kernel
+      // avoids staging two copies of the coupling rows. Use it only for
+      // the aligned 1794-column density table and a complete order buffer.
+      const bool mid_mixed = mid && E.mixed && h16_jit && E.g.N <= 4LL * E.n_sm &&
+                             mx16_nout == 1794 && host.ins.size() == 10 && jit_fwd_mixed &&
+                             ordered_pair() && mixed_full_rows() && a_lp && !split_on(E, 'f');
+      const bool staged_pair = !four && !mid_mixed && mid && E.mixed && h16_jit;
       CUfunction wide = E.mixed && !staged_pair ? jit_fwd_mixed : jit_fwd_pair;
       // At three to four rows per SM, pair fp32 columns only if the
       // ordered kernel can skip the indirect spline lookup. Keep J = 1.
@@ -5292,7 +5538,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // A missing order buffer (workspace, indexing limit) needs the generic kernel.
       const bool plane_layout = sizeof(fp) != 8 || !paired_planes() || (sp.cstride == 2 && sp.cdoff == 2 * sp.n_out);
       const bool paired = !l0 && wide && plane_layout && spline_w(E) && !E.halo.on && !E.alch && (staged_pair || !ordered_pair() || a_lp) &&
-                          (staged_pair || mid_pair ||
+                          (staged_pair || mid_pair || mid_mixed ||
                            (E.g.N >= 24LL * E.n_sm && fwd_split(E, 2) == 1)) &&
                           !split_on(E, 'f');
       // The ordinary mixed kernel already handles two channels per lane.
@@ -5981,6 +6227,11 @@ void conv_loc_prepare(CudaEngineImpl& E, int64_t Ne, bool tiled) {
 std::unique_ptr<COp> make_cuda_conv_op(const std::string& kind, const Params& p) {
   if (kind == "conv") return std::make_unique<CConv>(p);
   return nullptr;
+}
+
+void preload_conv() {
+  cudaFuncAttributes attr;
+  (void)cudaFuncGetAttributes(&attr, k_sym_check);
 }
 
 }  // namespace TM_NS

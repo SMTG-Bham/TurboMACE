@@ -38,6 +38,8 @@ def test_generated_engine_has_no_nvidia_execution_paths(tmp_path, translator):
     assert "k_edge_sum2_zbl<false, false, true," not in compiled
     assert not re.search(r"\b__shfl\w*_sync\b", compiled)
     assert "hipGraphLaunch(" not in compiled
+    assert "preload_" not in compiled
+    assert "hipFuncGetAttributes(" not in compiled
     assert "hipDevAttr" not in compiled  # HIP spells device attributes hipDeviceAttribute*
     node = (tmp_path / "hip_node_ops.hip").read_text()
     assert "E.gemm(" in node and "lsm::" not in node
@@ -173,7 +175,7 @@ def _referenced(name, code):
 # linear region) and the polar factory and long-range entry points (cuda_polar.cu, not compiled for HIP).
 OMITTED_HIP_DEFINITIONS = ("tc_gemm", "make_cuda_polar_op", "lr_begin", "lr_backward_begin", "lr_geom_bytes")
 # also in the removed linear region, called only by CUDA code HIP does not port (the conv basis products, #763)
-OMITTED_HIP_LINEAR = ("lin_gemms",)
+OMITTED_HIP_LINEAR = ("lin_gemms", "run_small", "use_small", "use_tc")
 
 
 def _generated(tmp_path, translator):

@@ -44,6 +44,7 @@ void* TM_SFX(tm_cpu_build)(const turbomace::tmace::Lowered& L, double tol, int64
   o.spline_mem_budget = budget;
   e->set_options(o);
   turbomace::tmace::add_ops(*e, L);
+  e->set_spatial_order(false);  // LAMMPS sorts its atoms spatially itself
   if (glue_profile()) e->set_profiling(true);
   return e.release();
 }

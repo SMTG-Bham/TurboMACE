@@ -1,15 +1,85 @@
 # Troubleshooting
 
+## Why does MP-0 speed up more than MPA-0 on CUDA?
+
+In the tested MP-0 medium checkpoint, eight projections after the second
+convolution round entirely to zero in float32. The Python loader can
+remove their inputs and dependent products. MPA-0 uses those projections.
+Eligibility depends on the actual weights and operations in your export.
+
+The optional `TM_PACK_ANGULAR=1` optimisation targets the first projection
+on B200 in fp32 and mixed precision. Only 38 of 128 channels were active across its angular
+blocks in MP-0 medium. All 128 were active in MPA-0 and OMAT-0.
+
+## Why can small MPA-0 timings change during an ASE run?
+
+With automatic skin selection, a fixed cell with little motion can switch
+to a shorter neighbour list. On B200, this can also change which density
+kernel runs. With mixed precision on eligible graphs, a shorter list can
+also switch the forward convolution to ordered fp32 spline rows.
+A short-list hit can also avoid a second scan of the positions. The
+calculator checks the current stream on each call and copies forces out
+of its reusable buffer, so a later call leaves earlier forces intact.
+
+Include the list build in trajectory timings and use an
+explicit positive skin to measure a fixed list policy.
+
+## Does direct ASE output require angular packing?
+
+No. On B200, a small single-system replay can skip a copy independently
+of the model weights. Set `TM_STATIC_IO=0` to compare with staged output.
+
+## Why can fp32 timings change with TM_LIN_TC=3?
+
+This setting opts into split-fp16 matrix products on eligible B200 fp32
+layers above 1,024 atoms. A smaller graph, a tiled calculation or a model
+with unsuitable channel dimensions can keep the usual kernels. The option
+can change rounding and uses extra storage for the packed weights.
+Benchmark again with the variable unset in a fresh process.
+
+## Why did CUDA MD rebuild less often during drift?
+
+A common translation leaves every pair distance unchanged. After frequent
+rebuilds or rollbacks, eligible [periodic batches](guide/md.md#collective-motion)
+can measure relative displacement and cell contraction instead. Force
+evaluation still uses the supplied positions on every step.
+
+## Why did my NVT skin stay the same?
+
+For at least 1,024 atoms the [SM100 schedule](guide/md.md#fixed-cell-nvt)
+can skip unused virials without changing the skin. Smaller cells keep
+the ordinary schedule for fast initial motion. A numeric skin, logging
+more often than every 10 steps or using a different thermostat from
+Langevin or Bussi also bypasses tuning.
+
+## Why did the NVE run keep its usual skin?
+
+Only smaller, slower cells are candidates for a narrower list.
+An explicit skin, frequent logging or a different ensemble bypasses
+the automatic schedule. See [NVE scheduling](guide/md.md#sparse-output-nve).
+
 ## Is a first call the same as starting a fresh process?
 
 A first evaluation at a new size can include allocation and kernel setup
 even when the model is loaded. Time imports, loading, a first call at
 the target size and repeated evaluations separately.
 
+On B200 the Python file loader can use a background thread to load
+kernel code during host work. `TM_CUDA_PRELOAD=0` leaves this to the
+first use. Neither setting evaluates the model in the background.
+
+On B200 a process can pay one-time costs for CUDA module loading and
+library initialisation. Use separate processes when comparing the
+default spline builder with `TM_TABLE_FIXED=0`.
+The B200 NVE driver also reduces one-time PyTorch costs for eligible
+systems. Set `TM_MD_FUSED=0` to compare all fused MD operations with
+the tensor implementation.
+
 ## Will a defect be copied into every unit cell?
 
 Only a defect already present at the same site in every copy can pass
-the complete basis check. For a stationary crystal with a single vacancy,
+the complete basis check. Patterns of up to 1,024 sites can include
+several different defects as long as the whole pattern repeats. For a stationary crystal with a single vacancy,
 a second check can group atoms with equivalent neighbourhoods and retain
 distinct sites near the defect. Set `TM_CRYSTAL_AUTO=0` for a full-cell
 control and add `skin=0` for a fresh neighbour search.
@@ -21,6 +91,13 @@ it against the new structure. It recomputes the forces using the new
 geometry. A rebuild can keep the bin table on the GPU while replacing
 the neighbour indices and periodic images. Set `skin=0` to disable list reuse or choose a positive width.
 See [automatic neighbour-list reuse](guide/compute.md#automatic-neighbour-list-reuse).
+
+## Does quartic NVE speed up individual force evaluations?
+
+The [opt-in integrator](guide/md.md#opt-in-quartic-nve) reduces how often MD calls
+the full model. The individual force evaluation is unchanged. Short runs may spend
+more time fitting the inner potential than they save during integration. Use the
+ordinary driver for unsupported systems and to validate observables.
 
 ## My device is missing
 
@@ -116,6 +193,11 @@ The B200 density contraction uses one thread per channel in all three precisions
 specialisation can run even on an odd number of atoms because each block
 handles one atom. It works independently of how the neighbour list is split.
 
+The standard B200 MPA-0 schedule accepts a wider list in fp32 and mixed
+than in fp64. The mean degree includes neighbours in the skin. A graph
+with 70 neighbours per atom may therefore use a shared pass only in
+the lower precisions.
+
 On smaller MPA-0 graphs, B200 can split a neighbour list across two warps per receiver. Increasing the atom count or widening the skin can change the schedule. See the [density and repulsion settings](reference/configuration.md).
 
 A repeated unit can contain more than 511 distinct displacement magnitudes
@@ -145,7 +227,7 @@ This override leaves the receiver and first-layer basis schedules in place. It a
 ## Why can an ASE call take longer after several small displacements?
 
 The default CUDA calculator may build a second, shorter list on the 16th
-eligible call for 4,096 to 65,536 atoms or on the 256th for 512 to 1,023
+eligible call for 4,096 to 65,536 atoms or on the 256th for 64 to 1,023
 atoms on B200. Further calls can recover that cost if the positions
 remain close and the cell stays fixed. For short sequences, set the outer
 skin explicitly to keep just the ordinary list. Use `skin=1.0` below
@@ -193,6 +275,14 @@ Yes, if all fractional coordinates stay fixed. Use
 reference crystal and supply the full deformation matrix on each call.
 Prepare a new reference when the internal coordinates change.
 
+## Why can a CUDA fp64 result change at the same spline tolerance?
+
+A coarse Bessel segment may get more intervals when the table has spare
+capacity. Repeated neighbour distances can amplify a small interpolation
+error. Check the [grid criteria](accuracy.md#cuda-bessel-tables) and
+compare with the exact radial network when a result is sensitive to the
+table budget.
+
 ## Why can the result change after evaluating another material?
 
 Adding a new element can change the radial spline grid. For reproducible
@@ -223,6 +313,10 @@ For a batch using CUDA’s device neighbour list or HIP host inputs, lower `max_
 
 Use `radial="exact"` or, if host memory permits, raise the budget above the 4 GiB default with `spline_mem_budget=8 << 30`. To reduce initial table preparation, load only the elements the intended structures use. See [configuration](reference/configuration.md).
 
+## Can I reduce memory during RFO relaxation?
+
+Large CUDA batches use compact storage automatically. Set `TM_RELAX_SUBSPACE=compact` to request it for smaller batches, or `1` for the earlier dense storage. Plan for a dense fallback if the update rank grows. For long runs with limited memory, consider L-BFGS.
+
 ## I need a Hessian or gradients of the weights
 
 For second derivatives through the PyTorch op, use a CPU or CUDA float64 model with `radial="exact"`. For weight gradients and force matching, use the differentiable training implementation. See [training and higher derivatives](guide/training.md).
@@ -230,3 +324,27 @@ For second derivatives through the PyTorch op, use a CPU or CUDA float64 model w
 ## Why did a large CUDA calculation slow down after offloading?
 
 The calculator can rebuild neighbours to avoid holding a large explicit edge list. An explicit positive ASE skin retains the list if it fits. With `TM_H_STREAM_FWD=1`, sender rows also move back from host memory during the forward pass. Leave this option off when ordinary tiling fits. See [large systems](guide/large-systems.md).
+
+## Which window follows a structure when MD splits the batch?
+
+The input order determines the static centre, stiffness and COLVAR path.
+Keep these arrays in step with the structures when reordering your inputs.
+`structure_ids` selects the random streams independently.
+
+## Can I use an existing PLUMED file?
+
+Yes. Pass a trusted file with `PlumedBias("plumed.dat", policy="passthrough")` as `bias=` to `MD.run` or `pimd`, with a
+kernel that includes the modules the file uses (OPES, for example, needs `PLUMED_OPES=1 bash
+build_tools/install_plumed.sh`). PLUMED reads the input and owns its files. Actions still need the data the driver
+supplies: fixed charges come from `charges=`, and `ENERGY` gets the model's energy (one bead in PIMD). The guides list
+what each driver supports: [MD](guide/md.md#bias-a-run-with-plumed) and [PIMD](guide/pimd.md#use-a-plumed-centroid-bias).
+The [angle wall example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/plumed_passthrough.py) runs one
+file in both drivers.
+
+## Why does one rank still dominate after balancing the slabs?
+
+Dense regions can lie on opposite sides of a cut in adjacent slabs. Try
+[staggered cuts](guide/large-systems.md#checkpoint-and-balance-long-runs)
+when two or more axes are split. On eligible four-GPU jobs the driver
+compares both axis orders automatically when you request rebalancing.
+Check the transfer cost and time per step.

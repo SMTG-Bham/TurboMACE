@@ -1,5 +1,9 @@
 // Fused integrator halves of an MD step (see turbomace/cuda_md.hpp).
 #include <cuda_runtime.h>
+#include <cub/device/device_segmented_reduce.cuh>
+#ifdef CUB_WRAPPED_NAMESPACE
+namespace cub = CUB_NS_QUALIFIER;
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -8,12 +12,38 @@
 #include <string>
 
 #include "turbomace/cuda_md.hpp"
+#include "turbomace/cv_geometry.hpp"
 #include "cuda_buffer.hpp"
+#include "cuda_md_stretch.cuh"
 
 namespace turbomace {
 namespace {
 
 constexpr int kBlock = 256;
+
+// A generic sum operation selects the segmented reduction used by the
+// tensor implementation. The built-in CUB Sum uses a different tree.
+struct MdSum {
+  __host__ __device__ double operator()(double a, double b) const { return a + b; }
+};
+
+__global__ void k_cv_rotation(int64_t size, const double* cov, double* out) {
+  for (int64_t i = int64_t(blockIdx.x)*blockDim.x+threadIdx.x; i < size; i += int64_t(gridDim.x)*blockDim.x)
+    cv_rotation(cov+9*i,out+9*i);
+}
+
+__global__ void k_cv_images(int64_t size, int64_t pairs, const double* d, const double* cells,
+                            const int32_t* ranks, double* output) {
+  for (int64_t i = int64_t(blockIdx.x)*blockDim.x+threadIdx.x; i < size; i += int64_t(gridDim.x)*blockDim.x) {
+    const int64_t s = i/pairs;
+    cv_image(d+3*i, cells+9*s, ranks[s], output+3*i);
+  }
+}
+
+__global__ void k_md_begin(int64_t* slot, int64_t* nstep, int64_t step) {
+  *slot = 0;
+  *nstep = step;
+}
 
 template <class T>
 __host__ __device__ __forceinline__ T* P(uintptr_t p) {
@@ -237,6 +267,36 @@ inline void check_launch(const char* what) {
 
 }  // namespace
 
+bool cuda_md_sum(uintptr_t values, uintptr_t offsets, uintptr_t total, uintptr_t work, size_t bytes, uintptr_t stream) {
+  const int64_t* off = P<const int64_t>(offsets);
+  auto reduce = [&](void* scratch, size_t& size) {
+    auto err = cub::DeviceSegmentedReduce::Reduce(scratch, size, P<const double>(values), P<double>(total), int64_t(1),
+                                                  off, off + 1, MdSum{}, 0., reinterpret_cast<cudaStream_t>(stream));
+    if (err != cudaSuccess) cuda_detail::throw_cuda_error(err, cudaGetErrorString(err));
+  };
+  size_t needed = 0;
+  reduce(nullptr, needed);
+  if (!work || bytes < needed) return false;
+  reduce(P<void>(work), bytes);
+  return true;
+}
+
+void cuda_md_stretch(int n, int systems, double radius, uintptr_t pos, uintptr_t anchor, uintptr_t system,
+                     uintptr_t inv, uintptr_t ref, uintptr_t cell, uintptr_t result, uintptr_t stream) {
+  if (n < 1 || n > 2048 || systems < 1 || systems > 8 || !pos || !anchor || !system || !result ||
+      bool(inv) != bool(ref) || bool(inv) != bool(cell) || !(radius > 0.))
+    throw std::invalid_argument("invalid MD stretch inputs");
+  md_stretch::bound<<<systems, md_stretch::NT, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
+      P<const double>(pos), P<const double>(anchor), P<const int64_t>(system), P<const double>(inv),
+      P<const double>(ref), P<const double>(cell), P<double>(result), n, radius, true);
+  check_launch("stretch");
+}
+
+void cuda_md_begin(uintptr_t slot, uintptr_t nstep, int64_t step, uintptr_t stream) {
+  k_md_begin<<<1, 1, 0, reinterpret_cast<cudaStream_t>(stream)>>>(P<int64_t>(slot), P<int64_t>(nstep), step);
+  check_launch("begin");
+}
+
 void cuda_md_pre(const MdPreArgs& a, uintptr_t stream) {
   if (a.n_systems <= 0) return;
   k_md_pre<false><<<unsigned(a.n_systems), kBlock, 0, reinterpret_cast<cudaStream_t>(stream)>>>(a);
@@ -277,6 +337,23 @@ void cuda_md_twice_ke(int n, uintptr_t vel, uintptr_t mass, uintptr_t terms, uin
   k_md_twice_ke<<<(n + kBlock - 1) / kBlock, kBlock, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
       n, P<const double>(vel), P<const double>(mass), P<double>(terms));
   check_launch("kinetic");
+}
+
+void cuda_cv_rotation(int64_t batches, uintptr_t cov, uintptr_t output, uintptr_t stream) {
+  if (!batches) return;
+  const int blocks = int(std::min<int64_t>((batches+31)/32, 65535));
+  k_cv_rotation<<<blocks, 32, 0, reinterpret_cast<cudaStream_t>(stream)>>>(batches, P<const double>(cov), P<double>(output));
+  check_launch("CV optimal rotation");
+}
+
+void cuda_cv_images(int64_t batches, int64_t pairs, uintptr_t d, uintptr_t cells, uintptr_t ranks,
+                    uintptr_t output, uintptr_t stream) {
+  const int64_t size = batches*pairs;
+  if (!size) return;
+  const int blocks = int(std::min<int64_t>((size+127)/128, 65535));
+  k_cv_images<<<blocks, 128, 0, reinterpret_cast<cudaStream_t>(stream)>>>(size, pairs, P<const double>(d),
+      P<const double>(cells), P<const int32_t>(ranks), P<double>(output));
+  check_launch("CV minimum image");
 }
 
 void cuda_md_log(uintptr_t twice_ke, uintptr_t energy, uintptr_t virial, uintptr_t volume, double dof,

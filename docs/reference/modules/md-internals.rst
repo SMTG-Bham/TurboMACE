@@ -207,3 +207,22 @@ turbomace.md.melchionna
 .. currentmodule:: turbomace.md.melchionna
 
 .. autofunction:: triangular_frame
+
+turbomace.md.bias
+-----------------
+
+.. autoclass:: turbomace.md.bias.BoundBias
+
+turbomace.md.plumed
+-------------------
+
+.. autoclass:: turbomace.md.plumed.Session
+
+.. autofunction:: turbomace.md.plumed.check_run
+
+.. autofunction:: turbomace.md.plumed.check_structures
+
+turbomace.md.surrogate_swap
+---------------------------
+
+.. autoclass:: turbomace.md.surrogate_swap.SurrogateFit

@@ -107,15 +107,18 @@ def _load(directory, cell, dims, cuts=None):
     return [p for p, _ in out]
 
 
-def test_save_with_uneven_cuts_and_load_on_the_same_or_another_grid(tmp_path):
+@pytest.mark.parametrize("dims,cuts", [
+    ((3, 1, 1), [[0, 0.3, 0.55, 1], [0, 1], [0, 1]]),
+    ((2, 2, 1), [[0, 0.45, 1], [[0, 0.35, 1], [0, 0.65, 1]], [0, 1]]),
+])
+def test_save_with_uneven_cuts_and_load_on_the_same_or_another_grid(tmp_path, dims, cuts):
     import torch
 
-    cuts = [[0, 0.3, 0.55, 1], [0, 1], [0, 1]]
-    a, parts = _saved(tmp_path, (3, 1, 1), cuts)
+    a, parts = _saved(tmp_path, dims, cuts)
     meta = json.loads((tmp_path / "ck" / "meta.json").read_text())
-    assert meta["P"] == 3 and meta["dims"] == [3, 1, 1] and meta["cuts"][0] == cuts[0]
+    assert meta["P"] == np.prod(dims) and meta["dims"] == list(dims) and meta["cuts"] == cuts
     # the same grid and cuts: every rank reads back exactly its own part
-    same = _load(str(tmp_path / "ck"), a.cell.array, (3, 1, 1), cuts)
+    same = _load(str(tmp_path / "ck"), a.cell.array, dims, cuts)
     for p, q in zip(parts, same):
         assert torch.equal(p.ids, q.ids) and torch.equal(p.positions, q.positions) and torch.equal(p.image, q.image)
         assert torch.equal(p.velocities, q.velocities) and q.restored

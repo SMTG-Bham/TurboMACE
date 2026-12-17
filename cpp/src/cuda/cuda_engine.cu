@@ -12,6 +12,7 @@
 // and the op factory; the other stages are in the files listed in cuda_engine_impl.cuh.
 
 #include "cuda_engine_impl.cuh"
+#include "turbomace/cuda_preload.hpp"
 #include "cuda_kernels_common.cuh"
 
 namespace turbomace {
@@ -285,8 +286,32 @@ __device__ __forceinline__ bool dvec_edge(int64_t e, const double* __restrict__ 
   if (r[e] > 0) {
     double u[3];
     edge_unit(vec, r, e, u);
-    if (gY) add_angular_dvec<LF>(L, nY, u, 1.0 / r[e], gY + e * nY, out, yzx);
-    for (int k = 0; k < 3; ++k) out[k] += gr[e] * u[k];
+    // Differentiate the degree-three polynomial sum before projecting onto
+    // the sphere. A complete row fits four float4 or eight double2 loads.
+    if (LF == 3 && nY == 16 && gY && !yzx && (reinterpret_cast<uintptr_t>(gY) & 15) == 0) {
+      fp g[16];
+      if constexpr (sizeof(fp) == 4) {
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+          const float4 q = reinterpret_cast<const float4*>(gY + 16 * e)[j];
+          g[4 * j] = q.x;
+          g[4 * j + 1] = q.y;
+          g[4 * j + 2] = q.z;
+          g[4 * j + 3] = q.w;
+        }
+      } else {
+#pragma unroll
+        for (int j = 0; j < 8; ++j) {
+          const double2 q = reinterpret_cast<const double2*>(gY + 16 * e)[j];
+          g[2 * j] = q.x;
+          g[2 * j + 1] = q.y;
+        }
+      }
+      cuda_detail::sph_dvec_g<3, double>(u[0], u[1], u[2], 1.0 / r[e], g, double(gr[e]), out);
+    } else {
+      if (gY) add_angular_dvec<LF>(L, nY, u, 1.0 / r[e], gY + e * nY, out, yzx);
+      for (int k = 0; k < 3; ++k) out[k] += gr[e] * u[k];
+    }
   }
   for (int k = 0; k < 3; ++k) gvec[3 * e + k] = gY && !acc ? out[k] : gvec[3 * e + k] + out[k];
   return true;
@@ -1001,6 +1026,11 @@ struct CudaProf {
 };
 }  // namespace
 
+void preload_engine() {
+  cudaFuncAttributes attr;
+  (void)cudaFuncGetAttributes(&attr, k_own_shifts_packed);
+}
+
 }  // namespace TM_NS
 using namespace TM_NS;
 
@@ -1659,7 +1689,9 @@ void CudaEngineT<Impl>::compute_io(int64_t N, int64_t Ne, int64_t S, uintptr_t p
   // TM_GX_DEFER (#746; 0 off): a synchronised call reads the fixed-point flags (#766) after its own synchronisation
   // instead of compute's extra one (conv_gx_overflow); a flagged call is computed again as compute would, same bits
   static const bool gx_defer = env_on("TM_GX_DEFER");
-  if (sync && gx_defer) {
+  // The ASE image-cell path consumes only host outputs. Other asynchronous
+  // callers still need the device results, including explicit device graphs.
+  if ((sync || (host_only && image_cells && E.sm100)) && gx_defer) {
     const bool packed = host_only && out_host && E.geometry_error_mapped && static_io &&
                         S == 1 && N > 0 && N <= (E.sm100 ? 1280 : 768) && need_forces && need_virial &&
                         forces >= energy && virial >= energy && out_bytes >= 24 * N + 80 &&
@@ -1709,7 +1741,7 @@ void CudaEngineT<Impl>::compute_io(int64_t N, int64_t Ne, int64_t S, uintptr_t p
         copy_out();
       }
     }
-    finish_io(stream);
+    if (sync) finish_io(stream);
     return;
   }
   compute(N, Ne, S, positions, species, system, sender, receiver, shifts, nl_version, need_forces, need_virial, energy,
@@ -1800,7 +1832,10 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     compose_linears(E);
     fuse_edge_sums(E);
   }
-  if (!E.prepared && cuda_detail::NvrtcPrefetch::threads() > 1) {  // compile the NVRTC programs beside the graph build and the spline tables
+  // A graph-only call returns before preparation. Generating and hashing
+  // every JIT source here would repeat that work at the first evaluation.
+  // The evaluation still prefetches before constructing its spline tables.
+  if (!E.prepared && !(E.sm100 && E.graph_only) && cuda_detail::NvrtcPrefetch::threads() > 1) {
     for (auto& op : E.ops) op->prefetch_jit(E, N);
     cuda_detail::NvrtcPrefetch::get().flush();
   }
@@ -3147,7 +3182,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   if (sio) std::copy(io_now, io_now + 6, io);
   // The final kernels write each result exactly once on an untiled
   // single system. Include the actual mapped addresses in the replay key.
-  if (sio && packed_output && !E.active_tile_rows && !E.lr && !g.internal_shifts &&
+  if (sio && packed_output && !E.active_tile_rows && !E.lr && (!g.internal_shifts || (E.sm100 && E.image_cells)) &&
       E.geometry_error_mapped && !E.gx_plan && same(E.gwarm)) {
     cudaPointerAttributes attr{};
     CK(cudaPointerGetAttributes(&attr, reinterpret_cast<void*>(*packed_output)));

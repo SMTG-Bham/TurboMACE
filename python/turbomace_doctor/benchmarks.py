@@ -73,10 +73,31 @@ BENCHMARKS: Dict[str, Benchmark] = {
                         needs="several CUDA GPUs, NCCL"),
     "domain-cpu": Benchmark("bench.domain.cpu_sockets", SPEED,
                             "one CPU process per socket (gloo) against one over the node; launch every rank with srun"),
+    "collective-variables": Benchmark("bench.collective_variables", SPEED, "coordination sums and RMSD alongside resident forces and virials"),
+    "committee-force-variance": Benchmark("bench.committee_force_variance", SPEED, "variance-only contraction against materialising member forces"),
+    "committee-mean-folding": Benchmark("bench.committee_mean_folding", SPEED, "compiled OMAT committee mean with and without CPU linear folding"),
+    "committee-trained-mean": Benchmark("bench.committee_trained_mean", SPEED, "trained committee means and fitted readout inference"),
+    "domain-staggered": Benchmark("bench.domain_staggered", SPEED, "shared against staggered domain load balancing", needs="4 CUDA ranks"),
+    "md-skin-pilot": Benchmark("bench.md_skin_pilot", SPEED, "MD skin selection including discarded pilot runs", needs="CUDA"),
+    "pimd-compact": Benchmark("bench.pimd_compact", SPEED, "compact against independent and replicated bead neighbour lists", needs="CUDA and Triton"),
+    "relax-subspace": Benchmark("bench.relax_subspace", SPEED, "batched RFO and trust-region step time and optimiser state"),
+    "relax-subspace-convergence": Benchmark("bench.relax_subspace_convergence", SPEED, "relaxation time, memory and evaluations to convergence"),
+    "skin-ase-timing": Benchmark("bench.skin_ase_timing", SPEED, "ASE time and fresh-list parity on rotated NPT frames"),
+    "skin-crossover": Benchmark("bench.skin_crossover", SPEED, "host neighbour reuse under translation and rotation"),
+    "skin-stretch": Benchmark("bench.skin_stretch", SPEED, "translation and minimum-stretch skin bounds", needs="CUDA and nvcc"),
+    "skin-stretch-driver": Benchmark("bench.skin_stretch_driver", SPEED, "CUDA MD with and without automatic stretch checks", needs="CUDA"),
+    "skin-trajectories": Benchmark("bench.skin_trajectories", SPEED, "host neighbour reuse on NPT and cell-relaxation frames"),
+    "umbrella-md": Benchmark("bench.umbrella_md", SPEED, "independent against batched umbrella windows"),
     # ---- physics studies (accuracy, not speed)
+    "committee-trained-readouts": Benchmark("bench.committee_trained_readouts", STUDY, "fit and validate bootstrap OMAT readouts on DFT phonon forces", needs="PyYAML"),
+    "quartic-validation": Benchmark("bench.quartic_validation", STUDY,
+                                    "validate opt-in quartic NVE on diamond Si or Ge", needs="CUDA and fp64 MPA-0"),
+    "quartic-mts": Benchmark("bench.quartic_mts", STUDY,
+                             "experimental multiple time stepping on diamond Si, Ge or C", needs="CUDA and fp64"),
     "training-compact": Benchmark("bench.training_compact", STUDY, "force-training memory and step time with only the data's element rows trainable (elements=) against the dense module"),
     "readout-sweeps": Benchmark("bench.readout_sweeps", STUDY, "readout force features by weight sweeps against coordinate sweeps seeded across a batch (#804)"),
     "readout-ridge": Benchmark("bench.readout_ridge", STUDY, "ridge fits of the final readouts (turbomace.readout_fit) against Adam on the same weights, rMD17 molecules"),
+    "readout-stability": Benchmark("bench.readout_stability", STUDY, "readout ridge fits away from their data: penalty sweep, correction on stretched frames, NVT bond stability and NVE drift (#803)"),
     "training-capacity": Benchmark("bench.training_capacity", STUDY, "largest SrTiO3 force-training step that fits on the GPU, reference against projected contraction (#798, #799)"),
     "training-symcon": Benchmark("bench.training_symcon", STUDY, "force-training step time and peak memory with the projected symmetric contraction against the reference one (#799)"),
     "training-symcon-orders": Benchmark("bench.training_symcon_orders", STUDY, "projected symmetric contraction at correlation orders 1-4 and hidden irreps up to 2e: plan storage, per-atom intermediates, step time and peak memory (#799)"),
@@ -100,8 +121,14 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "training-trace": Benchmark("bench.training_backward_trace", STUDY, "autograd nodes, gradients and step time of loss.backward() against backward(inputs=trainable) in force training, per PyTorch version"),
     "phonon-commensurate": Benchmark("bench.phonon_commensurate", STUDY, "phonons at selected q-points in the smallest supercells against one diagonal supercell, for q sets, a band path and a mesh"),
     "plumed-walkers": Benchmark("bench.plumed_walkers", STUDY, "PLUMED's per-step cost across walkers and beads against the device restraint, on CPU and CUDA", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
+    "plumed-md": Benchmark("bench.plumed_md", STUDY, "what a PLUMED bias costs classical MD end to end, against unbiased, one-sync and device-restraint runs", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
     # ---- tools
+    "omitted-pairs": Benchmark("bench.omitted_pairs.replay", STUDY, "replay fixed-cell trajectories with sparse pair checks",
+                               (("--validate", "bench.omitted_pairs.validate", "compare against complete image tuples"),),
+                               needs="standalone _omitted extension on PYTHONPATH"),
     "spline-shells": Benchmark("bench.spline_shells", TOOL, "count Si spline rows by neighbour shell for MP-0 and MPA-0"),
+    "approximate-angular": Benchmark("bench.approximate_angular_projection", TOOL,
+                                     "write a separate approximate fp64 angular projection model for research"),
     "split-radial": Benchmark("bench.split_radial", TOOL, "write an experimental MPA-0 model with a separate final radial grid"),
     "report": Benchmark("bench.report", TOOL, "regenerate the benchmark tables and plots of the docs from archived result sets"),
     "stats": Benchmark("bench.repeat_stats", TOOL, "median and spread of independent repeats of one comparison"),
@@ -111,7 +138,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
 # bench modules that are shared code, not commands (the registry test classifies every bench/**/*.py)
 LIBRARIES = frozenset({"bench", "bench.compare_common", "bench.md_common", "bench.structures", "bench.plan",
                        "bench.plan.common", "bench.plan.records", "bench.plan.probe", "bench.plan.compete_report",
-                       "bench.pimd_exchange_gate", "bench.domain.collect"})
+                       "bench._pimd_compact", "bench.pimd_exchange_gate", "bench.domain.collect"})
 SUITE_HIP = "bench.hip"
 
 

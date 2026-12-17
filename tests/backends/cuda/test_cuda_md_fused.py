@@ -172,3 +172,75 @@ def test_nve_checks_and_log():
             t.fill_(x)
             assert driver._bad_of(b).item() == (not np.isfinite(x))
         t.zero_()
+
+
+def test_single_nve_native_sum_and_counters():
+    """The compact path must preserve single-system reduction order and step numbering."""
+    if torch.version.hip is not None or torch.cuda.get_device_capability() != (10, 0):
+        pytest.skip("SM100 single-system NVE")
+    gen = torch.Generator(device="cuda").manual_seed(896)
+    with torch.cuda.stream(torch.cuda.Stream()):
+        stream = torch.cuda.current_stream().cuda_stream
+        slot = torch.full((1,), 77, dtype=torch.int64, device="cuda")
+        current = torch.zeros((), dtype=torch.int64, device="cuda")
+        core.md_begin(slot.data_ptr(), current.data_ptr(), 2**32 + 1, stream)
+        assert slot.item() == 0 and current.item() == 2**32 + 1
+        scratch = torch.empty(256, dtype=torch.uint8, device="cuda")
+        for n in (1, 257, 512, 4097, 32768):
+            v = torch.randn(n, generator=gen, **F64)
+            offsets = torch.tensor([0, n], device="cuda", dtype=torch.int64)
+            out = torch.empty(1, **F64)
+            args = v.data_ptr(), offsets.data_ptr(), out.data_ptr(), scratch.data_ptr()
+            assert not core.md_sum(*args, 0, stream)
+            assert core.md_sum(*args, scratch.numel(), stream)
+            expected = torch.segment_reduce(v, "sum", offsets=offsets, axis=0, unsafe=True)
+            assert _bits(out, expected) == 0
+
+
+def test_native_sum_without_offsets(monkeypatch):
+    """The atomic tensor control has no segment offsets for CUB."""
+    from turbomace import _segsum
+    from turbomace.md import NVE
+    from turbomace.md.driver import _Batch, _Item
+
+    if torch.version.hip is not None or torch.cuda.get_device_capability() != (10, 0):
+        pytest.skip("SM100 single-system NVE")
+    monkeypatch.setenv("TM_MD_FUSED", "1")
+    monkeypatch.setattr(_segsum, "_ENABLED", False)
+    n = 512
+    item = _Item(0, np.ones(n, dtype=int), np.zeros((n, 3)), np.zeros((n, 3)), np.ones(n),
+                 20.0 * np.eye(3), np.ones(3, dtype=bool), 0.03, 3 * n, com=False)
+    cfg = dict(fix_com=False, dt=0.1, timestep=1.0, seed=1, hash_noise=False, ensemble=NVE())
+    b = _Batch([item], torch.device("cuda"), lambda z: z - 1, cfg)
+    assert b.md_reduction is None and b.total_mass.item() == n
+
+
+@pytest.mark.skipif(torch.version.hip is not None, reason="NVIDIA CUDA graphs")
+def test_md_stretch_periodic_images_and_distinct_atoms():
+    # The second system has a single atom. Its self-image can move with
+    # the cell, but a displacement of that atom cannot shorten the pair.
+    cell = torch.eye(3, **F64).repeat(2, 1, 1) * 6.6
+    inv = torch.linalg.inv(cell)
+    system = torch.tensor([0, 0, 0, 1], device="cuda", dtype=torch.int64)
+    pos = torch.tensor([[1., 0., 0.], [1.1, 0., 0.], [0.9, 0., 0.], [-3., 0., 0.]], **F64)
+    anchor = torch.zeros_like(pos)
+    out = torch.empty(2, **F64)
+
+    def bound(current):
+        core._md_stretch(4, 2, 6.5, pos.data_ptr(), anchor.data_ptr(), system.data_ptr(), inv.data_ptr(),
+                         cell.data_ptr(), current.data_ptr(), out.data_ptr(), torch.cuda.current_stream().cuda_stream)
+        return out.cpu().numpy()
+
+    rot = torch.tensor([[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]], **F64)
+    rotated = cell @ rot
+    np.testing.assert_allclose(bound(rotated), [.2, 0.], atol=1.e-9)
+    rotated[1, 0, 1] = 5.9  # image absent at radius 6.5 now inside the cutoff 6
+    assert bound(rotated)[1] > .5
+    pos[0, 1] += 6.6  # one atom changed its image independently
+    assert bound(cell)[0] > .5
+    for x in (float("nan"), float("inf"), 1.e-10):
+        bad = cell.clone()
+        bad[0, 0, 0] = x
+        assert not bound(bad)[0] < .5
+    pos[0, 1] = float("nan")
+    assert not bound(cell)[0] < .5

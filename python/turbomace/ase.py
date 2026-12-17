@@ -357,9 +357,10 @@ class TurboMACECalculator(Calculator):
         large = self.model.is_cuda and len(src) > _PACKED_IO_MAX_ATOMS and self._large_cuda_search(len(src))
         try:
             if not large and self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
-                ref, cell, pbc, pos = self.neighbors.topology(src)
-                if not want_energies and (4096 <= len(pos) <= 65536 or 512 <= len(pos) < AUTO_SKIN_ATOMS):
-                    ref = self.neighbors._ase_inner(src, ref, cell, pos)
+                if not want_energies and (4096 <= len(src) <= 65536 or 64 <= len(src) < AUTO_SKIN_ATOMS):
+                    ref, cell, pbc, pos = self.neighbors._ase_topology(src)
+                else:
+                    ref, cell, pbc, pos = self.neighbors.topology(src)
                 pending = self.model._launch_skin_cuda(src, ref, cell, pbc, pos, want_stress, want_energies,
                                                        features=features, volume=volume)
         finally:  # (while the device runs)

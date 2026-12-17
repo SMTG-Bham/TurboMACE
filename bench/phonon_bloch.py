@@ -2,8 +2,9 @@
 
 ``python -m bench.phonon_bloch MODEL.tmace [--device cuda] [--supercells 2 3 4 5] [--points 60]``
 
-For each structure (diamond Si, cubic SrTiO3), times ``turbomace.bloch.dynamical_matrices`` on a band path (exact at
-every point, from the reference executor), and ``Phonons(model, supercell=(N, N, N)).run`` + ``band_structure`` on
+For each structure (diamond Si, cubic SrTiO3, and with ``--structures srtio3-triclinic`` SrTiO3 without symmetry:
+a sheared cell with unequal axes and every atom off its site), times ``turbomace.bloch.dynamical_matrices`` on a band path (exact at
+every point, from the reference executor; with ``--mesh M`` on a Gamma-centred M x M x M grid instead), and ``Phonons(model, supercell=(N, N, N)).run`` + ``band_structure`` on
 the same path for each N (finite displacements on the engine, interpolated between commensurate q-points). Reports
 wall time, the Bloch path's peak memory (the engine's own allocations are not counted) and the largest phonon-energy difference along the path from the Bloch result (meV), and the
 difference at Gamma and at (1/N, 0, 0) and (1/N, 1/N, 1/N), which each supercell contains exactly. Writes JSON with --json.
@@ -27,7 +28,12 @@ def _structures():
     a = 3.905
     sto = Atoms("SrTiO3", scaled_positions=[[0, 0, 0], [0.5, 0.5, 0.5], [0.5, 0.5, 0], [0.5, 0, 0.5], [0, 0.5, 0.5]],
                 cell=[a, a, a], pbc=True)
-    return {"si": si, "srtio3": sto}
+    # low symmetry (#783's open validation): SrTiO3 in a sheared cell with unequal axes and every atom moved off its
+    # site, so no point operation maps the crystal to itself and no q-point is related to another
+    tri = Atoms("SrTiO3", scaled_positions=[[0.01, -0.02, 0.0], [0.5, 0.52, 0.47], [0.48, 0.5, 0.03],
+                                            [0.53, 0.02, 0.5], [-0.02, 0.47, 0.51]],
+                cell=[[3.93, 0.0, 0.0], [0.21, 3.88, 0.0], [-0.17, 0.12, 3.97]], pbc=True)
+    return {"si": si, "srtio3": sto, "srtio3-triclinic": tri}
 
 
 def _peak(device):
@@ -54,6 +60,7 @@ def main(argv=None):
     p.add_argument("--points", type=int, default=60)
     p.add_argument("--chunk", type=int, default=8, help="q-points per Bloch evaluation (memory grows with it)")
     p.add_argument("--structures", nargs="+", default=["si", "srtio3"])
+    p.add_argument("--mesh", type=int, help="a Gamma-centred MESH^3 grid of q-points instead of the band path")
     p.add_argument("--legacy-images", dest="mean_images", action="store_false",
                    help="ASE's single minimum image per supercell vector (default: the mean over equivalent images)")
     p.add_argument("--json")
@@ -69,10 +76,14 @@ def main(argv=None):
     rows = []
     for name in a.structures:
         atoms = _structures()[name]
-        path = atoms.cell.bandpath(npoints=a.points)
+        if a.mesh:
+            g = np.arange(a.mesh) / a.mesh
+            kpts = np.stack(np.meshgrid(g, g, g, indexing="ij"), -1).reshape(-1, 3)
+        else:
+            kpts = atoms.cell.bandpath(npoints=a.points).kpts
         extra = [[0.0, 0.0, 0.0]] + [v for n in a.supercells for v in ([1.0 / n, 0, 0], [1.0 / n] * 3)]
-        q = np.vstack([path.kpts, extra])  # the path, then Gamma and two q-points commensurate with each supercell
-        npath = len(path.kpts)
+        q = np.vstack([kpts, extra])  # the path (or mesh), then Gamma and two q-points commensurate with each supercell
+        npath = len(kpts)
         # warm-up (allocator, kernels) on one point, then the timed run
         dynamical_matrices(program, atoms, q[:1], device=a.device)
         _reset(a.device)
@@ -82,7 +93,7 @@ def main(argv=None):
         if a.device.startswith("cuda"):
             torch.cuda.synchronize()
         tb = time.perf_counter() - t0
-        rows.append(dict(structure=name, atoms=len(atoms), method="bloch", supercell=None, qpoints=len(q),
+        rows.append(dict(structure=name, atoms=len(atoms), method="bloch", supercell=None, qpoints=len(q), mesh=a.mesh,
                          seconds=tb, peak_mib=_peak(a.device), chunk=a.chunk, path_error_mev=0.0,
                          commensurate_error_mev=0.0,
                          lowest_mev=float(bloch[:, 0].min() * 1e3)))

@@ -3,7 +3,118 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## B200 density and basis derivatives
+
+The small fused density kernel keeps the original radial coefficients.
+On SM100 with CUDA 13, the fp64 basis derivative permutes both operands
+of each 16-term dot product in the same way. This preserves the products
+and can change the last bits of a sum. Compare against the scalar path
+with `TM_CONV_BASIS_J=1`, including partial tiles, inactive edges and
+multiple species. Use `TM_CONV_ORDER=1` to disable automatic density
+location sharing when checking that optimisation.
+
+The B200 mixed 64-row linear tile retains the same 32-channel summation
+chunks. The ordered mixed forward kernel can use fp32 spline coefficients
+in place of compact rows. Check energies, forces and strain derivatives
+against the exact radial model around three and four receivers per SM.
+For grouped harmonic copies, compare with `TM_CONV_BASIS_SEG=0` on
+structures with partial warps and inactive skin edges.
+
+## CUDA projections with zero weights
+
+In eligible fp32 and mixed models, the Python loader checks angular weights
+after conversion to float32. A single nonzero value, including a surviving
+subnormal, keeps the full projection. The reduced convolution retains
+the original scalar paths and radial offsets. Different kernel choices
+can change the summation order, so compare forces, stress and energy per
+atom within tolerance. The fp64 loader uses the original weights.
+
+With `TM_PACK_ANGULAR=1`, the eligibility test uses exact zeros after casting
+to float32. Reordering channels can change rounding. A 192-frame B200
+check including strain found a peak force-component difference of
+6.43 × 10⁻⁶ eV/Å from ordinary fp32. With the additional sparse contraction,
+a second check against full TurboMACE fp64 measured peak differences of
+7.85 × 10⁻⁶ eV/Å in fp32 and 6.72 × 10⁻⁶ eV/Å in mixed precision.
+
+For mapped ASE outputs on SM100, test changing positions, replacing the
+pinned host buffer, interleaving graph calls and retaining earlier results.
+A geometry failure must still be reported before returning any arrays.
+Recheck your own export and structures.
+The offline benchmark for approximate fp64 projection writes a different
+model and bounds only the local contraction error.
+
+## CUDA convolution on B200
+
+The paired fp32 and mixed forward kernels may factor a shared coupling
+magnitude out of the sum over neighbours. For eligible large fp64 graphs,
+the reverse basis kernel contracts the spline values and their derivatives
+with the same 16-by-64 gradient using fp64 tensor cores. These operations
+change summation order. Deterministic mode retains the previous reductions.
+
+With `TM_LIN_TC=3` on B200, eligible fp32 linear layers split operands into
+scaled high and residual fp16 components. Three tensor products contribute
+to an fp32 sum. The specialised 128-channel kernel accumulates the leading
+product separately from the two cross terms. This omits the product of
+the two residuals and can change numerical errors. Compare to fp64 over
+a representative range of forces before adopting the option.
+
+The automatic paired fp32 and mixed forward kernels can multiply the
+radial weight by the input before accumulating angular components.
+This changes rounding. Deterministic execution retains the previous
+contraction order. The grouped fp64 receiver keeps the original spline
+arithmetic and accumulation order. For a complete single-element view,
+the fused reverse basis kernel can store the radial derivative in the
+unused gradient slot of the constant spherical harmonic. Check energy,
+forces and stress against the same model with exact radial evaluation.
+
+## List reuse during collective motion
+
+For a changing cell, the old list excludes only image pairs originally
+at least one list radius apart. Their affine separation is bounded below
+by that radius times the smallest singular value of the deformation.
+The CUDA MD check bounds its square from below using the rotated Gram
+matrix and the remaining off-diagonal row sums. It charges contraction
+only, with a numerical margin, and rejects unsafe inverses.
+
+For every system the check subtracts a common translation and adds the
+two largest residual displacements of distinct atoms. The residual of
+an atom relative to its own periodic image is zero. The largest bound
+across systems must stay below the skin. Rebuilds at different steps can
+change summation order and roundoff. Use `TM_MD_STRETCH=0` to compare
+with the original schedule.
+
+## Fixed-cell NVT scheduling
+
+Compare seeded Langevin and Bussi runs at the same skin, including a
+neighbour rebuild inside a speculative chunk. Check logged kinetic energy,
+temperature, pressure and stress and compare final positions, velocities,
+forces and stress even when the last step is between log records. A change
+of skin can change summation order. Recompute each endpoint with fresh
+neighbours in fp64. The thermostat exchanges energy with the system, so
+total energy conservation is unsuitable as an NVT acceptance test.
+
+## Sparse-output NVE
+
+The automatic SM100 schedule preserves force evaluations and the Verlet
+rebuild rule. At a fixed skin, compare pressure, stress and final forces
+against a run computing every virial. Changing the skin can change
+summation order. Validate the final geometry with a fresh calculation
+and track conservation along each trajectory separately. Set
+`TM_DETERMINISTIC=1` to retain the ordinary scheduling policy during
+reproducibility checks.
+
 ## CUDA startup checks
+
+The CUDA preload worker queries compiled code without launching
+kernels or touching model weights. The CUDA hidden-basis inverse now
+accumulates a contiguous row before transposing it. The product order
+for each coefficient and the held-out acceptance checks are unchanged.
+
+The SM100 spline builder accumulates its specialised matrix products in
+double precision. The ten-input scalar density projection uses three
+partial sums. The usual spline tolerance and error checks apply. A
+different cuBLAS release can change reduction order, so compare results
+within tolerance when switching table builders.
 
 The SM100 hidden-basis check reconstructs all four coefficients on the
 same held-out rows as the host check. It uses double accumulation, rounds
@@ -24,6 +135,11 @@ propagation. Log calculations retain the per-system kinetic-energy
 reduction. Small rounding differences in observable sums are possible
 with different PyTorch releases.
 
+On SM100, a single NVE system can use a native segmented reduction
+with a double-precision addition operator. It reproduced the PyTorch
+kinetic and mass sums exactly in the tested CUDA versions. The reduction
+tree may change between toolkit releases.
+
 ## Partial CPU spline tables
 
 With `TM_TABLE_REACH=1`, each stored segment uses the original grid search,
@@ -32,6 +148,22 @@ The CPU checks every in-range distance before evaluation and extends the tables
 on a miss. Native lookup rejects a missing segment. When a smaller table fits
 `spline_mem_budget` and a full table would exceed it, the two settings can use
 different radial methods and produce different round-off and interpolation errors.
+
+## CUDA Bessel tables
+
+An interpolation error near the cutoff can accumulate when many neighbours
+have similar distances. At `spline_tol=1e-7` the fp64 device builder
+rechecks coarse active segments of a single shared, untransformed Bessel
+table with a cutoff. It proposes 16 intervals for segments with fewer
+than 16. The full proposal must fit `spline_mem_budget` and add at most
+1% to the interval count. Only segments whose sampled errors decrease
+and meet the tolerance change. Plain fp32, mixed and pair-dependent
+tables keep their original grids.
+
+The sampled error test does not bound the total energy, forces or stress.
+Validate strongly distorted and compressed structures against a float64
+reference. Compare with `radial="exact"` to isolate interpolation effects.
+The exact radial network still uses the selected feature precision.
 
 ## Changing composition on CUDA
 
@@ -73,13 +205,22 @@ On B200 the fp64 linear kernels can share the result of a double-precision
 division across lanes that scale the same row. This preserves the
 normalisation formula and the order of the matrix products.
 
+## Degree-three CUDA force derivatives
+
+For an aligned row of 16 spherical harmonic gradients in the standard
+axis order, the force kernel differentiates the summed polynomial before
+projecting it onto the unit sphere. The gather still sums contributions
+in the original order. Compare force components and strain derivatives
+at fixed precision and reduction mode. Expect some rounding differences
+from the earlier per-term projection.
+
 ## Shorter ASE neighbour lists
 
 The CUDA calculator's optional 0.1 Å inner skin limits each Cartesian
 component of displacement to less than 0.025 Å at fixed cell. The change
 in pair distance is below 2 × √3 × 0.025 Å, which leaves every omitted
 pair beyond the cutoff. Different lists can change floating-point summation
-order. The same checks apply to the SM100 trial at 512 to 1,023 atoms.
+order. The same checks apply to the SM100 trial at 64 to 1,023 atoms.
 Deterministic mode disables this optimisation.
 
 ## Repeated environments
@@ -158,7 +299,10 @@ differ from `skin=0`, so compare within the precision tolerance.
 checks a common repeating motif in the supplied order. A stored reference
 can also certify a common linear map. Candidate factors may be adjacent
 float64 values when division reverses a rounded cell multiplication.
-The final comparison must reproduce every coordinate exactly. The basis search
+The same rule applies to a diagonal unit cell recovered from a supercell.
+Each candidate step multiplied by its copy count must reproduce the cell
+entry. A previous mismatch can guide an early rejection. Acceptance still
+requires every coordinate to match exactly. The basis search
 adds 0.35 Å to the cutoff. For a build radius R, deformation F from the
 build cell and maximum non-affine basis displacement d, an omitted
 distance is at least R times (1 minus the Frobenius norm of F minus
@@ -269,6 +413,10 @@ elsewhere in the model.
 On A100 and B200 the two-warp fp32 and mixed density pass can share per-edge spline indices and interpolation
 coordinates with the convolution. It preserves the original index as the tie-breaker
 for equal rows. Lists longer than 256 edges keep their input order.
+For SM100, test graphs just below and above the mean degree limit
+(64 for fp64, 96 for fp32 and mixed) with an active repulsive pair.
+Include steps that cross the covalent cutoff and compare the energy,
+forces and virial against the standard block kernel.
 The two-warp density and ZBL pass retains the forward reduction order. The fused backward pass can change gradient rounding.
 Scheduling the same channels across neighbouring receivers on A100 keeps the
 edge order within each output channel. It does not change the interpolation or
@@ -371,8 +519,39 @@ TM_QUAL_CHECKPOINT=/path/to/model.model TM_QUAL_DIR=scan-results \
 The suite also checks finite-difference forces and stress, periodic images, model heads
 and batch composition. [Qualification tests](https://github.com/SMTG-Bham/TurboMACE/tree/main/tests/qualification)
 
+## Quartic integration
+
+The public schedule was checked on 4,096-atom diamond Si at 300, 450 and 600 K
+and diamond Ge at 600 K with MPA-0 medium in CUDA fp64. Two independent 48 ps
+runs per condition passed the criteria below. See the
+[validation protocol and measured errors](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-quartic-nve-780.md).
+The estimates apply to the sampled observables and conditions.
+
+The [opt-in split integrator](guide/md.md#opt-in-quartic-nve) changes the numerical
+integration protocol. It checks that every atom remains less than 1 Å from its reference
+site at full evaluations, keeping the fixed 2 Å neighbour skin valid. Each run checks
+finite forces and total energy, energy excursion below 0.1 meV/atom from step zero and,
+from 3 ps onward, an absolute fitted drift below 0.01 meV/atom/ps at completion.
+
+Qualification additionally compares against full-force 1 fs Verlet from the same
+equilibrated state. Use an 8 fs observation grid, 128 sampled sites and a Hann window.
+Require velocity-spectrum total variation below 0.05, relative mean temperature
+difference below 2% and relative RMS displacement difference below 5%. These
+offline checks are independent of the runtime guards. Verify new observables and
+longer trajectories against full-force controls. Passing endpoint energy checks alone
+cannot establish agreement of dynamical observables.
+
+## Classical umbrella sampling
+
+For a matched comparison between separate and batched windows, keep the
+initial velocities, seed and each window's `structure_ids` entry fixed and
+set `noise="hash"`. Compare the CV, bias energy and trajectory per window.
+The harmonic-trap test also checks the profile against the analytic result
+with both MBAR and WHAM after reading the COLVAR files.
+
 ## Known limits
 
+- **Relaxation Hessians.** On eligible large CUDA batches automatic compact RFO and trust-region updates keep the initial curvature outside the basis and can change rounding. Compare accepted steps, trust radii and convergence to the same force threshold against dense steps.
 - **Hessians and phonons.** Check a displacement sweep with fp64 exact radial evaluation before interpreting a soft mode. Splines have piecewise curvature, and small displacements amplify force errors. See [Vibrations, phonons and thermochemistry](guide/vibrations.md).
 - **Cutoff and basis.** Some attention or nonlinear models already have a jump at the cutoff. The export preserves it. For the Chebyshev basis, TurboMACE differentiates the radial term that mace-torch omits from its forces.
 - **Stress on open axes.** TurboMACE divides the strain derivative by the supplied cell volume. In a slab or a molecule in a box, mace-torch may extend the cell before dividing. Compare virials or use the same volume when checking stress.
@@ -392,6 +571,11 @@ size, sampling and, for path integrals, the bead count. See [Molecular dynamics]
 [Path-integral molecular dynamics](guide/pimd.md) and the [qualification tests](https://github.com/SMTG-Bham/TurboMACE/tree/main/tests/qualification).
 
 ## CUDA reduction order and local calculations
+
+For distributed runs, compare forces by global atom ID after rebalancing.
+Staggered cuts preserve halo coverage but can change floating-point summation
+order. Verify energy and stress as well as ownership after a restart.
+For automatic cuts check both split orders and a return to shared planes.
 
 With a fixed edge order, the serial buffered sender pass carries the running sum across receiver chunks when the destination starts at zero and no other gradient has contributed. The tested fp32 and fp64 calls reproduced the full-buffer bytes. Tiles, checkpoints, halos, recomputation, alternate kernels and other devices may use different reduction orders.
 

@@ -3,6 +3,7 @@
 // per-tile edge geometry and harmonics (see cuda_engine_impl.cuh).
 
 #include "cuda_engine_impl.cuh"
+#include "turbomace/cuda_preload.hpp"
 #include "cuda_kernels_common.cuh"
 
 #include <future>
@@ -182,6 +183,11 @@ __global__ void k_sph_edges(int64_t e0, int64_t n, const double* __restrict__ ve
 }
 
 }  // namespace
+void preload_graph() {
+  cudaFuncAttributes attr;
+  (void)cudaFuncGetAttributes(&attr, k_graph_check);
+}
+
 }  // namespace TM_NS
 using namespace TM_NS;
 

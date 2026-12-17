@@ -41,7 +41,7 @@ CUDA falls back to ordinary computation without a retained skin list.
 1,024 atoms on CUDA and 0.5 Å from 1,024 onwards. If the outer list has
 at least 64 neighbours per atom on average, the calculator may try a
 second list with a 0.1 Å skin. It tries once per outer list, on the 16th
-eligible call for 4,096 to 65,536 atoms or the 256th for 512 to 1,023
+eligible call for 4,096 to 65,536 atoms or the 256th for 64 to 1,023
 atoms on B200 (SM100). Other sizes keep the outer list.
 
 At that point the calculator checks that the cell still matches and every
@@ -49,6 +49,12 @@ Cartesian position component differs by less than 0.025 Å from the outer
 reference. A new GPU search uses the current positions. The calculator
 keeps the shorter list only if it removes at least 15% of the edges and
 the list is nonempty.
+
+When the distance between the two reference structures leaves enough
+of the outer skin for all motion allowed by the shorter list, one scan
+can validate both lists. The calculator still checks species, atom
+count, periodic flags and the cell. If the bound fails, it checks the
+outer list independently and rebuilds it when necessary.
 
 Every subsequent use checks the fixed cell and the same component limit
 against the shorter list's own reference positions. A failed check returns
@@ -72,6 +78,46 @@ forces_per_structure = np.split(batch["forces"], splits)
 Structures and atoms keep their input order. For CUDA batches using the device neighbour list and for HIP host-input batches, `max_atoms` sets the target size per engine call. A structure larger than the limit runs alone. For independent calculations on several GPUs, see [Split independent structures across GPUs](multi-gpu.md).
 
 ## Choose an engine
+
+With CUDA and `precision="fp32"` or `"mixed"`, the Python loader checks for
+a convolution followed by a linear projection and a scalar symmetric
+contraction. If all angular projection weights become zero in the engine
+precision and no other operation uses those intermediates, the loader
+can skip those angular channels. This also works for moving atoms.
+The original program is available through `model.program`.
+
+B200 automatically combines density and repulsion for eligible small
+MPA-0 graphs, including wide Verlet lists. With CUDA 13, the fp64
+tensor-core basis derivative can load four doubles at once. Both
+optimisations work independently of angular packing.
+
+With automatic scheduling, eligible B200 mixed linears use 64-row tiles
+at 512–768 atoms. For grouped fp32 and mixed views on B200 with CUDA 13,
+the engine starts copying angular features while locating the radial
+interval. For complete fp32 and mixed graphs of at least 4,096 atoms, a
+call with one species can still use the single-element basis kernel after
+a multi-element call. The model keeps the other tables available for reuse.
+
+On B200, set `TM_PACK_ANGULAR=1` before loading a CUDA fp32 or mixed model to try
+packing partially active projections. The loader groups the active channels
+in a private copy and permutes the matching contraction weights and the
+next linear map. The engine checks for a zero tail before shortening the
+matrix products. The first symmetric contraction can skip products when
+all angular inputs to a channel are exactly zero. The backward pass still
+evaluates terms with a single angular factor because their derivatives
+can be nonzero. Benchmark both settings for your shapes and species.
+Small systems can take longer. Unset the variable to use the original order.
+
+Independently of packing, a small B200 ASE call can return energy, forces
+and stress directly to pinned host buffers on graph replay. The calculator
+waits for completion before returning. Switching buffers or using a different
+graph remains supported.
+
+For B200 fp32 calculations above 1,024 atoms, try `TM_LIN_TC=3` before
+starting Python. Load the model in fp32 as usual. Eligible linear layers
+then use split-fp16 tensor products with fp32 accumulation. Compare energy,
+forces and stress with fp64 on representative frames, including close
+contacts. Leave the variable unset for the usual fp32 calculation.
 
 `tm.load` defaults to CPU, fp64 features and spline radial functions. Select `device="cuda:0"` for NVIDIA, `device="metal", precision="fp32"` for Apple, or `device="hip:0"` for AMD. Set `elements=[...]` to prepare tables for known atomic numbers. CUDA selects first-layer basis columns from the current graph and caches products for up to three previous compositions. For numerical comparisons, `radial="exact"` evaluates the radial network on CPU, CUDA, HIP or Metal. Metal exact evaluation still uses fp32. Read [Options and environment variables](../reference/configuration.md) for table budgets and load options, and [Accuracy and validation](../accuracy.md) for measured tolerances.
 
@@ -108,6 +154,11 @@ For MPA-0, the engine can share the edge traversal between density and repulsion
 when there are 32–64 edges per atom on average. This applies at 64–768 atoms in
 fp32 or mixed and 384–768 in fp64. All three precisions can also use the shared
 traversal at 1,536–4,096 atoms with automatic convolution settings.
+
+For the standard MPA-0 medium export on B200, automatic density and
+repulsion fusion covers complete graphs of 64–4,096 atoms with an
+average of 32–64 edges per atom in fp64 or 32–96 in fp32 and mixed.
+The wider range can help when the neighbour list includes a skin.
 
 On B200, set `TM_GRID_STEPS=2` before preparing an fp64 MPA-0 medium
 model to try a smaller spline table for a single element pair. Check the
@@ -196,6 +247,30 @@ You can reuse a model as the batch size changes. Leave the [convolution override
 unset to retain automatic selection.
 
 ## Preparing a CUDA model
+
+CUDA can spend a little more time preparing an fp64 model with an
+untransformed Bessel radial basis. The [accuracy guide](../accuracy.md#cuda-bessel-tables)
+describes when it refines the spline grid and how to check the result.
+
+For a single species in one system of up to 768 atoms, eligible fp32 and
+mixed force calls can evaluate adjacent readout and interaction projections
+together. They retain separate outputs and share the input gradient update.
+The independent paths remain available when the layout or accumulation
+mode requires them, including deterministic runs. The optimisation needs
+no model conversion.
+
+When Python loads a model file with an explicit `device="cuda"` or
+`device="cuda:N"`, a worker can ask the SM100 driver for kernel
+attributes while the host reads the weights and lowers the program.
+The worker joins before `load` returns, including on errors. This can
+initialise CUDA before file validation finishes. Set `TM_CUDA_PRELOAD=0`
+before loading to turn this off. Passing a `Program` skips the worker.
+
+On B200, eligible ten-input and 64-input radial layers use dedicated
+double-precision products to prepare spline tables. This avoids loading
+general matrix kernels during the first evaluation. Setting
+`TM_TABLE_FIXED=0` selects cuBLAS for these products. Configure it
+before loading the model when you supply `elements`.
 
 Reuse a loaded model when evaluating several structures. On B200, the
 engine can prepare large per-element matrix products, mixed-precision
@@ -353,8 +428,11 @@ expand the results to the original atom order. Repeat a small ASE cell
 along periodic axes, keeping the original order. Counts may differ by
 axis. For a slab use a full-rank cell and a repeat of one along its open
 axis. A repeated vacancy or substitution must occur in the same place
-in every copy. The additional layouts require at least 32 copies of at
-most 128 sites.
+in every copy. At least 32 copies are needed for bases of up to 128
+sites. Larger bases of 129–1,024 sites need eight or more copies.
+Keep open directions inside the basis. For example, a 288-site slab
+repeated four times along each in-plane axis has 4,608 sites. The
+positions in each copy must reconstruct exactly from the same slab.
 This supports a moving basis if every copy has the same internal
 coordinates. For example, this changes the relative positions of the
 silicon sites in every cell.
@@ -466,6 +544,8 @@ internal coordinates or a changing composition, use `model.compute(atoms)`.
 ## Compare or combine potentials
 
 `Committee(["m0.tmace", "m1.tmace"])` from `turbomace.committee` evaluates several models on the same structures. `compute` returns the mean, individual predictions (`*_comm`), population variances (`*_var`), and the per-atom force deviation (`force_dev`) when forces are requested.
+
+Pass `affine=True` to let the committee evaluate a smaller set of members when their final scalar readouts share an exact affine relation. The constructor compares the programs and certifies the readout weights. All member predictions and variances remain available. Full-rank committees and members with different nonlinear features run directly. MD and relaxation compute the force variance from the selected forces. Setting `max_force_dev` uses every member for the stopping decision.
 
 For additive corrections on CPU or CUDA, `tm.SumModel(first, second)` sums the predictions of its component potentials. A fixed-charge `tm.Electrostatics` component supports Ewald, particle-mesh Ewald and damped shifted-force sums. See the [potential API](../reference/modules/turbomace.rst) for charge inputs and boundary conditions.
 

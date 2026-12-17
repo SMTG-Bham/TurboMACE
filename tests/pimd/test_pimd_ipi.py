@@ -400,7 +400,7 @@ def test_isotope_td_fep_agrees_with_ipi(tmp_path):
     data = run_ipi(tmp_path, atoms, trap_calculator(k), P, T, timestep=0.25, steps=80000, tau=50.0, stride=4,
                    properties=["step", f"isotope_zetatd(alpha={alpha!r};atom=0)"])
     assert data[0, 1] == 0.0 and data[0, 3] == pytest.approx(alpha ** (1.5 * (P - 1)), rel=1e-6)
-    z = data[1000:, 3]  # after 4 ps
+    z = data[1000:, 3]  # after 1 ps (stride 4 x 0.25 fs)
     mean, err, _ = mean_and_error(z)
     ipi = -1.5 * kt * np.log(alpha) - kt * np.log(mean)
     ipi_err = kt * err / mean

@@ -352,6 +352,66 @@ __global__ void k_tb_test(int64_t n_pt, int64_t n_out, int64_t pitch, const TbTe
   }
 }
 
+// B200 radial table products. Avoid loading the general GEMM library
+// kernels for the two widths used by medium MP-0 and MPA-0.
+__global__ void k_tb_input_product(int m, int n, const double* __restrict__ a,
+                                   const double* __restrict__ b, double* __restrict__ c, int ldc) {
+  const int i = blockIdx.x * 256 + threadIdx.x;
+  const int row = i / n, col = i % n;
+  if (row >= m) return;
+  a += row * 10;
+  double t = 0;
+  if (n == 1) {
+    // The scalar density projection is a matrix-vector product. Use
+    // three short partial sums to preserve its observed SM100 rounding.
+    double part[3];
+    #pragma unroll
+    for (int j = 0; j < 3; ++j) {
+      const int p = 3 * j;
+      const double x = __fma_rn(a[p + 1], b[p + 1], __dmul_rn(a[p], b[p]));
+      part[j] = __fma_rn(a[p + 2], b[p + 2], x);
+    }
+    t = (part[0] + part[2]) + (part[1] + __dmul_rn(a[9], b[9]));
+  } else {
+    #pragma unroll
+    for (int j = 0; j < 10; ++j) t = __fma_rn(a[j], b[j * n + col], t);
+  }
+  c[row * ldc + col] = t;
+}
+
+// The 64-wide product uses a 16 by 32 tile. Each warp writes four rows.
+__global__ void k_tb_product(int m, int n, const double* __restrict__ a,
+                             const double* __restrict__ b, double* __restrict__ c, int ldc) {
+  const int x = threadIdx.x, y = threadIdx.y;
+  const int col = blockIdx.x * 32 + x, row = blockIdx.y * 16 + y;
+  __shared__ double sa[16][9];
+  __shared__ double sb[8][32];
+  double r0 = 0, r1 = 0, r2 = 0, r3 = 0;
+  #pragma unroll 1
+  for (int p = 0; p < 64; p += 8) {
+    const int i = y * 4 + x / 8, ai = blockIdx.y * 16 + i;
+    sa[i][x % 8] = ai < m ? a[ai * 64 + p + x % 8] : 0.;
+    sb[y][x] = col < n ? b[(p + y) * n + col] : 0.;
+    sb[y + 4][x] = col < n ? b[(p + y + 4) * n + col] : 0.;
+    __syncthreads();
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+      const double t = sb[j][x];
+      r0 = __fma_rn(sa[y][j], t, r0);
+      r1 = __fma_rn(sa[y + 4][j], t, r1);
+      r2 = __fma_rn(sa[y + 8][j], t, r2);
+      r3 = __fma_rn(sa[y + 12][j], t, r3);
+    }
+    __syncthreads();
+  }
+  if (col < n) {
+    if (row < m) c[row * ldc + col] = r0;
+    if (row + 4 < m) c[(row + 4) * ldc + col] = r1;
+    if (row + 8 < m) c[(row + 8) * ldc + col] = r2;
+    if (row + 12 < m) c[(row + 12) * ldc + col] = r3;
+  }
+}
+
 // The radial MLP of a RadialOp on the device, in float64, for batches of (r, s, t) rows: RadialOp::exact_rows.
 struct TbMlp {
   struct L {
@@ -443,6 +503,18 @@ struct TbMlp {
   static void gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const double* A, const double* Bm, double* C,
                    int64_t ldc) {  // row-major C[m, n] = A[m, k] B[k, n]
     if (m == 0 || n == 0) return;
+    const bool input = k == 10 && (n == 1 || n == 64);
+    const bool hidden = k == 64 && (n == 64 || n == 512 || n == 1280);
+    if (E.sm100 && (input || hidden) && m <= 32768 && ldc <= 8192 && env_on("TM_TABLE_FIXED")) {
+      if (input) {
+        k_tb_input_product<<<nblocks(m * n, 256), 256, 0, E.stream>>>(int(m), int(n), A, Bm, C, int(ldc));
+      } else {
+        const dim3 blocks(unsigned(n / 32), unsigned((m + 15) / 16)), threads(32, 4);
+        k_tb_product<<<blocks, threads, 0, E.stream>>>(int(m), int(n), A, Bm, C, int(ldc));
+      }
+      CK(cudaGetLastError());
+      return;
+    }
     const double one = 1, zero = 0;
     CB(tm_gemm(E.blas, CUBLAS_OP_N, CUBLAS_OP_N, int(n), int(m), int(k), &one, Bm, int(n), A, int(k), &zero, C,
                int(ldc)));
@@ -892,6 +964,34 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
         }
       }
       open.swap(still);
+    }
+  }
+  // The global per-column scale can hide interpolation errors in weak
+  // Bessel tails. A shell near the cutoff can repeat that error many times
+  // in the energy and stress. Recheck coarse segments on a finer grid if
+  // the additional rows fit both the user's budget and 1% of this table.
+  if (!store_float && P == 1 && !h.pair_dependent && h.basis == BASIS_BESSEL &&
+      h.transform == TRANSFORM_NONE && h.apply_cutoff && tol == 1e-7) {
+    constexpr int32_t floor_n = 16;  // maximum interval width r_max / 512
+    std::vector<Task> tasks;
+    int64_t rows = 0, extra = 0;
+    for (int s = 0; s < NS; ++s) {
+      rows += nseg[s];
+      if (nseg[s] < floor_n && (s + 1) * SL > rmin) {
+        tasks.push_back({s, floor_n, 0});
+        extra += floor_n - nseg[s];
+      }
+    }
+    if (extra && extra <= rows / 100 && rows + extra <= opt.spline_mem_budget / (4 * no * int64_t(sizeof(T)))) {
+      std::vector<double> trial;
+      seg_errs(tasks, trial);
+      for (size_t i = 0; i < tasks.size(); ++i) {
+        const int s = tasks[i].sgi;
+        if (trial[i] <= tol && trial[i] < gerr[s]) {
+          nseg[s] = floor_n;
+          gerr[s] = trial[i];
+        }
+      }
     }
   }
   double err_all = 0;

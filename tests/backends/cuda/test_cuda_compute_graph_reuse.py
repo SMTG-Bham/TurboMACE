@@ -199,6 +199,43 @@ def test_graph_replay_at_packed_output_limit(monkeypatch, precision):
             np.testing.assert_allclose(recovered[key], good[key], atol=2e-5, rtol=2e-5)
 
 
+def test_skin_replay_switches_pinned_buffers(model, monkeypatch):
+    """Keep a displaced ASE result valid after changing pinned buffers and replaying another graph."""
+    from ase.stress import full_3x3_to_voigt_6_stress
+    from turbomace.ase import TurboMACECalculator
+
+    monkeypatch.setenv("TM_PACKED_IO", "1")
+    monkeypatch.setenv("TM_CG_LEAN", "1")
+    monkeypatch.setenv("TM_STATIC_IO", "1")
+    a = _atoms()
+    calc = TurboMACECalculator(model)
+    frames = a.positions + np.random.default_rng(16).uniform(-.003, .003, (10, len(a), 3))
+    expected = []
+    for frame in frames:
+        a.positions[:] = frame
+        ref = model.compute(a, skin=0, forces=True, stress=True)
+        expected.append(dict(ref, stress=full_3x3_to_voigt_6_stress(ref["stress"])))
+
+    retained = []
+    for i, frame in enumerate(frames):
+        if i == 4:
+            io = model._cuda_io
+            old = io._out_host
+            old.fill_(float("nan"))
+            io._out_host = torch.empty_like(old, pin_memory=True)
+            io._out_np = io._out_host.numpy()
+            io._fetch_n = io._fetch_slices = None
+        if i == 7:
+            other = _graph(model, _atoms((3, 2, 2)))
+            model.compute_graph(model.device_graph(other, repeated=False))
+        a.positions[:] = frame
+        calc.calculate(a, properties=["energy", "forces", "stress"])
+        retained.append(calc.results.copy())
+    for result, want in zip(retained, expected):
+        for key in ("energy", "forces", "stress"):
+            np.testing.assert_allclose(result[key], want[key], rtol=2e-5, atol=2e-5)
+
+
 def test_graph_replay_follows_pinned_output(model, monkeypatch):
     """Changing only the packed host address must redirect every output on a static replay."""
     monkeypatch.setenv("TM_PACKED_IO", "1")
@@ -226,7 +263,7 @@ def test_graph_replay_follows_pinned_output(model, monkeypatch):
         assert np.isnan(old.numpy()).all()
 
     # A caller requiring device results must still get them. An asynchronous
-    # call always stages, even if the host-only convention is requested.
+    # explicit graph call stages even when the host-only convention is requested.
     rec = model._dg_rec
     stream = torch.cuda.current_stream().cuda_stream
     for sync, out_dev in ((False, rec["outs"][0]), (False, 0), (True, rec["outs"][0])):
