@@ -41,7 +41,7 @@ CUDA falls back to ordinary computation without a retained skin list.
 1,024 atoms on CUDA and 0.5 Å from 1,024 onwards. If the outer list has
 at least 64 neighbours per atom on average, the calculator may try a
 second list with a 0.1 Å skin. It tries once per outer list, on the 16th
-eligible call for 4,096 to 65,536 atoms and for 384 to 1,023 atoms on
+eligible call for 4,096 to 65,536 atoms and for 384 to 2,047 atoms on
 A100 (SM80). For 64 to 1,023 atoms on B200 (SM100), the trial starts
 on call 256. Other sizes keep the outer list.
 

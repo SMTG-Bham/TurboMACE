@@ -6,7 +6,7 @@
 
 - Try the checked 1,792-interval fp32 grid on SM80 for eligible single-pair Agnesi tables.
 
-- Try a shorter neighbour list on eligible A100 ASE calls with 384–1,023 atoms and automatic skin.
+- Try a shorter neighbour list on eligible A100 ASE calls with 384–2,047 atoms and automatic skin.
 
 - Use larger fp64 forward tiles on A100 for eligible single-species and dense three-species graphs.
 

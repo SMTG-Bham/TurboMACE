@@ -86,7 +86,7 @@ For support by device, model and workflow, see the [backend capability matrix](h
 
 For dense, nearly stationary ASE cells on A100, the calculator can try
 a [shorter neighbour list](docs/guide/compute.md#ase-calculator-lists)
-from call 16 at 384–1,023 atoms. An explicit skin keeps the original list.
+from call 16 at 384–2,047 atoms. An explicit skin keeps the original list.
 
 Small periodic CUDA MD batches can [reuse neighbour lists](docs/guide/md.md#collective-motion)
 through collective drift or cell rotation without changing the cutoff.

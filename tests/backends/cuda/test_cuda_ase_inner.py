@@ -12,10 +12,10 @@ from turbomace.neighbors import SkinGraphBuilder
 pytestmark = [pytest.mark.cuda, requires_cuda]
 
 
-def _cell():
+def _cell(size=10):
     unit = Atoms("BaTiO3", scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]],
                  cell=np.eye(3) * 3.905, pbc=True)
-    return unit * 10
+    return unit * size
 
 
 @pytest.mark.parametrize("change", ["motion", "strain", "determinism", "species", "pbc"])
@@ -76,6 +76,7 @@ def _compare(precision):
         from ase.build import bulk
 
         _compare_cell(precision, bulk("Si", "diamond", a=5.43, cubic=True) * 4, 1., 16)
+        _compare_cell(precision, _cell(6), .5, 16)
     if torch.cuda.get_device_capability() == (10, 0):
         from ase.build import bulk
 

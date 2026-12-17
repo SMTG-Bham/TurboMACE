@@ -98,8 +98,9 @@ Small MPA-0 systems can switch density kernels as this count changes.
 Report time per call across the transition as well as the steady state.
 
 For dense fixed cells, time the full sequence including both list builds
-before comparing warm calls. For 384 to 1,023 atoms on A100, compare
-automatic skin with `skin=1.0` over at least 128 calls. If displacement
+before comparing warm calls. For 384 to 2,047 atoms on A100, compare
+automatic skin with a fixed skin over at least 128 calls. Use `skin=1.0`
+below 1,024 atoms and `skin=0.5` from 1,024 atoms. If displacement
 invalidates the new list soon after call 16, the extra build can cost
 more than it saves. For 64 to 1,023 atoms on B200, compare
 `skin="auto"` with `skin=1.0` after 330 warm-ups. See the
