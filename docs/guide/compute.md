@@ -86,6 +86,31 @@ precision and no other operation uses those intermediates, the loader
 can skip those angular channels. This also works for moving atoms.
 The original program is available through `model.program`.
 
+For a single species and 24–128 atoms, CUDA can also apply the first
+linear projection once to a table of spline coefficients. It still
+interpolates at each edge's current distance. This requires a compatible
+128-channel fp32 or mixed model with at most 40 active angular columns.
+The table is rebuilt when the active element or spline changes. Switching
+to a mixed-species graph uses the ordinary convolution.
+
+The ASE calculator can reuse launch arguments when its narrow neighbour
+list still covers the current positions. It checks the topology and
+transfer buffers before submitting on the current stream. Another
+calculator using the same model, a change in the outputs or larger
+buffers can require staging again.
+
+For a compatible three-element fp64 model, a warm run can also reuse
+a smaller basis within checked radial intervals. The active elements
+must match the three elements prepared on the model. For example,
+evaluating silicon and then BaTiO₃ can leave four elements prepared and
+skip this optimisation. See [CUDA accuracy](../accuracy.md#cuda-angular-spline-storage).
+
+On small single-system CUDA calls, a shorter neighbour list can reuse an
+earlier decision to run without tiling. A rebuild still uses the current
+edges, positions and cell. Growth beyond the previous size prompts a
+fresh memory check. This reduces pauses when the number of edges changes
+often. It does not relax the neighbour-list skin check.
+
 B200 automatically combines density and repulsion for eligible small
 MPA-0 graphs, including wide Verlet lists. With CUDA 13, the fp64
 tensor-core basis derivative can load four doubles at once. Both

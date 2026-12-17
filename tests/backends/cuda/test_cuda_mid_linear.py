@@ -37,6 +37,8 @@ for prec in (("fp32", "fp64") if crossover else ("fp32", "fp64", "mixed")):
         # Full SIMT tiles with one and two species, then a partial final range.
         # Small full tiles with different K splits, plus a partial species range.
         counts += (896, 1024, 1025, 64, 128, 256, 640, 641)
+        # Mask final row counts around a tile boundary in the 128-channel fp32 kernels.
+        counts += (1151, 1152, 1153, 4095)
     for count in counts:
         a = bulk("Si", "diamond", a=5.43, cubic=True) * (4, 4, (count + 127) // 128)
         del a[count:]

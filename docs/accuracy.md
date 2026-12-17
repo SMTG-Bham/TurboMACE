@@ -3,6 +3,59 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## CUDA angular spline storage
+
+With fp64 and `spline_tol=1e-7`, CUDA can compress the 1,280 angular
+columns of two 128-channel layouts. The unpadded table must be at least
+64 MiB and fit the original memory budget. The scalar basis retains its
+original coefficients. The 1,792-column layout stores the last two
+coefficients as floats, with a derivative correction. The 1,794-column
+layout uses a 16-byte record with different precision for each term.
+It compensates rounding in the lower orders and refines the grid at
+short distances. Both evaluate the polynomial and derivative in fp64.
+
+The builder checks the decoded values and scaled first derivatives at
+the sampling points. A failed check retries ordinary storage. Passing the
+sampled spline check does not guarantee a force tolerance on every
+configuration. Check energy, forces and stress against the original model,
+including short contacts. Set `TM_SPLINE_PLANES=0` before loading to
+compare with interleaved coefficients. Deterministic execution, alchemical
+models and non-default tolerances skip this compression.
+
+Small fp32 and mixed projections can change the summation order. The
+engine tests for exact zeros in feature precision and accumulates the
+projected radial derivative in double precision. It never discards a
+nonzero column by threshold. The scalar readout and joint force and
+virial kernels can also change rounding.
+
+For a three-element fp64 table the first convolution can project a
+64-channel basis onto 32 directions for each element pair. This requires
+the compatible compact layout and a single system with 4,096–100,000
+atoms. At setup the engine includes intervals within 0.06 Å of the
+current distances. The sampled residual must be at most 1e-9, and the
+existing spline error plus 1.25 times that residual must fit the requested
+1e-7 tolerance. The check covers function values and scaled derivatives.
+Every subsequent projected call checks interval coverage. An uncovered
+edge restores the full basis. This approximation is separate from
+grouping atoms by symmetry.
+
+With multiple prepared elements the mixed 1,792-column Bessel table can add
+up to 1% more rows near the cutoff within the existing memory limit.
+Many small derivative errors there can add coherently to the stress.
+Deterministic mode retains the previous mixed grid.
+
+When the angular coupling coefficients match the supported Cartesian
+form exactly, the receiver can evaluate its adjoint directly. The fp32
+specialisation requires a single system with at least 2,048 atoms.
+Floating-point accumulation order can affect components close to the
+tolerance. Test distorted and hot structures as well as crystals.
+
+For fp32 spline graphs with up to four atoms and 12 directed edges,
+the engine keeps geometry and spline lookup separate. The sparse
+receiver also retains its full reduction on this path. Changing the
+summation order caused intermittent force errors above tolerance
+on a three-atom Si₂O structure.
+
 ## B200 density and basis derivatives
 
 The small fused density kernel keeps the original radial coefficients.

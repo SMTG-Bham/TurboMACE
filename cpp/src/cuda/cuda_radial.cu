@@ -1188,6 +1188,7 @@ struct CRadial : COp {
     int prefix = 0;
     int64_t pitch = R.host.n_out;
     density = DBuf<fp>();
+    int short_lo = 0, short_hi = 0;
     // The tables are built on the GPU by default, straight into the device layout (cuda_table_device.cuh; not
     // bit-identical to the host build). TM_TABLE_DEVICE=0: the host build (A/B and fallback). Read at every
     // preparation, so a test can build both in one process.
@@ -1203,7 +1204,12 @@ struct CRadial : COp {
           pitch = 1800;
           prefix = int(112 / sizeof(fp));
         }
-        dev = build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes, prefix, pitch);
+        if (planes) {
+          const auto cols = compact_cd_columns(E, out, R.host.n_out);
+          short_lo = cols.first;
+          short_hi = cols.second;
+        }
+        dev = build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes, prefix, pitch, short_lo, short_hi);
         if (dev && R.host.use_spline && pitch != R.host.n_out && env_flag("TM_DEBUG"))
           fprintf(stderr, "spline (device): padded MPA-0 row to %lld columns\n", (long long)pitch);
       } catch (const cuda_detail::OutOfMemory&) {  // its scratch did not fit: the host build
@@ -1252,6 +1258,14 @@ struct CRadial : COp {
     R.v_stamp = -1;
     s.cstride = planes ? 2 : 4;
     s.cdoff = planes ? 2 * s.n_out : 2;
+    if (dev && short_hi > short_lo) {
+      s.short_lo = short_lo;
+      s.short_hi = short_hi;
+      s.n_out -= DSpline::saved(short_lo, short_hi) / 4;
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "spline (device): compact fp64 columns [%d, %d), %zu bytes\n",
+                short_lo, short_hi, R.table.n * sizeof(fp));
+    }
     if (!dev) {  // host rows are [4][n_out]; the device keeps [n_out][4] (one vector load per column; fp64: planes)
       const auto t_il0 = std::chrono::steady_clock::now();
       const int64_t no = R.host.n_out, rows = no ? int64_t(R.host.table.size()) / (4 * no) : 0;
@@ -1291,7 +1305,7 @@ struct CRadial : COp {
     const bool split = pitch == 514 && R.host.transform == TRANSFORM_AGNESI &&
                        env_int("TM_GRID_STEPS", 1) == 3;
     if (E.sm100 && dev && (split || (pitch == 1800 && R.host.n_out == 1794 && prefix))) {
-      const int64_t rows = int64_t(R.table.n - prefix) / (4 * pitch);
+      const int64_t rows = int64_t(R.table.n - prefix) / (4 * s.n_out);
       // Limit the auxiliary copy to 1 MiB and honour the table budget.
       constexpr int64_t max_rows = (1 << 20) / (8 * sizeof(fp));
       if (rows > 0 && rows <= max_rows && int64_t((R.table.n + 8 * rows) * sizeof(fp)) <= E.opt.spline_mem_budget) {
@@ -1567,7 +1581,7 @@ struct CEdgeSum : COp {
         E.loc_o.n < 3 * E.loc_q.n || E.loc_ot.n < 2 * E.loc_q.n)
       return {};
     const auto& R = second ? *second : rad(E);
-    if (R.exact || (!second && R.host.n_out != 1794) || R.table.n / (4 * R.host.n_out) >= 0xffffffu) return {};
+    if (R.exact || (!second && R.host.n_out != 1794) || R.table.n / (4 * R.sp.n_out) >= 0xffffffu) return {};
     auto& k = E.loc_key;
     const bool hit = k.seq == E.loc_seq && k.R == &R && k.snd == E.gv.sender.p &&
                      k.sp == E.gv.species_all.p && k.q == E.loc_q.p;
@@ -1593,6 +1607,7 @@ struct CEdgeSum : COp {
     s.cstride = 4;
     s.cdoff = 2;
     s.n_out = 2;
+    s.short_lo = s.short_hi = 0;
     if (env_flag("TM_DEBUG")) fprintf(stderr, "zbl: packed density columns on SM100\n");
     return true;
   }
