@@ -345,6 +345,9 @@
 
 ### Added
 
+- `pair_style turbomace` prints the version and commit of libturbomace_lammps in the LAMMPS log, for example
+  `TurboMACE 0.1.1 (commit a87ada76)`, with `modified` for a source tree with uncommitted changes. The LAMMPS C API
+  gains `turbomace_lammps_build` (outside the table, whose version is unchanged).
 - Domain decomposition on the CPU: `DomainSystem`, `md(domains=)` and `relax(domains=)` run one gloo process per
   domain, typically one per socket (`init_from_slurm("gloo", device="cpu")` and a CPU model), including polar and
   MACELES models. On one node the halo moves through shared memory (`TM_DD_SHM=0` keeps gloo). On two 48-core
