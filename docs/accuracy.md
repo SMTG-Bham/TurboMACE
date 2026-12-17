@@ -527,7 +527,7 @@ cannot establish agreement of dynamical observables.
 
 ## Known limits
 
-- **Relaxation Hessians.** Compact RFO and trust-region updates keep the initial curvature outside the basis and can change rounding. Compare accepted steps, trust radii and convergence to the same force threshold against dense steps.
+- **Relaxation Hessians.** On eligible large CUDA batches automatic compact RFO and trust-region updates keep the initial curvature outside the basis and can change rounding. Compare accepted steps, trust radii and convergence to the same force threshold against dense steps.
 - **Hessians and phonons.** Check a displacement sweep with fp64 exact radial evaluation before interpreting a soft mode. Splines have piecewise curvature, and small displacements amplify force errors. See [Vibrations, phonons and thermochemistry](guide/vibrations.md).
 - **Cutoff and basis.** Some attention or nonlinear models already have a jump at the cutoff. The export preserves it. For the Chebyshev basis, TurboMACE differentiates the radial term that mace-torch omits from its forces.
 - **Stress on open axes.** TurboMACE divides the strain derivative by the supplied cell volume. In a slab or a molecule in a box, mace-torch may extend the cell before dividing. Compare virials or use the same volume when checking stress.

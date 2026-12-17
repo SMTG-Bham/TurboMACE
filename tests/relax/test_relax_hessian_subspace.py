@@ -338,3 +338,57 @@ def test_compact_resize_and_legacy_restart(monkeypatch):
         opt.resize_dense(state, 15)
     assert compact["b"].shape == (1, 45, 45)
     torch.testing.assert_close(compact["b"], legacy["b"], atol=1e-12, rtol=0)
+
+
+def test_automatic_compact_selection(monkeypatch):
+    from types import SimpleNamespace
+
+    cuda = SimpleNamespace(is_cuda=True, dtype=torch.float64)
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.delenv("TM_RELAX_SUBSPACE", raising=False)
+    for mode in (None, "auto"):
+        if mode:
+            monkeypatch.setenv("TM_RELAX_SUBSPACE", mode)
+        assert hessian._compact_on(1536, 8, cuda)
+        assert hessian._compact_on(5184, 1, cuda)
+        assert not hessian._compact_on(1536, 7, cuda)
+        assert not hessian._compact_on(1533, 12, cuda)
+        assert not hessian._compact_on(1536, 8, torch.zeros(1))
+        assert not hessian._compact_on(1536, 8, SimpleNamespace(is_cuda=True, dtype=torch.float32))
+    monkeypatch.setattr(torch.version, "hip", "test")
+    assert not hessian._compact_on(1536, 8, cuda)
+    monkeypatch.setattr(torch.version, "hip", None)
+    for mode in ("0", "1"):
+        monkeypatch.setenv("TM_RELAX_SUBSPACE", mode)
+        assert not hessian._compact_on(1536, 8, cuda)
+    monkeypatch.setenv("TM_RELAX_SUBSPACE", "compact")
+    assert hessian._compact_on(60, 1, torch.zeros(1))
+
+
+def test_automatic_refill_and_retry_preserve_history(monkeypatch):
+    # Simulate a CUDA batch becoming too small for automatic selection at a refill.
+    monkeypatch.delenv("TM_RELAX_SUBSPACE", raising=False)
+    monkeypatch.setattr(hessian, "_compact_on", lambda d, n, like: n >= 2)
+    opt = RFO(alpha=3.)
+    state = opt.new_state(40, 2, 20, torch.zeros(1))
+    old = dict(state)
+    s, y = torch.eye(60)[:2], torch.eye(60)[2:4] + 2 * torch.eye(60)[:2]
+    mask = torch.ones(2, dtype=torch.bool)
+    opt._update_all(state, s, y, mask)
+    assert not old["q"].any() and not old["nq"].any()
+    opt._update_all(old, s, y, mask)
+    torch.testing.assert_close(old, state, atol=0., rtol=0.)
+    fresh = opt.new_state(20, 1, 20, torch.zeros(1))
+    assert not hessian._compact(fresh)
+    opt.align_fresh(state, fresh)
+    assert hessian._compact(fresh) and fresh["q"].shape[2] == 16
+    opt._materialise(state)
+    opt.resize_dense(state, 31)
+    assert not hessian._compact(state) and state["q"].shape[2] == 0
+    # A subsequent refill may qualify on its own. Its fresh state must match
+    # the dense fallback and cannot resurrect the earlier subspace.
+    fresh = opt.new_state(62, 2, 31, torch.zeros(1))
+    assert hessian._compact(fresh)
+    opt.align_fresh(state, fresh)
+    assert not hessian._compact(fresh) and fresh["q"].shape[2] == 0
+    torch.testing.assert_close(fresh["b"][0], 3 * torch.eye(93))

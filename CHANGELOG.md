@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add optional compact Hessian updates for RFO and trust-region relaxation with dense reconstruction on overflow (#961).
+- Automatically select compact Hessian storage for large CUDA RFO and trust-region batches. Use `TM_RELAX_SUBSPACE=1` to retain the previous storage. Reconstruct dense Hessians on basis overflow (#961).
 
 - Refine coarse segments of eligible CUDA fp64 Bessel spline tables within
   the configured memory budget. Combine compatible small CUDA projections

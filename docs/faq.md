@@ -308,7 +308,7 @@ Use `radial="exact"` or, if host memory permits, raise the budget above the 4 Gi
 
 ## Can I reduce memory during RFO relaxation?
 
-Set `TM_RELAX_SUBSPACE=compact` to retain the basis and a smaller model Hessian. Plan for a dense fallback if the update rank grows. For long runs with limited memory, consider L-BFGS.
+Large CUDA batches use compact storage automatically. Set `TM_RELAX_SUBSPACE=compact` to request it for smaller batches, or `1` for the earlier dense storage. Plan for a dense fallback if the update rank grows. For long runs with limited memory, consider L-BFGS.
 
 ## I need a Hessian or gradients of the weights
 
