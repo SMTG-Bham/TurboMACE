@@ -387,7 +387,8 @@ Run `tests/backends/cuda/test_cuda_bessel_grid.py` and
 moving matrix in both orders, include the 768/769 boundary, and report
 table preparation and the hot and quenched trajectory replays separately.
 
-For the SM86 forward schedule, compare automatic dispatch with
+For the [SM86 large-cell schedules](baselines/sm86-large-conv-2026-12-17.md),
+compare automatic dispatch with
 `TM_FWD_CPT=1` in fresh processes. Include a small control and silicon
 cells of 13,824 and 32,768 atoms with the same fp32 MPA-0 medium export.
 Record graph and moving ASE timings separately. Set `TM_RECV_STAGE=32`
