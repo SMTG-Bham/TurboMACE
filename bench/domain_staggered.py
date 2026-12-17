@@ -16,10 +16,10 @@ from turbomace import load
 from turbomace.domain_decomposition import Comm, DistributedAtoms, DomainSystem, Grid, init_from_slurm, run_md
 
 
-def trajectory(tm, atoms, comm, dev, steps, label):
+def trajectory(tm, atoms, comm, dev, steps, label, alternative):
     """Time complete NVE from identical conditions, including partitioning and migrations."""
     reference = None
-    for staggered in (False, True, True, False):
+    for staggered in (False, alternative, alternative, False):
         grid = Grid(atoms.cell.array, comm.size, tm.r_max + .4, dims=(2, 2, 1))
         local = DistributedAtoms.from_replicated(atoms, grid, comm.rank, dev)
         dom = DomainSystem(tm, local, comm, skin=.4)
@@ -52,7 +52,9 @@ def main():
     parser.add_argument("--reps", type=int, default=16)
     parser.add_argument("--precision", choices=["fp64", "fp32"], default="fp64")
     parser.add_argument("--steps", type=int, default=0, help="also compare complete fp64 NVE runs")
+    parser.add_argument("--auto", action="store_true", help="test the automatic selector against shared planes")
     args = parser.parse_args()
+    alternative = "auto" if args.auto else True
     if args.steps < 0 or (args.steps and args.precision != "fp64"):
         parser.error("--steps requires a nonnegative count and fp64")
     rank, size, dev = init_from_slurm()
@@ -75,10 +77,10 @@ def main():
         forces[local.ids] = ref["forces"]
         comm.allreduce(forces)
         # Warm both repartitioning paths before recording setup costs.
-        for mode in (False, True):
+        for mode in (False, alternative):
             dom.rebalance("edges", staggered=mode)
             dom.compute()
-        for staggered in (False, True, True, False):
+        for staggered in (False, alternative, alternative, False):
             dist.barrier()
             torch.cuda.synchronize()
             t0 = perf_counter()
@@ -114,7 +116,7 @@ def main():
                       "setup_ms", setup, "ms", median(times), "atoms/s", 1000 * len(atoms) / median(times),
                       "peak_torch_MiB", peak, "samples", times, "errors", errors.tolist(), flush=True)
         if args.steps:
-            trajectory(tm, atoms, comm, dev, args.steps, label)
+            trajectory(tm, atoms, comm, dev, args.steps, label, alternative)
     dist.destroy_process_group()
 
 

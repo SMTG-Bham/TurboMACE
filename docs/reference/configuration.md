@@ -106,9 +106,13 @@ or ordinary `MD` option enables this method.
 
 ## Domain partitions
 
-`DomainSystem.rebalance(staggered=False)` and `Grid.balance(staggered=False)`
-use one set of planes per axis. Pass `staggered=True` to allow a separate row of
-cuts per slab on the second split axis. See [large systems](../guide/large-systems.md#checkpoint-and-balance-long-runs).
+`DomainSystem.rebalance(staggered="auto")` compares both split orders with
+shared cuts for imbalanced CUDA grids with four ranks, two split axes and
+at least 16,384 atoms. The lower-level `Grid.balance` defaults to shared
+cuts and accepts `"auto"` to compare both orders on a 2 × 2 grid without
+the device, imbalance and size checks. Pass `staggered=False` for shared
+planes or `True` to allow a separate row of cuts per slab on the second
+split axis. See [large systems](../guide/large-systems.md#checkpoint-and-balance-long-runs).
 
 ## Engine settings
 

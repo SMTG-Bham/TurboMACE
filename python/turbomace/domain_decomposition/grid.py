@@ -28,7 +28,7 @@ def _bounds(dims, rank: int, cuts=None):
     if cuts is None:
         d = np.array(dims, dtype=np.float64)
         return c / d, (c + 1) / d
-    first = next((a for a, n in enumerate(dims) if n > 1), 0)
+    first = next((a for a, n in enumerate(dims) if n > 1 and np.ndim(cuts[a]) == 1), 0)
     planes = [x[c[first]] if np.ndim(x) == 2 else x for x in cuts]
     return (np.array([x[i] for x, i in zip(planes, c)], dtype=np.float64),
             np.array([x[i + 1] for x, i in zip(planes, c)], dtype=np.float64))
@@ -116,7 +116,7 @@ class Grid:
     dims : tuple, optional
         ``(Px, Py, Pz)``; default :func:`choose_grid` on the plane spacings and ``cutoff`` (fewest ghosts per atom).
     cuts : sequence of three arrays, optional
-        For staggered partitions the second split axis has one row per first-axis slab.
+        For staggered partitions one split axis has a row of cuts per slab of the other axis.
         Fractional cut planes per axis (``dims[a] + 1`` increasing values from 0 to 1); default even.
     """
 
@@ -173,9 +173,14 @@ class Grid:
         cuts = [np.asarray(c, dtype=np.float64).copy() for c in cuts]
         if len(cuts) != 3:
             raise ValueError("cuts must contain one array for each of the three axes")
+        if sum(c.ndim == 2 for c in cuts) > 1:
+            raise ValueError("only one split axis can have rows of cut planes")
         for a, (c, n) in enumerate(zip(cuts, self.dims)):
-            row_cuts = (len(self._split) > 1 and a == self._split[1]
-                        and c.shape == (self.dims[self._split[0]], n + 1))
+            axes = self._split
+            if len(axes) == 2 and a == axes[0]:
+                axes = axes[::-1]
+            row_cuts = (len(axes) > 1 and a == axes[1]
+                        and c.shape == (self.dims[axes[0]], n + 1))
             if ((not row_cuts and c.shape != (n + 1,)) or not np.isfinite(c).all()
                     or np.any(c[..., 0] != 0.0) or np.any(c[..., -1] != 1.0)
                     or np.any(np.diff(c) <= 0)):
@@ -186,13 +191,14 @@ class Grid:
         self.staggered = any(c.ndim == 2 for c in cuts)
         self.uniform = all(np.array_equal(c, np.arange(n + 1) / n) for c, n in zip(cuts, self.dims))
 
-    def balance(self, frac, weights, comm=None, bins: int = 4096, *, staggered: bool = False):
+    def balance(self, frac, weights, comm=None, bins: int = 4096, *, staggered: bool | str = False):
         """Cut planes that give every slab of ranks along each axis the same total ``weights``.
 
         ``frac`` (wrapped fractional coordinates, ``(N, 3)`` torch tensor) and ``weights`` (``(N,)``) are this
         rank's atoms; with ``comm`` the per-axis work histograms are summed over the ranks, so every rank gets
         the same cuts. With staggered=True, split the second axis independently within each first-axis
-        slab, limiting the offset so no halo reaches a non-neighbour. Returns the new cuts (not applied: :meth:`set_cuts`)."""
+        slab, limiting the offset so no halo reaches a non-neighbour. On a two-axis four-rank grid
+        ``"auto"`` compares both orientations against shared cuts. Apply the result with :meth:`set_cuts`."""
         import torch
 
         cuts = []
@@ -206,31 +212,88 @@ class Grid:
             if comm is not None:
                 comm.allreduce(h)
             cuts.append(balanced_cuts(h.cpu().numpy(), n, self.halo[a]))
-        if staggered and len(self._split) >= 2:
-            a, b = self._split[:2]
-            rows, n = self.dims[a], self.dims[b]
-            slab = torch.searchsorted(torch.as_tensor(cuts[a][1:-1], dtype=frac.dtype, device=frac.device),
-                                      frac[:, a].contiguous(), right=True)
-            col = (frac[:, b] * bins).floor().long().clamp_(0, bins - 1)
-            h = torch.zeros(rows * bins, dtype=torch.float64, device=frac.device)
-            h.index_add_(0, slab * bins + col, weights.to(torch.float64))
-            if comm is not None:
-                comm.allreduce(h)
-            # Reserve a halo around the midpoint of each global slab.
-            # This gives all rows the same admissible band for each cut.
-            common = cuts[b]
-            gap = np.maximum(0., np.diff(common) - self.halo[b] - 1.e-9) * 0.5
-            # Outer boundaries at 0 and 1 are fixed, so the adjacent cuts
-            # can use all available clearance on the corresponding side.
-            gap[[0, -1]] *= 2
-            local = np.stack([balanced_cuts(row, n, self.halo[b]) if row.any() else common
-                              for row in h.view(rows, bins).cpu().numpy()])
-            local[:, 1:-1] = np.clip(local[:, 1:-1], common[1:-1] - gap[:-1], common[1:-1] + gap[1:])
-            if not np.all(local == local[0]):
-                cuts[b] = local
-            else:
-                cuts[b] = local[0]
+        if staggered == "auto":
+            if len(self._split) == 2 and self.P == 4:
+                candidates = [cuts]
+                for a, b in (self._split, self._split[::-1]):
+                    alternative = self._conditional(cuts.copy(), frac, weights, comm, bins, a, b)
+                    if alternative[b].ndim == 2:
+                        candidates.append(alternative)
+                if len(candidates) > 1:
+                    return self._select(candidates, frac, weights, comm)
+        elif staggered is True and len(self._split) >= 2:
+            return self._conditional(cuts, frac, weights, comm, bins, *self._split[:2])
+        elif staggered is not False and staggered is not True:
+            raise ValueError("staggered must be True, False or 'auto'")
         return cuts
+
+    def _conditional(self, cuts, frac, weights, comm, bins, a, b):
+        import torch
+
+        rows, n = self.dims[a], self.dims[b]
+        slab = torch.searchsorted(torch.as_tensor(cuts[a][1:-1], dtype=frac.dtype, device=frac.device),
+                                  frac[:, a].contiguous(), right=True)
+        col = (frac[:, b] * bins).floor().long().clamp_(0, bins - 1)
+        h = torch.zeros(rows * bins, dtype=torch.float64, device=frac.device)
+        h.index_add_(0, slab * bins + col, weights.to(torch.float64))
+        if comm is not None:
+            comm.allreduce(h)
+        # Reserve a halo around the midpoint of each global slab.
+        # This gives all rows the same admissible band for each cut.
+        common = cuts[b]
+        gap = np.maximum(0., np.diff(common) - self.halo[b] - 1.e-9) * 0.5
+        # Outer boundaries at 0 and 1 are fixed, so the adjacent cuts
+        # can use all available clearance on the corresponding side.
+        gap[[0, -1]] *= 2
+        local = np.stack([balanced_cuts(row, n, self.halo[b]) if row.any() else common
+                          for row in h.view(rows, bins).cpu().numpy()])
+        local[:, 1:-1] = np.clip(local[:, 1:-1], common[1:-1] - gap[:-1], common[1:-1] + gap[1:])
+        if not np.all(local == local[0]):
+            cuts[b] = local
+        else:
+            cuts[b] = local[0]
+        return cuts
+
+    def _select(self, candidates, frac, weights, comm):
+        """Estimate rank work, incoming ghost rows and migration before moving any atoms."""
+        import torch
+
+        # For this small grid each column represents one target box. Count
+        # periodic replicas separately, including both faces of a two-way split.
+        boxes = np.array([_bounds(self.dims, r, cuts) for cuts in candidates for r in range(self.P)])
+        lo, hi = torch.as_tensor(boxes, dtype=frac.dtype, device=frac.device).unbind(1)
+        halo = torch.as_tensor(self.halo, dtype=frac.dtype, device=frac.device)
+        totals = torch.zeros((4, len(boxes)), dtype=torch.float64, device=frac.device)
+        incoming = torch.arange(len(boxes), device=frac.device) % self.P != (comm.rank if comm else 0)
+        for start in range(0, len(frac), 65536):
+            x = frac[start:start + 65536, None, :]
+            own = ((x >= lo) & (x < hi)).all(-1)
+            copies = 1
+            for a in self._split:
+                z = x[..., a]
+                lower, upper = lo[:, a] - halo[a], hi[:, a] + halo[a]
+                copies = copies * (((z >= lower) & (z <= upper)).int()
+                                   + (z + 1 <= upper) + (z - 1 >= lower))
+            n = own.sum(0)
+            totals[0] += (own * weights[start:start + 65536, None]).sum(0, dtype=torch.float64)
+            totals[1] += n
+            totals[2] += copies.sum(0) - n
+            if comm is not None:
+                totals[3] += incoming * n
+        if comm is not None:
+            comm.allreduce(totals)
+        work, counts, ghosts, moved = totals.cpu().numpy().reshape(4, len(candidates), self.P)
+        if work[0].sum() <= 0 or counts[0].sum() <= 0:
+            return candidates[0]
+        # Conservative heuristic, in units of average rank work. Charge
+        # half a local row per received ghost and amortise migration over
+        # 16 calls. Reject marginal gains and candidates creating empty ranks.
+        mean = counts[0].mean()
+        peak = work.max(1) / work[0].mean()
+        cost = peak + (.5 * ghosts.max(1) + moved.max(1) / 16) / mean
+        cost[1:][(counts[1:].min(1) == 0) | (peak[1:] >= .9 * peak[0])] = np.inf
+        best = int(np.argmin(cost))
+        return candidates[best if cost[best] < .90 * cost[0] else 0]
 
     def coords(self, rank: int) -> np.ndarray:
         Px, Py, Pz = self.dims
@@ -270,9 +333,10 @@ class Grid:
     def _staggered_owner(self, frac):
         import torch
 
-        first = self._split[0]
-        indices = []
-        for a, c in enumerate(self.cuts):
+        first = next(a for a in self._split if self.cuts[a].ndim == 1)
+        indices = [None] * 3
+        for a in sorted(range(3), key=lambda i: self.cuts[i].ndim):
+            c = self.cuts[a]
             if torch.is_tensor(frac):
                 planes = torch.as_tensor(c[..., 1:-1], dtype=frac.dtype, device=frac.device)
                 lower = planes.amin(dim=0) if c.ndim == 2 else planes
@@ -288,7 +352,7 @@ class Grid:
                 left = frac[:, a] < planes[indices[first], idx - 1]
                 correct = (idx > 0) & left
                 idx = idx - (correct.long() if torch.is_tensor(frac) else correct)
-            indices.append(idx)
+            indices[a] = idx
         return (indices[0] * self.dims[1] + indices[1]) * self.dims[2] + indices[2]
 
     def neighbours(self, rank: int):

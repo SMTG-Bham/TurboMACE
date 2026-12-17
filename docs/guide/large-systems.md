@@ -141,8 +141,24 @@ fewer than two split axes, this uses ordinary slab balancing.
 The cuts leave at least one halo between successive cut bands, so the same
 neighbouring ranks suffice. A shrinking cell can exhaust that clearance.
 Checkpoint files preserve the cut rows. Use this version or later to read a
-staggered partition. A subsequent ordinary rebalance restores shared cut
-planes. Automatic MD and relaxation balancing still use shared planes.
+staggered partition. Pass `staggered=False` to restore shared cuts.
+
+When you request balancing, `DomainSystem.rebalance()` can choose either
+axis order on four CUDA ranks split two ways along each of two axes. This
+includes the initial redistribution for MD and relaxation with balancing
+enabled. It does not switch on balancing for simulations that omit it.
+Starting from shared cuts, the selector needs at least 16,384 atoms and
+a maximum edge count at least 1.2 times the mean. Otherwise it keeps
+shared planes. It compares the work per rank, incoming ghost counts and
+migration for both alternatives before moving atoms. Both the peak work
+and estimated cost must fall by more than 10 percent, with no empty rank.
+
+During MD with a balance threshold, a change from shared cuts after at
+least eight timed calls starts a trial. At a later list rebuild with at
+least eight calls since the last timing reset, a rise above 3 percent in
+the slowest rank's mean engine time (including halo waits) restores shared
+cuts and disables further automatic trials for that domain object.
+Initial redistribution without a timing baseline uses only the cost estimate.
 
 With `checkpoint_dir`, MD saves every `checkpoint_interval` steps and at the end. Running the same script again with the same directory resumes from the last complete checkpoint and continues to `steps` in total, so one script can be resubmitted as a chain of jobs. The new job can use a different number of ranks.
 

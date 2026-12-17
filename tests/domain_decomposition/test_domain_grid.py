@@ -265,7 +265,8 @@ def test_grid_rejects_bad_shapes_and_thin_domains():
 
 
 @pytest.mark.parametrize("dims", [(3, 4, 1), (1, 2, 3), (2, 1, 2), (2, 2, 2)])
-def test_staggered_halo_and_checkpoint(dims):
+@pytest.mark.parametrize("reverse", [False, True])
+def test_staggered_halo_and_checkpoint(dims, reverse):
     import torch
 
     cell = np.array([[80., 2., 0.], [1., 74., 0.], [2., 6., 70.]])
@@ -274,6 +275,11 @@ def test_staggered_halo_and_checkpoint(dims):
     x = np.random.default_rng(123).random((1100, 3))
     w = 1. + 9. * ((x[:, first] > .5) == (x[:, second] > .5))
     cuts = grid.balance(torch.from_numpy(x), torch.from_numpy(w), staggered=True)
+    if reverse:
+        if len(grid._split) != 2:
+            return  # three-way grids have one supported orientation
+        cuts = grid._conditional(grid.balance(torch.from_numpy(x), torch.from_numpy(w)),
+                                 torch.from_numpy(x), torch.from_numpy(w), None, 4096, second, first)
     grid.set_cuts(cuts)
     assert grid.staggered
     boundaries = np.tile([.2, .2, .2], (grid.P, 1))
@@ -327,3 +333,23 @@ def test_staggered_load_and_invalid_changes():
     with pytest.raises(ValueError, match="thinner"):
         grid.set_cuts([[0, .5, 1], [[0, .1, .4, 1], [0, .39, .8, 1]], [0, 1]])
     assert grid.uniform
+
+
+@pytest.mark.parametrize("dims", [(1, 2, 2), (2, 1, 2), (2, 2, 1)])
+def test_choose_staggered_when_it_pays(dims):
+    import torch
+
+    grid = Grid(np.eye(3) * 100, 4, 5., dims=dims)
+    a, b = grid._split
+    x = torch.rand((20000, 3), generator=torch.Generator().manual_seed(8), dtype=torch.float64)
+    w = 1. + 9. * ((x[:, a] > .5) == (x[:, b] > .5)).double()
+    for weights in (torch.ones_like(w), torch.zeros_like(w)):
+        grid.set_cuts(grid.balance(x, weights, staggered="auto"))
+        assert not grid.staggered
+    grid.set_cuts(grid.balance(x, w, staggered="auto"))
+    assert grid.staggered
+    assert torch.bincount(grid.owner(x), weights=w).max() < w.sum() * .27
+    with pytest.raises(ValueError, match="staggered"):
+        grid.balance(x, w, staggered="yes")
+    with pytest.raises(ValueError, match="only one"):
+        grid.set_cuts([[[0., .5, 1.]] * 2 if n == 2 else [0., 1.] for n in dims])
