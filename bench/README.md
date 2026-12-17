@@ -22,6 +22,12 @@ replays, including those inside the relaxation optimiser.
 Review [the A100 and B200 measurements](baselines/skin-stretch-960.md)
 before enabling a new rule. Ordinary NPT saw no reliable gain.
 
+For the [moving CUDA comparison](baselines/cuda-round44-929.md), keep
+the order of structures fixed. Report the first call after changing
+species separately from warm calls. Use the same frames and requested
+outputs for both calculators. Include ASE list rebuilds and time the
+native resident graph independently.
+
 For [portable CUDA changes](baselines/b200-portable-929.md), compare
 automatic and explicit ASE skins on moving coordinates. Include a stream
 switch, a cell change and a return to Si after BaTiO₃. Keep the native

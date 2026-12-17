@@ -133,6 +133,9 @@ def adapt(name: str, source: str) -> str:
                 if len(hits) != 1:
                     raise ValueError(f"HIP adaptation expected one {path} linear path (backward={backward}), found {len(hits)}")
                 source = re.sub(pattern, "", source)
+        # The projected scalar readout is a CUDA JIT path with its own small-row checks.
+        for signature in ("bool linear_readout_bind(", "bool linear_readout_args("):
+            source = once(source, _function(source, signature), "")
         # the folded density scale rides on the small-row kernels only: HIP's generic linear scales separately
         source = once(source, "    const fp* rs = fold && !fold->fwd_by_consumer ? E.val(fold->rho).data.p : nullptr;\n", "")
         source = once(source,

@@ -17,6 +17,8 @@
 
 namespace turbomace {
 namespace TM_NS {
+bool embed_reset(CudaEngineImpl& E, COp* op);
+
 namespace {
 
 // ============================================================================ kernels
@@ -94,6 +96,66 @@ __global__ void k_geom(int64_t N, int64_t E, const double* __restrict__ pos, con
   }
   if (!live || !Y) return;
   sph_store<LF>(L, nY, uw, Y + e * nY);
+}
+
+// A block owns one receiver. Locate the first convolution's spline row
+// while each edge's distance is still live. Match k_conv_loc's stable
+// order, including inactive skin edges, and keep long lists unsorted.
+using GeomPair = std::conditional_t<sizeof(fp) == 4, float2, double2>;
+__global__ void k_geom_loc(const double* pos, const double* shifts, const int32_t* ishifts, const double* cells,
+                           const int32_t* gsys, const uint8_t* isp, const int8_t* is8, const int32_t* is32,
+                           const int64_t* node_perm, const int32_t* edge_perm, const int32_t* snd, const int32_t* rcv,
+                           double* vec, double* r, fp* Y, int* error, int yzx, double r_dead, fp* rf, DSpline sp,
+                           const int64_t* row, const int32_t* species, int32_t* lq, GeomPair* lt,
+                           int32_t* ord, int64_t os, GeomPair* ot) {
+  constexpr int max_order = 256;
+  static_assert(kGeomThreads == 128);
+  __shared__ __align__(16) unsigned keys[max_order];
+  const int i = threadIdx.x;
+  const int64_t n = blockIdx.x, b = row[n], end = row[n + 1], d = end - b;
+  if (!i && (!isfinite(pos[3 * n]) || !isfinite(pos[3 * n + 1]) || !isfinite(pos[3 * n + 2]))) atomicOr(error, 1);
+  auto emit = [&](int64_t e, int32_t q, GeomPair t) {
+    int64_t p = e;
+    if (d <= max_order) {
+      const uint4* cols = reinterpret_cast<const uint4*>(keys);
+      const unsigned key = keys[e - b];
+      int rank = 0;
+      for (int j = 0; j < (d + 3) / 4; ++j) {
+        const uint4 k = cols[j];
+        rank += (k.x < key) + (k.y < key) + (k.z < key) + (k.w < key);
+      }
+      p = b + rank;
+    }
+    ord[p] = int32_t(e);
+    ord[p + os] = snd[e];
+    ord[p + 2 * os] = q;
+    ot[p] = t;
+  };
+  for (int64_t first = b; first < end; first += blockDim.x) {
+    const int64_t e = first + i;
+    double u[3] = {0, 0, 1};
+    const bool live = e < end && geom_edge(e, pos, shifts, ishifts, cells, gsys, isp, is8, is32, node_perm, edge_perm,
+                                           snd, rcv, vec, r, Y, error, yzx, r_dead, rf, u);
+    long long q = -1;
+    fp t = 0, ih = 0;
+    if (e < end) {
+      if (!sp.locate_q(species[snd[e]], species[n], r[e], q, t, ih)) q = -1;
+      lq[e] = int32_t(q);
+      lt[e] = GeomPair{t, ih};
+    }
+    if (ord && d <= max_order) keys[e - b] = (q < 0 ? 0xffffffu : unsigned(q)) << 8 | unsigned(e - b);
+    // Inactive lanes pad the rank comparisons with inactive keys, in
+    // increasing order past the last real edge. The harmonic store has
+    // a block barrier after all keys for this tile have been written.
+    sph_store_warp<3>(live, u, Y, e);
+    if (d <= blockDim.x) {
+      if (ord && e < end) emit(e, int32_t(q), GeomPair{t, ih});
+      return;
+    }
+    __syncthreads();
+  }
+  if (ord)
+    for (int64_t e = b + i; e < end; e += blockDim.x) emit(e, lq[e], lt[e]);
 }
 
 // Shared angular contraction; callers retain their radial term and add/set policy. yzx: the harmonics are of
@@ -693,6 +755,97 @@ __device__ void sys_virial_fin_all(int64_t S, int chunks, const volatile double*
     virial[9 * s + 3 * a + b] = 0.5 * (wab + wba);
   }
 }
+__device__ __forceinline__ void node_force_warp(
+    int64_t N, const int64_t* row_ptr, const int64_t* send_ptr, const int32_t* send_edges,
+    const int64_t* node_perm, const double* gvec, double* forces) {
+  const int lane = threadIdx.x & 31;
+  const int64_t j = int64_t(blockIdx.x) * (blockDim.x >> 5) + (threadIdx.x >> 5);
+  if (j >= N) return;
+  double fr[3] = {0, 0, 0}, fs[3] = {0, 0, 0};
+  for (int64_t e = row_ptr[j] + lane, e1 = row_ptr[j + 1]; e < e1; e += 32)
+    for (int k = 0; k < 3; ++k) fr[k] += gvec[3 * e + k];
+  for (int64_t q = send_ptr[j] + lane, q1 = send_ptr[j + 1]; q < q1; q += 32) {
+    const int64_t e = send_edges[q];
+    for (int k = 0; k < 3; ++k) fs[k] += gvec[3 * e + k];
+  }
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1)
+    for (int k = 0; k < 3; ++k) {
+      fr[k] += __shfl_xor_sync(0xffffffffu, fr[k], o);
+      fs[k] += __shfl_xor_sync(0xffffffffu, fs[k], o);
+    }
+  if (lane < 3) forces[3 * node_perm[j] + lane] = (lane == 0 ? fs[0] - fr[0] : lane == 1 ? fs[1] - fr[1] : fs[2] - fr[2]);
+}
+
+// With a single system there is no edge indirection for the virial. Accumulate
+// six symmetric components and reduce them in a fixed order. The last block
+// combines all partials, using the same counter protocol as the generic tail.
+__global__ void k_pair_tail(int64_t N, int nfb, const int64_t* __restrict__ row_ptr,
+                            const int64_t* __restrict__ send_ptr, const int32_t* __restrict__ send_edges,
+                            const int64_t* __restrict__ node_perm, const double* __restrict__ gvec,
+                            double* forces, int64_t count, const double* __restrict__ vec, int chunks,
+                            double* part, unsigned* fin, double* virial) {
+  if (int(blockIdx.x) < nfb) {
+    node_force_warp(N, row_ptr, send_ptr, send_edges, node_perm, gvec, forces);
+    return;
+  }
+
+  constexpr int T = 128;
+  extern __shared__ double sh[];
+  const int chunk = int(blockIdx.x) - nfb;
+  const int t = threadIdx.x, lane = t % 32, warp = t / 32;
+  double v[6] = {};
+  for (int64_t e = T * chunk + t; e < count; e += T * chunks) {
+    const double x = vec[3 * e], y = vec[3 * e + 1], z = vec[3 * e + 2];
+    const double a = gvec[3 * e], b = gvec[3 * e + 1], c = gvec[3 * e + 2];
+    v[0] += x * a;
+    v[1] += x * b + y * a;
+    v[2] += x * c + z * a;
+    v[3] += y * b;
+    v[4] += y * c + z * b;
+    v[5] += z * c;
+  }
+  // Each warp reduces one or two components, each in a separate shared row.
+#pragma unroll
+  for (int k = 0; k < 6; ++k) sh[k * T + t] = v[k];
+  __syncthreads();
+  for (int k = warp; k < 6; k += 4) {
+    const double* x = sh + k * T + lane;
+    double a = (x[0] + x[64]) + (x[32] + x[96]);
+#pragma unroll
+    for (int d = 16; d; d /= 2) a += __shfl_down_sync(0xffffffffu, a, d);
+    if (!lane) sh[k * T] = a;
+  }
+  __syncthreads();
+  __shared__ bool last;
+  if (!t) {
+#pragma unroll
+    for (int k = 0; k < 6; ++k) part[chunk * 8 + k] = sh[k * T];
+    __threadfence();
+    last = atomicAdd(fin, 1u) == unsigned(chunks) - 1;
+  }
+  __syncthreads();
+  if (!last) return;
+
+  // Stride eight leaves six live lanes per group and two padding lanes.
+  const volatile double* q = part;
+  const int k = t % 8;
+  double a = 0;
+  if (k < 6)
+    for (int i = t / 8; i < chunks; i += T / 8) a += q[i * 8 + k];
+  a += __shfl_down_sync(0xffffffffu, a, 16);
+  a += __shfl_down_sync(0xffffffffu, a, 8);
+  if (lane < 6) sh[warp * 8 + k] = a;
+  __syncthreads();
+  if (t < 9) {
+    constexpr int component[9] = {0, 1, 2, 1, 3, 4, 2, 4, 5};
+    const int m = component[t];
+    const double z = (sh[m] + sh[m + 16]) + (sh[m + 8] + sh[m + 24]);
+    virial[t] = t % 4 == 0 ? z : 0.5 * z;
+    if (!t) *fin = 0;
+  }
+}
+
 // fin (TM_TAIL_FOLD): the virial block that finishes last (a counter the kernel resets for the next call) also
 // sums the partials into the virial, instead of a k_sys_virial_fin launch
 __global__ void k_forces_virial_small(int64_t N, int nfb, const int64_t* __restrict__ row_ptr,
@@ -715,23 +868,7 @@ __global__ void k_forces_virial_small(int64_t N, int nfb, const int64_t* __restr
     if (threadIdx.x == 0) *fin = 0;
     return;
   }
-  const int lane = threadIdx.x & 31;
-  const int64_t j = int64_t(blockIdx.x) * (blockDim.x >> 5) + (threadIdx.x >> 5);
-  if (j >= N) return;
-  double fr[3] = {0, 0, 0}, fs[3] = {0, 0, 0};
-  for (int64_t e = row_ptr[j] + lane, e1 = row_ptr[j + 1]; e < e1; e += 32)
-    for (int k = 0; k < 3; ++k) fr[k] += gvec[3 * e + k];
-  for (int64_t q = send_ptr[j] + lane, q1 = send_ptr[j + 1]; q < q1; q += 32) {
-    const int64_t e = send_edges[q];
-    for (int k = 0; k < 3; ++k) fs[k] += gvec[3 * e + k];
-  }
-#pragma unroll
-  for (int o = 16; o > 0; o >>= 1)
-    for (int k = 0; k < 3; ++k) {
-      fr[k] += __shfl_xor_sync(0xffffffffu, fr[k], o);
-      fs[k] += __shfl_xor_sync(0xffffffffu, fs[k], o);
-    }
-  if (lane < 3) forces[3 * node_perm[j] + lane] = (lane == 0 ? fs[0] - fr[0] : lane == 1 ? fs[1] - fr[1] : fs[2] - fr[2]);
+  node_force_warp(N, row_ptr, send_ptr, send_edges, node_perm, gvec, forces);
 }
 
 __global__ void k_sys_virial_fin(int chunks, const double* __restrict__ part, double* virial,
@@ -2393,14 +2530,70 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   for (size_t k = 0; k < E.data_fwd.size(); ++k)  // a replay left these on their replay buffers
     if (E.data_fwd[k]) E.values[k].data.p = E.data_fwd[k];
   prof.begin("geom");
-  CK(cudaMemsetAsync(E.geometry_error.p, 0, sizeof(int), E.stream));
+  const int64_t Ng = E.geo_tiled ? 0 : Ne;
+  // Only the leading spline, embedding and convolution sequence is
+  // eligible. Materialised radial models and other schedules keep their
+  // original evaluation order. The provider and buffers join the same
+  // location cache key as the first convolution.
+  static const bool geom_stage = env_on("TM_GEOM_STAGE");
+  // An independent scalar pair repulsion may precede the embedding.
+  const int emb_idx = E.ops.size() >= 4 && E.ops[1]->tag == "zbl" ? 2 : 1;
+  auto early_spline = [&]() -> const CudaRadial* {
+#if defined(__HIPCC__)
+    return nullptr;
+#endif
+    // With few edges, folding the lookup into geometry changes rounding
+    // enough to affect short-contact forces. Keep the separate lookup.
+    if (!E.mixed && N <= 4 && Ng <= 12) return nullptr;
+    if (!std::is_same_v<fp, float> || !geom_stage || prof.on || N <= 0 || N >= 200 || !Ng || Ng > INT32_MAX ||
+        S != 1 || E.sh_lmax != 3 || nY != 16 || E.halo.on || E.alch || E.lr || E.repeated_weights || E.y_tiled ||
+        E.active_tile_rows || E.checkpoint || !E.tsegs.empty() || !E.h_list.empty() || !E.opt.spline ||
+        !conv_loc_env() || !(env_int("TM_FUSE", 7) & 4) || int64_t(E.loc_q.n) < Ng || int64_t(E.loc_t.n) < 2 * Ng ||
+        !E.gv.species.p || E.gv.species_all.p != E.gv.species.p || !g.receiver.p || !g.row_ptr.p ||
+        E.ops.size() < 3 || E.ops[0]->tag != "radial" || E.ops[emb_idx]->tag != "embed" ||
+        E.ops[emb_idx + 1]->tag != "conv" || E.ops[emb_idx + 1]->in.size() < 3 ||
+        E.ops[emb_idx + 1]->in[0] != E.ops[emb_idx]->out || E.ops[emb_idx + 1]->in[2] != E.ops[0]->out)
+      return nullptr;
+    const auto* R = static_cast<const CudaRadial*>(E.val(E.ops[0]->out).provider);
+    if (!R || R->exact || !R->sp.table || R->host.n_out <= 0 ||
+        int64_t(R->table.n) / (4LL * R->host.n_out) >= 0xffffffLL) return nullptr;
+    if (emb_idx == 2) {
+      const DValue& z = E.val(E.ops[1]->out);
+      const DValue& x = E.val(E.ops[2]->out);
+      if (R->host.n_out != 1794 || !z.data.p || !x.data.p || z.width() != 1 || x.width() != 128 ||
+          (x.data.p < z.data.p + N && z.data.p < x.data.p + N * x.width())) return nullptr;
+    }
+    return R;
+  };
+  const auto* spline = early_spline();
+  const bool early_embed = spline && embed_reset(E, E.ops[emb_idx].get());
+  if (!early_embed) CK(cudaMemsetAsync(E.geometry_error.p, 0, sizeof(int), E.stream));
   E.cur_pos = (const double*)pos_p;
   E.cur_shifts = (const double*)shifts_p;
   E.cur_ishifts = ishift ? (const int32_t*)shifts_p : nullptr;
   E.cur_cells = ishift ? (const double*)cells_p : nullptr;
-  const int64_t Ng = E.geo_tiled ? 0 : Ne;  // per-tile geometry: only the positions are checked here
-  static const bool geom_stage = env_on("TM_GEOM_STAGE");
-  if (N || Ng)
+  if (spline) {
+    const int64_t os = int64_t(E.loc_q.n);
+    const bool ordered = conv_order_env() && int64_t(E.loc_o.n) >= 3 * os && int64_t(E.loc_ot.n) >= 2 * os;
+    k_geom_loc<<<unsigned(N), Ng <= 64 * N ? 64 : kGeomThreads, 0, E.stream>>>(
+        (const double*)pos_p, (const double*)shifts_p, E.cur_ishifts, E.cur_cells, g.system.p,
+        g.internal_shifts ? g.ishp.p : nullptr, g.internal_shifts ? g.ish8.p : nullptr,
+        g.internal_shifts ? g.ish32.p : nullptr, g.node_perm.p, g.edge_perm.p, g.sender.p, g.receiver.p,
+        g.vec.p, g.r.p, E.values[0].data.p, E.geometry_error.p, int(E.sh_yzx), E.r_dead, E.values[1].data.p,
+        spline->sp, g.row_ptr.p, E.gv.species.p, E.loc_q.p, reinterpret_cast<GeomPair*>(E.loc_t.p),
+        ordered ? E.loc_o.p : nullptr, os, ordered ? reinterpret_cast<GeomPair*>(E.loc_ot.p) : nullptr);
+    auto& K = E.loc_key;
+    K.seq = E.loc_seq;
+    K.R = spline;
+    K.snd = E.gv.sender.p;
+    K.sp = E.gv.species_all.p;
+    K.q = E.loc_q.p;
+    static thread_local bool said = false;
+    if (!said && env_flag("TM_DEBUG")) {
+      said = true;
+      fprintf(stderr, "geom: fused spline location and %s embedding\n", early_embed ? "early" : "standard");
+    }
+  } else if (N || Ng)
     sph_launch_L(E.sh_lmax, [&](auto lf) {
     constexpr int LF = decltype(lf)::value;
     auto kf = geom_stage ? k_geom<LF, LF >= 0> : k_geom<LF, false>;
@@ -2438,6 +2631,10 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   if (E.hx > 0 && E.halo.on && g.split3) E.hx_ran = true;  // TM_HALO_OVERLAP warm-up: later calls may overlap
   E.grads_now = need_forces || need_virial;
   for (int i = 0; i < int(E.ops.size());) {
+    if (early_embed && i == emb_idx) {
+      ++i;
+      continue;
+    }
     const int ti = E.tseg_first[size_t(i)];
     // TM_HALO_OVERLAP: untiled, the conv runs this exchange itself beside its interior rows; tiled (a domain's
     // owned rows), the exchange runs beside the interior tile (below)
@@ -2627,6 +2824,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       for (const auto& op : E.ops) w = w || op->dv_will(E);
       E.dv_on = w;
     }
+    E.dv_pair = false;
     E.dv_pend_y = E.dv_pend_r = false;
     E.dv_y_zeroed = !E.dv_on;
     E.dv_first = E.dv_on;
@@ -2953,7 +3151,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   static const bool fwarp_on = env_on("TM_FORCES_WARP");
   static const bool dvec_vir_on = env_on("TM_DVEC_VIR");
   const bool vir_by_dvec = dvec_vir_on && need_virial && vi_p && S == 1 && Ne && !E.alch && !E.lr && !E.y_tiled;
-  const bool fwarp = fwarp_on && tail_mode != 1 && !E.lr && (vir_by_dvec || !need_virial || !vi_p);
+  const bool fwarp = !E.dv_pair && fwarp_on && tail_mode != 1 && !E.lr && (vir_by_dvec || !need_virial || !vi_p);
   const bool tail_small = !fwarp && need_forces && fo_p && N && Ne && !E.lr &&
                           (tail_mode == 1 || (tail_mode < 0 && N <= 1280));
   // larger graphs of one system: the virial summed by the dE/dvec kernel (k_dvec_vir, TM_DVEC_VIR=0: k_sys_virial_part)
@@ -3022,7 +3220,18 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   if (E.atom_vir_out && N)  // per-atom virials
     k_atom_virial<<<nblocks(N, 128), 128, 0, E.stream>>>(N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p,
                                                          g.node_perm.p, g.vec.p, E.g_vec.p, E.atom_vir_out);
-  if (tail_small) {  // forces never depend on whether the virial is asked for (same kernel either way)
+  if (tail_small && E.dv_pair && need_virial && vi_p && S == 1) {
+    const int chunks = int(std::min<int64_t>(128, (Ne + 127) / 128));
+    E.vir_part.ensure(size_t(chunks) * 8);
+    if (!E.tail_fin.p) {
+      E.tail_fin.ensure(1);
+      CK(cudaMemsetAsync(E.tail_fin.p, 0, sizeof(unsigned), E.stream));
+    }
+    const int nfb = int((N + 3) / 4);
+    k_pair_tail<<<unsigned(nfb + chunks), 128, 6 * 128 * sizeof(double), E.stream>>>(
+        N, nfb, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p, g.node_perm.p, E.g_vec.p, (double*)fo_p,
+        Ne, g.vec.p, chunks, E.vir_part.p, E.tail_fin.p, (double*)vi_p);
+  } else if (tail_small) {  // forces never depend on whether the virial is asked for (same kernel either way)
     const bool vir = need_virial && vi_p && S;
     const int chunks = int(std::max<int64_t>(1, std::min<int64_t>(64, (Ne / std::max<int64_t>(S, 1)) / 256)));
     if (vir) E.vir_part.ensure(size_t(S) * chunks * 9);

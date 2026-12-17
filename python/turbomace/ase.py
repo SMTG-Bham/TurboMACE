@@ -13,6 +13,7 @@ from ase.calculators.calculator import Calculator, all_changes, equal
 from ase.stress import full_3x3_to_voigt_6_stress
 
 from .embedding import features_from_atoms
+from ._env import env_get
 from .model import _PACKED_IO_MAX_ATOMS, resolve_potential
 from ._threads import omp_threads
 from ._stress import stress_volume
@@ -56,7 +57,7 @@ def _voigt(s):
 
 
 def _launch_first() -> bool:
-    return os.environ.get("TM_ASE_LAUNCH_FIRST", "") != "0"
+    return env_get("TM_ASE_LAUNCH_FIRST") != "0"
 
 
 _ARRAY_CHANGES = tuple(c for c in all_changes if c not in ("cell", "pbc"))
@@ -361,8 +362,13 @@ class TurboMACECalculator(Calculator):
                     ref, cell, pbc, pos = self.neighbors._ase_topology(src)
                 else:
                     ref, cell, pbc, pos = self.neighbors.topology(src)
-                pending = self.model._launch_skin_cuda(src, ref, cell, pbc, pos, want_stress, want_energies,
-                                                       features=features, volume=volume)
+                if (want_stress and not want_energies and not features and isinstance(ref, dict)
+                        and ref.get("contained")
+                        and self.model.dispersion is None and not self.model.takes_system_inputs):
+                    pending = self.model._launch_fixed_ase(ref, cell, pbc, pos, volume)
+                if pending is None:
+                    pending = self.model._launch_skin_cuda(src, ref, cell, pbc, pos, want_stress, want_energies,
+                                                           features=features, volume=volume)
         finally:  # (while the device runs)
             if atoms is not None:
                 self._snapshot(atoms)
