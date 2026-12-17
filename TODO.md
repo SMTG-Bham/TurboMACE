@@ -1,5 +1,7 @@
 ## CUDA spline measurements
 
+- Measure the SM80 fp32 linear schedule on more model widths before extending the 1,024–2,048 atom window.
+
 - Test the 1,024-atom SM80 fp32 forward crossover on other channel counts before extending it.
 
 - Include the first four eager calls and capture cost when timing short A100 ASE trajectories.

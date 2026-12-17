@@ -174,6 +174,8 @@ graph capture. This includes eligible fp32 ASE calls with prepared image shifts 
 For larger fp32 and fp64 calls, the forward pass can schedule the same 32 channels
 across nearby receivers. This depends on the number of atoms and the convolution shape.
 It works on disordered structures as well as crystals.
+On A100, the fixed-width fp32 path at 1,024–2,048 atoms uses ordinary fp32
+arithmetic. Setting `TM_LIN_BIG_BN=64` selects generic 64-column kernels.
 On A100, changing the number of species can change the dimensions of the first-layer
 basis products. For mixed precision at 512 or more active rows, the engine can then
 switch between fixed dimensions and a general matrix kernel.

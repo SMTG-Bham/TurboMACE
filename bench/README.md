@@ -846,6 +846,10 @@ MASTER_ADDR=$(hostname) MASTER_PORT=29500 srun -n 3 --gres=gpu:3 turbomace bench
 **Device memory (CUDA).** `python -m bench.memory_breakdown model.tmace --sizes 6 12 20 --precision fp32 fp64
 --output mem.json` prints the engine's device memory per atom by category for rattled SrTiO3 cells.
 
+For the fixed-width SM80 fp32 linear kernels compare automatic selection
+with `TM_LIN_BIG_BN=64` at 1,024–2,048 atoms. Use the same channel widths
+and atom order for both runs.
+
 For SM80 fp32 prepared image lists, compare automatic replay with `TM_GRAPH_MAX=1280`
 at 1,280–2,048 atoms. Include a change of neighbour-list version.
 

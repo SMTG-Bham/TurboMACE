@@ -244,6 +244,10 @@ On SM80 the fp32 image-list replay test changes the positions, cell and stream
 and rebuilds the list. It compares forces, energies and stresses with automatic
 replay limited to graphs below 1,280 atoms.
 
+The fixed-width SM80 linear kernels keep the fp32 multiply-adds and reduction
+order of the generic 64-column kernels. Compare with `TM_LIN_BIG_BN=64` in
+deterministic mode for full and partial species tiles.
+
 SM80 forward tiles, including fp32 tiles from 1,024 atoms and the larger
 fp64 tiles, change the order in which blocks are scheduled. Each channel retains its spline coefficients, arithmetic and
 neighbour order. The backward pass retains its usual atomic rounding.

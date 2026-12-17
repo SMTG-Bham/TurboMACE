@@ -243,6 +243,10 @@ SrTiO₃ list with a 0.5 Å skin can approach the upper limit of 100.
 To isolate the ordered receiver, compare the same frames against the
 preceding revision. `TM_CONV_ORDER=0` changes the forward pass too.
 
+At 1,024–2,048 atoms on A100, use `TM_LIN_BIG_BN=64` to compare the
+automatic fp32 linear kernels with their generic counterparts. Include
+partial species tiles as well as multiples of 128 rows.
+
 On SM80, check `SM80 slab grid` with `TM_DEBUG=1` around the fp32
 forward threshold of 1,024 atoms. Turn debugging off before timing.
 

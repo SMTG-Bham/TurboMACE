@@ -164,6 +164,10 @@ calls at 1,280–4,096 atoms can capture on the fifth use. Keep the graph object
 its positions between calls. In fp32 this also covers prepared lists with integer image
 shifts at 1,280–2,048 atoms on SM80. A topology change restarts the count. Explicit graph limits
 take precedence. See [CUDA settings](../reference/configuration.md) for eligibility.
+For 1,024–2,048 atoms, A100 can use fixed-width fp32 linear kernels when all
+species segments share compatible input and output channel counts. This also
+applies to eligible basis products. Partial row tiles mask unused rows.
+
 On A100 the backward convolution also considers the average neighbour count in all three precisions.
 For single-system fp32 graphs with at least 32 edges per atom and at least two atoms
 per streaming multiprocessor, it can combine angular derivatives in the atomic receiver
