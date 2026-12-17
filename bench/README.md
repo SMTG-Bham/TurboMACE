@@ -390,7 +390,9 @@ table preparation and the hot and quenched trajectory replays separately.
 For the SM86 forward schedule, compare automatic dispatch with
 `TM_FWD_CPT=1` in fresh processes. Include a small control and silicon
 cells of 13,824 and 32,768 atoms with the same fp32 MPA-0 medium export.
-Record graph and moving ASE timings separately.
+Record graph and moving ASE timings separately. Set `TM_RECV_STAGE=32`
+to suppress automatic receiver splitting. Set both overrides to compare
+against the earlier large-cell schedule.
 
 For [SM86 single-pair measurements](baselines/sm86-single-pair-2026-12-17.md),
 set `TM_REPEATED_MPA0` to the original MPA-0 medium export and

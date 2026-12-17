@@ -285,6 +285,8 @@ before the first call. CUDA still uses only active elements for the first-layer 
 For large SM86 fp32 graphs, `SM86 slab grid` in the debug output describes
 how the GPU schedules forward convolution. Set `TM_FWD_CPT=1` in a fresh
 process to compare schedules while keeping the same spline coefficients.
+To isolate the backward pass, set only `TM_RECV_STAGE=32` and check that
+`SM86 split receiver` disappears from the debug output.
 
 On SM86, a single-element fp32 MPA-0 model can use a different grid
 from the host builder. Set `TM_GRID_STEPS=1` before loading for the

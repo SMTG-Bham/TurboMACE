@@ -182,6 +182,9 @@ For large SM86 cells, time the default against `TM_FWD_CPT=1` in fresh
 processes with the same prepared species and neighbour lists. Compare the
 forward kernel and full step separately. The 2,048-receiver schedule targets
 reuse of spline coefficients between receivers with the same channels.
+Time the receiver independently with `TM_RECV_STAGE=32`. The automatic
+two-block launch can cover up to 64 edges per receiver in one stage per block.
+The density check uses the mean, so individual receivers can need more stages.
 
 On SM86, compare the default fp32 single-pair grid against
 `TM_GRID_STEPS=1`. Use `TM_DEBUG=1` separately to verify whether the

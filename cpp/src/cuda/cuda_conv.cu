@@ -4773,18 +4773,21 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   std::string jit_src(CudaEngineImpl& E, bool wm) {
     // Prefetch builds the NVRTC source before prepare(). Select the same
     // receiver for prefetch, synchronous compilation and the launch.
-    sm80_receiver = conv_atomic_env() && !std::getenv("TM_CONV_ATOMIC") &&
+    const bool receiver_auto = conv_atomic_env() && !std::getenv("TM_CONV_ATOMIC") &&
                     !std::getenv("TM_CONV_SPLIT") && !std::getenv("TM_CONV_BWD_FUSE") &&
                     !std::getenv("TM_RECV_K") && !std::getenv("TM_RECV_RB") && !std::getenv("TM_RECV_CPT") &&
                     !std::getenv("TM_RECV_REGS") && !std::getenv("TM_RECV_STAGE") &&
                     !std::getenv("TM_RECV_WARP_ATOMIC") && !std::getenv("TM_RECV_Y00") &&
-                    !std::getenv("TM_RECV_SPILL_OK") && E.sm80;
+                    !std::getenv("TM_RECV_SPILL_OK");
+    sm80_receiver = receiver_auto && E.sm80;
     if (!wm) {
       h16_jit = mx16_want(E);
       mx16_nout = h16_jit ? static_cast<const CudaRadial*>(E.val(in[2]).provider)->host.n_out : 0;
       // Group equal 32-channel slabs across receivers for spline cache reuse.
       // Select the same mapping at JIT prefetch and on synchronous compilation.
       const bool sm86 = sizeof(fp) == 4 && !E.mixed && nvrtc_architecture(E.device) == "--gpu-architecture=sm_86";
+      sm86_receiver = sm86 && receiver_auto && host.C == 128 && host.ins.size() == 10 &&
+                      host.ir_out.dim == 40 * host.C && input_has_l();
       const bool ampere_auto = (E.sm80 || sm86) && host.C == 128 && host.ins.size() == 10 &&
                   host.ir_out.dim == 40 * host.C && input_has_l() &&
                   conv_atomic_env() && !std::getenv("TM_CONV_ATOMIC") && !std::getenv("TM_CONV_SPLIT") &&
@@ -5265,7 +5268,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // The atomic backward already requires the untiled view.
     return small_reverse(E) && E.g.E <= 64 * E.g.N;
   }
-  bool sm80_receiver = false, sm80_tiny = false;
+  bool sm80_receiver = false, sm86_receiver = false, sm80_tiny = false;
+  static bool sm86_large_graph(const CudaEngineImpl& E) {
+    return E.g.N >= 8192 && E.g.N <= 65536 && E.present.size() == 1 &&
+           E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N;
+  }
   int slab_rows = 0;
   void prepare(CudaEngineImpl& E) override {
     if (auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider)) {  // (per-view weights: the planner sizes them)
@@ -5587,7 +5594,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         // Four warps per block cover four receivers in the same channel slab.
         // The J=1 kernel drops spare warps in the last tile.
         const bool slab_size = E.sm80 ? r1 >= 2048 && r1 <= 32768
-            : r1 >= 8192 && r1 <= 65536 && E.present.size() == 1 && E.g.E >= 32 * r1 && E.g.E <= 64 * r1;
+            : sm86_large_graph(E);
         if (slab_rows && slab_size && !E.mixed && Ji == 1 && cpt == 1 && !l0 && spline_w(E) && a_lp &&
             !E.halo.on && !E.alch && !E.active_tile_rows && !E.geo_tiled && !E.checkpoint && !E.repeated_weights &&
             r0 == 0 && r1 == E.g.N && !split_on(E, 'f')) {
@@ -5700,6 +5707,13 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
     if (ga && !gx && mid_size(E) && spline_w(E) && recv_stage(false)) J = 2;
+    // Two interleaved chunks usually fit one 32-edge stage each on SM86.
+    if (sm86_receiver && ga && !gx && sm86_large_graph(E) && !E.halo.on && !E.alch &&
+        !E.repeated_weights && !E.active_tile_rows && !E.checkpoint && nY == 16 && spline_w(E) &&
+        recv_rb(false) == 8 && recv_stage(false) == 32 && recv_threads(false) == 128) {
+      J = 2;
+      if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM86 split receiver, N=%lld\n", (long long)E.g.N);
+    }
     // Two SM80 blocks can each cover half a typical shell in a single stage.
     // Additional blocks repeat the gradient loads, especially in fp64.
     if (sm80_receiver && ga && !gx && !E.halo.on && !E.alch && !E.repeated_weights &&

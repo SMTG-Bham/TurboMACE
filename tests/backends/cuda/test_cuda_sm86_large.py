@@ -1,4 +1,4 @@
-"""Check channel-slab scheduling on a partial tile and graph replay on SM86."""
+"""Check forward and receiver scheduling on a partial tile and graph replay on SM86."""
 
 import os
 
@@ -45,20 +45,21 @@ np.savez(sys.argv[1], **outputs)
 """
 
 
-def test_sm86_slab_replay(tmp_path):
+def test_sm86_large_replay(tmp_path):
     import torch
 
     if torch.cuda.get_device_capability() != (8, 6):
         pytest.skip("requires SM86")
-    for name, override in [("auto", {}), ("linear", {"TM_FWD_CPT": "1"})]:
+    for name, override in [("auto", {}), ("linear", {"TM_FWD_CPT": "1", "TM_RECV_STAGE": "32"})]:
         env = python_env(
             {"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0", **override},
-            remove=[k for k in os.environ if k.startswith(("TM_FWD_", "TM_CONV_", "TM_JIT",
+            remove=[k for k in os.environ if k.startswith(("TM_FWD_", "TM_RECV_", "TM_CONV_", "TM_JIT",
                                                           "TM_SPLINE_PLANES", "TM_MX_H16"))],
         )
         result = run_python(_RUN, tmp_path / f"{name}.npz", cwd=ROOT, env=env)
-        assert ("SM86 slab grid, N=10649" in result.stderr) == (name == "auto"), result.stderr
-        assert "SM86 slab grid, N=513" not in result.stderr
+        for schedule in ("SM86 slab grid", "SM86 split receiver"):
+            assert (f"{schedule}, N=10649" in result.stderr) == (name == "auto"), result.stderr
+            assert f"{schedule}, N=513" not in result.stderr
 
     with np.load(tmp_path / "linear.npz") as ref, np.load(tmp_path / "auto.npz") as got:
         assert got.files == ref.files
