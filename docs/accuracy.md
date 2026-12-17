@@ -67,6 +67,22 @@ the fused reverse basis kernel can store the radial derivative in the
 unused gradient slot of the constant spherical harmonic. Check energy,
 forces and stress against the same model with exact radial evaluation.
 
+## List reuse during collective motion
+
+For a changing cell, the old list excludes only image pairs originally
+at least one list radius apart. Their affine separation is bounded below
+by that radius times the smallest singular value of the deformation.
+The CUDA MD check bounds its square from below using the rotated Gram
+matrix and the remaining off-diagonal row sums. It charges contraction
+only, with a numerical margin, and rejects unsafe inverses.
+
+For every system the check subtracts a common translation and adds the
+two largest residual displacements of distinct atoms. The residual of
+an atom relative to its own periodic image is zero. The largest bound
+across systems must stay below the skin. Rebuilds at different steps can
+change summation order and roundoff. Use `TM_MD_STRETCH=0` to compare
+with the original schedule.
+
 ## Fixed-cell NVT scheduling
 
 Compare seeded Langevin and Bussi runs at the same skin, including a

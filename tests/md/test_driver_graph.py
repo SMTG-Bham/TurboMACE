@@ -99,3 +99,50 @@ def test_rebuild_releases_after_an_out_of_memory_rebuild(monkeypatch):
     monkeypatch.setenv("TM_REBUILD_LEARN", "0")
     dg._release_for_rebuild(tm, n, 300)
     assert kept == [n, n - 1, n] and tm.engine.released == 2
+
+
+@pytest.mark.parametrize("state", ["fixed", "moving", "ill_conditioned", "capture_error", "disabled", "partial"])
+def test_md_stretch_switch_only_after_frequent_events(monkeypatch, state):
+    """The selector needs host metadata only. Never execute or read a GPU graph here."""
+    import numpy as np
+
+    from turbomace import _core
+    from turbomace.md._stepgraph import StepGraph
+
+    monkeypatch.setattr(_core, "_md_stretch", object(), raising=False)
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    monkeypatch.setenv("TM_MD_STRETCH", "0" if state == "disabled" else "1")
+    graph = StepGraph.__new__(StepGraph)
+    graph._watch, graph._pending, graph._previous_event = True, False, None
+    original, alternate = object(), object()
+    graph.pre_g, graph._original_pre = original, None
+    graph.var_cell = state == "moving"
+    item = SimpleNamespace(cell=np.diag([1., 1., 1.e-6 if state == "ill_conditioned" else 1.]),
+                           pbc=np.array([True, True, state != "partial"]))
+    batch = SimpleNamespace(items=[item], pos=torch.zeros((3, 3), dtype=torch.float64), cell=torch.eye(3)[None],
+                            system=torch.zeros(3, dtype=torch.int64),
+                            nl={"ref": {"mode": "strain" if graph.var_cell else "cell_must_match"}})
+    attempts = []
+
+    def capture(body):
+        attempts.append(body)
+        if state == "capture_error":
+            raise RuntimeError("mock CUDA capture failure")
+        return alternate
+
+    graph._capture = capture
+    graph._observe_stretch(3)
+    graph._observe_stretch(20)
+    assert not graph._pending
+    graph._observe_stretch(36)
+    assert graph._pending
+    graph._try_stretch(batch)
+    assert not graph._pending
+    if state in ("fixed", "moving"):
+        assert graph.pre_g is alternate and graph._watch
+        graph._observe_stretch(58)
+        assert graph.pre_g is alternate
+        graph._observe_stretch(62)
+    assert graph.pre_g is original and not graph._watch
+    assert len(attempts) == int(state in ("fixed", "moving", "capture_error"))

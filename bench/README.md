@@ -6,8 +6,11 @@ kernel with the command in [skin_stretch.py](skin_stretch.py) and run
 Use the architecture of the allocated GPU. The benchmark checks fresh
 image tuples, energy, forces, strain and speculative rollback before
 timing the three rules in every order. Keep the imposed motion cases
-separate from ordinary MD and relaxation. The extra check runs only
-inside this benchmark.
+separate from ordinary MD and relaxation. For the packaged detector, run
+`python -m bench.skin_stretch_driver --model mp0_medium.tmace --rounds 12`.
+It alternates the default and `TM_MD_STRETCH=0` on the same build, reports
+wall time, atom-steps/s and peak PyTorch allocation and audits final
+outputs separately. Only the standalone comparison requires nvcc.
 
 Pass `--adaptive` to switch after two nearby rollbacks in a changing
 cell or two nearby rebuilds when fixed-cell motion retains the system

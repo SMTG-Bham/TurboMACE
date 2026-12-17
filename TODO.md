@@ -25,6 +25,11 @@
   [tensor-core results](bench/baselines/b200-tensor-929.md) before
   extending the fp32 option to other architectures or model families.
 
+## Collective motion in CUDA MD
+
+Measure the selective stretch check on larger periodic batches and real
+variable-cell trajectories before expanding its eligibility (#960).
+
 ## Fixed-cell NVT
 
 - Measure other thermostats and timesteps before expanding the SM100

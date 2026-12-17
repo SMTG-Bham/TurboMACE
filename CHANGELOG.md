@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reuse CUDA MD neighbour lists during collective motion in small periodic
+  batches after repeated rebuilds or rollbacks. Set `TM_MD_STRETCH=0` to
+  keep the previous rebuild schedule (#960).
+
 - Refine coarse segments of eligible CUDA fp64 Bessel spline tables within
   the configured memory budget. Combine compatible small CUDA projections
   that share their input on single-species graphs (#929).
