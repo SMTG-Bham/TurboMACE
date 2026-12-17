@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 import numpy as np
 import torch
+from ase import units
 from ase.build import bulk
 
 from turbomace import load
@@ -82,17 +83,28 @@ def variant(library, mode):
         switched = False
         blocked = False
 
+        previous_rebuild = None
+
         def begin(self, b):
             self.start = b.step
+            previous = self.nl_version
             super().begin(b)
+            if adaptive and not self.var_cell and not b.fix_com and previous != self.nl_version:
+                # With an explicit boost the ordinary planner often predicts every
+                # rebuild correctly. Use list version changes, never a device read.
+                if self.previous_rebuild is not None:
+                    self._observe(b, self.start)
+                self.previous_rebuild = self.start
 
         def restore(self, b, j):
             super().restore(b, j)
-            if not adaptive or not self.var_cell or self.blocked:
+            if adaptive and self.var_cell:
+                self._observe(b, self.start + j + 1)
+
+        def _observe(self, b, step):
+            if self.blocked:
                 return
-            # The driver already read the failed step. Only try an alternative
-            # after two rollbacks within 16 steps in a fully periodic batch.
-            step = self.start + j + 1
+            # Require two rollbacks or rebuilds within 16 steps.
             frequent = step - self.previous_failure <= 16
             self.previous_failure = step
             if not frequent:
@@ -164,8 +176,17 @@ def run(model, structures, case, n, skin=0.5):
         driver = Relaxation(model, cell=ExpCell() if case == "relax-cell" else NoCell(), skin=skin)
         return driver.run(structures, steps=n, fmax=1.e-8, return_stats=True)
     bar = CRescale(tau=500., compressibility=0.01) if case == "npt" else Imposed(case)
-    ensemble = NVE() if case == "fixed" else NPT(Langevin(0.02), bar)
-    driver = MD(model, ensemble=ensemble, timestep=1., seed=960, skin=skin, log_interval=32)
+    if case == "drift":
+        # Two independently translating NVE solids with finite initial momentum.
+        # Add the boost once. No coordinate transform or velocity reset in the loop.
+        rng = np.random.default_rng(960)
+        for a, speed in zip(structures, [0.04, -0.03]):
+            sigma = np.sqrt(units.kB * 350. / a.get_masses())
+            v = rng.normal(size=(len(a), 3)) * sigma[:, None]
+            v[:, 0] += speed / units.fs
+            a.set_velocities(v)
+    ensemble = NVE() if case in ("fixed", "drift") else NPT(Langevin(0.02), bar)
+    driver = MD(model, ensemble=ensemble, timestep=1., seed=960, skin=skin, log_interval=32, fix_com=case != "drift")
     return driver.run(structures, steps=n, temperature=350, return_stats=True)
 
 
@@ -297,13 +318,14 @@ def validate(args, model):
     # translation alone cannot handle rotation. Compare final states against
     # a one-step reference and recompute every output from fresh image tuples.
     if args.adaptive:
-        for case in ("translation", "rotation"):
+        for case in ("translation", "rotation", "drift"):
             with variant(args.lib, "current"), patch.dict(os.environ, TM_MD_SYNC="1"):
                 control, _ = run(model, systems(), case, 48)
             for mode in ADAPTIVE[1:]:
                 with variant(args.lib, mode) as counts, patch.dict(os.environ, TM_MD_SYNC="16"):
                     trial, stats = run(model, systems(), case, 48)
-                assert counts["alternate"] and stats.replays >= 2 and all(not a.failed for a in control + trial)
+                assert all(not a.failed for a in control + trial)
+                assert counts["alternate"] and (case == "drift" or stats.replays >= 2)
                 outputs = []
                 for results in (control, trial):
                     x = torch.tensor(np.vstack([a.atoms.positions for a in results]), device=device)
@@ -323,10 +345,11 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--lib", default="stretch.so")
     p.add_argument("--model", required=True)
-    p.add_argument("--adaptive", action="store_true", help="only switch after frequent NPT rollbacks")
+    p.add_argument("--count-replays", action="store_true", help="extra untimed CUDA graph replay audit")
+    p.add_argument("--adaptive", action="store_true", help="switch after frequent variable-cell rollbacks or fixed-cell rebuilds")
     p.add_argument("--rounds", type=int, default=6)
     p.add_argument("--steps", type=int, default=192)
-    p.add_argument("--cases", nargs="+", default="fixed npt rotation translation shear relax-fixed relax-cell".split())
+    p.add_argument("--cases", nargs="+", default="fixed npt rotation translation shear drift relax-fixed relax-cell".split())
     args = p.parse_args()
     print(json.dumps(dict(device=torch.cuda.get_device_name(), torch=torch.__version__)))
     model = load(args.model, device="cuda", precision="fp64", elements=[14])
@@ -336,6 +359,20 @@ def main():
         n = min(args.steps, 36) if case.startswith("relax") else args.steps
         for mode in modes:
             time_one(args, model, case, mode, min(n, 16))
+        if args.count_replays:
+            original = torch.cuda.CUDAGraph.replay
+
+            def traced(graph):
+                nonlocal calls
+                calls += 1
+                return original(graph)
+
+            for mode in modes:
+                calls = 0
+                with patch.object(torch.cuda.CUDAGraph, "replay", traced):
+                    row = time_one(args, model, case, mode, n)
+                print(json.dumps(dict(case=case, mode=mode, python_replays=calls,
+                                      pre=row["graph_pre"], alternate=row["alternate"])), flush=True)
         for repeat, order in enumerate(itertools.islice(itertools.cycle(itertools.permutations(modes)), args.rounds)):
             for mode in order:
                 print(json.dumps(dict(repeat=repeat, **time_one(args, model, case, mode, n))), flush=True)

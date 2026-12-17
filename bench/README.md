@@ -9,9 +9,12 @@ timing the three rules in every order. Keep the imposed motion cases
 separate from ordinary MD and relaxation. The extra check runs only
 inside this benchmark.
 
-Pass `--adaptive` to compare the same rules activated only after
-two closely spaced speculative rollbacks in a changing cell. That
-comparison includes graph capture, switching and fallback costs.
+Pass `--adaptive` to switch after two nearby rollbacks in a changing
+cell or two nearby rebuilds when fixed-cell motion retains the system
+momentum. The `drift` case gives the two NVE crystals different boosts
+at startup. Timings include graph capture, switching and fallback costs.
+Use `--count-replays` for a separate untimed count of PyTorch CUDA graph
+replays, including those inside the relaxation optimiser.
 
 For [portable CUDA changes](baselines/b200-portable-929.md), compare
 automatic and explicit ASE skins on moving coordinates. Include a stream
