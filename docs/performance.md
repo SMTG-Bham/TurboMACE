@@ -185,6 +185,8 @@ reuse of spline coefficients between receivers with the same channels.
 Time the receiver independently with `TM_RECV_STAGE=32`. The automatic
 two-block launch can cover up to 64 edges per receiver in one stage per block.
 The density check uses the mean, so individual receivers can need more stages.
+For dense three-species cells such as SrTiO₃, expect some blocks to process
+a second stage. Compare both schedules on identical moving frames.
 
 On SM86, compare the default fp32 single-pair grid against
 `TM_GRID_STEPS=1`. Use `TM_DEBUG=1` separately to verify whether the

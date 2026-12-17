@@ -393,7 +393,9 @@ compare automatic dispatch with
 cells of 13,824 and 32,768 atoms with the same fp32 MPA-0 medium export.
 Record graph and moving ASE timings separately. Set `TM_RECV_STAGE=32`
 to suppress automatic receiver splitting. Set both overrides to compare
-against the earlier large-cell schedule.
+against the earlier large-cell schedule. For dense three-element graphs,
+use SrTiO₃ with OMAT-0 medium in 13³ and 20³ cubic cells (10,985 and
+40,000 atoms). Check both debug messages in an untimed run.
 
 For [SM86 single-pair measurements](baselines/sm86-single-pair-2026-12-17.md),
 set `TM_REPEATED_MPA0` to the original MPA-0 medium export and

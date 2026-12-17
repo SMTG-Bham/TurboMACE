@@ -171,7 +171,8 @@ Grouping receivers by channel in the large SM86 fp32 forward convolution
 preserves each receiver’s edge order. Compare energies exactly against
 `TM_FWD_CPT=1` and allow for the usual atomic reduction order in derivatives.
 The two-block SM86 receiver can also change that order. Set
-`TM_RECV_STAGE=32` to compare against the single-block receiver.
+`TM_RECV_STAGE=32` to compare against the single-block receiver. The same
+checks apply to dense three-species graphs such as SrTiO₃.
 
 On SM86 the fp32 device builder first tries 1,792 intervals for a
 single 1,794-column Agnesi table at the default tolerance of 1e-7

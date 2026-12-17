@@ -296,8 +296,10 @@ and alchemical inputs retain the general schedule. Setting `TM_FWD_CPT=1` explic
 keeps the original grid for this comparison. This does not change the spline grid.
 
 SM86 uses the same forward mapping and exclusions with 2,048 receivers per
-tile. Its range is 8,192–65,536 atoms and 32–64 directed edges per atom on
-average, including any skin. It requires fp32 and one prepared species.
+tile. It requires fp32 and 8,192–65,536 atoms. The mean number of directed
+edges per atom, including any skin, must be 32–64 for one prepared species
+or 64–96 for three prepared species. Other species counts keep the general
+schedule.
 `TM_DEBUG=1` prints `SM86 slab grid` when the kernel is launched or captured.
 Set `TM_FWD_CPT=1` before starting the process to retain the linear grid.
 

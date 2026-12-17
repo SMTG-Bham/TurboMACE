@@ -5270,8 +5270,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   }
   bool sm80_receiver = false, sm86_receiver = false, sm80_tiny = false;
   static bool sm86_large_graph(const CudaEngineImpl& E) {
-    return E.g.N >= 8192 && E.g.N <= 65536 && E.present.size() == 1 &&
-           E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N;
+    if (E.g.N < 8192 || E.g.N > 65536) return false;
+    // Include skin edges in the mean. Dense ternary cells cover a wider shell.
+    if (E.present.size() == 3) return E.g.E >= 64 * E.g.N && E.g.E <= 96 * E.g.N;
+    return E.present.size() == 1 && E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N;
   }
   int slab_rows = 0;
   void prepare(CudaEngineImpl& E) override {
@@ -5707,7 +5709,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
     if (ga && !gx && mid_size(E) && spline_w(E) && recv_stage(false)) J = 2;
-    // Two interleaved chunks usually fit one 32-edge stage each on SM86.
+    // Two interleaved chunks share the receiver work across blocks on SM86.
     if (sm86_receiver && ga && !gx && sm86_large_graph(E) && !E.halo.on && !E.alch &&
         !E.repeated_weights && !E.active_tile_rows && !E.checkpoint && nY == 16 && spline_w(E) &&
         recv_rb(false) == 8 && recv_stage(false) == 32 && recv_threads(false) == 128) {

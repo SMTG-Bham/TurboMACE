@@ -22,13 +22,19 @@ from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 
 torch.set_default_dtype(torch.float64)
-program = export_model(make_model(seed=9, hidden="128x0e+128x1o", zs=(14,),
+sto = sys.argv[2] == "sto"
+program = export_model(make_model(seed=9, hidden="128x0e+128x1o", zs=(8, 22, 38) if sto else (14,),
                                   r_max=6.0, radial_MLP=(64, 64, 64)))
 model = load(program, device="cuda", precision="fp32")
-isolated = Atoms("Si", cell=[24, 24, 24])
+if sto:
+    unit = Atoms("SrTiO3", cell=[3.905] * 3, pbc=True,
+                 scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]])
+else:
+    unit = bulk("Si", "diamond", a=5.43, cubic=True)
+isolated = Atoms("O" if sto else "Si", cell=[24, 24, 24])
 outputs = {}
-for index, repeat in enumerate((4, 11, 4)):
-    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * repeat
+for index, repeat in enumerate((4, 12 if sto else 11, 4)):
+    atoms = unit * repeat
     atoms.rattle(0.03, seed=9)
     graph, _, _ = build_graph([atoms, isolated], model.r_max + 0.02, model.species_of)
     dg = model.device_graph(graph)
@@ -45,7 +51,8 @@ np.savez(sys.argv[1], **outputs)
 """
 
 
-def test_sm86_large_replay(tmp_path):
+@pytest.mark.parametrize("material,large,small", [("si", 10649, 513), ("sto", 8641, 321)])
+def test_sm86_large_replay(tmp_path, material, large, small):
     import torch
 
     if torch.cuda.get_device_capability() != (8, 6):
@@ -56,10 +63,10 @@ def test_sm86_large_replay(tmp_path):
             remove=[k for k in os.environ if k.startswith(("TM_FWD_", "TM_RECV_", "TM_CONV_", "TM_JIT",
                                                           "TM_SPLINE_PLANES", "TM_MX_H16"))],
         )
-        result = run_python(_RUN, tmp_path / f"{name}.npz", cwd=ROOT, env=env)
+        result = run_python(_RUN, tmp_path / f"{name}.npz", material, cwd=ROOT, env=env)
         for schedule in ("SM86 slab grid", "SM86 split receiver"):
-            assert (f"{schedule}, N=10649" in result.stderr) == (name == "auto"), result.stderr
-            assert f"{schedule}, N=513" not in result.stderr
+            assert (f"{schedule}, N={large}" in result.stderr) == (name == "auto"), result.stderr
+            assert f"{schedule}, N={small}" not in result.stderr
 
     with np.load(tmp_path / "linear.npz") as ref, np.load(tmp_path / "auto.npz") as got:
         assert got.files == ref.files

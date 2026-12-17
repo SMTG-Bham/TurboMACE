@@ -1,7 +1,7 @@
 ## CUDA spline measurements
 
 - Check both the 2,048-receiver SM86 forward schedule and two-block backward pass
-  on other cards and less regular single-element cells.
+  on other cards and less regular single-element and three-element cells.
 
 - Repeat the RTX 3060 single-pair fp32 timing on other SM86 devices and
   on compressed and disordered cells before expanding the grid policy.

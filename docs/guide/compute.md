@@ -160,8 +160,9 @@ repulsion fusion covers complete graphs of 64–4,096 atoms with an
 average of 32–64 edges per atom in fp64 or 32–96 in fp32 and mixed.
 The wider range can help when the neighbour list includes a skin.
 
-On SM86, large single-element fp32 graphs can group the same 32 channels
-across nearby atoms during forward convolution. The backward pass can
+On SM86, large fp32 graphs with one species or three species at higher
+neighbour density can group the same 32 channels across nearby atoms
+during forward convolution. The backward pass can
 also divide a receiver’s neighbours between two blocks. Selection is automatic
 and follows the current graph size. See the [CUDA configuration](../reference/configuration.md)
 for the graph and model limits.
