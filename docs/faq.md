@@ -331,3 +331,7 @@ file in both drivers.
 ## Why does CUDA search the grid again when I add an element?
 
 A new pair can change the column maxima used to scale interpolation errors. A pair can reuse its coefficients after the search confirms the same grid.
+
+## Why does CUDA use a spline after the cubic table exceeds the budget?
+
+Quintic tables use six coefficients per column but may need far fewer intervals. Set `TM_CUDA_QUINTIC=0` before loading to go directly from over-budget cubic tables to the exact network.

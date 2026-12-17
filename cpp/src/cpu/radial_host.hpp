@@ -881,6 +881,9 @@ struct RadialOp : Op, RadialFn {
                       bool pair_grid = false, bool incremental = false, bool hi_float = false,
                       bool pack_rows = false, const Graph* reach = nullptr, bool quintic = false,
                       bool stop_over_budget = false);
+#ifdef __CUDACC__
+  __host__ __device__
+#endif
   static void quintic_coefs(double y0, double ym, double y1, double m0, double mm, double m1, double* a) {
     a[0] = y0;
     a[1] = m0;
@@ -891,10 +894,16 @@ struct RadialOp : Op, RadialFn {
   }
   // value and d/dt of a quintic whose coefficients are s apart
   template <class T>
+#ifdef __CUDACC__
+  __host__ __device__
+#endif
   static double quintic_val(const T* a, int64_t s, double t) {
     return a[0] + t * (a[s] + t * (a[2 * s] + t * (a[3 * s] + t * (a[4 * s] + t * a[5 * s]))));
   }
   template <class T>
+#ifdef __CUDACC__
+  __host__ __device__
+#endif
   static double quintic_der(const T* a, int64_t s, double t) {
     return a[s] + t * (2 * a[2 * s] + t * (3 * a[3 * s] + t * (4 * a[4 * s] + t * 5 * a[5 * s])));
   }

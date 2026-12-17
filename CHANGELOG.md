@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- CUDA tries quintic radial tables before the exact MLP when cubic tables exceed the budget (#970).
+
 - Reuse unchanged CUDA spline rows when additional element pairs are prepared on the GPU (#971).
 
 - Build CUDA fp32 host spline rows in upload order and allocate the device table to size (#972).

@@ -212,3 +212,5 @@
 - Repeat the host fp32 upload comparison on A100 and B200 with large element sets (#972).
 
 - Check incremental device build time and old plus new peak VRAM on A100 and B200 (#971).
+
+- Compare CUDA quintic fallback with the exact MLP and direct cubic readers on A100 and B200, including tiled peak VRAM (#970).

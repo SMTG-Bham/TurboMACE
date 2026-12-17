@@ -558,3 +558,7 @@ Check grouped displacements against individual displacements before and after th
 ### CUDA device table reuse
 
 The device builder recomputes the column scales and interval counts for the current element set. It carries unscaled sampled errors with retained rows and applies the new scale. Changes in cuBLAS batch dimensions can affect the last bits.
+
+### CUDA quintic tables
+
+Each interval fits the radial value and first derivative at both endpoints and the midpoint. The search samples interior fractions 0.1, 0.2, 0.8 and 0.9. The stored-error check includes coefficient rounding and the endpoints. As with cubic tables, the reported error is a sampled estimate.

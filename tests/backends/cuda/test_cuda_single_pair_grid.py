@@ -23,6 +23,7 @@ def test_mpa_single_pair_grid(monkeypatch, capfd):
         pytest.skip("requires an SM100 GPU and TM_REPEATED_MPA0")
     monkeypatch.setenv("TM_DEBUG", "1")
     monkeypatch.setenv("TM_TABLE_DEVICE", "1")
+    monkeypatch.setenv("TM_CUDA_QUINTIC", "0")  # isolate the cubic grid and its exact fallback
     monkeypatch.setenv("TM_DETERMINISTIC", "1")
     monkeypatch.setenv("TM_SPLINE_PLANES", "1")
     monkeypatch.delenv("TM_PAIR_GRID", raising=False)

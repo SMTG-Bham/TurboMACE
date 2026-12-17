@@ -548,3 +548,5 @@ Measure a force call on a fresh composition and again after another composition 
 For displacements include graph searches and unpacking. For constrained relaxation time the full run to the same force threshold and record rebuilds. For large CUDA systems report device memory, host pinned memory and elapsed time separately. Streamed offload trades additional transfers for a smaller node arena.
 
 For CUDA device builds, compare element additions with and without `TM_TABLE_INCR=0`. The profile reports how many pair tables were copied. Include both buffers in peak VRAM measurements.
+
+Compare CUDA table choices with `TM_CUDA_QUINTIC=0`, `=1` and the default. Use the same element sequence, report time spent on both searches and include the materialised per-edge weights in peak memory. Check `TM_DEBUG=1` for the selected polynomial and coefficient bytes.

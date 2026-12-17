@@ -927,3 +927,5 @@ the same weights and see the same batches, over three learning rates, three chec
 With `TM_TABLE_DEVICE=0`, compare the default fp32 fill against `TM_TABLE_PAR=0` in separate processes. Use `TM_PROFILE=1` for fill and upload times. Record peak RSS and VRAM on the first call and when adding elements.
 
 For device growth, leave `TM_TABLE_DEVICE` unset, compare `TM_TABLE_INCR=0` with the default and record pair reuse counts from `TM_PROFILE=1`.
+
+For CUDA quintic fallback (#970), record the coefficient bytes and choice from `TM_DEBUG=1`. Compare cubic, quintic and exact evaluation on identical graphs with enough budget for both tables, then check automatic selection at each byte threshold.
