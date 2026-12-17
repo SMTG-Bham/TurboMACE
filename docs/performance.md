@@ -490,7 +490,11 @@ The report records owned device memory and process RSS separately. The later con
 When the work varies along two axes, compare ordinary and staggered cuts on
 the same ranks. Time the slowest rank and include the initial redistribution
 cost over the intended number of steps. Check ghost memory as well as the
-ratio of maximum to mean edge count.
+ratio of maximum to mean edge count. For an automatic trial on four
+ranks, the selector adds half the maximum incoming ghost count and one
+sixteenth of the maximum incoming migration count, each divided by mean
+owned atoms, to peak work divided by mean work. These weights are
+heuristics. Check the actual cost on your interconnect.
 
 On an 80 GB A100, the tiled engine completed three consecutive energy, force and stress
 calls on 25.74 million atoms in fp32 and 13.05 million in fp64 (SrTiO₃, MACE-OMAT-0

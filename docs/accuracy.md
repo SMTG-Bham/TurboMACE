@@ -550,6 +550,7 @@ size, sampling and, for path integrals, the bead count. See [Molecular dynamics]
 For distributed runs, compare forces by global atom ID after rebalancing.
 Staggered cuts preserve halo coverage but can change floating-point summation
 order. Verify energy and stress as well as ownership after a restart.
+For automatic cuts check both split orders and a return to shared planes.
 
 With a fixed edge order, the serial buffered sender pass carries the running sum across receiver chunks when the destination starts at zero and no other gradient has contributed. The tested fp32 and fp64 calls reproduced the full-buffer bytes. Tiles, checkpoints, halos, recomputation, alternate kernels and other devices may use different reduction orders.
 

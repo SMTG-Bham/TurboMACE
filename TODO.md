@@ -1,6 +1,6 @@
 ## Domain decomposition
 
-- Measure staggered load balancing on multi-node trajectories before considering automatic selection (#515).
+- Measure the four-rank cost heuristic across nodes and qualify larger grids before extending automatic selection (#515).
 
 ## B200 single-call inference
 

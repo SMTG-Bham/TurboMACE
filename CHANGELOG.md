@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Let each slab choose its own second-axis boundary when calling
-  `DomainSystem.rebalance(staggered=True)` on a distributed structure (#515).
+- Compare both split orders and allow staggered cuts automatically for
+  load balancing on eligible four-GPU grids. Keep explicit controls (#515).
 
 - Refine coarse segments of eligible CUDA fp64 Bessel spline tables within
   the configured memory budget. Combine compatible small CUDA projections

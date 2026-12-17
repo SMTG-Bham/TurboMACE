@@ -722,6 +722,8 @@ Run `torchrun --standalone --nproc-per-node=4 -m bench.domain_staggered mp0_medi
 on four CUDA GPUs to compare shared and staggered cuts for uniform Si, diagonal
 density variation and a cavity. The script verifies energy, forces and stress,
 then reports setup, slowest-rank time, throughput and peak Torch allocation.
+Add `--auto --steps 256` to compare the automatic selector with shared cuts,
+including complete fp64 NVE trajectories.
 
 **Domain decomposition.** `turbomace bench domain REPS STEPS` times MD of one structure over the ranks, one engine
 memory mode per series (`--mode untiled|tiled|tiled-keep|offload`, `--grid PxxPyxPz`). `--capacity` searches the

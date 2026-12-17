@@ -328,4 +328,6 @@ file in both drivers.
 
 Dense regions can lie on opposite sides of a cut in adjacent slabs. Try
 [staggered cuts](guide/large-systems.md#checkpoint-and-balance-long-runs)
-when two or more axes are split. Check the transfer cost and time per step.
+when two or more axes are split. On eligible four-GPU jobs the driver
+compares both axis orders automatically when you request rebalancing.
+Check the transfer cost and time per step.
