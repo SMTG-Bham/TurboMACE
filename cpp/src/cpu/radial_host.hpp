@@ -360,7 +360,7 @@ struct RadialOp : Op, RadialFn {
     int64_t row0 = 0, rows = 0;    // first row and row count in `table`
   };
   struct TableCache {
-    bool valid = false, store_float = false, hi_float = false, fine_steps = false, dedup = false;
+    bool valid = false, store_float = false, hi_float = false, fine_steps = false, dedup = false, quintic = false;
     bool packed = false;  // the rows are in `packed` (pack_rows), else in `table`
     double tol = 0, rmin = 0;
     int NS = 0;
@@ -865,11 +865,33 @@ struct RadialOp : Op, RadialFn {
     return env_on("TM_PAIR_GRID");
   }
 
+  // quintic (Metal): rows of six power-basis coefficients [6][n_out] instead of the cubic's four. The polynomial of an
+  // interval matches R and dR/dr at both ends and at its midpoint, so R and dR/dr are continuous as with the cubic.
+  // stop_over_budget: end the search once the tables cannot fit the memory budget, for a caller that then tries another
+  // table (no fallback_notice). The outcome is that of the whole search.
   // pack_rows (fp64 CPU with hi_float): write the rows straight into `packed` during the fill (no double table)
   void prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
                       double& last_err, bool store_float = std::is_same_v<real, float>,
                       bool pair_grid = false, bool incremental = false, bool hi_float = false,
-                      bool pack_rows = false, const Graph* reach = nullptr);
+                      bool pack_rows = false, const Graph* reach = nullptr, bool quintic = false,
+                      bool stop_over_budget = false);
+  static void quintic_coefs(double y0, double ym, double y1, double m0, double mm, double m1, double* a) {
+    a[0] = y0;
+    a[1] = m0;
+    a[2] = 16 * (ym - y0) + 7 * (y1 - y0) - 6 * m0 - 8 * mm - m1;
+    a[3] = -32 * (ym - y0) - 34 * (y1 - y0) + 13 * m0 + 32 * mm + 5 * m1;
+    a[4] = 16 * (ym - y0) + 52 * (y1 - y0) - 12 * m0 - 40 * mm - 8 * m1;
+    a[5] = -24 * (y1 - y0) + 4 * m0 + 16 * mm + 4 * m1;
+  }
+  // value and d/dt of a quintic whose coefficients are s apart
+  template <class T>
+  static double quintic_val(const T* a, int64_t s, double t) {
+    return a[0] + t * (a[s] + t * (a[2 * s] + t * (a[3 * s] + t * (a[4 * s] + t * a[5 * s]))));
+  }
+  template <class T>
+  static double quintic_der(const T* a, int64_t s, double t) {
+    return a[s] + t * (2 * a[2 * s] + t * (3 * a[3 * s] + t * (4 * a[4 * s] + t * 5 * a[5 * s])));
+  }
   // The table of G in the transformed distance (xtab). False, with nothing kept, when it does not apply (fewer
   // than two distinct pair transforms), would exceed the memory budget, has a segment capped at 4096 intervals, or its
   // check in r exceeds 1.5x the tolerance: the caller then keeps (or builds) the per-pair tables or the exact fallback.
