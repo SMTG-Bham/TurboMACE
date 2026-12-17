@@ -1,5 +1,6 @@
 ## CUDA spline measurements
 
+- Measure the crossover between compact and fp32 forward rows on other SM86 GPUs.
 - Profile the ordered SM86 receiver in fp32 and mixed precision on other three-species models and cards.
 - Check the SM86 three-species limit on compressed thermal cells above 100 edges per atom.
 - Check the SM86 half-warp forward schedule and 32- and 64-channel

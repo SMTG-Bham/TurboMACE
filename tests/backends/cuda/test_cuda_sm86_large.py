@@ -109,21 +109,24 @@ def test_sm86_large_replay(tmp_path, material, large, small, precision):
     slabs = "SM86 receiver slabs"
     ordered = "SM86 ordered receiver"
     channels = 64 if material == "sto" else 32
-    # Keep the compact forward path identical across mixed precision runs.
+    # An explicit compact table keeps both original mixed schedules.
     linear = {"TM_MX_H16": "2"} if precision == "mixed" else {"TM_FWD_CPT": "1", "TM_RECV_STAGE": "32"}
     for name, override in [("auto", {}), ("linear", linear)]:
         log = evaluate(name, override)
         for schedule in ("SM86 slab grid", "SM86 split receiver", "SM86 spline row reuse", slabs, ordered):
-            forward = schedule in ("SM86 slab grid", "SM86 spline row reuse")
-            expected = name == "auto" and (not forward or precision == "fp32")
             for n in (large, large - 2):
-                assert (f"{schedule}, N={n}" in log) == expected, log
+                assert (f"{schedule}, N={n}" in log) == (name == "auto"), log
             for n in (small, large - 1, large - 3):
                 assert f"{schedule}, N={n}" not in log
         if name == "auto":
-            if precision == "fp32":
-                assert f"SM86 spline row reuse, N={large}, channels=16" in log
+            assert f"SM86 spline row reuse, N={large}, channels=16" in log
             assert f"{slabs}, N={large - 2}, channels={channels}" in log
+
+    if precision == "mixed":
+        # A forward override must leave the ordered backward pass available.
+        compact = evaluate("compact", {"TM_FWD_CPT": "2"})
+        assert "SM86 slab grid" not in compact and "SM86 spline row reuse" not in compact
+        assert f"{ordered}, N={large}" in compact
 
     # Without the permutation, only three-species graphs still group channels.
     fallback = evaluate("fallback", {"TM_CONV_ORDER": "0"})
@@ -136,7 +139,12 @@ def test_sm86_large_replay(tmp_path, material, large, small, precision):
         assert got.files == ref.files
         for key in ref.files:
             if key.endswith("/energy") or key.endswith("/node_energy"):
-                np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
+                # Only the two eligible mixed shapes switch from compact
+                # midpoint coefficients to the receiver's fp32 coefficients.
+                if precision == "mixed" and key.startswith(("1/", "3/")):
+                    np.testing.assert_allclose(got[key], ref[key], rtol=2e-6, atol=2e-6, err_msg=key)
+                else:
+                    np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
             else:
                 # Atomic gradient updates may arrive in a different order.
                 scale = max(1.0, np.abs(ref[key]).max())

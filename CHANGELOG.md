@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse ordered fp32 spline rows in the default mixed forward pass on eligible large SM86 graphs.
+
 - Group the atomic backward pass by channel on eligible large SM86 graphs in default mixed precision.
 
 - Load ordered edges in groups of 16 for two independent receivers per warp in large SM86 fp32 forward convolutions.

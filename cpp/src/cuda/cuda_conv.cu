@@ -3774,7 +3774,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   void gen_fwd_warp(std::ostringstream& o, bool wm, bool full) const {
     // In a one-dimensional grid the same expression reduces to the
     // original warp index. Each warp still contracts edges in list order.
-    if (slab_rows && !wm && full)
+    if (slab_rows && !h16_jit && !wm && full)
       o << R"SRC(  const long long tile_block = (long long)blockIdx.z * gridDim.x + blockIdx.x;
   long long wid = ((tile_block * blockDim.x + threadIdx.x) >> 5) * gridDim.y + blockIdx.y;
 )SRC";
@@ -4142,7 +4142,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool reuse = gname == "_reuse";
     const bool tiny = gname == "_tiny";
     const bool four = gname == "_four";
-    const int cpt = tiny ? 1 : paired ? 2 : fwd_cpt();
+    const int cpt = (tiny || reuse) ? 1 : paired ? 2 : fwd_cpt();
     if (!full || paired || tiny || reuse) o << "#undef NCO\n#undef FCPT\n";  // the unsplit kernel, if present, came first
     o << "#define NCO " << nco << "\n#define FCPT " << cpt << "\n";
     o << R"SRC(
@@ -4208,10 +4208,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // different local coordinates, so always recompute the polynomial.
     if (reuse) o << "  const fp* previous = nullptr; float4 coeff[" << sel.size() << "];\n";
     const bool ordered = reuse || (paired && ordered_pair());
-    // In the large SM100 mixed kernel, reuse the receiver's float4 table.
-    // Ordered edges amortise the extra bytes and avoid the half decode.
-    // Small graphs and the staged pair keep the compact midpoint rows.
-    const bool hm = !wm && h16_jit && !(ordered && mixed_full_rows());
+    // SM86 half-warps and the large ordered SM100 mixed kernel read the
+    // receiver's float4 table. Other mixed kernels keep compact midpoint rows.
+    const bool hm = !wm && h16_jit && !reuse && !(ordered && mixed_full_rows());
     if (reuse) {
       // loc_run only supplies the permutation for 32-bit edge ids. Load
       // consecutive records together, then broadcast them in original
@@ -4862,16 +4861,19 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const bool full_receiver = !E.mixed || (h16_jit && !std::getenv("TM_MX_H16"));
       sm86_receiver = sm86 && full_receiver && receiver_auto && host.C == 128 && host.ins.size() == 10 &&
                       host.ir_out.dim == 40 * host.C && input_has_l();
-      const bool ampere_auto = (E.sm80 || (sm86 && !E.mixed)) && host.C == 128 && host.ins.size() == 10 &&
+      const bool ampere_auto = (E.sm80 || sm86) && host.C == 128 && host.ins.size() == 10 &&
                   host.ir_out.dim == 40 * host.C && input_has_l() &&
                   conv_atomic_env() && !std::getenv("TM_CONV_ATOMIC") && !std::getenv("TM_CONV_SPLIT") &&
                   !std::getenv("TM_FWD_CPT") && !std::getenv("TM_FWD_STAGE") && !std::getenv("TM_FWD_SB") &&
                   !std::getenv("TM_FWD_PF") && !std::getenv("TM_FWD_J") && !std::getenv("TM_FWD_JW") &&
                   !std::getenv("TM_CONV_FWD_BOUNDS") && !std::getenv("TM_CONV_LOC") &&
                   !std::getenv("TM_CONV_ORDER") && !std::getenv("TM_SPLINE_PLANES") && !std::getenv("TM_MX_H16");
-      slab_rows = ampere_auto && !E.mixed && fwd_cpt() == 1 ? (sm86 ? 2048 : 128) : 0;
+      // The mixed fallback has two channels per lane and a linear grid.
+      // Only launch its slab grid with the one-channel reuse kernel.
+      const bool mixed_reuse = sm86 && h16_jit && !fwd_staged() && fwd_cpt() == 2;
+      slab_rows = ampere_auto && (E.mixed ? mixed_reuse : fwd_cpt() == 1) ? (sm86 ? 2048 : 128) : 0;
       // Compile both widths once so alternating graph sizes never require a rebuild.
-      sm80_tiny = ampere_auto && E.mixed && h16_jit && fwd_cpt() == 2 && !fwd_staged();
+      sm80_tiny = E.sm80 && ampere_auto && E.mixed && h16_jit && fwd_cpt() == 2 && !fwd_staged();
       // On SM100 the 10-path mixed forward spills under the default
       // four-block bound. Prefetch the same unbounded program the spill
       // retry would select. The paired kernel has its own launch bounds.
@@ -5691,7 +5693,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         // The J=1 kernel drops spare warps in the last tile.
         const bool slab_size = E.sm80 ? r1 >= 2048 && r1 <= 32768
             : sm86_large_graph(E);
-        if (slab_rows && slab_size && !E.mixed && Ji == 1 && cpt == 1 && !l0 && spline_w(E) && a_lp &&
+        const bool reuse = jit_fwd_reuse && a_lq && kfs.size() == 1;
+        if (slab_rows && slab_size && Ji == 1 && (E.mixed ? reuse : cpt == 1) && !l0 && spline_w(E) && a_lp &&
             !E.halo.on && !E.alch && !E.active_tile_rows && !E.geo_tiled && !E.checkpoint && !E.repeated_weights &&
             r0 == 0 && r1 == E.g.N && !split_on(E, 'f')) {
           grid = dim3(slab_rows / 4, 4, unsigned((r1 + slab_rows - 1) / slab_rows));
@@ -5699,7 +5702,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
             fprintf(stderr, "conv: %s slab grid, N=%lld\n", E.sm80 ? "SM80" : "SM86", (long long)r1);
         }
         for (CUfunction f : kfs) {
-          if (grid.y == 4 && jit_fwd_reuse && a_lq && kfs.size() == 1) {
+          if (grid.y == 4 && reuse) {
             f = jit_fwd_reuse;
             grid = dim3(slab_rows / 8, 8, grid.z);
             if (env_flag("TM_DEBUG"))

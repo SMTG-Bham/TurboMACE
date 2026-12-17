@@ -195,9 +195,10 @@ Time the receiver independently with `TM_RECV_STAGE=32`. The automatic
 edge split can cover up to 64 edges per receiver in one stage per block.
 Check for `SM86 receiver slabs` and measure the 32-thread single-species
 or 64-thread three-species receiver separately from the full step.
-For mixed precision, compare an unset `TM_MX_H16` with an explicit
-`TM_MX_H16=2` in fresh processes. Both runs use the compact forward
-coefficients. Verify the receiver schedule with `TM_DEBUG=1` before timing.
+For mixed precision, compare automatic settings with `TM_FWD_CPT=2`
+to isolate the forward change. Compare `TM_FWD_CPT=2` alone against
+`TM_MX_H16=2` alone to isolate the receiver with compact forward rows.
+Use fresh processes and verify the schedules with `TM_DEBUG=1` before timing.
 Compare crystalline and quenched silicon at fixed atom count. The
 distribution of distances affects spline locality even at similar density.
 The density check uses the mean, so individual receivers can need more stages.

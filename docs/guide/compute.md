@@ -160,15 +160,15 @@ repulsion fusion covers complete graphs of 64–4,096 atoms with an
 average of 32–64 edges per atom in fp64 or 32–96 in fp32 and mixed.
 The wider range can help when the neighbour list includes a skin.
 
-On SM86, large fp32 graphs with one species or three species at higher
+On SM86, large fp32 and mixed graphs with one species or three species at higher
 neighbour density can process two atoms per warp during forward
 convolution. Each half warp shares edge data across 16 channels. Consecutive neighbours in the same spline
 interval can share coefficients for a given species pair. The backward pass can
 also split a receiver’s neighbours into two groups and visit them in
 the spline order prepared for the forward pass. Each group can use
 four blocks of 32 channels for one species or two blocks of 64 channels
-for three species. Default mixed precision can use the same backward
-schedule while retaining its compact forward coefficients.
+for three species. In default mixed precision the half-warp forward
+pass reads the same fp32 spline rows as the backward pass.
 Automatic selection counts skin edges towards the
 mean edge limits of 32–64 and 64–100 per atom, respectively. See the [CUDA configuration](../reference/configuration.md)
 for the graph and model limits.

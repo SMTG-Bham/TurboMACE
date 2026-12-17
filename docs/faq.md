@@ -304,9 +304,9 @@ that the model has three prepared species and the neighbour list averages
 forward permutation. On silicon, look for `channels=32` and a mean of
 32–64 directed edges per atom. With `TM_CONV_ORDER=0` the receiver
 visits neighbours in list order and only groups channels for three species.
-In default mixed precision you can see the same receiver messages
-without the fp32 forward messages. The compact forward kernel runs
-independently of the receiver's channel grouping.
+In default mixed precision, `SM86 spline row reuse` means the forward
+pass reads the original fp32 coefficients. Set `TM_FWD_CPT=2` to keep
+the compact forward kernel while retaining receiver grouping.
 
 On SM86, a single-element fp32 MPA-0 model can use a different grid
 from the host builder. Set `TM_GRID_STEPS=1` before loading for the

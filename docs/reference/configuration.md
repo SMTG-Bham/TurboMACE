@@ -309,26 +309,29 @@ Mixed precision, split kernels, halo exchange, tiling, checkpointing, repeated w
 and alchemical inputs retain the general schedule. Setting `TM_FWD_CPT=1` explicitly
 keeps the original grid for this comparison. This does not change the spline grid.
 
-SM86 uses the same exclusions with 2,048 receivers per forward tile. It requires fp32 and 8,192–65,536 atoms. The mean number of directed
+SM86 uses 2,048 receivers per forward tile in fp32 and default mixed precision.
+The other exclusions above still apply. It requires 8,192–65,536 atoms. The mean number of directed
 edges per atom, including any skin, must be 32–64 for one prepared species
 or 64–100 for three prepared species. Other species counts keep the general
 schedule.
-The ordered fp32 forward kernel can process two receivers per warp.
+The ordered forward kernel can process two receivers per warp using
+the receiver’s fp32 spline coefficients.
 Each half warp covers 16 channels of one receiver and loads up to 16
 edge records together. It keeps the last valid spline row in registers
 across consecutive lookups and evaluates each distance separately.
-If this kernel spills or is unavailable, the 32-channel slab kernel
-reads the coefficients again. `TM_DEBUG=1` prints `SM86 slab grid`
+If this kernel spills or is unavailable, fp32 uses the 32-channel slab
+kernel and mixed precision retains the linear grid with compact rows. `TM_DEBUG=1` prints `SM86 slab grid`
 on launch or capture and `SM86 spline row reuse` with `channels=16`
 for the half-warp kernel.
-Set `TM_FWD_CPT=1` before starting the process to retain the linear grid.
+To retain the linear grid, set `TM_FWD_CPT=1` for fp32 or `TM_FWD_CPT=2`
+for mixed precision before starting the process.
 
 In the same SM86 size, density and species range, the atomic spline
 receiver can split alternating edges into two groups with 32-edge stages
-in fp32 and default mixed precision. Mixed precision keeps the compact
-forward rows and reads the original fp32 rows in the receiver. Setting
-`TM_MX_H16` explicitly disables this mixed receiver schedule, including
-when set to `2` for a comparison with the same forward coefficients.
+in fp32 and default mixed precision. Setting `TM_MX_H16` explicitly disables
+both SM86 mixed schedules. Use `TM_MX_H16=2` for the compact forward
+and original receiver, or `TM_FWD_CPT=2` alone for the compact forward
+with automatic receiver scheduling.
 The register-resident K kernel can reuse the forward permutation to
 visit edges in spline row order. For one species, each edge group uses
 four 32-thread blocks across tiles of 2,048 receivers. For three species
@@ -427,7 +430,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_LIN_TC=3` | Opt into compensated split-fp16 products for eligible CUDA fp32 linear layers on B200 (SM100) above 1,024 atoms. The species embedding and exact readout retain fp32. Tiling, halos, checkpointing, alchemical or repeated graphs, incompatible channel counts and tuning overrides can prevent dispatch. Set before loading the model. This option can change rounding and requires extra packed weights. |
 | `TM_LIN_TC=0/1/2`, `TM_LIN_TC_CHAIN=1/2/4` | Use compensated TF32 (3xTF32) tensor-core linears in CUDA fp32: 1 above the small-graph cutoff on eligible layers, 2 at any size. The default, 0, uses none: from 4,096 atoms the tensor cores' truncating sums raise the fp32 error against fp64 (MACE-MP-0 Si: energy about 2x, stress 8x), for 6-8% of the call time. CHAIN sets the accumulation-chain count. |
 | `TM_MX_LIN=h/t/s...`, `TM_MX_BN=64/128`, `TM_MX_E64=0`, `TM_MX_BASIS_MIN=n` | Mixed precision only: the kernel of each linear above the small-graph cutoff, one letter per linear in op order (`h` split-fp16, `t` compensated TF32, `s` no tensor cores; the last letter covers the rest, `TM_DEBUG=1` lists them), the split-fp16 tile width (forcing 128 bypasses the automatic SM100 128-channel specialisation for unscaled linear layers), the float32 energy sum (0) and the atom count from which the first layer's convolution takes the basis path (default 300). |
-| `TM_MX_H16` (unset by default), `2`, `1`, `0` | Mixed precision only: the layer convolutions' forward alone (2, the default), or their forward and K-form receivers (1), read a compact copy of the radial spline table: each column's cubic about its interval's midpoint, value and slope in float32, the quadratic and cubic coefficients in fp16 scaled per row (12 bytes per column instead of 16; the float32 table stays for the other kernels). With the variable unset and CUDA 13 or newer, the large ordered SM100 mixed forward kernel uses the receiver's float32 coefficients and pairs channel sums. Deterministic runs and explicit `TM_CONV_ATOMIC` settings retain compact rows. Setting `TM_MX_H16=2` explicitly keeps the compact forward path and disables automatic pairing. The compact forward runs two channels per thread (`TM_FWD_CPT=1`: one). On an A100 `=2` is 3-4% faster per call from 4,096 atoms than `=0` (`=1` slows the receivers); force error against fp64 at most 1.2x that of `=0`, which reads the float32 table everywhere. |
+| `TM_MX_H16` (unset by default), `2`, `1`, `0` | Mixed precision only: the layer convolutions' forward alone (2, the default), or their forward and K-form receivers (1), read a compact copy of the radial spline table: each column's cubic about its interval's midpoint, value and slope in float32, the quadratic and cubic coefficients in fp16 scaled per row (12 bytes per column instead of 16; the float32 table stays for the other kernels). With the variable unset, the SM86 half-warp path above uses the original float32 rows. With the variable unset and CUDA 13 or newer, the large ordered SM100 mixed forward kernel uses the receiver's float32 coefficients and pairs channel sums. Deterministic runs and explicit `TM_CONV_ATOMIC` settings retain compact rows. Setting `TM_MX_H16=2` explicitly keeps the compact forward path and disables automatic pairing. The compact forward runs two channels per thread (`TM_FWD_CPT=1`: one). On an A100 `=2` is 3-4% faster per call from 4,096 atoms than `=0` (`=1` slows the receivers); force error against fp64 at most 1.2x that of `=0`, which reads the float32 table everywhere. |
 | `TM_MX_BFWD=0`, `TM_MX_BBWD=0`, `TM_MX_FIX=0` | Mixed precision only, for comparisons: run the first layer's basis-path forward or backward products on the float32 kernels instead of split-fp16 tensor cores, and keep the tensor-core products' round-toward-zero bias (default: corrected). |
 | `TM_MX_K32=0`, `TM_MX_FIX=1..5` | Mixed precision only: by default the split-fp16 linears scale each row and sum one fragment per 32-wide K chunk (half the scale searches, bias corrections and unscaling steps of one per 16; about 6% faster linears on an A100 from 20,000 atoms); `TM_MX_K32=0` goes back to one per 16. `TM_MX_FIX` sets the fragments' bias correction in ulps: 1 +1/2 on average (the default per 16), 2 +3/2, 3 +1, 4 +2 (the default per 32), 5 +5/2. |
 | `TM_LIN_TC2=0/1`, `TM_LIN_TC2_N=n` | Select the larger tile variant of CUDA's compensated tensor-core linear kernel and its size threshold. |
