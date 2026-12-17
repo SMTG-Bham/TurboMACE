@@ -1,6 +1,7 @@
 """Benchmark independent classical umbrella windows (#962)."""
 
 import argparse
+import gc
 import json
 import resource
 from statistics import median
@@ -50,13 +51,15 @@ def run(md, atoms, n, steps, packed, cuda):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True)
+    parser.add_argument("--memory-check", action="store_true", help="sample CUDA allocations after collection")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--repeat-cell", type=int, default=1, help="cubic Si cells per side")
+    parser.add_argument("--windows", type=int, nargs="+", default=[1, 8, 32])
     parser.add_argument("--steps", type=int, default=64)
     parser.add_argument("--repeats", type=int, default=3)
     args = parser.parse_args()
-    if min(args.repeat_cell, args.steps, args.repeats) < 1:
-        parser.error("repeat-cell, steps and repeats must be positive")
+    if min(args.repeat_cell, args.steps, args.repeats, *args.windows) < 1:
+        parser.error("repeat-cell, windows, steps and repeats must be positive")
     cuda = args.device == "cuda"
     atoms = bulk("Si", "diamond", a=5.43, cubic=True).repeat((args.repeat_cell,) * 3)
     model = load(args.model, device=args.device, precision="fp64", elements=[14])
@@ -65,7 +68,7 @@ def main():
     print(json.dumps(dict(device=torch.cuda.get_device_name() if cuda else "cpu",
                           torch=torch.__version__, threads=torch.get_num_threads(),
                           steps=args.steps, repeats=args.repeats, atoms=len(atoms))))
-    for n in (1, 8, 32):
+    for n in args.windows:
         timings = {"packed": [], "separate": []}
         for packed in (False, True):
             run(md, atoms, n if packed else 1, 32, packed, cuda)
@@ -75,6 +78,11 @@ def main():
             for packed in ((True, False) if i % 2 else (False, True)):
                 name = "packed" if packed else "separate"
                 metrics, output[name] = run(md, atoms, n, args.steps, packed, cuda)
+                if args.memory_check and cuda:
+                    metrics["live_before_gc_mib"] = torch.cuda.memory_allocated() / 2**20
+                    gc.collect()
+                    torch.cuda.synchronize()
+                    metrics["live_after_gc_mib"] = torch.cuda.memory_allocated() / 2**20
                 timings[name].append(metrics["seconds"])
                 print(json.dumps(dict(n=n, mode=name, repeat=i, **metrics)), flush=True)
             for a, b in zip(output["packed"], output["separate"], strict=True):

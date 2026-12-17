@@ -240,6 +240,16 @@ def test_window_counts_checked_before_running(tmp_path):
             Restraint(cv, 1.0, value)
 
 
+def test_single_window_matches_scalar_exactly():
+    at = thermal_argon((2, 2, 2), 40.0, 1, 5.26)
+    cv = Distance(0, 1)
+    md = MD(LJModel(), ensemble=NVE(), timestep=1.0, log_interval=1)
+    ref = md.run(at, steps=12, bias=NativeBias(Restraint(cv, 3.5, 0.2)))
+    got = md.run(at, steps=12, bias=NativeBias(Restraint(cv, [3.5], [0.2])))
+    np.testing.assert_array_equal(got.atoms.positions, ref.atoms.positions)
+    assert got.log.tobytes() == ref.log.tobytes()
+
+
 def test_window_split_failure_and_requeue(tmp_path):
     """A failed first replica forces the next one into packed row zero."""
     from turbomace.md import Langevin, NVT
