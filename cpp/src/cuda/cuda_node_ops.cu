@@ -885,7 +885,7 @@ __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_cons
 #pragma unroll
         for (int q = 0; q < 4; ++q) acc[i][j][q] = 0.f;
     float rsc[MT][2];  // (SC == 2) the scales of this thread's A rows
-    if constexpr (SC == 2)
+    if constexpr (SC == 2) {
 #pragma unroll
       for (int mt = 0; mt < MT; ++mt)
 #pragma unroll
@@ -893,6 +893,7 @@ __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_cons
           const int row = r0 + wm * 32 + mt * 16 + g + 8 * h;
           rsc[mt][h] = row < S.rows ? float(1) / (a.sa * S.rs[row / S.rd] + a.sb) : 0.f;
         }
+    }
     int lt = S.t0, lk = 0;
     auto issue = [&](int buf) {
       const Term T = a.t[lt];
@@ -1096,12 +1097,13 @@ __global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm
 #pragma unroll
       for (int j = 0; j < 4; ++j) acc[i][j][0] = acc[i][j][1] = 0.0;
     double rsc[4];  // (SC == 2) the scales of this thread's A rows
-    if constexpr (SC == 2)
+    if constexpr (SC == 2) {
 #pragma unroll
       for (int mi = 0; mi < 4; ++mi) {
         const int row = r0 + wm * 32 + mi * 8 + g;
         rsc[mi] = Full || row < S.rows ? double(1) / (a.sa * S.rs[row / S.rd] + a.sb) : 0.0;
       }
+    }
     int lt = S.t0, lk = 0;
     auto issue = [&](int buf, int chunk) {
       // Multi-term sums traverse the same chunks in order. Deriving both
@@ -1344,12 +1346,13 @@ __global__ void __launch_bounds__(BN * 2) k_lin_simt(const __grid_constant__ lsm
       }
     };
     float rsc[8];  // (SC == 2) the scales of this thread's rows
-    if constexpr (SC == 2)
+    if constexpr (SC == 2) {
 #pragma unroll
       for (int i = 0; i < 8; ++i) {
         const int row = r0 + (i < 4 ? 4 * ty + i : SM_ / 2 + 4 * ty + i - 4);
         rsc[i] = row < S.rows ? float(1) / (a.sa * S.rs[row / S.rd] + a.sb) : 0.f;
       }
+    }
     int nst = 0;
     // Preflight checks all four segments. Preserve full row strides and the
     // scalar product. Angular forward writes zeros for the second N tile,
