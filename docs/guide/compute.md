@@ -164,6 +164,9 @@ calls at 1,280–4,096 atoms can capture on the fifth use. Keep the graph object
 its positions between calls. A topology change restarts the count. Explicit graph limits
 take precedence. See [CUDA settings](../reference/configuration.md) for eligibility.
 On A100 the backward convolution also considers the average neighbour count in all three precisions.
+For single-system fp32 graphs with at least 32 edges per atom and at least two atoms
+per streaming multiprocessor, it can combine angular derivatives in the atomic receiver
+below 2,048 atoms. Explicit tuning and deterministic calls keep their existing paths.
 For mixed first-layer basis products the engine checks active rows and the channel
 dimensions of every species segment. See [CUDA settings](../reference/configuration.md)
 for the fixed dimensions available from 512 active rows.

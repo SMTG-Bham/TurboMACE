@@ -388,6 +388,11 @@ specialisation. Set it before starting the process.
 
 With automatic receiver settings, fp32 and mixed spline convolutions on SM80 can use two blocks
 per receiver at 4–12 atoms per streaming multiprocessor and 32–64 edges per atom on average.
+The upper bound rises to 96 for the small fp32 joint angular receiver. With automatic
+settings this spill-free kernel can run on an untiled single system below 2,048 atoms
+with at least two atoms per streaming multiprocessor and at least 32 edges per atom.
+It excludes halos, alchemical and repeated weights, checkpointing and deterministic calls.
+An explicit `TM_CONV_ATOMIC=1` disables the small joint schedule.
 This requires 128 channels, 16 harmonics, floating-point atomics, 32 staged edges and eight
 edges per barrier. An explicit `TM_RECV_STAGE=32` keeps the same staging size and disables
 this split. In fp64, the two-block schedule applies to eligible ten-path convolutions with

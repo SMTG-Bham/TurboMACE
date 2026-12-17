@@ -7077,10 +7077,12 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (kga && jit_recv_full && E.g.S == 1 && E.g.N <= 4 && E.g.E <= 12 && !E.mixed &&
         !E.halo.on && !E.alch && !E.repeated_weights && !gen_y00 && spline_w(E))
       kga = jit_recv_full;
-    // Only large, independent cells amortise the joint contraction. Small
-    // cells and batches keep the established receiver and summation order.
-    if (kga && jit_recv_adjoint && E.g.S == 1 && E.g.N >= 2048 && !E.mixed && !E.halo.on &&
-        !E.alch && !E.repeated_weights && !gen_y00 && spline_w(E))
+    // On SM80 a few hundred dense rows can already amortise the joint
+    // angular contraction. Keep small batches and explicit tuning unchanged.
+    const bool small_joint = sm80_receiver && E.g.N >= 2LL * E.n_sm && E.g.N < 2048 &&
+                             E.g.E >= 32 * E.g.N && !E.active_tile_rows && !E.checkpoint;
+    if (kga && jit_recv_adjoint && E.g.S == 1 && (E.g.N >= 2048 || small_joint) && !E.mixed &&
+        !E.halo.on && !E.alch && !E.repeated_weights && !gen_y00 && spline_w(E))
       kga = jit_recv_adjoint;
     if constexpr (sizeof(fp) == 8) {
       // A different physical pitch needs the general receiver and sender.
@@ -7092,6 +7094,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool gx = ga_fixed(!spline_w(E));  // (fixed point; else float atomics)
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
+    const bool joint_ga = ga && !gx && small_joint && kga == jit_recv_adjoint;
+    if (joint_ga && env_flag("TM_DEBUG"))
+      fprintf(stderr, "conv: SM80 small joint receiver, N=%lld\n", (long long)E.g.N);
     if (ga && !gx && mid_size(E) && spline_w(E) && recv_stage(false)) J = 2;
     // Two interleaved chunks share the receiver work across blocks on SM86.
     bool receiver_slabs = false;
@@ -7110,7 +7115,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if constexpr (sizeof(fp) == 8) {
         if (E.g.N <= 768 && E.g.E <= 96 * E.g.N && recv_stage(false) == 128 && host.ins.size() == 10)
           J = 2;
-      } else if (E.g.N <= 12LL * E.n_sm && E.g.E <= 64 * E.g.N && recv_stage(false) == 32) {
+      } else if (E.g.N <= 12LL * E.n_sm && E.g.E <= (joint_ga ? 96 : 64) * E.g.N &&
+                 recv_stage(false) == 32) {
         J = 2;
       }
     }

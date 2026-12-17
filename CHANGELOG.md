@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Combine angular derivatives in eligible small, dense A100 fp32 backward passes.
+
 - Try the checked 1,792-interval fp32 grid on SM80 for eligible single-pair Agnesi tables.
 
 - Try a shorter neighbour list on eligible A100 ASE calls with 384–1,023 atoms and automatic skin.

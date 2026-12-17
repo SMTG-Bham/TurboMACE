@@ -239,6 +239,10 @@ SrTiO₃ list with a 0.5 Å skin can approach the upper limit of 100.
 To isolate the ordered receiver, compare the same frames against the
 preceding revision. `TM_CONV_ORDER=0` changes the forward pass too.
 
+On SM80, include 216–2,047 atom fp32 cells in backward timings. Check `TM_DEBUG=1`
+for the small joint receiver outside the timed loop. Repeat after a long warm-up,
+since sub-millisecond timings can change with GPU clocks.
+
 On SM80 and SM86, compare the default fp32 single-pair grid against
 `TM_GRID_STEPS=1`. Use `TM_DEBUG=1` separately to verify whether the
 1,792-interval trial passed. Measure preparation separately from warm
