@@ -37,6 +37,13 @@ with unsuitable channel dimensions can keep the usual kernels. The option
 can change rounding and uses extra storage for the packed weights.
 Benchmark again with the variable unset in a fresh process.
 
+## Why did CUDA MD rebuild less often during drift?
+
+A common translation leaves every pair distance unchanged. After frequent
+rebuilds or rollbacks, eligible [periodic batches](guide/md.md#collective-motion)
+can measure relative displacement and cell contraction instead. Force
+evaluation still uses the supplied positions on every step.
+
 ## Why did my NVT skin stay the same?
 
 For at least 1,024 atoms the [SM100 schedule](guide/md.md#fixed-cell-nvt)
@@ -306,6 +313,10 @@ For a batch using CUDA’s device neighbour list or HIP host inputs, lower `max_
 
 Use `radial="exact"` or, if host memory permits, raise the budget above the 4 GiB default with `spline_mem_budget=8 << 30`. To reduce initial table preparation, load only the elements the intended structures use. See [configuration](reference/configuration.md).
 
+## Can I reduce memory during RFO relaxation?
+
+Large CUDA batches use compact storage automatically. Set `TM_RELAX_SUBSPACE=compact` to request it for smaller batches, or `1` for the earlier dense storage. Plan for a dense fallback if the update rank grows. For long runs with limited memory, consider L-BFGS.
+
 ## I need a Hessian or gradients of the weights
 
 For second derivatives through the PyTorch op, use a CPU or CUDA float64 model with `radial="exact"`. For weight gradients and force matching, use the differentiable training implementation. See [training and higher derivatives](guide/training.md).
@@ -321,6 +332,12 @@ Each ordinary `PlumedBias` input has its own context. To share a history, use
 `OPES_METAD WALKERS_MPI`. Use one bead for classical dynamics through this interface.
 Pointing independent walkers at the same output file risks corrupting it.
 
+## Which window follows a structure when MD splits the batch?
+
+The input order determines the static centre, stiffness and COLVAR path.
+Keep these arrays in step with the structures when reordering your inputs.
+`structure_ids` selects the random streams independently.
+
 ## Can I use an existing PLUMED file?
 
 Yes. Pass a trusted file with `PlumedBias("plumed.dat", policy="passthrough")` as `bias=` to `MD.run` or `pimd`, with a
@@ -331,3 +348,10 @@ what each driver supports: [MD](guide/md.md#bias-a-run-with-plumed) and [PIMD](g
 The [angle wall example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/plumed_passthrough.py) runs one
 file in both drivers.
 
+## Why does one rank still dominate after balancing the slabs?
+
+Dense regions can lie on opposite sides of a cut in adjacent slabs. Try
+[staggered cuts](guide/large-systems.md#checkpoint-and-balance-long-runs)
+when two or more axes are split. On eligible four-GPU jobs the driver
+compares both axis orders automatically when you request rebalancing.
+Check the transfer cost and time per step.

@@ -78,6 +78,22 @@ the fused reverse basis kernel can store the radial derivative in the
 unused gradient slot of the constant spherical harmonic. Check energy,
 forces and stress against the same model with exact radial evaluation.
 
+## List reuse during collective motion
+
+For a changing cell, the old list excludes only image pairs originally
+at least one list radius apart. Their affine separation is bounded below
+by that radius times the smallest singular value of the deformation.
+The CUDA MD check bounds its square from below using the rotated Gram
+matrix and the remaining off-diagonal row sums. It charges contraction
+only, with a numerical margin, and rejects unsafe inverses.
+
+For every system the check subtracts a common translation and adds the
+two largest residual displacements of distinct atoms. The residual of
+an atom relative to its own periodic image is zero. The largest bound
+across systems must stay below the skin. Rebuilds at different steps can
+change summation order and roundoff. Use `TM_MD_STRETCH=0` to compare
+with the original schedule.
+
 ## Fixed-cell NVT scheduling
 
 Compare seeded Langevin and Bussi runs at the same skin, including a
@@ -536,8 +552,17 @@ offline checks are independent of the runtime guards. Verify new observables and
 longer trajectories against full-force controls. Passing endpoint energy checks alone
 cannot establish agreement of dynamical observables.
 
+## Classical umbrella sampling
+
+For a matched comparison between separate and batched windows, keep the
+initial velocities, seed and each window's `structure_ids` entry fixed and
+set `noise="hash"`. Compare the CV, bias energy and trajectory per window.
+The harmonic-trap test also checks the profile against the analytic result
+with both MBAR and WHAM after reading the COLVAR files.
+
 ## Known limits
 
+- **Relaxation Hessians.** On eligible large CUDA batches automatic compact RFO and trust-region updates keep the initial curvature outside the basis and can change rounding. Compare accepted steps, trust radii and convergence to the same force threshold against dense steps.
 - **Hessians and phonons.** Check a displacement sweep with fp64 exact radial evaluation before interpreting a soft mode. Splines have piecewise curvature, and small displacements amplify force errors. See [Vibrations, phonons and thermochemistry](guide/vibrations.md).
 - **Cutoff and basis.** Some attention or nonlinear models already have a jump at the cutoff. The export preserves it. For the Chebyshev basis, TurboMACE differentiates the radial term that mace-torch omits from its forces.
 - **Stress on open axes.** TurboMACE divides the strain derivative by the supplied cell volume. In a slab or a molecule in a box, mace-torch may extend the cell before dividing. Compare virials or use the same volume when checking stress.
@@ -557,6 +582,11 @@ size, sampling and, for path integrals, the bead count. See [Molecular dynamics]
 [Path-integral molecular dynamics](guide/pimd.md) and the [qualification tests](https://github.com/SMTG-Bham/TurboMACE/tree/main/tests/qualification).
 
 ## CUDA reduction order and local calculations
+
+For distributed runs, compare forces by global atom ID after rebalancing.
+Staggered cuts preserve halo coverage but can change floating-point summation
+order. Verify energy and stress as well as ownership after a restart.
+For automatic cuts check both split orders and a return to shared planes.
 
 With a fixed edge order, the serial buffered sender pass carries the running sum across receiver chunks when the destination starts at zero and no other gradient has contributed. The tested fp32 and fp64 calls reproduced the full-buffer bytes. Tiles, checkpoints, halos, recomputation, alternate kernels and other devices may use different reduction orders.
 

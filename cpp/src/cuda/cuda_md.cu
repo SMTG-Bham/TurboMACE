@@ -14,6 +14,7 @@ namespace cub = CUB_NS_QUALIFIER;
 #include "turbomace/cuda_md.hpp"
 #include "turbomace/cv_geometry.hpp"
 #include "cuda_buffer.hpp"
+#include "cuda_md_stretch.cuh"
 
 namespace turbomace {
 namespace {
@@ -278,6 +279,17 @@ bool cuda_md_sum(uintptr_t values, uintptr_t offsets, uintptr_t total, uintptr_t
   if (!work || bytes < needed) return false;
   reduce(P<void>(work), bytes);
   return true;
+}
+
+void cuda_md_stretch(int n, int systems, double radius, uintptr_t pos, uintptr_t anchor, uintptr_t system,
+                     uintptr_t inv, uintptr_t ref, uintptr_t cell, uintptr_t result, uintptr_t stream) {
+  if (n < 1 || n > 2048 || systems < 1 || systems > 8 || !pos || !anchor || !system || !result ||
+      bool(inv) != bool(ref) || bool(inv) != bool(cell) || !(radius > 0.))
+    throw std::invalid_argument("invalid MD stretch inputs");
+  md_stretch::bound<<<systems, md_stretch::NT, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
+      P<const double>(pos), P<const double>(anchor), P<const int64_t>(system), P<const double>(inv),
+      P<const double>(ref), P<const double>(cell), P<double>(result), n, radius, true);
+  check_launch("stretch");
 }
 
 void cuda_md_begin(uintptr_t slot, uintptr_t nstep, int64_t step, uintptr_t stream) {

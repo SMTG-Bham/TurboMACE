@@ -73,7 +73,23 @@ BENCHMARKS: Dict[str, Benchmark] = {
                         needs="several CUDA GPUs, NCCL"),
     "domain-cpu": Benchmark("bench.domain.cpu_sockets", SPEED,
                             "one CPU process per socket (gloo) against one over the node; launch every rank with srun"),
+    "collective-variables": Benchmark("bench.collective_variables", SPEED, "coordination sums and RMSD alongside resident forces and virials"),
+    "committee-force-variance": Benchmark("bench.committee_force_variance", SPEED, "variance-only contraction against materialising member forces"),
+    "committee-mean-folding": Benchmark("bench.committee_mean_folding", SPEED, "compiled OMAT committee mean with and without CPU linear folding"),
+    "committee-trained-mean": Benchmark("bench.committee_trained_mean", SPEED, "trained committee means and fitted readout inference"),
+    "domain-staggered": Benchmark("bench.domain_staggered", SPEED, "shared against staggered domain load balancing", needs="4 CUDA ranks"),
+    "md-skin-pilot": Benchmark("bench.md_skin_pilot", SPEED, "MD skin selection including discarded pilot runs", needs="CUDA"),
+    "pimd-compact": Benchmark("bench.pimd_compact", SPEED, "compact against independent and replicated bead neighbour lists", needs="CUDA and Triton"),
+    "relax-subspace": Benchmark("bench.relax_subspace", SPEED, "batched RFO and trust-region step time and optimiser state"),
+    "relax-subspace-convergence": Benchmark("bench.relax_subspace_convergence", SPEED, "relaxation time, memory and evaluations to convergence"),
+    "skin-ase-timing": Benchmark("bench.skin_ase_timing", SPEED, "ASE time and fresh-list parity on rotated NPT frames"),
+    "skin-crossover": Benchmark("bench.skin_crossover", SPEED, "host neighbour reuse under translation and rotation"),
+    "skin-stretch": Benchmark("bench.skin_stretch", SPEED, "translation and minimum-stretch skin bounds", needs="CUDA and nvcc"),
+    "skin-stretch-driver": Benchmark("bench.skin_stretch_driver", SPEED, "CUDA MD with and without automatic stretch checks", needs="CUDA"),
+    "skin-trajectories": Benchmark("bench.skin_trajectories", SPEED, "host neighbour reuse on NPT and cell-relaxation frames"),
+    "umbrella-md": Benchmark("bench.umbrella_md", SPEED, "independent against batched umbrella windows"),
     # ---- physics studies (accuracy, not speed)
+    "committee-trained-readouts": Benchmark("bench.committee_trained_readouts", STUDY, "fit and validate bootstrap OMAT readouts on DFT phonon forces", needs="PyYAML"),
     "quartic-validation": Benchmark("bench.quartic_validation", STUDY,
                                     "validate opt-in quartic NVE on diamond Si or Ge", needs="CUDA and fp64 MPA-0"),
     "quartic-mts": Benchmark("bench.quartic_mts", STUDY,
@@ -122,7 +138,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
 # bench modules that are shared code, not commands (the registry test classifies every bench/**/*.py)
 LIBRARIES = frozenset({"bench", "bench.compare_common", "bench.md_common", "bench.structures", "bench.plan",
                        "bench.plan.common", "bench.plan.records", "bench.plan.probe", "bench.plan.compete_report",
-                       "bench.pimd_exchange_gate", "bench.domain.collect"})
+                       "bench._pimd_compact", "bench.pimd_exchange_gate", "bench.domain.collect"})
 SUITE_HIP = "bench.hip"
 
 

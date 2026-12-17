@@ -44,7 +44,8 @@ def _refresh(dom, st, rule, balance):
     extra = st.atom_state()
     moved = _migrate(dom, extra)
     dom.build()
-    rebalanced = balance is not None and dom.imbalance()["time"] > float(balance)
+    rebalanced = balance is not None and (dom.imbalance()["time"] > float(balance)
+                                          or (dom.grid.staggered and dom._reject_staggered))
     if rebalanced:
         if extra:
             moved.update(dom.rebalance("time", extra=moved)[1])
