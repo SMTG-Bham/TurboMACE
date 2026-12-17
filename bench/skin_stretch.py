@@ -132,7 +132,7 @@ def variant(library, mode):
             super().pre()
 
     fn = skin_bound if adaptive or mode == "current" else bound
-    with patch.object(md, "StepGraph", Graph), patch.object(md, "skin_bound", fn), patch.object(relax, "skin_bound", fn):
+    with patch.dict(os.environ, TM_MD_STRETCH="0"), patch.object(md, "StepGraph", Graph), patch.object(md, "skin_bound", fn), patch.object(relax, "skin_bound", fn):
         yield counts
 
 

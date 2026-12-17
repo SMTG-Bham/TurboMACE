@@ -224,6 +224,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_DET_SUM=0` | Use CUDA atomic per-system reductions for MD, relaxation and constraints. This changes repeatability. |
 | `TM_IPI=path`, `TM_PIMD_MODEL=path` | Choose the reference i-PI executable and model for path-integral comparison tests. |
 | `TM_MD_FUSED=0` | Use tensor operations for captured MD half steps. On SM100 this also disables direct initial mass and index uploads, native CUB reductions, joint step counter reset, fused status checks and standard logging for eligible single-system NVE runs up to 32,768 atoms. |
+| `TM_MD_STRETCH=0` | Disable the automatic check for [collective motion](../guide/md.md#collective-motion) after frequent CUDA MD rebuilds or rollbacks. Deterministic mode also disables it. |
 | `TM_MD_GRAPH_NPT=0` | Run CUDA NPT barostat steps eagerly. |
 | `TM_MD_GRAPH_SINGLE=0` | Run isolated MD steps eagerly between speculative CUDA chunks. |
 | `TM_MD_GRAPH_STATE=0` | Run stateful CUDA MD components eagerly. |

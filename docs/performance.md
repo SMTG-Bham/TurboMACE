@@ -412,6 +412,14 @@ same positions and velocities. Include rebuilds, speculative replays,
 pressure logging and final output retrieval. Compare each seed separately
 and report the actual skin and the number of host synchronisations.
 
+### CUDA MD with collective motion
+
+Compare `TM_MD_STRETCH=0` against the default on identical trajectories.
+Include graph capture, retries and rebuilds. Record `rebuilds`, `replays`
+and `host_syncs` with `return_stats=True`. Separate imposed drift and
+cell rotation from ordinary thermal motion. The extra graph has a setup
+cost, so a short run may end before it saves time.
+
 ### CUDA MD startup
 
 Use a separate process for each CUDA preload setting and include

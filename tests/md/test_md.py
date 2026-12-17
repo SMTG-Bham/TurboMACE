@@ -687,3 +687,73 @@ def test_umbrella_graph_replay_and_retry(synthetic, monkeypatch):
     for a, b in zip(got, ref):
         np.testing.assert_array_equal(a.atoms.positions, b.atoms.positions)
         np.testing.assert_array_equal(a.log["bias"], b.log["bias"])
+
+
+@pytest.mark.cuda
+@requires_cuda
+@pytest.mark.skipif(torch.version.hip is not None, reason="NVIDIA CUDA graphs")
+@pytest.mark.parametrize("motion", ["drift", "rotation"])
+def test_cuda_selective_list_reuse(synthetic, monkeypatch, motion):
+    """Frequent rebuilds and rolled-back chunks can switch to a tighter list check."""
+    from turbomace import load
+    from turbomace.md import driver
+
+    class Rotate(CRescale):
+        def apply(self, st, stage):
+            # A synthetic post-step rotation. No volume or strain change.
+            c, s = np.cos(.03), np.sin(.03)
+            mat = st.cached("rotation", lambda: torch.tensor(
+                [[c, s, 0.], [-s, c, 0.], [0., 0., 1.]], device=st.pos.device, dtype=st.pos.dtype))
+            st.pos.copy_(st.pos @ mat)
+            st.vel.copy_(st.vel @ mat)
+            st.set_cell(st.cell @ mat, st.volume)
+
+    model = load(synthetic, device="cuda", precision="fp64")
+    structures = [bulk("C", "diamond", a=3.6, cubic=True) * (n, 2, 2) for n in (2, 3)]
+    for at, speed in zip(structures, (.055, -.04)):
+        v = np.zeros((len(at), 3))
+        if motion == "drift":
+            v[:, 0] = speed / units.fs
+        at.set_velocities(v)
+    ensemble = NVE() if motion == "drift" else NPT(Langevin(0.01), Rotate())
+    monkeypatch.setenv("TM_MD_SYNC", "16")
+    monkeypatch.delenv("TM_MD_STRETCH", raising=False)
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    monkeypatch.setenv("TM_MD_GRAPH", "1")
+    monkeypatch.setenv("TM_MD_GRAPH_NPT", "1")
+    seen = []
+    old = driver.StepGraph._try_stretch
+
+    def attempt(self, b):
+        old(self, b)
+        seen.append(self._original_pre is not None)
+
+    monkeypatch.setattr(driver.StepGraph, "_try_stretch", attempt)
+
+    def run():
+        return MD(model, ensemble=ensemble, timestep=1., fix_com=False, skin=.4, seed=960).run(
+            structures, steps=40, temperature=10., return_stats=True)
+
+    automatic, sa = run()
+    assert any(seen)
+    seen.clear()
+    monkeypatch.setenv("TM_MD_STRETCH", "0")
+    control, sb = run()
+    assert not any(seen) and sa.rebuilds < sb.rebuilds
+    if motion == "rotation":
+        assert 2 <= sa.replays < sb.replays
+    for a, b in zip(automatic, control):
+        assert not a.failed and not b.failed
+        np.testing.assert_allclose(a.atoms.positions, b.atoms.positions, atol=1.e-9, rtol=0.)
+        np.testing.assert_allclose(a.energy, b.energy, atol=1.e-9, rtol=0.)
+        np.testing.assert_allclose(a.atoms.get_forces(), b.atoms.get_forces(), atol=1.e-9, rtol=0.)
+
+    if motion == "drift":
+        monkeypatch.delenv("TM_MD_STRETCH")
+        monkeypatch.setenv("TM_DETERMINISTIC", "1")
+        run()
+        assert not any(seen)
+        monkeypatch.delenv("TM_DETERMINISTIC")
+        structures[0].pbc = (True, False, True)
+        run()
+        assert not any(seen)

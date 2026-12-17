@@ -8,8 +8,8 @@ batch is filled up to the atom budget, runs to the end and is returned, then the
 The host needs a step's results only to decide whether the Verlet-skin neighbour list must be rebuilt
 (:func:`turbomace.neighbors.skin_bound`, TurboMACE's own lists) and whether the previous evaluation produced a
 non-finite energy or force. On CUDA, steps run ahead in speculative chunks with one sync per chunk (``TM_MD_SYNC``,
-see ``_run``); a chunk in which a check fails is undone and taken again one sync per step, so the trajectory is the
-same as with a sync after every step. Logged quantities and trajectory frames are copied to the host
+see ``_run``); a chunk in which a check fails is undone and taken again one sync per step, with the same integrator.
+The selective stretch check can change neighbour rebuilds and hence rounding. Logged quantities and frames go to the host
 asynchronously and become valid at the next sync.
 
 The dynamics is an ensemble object (:mod:`turbomace.md.ensembles`: ``NVE()``, ``NVT(thermostat)``,

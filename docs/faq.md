@@ -37,6 +37,13 @@ with unsuitable channel dimensions can keep the usual kernels. The option
 can change rounding and uses extra storage for the packed weights.
 Benchmark again with the variable unset in a fresh process.
 
+## Why did CUDA MD rebuild less often during drift?
+
+A common translation leaves every pair distance unchanged. After frequent
+rebuilds or rollbacks, eligible [periodic batches](guide/md.md#collective-motion)
+can measure relative displacement and cell contraction instead. Force
+evaluation still uses the supplied positions on every step.
+
 ## Why did my NVT skin stay the same?
 
 For at least 1,024 atoms the [SM100 schedule](guide/md.md#fixed-cell-nvt)

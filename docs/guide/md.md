@@ -95,6 +95,20 @@ Random draws, thermostat updates and centre-of-mass projection follow the
 selected NVT integrator. Set `TM_MD_NVT_TUNE=0` to disable this schedule
 independently of NVE.
 
+## Collective motion
+
+CUDA graph MD starts with the usual skin check. In a fully periodic
+batch of up to eight systems and 2,048 atoms total, two speculative
+rollbacks within 16 steps can trigger a second check for a moving cell.
+For a fixed cell with `fix_com=False`, two list rebuilds within 16 steps
+can trigger the same change. The second check discounts common translation
+separately in each system and bounds contraction of a changing cell.
+
+This can avoid rebuilding during drift or cell rotation. It keeps the
+same cutoff, skin, snapshot and rollback procedure. The driver switches
+back if frequent failures persist. Set `TM_MD_STRETCH=0` to retain the
+original rebuild schedule. Deterministic mode also keeps that schedule.
+
 ## Fixed-cell neighbour checks
 
 Fixed-cell NVIDIA CUDA runs with rebuild caching use a copy of the
