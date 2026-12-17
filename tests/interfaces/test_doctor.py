@@ -60,6 +60,22 @@ def test_build_provenance_matches_the_loaded_extension():
     assert json.loads(_core.build_info_json) == build  # the string the module exports is the one in the file
 
 
+def test_lammps_library_names_the_build_embedded_in_it():
+    """turbomace_lammps_build(), the text pair_style turbomace prints in the LAMMPS log: the version, short commit and
+    dirty flag of the provenance in the same file."""
+    path = next((str(p) for p in Path(info.package_dir()).glob("libturbomace_lammps.*")
+                 if p.suffix in (".so", ".dylib")), None)
+    if path is None:
+        pytest.skip("the package has no libturbomace_lammps")
+    build = info.read_build_info(path)
+    code = ("import ctypes, sys; f = ctypes.CDLL(sys.argv[1]).turbomace_lammps_build; f.restype = ctypes.c_char_p; "
+            "print(f().decode())")
+    out = subprocess.run([sys.executable, "-c", code, path], capture_output=True, text=True, timeout=300)
+    assert out.returncode == 0, out.stderr
+    dirty = ", modified" if build["dirty"] == "true" else ""
+    assert out.stdout.strip() == f"{build['version']} (commit {build['commit'][:8]}{dirty})"
+
+
 def test_version_command_prints_and_json_parses():
     text = _run("version")
     assert text.returncode == 0 and text.stdout.startswith("turbomace "), text.stdout + text.stderr

@@ -113,41 +113,48 @@ def test_native_and_external_plumed(kind, tmp_path):
 
 
 @pytest.mark.slow
-def test_native_umbrella_pmf():
+def test_native_umbrella_pmf(tmp_path):
     """Thermalised replicas in a 1 eV/A² trap give the quadratic PMF at 300 K."""
     from ase import Atoms, units
     from support.pimd_helpers import HarmonicTrap
     from turbomace.cv import Cartesian
     from turbomace.md import NVT, Langevin
-    from turbomace.pimd.analysis import free_energy_profile
+    from turbomace.pimd.analysis import free_energy_profile, harmonic_bias, read_colvar
 
     centers = np.array([-0.3, -0.15, 0.0, 0.15, 0.3])
     temperature = 300.0
-    k = 2.0
+    k = np.array([2.1, 2.0, 1.9, 2.0, 2.1])
     at = Atoms("H", positions=[[0.0, 0.0, 0.0]])
-    windows = []
-    for index, center in enumerate(centers):
-        md = MD(
-            HarmonicTrap(1.0),
-            ensemble=NVT(Langevin(0.04)),
-            timestep=1.0,
-            log_interval=10,
-            fix_com=False,
-            seed=729 + index,
-        )
-        runs = md.run(
-            [at.copy() for _ in range(40)],
-            temperature=temperature,
-            steps=450,
-            bias=NativeBias(Restraint(Cartesian(0, 0), center, k)),
-        )
-        # Preserve within-replica correlations for the decorrelation estimate.
-        windows.append(np.concatenate([r.log["cv"][16:] for r in runs]))
+    md = MD(
+        HarmonicTrap(1.0),
+        ensemble=NVT(Langevin(0.04)),
+        timestep=1.0,
+        log_interval=10,
+        fix_com=False,
+        seed=729,
+    )
+    # Interleave centres so even a split batch evaluates several windows together.
+    replicas = 40
+    ids = np.tile(np.arange(len(centers)), replicas)
+    paths = [tmp_path / f"COLVAR-{i}" for i in range(len(ids))]
+    runs = md.run(
+        [at.copy() for _ in ids],
+        temperature=temperature,
+        steps=450,
+        bias=NativeBias(Restraint(Cartesian(0, 0), centers[ids], k[ids]), colvar=paths),
+    )
+    samples = [[] for _ in centers]
+    for i, path, run in zip(ids, paths, runs):
+        data = read_colvar(path)
+        np.testing.assert_array_equal(data["cv"], run.log["cv"])
+        np.testing.assert_allclose(data["bias"], 0.5 * k[i] * (data["cv"] - centers[i]) ** 2)
+        samples[i].append(data["cv"][16:])
+    windows = [np.concatenate(group) for group in samples]
     bins = np.linspace(-0.31, 0.31, 10)
     for method in ("mbar", "wham"):
         pmf = free_energy_profile(
             windows,
-            lambda x: 0.5 * k * (x[None] - centers[:, None]) ** 2,
+            harmonic_bias(centers, k),
             temperature,
             bins,
             method=method,
@@ -216,3 +223,88 @@ def test_bias_force_and_pressure_from_energy(kind):
         atol=1e-9,
         rtol=1e-9,
     )
+
+
+def test_window_counts_checked_before_running(tmp_path):
+    cv = Distance(0, 1)
+    at = thermal_argon((1, 1, 1))
+    for center, k in [([0.1], 2.0), (1.0, [1.0, 2.0, 3.0])]:
+        bias = NativeBias(
+            Restraint(cv, center, k), colvar=[tmp_path / "a", tmp_path / "b"]
+        )
+        with pytest.raises(ValueError, match="one value per structure"):
+            MD(LJModel(), ensemble=NVE(), max_systems=1).run([at, at], bias=bias, steps=1)
+    assert not list(tmp_path.iterdir())
+    for value in ([], [1.0, np.nan], [[1.0]], [-1.0, 2.0]):
+        with pytest.raises(ValueError):
+            Restraint(cv, 1.0, value)
+
+
+def test_single_window_matches_scalar_exactly():
+    at = thermal_argon((2, 2, 2), 40.0, 1, 5.26)
+    cv = Distance(0, 1)
+    md = MD(LJModel(), ensemble=NVE(), timestep=1.0, log_interval=1)
+    ref = md.run(at, steps=12, bias=NativeBias(Restraint(cv, 3.5, 0.2)))
+    got = md.run(at, steps=12, bias=NativeBias(Restraint(cv, [3.5], [0.2])))
+    np.testing.assert_array_equal(got.atoms.positions, ref.atoms.positions)
+    assert got.log.tobytes() == ref.log.tobytes()
+
+
+def test_window_split_failure_and_requeue(tmp_path):
+    """A failed first replica forces the next one into packed row zero."""
+    from turbomace.md import Langevin, NVT
+    from turbomace.pimd.analysis import read_colvar
+
+    atoms = [thermal_argon((2, 2, 2), 40.0, i, 5.26) for i in range(4)]
+    atoms[0].set_velocities(atoms[0].get_velocities() * 1e12)
+    ids = [42, 17, 36, 9]
+    cv = Distance(0, 1)
+    centers = [3.7, 3.9, 3.5, 3.6]
+    stiffness = [0.2, 0.1, 0.4, 0.3]
+    paths = [tmp_path / f"window-{i}" for i in range(len(ids))]
+    bias = NativeBias(Restraint(cv, centers, stiffness), colvar=paths)
+    md = MD(LJModel(), ensemble=NVT(Langevin(0.02)), timestep=1.0, log_interval=1,
+            seed=3, noise="hash", max_systems=2)
+    kw = dict(temperature=40.0, steps=12)
+    with pytest.warns(UserWarning):
+        runs = md.run(atoms, structure_ids=ids, bias=bias, **kw)
+    assert runs[0].failed and runs[0].bias is None
+    assert len(read_colvar(paths[0])) == 1
+    for i in (1, 2, 3):
+        ref = md.run(atoms[i], structure_ids=[ids[i]],
+                     bias=NativeBias(Restraint(cv, centers[i], stiffness[i])), **kw)
+        assert not runs[i].failed
+        np.testing.assert_allclose(runs[i].atoms.positions, ref.atoms.positions, atol=1e-12, rtol=0)
+        data = read_colvar(paths[i])
+        for name in ("cv", "bias"):
+            np.testing.assert_array_equal(data[name], runs[i].log[name])
+            np.testing.assert_allclose(data[name], ref.log[name], atol=1e-12, rtol=0)
+
+
+def test_torsion_windows_and_trial_volume():
+    from types import SimpleNamespace
+    from turbomace.cv import CellVolume, Torsion
+
+    xyz = torch.tensor([[0., 1., 0.], [0., 0., 0.], [1., 0., 0.], [1., -1., 0.01]],
+                       dtype=torch.float64).repeat(2, 1)
+    xyz[-1, 2] *= -1
+    cell = torch.eye(3, dtype=xyz.dtype).repeat(2, 1, 1)
+    bias = NativeBias(
+        Restraint(Torsion(0, 1, 2, 3, mic=False), [3.1, -3.1], 1.5, name="tor"),
+        Wall(CellVolume(), 0.8, [0.3, 0.5], name="volume_wall"),
+    )
+    b = SimpleNamespace(pos=xyz, cell=cell, offsets=[0, 4, 8], S=2,
+                        items=[SimpleNamespace(index=i, pbc=np.ones(3, bool)) for i in [1, 0]],
+                        system=torch.arange(2).repeat_interleave(4))
+    state = bias.init_state(b)
+    b.comp_state = [state]
+    bound = bias.bind(b)
+    bound.apply(b, 0, xyz.new_zeros(2), torch.zeros_like(xyz), torch.zeros_like(cell), initial=True)
+    d = state["tor"] - xyz.new_tensor([-3.1, 3.1])
+    assert (d.abs() > 6).all()
+    torsion = 0.75 * torch.atan2(torch.sin(d), torch.cos(d)).square()
+    for factor in (1.0, 1.1):
+        trial = bound.energy(xyz * factor, cell * factor, 1)
+        expected = torsion + xyz.new_tensor([0.5, 0.3]) * (factor**3 - 0.8)**2
+        torch.testing.assert_close(trial, expected)
+    torch.testing.assert_close(state["energy"], bound.energy(xyz, cell, 0))

@@ -1,3 +1,16 @@
+## Domain decomposition
+
+- Measure the four-rank cost heuristic across nodes and qualify larger grids before extending automatic selection (#515).
+
+## Relaxation
+
+- Measure compact Hessian storage on longer variable-cell runs before expanding automatic selection beyond large CUDA batches or increasing the dense admission budget (#961).
+
+## Classical MD
+
+- Check overlap and sampling efficiency on longer molecular distance
+  profiles using the batched umbrella workflow (#962).
+
 ## B200 single-call inference
 
 - Repeat the mapped input tests on PCIe and NUMA configurations with higher host-memory latency (#929).
@@ -37,6 +50,11 @@
 - #929 remains open for the 50% moving-structure target. Check the
   [tensor-core results](bench/baselines/b200-tensor-929.md) before
   extending the fp32 option to other architectures or model families.
+
+## Collective motion in CUDA MD
+
+Measure the selective stretch check on larger periodic batches and real
+variable-cell trajectories before expanding its eligibility (#960).
 
 ## Fixed-cell NVT
 

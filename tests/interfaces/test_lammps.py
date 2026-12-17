@@ -20,6 +20,8 @@ at start-up when fewer are visible, so the 2-rank cases need `g 1` on a one-GPU 
 and `g {n}` (one GPU per rank) only with at least two GPUs.
 """
 
+import re
+
 import numpy as np
 import pytest
 
@@ -561,6 +563,28 @@ write_dump all custom final.dump id fx fy fz c_sa[1] c_sa[2] c_sa[3] c_sa[4] c_s
     if ranks == 1:
         rec = [l for l in errs["1"].splitlines() if "turbomace lammps profile" in l][0].split()
         assert rec[rec.index("rows") + 1] == str(len(atoms)) and rec[rec.index("ghosts") + 1] == "0", rec
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_lammps_log_names_the_library_build(tmp_path, model_path, ranks):
+    """The screen and log.lammps each have one line with the version and commit of libturbomace_lammps, above the
+    start-up line of the model."""
+    PLUGIN, RUN, extra = lammps_variant("cpu")
+    model = model_path()
+    _fold_case(tmp_path, False)
+    out = run_lammps(tmp_path, ranks, f"""units metal
+atom_style atomic
+atom_modify map array
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {model} precision fp32 {extra}
+pair_coeff * * H C O
+run 0
+""", RUN)
+    for text in (out, (tmp_path / "log.lammps").read_text()):
+        lines = text.splitlines()
+        at = [i for i, l in enumerate(lines) if re.fullmatch(r"TurboMACE \S+ \(commit (\w{8}|unknown)(, modified)?\)", l)]
+        assert len(at) == 1 and lines[at[0] + 1].startswith(f"TurboMACE: {model} "), text
 
 
 def test_lammps_cpu_isa_variants(tmp_path, monkeypatch, model_path):
