@@ -525,6 +525,14 @@ offline checks are independent of the runtime guards. Verify new observables and
 longer trajectories against full-force controls. Passing endpoint energy checks alone
 cannot establish agreement of dynamical observables.
 
+## Classical umbrella sampling
+
+For a matched comparison between separate and batched windows, keep the
+initial velocities, seed and each window's `structure_ids` entry fixed and
+set `noise="hash"`. Compare the CV, bias energy and trajectory per window.
+The harmonic-trap test also checks the profile against the analytic result
+with both MBAR and WHAM after reading the COLVAR files.
+
 ## Known limits
 
 - **Relaxation Hessians.** Compact RFO and trust-region updates keep the initial curvature outside the basis and can change rounding. Compare accepted steps, trust radii and convergence to the same force threshold against dense steps.

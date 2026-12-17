@@ -534,6 +534,11 @@ on one Xeon socket. The controlled CPU runs use commit `30d33575` and GCC 13.3. 
 
 ## Batched relaxation and MD
 
+Independent [umbrella windows](guide/md.md#batch-independent-umbrella-windows)
+can share a force evaluation. Time the whole batch and divide by its window
+count for amortised time per window. Compare `MDStats.graph_chunks` and
+`host_syncs` at matching log intervals and include any automatic splits.
+
 For rattled 512-atom MgO cells, fp32 on one A100-80GB, the native drivers took
 0.668 s per structure for relaxation and 2.13 s per structure for 1,000 MD steps.
 These were single runs on a shared cluster. The following tables include neighbour

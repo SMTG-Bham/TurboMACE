@@ -6,6 +6,12 @@
 
 - Measure compact Hessian storage on longer variable-cell runs before changing the default or the dense admission budget (#961).
 
+
+## Classical MD
+
+- Check overlap and sampling efficiency on longer molecular distance
+  profiles using the batched umbrella workflow (#962).
+
 ## B200 single-call inference
 
 - Check small CUDA projection throughput and short-list reuse on other

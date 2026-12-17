@@ -794,6 +794,14 @@ at fixed histories and reports the differences from the direct sum. See the
 [15 December comparison](baselines/plumed-metad-grid-2026-12-15.md): spline grids keep evaluation at the fixed
 per-call cost, and their force differences stop at the step that PLUMED's stretched hills have at their cutoff.
 
+## Independent classical umbrella windows
+
+Run `python -m bench.umbrella_md --model mp0_medium.tmace --device cuda`
+or select `--device cpu`. The comparison uses the same initial geometry and
+random streams for separate and packed NVT trajectories. It reports setup
+and propagation together, amortised time per window, total atom-steps/s,
+host syncs and CUDA graph chunks for 1, 8 and 32 windows.
+
 ## PLUMED per step across walkers
 
 `turbomace bench plumed-walkers` times what `pimd` does per batch step with a PLUMED bias, without the model:
