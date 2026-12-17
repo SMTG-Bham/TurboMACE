@@ -113,6 +113,11 @@ Reports under `bench/results/` are ignored by Git. The inputs for the published 
 [`tests/fixtures/benchmarks/`](../tests/fixtures/benchmarks/). Set `TM_BENCH_OUT` to a writable directory for new
 benchmark-plan results.
 
+## Trained committees
+
+See the [MH-1 and fitted readout benchmark](baselines/committee-crossover-959.md) for setup,
+warm calls, screening, complete trajectories and the direct stopping rule.
+
 ## CUDA startup
 
 For the [single-model MD import check](baselines/b200-overlap-896.md)
