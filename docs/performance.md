@@ -27,6 +27,10 @@ and ASE. For trajectories, include neighbour rebuilds and synchronisation
 stalls. The [moving-structure report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-round44-929.md)
 gives the protocol and separates the two checkpoints.
 
+When timing MPA-0 in mixed precision, record the number of systems in
+each call. At 2,048 atoms, a single system can switch to the Cartesian
+receiver. A batch with the same total atom count keeps the full reduction.
+
 To time a moving system, report the median of complete timed streams as
 well as the median individual call. A memory query during a list rebuild
 can stall the host for much longer than one evaluation. For previously

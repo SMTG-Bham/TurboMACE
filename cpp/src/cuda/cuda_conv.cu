@@ -3644,7 +3644,7 @@ struct CConv : COp {
     // reduce. A radial component added to dE/dp vanishes in the Jacobian of
     // r_hat. Require the original CG maps and unscaled, normalised harmonics.
     const bool canonical = [&] {
-      if (sizeof(fp) == 4 && (mixed_receiver || hm)) return false;
+      if (sizeof(fp) == 4 && hm) return false;
       if (!wa || gh || wm || dv || NY != 16 || kmode != 1 || Cc != 128 ||
           host.ins.size() != 10 || sel.size() != 10 || host.ir_in.b.size() != 2 ||
           host.ir_in.b[0].l != 0 || host.ir_in.b[0].off != 0 || host.ir_in.b[1].l != 1 ||
@@ -6961,7 +6961,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       kga = jit_recv_full;
     // Only large, independent cells amortise the joint contraction. Small
     // cells and batches keep the established receiver and summation order.
-    if (kga && jit_recv_adjoint && E.g.S == 1 && E.g.N >= 2048 && !E.mixed && !E.halo.on &&
+    if (kga && jit_recv_adjoint && E.g.S == 1 && E.g.N >= 2048 && !E.halo.on &&
         !E.alch && !E.repeated_weights && !gen_y00 && spline_w(E))
       kga = jit_recv_adjoint;
     if constexpr (sizeof(fp) == 8) {
