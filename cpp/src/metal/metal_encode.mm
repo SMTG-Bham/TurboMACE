@@ -422,7 +422,7 @@ struct MEdgeSum : MOp {
   void run(Eng& E, bool bwd) {
     MRadial* R = radial_of(E, in[0]);
     const MBuf<float>& go = bwd ? E.val(out).grad : E.val(out).data;
-    E.run_1d(E.pso("k_edge_sum"), E.NA * 32, L(E.NA), L(R->host.n_out), L(col), R->table, E.g.row_ptr,
+    E.run_1d(E.pso("k_edge_sum", nil, R->quintic), E.NA * 32, L(E.NA), L(R->host.n_out), L(col), R->table, E.g.row_ptr,
              R->loc_idx, R->loc_t, R->loc_ih, go, E.val(out).data, E.val(E.r_id).grad, I(bwd));
   }
   void forward(Eng& E) override;  // after MNodeDiv (its consumer may do this forward)
@@ -499,7 +499,7 @@ struct MNodeDiv : MOp {
         MRadial* R = radial_of(E, es->in[0]);
         // one simdgroup per node: the edge sum is a simdgroup's work, and wider groups leave threads idle (with 128
         // threads slower than the vectorised kernel)
-        E.run_groups(E.pso("k_node_div_es_v"), E.NA, 32, 0, L(E.g.N), vb, a, b, E.val(in[1]).data, X.data, Y.data,
+        E.run_groups(E.pso("k_node_div_es_v", nil, R->quintic), E.NA, 32, 0, L(E.g.N), vb, a, b, E.val(in[1]).data, X.data, Y.data,
                      L(R->host.n_out), L(es->col), R->table, E.g.row_ptr, R->loc_idx, R->loc_t);
         return;
       }
@@ -518,7 +518,7 @@ struct MNodeDiv : MOp {
       MEdgeSum* es = Rho.needs_grad ? fused_edge_sum(E) : nullptr;
       if (es) {
         MRadial* R = radial_of(E, es->in[0]);
-        E.run_groups(E.pso("k_node_div_bwd_v"), E.NA, 128, 0, L(E.g.N), vb, a, b, Rho.data, Y.data, Y.grad,
+        E.run_groups(E.pso("k_node_div_bwd_v", nil, R->quintic), E.NA, 128, 0, L(E.g.N), vb, a, b, Rho.data, Y.data, Y.grad,
                      X.needs_grad ? X.grad : E.none_f(), Rho.grad, I(X.needs_grad), I(1), I(1), L(R->host.n_out),
                      L(es->col), R->table, E.g.row_ptr, R->loc_idx, R->loc_t, R->loc_ih, E.val(E.r_id).grad);
         es->bwd_done = true;
@@ -742,8 +742,8 @@ struct MConv : MOp {
   // The specialised receiver pass over channel slices of at most the pipeline's thread limit (a power of two),
   // in order: a single dispatch whenever the limit admits every channel.
   template <class... A>
-  void run_recv_jit(Eng& E, int64_t groups, int nY, const A&... a) {
-    auto p = E.pso("conv_recv_jit", jit);
+  void run_recv_jit(Eng& E, bool quintic, int64_t groups, int nY, const A&... a) {
+    auto p = E.pso("conv_recv_jit", jit, quintic);
     // TM_TEST_METAL_RECV_THREADS caps the slice (tests: several slices on a small model)
     size_t cap = [p maxTotalThreadsPerThreadgroup];
     if (const char* v = std::getenv("TM_TEST_METAL_RECV_THREADS")) cap = std::min(cap, size_t(std::max(32, std::atoi(v))));
@@ -766,7 +766,7 @@ struct MConv : MOp {
     cc.wstride = R ? 0 : int(Wv.cols);
     const MValue& Yv = E.val(in[1]);
     if (jit && R) {
-      E.run_1d(E.pso("conv_fwd_jit", jit), E.NA * c.slabs * 32, L(E.g.N), I(c.C), L(R->host.n_out), R->table,
+      E.run_1d(E.pso("conv_fwd_jit", jit, R->quintic), E.NA * c.slabs * 32, L(E.g.N), I(c.C), L(R->host.n_out), R->table,
                E.g.row_ptr, E.g.sender, R->loc_idx, R->loc_t, Yv.data, E.val(in[0]).data, E.val(out).data);
       return;
     }
@@ -775,7 +775,7 @@ struct MConv : MOp {
                E.g.sender, E.none, E.none_f(), Yv.data, E.val(in[0]).data, E.val(out).data);
       return;
     }
-    E.run_groups(E.pso("k_conv_fwd"), E.NA * c.slabs, 128, sh_fwd(), L(E.g.N), cc, itab, ftab,
+    E.run_groups(E.pso("k_conv_fwd", nil, R && R->quintic), E.NA * c.slabs, 128, sh_fwd(), L(E.g.N), cc, itab, ftab,
                  R ? R->table : E.none_f(), L(R ? R->host.n_out : 0), E.g.row_ptr, E.g.sender,
                  R ? R->loc_idx : E.none, R ? R->loc_t : E.none_f(), R ? E.none_f() : Wv.data, Yv.data,
                  I(Yv.cols), E.val(in[0]).data, E.val(out).data);
@@ -807,7 +807,7 @@ struct MConv : MOp {
       const int64_t he_elems = E.g.E * c.nci * int64_t(c.C);
       const bool use_he = Hv.needs_grad && size_t(he_elems) * sizeof(float) <= kHeBudget && env_flag("TM_FUSE");  // fused is opt-in: the sender pass got cheap with float4 rows
       if (use_he) E.he.ensure(size_t(he_elems));
-      run_recv_jit(E, E.NA * cc.J, nY, L(E.g.N), I(c.C), I(cc.J), L(n_out), tbl, E.g.row_ptr, E.g.sender, R->loc_idx,
+      run_recv_jit(E, R->quintic, E.NA * cc.J, nY, L(E.g.N), I(c.C), I(cc.J), L(n_out), tbl, E.g.row_ptr, E.g.sender, R->loc_idx,
                    R->loc_t, R->loc_ih, Yv.data, Hv.data, E.val(out).grad, Yv.grad, E.val(E.r_id).grad,
                    use_he ? E.he : E.none_f(), I(use_he));
       E.mark("conv receiver pass");
@@ -815,14 +815,14 @@ struct MConv : MOp {
         E.run_1d(E.pso("k_conv_gather_he"), E.g.N * c.slabs * 32, L(E.g.N), cc, itab, E.g.send_ptr, E.g.send_edges,
                  R->loc_idx, E.he, Hv.grad);
       else if (Hv.needs_grad)
-        E.run_1d(E.pso("conv_send_jit", jit), E.g.N * c.slabs * 32, L(E.g.N), I(c.C), L(n_out), tbl, E.g.send_ptr,
+        E.run_1d(E.pso("conv_send_jit", jit, R->quintic), E.g.N * c.slabs * 32, L(E.g.N), I(c.C), L(n_out), tbl, E.g.send_ptr,
                  E.g.send_edges, E.g.receiver, R->loc_idx, R->loc_t, Yv.data, E.val(out).grad, Hv.grad);
       E.mark("conv sender pass");
       return;
     }
     if (jit && jit_wm) {  // materialised weights: dE/dWm through the gr slot when Wm needs a gradient
       const bool gw = Wv.needs_grad;
-      run_recv_jit(E, E.NA * cc.J, nY, L(E.g.N), I(c.C), I(cc.J), L(Wv.cols), Wv.data, E.g.row_ptr, E.g.sender,
+      run_recv_jit(E, false, E.NA * cc.J, nY, L(E.g.N), I(c.C), I(cc.J), L(Wv.cols), Wv.data, E.g.row_ptr, E.g.sender,
                    E.none, E.none_f(), E.none_f(), Yv.data, Hv.data, E.val(out).grad, Yv.grad,
                    gw ? Wv.grad : E.none_f(), E.none_f(), I(gw));
       E.mark("conv receiver pass");
@@ -832,7 +832,7 @@ struct MConv : MOp {
       E.mark("conv sender pass");
       return;
     }
-    E.run_groups(E.pso("k_conv_bwd_recv"), E.NA * cc.J, threads, sh_recv(nY), L(E.g.N), cc, itab, ftab, tbl,
+    E.run_groups(E.pso("k_conv_bwd_recv", nil, R && R->quintic), E.NA * cc.J, threads, sh_recv(nY), L(E.g.N), cc, itab, ftab, tbl,
                  L(n_out), E.g.row_ptr, E.g.sender, R ? R->loc_idx : E.none, R ? R->loc_t : E.none_f(),
                  R ? R->loc_ih : E.none_f(), R ? E.none_f() : Wv.data,
                  (!R && Wv.needs_grad) ? Wv.grad : E.none_f(), I(!R && Wv.needs_grad), Yv.data, I(nY), Hv.data,
@@ -840,11 +840,11 @@ struct MConv : MOp {
     if (!Hv.needs_grad) return;
     const bool blk = E.g.N >= 160 ? sh_send_blk() <= E.max_tg_mem : sh_send() > E.max_tg_mem;
     if (blk)
-      E.run_groups(E.pso("k_conv_bwd_send_blk"), E.g.N, threads, sh_send_blk(), L(E.g.N), cc, itab, ftab, tbl,
+      E.run_groups(E.pso("k_conv_bwd_send_blk", nil, R && R->quintic), E.g.N, threads, sh_send_blk(), L(E.g.N), cc, itab, ftab, tbl,
                    L(n_out), E.g.send_ptr, E.g.send_edges, E.g.receiver, R ? R->loc_idx : E.none,
                    R ? R->loc_t : E.none_f(), R ? E.none_f() : Wv.data, Yv.data, I(nY), E.val(out).grad, Hv.grad);
     else
-      E.run_groups(E.pso("k_conv_bwd_send"), E.g.N * c.slabs, 128, sh_send(), L(E.g.N), cc, itab, ftab, tbl,
+      E.run_groups(E.pso("k_conv_bwd_send", nil, R && R->quintic), E.g.N * c.slabs, 128, sh_send(), L(E.g.N), cc, itab, ftab, tbl,
                    L(n_out), E.g.send_ptr, E.g.send_edges, E.g.receiver, R ? R->loc_idx : E.none,
                    R ? R->loc_t : E.none_f(), R ? E.none_f() : Wv.data, Yv.data, I(nY), E.val(out).grad, Hv.grad);
   }

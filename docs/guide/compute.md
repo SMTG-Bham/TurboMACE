@@ -35,14 +35,19 @@ the list. A list containing one structure preserves the batch axis. For larger
 than 262,144 atoms, dispersion, system inputs or disabled packed transfers,
 CUDA falls back to ordinary computation without a retained skin list.
 
+When you request both forces and stress on a small CUDA system, the engine may evaluate the force rows alongside the virial. A forces-only call follows a different schedule.
+
+For repeated `compute_graph` calls with a fixed CUDA device graph and host positions, the engine can stage coordinates while embedding the species. The call still waits for the results and returns independent arrays.
+
 ## ASE calculator lists
 
 `TurboMACECalculator(model, skin="auto")` keeps a 1.0 Å outer skin below
 1,024 atoms on CUDA and 0.5 Å from 1,024 onwards. If the outer list has
 at least 64 neighbours per atom on average, the calculator may try a
 second list with a 0.1 Å skin. It tries once per outer list, on the 16th
-eligible call for 4,096 to 65,536 atoms or the 256th for 64 to 1,023
-atoms on B200 (SM100). Other sizes keep the outer list.
+eligible call for 4,096 to 65,536 atoms and for 384 to 2,047 atoms on
+A100 (SM80). For 64 to 1,023 atoms on B200 (SM100), the trial starts
+on call 256. Other sizes keep the outer list.
 
 At that point the calculator checks that the cell still matches and every
 Cartesian position component differs by less than 0.025 Å from the outer
@@ -85,6 +90,36 @@ contraction. If all angular projection weights become zero in the engine
 precision and no other operation uses those intermediates, the loader
 can skip those angular channels. This also works for moving atoms.
 The original program is available through `model.program`.
+
+For a single species and 24–128 atoms, CUDA can also apply the first
+linear projection once to a table of spline coefficients. It still
+interpolates at each edge's current distance. This requires a compatible
+128-channel fp32 or mixed model with at most 40 active angular columns.
+The table is rebuilt when the active element or spline changes. Switching
+to a mixed-species graph uses the ordinary convolution.
+
+The ASE calculator can reuse launch arguments when its narrow neighbour
+list still covers the current positions. It checks the topology and
+transfer buffers before submitting on the current stream. Another
+calculator using the same model, a change in the outputs or larger
+buffers can require staging again.
+
+For a single system with at least 2,048 atoms, compatible fp32 and
+mixed CUDA models can reduce the angular gradient of the second
+interaction to three Cartesian components. No setup or crystal symmetry
+is required.
+
+For a compatible three-element fp64 model, a warm run can also reuse
+a smaller basis within checked radial intervals. The active elements
+must match the three elements prepared on the model. For example,
+evaluating silicon and then BaTiO₃ can leave four elements prepared and
+skip this optimisation. See [CUDA accuracy](../accuracy.md#cuda-angular-spline-storage).
+
+On small single-system CUDA calls, a shorter neighbour list can reuse an
+earlier decision to run without tiling. A rebuild still uses the current
+edges, positions and cell. Growth beyond the previous size prompts a
+fresh memory check. This reduces pauses when the number of edges changes
+often. It does not relax the neighbour-list skin check.
 
 B200 automatically combines density and repulsion for eligible small
 MPA-0 graphs, including wide Verlet lists. With CUDA 13, the fp64
@@ -138,6 +173,9 @@ calls at 1,280–4,096 atoms can capture on the fifth use. Keep the graph object
 its positions between calls. A topology change restarts the count. Explicit graph limits
 take precedence. See [CUDA settings](../reference/configuration.md) for eligibility.
 On A100 the backward convolution also considers the average neighbour count in all three precisions.
+For single-system fp32 graphs with at least 32 edges per atom and at least two atoms
+per streaming multiprocessor, it can combine angular derivatives in the atomic receiver
+below 2,048 atoms. Explicit tuning and deterministic calls keep their existing paths.
 For mixed first-layer basis products the engine checks active rows and the channel
 dimensions of every species segment. See [CUDA settings](../reference/configuration.md)
 for the fixed dimensions available from 512 active rows.
@@ -159,6 +197,32 @@ For the standard MPA-0 medium export on B200, automatic density and
 repulsion fusion covers complete graphs of 64–4,096 atoms with an
 average of 32–64 edges per atom in fp64 or 32–96 in fp32 and mixed.
 The wider range can help when the neighbour list includes a skin.
+
+On A100, the fp64 forward pass can process one group of 32 channels across
+2,048 receivers at a time on large single-element and dense three-element
+cells. The engine checks the atom and edge counts when the graph changes.
+
+On SM86, large fp32 and mixed graphs with one species or three species at higher
+neighbour density can process two atoms per warp during forward
+convolution. Each half warp shares edge data across 16 channels. Consecutive neighbours in the same spline
+interval can share coefficients for a given species pair. The backward pass can
+also split a receiver’s neighbours into two groups and visit them in
+the spline order prepared for the forward pass. Each group can use
+four blocks of 32 channels for one species or two blocks of 64 channels
+for three species. In default mixed precision the half-warp forward
+pass reads the same fp32 spline rows as the backward pass.
+Automatic selection counts skin edges towards the
+mean edge limits of 32–64 and 64–100 per atom, respectively. See the [CUDA configuration](../reference/configuration.md)
+for the graph and model limits.
+
+On SM80 and SM86 GPUs such as the A100 and RTX 3060, the CUDA device builder automatically
+tries 1,792 intervals for single-element MPA-0 medium in fp32 at the
+default tolerance. It checks the stored coefficients before accepting
+the grid. Set `TM_GRID_STEPS=1` before loading to use the ordinary search.
+
+For an fp64 MPA-0 system such as BaTiO₃, the B200 device builder can
+reuse the six pair grids from a previous preparation. It checks the
+interval counts and builds new coefficients before evaluation.
 
 On B200, set `TM_GRID_STEPS=2` before preparing an fp64 MPA-0 medium
 model to try a smaller spline table for a single element pair. Check the
@@ -568,3 +632,11 @@ dE_dx = mixed["dE_dlambda"][1] - mixed["dE_dlambda"][0]
 ```
 
 Here `dE_dx` is the energy derivative for replacing Sr with Ba while the fractions sum to one. A vector mixes the sites together. A matrix supplies independent fractions per site, with one row per mixed site in atom order. This can require one joint state per candidate assignment (default limit 256). Create a new scan if the positions, cell or atom identities change. A CPU reference implementation accepts a `Program` through `turbomace.reference.AlchemicalReference`. See the [alchemical API](../reference/modules/alchemical.rst).
+
+## CUDA table preparation
+
+CUDA normally prepares radial spline tables on the GPU. If the build needs more scratch memory than is available, it can build on the host and upload the result. This can raise host memory use during the first call.
+
+When an element appears, the CUDA device builder searches the updated grids before reusing unchanged pair tables. If keeping the previous buffer causes an allocation failure, it retries without retaining it.
+
+CUDA uses cubic tables when they fit `spline_mem_budget`. Otherwise it tries six-coefficient quintic tables at the same tolerance before falling back to the exact network. Quintic mode produces weights and derivatives for the active graph or tile, so total GPU memory also depends on the edge count.

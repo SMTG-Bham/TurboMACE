@@ -14,6 +14,43 @@ The {download}`figure provenance record <_static/paper/PROVENANCE.txt>` identifi
 
 ![Prepared-graph throughput on one A100 by size and precision](_static/paper/throughput.svg)
 
+## Measuring CUDA host preparation
+
+Set `TM_TABLE_DEVICE=0` and time the first call and each extension of the element set. The fp32 host builder retains one upload-ready coefficient array for reuse. Measure host RSS and peak VRAM separately.
+
+## Moving structures on CUDA
+
+On eligible 16–128 atom fp32 and mixed resident graphs, embedding can upload the pinned coordinates before geometry runs. The first list build and calls with device positions use different transfer paths.
+
+For short force and stress calls, record the edge count as well as the atom count. Above 4,096 edges the independent force rows no longer apply. A larger skin can change both the list length and the reduction method.
+
+Report preparation, warm calls and whole trajectories separately. A
+small first projection can need up to 32 MiB of extra coefficients.
+Include a change of element and a return to the original one when timing
+the table build. Record which elements the model has already prepared.
+They can affect the spline grid and the time to evaluate the same geometry.
+
+On B200, measure fresh and cached builds of three-element MPA-0 fp64
+systems separately. The six-pair grid search can reuse validated interval
+counts. Keep the kernel cache warm when isolating the table cost.
+
+Measure the resident native graph separately from `compute(atoms)`
+and ASE. For trajectories, include neighbour rebuilds and synchronisation
+stalls. The [moving-structure report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-round44-929.md)
+gives the protocol and separates the two checkpoints.
+
+When timing MPA-0 in mixed precision, record the number of systems in
+each call. At 2,048 atoms, a single system can switch to the Cartesian
+receiver. A batch with the same total atom count keeps the full reduction.
+
+To time a moving system, report the median of complete timed streams as
+well as the median individual call. A memory query during a list rebuild
+can stall the host for much longer than one evaluation. For previously
+untiled CUDA systems up to 8,192 atoms with at most 1,048,576 edges, a
+shorter list with at least half as many edges can reuse that decision.
+The atom count, gradient request and checkpoint choice must match.
+Tile, offload, halo and long-range paths keep their existing checks.
+
 ## Measuring relaxation memory
 
 RFO and trust-region relaxation select compact storage automatically for [large CUDA batches](guide/relax.md). Use `TM_RELAX_SUBSPACE=1` as the dense storage control while keeping the same projected steps. For D padded coordinates and K allocated directions, the basis and matrix use D × K + K² values per system. Compare time to the same force threshold against the default and L-BFGS. Include spare columns, dense fallback and model workspace when measuring peak memory.
@@ -82,7 +119,11 @@ Small MPA-0 systems can switch density kernels as this count changes.
 Report time per call across the transition as well as the steady state.
 
 For dense fixed cells, time the full sequence including both list builds
-before comparing warm calls. For 64 to 1,023 atoms on B200, compare
+before comparing warm calls. For 384 to 2,047 atoms on A100, compare
+automatic skin with a fixed skin over at least 128 calls. Use `skin=1.0`
+below 1,024 atoms and `skin=0.5` from 1,024 atoms. If displacement
+invalidates the new list soon after call 16, the extra build can cost
+more than it saves. For 64 to 1,023 atoms on B200, compare
 `skin="auto"` with `skin=1.0` after 330 warm-ups. See the
 [small-system measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-929.md).
 For 4,096 to 65,536 atoms on CUDA, use `skin=0.5` and at least 30 warm-ups. Also test moving frames that leave the
@@ -186,6 +227,48 @@ from warm calls. On B200 the [single-pair grid study](https://github.com/SMTG-Bh
 reduced the silicon table from 2,248 to 1,541 intervals. Compare with
 `TM_GRID_STEPS=2` and the default in fresh processes. The smaller grid
 improved the first call. Warm diamond carbon calls were slightly slower.
+
+On A100, compare the 128- and 2,048-row fp64 forward schedules on the
+same thermal frames and lightly displaced crystals. Keep the neighbour skin
+fixed. The [BlueBEAR measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/sm80-fp64-2026-12-17.md)
+show small gains on thermal frames and small slowdowns on some crystals.
+Setting `TM_FWD_CPT=1` bypasses both tile sizes.
+
+For large SM86 cells, time the default against `TM_FWD_CPT=1` in fresh
+processes with the same prepared species and neighbour lists. Compare the
+forward kernel and full step separately. The 2,048-receiver schedule targets
+reuse of spline coefficients between receivers with the same channels.
+The SM86 forward kernel can also reuse a row within one receiver.
+Check for `SM86 spline row reuse` with `channels=16` in an untimed run.
+Include nearly equal bond lengths and disordered structures. Compare
+with the preceding revision to isolate the effect of processing two
+receivers per warp.
+Time the receiver independently with `TM_RECV_STAGE=32`. The automatic
+edge split can cover up to 64 edges per receiver in one stage per block.
+Check for `SM86 receiver slabs` and measure the 32-thread single-species
+or 64-thread three-species receiver separately from the full step.
+For mixed precision, compare automatic settings with `TM_FWD_CPT=2`
+to isolate the forward change. Compare `TM_FWD_CPT=2` alone against
+`TM_MX_H16=2` alone to isolate the receiver with compact forward rows.
+Use fresh processes and verify the schedules with `TM_DEBUG=1` before timing.
+Compare crystalline and quenched silicon at fixed atom count. The
+distribution of distances affects spline locality even at similar density.
+The density check uses the mean, so individual receivers can need more stages.
+For dense three-species cells such as SrTiO₃, expect some blocks to process
+a second stage. Compare both schedules on identical moving frames.
+Record the mean directed edge count including the skin. A thermal
+SrTiO₃ list with a 0.5 Å skin can approach the upper limit of 100.
+To isolate the ordered receiver, compare the same frames against the
+preceding revision. `TM_CONV_ORDER=0` changes the forward pass too.
+
+On SM80, include 216–2,047 atom fp32 cells in backward timings. Check `TM_DEBUG=1`
+for the small joint receiver outside the timed loop. Repeat after a long warm-up,
+since sub-millisecond timings can change with GPU clocks.
+
+On SM80 and SM86, compare the default fp32 single-pair grid against
+`TM_GRID_STEPS=1`. Use `TM_DEBUG=1` separately to verify whether the
+1,792-interval trial passed. Measure preparation separately from warm
+calls. A rejected trial adds preparation work and keeps the ordinary grid.
 
 The [fixed grid measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-fixed-grid-2026-12-15.md)
 use `TM_GRID_STEPS=3` with the original MPA-0 medium export. This reduces
@@ -578,3 +661,7 @@ observation interval and any differences in logging. An outer step spans 8 fs.
 Measure a force call on a fresh composition and again after another composition has used the same model. CUDA selects the first-layer basis from the active species. The prepared spline tables can still grow. Include alternating compositions to measure cache reuse. Keep graph construction, requested outputs, model precision and repeated-environment settings identical. Separate setup from steady-state calls.
 
 For displacements include graph searches and unpacking. For constrained relaxation time the full run to the same force threshold and record rebuilds. For large CUDA systems report device memory, host pinned memory and elapsed time separately. Streamed offload trades additional transfers for a smaller node arena.
+
+For CUDA device builds, compare element additions with and without `TM_TABLE_INCR=0`. The profile reports how many pair tables were copied. Include both buffers in peak VRAM measurements.
+
+Compare CUDA table choices with `TM_CUDA_QUINTIC=0`, `=1` and the default. Use the same element sequence, report time spent on both searches and include the materialised per-edge weights in peak memory. Check `TM_DEBUG=1` for the selected polynomial and coefficient bytes.

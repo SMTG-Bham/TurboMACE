@@ -64,6 +64,107 @@ def test_metal_per_pair_grids(name, monkeypatch, capfd):
         _close(_resident(tm, g), a, 5e-6, ("energy", "forces"))
 
 
+@pytest.mark.parametrize("jit", ["1", "0"])
+@pytest.mark.parametrize("name", ["plain_mace", "agnesi_zbl", "nonlinear"])
+def test_metal_quintic_tables(name, jit, monkeypatch):
+    """The quintic tables and the cubic ones (TM_METAL_QUINTIC=0) agree with the fp64 exact radial to fp32 rounding, on
+    the specialised and the generic kernels, the host and the resident (GPU locate) paths; the quintic ones are
+    smaller."""
+    prog = export_model(make_model(**VARIANTS[name]))
+    ref = load(prog, device="cpu", precision="fp64", radial="exact")
+    g, _, _ = build_graph(sample_structures(), ref.r_max, ref.species_of)
+    r0 = ref.compute_graph(g)
+    monkeypatch.setenv("TM_JIT", jit)
+    size = {}
+    for quintic in ("1", "0"):
+        monkeypatch.setenv("TM_METAL_QUINTIC", quintic)
+        tm = load(prog, device="metal", precision="fp32")
+        r = tm.compute_graph(g)
+        assert 0 < tm.spline_error < 1.5 * tm.spline_tol  # float32 coefficient rounding included
+        size[quintic] = tm.engine.memory_report()["spline_tables"]
+        _close(r, r0, 5e-6)
+        if torch.backends.mps.is_available():
+            _close(_resident(tm, g), r0, 5e-6, ("energy", "forces"))
+    assert size["1"] < size["0"]
+
+
+@pytest.mark.filterwarnings("ignore:the .* spline table")
+@pytest.mark.parametrize("name", ["plain_mace", "agnesi_zbl"])
+def test_metal_quintic_tables_replace_cubic_over_budget(name, monkeypatch):
+    """By default the tables are cubic when they fit the memory budget, else quintic, else the radial is exact: at any
+    budget the results are those of the first forced choice that fits, bit for bit."""
+    prog = export_model(make_model(**VARIANTS[name]))
+
+    def run(budget, force=None, radial="spline"):
+        if force is None:
+            monkeypatch.delenv("TM_METAL_QUINTIC", raising=False)
+        else:
+            monkeypatch.setenv("TM_METAL_QUINTIC", force)
+        tm = load(prog, device="metal", precision="fp32", radial=radial, spline_mem_budget=budget)
+        g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+        return tm.compute_graph(g), tm.engine.memory_report()["spline_tables"]
+
+    def same(a, b):
+        return all(np.array_equal(np.asarray(a[k]), np.asarray(b[k])) for k in _KEYS)
+
+    big = 1 << 30
+    cubic, cubic_size = run(big, "0")
+    quintic, quintic_size = run(big, "1")
+    exact, _ = run(big, radial="exact")
+    assert not same(cubic, quintic) and not same(cubic, exact) and not same(quintic, exact)
+
+    def smallest(force, size):  # the smallest budget the forced tables fit
+        lo, hi = 0, 2 * size
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            lo, hi = (lo, mid) if run(mid, force)[1] else (mid, hi)
+        return hi
+
+    need_cubic, need_quintic = smallest("0", cubic_size), smallest("1", quintic_size)
+    assert need_quintic < need_cubic
+    for budget, want in ((need_cubic, cubic), (need_cubic - 1, quintic), (need_quintic, quintic),
+                         (need_quintic - 1, exact)):
+        assert same(run(budget)[0], want), (budget, need_cubic, need_quintic)
+
+
+def test_metal_quintic_tables_new_element(monkeypatch):
+    """An engine whose cubic tables stop fitting when an element is added changes to quintic ones, and back when the
+    budget is raised: the same results as engines prepared for all the elements at once."""
+    monkeypatch.delenv("TM_METAL_QUINTIC", raising=False)
+    prog = export_model(make_model(**VARIANTS["agnesi_zbl"]))
+    structures = sample_structures()
+    zs = sorted(set(int(z) for s in structures for z in s.numbers))
+    sub = [s.copy() for s in structures]
+    for s in sub:  # without the last element
+        s.numbers = np.where(s.numbers == zs[-1], zs[0], s.numbers)
+
+    def fresh(frames, budget):
+        tm = load(prog, device="metal", precision="fp32", spline_mem_budget=budget)
+        return tm, build_graph(frames, tm.r_max, tm.species_of)[0]
+
+    big = 1 << 30
+    size = {}
+    for key, frames in (("sub", sub), ("all", structures)):
+        tm, g = fresh(frames, big)
+        size[key] = (tm.compute_graph(g), tm.engine.memory_report()["spline_tables"])[1]
+    assert size["sub"] < size["all"]
+    budget = (size["sub"] + size["all"]) // 2
+    tm, gs = fresh(sub, budget)
+    tm.compute_graph(gs)
+    assert tm.engine.memory_report()["spline_tables"] == size["sub"]  # cubic
+    ref, g = fresh(structures, budget)
+    want = ref.compute_graph(g)
+    assert 0 < ref.engine.memory_report()["spline_tables"] < size["sub"]  # quintic
+    cubic = fresh(structures, big)[0].compute_graph(g)
+    same = lambda a, b: all(np.array_equal(np.asarray(a[k]), np.asarray(b[k])) for k in _KEYS)  # noqa: E731
+    assert not same(want, cubic)
+    for _ in range(2):
+        assert same(tm.compute_graph(g), want)
+    _close(tm.compute_graph(gs), fresh(sub, big)[0].compute_graph(gs), 5e-6)  # the larger set stays prepared
+    tm.engine.set_options(True, tm.spline_tol, big)
+    assert same(tm.compute_graph(g), cubic)
+
+
 def test_metal_per_pair_grids_new_element():
     """A graph with a new element extends the prepared tables (the pairs already built are kept): the same results as
     an engine prepared for all elements at once."""

@@ -29,6 +29,64 @@ struct DeviceSpline {
   // (a, b), [n_out] fp16 pairs (c, d) scaled by a power of two per row, the row's unscale at [3 n_out]. null: none.
   const float* mxt = nullptr;
 
+  // For one of the two checked, disjoint angular ranges, drop either
+  // one or both doubles per angular column from the second plane.
+  // Scalar columns always keep all four original doubles.
+  int short_lo = 0, short_hi = 0;
+  __host__ __device__ static int record_bytes(int lo) {
+    return lo == 513 ? 16 : (lo == 512 ? 24 : 0);
+  }
+  __host__ __device__ static int saved(int lo, int hi) {
+    return (hi - lo) * (record_bytes(lo) == 16 ? 2 : 1);
+  }
+  __host__ __device__ bool paired_layout() const {
+    return cstride == 2 && cdoff == 2 * n_out + saved(short_lo, short_hi) / 2;
+  }
+#if !defined(__HIPCC__)
+  __device__ __forceinline__ double2 pair_ab(const Real* row, long long col) const {
+#if !defined(TM_FULL_CD) && (!defined(TM_COMPACT_CD) || TM_COMPACT_CD == 16)
+#if !defined(TM_COMPACT_CD)
+    if (record_bytes(short_lo) == 16 && col >= short_lo && col < short_hi)
+#endif
+    {
+      const uint4 v = reinterpret_cast<const uint4*>(row)[col];
+      return make_double2(__hiloint2double(v.x, v.z & 0xfffe0000u), __hiloint2double(v.y, v.w & 0xfe000000u));
+    }
+#endif
+#if defined(TM_COMPACT_CD) || defined(TM_FULL_CD)
+    return reinterpret_cast<const double2*>(row)[col];
+#else
+    return *reinterpret_cast<const double2*>(row + col * cstride);
+#endif
+  }
+  __device__ __forceinline__ double2 pair_cd(const Real* row, long long col) const {
+#if !defined(TM_FULL_CD)
+#if !defined(TM_COMPACT_CD)
+    if (col >= short_lo && col < short_hi)
+#endif
+    {
+#if !defined(TM_COMPACT_CD) || TM_COMPACT_CD == 16
+#if !defined(TM_COMPACT_CD)
+      if (record_bytes(short_lo) == 16)
+#endif
+      {
+        const uint4 v = reinterpret_cast<const uint4*>(row)[col];
+        return make_double2(__uint_as_float(v.w << 7), __uint_as_float(v.z << 15));
+      }
+#endif
+      const auto z = *reinterpret_cast<const float2*>(row + cdoff + short_lo + col);
+      return make_double2(z.x, z.y);
+    }
+#endif
+#if defined(TM_FULL_CD)
+    return reinterpret_cast<const double2*>(row)[n_out + col];
+#else
+    const int adjust = col >= short_hi ? saved(short_lo, short_hi) : 0;
+    return *reinterpret_cast<const double2*>(row + col * cstride + cdoff - adjust);
+#endif
+  }
+#endif
+
   // q: the row's index in the table (row = table + q * 4 * n_out)
   __device__ __forceinline__ bool locate_q(int s, int t, double r, long long& q, Real& tt, Real& ih) const {
     if (r >= r_cut) return false;
@@ -63,24 +121,35 @@ struct DeviceSpline {
     row = table + q * 4 * n_out;
     return true;
   }
+  template <bool Packed = true>
   __device__ __forceinline__ void coef(const Real* row, long long c, Real& a, Real& b, Real& cc, Real& d) const {
     if constexpr (sizeof(Real) == sizeof(float)) {
       const float4 v = reinterpret_cast<const float4*>(row)[c];
       a = v.x; b = v.y; cc = v.z; d = v.w;
     } else {
+#if !defined(TM_FULL_CD) && !defined(__HIPCC__)
+      if constexpr (Packed) {
+        const double2 v0 = pair_ab(row, c);
+        const double2 v1 = pair_cd(row, c);
+        a = v0.x; b = v0.y; cc = v1.x; d = v1.y;
+        return;
+      }
+#endif
       const double2 v0 = *reinterpret_cast<const double2*>(row + c * cstride);
       const double2 v1 = *reinterpret_cast<const double2*>(row + c * cstride + cdoff);
       a = v0.x; b = v0.y; cc = v1.x; d = v1.y;
     }
   }
+  template <bool Packed = true>
   __device__ __forceinline__ Real val(const Real* row, Real t, long long c) const {
     Real a, b, cc, d;
-    coef(row, c, a, b, cc, d);
+    coef<Packed>(row, c, a, b, cc, d);
     return a + t * (b + t * (cc + t * d));
   }
+  template <bool Packed = true>
   __device__ __forceinline__ Real der(const Real* row, Real t, Real ih, long long c) const {
     Real a, b, cc, d;
-    coef(row, c, a, b, cc, d);
+    coef<Packed>(row, c, a, b, cc, d);
     (void)a;
     return (b + t * (2 * cc + 3 * t * d)) * ih;
   }

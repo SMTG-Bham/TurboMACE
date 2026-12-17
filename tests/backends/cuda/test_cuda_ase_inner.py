@@ -12,10 +12,10 @@ from turbomace.neighbors import SkinGraphBuilder
 pytestmark = [pytest.mark.cuda, requires_cuda]
 
 
-def _cell():
+def _cell(size=10):
     unit = Atoms("BaTiO3", scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]],
                  cell=np.eye(3) * 3.905, pbc=True)
-    return unit * 10
+    return unit * size
 
 
 @pytest.mark.parametrize("change", ["motion", "strain", "determinism", "species", "pbc"])
@@ -72,6 +72,11 @@ def _compare(precision):
     import torch
 
     _compare_cell(precision, _cell(), .5, 16)
+    if torch.cuda.get_device_capability() == (8, 0):
+        from ase.build import bulk
+
+        _compare_cell(precision, bulk("Si", "diamond", a=5.43, cubic=True) * 4, 1., 16)
+        _compare_cell(precision, _cell(6), .5, 16)
     if torch.cuda.get_device_capability() == (10, 0):
         from ase.build import bulk
 
@@ -95,6 +100,35 @@ def _compare_cell(precision, a, skin, calls):
     assert isinstance(calc.neighbors._ref["inner"], dict)
     import torch
 
+    # The fixed launch can only reuse pointers for the currently owned graph.
+    # Replacing either pinned allocation must send the next call through staging.
+    if (getattr(m, "_skin_rec", None) is not None and "fixed" in m._skin_rec
+            and os.environ.get("TM_PACKED_IO") != "0"):
+        from unittest.mock import patch
+
+        io = m._cuda_io
+        initial = calc.results["forces"].copy()
+        tol = 1e-10 if precision == "fp64" else 2e-5
+        with patch.object(m, "_launch_skin_cuda", wraps=m._launch_skin_cuda) as stage:
+            def check(calls):
+                calc.calculate(a)
+                np.testing.assert_allclose(calc.results["forces"], initial, atol=tol, rtol=0)
+                assert stage.call_count == calls
+
+            check(0)
+            io._grow_in(io._in_host.numel() + 1)
+            check(1)
+            check(1)
+            io.outputs(io._out_host.numel() + 1, 1, True, True)
+            check(2)
+            check(2)
+            with patch.dict(os.environ, TM_CG_LEAN="0"):
+                check(3)
+            check(4)
+            check(4)
+            full.calculate(a)
+            check(6)
+            check(6)
     saved = calc.results["forces"]
     expected = saved.copy()
     stream = torch.cuda.Stream()

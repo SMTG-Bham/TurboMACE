@@ -22,6 +22,7 @@ def test_mp0_bessel_tail(monkeypatch, capfd):
         pytest.skip("requires TM_REPEATED_MP0 medium")
     monkeypatch.setenv("TM_DEBUG", "1")
     monkeypatch.setenv("TM_TABLE_DEVICE", "1")
+    monkeypatch.setenv("TM_CUDA_QUINTIC", "0")  # isolate the cubic grid and its exact fallback
     monkeypatch.setenv("TM_DETERMINISTIC", "1")
     # A near-cutoff shell repeats the same interpolation error at many sites.
     atoms = Atoms("BaTiO3", cell=4 * np.eye(3), pbc=True,
@@ -40,8 +41,8 @@ def test_mp0_bessel_tail(monkeypatch, capfd):
         match = re.search(r"1 pair tables x (\d+) intervals x 1792 cols", log)
         return result, int(match[1]) if match else None
 
-    # The interpolation search uses fp64 in all three modes. Both fp32 and mixed
-    # retain their original grids, providing the unrefined interval count.
+    # The interpolation search uses fp64 in all three modes. Deterministic
+    # execution keeps the original fp32 and mixed grids.
     _, original = evaluate("fp32")
     assert original
     _, mixed = evaluate("mixed")
@@ -60,3 +61,18 @@ def test_mp0_bessel_tail(monkeypatch, capfd):
     with pytest.warns(TurboMACEWarning, match="spline memory budget.*exact radial MLP"):
         _, fallback = evaluate("fp64", original * row_bytes - 1)
     assert fallback is None
+
+    # The ordinary mixed-precision path can refine the last eighth of the
+    # cutoff. Keep the original tolerance, including the cell-normalised stress.
+    monkeypatch.setenv("TM_DETERMINISTIC", "0")
+    mixed_result, refined = evaluate("mixed")
+    assert refined and original < refined <= original * 1.01
+    assert np.max(abs(mixed_result["energy"] - oracle["energy"])) / len(atoms) < 5e-7
+    assert np.max(abs(mixed_result["forces"] - oracle["forces"])) < 1e-5
+    virial = mixed_result["dE_dstrain"] - oracle["dE_dstrain"]
+    assert np.max(abs(virial)) / atoms.get_volume() < 5e-8
+    _, tight_mixed = evaluate("mixed", original * row_bytes // 2)
+    assert tight_mixed == original
+    monkeypatch.setenv("TM_DETERMINISTIC", "1")
+    _, restored = evaluate("mixed")
+    assert restored == original

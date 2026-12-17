@@ -98,6 +98,11 @@ turbomace.neighbors
 
 .. currentmodule:: turbomace.neighbors
 
+.. py:data:: ASE_INNER_LIMIT
+
+   Exclusive upper atom count for the small SM80 ASE neighbour-list trial.
+   The outer skin still depends on :data:`AUTO_SKIN_ATOMS`.
+
 .. py:data:: AUTO_SKIN_ATOMS
 
    Atom-count threshold for choosing the automatic CUDA neighbour-list skin.

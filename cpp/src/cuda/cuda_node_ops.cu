@@ -14,8 +14,15 @@ namespace {
 // ============================================================================ kernels
 
 // ---------------------------------------------------------------- simple node ops
-__global__ void k_embed(int64_t N, int64_t D, const int32_t* species, const fp* table, fp* o) {
+template <bool Reset = false>
+__global__ void k_embed(int64_t N, int64_t D, const int32_t* species, const fp* table, fp* o, int* error = nullptr,
+                        const double* src = nullptr, double* dst = nullptr) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if constexpr (Reset) {
+    if (!i) *error = 0;
+    // The next geometry launch consumes all three components from device memory.
+    if (src && i < 3 * N) dst[i] = src[i];
+  }
   if (i >= N * D) return;
   const int64_t n = i / D, d = i % D;
   o[i] = table[int64_t(species[n]) * D + d];
@@ -883,7 +890,7 @@ __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_cons
 #pragma unroll
         for (int q = 0; q < 4; ++q) acc[i][j][q] = 0.f;
     float rsc[MT][2];  // (SC == 2) the scales of this thread's A rows
-    if constexpr (SC == 2)
+    if constexpr (SC == 2) {
 #pragma unroll
       for (int mt = 0; mt < MT; ++mt)
 #pragma unroll
@@ -891,6 +898,7 @@ __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_cons
           const int row = r0 + wm * 32 + mt * 16 + g + 8 * h;
           rsc[mt][h] = row < S.rows ? float(1) / (a.sa * S.rs[row / S.rd] + a.sb) : 0.f;
         }
+    }
     int lt = S.t0, lk = 0;
     auto issue = [&](int buf) {
       const Term T = a.t[lt];
@@ -1094,12 +1102,13 @@ __global__ void __launch_bounds__(BN * 2) k_lin_dmma(const __grid_constant__ lsm
 #pragma unroll
       for (int j = 0; j < 4; ++j) acc[i][j][0] = acc[i][j][1] = 0.0;
     double rsc[4];  // (SC == 2) the scales of this thread's A rows
-    if constexpr (SC == 2)
+    if constexpr (SC == 2) {
 #pragma unroll
       for (int mi = 0; mi < 4; ++mi) {
         const int row = r0 + wm * 32 + mi * 8 + g;
         rsc[mi] = Full || row < S.rows ? double(1) / (a.sa * S.rs[row / S.rd] + a.sb) : 0.0;
       }
+    }
     int lt = S.t0, lk = 0;
     auto issue = [&](int buf, int chunk) {
       // Multi-term sums traverse the same chunks in order. Deriving both
@@ -1258,10 +1267,11 @@ static auto dmma_kernel(const lsm::Args& a, int sc, bool sm100, int64_t nodes, i
   return specialized;
 }
 // K and N both nonzero specialise the channel dimensions with [K,N] weights.
-// Basis products with a single term may have a partial tile of rows.
+// Single-term basis products and the masked multi-term path admit a partial row tile.
+// Partial masks rows without changing how many terms contribute to a segment.
 // Packed FMAs update two adjacent output columns independently, preserving each
 // accumulator's original order through K and across the terms in its segment.
-template <int BN, int SC, int K = 0, int N = 0, bool Basis = false, bool Trim = false>
+template <int BN, int SC, int K = 0, int N = 0, bool Basis = false, bool Trim = false, bool Partial = false>
 __global__ void __launch_bounds__(BN * 2) k_lin_simt(const __grid_constant__ lsm::Args a) {
   if constexpr (sizeof(fp) == 4) {
     using namespace lsm;
@@ -1295,7 +1305,7 @@ __global__ void __launch_bounds__(BN * 2) k_lin_simt(const __grid_constant__ lsm
 #pragma unroll
       for (int j = 0; j < AL; ++j) {  // A: 128 rows x 2 vectors
         const int idx = tid + NTH * j, row = idx >> 1, k = lk + (idx & 1) * 4;
-        ra[j] = (K ? (!Basis || r0 + row < S.rows) : (r0 + row < S.rows && k < T.K))
+        ra[j] = (K ? (!(Basis || Partial) || r0 + row < S.rows) : (r0 + row < S.rows && k < T.K))
                     ? *reinterpret_cast<const float4*>(T.x + int64_t(r0 + row) * T.K + k) : z4;
       }
       if (!tr) {
@@ -1341,12 +1351,13 @@ __global__ void __launch_bounds__(BN * 2) k_lin_simt(const __grid_constant__ lsm
       }
     };
     float rsc[8];  // (SC == 2) the scales of this thread's rows
-    if constexpr (SC == 2)
+    if constexpr (SC == 2) {
 #pragma unroll
       for (int i = 0; i < 8; ++i) {
         const int row = r0 + (i < 4 ? 4 * ty + i : SM_ / 2 + 4 * ty + i - 4);
         rsc[i] = row < S.rows ? float(1) / (a.sa * S.rs[row / S.rd] + a.sb) : 0.f;
       }
+    }
     int nst = 0;
     // Preflight checks all four segments. Preserve full row strides and the
     // scalar product. Angular forward writes zeros for the second N tile,
@@ -1397,7 +1408,7 @@ __global__ void __launch_bounds__(BN * 2) k_lin_simt(const __grid_constant__ lsm
 #pragma unroll
     for (int i = 0; i < 8; ++i) {
       const int row = r0 + (i < 4 ? 4 * ty + i : SM_ / 2 + 4 * ty + i - 4);
-      if ((!K || Basis) && row >= S.rows) continue;
+      if ((!K || Basis || Partial) && row >= S.rows) continue;
       float inv = 1.f;
       if constexpr (SC == 1) inv = float(1) / (a.sa * S.rs[row / S.rd] + a.sb);  // a folded node_div: its arithmetic
 #pragma unroll
@@ -1452,6 +1463,11 @@ static auto simt_kernel(const lsm::Args& a, int sc, bool sm100, bool basis = fal
     if (k == 128 && n == 192) return k_lin_simt<64, 0, 128, 192, true>;
     if (k == 128 && n == 128) return k_lin_simt<64, 0, 128, 128, true>;
   }
+  // Row alignment is independent of channel alignment. A short segment needs
+  // masked loads and stores only. Keep every term and its original K traversal.
+  if (!full && !sc && k == 128 && n == 128)
+    return single ? k_lin_simt<64, 0, 128, 128, true>
+                  : k_lin_simt<64, 0, 128, 128, false, false, true>;
   if (!full) return simt_scale(sc);
   if (k == 128 && n == 128) return simt_scale<128, 128>(sc);
   if (k == 128 && n == 64) return simt_scale<128, 64>(sc);
@@ -2143,7 +2159,7 @@ struct CEmbed : COp {
   void forward(CudaEngineImpl& E) override {
     const int64_t n = E.gv.N * ir.dim;
     if (n)
-      k_embed<<<nblocks(n, 256), 256, 0, E.stream>>>(E.gv.N, ir.dim, E.gv.species.p, table.p,
+      k_embed<false><<<nblocks(n, 256), 256, 0, E.stream>>>(E.gv.N, ir.dim, E.gv.species.p, table.p,
                                                      E.val(out).data.p);
   }
 };
@@ -2162,6 +2178,28 @@ struct CLinear : COp {
   // no TF32 (fuse_node_ops: the elem_linear that carries the linear readout, which the separate ops computed
   // in full fp32): cuBLAS above the small-row limit
   bool trim40 = false;
+  // A single map for all nonscalar outputs of the leading projection.
+  // Classify before W_h is released, in the precision of the device
+  // weights. An arbitrarily small nonzero column is still live.
+  std::vector<int32_t> projected_order;
+  void projection_columns() {
+    projected_order.clear();
+    if (sizeof(fp) != 4 || per_elem || fold || paths.size() != 4 || W_h.size() != 4 ||
+        ir_in.b.size() != 4 || ir_out.b.size() != 4) return;
+    bool active[128] = {};
+    for (int p = 0; p < 4; ++p) {
+      if (paths[p] != std::make_pair(p, p) || ir_in.b[p].mul != 128 || ir_out.b[p].mul != 128 ||
+          ir_in.b[p].l != p || ir_out.b[p].l != p || W_h[p].size() != 128 * 128) return;
+      if (!p) continue;
+      for (int j = 0; j < 128; ++j)
+        for (int i = 0; i < 128 && !active[j]; ++i)
+          active[j] = fp(W_h[p][i * 128 + j]) != 0;
+    }
+    if (std::count(active, active + 128, true) > 40) return;
+    for (bool keep : {true, false})
+      for (int j = 0; j < 128; ++j)
+        if (active[j] == keep) projected_order.push_back(j);
+  }
   bool zero_tail() const {
     if (per_elem || fold || paths.size() != 4 || W_h.size() != 4 || ir_in.b.size() != 4 || ir_out.b.size() != 4)
       return false;
@@ -4099,6 +4137,46 @@ void fuse_node_ops(CudaEngineImpl& E) {
   E.stale_graph();
 }
 
+// The terminal scalar projection's consumer can run both passes in
+// place. The hook declines requests for intermediates and incompatible
+// schedules, leaving the usual linear dispatch intact.
+bool linear_readout_bind(COp& op, std::function<bool(CudaEngineImpl&, bool)> hook) {
+  auto* L = dynamic_cast<CLinear*>(&op);
+  if (!L || L->fold || L->per_elem || L->fold_hook || L->in.size() != 1 || !L->bias.empty() || L->ebias.p ||
+      L->ir_in.b.size() != 2 || L->ir_out.b.size() != 1 || L->paths.size() != 2 ||
+      L->paths[0] != std::make_pair(0, 0) || L->paths[1] != std::make_pair(1, 0)) return false;
+  for (const auto* ir : {&L->ir_in, &L->ir_out})
+    for (const auto& b : ir->b)
+      if (b.mul != 128 || b.l != 0) return false;
+  L->fold_hook = std::move(hook);
+  return true;
+}
+
+bool linear_readout_args(CudaEngineImpl& E, COp& op, const fp** weights) {
+  auto* L = dynamic_cast<CLinear*>(&op);
+  if (!L || L->W.size() != 2 || L->Wt.size() != 2 || L->ls_kcd != 2 || L->fold || L->per_elem ||
+      L->in.size() != 1 || !L->bias.empty() || L->ebias.p) return false;
+  const auto& X = E.val(L->in[0]);
+  const auto& Y = E.val(L->out);
+  if (L->use_tc(E, X.data.p, Y.data.p) || L->use_tc(E, Y.grad.p, X.grad.p, true) ||
+      !L->use_small(E, X.data.p, Y.data.p) || !L->use_small(E, Y.grad.p, X.grad.p)) return false;
+  // Upper bound the CTA count of either pass before the split. Both
+  // must select four K groups and 64-column chunks in run_small.
+  const int64_t ct = (E.g.N + 31) / 32 * 8;
+  if (ct * 2 > int64_t(E.n_sm) * L->ls_cta) return false;
+  for (int k = 0; k < 2; ++k) {
+    weights[k] = L->W[k].p;
+    weights[2 + k] = L->Wt[k].p;
+    if (!weights[k] || !weights[2 + k]) return false;
+  }
+  return true;
+}
+
+const int32_t* linear_projection_columns(const COp& op) {
+  const auto* l = dynamic_cast<const CLinear*>(&op);
+  return l && l->projected_order.size() == 128 ? l->projected_order.data() : nullptr;
+}
+
 bool linear_trim40(const COp& op) {
   const auto* l = dynamic_cast<const CLinear*>(&op);
   return l && l->trim40;
@@ -4653,7 +4731,10 @@ void compose_linears(CudaEngineImpl& E) {
     if (auto* L = dynamic_cast<CLinear*>(op.get())) {
       if constexpr (sizeof(fp) == 4) {
         // Graph-only calls can repeat this pass after releasing the host weights.
-        if (!L->W_h.empty()) L->trim40 = E.sm100 && env_flag("TM_PACK_ANGULAR") && L->zero_tail();
+        if (!L->W_h.empty()) {
+          L->projection_columns();
+          L->trim40 = E.sm100 && env_flag("TM_PACK_ANGULAR") && L->zero_tail();
+        }
       }
       std::vector<std::vector<double>>().swap(L->W_h);
       std::vector<double>().swap(L->ebias_h);
@@ -4702,6 +4783,17 @@ void launch_act(int64_t n, int fn, fp cst, const fp* x, fp* y, cudaStream_t st) 
   k_act<<<nblocks(n, 256), 256, 0, st>>>(n, fn, cst, x, y);
 }
 
+// On a short, untiled graph the first embedding is independent of the
+// geometry. Run it in place of the separate geometry error reset.
+bool embed_reset(CudaEngineImpl& E, COp* op, const double* src, double* dst) {
+  const auto* emb = dynamic_cast<CEmbed*>(op);
+  if (!emb || emb->ir.dim != 128 || !emb->table.p || !E.val(emb->out).data.p) return false;
+  const int64_t n = E.gv.N * emb->ir.dim;
+  k_embed<true><<<nblocks(n, 256), 256, 0, E.stream>>>(E.gv.N, emb->ir.dim, E.gv.species.p, emb->table.p,
+                                                       E.val(emb->out).data.p, E.geometry_error.p, src, dst);
+  return true;
+}
+
 std::unique_ptr<COp> make_cuda_node_op(const std::string& kind, const Params& p) {
   if (kind == "embed") return std::make_unique<CEmbed>(p);
   if (kind == "linear") return std::make_unique<CLinear>(p, false);
@@ -4725,7 +4817,7 @@ void preload_modules(int device) {
       cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device) != cudaSuccess ||
       major != 10 || minor != 0 || cudaSetDevice(device) != cudaSuccess) return;
   cudaFuncAttributes attr;
-  (void)cudaFuncGetAttributes(&attr, k_embed);
+  (void)cudaFuncGetAttributes(&attr, k_embed<false>);
   preload_graph();
   preload_engine();
   preload_conv();

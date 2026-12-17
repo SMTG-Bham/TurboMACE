@@ -5,6 +5,64 @@
 - Add `PlumedReplicas.run` for fixed-cell walkers sharing a PLUMED OPES bias
   over MPI, with one or more beads per rank and checks for coordinated restart (#974).
 
+- Combine angular derivatives in eligible small, dense A100 fp32 backward passes.
+
+- Try the checked 1,792-interval fp32 grid on SM80 for eligible single-pair Agnesi tables.
+
+- Try a shorter neighbour list on eligible A100 ASE calls with 384–2,047 atoms and automatic skin.
+
+- Use larger fp64 forward tiles on A100 for eligible single-species and dense three-species graphs.
+
+- Reuse ordered fp32 spline rows in the default mixed forward pass on eligible large SM86 graphs.
+
+- Group the atomic backward pass by channel on eligible large SM86 graphs in default mixed precision.
+
+- Load ordered edges in groups of 16 for two independent receivers per warp in large SM86 fp32 forward convolutions.
+
+- Group ordered SM86 fp32 backward convolutions into 32-channel blocks for large single-element graphs.
+
+- Reuse the forward spline order in eligible SM86 fp32 atomic backward convolutions on dense three-species cells.
+
+- Reuse the last spline coefficient row during eligible SM86 fp32 forward convolutions.
+
+- Group eligible SM86 fp32 atomic receivers into 64-channel blocks on dense three-species graphs.
+
+- Enable SM86 fp32 channel grouping and receiver edge splitting on large three-species graphs averaging 64–100 directed edges per atom including the neighbour skin.
+
+- Divide large SM86 fp32 atomic receiver workloads into two edge groups per atom.
+
+- Group large single-species SM86 fp32 forward convolutions by 32-channel slabs for spline reuse.
+
+- Try a checked 1,792-interval grid for single-pair fp32 MPA-0-style radial tables on SM86 CUDA GPUs.
+
+- CUDA tries quintic radial tables before the exact MLP when cubic tables exceed the budget (#970).
+
+- Reuse unchanged CUDA spline rows when additional element pairs are prepared on the GPU (#971).
+
+- Build CUDA fp32 host spline rows in upload order and allocate the device table to size (#972).
+
+- Extend the Cartesian CUDA receiver to eligible mixed-precision
+  convolutions on single systems with at least 2,048 atoms (#807).
+
+- Stage pinned host coordinates during embedding on eligible short CUDA graph replays. Replacing the pinned input refreshes the graph bindings (#929).
+
+- Overlap the force gather and virial reduction on short CUDA graphs while keeping the deterministic reduction order (#929).
+
+- Reuse checked interval counts when preparing six compact fp64
+  pair tables on B200, including MPA-0 BaTiO₃ (#929).
+
+- Check a smaller fp64 basis on three-element CUDA calls, refine mixed
+  Bessel interpolation near the cutoff and reuse eligible untiled
+  decisions on shorter neighbour lists. Evaluate compatible receiver
+  gradients in Cartesian coordinates and share density and geometry
+  launches on small graphs (#807, #929).
+
+- Reduce CUDA work on moving graphs by projecting sparse first-layer
+  spline tables, combining eligible scalar readout derivatives and
+  overlapping spline lookup with geometry or basis work. Handle partial
+  projection tiles and reuse validated ASE launch arguments. Large fp64
+  angular tables can use checked compact coefficients (#807, #929).
+
 - Compare both split orders and allow staggered cuts automatically for
   load balancing on eligible four-GPU grids. Keep explicit controls (#515).
 
@@ -478,6 +536,12 @@
 
 ### Performance
 
+- **Metal keeps one copy of the radial spline tables**: the builder writes the float32 rows straight into the Metal
+  buffer, instead of a float64 host table that was converted and then kept. The results are bit-identical.
+- **Metal uses quintic radial spline tables when the cubic ones exceed `spline_mem_budget`**, instead of falling back
+  to the exact radial MLP. They meet the same `spline_tol` in less memory, so models with many element pairs keep
+  tabulated radials. The exact MLP is used only when neither fits. `TM_METAL_QUINTIC=1` always uses the quintic
+  tables and `=0` never does.
 - **Each radial group starts a new 16-column chunk in the interleaved fp32 CPU spline rows**, so the tiled CPU
   convolution reads whole vectors from every group. MACE-MPA-0's density blocks put one-column groups at columns 512
   and 1793, which placed its layer-2 group at column 513 and sent that layer's forward to the per-edge path; it now

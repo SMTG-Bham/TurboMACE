@@ -18,7 +18,15 @@ from ase.build import bulk
 from turbomace import load
 from turbomace.neighbors import build_graph
 
-model = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=sys.argv[2])
+source = os.environ["TM_REPEATED_MPA0"]
+if sys.argv[3] in ("changed", "changed6"):
+    # Identical dimensions and path count, with a different angular map.
+    from turbomace.program import Program
+    source = Program.load(source)
+    layer = next(op for op in source.ops if op.output == "conv1")
+    name = layer.params["cg_val6" if sys.argv[3] == "changed6" else "cg_val1"]
+    source.tensors[name] = source.tensors[name] * 0.9375
+model = load(source, device="cuda", precision=sys.argv[2])
 small = sys.argv[3] == "small"
 atoms = bulk("Si", "diamond", a=5.43, cubic=True) * ((4, 4, 5) if small else 9)
 del atoms[71]
@@ -138,3 +146,36 @@ def test_striped_basis_replay(tmp_path, precision, size):
                 np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
             else:
                 np.testing.assert_allclose(got[key], ref[key], atol=2e-5, rtol=2e-5, err_msg=key)
+
+
+@pytest.mark.parametrize("precision,size", [
+    ("fp64", "large"), ("fp64", "changed"),
+    ("fp32", "large"), ("fp32", "changed"), ("fp32", "changed6"),
+    ("mixed", "large"), ("mixed", "changed"), ("mixed", "changed6"),
+])
+def test_cartesian_receiver(tmp_path, precision, size):
+    """Check register contraction against per-edge CGs with original and modified maps."""
+    if not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires TM_REPEATED_MPA0 pointing to the exported MPA-0 model")
+    remove = tuple(k for k in os.environ if k.startswith(("TM_CONV_", "TM_RECV_")))
+    for tag, mode in (("register", "1"), ("per_edge", "2")):
+        # Register mode can use Cartesian identities only for the original CG map.
+        # Per-edge mode always evaluates the actual coupling coefficients.
+        env = python_env({"TM_GRAPH": "1", "TM_JIT": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0",
+                          "TM_CONV_ATOMIC": "1", "TM_RECV_WARP_ATOMIC": "1", "TM_RECV_K": mode},
+                         remove=remove)
+        child = run_python(_CHILD, tmp_path / f"{tag}.npz", precision, size, cwd=ROOT, env=env,
+                           options=("-S",) if sys.flags.no_site else ())
+        assert "recv_ga_jit" in child.stderr, child.stderr[-2000:]
+        assert "using the generic CUDA kernels" not in child.stderr, child.stderr[-2000:]
+    with np.load(tmp_path / "register.npz") as got, np.load(tmp_path / "per_edge.npz") as ref:
+        assert got.files == ref.files and got.files
+        for key in ref.files:
+            assert np.isfinite(got[key]).all()
+            if key.endswith(("/energy", "/node_energy")):
+                np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
+            elif precision == "fp64":
+                np.testing.assert_allclose(got[key], ref[key], atol=1e-10, rtol=1e-11, err_msg=key)
+            else:
+                scale = max(1., np.abs(ref[key]).max())
+                assert np.abs(got[key] - ref[key]).max() <= 2e-5 * scale, key

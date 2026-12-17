@@ -68,7 +68,7 @@ The [user guide](https://turbomace.readthedocs.io/en/latest/guide/) covers inter
 | Feature | What TurboMACE supports |
 | --- | --- |
 | Supported models | Export MACE and ScaleShiftMACE checkpoints such as MACE-MP-0, MACE-OMAT-0 and MACE-OFF23, including models with multiple heads, charge and spin inputs, attention or ZBL repulsion. The exporter also converts supported metatrain MACE checkpoints and archives. [Model export](https://turbomace.readthedocs.io/en/latest/guide/export.html) |
-| Hardware and precision | CPU, NVIDIA CUDA and experimental AMD HIP (tested on MI210) support fp32 and fp64. Apple Metal uses fp32. CUDA also offers TF32 and [mixed precision](https://turbomace.readthedocs.io/en/latest/accuracy.html#mixed-precision-cuda). All four engines support spline or exact radial evaluation. |
+| Hardware and precision | CPU, NVIDIA CUDA and experimental AMD HIP (tested on MI210) support fp32 and fp64. Apple Metal uses fp32. CUDA also offers TF32 and [mixed precision](https://turbomace.readthedocs.io/en/latest/accuracy.html#mixed-precision-cuda). All four engines support spline or exact radial evaluation. CUDA normally builds spline tables on the GPU, reuses unchanged pair grids and tries quintic tables when cubic tables exceed the budget. On A100, eligible small fp32 graphs can combine angular derivatives in the backward pass. On A100, large single-element and dense three-element cells can use larger fp64 forward tiles for spline convolution. On SM80 and SM86, eligible single-pair fp32 models first try a checked 1,792-interval grid. On large cells, SM86 can process two receivers per warp in fp32 and default mixed forward convolution, reuse coefficients on consecutive spline lookups and split backward work across two edge groups for single-element and dense three-element cells. The fp32 and default mixed-precision backward passes can reuse the forward spline order in groups of 32 channels for single-element cells and 64 for dense three-element cells. |
 | Predictions and model committees | Compute energies, forces and stress for one structure or a batch. Request per-atom energies and, for supported short-range models, per-atom virials. CPU and CUDA model committees report means, variances and per-atom force disagreement. [Calculations](https://turbomace.readthedocs.io/en/latest/guide/compute.html) |
 | Charges and electric fields | PolarMACE predicts atomic charges and dipoles. MACELES predicts latent charges and their long-range energy. PolarMACE and MACEField support applied fields, Born effective charges and polarizability. [PolarMACE](https://turbomace.readthedocs.io/en/latest/guide/polar.html) · [MACELES](https://turbomace.readthedocs.io/en/latest/guide/maceles.html) · [MACEField](https://turbomace.readthedocs.io/en/latest/guide/macefield.html) |
 | Dispersion and electrostatics | DFT-D2 (H through Xe), D3 with standard or modified damping, charge-dependent D4, and FourierD3 for fully periodic cells. D3 and D4 support a three-body term. CPU and CUDA can sum potentials or add fixed-charge Ewald, particle-mesh Ewald or damped shifted-force electrostatics. [Dispersion](https://turbomace.readthedocs.io/en/latest/guide/dispersion.html) |
@@ -84,6 +84,10 @@ The [user guide](https://turbomace.readthedocs.io/en/latest/guide/) covers inter
 
 For support by device, model and workflow, see the [backend capability matrix](https://turbomace.readthedocs.io/en/latest/reference/capabilities.html).
 
+For dense, nearly stationary ASE cells on A100, the calculator can try
+a [shorter neighbour list](docs/guide/compute.md#ase-calculator-lists)
+from call 16 at 384–2,047 atoms. An explicit skin keeps the original list.
+
 Small periodic CUDA MD batches can [reuse neighbour lists](docs/guide/md.md#collective-motion)
 through collective drift or cell rotation without changing the cutoff.
 
@@ -93,6 +97,9 @@ The same optimisation applies to eligible [fixed-cell NVT runs](docs/guide/md.md
 with Langevin or Bussi, including the default thermostat and logging interval.
 
 ## Performance
+
+Repeated loads of MPA-0 fp64 on B200 can reuse checked interval counts
+for three-element systems such as BaTiO₃. See [timing guidance](docs/performance.md).
 
 On one A100-80GB, fp32 MACE-OMAT-0 medium evaluated energy, forces and stress for 40,000 SrTiO₃ atoms at 547,000 atom-steps/s on a prepared graph and 508,000 including neighbour construction. The full call was 2.03× the rate of Symmetrix-XL 0.2.0 through ASE. In a 100-step LAMMPS run, TurboMACE reached 507,000 atom-steps/s, 1.94× the same comparator. See the [benchmark protocols](https://turbomace.readthedocs.io/en/latest/performance.html#typical-speed).
 
@@ -106,6 +113,18 @@ which we could not reproduce: our run of that test also stopped at 8.86 million.
 <img src="https://github.com/SMTG-Bham/TurboMACE/raw/main/docs/_static/paper/capacity.svg" alt="Largest SrTiO3 cell on one 80 GB A100 in fp32 and fp64: TurboMACE tiled 25.74 and 13.05 million atoms, untiled 1.60 and 0.847 million; Symmetrix-XL 0.2.0 tiled 8.86 and 5.46 million, untiled 1.35 and 0.541 million; mace-torch with cuEquivariance 0.0608 and 0.0292 million, with OpenEquivariance 0.0343 and 0.0169 million" width="100%">
 
 [Performance](https://turbomace.readthedocs.io/en/latest/performance.html) describes the benchmark workloads, capacity by precision, CPU comparisons and how to time your own run.
+
+For a single system of at least 2,048 atoms, compatible fp32 and mixed
+CUDA convolutions can reduce angular derivatives directly in Cartesian
+coordinates. This applies to MPA-0 medium with moving atoms.
+
+Eligible resident CUDA calls can combine position upload with embedding. On short CUDA graphs, force rows can run in parallel with the virial reduction. See [short force reductions](docs/accuracy.md#short-cuda-force-reductions).
+
+For small single-element CUDA graphs, eligible fp32 and mixed models
+can combine the first projection with spline interpolation. In fp64,
+large angular tables can use shorter records after a stored-value and
+derivative check. See [CUDA accuracy](docs/accuracy.md#cuda-angular-spline-storage)
+and the [moving-structure benchmarks](bench/baselines/cuda-round44-929.md).
 
 ## Documentation
 

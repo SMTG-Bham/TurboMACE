@@ -157,3 +157,12 @@ turbomace.relax.precon
 .. autofunction:: as_preconditioner
 
    Return a copy of a preconditioner or construct one from its serialized dictionary.
+
+turbomace.relax.hessian
+-----------------------
+
+.. currentmodule:: turbomace.relax.hessian
+
+.. py:data:: SUBSPACE_MIN_ROWS
+
+   Minimum matrix dimension for a subspace step. Smaller matrices are diagonalised directly.

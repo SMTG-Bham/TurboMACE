@@ -55,6 +55,11 @@ turbomace.pimd.driver
 
 .. currentmodule:: turbomace.pimd.driver
 
+.. py:data:: RESTORED_BIAS_RTOL
+
+   Relative tolerance for comparing the restored bias energy with its checkpoint value.
+   The scale is the larger of one and the absolute saved energy.
+
 .. py:data:: TI_MIN_SAMPLE_FRACTION
 
    Effective sample fraction below which Takahashi–Imada reweighting issues a warning.

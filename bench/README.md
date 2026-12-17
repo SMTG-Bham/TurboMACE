@@ -1,5 +1,21 @@
 # Reproducible benchmarks
 
+For CUDA resident inputs, time host and device positions separately. Include a stream change and replace the pinned input while leaving the device storage in place. Compare energy, forces and virial with `TM_STATIC_IO=0`.
+
+Compare short CUDA force and virial calls with the default, `TM_TAIL_FUSE=1` and `TM_TAIL_FUSE=0` in separate processes. Include a graph with a row longer than 64 edges and a graph above 4,096 edges.
+
+For [six-pair CUDA preparation](baselines/cuda-six-pair-929.md),
+separate the first cache write from subsequent model loads. Compare
+first evaluations on the same structures with the same kernel cache.
+
+For the [moving CUDA comparison](baselines/cuda-round44-929.md), keep
+the order of structures fixed. Report the first call after changing
+species separately from warm calls. Use the same frames and requested
+outputs for both calculators. Include ASE list rebuilds and time the
+native resident graph independently. For MPA-0 mixed, profile the second
+receiver on both sides of 2,048 atoms and include a batch of small cells
+with the same total atom count.
+
 For the CUDA minimum-stretch experiment (#960), build the standalone
 kernel with the command in [skin_stretch.py](skin_stretch.py) and run
 `python -m bench.skin_stretch --model mp0_medium.tmace --rounds 6`.
@@ -212,6 +228,11 @@ which needs a unique `name`. Useful fields: `model.variant`/`model.seed`, `struc
 `structure.seed`, `scope`, `batch`, `threads`, `outputs`, `radial`, `precision`, `cache`, `warmup`, `samples`,
 `iterations`. Local model paths are relative to the configuration file. `--timeout` limits each isolated worker.
 
+For 384 to 2,047 atoms on A100, compare automatic skin with a numeric skin
+of 1.0 below 1,024 atoms or 0.5 from 1,024 atoms.
+Include the cost of the 16th eligible call and time a sequence that
+leaves the shorter list after a few calls. Report warm times separately.
+
 For [64 to 1,023 atoms on B200](baselines/b200-929.md)
 compare auto with `skin=1.0` after 330 warm-ups. Time the 256th eligible
 call separately and measure the full sequence including both searches.
@@ -406,6 +427,11 @@ Order alternates across five rounds through 4,096 atoms and three above (`--roun
 `ratio` divides the TurboMACE median of round medians by the Symmetrix value. The JSON file adds
 individual timings in µs. Peak RSS and the device memory snapshot cover both models in one process.
 
+For the RTX 3060, see the [three-engine ASE comparison](baselines/sm86-threeway-2026-12-17.md)
+and the [CUDA regression checks](baselines/sm86-regression-2026-12-17.md).
+The comparison separates staged XL from whole-module XL and records the
+model checkpoints, frame counts and warm-up procedure.
+
 For [small fp32 graphs](baselines/cuda-small-fp32-2026-12-15.md), record each species count and
 check 511, 512 and 513 atoms on both A100 and B200. Request energy, forces and virial on the
 host and change the positions on every replay. Include a separate resident-output comparison.
@@ -420,6 +446,62 @@ Run `tests/backends/cuda/test_cuda_bessel_grid.py` and
 `tests/backends/cuda/test_cuda_shared_projection.py`. Compare the full
 moving matrix in both orders, include the 768/769 boundary, and report
 table preparation and the hot and quenched trajectory replays separately.
+
+For [A100 fp64 convolution](baselines/sm80-fp64-2026-12-17.md), check
+`SM80 slab grid` and its row count with `TM_DEBUG=1` before timing.
+Report the mean edge count including the skin. Use the previous revision
+for the 128-row control because `TM_FWD_CPT=1` disables both tile sizes.
+
+For the [SM86 large-cell schedules](baselines/sm86-large-conv-2026-12-17.md),
+compare automatic dispatch with
+`TM_FWD_CPT=1` in fresh processes. Include a small control and silicon
+cells of 13,824 and 32,768 atoms with the same fp32 MPA-0 medium export.
+Record graph and moving ASE timings separately. Set `TM_RECV_STAGE=32`
+to suppress automatic receiver splitting. Set both overrides to compare
+against the earlier large-cell schedule. For [dense three-element graphs](baselines/sm86-ternary-2026-12-17.md),
+use SrTiO₃ with OMAT-0 medium in 13³ and 20³ cubic cells (10,985 and
+40,000 atoms). Check for `SM86 slab grid`, `SM86 split receiver` and
+`SM86 receiver slabs` in an untimed run. Check for `channels=64` on
+SrTiO₃ and `channels=32` on silicon with the ordered receiver.
+Replay both thermal crystalline and quenched silicon. Disabling
+`TM_CONV_ORDER` should disable channel grouping on silicon.
+See the [silicon receiver measurements](baselines/sm86-silicon-receiver-2026-12-17.md)
+for block sizes, override timings and the staged XL comparison.
+Check for `SM86 spline row reuse` with `channels=16` on both materials.
+For mixed precision, compare the default against `TM_FWD_CPT=2` to
+isolate the half-warp forward pass. Check `TM_MX_H16=2` separately
+to disable both SM86 schedules.
+Compare against the preceding revision with 32 channels per warp and
+forward scheduling enabled. Include an odd atom count for the tail.
+See the [forward edge measurements](baselines/sm86-forward-edges-2026-12-17.md)
+for the group-size screen and paired thermal comparisons.
+The [backward measurements](baselines/sm86-backward-atomics-2026-12-17.md)
+cover mixed precision, atomic update counts and the cost of combining updates.
+The [mixed forward measurements](baselines/sm86-mixed-forward-2026-12-17.md)
+compare coefficient formats and tile sizes on the RTX 3060.
+See the [receiver and spline reuse measurements](baselines/sm86-receiver-reuse-2026-12-17.md)
+for separate kernel timings, whole steps and the repeated regression checks.
+Include 300, 600 and 1,200 K SrTiO₃ frames with a 0.5 Å skin to exercise
+lists averaging more than 96 and at most 100 directed edges per atom.
+Check for `SM86 ordered receiver` on those lists. Time the backward kernel
+separately and include a run with the permutation disabled to test fallback.
+See the [thermal frame measurements](baselines/sm86-thermal-2026-12-17.md)
+for the trajectory recipe, instruction counts and paired resident checks.
+
+On A100, include 216, 512 and 1,000 Si atoms and 625 and 1,080 SrTiO₃ atoms
+in small fp32 tests. Compare joint angular receiver timings against the previous
+build with automatic settings and repeat after sustained use.
+
+On A100, compare single-element MPA-0 medium fp32 with `TM_GRID_STEPS` unset and
+with `TM_GRID_STEPS=1`. Use `TM_DEBUG=1` for an untimed call to verify the
+selected grid and check the fitted error. Include moving as well as rattled cells.
+
+For [SM86 single-pair measurements](baselines/sm86-single-pair-2026-12-17.md),
+set `TM_REPEATED_MPA0` to the original MPA-0 medium export and
+run `tests/backends/cuda/test_cuda_single_pair_grid.py`. Compare fp32
+`si512` and `si4096` with `TM_GRID_STEPS` unset and set to `1`. Record
+the table size and sampled error with `TM_DEBUG=1` in an untimed run.
+Use the same displaced frames and check energies, forces and stress.
 
 For [the B200 single-pair grid](baselines/b200-grid-2026-12-15.md),
 set `TM_REPEATED_MPA0` to the original MPA-0 medium export and run
@@ -977,6 +1059,14 @@ molecules (split 01 NPZ files, as for `readout-ridge`). It compares Adam on ever
 `turbomace.optim.hybrid_optimizer`, which puts Muon on the channel matrices and Adam on the rest. Both arms start from
 the same weights and see the same batches, over three learning rates, three checkpoints and three seeds. See the
 [15 December baseline](baselines/hybrid-muon-2026-12-15.md).
+
+## CUDA host spline uploads
+
+With `TM_TABLE_DEVICE=0`, compare the default fp32 fill against `TM_TABLE_PAR=0` in separate processes. Use `TM_PROFILE=1` for fill and upload times. Record peak RSS and VRAM on the first call and when adding elements.
+
+For device growth, leave `TM_TABLE_DEVICE` unset, compare `TM_TABLE_INCR=0` with the default and record pair reuse counts from `TM_PROFILE=1`.
+
+For CUDA quintic fallback (#970), record the coefficient bytes and choice from `TM_DEBUG=1`. Compare cubic, quintic and exact evaluation on identical graphs with enough budget for both tables, then check automatic selection at each byte threshold.
 
 ## CUDA bead neighbour compaction experiment
 

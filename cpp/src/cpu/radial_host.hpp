@@ -95,7 +95,7 @@ struct RadialOp : Op, RadialFn {
   int64_t seg_start[kSeg + 1] = {};  // first interval of each segment
   int32_t seg_n[kSeg] = {};          // intervals in each segment
   double seg_inv_h[kSeg] = {};
-  // Match CPU feature precision. CUDA/Metal can request float-rounded coefficients
+  // Match CPU feature precision. CUDA can request float-rounded coefficients
   // in the double host copy before converting them on upload.
   // Non-initialising resize: the table build's parallel fill tasks write (and first-touch) every entry, instead of
   // one thread zeroing up to 1.8 GB first (TM_TABLE_PAR=0 zeroes, A/B). AlignedAlloc (turbomace/aligned_alloc.hpp):
@@ -114,6 +114,11 @@ struct RadialOp : Op, RadialFn {
   // O(h^2) and O(h^3), so their rounding is far below the tolerance. When the stored-table error with float C, D
   // still exceeds spline_tol, the table is rebuilt in double and pack_notice says so.
   std::vector<unsigned char, AlignedAlloc<unsigned char, true>> packed;
+  // Float rows in a buffer of the caller (Metal): when set, prepare_tables asks it for room for n floats and writes the
+  // rows there as [n_out][coefficient] with store_float, and `table` stays empty. The buffer of the last build
+  // (float_rows) must stay valid during the next one, which copies the rows it keeps from it.
+  std::function<float*(int64_t n)> float_buffer;
+  const float* float_rows = nullptr;
   int64_t packed_stride = 0;  // bytes per packed row (0: no packed copy, spline_eval reads `table`)
   int64_t packed_rows = 0;
   bool hi_float_used = false;   // the last prepare_tables rounded C and D to float
@@ -360,8 +365,9 @@ struct RadialOp : Op, RadialFn {
     int64_t row0 = 0, rows = 0;    // first row and row count in `table`
   };
   struct TableCache {
-    bool valid = false, store_float = false, hi_float = false, fine_steps = false, dedup = false;
-    bool packed = false;  // the rows are in `packed` (pack_rows), else in `table`
+    bool valid = false, store_float = false, hi_float = false, fine_steps = false, dedup = false, quintic = false;
+    bool packed = false;  // the rows are in `packed` (pack_rows), else in `table` or
+    bool floats = false;  // in the caller's float_rows
     double tol = 0, rmin = 0;
     int NS = 0;
     int64_t n_out = 0;
@@ -865,11 +871,42 @@ struct RadialOp : Op, RadialFn {
     return env_on("TM_PAIR_GRID");
   }
 
+  // quintic (Metal): rows of six power-basis coefficients [6][n_out] instead of the cubic's four. The polynomial of an
+  // interval matches R and dR/dr at both ends and at its midpoint, so R and dR/dr are continuous as with the cubic.
+  // stop_over_budget: end the search once the tables cannot fit the memory budget, for a caller that then tries another
+  // table (no fallback_notice). The outcome is that of the whole search.
   // pack_rows (fp64 CPU with hi_float): write the rows straight into `packed` during the fill (no double table)
   void prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
                       double& last_err, bool store_float = std::is_same_v<real, float>,
                       bool pair_grid = false, bool incremental = false, bool hi_float = false,
-                      bool pack_rows = false, const Graph* reach = nullptr);
+                      bool pack_rows = false, const Graph* reach = nullptr, bool quintic = false,
+                      bool stop_over_budget = false);
+#ifdef __CUDACC__
+  __host__ __device__
+#endif
+  static void quintic_coefs(double y0, double ym, double y1, double m0, double mm, double m1, double* a) {
+    a[0] = y0;
+    a[1] = m0;
+    a[2] = 16 * (ym - y0) + 7 * (y1 - y0) - 6 * m0 - 8 * mm - m1;
+    a[3] = -32 * (ym - y0) - 34 * (y1 - y0) + 13 * m0 + 32 * mm + 5 * m1;
+    a[4] = 16 * (ym - y0) + 52 * (y1 - y0) - 12 * m0 - 40 * mm - 8 * m1;
+    a[5] = -24 * (y1 - y0) + 4 * m0 + 16 * mm + 4 * m1;
+  }
+  // value and d/dt of a quintic whose coefficients are s apart
+  template <class T>
+#ifdef __CUDACC__
+  __host__ __device__
+#endif
+  static double quintic_val(const T* a, int64_t s, double t) {
+    return a[0] + t * (a[s] + t * (a[2 * s] + t * (a[3 * s] + t * (a[4 * s] + t * a[5 * s]))));
+  }
+  template <class T>
+#ifdef __CUDACC__
+  __host__ __device__
+#endif
+  static double quintic_der(const T* a, int64_t s, double t) {
+    return a[s] + t * (2 * a[2 * s] + t * (3 * a[3 * s] + t * (4 * a[4 * s] + t * 5 * a[5 * s])));
+  }
   // The table of G in the transformed distance (xtab). False, with nothing kept, when it does not apply (fewer
   // than two distinct pair transforms), would exceed the memory budget, has a segment capped at 4096 intervals, or its
   // check in r exceeds 1.5x the tolerance: the caller then keeps (or builds) the per-pair tables or the exact fallback.
