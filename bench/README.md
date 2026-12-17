@@ -403,6 +403,8 @@ use SrTiO₃ with OMAT-0 medium in 13³ and 20³ cubic cells (10,985 and
 40,000 atoms). Check for `SM86 slab grid`, `SM86 split receiver` and
 `SM86 receiver slabs` in an untimed run. The last message indicates two
 64-channel blocks per edge group and should be absent on silicon.
+Check for `SM86 spline row reuse` on both materials. To isolate this change,
+compare against the preceding revision with forward scheduling enabled.
 
 For [SM86 single-pair measurements](baselines/sm86-single-pair-2026-12-17.md),
 set `TM_REPEATED_MPA0` to the original MPA-0 medium export and

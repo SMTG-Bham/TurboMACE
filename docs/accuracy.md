@@ -168,7 +168,9 @@ convolution can copy a subset of columns to the host for fitting, with
 the original coefficient precision and reconstruction checks.
 
 Grouping receivers by channel in the large SM86 fp32 forward convolution
-preserves each receiver’s edge order. Compare energies exactly against
+preserves each receiver’s edge order. Reusing the last spline row also
+preserves the local coordinate and polynomial evaluation for each edge.
+Compare energies exactly against
 `TM_FWD_CPT=1` and allow for the usual atomic reduction order in derivatives.
 Splitting SM86 receivers across edges or 64-channel groups can also change
 that order. Set

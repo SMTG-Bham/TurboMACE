@@ -1156,6 +1156,7 @@ struct CConv : COp {
   cuda_detail::DriverModule jit_mod;  // NVRTC-specialised receiver backward (paths and CG baked in)
   CUfunction jit_recv = nullptr, jit_fwd = nullptr, jit_send = nullptr;
   CUfunction jit_recv_fused = nullptr;  // receiver pass that also forms dE/dH through reverse edges
+  CUfunction jit_fwd_reuse = nullptr;  // previous spline row on large SM86 grids
   CUfunction jit_fwd_tiny = nullptr;  // one channel per lane on short SM80 mixed graphs
   CUfunction jit_fwd_four = nullptr;  // Four warps reduce one 64-channel slab on small SM100 graphs.
   CUfunction jit_fwd_pair = nullptr;  // Two channels per lane on SM100.
@@ -4129,10 +4130,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       nco = full ? int(host.ir_out.dim / Cc) : base + 2 * host.ir_out.b[size_t(b)].l + 1;
     }
     if (blocks.empty()) nco = full ? int(host.ir_out.dim / Cc) : 1;
+    const bool reuse = gname == "_reuse";
     const bool tiny = gname == "_tiny";
     const bool four = gname == "_four";
     const int cpt = tiny ? 1 : paired ? 2 : fwd_cpt();
-    if (!full || paired || tiny) o << "#undef NCO\n#undef FCPT\n";  // the unsplit kernel, if present, came first
+    if (!full || paired || tiny || reuse) o << "#undef NCO\n#undef FCPT\n";  // the unsplit kernel, if present, came first
     o << "#define NCO " << nco << "\n#define FCPT " << cpt << "\n";
     o << R"SRC(
 )SRC";
@@ -4180,6 +4182,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
 #pragma unroll
     for (int k = 0; k < NCO; ++k) acc[cc][k] = 0;
 )SRC";
+    // One warp visits the same ordered edge list for all 32 channels.
+    // Cache only the coefficients. Even neighbours in one interval use
+    // different local coordinates, so always recompute the polynomial.
+    if (reuse) o << "  const fp* previous = nullptr; float4 coeff[" << sel.size() << "];\n";
     const bool ordered = paired && ordered_pair();
     // In the large SM100 mixed kernel, reuse the receiver's float4 table.
     // Ordered edges amortise the extra bytes and avoid the half decode.
@@ -4258,6 +4264,13 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       o << "    const fp* Ye = Y + e * NY;\n";
       for (int k = 0; k < NY; ++k) o << "    const fp y" << k << " = Ye[" << k << "];\n";
     }
+    if (reuse) {
+      o << "    if (row != previous) {\n      previous = row;\n";
+      for (int ii : sel)
+        o << "      coeff[" << ii << "] = reinterpret_cast<const float4*>(row)[" << host.ins[size_t(ii)].w_off
+          << "LL + u];\n";
+      o << "    }\n";
+    }
     // every load of the edge first: the weights of each path, then each (input block, component) once
     std::set<std::pair<int, int>> hs;
     for (int ii : sel) {
@@ -4269,7 +4282,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           o << "wm.Wm[e * wm.wstride + " << I.w_off << "LL + u + " << 32 * cc << "];\n";
         else if (hm)
           o << "mx_w(row, " << I.w_off << "LL + u + " << 32 * cc << ", sm_, su2_, su3_);\n";
-        else
+        else if (reuse) {
+          const std::string v = "coeff[" + std::to_string(ii) + "]";
+          o << v << ".x + t * (" << v << ".y + t * (" << v << ".z + t * " << v << ".w));\n";
+        } else
           o << "sp.val(row, t, " << I.w_off << "LL + u + " << 32 * cc << ");\n";
       }
     }
@@ -4827,6 +4843,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (!wm && pair_eligible())
       src += (h16_jit || sizeof(fp) == 8) ? gen_fwd_staged(NY, false, {}, "_pair", true)
                      : gen_fwd_kernel(NY, false, {}, "_pair", true, true);
+    if (!wm && slab_rows && !E.sm80) src += gen_fwd_kernel(NY, false, {}, "_reuse");
     if (!wm && sm80_tiny) src += gen_fwd_kernel(NY, false, {}, "_tiny");
     if (!wm && sizeof(fp) == 4 && !h16_jit && pair_eligible() && ordered_pair())
       src += gen_fwd_kernel(NY, false, {}, "_four", true, true);
@@ -4912,6 +4929,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         if (load_failed || sizeof(fp) != 4 || h16_jit || !pair_eligible() || !ordered_pair() ||
             cuModuleGetFunction(&jit_fwd_four, mod, "conv_fwd_jit_four") != CUDA_SUCCESS)
           jit_fwd_four = nullptr;
+        if (load_failed || !slab_rows || E.sm80 ||
+            cuModuleGetFunction(&jit_fwd_reuse, mod, "conv_fwd_jit_reuse") != CUDA_SUCCESS)
+          jit_fwd_reuse = nullptr;
         if (load_failed || !sm80_tiny ||
             cuModuleGetFunction(&jit_fwd_tiny, mod, "conv_fwd_jit_tiny") != CUDA_SUCCESS)
           jit_fwd_tiny = nullptr;
@@ -4930,7 +4950,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       }
       if (load_failed) {
         f_recv = f_fwd = f_send = f_gh = f_ga = nullptr;
-        if (!wm) jit_recv_fused = jit_fwd_tiny = jit_fwd_four = jit_fwd_pair = jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
+        if (!wm) {
+          jit_fwd_reuse = jit_recv_fused = jit_fwd_tiny = jit_fwd_four = jit_fwd_pair = nullptr;
+          jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
+        }
         for (auto& v : gkw) v.clear();
         mod.reset();
       }
@@ -5061,7 +5084,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                "than a block of " + std::to_string(recv_threads(wm)) +
                " threads has): using the generic CUDA kernels, which are several times slower");
       f_recv = f_fwd = f_send = f_gh = f_ga = nullptr;
-      if (!wm) jit_recv_fused = jit_fwd_tiny = jit_fwd_four = jit_fwd_pair = jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
+      if (!wm) {
+        jit_fwd_reuse = jit_recv_fused = jit_fwd_tiny = jit_fwd_four = jit_fwd_pair = nullptr;
+        jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
+      }
       for (auto& v : gkw) v.clear();
       mod.reset();
       return;
@@ -5084,6 +5110,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       cuFuncGetAttribute(&r, CU_FUNC_ATTRIBUTE_NUM_REGS, f);
       return r;
     };
+    if (!wm && spills(jit_fwd_reuse)) jit_fwd_reuse = nullptr;
     if (!wm && spills(jit_fwd_tiny)) jit_fwd_tiny = nullptr;
     if (!wm && spills(jit_fwd_four)) jit_fwd_four = nullptr;
     if (!wm && spills(jit_fwd_mixed)) jit_fwd_mixed = nullptr;
@@ -5616,6 +5643,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
             fprintf(stderr, "conv: %s slab grid, N=%lld\n", E.sm80 ? "SM80" : "SM86", (long long)r1);
         }
         for (CUfunction f : kfs) {
+          if (grid.y == 4 && jit_fwd_reuse && a_lq && kfs.size() == 1) {
+            f = jit_fwd_reuse;
+            if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM86 spline row reuse, N=%lld\n", (long long)r1);
+          }
           if (shb > 48 * 1024) cuFuncSetAttribute(f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, int(shb));
           if (cuLaunchKernel(f, grid.x, grid.y, grid.z, 128, 1, 1, shb, E.stream, args, nullptr) != CUDA_SUCCESS)
             throw cuda_detail::RuntimeError("NVRTC forward kernel launch failed");

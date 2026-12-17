@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse the last spline coefficient row during eligible SM86 fp32 forward convolutions.
+
 - Group eligible SM86 fp32 atomic receivers into 64-channel blocks on dense three-species graphs.
 
 - Enable SM86 fp32 channel grouping and receiver edge splitting on large three-species graphs averaging 64–96 directed edges per atom.

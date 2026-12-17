@@ -300,7 +300,11 @@ tile. It requires fp32 and 8,192–65,536 atoms. The mean number of directed
 edges per atom, including any skin, must be 32–64 for one prepared species
 or 64–96 for three prepared species. Other species counts keep the general
 schedule.
-`TM_DEBUG=1` prints `SM86 slab grid` when the kernel is launched or captured.
+The ordered fp32 forward kernel can keep the last valid spline row in
+registers across consecutive lookups. It still evaluates each distance
+separately. If this kernel spills or is unavailable, the ordinary slab
+kernel reads the coefficients again. `TM_DEBUG=1` prints `SM86 slab grid`
+on launch or capture and `SM86 spline row reuse` for the reuse kernel.
 Set `TM_FWD_CPT=1` before starting the process to retain the linear grid.
 
 In the same SM86 size, density and species range, the fp32 atomic spline

@@ -40,7 +40,10 @@ for index, repeat in enumerate((4, 12 if sto else 11, 12 if sto else 11, 4)):
     if index == 2:
         atoms.set_cell(atoms.cell * 1.3, scale_atoms=True)
         del atoms[-1]  # distinct size for checking the sparse dispatch
-    atoms.rattle(0.03, seed=9)
+    # Include distinct distances within the same spline interval, then
+    # less regular distances. Reusing a weight instead of its coefficients
+    # would give the wrong energy even when the row address is unchanged.
+    atoms.rattle(0.0001 if index == 1 else 0.03, seed=9)
     graph, _, _ = build_graph([atoms, isolated], model.r_max + 0.02, model.species_of)
     dg = model.device_graph(graph)
     for step in range(3):
@@ -72,10 +75,13 @@ def test_sm86_large_replay(tmp_path, material, large, small):
         for schedule in ("SM86 slab grid", "SM86 split receiver"):
             assert (f"{schedule}, N={large}" in result.stderr) == (name == "auto"), result.stderr
             assert f"{schedule}, N={small}" not in result.stderr
+        reuse = "SM86 spline row reuse"
+        assert (f"{reuse}, N={large}" in result.stderr) == (name == "auto"), result.stderr
         slabs = "SM86 receiver slabs"
         assert (f"{slabs}, N={large}" in result.stderr) == (material == "sto" and name == "auto")
         for n in (small, large - 1):
             assert f"{slabs}, N={n}" not in result.stderr
+            assert f"{reuse}, N={n}" not in result.stderr
 
     with np.load(tmp_path / "linear.npz") as ref, np.load(tmp_path / "auto.npz") as got:
         assert got.files == ref.files
