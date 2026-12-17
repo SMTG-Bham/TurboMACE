@@ -3,7 +3,8 @@
 - Recheck the [moving CUDA changes](bench/baselines/cuda-round44-929.md)
   on another GPU and with long runs alternating pure species. Continue
   measuring MPA-0 receiver time and stress errors on short contacts
-  against the original checkpoint (#807, #929).
+  against the original checkpoint (#807, #929). Recheck the mixed
+  Cartesian receiver on other GPUs and compiler versions.
 
 - Check small CUDA projection throughput and short-list reuse on other
   devices. Investigate MP-0 mixed BaTiO₃ stress and the remaining errors

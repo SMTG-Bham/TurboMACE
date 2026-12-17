@@ -46,7 +46,9 @@ Deterministic mode retains the previous mixed grid.
 
 When the angular coupling coefficients match the supported Cartesian
 form exactly, the receiver can evaluate its adjoint directly. The fp32
-specialisation requires a single system with at least 2,048 atoms.
+and mixed kernels require a single system with at least 2,048 atoms.
+Both read the original fp32 spline coefficients for the reverse pass.
+Mixed precision with compact receiver coefficients keeps the full reduction.
 Floating-point accumulation order can affect components close to the
 tolerance. Test distorted and hot structures as well as crystals.
 

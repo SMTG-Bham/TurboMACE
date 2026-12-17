@@ -4,7 +4,9 @@ For the [moving CUDA comparison](baselines/cuda-round44-929.md), keep
 the order of structures fixed. Report the first call after changing
 species separately from warm calls. Use the same frames and requested
 outputs for both calculators. Include ASE list rebuilds and time the
-native resident graph independently.
+native resident graph independently. For MPA-0 mixed, profile the second
+receiver on both sides of 2,048 atoms and include a batch of small cells
+with the same total atom count.
 
 For [portable CUDA changes](baselines/b200-portable-929.md), compare
 automatic and explicit ASE skins on moving coordinates. Include a stream

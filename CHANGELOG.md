@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Extend the Cartesian CUDA receiver to eligible mixed-precision
+  convolutions on single systems with at least 2,048 atoms (#807).
+
 - Check a smaller fp64 basis on three-element CUDA calls, refine mixed
   Bessel interpolation near the cutoff and reuse eligible untiled
   decisions on shorter neighbour lists. Evaluate compatible receiver

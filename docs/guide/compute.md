@@ -99,6 +99,11 @@ transfer buffers before submitting on the current stream. Another
 calculator using the same model, a change in the outputs or larger
 buffers can require staging again.
 
+For a single system with at least 2,048 atoms, compatible fp32 and
+mixed CUDA models can reduce the angular gradient of the second
+interaction to three Cartesian components. No setup or crystal symmetry
+is required.
+
 For a compatible three-element fp64 model, a warm run can also reuse
 a smaller basis within checked radial intervals. The active elements
 must match the three elements prepared on the model. For example,

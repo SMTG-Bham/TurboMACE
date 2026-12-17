@@ -208,6 +208,11 @@ than in fp64. The mean degree includes neighbours in the skin. A graph
 with 70 neighbours per atom may therefore use a shared pass only in
 the lower precisions.
 
+On a single system with at least 2,048 atoms, the fp32 and mixed
+receivers can reduce three Cartesian angular derivatives directly.
+This requires the original angular coupling coefficients. Batches and
+modified coupling maps retain the general reduction.
+
 On smaller MPA-0 graphs, B200 can split a neighbour list across two warps per receiver. Increasing the atom count or widening the skin can change the schedule. See the [density and repulsion settings](reference/configuration.md).
 
 A repeated unit can contain more than 511 distinct displacement magnitudes
