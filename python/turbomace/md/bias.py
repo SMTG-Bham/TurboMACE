@@ -41,7 +41,9 @@ class Restraint:
         for name in ("at", "kappa"):
             values = getattr(self, name)
             if isinstance(values, tuple):
-                setattr(term, name, b.pos.new_tensor([values[it.index] for it in b.items]))
+                packed = [values[it.index] for it in b.items]
+                # A singleton (including a split tail) can use the original scalar path.
+                setattr(term, name, packed[0] if len(packed) == 1 else b.pos.new_tensor(packed))
         return term
 
     def _parameters(self, s):

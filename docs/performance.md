@@ -526,7 +526,8 @@ on one Xeon socket. The controlled CPU runs use commit `30d33575` and GCC 13.3. 
 ## Batched relaxation and MD
 
 Independent [umbrella windows](guide/md.md#batch-independent-umbrella-windows)
-can share a force evaluation. Time the whole batch and divide by its window
+can share a force evaluation. A single window uses scalar parameters even
+when supplied as one-element lists. Time the whole batch and divide by its window
 count for amortised time per window. Compare `MDStats.graph_chunks` and
 `host_syncs` at matching log intervals and include any automatic splits.
 
