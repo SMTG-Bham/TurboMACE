@@ -44,6 +44,16 @@
 
 - Build CUDA fp32 host spline rows in upload order and allocate the device table to size (#972).
 
+- Extend the Cartesian CUDA receiver to eligible mixed-precision
+  convolutions on single systems with at least 2,048 atoms (#807).
+
+- Stage pinned host coordinates during embedding on eligible short CUDA graph replays. Replacing the pinned input refreshes the graph bindings (#929).
+
+- Overlap the force gather and virial reduction on short CUDA graphs while keeping the deterministic reduction order (#929).
+
+- Reuse checked interval counts when preparing six compact fp64
+  pair tables on B200, including MPA-0 BaTiO₃ (#929).
+
 - Check a smaller fp64 basis on three-element CUDA calls, refine mixed
   Bessel interpolation near the cutoff and reuse eligible untiled
   decisions on shorter neighbour lists. Evaluate compatible receiver

@@ -3659,7 +3659,7 @@ struct CConv : COp {
     // reduce. A radial component added to dE/dp vanishes in the Jacobian of
     // r_hat. Require the original CG maps and unscaled, normalised harmonics.
     const bool canonical = [&] {
-      if (sizeof(fp) == 4 && (mixed_receiver || hm)) return false;
+      if (sizeof(fp) == 4 && hm) return false;
       if (!wa || gh || wm || dv || NY != 16 || kmode != 1 || Cc != 128 ||
           host.ins.size() != 10 || sel.size() != 10 || host.ir_in.b.size() != 2 ||
           host.ir_in.b[0].l != 0 || host.ir_in.b[0].off != 0 || host.ir_in.b[1].l != 1 ||
@@ -7081,9 +7081,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       kga = jit_recv_full;
     // On SM80 a few hundred dense rows can already amortise the joint
     // angular contraction. Keep small batches and explicit tuning unchanged.
-    const bool small_joint = sm80_receiver && E.g.N >= 2LL * E.n_sm && E.g.N < 2048 &&
+    const bool small_joint = sm80_receiver && !E.mixed && E.g.N >= 2LL * E.n_sm && E.g.N < 2048 &&
                              E.g.E >= 32 * E.g.N && !E.active_tile_rows && !E.checkpoint;
-    if (kga && jit_recv_adjoint && E.g.S == 1 && (E.g.N >= 2048 || small_joint) && !E.mixed &&
+    if (kga && jit_recv_adjoint && E.g.S == 1 && (E.g.N >= 2048 || small_joint) &&
         !E.halo.on && !E.alch && !E.repeated_weights && !gen_y00 && spline_w(E))
       kga = jit_recv_adjoint;
     if constexpr (sizeof(fp) == 8) {

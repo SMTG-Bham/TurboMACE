@@ -101,6 +101,9 @@ with Langevin or Bussi, including the default thermostat and logging interval.
 
 ## Performance
 
+Repeated loads of MPA-0 fp64 on B200 can reuse checked interval counts
+for three-element systems such as BaTiO₃. See [timing guidance](docs/performance.md).
+
 On one A100-80GB, fp32 MACE-OMAT-0 medium evaluated energy, forces and stress for 40,000 SrTiO₃ atoms at 547,000 atom-steps/s on a prepared graph and 508,000 including neighbour construction. The full call was 2.03× the rate of Symmetrix-XL 0.2.0 through ASE. In a 100-step LAMMPS run, TurboMACE reached 507,000 atom-steps/s, 1.94× the same comparator. See the [benchmark protocols](https://turbomace.readthedocs.io/en/latest/performance.html#typical-speed).
 
 <img src="https://github.com/SMTG-Bham/TurboMACE/raw/main/docs/_static/paper/throughput.svg" alt="Atom-steps per second on a prepared graph against cell size for TurboMACE and mace-torch with cuEquivariance or OpenEquivariance, in fp32 and fp64" width="100%">
@@ -113,6 +116,12 @@ which we could not reproduce: our run of that test also stopped at 8.86 million.
 <img src="https://github.com/SMTG-Bham/TurboMACE/raw/main/docs/_static/paper/capacity.svg" alt="Largest SrTiO3 cell on one 80 GB A100 in fp32 and fp64: TurboMACE tiled 25.74 and 13.05 million atoms, untiled 1.60 and 0.847 million; Symmetrix-XL 0.2.0 tiled 8.86 and 5.46 million, untiled 1.35 and 0.541 million; mace-torch with cuEquivariance 0.0608 and 0.0292 million, with OpenEquivariance 0.0343 and 0.0169 million" width="100%">
 
 [Performance](https://turbomace.readthedocs.io/en/latest/performance.html) describes the benchmark workloads, capacity by precision, CPU comparisons and how to time your own run.
+
+For a single system of at least 2,048 atoms, compatible fp32 and mixed
+CUDA convolutions can reduce angular derivatives directly in Cartesian
+coordinates. This applies to MPA-0 medium with moving atoms.
+
+Eligible resident CUDA calls can combine position upload with embedding. On short CUDA graphs, force rows can run in parallel with the virial reduction. See [short force reductions](docs/accuracy.md#short-cuda-force-reductions).
 
 For small single-element CUDA graphs, eligible fp32 and mixed models
 can combine the first projection with spline interpolation. In fp64,

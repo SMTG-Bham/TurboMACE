@@ -35,6 +35,10 @@ the list. A list containing one structure preserves the batch axis. For larger
 than 262,144 atoms, dispersion, system inputs or disabled packed transfers,
 CUDA falls back to ordinary computation without a retained skin list.
 
+When you request both forces and stress on a small CUDA system, the engine may evaluate the force rows alongside the virial. A forces-only call follows a different schedule.
+
+For repeated `compute_graph` calls with a fixed CUDA device graph and host positions, the engine can stage coordinates while embedding the species. The call still waits for the results and returns independent arrays.
+
 ## ASE calculator lists
 
 `TurboMACECalculator(model, skin="auto")` keeps a 1.0 Å outer skin below
@@ -99,6 +103,11 @@ list still covers the current positions. It checks the topology and
 transfer buffers before submitting on the current stream. Another
 calculator using the same model, a change in the outputs or larger
 buffers can require staging again.
+
+For a single system with at least 2,048 atoms, compatible fp32 and
+mixed CUDA models can reduce the angular gradient of the second
+interaction to three Cartesian components. No setup or crystal symmetry
+is required.
 
 For a compatible three-element fp64 model, a warm run can also reuse
 a smaller basis within checked radial intervals. The active elements
@@ -215,6 +224,10 @@ On SM80 and SM86 GPUs such as the A100 and RTX 3060, the CUDA device builder aut
 tries 1,792 intervals for single-element MPA-0 medium in fp32 at the
 default tolerance. It checks the stored coefficients before accepting
 the grid. Set `TM_GRID_STEPS=1` before loading to use the ordinary search.
+
+For an fp64 MPA-0 system such as BaTiO₃, the B200 device builder can
+reuse the six pair grids from a previous preparation. It checks the
+interval counts and builds new coefficients before evaluation.
 
 On B200, set `TM_GRID_STEPS=2` before preparing an fp64 MPA-0 medium
 model to try a smaller spline table for a single element pair. Check the

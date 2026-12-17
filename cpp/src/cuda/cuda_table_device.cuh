@@ -995,7 +995,8 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
   // For many distinct pairs the adaptive search costs several full table
   // evaluations. Single-pair searches are cheaper than hashing the weights.
   namespace cache = cuda_detail::kernel_cache;
-  const bool cacheable = !Quintic && E.sm100 && per_pair && fine_steps && P >= 8 && no == 1794 &&
+  const bool cacheable = !Quintic && E.sm100 && per_pair && fine_steps && no == 1794 &&
+                         (P >= 8 || (P == 6 && DSpline::record_bytes(lo) == 16)) &&
                          h.transform == TRANSFORM_AGNESI && env_on("TM_TABLE_CACHE") &&
                          !cache::directory().empty();
   cache::Key grid_key{};
