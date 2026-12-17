@@ -372,6 +372,11 @@ Order alternates across five rounds through 4,096 atoms and three above (`--roun
 `ratio` divides the TurboMACE median of round medians by the Symmetrix value. The JSON file adds
 individual timings in µs. Peak RSS and the device memory snapshot cover both models in one process.
 
+For the RTX 3060, see the [three-engine ASE comparison](baselines/sm86-threeway-2026-12-17.md)
+and the [CUDA regression checks](baselines/sm86-regression-2026-12-17.md).
+The comparison separates staged XL from whole-module XL and records the
+model checkpoints, frame counts and warm-up procedure.
+
 For [small fp32 graphs](baselines/cuda-small-fp32-2026-12-15.md), record each species count and
 check 511, 512 and 513 atoms on both A100 and B200. Request energy, forces and virial on the
 host and change the positions on every replay. Include a separate resident-output comparison.
