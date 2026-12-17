@@ -295,6 +295,12 @@ Mixed precision, split kernels, halo exchange, tiling, checkpointing, repeated w
 and alchemical inputs retain the general schedule. Setting `TM_FWD_CPT=1` explicitly
 keeps the original grid for this comparison. This does not change the spline grid.
 
+SM86 uses the same forward mapping and exclusions with 2,048 receivers per
+tile. Its range is 8,192–65,536 atoms and 32–64 directed edges per atom on
+average, including any skin. It requires fp32 and one prepared species.
+`TM_DEBUG=1` prints `SM86 slab grid` when the kernel is launched or captured.
+Set `TM_FWD_CPT=1` before starting the process to retain the linear grid.
+
 On SM80 (A100), the default mixed linear schedule can use the large-graph path from
 256 atoms, including the corresponding readout choice. Above 64 directed edges per
 atom on average, including skin edges, it keeps the small-row path through 768 atoms. Eligible products use compensated tensor cores.

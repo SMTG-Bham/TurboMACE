@@ -282,6 +282,10 @@ Adding a new element can change the radial spline grid. For reproducible
 comparisons, [prepare the full set of elements](accuracy.md#changing-composition-on-cuda)
 before the first call. CUDA still uses only active elements for the first-layer basis.
 
+For large SM86 fp32 graphs, `SM86 slab grid` in the debug output describes
+how the GPU schedules forward convolution. Set `TM_FWD_CPT=1` in a fresh
+process to compare schedules while keeping the same spline coefficients.
+
 On SM86, a single-element fp32 MPA-0 model can use a different grid
 from the host builder. Set `TM_GRID_STEPS=1` before loading for the
 ordinary adaptive search on both. Check `TM_DEBUG=1` for the selected

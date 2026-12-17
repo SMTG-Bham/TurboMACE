@@ -1,5 +1,7 @@
 ## CUDA spline measurements
 
+- Check the 2,048-receiver SM86 forward schedule on other cards and less regular single-element cells.
+
 - Repeat the RTX 3060 single-pair fp32 timing on other SM86 devices and
   on compressed and disordered cells before expanding the grid policy.
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Group large single-species SM86 fp32 forward convolutions by 32-channel slabs for spline reuse.
+
 - Try a checked 1,792-interval grid for single-pair fp32 MPA-0-style radial tables on SM86 CUDA GPUs.
 
 - CUDA tries quintic radial tables before the exact MLP when cubic tables exceed the budget (#970).

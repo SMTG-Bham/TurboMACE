@@ -178,6 +178,11 @@ reduced the silicon table from 2,248 to 1,541 intervals. Compare with
 `TM_GRID_STEPS=2` and the default in fresh processes. The smaller grid
 improved the first call. Warm diamond carbon calls were slightly slower.
 
+For large SM86 cells, time the default against `TM_FWD_CPT=1` in fresh
+processes with the same prepared species and neighbour lists. Compare the
+forward kernel and full step separately. The 2,048-receiver schedule targets
+reuse of spline coefficients between receivers with the same channels.
+
 On SM86, compare the default fp32 single-pair grid against
 `TM_GRID_STEPS=1`. Use `TM_DEBUG=1` separately to verify whether the
 1,792-interval trial passed. Measure preparation separately from warm

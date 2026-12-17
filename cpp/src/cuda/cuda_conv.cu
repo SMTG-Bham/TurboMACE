@@ -3753,7 +3753,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   void gen_fwd_warp(std::ostringstream& o, bool wm, bool full) const {
     // In a one-dimensional grid the same expression reduces to the
     // original warp index. Each warp still contracts edges in list order.
-    if (sm80_slab && !wm && full)
+    if (slab_rows && !wm && full)
       o << R"SRC(  const long long tile_block = (long long)blockIdx.z * gridDim.x + blockIdx.x;
   long long wid = ((tile_block * blockDim.x + threadIdx.x) >> 5) * gridDim.y + blockIdx.y;
 )SRC";
@@ -4782,18 +4782,19 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (!wm) {
       h16_jit = mx16_want(E);
       mx16_nout = h16_jit ? static_cast<const CudaRadial*>(E.val(in[2]).provider)->host.n_out : 0;
-      // A100: group equal 32-channel slabs across nearby receivers so
-      // their spline reads share cache lines. Keep all tuning overrides.
-      const bool sm80_auto = E.sm80 && host.C == 128 && host.ins.size() == 10 &&
+      // Group equal 32-channel slabs across receivers for spline cache reuse.
+      // Select the same mapping at JIT prefetch and on synchronous compilation.
+      const bool sm86 = sizeof(fp) == 4 && !E.mixed && nvrtc_architecture(E.device) == "--gpu-architecture=sm_86";
+      const bool ampere_auto = (E.sm80 || sm86) && host.C == 128 && host.ins.size() == 10 &&
                   host.ir_out.dim == 40 * host.C && input_has_l() &&
                   conv_atomic_env() && !std::getenv("TM_CONV_ATOMIC") && !std::getenv("TM_CONV_SPLIT") &&
                   !std::getenv("TM_FWD_CPT") && !std::getenv("TM_FWD_STAGE") && !std::getenv("TM_FWD_SB") &&
                   !std::getenv("TM_FWD_PF") && !std::getenv("TM_FWD_J") && !std::getenv("TM_FWD_JW") &&
                   !std::getenv("TM_CONV_FWD_BOUNDS") && !std::getenv("TM_CONV_LOC") &&
                   !std::getenv("TM_CONV_ORDER") && !std::getenv("TM_SPLINE_PLANES") && !std::getenv("TM_MX_H16");
-      sm80_slab = sm80_auto && !E.mixed && fwd_cpt() == 1;
+      slab_rows = ampere_auto && !E.mixed && fwd_cpt() == 1 ? (sm86 ? 2048 : 128) : 0;
       // Compile both widths once so alternating graph sizes never require a rebuild.
-      sm80_tiny = sm80_auto && E.mixed && h16_jit && fwd_cpt() == 2 && !fwd_staged();
+      sm80_tiny = ampere_auto && E.mixed && h16_jit && fwd_cpt() == 2 && !fwd_staged();
       // On SM100 the 10-path mixed forward spills under the default
       // four-block bound. Prefetch the same unbounded program the spill
       // retry would select. The paired kernel has its own launch bounds.
@@ -5264,7 +5265,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // The atomic backward already requires the untiled view.
     return small_reverse(E) && E.g.E <= 64 * E.g.N;
   }
-  bool sm80_receiver = false, sm80_slab = false, sm80_tiny = false;
+  bool sm80_receiver = false, sm80_tiny = false;
+  int slab_rows = 0;
   void prepare(CudaEngineImpl& E) override {
     if (auto* R = static_cast<CudaRadial*>(E.val(in[2]).provider)) {  // (per-view weights: the planner sizes them)
       const auto [lo, hi] = w_cols();
@@ -5582,13 +5584,16 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         const long long warps = (r1 - r0) * ((c.C + 32 * cpt - 1) / (32 * cpt)) * Ji;
         if (warps <= 0) return;
         dim3 grid(unsigned((warps + 3) / 4));
-        // x covers 128 receivers, y selects a slab, z selects the receiver
-        // tile. The J=1 kernel drops spare warps in the last tile.
-        if (sm80_slab && !E.mixed && Ji == 1 && cpt == 1 && !l0 && spline_w(E) && a_lp && !E.halo.on && !E.alch &&
-            !E.active_tile_rows && !E.geo_tiled && !E.checkpoint && !E.repeated_weights &&
-            r0 == 0 && r1 == E.g.N && r1 >= 2048 && r1 <= 32768 && !split_on(E, 'f')) {
-          grid = dim3(32, 4, unsigned((r1 + 127) / 128));
-          if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 slab grid, N=%lld\n", (long long)r1);
+        // Four warps per block cover four receivers in the same channel slab.
+        // The J=1 kernel drops spare warps in the last tile.
+        const bool slab_size = E.sm80 ? r1 >= 2048 && r1 <= 32768
+            : r1 >= 8192 && r1 <= 65536 && E.present.size() == 1 && E.g.E >= 32 * r1 && E.g.E <= 64 * r1;
+        if (slab_rows && slab_size && !E.mixed && Ji == 1 && cpt == 1 && !l0 && spline_w(E) && a_lp &&
+            !E.halo.on && !E.alch && !E.active_tile_rows && !E.geo_tiled && !E.checkpoint && !E.repeated_weights &&
+            r0 == 0 && r1 == E.g.N && !split_on(E, 'f')) {
+          grid = dim3(slab_rows / 4, 4, unsigned((r1 + slab_rows - 1) / slab_rows));
+          if (env_flag("TM_DEBUG"))
+            fprintf(stderr, "conv: %s slab grid, N=%lld\n", E.sm80 ? "SM80" : "SM86", (long long)r1);
         }
         for (CUfunction f : kfs) {
           if (shb > 48 * 1024) cuFuncSetAttribute(f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, int(shb));

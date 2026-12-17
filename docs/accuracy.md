@@ -167,6 +167,10 @@ check. A different batch shape can change cuBLAS rounding. The first
 convolution can copy a subset of columns to the host for fitting, with
 the original coefficient precision and reconstruction checks.
 
+Grouping receivers by channel in the large SM86 fp32 forward convolution
+preserves each receiver’s edge order. Compare energies exactly against
+`TM_FWD_CPT=1` and allow for the usual atomic reduction order in derivatives.
+
 On SM86 the fp32 device builder first tries 1,792 intervals for a
 single 1,794-column Agnesi table at the default tolerance of 1e-7
 over 0.4 to 6 Å. Both the interpolation check and the sampled error
