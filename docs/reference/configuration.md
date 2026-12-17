@@ -57,8 +57,8 @@ full signatures.
 The CUDA ASE calculator uses `skin="auto"` by default. On a dense fixed cell it
 can try a [shorter list](../guide/compute.md#ase-calculator-lists) after repeated
 calls. The trial starts on eligible call 256 for 64 to 1,023 atoms on
-SM100 and on call 16 for 4,096 to 65,536 atoms on CUDA. An explicit
-numeric skin disables this trial.
+SM100 and on call 16 for 384 to 1,023 atoms on SM80 or 4,096 to
+65,536 atoms on CUDA. An explicit numeric skin disables this trial.
 
 `device_graph(graph, repeated=None)` selects automatic
 [environment grouping](../guide/compute.md#repeated-crystals) on SM100.

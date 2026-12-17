@@ -72,6 +72,10 @@ def _compare(precision):
     import torch
 
     _compare_cell(precision, _cell(), .5, 16)
+    if torch.cuda.get_device_capability() == (8, 0):
+        from ase.build import bulk
+
+        _compare_cell(precision, bulk("Si", "diamond", a=5.43, cubic=True) * 4, 1., 16)
     if torch.cuda.get_device_capability() == (10, 0):
         from ase.build import bulk
 

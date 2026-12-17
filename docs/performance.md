@@ -98,7 +98,10 @@ Small MPA-0 systems can switch density kernels as this count changes.
 Report time per call across the transition as well as the steady state.
 
 For dense fixed cells, time the full sequence including both list builds
-before comparing warm calls. For 64 to 1,023 atoms on B200, compare
+before comparing warm calls. For 384 to 1,023 atoms on A100, compare
+automatic skin with `skin=1.0` over at least 128 calls. If displacement
+invalidates the new list soon after call 16, the extra build can cost
+more than it saves. For 64 to 1,023 atoms on B200, compare
 `skin="auto"` with `skin=1.0` after 330 warm-ups. See the
 [small-system measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-929.md).
 For 4,096 to 65,536 atoms on CUDA, use `skin=0.5` and at least 30 warm-ups. Also test moving frames that leave the

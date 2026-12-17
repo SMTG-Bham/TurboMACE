@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Try a shorter neighbour list on eligible A100 ASE calls with 384–1,023 atoms and automatic skin.
+
 - Use larger fp64 forward tiles on A100 for eligible single-species and dense three-species graphs.
 
 - Reuse ordered fp32 spline rows in the default mixed forward pass on eligible large SM86 graphs.

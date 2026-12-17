@@ -1,5 +1,8 @@
 ## CUDA spline measurements
 
+- Measure the cost of filtering an existing ASE neighbour list on A100
+  when motion invalidates the shorter list just after it was built.
+
 - Measure the SM80 fp64 forward tile crossover on more trajectories, particularly
   near-crystalline cells where the 128-row tile can still be faster.
 

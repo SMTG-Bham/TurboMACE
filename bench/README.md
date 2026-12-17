@@ -218,6 +218,10 @@ which needs a unique `name`. Useful fields: `model.variant`/`model.seed`, `struc
 `structure.seed`, `scope`, `batch`, `threads`, `outputs`, `radial`, `precision`, `cache`, `warmup`, `samples`,
 `iterations`. Local model paths are relative to the configuration file. `--timeout` limits each isolated worker.
 
+For 384 to 1,023 atoms on A100, compare automatic skin with `skin=1.0`.
+Include the cost of the 16th eligible call and time a sequence that
+leaves the shorter list after a few calls. Report warm times separately.
+
 For [64 to 1,023 atoms on B200](baselines/b200-929.md)
 compare auto with `skin=1.0` after 330 warm-ups. Time the 256th eligible
 call separately and measure the full sequence including both searches.
