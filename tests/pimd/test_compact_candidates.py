@@ -32,7 +32,8 @@ def _edges(adapter):
 
 
 @pytest.mark.parametrize("precision", ["fp32", "fp64"])
-def test_compact_lists(experiment, precision, variant_cases, tmp_path):
+@pytest.mark.parametrize("mode", ["compact", "buffered"])
+def test_compact_lists(experiment, precision, mode, variant_cases, tmp_path):
     from ase.build import molecule
     from turbomace import load
     from turbomace.pimd import pimd
@@ -48,7 +49,7 @@ def test_compact_lists(experiment, precision, variant_cases, tmp_path):
             plain.rebuild(state)
             expected = _edges(plain)
             outputs = [a.clone() for a in plain(state, virial=True)]
-        with experiment.path("compact"):
+        with experiment.path(mode):
             compact = BeadForces(model, state, skin=.4, max_atoms=budget)
             compact.rebuild(state)
             assert hasattr(compact, "_screen_cache")
@@ -58,12 +59,14 @@ def test_compact_lists(experiment, precision, variant_cases, tmp_path):
                     tol = 1e-9 if precision == "fp64" else 1e-5
                     torch.testing.assert_close(got, ref, rtol=tol, atol=tol)
                 model.engine.release_workspace()
-    with experiment.path("compact"):
+    with experiment.path(mode):
         kw = dict(beads=4, seed=45, timestep=.1, log_interval=1)
         direct = pimd(box, model, steps=6, **kw)
         pimd(box, model, steps=3, checkpoint_dir=tmp_path, checkpoint_interval=3, **kw)
         resumed = pimd(box, model, steps=6, checkpoint_dir=tmp_path, checkpoint_interval=3, **kw)
+        assert not direct.failed and not resumed.failed
         assert direct.steps == resumed.steps == 6
+        np.testing.assert_allclose(direct.energy, resumed.energy, atol=1e-7, rtol=0)
         np.testing.assert_allclose(direct.beads, resumed.beads, atol=1e-8, rtol=0)
 
 
@@ -109,6 +112,11 @@ def test_skin_fallback_and_retry(experiment, variant_cases, monkeypatch):
         state.q[1] = state.q[0]
         compact.rebuild(state)
         assert _edges(compact)
+        with monkeypatch.context() as mp:
+            mp.setattr(experiment, "_fits", lambda *args: False)
+            independent = BeadForces(model, state, skin=skin)
+            independent.rebuild(state)
+            assert _edges(compact) == _edges(independent)
         original = compact._call
 
         def fail_once(p, x, virial):
@@ -128,6 +136,13 @@ def test_skin_fallback_and_retry(experiment, variant_cases, monkeypatch):
         bf = BeadForces(model, empty, skin=skin)
         bf.rebuild(empty)
         assert _edges(bf) == []
+        # A non-empty candidate list can also screen down to zero edges.
+        apart = state_from([Atoms("H2", positions=[[0, 0, 0], [model.r_max + skin + .1, 0, 0]])],
+                           P=4, device="cuda")
+        apart.q[0, :, 0] += .25
+        bf = BeadForces(model, apart, skin=skin)
+        bf.rebuild(apart)
+        assert len(bf._centroid[0]) and _edges(bf) == []
         model.engine.regen_edges = 1
         monkeypatch.setenv("TM_MD_REGEN", "1")
         regen = BeadForces(model, state, skin=skin)
