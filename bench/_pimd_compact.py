@@ -8,7 +8,8 @@ import torch
 import triton
 import triton.language as tl
 
-from turbomace._driver_graph import build_graph
+from turbomace._driver_graph import _regen_cells, build_graph
+from turbomace.neighbors import batched_neighbor_list
 from turbomace._graph_version import next_graph_version
 from turbomace.pimd.forces import BeadForces
 
@@ -106,10 +107,44 @@ def _compact(adapter, p, x):
             "ref": {"mode": "free", "pos": x[r0:r1].clone()}}
 
 
+def _buffered(adapter, state, x):
+    """Keep a second, larger list around the reference centroids between full rebuilds."""
+    if (not adapter.centroid_lists or adapter.P < 2 or not adapter.A
+            or adapter.P * adapter.A >= 1 << 20 or _regen_cells(adapter.tm, adapter.P * adapter.A)):
+        return None
+    q = x.view(adapter.P, adapter.A, 3)
+    cache = getattr(adapter, "_outer", None)
+    if cache is not None:
+        centre, radius, edges = cache
+        # Includes the movement of the centroid. Wrapping into a different
+        # image may invalidate the shell early, which is always safe.
+        if float(torch.linalg.vector_norm(q - centre, dim=-1).amax()) < radius:
+            adapter._hits += 1
+            return edges
+        adapter._outer = None
+    centre = q.mean(0)
+    spread = float(torch.linalg.vector_norm(q - centre, dim=-1).amax())
+    if not spread <= adapter.r_list / 4:
+        return None
+    radius = min(spread + .75, adapter.r_list / 4)
+    cutoff = adapter.r_list + 2 * radius + 1e-12 * max(1., adapter.r_list)
+    try:
+        edges = batched_neighbor_list(centre, state.cells, adapter.pbc[:adapter.W], cutoff,
+                                      state.walker, adapter.W, compact=True, trusted_system=True)
+    except RuntimeError as exc:
+        if "coincident atoms" not in str(exc):
+            raise
+        return None
+    adapter._outer = (centre, radius, edges)
+    adapter._hits = getattr(adapter, "_hits", 0)
+    return edges
+
+
 @contextmanager
 def path(mode):
     """Scoped experimental switch for a single-process benchmark."""
-    fn = {"plain": BeadForces._shared_graph, "shared": BeadForces._shared_graph, "compact": _compact}[mode]
+    fn = _compact if mode in ("compact", "buffered") else BeadForces._shared_graph
+    search = _buffered if mode == "buffered" else BeadForces._centroid_list
     with patch.dict(os.environ, TM_PIMD_CENTROID="0" if mode == "plain" else "1"):
-        with patch.object(BeadForces, "_shared_graph", fn):
+        with patch.object(BeadForces, "_shared_graph", fn), patch.object(BeadForces, "_centroid_list", search):
             yield

@@ -133,3 +133,20 @@ def test_skin_fallback_and_retry(experiment, variant_cases, monkeypatch):
         regen = BeadForces(model, state, skin=skin)
         regen.rebuild(state)
         assert regen._centroid is None and regen.parts[0]["graph"]["counts_only"]
+
+
+def test_reused_centroid_shell_and_refresh(experiment, variant_cases):
+    from turbomace import load
+
+    model = load(variant_cases("residual")[0][0], device="cuda", precision="fp64", radial="exact")
+    state = state_from([water_box(4)], P=4, device="cuda")
+    with experiment.path("buffered"):
+        buffered = BeadForces(model, state, skin=.4)
+        for move, hits in [(0., 0), (.30, 1), (.70, 1)]:
+            state.q[0, 0, 0] += move
+            buffered.rebuild(state, wrap=False)
+            assert buffered._hits == hits
+            with experiment.path("plain"):
+                fresh = BeadForces(model, state, skin=.4)
+                fresh.rebuild(state, wrap=False)
+                assert _edges(buffered) == _edges(fresh)

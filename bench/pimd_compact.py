@@ -17,9 +17,6 @@ from turbomace.pimd.forces import BeadForces
 from turbomace.pimd.state import RingPolymerState
 
 
-MODES = ("plain", "shared", "compact")
-
-
 def _rebuild(model, atoms, initial, skin, mode):
     """Warm rebuilds from a thermally broadened ring. Count scalar reads separately."""
     state = RingPolymerState.build(
@@ -47,22 +44,23 @@ def _rebuild(model, atoms, initial, skin, mode):
                     active=hasattr(bf, "_screen_cache")), out
 
 
-def _measure(model, atoms, beads, skin, steps, warmup):
+def _measure(model, atoms, beads, skin, steps, warmup, method):
+    modes = ("plain", "shared", method)
     kw = dict(beads=beads, timestep=.25, temperature=300., thermostat=PILE(tau=100.), log_interval=10, skin=skin)
     with path("plain"):
         start = pimd(atoms, model, steps=warmup, seed=8, **kw)
         assert not start.failed
     kw["initial_beads"] = [start.beads]
-    data, stats, times = {}, {}, {m: [] for m in MODES}
-    for mode in MODES:
+    data, stats, times = {}, {}, {m: [] for m in modes}
+    for mode in modes:
         stats[mode], data[mode] = _rebuild(model, atoms, start.beads, skin, mode)
         with path(mode):
             _, metrics = pimd(atoms, model, steps=steps, return_stats=True, seed=90, **kw)
             stats[mode].update(rebuilds=metrics.rebuilds, driver_syncs=metrics.host_syncs)
         stats[mode]["max_abs_efs"] = [float(np.max(np.abs(a - b))) for a, b in zip(data["plain"], data[mode])]
-    if stats["compact"]["edges"] != stats["plain"]["edges"] or not stats["compact"]["active"]:
+    if stats[method]["edges"] != stats["plain"]["edges"] or not stats[method]["active"]:
         raise RuntimeError("the compact graph was unused or had an unexpected edge count")
-    for seed, order in enumerate(itertools.permutations(MODES), 90):
+    for seed, order in enumerate(itertools.permutations(modes), 90):
         run = {}
         for mode in order:
             with path(mode):
@@ -75,12 +73,12 @@ def _measure(model, atoms, beads, skin, steps, warmup):
                 assert not run[mode].failed and run[mode].steps == steps
                 stats[mode]["peak"] = max(stats[mode].get("peak", 0), torch.cuda.max_memory_allocated())
                 stats[mode]["engine"] = max(stats[mode].get("engine", 0), engine_device_bytes(model))
-        for mode in MODES:
+        for mode in modes:
             diff = np.abs(run[mode].beads - run["plain"].beads).max()
             error = abs(run[mode].energy - run["plain"].energy) / len(atoms)
             stats[mode]["max_pos"] = max(stats[mode].get("max_pos", 0), float(diff))
             stats[mode]["max_e"] = max(stats[mode].get("max_e", 0), float(error))
-    for mode in MODES:
+    for mode in modes:
         median = np.median(times[mode])
         stats[mode].update(ms=times[mode], median_ms=median, atom_steps_s=1000 * beads * len(atoms) / median)
     return stats
@@ -89,6 +87,7 @@ def _measure(model, atoms, beads, skin, steps, warmup):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model")
+    parser.add_argument("--method", choices=("compact", "buffered"), default="compact")
     parser.add_argument("--material", choices=("water", "oxide"), default="water")
     parser.add_argument("--beads", nargs="+", type=int, default=[8, 16, 32, 64])
     parser.add_argument("--skins", nargs="+", type=float, default=[.5, 1.0])
@@ -99,7 +98,7 @@ def main():
     atoms = water_box(27) if args.material == "water" else srtio3(3)
     model = load(args.model, device="cuda", precision=args.precision, elements=sorted(set(map(int, atoms.numbers))))
     for beads, skin in itertools.product(args.beads, args.skins):
-        stats = _measure(model, atoms, beads, skin, args.steps, args.warmup)
+        stats = _measure(model, atoms, beads, skin, args.steps, args.warmup, args.method)
         print(json.dumps(dict(material=args.material, precision=args.precision, beads=beads, skin=skin,
                               steps=args.steps, warmup=args.warmup, device=torch.cuda.get_device_name(),
                               results=stats)), flush=True)

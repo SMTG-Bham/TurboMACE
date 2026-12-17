@@ -935,3 +935,8 @@ The scalar count covers PyTorch scalar reads during one rebuild. The separate dr
 excludes these reads. Peak Torch allocation is in bytes. Engine bytes report retained buffers
 after the run, including earlier high-water marks. Compare the same precision and skin and
 also compare the best skin per method.
+
+The optional `--method buffered` caches an outer shell up to 1.5 Å wider than the
+current centroid search. A rebuild reuses that shell only if every wrapped bead still
+lies inside its original displacement budget. The rebuild microbenchmark holds the
+coordinates fixed, so it measures a cache hit. The trajectories include misses.
