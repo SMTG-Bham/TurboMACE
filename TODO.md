@@ -6,7 +6,6 @@
 
 - Measure compact Hessian storage on longer variable-cell runs before changing the default or the dense admission budget (#961).
 
-
 ## Classical MD
 
 - Check overlap and sampling efficiency on longer molecular distance
