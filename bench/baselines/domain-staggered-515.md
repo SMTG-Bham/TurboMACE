@@ -1,0 +1,81 @@
+# Load balancing across two split axes
+
+Baskerville job 1020387, exclusive node ncr-gpu16, four NVIDIA B200 GPUs,
+17 December 2026. The implementation is 553bee9f. The benchmark at
+33fea741 adds the NVE and fp32 checks. Both use the same native library
+built at b6dea549, with MP-0 medium export SHA-256
+`da2a718a5b5325a7e01d6d39aabcb41a4000effa4deee34a74f4df6303f176e2`.
+
+Run the following on an idle node, with one NCCL rank per GPU.
+
+```sh
+for opt in "--steps 256" "--precision fp32" "--steps 256"; do
+    torchrun --standalone --nproc-per-node=4 -m bench.domain_staggered mp0_medium.tmace $opt
+done
+```
+
+The control uses ordinary edge-weighted cuts. The candidate requests
+staggered cuts, also edge-weighted, in the same process. Both use a
+2 × 2 × 1 grid, a 0.4 Å skin and identical structures. Compare a perfect
+silicon crystal, the same crystal retaining 30% of sites in two opposite
+quadrants, and a cylindrical cavity. These are synthetic scaling tests.
+
+For each shape the order is control, candidate, candidate, control.
+Each static energy, force and stress result uses the median of five
+synchronised blocks of 32 calls after five warmups, taking the slowest
+rank per block. Report the median per mode across both fp64 runs (four
+measurements) or the single fp32 run (two measurements). Setup is excluded
+from these warm calls. In fp64 the extra median repartitioning time was
+0.65 ms for diagonal variation and 0.45 ms for the cavity.
+
+| Silicon geometry | Atoms | Max/mean edges | fp64 ms | fp32 ms |
+|---|---:|---:|---:|---:|
+| Uniform | 32,768 | 1.000 → 1.000 | 9.178 → 8.915 | 5.571 → 5.511 |
+| Diagonal variation | 21,390 | 1.753 → 1.036 | 8.174 → 6.091 | 3.859 → 3.512 |
+| Cavity | 24,672 | 1.249 → 1.054 | 7.935 → 7.646 | 3.989 → 4.017 |
+
+The uniform case selects the same partition either way. Its timing spread
+gives context for the small effects. In particular, fp32 cavity time rose
+by 0.70%. The diagonal case saved 25.48% in fp64 and 8.99% in fp32.
+
+## Complete trajectories
+
+Each NVE arm starts from the same positions and seeded velocities at 300 K.
+The timed section starts before the initial redistribution and ends after
+256 steps at 0.5 fs. It includes list rebuilds, migration and integration.
+The median includes both evaluation orders in both fp64 runs.
+
+| Geometry | ms/step | Million atom-steps/s | Time saved |
+|---|---:|---:|---:|
+| Uniform | 10.156 → 9.972 | 3.227 → 3.286 | 1.81% |
+| Diagonal variation | 9.887 → 7.906 | 2.163 → 2.705 | 20.03% |
+| Cavity | 9.455 → 8.993 | 2.610 → 2.744 | 4.88% |
+
+The largest device memory sample was 6,208 MiB on one GPU (100 ms sampling
+over the entire job). The highest per-rank Torch allocation recorded in the
+static loops was 315 MiB. This excludes the engine's own allocations.
+Sampling can miss short peaks. These figures do not establish a memory saving.
+
+Against the initial uniform decomposition, maximum absolute changes across
+all static calls were as follows.
+
+| Precision | Energy (eV/atom) | Force component (eV/Å) | Stress component (eV/Å³) |
+|---|---:|---:|---:|
+| fp64 | 6.81e-16 | 1.28e-15 | 1.74e-18 |
+| fp32 | 5.22e-9 | 7.27e-7 | 5.72e-10 |
+
+After each fp64 trajectory the maximum difference in concatenated unwrapped
+positions and velocities in ASE units was below 7.2e-14. Every atom ID
+appeared once. Job 1020333 passed 82 CPU checks including periodic halo
+coverage, changed cells and checkpoint redistribution. The existing
+distributed load balance regression passed on two GPUs in job 1020360.
+
+The earlier fp32 probe (1020359) applied the fp64 force check of 1e-9
+even to ordinary slab rebalancing and stopped before comparing the two
+partitions. The current benchmark reports absolute differences for both
+modes and tests precision-specific limits. No engine tolerances changed.
+
+Keep staggered cuts opt-in. A poor choice of axes can increase halo traffic.
+The extra histogram and redistribution must pay for themselves over the
+remaining steps. These single-node measurements do not establish multi-node
+performance or speedups for independent inference calls.
