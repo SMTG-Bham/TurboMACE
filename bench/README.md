@@ -9,6 +9,10 @@ timing the three rules in every order. Keep the imposed motion cases
 separate from ordinary MD and relaxation. The extra check runs only
 inside this benchmark.
 
+Pass `--adaptive` to compare the same rules activated only after
+two closely spaced speculative rollbacks in a changing cell. That
+comparison includes graph capture, switching and fallback costs.
+
 For [portable CUDA changes](baselines/b200-portable-929.md), compare
 automatic and explicit ASE skins on moving coordinates. Include a stream
 switch, a cell change and a return to Si after BaTiO₃. Keep the native

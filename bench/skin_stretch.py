@@ -33,6 +33,7 @@ from turbomace.relax import ExpCell, NoCell, Relaxation
 from turbomace.relax import driver as relax
 
 MODES = ("current", "translation", "stretch")
+ADAPTIVE = ("current", "adaptive-translation", "adaptive-stretch")
 
 
 class Bound:
@@ -72,13 +73,42 @@ class Bound:
 
 @contextlib.contextmanager
 def variant(library, mode):
-    bound = Bound(library, mode)
-    counts = {"pre": 0}
+    adaptive = mode.startswith("adaptive-")
+    bound = Bound(library, mode.removeprefix("adaptive-"))
+    counts = {"pre": 0, "alternate": 0}
 
     class Graph(md.StepGraph):
+        previous_failure = -100
+        switched = False
+        blocked = False
+
+        def begin(self, b):
+            self.start = b.step
+            super().begin(b)
+
+        def restore(self, b, j):
+            super().restore(b, j)
+            if not adaptive or not self.var_cell or self.blocked:
+                return
+            # The driver already read the failed step. Only try an alternative
+            # after two rollbacks within 16 steps in a fully periodic batch.
+            step = self.start + j + 1
+            frequent = step - self.previous_failure <= 16
+            self.previous_failure = step
+            if not frequent:
+                return
+            if self.switched:
+                # If rollbacks persist, abandon the extra graph for this batch.
+                self.pre_g = self.original
+                self.switched, self.blocked = False, True
+            elif all(item.pbc.all() for item in b.items):
+                self.original = self.pre_g
+                self.switched = True
+                self.pre_g = self._capture(self._pre)
+
         def _pre(self):
             super()._pre()
-            if mode != "current":
+            if self.switched or (not adaptive and mode != "current"):
                 b = self.b
                 extra = (self.cinv, self.cell0) if self.var_cell else ()
                 value = bound.launch(b.pos, self.anchor, b.system, self.r_list, b.cell, *extra)
@@ -86,9 +116,10 @@ def variant(library, mode):
 
         def pre(self):
             counts["pre"] += 1
+            counts["alternate"] += int(self.switched)
             super().pre()
 
-    fn = skin_bound if mode == "current" else bound
+    fn = skin_bound if adaptive or mode == "current" else bound
     with patch.object(md, "StepGraph", Graph), patch.object(md, "skin_bound", fn), patch.object(relax, "skin_bound", fn):
         yield counts
 
@@ -151,7 +182,7 @@ def time_one(args, model, case, mode, n):
     if not case.startswith("relax"):
         assert counts["pre"] > 0, "step graphs were bypassed"
     return dict(case=case, mode=mode, elapsed=elapsed, steps=stats.steps, rebuilds=stats.rebuilds,
-                syncs=stats.host_syncs, graph_pre=counts["pre"], undo=getattr(stats, "replays", 0),
+                syncs=stats.host_syncs, graph_pre=counts["pre"], alternate=counts["alternate"], undo=getattr(stats, "replays", 0),
                 torch_peak=torch.cuda.max_memory_allocated(), atom_steps_s=sum(len(a)*r.steps for a, r in
                                                                             zip(structures, result)) / elapsed)
 
@@ -262,6 +293,29 @@ def validate(args, model):
                 np.testing.assert_allclose(a.atoms.cell.array, b.atoms.cell.array, atol=1.e-10, rtol=0.)
                 np.testing.assert_allclose(a.energy, b.energy, atol=1.e-9, rtol=0.)
             print(json.dumps(dict(case=case, mode=mode, rollback_checks=stats.replays)))
+    # Check the selective switch across a real rollback and the fallback when
+    # translation alone cannot handle rotation. Compare final states against
+    # a one-step reference and recompute every output from fresh image tuples.
+    if args.adaptive:
+        for case in ("translation", "rotation"):
+            with variant(args.lib, "current"), patch.dict(os.environ, TM_MD_SYNC="1"):
+                control, _ = run(model, systems(), case, 48)
+            for mode in ADAPTIVE[1:]:
+                with variant(args.lib, mode) as counts, patch.dict(os.environ, TM_MD_SYNC="16"):
+                    trial, stats = run(model, systems(), case, 48)
+                assert counts["alternate"] and stats.replays >= 2 and all(not a.failed for a in control + trial)
+                outputs = []
+                for results in (control, trial):
+                    x = torch.tensor(np.vstack([a.atoms.positions for a in results]), device=device)
+                    c = torch.tensor(np.stack([a.atoms.cell.array for a in results]), device=device)
+                    outputs.append(evaluate(graph(x, c, model.r_max), x, c))
+                for a, b in zip(control, trial):
+                    np.testing.assert_allclose(a.atoms.positions, b.atoms.positions, atol=1.e-10, rtol=0.)
+                    np.testing.assert_allclose(a.atoms.cell.array, b.atoms.cell.array, atol=1.e-10, rtol=0.)
+                for key in peak:
+                    diff = float((outputs[0][key] - outputs[1][key]).abs().max())
+                    assert diff < 1.e-9, (mode, case, key, diff)
+                    peak[key] = max(peak[key], diff)
     print(json.dumps(dict(accepted_checked=ncheck, peak_errors=peak)), flush=True)
 
 
@@ -269,6 +323,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--lib", default="stretch.so")
     p.add_argument("--model", required=True)
+    p.add_argument("--adaptive", action="store_true", help="only switch after frequent NPT rollbacks")
     p.add_argument("--rounds", type=int, default=6)
     p.add_argument("--steps", type=int, default=192)
     p.add_argument("--cases", nargs="+", default="fixed npt rotation translation shear relax-fixed relax-cell".split())
@@ -276,11 +331,12 @@ def main():
     print(json.dumps(dict(device=torch.cuda.get_device_name(), torch=torch.__version__)))
     model = load(args.model, device="cuda", precision="fp64", elements=[14])
     validate(args, model)
+    modes = ADAPTIVE if args.adaptive else MODES
     for case in args.cases:
         n = min(args.steps, 36) if case.startswith("relax") else args.steps
-        for mode in MODES:
+        for mode in modes:
             time_one(args, model, case, mode, min(n, 16))
-        for repeat, order in enumerate(itertools.islice(itertools.cycle(itertools.permutations(MODES)), args.rounds)):
+        for repeat, order in enumerate(itertools.islice(itertools.cycle(itertools.permutations(modes)), args.rounds)):
             for mode in order:
                 print(json.dumps(dict(repeat=repeat, **time_one(args, model, case, mode, n))), flush=True)
 
