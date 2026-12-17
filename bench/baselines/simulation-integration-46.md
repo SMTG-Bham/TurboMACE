@@ -54,6 +54,20 @@ ordinary inference for regressions. They do not measure simulation speedups.
 | MP-0 | SrTiO₃ 8640 | fp32 | 4413.57 → 4417.41 | 1.958 → 1.956 | 3213 → 3216 | 13.58 → 13.58 | +0.09% |
 | MP-0 | SrTiO₃ 8640 | fp64 | 8914.85 → 8896.61 | 0.969 → 0.971 | 3174 → 3173 | 13.58 → 13.58 | -0.20% |
 
+### Exclusive-node confirmation
+
+Baskerville job 1021093 on ncr-gpu17 repeated the same two eight-case
+comparisons on an exclusive node. Slurm recorded COMPLETED with exit
+code zero. The script requires all cases and propagates a nonzero exit
+from either comparison, so both suites passed the 3% gate. The supplied
+log tail shows only the final three MP-0 rows. Time rose by 0.36% for
+Si 64 fp64, 1.25% for Si 512 fp32 and 0.20% for Si 512 fp64. The full
+exclusive-run median and worst case are unavailable from this excerpt.
+The detailed table above is from the shared run.
+
+See the [four-GPU check](domain-staggered-515.md#exclusive-four-gpu-check)
+for the separate 256-step trajectory timings in job 1021061.
+
 ### Automatic fallback under frequent rebuilds
 
 Job 1021103 used the merged build on a shared B200. Run MPA-0 fp64

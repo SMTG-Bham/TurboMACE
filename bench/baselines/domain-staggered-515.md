@@ -116,3 +116,32 @@ its maximum force component differences were 1.14e-15 eV/Å in fp64 and
 difference in final positions and velocities in ASE units was 7.11e-15.
 Uniform and cavity runs retained shared planes. The single-device Gloo
 check provides no estimate of multi-GPU throughput.
+
+### Exclusive four-GPU check
+
+Job 1021061 on ncr-gpu16, 17 December 2026, completed with exit code
+zero. Four B200s ran the benchmark at `a74ec0e9` with the unchanged
+native engine from `b6dea549`. The order was fp64 with 256 NVE steps,
+fp32 static, then fp64 with 256 NVE steps. Pass `--auto` to the command
+above to compare automatic selection with shared cuts.
+
+The supplied log excerpt covers the final fp64 run in full. The table
+takes the median of the two timings per mode in that run (shared, auto,
+auto, shared). The NVE timer includes redistribution. Warm calls exclude
+setup. These figures do not pool both fp64 runs.
+
+| Silicon geometry | Selected staggered cuts | Warm ms/call | NVE ms/step | NVE time saved | Million atom-steps/s |
+|---|---|---:|---:|---:|---:|
+| Uniform, 32,768 | No | 9.009 → 8.877 | 10.190 → 10.018 | 1.69% | 3.217 → 3.271 |
+| Diagonal variation, 21,390 | Yes | 7.997 → 5.919 | 9.870 → 7.921 | 19.75% | 2.167 → 2.701 |
+| Cavity, 24,672 | No | 7.925 → 7.923 | 9.449 → 9.452 | −0.03% | 2.611 → 2.610 |
+
+Only the diagonal case changed geometry. Its 25.98% warm saving came
+with setup increasing from 6.82 to 8.88 ms and peak Torch allocation
+changing from 257.46 to 256.82 MiB. The maximum-to-mean edge ratio fell
+from 1.753 to 1.036. The maximum absolute force-component difference
+against the initial partition was 1.14e-15 eV/Å. Both schedules rebuilt
+23 times and ended with the same printed total energy. The largest
+change across positions and velocities was 5.69e-14 in ASE units.
+The uniform and cavity timings compare the same partition, so their
+small differences do not establish an improvement.
