@@ -5775,7 +5775,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         !E.repeated_weights && !E.active_tile_rows && !E.checkpoint && nY == 16 && spline_w(E) &&
         recv_rb(false) == 8 && recv_stage(false) == 32 && recv_threads(false) == 128) {
       J = 2;
-      receiver_slabs = E.present.size() == 3 && recv_kmode(false) == 1 && recv_cpt(false) == 1;
+      receiver_slabs = recv_kmode(false) == 1 && recv_cpt(false) == 1;
       if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM86 split receiver, N=%lld\n", (long long)E.g.N);
     }
     // Two SM80 blocks can each cover half a typical shell in a single stage.
@@ -5957,17 +5957,20 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if (!a_gvec) E.dv_zero_y();
       const int rthreads = recv_threads(!spline_w(E));
       const unsigned sh = unsigned(recv_shmem(!spline_w(E), nY));
+      const bool ordered = receiver_slabs && loc.order && jit_recv_ordered && !dvk;
+      const bool single_warp = ordered && E.present.size() == 1;
       auto launch = [&](CUfunction f, unsigned grid, void** a) {
         if (sh > 48 * 1024) cuFuncSetAttribute(f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, int(sh));
         dim3 blocks(grid);
         unsigned threads = unsigned(rthreads);
-        if (receiver_slabs) {
-          // Visit the same 64 channels across 512 receivers before the next
-          // half. Each warp still adds its own gradient to the original edge.
-          constexpr unsigned rows = 512;
-          blocks = dim3(rows * J, 2, unsigned((Nn + rows - 1) / rows));
-          threads = 64;
-          if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM86 receiver slabs, N=%lld\n", Nn);
+        if (single_warp || (receiver_slabs && E.present.size() == 3)) {
+          // Keep one channel group hot across nearby receivers. The single-pair
+          // table allows a larger tile when we visit edges in spline order.
+          const unsigned rows = single_warp ? 2048 : 512;
+          threads = single_warp ? 32 : 64;
+          blocks = dim3(rows * J, 128 / threads, unsigned((Nn + rows - 1) / rows));
+          if (env_flag("TM_DEBUG"))
+            fprintf(stderr, "conv: SM86 receiver slabs, N=%lld, channels=%u\n", Nn, threads);
         }
         const CUresult rc = cuLaunchKernel(f, blocks.x, blocks.y, blocks.z, threads, 1, 1, sh, E.stream, a, nullptr);
         if (rc == CUDA_SUCCESS) return;
@@ -6012,7 +6015,6 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       }
       if (ga) {
         // The ordered kernel takes the permutation instead of fused vector arguments.
-        const bool ordered = receiver_slabs && loc.order && jit_recv_ordered && !dvk;
         const void* edge_arg = ordered ? loc.order : a_vec;
         if (ordered) {
           kga = jit_recv_ordered;

@@ -33,9 +33,10 @@ else:
     unit = bulk("Si", "diamond", a=5.43, cubic=True)
 isolated = Atoms("O" if sto else "Si", cell=[24, 24, 24])
 outputs = {}
-# A partial 512-row tile, then the same size at a lower density. Reuse
+# A partial receiver tile, then a lower density and wider skin lists. Reuse
 # the model so a shape-only dispatch or stale graph capture is visible.
-for index, repeat in enumerate((4, 12, 12, 12, 12, 4) if sto else (4, 11, 11, 4)):
+large = 12 if sto else 11
+for index, repeat in enumerate((4, large, large, large, large, 4)):
     atoms = unit * repeat
     if index == 2:
         atoms.set_cell(atoms.cell * 1.3, scale_atoms=True)
@@ -43,16 +44,20 @@ for index, repeat in enumerate((4, 12, 12, 12, 12, 4) if sto else (4, 11, 11, 4)
     # Include distinct distances within the same spline interval, then
     # less regular distances. Reusing a weight instead of its coefficients
     # would give the wrong energy even when the row address is unchanged.
-    atoms.rattle(0.0001 if index == 1 else 0.03, seed=9)
+    thermal_si = not sto and index in (3, 4)
+    if thermal_si:
+        atoms.set_cell(atoms.cell * (0.98 if index == 3 else 0.96), scale_atoms=True)
+    atoms.rattle(0.08 if thermal_si else 0.0001 if index == 1 else 0.03, seed=9)
     skin = 0.02
-    if sto and index in (3, 4):
-        # Thermal skin lists just inside and outside the 100-edge limit.
+    if index in (3, 4):
+        # Thermal lists just inside and outside the per-species density limit.
         del atoms[-(index - 1):]
-        skin = 0.48 if index == 3 else 0.60
+        skin = 0.50 if thermal_si else 0.48 if index == 3 else 0.60
     graph, _, _ = build_graph([atoms, isolated], model.r_max + skin, model.species_of)
-    if sto and index in (3, 4):
+    if index in (3, 4):
         degree = len(graph.sender) / len(graph.positions)
-        assert 96 < degree <= 100 if index == 3 else degree > 100
+        lower, upper = (96, 100) if sto else (52, 64)
+        assert lower < degree <= upper if index == 3 else degree > upper
     dg = model.device_graph(graph)
     for step in range(3):
         x = graph.positions.copy()
@@ -73,41 +78,33 @@ def test_sm86_large_replay(tmp_path, material, large, small):
 
     if torch.cuda.get_device_capability() != (8, 6):
         pytest.skip("requires SM86")
-    for name, override in [("auto", {}), ("linear", {"TM_FWD_CPT": "1", "TM_RECV_STAGE": "32"})]:
+
+    def evaluate(name, override):
         env = python_env(
             {"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0", **override},
             remove=[k for k in os.environ if k.startswith(("TM_FWD_", "TM_RECV_", "TM_CONV_", "TM_JIT",
                                                           "TM_SPLINE_PLANES", "TM_MX_H16"))],
         )
-        result = run_python(_RUN, tmp_path / f"{name}.npz", material, cwd=ROOT, env=env)
-        for schedule in ("SM86 slab grid", "SM86 split receiver"):
-            assert (f"{schedule}, N={large}" in result.stderr) == (name == "auto"), result.stderr
-            assert f"{schedule}, N={small}" not in result.stderr
-        reuse = "SM86 spline row reuse"
-        assert (f"{reuse}, N={large}" in result.stderr) == (name == "auto"), result.stderr
-        slabs = "SM86 receiver slabs"
-        assert (f"{slabs}, N={large}" in result.stderr) == (material == "sto" and name == "auto")
-        ordered = "SM86 ordered receiver"
-        assert (f"{ordered}, N={large}" in result.stderr) == (material == "sto" and name == "auto")
-        if material == "sto":
-            for schedule in ("SM86 slab grid", "SM86 split receiver", reuse, slabs, ordered):
-                assert (f"{schedule}, N={large - 2}" in result.stderr) == (name == "auto")
-                assert f"{schedule}, N={large - 3}" not in result.stderr
-        for n in (small, large - 1):
-            assert f"{ordered}, N={n}" not in result.stderr
-            assert f"{slabs}, N={n}" not in result.stderr
-            assert f"{reuse}, N={n}" not in result.stderr
+        return run_python(_RUN, tmp_path / f"{name}.npz", material, cwd=ROOT, env=env).stderr
 
-    if material == "sto":
-        # Without the permutation, the same four blocks must use list order.
-        env = python_env(
-            {"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0", "TM_CONV_ORDER": "0"},
-            remove=[k for k in os.environ if k.startswith(("TM_FWD_", "TM_RECV_", "TM_CONV_", "TM_JIT",
-                                                          "TM_SPLINE_PLANES", "TM_MX_H16"))],
-        )
-        fallback = run_python(_RUN, tmp_path / "fallback.npz", material, cwd=ROOT, env=env)
-        assert f"{slabs}, N={large - 2}" in fallback.stderr
-        assert ordered not in fallback.stderr
+    slabs = "SM86 receiver slabs"
+    ordered = "SM86 ordered receiver"
+    channels = 64 if material == "sto" else 32
+    for name, override in [("auto", {}), ("linear", {"TM_FWD_CPT": "1", "TM_RECV_STAGE": "32"})]:
+        log = evaluate(name, override)
+        for schedule in ("SM86 slab grid", "SM86 split receiver", "SM86 spline row reuse", slabs, ordered):
+            for n in (large, large - 2):
+                assert (f"{schedule}, N={n}" in log) == (name == "auto"), log
+            for n in (small, large - 1, large - 3):
+                assert f"{schedule}, N={n}" not in log
+        if name == "auto":
+            assert f"{slabs}, N={large - 2}, channels={channels}" in log
+
+    # Without the permutation, only three-species graphs still group channels.
+    fallback = evaluate("fallback", {"TM_CONV_ORDER": "0"})
+    assert (f"{slabs}, N={large - 2}" in fallback) == (material == "sto")
+    assert f"SM86 split receiver, N={large - 2}" in fallback
+    assert ordered not in fallback
 
     with np.load(tmp_path / "linear.npz") as ref, np.load(tmp_path / "auto.npz") as got:
         assert got.files == ref.files

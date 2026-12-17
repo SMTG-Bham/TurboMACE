@@ -435,8 +435,10 @@ to suppress automatic receiver splitting. Set both overrides to compare
 against the earlier large-cell schedule. For [dense three-element graphs](baselines/sm86-ternary-2026-12-17.md),
 use SrTiO₃ with OMAT-0 medium in 13³ and 20³ cubic cells (10,985 and
 40,000 atoms). Check for `SM86 slab grid`, `SM86 split receiver` and
-`SM86 receiver slabs` in an untimed run. The last message indicates two
-64-channel blocks per edge group and should be absent on silicon.
+`SM86 receiver slabs` in an untimed run. Check for `channels=64` on
+SrTiO₃ and `channels=32` on silicon with the ordered receiver.
+Replay both thermal crystalline and quenched silicon. Disabling
+`TM_CONV_ORDER` should disable channel grouping on silicon.
 Check for `SM86 spline row reuse` on both materials. To isolate this change,
 compare against the preceding revision with forward scheduling enabled.
 See the [receiver and spline reuse measurements](baselines/sm86-receiver-reuse-2026-12-17.md)

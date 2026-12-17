@@ -300,8 +300,9 @@ debug output. For SrTiO₃, check
 that the model has three prepared species and the neighbour list averages
 64–100 directed edges per atom, including skin edges.
 `SM86 ordered receiver` means that the backward pass also uses the
-forward permutation. With `TM_CONV_ORDER=0` the receiver can still group
-channels but visits neighbours in list order.
+forward permutation. On silicon, look for `channels=32` and a mean of
+32–64 directed edges per atom. With `TM_CONV_ORDER=0` the receiver
+visits neighbours in list order and only groups channels for three species.
 
 On SM86, a single-element fp32 MPA-0 model can use a different grid
 from the host builder. Set `TM_GRID_STEPS=1` before loading for the

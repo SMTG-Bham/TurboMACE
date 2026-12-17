@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Group ordered SM86 fp32 backward convolutions into 32-channel blocks for large single-element graphs.
+
 - Reuse the forward spline order in eligible SM86 fp32 atomic backward convolutions on dense three-species cells.
 
 - Reuse the last spline coefficient row during eligible SM86 fp32 forward convolutions.

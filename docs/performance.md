@@ -190,8 +190,10 @@ The SM86 forward kernel can also reuse a row within one receiver. Include
 both nearly equal bond lengths and disordered structures when timing it.
 Time the receiver independently with `TM_RECV_STAGE=32`. The automatic
 edge split can cover up to 64 edges per receiver in one stage per block.
-On dense three-species inputs, check for `SM86 receiver slabs` and measure
-the 64-thread receiver separately from the full step.
+Check for `SM86 receiver slabs` and measure the 32-thread single-species
+or 64-thread three-species receiver separately from the full step.
+Compare crystalline and quenched silicon at fixed atom count. The
+distribution of distances affects spline locality even at similar density.
 The density check uses the mean, so individual receivers can need more stages.
 For dense three-species cells such as SrTiO₃, expect some blocks to process
 a second stage. Compare both schedules on identical moving frames.

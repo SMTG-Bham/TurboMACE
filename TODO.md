@@ -2,8 +2,8 @@
 
 - Profile the ordered SM86 receiver on other three-species models and cards.
 - Check the SM86 three-species limit on compressed thermal cells above 100 edges per atom.
-- Check the 2,048-receiver SM86 forward schedule and 64-channel backward groups
-  on other cards and less regular single-element and three-element cells.
+- Check the 2,048-receiver SM86 forward schedule and 32- and 64-channel
+  backward groups on other cards and additional single-element melts.
 
 - Repeat the RTX 3060 single-pair fp32 timing on other SM86 devices and
   on compressed and disordered cells before expanding the grid policy.

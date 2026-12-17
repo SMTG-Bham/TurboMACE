@@ -188,12 +188,12 @@ preserves each receiver’s edge order. Reusing the last spline row also
 preserves the local coordinate and polynomial evaluation for each edge.
 Compare energies exactly against
 `TM_FWD_CPT=1` and allow for the usual atomic reduction order in derivatives.
-Splitting SM86 receivers across edges or 64-channel groups can also change
-that order. The ordered three-species receiver uses the original edge
+Splitting SM86 receivers across edges or groups of 32 or 64 channels can
+also change that order. The ordered receiver uses the original edge
 index for each sender, harmonic and gradient. Only the order of atomic
-additions can change. Set `TM_RECV_STAGE=32` to compare against the single-block receiver. The same
-checks apply to dense three-species graphs such as SrTiO₃, including
-skin lists on either side of the 100-edge mean.
+additions can change. Set `TM_RECV_STAGE=32` to compare against the
+single-block receiver. Include skin lists on either side of the mean
+limits of 64 edges for silicon and 100 for SrTiO₃.
 
 On SM86 the fp32 device builder first tries 1,792 intervals for a
 single 1,794-column Agnesi table at the default tolerance of 1e-7
