@@ -215,6 +215,45 @@ CVs, work and bias at the log stride, with time in fs. For a batch, supply a
 distinct path per input structure. The CUDA step graphs include the restraint
 with the integrator; trial-volume evaluations include it in their energy.
 
+### Batch independent umbrella windows
+
+Give each structure its own static `at` and `kappa` in input order. A scalar
+shares that parameter across all structures. Both forms work with `Restraint`
+and `Wall`. Lists passed to `MovingRestraint` still describe a time schedule.
+
+This example uses a model and a periodic structure with a bond near 1.1 Å
+between atoms 0 and 1. It fits a bond-distance profile at 300 K from five
+independent windows. Adjust centres, spring constants, equilibration and run
+length to suit the system.
+
+```python
+import numpy as np
+from turbomace.cv import Distance
+from turbomace.md import MD, NVT, Langevin, NativeBias, Restraint
+from turbomace.pimd.analysis import free_energy_profile, harmonic_bias, read_colvar
+
+centres = np.linspace(1.0, 1.2, 5)
+springs = np.array([10., 9., 8., 9., 10.])
+paths = [f"COLVAR-{i}" for i in range(len(centres))]
+bias = NativeBias(Restraint(Distance(0, 1), centres, springs, name="bond"),
+                  colvar=paths)
+md = MD(model, ensemble=NVT(Langevin(0.02)), timestep=0.5, log_interval=10,
+        noise="hash", seed=23)
+runs = md.run([atoms.copy() for _ in centres], steps=20000,
+              temperature=300., bias=bias)
+if any(run.failed for run in runs):
+    raise RuntimeError("Check the failed windows before fitting")
+samples = [read_colvar(path)["bond"][401:] for path in paths]
+for method in ("mbar", "wham"):
+    pmf = free_energy_profile(samples, harmonic_bias(centres, springs),
+                              300., bins=30, method=method)
+    print(method, pmf.grid, pmf.free_energy, pmf.error)
+```
+
+Check neighbouring window overlap and convergence before interpreting the
+profile. The harmonic analysis above uses a nonperiodic distance. A torsion
+needs an analysis bias with the angular displacement wrapped as in the run.
+
 ## Bias a run with PLUMED
 
 Pass a [`PlumedBias`](pimd.md) with one PLUMED input per structure. The inputs are those of PIMD: the tested subset (`DISTANCE`, `RESTRAINT`, `METAD`, `PRINT`, ...) or `policy="passthrough"`. `ENERGY` inputs (passthrough) get the model's energy, forces and virial, as in one-bead PIMD, so a bias on the potential energy scales the model's forces and virial by `1 + dB/dE`. OPES (`OPES_METAD`, ...) runs through passthrough inputs with a kernel built with PLUMED's OPES module (`PLUMED_OPES=1 bash build_tools/install_plumed.sh`). `PlumedBias(..., backend="native")` makes each step's PLUMED calls from C++ (see `build_tools/README.md`).

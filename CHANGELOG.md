@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Run independent classical umbrella windows together with per-structure
+  centres and stiffnesses. Preserve the initial log for fresh structures
+  queued behind a failed batch (#962).
+
 - Refine coarse segments of eligible CUDA fp64 Bessel spline tables within
   the configured memory budget. Combine compatible small CUDA projections
   that share their input on single-species graphs (#929).

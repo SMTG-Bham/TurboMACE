@@ -659,3 +659,31 @@ def test_native_graph_capture(synthetic, monkeypatch):
     np.testing.assert_array_equal(got.trajectory, ref.trajectory)
     for name in ("bias", "cv", "cv_work", "conserved"):
         np.testing.assert_array_equal(got.log[name], ref.log[name])
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA graph capture")
+def test_umbrella_graph_replay_and_retry(synthetic, monkeypatch):
+    import turbomace.md.driver as driver
+    from support.helpers import sample_structures
+    from turbomace import load
+    from turbomace.cv import Distance
+    from turbomace.md import NativeBias, Restraint
+
+    at = next(a for a in sample_structures() if a.pbc.all() and len(a) >= 2)
+    md = MD(load(synthetic, device="cuda", precision="fp64"), ensemble=NVT(Langevin(0.05)),
+            timestep=1.0, log_interval=6, skin=0.3, seed=4, noise="hash")
+    monkeypatch.setattr(driver, "_plan_chunk", lambda last, step, bound, vmax, cfg:
+                        ((step, bound, step if bound == 0.0 else last[2]), 16))
+    bias = NativeBias(Restraint(Distance(0, 1), [1.1, 1.3], [0.02, 0.05]))
+    opts = dict(steps=80, temperature=600, return_stats=True, bias=bias)
+    monkeypatch.setenv("TM_MD_GRAPH", "1")
+    monkeypatch.setenv("TM_MD_SYNC", "16")
+    got, stats = md.run([at, at], **opts)
+    assert stats.graph_chunks > 0 and stats.replays > 0
+    monkeypatch.setenv("TM_MD_SYNC", "1")
+    ref, eager = md.run([at, at], **opts)
+    assert stats.host_syncs < eager.host_syncs
+    for a, b in zip(got, ref):
+        np.testing.assert_array_equal(a.atoms.positions, b.atoms.positions)
+        np.testing.assert_array_equal(a.log["bias"], b.log["bias"])

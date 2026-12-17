@@ -314,6 +314,12 @@ For second derivatives through the PyTorch op, use a CPU or CUDA float64 model w
 
 The calculator can rebuild neighbours to avoid holding a large explicit edge list. An explicit positive ASE skin retains the list if it fits. With `TM_H_STREAM_FWD=1`, sender rows also move back from host memory during the forward pass. Leave this option off when ordinary tiling fits. See [large systems](guide/large-systems.md).
 
+## Which window follows a structure when MD splits the batch?
+
+The input order determines the static centre, stiffness and COLVAR path.
+Keep these arrays in step with the structures when reordering your inputs.
+`structure_ids` selects the random streams independently.
+
 ## Can I use an existing PLUMED file?
 
 Yes. Pass a trusted file with `PlumedBias("plumed.dat", policy="passthrough")` as `bias=` to `MD.run` or `pimd`, with a

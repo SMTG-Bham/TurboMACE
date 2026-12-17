@@ -536,6 +536,13 @@ Qualification and limitations are in [Test experimental HIP execution modes](../
 
 </details>
 
+## Classical umbrella windows
+
+For `MD.run(..., bias=NativeBias(...))`, static `Restraint` and `Wall`
+accept a finite scalar or one finite value per input structure for each of
+`at` and `kappa`. Stiffnesses must be nonnegative. Supply distinct COLVAR
+paths in the same input order. See [the worked example](../guide/md.md#batch-independent-umbrella-windows).
+
 ## External PLUMED biases
 
 [Classical MD](../guide/md.md#bias-a-run-with-plumed) and [PIMD](../guide/pimd.md#use-a-plumed-centroid-bias) both take

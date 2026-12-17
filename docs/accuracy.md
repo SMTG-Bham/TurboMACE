@@ -525,6 +525,14 @@ offline checks are independent of the runtime guards. Verify new observables and
 longer trajectories against full-force controls. Passing endpoint energy checks alone
 cannot establish agreement of dynamical observables.
 
+## Classical umbrella sampling
+
+For a matched comparison between separate and batched windows, keep the
+initial velocities, seed and each window's `structure_ids` entry fixed and
+set `noise="hash"`. Compare the CV, bias energy and trajectory per window.
+The harmonic-trap test also checks the profile against the analytic result
+with both MBAR and WHAM after reading the COLVAR files.
+
 ## Known limits
 
 - **Hessians and phonons.** Check a displacement sweep with fp64 exact radial evaluation before interpreting a soft mode. Splines have piecewise curvature, and small displacements amplify force errors. See [Vibrations, phonons and thermochemistry](guide/vibrations.md).

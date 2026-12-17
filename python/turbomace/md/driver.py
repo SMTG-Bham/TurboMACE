@@ -612,7 +612,8 @@ class MD(_SimulationConfig):
             Number of steps (default 1000).
         bias : turbomace.md.NativeBias or turbomace.pimd.PlumedBias, optional
             A NativeBias adds restraints and walls on device collective variables, includes their
-            virial in pressure and adds their named columns to the run log.
+            virial in pressure and adds their named columns to the run log. Static restraint and
+            wall parameters accept a scalar or one value per structure in input order.
 
             A PLUMED bias with one input per structure (see :mod:`turbomace.md.plumed`): evaluated on the host at
             every step and updated once per accepted step. The log gains a ``bias`` column (``energy`` is then the
@@ -807,8 +808,7 @@ class MD(_SimulationConfig):
         sched, ramps = resolve_schedule(temperature, len(structures), int(steps), first_step)
         warn_unfollowed(ramps, ensemble)
         if native is not None:
-            if native.paths is not None and len(native.paths) != len(structures):
-                raise ValueError("supply a distinct COLVAR path per structure")
+            native.check_count(len(structures))
             reserved = set(LOG_STRESS_DTYPE.names) | {"bias", "force_dev", "qtb_fdt", "time"}
             if self.hma is not None:
                 from .hma import HMA_FIELDS
@@ -983,7 +983,10 @@ def _admit(queue, budget, max_systems, units=None):
                 k += 1
         block = [queue[q] for q in range(k)]
         n = sum(b.n for b in block)
+        # A first-step failure can requeue a survivor with a step-zero log before
+        # untouched windows. Keep them separate so each initial row is emitted once.
         if taken and (it.steps_done != taken[0].steps_done or atoms + n > budget
+                      or (it.steps_done == 0 and bool(it.log) != bool(taken[0].log))
                       or (max_systems is not None and len(taken) + k > max_systems)):
             break
         for _ in range(k):
