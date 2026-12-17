@@ -89,13 +89,66 @@ class TestNativeComparison(unittest.TestCase):
             for key in calls:
                 self.assertEqual(np.shape(samples[key]), (3, 2))
 
+    def test_xl_never_falls_back_to_cpu_or_whole_module(self):
+        from unittest.mock import Mock, patch
+
+        from bench.compare_native import _competitor
+
+        module = Mock()
+        calc = module.Symmetrix.return_value
+        with patch.dict(sys.modules, {"symmetrix": module}), patch("bench.compare_native.version", return_value="test"):
+            for device, pipeline in (("cpu", "staged"), ("cuda", "whole-module")):
+                calc.execution_pipeline = pipeline
+                module.selected_backend.return_value = {"backend": device}
+                with self.assertRaisesRegex(RuntimeError, "CUDA pipeline"):
+                    _competitor("model.json", "float32", "xl-staged")
+            self.assertEqual(calc.close.call_count, 2)
+            calc.execution_pipeline = "staged"
+            module.selected_backend.return_value = {"backend": "cuda", "selector": "gpu"}
+            _, info = _competitor("model.json", "float32", "xl-staged")
+            module.Symmetrix.assert_called_with("model.json", dtype="float32", execution_pipeline="staged")
+            self.assertEqual(info["pipeline"], "staged")
+
+    def test_checkpoint_errors_use_per_atom_energy_and_ase_voigt_order(self):
+        from ase import Atoms
+
+        from bench.compare_native import _oracle_check
+
+        class Oracle:
+            def calculate(self, atoms, properties):
+                self.results = dict(energy=2., forces=atoms.positions, stress=np.arange(1., 7.))
+
+        atoms = Atoms("Si2", cell=[1, 1, 2], pbc=True)
+        x = atoms.positions.copy()
+
+        def tm(pos):
+            s = np.array([[1., 6., 5.], [6., 2., 4.], [5., 4., 3.]])
+            return dict(energy=[4.], forces=2 * pos, dE_dstrain=[2 * s])
+
+        def sym(pos):
+            return 2., pos, -2 * np.array([1., 2., 3., 6., 5., 4.]), None
+
+        result = _oracle_check({"tm": tm, "sym": sym}, atoms, x, [x + 2, x + 1], "native", Oracle())
+        self.assertEqual(result, {"tm": [1., 2., 0.], "sym": [0., 0., 0.]})
+
+    def test_sto_stoichiometry(self):
+        from bench.compare_native import _reference_atoms
+
+        for case, n in (("sto5000", 5000), ("sto40000", 40000)):
+            a = _reference_atoms(case)
+            self.assertEqual(len(a), n)
+            self.assertEqual(a.symbols.formula.count(), {"Sr": n // 5, "Ti": n // 5, "O": 3 * n // 5})
+
     def test_invalid_benchmark_arguments(self):
         from contextlib import redirect_stderr
         from io import StringIO
 
         from bench.compare_native import main
 
-        for extra, message in (([], "required"), (["--case", "si64", "--fixture", "si.npz"], "not allowed"),
+        for extra, message in (([], "required"),
+                               (["--case", "si64", "--competitor", "xl"], "requires --mode ase"),
+                               (["--case", "si64", "--competitor", "xl-staged", "--mode", "ase"], "fp32 or fp64"),
+                               (["--case", "si64", "--oracle", "model.model"], "requires --max-diff"), (["--case", "si64", "--fixture", "si.npz"], "not allowed"),
                                (["--case", "si64", "--burn", "nan"], "finite and nonnegative")):
             err = StringIO()
             with self.subTest(args=extra), redirect_stderr(err), self.assertRaises(SystemExit):

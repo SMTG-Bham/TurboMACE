@@ -433,3 +433,40 @@ def test_cuda_dropped_walker_recaptures_the_step_graphs(synthetic, monkeypatch):
         for a, b in zip(alone, (runs[0], runs[2])):
             # another batch composition before the drop: GEMM rounding only (fp64)
             np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-9)
+
+
+def test_cuda_plumed_overlap_matches_the_blocking_path(synthetic, tmp_path, monkeypatch):
+    """The overlap of #855 (centroids and cells copied ahead of the force call, the bias computed on the host while
+    the device runs the model, its outputs uploaded after) gives the same run as the blocking path
+    (TM_PIMD_BIAS_OVERLAP=0) under a barostat, with an ENERGY input (one bead, as ENERGY needs) and a distance
+    restraint, through rebuilds."""
+    from turbomace import load
+    from turbomace.pimd import CentroidBarostat, PlumedBias
+    from turbomace.pimd.plumed import plumed_kernel
+
+    pytest.importorskip("plumed")
+    if not plumed_kernel():
+        pytest.skip("needs a PLUMED kernel (PLUMED_KERNEL)")
+    model = load(synthetic, device="cuda")
+    walker = _walkers()[:1]
+    u0 = float(model.calculate(walker[0])["energy"]) if hasattr(model, "calculate") else 0.0
+
+    def run(tag, overlap):
+        d = tmp_path / tag
+        d.mkdir()
+        (d / "plumed.dat").write_text(
+            "UNITS LENGTH=A ENERGY=eV TIME=fs\ne: ENERGY\nre: RESTRAINT ARG=e AT=%r KAPPA=0.05\n"
+            "d: DISTANCE ATOMS=1,2\nrd: RESTRAINT ARG=d AT=1.6 KAPPA=2.0\nPRINT ARG=e,d FILE=%s/COLVAR\n" % (u0, d))
+        monkeypatch.setenv("TM_PIMD_BIAS_OVERLAP", "1" if overlap else "0")
+        out, stats = pimd(walker, model, bias=PlumedBias(d / "plumed.dat", policy="passthrough"), return_stats=True,
+                          beads=1, temperature=300.0, timestep=0.5, steps=40, seed=5, log_interval=1, init="free",
+                          skin=0.2, barostat=CentroidBarostat(pressure=0.5, compressibility=1.0, tau=100.0))
+        return out[0], stats
+
+    a, sa = run("on", True)
+    b, sb = run("off", False)
+    assert sa.rebuilds == sb.rebuilds > 1 and sa.host_syncs == sb.host_syncs
+    assert np.ptp(a.log["volume"]) > 0 and np.ptp(a.log["bias"]) > 0
+    np.testing.assert_allclose(a.beads, b.beads, rtol=0, atol=1e-10)
+    np.testing.assert_allclose(a.log["volume"], b.log["volume"], rtol=1e-12)
+    np.testing.assert_allclose(a.log["bias"], b.log["bias"], rtol=1e-12, atol=1e-14)

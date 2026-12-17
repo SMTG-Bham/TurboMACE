@@ -1,8 +1,72 @@
+## Domain decomposition
+
+- Measure the four-rank cost heuristic across nodes and qualify larger grids before extending automatic selection (#515).
+
+## Relaxation
+
+- Measure compact Hessian storage on longer variable-cell runs before expanding automatic selection beyond large CUDA batches or increasing the dense admission budget (#961).
+
+## Classical MD
+
+- Check overlap and sampling efficiency on longer molecular distance
+  profiles using the batched umbrella workflow (#962).
+
+## B200 single-call inference
+
+- Check small CUDA projection throughput and short-list reuse on other
+  devices. Investigate MP-0 mixed BaTiO₃ stress and the remaining errors
+  on compressed Al and strongly displaced Si. Include a fresh set of
+  frames and repeat the original oracle before changing grid policy (#929).
+
+- Track SM100 basis register use across CUDA compiler releases. Check
+  single-element and grouped multi-element views separately (#929).
+- Recheck wide neighbour lists on small MPA-0 cells under sustained motion.
+  Track the cost of the transition to a shorter list separately (#929).
+
+- Measure host-output replay on other GPU architectures before extending
+  the SM100 asynchronous image-cell path (#929).
+
+- #929 remains open. [Packing](bench/baselines/b200-packing-929.md) helps
+  large MP-0 fp32 and mixed calls. Profile the remaining convolution work for MPA-0,
+  OMAT-0 and liquid aluminium. Repeat the screening on an idle B200.
+
+- Extend the [zero projection study](bench/baselines/b200-projection-929.md)
+  to additional checkpoints. MPA-0 has live angular paths and still needs
+  faster forward and reverse convolutions.
+
+- #929 remains open for the 50% moving-structure target. Check the
+  [tensor-core results](bench/baselines/b200-tensor-929.md) before
+  extending the fp32 option to other architectures or model families.
+
+## Collective motion in CUDA MD
+
+Measure the selective stretch check on larger periodic batches and real
+variable-cell trajectories before expanding its eligibility (#960).
+
+## Fixed-cell NVT
+
+- Measure other thermostats and timesteps before expanding the SM100
+  schedule. Check replay, logged stress and the final state for each bath (#893).
+
+## Sparse-output NVE
+
+- Benchmark other timesteps and SM architectures before extending
+  automatic NVE scheduling beyond the SM100 1 fs path (#893).
+
 ## Single-system NVE on B200
 
-- Isolate remaining CUDA runtime costs for the first trajectory in a
-  fresh process. Check other architectures before extending single-system
-  dispatch beyond SM100 (#896).
+- Measure the remaining MPA-0 first-trajectory costs in fp32 and
+  mixed on B200 and check cold compilation separately. The 500-step
+  [fresh-process study](bench/baselines/b200-overlap-896.md) reached
+  a 48.71 ms median across MP-0 and MPA-0. A separate single-model
+  import change reached 41.51 ms with uncached Python bytecode. Check
+  the installed-wheel results, peak host memory and loading time on other
+  architectures before expanding module preloading (#896).
+
+## Multiple time stepping
+
+- Validate other cell sizes and potentials independently. Liquid and water
+  controls for #780 remain separate from the diamond-crystal driver.
 
 ## CUDA startup
 
@@ -21,8 +85,8 @@
 - Measure verification overhead on longer sequences of combined internal
   and homogeneous motion, including transitions between motifs (#877).
 
-- Measure break-even times for more vacancy densities and surface
-  orientations. Retain independent motion as a negative control (#877).
+- Measure symmetry overhead when the defect moves from site to site and
+  when a trajectory alternates between different surface structures (#877).
 - Investigate timing spikes on multi-element rebuilds and retest the
   SM100 results on more devices (#880).
 - Validate omitted-pair checks on diffusion, image crossings and long
@@ -55,7 +119,7 @@
   considering an automatic split of the standard MPA-0 export (#807).
 
 - Check how long the shorter [B200 calculator list](bench/baselines/b200-ase-medium-2026-12-15.md)
-  pays off on SM80 before extending the 512 to 1,023 atom trial (#807).
+  pays off on SM80 before extending the 64 to 1,023 atom trial (#807).
 
 - Separate spline and density costs in future A100 profiles. The [fp64 density
   results](bench/baselines/b200-density-fp64-2026-12-15.md) cover B200 only.
@@ -151,6 +215,7 @@
 - Recheck the [single-element density timings](bench/baselines/b200-single-density-2026-12-15.md)
   on isolated B200 and A100 devices before extending the schedule (#807).
 - Check the [B200 column packing](bench/baselines/b200-density-columns-2026-12-15.md) crossover on A100 before extending the dispatch (#807).
+- Retest [B200 density fusion for wider lists](bench/baselines/b200-wide-807.md) on additional alloys and longer trajectories before extending the mean degree range (#807).
 - Measure the [extra MPA-0 cost](bench/baselines/b200-density-2026-12-15.md) on the same GPU as MP-0. Track the forward convolution and the density and repulsion pass separately from symmetric contraction (#807).
 - Retest the SM100 spline, linear, convolution and mixed replay schedules on an idle B200. Track the moving Si 4,096 fp32 gap separately from fixed-geometry grouping. Keep [A100 qualification](bench/baselines/a100-native-2026-12-15.md) separate from B200 timings.
 - Recheck the [A100 grouped fp64 results](bench/baselines/a100-large-2026-12-15.md) on idle hardware. The four-stage kernel targets SM100 only.

@@ -185,7 +185,9 @@ def _rebuild(model, nl, old, atoms, stress):
     ref = _SkinRecord(n=n, numbers=old["numbers"], pbc=old["pbc"], cell=old["cell"],
                       cinv=old["cinv"], frac=pos @ old["cinv"], pos=pos,
                       species=old["species"], system=old["system"], dev=edges,
-                      version=version, search_prep=prep)
+                      version=version, search_prep=prep,
+                      condition=old["condition"], roundoff=old["roundoff"],
+                      position_scale=np.max(np.abs(pos), initial=0.0))
     nl._ref = ref
     nl.n_builds = 1
     nl.version = next_graph_version()

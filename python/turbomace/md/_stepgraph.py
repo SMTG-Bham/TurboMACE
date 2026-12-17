@@ -11,8 +11,8 @@ tiny kernels issued from Python (host time well above the GPU time), next to the
 The engine call runs in between as before; its outputs are copied into static buffers the graphs read. The kernels
 are the ones the eager step launches, in the same order, on the same values (the step number is a device counter
 instead of a Python integer, ``torch.randn`` draws from the batch's generator registered with the graphs), so the
-trajectory is that of ``TM_MD_GRAPH=0``, bit for bit; only the host launches change. A run keeps the graphs per
-batch. Anything the capture cannot take (a component not marked ``graph_safe``, an error while capturing) leaves the
+integrator is unchanged. Selective stretch checks can change the neighbour rebuild steps and summation order.
+A run keeps the graphs per batch. Anything the capture cannot take (a component not marked ``graph_safe``, an error while capturing) leaves the
 driver on the eager chunk. A step alone (``k = 1``) uses the same graphs (``TM_MD_GRAPH_SINGLE``) and the engine writes its results straight into the
 static buffers (``TM_STATIC_IO``).
 """
@@ -91,6 +91,10 @@ class StepGraph:
         self.pre_g = self.post_g = None
         self.pool = torch.cuda.graph_pool_handle()
         self._init_fused(b, stepper)
+        self._previous_event = None
+        self._original_pre = None
+        self._watch = (self.var_cell or not b.fix_com) and 0 < N <= 2048 and 0 < S <= 8
+        self._pending = False
 
     def _init_fused(self, b, stepper):
         """TM_MD_FUSED: the halves as the fused kernels of ``cuda_md.cu`` when the ensemble is plain velocity Verlet
@@ -228,6 +232,8 @@ class StepGraph:
     def _post(self):
         b = self.b
         b.nstep = self.nstep
+        if b.native_bias is not None:
+            b.native_bias.apply(b, self.nstep, self.Es, self.Fs, self.Ws)
         if self.fused_post:
             from .. import _core
 
@@ -242,10 +248,74 @@ class StepGraph:
         self.nstep += 1
 
     # ------------------------------------------------------------------ capture
+    def _tight_pre(self):
+        # The ordinary pre half increments slot. Replace only the closing
+        # bound for this slot, retaining its state snapshot and failure probe.
+        from .. import _core
+
+        self._pre()
+        b = self.b
+        cells = (self.cinv.data_ptr(), self.cell0.data_ptr(), b.cell.data_ptr()) if self.var_cell else (0, 0, 0)
+        bounds = b.pos.new_empty(b.S)
+        with torch.cuda.device(b.pos.device):
+            _core._md_stretch(b.n_atoms, b.S, self.r_list, b.pos.data_ptr(), self.anchor.data_ptr(),
+                              b.system.data_ptr(), *cells, bounds.data_ptr(), torch.cuda.current_stream().cuda_stream)
+        self.chk[:, 0].index_copy_(0, self.slot - 1, bounds.amax().view(1))
+
+    def _observe_stretch(self, step):
+        # The driver has already read the failed step or rebuilt the list.
+        previous, self._previous_event = self._previous_event, step
+        if previous is not None and step - previous <= 16:
+            if self._original_pre is None:
+                self._pending = True
+            else:
+                # Persistent failures on the tighter check. Keep the ordinary
+                # graph for the remaining chunks without capturing again.
+                self.pre_g, self._original_pre = self._original_pre, None
+                self._watch = False
+
+    def _try_stretch(self, b):
+        from .. import _core
+        from .._env import env_off, env_set
+
+        self._pending = self._watch = False
+        if (env_off("TM_MD_STRETCH") or (env_set("TM_DETERMINISTIC") and not env_off("TM_DETERMINISTIC"))
+                or not hasattr(_core, "_md_stretch") or torch.version.hip is not None
+                or b.nl is None or (self.var_cell and b.nl["ref"]["mode"] != "strain")
+                or b.pos.dtype != _F64 or b.system.dtype != torch.int64 or not b.system.is_contiguous()
+                or not b.pos.is_contiguous() or not b.cell.is_contiguous()
+                or not all(item.pbc.all() for item in b.items)):
+            return
+        if not self.var_cell:
+            # Host metadata only. The fixed-cell kernel omits the cell
+            # loads, so bound inverse roundoff before accepting this batch.
+            import numpy as np
+
+            try:
+                if not all(np.linalg.cond(item.cell) <= 100. for item in b.items):
+                    return
+            except np.linalg.LinAlgError:
+                return
+        try:
+            alternate = self._capture(self._tight_pre)
+        except RuntimeError:
+            return  # optional capture failed, retain the working graph
+        self._original_pre, self.pre_g, self._watch = self.pre_g, alternate, True
+
     def _capture(self, body):
         b = self.b
         # the batch's generator is registered: replays draw torch.randn noise as the eager step does
         return _graphed.capture(body, torch.cuda.Stream(b.pos.device), self.pool, generator=b.gen)
+
+    def _begin_chunk(self, step):
+        core = getattr(self.b, "md_core", None)
+        if core is not None and hasattr(core, "md_begin"):
+            with torch.cuda.device(self.slot.device):
+                core.md_begin(self.slot.data_ptr(), self.nstep.data_ptr(), step,
+                              torch.cuda.current_stream().cuda_stream)
+        else:
+            self.slot.zero_()
+            self.nstep.fill_(step)
 
     def _warm(self):
         """Run both halves eagerly once on a copy of the state (lazy kernels, cached constants, cuBLAS handles),
@@ -255,8 +325,7 @@ class StepGraph:
         saved = self.blob.clone()  # cell, volume and component state too
         others = {kn: self.state_v[kn].clone() for kn in self.other_keys}
         gst = b.gen.get_state() if b.gen is not None else None
-        self.slot.zero_()
-        self.nstep.fill_(1)
+        self._begin_chunk(1)
         side = torch.cuda.Stream(b.pos.device)
         side.wait_stream(torch.cuda.current_stream(b.pos.device))
         with torch.cuda.stream(side):
@@ -294,14 +363,18 @@ class StepGraph:
             if self.Ws is not None and b.W is not None:
                 b.W = self.Ws
         self._bind_state(b)
+        self._start = b.step
         if b.nl is not None and b.nl["version"] != self.nl_version:
             self._set_ref(b)
+            if self._watch and not self.var_cell and self.nl_version is not None:
+                self._observe_stretch(b.step)
             self.nl_version = b.nl["version"]
         self.ready()
+        if self._pending:
+            self._try_stretch(b)
         if self.var_cell:  # after ready(): its warm-up runs the halves, whose post recomputes these from its own cell
             self._cell_ref()
-        self.slot.zero_()
-        self.nstep.fill_(b.step + 1)
+        self._begin_chunk(b.step + 1)
 
     def _set_ref(self, b):
         """The skin bound's reference for the current list: ``bound = 2 max|x - anchor| + extra`` (the values
@@ -333,6 +406,8 @@ class StepGraph:
 
     def restore(self, b, j):
         """The state before step ``j`` of the chunk (it was snapshotted by that step's ``pre``)."""
+        if self._watch and self.var_cell:
+            self._observe_stretch(self._start + j + 1)
         self.blob.copy_(self.ring[j])
         for kn in self.other_keys:
             self.state_v[kn].copy_(self.other_rings[kn][j])

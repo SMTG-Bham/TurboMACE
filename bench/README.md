@@ -1,10 +1,68 @@
 # Reproducible benchmarks
 
+For the CUDA minimum-stretch experiment (#960), build the standalone
+kernel with the command in [skin_stretch.py](skin_stretch.py) and run
+`python -m bench.skin_stretch --model mp0_medium.tmace --rounds 6`.
+Use the architecture of the allocated GPU. The benchmark checks fresh
+image tuples, energy, forces, strain and speculative rollback before
+timing the three rules in every order. Keep the imposed motion cases
+separate from ordinary MD and relaxation. For the packaged detector, run
+`python -m bench.skin_stretch_driver --model mp0_medium.tmace --rounds 12`.
+It alternates the default and `TM_MD_STRETCH=0` on the same build, reports
+wall time, atom-steps/s and peak PyTorch allocation and audits final
+outputs separately. Only the standalone comparison requires nvcc.
+
+Pass `--adaptive` to switch after two nearby rollbacks in a changing
+cell or two nearby rebuilds when fixed-cell motion retains the system
+momentum. The `drift` case gives the two NVE crystals different boosts
+at startup. Timings include graph capture, switching and fallback costs.
+Use `--count-replays` for a separate untimed count of PyTorch CUDA graph
+replays, including those inside the relaxation optimiser.
+
+Review [the A100 and B200 measurements](baselines/skin-stretch-960.md)
+before enabling a new rule. Ordinary NPT saw no reliable gain.
+
+For [portable CUDA changes](baselines/b200-portable-929.md), compare
+automatic and explicit ASE skins on moving coordinates. Include a stream
+switch, a cell change and a return to Si after BaTiO₃. Keep the native
+resident graph results separate.
+
+For the [B200 regression checks](baselines/b200-recovery-929.md), use
+the same compiler settings and report packed and default timings separately.
+Warm through automatic list shortening before measuring steady state.
+
+For [B200 density and fp64 basis measurements](baselines/b200-density-929.md),
+compare the same MPA-0 export across moving ASE and native calls. Include
+both sides of the small-list transition and keep the displacement amplitude
+fixed within each comparison.
+
+For the [CUDA projection comparison](baselines/b200-projection-929.md), use
+the same MP-0 medium export in both processes. Set `TM_REPEATED_MP0` to its
+path for `tests/backends/cuda/test_zero_projection.py`. Include MPA-0 and
+fp64 as controls. Measure the native evaluator and ASE separately.
+
+For the [B200 tensor-core comparison](baselines/b200-tensor-929.md),
+measure the fp32 default and `TM_LIN_TC=3` in separate processes with
+the same model, frames and outputs. Report the native evaluator and ASE
+calculator separately. Identify the comparison precision explicitly.
+
+For [large repeated motifs](baselines/b200-general-877.md), compare
+matching host-returning calls. Report both periodic and independently
+displaced controls, and record the full and reduced atom counts.
+
 Compare [complete NVE integrations](baselines/b200-drivers-893.md)
 separately from [fixed-cell calls](baselines/b200-fixed-880.md) and
 [large trajectory replay](baselines/b200-large-final-893.md).
 Report first and subsequent integrations independently and preserve
 all rebuilds in the timed sequence.
+
+For [SM100 NVT timings](baselines/b200-nvt-893.md), compare the default
+with `TM_MD_NVT_TUNE=0` using identical seeded initial states. Record
+the thermostat, temperature, log interval, skin, rebuilds and replays.
+
+For [SM100 NVE timings](baselines/b200-auto-893.md), compare
+`TM_MD_NVE_TUNE=0` against the unset default using the same initial
+state. Report the ASE comparator separately from the native driver.
 
 See [the B200 trajectory study](baselines/b200-trajectory-880.md) for
 physical MD replay, independent structures, the moving and first-call
@@ -18,6 +76,11 @@ frames and keep the same requested properties on both evaluators.
 For direct CUDA calls, compare omitted skin with explicit zero on the same
 moving and unrelated inputs. Separate first calls from verified reuse.
 See the [B200 measurements](baselines/b200-auto-skin-880.md).
+With the standalone extension on `PYTHONPATH`, run
+`turbomace bench omitted-pairs --validate` before
+`turbomace bench omitted-pairs mpa0.tmace mixed silicon.npz`.
+For [sparse omitted-pair checks](baselines/b200-sparse-796.md), compare
+against both automatic scheduling and a sweep of ordinary fixed widths.
 
 ## `turbomace bench <name>`
 
@@ -35,12 +98,21 @@ the selector flags below.
 | `cpu-gate`, `serial`, `batched`, `neighbors`, `memory`, `multi-gpu`, `capacity`, `pimd-ipi`, `qtb` | `cpu_gate.py`, `compare_serial.py`, `compare_batched.py`, `bench_neighbors.py`, `memory_breakdown.py`, `multi_gpu.py`, `plan/capacity.py`, `pimd_ipi.py`, `qtb_water.py` | |
 | `cold-start`, `ase`, `export`, `lammps` | `cold_start.py` (fresh-process import, load, first and second call), `ase_overhead.py` (ASE calculator vs `compute()` vs the engine on small cells), `export_time.py` (`turbomace-export` time and size), `lammps_md.py` (`pair_style turbomace` NVE atom-steps/s) | `neighbors --device cpu`: the native list against ASE, vesin and matscipy |
 | `md`, `relax` | `compare_md.py`, `compare_relax.py` | `--sweep`: `sweep_md.py`, `sweep_relax.py` |
+| `collective-variables`, `umbrella-md` | `collective_variables.py`, `umbrella_md.py` | Collective variable costs and batched umbrella windows |
+| `domain-staggered`, `md-skin-pilot`, `pimd-compact` | `domain_staggered.py`, `md_skin_pilot.py`, `pimd_compact.py` | CUDA. Staggered domains use four ranks and compact PIMD needs Triton. |
+| `relax-subspace`, `relax-subspace-convergence` | `relax_subspace.py`, `relax_subspace_convergence.py` | Individual steps and full relaxations |
+| `skin-ase-timing`, `skin-crossover`, `skin-trajectories` | `skin_ase_timing.py`, `skin_crossover.py`, `skin_trajectories.py` | Pass `MODEL.tmace BASELINE_PYTHON` where the second path contains `turbomace/neighbors.py`. |
+| `skin-stretch`, `skin-stretch-driver` | `skin_stretch.py`, `skin_stretch_driver.py` | CUDA kernel (needs `nvcc`) and full MD driver |
+| `committee-force-variance`, `committee-mean-folding` | `committee_force_variance.py`, `committee_mean_folding.py` | Variance takes no arguments. Folding takes `MODEL.tmace`. |
+| `committee-trained-mean`, `committee-trained-readouts` | `committee_trained_mean.py`, `committee_trained_readouts.py` | Readouts take `MODEL.tmace DATA_DIR` and optionally `--all-readouts` and `--md`. |
 | `dispersion` | `bench_dispersion.py` | `--host`: `dispersion_cpu.py` |
 | `polar` | `polar.py` | `--outputs`: `polar_outputs.py`; `--cpu`: `polar_cpu.py` |
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon` | |
+| [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
+| [`quartic-mts`](baselines/b200-quartic-transfer-780.md) | `quartic_mts.py` | `--experimental --model PATH --seed N --element Si`, also Ge and C. For C use `--sample-fs 8`. Use `--controls` for matched harmonic comparisons and `--mode cost` for force timings. See the [initial Si study](baselines/b200-quartic-mts-780.md) and [long Ge and fine C controls](baselines/b200-quartic-controls-780.md). |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -54,7 +126,30 @@ Reports under `bench/results/` are ignored by Git. The inputs for the published 
 [`tests/fixtures/benchmarks/`](../tests/fixtures/benchmarks/). Set `TM_BENCH_OUT` to a writable directory for new
 benchmark-plan results.
 
+## Trained committees
+
+See the [MH-1 and fitted readout benchmark](baselines/committee-crossover-959.md) for setup,
+warm calls, screening, complete trajectories and the direct stopping rule.
+
 ## CUDA startup
+
+For the [single-model MD import check](baselines/b200-overlap-896.md)
+also record whether Python can reuse bytecode. The cost of importing
+the committee module depends on it.
+
+For [overlapped CUDA startup](baselines/b200-overlap-896.md), use
+independent processes with one model each. Report the first integration
+minus the median warm time, the time to load and integrate, and the
+state of the disk kernel cache. Disable only the background query with
+`TM_CUDA_PRELOAD=0`.
+
+For [native NVE reductions](baselines/b200-reduce-896.md) compare
+the current and prior binary with the same spline settings. Setting
+`TM_MD_FUSED=0` also disables other fused operations.
+
+The [fresh-process NVE study](baselines/b200-fresh-896.md) compares
+SM100 spline preparation with cuBLAS. Alternate independent processes
+and record model loading, the first trajectory and warm trajectories.
 
 For load and first-call comparisons, alternate builds in fresh processes
 on one GPU with the same disk-cache state. Time model construction, first
@@ -117,7 +212,7 @@ which needs a unique `name`. Useful fields: `model.variant`/`model.seed`, `struc
 `structure.seed`, `scope`, `batch`, `threads`, `outputs`, `radial`, `precision`, `cache`, `warmup`, `samples`,
 `iterations`. Local model paths are relative to the configuration file. `--timeout` limits each isolated worker.
 
-For [512 to 1,023 atoms on B200](baselines/b200-ase-medium-2026-12-15.md)
+For [64 to 1,023 atoms on B200](baselines/b200-929.md)
 compare auto with `skin=1.0` after 330 warm-ups. Time the 256th eligible
 call separately and measure the full sequence including both searches.
 For 4,096 to 65,536 atoms use at least 30 warm-ups to include the shorter list
@@ -246,6 +341,39 @@ only on the same node type and build settings; otherwise rerun the base in the s
 
 ### Warm CUDA calls against a matching Symmetrix export
 
+For the SM100 ASE output path, run both Si 64 and Si 512 in all three
+precisions. Check replay after changing pinned buffers with
+`tests/backends/cuda/test_cuda_compute_graph_reuse.py`. Use a separate
+process with `TM_STATIC_IO=0` to exercise the staging fallback.
+
+See the [B200 comparison](baselines/b200-packing-929.md) for the separate
+experimental and XL baselines. For MP-0 CUDA fp32 and mixed, compare
+`TM_PACK_ANGULAR=1` with the default in separate model loads. Use the
+same checkpoint, atomic numbers and
+1,024 spline points for each competitor export. Use distinct environments
+for Symmetrix and XL. The default competitor is `experimental` (0.3.1).
+XL uses ASE with fp32 or fp64. `xl` leaves pipeline selection to the calculator,
+and `xl-staged` requires its staged pipeline. Unsupported modes fail.
+For displaced SrTiO₃ use `--case sto5000` or `--case sto40000`.
+
+```sh
+python -m bench.compare_native --tmace omat0.tmace --json omat0-sto.json \
+    --case sto5000 --precision fp32 --mode ase --competitor xl-staged \
+    --oracle omat0.model --max-diff 5e-5 1e-3 1e-4 --output bench/results/sto.json
+```
+
+The optional `--oracle` checks both engines against a trusted float64
+mace-torch checkpoint before timing and requires three limits. The example
+uses screening limits. The oracle runs on CUDA and can need much more
+memory than inference. Its allocations contribute to the process peak RSS.
+
+For a separate **approximate fp64 research model**, run
+`python -m bench.approximate_angular_projection original.tmace research.tmace`.
+The same tool is available as `turbomace bench approximate-angular`.
+It rejects unsupported models and existing destinations. Keep the original
+for validation. The local error bound does not cover final forces, stress
+or energy. Never count timings for this export as ordinary fp64 results.
+
 To reproduce one [A100 comparison](baselines/a100-native-2026-12-15.md), supply the same weights and
 species in both export formats and an external NPZ of ASE constructor arrays (`numbers`, `positions`,
 `cell`, `pbc`). Use a finite-volume cell and Symmetrix 0.3.1. No conversion or download is performed.
@@ -285,6 +413,13 @@ On A100, compare with `TM_STATIC_IO=0` to check the transfer cost and `TM_LIN_SM
 to check complete tiles. Both controls can change other work, so also compare unmodified builds.
 
 For [A100 single calls](baselines/a100-small-2026-12-15.md), compare 255, 256 and 257 atoms in mixed precision.
+
+For the [CUDA Bessel and small projection checks](baselines/cuda-round42-929.md),
+set `TM_REPEATED_MP0` and `TM_REPEATED_MPA0` to matching medium exports.
+Run `tests/backends/cuda/test_cuda_bessel_grid.py` and
+`tests/backends/cuda/test_cuda_shared_projection.py`. Compare the full
+moving matrix in both orders, include the 768/769 boundary, and report
+table preparation and the hot and quenched trajectory replays separately.
 
 For [the B200 single-pair grid](baselines/b200-grid-2026-12-15.md),
 set `TM_REPEATED_MPA0` to the original MPA-0 medium export and run
@@ -348,6 +483,11 @@ complete call. Profile the forward and backward tree kernels separately.
 Run the density tests with `TM_REPEATED_MPA0` set to the exported model.
 For [fp64](baselines/b200-density-fp64-2026-12-15.md), repeat with
 `TM_TEST_DENSITY_LARGE=1` to check graph resizing across 4,096 atoms.
+
+For the [B200 density fusion comparison](baselines/b200-wide-807.md),
+test 64 and 216 atoms with a 0.012 Å skin in fp64. Include a 1 Å skin
+for fp32 and mixed, and record the mean number of edges per atom. Use
+`tests/backends/cuda/test_cuda_density_loc.py` for the fallback cases.
 
 For the [B200 MPA-0 comparison](baselines/b200-native-2026-12-15.md), test both sides of 1,024 mixed and 2,048 fp32 atoms and three to four fp64 rows per SM. Include a row over 256 neighbours and check the fallback with an explicit convolution order.
 
@@ -442,6 +582,8 @@ python -m bench.compare_batched --device gpu --sizes 64 --batches 1,8,64,256 --m
 `compare_batched` times B cells per call: mace-torch through torch-sim (the baseline), `turbomace-torchsim`,
 TurboMACE's batched `compute([atoms, ...])` and serial loops, and records the largest energy, force and stress
 differences.
+
+**Relaxation Hessian storage.** Run `python bench/relax_subspace_convergence.py cuda rfo auto MODEL.tmace --trace --size 4 --count 12`. Repeat for `compact` (request compact storage), modes `1` (projected steps with dense storage) and `0` (dense steps), method `trust` and `lbfgs 1`. Set `--size` for cubic Si repeats and `--count` for batch size. The separate trace records allocated optimiser bytes including spare basis columns.
 
 **MD and relaxation.** `compare_md` and `sweep_md` time `turbomace.md` against torch-sim's `integrate` and ASE
 integrators driving TurboMACE, with the same model, ensemble, temperature, time step and steps. `compare_md` also
@@ -612,6 +754,13 @@ python -m bench.bench_dispersion --models d3 d4 --repeats 3 4 --samples 15 --out
 OMP_NUM_THREADS=16 python -m bench.dispersion_cpu --sizes 2 4 8 --cases d3 d3_atm d4_noatm d4 --repeat 3
 ```
 
+Run `torchrun --standalone --nproc-per-node=4 -m bench.domain_staggered mp0_medium.tmace`
+on four CUDA GPUs to compare shared and staggered cuts for uniform Si, diagonal
+density variation and a cavity. The script verifies energy, forces and stress,
+then reports setup, slowest-rank time, throughput and peak Torch allocation.
+Add `--auto --steps 256` to compare the automatic selector with shared cuts,
+including complete fp64 NVE trajectories.
+
 **Domain decomposition.** `turbomace bench domain REPS STEPS` times MD of one structure over the ranks, one engine
 memory mode per series (`--mode untiled|tiled|tiled-keep|offload`, `--grid PxxPyxPz`). `--capacity` searches the
 largest system per mode and `--check RECORDS --require 1,3,6,9` requires the same energy on every GPU count. Every
@@ -681,6 +830,14 @@ at fixed histories and reports the differences from the direct sum. See the
 [15 December comparison](baselines/plumed-metad-grid-2026-12-15.md): spline grids keep evaluation at the fixed
 per-call cost, and their force differences stop at the step that PLUMED's stretched hills have at their cutoff.
 
+## Independent classical umbrella windows
+
+Run `python -m bench.umbrella_md --model mp0_medium.tmace --device cuda`
+or select `--device cpu`. The comparison uses the same initial geometry and
+random streams for separate and packed NVT trajectories. It reports setup
+and propagation together, amortised time per window, total atom-steps/s,
+host syncs and CUDA graph chunks for 1, 8 and 32 windows.
+
 ## PLUMED per step across walkers
 
 `turbomace bench plumed-walkers` times what `pimd` does per batch step with a PLUMED bias, without the model:
@@ -688,6 +845,11 @@ centroids, every walker's evaluation and `update`, and the force on the device. 
 against the device `DistanceRestraint`, with passthrough inputs (where `PlumedBias` has them), PRINT at every step and
 a direct METAD. See the [15 December baseline](baselines/plumed-walkers-2026-12-15.md): about 20 µs per walker on a
 Xeon 8568Y+ core, independent of the bead count.
+
+`turbomace bench plumed-md --model MODEL.tmace` times a whole classical MD run with `MD.run(..., bias=PlumedBias(...))`
+against the same run unbiased, with one sync per step, and with a device `Hookean` restraint, for water boxes on CPU
+and CUDA (#853). See the [16 December baseline](baselines/plumed-md-2026-12-16.md): on a B200 the bias costs about 0.7 ms
+per step at one structure (0.4 ms of it the lost speculation) and 0.8 ms at 32, since PLUMED runs while the device computes the model.
 
 ## Training only the data's element rows
 
@@ -736,6 +898,12 @@ ridge path of `turbomace.readout_fit`, and checks the exported program on the en
 where the weight sweep has fewer passes. It reports time, CUDA peak memory, the difference between the two designs
 and the choice `"auto"` makes. See the [15 December baseline](baselines/readout-sweeps-2026-12-15.md).
 
+`turbomace bench readout-stability MODEL.tmace DATA_DIR` takes `readout-ridge`'s fits away from their data: the
+penalty sweep, the fitted correction on test frames stretched ×1.5 and ×2, and Langevin NVT at 500 and 1000 K (bonds
+checked with hysteresis) and NVE for the base model, the selected fit and two stronger penalties. See the
+[16 December baseline](baselines/readout-stability-2026-12-16-b200.md): the validation-selected fits lose bonds at
+1000 K in 3/16 ethanol and uracil replicas, where the base model and λ ≥ 1e-4 stay intact.
+
 ## Projected symmetric contraction in training
 
 `turbomace bench training-symcon MODEL.tmace DATA_DIR` times a full force-training step with
@@ -748,6 +916,8 @@ contraction.
 `turbomace bench training-symcon-orders` exports synthetic models at correlation orders 1–4 and hidden irreps up to
 `2e` and reports the plan sizes, the per-atom intermediates of both paths and the step; see the
 [16 December baseline](baselines/training-symcon-orders-2026-12-16-b200.md).
+With `--channels 32`, `64` or `256`, the [channel baseline](baselines/training-symcon-channels-2026-12-16-b200.md) shows
+the same peak reduction at every channel count (2.0–3.4× at ν = 2–3).
 
 ## Centred energy and other fine-tuning objectives
 
@@ -761,6 +931,12 @@ median test MAE per objective. See the [16 December baseline](baselines/centred-
 eager with prepared inputs, and replayed with `GraphedStep`. It also reports the recording time and the weight
 difference after the same steps. `turbomace bench training-graph-curve` runs both for 2,000 updates and compares the
 loss curves, the weights and the test errors. See the [16 December baseline](baselines/training-graph-2026-12-16.md).
+`--contraction reference` runs the steps with the reference contraction instead of the default projected one; the
+[combined baseline](baselines/training-graph-projected-2026-12-16-b200.md) shows replay and the projections
+composing: 3.5–6.3× over the reference eager step in fp32.
+`--contraction reference` runs the steps with the reference contraction instead of the default projected one; the
+[combined baseline](baselines/training-graph-projected-2026-12-16-b200.md) shows replay and the projections
+composing: 3.5–6.3× over the reference eager step in fp32.
 
 ## Restricted training backward
 
@@ -785,7 +961,9 @@ band path of diamond Si and cubic SrTiO3, then runs `Phonons` with N × N × N s
 the time, the Bloch path's peak memory, and the largest difference in phonon energy along the path and at
 q-points each supercell contains. See the [15 December baseline](baselines/phonon-bloch-2026-12-15.md). The supercell
 bands converge to the Bloch ones (Si 0.05 meV and SrTiO3 0.7 meV at 6 × 6 × 6), while the Bloch path costs about
-50 ms per q-point on a B200.
+50 ms per q-point on a B200. `--structures srtio3-triclinic` takes SrTiO3 without symmetry and `--mesh M` a Γ-centred
+mesh instead of the path. See the [16 December low-symmetry baseline](baselines/phonon-bloch-triclinic-2026-12-16-b200.md):
+the supercells need 8 × 8 × 8 (2,560 atoms) to come within 0.2 meV of the Bloch bands.
 
 ## Muon on the channel matrices
 
@@ -794,3 +972,25 @@ molecules (split 01 NPZ files, as for `readout-ridge`). It compares Adam on ever
 `turbomace.optim.hybrid_optimizer`, which puts Muon on the channel matrices and Adam on the rest. Both arms start from
 the same weights and see the same batches, over three learning rates, three checkpoints and three seeds. See the
 [15 December baseline](baselines/hybrid-muon-2026-12-15.md).
+
+## CUDA bead neighbour compaction experiment
+
+With Triton installed, run `python -m bench.pimd_compact /path/to/omat0.tmace --material water`
+and repeat with `--material oxide`. This single-process benchmark compares independent bead lists,
+replicated centroid candidates and per-bead filtering of centroid candidates at cutoff plus skin.
+It prints one JSON record per bead count and skin, with all six execution orders. The optional
+kernels run only during the experiment. No installed driver defaults change.
+
+Times include setup of each trajectory. Rebuild times use 32 iterations after warm-up.
+The scalar count covers PyTorch scalar reads during one rebuild. The separate driver count
+excludes these reads. Peak Torch allocation is in bytes. Engine bytes report retained buffers
+after the run, including earlier high-water marks. Compare the same precision and skin and
+also compare the best skin per method.
+
+The optional `--method buffered` caches an outer shell up to 1.5 Å wider than the
+current centroid search. A rebuild reuses that shell only if every wrapped bead still
+lies inside its original displacement budget. The rebuild microbenchmark holds the
+coordinates fixed, so it measures a cache hit. The trajectories include misses.
+
+See the [Baskerville results and qualification limits](baselines/cuda-pimd-797.md)
+before interpreting a narrow-skin gain as a change to the best trajectory time.

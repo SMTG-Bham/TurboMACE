@@ -18,6 +18,9 @@ Run dynamics and read results
 
 .. autoclass:: MD
 
+.. autoclass:: QuarticNVE
+   :members:
+
 .. autoclass:: MDResult
 
 .. autoclass:: MDFrame
@@ -114,8 +117,32 @@ Replica exchange, swaps and contour exploration
 
 .. autoclass:: ContourExploration
 
+Native collective variable biases
+---------------------------------
+
+Use :doc:`cv` to define each coordinate. Pass a :class:`NativeBias` to :meth:`MD.run` to apply its restraints.
+
+.. autoclass:: NativeBias
+
+.. autoclass:: Restraint
+
+.. autoclass:: MovingRestraint
+
+.. autoclass:: Wall
+
+Biasing with PLUMED
+-------------------
+
+``MD.run(..., bias=PlumedBias(...))`` takes the :class:`turbomace.pimd.PlumedBias` of the PIMD driver, with one input
+per structure (:doc:`pimd`).
+
+.. automodule:: turbomace.md.plumed
+   :no-members:
+
 Harmonic mapping, masses and integration stages
 -----------------------------------------------
+
+.. currentmodule:: turbomace.md
 
 .. autoclass:: HMA
 

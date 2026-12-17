@@ -1485,7 +1485,9 @@ class SkinGraphBuilder:
     Every pair that was *not* in the list had a length ``>= cutoff + skin`` at the rebuild, and its
     vector changed by at most ``eps`` times its old length plus ``2u``. Its length is therefore
     ``>= (cutoff + skin)(1 - eps) - 2u``, which is ``>= cutoff`` when ``2u + eps (cutoff + skin) <=
-    skin``. The list is reused only while that holds (strictly); otherwise it is rebuilt.
+    skin``. If this fast check fails for a full-rank periodic cell, a second bound uses the
+    smallest singular value of the deformation and subtracts the common translation from the
+    residual displacements. Both operations preserve the lower bound on pair distances.
 
     The list is also rebuilt when the number of atoms, the atomic numbers or the periodic flags
     change, when ``skin <= 0``, and when the cell is singular and any direction is periodic (a slab's
@@ -1549,45 +1551,69 @@ class SkinGraphBuilder:
                 or not _same_flags(atoms.pbc, ref["pbc"])):
             return False
         pos = np.asarray(atoms.positions, dtype=np.float64)
-        dm = None
-        if ref["cinv"] is None:  # nothing periodic: the cell does not matter
-            disp, eps = pos - ref["pos"], 0.0
-        elif ref["cinv"] is False:  # periodic with a singular cell (a slab's zero c): the cell must not change
-            if not np.array_equal(atoms.cell.array, ref["cell"]):
-                return False
-            disp, eps = pos - ref["pos"], 0.0
-        else:
+        full_cell = isinstance(ref["cinv"], np.ndarray)
+        eps = 0.0
+        if full_cell:
             cell = np.asarray(atoms.cell.array, dtype=np.float64)
-            same_cell = cell.tobytes() == ref["cell"].tobytes()  # (finite: cinv exists) so dm below is exactly zero
-            if same_cell:  # the reference positions in this cell are those of every call at it: made once (#762)
-                affine = ref.get("affine")
-                if affine is None:
-                    affine = ref["affine"] = ref["frac"] @ cell
-                if (len(pos) >= 512 and pos.flags.c_contiguous and affine.flags.c_contiguous
-                        and np.isfinite(self.cutoff + self.skin)):
+            same_cell = cell.tobytes() == ref["cell"].tobytes()
+            if ref["condition"] * np.sqrt(np.finfo(float).eps) >= 1:
+                return False
+            radius = self.cutoff + self.skin
+            if same_cell:
+                reference_pos = ref["pos"]
+                if ((self._cuda or len(pos) >= 512) and pos.flags.c_contiguous and reference_pos.flags.c_contiguous
+                        and np.isfinite(radius)):
                     from . import _core
 
-                    if _core._skin_small_motion(pos, affine, self.skin):
+                    guard = ref["roundoff"] * (radius + ref["position_scale"] + self.skin)
+                    if _core._skin_small_motion(pos, reference_pos, self.skin - guard):
                         return True
-                disp = pos - affine
             else:
-                disp = pos - ref["frac"] @ cell
-            dm = None if same_cell else ref["cinv"] @ (cell - ref["cell"])
-            # the Frobenius norm bounds the spectral norm from above: when even it passes, so does the exact rule
-            # (same decision, no 3x3 SVD per call); otherwise decide with the spectral norm
-            eps = 0.0 if same_cell else float(np.sqrt((dm * dm).sum()))
+                reference_pos = ref["frac"] @ cell
+                dm = ref["cinv"] @ (cell - ref["cell"])
+                eps = float(np.sqrt((dm * dm).sum()))
+        else:
+            # A singular periodic reference permits only a fixed cell. Without
+            # periodic directions the cell does not affect relative positions.
+            if ref["cinv"] is False and not np.array_equal(atoms.cell.array, ref["cell"]):
+                return False
+            reference_pos = ref["pos"]
+
+        disp = pos - reference_pos
         squared = disp * disp
         if len(disp) >= 256:
-            # For three coordinates a direct sum in column order avoids
-            # a separate NumPy reduction per atom. Keep the same grouping.
             r2 = squared[:, 0] + squared[:, 1] + squared[:, 2]
         else:
             r2 = squared.sum(axis=1)
         u2 = 2.0 * np.sqrt(r2.max(initial=0.0))
-        bound = u2 + eps * (self.cutoff + self.skin)
-        if dm is not None and not bound < self.skin:
-            bound = u2 + float(np.linalg.norm(dm, 2)) * (self.cutoff + self.skin)
-        return bool(bound < self.skin)  # False for NaN, so a non-finite state always rebuilds
+        if not full_cell:
+            return bool(u2 < self.skin)
+        if not np.isfinite(u2) or not np.isfinite(eps):
+            return False
+        # ||F|| <= 1 + ||F-I||. The reference positions and residual bound the
+        # coordinate scale for roundoff in the inverse, norms and singular values.
+        guard = ref["roundoff"] * ((radius + ref["position_scale"]) * (1 + eps) + u2)
+        if u2 + eps * radius + guard < self.skin:
+            return True
+
+        # Subtracting a common translation preserves every pair vector. Distinct
+        # atoms contribute at most the two largest residual lengths. Self-images
+        # have zero relative displacement.
+        relative = 0.0
+        if len(pos) > 1:
+            centred = disp - disp.mean(axis=0)
+            norms2 = np.einsum("ij,ij->i", centred, centred)
+            relative = np.sqrt(np.partition(norms2, -2)[-2:]).sum()
+        if (1 - eps) * radius - relative > self.cutoff + guard:
+            return True
+        if same_cell:
+            return False
+        try:
+            largest, _, stretch = np.linalg.svd(ref["cinv"] @ cell, compute_uv=False)
+        except np.linalg.LinAlgError:
+            return False
+        return bool(stretch > largest * np.sqrt(np.finfo(float).eps)
+                    and stretch * radius - relative > self.cutoff + guard)
 
     def __call__(self, atoms):
         """Return ``(graph, cell, pbc)`` for one structure, like :func:`build_graph`.
@@ -1631,11 +1657,31 @@ class SkinGraphBuilder:
             ref["version"] = next_graph_version() if self.skin > 0 else -1
         return ref, cell, pbc, pos
 
+    def _ase_topology(self, atoms):
+        """Check the narrow list first when its displacement budget fits inside the outer one."""
+        ref = self._ref
+        inner = ref.get("inner") if ref is not None else None
+        if isinstance(inner, dict) and inner.get("contained") and self._auto:
+            from . import _core
+
+            pos = np.asarray(atoms.positions, dtype=np.float64)
+            cell = np.asarray(atoms.cell.array, dtype=np.float64)
+            pbc = np.asarray(atoms.pbc, dtype=bool)
+            if (len(pos) == ref["n"] and pos.flags.c_contiguous
+                    and self.skin == resolve_skin("auto", len(pos), self._cuda)
+                    and cell.tobytes() == ref["cell"].tobytes()
+                    and _same_flags(pbc, ref["pbc"]) and _same_flags(atoms.numbers, ref["numbers"])
+                    and env_get("TM_DETERMINISTIC") in (None, "", "0")
+                    and _core._skin_small_motion(pos, inner["pos"], inner["contained"])):
+                return inner, cell, pbc, pos
+        ref, cell, pbc, pos = self.topology(atoms)
+        return self._ase_inner(atoms, ref, cell, pos), cell, pbc, pos
+
     def _ase_inner(self, atoms, ref, cell, pos):
         """An optional shorter CUDA list for dense, nearly stationary ASE workloads.
 
         Keep the original list as fallback. Try once on call 16 of a large outer
-        list or call 256 of a medium one on SM100. A failed attempt or a move
+        list or call 256 of a smaller one on SM100. A failed attempt or a move
         beyond the inner skin ends the trial until the outer list is rebuilt.
         Each graph has a distinct engine version.
         """
@@ -1683,6 +1729,15 @@ class SkinGraphBuilder:
             return ref
         inner = _SkinRecord(dev=dev, pos=pos.copy(), version=next_graph_version(),
                             species=ref["species"], system=ref["system"])
+        # Both tests bound each component by a quarter of their skin.
+        # By the triangle inequality, a hit around the new anchor also
+        # passes the outer test if the two displacement budgets fit.
+        if ("roundoff" in ref and ref["condition"] * np.sqrt(np.finfo(float).eps) < 1
+                and np.isfinite(self.cutoff + self.skin) and ref["pos"].flags.c_contiguous):
+            guard = ref["roundoff"] * (self.cutoff + 2 * self.skin + ref["position_scale"])
+            remaining = self.skin - guard - skin
+            if remaining > 0 and _core._skin_small_motion(pos, ref["pos"], remaining):
+                inner["contained"] = skin
         ref["inner"] = inner
         return inner
 
@@ -1708,6 +1763,10 @@ class SkinGraphBuilder:
                                     pos=pos.copy(), cell=cell.copy(), cinv=cinv,
                                     frac=pos @ cinv if cinv is not None and cinv is not False else None,
                                     species=np.asarray(self.species_of(atoms.numbers), dtype=np.int32), **lists)
+            if isinstance(cinv, np.ndarray):
+                condition = np.linalg.norm(cell, ord=np.inf) * np.linalg.norm(cinv, ord=np.inf)
+                self._ref.update(condition=condition, roundoff=64 * np.finfo(float).eps * condition,
+                                 position_scale=np.max(np.abs(pos), initial=0.0))
             self.n_builds += 1
             self.version = next_graph_version() if self.skin > 0 else -1
         return cell, pbc, pos

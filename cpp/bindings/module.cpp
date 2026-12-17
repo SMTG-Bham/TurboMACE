@@ -7,8 +7,10 @@
 #include <vector>
 
 #include "turbomace/neighbors.hpp"
+#include "turbomace/cv_geometry.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
+#include "turbomace/cuda_preload.hpp"
 #include "turbomace/cuda_md.hpp"
 #include "turbomace/cuda_neighbors.hpp"
 #include "turbomace/cuda_repeated.hpp"
@@ -502,6 +504,25 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     d["threads"] = i.threads;
     return d;
   });
+  using CvVectors = nb::ndarray<const double, nb::shape<-1, -1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using CvCells = nb::ndarray<const double, nb::shape<-1, 3, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using CvRanks = nb::ndarray<const int32_t, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using CvOutput = nb::ndarray<double, nb::shape<-1, -1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  m.def("_cv_images", [](CvVectors d, CvCells cell, CvRanks rank, CvOutput out) {
+    if (d.shape(0) != cell.shape(0) || rank.shape(0) != cell.shape(0) ||
+        out.shape(0) != d.shape(0) || out.shape(1) != d.shape(1)) throw std::invalid_argument("incompatible CV batches");
+    for (size_t s = 0; s < d.shape(0); ++s) {
+      if (rank.data()[s] < 0 || rank.data()[s] > 3) throw std::invalid_argument("invalid periodic rank");
+      for (size_t i = 0; i < d.shape(1); ++i) {
+        size_t k = 3*(s*d.shape(1)+i);
+        cv_image(d.data()+k, cell.data()+9*s, rank.data()[s], out.data()+k);
+      }
+    }
+  }, nb::arg("vectors").noconvert(), nb::arg("cell").noconvert(), nb::arg("rank").noconvert(), nb::arg("output").noconvert());
+  m.def("_cv_rotation", [](CvCells cov, CvOutput out) {
+    if (out.shape(0) != cov.shape(0) || out.shape(1) != 3) throw std::invalid_argument("incompatible RMSD batches");
+    for (size_t s = 0; s < cov.shape(0); ++s) cv_rotation(cov.data()+9*s, out.data()+9*s);
+  }, nb::arg("covariance").noconvert(), nb::arg("rotation").noconvert());
   // A sufficient fixed-cell reuse test. Each component is below skin/4,
   // so twice the largest Euclidean displacement is below sqrt(3)*skin/2.
   // Keep the original norm test for all other cases, including NaNs.
@@ -680,14 +701,23 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_rw("scratch", &MdPreArgs::scratch)
       .def_rw("ticket", &MdPreArgs::ticket);
   m.def("md_pre_split", &cuda_md_pre_split);
+  m.def("_cuda_cv_rotation", &cuda_cv_rotation);
+  m.def("_cuda_cv_images", &cuda_cv_images);
   m.def("md_flags", &cuda_md_flags);
   m.def("md_status", &cuda_md_status);
   m.def("md_twice_ke", &cuda_md_twice_ke);
   m.def("md_log", &cuda_md_log);
+  m.def("md_sum", &cuda_md_sum);
+  m.def("_md_stretch", &cuda_md_stretch);
+  m.def("md_begin", &cuda_md_begin);
   m.def("md_pre", [](const MdPreArgs& a, uintptr_t stream) { cuda_md_pre(a, stream); });
   m.def("md_post", [](int64_t n, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass, uintptr_t nstep,
                       uintptr_t stream) { cuda_md_post(n, half, vel, forces, inv_mass, nstep, stream); });
 
+  m.def("_cuda_preload", [](int device, bool single) {
+    if (single) f32::preload_modules(device);
+    else d64::preload_modules(device);
+  }, nb::call_guard<nb::gil_scoped_release>());
   bind_cuda_engine<CudaEngine>(m, "CudaEngine");
   bind_cuda_engine<CudaEngineF32>(m, "CudaEngineF32");
   // NVRTC cubin cache (TM_KERNEL_CACHE), for tests

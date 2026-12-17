@@ -571,6 +571,50 @@ def test_centred_energy_mse_is_unbiased_for_the_training_set_variance():
                                                                      rel=1e-13)
 
 
+def test_centred_energy_mse_with_unequal_sampling_probabilities():
+    """Batches drawn with replacement with unequal probabilities p (#805, box 2). With importance weights 1 / p the
+    exact expectation over every batch approaches the training set's variance as b grows (the bias is of order
+    1 / b); without them it is the sampler-weighted variance at every b. Uniform weights give the unweighted loss,
+    the weights' scale and a constant added to the references change nothing, and on one batch the gradient is that
+    of the weighted energy MSE at its best intercept, times the correction."""
+    import itertools
+
+    gen = torch.Generator().manual_seed(805)
+    m = 5
+    e = torch.randn(m, generator=gen, dtype=torch.float64)
+    ref = e + 0.2 * torch.randn(m, generator=gen, dtype=torch.float64) - 1234.5
+    r = e - ref
+    variance = float((r - r.mean()).square().mean())
+    p = torch.tensor([0.4, 0.3, 0.15, 0.1, 0.05], dtype=torch.float64)
+    sampler_variance = float((p * (r - (p * r).sum()).square()).sum())
+    bias = []
+    for b in (3, 6):
+        weighted = unweighted = 0.0
+        for t in itertools.product(range(m), repeat=b):
+            i = list(t)
+            prob = float(p[i].prod())
+            weighted += prob * float(centred_energy_mse(e[i], ref[i], weights=1 / p[i]))
+            unweighted += prob * float(centred_energy_mse(e[i], ref[i]))
+        assert unweighted == pytest.approx(sampler_variance, rel=1e-12)
+        bias.append(abs(weighted / variance - 1))
+    assert abs(sampler_variance / variance - 1) > 0.2  # the case is one where the weights matter
+    assert bias[1] < 0.6 * bias[0] and bias[1] < 0.07
+    i = [0, 0, 1, 3, 4, 2, 1]
+    w = 1 / p[i]
+    loss = centred_energy_mse(e[i], ref[i], weights=w)
+    assert float(centred_energy_mse(e[i], ref[i], weights=torch.ones(7, dtype=torch.float64))) == pytest.approx(
+        float(centred_energy_mse(e[i], ref[i])), rel=1e-13)
+    assert float(centred_energy_mse(e[i], ref[i], weights=37.0 * w)) == pytest.approx(float(loss), rel=1e-13)
+    assert float(centred_energy_mse(e[i], ref[i] + 1e4, weights=w)) == pytest.approx(float(loss), rel=1e-9)
+    x = e[i].clone().requires_grad_(True)
+    centred_energy_mse(x, ref[i], weights=w).backward()
+    y = e[i].clone().requires_grad_(True)
+    wn = w / w.sum()
+    c = (wn * (ref[i] - y)).sum().detach()  # the intercept minimising the weighted MSE, held fixed
+    ((wn * (y + c - ref[i]).square()).sum() / (1 - wn.square().sum())).backward()
+    torch.testing.assert_close(x.grad, y.grad, rtol=1e-9, atol=1e-12)
+
+
 def test_centred_energy_mse_gives_the_weight_gradient_of_the_best_intercept_objective():
     """Through a model, on conformers of one structure: the whole training set as one batch gives the weight
     gradient of the energy MSE with the intercept minimised explicitly (and held at its optimum), and shifting the
@@ -608,8 +652,8 @@ def test_centred_energy_mse_gives_the_weight_gradient_of_the_best_intercept_obje
 
 
 def test_centred_energy_mse_refusals():
-    """One structure, a population smaller than the batch, mismatched shapes and mixed compositions are refused;
-    species and system of one composition pass (#805)."""
+    """One structure, a population smaller than the batch, mismatched shapes, bad weights or weights with a
+    population, and mixed compositions are refused; species and system of one composition pass (#805)."""
     e = torch.zeros(3, dtype=torch.float64)
     with pytest.raises(ValueError, match="at least two structures"):
         centred_energy_mse(e[:1], e[:1])
@@ -630,6 +674,15 @@ def test_centred_energy_mse_refusals():
         centred_energy_mse(e, e, species=torch.tensor([0, 1, 1, 0, 1, 1, 1, 1, 1]), system=system)
     with pytest.raises(ValueError, match="together"):
         centred_energy_mse(e, e, species=species)
+    w = torch.ones(3, dtype=torch.float64)
+    with pytest.raises(ValueError, match="not both"):
+        centred_energy_mse(e, e, population=3, weights=w)
+    for bad in (torch.ones(2), torch.tensor([1.0, 0.0, 1.0]), torch.tensor([1.0, -1.0, 1.0]),
+                torch.tensor([1.0, float("nan"), 1.0]), torch.tensor([1.0, float("inf"), 1.0])):
+        with pytest.raises(ValueError, match="positive finite importance weights"):
+            centred_energy_mse(e, e, weights=bad)
+    with pytest.raises(ValueError, match="at least two structures"):
+        centred_energy_mse(e[:1], e[:1], weights=w[:1])  # a singleton is never fitted silently, weighted or not
     with pytest.raises(ValueError, match="system indices below 2"):
         centred_energy_mse(e[:2], e[:2], species=species, system=system)
     _, g, args = _graph(variant_export("residual"), _conformers(3))

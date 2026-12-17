@@ -14,6 +14,10 @@ The {download}`figure provenance record <_static/paper/PROVENANCE.txt>` identifi
 
 ![Prepared-graph throughput on one A100 by size and precision](_static/paper/throughput.svg)
 
+## Measuring relaxation memory
+
+RFO and trust-region relaxation select compact storage automatically for [large CUDA batches](guide/relax.md). Use `TM_RELAX_SUBSPACE=1` as the dense storage control while keeping the same projected steps. For D padded coordinates and K allocated directions, the basis and matrix use D × K + K² values per system. Compare time to the same force threshold against the default and L-BFGS. Include spare columns, dense fallback and model workspace when measuring peak memory.
+
 ## Measuring CPU spline preparation
 
 Time the first evaluation after loading a fresh engine separately from warm calls.
@@ -52,10 +56,26 @@ timings because profiling disables CUDA graph replay.
 
 ## Repeated calls through ASE
 
+For the [moving-frame comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-portable-929.md)
+time the ASE calculator and native resident graph separately. The ASE
+calculator checks the host coordinates and can reuse pinned input and
+output slots on the current CUDA stream. The native benchmark supplies a
+valid topology. Include the cost of building it for a cold-call measurement.
+
+When testing B200 mixed precision, include partial species ranges near
+512 and 768 atoms. For large fp32 and mixed structures, compare single-
+and multi-element inputs. Record compiler flags and basis register use
+alongside end-to-end time, since a rebuild can change occupancy. Include
+a return to pure silicon after a multi-element input on the same model.
+
+On B200, record the number of edges before and after list shortening.
+Small MPA-0 systems can switch density kernels as this count changes.
+Report time per call across the transition as well as the steady state.
+
 For dense fixed cells, time the full sequence including both list builds
-before comparing warm calls. For 512 to 1,023 atoms on B200, compare
+before comparing warm calls. For 64 to 1,023 atoms on B200, compare
 `skin="auto"` with `skin=1.0` after 330 warm-ups. See the
-[measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-ase-medium-2026-12-15.md).
+[small-system measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-929.md).
 For 4,096 to 65,536 atoms on CUDA, use `skin=0.5` and at least 30 warm-ups. Also test moving frames that leave the
 [shorter list](guide/compute.md#ase-calculator-lists).
 
@@ -114,6 +134,25 @@ with MP-0 and 3.7% with MPA-0. The neighbouring 511- and 513-atom cells benefite
 
 ## Single-call timing on B200
 
+In the [B200 projection measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-projection-929.md),
+MP-0 medium benefited from zero angular weights in fp32 and mixed precision.
+Report the model and precision separately, since MPA-0 and fp64 kept the
+full calculation.
+
+For [B200 angular packing](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-packing-929.md),
+alternate `TM_PACK_ANGULAR=1` and the default in separate model loads
+for each of fp32 and mixed precision.
+Keep the native and ASE measurements separate. The XL comparison uses
+ASE only and reports the default and staged pipelines independently.
+
+Small B200 ASE calls can also save a device-to-host copy on static replay.
+Include the calculator snapshot and completion wait in the wall time.
+Measure moving coordinates separately from fixed-geometry timing checks.
+
+See the [B200 tensor-core study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-tensor-929.md)
+for results with and without `TM_LIN_TC=3`. Compare both to the same
+precision first. Mixed precision also changes convolution arithmetic.
+
 The [B200 replay of the five A100 structures](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-fixtures-b200-2026-12-15.md)
 uses moving inputs and default Symmetrix calculator settings. With matching exports,
 run `python -m bench.compare_native` with `--case si512 --burn 0.6 --rounds 3`
@@ -125,6 +164,13 @@ cache. A fresh model can spend time composing the per-element matrices
 and transferring the spline columns for the first convolution even
 when the compiled kernels are cached. Time the first call on a new model
 separately from calls that reuse those results.
+
+Measure the one-time cost of CUDA fp64 Bessel grid refinement separately
+from warm inference. To measure shared small projections, compare identical
+single-species graphs in fp32 and mixed with 512, 768 and 769 atoms. Keep
+the output requests and reduction mode fixed. The
+[Round 42 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-round42-929.md)
+separate native resident calls from ASE and include accuracy checks.
 
 For single-element MPA-0 medium in fp64, time preparation separately
 from warm calls. On B200 the [single-pair grid study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-grid-2026-12-15.md)
@@ -162,6 +208,10 @@ Pairing harmonic sums on BaTiO₃ with 20,480 atoms reduced first-layer basis ke
 11.1–11.3% forward and 2.2–2.4% reverse. Complete warm calls saved 0.35–0.48% on MP-0 and
 MPA-0 in fp32 and mixed precision. These shared-node measurements include moving host coordinates,
 energy, forces and strain derivatives. Graph upload and initial preparation were excluded.
+
+For [B200 density fusion](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-wide-807.md),
+compare equal skins on the same moving frames. Time both density and
+repulsion together because the candidate can combine their kernels.
 
 For the [B200 packed density measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-packed-2026-12-15.md),
 test both single-element and multi-element graphs in all three precisions.
@@ -324,7 +374,9 @@ Benchmark [automatic cell recognition](guide/compute.md#automatic-cell-recogniti
 on ordinary `compute(atoms)` calls with and without `TM_CRYSTAL_AUTO=0`.
 Include an initial repeat before applying strain. Independently moving
 controls measure the cost of declining the optimisation. Compare the
-same input interface on both sides. A resident graph already has a
+same input interface on both sides. For large periodic motifs include a
+control with one site displaced and report how many copies are evaluated.
+See the [B200 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-general-877.md). A resident graph already has a
 neighbour list and measures a different scope.
 
 ### Trajectory replay
@@ -344,7 +396,46 @@ the whole sequence so neighbour rebuilds count. For small perturbations
 where every list is reusable, report the median call separately.
 For static defects include the classification call in short-run timings.
 
+### Fixed-cell NVT timing
+
+Compare `TM_MD_NVT_TUNE=0` with the unset default on the same GPU.
+Keep the initial state, seed, bath, timestep, logging and COM setting
+fixed. Include neighbour rebuilds and rejected chunks. See the
+[B200 NVT results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-nvt-893.md)
+for separate native comparisons and full simulation timings against
+Symmetrix through ASE. The latter also change the integrator implementation.
+
+### Sparse-output NVE timing
+
+When comparing `TM_MD_NVE_TUNE=0` with automatic tuning, start each run from the
+same positions and velocities. Include rebuilds, speculative replays,
+pressure logging and final output retrieval. Compare each seed separately
+and report the actual skin and the number of host synchronisations.
+
+### CUDA MD with collective motion
+
+Compare `TM_MD_STRETCH=0` against the default on identical trajectories.
+Include graph capture, retries and rebuilds. Record `rebuilds`, `replays`
+and `host_syncs` with `return_stats=True`. Separate imposed drift and
+cell rotation from ordinary thermal motion. The extra graph has a setup
+cost, so a short run may end before it saves time.
+
 ### CUDA MD startup
+
+Use a separate process for each CUDA preload setting and include
+model loading in the total. See the
+[SM100 file load measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-overlap-896.md).
+On SM100, graph-only preparation defers JIT source generation to
+the first evaluation. A cold compiler cache can still dominate it.
+
+For a single periodic NVE system on B200, profile the initial reductions
+and graph setup separately. The [native reduction measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-reduce-896.md)
+use a separate process for each run, including the tensor control.
+
+Use a fresh process for each value of `TM_TABLE_FIXED` on B200. The
+specialised kernels avoid the first use of some cuBLAS routines. When
+the library is warm, the general products can prepare a table faster.
+Measure setup and integration separately.
 
 A first trajectory in a process can initialise operations that later
 models share. Report the first case in each process separately from
@@ -408,6 +499,15 @@ The report records owned device memory and process RSS separately. The later con
 
 ## Single-GPU capacity and multi-GPU scaling
 
+When the work varies along two axes, compare ordinary and staggered cuts on
+the same ranks. Time the slowest rank and include the initial redistribution
+cost over the intended number of steps. Check ghost memory as well as the
+ratio of maximum to mean edge count. For an automatic trial on four
+ranks, the selector adds half the maximum incoming ghost count and one
+sixteenth of the maximum incoming migration count, each divided by mean
+owned atoms, to peak work divided by mean work. These weights are
+heuristics. Check the actual cost on your interconnect.
+
 On an 80 GB A100, the tiled engine completed three consecutive energy, force and stress
 calls on 25.74 million atoms in fp32 and 13.05 million in fp64 (SrTiO₃, MACE-OMAT-0
 medium). Untiled capacities were 1.60 million and 0.847 million respectively. The 25,738,940-atom probe took 118.97 s for its third call and used 65.89 GB of pinned host memory. The 26.19 million-atom probe exceeded available memory.
@@ -446,12 +546,23 @@ on one Xeon socket. The controlled CPU runs use commit `30d33575` and GCC 13.3. 
 
 ## Batched relaxation and MD
 
+Independent [umbrella windows](guide/md.md#batch-independent-umbrella-windows)
+can share a force evaluation. A single window uses scalar parameters even
+when supplied as one-element lists. Time the whole batch and divide by its window
+count for amortised time per window. Compare `MDStats.graph_chunks` and
+`host_syncs` at matching log intervals and include any automatic splits.
+
 For rattled 512-atom MgO cells, fp32 on one A100-80GB, the native drivers took
 0.668 s per structure for relaxation and 2.13 s per structure for 1,000 MD steps.
 These were single runs on a shared cluster. The following tables include neighbour
 lists and show the exact workloads, structure sizes and software versions.
 
 [View the MD and relaxation measurements](_generated/benchmarks.md)
+
+For [quartic NVE](guide/md.md#opt-in-quartic-nve), measure physical time simulated
+per wall second including fitting and graph capture. Compare from the same initial
+state at a full-force timestep that passes the same accuracy checks. Report the
+observation interval and any differences in logging. An outer step spans 8 fs.
 
 ## Match the work in each comparison
 

@@ -15,6 +15,7 @@ import re
 import sys
 import warnings
 import weakref
+from contextlib import contextmanager as _contextmanager
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence
 
@@ -520,7 +521,16 @@ class TurboMACE:
             raise NotImplementedError("a program with more than one lr_les op is not supported")
         # CPU engines take the linear compositions from the lowering (#771); CUDA composes its own
         fold = not (self.is_cuda or self.is_hip or self.is_metal) and _lin_fold_enabled()
-        self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
+        lowered_program = program
+        if self.is_cuda and engine_precision == "fp32" and not self.takes_system_inputs:
+            from ._zero_projection import prune_zero_projection
+
+            lowered_program = prune_zero_projection(program)
+            if precision in ("fp32", "mixed") and env_is("TM_PACK_ANGULAR", "1") and self._sm100_repeated():
+                from ._zero_projection import pack_angular_channels
+
+                lowered_program = pack_angular_channels(lowered_program)
+        self.engine, self.value_ids = lower(lowered_program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
                                             spline_mem_budget=self.spline_mem_budget, fold=fold)
         if precision == "mixed":  # before the first preparation, which chooses its kernels and tables
@@ -783,9 +793,9 @@ class TurboMACE:
         version : int
             Graph version (``next_graph_version()``), non-negative.
         positions : torch.Tensor, optional
-            CUDA: float64 ``(N, 3)`` positions of this list. From ``TM_MORTON_MIN`` atoms (16384) the engine then orders
-            the atoms along a Morton curve within each species, so input in any order runs as fast as spatially
-            ordered input (``TM_MORTON=0`` off). Results change at rounding level only.
+            CPU and CUDA: ``(N, 3)`` positions of this list. From ``TM_MORTON_MIN`` atoms (CPU 3072, CUDA
+            16384) the engine then orders the atoms along a Morton curve within each system and species, so input in
+            any order runs as fast as spatially ordered input (``TM_MORTON=0`` off). Results change at rounding level only.
         """
         if self.is_hip:
             from ._hip_torch import prepare_graph
@@ -806,7 +816,13 @@ class TurboMACE:
                 arrays.append(t.numpy())
             if int(version) < 0:
                 raise ValueError("prepare_graph needs a non-negative graph version")
-            self.engine.prepare_graph(*arrays, S, int(version))
+            pos = None
+            if positions is not None:
+                pos = torch.as_tensor(positions).detach().to("cpu", torch.float64).contiguous()
+                if tuple(pos.shape) != (N, 3):
+                    raise ValueError(f"positions must have shape ({N}, 3)")
+                pos = pos.numpy()
+            self.engine.prepare_graph(*arrays, S, int(version), pos)
             self._prepared = (int(version), N, E, S)
             self._prepared_counts = False
             return
@@ -2090,13 +2106,14 @@ class TurboMACE:
                 or self.takes_system_inputs or N > _PACKED_IO_MAX_ATOMS):
             return None
         io = self._io()
-        # one stream lookup and one read of TM_IO_VIEWS for the call (the staging buffers' stream, as stage and fetch
-        # take it; the launch takes the inputs' device's, the same one unless a caller switched devices)
-        cached = _cuda_io._views_cached()
-        st = torch.cuda.current_stream(io.device)
+        # On a hit we only need the current stream address. The staging path
+        # also needs a torch stream object for event recording and copies.
+        st = cached = None
         td = getattr(self, "_topo_dev", None)
         restaged = td is None or td[0] != ver or self._prepared != (ver, N, E, 1)
         if restaged:
+            cached = _cuda_io._views_cached()
+            st = torch.cuda.current_stream(io.device)
             edges = ref.engine_edges(self._cuda_index())  # the GPU search's device arrays as they are (#762)
             host = [e for e in edges if isinstance(e, np.ndarray)]  # or host arrays: staged with the species
             sp, sy, *staged = io.stage([ref["species"], ref["system"]] + host, st, cached)
@@ -2108,27 +2125,35 @@ class TurboMACE:
             from .embedding import features_from_atoms
 
             features = features_from_atoms(self.program, [atoms])
-        rec = self._skin_io_record(io, N, stress, st)
+        index = io.device.index if io.device.index is not None else torch.cuda.current_device()
+        rec = self._skin_io_record(io, N, stress, index)
         if rec is not None:
             # (#765) the positions and the cell go into the pinned staging buffer here and the engine copies them in,
             # runs, and copies the outputs back in one call; _collect_skin_cuda synchronizes (finish_io)
+            stream = st.cuda_stream if restaged else _raw_stream(torch, index)
             if restaged:
                 io._ev.synchronize()  # (the topology's copy out of the staging buffer)
             np.copyto(rec["h_pos"], pos)
-            np.copyto(rec["h_cell"], np.reshape(cell, (3, 3)))
+            np.copyto(rec["h_cell"], cell)
             _keep = self._set_features(ref["system"], 1, features)  # (td[2]'s host copy: no device read)
             try:
                 self.engine.compute_io(N, E, 1, rec["d_pos"], td[1].data_ptr(), td[2].data_ptr(), 0, 0, 0, ver, True,
-                                       stress, *rec["outs"], st.cuda_stream, rec["in_ptr"], rec["d_pos"],
-                                       rec["in_bytes"], rec["out_ptr"], rec["d_out"], rec["out_bytes"],
-                                       os.environ.get("TM_STATIC_IO", "").strip() != "0", rec["d_cell"], False)
+                                       stress, *rec["outs"], stream, rec["in_ptr"], rec["d_pos"],
+                                       rec["in_bytes"], rec["out_ptr"],
+                                       0 if (N <= 1280 and stress and rec["outs"][0] == rec["d_out"]
+                                             and getattr(_core, "_packed_host_output", False)) else rec["d_out"],
+                                       rec["out_bytes"],
+                                       (env_get("TM_STATIC_IO") or "").strip() != "0", rec["d_cell"], False)
             except RuntimeError as exc:
                 self._skin_rec = None
                 if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
                     raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
                 raise
             self._flush_notices()
-            return (st, cached, cell, pbc, stress, volume, _keep, rec)
+            return (stream, cached, cell, pbc, stress, volume, _keep, rec)
+        if st is None:
+            cached = _cuda_io._views_cached()
+            st = torch.cuda.current_stream(io.device)
         pos_t, cell_t = io.stage([np.ascontiguousarray(pos), np.ascontiguousarray(cell).reshape(1, 3, 3)], st, cached)
         views = io.outputs(N, 1, True, stress, cached=cached)
         if features is None:
@@ -2155,25 +2180,27 @@ class TurboMACE:
             self._flush_notices()
         return (st, cached, cell, pbc, stress, volume, _keep, None)
 
-    def _skin_io_record(self, io, N, stress, st):
+    def _skin_io_record(self, io, N, stress, stream_index):
         """The pinned slots of :meth:`_launch_skin_cuda`'s ``compute_io`` call for ``N`` atoms, kept between calls while
         the staging buffers are the same; ``None`` where the call stages through :meth:`._cuda_io.CudaIO.stage`
         (``TM_CG_LEAN=0``, a ROCm torch, an engine without ``compute_io``, or buffers on another device)."""
         import torch
 
+        if (env_get("TM_CG_LEAN") or "").strip() == "0":
+            self._skin_rec = None
+            return None
         rec = getattr(self, "_skin_rec", None)
         if (rec is not None and rec["key"] == (N, bool(stress)) and io._in_host is rec["in_host"]
-                and io._out_host is rec["out_host"] and st.device_index == rec["index"] == self._cuda_index()):
+                and io._out_host is rec["out_host"] and stream_index == rec["index"] == self._cuda_index()):
             return rec
         self._skin_rec = None
-        if (os.environ.get("TM_CG_LEAN", "").strip() == "0" or getattr(torch.version, "hip", None)
-                or not hasattr(self.engine, "compute_io")):
+        if getattr(torch.version, "hip", None) or not hasattr(self.engine, "compute_io"):
             return None
         views = io.outputs(N, 1, True, stress)
         (h_pos, h_cell), (d_pos, d_cell), in_ptr, _, in_bytes = io.slots([((N, 3), np.float64),
                                                                           ((3, 3), np.float64)])
         index = self._cuda_index()
-        if d_pos.device.index != index or st.device_index != index:
+        if d_pos.device.index != index or stream_index != index:
             return None
         h_out, out_ptr, d_out, out_bytes = io.out_slots()
         rec = dict(key=(N, bool(stress)), index=index, h_pos=h_pos, h_cell=h_cell, d_pos=d_pos.data_ptr(),
@@ -2189,7 +2216,7 @@ class TurboMACE:
         :meth:`_finish` (one structure; formed here directly, the same bits)."""
         st, cached, cell, pbc, stress, volume, _, rec = pending
         if rec is not None:  # compute_io: the outputs are in the pinned buffer once the stream is done
-            self.engine.finish_io(st.cuda_stream)
+            self.engine.finish_io(st)
             hv = rec["h_out"]
             out = {"energy": hv["e"][0], "forces": hv["f"].copy()}
             if stress:
@@ -2969,6 +2996,41 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
                 polar_open_cell=polar_open_cell, head=head)
 
 
+_cuda_prefetched = set()
+
+
+@_contextmanager
+def _preload_cuda(path_or_program, device, precision):
+    """Overlap first-use SM100 code loading with a file read and lowering."""
+    # Only an explicit CUDA request can initialise a device here. A failed
+    # hint leaves normal load and launch error handling in charge.
+    if (isinstance(path_or_program, Program) or not hasattr(_core, "_cuda_preload") or
+            not isinstance(device, str) or not re.fullmatch(r"cuda(?::[0-9]+)?", device) or
+            precision not in ("fp32", "mixed", "fp64") or env_is("TM_CUDA_PRELOAD", "0")):
+        yield
+        return
+    key = (int(device.partition(":")[2] or 0), precision != "fp64")
+    if key[0] > 2**31 - 1 or key in _cuda_prefetched:
+        yield
+        return
+    import threading
+
+    # A concurrent load may query the same code twice. Nothing shares a
+    # model, stream or tensor, and each load joins its own worker even if
+    # the file read fails. CUDA tracks the loaded modules per context.
+    thread = threading.Thread(target=_core._cuda_preload, args=key)
+    try:
+        thread.start()
+    except RuntimeError:
+        yield
+        return
+    try:
+        yield
+    finally:
+        thread.join()
+    _cuda_prefetched.add(key)
+
+
 def load(path_or_program, device: str = "cpu", radial: str = "spline",
          spline_tol: float = 1e-7, elements=None, precision: str = "fp64", dispersion=None,
          spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None,
@@ -3032,12 +3094,13 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     NotImplementedError
         If HIP is requested with an older development-only extension without inference support.
     """
-    prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
-        str(path_or_program))
-    if head is not None:
-        from .embedding import select_head
+    with _preload_cuda(path_or_program, device, precision):
+        prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
+            str(path_or_program))
+        if head is not None:
+            from .embedding import select_head
 
-        prog = select_head(prog, head)
-    return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
-                     elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget,
-                     num_threads=num_threads, polar_open_cell=polar_open_cell)
+            prog = select_head(prog, head)
+        return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
+                         elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget,
+                         num_threads=num_threads, polar_open_cell=polar_open_cell)

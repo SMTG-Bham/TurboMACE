@@ -8,8 +8,8 @@ batch is filled up to the atom budget, runs to the end and is returned, then the
 The host needs a step's results only to decide whether the Verlet-skin neighbour list must be rebuilt
 (:func:`turbomace.neighbors.skin_bound`, TurboMACE's own lists) and whether the previous evaluation produced a
 non-finite energy or force. On CUDA, steps run ahead in speculative chunks with one sync per chunk (``TM_MD_SYNC``,
-see ``_run``); a chunk in which a check fails is undone and taken again one sync per step, so the trajectory is the
-same as with a sync after every step. Logged quantities and trajectory frames are copied to the host
+see ``_run``); a chunk in which a check fails is undone and taken again one sync per step, with the same integrator.
+The selective stretch check can change neighbour rebuilds and hence rounding. Logged quantities and frames go to the host
 asynchronously and become valid at the next sync.
 
 The dynamics is an ensemble object (:mod:`turbomace.md.ensembles`: ``NVE()``, ``NVT(thermostat)``,
@@ -33,7 +33,7 @@ import torch
 from .._batching import (_atom_budget, _element_groups, _halved_budget,
                          _is_cuda_oom, _set_present_elements, _structure_list, _validate_batch_limits)
 from .._driver_graph import EngineReserve
-from .._env import env_off
+from .._env import env_off, env_set
 from .._evaluation import make_evaluator
 from .._segsum import Segments
 from .._threads import omp_threads
@@ -45,7 +45,7 @@ from .ensembles import NVE, NVT, as_ensemble
 from .stepper import MDState, MDStepper
 from .schedule import KtSchedule, resolve as resolve_schedule, target_at, warn_unfollowed
 from ._stepgraph import StepGraph
-from .thermostats import Langevin
+from .thermostats import Bussi, Langevin
 from .qtb import AdaptiveQTB, BathState, QTB
 from .component import RestartableBath
 
@@ -59,12 +59,18 @@ LOG_STRESS_DTYPE = np.dtype(LOG_DTYPE.descr + [("stress", np.float64, (3, 3))])
 
 def _is_committee(model):
     """Whether the run's potential is a :class:`turbomace.committee.Committee` (its log has ``force_dev``)."""
+    # A plain model cannot add committee diagnostics. Keep the lazy
+    # committee import for composites, subclasses and user adapters.
+    from ..model import TurboMACE
+
+    if type(model) is TurboMACE:
+        return False
     from ..committee import Committee
 
     return isinstance(model, Committee)
 
 
-def _log_array(rows, stress, hma=False, qtb=False, force_dev=False):
+def _log_array(rows, stress, hma=False, qtb=False, force_dev=False, bias=False, bias_fields=()):
     """Restore the stress tensor and optional estimator columns in the structured log."""
     dtype = LOG_STRESS_DTYPE if stress else LOG_DTYPE
     if hma:
@@ -75,6 +81,10 @@ def _log_array(rows, stress, hma=False, qtb=False, force_dev=False):
         dtype = np.dtype(dtype.descr + [("qtb_fdt", np.float64)])
     if force_dev:  # a Committee: the largest per-atom force deviation of the members
         dtype = np.dtype(dtype.descr + [("force_dev", np.float64)])
+    if bias:  # a PLUMED bias: its energy (the energy column is the model's; conserved includes both)
+        dtype = np.dtype(dtype.descr + [("bias", np.float64)])
+    if bias_fields:
+        dtype = np.dtype(dtype.descr + [(f, np.float64) for f in bias_fields])
     if stress:
         return np.array([tuple(r[:8]) + (np.reshape(np.asarray(r[8:17], dtype=np.float64), (3, 3)),)
                          + tuple(r[17:]) for r in rows], dtype=dtype)
@@ -150,6 +160,7 @@ class MDResult:
     space_group_start: Optional[tuple] = None
     space_group_end: Optional[tuple] = None
     exchange: Optional[dict] = None  # replica exchange: the structure's group, ladder and acceptances
+    bias: Optional[float] = None  # run(..., bias=PlumedBias(...)): the bias energy (eV) at the last step
 
 
 @dataclass
@@ -187,6 +198,7 @@ class MDFrame:
     volume: Optional[np.ndarray] = None
     conserved: Optional[np.ndarray] = None
     target_temperature: Optional[np.ndarray] = None  # the thermostat target (K) of this step
+    bias: Optional[np.ndarray] = None  # run(..., bias=...): the bias energy (eV); energy is the model's
 
 
 @dataclass
@@ -260,7 +272,13 @@ class _Batch(MDState):
             self.inv_mass = 1.0 / self.mass
         # atoms are sorted by system: the segments come from the host offsets (no sort)
         self._segments = Segments(self.system, S, offsets=t(self.offsets, torch.int64))
-        self.total_mass = integ.system_sum(self.mass, self.segments, S)
+        self.md_reduction = None
+        if host_setup and self.segments.offsets is not None:
+            from .. import _core
+
+            if hasattr(_core, "md_sum"):
+                self.md_reduction = torch.empty(256, dtype=torch.uint8, device=dev)
+        self.total_mass = _nve_sum(self, self.mass)
         self.cell = geometry.cell
         self.cell_ref = t(np.stack([it.cell if it.cell_ref is None else it.cell_ref for it in items]))
         pbc = np.stack([it.pbc for it in items])
@@ -314,6 +332,11 @@ class _Batch(MDState):
             self.constraints.adjust_positions(self, self.pos.clone(), self.pos)
             self.constraints.project(self, self.vel, self.pos)
         self.comps = cfg["ensemble"].components
+        self.native_bias = None
+        if cfg.get("native_bias") is not None:
+            native = cfg["native_bias"]
+            self.native_bias = native.bind(self)
+            self.comps = [*self.comps, native]
         self.comp_state = [c.init_state(self) for c in self.comps]
         for k, c in enumerate(self.comps):  # requeued structures bring their rows back
             for j, it in enumerate(items):
@@ -399,9 +422,9 @@ class MD(_SimulationConfig):
     skin : float or "auto", optional
         Verlet skin in Angstrom: the neighbour list reaches ``r_max + skin`` and is rebuilt when an atom
         has moved half of it. The default ``"auto"`` is 1.0 on a CUDA model when an engine call of the run
-        has under 1024 atoms, and 0.5 otherwise (larger batches, other devices, ``domains``). Small GPU
-        calls are limited by their launches, not by their pairs, so the wider skin costs little there and
-        saves most rebuilds; ``stats.skin`` reports the value used.
+        has under 1024 atoms, and 0.5 otherwise (larger batches, other devices, ``domains``). Eligible
+        sparse-output NVE runs on SM100 can select 0.64 for slower systems of 256 to 1023 atoms.
+        The returned ``stats.skin`` reports the value used.
     max_atoms : int, optional
         Atom budget of a batch. Default: from free device memory on CUDA (halved and retried after
         an out-of-memory error), 4096 on the CPU.
@@ -541,6 +564,7 @@ class MD(_SimulationConfig):
             "trajectory_dir",
             "exchange",
             "first_step",
+            "bias",
         )
     )
 
@@ -558,6 +582,7 @@ class MD(_SimulationConfig):
         trajectory_dir=None,
         exchange=None,
         first_step=0,
+        bias=None,
     ):
         """Run dynamics on fresh inputs using this configuration.
 
@@ -585,6 +610,17 @@ class MD(_SimulationConfig):
             stores the schedule and refuses another moving one).
         steps : int, optional
             Number of steps (default 1000).
+        bias : turbomace.md.NativeBias or turbomace.pimd.PlumedBias, optional
+            A NativeBias adds restraints and walls on device collective variables, includes their
+            virial in pressure and adds their named columns to the run log. Static restraint and
+            wall parameters accept a scalar or one value per structure in input order.
+
+            A PLUMED bias with one input per structure (see :mod:`turbomace.md.plumed`): evaluated on the host at
+            every step and updated once per accepted step. The log gains a ``bias`` column (``energy`` is then the
+            potential without it, ``conserved`` includes it) and each result a ``bias``. Independent structures
+            on one device, without Monte Carlo moves other than ``MonteCarloBarostat``; with ``exchange`` only
+            managed inputs (with METAD: parallel-tempering metadynamics, each bias at its temperature); with ``first_step`` only a passthrough bias with ``continuation=True``.
+            The rest is refused.
         first_step : int, optional
             Single device: continue a run that has completed ``first_step`` steps (default 0, a fresh run). Steps
             are numbered from ``first_step + 1``, so a :class:`~turbomace.md.Ramp`, counter-based noise
@@ -600,7 +636,9 @@ class MD(_SimulationConfig):
             stateless thermostats (Langevin, Bussi, Berendsen, Andersen, GJF, VEC Langevin) two calls give the
             trajectory of one: bit for bit on the CPU engine when the velocities pass through ``ase.Atoms`` unchanged, which stores
             momenta (mass times velocity; for most masses a velocity can change in the last bit, and the runs then
-            agree to rounding). The logged pressure may differ in the last bit (its virial is summed over the second
+            agree to rounding) and the batch has fewer than 3072 atoms or ``TM_MORTON=0`` is set (larger CPU graphs
+            order their atoms by the positions at each neighbour-list build, and the runs then agree to rounding).
+            The logged pressure may differ in the last bit (its virial is summed over the second
             call's fresh neighbour list). Not with ``exchange`` or ``domains`` (which resume from ``checkpoint_dir``).
         structure_ids : sequence of int, optional
             The id of each structure's initial-velocity stream (``default_rng([seed, id])``); default
@@ -650,6 +688,17 @@ class MD(_SimulationConfig):
         if not math.isfinite(first_step) or int(first_step) != first_step or first_step < 0:
             raise ValueError("first_step must be a nonnegative integer")
         first_step = int(first_step)
+        native = None
+        if bias is not None:
+            from .bias import NativeBias
+            if isinstance(bias, NativeBias):
+                if self.domains is not None or type(self.model).__name__ == "MultiGPU":
+                    raise NotImplementedError("native biases require one device per run")
+                native, bias = bias, None
+        if bias is not None:
+            from . import plumed as plumed_mod
+
+            plumed_mod.check_run(self, bias, first_step, exchange)
         if first_step and exchange is not None:
             raise ValueError("first_step is not supported with exchange (the replicas' ladder would start again)")
         if exchange is not None:
@@ -673,6 +722,7 @@ class MD(_SimulationConfig):
                 trajectory_dir=trajectory_dir,
                 exchange=exchange,
                 first_step=first_step,
+                bias=bias,
             ),
         )
         if dispatched:
@@ -757,6 +807,16 @@ class MD(_SimulationConfig):
         # a float, a Ramp, or one of either per structure: (start, end, hold, length) per structure
         sched, ramps = resolve_schedule(temperature, len(structures), int(steps), first_step)
         warn_unfollowed(ramps, ensemble)
+        if native is not None:
+            native.check_count(len(structures))
+            reserved = set(LOG_STRESS_DTYPE.names) | {"bias", "force_dev", "qtb_fdt", "time"}
+            if self.hma is not None:
+                from .hma import HMA_FIELDS
+                reserved.update(k for k, _ in HMA_FIELDS)
+            if reserved.intersection(native.fields):
+                raise ValueError("bias field names must differ from standard log fields")
+        if bias is not None:
+            plumed_mod.check_structures(bias, structures, ramps)
         temps = np.array([s[0] for s in sched], dtype=np.float64)
         ids = list(range(len(structures))) if structure_ids is None else [int(k) for k in structure_ids]
         if len(ids) != len(structures):
@@ -830,7 +890,16 @@ class MD(_SimulationConfig):
                       *(it.n for it in items)])  # (a structure beyond the budget is one call of its own)
         dev, real = state_device(tm, _mps_unsupported(tm, ensemble, bound, self.hma, rex), n_call, MPS_STATE_ATOMS)
         kind = "cuda" if dev.type == "cuda" else "cpu"  # (Metal state on mps runs the CPU kind's control flow)
+        if bias is not None and real != torch.float64:
+            raise NotImplementedError("a PLUMED bias needs float64 MD state (not Metal's float32 state)")
+        session = None if bias is None else plumed_mod.Session(bias, len(items), timestep, units.kB, first_step)
+        if session is not None and rex is not None and any(d["metad"] for d in bias._validate()[1]):
+            exchanger.plumed = session  # parallel-tempering metadynamics: the biases stay at their temperatures
+        if native is not None and real != torch.float64:
+            raise NotImplementedError("native biases require float64 MD state")
         cfg = dict(
+            native_bias=native, has_bias=session is not None or native is not None,
+            plumed=session,
             real=real,
             exchange_index=None if rex is None else rex[1],
             units=None if rex is None else rex[3],
@@ -860,6 +929,8 @@ class MD(_SimulationConfig):
                 _BatchedMDRun(part, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats).run()
         finally:
             EngineReserve(tm, dev).close()
+            if session is not None:
+                session.close()
         stats.wall = time.perf_counter() - t0
         cons_mod.annotate_symmetry(results, structures, bound)
         if rex is not None:
@@ -912,13 +983,56 @@ def _admit(queue, budget, max_systems, units=None):
                 k += 1
         block = [queue[q] for q in range(k)]
         n = sum(b.n for b in block)
+        # A first-step failure can requeue a survivor with a step-zero log before
+        # untouched windows. Keep them separate so each initial row is emitted once.
         if taken and (it.steps_done != taken[0].steps_done or atoms + n > budget
+                      or (it.steps_done == 0 and bool(it.log) != bool(taken[0].log))
                       or (max_systems is not None and len(taken) + k > max_systems)):
             break
         for _ in range(k):
             taken.append(queue.popleft())
         atoms += n
     return taken
+
+
+def _fixed_cell_tuning(cfg, items, dev, model):
+    """Choose a skin and sparse virial schedule for eligible SM100 runs."""
+    ensemble = cfg["ensemble"]
+    if type(ensemble) is NVE:
+        if cfg["fix_com"] or cfg["log_interval"] < 32 or env_off("TM_MD_NVE_TUNE"):
+            return None
+    elif type(ensemble) is NVT and type(ensemble.thermostat) in (Langevin, Bussi):
+        # These fixed-cell thermostats never consume stress. Keep the normal
+        # thermostat, noise, COM projection and replay paths in both cases.
+        if cfg["log_interval"] < 10 or cfg.get("exchange_index") is not None or env_off("TM_MD_NVT_TUNE"):
+            return None
+    else:
+        return None
+    if (dev.type != "cuda" or torch.version.hip is not None
+            or (env_set("TM_DETERMINISTIC") and not env_off("TM_DETERMINISTIC"))
+            or len(items) != 1 or cfg["skin"] != "auto"
+            or cfg["traj_interval"] or cfg["callback"] is not None
+            or cfg["steps"] < 128 or cfg["force_dev"] or cfg["hma"] is not None
+            or cfg["timestep"] != 1. or torch.cuda.get_device_capability(dev) != (10, 0)):
+        return None
+    item = items[0]
+    if (not 256 <= item.n <= 32768 or item.cons or item.steps_done or not item.pbc.all()
+            or item.schedule is not None or model.r_max != 6. or getattr(model, "dispersion", None) is not None):
+        return None
+    from .._repeated import _MP, _MPA
+    from ..model import TurboMACE
+
+    if (type(model) is not TurboMACE or model.radial != "spline"
+            or " ".join(op.op for op in model.program.ops) not in (_MP, _MPA)):
+        return None
+    if item.n >= AUTO_SKIN_ATOMS:
+        return resolve_skin("auto", item.n, True)
+    # The initial displacement predicts cost only. Every step still checks the Verlet bound.
+    step = np.linalg.norm(item.velocities, axis=1).max() * cfg["dt"]
+    if step < .019:
+        return .64
+    # Fast small NVT cells saw no gain even with the original width.
+    return None if type(ensemble) is NVT else resolve_skin("auto", item.n, True)
 
 
 @dataclass(eq=False, repr=False)
@@ -950,12 +1064,15 @@ class _BatchedMDRun:
                 if it.index in units:
                     group[units[it.index]] = group.get(units[it.index], 0) + it.n
             n_call = max([n_call, *group.values()])
-        self.cfg = dict(self.cfg, skin=resolve_skin(self.cfg["skin"], n_call, self.kind == "cuda"))
+        tuned = _fixed_cell_tuning(self.cfg, self.items, self.dev, self.tm) if len(self.structures) == 1 else None
+        self.tuned_fixed_cell = tuned is not None
+        width = tuned if self.tuned_fixed_cell else resolve_skin(self.cfg["skin"], n_call, self.kind == "cuda")
+        self.cfg = dict(self.cfg, skin=width)
         self.stats.skin = self.cfg["skin"]
         self.r_list = self.tm.r_max + self.cfg["skin"]
         self.stepper = MDStepper(self.cfg["ensemble"])
         self.varies_cell = self.stepper.varies_cell
-        self.stateful = any(
+        self.stateful = self.cfg.get("native_bias") is not None or any(
             tag != "step" for c in self.cfg["ensemble"].components for tag in c.state_tags.values()
         )
         # components that evaluate trial geometries inside a step (MonteCarloBarostat): one sync per step,
@@ -966,11 +1083,11 @@ class _BatchedMDRun:
             self.movers = None
         self.traj_every = self.cfg["traj_interval"]
         sync_max = _sync_interval(self.sync_kind)
-        # CUDA: ask for the virial of periodic systems on every step, not only on log steps, so the engine's captured
+        # Outside tuned fixed-cell runs, CUDA asks for the virial on every step so the captured
         # graph keeps one key (the virial is a few small kernels; switching it every log step re-captured the graph).
         # Trial-evaluating components already switch to energy-only calls; honour their virial requirement so the
         # Monte-Carlo barostat only computes stress for logging and the final result.
-        self.virial_always = self.kind == "cuda" and not self.evaluates
+        self.virial_always = self.kind == "cuda" and not self.evaluates and not self.tuned_fixed_cell
         self.rb_cache = not self.varies_cell and _rebuild_cache_on()
         self.evaluator = make_evaluator(
             self.tm, self.structures, self.r_list, self.stats, fixed_cell=not self.varies_cell
@@ -1023,13 +1140,20 @@ class _BatchedMDRun:
         if self.rb_cache and self.kind == "cuda" and torch.version.hip is None:
             b.rb_cache["ref"] = {"system": b.system, "ref": ("cell_must_match", b.cell.clone(), None)}
         self.cfg["plan_safety"] = _plan_safety(b.n_atoms)
+        if self.tuned_fixed_cell and b.n_atoms < AUTO_SKIN_ATOMS and not env_set("TM_MD_PLAN_SAFETY"):
+            self.cfg["plan_safety"] = 1.15
         b.x0.copy_(b.pos)
         _keep_lo(b)
         b.v0.copy_(b.vel)
         b.c0 = b.cell.clone()
         b.cs0 = _clone_state(b.comp_state) if self.stateful else None
+        plumed = self.cfg.get("plumed")
+        if plumed is not None:
+            plumed.start(b, self.results)
         try:
-            self.evaluate(b, True, b.any_periodic, log=True)
+            self.evaluate(b, True, b.any_periodic, log=True, initial=True)
+            if plumed is not None:
+                plumed.started(b.step)
         except _Runaway:  # a structure came in already blown up: it finishes as failed, the rest start again
             self.drop_bad(b)
             return False
@@ -1065,7 +1189,7 @@ class _BatchedMDRun:
         # rebuild or met a non-finite value, the state before step j comes back and step j is taken again as a single
         # step (the rebuild or the drop of a non-finite structure happens there), so trajectories are those of one
         # sync per step bit for bit. k is planned from the margin left to the skin (_plan_chunk).
-        speculate = (sync_max > 1 and self.cfg["skin"] > 0 and b.constraints is None
+        speculate = (sync_max > 1 and self.cfg["skin"] > 0 and b.constraints is None and plumed is None
                      and (not self.evaluates or self.movers is not None))
         single = True   # the next step syncs on its own (the first step, and a step that undid a chunk)
         plan_k = 1      # chunk length planned at the last sync
@@ -1196,7 +1320,8 @@ class _BatchedMDRun:
                 nxt = b.step + 1
                 log_now = nxt % log_every == 0 or nxt == steps
                 try:
-                    self.evaluate(b, bool(status[0]), b.any_periodic and (log_now or needs_virial), log=log_now)
+                    self.evaluate(b, bool(status[0]), b.any_periodic and (log_now or needs_virial), log=log_now,
+                                  step=nxt)
                     # Include trial moves and their accepted-force evaluations in the same retry boundary. Keep
                     # the pre-step outputs until these finish; a retry must replay the entire step, including RNG.
                     self.after_forces(b, log_now)
@@ -1370,14 +1495,18 @@ class _BatchedMDRun:
         for it in items:
             self.finish(it, True)
 
-    def evaluate(self, b, rebuild, virial, exact=True, probe=True, out=None, log=False):
+    def evaluate(self, b, rebuild, virial, exact=True, probe=True, out=None, log=False, step=None, initial=False):
         """Forces at the current positions. ``exact=False`` (inside a speculative chunk) leaves ``b.bad`` to
         :func:`_bad_of` and returns a cheap non-finite probe instead (a 0-d tensor that is non-finite if the energy
         or a force is; it may also overflow for huge finite values, which only costs a replay). ``out``: the step
         graphs' static output buffers (energy, forces, virial), which the engine then writes directly. ``log``: a log
-        step; float32 state (Metal) also takes the per-atom energies then, which the log row sums in float64."""
+        step; float32 state (Metal) also takes the per-atom energies then, which the log row sums in float64.
+        ``step``: the number of the step these positions end (default ``b.step``), for a PLUMED bias."""
         virial = virial or (self.virial_always and b.any_periodic)
         node = log and b.pos_lo is not None
+        plumed = self.cfg.get("plumed")
+        if plumed is not None:  # the positions to the host before the model's launch: PLUMED overlaps the model
+            plumed.stage(b)
         try:
             res = self.evaluator.evaluate(
                 b,
@@ -1402,6 +1531,15 @@ class _BatchedMDRun:
         b.energy, b.forces = res["energy"], res["forces"]
         b.W = res.get("dE_dstrain") if virial else None
         b.node_energy = res.get("node_energy") if node else None
+        if plumed is not None:  # (eager steps only: a host bias turns speculation off)
+            plumed.apply(b, b.step if step is None else step)
+        if b.native_bias is not None and out is None:
+            # Graphed steps add this same bias to the static outputs inside the post graph.
+            b.energy, b.forces = b.energy.clone(), b.forces.clone()
+            if b.W is not None:
+                b.W = b.W.clone()
+            number = b.step if initial else b.nstep if step is None else step
+            b.native_bias.apply(b, number, b.energy, b.forces, b.W, initial=initial)
         if b.constraints is not None:
             b.energy, b.forces = b.energy.clone(), b.forces.clone()
             self.stepper.constrain_forces(b)
@@ -1480,14 +1618,23 @@ class _BatchedMDRun:
         A rejected move then meets the usual skin test."""
         ok = self.cfg["skin"] > 0 and bool(skin_bound(pos, cell, b.nl["ref"], self.r_list, fixed_cell=False) < self.cfg["skin"])
         res = self.evaluator.evaluate(b, pos, cell, rebuild=not ok, virial=False, forces=False)
+        energy = res["energy"]
+        if self.cfg.get("plumed") is not None:  # the bias at the trial geometry (no PLUMED update)
+            energy = energy + self.cfg["plumed"].trial_energy(b, pos, cell, int(b.nstep))
+        if b.native_bias is not None:
+            energy = energy + b.native_bias.energy(pos, cell, b.nstep)
         if b.constraints is not None:  # the restraints' energy at the trial geometry
-            return res["energy"] + b.constraints.restraint_energy(b, pos, cell)
-        return res["energy"]
+            return energy + b.constraints.restraint_energy(b, pos, cell)
+        return energy
 
     def record(self, b):
         """Queue a log row (and run the callback) for the current step."""
+        native = self.cfg.get("native_bias")
+        bias_energy = b.comp_state[-1]["energy"] if native is not None else getattr(b, "bias_energy", None)
         if b.md_core is not None and b.W is not None:
             row = _nve_row(b, self.cfg)
+            if native is not None:
+                row[:, 0] -= bias_energy
         else:
             k = integ.kinetic_energy(b.vel, b.mass, b.segments, b.S)
             temp = integ.temperature(k, b.dof, self.cfg["kB"])
@@ -1497,8 +1644,10 @@ class _BatchedMDRun:
             else:
                 pressure = torch.full_like(k, float("nan"))
             ext = self.stepper.extended_energy(b)
+            # a PLUMED bias has its own column: energy is the potential without it, conserved includes it
+            pot = b.energy if bias_energy is None else b.energy - bias_energy
             row = torch.stack(
-                [b.energy, k, temp, pressure, b.volume, b.energy + k + (0 if ext is None else ext), b.kt / self.cfg["kB"]], 1
+                [pot, k, temp, pressure, b.volume, b.energy + k + (0 if ext is None else ext), b.kt / self.cfg["kB"]], 1
             )
         if self.cfg["log_stress"]:
             if b.W is not None:
@@ -1514,6 +1663,10 @@ class _BatchedMDRun:
             row = torch.cat([row, bath.deviation(b)[:, None]], 1)
         if self.cfg.get("force_dev"):  # a Committee: kept on the batch by its evaluator at the last evaluation
             row = torch.cat([row, b.force_dev.to(row.dtype)[:, None]], 1)
+        if bias_energy is not None:
+            row = torch.cat([row, bias_energy.to(row.dtype)[:, None]], 1)
+        if native is not None:
+            row = torch.cat([row, torch.stack([b.comp_state[-1][f] for f in native.fields], 1)], 1)
         if b.pos_lo is not None:  # float32 state (Metal): the energy columns are summed in float64 on the host
             ke = 0.5 * b.mass * (b.vel * b.vel).sum(1)
             atoms = ke[None] if b.node_energy is None else torch.stack([ke, b.node_energy])
@@ -1533,6 +1686,7 @@ class _BatchedMDRun:
                     host[:, 4].copy(),
                     host[:, 5].copy(),
                     host[:, 6].copy(),
+                    host[:, -1 - (len(native.fields) if native else 0)].copy() if bias_energy is not None else None,
                 )
             )
         elif isinstance(row, tuple):
@@ -1586,7 +1740,7 @@ class _BatchedMDRun:
             out.append(it)
         return out
 
-    def finish(self, it, failed, energy=None, forces=None, stress=None):
+    def finish(self, it, failed, energy=None, forces=None, stress=None, bias=None):
         from ase.calculators.singlepoint import SinglePointCalculator
 
         at = self.structures[it.index].copy()
@@ -1604,8 +1758,14 @@ class _BatchedMDRun:
             if not failed and self.cfg["hash_noise"] and len(self.cfg["ensemble"].components) == 1:
                 at.info[bath.restart_key] = bath.restart_record(it, self.cfg["timestep"], self.cfg["seed"],
                                                                self.cfg["fix_com"])
+        native = self.cfg.get("native_bias")
         log = _log_array(it.log, self.cfg["log_stress"], self.cfg.get("hma") is not None,
-                         isinstance(bath, AdaptiveQTB), self.cfg.get("force_dev", False))
+                         isinstance(bath, AdaptiveQTB), self.cfg.get("force_dev", False),
+                         self.cfg["has_bias"], native.fields if native else ())
+        if native is not None and native.paths is not None:
+            names = [*native.fields, "bias"]
+            data = np.column_stack([log["step"] * self.cfg["timestep"], *[log[f] for f in names]])
+            np.savetxt(native.paths[it.index], data, header="time " + " ".join(names), comments="#! FIELDS ")
         traj = np.stack(it.frames) if it.frames else None
         self.results[it.index] = MDResult(
             at,
@@ -1615,6 +1775,7 @@ class _BatchedMDRun:
             log,
             traj,
             np.asarray(it.frame_steps, dtype=np.int64) if it.frames else None,
+            bias=None if failed or bias is None else float(bias),
         )
 
     def harvest(self, b):
@@ -1635,6 +1796,11 @@ class _BatchedMDRun:
                           "energies and forces: the time step is too large for this system) and finish as failed")
         items_now = self.to_items(b, b.pos, b.vel)
         e, f = b.energy.cpu().numpy().astype(np.float64), b.forces.cpu().numpy().astype(np.float64)
+        # a PLUMED bias: the results are those of the biased run, result.bias the bias's part of the energy
+        if b.native_bias is not None:
+            bias_e = b.comp_state[-1]["energy"].cpu().numpy()
+        else:
+            bias_e = b.bias_energy.cpu().numpy() if self.cfg.get("plumed") is not None else [None] * b.S
         if b.node_energy is not None:  # float32 state: the last (log) step's energies summed in float64
             e = _system_sums(b, b.node_energy)
         W = b.W.cpu().numpy().astype(np.float64) if b.W is not None else None
@@ -1644,7 +1810,7 @@ class _BatchedMDRun:
             if W is not None and np.isfinite(vol[j]):
                 s = W[j] / vol[j]
                 stress = voigt6(s)
-            self.finish(it, bool(bad[j]), float(e[j]), f[b.offsets[j] : b.offsets[j + 1]], stress)
+            self.finish(it, bool(bad[j]), float(e[j]), f[b.offsets[j] : b.offsets[j + 1]], stress, bias_e[j])
 
     def requeue(self, b, budget_now):
         """Return the batch's structures to the front of the queue at their last completed step."""
@@ -1688,10 +1854,12 @@ class _BatchedMDRun:
             b.forces_pending = None
             if bool(pend.any()):
                 rebuild = self.cfg["skin"] <= 0 or not bool(self.bound_of(b) < self.cfg["skin"])
-                self.evaluate(b, rebuild, b.any_periodic and (log_now or self.stepper.needs_virial))
+                self.evaluate(b, rebuild, b.any_periodic and (log_now or self.stepper.needs_virial), step=b.nstep)
 
     def finish_step(self, b, nxt, log_now):
-        """Commit the completed step's counters, log row and trajectory frame."""
+        """Commit the completed step's counters, log row and trajectory frame (and update a PLUMED bias)."""
+        if self.cfg.get("plumed") is not None:
+            self.cfg["plumed"].commit(nxt, b)
         b.step = nxt
         self.stats.steps += 1
         self.stats.atom_steps += b.n_atoms
@@ -1956,7 +2124,8 @@ def _nve_core(b, cfg, model):
     if (b.S != 1 or b.pos.device.type != "cuda" or torch.version.hip is not None or b.real != torch.float64
             or not b.any_periodic or not 0 < b.n_atoms <= 32768 or type(cfg["ensemble"]) is not NVE
             or b.constraints is not None or b.kt_schedule is not None or cfg["log_stress"]
-            or cfg.get("hma") is not None or cfg.get("force_dev") or env_off("TM_MD_FUSED")):
+            or cfg.get("hma") is not None or cfg.get("force_dev") or cfg.get("plumed") is not None
+            or env_off("TM_MD_FUSED")):
         return None
     from .. import _core
     from ..model import TurboMACE
@@ -1986,12 +2155,26 @@ def _nve_flags(b, final=False):
     return flags if final else flags[0]
 
 
+def _nve_sum(b, values):
+    """Reduce one contiguous double vector on the same stream as the MD state."""
+    scratch = getattr(b, "md_reduction", None)
+    if scratch is not None:
+        from .. import _core
+
+        total = values.new_empty(1)
+        with torch.cuda.device(values.device):
+            if _core.md_sum(values.data_ptr(), b.segments.offsets.data_ptr(), total.data_ptr(),
+                            scratch.data_ptr(), scratch.numel(), torch.cuda.current_stream().cuda_stream):
+                return total
+    return integ.system_sum(values, b.segments, b.segments.n)
+
+
 def _nve_row(b, cfg):
     """Keep the same per-system reduction and asynchronously queue the seven NVE observables."""
     stream = torch.cuda.current_stream(b.pos.device).cuda_stream
     terms = torch.empty_like(b.mass)
     b.md_core.md_twice_ke(b.n_atoms, b.vel.data_ptr(), b.mass.data_ptr(), terms.data_ptr(), stream)
-    twice_ke = integ.system_sum(terms, b.segments, 1)
+    twice_ke = _nve_sum(b, terms)
     row = b.vel.new_empty((1, 7))
     b.md_core.md_log(twice_ke.data_ptr(), b.energy.data_ptr(), b.W.data_ptr(), b.volume.data_ptr(),
                      b.items[0].dof, cfg["kB"], cfg["GPa"], b.items[0].kt, row.data_ptr(), stream)

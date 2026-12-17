@@ -255,7 +255,8 @@ class CudaEngineT {
   // out_host after it (none for 0 bytes); static_io as set_static_io for this call, no image cells. With sync, the
   // stream is then synchronized and the geometry checked (check_geometry_synced), else finish_io does both.
   // For packed outputs, out_dev == 0 means energy starts the device staging
-  // buffer. Its contents are scratch. A synchronous static graph may write mapped host slots directly.
+  // buffer. Its contents are scratch. Synchronous static graphs and SM100 image-cell
+  // calls with host-only results may write mapped host slots directly. Wait for finish_io before reading.
   void compute_io(int64_t N, int64_t E, int64_t S, uintptr_t positions, uintptr_t species, uintptr_t system,
                   uintptr_t sender, uintptr_t receiver, uintptr_t shifts, int64_t nl_version, bool need_forces,
                   bool need_virial, uintptr_t energy, uintptr_t forces, uintptr_t virial, uintptr_t stream,

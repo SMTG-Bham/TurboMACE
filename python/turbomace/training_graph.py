@@ -111,8 +111,10 @@ class GraphedStep:
     ----------
     loss : torch.Tensor
         The recorded loss; each call overwrites it.
-    energy, forces : torch.Tensor
-        The recorded step's energies and forces (detached), overwritten by each call.
+    energy : torch.Tensor
+        Detached energies from the recorded step, overwritten by each call.
+    forces : torch.Tensor
+        Detached forces from the recorded step, overwritten by each call.
     record_seconds : float
         Seconds spent recording (warm-up excluded).
 
