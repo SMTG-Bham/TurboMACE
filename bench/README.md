@@ -441,6 +441,8 @@ Check for `SM86 spline row reuse` on both materials. To isolate this change,
 compare against the preceding revision with forward scheduling enabled.
 See the [receiver and spline reuse measurements](baselines/sm86-receiver-reuse-2026-12-17.md)
 for separate kernel timings, whole steps and the repeated regression checks.
+Include 300, 600 and 1,200 K SrTiO₃ frames with a 0.5 Å skin to exercise
+lists averaging more than 96 and at most 100 directed edges per atom.
 
 For [SM86 single-pair measurements](baselines/sm86-single-pair-2026-12-17.md),
 set `TM_REPEATED_MPA0` to the original MPA-0 medium export and

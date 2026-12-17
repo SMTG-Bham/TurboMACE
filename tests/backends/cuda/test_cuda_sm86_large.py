@@ -35,7 +35,7 @@ isolated = Atoms("O" if sto else "Si", cell=[24, 24, 24])
 outputs = {}
 # A partial 512-row tile, then the same size at a lower density. Reuse
 # the model so a shape-only dispatch or stale graph capture is visible.
-for index, repeat in enumerate((4, 12 if sto else 11, 12 if sto else 11, 4)):
+for index, repeat in enumerate((4, 12, 12, 12, 12, 4) if sto else (4, 11, 11, 4)):
     atoms = unit * repeat
     if index == 2:
         atoms.set_cell(atoms.cell * 1.3, scale_atoms=True)
@@ -44,7 +44,15 @@ for index, repeat in enumerate((4, 12 if sto else 11, 12 if sto else 11, 4)):
     # less regular distances. Reusing a weight instead of its coefficients
     # would give the wrong energy even when the row address is unchanged.
     atoms.rattle(0.0001 if index == 1 else 0.03, seed=9)
-    graph, _, _ = build_graph([atoms, isolated], model.r_max + 0.02, model.species_of)
+    skin = 0.02
+    if sto and index in (3, 4):
+        # Thermal skin lists just inside and outside the 100-edge limit.
+        del atoms[-(index - 1):]
+        skin = 0.48 if index == 3 else 0.60
+    graph, _, _ = build_graph([atoms, isolated], model.r_max + skin, model.species_of)
+    if sto and index in (3, 4):
+        degree = len(graph.sender) / len(graph.positions)
+        assert 96 < degree <= 100 if index == 3 else degree > 100
     dg = model.device_graph(graph)
     for step in range(3):
         x = graph.positions.copy()
@@ -79,6 +87,10 @@ def test_sm86_large_replay(tmp_path, material, large, small):
         assert (f"{reuse}, N={large}" in result.stderr) == (name == "auto"), result.stderr
         slabs = "SM86 receiver slabs"
         assert (f"{slabs}, N={large}" in result.stderr) == (material == "sto" and name == "auto")
+        if material == "sto":
+            for schedule in ("SM86 slab grid", "SM86 split receiver", reuse, slabs):
+                assert (f"{schedule}, N={large - 2}" in result.stderr) == (name == "auto")
+                assert f"{schedule}, N={large - 3}" not in result.stderr
         for n in (small, large - 1):
             assert f"{slabs}, N={n}" not in result.stderr
             assert f"{reuse}, N={n}" not in result.stderr

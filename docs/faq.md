@@ -298,7 +298,7 @@ To isolate the backward pass, set only `TM_RECV_STAGE=32` and check that
 both `SM86 split receiver` and `SM86 receiver slabs` disappear from the
 debug output. For SrTiO₃, check
 that the model has three prepared species and the neighbour list averages
-64–96 directed edges per atom, including skin edges.
+64–100 directed edges per atom, including skin edges.
 
 On SM86, a single-element fp32 MPA-0 model can use a different grid
 from the host builder. Set `TM_GRID_STEPS=1` before loading for the

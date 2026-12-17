@@ -195,6 +195,8 @@ the 64-thread receiver separately from the full step.
 The density check uses the mean, so individual receivers can need more stages.
 For dense three-species cells such as SrTiO₃, expect some blocks to process
 a second stage. Compare both schedules on identical moving frames.
+Record the mean directed edge count including the skin. A thermal
+SrTiO₃ list with a 0.5 Å skin can approach the upper limit of 100.
 
 On SM86, compare the default fp32 single-pair grid against
 `TM_GRID_STEPS=1`. Use `TM_DEBUG=1` separately to verify whether the

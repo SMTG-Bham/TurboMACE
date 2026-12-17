@@ -1,6 +1,6 @@
 ## CUDA spline measurements
 
-- Measure SM86 spline row reuse on disordered and hot structures with fewer repeated intervals.
+- Check the SM86 three-species limit on compressed thermal cells above 100 edges per atom.
 - Check the 2,048-receiver SM86 forward schedule and 64-channel backward groups
   on other cards and less regular single-element and three-element cells.
 

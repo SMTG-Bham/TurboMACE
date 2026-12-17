@@ -166,7 +166,7 @@ during forward convolution. Consecutive neighbours in the same spline
 interval can share coefficients for a given species pair. The backward pass can
 also split a receiver’s neighbours into two groups. Dense three-species
 cells can work on each group in two halves of 64 channels. Selection is automatic
-and follows the current graph size. See the [CUDA configuration](../reference/configuration.md)
+and counts skin edges towards the three-species limit of 100 edges per atom on average. See the [CUDA configuration](../reference/configuration.md)
 for the graph and model limits.
 
 On SM86 GPUs such as the RTX 3060, the CUDA device builder automatically

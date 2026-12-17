@@ -312,7 +312,7 @@ keeps the original grid for this comparison. This does not change the spline gri
 SM86 uses the same forward mapping and exclusions with 2,048 receivers per
 tile. It requires fp32 and 8,192–65,536 atoms. The mean number of directed
 edges per atom, including any skin, must be 32–64 for one prepared species
-or 64–96 for three prepared species. Other species counts keep the general
+or 64–100 for three prepared species. Other species counts keep the general
 schedule.
 The ordered fp32 forward kernel can keep the last valid spline row in
 registers across consecutive lookups. It still evaluates each distance

@@ -191,7 +191,8 @@ Compare energies exactly against
 Splitting SM86 receivers across edges or 64-channel groups can also change
 that order. Set
 `TM_RECV_STAGE=32` to compare against the single-block receiver. The same
-checks apply to dense three-species graphs such as SrTiO₃.
+checks apply to dense three-species graphs such as SrTiO₃, including
+skin lists on either side of the 100-edge mean.
 
 On SM86 the fp32 device builder first tries 1,792 intervals for a
 single 1,794-column Agnesi table at the default tolerance of 1e-7
