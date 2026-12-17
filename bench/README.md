@@ -921,3 +921,17 @@ molecules (split 01 NPZ files, as for `readout-ridge`). It compares Adam on ever
 `turbomace.optim.hybrid_optimizer`, which puts Muon on the channel matrices and Adam on the rest. Both arms start from
 the same weights and see the same batches, over three learning rates, three checkpoints and three seeds. See the
 [15 December baseline](baselines/hybrid-muon-2026-12-15.md).
+
+## CUDA bead neighbour compaction experiment
+
+With Triton installed, run `python -m bench.pimd_compact /path/to/omat0.tmace --material water`
+and repeat with `--material oxide`. This single-process benchmark compares independent bead lists,
+replicated centroid candidates and per-bead filtering of centroid candidates at cutoff plus skin.
+It prints one JSON record per bead count and skin, with all six execution orders. The optional
+kernels run only during the experiment. No installed driver defaults change.
+
+Times include setup of each trajectory. Rebuild times use 32 iterations after warm-up.
+The scalar count covers PyTorch scalar reads during one rebuild. The separate driver count
+excludes these reads. Peak Torch allocation is in bytes. Engine bytes report retained buffers
+after the run, including earlier high-water marks. Compare the same precision and skin and
+also compare the best skin per method.
