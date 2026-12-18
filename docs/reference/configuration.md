@@ -359,8 +359,10 @@ To retain the linear grid, set `TM_FWD_CPT=1` for fp32 or `TM_FWD_CPT=2`
 for mixed precision before starting the process.
 
 In the same SM86 size, density and species range, the atomic spline
-receiver can split alternating edges into two groups with 32-edge stages
-in fp32 and default mixed precision. Setting `TM_MX_H16` explicitly disables
+receiver can split edges into two groups with 32-edge stages in fp32
+and default mixed precision. For one prepared species at 216–511 atoms,
+the ordered fp32 receiver uses one group when the mean degree including
+skin is at most 48. Setting `TM_MX_H16` explicitly disables
 both SM86 mixed schedules. Use `TM_MX_H16=2` for the compact forward
 and original receiver, or `TM_FWD_CPT=2` alone for the compact forward
 with automatic receiver scheduling.

@@ -228,7 +228,10 @@ interval can share coefficients for a given species pair. The backward pass can
 also split a receiver’s neighbours into two groups and visit them in
 the spline order prepared for the forward pass. Each group can use
 four blocks of 32 channels for one species or two blocks of 64 channels
-for three species. In default mixed precision the half-warp forward
+for three species. For one species at 216–511 atoms and at most 48 edges
+per atom on average, the ordered fp32 receiver keeps all neighbours
+together to avoid reading the output gradient twice.
+In default mixed precision the half-warp forward
 pass reads the same fp32 spline rows as the backward pass.
 Automatic selection counts skin edges towards the
 mean edge limits of 32–64 and 64–100 per atom, respectively. See the [CUDA configuration](../reference/configuration.md)

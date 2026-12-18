@@ -7124,7 +7124,6 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         recv_rb(false) == 8 && recv_stage(false) == 32 && recv_threads(false) == 128) {
       J = 2;
       receiver_slabs = recv_kmode(false) == 1 && recv_cpt(false) == 1;
-      if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM86 split receiver, N=%lld\n", (long long)E.g.N);
     }
     // Two SM80 blocks can each cover half a typical shell in a single stage.
     // Additional blocks repeat the gradient loads, especially in fp64.
@@ -7308,6 +7307,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const unsigned sh = unsigned(recv_shmem(!spline_w(E), nY));
       const bool ordered = receiver_slabs && loc.order && jit_recv_ordered && !dvk;
       const bool single_warp = ordered && E.present.size() == 1;
+      // A short shell fits in two stages. One warp per channel group
+      // avoids fetching the same output gradient for both halves.
+      if (single_warp && Nn < 512 && E.g.E <= 48 * Nn) J = Ji = 1;
+      if (receiver_slabs && env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv: SM86 %s receiver, N=%lld\n", J == 1 ? "unsplit" : "split", Nn);
       auto launch = [&](CUfunction f, unsigned grid, void** a) {
         if (sh > 48 * 1024) cuFuncSetAttribute(f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, int(sh));
         dim3 blocks(grid);

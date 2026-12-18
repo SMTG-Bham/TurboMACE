@@ -382,9 +382,10 @@ the kernel can keep coefficients across consecutive lookups. The
 `channels=16` label counts the channels in each half warp. Each receiver
 uses its own edge list and each edge still uses its own distance. Set `TM_FWD_CPT=1` in a fresh
 process to compare schedules while keeping the same spline coefficients.
-To isolate the backward pass, set only `TM_RECV_STAGE=32` and check that
-both `SM86 split receiver` and `SM86 receiver slabs` disappear from the
-debug output. For SrTiO₃, check
+`SM86 unsplit receiver` means a small single-species cell uses one
+edge group per channel block. To isolate the backward pass, set only
+`TM_RECV_STAGE=32` and check that `SM86 receiver slabs` disappears
+from the debug output. For SrTiO₃, check
 that the model has three prepared species and the neighbour list averages
 64–100 directed edges per atom, including skin edges.
 `SM86 ordered receiver` means that the backward pass also uses the

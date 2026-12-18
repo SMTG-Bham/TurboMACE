@@ -16,6 +16,7 @@
   quadratic moment products in existing cubic models. Include a Lean checker.
 
 - Extend SM86 fp32 spline convolution scheduling to eligible single-species graphs with 216–511 atoms.
+  Use a single edge group for the ordered receiver up to 48 edges per atom on average.
 
 - Reuse ordered edge records across two fp32 channels on eligible B200 graphs,
   including those above six through ten atoms per SM.

@@ -252,7 +252,9 @@ show small gains on thermal frames and small slowdowns on some crystals.
 Setting `TM_FWD_CPT=1` bypasses both tile sizes.
 
 On SM86, include sizes on either side of 216 atoms for one species and
-512 for three in fp32. Check the 8,192-atom threshold in
+512 for three in fp32. At 216–511 atoms, compare the
+[ordered receiver timings](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/sm86-short-shell.md)
+on a single species with the same skin and mean degree. Check the 8,192-atom threshold in
 mixed precision. Record the active edge count, since changes to the
 neighbour skin can also change the schedule. Time the default against `TM_FWD_CPT=1` in fresh
 processes with the same prepared species and neighbour lists. Compare the

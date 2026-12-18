@@ -291,7 +291,9 @@ edges or groups of 32 or 64 channels can also change that order. The ordered rec
 index for each sender, harmonic and gradient. Only the order of atomic
 additions can change. Set `TM_RECV_STAGE=32` to compare against the
 single-block receiver. Include skin lists on either side of the mean
-limits of 64 edges for silicon and 100 for SrTiO₃.
+limits of 64 edges for large silicon cells and 100 for SrTiO₃.
+For single-species fp32 cells with 216–511 atoms, check both sides of
+48 edges per atom where the ordered receiver changes its grouping.
 
 On SM80 and SM86 the fp32 device builder first tries 1,792 intervals for a
 single 1,794-column Agnesi table at the default tolerance of 1e-7

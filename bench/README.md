@@ -485,7 +485,9 @@ Report the mean edge count including the skin. Use the previous revision
 for the 128-row control because `TM_FWD_CPT=1` disables both tile sizes.
 
 For SM86 fp32, also time 512–8,191 atoms and
-[216–511 atoms with one species](baselines/sm86-small-si.md). Include the ASE skin change at
+[216–511 atoms with one species](baselines/sm86-small-si.md). Check
+[one edge group](baselines/sm86-short-shell.md) with short neighbour lists.
+Include the ASE skin change at
 1,024 and the inner list at 4,096. Compare the default with each override
 separately and with both together. Use `TM_DEBUG=1` outside the timed loop
 to verify dispatch after each size change.
