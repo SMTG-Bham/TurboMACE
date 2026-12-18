@@ -59,6 +59,42 @@ frames per cell (rattle 0.02 to 0.14 Å). All 192 arrays of energy,
 forces and stress matched byte for byte across fp32, fp64, exact
 radial and spline runs.
 
+## Combined CPU result
+
+Baskerville job 1022169 compared the original CPU source at
+`c60dfe137c6faa6c1b26eb1be90665d4f2cde052` with both changes at
+`efac2eb7d76e277007270a64c41fdde3ba9efa08`. The control was the
+[original reduction baseline](cpu-angular-sums.md) and the candidate
+was the same binary as job 1022157. Both ran on exclusive ncr-cpu05
+with the same workloads, binding, timing protocol and RSS scope as above.
+
+| Cell | Case | Median ms | Time change | Atom-steps/s | Peak MiB |
+|---|---|---:|---:|---:|---:|
+| Si | fp64-exact-1 | 149.096 → 149.473 | +0.25% | 1449 → 1445 | 557.6 → 557.2 |
+| Si | fp64-spline-1 | 78.562 → 77.443 | -1.42% | 2749 → 2789 | 667.6 → 667.9 |
+| Si | fp32-exact-1 | 81.438 → 79.395 | -2.51% | 2652 → 2721 | 533.0 → 532.9 |
+| Si | fp32-spline-1 | 51.102 → 49.072 | -3.97% | 4227 → 4402 | 692.4 → 693.3 |
+| Si | fp64-spline-8 | 46.708 → 46.187 | -1.12% | 21409 → 21651 | 812.9 → 811.7 |
+| Si | fp32-spline-8 | 31.239 → 30.263 | -3.13% | 32011 → 33044 | 768.7 → 770.6 |
+| SrTiO₃ | fp64-exact-1 | 167.033 → 165.397 | -0.98% | 808 → 816 | 681.2 → 681.1 |
+| SrTiO₃ | fp64-spline-1 | 74.662 → 73.848 | -1.09% | 1808 → 1828 | 1075.1 → 1075.0 |
+| SrTiO₃ | fp32-exact-1 | 95.117 → 92.730 | -2.51% | 1419 → 1456 | 653.7 → 653.4 |
+| SrTiO₃ | fp32-spline-1 | 52.885 → 50.658 | -4.21% | 2553 → 2665 | 1184.3 → 1184.7 |
+| SrTiO₃ | fp64-spline-8 | 45.037 → 44.362 | -1.50% | 13877 → 14089 | 1251.3 → 1247.9 |
+| SrTiO₃ | fp32-spline-8 | 32.826 → 31.549 | -3.89% | 19040 → 19810 | 1305.1 → 1305.5 |
+
+All 12 controlled comparisons passed the 3% gate. The one-thread fp64 exact silicon case came in 0.25% slower in the
+suite. Job 1022172 repeated that case on exclusive ncr-cpu06 with the
+same binaries pinned to core 0. Eight fresh processes ran in ABBA BAAB
+order with A the original, six warm-ups and 23 calls per process.
+The median of the four process medians was 149.019 → 147.219 ms.
+All four candidate processes were faster than every control process.
+
+A separate inspection of five existing exports (96-channel, field,
+OMAT, polar and r2SCAN) found the same four eligible instructions
+0, 2, 5 and 8 of the second convolution in fp32 and fp64. This checks
+the coupling pattern only. Timings above are for r2SCAN.
+
 ## Rejected alternatives
 
 The prefetch experiment in job 1022153 used the original CPU control of
