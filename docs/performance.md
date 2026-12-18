@@ -154,7 +154,9 @@ before comparing warm calls. For 384 to 2,047 atoms on A100, compare
 automatic skin with a fixed skin over at least 128 calls. Use `skin=1.0`
 below 1,024 atoms and `skin=0.5` from 1,024 atoms. If displacement
 invalidates the new list soon after call 16, the extra build can cost
-more than it saves. For 64 to 1,023 atoms on B200, compare
+more than it saves. For the [call 128 trial](guide/compute.md#ase-calculator-lists),
+time at least 310 calls and compare with a run that leaves the inner skin
+soon after call 128. For 64 to 1,023 atoms on B200, compare
 `skin="auto"` with `skin=1.0` after 330 warm-ups. See the
 [small-system measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-929.md).
 For 4,096 to 65,536 atoms on CUDA, use `skin=0.5` and at least 30 warm-ups. Also test moving frames that leave the

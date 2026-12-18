@@ -53,6 +53,9 @@
 - Keep the SM80 single-pair fp32 grid paired with `TM_GRID_STEPS=1` in A100 checks.
   Check both median call time and mean time including list rebuilds for hot silicon.
 
+- Compare filtering the outer list with a fresh GPU search at call 128,
+  including motion just after the [switch](bench/baselines/ase-inner-reuse.md).
+
 - Measure the cost of filtering an existing ASE neighbour list on A100 at both automatic skins
   when motion invalidates the shorter list just after it was built.
 

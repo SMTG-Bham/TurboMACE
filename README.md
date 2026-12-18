@@ -107,9 +107,9 @@ directly from the spherical harmonics.
 On A100, eligible fp32 ASE calls with 1,280–2,048 atoms can replay a
 CUDA graph after four calls with the same prepared neighbour list.
 
-For dense, nearly stationary ASE cells on A100, the calculator can try
-a [shorter neighbour list](docs/guide/compute.md#ase-calculator-lists)
-from call 16 at 384–2,047 atoms. An explicit skin keeps the original list.
+For dense, nearly stationary ASE cells, the CUDA calculator can try a
+[shorter neighbour list](docs/guide/compute.md#ase-calculator-lists)
+after repeated calls. An explicit numeric skin keeps the original list.
 
 Small periodic CUDA MD batches can [reuse neighbour lists](docs/guide/md.md#collective-motion)
 through collective drift or cell rotation without changing the cutoff.

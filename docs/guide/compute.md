@@ -44,10 +44,18 @@ For repeated `compute_graph` calls with a fixed CUDA device graph and host posit
 `TurboMACECalculator(model, skin="auto")` keeps a 1.0 Å outer skin below
 1,024 atoms on CUDA and 0.5 Å from 1,024 onwards. If the outer list has
 at least 64 neighbours per atom on average, the calculator may try a
-second list with a 0.1 Å skin. It tries once per outer list, on the 16th
-eligible call for 4,096 to 65,536 atoms and for 384 to 2,047 atoms on
-A100 (SM80). For 64 to 1,023 atoms on B200 (SM100), the trial starts
-on call 256. Other sizes keep the outer list.
+second list with a 0.1 Å skin. It tries once per outer list. The table
+shows the eligible call that triggers the trial. A dash means that the
+calculator keeps the outer list.
+
+| Atoms | SM80 (A100) | SM100 (B200) | Other CUDA devices |
+|---|---:|---:|---:|
+| 64–383 | — | 256 | — |
+| 384–1,023 | 16 | 256 | 128 |
+| 1,024–2,047 | 16 | 128 | 128 |
+| 4,096–65,536 | 16 | 16 | 16 |
+
+All other sizes keep the outer list.
 
 At that point the calculator checks that the cell still matches and every
 Cartesian position component differs by less than 0.025 Å from the outer

@@ -309,9 +309,9 @@ This override leaves the receiver and first-layer basis schedules in place. It a
 
 ## Why can an ASE call take longer after several small displacements?
 
-The default CUDA calculator may build a second, shorter list on the 16th
-eligible call for 4,096 to 65,536 atoms and for 384 to 2,047 atoms on
-A100. For 64 to 1,023 atoms on B200 the trial runs on the 256th call.
+The default CUDA calculator may build a second, shorter list on call
+16, 128 or 256 of the same outer list. The [trial schedule](guide/compute.md#ase-calculator-lists)
+depends on the atom count and GPU.
 Further calls can recover that cost if the positions
 remain close and the cell stays fixed. For short sequences, set the outer
 skin explicitly to keep just the ordinary list. Use `skin=1.0` below

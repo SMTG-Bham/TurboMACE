@@ -1398,7 +1398,7 @@ def _build_graph_images(atoms_list, cutoff, species_of, backend, Graph):
 # medium on an A100, 1.0 A against 0.5 A is faster per MD step up to about 1000 atoms and slower beyond.
 # Other devices keep 0.5 A: their evaluation time follows the pairs.
 AUTO_SKIN_ATOMS = 1024
-ASE_INNER_LIMIT = 2048  # exclusive upper bound for the small SM80 ASE trial
+ASE_INNER_LIMIT = 2048  # exclusive upper bound for the smaller ASE trial
 AUTO_SKIN_SMALL, AUTO_SKIN_LARGE = 1.0, 0.5
 
 
@@ -1679,10 +1679,9 @@ class SkinGraphBuilder:
     def _ase_inner(self, atoms, ref, cell, pos):
         """An optional shorter CUDA list for dense, nearly stationary ASE workloads.
 
-        Keep the original list as fallback. Try once on call 16 of a large outer
-        list or 384–2,047 atoms on SM80, or call 256 on small SM100 lists.
-        A failed attempt or a move
-        beyond the inner skin ends the trial until the outer list is rebuilt.
+        Keep the original list as fallback. Try once per outer list. A
+        failed attempt or a move beyond the inner skin ends the trial
+        until the outer list is rebuilt.
         Each graph has a distinct engine version.
         """
         if not self._auto or "dev" not in ref or not pos.flags.c_contiguous:
@@ -1695,17 +1694,20 @@ class SkinGraphBuilder:
                 if ref.n_edges() < 64 * len(pos):
                     ref["inner"] = None
                     return ref
-                # Query the device only once per outer list. On A100 the
-                # shorter list pays off earlier for a few hundred atoms.
+                # A switch costs a search and can invalidate a captured
+                # graph. Wait for sustained reuse outside the existing
+                # early SM80 and delayed small SM100 trials.
                 if len(pos) < ASE_INNER_LIMIT:
                     import torch
 
                     cap = torch.cuda.get_device_capability(ref["dev"][0].device)
                     if cap == (10, 0) and len(pos) < AUTO_SKIN_ATOMS:
                         ref["inner_delay"] = 255
-                    elif cap != (8, 0) or len(pos) < 384:
+                    elif len(pos) < 384:
                         ref["inner"] = None
                         return ref
+                    elif cap != (8, 0):
+                        ref["inner_delay"] = 127
             if state < ref.get("inner_delay", 15):
                 ref["inner"] = state + 1
                 return ref

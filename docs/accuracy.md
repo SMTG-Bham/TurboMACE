@@ -350,8 +350,8 @@ The CUDA calculator's optional 0.1 Å inner skin limits each Cartesian
 component of displacement to less than 0.025 Å at fixed cell. The change
 in pair distance is below 2 × √3 × 0.025 Å, which leaves every omitted
 pair beyond the cutoff. Different lists can change floating-point summation
-order. The same checks apply to small cells on SM80 (384 to 2,047 atoms)
-and SM100 (64 to 1,023 atoms).
+order. The same checks apply at every
+[trial size and delay](guide/compute.md#ase-calculator-lists).
 Deterministic mode disables this optimisation.
 
 ## Repeated environments

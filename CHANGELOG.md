@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Try a shorter CUDA ASE neighbour list after 128 eligible calls for
+  dense cells of 384–2,047 atoms. Preserve the existing SM80 and small
+  SM100 schedules and explicit numeric skins.
+
 - Reuse the joint angular derivative in the CUDA fp32 spline backward
   pass for eligible dense graphs below 2,048 atoms across GPU architectures.
 

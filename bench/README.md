@@ -273,10 +273,12 @@ which needs a unique `name`. Useful fields: `model.variant`/`model.seed`, `struc
 `structure.seed`, `scope`, `batch`, `threads`, `outputs`, `radial`, `precision`, `cache`, `warmup`, `samples`,
 `iterations`. Local model paths are relative to the configuration file. `--timeout` limits each isolated worker.
 
-For 384 to 2,047 atoms on A100, compare automatic skin with a numeric skin
+For 384 to 2,047 atoms on CUDA, compare automatic skin with a numeric skin
 of 1.0 below 1,024 atoms or 0.5 from 1,024 atoms.
-Include the cost of the 16th eligible call and time a sequence that
-leaves the shorter list after a few calls. Report warm times separately.
+Include the cost of call 16 on SM80 and call 128 on other GPUs except
+for the SM100 range below. For the [call 128 measurements](baselines/ase-inner-reuse.md)
+use 310 calls, then repeat with motion that leaves the shorter list on
+call 131. Report warm times separately.
 
 For [64 to 1,023 atoms on B200](baselines/b200-929.md)
 compare auto with `skin=1.0` after 330 warm-ups. Time the 256th eligible
