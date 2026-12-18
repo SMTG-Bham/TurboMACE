@@ -4,7 +4,8 @@ Pass one ASE structure to `compute` for a single-point calculation. The model mu
 
 For repeated CUDA fp32 evaluations, you can [tune an ASE calculator](interfaces.md#tune-a-cuda-calculator).
 The model can also use the selected kernel when you evaluate a matching graph
-directly. Other shapes use the normal schedule. Only the explicit ASE search
+directly. Selection follows the current edge count, so switching back to
+the original list also restores its schedule. Other shapes use the normal schedule. Only the explicit ASE search
 runs timing comparisons or reads the calibration cache.
 
 ```python

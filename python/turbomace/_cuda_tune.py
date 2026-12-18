@@ -153,6 +153,7 @@ def _search(activate, step):
 
 def autotune(calculator, atoms, *, cache_dir, refresh):
     from .ase import TurboMACECalculator
+    from .neighbors import ASE_INNER_DELAY
 
     start = time.perf_counter()
     model = calculator.model
@@ -213,24 +214,23 @@ def autotune(calculator, atoms, *, cache_dir, refresh):
     engine._set_forward_schedule(0)
     try:
         step()
-        # The usual inner list trial finishes by call 16. If the probe
-        # still has a delayed trial, measure both lists independently.
+        # Motion can end even the earliest trial before the short list
+        # gets used. Always measure the original list on its own first.
         ref = probe.neighbors._ref
-        if ref is not None and isinstance(ref.get("inner"), int):
-            for _ in range(15):
-                step()
-        delayed = ref is not None and isinstance(ref.get("inner"), int)
-        if delayed:
+        pending = ref is not None and isinstance(ref.get("inner"), int)
+        if pending:
             ref["inner"] = None
         report = calibrate()
-        if delayed:
+        if pending:
             engine._set_forward_schedule(0)
             # Advance only this private probe. The production calculator
             # keeps its own neighbour lists, delay and motion checks.
-            ref["inner"] = ref["inner_delay"]
+            delay = ref.get("inner_delay", ASE_INNER_DELAY)
+            ref["inner"] = delay
             step()
             if isinstance(ref["inner"], dict):
                 report["inner"] = calibrate()
+                report["inner"]["first_call"] = delay + 1
                 report["cached"] &= report["inner"]["cached"]
                 ref["inner"] = None
                 step()

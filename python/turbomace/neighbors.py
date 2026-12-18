@@ -1398,6 +1398,7 @@ def _build_graph_images(atoms_list, cutoff, species_of, backend, Graph):
 # medium on an A100, 1.0 A against 0.5 A is faster per MD step up to about 1000 atoms and slower beyond.
 # Other devices keep 0.5 A: their evaluation time follows the pairs.
 AUTO_SKIN_ATOMS = 1024
+ASE_INNER_DELAY = 15  # number of ordinary calls before trying a shorter list
 ASE_INNER_LIMIT = 2048  # exclusive upper bound for the small SM80 ASE trial
 AUTO_SKIN_SMALL, AUTO_SKIN_LARGE = 1.0, 0.5
 
@@ -1706,7 +1707,7 @@ class SkinGraphBuilder:
                     elif cap != (8, 0) or len(pos) < 384:
                         ref["inner"] = None
                         return ref
-            if state < ref.get("inner_delay", 15):
+            if state < ref.get("inner_delay", ASE_INNER_DELAY):
                 ref["inner"] = state + 1
                 return ref
         from . import _core

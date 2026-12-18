@@ -240,9 +240,10 @@ class TurboMACECalculator(Calculator):
             ``schedule`` (``"auto"`` keeps the default), ``cached`` (a cache hit),
             ``timings_ms`` (screening medians), ``confirmation_ms`` (up to two
             fresh comparisons with the default, empty on a cache hit)
-            and ``seconds`` (total elapsed time including preparation). When ASE
-            delays a second list beyond warm-up, ``inner`` reports the separate
-            choice for that shorter list. A hit then requires both entries.
+            and ``seconds`` (total elapsed time including preparation). The top-level
+            choice applies to the original list. When ASE can build a shorter
+            one, ``inner`` reports its choice and ``first_call`` gives its
+            earliest possible use. A hit then requires both entries.
         """
         from ._cuda_tune import autotune
 

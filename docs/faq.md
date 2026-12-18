@@ -9,8 +9,9 @@ A lower screening time alone is insufficient. Check `confirmation_ms` for
 repeat timings. The report omits schedules that cannot run or fail the
 numerical check.
 
-An `inner` entry reports the shorter list separately. Either list can keep
-the default while the other benefits. A cached list has no timing samples.
+An `inner` entry reports the shorter list separately. A moving trajectory
+may use only the original list, even when calibration finds a faster kernel
+for the shorter one. A cached list has no timing samples.
 The first lookup in a process reads the native library to identify the build.
 To repeat the measurement on an idle GPU, call
 `atoms.calc.autotune(atoms, refresh=True)`. See the

@@ -13,7 +13,9 @@ stress component. A nonfinite reference stops calibration. A failed
 candidate is excluded. If two neighbour lists are timed, each has its own
 reference. Factoring the radial weight into the input before the angular
 contraction changes fp32 rounding. The check covers the supplied frame. Each timing comparison repeats the
-check, and cached alternatives also need to pass. Validate
+check, and cached alternatives also need to pass. Include frames on both
+sides of a list switch and after a displacement restores the original list
+when checking your own trajectories. Validate
 other configurations against the original checkpoint before production.
 
 ## Short CUDA force reductions

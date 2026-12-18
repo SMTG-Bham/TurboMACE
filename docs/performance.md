@@ -33,7 +33,7 @@ the completed comparisons. A cache hit has no timing samples.
 The `seconds` field includes setup and cache access. Measure the first
 cache hit in a new process separately from
 subsequent hits, which can reuse the native library digest.
-For a delayed shorter list, `inner` has its own timings and
+When a shorter list is available, `inner` has its own timings and
 `cached` flag. The top-level `cached` flag requires a hit for every list.
 
 Compare the selected schedule against a separately loaded model on the same

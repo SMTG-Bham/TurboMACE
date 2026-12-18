@@ -93,6 +93,11 @@ for current in (accepted[0], 0):
     TurboMACECalculator(calc.model).calculate(dilute)
     assert eng._forward_schedule_info()["applied"] == 0
 
+# Exercise the early trial even on devices that normally defer it.
+if sys.argv[2] == "early":
+    from turbomace import neighbors
+    neighbors.ASE_INNER_LIMIT = 0
+
 # Exercise the cache hit independently of timing noise on CI.
 fingerprints = []
 original = tune._fingerprint
@@ -100,14 +105,25 @@ def count(program):
     fingerprints.append(original(program))
     return fingerprints[-1]
 tune._fingerprint = count
+saved = []
+write = tune._write
+def record(path, schedule):
+    saved.append(path)
+    write(path, schedule)
+tune._write = record
 decision = calc.autotune(a, cache_dir=cache)
+tune._write = write
 assert len(fingerprints) == 1
 assert len(decision["confirmation_ms"]) <= 2
 assert not decision["cached"] and "auto" in decision["timings_ms"], decision
 paths = list(cache.glob("*.json"))
 assert len(paths) == 1 + ("inner" in decision)
-for path in paths:
-    tune._write(path, tune._MODES[chosen])
+if sys.argv[2] == "early":
+    assert decision["inner"]["first_call"] == 16
+assert set(paths) == set(saved)
+tune._write(saved[0], tune._MODES[chosen])
+if "inner" in decision:
+    tune._write(saved[1], "auto")
 second = TurboMACECalculator(tm.load(source, device="cuda", precision="fp32"))
 hit = second.autotune(a, cache_dir=cache)
 assert len(fingerprints) == 2 and fingerprints[0] == fingerprints[1]
@@ -117,9 +133,22 @@ assert second.model.engine._forward_schedule_info()["applied"] == chosen
 assert eng._forward_schedule_info()["mode"] == tune._MODES.index(decision["schedule"])
 np.testing.assert_array_equal(a.positions, before)
 if "inner" in hit:
-    for _ in range(260):
+    # Different cached decisions must be honoured on both sides of
+    # the switch and when motion retires the shorter list.
+    switch = hit["inner"]["first_call"]
+    assert hit["inner"]["schedule"] == "auto" and switch in (16, 256)
+    info = second.model.engine._forward_schedule_info
+    for _ in range(switch - 1):
         second.calculate(a)
-    assert second.model.engine._forward_schedule_info()["applied"] == chosen
+    assert info()["applied"] == chosen
+    second.calculate(a)
+    assert info()["applied"] == 0
+    assert tune._matches(second.results, ref, len(a))
+    moved = a.copy()
+    moved.positions[0, 0] += .07
+    second.calculate(moved)
+    assert info()["applied"] == chosen
+    second.calculate(a)
     assert tune._matches(second.results, ref, len(a))
 
 # Cross the 512-row tile boundary with nonuniform distances. A zero
@@ -146,11 +175,13 @@ assert second.model.engine._forward_schedule_info()["mode"] == 0
 """
 
 
-@pytest.mark.parametrize("override", [None, "TM_FWD_CPT", "TM_DETERMINISTIC"])
+@pytest.mark.parametrize("override", [None, "early", "TM_FWD_CPT", "TM_DETERMINISTIC"])
 def test_forward_schedules(tmp_path, override):
     settings = {"TM_GRAPH": "1", "TM_DETERMINISTIC": "0"}
-    if override:
+    scenario = override or "search"
+    if override and override.startswith("TM_"):
         settings[override] = "1"
+        scenario = "override"
     env = python_env(settings, remove=[k for k in os.environ if k.startswith(
         ("TM_FWD_", "TM_CONV_", "TM_JIT", "TM_SPLINE_PLANES", "TM_MX_H16"))])
-    run_python(_RUN, tmp_path, "override" if override else "search", cwd=ROOT, env=env)
+    run_python(_RUN, tmp_path, scenario, cwd=ROOT, env=env)

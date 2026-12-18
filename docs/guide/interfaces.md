@@ -38,9 +38,13 @@ The search uses a copy of the structure. It can cost hundreds of evaluations.
 `schedule` names the chosen kernel. `auto` keeps the normal choice for that list.
 The available alternatives depend on the model and GPU. Look at
 `report["confirmation_ms"]` to see how the fastest candidate fared
-against `auto` in fresh measurements. If ASE would try a
-shorter list after the initial warm-up, `report["inner"]` gives its own
-schedule and timings. Calibration leaves the calculator’s list and the
+against `auto` in fresh measurements.
+
+The main result covers the original neighbour list. If a shorter list
+is available, `report["inner"]` gives its own schedule and timings.
+Its `first_call` field is the first call on a fresh list that can try the
+shorter one. Motion can prevent the switch or return the calculator to the
+original list. Calibration leaves the calculator’s list and the
 delay before the trial unchanged. Each call replaces the choices on the
 loaded model, including other calculators that share it. Use separate models
 to keep different choices. Finish tuning before starting concurrent work.

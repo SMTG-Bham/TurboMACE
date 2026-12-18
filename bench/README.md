@@ -5,8 +5,9 @@ For CUDA forward calibration, compare a fresh default model with a separate
 schedule and calibration time separately. Measure repeated and moving frames
 with identical skin settings. Include an untuned build control, odd atom counts,
 changed graph densities and a return to the original graph. Profile outside
-timing and verify the schedule in the `TM_DEBUG=1` log. For a delayed shorter
-list, keep one timing window below call 256 and start a second after call 256.
+timing and verify the schedule in the `TM_DEBUG=1` log. Check which list is
+active in each timing window. On a stationary structure, the switch may be
+as early as call 16 or as late as call 256.
 Check the fallback to the longer list after a displacement. Include incomplete
 512-row tiles for `reuse` and rattled structures to test the factored kernels.
 Record first and subsequent cache hits separately with the same saved schedule.

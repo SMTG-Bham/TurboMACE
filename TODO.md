@@ -1,7 +1,7 @@
 ## CUDA spline measurements
 
 - Check the factored forward kernels on additional CUDA architectures and non-crystalline workloads before changing any default schedules.
-- Measure how often delayed shorter lists survive a rebuild in long trajectories before expanding the two-list search.
+- Quantify how often each calibrated neighbour list runs during diffusion and variable-cell relaxation.
 - Check the cost of the first calibration cache lookup on shared filesystems.
 - Track how often small confirmed savings survive full trajectories on shared GPUs.
 
