@@ -102,6 +102,7 @@ def count(program):
 tune._fingerprint = count
 decision = calc.autotune(a, cache_dir=cache)
 assert len(fingerprints) == 1
+assert len(decision["confirmation_ms"]) <= 2
 assert not decision["cached"] and "auto" in decision["timings_ms"], decision
 paths = list(cache.glob("*.json"))
 assert len(paths) == 1 + ("inner" in decision)
@@ -110,6 +111,7 @@ for path in paths:
 second = TurboMACECalculator(tm.load(source, device="cuda", precision="fp32"))
 hit = second.autotune(a, cache_dir=cache)
 assert len(fingerprints) == 2 and fingerprints[0] == fingerprints[1]
+assert hit["confirmation_ms"] == [] and hit["timings_ms"] == {}
 assert hit["cached"] and hit["schedule"] == tune._MODES[chosen], hit
 assert second.model.engine._forward_schedule_info()["applied"] == chosen
 assert eng._forward_schedule_info()["mode"] == tune._MODES.index(decision["schedule"])

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add optional `TurboMACECalculator.autotune(atoms)` for repeated CUDA fp32 spline evaluations. It compares forward kernels that vary the work per warp and reuse of radial weights. It caches a separate choice for a delayed shorter neighbour list. Both lists share one model fingerprint per call and repeat lookups reuse the library digest.
+- Add optional `TurboMACECalculator.autotune(atoms)` for repeated CUDA fp32 spline evaluations. It compares forward kernels that vary the work per warp and reuse of radial weights, with an extra timing round for close results. It caches a separate choice for a delayed shorter neighbour list. Both lists share one model fingerprint per call and repeat lookups reuse the library digest.
 
 - Start the SM86 fp32 forward and backward spline schedules at 512 atoms on eligible graphs.
 

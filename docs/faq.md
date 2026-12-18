@@ -5,11 +5,15 @@
 The usual kernel can already be fastest. Calibration also keeps it when
 no eligible alternative passes the accuracy check or the timing improvement
 does not repeat. Inspect `report["timings_ms"]` on a fresh search.
-The timing report omits schedules that cannot run or fail the numerical check.
-An `inner` entry reports the shorter list separately. It can keep the default
-even when the longer list benefits, or vice versa. A cached list has no timing samples. The first lookup in a process can
-be slower because it reads the native library to identify the build. To repeat the measurement on an idle
-GPU, call `atoms.calc.autotune(atoms, refresh=True)`. See the
+A lower screening time alone is insufficient. Check `confirmation_ms` for
+repeat timings. The report omits schedules that cannot run or fail the
+numerical check.
+
+An `inner` entry reports the shorter list separately. Either list can keep
+the default while the other benefits. A cached list has no timing samples.
+The first lookup in a process reads the native library to identify the build.
+To repeat the measurement on an idle GPU, call
+`atoms.calc.autotune(atoms, refresh=True)`. See the
 [eligibility rules](reference/configuration.md#cuda-forward-calibration).
 
 ## Why does MP-0 speed up more than MPA-0 on CUDA?

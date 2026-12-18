@@ -21,10 +21,17 @@ through synchronous ASE calls on one fixed structure. The `timings_ms` field
 gives screening medians over 32 calls per supported schedule after warm-up.
 For example, compare `slab` and `reuse` to see whether retaining spline
 coefficients helps on this structure.
-The fastest alternative must cut the default time by at least 2% in screening
-and 3% in a fresh comparison in reverse order. Cache hits return an empty
-timing dictionary for each cached list. The `seconds` field includes setup and
-cache access. Measure the first cache hit in a new process separately from
+The fastest alternative must save at least 1.5% to qualify for a fresh
+comparison. This time the candidate runs first. A saving of at least 2%
+in screening and 3% in confirmation is sufficient.
+
+A smaller win needs another comparison with the default running first.
+Both confirmations must save at least 1%, and the median percentage saved
+over all three comparisons must reach 2%. The `confirmation_ms` list holds
+the completed comparisons. A cache hit has no timing samples.
+
+The `seconds` field includes setup and cache access. Measure the first
+cache hit in a new process separately from
 subsequent hits, which can reuse the native library digest.
 For a delayed shorter list, `inner` has its own timings and
 `cached` flag. The top-level `cached` flag requires a hit for every list.

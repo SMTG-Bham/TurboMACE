@@ -12,8 +12,8 @@ Limits on absolute differences are 10⁻⁵ eV per atom in total energy,
 stress component. A nonfinite reference stops calibration. A failed
 candidate is excluded. If two neighbour lists are timed, each has its own
 reference. Factoring the radial weight into the input before the angular
-contraction changes fp32 rounding. The check covers the supplied frame. Reusing the library digest does
-not skip validation of cached alternatives. Validate
+contraction changes fp32 rounding. The check covers the supplied frame. Each timing comparison repeats the
+check, and cached alternatives also need to pass. Validate
 other configurations against the original checkpoint before production.
 
 ## Short CUDA force reductions

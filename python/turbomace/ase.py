@@ -238,7 +238,8 @@ class TurboMACECalculator(Calculator):
         -------
         dict
             ``schedule`` (``"auto"`` keeps the default), ``cached`` (a cache hit),
-            ``timings_ms`` (median wall times of the search, empty on a hit)
+            ``timings_ms`` (screening medians), ``confirmation_ms`` (up to two
+            fresh comparisons with the default, empty on a cache hit)
             and ``seconds`` (total elapsed time including preparation). When ASE
             delays a second list beyond warm-up, ``inner`` reports the separate
             choice for that shorter list. A hit then requires both entries.

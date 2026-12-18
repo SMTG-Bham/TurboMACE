@@ -10,22 +10,46 @@ from turbomace import _cuda_tune as tune
 from turbomace.ase import TurboMACECalculator
 
 
-@pytest.mark.parametrize("screen,confirmation,expected", [
-    (0.95, 0.95, "pair"), (0.99, 0.95, "auto"), (0.94, 0.971, "auto"), (1.01, 1.02, "auto"),
+@pytest.mark.parametrize("screen,confirmation,repeat,expected", [
+    (0.95, 0.95, None, "pair"), (0.99, None, None, "auto"),
+    (0.94, 0.971, 1.01, "auto"), (1.01, None, None, "auto"),
+    (0.979, 0.984, 0.978, "pair"), (0.985, 0.975, 0.98, "pair"),
+    (0.986, None, None, "auto"), (0.975, 0.991, None, "auto"),
+    (0.978, 0.988, 0.989, "auto"), (0.977, 0.976, 0.992, "auto"),
 ])
-def test_confirmation(monkeypatch, screen, confirmation, expected):
-    # Only two modes compiled. The second timing is independent of selection.
-    samples = iter([1., screen, confirmation, 1.])
-    monkeypatch.setattr(tune, "_time", lambda step: next(samples))
+def test_confirmation(monkeypatch, screen, confirmation, repeat, expected):
+    # Only two modes compiled. Each comparison uses fresh measurements.
+    samples = [1., screen]
+    if confirmation is not None:
+        samples.extend([confirmation, 1.])
+    if repeat is not None:
+        samples.extend([1., repeat])
+    monkeypatch.setattr(tune, "_time", lambda step: samples.pop(0))
     attempts = []
 
     def activate(name):
         attempts.append(name)
         return name in ("auto", "pair")
 
-    name, times = tune._search(activate, None)
+    name, times, checks = tune._search(activate, None)
+    assert not samples
     assert name == attempts[-1] == expected
     assert times == {"auto": 1., "pair": screen}
+    assert checks == [{"auto": 1., "pair": t} for t in (confirmation, repeat) if t is not None]
+
+
+def test_confirmation_rejects_unavailable_kernel(monkeypatch):
+    samples = iter([1., 0.975, 0.98, 1., 1.])
+    monkeypatch.setattr(tune, "_time", lambda step: next(samples))
+    attempts = []
+
+    def activate(name):
+        attempts.append(name)
+        return name == "auto" or (name == "pair" and attempts.count("pair") <= 2)
+
+    name, _, checks = tune._search(activate, None)
+    assert name == attempts[-1] == "auto"
+    assert checks == [{"pair": 0.98, "auto": 1.}]
 
 
 def test_cache(tmp_path):

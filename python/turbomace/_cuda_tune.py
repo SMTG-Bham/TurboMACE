@@ -20,7 +20,7 @@ from ._warn import TurboMACEWarning
 
 # CudaEngineImpl::ForwardSchedule, in order. Only names go on disk.
 _MODES = ("auto", "linear", "slab", "reuse", "pair", "four")
-_VERSION = 2
+_VERSION = 3
 _CALLS = 32
 
 
@@ -117,25 +117,38 @@ def _time(step):
 
 
 def _search(activate, step):
-    # Screen once, then remeasure the leader and default in reverse order.
-    # Both comparisons must favour the same schedule, including the fresh
-    # comparison independent of the samples used to pick the leader.
+    # Screen once. Confirm the leader in reverse order so a warm GPU
+    # alone cannot explain a win. Only close races need a third pair.
     timings = {}
+    checks = []
     for name in _MODES:
         if activate(name):
             timings[name] = _time(step)
         elif name == "auto":
-            return name, timings
+            return name, timings, checks
+
+    def measure(first, second):
+        pair = {}
+        for name in (first, second):
+            if not activate(name):
+                return False
+            pair[name] = _time(step)
+        checks.append(pair)
+        return True
+
     winner = min(timings, key=timings.get)
-    if winner != "auto" and timings[winner] <= 0.98 * timings["auto"] and activate(winner):
-        trial = _time(step)
-        if not activate("auto"):
-            return "auto", timings
-        base = _time(step)
-        if trial <= 0.97 * base and activate(winner):
-            return winner, timings
+    if winner != "auto" and timings[winner] <= 0.985 * timings["auto"] and measure(winner, "auto"):
+        screen = timings[winner] / timings["auto"]
+        confirm = checks[0][winner] / checks[0]["auto"]
+        if screen <= 0.98 and confirm <= 0.97:
+            if activate(winner):
+                return winner, timings, checks
+        elif confirm <= 0.99 and measure("auto", winner):
+            repeat = checks[1][winner] / checks[1]["auto"]
+            if repeat <= 0.99 and median((screen, confirm, repeat)) <= 0.98 and activate(winner):
+                return winner, timings, checks
     activate("auto")
-    return "auto", timings
+    return "auto", timings, checks
 
 
 def autotune(calculator, atoms, *, cache_dir, refresh):
@@ -166,7 +179,7 @@ def autotune(calculator, atoms, *, cache_dir, refresh):
         nonlocal fingerprint
         info = engine._forward_schedule_info()
         if not info["edges"] or info["atoms"] != len(sample):
-            return dict(schedule="auto", cached=False, timings_ms={})
+            return dict(schedule="auto", cached=False, timings_ms={}, confirmation_ms=[])
         reference = {k: np.array(v, copy=True) for k, v in probe.results.items()
                      if k in ("energy", "forces", "stress")}
         if not all(np.isfinite(x).all() for x in reference.values()):
@@ -186,13 +199,13 @@ def autotune(calculator, atoms, *, cache_dir, refresh):
         path = Path(cache_dir) / (key + ".json")
         cached = None if refresh else _read(path)
         if cached == "auto" or (cached and activate(cached)):
-            return dict(schedule=cached, cached=True, timings_ms={})
+            return dict(schedule=cached, cached=True, timings_ms={}, confirmation_ms=[])
         engine._set_forward_schedule(0)
         for _ in range(24):
             step()
-        name, timings = _search(activate, step)
+        name, timings, checks = _search(activate, step)
         _write(path, name)
-        return dict(schedule=name, cached=False, timings_ms=timings)
+        return dict(schedule=name, cached=False, timings_ms=timings, confirmation_ms=checks)
 
     if cache_dir is None:
         root = os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache"
