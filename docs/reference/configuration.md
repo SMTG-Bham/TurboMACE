@@ -147,7 +147,8 @@ calibration call, even when checking two lists.
 The report gives completed screening medians (`timings_ms`), their sample
 counts (`screen_calls`, 16 or 32) and counts for eliminated candidates
 (`pruned_calls`). A cache hit leaves all three empty. Previously saved choices
-remain valid. The calculator checks a cached alternative on the
+remain valid. `confirmation_ms` omits a second comparison if the candidate
+can no longer meet the median saving. The calculator checks a cached alternative on the
 current structure before using it. Pass `refresh=True` to measure again,
 for example after a clock or power limit change. Failure to save a file
 issues a warning and leaves the in-memory choice in use.

@@ -1,6 +1,6 @@
 ## CUDA spline measurements
 
-- Check how often 16-call screens change the selected schedule on noisy GPUs and compare the resulting trajectory times.
+- Check how often 16-call screens change the selected schedule on noisy GPUs, count repeat confirmations and compare the resulting trajectory times.
 
 - Measure two channels per lane on wide fp64 layers where three would exceed the shared memory limit. Compare with the one-warp fallback.
 

@@ -37,7 +37,9 @@ The fastest alternative must save at least 1.5% to qualify for a fresh
 comparison. This time the candidate runs first. A saving of at least 2%
 in screening and 3% in confirmation is sufficient.
 
-A smaller win needs another comparison with the default running first.
+A smaller win can require another comparison with the default running first.
+If both savings are below 2%, the median can no longer reach 2%, so
+the search stops and keeps the default.
 Both confirmations must save at least 1%, and the median percentage saved
 over all three comparisons must reach 2%. The `confirmation_ms` list holds
 the completed comparisons. A cache hit has no timing samples.

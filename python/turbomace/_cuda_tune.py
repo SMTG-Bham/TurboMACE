@@ -163,7 +163,9 @@ def _search(activate, step):
         if screen <= 0.98 and confirm <= 0.97:
             if activate(winner):
                 return winner, timings, checks, completed, pruned
-        elif confirm <= 0.99 and measure("auto", winner):
+        # The median of three cannot reach the required saving if
+        # neither completed comparison reached it.
+        elif confirm <= 0.99 and min(screen, confirm) <= 0.98 and measure("auto", winner):
             repeat = checks[1][winner] / checks[1]["auto"]
             if repeat <= 0.99 and median((screen, confirm, repeat)) <= 0.98 and activate(winner):
                 return winner, timings, checks, completed, pruned

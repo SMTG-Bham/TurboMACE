@@ -15,6 +15,8 @@ from turbomace.ase import TurboMACECalculator
     (0.94, 0.971, 1.01, "auto"), (1.01, None, None, "auto"),
     (0.979, 0.984, 0.978, "pair"), (0.985, 0.975, 0.98, "pair"),
     (0.986, None, None, "auto"), (0.975, 0.991, None, "auto"),
+    (0.981, 0.981, None, "auto"), (0.985, 0.99, None, "auto"),
+    (0.98, 0.988, 0.98, "pair"), (0.985, 0.98, 0.98, "pair"),
     (0.978, 0.988, 0.989, "auto"), (0.977, 0.976, 0.992, "auto"),
 ])
 def test_confirmation(monkeypatch, screen, confirmation, repeat, expected):

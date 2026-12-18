@@ -101,7 +101,7 @@ with Langevin or Bussi, including the default thermostat and logging interval.
 
 ## Performance
 
-For repeated ASE evaluations on one NVIDIA GPU, try [`atoms.calc.autotune(atoms)`](docs/guide/interfaces.md#tune-a-cuda-calculator) with an fp32 spline model. It times the original neighbour list used during motion and any shorter list ASE can build for nearly stationary atoms. It screens alternatives in 16 calls, extends close races to as many as 32 calls and confirms a new choice against the default. Ordinary calculations skip the search.
+For repeated ASE evaluations on one NVIDIA GPU, try [`atoms.calc.autotune(atoms)`](docs/guide/interfaces.md#tune-a-cuda-calculator) with an fp32 spline model. It times the original neighbour list used during motion and any shorter list ASE can build for nearly stationary atoms. It screens alternatives in 16 calls, extends close races to as many as 32 calls and confirms a new choice against the default. It skips repeat timings that cannot change the outcome. Ordinary calculations skip the search.
 
 CUDA checks the shared memory available per block before splitting a forward convolution across warps. This also lets wide fp64 layers run on GPUs with smaller shared memory limits.
 
