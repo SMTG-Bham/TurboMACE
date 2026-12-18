@@ -101,7 +101,7 @@ with Langevin or Bussi, including the default thermostat and logging interval.
 
 ## Performance
 
-On A100, eligible fp32 spline convolutions combine the four warps’ distance and angular derivatives before updating each edge. This runs independently of ASE calibration.
+On A100, eligible dense fp32 spline convolutions above 12 atoms per streaming multiprocessor combine four warps’ distance and angular derivatives before updating each edge. This runs independently of ASE calibration.
 
 For repeated ASE evaluations on one NVIDIA GPU, try [`atoms.calc.autotune(atoms)`](docs/guide/interfaces.md#tune-a-cuda-calculator) with an fp32 spline model. It times the original neighbour list used during motion and any shorter list ASE can build for nearly stationary atoms. It stops timing candidates that can no longer win and repeats close timings before saving a choice. Ordinary calculations skip the search.
 

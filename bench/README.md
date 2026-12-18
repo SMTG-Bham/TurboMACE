@@ -519,7 +519,8 @@ for the trajectory recipe, instruction counts and paired resident checks.
 On A100, include 216, 512 and 1,000 Si atoms and 625 and 1,080 SrTiO₃ atoms
 in small fp32 tests. Compare joint angular receiver timings against the previous
 build with automatic settings and repeat after sustained use. Include partial
-32-edge tiles, neighbours outside the radial cutoff and a cell above 2,048 atoms.
+32-edge tiles, neighbours outside the radial cutoff, graphs above and below
+12 atoms per SM and a cell above 2,048 atoms.
 Measure receiver time separately from end-to-end wall time.
 
 On A100, compare single-element MPA-0 medium fp32 with `TM_GRID_STEPS` unset and

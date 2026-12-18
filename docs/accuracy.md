@@ -268,8 +268,8 @@ the original coefficient precision and reconstruction checks.
 
 On SM80 fp32 graphs the joint angular derivative, the two-block receiver
 and the four-warp reduction within each 32-edge tile can change rounding
-in forces and stress. Deterministic mode excludes
-this atomic path. Check replay across changes of size and neighbour count.
+in forces and stress. Exercise both sides of the 12-atoms-per-SM and
+32-edges-per-atom thresholds. Deterministic mode excludes this atomic path. Check replay across changes of size and neighbour count.
 
 On SM80 the fp32 image-list replay test changes the positions, cell and stream
 and rebuilds the list. It compares forces, energies and stresses with automatic

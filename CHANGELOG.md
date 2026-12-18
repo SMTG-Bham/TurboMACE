@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Combine four warps’ edge derivatives before the atomic updates in eligible SM80 fp32 joint angular receivers.
+- Combine four warps’ edge derivatives before the atomic updates in eligible dense SM80 fp32 joint angular receivers above 12 atoms per streaming multiprocessor.
 
 - Fix an FP64 CUDA launch failure on GPUs with less than 120 KiB of shared memory per block for 96-channel convolutions with 40 outputs per channel.
 

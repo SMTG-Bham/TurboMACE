@@ -299,7 +299,10 @@ per block. The four warps share the spline row address and the harmonics.
 Each warp writes its distance derivative and three angular derivatives to
 shared memory. A block reduction leaves one atomic update per component
 and edge. This uses the existing shared memory allocation and requires
-automatic receiver settings. Deterministic runs use separate passes.
+automatic receiver settings. It applies to untiled single graphs without
+checkpointing, with more than 12 atoms per streaming multiprocessor and
+at least 32 edges per atom on average. Smaller or sparser graphs keep
+the per-warp reduction. Deterministic runs use separate passes.
 
 On A100, eligible forward convolutions can process a group of 32 channels
 across 128 receivers from 1,024 atoms in fp32 and 2,048 in fp64.
