@@ -1,7 +1,5 @@
 ## CUDA spline measurements
 
-- Test the four-warp reduction on other architectures, disordered graphs and smaller cells with stable clocks before widening the SM80 selection.
-
 - Measure two channels per lane on wide fp64 layers where three would exceed the shared memory limit. Compare with the one-warp fallback.
 
 - Check the factored forward kernels on additional CUDA architectures and non-crystalline workloads before changing any default schedules.
@@ -9,6 +7,8 @@
 - Check the cost of the first calibration cache lookup on shared filesystems.
 - Track how often small confirmed savings survive full trajectories on shared GPUs.
 - Compare cold and warm search costs separately when checking early exits on new GPU families.
+
+- Test the four-warp reduction on other architectures, disordered graphs and smaller cells with stable clocks before widening the SM80 selection.
 
 - Measure the SM80 fp32 linear schedule on more model widths before extending the 1,024–2,048 atom window.
 

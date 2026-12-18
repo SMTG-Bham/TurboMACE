@@ -521,7 +521,8 @@ in small fp32 tests. Compare joint angular receiver timings against the previous
 build with automatic settings and repeat after sustained use. Include partial
 32-edge tiles, neighbours outside the radial cutoff, graphs above and below
 12 atoms per SM and a cell above 2,048 atoms.
-Measure receiver time separately from end-to-end wall time.
+See the [SM80 receiver measurements](baselines/cuda-joint-sm80-2026-12-18/README.md) for
+separate receiver and end-to-end timings.
 
 On A100, compare single-element MPA-0 medium fp32 with `TM_GRID_STEPS` unset and
 with `TM_GRID_STEPS=1`. Use `TM_DEBUG=1` for an untimed call to verify the
