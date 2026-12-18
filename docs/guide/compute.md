@@ -215,8 +215,9 @@ On B200, a 128-channel fp32 model can reuse each ordered edge record for
 two channels in the forward pass. The medium-size schedule requires 32–64
 edges per atom on average, including the skin. No re-export is needed.
 
-On SM86, forward convolution can process two atoms per warp from 512 atoms
-in fp32 and 8,192 in default mixed precision. The [neighbour density limits](../reference/configuration.md)
+On SM86, forward convolution can process two atoms per warp in fp32 from
+216 atoms for one prepared species and 512 for three. Default mixed precision
+starts at 8,192 atoms. The [neighbour density limits](../reference/configuration.md)
 depend on graph size and the number of prepared species (one or three). Each half warp shares edge data across 16 channels. Consecutive neighbours in the same spline
 interval can share coefficients for a given species pair. The backward pass can
 also split a receiver’s neighbours into two groups and visit them in

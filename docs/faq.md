@@ -356,7 +356,8 @@ fp64 graphs use `rows=2048`. Changing the neighbour skin can move the mean
 edge count outside the eligible range and restore `rows=128`.
 
 On an RTX 3060, eligible fp32 graphs now use the same convolution schedule
-at 8,000 and 8,192 atoms. It starts at 512 atoms. The mean neighbour count
+at 8,000 and 8,192 atoms. It starts at 216 atoms for one prepared species
+and 512 atoms for three. The mean neighbour count
 including skin can still change which schedule runs.
 For eligible SM86 graphs, `SM86 slab grid` in the debug output describes
 how the GPU schedules forward convolution. `SM86 spline row reuse` means

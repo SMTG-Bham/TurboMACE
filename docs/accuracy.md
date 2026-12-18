@@ -269,7 +269,8 @@ fp64 tiles, change the order in which blocks are scheduled. Each channel retains
 neighbour order. The backward pass retains its usual atomic rounding.
 
 Grouping receivers by channel in SM86 fp32 forward convolution preserves
-each receiver’s edge order, including on partial tiles from 512 atoms. The two halves of a warp share
+each receiver’s edge order, including partial single-species tiles from
+216 atoms. The two halves of a warp share
 no edge data, even with unequal neighbour counts or only one active
 receiver in the final warp. Reusing the last spline row also
 preserves the local coordinate and polynomial evaluation for each edge.

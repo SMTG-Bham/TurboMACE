@@ -6605,7 +6605,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   bool sm80_receiver = false, sm86_receiver = false, sm80_tiny = false;
   static bool ampere_slab_graph(const CudaEngineImpl& E) {
     const auto n = E.g.N;
-    if (n < 512 || n > 65536) return false;
+    if (n < 216 || n > 65536) return false;
+    // Below 512 receivers only the single-species SM86 fp32 path is qualified.
+    if (n < 512 && E.present.size() != 1) return false;
     // Only SM86 fp32 uses the smaller graphs. SM80 fp64 and SM86 mixed
     // retain the large-cell rule. The caller checks the architecture.
     if (n < 8192 && (E.sm80 || sizeof(fp) != 4 || E.mixed)) return false;

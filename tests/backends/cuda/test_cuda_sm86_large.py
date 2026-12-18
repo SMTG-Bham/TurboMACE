@@ -133,7 +133,12 @@ def test_sm86_large_replay(tmp_path, material, large, small, precision):
                 assert (f"{schedule}, N={n}," in log or f"{schedule}, N={n}\n" in log) == (
                     name == "auto" and precision == "fp32"
                 ), log
-            for n in (small, large - 1, large - 3, medium[0] + 1):
+            # The 511-row Si graph now takes the automatic fp32 path.
+            # Keep the 321-row oxide and both mixed cases on the fallback.
+            assert (f"{schedule}, N={small}" in log) == (
+                material == "si" and precision == "fp32" and name == "auto"
+            ), log
+            for n in (large - 1, large - 3, medium[0] + 1):
                 assert f"{schedule}, N={n}" not in log
         if name == "auto":
             assert f"SM86 spline row reuse, N={large}, channels=16" in log

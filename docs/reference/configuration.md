@@ -330,6 +330,7 @@ counts keep the general schedule.
 
 | Precision | Atoms | One prepared species | Three prepared species |
 |---|---:|---:|---:|
+| fp32 | 216–511 | 32–74 | General schedule |
 | fp32 | 512–1,023 | 32–74 | 64–116 |
 | fp32 | 1,024–4,095 | 32–64 | 64–104 |
 | fp32 | 4,096–65,536 | 32–64 | 64–100 |
