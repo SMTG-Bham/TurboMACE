@@ -27,6 +27,8 @@ def main(argv=None):
         contraction columns for inference (see :func:`turbomace.export.merge_symcon`).
         Optional ``--factor-symcon`` shares quadratic products across cubic moment
         terms (see :func:`turbomace.export.factor_symcon`).
+        Optional ``--fold-linears`` saves CPU load-time linear compositions
+        for inference (see :func:`turbomace.export.fold_linears`).
 
     Raises
     ------
@@ -60,6 +62,8 @@ def main(argv=None):
                          "exact requires representable sums, fp64 allows rounding. Both can change last bits.")
     ap.add_argument("--factor-symcon", action="store_true",
                     help="Share quadratic moment products across cubic contractions. Can change rounding.")
+    ap.add_argument("--fold-linears", action="store_true",
+                    help="Precompute CPU linear compositions for inference. Can change rounding and GPU performance.")
     a = ap.parse_args(argv)
 
     from .checkpoint import export_model_file
@@ -86,6 +90,12 @@ def main(argv=None):
         changed = sum(a is not b for a, b in zip(prog.ops, factored.ops))
         print(f"factored {changed} symmetric contractions")
         prog = factored
+    if a.fold_linears:
+        from ._linears import fold_linears
+
+        folded = fold_linears(prog)
+        print(f"linear folding removed {len(prog.ops) - len(folded.ops)} ops")
+        prog = folded
     prog.save(a.output)
     print(f"wrote {a.output}: {len(prog.ops)} ops, {len(prog.tensors)} tensors, "
           f"elements {prog.meta['atomic_numbers']}")

@@ -44,6 +44,8 @@ For inference, [`--merge-symcon exact`](docs/guide/export.md#merge-duplicate-con
 can also combine duplicate paths whose weight sums are exactly representable.
 [`--factor-symcon`](docs/guide/export.md#factor-cubic-moment-products) shares
 quadratic products across cubic terms without changing the learned weights.
+For faster CPU loading, [`--fold-linears`](docs/guide/export.md#precompute-cpu-linear-layers)
+saves composed weights. Keep the ordinary export for CUDA.
 Existing files still load. The [Lean proofs and checkers](proofs/README.md) are optional developer tools.
 
 ```python

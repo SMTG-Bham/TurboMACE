@@ -85,6 +85,17 @@ weight operands smaller than 2⁻⁹⁷⁰ in magnitude. The theorem covers the
 algebraic step. It assumes valid input tables and does not verify the
 generator, NumPy arithmetic, model evaluation order or backend derivatives.
 
+## Precomputed linear layers
+
+Run `lean proofs/Linears.lean` with Lean 4.24.0. No external library is needed.
+For one species and irrep component, `chain` exchanges finite sums to
+compose matrices, `scale` moves a defined reciprocal across a linear map,
+and `residual` distributes a readout into both arms. The embedding table
+stores the affine image of each row by definition. The explicit arithmetic
+laws hold for real numbers. These identities do not verify the choice of
+paths, individual saved weights, floating-point arithmetic or backward code.
+The export tests compare the saved program with native CPU lowering.
+
 ## Checking factored moment products
 
 Use two trusted programs from the same export, differing only in

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `--fold-linears` and `turbomace.export.fold_linears` to save CPU
+  linear compositions for faster loading. The default export is unchanged.
+
 - Add optional `--factor-symcon` and `turbomace.export.factor_symcon` to share
   quadratic moment products in existing cubic models. Include a Lean checker.
 

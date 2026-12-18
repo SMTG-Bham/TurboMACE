@@ -82,6 +82,12 @@ blocks of each operation. The [r2SCAN measurements](https://github.com/SMTG-Bham
 show faster CPU contractions with little effect on full calls. CUDA's
 coupling trees can reconstruct the same calculation from either file.
 
+Measure `--fold-linears` separately at load time and after warm-up. On
+[r2SCAN on Baskerville](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/export-linear-fold.md),
+median CPU load time fell from 229 to 68 ms in fp64. Warm CPU time changed
+by less than 1%. On the B200, the ordinary export retained a fused readout
+and ran faster at all three sizes.
+
 Run the same workload on an idle machine. Keep the model, precision, thread count,
 batch size, graph construction and requested outputs fixed. Warm up the model before
 timing 30 or more calls. For CUDA, use events or synchronise before starting and stopping

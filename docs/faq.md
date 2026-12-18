@@ -145,6 +145,12 @@ requires a complete match up to sign. In `exact` mode one inexact sum in
 any element or channel rules out that merge. Try `fp64` only if you can
 accept rounding the combined weights and have checked the resulting model.
 
+## Should I use the CPU export on CUDA?
+
+Keep an ordinary export for CUDA. [`--fold-linears`](guide/export.md#precompute-cpu-linear-layers)
+can reduce file size and CPU startup time, but the altered readout can
+prevent a CUDA fusion. The files use the same format.
+
 ## Why did factoring skip my model?
 
 [`--factor-symcon`](guide/export.md#factor-cubic-moment-products) needs
