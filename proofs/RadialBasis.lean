@@ -68,4 +68,17 @@ theorem factor (edges hidden channels : List Nat) (y s m : Nat → R)
   exact exchange h channels hidden (fun c k =>
     total edges (fun e => y e * b e k) * (A k c * (s c * m c)))
 
+-- Directional derivative for arbitrary angular and radial perturbations.
+-- The sender, projection and message weights are independent of geometry.
+-- Each side uses the product rule before or after moving the projection.
+theorem factorTangent (edges hidden channels : List Nat) (y dy s m : Nat → R)
+    (b db A : Nat → Nat → R) :
+    total channels (fun c => total edges (fun e =>
+      dy e * (total hidden (fun k => b e k * A k c) * s c) +
+      y e * (total hidden (fun k => db e k * A k c) * s c)) * m c) =
+    total hidden (fun k => total edges (fun e => dy e * b e k + y e * db e k) *
+      total channels (fun c => (A k c * s c) * m c)) := by
+  simp only [totalAdd h edges, h.addMul, totalAdd h channels, totalAdd h hidden]
+  rw [factor h edges hidden channels dy s m b A, factor h edges hidden channels y s m db A]
+
 end RadialBasis

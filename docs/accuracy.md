@@ -503,7 +503,9 @@ energy per atom, forces and stress with the ordinary export.
 The [radial basis proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/RadialBasis.lean)
 shows that the first message is unchanged in exact arithmetic for a
 constant sender embedding. It covers the sums over edges, hidden units
-and channels. It assumes the exporter has selected the correct element
+and channels. The directional derivative proof applies the product rule
+to the radial and angular inputs with fixed learned weights. It assumes
+the exporter has selected the correct element
 and weights. The proof does not bound rounding or spline interpolation.
 
 Compare the [restricted file](guide/export.md#export-for-one-element)
@@ -511,6 +513,9 @@ with the original on the same pure-element structures. Check energy per
 atom, forces and stress with fp64 exact radials first. Repeat at the target
 precision and spline tolerance. The CPU loader now interpolates the hidden
 activations for eligible models, so the spline grid and rounding can differ.
+CUDA exact fp32 and fp64 evaluate those activations directly. Moving
+the projection changes rounding, including in the force and stress
+derivatives. The CUDA spline and mixed paths keep their existing widths.
 
 ## Mixed precision (CUDA)
 

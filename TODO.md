@@ -17,7 +17,8 @@
 ## Export optimisation
 
 - Benchmark more first-layer widths and element types before extending
-  single-element CPU factorisation. Preserve the original CUDA graph.
+  single-element factorisation. Keep CUDA spline and mixed graphs unchanged
+  unless a shared rewrite improves their full inference time.
 
 - Compare shared cubic products on additional CPU workloads and on devices
   using the monomial walk. Keep factoring optional while full-call gains

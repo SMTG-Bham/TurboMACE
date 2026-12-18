@@ -1,4 +1,4 @@
-"""One-element MACE exports and the CPU first-convolution basis."""
+"""One-element MACE exports and the first-convolution radial basis."""
 
 import copy
 from dataclasses import replace
@@ -12,8 +12,8 @@ def single_element(program: Program, atomic_number: int) -> Program:
     """Restrict an ordinary single-head MACE export to one atomic number.
 
     The returned program shares unmodified tensors. Other elements become
-    invalid inputs. Keep the full graph for accelerator backends and allow
-    the Python CPU loader to factor a compatible first convolution.
+    invalid inputs. Keep the full graph on disk so the Python loader can
+    factor a compatible first convolution on CPU and in CUDA exact mode.
     """
     zs = program.meta["atomic_numbers"]
     if (isinstance(atomic_number, bool) or not isinstance(atomic_number, (int, np.integer))
@@ -56,8 +56,8 @@ def single_element(program: Program, atomic_number: int) -> Program:
     return result
 
 
-def cpu_radial_basis(program: Program) -> Program:
-    """Move the first radial projection after the neighbour sum in a private CPU view."""
+def factor_radial_basis(program: Program) -> Program:
+    """Move the first radial projection after the neighbour sum in a private lowering view."""
     if len(program.meta["atomic_numbers"]) != 1 or program.meta.get("embedding"):
         return program
     ops = program.ops

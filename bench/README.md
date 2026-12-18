@@ -28,7 +28,8 @@ For `--single-element 14`, compare loaders on the same restricted file using
 The CUDA cases use exact radial evaluation on cached graphs with 64,
 216 and 512 atoms in fp32 and fp64. Pass `--model silicon.tmace` and
 `--require-all` to both runs. See the
-[pinned CPU measurements and paired GPU checks](baselines/single-element-cpu.md).
+[pinned CPU measurements and paired GPU checks](baselines/single-element-cpu.md)
+and the [exact CUDA comparison](baselines/single-element-exact-cuda.md).
 
 For `--factor-symcon`, keep the merge setting identical. Compare
 [shared product counts, contraction profiles and full-call times](baselines/moment-factoring.md).

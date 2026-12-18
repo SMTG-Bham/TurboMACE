@@ -99,7 +99,10 @@ Run `lean proofs/RadialBasis.lean` with Lean 4.24.0. The file has no
 external dependencies. For a constant sender and one angular component,
 `aggregate` moves the radial projection outside the sum over edges.
 `factor` composes this projection with one output column of the message
-map. The arithmetic laws are explicit and hold for real numbers. The
+map. `factorTangent` proves the product-rule expressions agree for
+arbitrary perturbations of the angular and radial inputs with fixed weights.
+This covers the contribution of positions and cell strain to the first
+message. The arithmetic laws are explicit and hold for real numbers. The
 proof assumes the correct weights and angular coefficients. The export
 tests check element selection, graph rewrites and numerical derivatives
 separately. Floating-point and interpolation errors remain empirical.

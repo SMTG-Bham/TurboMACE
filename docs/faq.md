@@ -152,6 +152,13 @@ contains only silicon. Use the original model for any structure containing
 oxygen. To prepare silicon first while retaining other elements, load the
 ordinary export with `elements=[14]`.
 
+## Will a single-element export speed up CUDA inference?
+
+For compatible 128-channel models, `radial="exact"` in fp32 or fp64
+can avoid computing 448 first-layer radial values and their derivatives
+per edge. The default CUDA spline path already uses a separate optimisation.
+Keep the same radial mode when comparing files.
+
 ## Why did factoring skip my model?
 
 [`--factor-symcon`](guide/export.md#factor-cubic-moment-products) needs

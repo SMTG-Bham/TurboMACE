@@ -45,7 +45,8 @@ can also combine duplicate paths whose weight sums are exactly representable.
 [`--factor-symcon`](docs/guide/export.md#factor-cubic-moment-products) shares
 quadratic products across cubic terms without changing the learned weights.
 For a pure element such as silicon, [`--single-element 14`](docs/guide/export.md#export-for-one-element)
-can reduce CPU inference time by narrowing the first convolution.
+can narrow the first convolution on CPU and in CUDA fp32 or fp64
+with `radial="exact"`. CUDA spline inference keeps its existing layout.
 Existing files still load. The [Lean proofs and checkers](proofs/README.md) are optional developer tools.
 
 ```python

@@ -1,4 +1,4 @@
-"""Single-element exports retain the portable graph and specialise CPU inference."""
+"""Single-element exports retain the portable graph across inference backends."""
 
 import copy
 
@@ -6,11 +6,12 @@ import numpy as np
 import pytest
 import torch
 
+from support.devices import requires_cuda
 from support.helpers import load_spline_for_accuracy, mace_oracle, make_model, sample_structures
 from support.model_cases import VARIANTS, check, engine_on_oracle_graph, variant_export
 from turbomace import Program, load
 from turbomace.export import single_element
-from turbomace.export._single_element import cpu_radial_basis
+from turbomace.export._single_element import factor_radial_basis
 from turbomace.export.cli import main
 
 
@@ -23,7 +24,7 @@ def test_element_table_rows_and_radial_radii(name):
     assert p.ops == before.ops and p.meta == before.meta
     for key in p.tensors:
         np.testing.assert_array_equal(p.tensors[key], before.tensors[key])
-    assert cpu_radial_basis(q) is q  # narrow synthetic models retain the original convolution
+    assert factor_radial_basis(q) is q  # narrow synthetic models retain the original convolution
     atoms = sample_structures((6, 6, 6))[0]
     ref = load(p, radial="exact").compute(atoms)
     model = load(q, radial="exact")
@@ -55,7 +56,7 @@ def test_single_element_radial_basis(tmp_path, monkeypatch):
     main([str(source), "-o", str(target), "--single-element", "6"])
     p = Program.load(target)
     original = copy.deepcopy(p)
-    lowered = cpu_radial_basis(p)
+    lowered = factor_radial_basis(p)
     assert len(lowered.ops) == len(p.ops) - 1
     conv = next(o for o in lowered.ops if o.op == "conv")
     assert conv.attrs["irreps_in"] == [[64, 0, 1]]
@@ -73,7 +74,7 @@ def test_single_element_radial_basis(tmp_path, monkeypatch):
             bad.ops[1].attrs["groups"][0]["acts"][-1] = {"fn": "silu", "cst": 1.0}
         else:
             next(op for op in bad.ops if op.op == "edge_sum").attrs["col"] = 0
-        assert cpu_radial_basis(bad) is bad
+        assert factor_radial_basis(bad) is bad
 
     oracle = mace_oracle(model, sample_structures((6, 6, 6)))
     # The original oracle graph labels C as species 1. The saved file has only row 0.
@@ -89,3 +90,30 @@ def test_single_element_radial_basis(tmp_path, monkeypatch):
     plain = load(p, radial="exact")
     assert plain.engine.value_width(plain.value_ids[conv.output]) == 128 * 16
     check(oracle, engine_on_oracle_graph(plain, oracle), 1e-10, 1e-9, 1e-10)
+
+
+@pytest.mark.cuda
+@requires_cuda
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_cuda_exact_radial_basis(precision, monkeypatch):
+    model = make_model(**VARIANTS["density"], hidden="128x0e+128x1o", radial_MLP=(64, 64, 64),
+                       distance_transform="Agnesi", pair_repulsion=True)
+    from turbomace.export import export_model
+
+    p = single_element(export_model(model), 6)
+    conv = next(op for op in p.ops if op.op == "conv")
+    monkeypatch.setenv("TM_GRAPH", "1")
+    exact = load(p, device="cuda", precision=precision, radial="exact")
+    assert exact.engine.value_width(exact.value_ids[conv.output]) == 64 * 16
+    assert conv.attrs["irreps_in"] == [[128, 0, 1]]
+    assert conv.attrs["instructions"][-1]["w_off"] == 384
+    atoms = sample_structures((6, 6, 6))
+    tol = (1e-10, 1e-9, 1e-10) if precision == "fp64" else (2e-5, 2e-4, 2e-5)
+    for _ in range(2):
+        oracle = mace_oracle(model, atoms)
+        oracle["species"] = np.zeros_like(oracle["species"])
+        check(oracle, engine_on_oracle_graph(exact, oracle), *tol)
+        atoms[0].positions[0, 0] += 0.001
+    for prec, radial in [(precision, "spline"), ("mixed", "exact")]:
+        standard = load(p, device="cuda", precision=prec, radial=radial)
+        assert standard.engine.value_width(standard.value_ids[conv.output]) == 128 * 16

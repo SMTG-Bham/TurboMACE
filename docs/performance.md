@@ -87,7 +87,10 @@ For [single-element exports](guide/export.md#export-for-one-element),
 time the complete warm call with the same species, coordinates, precision
 and thread placement. In [r2SCAN silicon tests](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/single-element-cpu.md)
 the Python CPU loader reduced inference time by 6–15%. The first convolution
-used 64 channels. The second kept 128. Neither GPU showed a consistent gain.
+used 64 channels. The second kept 128. Restricting the element tables
+alone gave no consistent GPU gain. In [CUDA exact-mode tests](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/single-element-exact-cuda.md),
+the loader also narrowed the first convolution. Compare the same restricted
+file across revisions and keep the exact and spline timings separate.
 
 Run the same workload on an idle machine. Keep the model, precision, thread count,
 batch size, graph construction and requested outputs fixed. Warm up the model before

@@ -22,6 +22,9 @@ products across cubic terms. Its Python equivalent is `factor_symcon(program)`.
 default and runs after the contraction options. Its Python equivalent is
 `single_element(program, Z)`. This permanently restricts the resulting file
 to Z. The load-time `elements=` hint does not impose this restriction.
+On CUDA the Python loader factors the first convolution for compatible
+restricted files only with `radial="exact"` and fp32 or fp64 precision.
+This uses the same rule on every CUDA device.
 Setting `TM_LIN_FOLD=0` disables both the Python CPU radial rewrite and
 the usual CPU linear compositions. It cannot restore removed element rows.
 

@@ -522,14 +522,17 @@ class TurboMACE:
         # CPU engines take the linear compositions from the lowering (#771); CUDA composes its own
         fold = not (self.is_cuda or self.is_hip or self.is_metal) and _lin_fold_enabled()
         lowered_program = program
-        if fold and self.meta.get("single_element") and not self.takes_system_inputs:
-            from .export._single_element import cpu_radial_basis
+        # Exact radial evaluation would materialise the final projection and
+        # its derivative per edge. CUDA splines already have their own basis.
+        exact_cuda = self.is_cuda and radial == "exact" and precision != "mixed"
+        if (fold or exact_cuda) and self.meta.get("single_element") and not self.takes_system_inputs:
+            from .export._single_element import factor_radial_basis
 
-            lowered_program = cpu_radial_basis(program)
+            lowered_program = factor_radial_basis(program)
         if self.is_cuda and engine_precision == "fp32" and not self.takes_system_inputs:
             from ._zero_projection import prune_zero_projection
 
-            lowered_program = prune_zero_projection(program)
+            lowered_program = prune_zero_projection(lowered_program)
             if precision in ("fp32", "mixed") and env_is("TM_PACK_ANGULAR", "1") and self._sm100_repeated():
                 from ._zero_projection import pack_angular_channels
 

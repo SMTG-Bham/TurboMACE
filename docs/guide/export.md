@@ -120,14 +120,25 @@ field, polar and LES programs. It keeps only the selected rows of element
 tables, including energy offsets, covalent radii and element-dependent weights.
 The file accepts only the selected atomic number.
 
-The saved graph keeps its original operations. The Python CPU loader can
-run a compatible first convolution at 64 channels instead of 128. With one
+The saved graph keeps its original operations. The Python loader can run
+a compatible first convolution at 64 channels instead of 128 on CPU
+and on CUDA with `radial="exact"` in fp32 or fp64. With one
 element, the sender embedding is constant, so all four angular blocks can
 share the last 64 radial activations. The loader moves their final projection
 after the neighbour sum. This requires an unshared scalar embedding, a
 bias-free linear radial output and matching convolution and message paths.
-Other layouts keep their widths. GPU and native LAMMPS loaders keep their
-usual execution paths. Use the ordinary export for CUDA when speed is the goal.
+Other layouts keep their widths. CUDA spline and mixed precision, HIP,
+Metal and the native LAMMPS loader keep their usual execution paths.
+Existing files made with `--single-element` already carry the required metadata.
+
+```python
+from turbomace import load
+
+model = load("silicon.tmace", device="cuda", precision="fp32", radial="exact")
+```
+
+Use exact mode when you need the radial network evaluated directly.
+The default spline path can still be faster.
 See [accuracy](../accuracy.md#single-element-exports) and
 [performance](../performance.md) before deploying.
 
