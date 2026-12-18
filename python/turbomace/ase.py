@@ -238,7 +238,8 @@ class TurboMACECalculator(Calculator):
         -------
         dict
             ``schedule`` (``"auto"`` keeps the default), ``cached`` (a cache hit),
-            ``timings_ms`` (medians from complete screens), ``pruned_calls``
+            ``timings_ms`` (screening medians), ``screen_calls`` (16 or 32
+            samples per completed screen), ``pruned_calls``
             (sample counts for eliminated schedules), ``confirmation_ms`` (up to two
             fresh comparisons with the default, empty on a cache hit)
             and ``seconds`` (total elapsed time including preparation). The top-level

@@ -38,7 +38,8 @@ The search uses a copy of the structure. It can cost hundreds of evaluations.
 `schedule` names the chosen kernel. `auto` keeps the normal choice for that list.
 The available alternatives depend on the model and GPU. Look at
 `report["confirmation_ms"]` to see how the fastest candidate fared
-against `auto` in fresh measurements. `report["pruned_calls"]` lists
+against `auto` in fresh measurements. `report["screen_calls"]` tells you
+which medians used 16 calls and which used 32. `report["pruned_calls"]` lists
 schedules that lost during screening and the number of calls timed for each.
 
 The main result covers the original neighbour list. If a shorter list

@@ -114,6 +114,12 @@ def _time(step, best=None):
         start = time.perf_counter_ns()
         step()
         samples.append(time.perf_counter_ns() - start)
+        # A short screen is a heuristic. Close races reuse all samples,
+        # and the default and confirmation rounds always run in full.
+        if best is not None and len(samples) == _CALLS // 2:
+            ms = median(samples) / 1e6
+            if ms < 0.97 * best or ms > 1.03 * best:
+                return ms, len(samples)
         # With 17 of 32 samples above the leader, both central order
         # statistics must exceed it even if every remaining call is free.
         if best is not None and samples[-1] / 1e6 > best:
@@ -127,6 +133,7 @@ def _search(activate, step):
     # Screen once. Confirm the leader in reverse order so a warm GPU
     # alone cannot explain a win. Only close races need a third pair.
     timings = {}
+    completed = {}
     pruned = {}
     checks = []
     for name in _MODES:
@@ -136,8 +143,9 @@ def _search(activate, step):
                 pruned[name] = calls
             else:
                 timings[name] = ms
+                completed[name] = calls
         elif name == "auto":
-            return name, timings, checks, pruned
+            return name, timings, checks, completed, pruned
 
     def measure(first, second):
         pair = {}
@@ -154,13 +162,13 @@ def _search(activate, step):
         confirm = checks[0][winner] / checks[0]["auto"]
         if screen <= 0.98 and confirm <= 0.97:
             if activate(winner):
-                return winner, timings, checks, pruned
+                return winner, timings, checks, completed, pruned
         elif confirm <= 0.99 and measure("auto", winner):
             repeat = checks[1][winner] / checks[1]["auto"]
             if repeat <= 0.99 and median((screen, confirm, repeat)) <= 0.98 and activate(winner):
-                return winner, timings, checks, pruned
+                return winner, timings, checks, completed, pruned
     activate("auto")
-    return "auto", timings, checks, pruned
+    return "auto", timings, checks, completed, pruned
 
 
 def autotune(calculator, atoms, *, cache_dir, refresh):
@@ -192,7 +200,8 @@ def autotune(calculator, atoms, *, cache_dir, refresh):
         nonlocal fingerprint
         info = engine._forward_schedule_info()
         if not info["edges"] or info["atoms"] != len(sample):
-            return dict(schedule="auto", cached=False, timings_ms={}, confirmation_ms=[], pruned_calls={})
+            return dict(schedule="auto", cached=False, timings_ms={}, confirmation_ms=[],
+                        screen_calls={}, pruned_calls={})
         reference = {k: np.array(v, copy=True) for k, v in probe.results.items()
                      if k in ("energy", "forces", "stress")}
         if not all(np.isfinite(x).all() for x in reference.values()):
@@ -212,14 +221,15 @@ def autotune(calculator, atoms, *, cache_dir, refresh):
         path = Path(cache_dir) / (key + ".json")
         cached = None if refresh else _read(path)
         if cached == "auto" or (cached and activate(cached)):
-            return dict(schedule=cached, cached=True, timings_ms={}, confirmation_ms=[], pruned_calls={})
+            return dict(schedule=cached, cached=True, timings_ms={}, confirmation_ms=[],
+                        screen_calls={}, pruned_calls={})
         engine._set_forward_schedule(0)
         for _ in range(24):
             step()
-        name, timings, checks, pruned = _search(activate, step)
+        name, timings, checks, completed, pruned = _search(activate, step)
         _write(path, name)
         return dict(schedule=name, cached=False, timings_ms=timings, confirmation_ms=checks,
-                    pruned_calls=pruned)
+                    screen_calls=completed, pruned_calls=pruned)
 
     if cache_dir is None:
         root = os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache"

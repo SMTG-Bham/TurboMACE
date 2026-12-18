@@ -4,7 +4,7 @@
 
 - Fix an FP64 CUDA launch failure on GPUs with less than 120 KiB of shared memory per block for 96-channel convolutions with 40 outputs per channel.
 
-- Add optional `TurboMACECalculator.autotune(atoms)` for repeated CUDA fp32 spline evaluations. It compares forward kernels that vary the work per warp and reuse of radial weights. It stops timing a schedule once its median must lose and repeats close comparisons. It caches separate choices for the original and shorter neighbour lists. Both lists share one model fingerprint per call and repeat lookups reuse the library digest.
+- Add optional `TurboMACECalculator.autotune(atoms)` for repeated CUDA fp32 spline evaluations. It compares forward kernels that vary the work per warp and reuse of radial weights. It screens challengers in 16 calls, extending races within 3% to at most 32 calls. It reports the sample counts in `screen_calls` and confirms wins with full measurements. It caches separate choices for the original and shorter neighbour lists. Both lists share one model fingerprint per call and repeat lookups reuse the library digest.
 
 - Start the SM86 fp32 forward and backward spline schedules at 512 atoms on eligible graphs.
 

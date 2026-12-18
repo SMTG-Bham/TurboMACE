@@ -116,6 +116,9 @@ tune._write = write
 assert len(fingerprints) == 1
 for choice in [decision] + ([decision["inner"]] if "inner" in decision else []):
     assert len(choice["confirmation_ms"]) <= 2
+    assert choice["screen_calls"].keys() == choice["timings_ms"].keys()
+    assert choice["screen_calls"]["auto"] == 32
+    assert set(choice["screen_calls"].values()) <= {16, 32}
     assert choice["timings_ms"].keys().isdisjoint(choice["pruned_calls"])
     assert all(16 < calls < 32 for calls in choice["pruned_calls"].values())
     assert choice["schedule"] in choice["timings_ms"]
@@ -131,7 +134,7 @@ if "inner" in decision:
 second = TurboMACECalculator(tm.load(source, device="cuda", precision="fp32"))
 hit = second.autotune(a, cache_dir=cache)
 assert len(fingerprints) == 2 and fingerprints[0] == fingerprints[1]
-assert not hit["pruned_calls"] and hit["confirmation_ms"] == [] and hit["timings_ms"] == {}
+assert not hit["screen_calls"] and not hit["pruned_calls"] and hit["confirmation_ms"] == [] and hit["timings_ms"] == {}
 assert hit["cached"] and hit["schedule"] == tune._MODES[chosen], hit
 assert second.model.engine._forward_schedule_info()["applied"] == chosen
 assert eng._forward_schedule_info()["mode"] == tune._MODES.index(decision["schedule"])
