@@ -3,6 +3,11 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+On CUDA, a forward convolution that exceeds the shared memory limit for a
+split reduction uses the single-warp summation order. Comparisons across
+GPUs with different limits can differ by rounding. The 96-channel fp64
+test checks both staged and unstaged kernels against `TM_FWD_J=1`.
+
 ## CUDA forward calibration
 
 During [calibration](guide/interfaces.md#tune-a-cuda-calculator), the calculator

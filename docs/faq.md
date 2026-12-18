@@ -188,6 +188,13 @@ Try `radial="exact"` for a one-off calculation. For several evaluations per mode
 before loading the model. The initial saving depends on how much of the distance
 range the current graph covers. See [short CPU jobs](guide/compute.md#short-cpu-jobs).
 
+## Why does CUDA use one warp even with `TM_FWD_J=4`?
+
+A split needs extra shared memory for the partial sums. Both two and four
+warps use a buffer sized for the whole block. If it would exceed the device
+limit, CUDA uses one warp per channel group. Set `TM_DEBUG=1` to see the
+requested byte count.
+
 ## Why does the fastest CUDA setting depend on system size?
 
 On A100 and B200, eligible mixed layers can switch matrix kernels at 256 and 512 atoms,

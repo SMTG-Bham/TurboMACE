@@ -7045,9 +7045,21 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         if (sizeof(fp) == 4 && E.g.N >= 320) Ji = 4;
       }
       // (the staged kernels' coupling rows, the J > 1 sums; the scalar-input kernel is not staged: its J > 1 sums only)
-      const unsigned shb = (l0 || four || tiny)
-          ? (Ji > 1 ? unsigned(4 * cpt * (host.ir_out.dim / c.C) * 32 * int64_t(sizeof(fp))) : 0u)
-          : unsigned(fwd_shmem(Ji, paired && staged_pair, paired && sizeof(fp) == 8));
+      auto shared_bytes = [&](int warps) -> size_t {
+        if (l0 || four || tiny)
+          return warps > 1 ? size_t(4 * cpt) * (host.ir_out.dim / c.C) * 32 * sizeof(fp) : 0;
+        return fwd_shmem(warps, paired && staged_pair, paired && sizeof(fp) == 8);
+      };
+      size_t shb = shared_bytes(Ji);
+      // All split sizes reserve sums for four warps. At three fp64
+      // channels per lane and 40 outputs that takes 120 KiB. A single
+      // warp needs only the staged rows and has no reduction buffer.
+      if (Ji > 1 && shb > E.max_shared) {
+        if (env_flag("TM_DEBUG"))
+          fprintf(stderr, "conv: forward split needs %zu shared bytes, using one warp per slab\n", shb);
+        Ji = 1;
+        shb = shared_bytes(Ji);
+      }
       const std::vector<CUfunction> kfs = l0 ? std::vector<CUfunction>{jit_fwd_l0} : pass_kernels(E, 'f', kf);
       // rows [r0, r1); the last block's spare warps may compute rows past r1 (before N): a later range overwrites them
       auto launch = [&](int64_t r0, int64_t r1) {

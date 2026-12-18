@@ -14,6 +14,10 @@ The {download}`figure provenance record <_static/paper/PROVENANCE.txt>` identifi
 
 ![Prepared-graph throughput on one A100 by size and precision](_static/paper/throughput.svg)
 
+When comparing wide fp64 layers across GPUs, check `TM_DEBUG=1` in a
+separate run. A message about the shared bytes required by a forward split
+means the timed layer uses one warp per channel group on that device.
+
 ## Timing a calibrated calculator
 
 [Calibration](guide/interfaces.md#tune-a-cuda-calculator) measures wall time
