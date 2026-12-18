@@ -184,6 +184,47 @@ def test_mp0_zero_projection(precision, monkeypatch, tmp_path):
 
 @pytest.mark.cuda
 @requires_cuda
+def test_mp0_spline_prefix(monkeypatch, capfd):
+    """A tight budget retains the original physical rows on the very same grid."""
+    import re
+
+    import torch
+    from ase.build import bulk
+
+    path = os.getenv("TM_REPEATED_MP0")
+    if not path:
+        pytest.skip("requires TM_REPEATED_MP0 medium")
+    monkeypatch.setenv("TM_DEBUG", "1")
+    monkeypatch.setenv("TM_TABLE_DEVICE", "1")
+    monkeypatch.setenv("TM_CUDA_QUINTIC", "0")
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 3
+    atoms.rattle(.03, seed=7)
+    capfd.readouterr()
+    model = load(path, device="cuda", precision="fp32", spline_mem_budget=1 << 30)
+    first = model.compute(atoms)
+    debug = capfd.readouterr().err
+    grid = re.search(r"1 pair tables x (\d+) intervals x 1792 cols", debug)
+    assert grid
+    rows = int(grid[1])
+    marker = "packed 768 columns at stride 776"
+    l2 = getattr(torch.cuda.get_device_properties(0), "L2_cache_size", None)
+    if l2:
+        assert (marker in debug) == (rows * 256 * 16 > l2)
+    control = load(path, device="cuda", precision="fp32", spline_mem_budget=rows * 1792 * 16)
+    ref = control.compute(atoms)
+    debug = capfd.readouterr().err
+    assert marker not in debug and grid[0] in debug
+    assert model.spline_error == control.spline_error
+    for step in range(3):
+        if step:
+            atoms.positions[0, 0] += .001
+            first, ref = model.compute(atoms), control.compute(atoms)
+        for key in ("energy", "forces", "stress"):
+            np.testing.assert_array_equal(first[key], ref[key])
+
+
+@pytest.mark.cuda
+@requires_cuda
 def test_mp0_fp64_unmodified(monkeypatch):
     path = os.getenv("TM_REPEATED_MP0")
     if not path:

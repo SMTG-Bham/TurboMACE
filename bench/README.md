@@ -32,6 +32,11 @@ For the [MP-0 radial comparison](baselines/cuda-radial-prefix.md), run
 with `--model mp0_medium.tmace --require-all` on both loaders. Keep the
 full export and the same native build on each GPU.
 
+For the [spline layout comparison](baselines/cuda-spline-prefix.md), use
+[`cuda_zero_projection_spline.json`](configs/cuda_zero_projection_spline.json)
+on the same MP-0 medium file. Check the grid and stored bytes separately
+with `TM_DEBUG=1`. Larger L2 caches can keep the full layout.
+
 For `--elements 1 8`, run [the exact CUDA matrix](configs/single_element_exact_cuda.json)
 with `--model ho.tmace` on both loaders. The bulk fixture samples H and O
 from that file. See the [two-element comparison](baselines/binary-exact-cuda.md).

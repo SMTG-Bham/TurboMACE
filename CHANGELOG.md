@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Pack eligible CUDA fp32 cubic spline tables after grid validation when
+  MP-0 medium's active angular coefficients exceed L2 cache capacity.
+
 - Skip unused trailing radial columns and their distance derivatives in
   CUDA fp32 exact mode after zero angular projections are removed. Existing
   MP-0 medium exports benefit without changing the file.

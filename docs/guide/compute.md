@@ -116,6 +116,12 @@ of the radial output, the loader can shorten the last linear projection.
 This saves both a weight and its distance derivative per omitted column
 on each directed edge. Spline grid selection still sees every column.
 
+For compatible MP-0 medium models, CUDA can store only the 768 columns
+used by the two convolutions after it builds and validates the complete
+fp32 cubic spline table. This applies when the second convolution's
+coefficients exceed L2 cache capacity. The original table remains in use
+if both copies would exceed the spline budget during preparation.
+
 For a single species and 24–128 atoms, CUDA can also apply the first
 linear projection once to a table of spline coefficients. It still
 interpolates at each edge's current distance. This requires a compatible

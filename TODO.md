@@ -118,7 +118,9 @@
 
 - Extend the [zero projection study](bench/baselines/b200-projection-929.md)
   to additional checkpoints. The [exact radial reduction](bench/baselines/cuda-radial-prefix.md)
-  covers MP-0 medium. Preserve adaptive grid selection in any spline follow-up.
+  covers MP-0 medium. The [spline layout](bench/baselines/cuda-spline-prefix.md)
+  retains full grid selection. Measure direct compact construction to
+  avoid holding a second table during preparation.
   MPA-0 has live angular paths and still needs
   faster forward and reverse convolutions.
 

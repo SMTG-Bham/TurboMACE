@@ -116,6 +116,12 @@ loader excludes final layer normalization, which couples the columns.
 CUDA may choose a different matrix multiplication kernel for a narrower
 matrix. The usual fp32 tolerances still apply.
 
+For CUDA fp32 cubic splines the full projection still determines the
+grid and sampled error. Packing copies four stored coefficients per
+retained column without rounding. It leaves the interval indices and
+column offsets unchanged. The same deterministic test compares packed
+and full rows for exact equality of energy, forces and stress.
+
 With `TM_PACK_ANGULAR=1`, the eligibility test uses exact zeros after casting
 to float32. Reordering channels can change rounding. A 192-frame B200
 check including strain found a peak force-component difference of

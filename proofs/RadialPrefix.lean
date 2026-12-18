@@ -28,4 +28,16 @@ theorem channel (before : List (R × R)) (x dx : List R)
   rw [projectPrefix, List.getElem?_take]
   simp [show offset + lane < before.length + keep by omega]
 
+-- A cubic row has four consecutive coefficients per column. Decode a
+-- destination address using the pitched copy's row and within-row offset.
+def sourceIndex (dst : Nat) : Nat :=
+  dst / (4 * 776) * (4 * 1792) + dst % (4 * 776)
+
+theorem packedCoefficient (row col k : Nat) (live : col < 768) (coeff : k < 4) :
+    let dst := (row * 776 + col) * 4 + k
+    dst % (4 * 776) < 4 * 768 ∧
+      sourceIndex dst = (row * 1792 + col) * 4 + k := by
+  unfold sourceIndex
+  omega
+
 end RadialPrefix

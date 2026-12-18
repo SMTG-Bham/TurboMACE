@@ -162,6 +162,11 @@ columns and the same ordered dot product. The loader checks the consumer
 ranges and final layer, and the [GPU tests](../tests/backends/cuda/test_zero_projection.py)
 check numerical agreement when the matrix shape changes.
 
+`packedCoefficient` checks the address arithmetic for CUDA cubic rows.
+Every coefficient read in the first 768 columns of a 776-column row lies
+inside the copied region and maps back to the same coefficient in a
+1,792-column row. It assumes a successful pitched copy.
+
 ## CUDA convolution algebra
 
 Run `lean proofs/Convolution.lean` with Lean 4.24.0. The file checks
