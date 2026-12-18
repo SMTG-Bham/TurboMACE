@@ -13,6 +13,9 @@
 
 ## Export optimisation
 
+- Benchmark more first-layer widths and element types before extending
+  single-element CPU factorisation. Preserve the original CUDA graph.
+
 - Compare shared cubic products on additional CPU workloads and on devices
   using the monomial walk. Keep factoring optional while full-call gains
   remain within measurement noise.

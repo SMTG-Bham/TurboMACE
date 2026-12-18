@@ -96,6 +96,41 @@ round differently, so [check accuracy](../accuracy.md#symmetric-contraction-comp
 and time both files on the intended backend. CUDA can already use a
 different contraction algorithm.
 
+## Export for one element
+
+When every atom is silicon, export a copy restricted to atomic number 14.
+Keep the original for compounds, training and other elements.
+
+```bash
+turbomace-export mace.model -o silicon.tmace --single-element 14
+```
+
+You can also specialise an existing file without the original checkpoint.
+
+```python
+from turbomace import Program
+from turbomace.export import single_element
+
+single_element(Program.load("model.tmace"), 14).save("silicon.tmace")
+```
+
+This inference option supports ordinary single-head MACE and ScaleShiftMACE
+models. It rejects multi-head, joint embedding, attention, nonlinear interaction,
+field, polar and LES programs. It keeps only the selected rows of element
+tables, including energy offsets, covalent radii and element-dependent weights.
+The file accepts only the selected atomic number.
+
+The saved graph keeps its original operations. The Python CPU loader can
+run a compatible first convolution at 64 channels instead of 128. With one
+element, the sender embedding is constant, so all four angular blocks can
+share the last 64 radial activations. The loader moves their final projection
+after the neighbour sum. This requires an unshared scalar embedding, a
+bias-free linear radial output and matching convolution and message paths.
+Other layouts keep their widths. GPU and native LAMMPS loaders keep their
+usual execution paths. Use the ordinary export for CUDA when speed is the goal.
+See [accuracy](../accuracy.md#single-element-exports) and
+[performance](../performance.md) before deploying.
+
 ## Export a foundation model
 
 ```python

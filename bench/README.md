@@ -16,6 +16,10 @@ For `--merge-symcon`, use the normally compacted program as the control.
 Report the mode, stored weight and coupling counts, and maximum differences
 in energy per atom, force components and stress components.
 
+For `--single-element 14`, compare loaders on the same restricted file using
+[`single_element_cpu.json`](configs/single_element_cpu.json). See the
+[pinned CPU measurements and paired GPU checks](baselines/single-element-cpu.md).
+
 For `--factor-symcon`, keep the merge setting identical. Compare
 [shared product counts, contraction profiles and full-call times](baselines/moment-factoring.md).
 The two programs have distinct hashes, so the same-input engine regression

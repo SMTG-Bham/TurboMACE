@@ -145,6 +145,13 @@ requires a complete match up to sign. In `exact` mode one inexact sum in
 any element or channel rules out that merge. Try `fp64` only if you can
 accept rounding the combined weights and have checked the resulting model.
 
+## Can I use a silicon export for silicon dioxide?
+
+An export made with [`--single-element 14`](guide/export.md#export-for-one-element)
+contains only silicon. Use the original model for any structure containing
+oxygen. To prepare silicon first while retaining other elements, load the
+ordinary export with `elements=[14]`.
+
 ## Why did factoring skip my model?
 
 [`--factor-symcon`](guide/export.md#factor-cubic-moment-products) needs

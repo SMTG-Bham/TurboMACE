@@ -14,6 +14,8 @@ importable from ``turbomace.export``.
 
 .. autofunction:: turbomace.export.factor_symcon
 
+.. autofunction:: turbomace.export.single_element
+
 The ``turbomace-export`` command
 --------------------------------
 

@@ -82,6 +82,12 @@ blocks of each operation. The [r2SCAN measurements](https://github.com/SMTG-Bham
 show faster CPU contractions with little effect on full calls. CUDA's
 coupling trees can reconstruct the same calculation from either file.
 
+For [single-element exports](guide/export.md#export-for-one-element),
+time the complete warm call with the same species, coordinates, precision
+and thread placement. In [r2SCAN silicon tests](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/single-element-cpu.md)
+the Python CPU loader reduced inference time by 6–15%. The first convolution
+used 64 channels. The second kept 128. Neither GPU showed a consistent gain.
+
 Run the same workload on an idle machine. Keep the model, precision, thread count,
 batch size, graph construction and requested outputs fixed. Warm up the model before
 timing 30 or more calls. For CUDA, use events or synchronise before starting and stopping

@@ -486,6 +486,20 @@ polynomial is unchanged, including repeated factors. Floating-point
 evaluation and the order of gradient accumulation can change. Compare
 energy per atom, forces and stress with the ordinary export.
 
+## Single-element exports
+
+The [radial basis proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/RadialBasis.lean)
+shows that the first message is unchanged in exact arithmetic for a
+constant sender embedding. It covers the sums over edges, hidden units
+and channels. It assumes the exporter has selected the correct element
+and weights. The proof does not bound rounding or spline interpolation.
+
+Compare the [restricted file](guide/export.md#export-for-one-element)
+with the original on the same pure-element structures. Check energy per
+atom, forces and stress with fp64 exact radials first. Repeat at the target
+precision and spline tolerance. The CPU loader now interpolates the hidden
+activations for eligible models, so the spline grid and rounding can differ.
+
 ## Mixed precision (CUDA)
 
 For lists with a positive skin and a fixed, nonsingular periodic cell, a sufficient

@@ -85,6 +85,17 @@ weight operands smaller than 2⁻⁹⁷⁰ in magnitude. The theorem covers the
 algebraic step. It assumes valid input tables and does not verify the
 generator, NumPy arithmetic, model evaluation order or backend derivatives.
 
+## Single-element convolution
+
+Run `lean proofs/RadialBasis.lean` with Lean 4.24.0. The file has no
+external dependencies. For a constant sender and one angular component,
+`aggregate` moves the radial projection outside the sum over edges.
+`factor` composes this projection with one output column of the message
+map. The arithmetic laws are explicit and hold for real numbers. The
+proof assumes the correct weights and angular coefficients. The export
+tests check element selection, graph rewrites and numerical derivatives
+separately. Floating-point and interpolation errors remain empirical.
+
 ## Checking factored moment products
 
 Use two trusted programs from the same export, differing only in

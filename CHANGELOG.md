@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `--single-element Z` and `turbomace.export.single_element` for
+  pure-element inference. The Python CPU loader factors compatible
+  128-channel first convolutions through a shared 64-channel radial basis.
+
 - Add optional `--factor-symcon` and `turbomace.export.factor_symcon` to share
   quadratic moment products in existing cubic models. Include a Lean checker.
 

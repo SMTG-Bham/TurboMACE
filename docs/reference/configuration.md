@@ -18,6 +18,13 @@ uses `mode="exact"` when called without a mode.
 off by default. It runs after any column merge and shares quadratic
 products across cubic terms. Its Python equivalent is `factor_symcon(program)`.
 
+[`--single-element Z`](../guide/export.md#export-for-one-element) is off by
+default and runs after the contraction options. Its Python equivalent is
+`single_element(program, Z)`. This permanently restricts the resulting file
+to Z. The load-time `elements=` hint does not impose this restriction.
+Setting `TM_LIN_FOLD=0` disables both the Python CPU radial rewrite and
+the usual CPU linear compositions. It cannot restore removed element rows.
+
 The CUDA loader automatically checks eligible fp32 and mixed models for
 [zero angular projections](../guide/compute.md#choose-an-engine).
 There is no magnitude threshold or additional setting. CUDA fp64 and

@@ -522,6 +522,10 @@ class TurboMACE:
         # CPU engines take the linear compositions from the lowering (#771); CUDA composes its own
         fold = not (self.is_cuda or self.is_hip or self.is_metal) and _lin_fold_enabled()
         lowered_program = program
+        if fold and self.meta.get("single_element") and not self.takes_system_inputs:
+            from .export._single_element import cpu_radial_basis
+
+            lowered_program = cpu_radial_basis(program)
         if self.is_cuda and engine_precision == "fp32" and not self.takes_system_inputs:
             from ._zero_projection import prune_zero_projection
 

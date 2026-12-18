@@ -44,6 +44,8 @@ For inference, [`--merge-symcon exact`](docs/guide/export.md#merge-duplicate-con
 can also combine duplicate paths whose weight sums are exactly representable.
 [`--factor-symcon`](docs/guide/export.md#factor-cubic-moment-products) shares
 quadratic products across cubic terms without changing the learned weights.
+For a pure element such as silicon, [`--single-element 14`](docs/guide/export.md#export-for-one-element)
+can reduce CPU inference time by narrowing the first convolution.
 Existing files still load. The [Lean proofs and checkers](proofs/README.md) are optional developer tools.
 
 ```python
