@@ -596,8 +596,10 @@ An invalid geometry still raises an error, and a later valid frame can reuse the
 
 The B200 small fp32 matrix kernel pairs independent output columns and keeps each column's accumulation order. The fp64 grouped kernel checks the channel dimensions of every term before specialising, and masks incomplete row tiles. Direct fp64 spline reads preserve the order of the polynomial evaluation. For bitwise comparisons, enable deterministic mode on both builds.
 
-The large-graph fp32 schedule on SM100 changes which channels a warp processes.
-It keeps the order of edges within each channel. The grouped basis backward pass
+The medium and large fp32 schedules on SM100 change which channels a warp processes.
+On medium graphs the paired kernel can change rounding in energies, forces
+and stress. Deterministic runs retain the previous medium schedule.
+Both schedules keep the order of edges within each channel. The grouped basis backward pass
 reduces the radial derivative in the slot for the constant spherical harmonic.
 The CUDA replay test compares deterministic results with one channel per thread
 and ungrouped basis edges, and checks floating-point atomics separately.

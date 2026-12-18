@@ -346,6 +346,10 @@ before the first call. CUDA still uses only active elements for the first-layer 
 On A100, `SM80 small joint receiver` in `TM_DEBUG=1` output means that the fp32
 backward pass combines angular derivatives for a single dense graph below 2,048 atoms.
 
+On B200, `SM100 medium paired fp32 forward` means that each lane processes
+two channels. Set `TM_FWD_CPT=1` in a fresh process to compare the single-channel
+kernel on the same graph.
+
 On A100, `SM80 slab grid` shows the forward tile size. It can appear
 from 1,024 atoms in fp32 or 2,048 in fp64. Eligible large
 fp64 graphs use `rows=2048`. Changing the neighbour skin can move the mean

@@ -211,6 +211,10 @@ On A100, the fp64 forward pass can process one group of 32 channels across
 2,048 receivers at a time on large single-element and dense three-element
 cells. The engine checks the atom and edge counts when the graph changes.
 
+On B200, a 128-channel fp32 model can reuse each ordered edge record for
+two channels in the forward pass. The medium-size schedule requires 32–64
+edges per atom on average, including the skin. No re-export is needed.
+
 On SM86, forward convolution can process two atoms per warp from 512 atoms
 in fp32 and 8,192 in default mixed precision. The [neighbour density limits](../reference/configuration.md)
 depend on graph size and the number of prepared species (one or three). Each half warp shares edge data across 16 channels. Consecutive neighbours in the same spline

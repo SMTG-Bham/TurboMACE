@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse ordered edge records across two fp32 channels on eligible medium-sized B200 graphs.
+
 - Speed up CPU forces and stress with AVX-512 convolution backward kernels for eligible models with 64 or more channels.
 
 - Add optional `--merge-symcon exact|fp64` and `turbomace.export.merge_symcon` for identical or sign-reversed contraction columns, with a Lean proof of the merge identity.

@@ -1,3 +1,8 @@
+## CUDA inference
+
+- Check the B200 medium paired fp32 forward schedule on denser skin lists
+  before considering a wider mean degree range.
+
 ## CPU inference
 
 - Compare the AVX-512 convolution backward kernels on AMD Zen 4 and Zen 5

@@ -6921,16 +6921,25 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // At three to four rows per SM, pair fp32 columns only if the
       // ordered kernel can skip the indirect spline lookup. Keep J = 1.
       const bool mid_pair = mid && (sizeof(fp) == 8 || (!E.mixed && E.g.N <= 4LL * E.n_sm && ordered_pair() && a_lp));
+      // Above ten rows per SM the ordinary fp32 schedule already uses J=1.
+      // Keep that split when pairing channels so a warp reads each ordered
+      // edge record once for both channels, even below the large-graph cutoff.
+      const bool medium_pair = wide && auto_split && !E.mixed && ordered_pair() && a_lp &&
+                               E.g.N > 10LL * E.n_sm && E.g.N < 24LL * E.n_sm &&
+                               E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N &&
+                               !E.active_tile_rows && !E.repeated_weights && conv_atomic_env();
       // A missing order buffer (workspace, indexing limit) needs the generic kernel.
       const bool plane_layout = sizeof(fp) != 8 || !paired_planes() || sp.paired_layout();
       const bool paired = !l0 && wide && plane_layout && spline_w(E) && !E.halo.on && !E.alch && (staged_pair || !ordered_pair() || a_lp) &&
-                          (staged_pair || mid_pair || mid_mixed ||
+                          (staged_pair || mid_pair || mid_mixed || medium_pair ||
                            (E.g.N >= 24LL * E.n_sm && fwd_split(E, 2) == 1)) &&
                           !split_on(E, 'f');
       // The ordinary mixed kernel already handles two channels per lane.
       if (four && !E.mixed) kf = jit_fwd_four;
       else if (paired) {
         kf = wide;
+        if (medium_pair && env_flag("TM_DEBUG"))
+          fprintf(stderr, "conv: SM100 medium paired fp32 forward, N=%lld\n", (long long)E.g.N);
         if (E.mixed && !staged_pair && ordered_pair() && mixed_full_rows() && env_flag("TM_DEBUG"))
           fprintf(stderr, "conv: SM100 ordered mixed forward with fp32 coefficients\n");
       }
@@ -6945,7 +6954,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 small mixed forward, one channel per lane\n");
       }
       const int cpt = tiny ? 1 : l0 ? l0_cpt() : (four || paired) ? 2 : fwd_cpt();
-      int Ji = four ? 4 : mid ? 1 : fwd_split(E, cpt);
+      int Ji = four ? 4 : (mid || (paired && medium_pair)) ? 1 : fwd_split(E, cpt);
       // A few hundred rows leave the last wave of SM80 warps underfilled.
       // Preserve the original order for deterministic calls and tuning overrides.
       if (E.sm80 && auto_split && !E.mixed && !l0 && conv_atomic_env() && !E.halo.on && !E.alch &&
