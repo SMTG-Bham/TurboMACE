@@ -18,11 +18,6 @@ uses `mode="exact"` when called without a mode.
 off by default. It runs after any column merge and shares quadratic
 products across cubic terms. Its Python equivalent is `factor_symcon(program)`.
 
-[`--fold-linears`](../guide/export.md#precompute-cpu-linear-layers) is off
-by default and runs last. Like `fold_linears(program)`, it precomputes CPU
-linear compositions regardless of `TM_LIN_FOLD`. Setting `TM_LIN_FOLD=0`
-at CPU load time disables further folding and cannot undo saved compositions.
-
 The CUDA loader automatically checks eligible fp32 and mixed models for
 [zero angular projections](../guide/compute.md#choose-an-engine).
 There is no magnitude threshold or additional setting. CUDA fp64 and

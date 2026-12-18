@@ -96,37 +96,6 @@ round differently, so [check accuracy](../accuracy.md#symmetric-contraction-comp
 and time both files on the intended backend. CUDA can already use a
 different contraction algorithm.
 
-## Precompute CPU linear layers
-
-For CPU inference jobs that load a model frequently, save the linear
-compositions the CPU loader would normally compute at startup.
-
-```bash
-turbomace-export mace.model -o cpu.tmace --fold-linears
-```
-
-You can also convert an existing export without the original checkpoint.
-
-```python
-from turbomace import Program
-from turbomace.export import fold_linears
-
-fold_linears(Program.load("model.tmace")).save("cpu.tmace")
-```
-
-The exporter precomputes a species embedding followed by a linear map,
-combines eligible matrices across a scalar density division or into
-their linear readers, and distributes a narrowing readout over a
-residual sum. It checks connectivity and biases before each rewrite.
-Models with multiple heads (even a selected head), node inputs, polar,
-field or LES outputs keep their original operations.
-
-This option is off by default. Keep the original for training and for
-GPU inference. The CPU loader already does this work once, so expect
-the benefit at load time. Saving these weights can prevent CUDA from
-fusing the readout. Compare [timings](../performance.md) and
-[accuracy](../accuracy.md#precomputed-linear-layers) on your target.
-
 ## Export a foundation model
 
 ```python

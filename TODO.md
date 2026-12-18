@@ -13,9 +13,6 @@
 
 ## Export optimisation
 
-- Preserve CUDA readout fusion before considering precomputed CPU linear
-  layers for GPU deployments. Verify warm timing separately from load time.
-
 - Compare shared cubic products on additional CPU workloads and on devices
   using the monomial walk. Keep factoring optional while full-call gains
   remain within measurement noise.

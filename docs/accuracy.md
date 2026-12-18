@@ -486,16 +486,6 @@ polynomial is unchanged, including repeated factors. Floating-point
 evaluation and the order of gradient accumulation can change. Compare
 energy per atom, forces and stress with the ordinary export.
 
-## Precomputed linear layers
-
-[`--fold-linears`](guide/export.md#precompute-cpu-linear-layers) stores
-binary64 compositions. The [Lean proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/Linears.lean)
-covers the algebra of finite sums under exact arithmetic, assuming the
-node divisor is nonzero. It does not certify individual files or bound
-floating-point rounding. Compare energy per atom, forces and stress
-against the ordinary export on the same device. On CPU, also load the
-ordinary export with `TM_LIN_FOLD=0` to check against the original layers.
-
 ## Mixed precision (CUDA)
 
 For lists with a positive skin and a fixed, nonsingular periodic cell, a sufficient

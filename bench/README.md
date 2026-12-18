@@ -16,10 +16,6 @@ For `--merge-symcon`, use the normally compacted program as the control.
 Report the mode, stored weight and coupling counts, and maximum differences
 in energy per atom, force components and stress components.
 
-For `--fold-linears`, separate cached load time from warm calls. Record
-both program hashes and check CUDA readout fusion with `TM_DEBUG=1`.
-See the [r2SCAN CPU and B200 runs](baselines/export-linear-fold.md).
-
 For `--factor-symcon`, keep the merge setting identical. Compare
 [shared product counts, contraction profiles and full-call times](baselines/moment-factoring.md).
 The two programs have distinct hashes, so the same-input engine regression
