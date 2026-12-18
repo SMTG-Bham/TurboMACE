@@ -18,6 +18,13 @@ uses `mode="exact"` when called without a mode.
 off by default. It runs after any column merge and shares quadratic
 products across cubic terms. Its Python equivalent is `factor_symcon(program)`.
 
+[`--elements Z [Z ...]`](../guide/export.md#export-for-a-subset-of-elements)
+keeps a nonempty subset in model order. The Python equivalent is
+`restrict_elements(program, atomic_numbers)`. Omit it to keep all
+elements. One number is equivalent to `--single-element Z`. The switches
+are mutually exclusive. With two numbers the Python CUDA loader can
+factor the first convolution in exact fp32 or fp64 mode.
+
 [`--single-element Z`](../guide/export.md#export-for-one-element) is off by
 default and runs after the contraction options. Its Python equivalent is
 `single_element(program, Z)`. This permanently restricts the resulting file

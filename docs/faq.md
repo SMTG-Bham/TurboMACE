@@ -152,6 +152,13 @@ contains only silicon. Use the original model for any structure containing
 oxygen. To prepare silicon first while retaining other elements, load the
 ordinary export with `elements=[14]`.
 
+## Does loading with `elements=[1, 8]` enable the two-element rewrite?
+
+No. The loader uses that list as a preparation hint. Export with
+[`--elements 1 8`](guide/export.md#export-for-a-subset-of-elements)
+to remove all other species permanently. Only compatible two-element
+exports in CUDA exact fp32 or fp64 use the shared radial projection.
+
 ## Will a single-element export speed up CUDA inference?
 
 For compatible 128-channel models, `radial="exact"` in fp32 or fp64

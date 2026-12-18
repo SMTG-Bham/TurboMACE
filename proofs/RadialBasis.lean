@@ -81,4 +81,44 @@ theorem factorTangent (edges hidden channels : List Nat) (y dy s m : Nat → R)
   simp only [totalAdd h edges, h.addMul, totalAdd h channels, totalAdd h hidden]
   rw [factor h edges hidden channels dy s m b A, factor h edges hidden channels y s m db A]
 
+-- A binary sender chooses a constant embedding independently on each edge.
+-- Mask the angular factor to collect the two species into separate sums.
+def mask (z : Nat → Bool) (side : Bool) (y : Nat → R) (e : Nat) : R :=
+  if z e = side then y e else 0
+
+def projected (edges hidden channels : List Nat) (z : Nat → Bool)
+    (y u v m : Nat → R) (b A : Nat → Nat → R) : R :=
+  total channels (fun c => total edges (fun e =>
+    y e * (total hidden (fun k => b e k * A k c) * (if z e then u c else v c))) * m c)
+
+def folded (edges hidden channels : List Nat) (y s m : Nat → R) (b A : Nat → Nat → R) : R :=
+  total hidden (fun k => total edges (fun e => y e * b e k) *
+    total channels (fun c => (A k c * s c) * m c))
+
+theorem binary (zeroAdd : ∀ x : R, 0 + x = x)
+    (edges hidden channels : List Nat) (z : Nat → Bool)
+    (y u v m : Nat → R) (b A : Nat → Nat → R) :
+    projected edges hidden channels z y u v m b A =
+      folded edges hidden channels (mask z true y) u m b A +
+      folded edges hidden channels (mask z false y) v m b A := by
+  have split (e c : Nat) (w : R) :
+      y e * (w * (if z e then u c else v c)) =
+      mask z true y e * (w * u c) + mask z false y e * (w * v c) := by
+    cases he : z e <;> simp [mask, he, h.zeroMul, h.addZero, zeroAdd]
+  unfold projected folded
+  simp only [split, totalAdd h edges, h.addMul, totalAdd h channels, factor h]
+
+-- The species partition stays fixed under position and cell perturbations.
+-- Differentiate the product of the angular and radial inputs on each side.
+theorem binaryTangent (zeroAdd : ∀ x : R, 0 + x = x)
+    (edges hidden channels : List Nat) (z : Nat → Bool)
+    (y dy u v m : Nat → R) (b db A : Nat → Nat → R) :
+    projected edges hidden channels z dy u v m b A +
+      projected edges hidden channels z y u v m db A =
+    (folded edges hidden channels (mask z true dy) u m b A +
+      folded edges hidden channels (mask z true y) u m db A) +
+    (folded edges hidden channels (mask z false dy) v m b A +
+      folded edges hidden channels (mask z false y) v m db A) := by
+  rw [binary h zeroAdd, binary h zeroAdd, h.interchange]
+
 end RadialBasis

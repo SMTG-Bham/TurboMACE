@@ -525,7 +525,9 @@ class TurboMACE:
         # Exact radial evaluation would materialise the final projection and
         # its derivative per edge. CUDA splines already have their own basis.
         exact_cuda = self.is_cuda and radial == "exact" and precision != "mixed"
-        if (fold or exact_cuda) and self.meta.get("single_element") and not self.takes_system_inputs:
+        single = self.meta.get("single_element") and (fold or exact_cuda)
+        binary = exact_cuda and self.meta.get("restricted_elements") and len(self.meta["atomic_numbers"]) == 2
+        if (single or binary) and not self.takes_system_inputs:
             from .export._single_element import factor_radial_basis
 
             lowered_program = factor_radial_basis(program)

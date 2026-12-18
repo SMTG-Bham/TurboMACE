@@ -92,6 +92,12 @@ alone gave no consistent GPU gain. In [CUDA exact-mode tests](https://github.com
 the loader also narrowed the first convolution. Compare the same restricted
 file across revisions and keep the exact and spline timings separate.
 
+For [two-element exports](guide/export.md#export-for-a-subset-of-elements),
+the first convolution can share 128 radial columns in place of 512 in
+CUDA exact fp32 and fp64. The [H/O comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/binary-exact-cuda.md)
+uses the same file in both loaders. Keep spline mode as a separate
+baseline when choosing the fastest mode for your workload.
+
 Run the same workload on an idle machine. Keep the model, precision, thread count,
 batch size, graph construction and requested outputs fixed. Warm up the model before
 timing 30 or more calls. For CUDA, use events or synchronise before starting and stopping

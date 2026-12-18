@@ -93,6 +93,15 @@ The reverse map adds the gradient to the corresponding component of
 the existing row. This assumes indices in component order. The CPU tests
 cover scaled, repeated and permuted terms separately.
 
+## Two-element convolution
+
+Run `lean proofs/RadialBasis.lean` with Lean 4.24.0. `binary` partitions
+the neighbours with a Boolean species label and applies `factor` to
+each sum. `binaryTangent` proves the corresponding product rule with
+fixed species, including when one species has no neighbours. This
+assumes the sender mask selects the matching group of hidden channels.
+The proof concerns exact arithmetic.
+
 ## Single-element convolution
 
 Run `lean proofs/RadialBasis.lean` with Lean 4.24.0. The file has no

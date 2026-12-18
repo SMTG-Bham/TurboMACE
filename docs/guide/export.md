@@ -96,6 +96,38 @@ round differently, so [check accuracy](../accuracy.md#symmetric-contraction-comp
 and time both files on the intended backend. CUDA can already use a
 different contraction algorithm.
 
+## Export for a subset of elements
+
+If every structure contains only hydrogen and oxygen, keep just those
+two elements. Retain the full model for any other chemistry.
+
+```sh
+turbomace-export mace.model -o ho.tmace --elements 1 8
+```
+
+You can also restrict a previously exported program without the checkpoint.
+
+```python
+from turbomace import Program, load
+from turbomace.export import restrict_elements
+
+restrict_elements(Program.load("model.tmace"), [1, 8]).save("ho.tmace")
+model = load("ho.tmace", device="cuda", precision="fp32", radial="exact")
+```
+
+Use distinct, supported atomic numbers. The exporter preserves model order
+and slices the element tables, including any distance-transform and ZBL
+radii. Excluded elements become invalid inputs. The same architecture
+limits as for [one element](#export-for-one-element) apply.
+
+With two retained elements the Python CUDA loader can use two groups of
+64 channels for the first convolution. Each sender contributes to its own
+group. All four angular paths share the same radial values. This requires
+a compatible 128-channel first layer, a 64-wide radial hidden layer and
+exact radial evaluation in fp32 or fp64. The saved file keeps the ordinary
+operations. CPU, CUDA spline and mixed inference keep the two-element
+graph as exported. Larger subsets only reduce element storage.
+
 ## Export for one element
 
 When every atom is silicon, export a copy restricted to atomic number 14.

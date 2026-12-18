@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `--elements` and `turbomace.export.restrict_elements` for standard
+  single-head MACE exports. In CUDA exact fp32 and fp64, compatible
+  two-element files share the first radial projection across angular paths.
+
 - Allow CUDA benchmarks with `radial="exact"` in `bench.suite` and add
   a single-element comparison matrix for fp32 and fp64.
 

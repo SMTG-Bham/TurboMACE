@@ -8,10 +8,14 @@ and the command can set ``TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD`` before torch is imp
 """
 
 __all__ = ["Exporter", "UnsupportedModelError", "export_model", "export_model_file",
-           "factor_symcon", "merge_symcon", "single_element"]
+           "factor_symcon", "merge_symcon", "restrict_elements", "single_element"]
 
 
 def __getattr__(name):
+    if name == "restrict_elements":
+        from ._single_element import restrict_elements
+
+        return restrict_elements
     if name == "single_element":
         from ._single_element import single_element
 

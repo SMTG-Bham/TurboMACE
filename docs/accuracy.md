@@ -498,6 +498,17 @@ polynomial is unchanged, including repeated factors. Floating-point
 evaluation and the order of gradient accumulation can change. Compare
 energy per atom, forces and stress with the ordinary export.
 
+## Two-element exports
+
+For [two retained species](guide/export.md#export-for-a-subset-of-elements),
+the sender embedding is constant within each species. The
+[Lean proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/RadialBasis.lean)
+splits the edge sum by species and proves equality of the first message
+and its directional derivative for a fixed assignment. Floating-point
+rounding can change. Compare energy, forces and stress on mixed structures
+and on structures containing only one retained element. Remap species
+indices if supplying a prebuilt graph.
+
 ## Single-element exports
 
 The [radial basis proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/RadialBasis.lean)

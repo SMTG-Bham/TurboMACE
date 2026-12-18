@@ -27,8 +27,9 @@ def main(argv=None):
         contraction columns for inference (see :func:`turbomace.export.merge_symcon`).
         Optional ``--factor-symcon`` shares quadratic products across cubic moment
         terms (see :func:`turbomace.export.factor_symcon`).
-        Optional ``--single-element Z`` restricts the export to atomic number Z
-        (see :func:`turbomace.export.single_element`).
+        Optional ``--elements Z [Z ...]`` restricts the export to the specified
+        atomic numbers (see :func:`turbomace.export.restrict_elements`).
+        ``--single-element Z`` is equivalent to ``--elements Z``.
 
     Raises
     ------
@@ -62,8 +63,11 @@ def main(argv=None):
                          "exact requires representable sums, fp64 allows rounding. Both can change last bits.")
     ap.add_argument("--factor-symcon", action="store_true",
                     help="Share quadratic moment products across cubic contractions. Can change rounding.")
-    ap.add_argument("--single-element", type=int, metavar="Z",
-                    help="Restrict a standard single-head MACE model to one atomic number for inference.")
+    elements = ap.add_mutually_exclusive_group()
+    elements.add_argument("--single-element", type=int, metavar="Z",
+                          help="Restrict a standard single-head MACE model to one atomic number for inference.")
+    elements.add_argument("--elements", type=int, nargs="+", metavar="Z",
+                          help="Keep only these atomic numbers in a standard single-head MACE model.")
     a = ap.parse_args(argv)
 
     from .checkpoint import export_model_file
@@ -90,10 +94,10 @@ def main(argv=None):
         changed = sum(a is not b for a, b in zip(prog.ops, factored.ops))
         print(f"factored {changed} symmetric contractions")
         prog = factored
-    if a.single_element is not None:
-        from ._single_element import single_element
+    if a.single_element is not None or a.elements is not None:
+        from ._single_element import restrict_elements
 
-        prog = single_element(prog, a.single_element)
+        prog = restrict_elements(prog, a.elements or [a.single_element])
     prog.save(a.output)
     print(f"wrote {a.output}: {len(prog.ops)} ops, {len(prog.tensors)} tensors, "
           f"elements {prog.meta['atomic_numbers']}")

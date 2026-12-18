@@ -47,6 +47,9 @@ quadratic products across cubic terms without changing the learned weights.
 For a pure element such as silicon, [`--single-element 14`](docs/guide/export.md#export-for-one-element)
 can narrow the first convolution on CPU and in CUDA fp32 or fp64
 with `radial="exact"`. CUDA spline inference keeps its existing layout.
+For a compound, [`--elements 1 8`](docs/guide/export.md#export-for-a-subset-of-elements)
+keeps only H and O. Compatible two-element exports can share radial
+activations across angular paths in CUDA exact mode.
 Existing files still load. The [Lean proofs and checkers](proofs/README.md) are optional developer tools.
 
 ```python

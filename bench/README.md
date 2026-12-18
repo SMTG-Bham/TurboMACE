@@ -22,6 +22,10 @@ For `--merge-symcon`, use the normally compacted program as the control.
 Report the mode, stored weight and coupling counts, and maximum differences
 in energy per atom, force components and stress components.
 
+For `--elements 1 8`, run [the exact CUDA matrix](configs/single_element_exact_cuda.json)
+with `--model ho.tmace` on both loaders. The bulk fixture samples H and O
+from that file. See the [two-element comparison](baselines/binary-exact-cuda.md).
+
 For `--single-element 14`, compare loaders on the same restricted file using
 [`single_element_cpu.json`](configs/single_element_cpu.json) or
 [`single_element_exact_cuda.json`](configs/single_element_exact_cuda.json).

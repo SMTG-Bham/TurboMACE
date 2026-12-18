@@ -16,6 +16,9 @@
 
 ## Export optimisation
 
+- Measure two-element exact radial inference for additional trained models.
+  Recheck the cost of the species masks before extending to wider subsets.
+
 - Benchmark more first-layer widths and element types before extending
   single-element factorisation. Keep CUDA spline and mixed graphs unchanged
   unless a shared rewrite improves their full inference time.
