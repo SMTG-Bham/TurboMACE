@@ -46,6 +46,16 @@ __attribute__((always_inline)) inline typename Vec<T>::v bcast(T x) {
 // hsum (same pairwise tree over the lanes), always inlined: the kernels call it once per pair
 template <class T, class V>
 __attribute__((always_inline)) inline T hsum_inl(V x) {
+#if defined(__AVX512DQ__) && !defined(__CUDACC__)
+  // GCC can scalarise the last stages for 16 floats. Keep the same
+  // half-against-half addition order down to the last pair of lanes.
+  if constexpr (sizeof(V) == 64 && sizeof(T) == 4) {
+    const __m256 a = _mm256_add_ps(_mm512_castps512_ps256(x), _mm512_extractf32x8_ps(x, 1));
+    const __m128 b = _mm_add_ps(_mm256_castps256_ps128(a), _mm256_extractf128_ps(a, 1));
+    const __m128 c = _mm_add_ps(b, _mm_movehl_ps(b, b));
+    return _mm_cvtss_f32(_mm_add_ss(c, _mm_movehdup_ps(c)));
+  }
+#endif
   constexpr int W = sizeof(V) / sizeof(T);
   T t[W];
   for (int i = 0; i < W; ++i) t[i] = x[i];

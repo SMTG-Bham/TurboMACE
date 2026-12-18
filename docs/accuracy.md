@@ -5,6 +5,9 @@ your own structures, see [Export a model](guide/export.md).
 
 ## CPU convolution reductions
 
+Within the 16-lane fp32 path the reduction pairs lanes at separations
+8, 4, 2 and 1. The AVX-512DQ implementation keeps this order in registers.
+
 AVX-512 backward kernels sum channel contributions to angular derivatives
 in wider groups. This can change force and stress rounding. The forward
 energy calculation is unchanged. Set `TM_CONV_BWD_ZMM=0` before starting

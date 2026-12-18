@@ -7,6 +7,8 @@ includes the two control sizes and describes the additional single-element test.
 Use the [CPU convolution backward cases](configs/cpu_conv_backward.json)
 with `--model` and a Sr/Ti/O checkpoint. The [AVX-512 comparison](baselines/cpu-conv-backward-avx512.md)
 records the build flags, elapsed times, peak memory and the 3% gate.
+The [angular gradient reduction](baselines/cpu-angular-sums.md) uses both
+this workload and the single-element silicon cases.
 
 For exporter compaction, use the same checkpoint and head at both revisions.
 Record file sizes and [verify the index remapping](../proofs/README.md) on

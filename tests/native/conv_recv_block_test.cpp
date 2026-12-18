@@ -72,9 +72,33 @@ static int check_shape(int nh, int np, bool st, int64_t C, std::mt19937& rng) {
   return bad;
 }
 
+#if defined(TM_CONV_TILE_ZMM_BUILD) && defined(TM_CPU_F32)
+// Cancellation makes a different reduction tree visible even when the
+// long-double accuracy test above would allow either answer.
+static int check_lane_order() {
+  std::mt19937 rng(431);
+  for (int trial = 0; trial < 1024; ++trial) {
+    TileZ::v x;
+    float ref[16];
+    for (int i = 0; i < 16; ++i) {
+      const int exponent = int(rng() % 61) - 30;
+      x[i] = ref[i] = std::ldexp(float(int(rng() % 1025) - 512), exponent);
+    }
+    for (int stride : {8, 4, 2, 1})
+      for (int i = 0; i < stride; ++i) ref[i] += ref[i + stride];
+    const float sum = simd::hsum_inl<float>(x);
+    if (std::memcmp(&sum, ref, sizeof(float)) != 0) return 1;
+  }
+  return 0;
+}
+#endif
+
 static int run() {
   std::mt19937 rng(287);
   int bad = 0, shapes = 0;
+#if defined(TM_CONV_TILE_ZMM_BUILD) && defined(TM_CPU_F32)
+  bad += check_lane_order();
+#endif
   for (int np = 1; np <= kRecvMaxPartners; ++np)
     for (int nh = 1; nh * np <= kRecvMaxPairs; ++nh) {
       ++shapes;

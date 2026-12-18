@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep fp32 angular gradient reductions in vector registers on AVX-512DQ
+  CPUs while preserving the pairwise order of additions.
+
 - Add `--single-element Z` and `turbomace.export.single_element` for
   pure-element inference. The Python CPU loader factors compatible
   128-channel first convolutions through a shared 64-channel radial basis.
