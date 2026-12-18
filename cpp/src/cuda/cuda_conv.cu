@@ -3825,11 +3825,14 @@ struct CConv : COp {
       zr << "      if (u < UC && (ghz || !lq))\n#pragma unroll\n        for (int cc = 0; cc < CPT; ++cc)\n#pragma unroll\n"
             "          for (int k = 0; k < " << nci << "; ++k) GE[e * (" << nci << "LL * C) + k * C + u + cc * UC] = (fp)0;\n";
     const int sb = recv_stage(wm);
-    if (packed64 || (packed && wa && sm100 && recv_threads(wm) == 128)) {
+    // With four warps and four live derivatives, a whole 32-edge tile
+    // fits alongside the edge records in the existing 7168-byte allocation.
+    const bool block_sum = joint32 && ampere && !mixed_receiver;
+    if (block_sum || packed64 || (packed && wa && sm100 && recv_threads(wm) == 128)) {
       // Reuse the unused partial-sum ring. The atomic pass takes 64 fp32, 74 paired fp32 or mixed, or 128 fp64 edges
       // (fp32 at most 7104 of 7168 bytes, fp64 22528 of 28800 at RB=8, four warps).
       // One thread resolves the row address before all channels use it.
-      o << "#define SB " << (packed64 ? 128 : (h16_jit || paired) ? 74 : 64) << "\n";
+      o << "#define SB " << (block_sum ? 32 : packed64 ? 128 : (h16_jit || paired) ? 74 : 64) << "\n";
       // Align the two spline parameters together at byte 16 and stage
       // each paired receiver record beside its sixteen harmonics. The
       // 74 records still occupy 7104 bytes in the existing allocation.
@@ -3851,6 +3854,13 @@ struct CConv : COp {
   fp* sy = reinterpret_cast<fp*>(smraw);
   Edge* edge = reinterpret_cast<Edge*>(sy + SB * NY);
 )SRC";
+      if (block_sum) {
+        if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: generating SM80 joint block sums\n");
+        o << R"SRC(  constexpr int plane = SB * 4;
+  static_assert(SB * (sizeof(Edge) + NY * sizeof(fp)) + 4 * plane * sizeof(fp) == 5120, "joint tile");
+  fp* sums = reinterpret_cast<fp*>(edge + SB);
+)SRC";
+      }
       o << R"SRC(  long long eb = row_ptr[n] + chunk, ee = row_ptr[n + 1];
   if (J == 2 && N <= 1280) {
     const long long first = eb - chunk, mid = first + (ee - first + 1) / 2;
@@ -4432,7 +4442,9 @@ struct CConv : COp {
         put = "    if (lane < NY) atomicAdd(lane ? gY + e * NY + lane : gr + e, gyl[0]);\n";
       if (cartesian || low)
         put = "    if (lane < 4) atomicAdd(lane ? gY + e * NY + lane : gr + e, gyl[0]);\n";
-      if (joint32)
+      if (block_sum)
+        put = "    if ((lane & 19) == 0) sums[wid * plane + 4 * i + (lane >> 2)] = gyl[0];\n";
+      else if (joint32)
         put = "    if ((lane & 19) == 0) atomicAdd(lane ? gY + e * NY + (lane >> 2) : gr + e, gyl[0]);\n";
       if (dv)  // (lane k < NY: this warp's dE/dY_k, lane 0 dE/dr; sD row 0 is the unit vector)
         put = R"SRC(    if (gvec) {
@@ -4454,6 +4466,20 @@ struct CConv : COp {
 )SRC" + put;
       t.replace(at, w.size(), put);
       o << t << "  }\n";
+      // One thread per (edge, derivative). The next staging barrier
+      // protects the reads, including when the tail has fewer than 32 edges.
+      if (block_sum)
+        o << R"SRC(    __syncthreads();
+    if (u < 4 * nb) {
+      const Edge& rec = edge[u >> 2];
+      if (rec.row) {
+        const int k = u & 3;
+        const fp* z = sums + u;
+        const fp v = (z[0] + z[plane]) + (z[2 * plane] + z[3 * plane]);
+        atomicAdd(k ? gY + rec.e * NY + k : gr + rec.e, v);
+      }
+    }
+)SRC";
     } else if (rslot >= 0) {
       o << "    gyl[" << rslot << "] = grp;\n";
       gen_recv_reduce(o, NY, nyp, rslot == NY ? 1 : 0);

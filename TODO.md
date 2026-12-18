@@ -1,5 +1,7 @@
 ## CUDA spline measurements
 
+- Test the four-warp reduction on other architectures and disordered graphs before widening the SM80 selection.
+
 - Measure two channels per lane on wide fp64 layers where three would exceed the shared memory limit. Compare with the one-warp fallback.
 
 - Check the factored forward kernels on additional CUDA architectures and non-crystalline workloads before changing any default schedules.

@@ -23,7 +23,7 @@ sto = sys.argv[3] == "sto"
 unit = (Atoms("SrTiO3", scaled_positions=[[0,0,0],[.5,.5,.5],[.5,.5,0],[.5,0,.5],[0,.5,.5]],
               cell=[3.905]*3, pbc=True) if sto else bulk("Si", "diamond", a=5.43, cubic=True))
 out = {}
-for i, (repeat, scale) in enumerate([(2, 1.), (5, 1.), (5, 1.8), (5, 1.), (2, 1.)]):
+for i, (repeat, scale) in enumerate([(2, 1.), (5, 1.), (5, 1.8), (5, 1.), (8, 1.), (2, 1.)]):
     a = unit * repeat
     del a[-1]
     a.set_cell(a.cell * scale, scale_atoms=True)
@@ -58,8 +58,11 @@ def test_sm80_small_joint_receiver(tmp_path, material, checkpoint):
     for name, opts in (("auto", {}), ("reference", {"TM_CONV_ATOMIC": "1"}), ("det", {"TM_DETERMINISTIC": "1"})):
         env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **opts}, remove=controls)
         child = run_python(_RUN, tmp_path / f"{name}.npz", os.environ[checkpoint], material, cwd=ROOT, env=env)
+        # The joint kernel covers partial tiles and rows past the small
+        # graph cutoff. Explicit schedules retain the per-warp path.
+        assert ("generating SM80 joint block sums" in child.stderr) == (name == "auto")
         selected = ["SM80 small joint receiver" in c for c in child.stderr.split("JOINT CASE ")[1:]]
-        assert selected == ([False, True, False, True, False] if name == "auto" else [False] * 5), child.stderr
+        assert selected == ([False, True, False, True, False, False] if name == "auto" else [False] * 6), child.stderr
     with np.load(tmp_path / "auto.npz") as got, np.load(tmp_path / "reference.npz") as ref:
         assert got.files == ref.files and got.files
         for k in got.files:
