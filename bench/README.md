@@ -14,6 +14,9 @@ Record first and subsequent cache hits separately with the same saved schedule.
 Retain `confirmation_ms` and `pruned_calls` and use fresh frames for the
 independent comparison. Only complete samples have screening medians.
 The calibration thresholds do not change the 3% regression gate.
+The [CUDA calibration results](baselines/cuda-autotune-2026-12-18/README.md)
+include a trajectory replay script, time to recover the search cost and
+controlled comparisons on the RTX 3060, A100 and B200.
 
 For a CUDA forward split that exceeds the shared memory limit, use
 `TM_FWD_J=1` as the working control. Record the per-block limit, precision,
