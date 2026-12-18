@@ -23,7 +23,11 @@ Report the mode, stored weight and coupling counts, and maximum differences
 in energy per atom, force components and stress components.
 
 For `--single-element 14`, compare loaders on the same restricted file using
-[`single_element_cpu.json`](configs/single_element_cpu.json). See the
+[`single_element_cpu.json`](configs/single_element_cpu.json) or
+[`single_element_exact_cuda.json`](configs/single_element_exact_cuda.json).
+The CUDA cases use exact radial evaluation on cached graphs with 64,
+216 and 512 atoms in fp32 and fp64. Pass `--model silicon.tmace` and
+`--require-all` to both runs. See the
 [pinned CPU measurements and paired GPU checks](baselines/single-element-cpu.md).
 
 For `--factor-symcon`, keep the merge setting identical. Compare

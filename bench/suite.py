@@ -626,8 +626,8 @@ def _worker(case):
         raise UnsupportedCase("CUDA build and usable CUDA device are required")
     if metal and (not getattr(core, "has_metal", False) or not core.metal_devices()):
         raise UnsupportedCase("Metal build and a Metal device are required")
-    if (cuda or metal) and case["radial"] != "spline":
-        raise UnsupportedCase("GPU backends support spline radial evaluation only")
+    if metal and case["radial"] != "spline":
+        raise UnsupportedCase("The benchmark suite requires spline radial evaluation on Metal")
     if metal and case["precision"] != "fp32":
         raise UnsupportedCase("Metal computes in fp32 (Apple GPUs have no float64)")
     if case["scope"] == "neighbors" and (cuda or metal):

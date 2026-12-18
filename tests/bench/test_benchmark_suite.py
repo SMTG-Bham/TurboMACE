@@ -286,6 +286,13 @@ def test_hip_case_supports_both_precisions_and_radial_modes(tmp_path, benchmark_
     assert (case["device"], case["precision"], case["radial"]) == ("hip:0", "fp32", "exact")
 
 
+def test_cuda_exact_matrix():
+    cases = suite.load_config(suite.ROOT / "bench/configs/single_element_exact_cuda.json")["cases"]
+    assert {(c["device"], c["radial"], c["precision"], c["structure"]["repeat"]) for c in cases} == {
+        ("cuda", "exact", precision, repeat) for precision in ("fp32", "fp64") for repeat in (2, 3, 4)
+    }
+
+
 def test_hip_matrix_lists_without_site_packages():
     result = subprocess.run([sys.executable, "-S", "-m", "bench.hip", "--list"],
                             cwd=suite.ROOT, text=True, capture_output=True, timeout=10)

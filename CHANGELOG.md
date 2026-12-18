@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Allow CUDA benchmarks with `radial="exact"` in `bench.suite` and add
+  a single-element comparison matrix for fp32 and fp64.
+
 - Skip identity angular contractions and their transpose in the CPU
   paired-edge backward pass. Existing exports benefit automatically.
 
