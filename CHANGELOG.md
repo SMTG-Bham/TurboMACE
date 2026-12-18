@@ -17,7 +17,8 @@
 
 - Extend SM86 fp32 spline convolution scheduling to eligible single-species graphs with 216–511 atoms.
 
-- Reuse ordered edge records across two fp32 channels on eligible medium-sized B200 graphs.
+- Reuse ordered edge records across two fp32 channels on eligible B200 graphs,
+  including those above six through ten atoms per SM.
 
 - Speed up CPU forces and stress with AVX-512 convolution backward kernels for eligible models with 64 or more channels.
 

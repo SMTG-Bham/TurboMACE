@@ -3,6 +3,9 @@
 Use [the B200 fp32 cases](configs/cuda_medium_pair.json) with a 128-channel
 MPA-0 style `.tmace` program. The [paired convolution comparison](baselines/b200-medium-pair.md)
 includes the two control sizes and describes the additional single-element test.
+Use [the crossover cases](configs/cuda_pair_crossover.json) to check the
+[lower B200 boundary](baselines/b200-pair-crossover.md) on single cells
+and batches of 216-atom cells.
 
 Use the [CPU convolution backward cases](configs/cpu_conv_backward.json)
 with `--model` and a Sr/Ti/O checkpoint. The [AVX-512 comparison](baselines/cpu-conv-backward-avx512.md)

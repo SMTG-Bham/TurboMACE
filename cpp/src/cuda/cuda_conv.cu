@@ -6923,11 +6923,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // At three to four rows per SM, pair fp32 columns only if the
       // ordered kernel can skip the indirect spline lookup. Keep J = 1.
       const bool mid_pair = mid && (sizeof(fp) == 8 || (!E.mixed && E.g.N <= 4LL * E.n_sm && ordered_pair() && a_lp));
-      // Above ten rows per SM the ordinary fp32 schedule already uses J=1.
-      // Keep that split when pairing channels so a warp reads each ordered
-      // edge record once for both channels, even below the large-graph cutoff.
+      // Past the four-warp window, give each ordered channel pair one warp.
+      // This also avoids a two-way neighbour reduction at 8–10 rows per SM.
       const bool medium_pair = wide && auto_split && !E.mixed && ordered_pair() && a_lp &&
-                               E.g.N > 10LL * E.n_sm && E.g.N < 24LL * E.n_sm &&
+                               E.g.N > 6LL * E.n_sm && E.g.N < 24LL * E.n_sm &&
                                E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N &&
                                !E.active_tile_rows && !E.repeated_weights && conv_atomic_env();
       // A missing order buffer (workspace, indexing limit) needs the generic kernel.

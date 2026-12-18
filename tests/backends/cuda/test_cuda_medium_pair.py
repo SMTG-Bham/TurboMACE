@@ -21,7 +21,7 @@ from turbomace.neighbors import build_graph
 model = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision="fp32")
 sm = torch.cuda.get_device_properties(0).multi_processor_count
 data = {}
-for count in (10 * sm, 10 * sm + 1, 24 * sm - 1, 24 * sm):
+for count in (6 * sm, 6 * sm + 1, 8 * sm, 8 * sm + 1, 10 * sm, 10 * sm + 1, 24 * sm - 1, 24 * sm):
     print(f"case {count}", file=sys.stderr, flush=True)
     side = int(np.ceil((count / 8) ** (1 / 3)))
     atoms = bulk("Si", "diamond", a=5.43, cubic=True) * side
@@ -52,9 +52,9 @@ def test_medium_paired_forward(tmp_path):
                                  "TM_CONV_FWD_BOUNDS", "TM_CONV_ORDER", "TM_CONV_LOC", "TM_CONV_SPLIT", "TM_JIT"))
         log = run_python(_CHILD, tmp_path / f"{tag}.npz", cwd=ROOT, env=env).stderr
         sections = log.split("case ")[1:]
-        assert len(sections) == 4
+        assert len(sections) == 8
         for i, segment in enumerate(sections):
-            assert ("SM100 medium paired fp32 forward" in segment) == (tag == "auto" and i in (1, 2))
+            assert ("SM100 medium paired fp32 forward" in segment) == (tag == "auto" and 0 < i < len(sections) - 1)
     with np.load(tmp_path / "auto.npz") as auto, np.load(tmp_path / "one.npz") as one:
         assert auto.files == one.files
         for key in auto.files:

@@ -15,8 +15,9 @@ The {download}`figure provenance record <_static/paper/PROVENANCE.txt>` identifi
 ![Prepared-graph throughput on one A100 by size and precision](_static/paper/throughput.svg)
 
 For the [B200 paired convolution comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-medium-pair.md),
-time resident graphs on both sides of 10 and 24 atoms per SM. Warm up until
-GPU clocks stabilise. Short runs after idle periods can include frequency changes.
+time resident graphs on both sides of six and 24 atoms per SM. Include
+[single cells and batches around the lower boundary](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-pair-crossover.md).
+Warm up until GPU clocks stabilise. Short runs after idle periods can include frequency changes.
 
 ## Measuring CUDA host preparation
 

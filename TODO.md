@@ -3,8 +3,8 @@
 - Check smaller single-species fp32 cells on other SM86 cards and measure
   three-species cells separately before extending the RTX 3060 result.
 
-- Check the B200 medium paired fp32 forward schedule on denser skin lists
-  before considering a wider mean degree range.
+- Check the B200 paired fp32 schedule on moving cells with skin lists near
+  64 edges per atom before considering a wider mean degree range.
 
 ## CPU inference
 

@@ -216,7 +216,8 @@ On A100, the fp64 forward pass can process one group of 32 channels across
 cells. The engine checks the atom and edge counts when the graph changes.
 
 On B200, a 128-channel fp32 model can reuse each ordered edge record for
-two channels in the forward pass. The medium-size schedule requires 32–64
+two channels in the forward pass. The medium-size schedule applies above
+six and below 24 atoms per streaming multiprocessor (SM) with 32–64
 edges per atom on average, including the skin. No re-export is needed.
 
 On SM86, forward convolution can process two atoms per warp in fp32 from
