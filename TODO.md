@@ -2,6 +2,7 @@
 
 - Check the factored forward kernels on additional CUDA architectures and non-crystalline workloads before changing any default schedules.
 - Measure how often delayed shorter lists survive a rebuild in long trajectories before expanding the two-list search.
+- Check the cost of the first calibration cache lookup on shared filesystems.
 
 - Measure the SM80 fp32 linear schedule on more model widths before extending the 1,024–2,048 atom window.
 

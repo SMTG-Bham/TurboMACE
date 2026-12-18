@@ -7,7 +7,8 @@ no eligible alternative passes the accuracy check or the timing improvement
 does not repeat. Inspect `report["timings_ms"]` on a fresh search.
 The timing report omits schedules that cannot run or fail the numerical check.
 An `inner` entry reports the shorter list separately. It can keep the default
-even when the longer list benefits, or vice versa. A cached list has no timing samples. To repeat the measurement on an idle
+even when the longer list benefits, or vice versa. A cached list has no timing samples. The first lookup in a process can
+be slower because it reads the native library to identify the build. To repeat the measurement on an idle
 GPU, call `atoms.calc.autotune(atoms, refresh=True)`. See the
 [eligibility rules](reference/configuration.md#cuda-forward-calibration).
 

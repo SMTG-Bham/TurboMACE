@@ -42,6 +42,8 @@ schedule and timings. Calibration leaves the calculator’s list and the
 delay before the trial unchanged. Each call replaces the choices on the
 loaded model, including other calculators that share it. Use separate models
 to keep different choices. Finish tuning before starting concurrent work.
+Even on a cache hit, allow time for model fingerprinting and checking the
+selected kernel on the supplied structure.
 
 See [eligibility and cache settings](../reference/configuration.md#cuda-forward-calibration)
 and [how to measure the benefit](../performance.md#timing-a-calibrated-calculator).

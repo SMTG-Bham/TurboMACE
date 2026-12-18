@@ -9,6 +9,7 @@ import tempfile
 import time
 import warnings
 from contextlib import suppress
+from functools import lru_cache
 from pathlib import Path
 from statistics import median
 
@@ -19,34 +20,49 @@ from ._warn import TurboMACEWarning
 
 # CudaEngineImpl::ForwardSchedule, in order. Only names go on disk.
 _MODES = ("auto", "linear", "slab", "reuse", "pair", "four")
-_VERSION = 1
+_VERSION = 2
 _CALLS = 32
 
 
-def _key(model, neighbors, numbers, info):
-    """Group nearby graph densities without pinning a decision to exact coordinates."""
+@lru_cache(maxsize=2)
+def _binary_digest(path, stamp):
+    # The extension can be much larger than the entire model. Keep just
+    # its digest in this process. File identity and metadata guard reuse.
     h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.digest()
 
-    def add(value):
-        h.update(json.dumps(value, sort_keys=True, separators=(",", ":")).encode())
-        h.update(b"\0")
 
+def _add(h, value):
+    h.update(json.dumps(value, sort_keys=True, separators=(",", ":")).encode())
+    h.update(b"\0")
+
+
+def _fingerprint(program):
+    path = _core.__file__
+    st = os.stat(path)
+    stamp = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    h = hashlib.sha256(_binary_digest(path, stamp))
+    _add(h, [program.meta, [op.to_json() for op in program.ops]])
+    for name, a in sorted(program.tensors.items()):
+        _add(h, [name, a.dtype.str, a.shape])
+        h.update(np.ascontiguousarray(a).view(np.uint8))
+    return h.digest()
+
+
+def _key(model, neighbors, numbers, info, fingerprint):
+    """Group nearby graph densities without pinning a decision to exact coordinates."""
+    h = hashlib.sha256(fingerprint)
     hardware = {k: v for k, v in info.items() if k not in ("edges", "mode", "applied")}
     edges = info["edges"]
     width = 1 << max(0, edges.bit_length() - 6)
     species, counts = np.unique(numbers, return_counts=True)
-    add([_VERSION, hardware, edges // width * width, species.tolist(), counts.tolist(),
-         neighbors.skin, neighbors._auto, neighbors.backend, model.spline_tol, model.spline_mem_budget,
-         model.engine.auto_tile, model.engine.tile_rows, model.engine.conv_ghbuf])
-    add({k: v for k, v in os.environ.items() if k.startswith("TM_")})
-    program = model.program
-    add([program.meta, [op.to_json() for op in program.ops]])
-    for name, a in sorted(program.tensors.items()):
-        add([name, a.dtype.str, a.shape])
-        h.update(np.ascontiguousarray(a).view(np.uint8))
-    with open(_core.__file__, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
+    _add(h, [_VERSION, hardware, edges // width * width, species.tolist(), counts.tolist(),
+             neighbors.skin, neighbors._auto, neighbors.backend, model.spline_tol, model.spline_mem_budget,
+             model.engine.auto_tile, model.engine.tile_rows, model.engine.conv_ghbuf])
+    _add(h, {k: v for k, v in os.environ.items() if k.startswith("TM_")})
     return h.hexdigest()
 
 
@@ -142,7 +158,12 @@ def autotune(calculator, atoms, *, cache_dir, refresh):
     def step():
         probe.calculate(sample, properties=["energy", "forces", "stress"])
 
+    # Both lists share one model. Rehash its mutable tensors on each
+    # explicit calibration, even on a cache hit.
+    fingerprint = None
+
     def calibrate():
+        nonlocal fingerprint
         info = engine._forward_schedule_info()
         if not info["edges"] or info["atoms"] != len(sample):
             return dict(schedule="auto", cached=False, timings_ms={})
@@ -159,7 +180,9 @@ def autotune(calculator, atoms, *, cache_dir, refresh):
             return (engine._forward_schedule_info()["applied"] == mode
                     and _matches(probe.results, reference, len(sample)))
 
-        key = _key(model, probe.neighbors, sample.numbers, info)
+        if fingerprint is None:
+            fingerprint = _fingerprint(model.program)
+        key = _key(model, probe.neighbors, sample.numbers, info, fingerprint)
         path = Path(cache_dir) / (key + ".json")
         cached = None if refresh else _read(path)
         if cached == "auto" or (cached and activate(cached)):

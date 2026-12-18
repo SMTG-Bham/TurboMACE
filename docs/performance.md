@@ -24,7 +24,9 @@ coefficients helps on this structure.
 The fastest alternative must cut the default time by at least 2% in screening
 and 3% in a fresh comparison in reverse order. Cache hits return an empty
 timing dictionary for each cached list. The `seconds` field includes setup and
-cache access. For a delayed shorter list, `inner` has its own timings and
+cache access. Measure the first cache hit in a new process separately from
+subsequent hits, which can reuse the native library digest.
+For a delayed shorter list, `inner` has its own timings and
 `cached` flag. The top-level `cached` flag requires a hit for every list.
 
 Compare the selected schedule against a separately loaded model on the same

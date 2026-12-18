@@ -1,5 +1,6 @@
 """CPU-only checks for CUDA calibration decisions and cache entries."""
 
+import os
 from types import SimpleNamespace
 
 import numpy as np
@@ -54,7 +55,7 @@ def test_cache_key(monkeypatch):
     def key(numbers=(14, 14), **kwargs):
         info = dict(sm=86, driver=13000, edges=1024, atoms=2, mode=0, applied=0)
         info.update(kwargs)
-        return tune._key(model, neighbors, numbers, info)
+        return tune._key(model, neighbors, numbers, info, tune._fingerprint(program))
 
     initial = key()
     assert key(edges=1025, mode=1, applied=1) == initial
@@ -65,6 +66,27 @@ def test_cache_key(monkeypatch):
     tensor[0] = 1.
     monkeypatch.setenv("TM_FWD_CPT", "3")
     assert key() != initial
+
+
+def test_binary_digest(monkeypatch, tmp_path):
+    binary = tmp_path / "extension.so"
+    binary.write_bytes(b"old")
+    monkeypatch.setattr(tune._core, "__file__", str(binary))
+    program = SimpleNamespace(meta={}, ops=[], tensors={})
+    first = tune._fingerprint(program)
+    hits = tune._binary_digest.cache_info().hits
+    assert tune._fingerprint(program) == first
+    assert tune._binary_digest.cache_info().hits == hits + 1
+    # A different binary can have the same path, size and mtime.
+    replacement = tmp_path / "new.so"
+    replacement.write_bytes(b"new")
+    st = binary.stat()
+    os.utime(replacement, ns=(st.st_atime_ns, st.st_mtime_ns))
+    replacement.replace(binary)
+    second = tune._fingerprint(program)
+    assert second != first
+    binary.write_bytes(b"other")
+    assert tune._fingerprint(program) != second
 
 
 def test_accuracy_guard():
