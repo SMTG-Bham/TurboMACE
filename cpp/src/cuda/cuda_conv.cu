@@ -1585,7 +1585,7 @@ struct CConv : COp {
   CUfunction jit_recv_ga = nullptr, jit_recv_ga_wm = nullptr;
   CUfunction jit_recv_ordered = nullptr;  // SM86 atomic receiver in forward spline order
   CUfunction jit_recv_full = nullptr;
-  CUfunction jit_recv_adjoint = nullptr;
+  CUfunction jit_recv_adjoint = nullptr, jit_recv_block = nullptr;
   int64_t ga_calls = 0;  // backward passes that took the atomic path (tests)
   // K-form receivers of alchemical calls (#748), [wm]: they keep dE/dY_00 (the edge weights scale Y_00), which the
   // default receivers drop at compile time. Their own module, built at the first alchemical backward; the same
@@ -3770,7 +3770,7 @@ struct CConv : COp {
       }
       return count == sizeof(terms) / sizeof(*terms);
     }();
-    const bool joint32 = canonical && sizeof(fp) == 4 && gname == "_adjoint";
+    const bool joint32 = canonical && sizeof(fp) == 4 && (gname == "_adjoint" || gname == "_block");
     const bool cartesian = canonical && (sizeof(fp) == 8 || joint32);
     if (kmode == 1) {  // K per receiver and channel, in registers
       for (int ii : sel) {
@@ -3825,11 +3825,14 @@ struct CConv : COp {
       zr << "      if (u < UC && (ghz || !lq))\n#pragma unroll\n        for (int cc = 0; cc < CPT; ++cc)\n#pragma unroll\n"
             "          for (int k = 0; k < " << nci << "; ++k) GE[e * (" << nci << "LL * C) + k * C + u + cc * UC] = (fp)0;\n";
     const int sb = recv_stage(wm);
-    if (packed64 || (packed && wa && sm100 && recv_threads(wm) == 128)) {
+    // With four warps and four live derivatives, a whole 32-edge tile
+    // fits alongside the edge records in the existing 7168-byte allocation.
+    const bool block_sum = joint32 && gname == "_block";
+    if (block_sum || packed64 || (packed && wa && sm100 && recv_threads(wm) == 128)) {
       // Reuse the unused partial-sum ring. The atomic pass takes 64 fp32, 74 paired fp32 or mixed, or 128 fp64 edges
       // (fp32 at most 7104 of 7168 bytes, fp64 22528 of 28800 at RB=8, four warps).
       // One thread resolves the row address before all channels use it.
-      o << "#define SB " << (packed64 ? 128 : (h16_jit || paired) ? 74 : 64) << "\n";
+      o << "#define SB " << (block_sum ? 32 : packed64 ? 128 : (h16_jit || paired) ? 74 : 64) << "\n";
       // Align the two spline parameters together at byte 16 and stage
       // each paired receiver record beside its sixteen harmonics. The
       // 74 records still occupy 7104 bytes in the existing allocation.
@@ -3850,6 +3853,11 @@ struct CConv : COp {
   static_assert(sizeof(Edge) == (sizeof(fp) == 4 ? 32 : 48), "record alignment");
   fp* sy = reinterpret_cast<fp*>(smraw);
   Edge* edge = reinterpret_cast<Edge*>(sy + SB * NY);
+)SRC";
+      if (block_sum)
+        o << R"SRC(  constexpr int plane = SB * 4;
+  static_assert(SB * (sizeof(Edge) + NY * sizeof(fp)) + 4 * plane * sizeof(fp) == 5120, "joint tile");
+  fp* sums = reinterpret_cast<fp*>(edge + SB);
 )SRC";
       o << R"SRC(  long long eb = row_ptr[n] + chunk, ee = row_ptr[n + 1];
   if (J == 2 && N <= 1280) {
@@ -4432,7 +4440,9 @@ struct CConv : COp {
         put = "    if (lane < NY) atomicAdd(lane ? gY + e * NY + lane : gr + e, gyl[0]);\n";
       if (cartesian || low)
         put = "    if (lane < 4) atomicAdd(lane ? gY + e * NY + lane : gr + e, gyl[0]);\n";
-      if (joint32)
+      if (block_sum)
+        put = "    if ((lane & 19) == 0) sums[wid * plane + 4 * i + (lane >> 2)] = gyl[0];\n";
+      else if (joint32)
         put = "    if ((lane & 19) == 0) atomicAdd(lane ? gY + e * NY + (lane >> 2) : gr + e, gyl[0]);\n";
       if (dv)  // (lane k < NY: this warp's dE/dY_k, lane 0 dE/dr; sD row 0 is the unit vector)
         put = R"SRC(    if (gvec) {
@@ -4454,6 +4464,20 @@ struct CConv : COp {
 )SRC" + put;
       t.replace(at, w.size(), put);
       o << t << "  }\n";
+      // One thread per (edge, derivative). The next staging barrier
+      // protects the reads, including when the tail has fewer than 32 edges.
+      if (block_sum)
+        o << R"SRC(    __syncthreads();
+    if (u < 4 * nb) {
+      const Edge& rec = edge[u >> 2];
+      if (rec.row) {
+        const int k = u & 3;
+        const fp* z = sums + u;
+        const fp v = (z[0] + z[plane]) + (z[2 * plane] + z[3 * plane]);
+        atomicAdd(k ? gY + rec.e * NY + k : gr + rec.e, v);
+      }
+    }
+)SRC";
     } else if (rslot >= 0) {
       o << "    gyl[" << rslot << "] = grp;\n";
       gen_recv_reduce(o, NY, nyp, rslot == NY ? 1 : 0);
@@ -4500,8 +4524,10 @@ struct CConv : COp {
     // Tiny graphs keep the original reduction order for close contacts.
     if (sizeof(fp) == 4 && wa && !dv && !wm && !h16_jit && gname.empty() && low_angular_pair(NY))
       o << gen_recv_k(NY, wm, sel, "_full", gh, ga);
-    if (canonical && sizeof(fp) == 4 && gname.empty())
+    if (canonical && sizeof(fp) == 4 && gname.empty()) {
       o << gen_recv_k(NY, wm, sel, "_adjoint", gh, ga);
+      if (ampere && !mixed_receiver) o << gen_recv_k(NY, wm, sel, "_block", gh, ga);
+    }
     return o.str();
   }
   // dE/dY and dE/dr of the edge: lane-sums into this warp's slot pp (transpose-reduce), as the receiver passes do
@@ -6418,6 +6444,12 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         if (cuModuleGetFunction(&f, mod, "conv_recv_ga_jit_adjoint") == CUDA_SUCCESS && !spills(f))
           jit_recv_adjoint = f;
       }
+      jit_recv_block = nullptr;
+      if (jit_recv_adjoint && src.find("conv_recv_ga_jit_block(") != std::string::npos) {
+        CUfunction f = nullptr;
+        if (cuModuleGetFunction(&f, mod, "conv_recv_ga_jit_block") == CUDA_SUCCESS && !spills(f))
+          jit_recv_block = f;
+      }
     }
     if (!wm && spills(jit_fwd_tiny)) jit_fwd_tiny = nullptr;
     if (!wm && spills(jit_fwd_four)) jit_fwd_four = nullptr;
@@ -7203,6 +7235,13 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
     const bool joint_ga = ga && !gx && small_joint && kga == jit_recv_adjoint;
+    // Keep the per-warp reduction throughout the two-block scheduling
+    // range below. Choose on each launch because a model can change size.
+    if (ga && kga == jit_recv_adjoint && jit_recv_block && E.g.N > 12LL * E.n_sm &&
+        E.g.E >= 32 * E.g.N && !E.active_tile_rows && !E.checkpoint) {
+      kga = jit_recv_block;
+      if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 joint block sums, N=%lld\n", (long long)E.g.N);
+    }
     if (joint_ga && env_flag("TM_DEBUG"))
       fprintf(stderr, "conv: SM80 small joint receiver, N=%lld\n", (long long)E.g.N);
     if (ga && !gx && mid_size(E) && spline_w(E) && recv_stage(false)) J = 2;

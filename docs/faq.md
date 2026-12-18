@@ -351,6 +351,9 @@ before the first call. CUDA still uses only active elements for the first-layer 
 
 On A100, `SM80 small joint receiver` in `TM_DEBUG=1` output means that the fp32
 backward pass combines angular derivatives for a single dense graph below 2,048 atoms.
+`SM80 joint block sums` indicates that the launch uses four-warp reduction.
+It requires more than 12 atoms per streaming multiprocessor and at least
+32 edges per atom on average.
 
 On A100, `SM80 slab grid` shows the forward tile size. It can appear
 from 1,024 atoms in fp32 or 2,048 in fp64. Eligible large

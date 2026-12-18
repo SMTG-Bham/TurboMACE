@@ -299,7 +299,9 @@ On SM80, check `SM80 slab grid` with `TM_DEBUG=1` around the fp32
 forward threshold of 1,024 atoms. Turn debugging off before timing.
 
 On SM80, include 216–2,047 atom fp32 cells in backward timings. Check `TM_DEBUG=1`
-for the small joint receiver outside the timed loop. Repeat after a long warm-up,
+for the small joint receiver outside the timed loop. To measure the reduction
+across four warps, bracket 12 atoms per SM, include graphs above 2,048 atoms and compare the receiver
+pass in a separate `TM_PROFILE=1` run. Repeat after a long warm-up,
 since sub-millisecond timings can change with GPU clocks.
 
 On SM80 and SM86, compare the default fp32 single-pair grid against

@@ -8,6 +8,8 @@
 - Track how often small confirmed savings survive full trajectories on shared GPUs.
 - Compare cold and warm search costs separately when checking early exits on new GPU families.
 
+- Test the four-warp reduction on other architectures, disordered graphs and smaller cells with stable clocks before widening the SM80 selection.
+
 - Measure the SM80 fp32 linear schedule on more model widths before extending the 1,024–2,048 atom window.
 
 - Test the 1,024-atom SM80 fp32 forward crossover on other channel counts before extending it.
