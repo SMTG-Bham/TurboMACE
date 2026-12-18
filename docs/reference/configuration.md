@@ -123,7 +123,10 @@ Only eligible ordered convolutions with 128 channels, ten paths and 40 output
 components per channel have alternatives. Explicit forward overrides and
 deterministic mode preserve the ordinary schedule.
 
-The model remembers one choice. It applies to single systems with the same atom
+The model remembers one choice per calibrated list. When an automatic
+shorter list is still pending after 16 calls, the probe measures both
+lists separately if it can build the shorter one. Each choice applies to
+single systems with the same atom
 count and prepared element set, and an edge count within one sixteenth of the
 calibration count. Other shapes, tiled graphs, halos, checkpointing and
 unavailable kernels use the existing path. Loading a new model starts with

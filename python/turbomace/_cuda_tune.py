@@ -142,50 +142,66 @@ def autotune(calculator, atoms, *, cache_dir, refresh):
     def step():
         probe.calculate(sample, properties=["energy", "forces", "stress"])
 
-    def report(name="auto", cached=False, timings=None):
-        return dict(schedule=name, cached=cached, timings_ms=timings or {}, seconds=time.perf_counter() - start)
+    def calibrate():
+        info = engine._forward_schedule_info()
+        if not info["edges"] or info["atoms"] != len(sample):
+            return dict(schedule="auto", cached=False, timings_ms={})
+        reference = {k: np.array(v, copy=True) for k, v in probe.results.items()
+                     if k in ("energy", "forces", "stress")}
+        if not all(np.isfinite(x).all() for x in reference.values()):
+            raise ValueError("nonfinite CUDA results before tuning")
 
-    engine._set_forward_schedule(0)
-    step()
-    # Resolve the optional shorter list on call 16. Keep any later trial
-    # out of the search, so every timing uses the same graph.
-    ref = probe.neighbors._ref
-    if ref is not None and isinstance(ref.get("inner"), int):
-        for _ in range(15):
-            step()
-        if isinstance(ref.get("inner"), int):
-            ref["inner"] = None
-    info = engine._forward_schedule_info()
-    if not info["edges"] or info["atoms"] != len(sample):
-        return report()
-    reference = {k: np.array(v, copy=True) for k, v in probe.results.items()
-                 if k in ("energy", "forces", "stress")}
-    if not all(np.isfinite(x).all() for x in reference.values()):
-        raise ValueError("nonfinite CUDA results before tuning")
+        def activate(name):
+            mode = _MODES.index(name)
+            engine._set_forward_schedule(mode)
+            for _ in range(6):
+                step()
+            return (engine._forward_schedule_info()["applied"] == mode
+                    and _matches(probe.results, reference, len(sample)))
 
-    def activate(name):
-        mode = _MODES.index(name)
-        engine._set_forward_schedule(mode)
-        for _ in range(6):
-            step()
-        return (engine._forward_schedule_info()["applied"] == mode
-                and _matches(probe.results, reference, len(sample)))
-
-    if cache_dir is None:
-        root = os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache"
-        cache_dir = Path(root) / "turbomace" / "forward"
-    key = _key(model, probe.neighbors, sample.numbers, info)
-    path = Path(cache_dir) / (key + ".json")
-    try:
+        key = _key(model, probe.neighbors, sample.numbers, info)
+        path = Path(cache_dir) / (key + ".json")
         cached = None if refresh else _read(path)
         if cached == "auto" or (cached and activate(cached)):
-            return report(cached, True)
+            return dict(schedule=cached, cached=True, timings_ms={})
         engine._set_forward_schedule(0)
         for _ in range(24):
             step()
         name, timings = _search(activate, step)
         _write(path, name)
-        return report(name, timings=timings)
+        return dict(schedule=name, cached=False, timings_ms=timings)
+
+    if cache_dir is None:
+        root = os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache"
+        cache_dir = Path(root) / "turbomace" / "forward"
+    engine._set_forward_schedule(0)
+    try:
+        step()
+        # The usual inner list trial finishes by call 16. If the probe
+        # still has a delayed trial, measure both lists independently.
+        ref = probe.neighbors._ref
+        if ref is not None and isinstance(ref.get("inner"), int):
+            for _ in range(15):
+                step()
+        delayed = ref is not None and isinstance(ref.get("inner"), int)
+        if delayed:
+            ref["inner"] = None
+        report = calibrate()
+        if delayed:
+            engine._set_forward_schedule(0)
+            # Advance only this private probe. The production calculator
+            # keeps its own neighbour lists, delay and motion checks.
+            ref["inner"] = ref["inner_delay"]
+            step()
+            if isinstance(ref["inner"], dict):
+                report["inner"] = calibrate()
+                report["cached"] &= report["inner"]["cached"]
+                ref["inner"] = None
+                step()
+            engine._set_forward_schedule(_MODES.index(report["schedule"]), retain=True)
+            step()
+        report["seconds"] = time.perf_counter() - start
+        return report
     except BaseException:
         engine._set_forward_schedule(0)
         raise

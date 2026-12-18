@@ -424,13 +424,16 @@ struct CudaEngineImpl {
   // are invalidated separately on each change of launch configuration.
   struct ForwardSchedule {
     enum { Auto, Linear, Slab, Reuse, Pair, Four };
-    int mode = Auto;
-    int64_t atoms = 0, edges = 0, applied_epoch = -1;
+    int mode = Auto, secondary = Auto;
+    int64_t atoms = 0, edges = 0, secondary_edges = 0, applied_epoch = -1;
     std::vector<int32_t> elements;
 
-    bool matches(const CudaEngineImpl& e) const {
-      return mode && e.g.N == atoms && e.g.S == 1 && e.present == elements &&
-             e.g.E >= edges - edges / 16 && e.g.E <= edges + edges / 16;
+    bool enabled() const { return mode || secondary; }
+    int select(const CudaEngineImpl& e) const {
+      if (e.g.N != atoms || e.g.S != 1 || e.present != elements) return Auto;
+      auto near = [&](int64_t count) { return e.g.E >= count - count / 16 && e.g.E <= count + count / 16; };
+      if (near(edges)) return mode;
+      return secondary && near(secondary_edges) ? secondary : Auto;
     }
   } fwd_schedule;
   int replay_warm_calls = 0;  // consecutive uses of gwarm for the extended replay window

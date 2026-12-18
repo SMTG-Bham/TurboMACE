@@ -21,7 +21,9 @@ through synchronous ASE calls on one fixed structure. The `timings_ms` field
 gives screening medians over 32 calls per supported schedule after warm-up.
 The fastest alternative must cut the default time by at least 2% in screening
 and 3% in a fresh comparison in reverse order. Cache hits return an empty
-timing dictionary. The `seconds` field includes setup and cache access.
+timing dictionary for each cached list. The `seconds` field includes setup and
+cache access. For a delayed shorter list, `inner` has its own timings and
+`cached` flag. The top-level `cached` flag requires a hit for every list.
 
 Compare the selected schedule against a separately loaded model on the same
 moving frames. Include list rebuilds. Divide calibration time by the observed

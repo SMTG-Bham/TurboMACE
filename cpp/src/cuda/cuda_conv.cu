@@ -6911,19 +6911,20 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
 
   bool launch_calibrated(CudaEngineImpl& E, void** args, int& J) const {
     auto& s = E.fwd_schedule;
-    if (!alternatives || !can_tune || !s.matches(E) || E.mixed || E.tf32 || E.halo.on || E.alch ||
+    if (!alternatives || !can_tune || E.mixed || E.tf32 || E.halo.on || E.alch ||
         E.active_tile_rows || E.geo_tiled || E.checkpoint || E.repeated_weights || E.gv.n0 != 0 ||
         E.gv.N != E.g.N || !spline_w(E) || split_on(E, 'f')) return false;
-    const CUfunction f = alternatives->kernel[s.mode];
+    const int mode = s.select(E);
+    const CUfunction f = alternatives->kernel[mode];
     if (!f) return false;
     const auto n = E.g.N;
     dim3 grid(static_cast<unsigned>(n));  // four warps per block, four channel groups per node
     unsigned shared = 0;
     J = 1;
-    if (s.mode == Schedule::Slab) grid = dim3(32, 4, unsigned((n + 127) / 128));
-    if (s.mode == Schedule::Reuse) grid = dim3(256, 8, unsigned((n + 2047) / 2048));
-    if (s.mode == Schedule::Pair) grid = dim3(unsigned((n + 1) / 2));
-    if (s.mode == Schedule::Four) {
+    if (mode == Schedule::Slab) grid = dim3(32, 4, unsigned((n + 127) / 128));
+    if (mode == Schedule::Reuse) grid = dim3(256, 8, unsigned((n + 2047) / 2048));
+    if (mode == Schedule::Pair) grid = dim3(unsigned((n + 1) / 2));
+    if (mode == Schedule::Four) {
       grid = dim3(unsigned(n * 2));
       J = 4;
       shared = 4 * 2 * 40 * 32 * sizeof(fp);
@@ -6932,7 +6933,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       throw cuda_detail::RuntimeError("NVRTC calibrated forward kernel launch failed");
     s.applied_epoch = E.graph_epoch;
     if (env_flag("TM_DEBUG"))
-      fprintf(stderr, "conv: calibrated fp32 forward, mode=%d, N=%lld\n", s.mode, (long long)n);
+      fprintf(stderr, "conv: calibrated fp32 forward, mode=%d, N=%lld\n", mode, (long long)n);
     return true;
   }
   bool halo_delegate() const override { return true; }
@@ -6976,7 +6977,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       int Ji;
       void* args[] = {&Nn, &NHn, &Ci, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O, &a_lq, &a_lt, &Ji,
                       &n_beg, &a_lp};
-      if (E.fwd_schedule.mode && a_lp && a_lq && !l0 && launch_calibrated(E, args, Ji)) return;
+      if (E.fwd_schedule.enabled() && a_lp && a_lq && !l0 && launch_calibrated(E, args, Ji)) return;
       // Use whole-graph size across tile replays. For the four-warp
       // schedule, size the reduction for both channels in each lane.
       static const bool auto_split = !std::getenv("TM_FWD_J") && !std::getenv("TM_FWD_JW");

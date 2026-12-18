@@ -5,7 +5,9 @@ For CUDA forward calibration, compare a fresh default model with a separate
 schedule and calibration time separately. Measure repeated and moving frames
 with identical skin settings. Include an untuned build control, odd atom counts,
 changed graph densities and a return to the original graph. Profile outside
-timing and verify the schedule in the `TM_DEBUG=1` log.
+timing and verify the schedule in the `TM_DEBUG=1` log. For a delayed shorter
+list, keep one timing window below call 256 and start a second after call 256.
+Check the fallback to the longer list after a displacement.
 
 For CUDA resident inputs, time host and device positions separately. Include a stream change and replace the pinned input while leaving the device storage in place. Compare energy, forces and virial with `TM_STATIC_IO=0`.
 

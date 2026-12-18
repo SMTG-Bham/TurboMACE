@@ -239,7 +239,9 @@ class TurboMACECalculator(Calculator):
         dict
             ``schedule`` (``"auto"`` keeps the default), ``cached`` (a cache hit),
             ``timings_ms`` (median wall times of the search, empty on a hit)
-            and ``seconds`` (total elapsed time including preparation).
+            and ``seconds`` (total elapsed time including preparation). When ASE
+            delays a second list beyond warm-up, ``inner`` reports the separate
+            choice for that shorter list. A hit then requires both entries.
         """
         from ._cuda_tune import autotune
 

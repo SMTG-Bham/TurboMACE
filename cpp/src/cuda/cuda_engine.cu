@@ -1637,7 +1637,7 @@ template <class Impl> void CudaEngineT<Impl>::set_mixed(bool on) {
 }
 template <class Impl> bool CudaEngineT<Impl>::mixed() const { return impl->mixed; }
 
-template <class Impl> void CudaEngineT<Impl>::set_forward_schedule(int mode) {
+template <class Impl> void CudaEngineT<Impl>::set_forward_schedule(int mode, bool retain) {
   auto& E = *impl;
   E.require_usable();
   using Schedule = typename Impl::ForwardSchedule;
@@ -1646,11 +1646,15 @@ template <class Impl> void CudaEngineT<Impl>::set_forward_schedule(int mode) {
                E.g.S != 1 || E.g.N <= 0 || E.g.E <= 0))
     throw std::invalid_argument("forward tuning requires one evaluated fp32 spline graph");
   auto& s = E.fwd_schedule;
-  if (!mode && !s.mode) return;
+  if (!mode && !s.enabled()) return;
   CK(cudaSetDevice(E.device));
   E.drop_graph();
   if (mode)
     for (auto& op : E.ops) op->prepare_forward_choices(E);
+  // ASE may switch between two lists for the same structure. Retain
+  // only a choice validated on the other density of this same model.
+  s.secondary = retain && s.atoms == E.g.N && s.elements == E.present ? s.mode : 0;
+  s.secondary_edges = s.edges;
   s.mode = mode;
   s.atoms = E.g.N;
   s.edges = E.g.E;
@@ -1662,7 +1666,7 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::forward_
   const auto& E = *impl;
   const auto& s = E.fwd_schedule;
   std::map<std::string, int64_t> info{{"mode", s.mode}, {"atoms", E.g.N}, {"edges", E.g.E},
-      {"applied", s.matches(E) && s.applied_epoch == E.graph_epoch ? s.mode : 0}};
+      {"applied", s.applied_epoch == E.graph_epoch ? s.select(E) : 0}};
 #if !defined(__HIPCC__)
   int driver = 0, runtime = 0;
   CK(cudaDriverGetVersion(&driver));
@@ -3626,7 +3630,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       why = int(info.result);
       if (!updated) {
         (void)cudaGetLastError();  // a topology change is not an error: instantiate afresh
+        // The launch marker already describes the new capture. Discard
+        // only the old executable when switching neighbour lists.
+        const auto captured = E.fwd_schedule.applied_epoch;
         E.drop_graph();
+        E.fwd_schedule.applied_epoch = captured;
       }
     }
     if (!updated) CK(cudaGraphInstantiate(&E.gexec, gr.handle, 0));

@@ -77,17 +77,40 @@ for other in (dilute, a[:-5]):
     assert tune._matches(evaluate(a), ref, len(a))
     assert eng._forward_schedule_info()["applied"] == chosen
 
+# Keep both densities, including when only the shorter list has a win.
+for current in (accepted[0], 0):
+    TurboMACECalculator(calc.model).calculate(dilute)
+    eng._set_forward_schedule(chosen)
+    evaluate(a)
+    eng._set_forward_schedule(current, retain=True)
+    assert tune._matches(evaluate(a), ref, len(a))
+    assert eng._forward_schedule_info()["applied"] == current
+    alt = TurboMACECalculator(calc.model)
+    for _ in range(7):
+        alt.calculate(dilute)
+        assert eng._forward_schedule_info()["applied"] == chosen
+    eng._set_forward_schedule(0)
+    TurboMACECalculator(calc.model).calculate(dilute)
+    assert eng._forward_schedule_info()["applied"] == 0
+
 # Exercise the cache hit independently of timing noise on CI.
 decision = calc.autotune(a, cache_dir=cache)
 assert not decision["cached"] and "auto" in decision["timings_ms"], decision
-path, = cache.glob("*.json")
-tune._write(path, tune._MODES[chosen])
+paths = list(cache.glob("*.json"))
+assert len(paths) == 1 + ("inner" in decision)
+for path in paths:
+    tune._write(path, tune._MODES[chosen])
 second = TurboMACECalculator(tm.load(source, device="cuda", precision="fp32"))
 hit = second.autotune(a, cache_dir=cache)
 assert hit["cached"] and hit["schedule"] == tune._MODES[chosen], hit
 assert second.model.engine._forward_schedule_info()["applied"] == chosen
 assert eng._forward_schedule_info()["mode"] == tune._MODES.index(decision["schedule"])
 np.testing.assert_array_equal(a.positions, before)
+if "inner" in hit:
+    for _ in range(260):
+        second.calculate(a)
+    assert second.model.engine._forward_schedule_info()["applied"] == chosen
+    assert tune._matches(second.results, ref, len(a))
 
 # A syntactically valid but numerically unsound cached choice must lose.
 tune._matches = lambda *args: False

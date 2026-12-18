@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add optional `TurboMACECalculator.autotune(atoms)` for repeated CUDA fp32 spline evaluations. It checks and caches a forward convolution schedule per workload.
+- Add optional `TurboMACECalculator.autotune(atoms)` for repeated CUDA fp32 spline evaluations. It checks and caches forward convolution schedules per workload, including a separate choice for a delayed shorter neighbour list.
 
 - Start the SM86 fp32 forward and backward spline schedules at 512 atoms on eligible graphs.
 
