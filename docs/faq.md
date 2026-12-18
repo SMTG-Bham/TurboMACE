@@ -177,6 +177,12 @@ tensor operations and CUDA libraries. To measure that cost, start each
 trial in a new process. A new model in an existing process can reuse
 those libraries.
 
+## Does faster CPU convolution require a new model file?
+
+No. The AVX-512 engine selects the [backward kernels](performance.md#cpu-engine)
+from the channel count in the loaded model. They affect force and stress
+calls, so compare the same requested outputs when timing them.
+
 ## How can I shorten the first CPU call?
 
 Try `radial="exact"` for a one-off calculation. For several evaluations per model,

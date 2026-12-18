@@ -1,5 +1,9 @@
 # Reproducible benchmarks
 
+Use the [CPU convolution backward cases](configs/cpu_conv_backward.json)
+with `--model` and a Sr/Ti/O checkpoint. The [AVX-512 comparison](baselines/cpu-conv-backward-avx512.md)
+records the build flags, elapsed times, peak memory and the 3% gate.
+
 For exporter compaction, use the same checkpoint and head at both revisions.
 Record file sizes and [verify the index remapping](../proofs/README.md) on
 the original export. Compare both files on one engine build and report

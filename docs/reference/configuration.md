@@ -510,6 +510,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_CONV_FUSE_PART=0` | Disable partial reverse-edge fusion on asymmetric neighbour lists. |
 | `TM_CONV_FUSE=0` | Use a separate CPU convolution sender pass. |
 | `TM_CONV_ONEPASS=0` | Run the fused CPU convolution backward per edge as a receiver kernel and a reverse-edge sender term instead of one pass over each paired edge. |
+| `TM_CONV_BWD_ZMM=0` | Disable 64-byte vectors in the CPU convolution receiver and one-pass backward kernels. AVX-512 builds use them by default from 64 channels, in multiples of 16 for fp64 or 32 for fp32. Set before loading a model. A value starting with `0` disables them. |
 | `TM_CONV_FWD=0` | Use the per-edge CPU convolution forward loops. |
 | `TM_CONV_INPLACE=0` | Copy materialised CPU radial weights into scratch before convolution. |
 | `TM_CONV_NUMA=0` | Disable NUMA-local work sharing in CPU convolutions. Value 2 forces two thread groups for testing. |

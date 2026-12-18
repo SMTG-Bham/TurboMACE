@@ -1,3 +1,8 @@
+## CPU inference
+
+- Compare the AVX-512 convolution backward kernels on AMD Zen 4 and Zen 5
+  and on larger multi-socket workloads. Use the same thread placement for both widths.
+
 ## Export optimisation
 
 - Check both column merge modes on GPU backends and investigate exact

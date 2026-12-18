@@ -3,6 +3,13 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## CPU convolution reductions
+
+AVX-512 backward kernels sum channel contributions to angular derivatives
+in wider groups. This can change force and stress rounding. The forward
+energy calculation is unchanged. Set `TM_CONV_BWD_ZMM=0` before starting
+the process to compare with the narrower reduction.
+
 ## Short CUDA force reductions
 
 Mapped host positions reach the same device buffer as the ordinary upload and retain float64 precision. The geometry checks run after the transfer.

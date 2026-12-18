@@ -89,6 +89,9 @@ The [user guide](https://turbomace.readthedocs.io/en/latest/guide/) covers inter
 
 For support by device, model and workflow, see the [backend capability matrix](https://turbomace.readthedocs.io/en/latest/reference/capabilities.html).
 
+On AVX-512 CPUs, eligible models use [wider convolution kernels](bench/baselines/cpu-conv-backward-avx512.md)
+for forces and stress automatically. Existing `.tmace` files work unchanged.
+
 On A100, eligible fp32 ASE calls with 1,280–2,048 atoms can replay a
 CUDA graph after four calls with the same prepared neighbour list.
 

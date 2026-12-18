@@ -44,9 +44,9 @@ __attribute__((always_inline)) inline typename Vec<T>::v bcast(T x) {
   return bcast_<T>(x, std::make_index_sequence<Vec<T>::W>{});
 }
 // hsum (same pairwise tree over the lanes), always inlined: the kernels call it once per pair
-template <class T>
-__attribute__((always_inline)) inline T hsum_inl(typename Vec<T>::v x) {
-  constexpr int W = Vec<T>::W;
+template <class T, class V>
+__attribute__((always_inline)) inline T hsum_inl(V x) {
+  constexpr int W = sizeof(V) / sizeof(T);
   T t[W];
   for (int i = 0; i < W; ++i) t[i] = x[i];
   for (int n = W / 2; n >= 1; n /= 2)
@@ -398,10 +398,9 @@ inline bool conv_recv() {
 // per dot product (the FMA latency would bind one chain); larger ones keep one, at most kRecvMaxPairs = 10
 // accumulators, which with the 5 working registers fit the 16 vector registers of x86-64-v3 (the broadcast
 // coefficients then are memory operands). hub, part: element offsets of the rows from xb, yb; pid: pair ids.
-template <int NH, int NP, bool ST>
+template <int NH, int NP, bool ST, class V>
 void recv_block(const real* xb, const real* yb, const int32_t* hub, const int32_t* part, const int32_t* pid,
                 const real* T, const real* __restrict wb, real* __restrict gwb, real* gt, int64_t Cn) {
-  using V = simd::Vec<real>;
   typedef typename V::v vec;
   constexpr int W = V::W, NK = NH * NP, NC = NK <= 3 ? 2 : 1;
   const real* x[NH];
@@ -414,36 +413,37 @@ void recv_block(const real* xb, const real* yb, const int32_t* hub, const int32_
   for (int k = 0; k < NK; ++k) {
     y[k] = yb + part[k];
     ts[k] = T[pid[k]];
-    tv[k] = simd::bcast<real>(ts[k]);
+    tv[k] = V::bcast(ts[k]);
     TM_CONV_UNROLL
-    for (int c = 0; c < NC; ++c) d[k][c] = simd::zero<real>();
+    for (int c = 0; c < NC; ++c) d[k][c] = V::zero();
   }
   // whole vectors, in steps of NC: vector c of a step goes to accumulator chain c (the last step may be short)
-  const int64_t nv = Cn & ~int64_t(W - 1);
+  constexpr bool wide = sizeof(vec) == 64;  // dispatched only for whole pairs of vectors
+  const int64_t nv = wide ? Cn : Cn & ~int64_t(W - 1);
   for (int64_t u = 0; u < nv; u += NC * W) {
     TM_CONV_UNROLL
     for (int c = 0; c < NC; ++c) {
       const int64_t o = u + c * W;
-      if (o >= nv) break;
-      const vec wv = simd::load(wb + o);
-      vec gw = ST ? simd::zero<real>() : simd::load(gwb + o);
+      if (!wide && o >= nv) break;
+      const vec wv = V::load(wb + o);
+      vec gw = ST ? V::zero() : V::load(gwb + o);
       TM_CONV_UNROLL
       for (int h = 0; h < NH; ++h) {
-        const vec xv = simd::in_reg(simd::load(x[h] + o));
+        const vec xv = simd::in_reg(V::load(x[h] + o));
         const vec wx = wv * xv;
-        vec yv = simd::in_reg(simd::load(y[h * NP] + o));
+        vec yv = simd::in_reg(V::load(y[h * NP] + o));
         vec s = tv[h * NP] * yv;
         d[h * NP][c] += wx * yv;
         TM_CONV_UNROLL
         for (int i = 1; i < NP; ++i) {
           const int k = h * NP + i;
-          yv = simd::in_reg(simd::load(y[k] + o));
+          yv = simd::in_reg(V::load(y[k] + o));
           s += tv[k] * yv;
           d[k][c] += wx * yv;
         }
         gw += xv * s;
       }
-      simd::store(gwb + o, gw);
+      V::store(gwb + o, gw);
     }
   }
   real r[NK];
@@ -454,7 +454,7 @@ void recv_block(const real* xb, const real* yb, const int32_t* hub, const int32_
     for (int c = 1; c < NC; ++c) dk += d[k][c];  // the chains added lane by lane, then one horizontal sum
     r[k] = simd::hsum_inl<real>(dk);
   }
-  const int tail = int(Cn & (W - 1));  // the channels after the last whole vector
+  const int tail = wide ? 0 : int(Cn & (W - 1));  // the channels after the last whole vector
   for (int q = 0; q < tail; ++q) {
     const int64_t u = nv + q;
     const real wv = wb[u];
@@ -484,11 +484,11 @@ using RecvFn = void (*)(const real*, const real*, const int32_t*, const int32_t*
 constexpr int kRecvMaxPairs = 10;    // pairs (accumulators) of a block
 constexpr int kRecvMaxPartners = 8;  // partners of one hub in a block
 // the kernel of an (nh, np) block: every shape with nh * np <= kRecvMaxPairs and np <= kRecvMaxPartners
-template <bool ST>
+template <bool ST, class V>
 inline RecvFn recv_block_fn(int nh, int np) {
   switch (nh * 16 + np) {
 #define TM_RECV_SHAPE(H, P) \
-  case H * 16 + P: return &recv_block<H, P, ST>;
+  case H * 16 + P: return &recv_block<H, P, ST, V>;
     TM_RECV_SHAPE(1, 1) TM_RECV_SHAPE(2, 1) TM_RECV_SHAPE(3, 1) TM_RECV_SHAPE(4, 1) TM_RECV_SHAPE(5, 1)
     TM_RECV_SHAPE(6, 1) TM_RECV_SHAPE(7, 1) TM_RECV_SHAPE(8, 1) TM_RECV_SHAPE(9, 1) TM_RECV_SHAPE(10, 1)
     TM_RECV_SHAPE(1, 2) TM_RECV_SHAPE(2, 2) TM_RECV_SHAPE(3, 2) TM_RECV_SHAPE(4, 2) TM_RECV_SHAPE(5, 2)
@@ -517,10 +517,9 @@ inline RecvFn recv_block_fn(int nh, int np) {
 #else
 #define TM_OP_UNROLL
 #endif
-template <int NH, int NP, bool ST>
+template <int NH, int NP, bool ST, class V>
 void op_block(const real* xb, const real* yb, const int32_t* hub, const int32_t* part, const int32_t* pid,
               const real* T, const real* __restrict wb, real* __restrict gwb, real* gt, real* ghb, int64_t Cn) {
-  using V = simd::Vec<real>;
   typedef typename V::v vec;
   constexpr int W = V::W, NK = NH * NP, NC = NK <= 3 ? 2 : 1;
   const real* x[NH];
@@ -537,36 +536,37 @@ void op_block(const real* xb, const real* yb, const int32_t* hub, const int32_t*
   for (int k = 0; k < NK; ++k) {
     y[k] = yb + part[k];
     ts[k] = T[pid[k]];
-    tv[k] = simd::bcast<real>(ts[k]);
+    tv[k] = V::bcast(ts[k]);
     TM_OP_UNROLL
-    for (int c = 0; c < NC; ++c) d[k][c] = simd::zero<real>();
+    for (int c = 0; c < NC; ++c) d[k][c] = V::zero();
   }
-  const int64_t nv = Cn & ~int64_t(W - 1);
+  constexpr bool wide = sizeof(vec) == 64;  // dispatched only for whole pairs of vectors
+  const int64_t nv = wide ? Cn : Cn & ~int64_t(W - 1);
   for (int64_t u = 0; u < nv; u += NC * W) {
     TM_OP_UNROLL
     for (int c = 0; c < NC; ++c) {
       const int64_t o = u + c * W;
-      if (o >= nv) break;
-      const vec wv = simd::load(wb + o);
-      vec gw = ST ? simd::zero<real>() : simd::load(gwb + o);
+      if (!wide && o >= nv) break;
+      const vec wv = V::load(wb + o);
+      vec gw = ST ? V::zero() : V::load(gwb + o);
       TM_OP_UNROLL
       for (int h = 0; h < NH; ++h) {
-        const vec xv = simd::in_reg(simd::load(x[h] + o));
+        const vec xv = simd::in_reg(V::load(x[h] + o));
         const vec wx = wv * xv;
-        vec yv = simd::in_reg(simd::load(y[h * NP] + o));
+        vec yv = simd::in_reg(V::load(y[h * NP] + o));
         vec s = tv[h * NP] * yv;
         d[h * NP][c] = simd::vmadd(wx, yv, d[h * NP][c]);
         TM_OP_UNROLL
         for (int i = 1; i < NP; ++i) {
           const int k = h * NP + i;
-          yv = simd::in_reg(simd::load(y[k] + o));
+          yv = simd::in_reg(V::load(y[k] + o));
           s = simd::vmadd(tv[k], yv, s);
           d[k][c] = simd::vmadd(wx, yv, d[k][c]);
         }
         gw = simd::vmadd(xv, s, gw);
-        simd::store(gh[h] + o, simd::vmadd(wv, s, simd::load(gh[h] + o)));
+        V::store(gh[h] + o, simd::vmadd(wv, s, V::load(gh[h] + o)));
       }
-      simd::store(gwb + o, gw);
+      V::store(gwb + o, gw);
     }
   }
   real r[NK];
@@ -577,7 +577,7 @@ void op_block(const real* xb, const real* yb, const int32_t* hub, const int32_t*
     for (int c = 1; c < NC; ++c) dk += d[k][c];
     r[k] = simd::hsum_inl<real>(dk);
   }
-  const int tail = int(Cn & (W - 1));
+  const int tail = wide ? 0 : int(Cn & (W - 1));
   for (int q = 0; q < tail; ++q) {
     const int64_t u = nv + q;
     const real wv = wb[u];
@@ -604,11 +604,11 @@ void op_block(const real* xb, const real* yb, const int32_t* hub, const int32_t*
 #undef TM_OP_UNROLL
 using OpFn = void (*)(const real*, const real*, const int32_t*, const int32_t*, const int32_t*, const real*,
                       const real*, real*, real*, real*, int64_t);
-template <bool ST>
+template <bool ST, class V>
 inline OpFn op_block_fn(int nh, int np) {
   switch (nh * 16 + np) {
 #define TM_OP_SHAPE(H, P) \
-  case H * 16 + P: return &op_block<H, P, ST>;
+  case H * 16 + P: return &op_block<H, P, ST, V>;
     TM_OP_SHAPE(1, 1) TM_OP_SHAPE(2, 1) TM_OP_SHAPE(3, 1) TM_OP_SHAPE(4, 1) TM_OP_SHAPE(5, 1)
     TM_OP_SHAPE(6, 1) TM_OP_SHAPE(7, 1) TM_OP_SHAPE(8, 1) TM_OP_SHAPE(9, 1) TM_OP_SHAPE(10, 1)
     TM_OP_SHAPE(1, 2) TM_OP_SHAPE(2, 2) TM_OP_SHAPE(3, 2) TM_OP_SHAPE(4, 2) TM_OP_SHAPE(5, 2)
@@ -863,9 +863,8 @@ __attribute__((always_inline)) inline typename simd::Vec<D>::v tile_f2d(const fl
   return r;
 #endif
 }
-// Vector types of the tiled kernel. TileY: the build's vectors (simd::Vec, TM_SIMD_BYTES). TileZ (builds with
-// AVX-512, i.e. the v4 module): 64-byte vectors. The kernel has no operation across lanes, so every lane does the
-// same operations with either type and the results are the same bits.
+// Vector types shared by the tiled forward and instruction-level backward kernels.
+// Only the backward dE/dT dot products reduce across lanes and change rounding with width.
 template <class T>
 struct TileYT {
   typedef typename simd::Vec<T>::v v;
@@ -901,6 +900,10 @@ struct TileZT {
   }
 };
 using TileZ = TileZT<real>;
+inline bool conv_bwd_zmm(int64_t channels) {
+  static const bool on = env_on_prefix("TM_CONV_BWD_ZMM");
+  return on && channels >= 64 && channels % (2 * TileZ::W) == 0;
+}
 #endif
 // TM_CONV_TILE_ZMM (v4 module only): 1 the tiled forward on chunks of two 64-byte vectors, 0 two of the build's 32-byte
 // vectors. An op whose channel count is not a multiple of the 64-byte chunk (16 in fp64, 32 in fp32) keeps the 32-byte
@@ -1521,7 +1524,12 @@ struct ConvOp : Op {
           const size_t h0 = a + size_t(run * q / nb), h1 = a + size_t(run * (q + 1) / nb);
           const int nh = int(h1 - h0);
           RecvBlock B;
-          B.fn = recv_store && first ? recv_block_fn<true>(nh, np) : recv_block_fn<false>(nh, np);
+#ifdef TM_CONV_TILE_ZMM_BUILD
+          if (conv_bwd_zmm(C))
+            B.fn = recv_store && first ? recv_block_fn<true, TileZ>(nh, np) : recv_block_fn<false, TileZ>(nh, np);
+          else
+#endif
+            B.fn = recv_store && first ? recv_block_fn<true, TileY>(nh, np) : recv_block_fn<false, TileY>(nh, np);
           first = false;
           B.hub_off = int32_t(rb_hub.size());
           B.pair_off = int32_t(rb_part.size());
@@ -1589,7 +1597,13 @@ struct ConvOp : Op {
         for (int q = 0; q < nb; ++q) {
           const size_t h0 = a + size_t(run * q / nb), h1 = a + size_t(run * (q + 1) / nb);
           OpBlock B;
-          B.fn = recv_store && first ? op_block_fn<true>(int(h1 - h0), np) : op_block_fn<false>(int(h1 - h0), np);
+          const int nh = int(h1 - h0);
+#ifdef TM_CONV_TILE_ZMM_BUILD
+          if (conv_bwd_zmm(C))
+            B.fn = recv_store && first ? op_block_fn<true, TileZ>(nh, np) : op_block_fn<false, TileZ>(nh, np);
+          else
+#endif
+            B.fn = recv_store && first ? op_block_fn<true, TileY>(nh, np) : op_block_fn<false, TileY>(nh, np);
           first = false;
           B.hub_off = int32_t(ob_hub.size());
           B.pair_off = int32_t(ob_part.size());

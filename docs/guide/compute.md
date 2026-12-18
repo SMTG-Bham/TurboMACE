@@ -158,6 +158,10 @@ contacts. Leave the variable unset for the usual fp32 calculation.
 
 Set `num_threads` for CPU allocations, `head` for multihead checkpoints and `polar_open_cell` to override the exported open-cell convention.
 
+AVX-512 CPUs automatically use wider convolution kernels for forces and
+stress on eligible channel counts. Existing files benefit without re-export.
+For timing and comparison guidance see [CPU performance](../performance.md#cpu-engine).
+
 Charge- and spin-conditioned models take the values declared by their embedding, such as `atoms.info["charge"]` and `atoms.info["spin"]`. Per-atom features belong in `atoms.arrays`. [Run a MACE-POLAR model](polar.md), [Apply a uniform electric field with MACEField](macefield.md) and [Evaluate latent charges with MACELES](maceles.md) describe electrostatic inputs and outputs.
 
 For repeated CUDA calls on a fixed topology, compare `precision="mixed"` with fp32 and fp64
