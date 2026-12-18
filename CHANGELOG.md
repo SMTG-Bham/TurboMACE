@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Skip identity angular contractions and their transpose in the CPU
+  paired-edge backward pass. Existing exports benefit automatically.
+
 - Keep fp32 angular gradient reductions in vector registers on AVX-512DQ
   CPUs while preserving the pairwise order of additions.
 

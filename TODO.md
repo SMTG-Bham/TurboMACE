@@ -8,6 +8,9 @@
 
 ## CPU inference
 
+- Measure direct angular reads on non-AVX-512 machines before extending
+  the shortcut to other convolution schedules.
+
 - Compare the AVX-512 convolution backward kernels on AMD Zen 4 and Zen 5
   and on larger multi-socket workloads. Use the same thread placement for both widths.
 

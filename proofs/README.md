@@ -85,6 +85,14 @@ weight operands smaller than 2⁻⁹⁷⁰ in magnitude. The theorem covers the
 algebraic step. It assumes valid input tables and does not verify the
 generator, NumPy arithmetic, model evaluation order or backend derivatives.
 
+## Identity angular paths
+
+Run `lean proofs/DirectHarmonic.lean` with Lean 4.24.0. Under the stated
+identity laws, one unit term per component returns the harmonic itself.
+The reverse map adds the gradient to the corresponding component of
+the existing row. This assumes indices in component order. The CPU tests
+cover scaled, repeated and permuted terms separately.
+
 ## Single-element convolution
 
 Run `lean proofs/RadialBasis.lean` with Lean 4.24.0. The file has no

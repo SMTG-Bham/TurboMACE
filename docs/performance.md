@@ -655,6 +655,11 @@ In fp32, AVX-512DQ builds reduce each 16-lane angular derivative in
 registers. The additions still pair the lower half with the upper half
 at every step. See the [reduction measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cpu-angular-sums.md).
 
+The CPU one-pass backward kernel skips the angular sum for identity
+couplings. The [paired-edge measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cpu-direct-harmonics.md)
+compare the same files with identical folding and precision settings.
+The shortcut does not apply to energy-only calls.
+
 The generated measurements below cover energy, forces and stress on a prebuilt graph
 on one Xeon socket. The controlled CPU runs use commit `30d33575` and GCC 13.3. These are historical measurements. Later CPU changes are outside their scope, and the CPU code comparison used Symmetrix-XL 0.1.2. Each comparison names its model, CPU and thread count.
 

@@ -5,6 +5,13 @@ your own structures, see [Export a model](guide/export.md).
 
 ## CPU convolution reductions
 
+The one-pass CPU backward kernel uses the harmonic row directly only
+when each component pair has one term, the indices are consecutive
+from zero and every coefficient equals one in feature precision.
+There is no tolerance for small terms. The [identity proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/DirectHarmonic.lean)
+covers exact arithmetic. Bypassing multiplication by one and addition
+to zero can change the sign of a zero intermediate.
+
 Within the 16-lane fp32 path the reduction pairs lanes at separations
 8, 4, 2 and 1. The AVX-512DQ implementation keeps this order in registers.
 

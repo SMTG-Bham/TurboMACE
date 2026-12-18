@@ -1122,6 +1122,7 @@ struct Instr {
 
   // CPU schedule. Pair p = (pM[p], pm1[p]) owns the triples [pair_k[p], pair_k[p+1]) of
   // (tm2, tcg); T[p] = sum_k tcg[k] * Y[sh_off + tm2[k]].
+  bool direct_y = false;
   int d1 = 0, d2 = 0;
   std::vector<int32_t> pM, pm1, pair_k, tm2;
   std::vector<real> tcg;
@@ -1411,6 +1412,11 @@ struct ConvOp : Op {
         I.tcg.push_back(I.cg[q]);
       }
       I.pair_k.push_back(int32_t(I.tm2.size()));
+      // Every pair has at least one entry. With exactly one per pair and
+      // unit coefficients in component order, T is the harmonic row itself.
+      I.direct_y = !I.pM.empty() && I.pM.size() == I.tcg.size();
+      for (size_t pi = 0; I.direct_y && pi < I.pM.size(); ++pi)
+        I.direct_y = I.tm2[pi] == int(pi) && I.tcg[pi] == real(1);
       I.grp_p.push_back(int32_t(I.pM.size()));
       I.mm_ptr.assign(d1 + 1, 0);
       for (size_t pi = 0; pi < I.pM.size(); ++pi) I.mm_ptr[I.pm1[pi] + 1]++;
@@ -2236,15 +2242,22 @@ struct ConvOp : Op {
       const real* gos = GO + N * Bo.off + s * I.d2 * Cn;
       const real* __restrict wb = wp + (I.w_off - wcol0);
       real* __restrict gwb = gw + (I.w_off - wcol0);
-      real* T = Tr + t_off[ii];
       real* gt = gT + t_off[ii];
-      pair_T(I, Y2, T);
+      const real* T = Y2 + I.sh_off;
+      if (!I.direct_y) {
+        pair_T(I, Y2, Tr + t_off[ii]);
+        T = Tr + t_off[ii];
+      }
       for (int32_t bi = ob_ptr[ii]; bi < ob_ptr[ii + 1]; ++bi) {
         const OpBlock& B = oblk[size_t(bi)];
         B.fn(hb, gos, ob_hub.data() + B.hub_off, ob_part.data() + B.pair_off, ob_pid.data() + B.pair_off, T, wb, gwb,
              gt, gacc + Bi.off, Cn);
       }
       const int npair = int(I.pM.size());
+      if (I.direct_y) {
+        for (int pi = 0; pi < npair; ++pi) gY2[I.sh_off + pi] += gt[pi];
+        continue;
+      }
       for (int pi = 0; pi < npair; ++pi) {
         const real gp = gt[pi];
         for (int k = I.pair_k[pi]; k < I.pair_k[pi + 1]; ++k)

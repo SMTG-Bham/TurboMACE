@@ -196,6 +196,8 @@ those libraries.
 No. The AVX-512 engine selects the [backward kernels](performance.md#cpu-engine)
 from the channel count in the loaded model. They affect force and stress
 calls, so compare the same requested outputs when timing them.
+The direct harmonic shortcut is independent of vector width. It requires
+a paired edge and an identity coupling in the model.
 
 ## How can I shorten the first CPU call?
 

@@ -95,6 +95,8 @@ For support by device, model and workflow, see the [backend capability matrix](h
 
 On AVX-512 CPUs, eligible models use [wider convolution kernels](bench/baselines/cpu-conv-backward-avx512.md)
 for forces and stress automatically. Existing `.tmace` files work unchanged.
+The CPU backward pass also reads [identity angular paths](bench/baselines/cpu-direct-harmonics.md)
+directly from the spherical harmonics.
 
 On A100, eligible fp32 ASE calls with 1,280–2,048 atoms can replay a
 CUDA graph after four calls with the same prepared neighbour list.

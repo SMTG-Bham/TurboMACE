@@ -9,6 +9,7 @@ with `--model` and a Sr/Ti/O checkpoint. The [AVX-512 comparison](baselines/cpu-
 records the build flags, elapsed times, peak memory and the 3% gate.
 The [angular gradient reduction](baselines/cpu-angular-sums.md) uses both
 this workload and the single-element silicon cases.
+Use the same two suites for [direct harmonic reads](baselines/cpu-direct-harmonics.md).
 
 For exporter compaction, use the same checkpoint and head at both revisions.
 Record file sizes and [verify the index remapping](../proofs/README.md) on
