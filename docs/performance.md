@@ -82,6 +82,9 @@ python -m bench.suite compare baseline.json candidate.json
 
 Record wall time, atom-steps/s and peak memory. The smoke suite checks synthetic workloads. For an engine timing on a compatible Sr/Ti/O checkpoint, run `turbomace bench engine model.tmace --device cuda`. Use `TM_PROFILE=1` separately to inspect per-op
 timings because profiling disables CUDA graph replay.
+For SM80 fp32 ASE systems of 1,280–2,048 atoms with prepared image shifts,
+measure calls one through five separately from replay. Use `TM_GRAPH_MAX=1280`
+for a comparison without extended replay.
 [Benchmark suite](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md)
 
 ## Choosing settings for speed and memory
@@ -225,7 +228,9 @@ fixed. The [BlueBEAR measurements](https://github.com/SMTG-Bham/TurboMACE/blob/m
 show small gains on thermal frames and small slowdowns on some crystals.
 Setting `TM_FWD_CPT=1` bypasses both tile sizes.
 
-For large SM86 cells, time the default against `TM_FWD_CPT=1` in fresh
+On SM86, include sizes on either side of 512 atoms in fp32 and 8,192 in
+mixed precision. Record the active edge count, since changes to the
+neighbour skin can also change the schedule. Time the default against `TM_FWD_CPT=1` in fresh
 processes with the same prepared species and neighbour lists. Compare the
 forward kernel and full step separately. The 2,048-receiver schedule targets
 reuse of spline coefficients between receivers with the same channels.
@@ -251,6 +256,13 @@ Record the mean directed edge count including the skin. A thermal
 SrTiO₃ list with a 0.5 Å skin can approach the upper limit of 100.
 To isolate the ordered receiver, compare the same frames against the
 preceding revision. `TM_CONV_ORDER=0` changes the forward pass too.
+
+At 1,024–2,048 atoms on A100, use `TM_LIN_BIG_BN=64` to compare the
+automatic fp32 linear kernels with their generic counterparts. Include
+partial species tiles as well as multiples of 128 rows.
+
+On SM80, check `SM80 slab grid` with `TM_DEBUG=1` around the fp32
+forward threshold of 1,024 atoms. Turn debugging off before timing.
 
 On SM80, include 216–2,047 atom fp32 cells in backward timings. Check `TM_DEBUG=1`
 for the small joint receiver outside the timed loop. Repeat after a long warm-up,

@@ -170,8 +170,13 @@ number of edges per atom across the batch. Four 64-atom structures can reach the
 Above 64 edges per atom on average, both keep the small-row kernel through 768 atoms.
 For one system with stable device buffers and a versioned topology, eligible fp32 and mixed
 calls at 1,280–4,096 atoms can capture on the fifth use. Keep the graph object and update
-its positions between calls. A topology change restarts the count. Explicit graph limits
+its positions between calls. In fp32 this also covers prepared lists with integer image
+shifts at 1,280–2,048 atoms on SM80. A topology change restarts the count. Explicit graph limits
 take precedence. See [CUDA settings](../reference/configuration.md) for eligibility.
+For 1,024–2,048 atoms, A100 can use fixed-width fp32 linear kernels when all
+species segments share compatible input and output channel counts. This also
+applies to eligible basis products. Partial row tiles mask unused rows.
+
 On A100 the backward convolution also considers the average neighbour count in all three precisions.
 For single-system fp32 graphs with at least 32 edges per atom and at least two atoms
 per streaming multiprocessor, it can combine angular derivatives in the atomic receiver
@@ -202,9 +207,9 @@ On A100, the fp64 forward pass can process one group of 32 channels across
 2,048 receivers at a time on large single-element and dense three-element
 cells. The engine checks the atom and edge counts when the graph changes.
 
-On SM86, large fp32 and mixed graphs with one species or three species at higher
-neighbour density can process two atoms per warp during forward
-convolution. Each half warp shares edge data across 16 channels. Consecutive neighbours in the same spline
+On SM86, forward convolution can process two atoms per warp from 512 atoms
+in fp32 and 8,192 in default mixed precision. The [neighbour density limits](../reference/configuration.md)
+depend on graph size and the number of prepared species (one or three). Each half warp shares edge data across 16 channels. Consecutive neighbours in the same spline
 interval can share coefficients for a given species pair. The backward pass can
 also split a receiver’s neighbours into two groups and visit them in
 the spline order prepared for the forward pass. Each group can use
@@ -282,8 +287,9 @@ and three to four atoms per streaming multiprocessor in fp64. The fp32 and
 mixed paths can share the convolution lookup cache. The engine selects this
 schedule only for full graphs with automatic fusion settings.
 
-From 2,048 to 32,768 atoms, eligible fp32 and fp64 forward convolutions on A100
-process a group of 32 channels across up to 128 receivers at a time. This works with
+On A100, eligible forward convolutions can process a group of 32 channels
+across 128 receivers from 1,024 atoms in fp32 and 2,048 in fp64.
+The upper limit is 32,768 atoms in both precisions. This works with
 moving atoms. It requires neither repeated geometry nor a change to the neighbour skin.
 You can update positions on every call. See [A100 timing](../performance.md#single-call-timing-on-a100).
 

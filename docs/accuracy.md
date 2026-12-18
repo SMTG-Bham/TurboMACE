@@ -249,12 +249,20 @@ On smaller SM80 fp32 graphs the joint angular derivative and the two-block
 receiver can change rounding in forces and stress. Deterministic mode excludes
 this atomic path. Check replay across changes of size and neighbour count.
 
-Larger SM80 fp64 forward tiles change the order in which blocks are
-scheduled. Each channel retains its spline coefficients, arithmetic and
+On SM80 the fp32 image-list replay test changes the positions, cell and stream
+and rebuilds the list. It compares forces, energies and stresses with automatic
+replay limited to graphs below 1,280 atoms.
+
+The fixed-width SM80 linear kernels keep the fp32 multiply-adds and reduction
+order of the generic 64-column kernels. Compare with `TM_LIN_BIG_BN=64` in
+deterministic mode for full and partial species tiles.
+
+SM80 forward tiles, including fp32 tiles from 1,024 atoms and the larger
+fp64 tiles, change the order in which blocks are scheduled. Each channel retains its spline coefficients, arithmetic and
 neighbour order. The backward pass retains its usual atomic rounding.
 
-Grouping receivers by channel in the large SM86 fp32 forward convolution
-preserves each receiver’s edge order. The two halves of a warp share
+Grouping receivers by channel in SM86 fp32 forward convolution preserves
+each receiver’s edge order, including on partial tiles from 512 atoms. The two halves of a warp share
 no edge data, even with unequal neighbour counts or only one active
 receiver in the final warp. Reusing the last spline row also
 preserves the local coordinate and polynomial evaluation for each edge.

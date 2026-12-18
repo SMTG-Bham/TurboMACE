@@ -178,10 +178,13 @@ respectively. With more than 64 directed edges per atom on average, they keep th
 small-row path through 768 atoms. A larger skin can delay the switch.
 Small fp32 and fp64 graphs can change how many warps share a forward sum.
 For repeated fp32 and mixed calls at 1,280–4,096 atoms, the fifth call can include CUDA
-graph capture. Warm up on the same topology before measuring steady-state latency.
+graph capture. This includes eligible fp32 ASE calls with prepared image shifts at
+1,280–2,048 atoms on SM80. Warm up on the same topology before measuring steady-state latency.
 For larger fp32 and fp64 calls, the forward pass can schedule the same 32 channels
 across nearby receivers. This depends on the number of atoms and the convolution shape.
 It works on disordered structures as well as crystals.
+On A100, the fixed-width fp32 path at 1,024–2,048 atoms uses ordinary fp32
+arithmetic. Setting `TM_LIN_BIG_BN=64` selects generic 64-column kernels.
 On A100, changing the number of species can change the dimensions of the first-layer
 basis products. For mixed precision at 512 or more active rows, the engine can then
 switch between fixed dimensions and a general matrix kernel.
@@ -324,11 +327,15 @@ before the first call. CUDA still uses only active elements for the first-layer 
 On A100, `SM80 small joint receiver` in `TM_DEBUG=1` output means that the fp32
 backward pass combines angular derivatives for a single dense graph below 2,048 atoms.
 
-On A100, `SM80 slab grid` shows the forward tile size. Eligible large
+On A100, `SM80 slab grid` shows the forward tile size. It can appear
+from 1,024 atoms in fp32 or 2,048 in fp64. Eligible large
 fp64 graphs use `rows=2048`. Changing the neighbour skin can move the mean
 edge count outside the eligible range and restore `rows=128`.
 
-For large SM86 fp32 graphs, `SM86 slab grid` in the debug output describes
+On an RTX 3060, eligible fp32 graphs now use the same convolution schedule
+at 8,000 and 8,192 atoms. It starts at 512 atoms. The mean neighbour count
+including skin can still change which schedule runs.
+For eligible SM86 graphs, `SM86 slab grid` in the debug output describes
 how the GPU schedules forward convolution. `SM86 spline row reuse` means
 the kernel can keep coefficients across consecutive lookups. The
 `channels=16` label counts the channels in each half warp. Each receiver

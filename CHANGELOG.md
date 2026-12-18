@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Start the SM86 fp32 forward and backward spline schedules at 512 atoms on eligible graphs.
+
+- Use fixed-width FP32 linear kernels on eligible A100 graphs of 1,024–2,048 atoms.
+
+- Start the A100 fp32 forward convolution tile schedule at 1,024 atoms.
+
+- Enable CUDA graph replay for stable SM80 fp32 image lists at 1,280–2,048 atoms.
+
 - Combine angular derivatives in eligible small, dense A100 fp32 backward passes.
 
 - Try the checked 1,792-interval fp32 grid on SM80 for eligible single-pair Agnesi tables.

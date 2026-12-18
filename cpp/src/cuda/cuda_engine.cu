@@ -3414,8 +3414,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   // the original short-graph policy on all other paths and overrides.
   const bool medium = (E.sm100 && E.mixed && N <= 36LL * E.n_sm) ||
                       (E.sm80 && sizeof(fp) == 4 && N <= 4096);
+  // Prepared ASE lists keep integer images on the device. The topology
+  // version and the static IO key protect the images and cell on replay.
+  const bool medium_images = E.sm80 && sizeof(fp) == 4 && !E.mixed && E.image_cells && N <= 2048;
   const bool extended_window = graph_mode < 0 && default_limit && medium && N >= graph_max &&
-                               Ne <= 96 * N && S == 1 && E.static_io && !g.internal_shifts &&
+                               Ne <= 96 * N && S == 1 && E.static_io && (!g.internal_shifts || medium_images) &&
                                !node_energy && E.inputs.empty() && !E.lr && !E.active_tile_rows && nl_version >= 0;
   const bool graphs_on = !E.halo.on && (graph_mode == 1 || (graph_mode < 0 && N < graph_max) || extended_window);
   // node inputs (the joint embedding) are staged like the positions, so their models replay graphs too (

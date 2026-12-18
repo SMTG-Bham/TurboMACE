@@ -449,8 +449,14 @@ table preparation and the hot and quenched trajectory replays separately.
 
 For [A100 fp64 convolution](baselines/sm80-fp64-2026-12-17.md), check
 `SM80 slab grid` and its row count with `TM_DEBUG=1` before timing.
+For fp32 use 1,023, 1,024 and 1,080 atoms to check the lower boundary.
 Report the mean edge count including the skin. Use the previous revision
 for the 128-row control because `TM_FWD_CPT=1` disables both tile sizes.
+
+For SM86 fp32, also time 512–8,191 atoms. Include the ASE skin change at
+1,024 and the inner list at 4,096. Compare the default with each override
+separately and with both together. Use `TM_DEBUG=1` outside the timed loop
+to verify dispatch after each size change.
 
 For the [SM86 large-cell schedules](baselines/sm86-large-conv-2026-12-17.md),
 compare automatic dispatch with
@@ -854,6 +860,13 @@ MASTER_ADDR=$(hostname) MASTER_PORT=29500 srun -n 3 --gres=gpu:3 turbomace bench
 
 **Device memory (CUDA).** `python -m bench.memory_breakdown model.tmace --sizes 6 12 20 --precision fp32 fp64
 --output mem.json` prints the engine's device memory per atom by category for rattled SrTiO3 cells.
+
+For the fixed-width SM80 fp32 linear kernels compare automatic selection
+with `TM_LIN_BIG_BN=64` at 1,024–2,048 atoms. Use the same channel widths
+and atom order for both runs.
+
+For SM80 fp32 prepared image lists, compare automatic replay with `TM_GRAPH_MAX=1280`
+at 1,280–2,048 atoms. Include a change of neighbour-list version.
 
 **CUDA graph replay.** Record each case's replay eligibility when comparing schedules. `TM_PROFILE=1` disables
 replay, so keep profiles separate from wall timings.
