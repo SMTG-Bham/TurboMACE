@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add optional `--merge-symcon exact|fp64` and `turbomace.export.merge_symcon` for identical or sign-reversed contraction columns, with a Lean proof of the merge identity.
+
 - Compact unused symmetric contraction rows and weight slices on export. Add a Lean proof and optional checker for the index remapping.
 
 - Start the SM86 fp32 forward and backward spline schedules at 512 atoms on eligible graphs.

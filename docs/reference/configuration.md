@@ -10,6 +10,10 @@ model = load("model.tmace", device="cpu", precision="fp64")
 
 [Symmetric contraction compaction](../guide/export.md#compact-symmetric-contractions)
 runs automatically at export and has no loader setting.
+The additional [`--merge-symcon`](../guide/export.md#merge-duplicate-contraction-paths)
+flag is off by default. Choose `exact` for representable weight sums or
+`fp64` to allow rounded sums. The Python helper `merge_symcon(program)`
+uses `mode="exact"` when called without a mode.
 
 The CUDA loader automatically checks eligible fp32 and mixed models for
 [zero angular projections](../guide/compute.md#choose-an-engine).

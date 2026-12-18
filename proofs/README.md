@@ -48,3 +48,39 @@ Run the numerical checks in a TurboMACE development environment.
 python -m pytest -q tests/export/test_symcon_compaction.py
 python -m pytest -q tests/qualification/test_q1_parity.py -k test_cpu_against_mace
 ```
+
+## Checking equal and sign-reversed columns
+
+Use a trusted ordinary export from before optional column merging. Choose
+the same mode as the intended export. Both checks use Lean 4.24.0.
+
+```sh
+python proofs/certify_merge.py model.tmace exact.json --mode exact
+python proofs/certify_merge.py model.tmace fp64.json --mode fp64
+lean --run proofs/Merge.lean exact.json fp64.json
+python -m pytest -q tests/export/test_symcon_merge.py
+```
+
+The generator runs the merge on each block and replays every accepted weight
+addition or subtraction with Python fractions. It checks the new weights,
+retained coefficient stream and indices. The certificate contains the two
+sparse coupling columns and sign for each accepted step. A count of zero
+means the file supplied no examples in that mode.
+
+[Merge.merge_sound](Merge.lean) checks equality of the complete columns up
+to sign, including output and monomial indices. The generator writes each
+block's binary64 coefficients as integers at a common power-of-two scale.
+The theorem works on integers, allowing independent scales for features
+and weights. For any element and channel, write the representative column
+evaluated at the input as `P`. Then `P a + (±P) b = P (a ± b)`. This holds
+for each output component by selecting that component in the feature function.
+For several duplicates, apply the identity once per update to the representative.
+
+`Merge.merge_error` shows that storing `s` instead contributes exactly
+`P (s - (a ± b))` to the discrepancy at that step in exact arithmetic.
+In `exact` mode the exporter requires zero addition residual under ordinary
+round-to-nearest binary64 arithmetic. In `fp64` mode the residual can be
+nonzero. Both modes skip nonfinite sums and conservatively exclude nonzero
+weight operands smaller than 2⁻⁹⁷⁰ in magnitude. The theorem covers the
+algebraic step. It assumes valid input tables and does not verify the
+generator, NumPy arithmetic, model evaluation order or backend derivatives.

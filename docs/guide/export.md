@@ -28,6 +28,40 @@ compaction. If you train from a saved program, keep its matching optimiser
 state. A fresh export can have smaller weight tensors.
 See [what the proof covers](../accuracy.md#symmetric-contraction-compaction).
 
+## Merge duplicate contraction paths
+
+For a smaller inference file, try the optional merge after ordinary compaction.
+
+```bash
+turbomace-export mace.model -o merged.tmace --merge-symcon exact
+```
+
+Two paths can share a weight slice when their full coupling columns are
+identical or have opposite signs. The exporter adds or subtracts their weights
+for each element and channel. It reports the number of tensor bytes saved.
+
+- `exact` keeps both paths if any sum or difference needs rounding in float64.
+  A saving of zero is possible.
+- `fp64` allows rounding each weight update to float64. This can merge more
+  paths in checkpoints trained in double precision.
+
+Both modes can change evaluation rounding. Neither changes inference precision.
+Keep the original program and optimiser state for further training because
+merging changes the trainable parameters. Leave the flag out to disable merging.
+
+You can also apply the same operation to an existing program.
+
+```python
+from turbomace import Program
+from turbomace.export import merge_symcon
+
+program = Program.load("model.tmace")
+merge_symcon(program, mode="exact").save("merged.tmace")
+```
+
+Check energy, forces and stress on your intended backend before adopting the
+smaller file. See [accuracy and proof scope](../accuracy.md#symmetric-contraction-compaction).
+
 ## Export a foundation model
 
 ```python

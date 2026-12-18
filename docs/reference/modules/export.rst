@@ -10,6 +10,8 @@ importable from ``turbomace.export``.
 
 .. autofunction:: turbomace.export.export_model_file
 
+.. autofunction:: turbomace.export.merge_symcon
+
 The ``turbomace-export`` command
 --------------------------------
 

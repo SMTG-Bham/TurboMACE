@@ -70,6 +70,9 @@ Record the exporter revision alongside the engine revision. Symmetric
 contraction compaction can reduce file size and the number of intermediate
 products. Measure warm inference separately because kernels can use
 different representations of the same contraction.
+For optional column merging, compare the number of stored weight slices
+and coefficient entries as well. The CPU engine combines the weights
+before the atom loop, so fewer columns need not reduce per-step work.
 
 Run the same workload on an idle machine. Keep the model, precision, thread count,
 batch size, graph construction and requested outputs fixed. Warm up the model before

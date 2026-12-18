@@ -461,6 +461,16 @@ the existing relative cutoff of `1e-14` on symmetrised coupling coefficients.
 That cutoff, the Python implementation and native forward and backward kernels
 are outside the proof. Check energy, forces and stress on the intended backend.
 
+The optional [column merge](guide/export.md#merge-duplicate-contraction-paths)
+uses exact equality up to sign for every coupling coefficient, output index
+and monomial reference, with no tolerance on coefficient differences.
+The [merge proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/Merge.lean)
+establishes the identity for an exact signed addition and gives the contribution
+of a rounded weight's error before evaluation rounding. The `exact` setting
+checks every weight sum with TwoSum. The `fp64` setting allows rounding.
+Even representable sums can change last bits when a backend distributes
+multiplication differently. Neither proof bounds the error of a complete model.
+
 ## Mixed precision (CUDA)
 
 For lists with a positive skin and a fixed, nonsingular periodic cell, a sufficient

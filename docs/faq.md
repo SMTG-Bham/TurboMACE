@@ -138,6 +138,13 @@ The [exporter](guide/export.md#compact-symmetric-contractions) can remove
 unreferenced symmetric contraction weights and products. The saving depends
 on the checkpoint. Loading an older file leaves its tables intact.
 
+## Why did merging save zero bytes?
+
+The optional [merge](guide/export.md#merge-duplicate-contraction-paths)
+requires a complete match up to sign. In `exact` mode one inexact sum in
+any element or channel rules out that merge. Try `fp64` only if you can
+accept rounding the combined weights and have checked the resulting model.
+
 ## My model rejects a structure
 
 An unsupported-element error identifies atomic numbers missing from the model. When loading with `elements=`, include all species in the intended batch. A missing per-graph feature means the model needs metadata such as `atoms.info["total_charge"]` or `atoms.info["total_spin"]`. Use the values appropriate to the system. See [model inputs](guide/compute.md).

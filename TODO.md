@@ -1,5 +1,8 @@
 ## Export optimisation
 
+- Check both column merge modes on GPU backends and investigate exact
+  dependencies beyond equal or sign-reversed coupling columns.
+
 - Measure compact and original symmetric contractions on accelerator backends,
   including both CUDA coupling trees and monomial walks. Compare energy,
   forces and stress before drawing throughput conclusions.

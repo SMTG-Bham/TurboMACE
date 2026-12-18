@@ -4,6 +4,9 @@ For exporter compaction, use the same checkpoint and head at both revisions.
 Record file sizes and [verify the index remapping](../proofs/README.md) on
 the original export. Compare both files on one engine build and report
 steady-state timing separately from storage savings.
+For `--merge-symcon`, use the normally compacted program as the control.
+Report the mode, stored weight and coupling counts, and maximum differences
+in energy per atom, force components and stress components.
 
 For CUDA resident inputs, time host and device positions separately. Include a stream change and replace the pinned input while leaving the device storage in place. Compare energy, forces and virial with `TM_STATIC_IO=0`.
 

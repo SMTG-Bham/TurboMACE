@@ -40,7 +40,9 @@ turbomace-export mace.model -o model.tmace
 ```
 
 New exports omit unused symmetric contraction products and weight slices.
-Existing files still load. The [Lean proof and checker](proofs/README.md) are optional developer tools.
+For inference, [`--merge-symcon exact`](docs/guide/export.md#merge-duplicate-contraction-paths)
+can also combine duplicate paths whose weight sums are exactly representable.
+Existing files still load. The [Lean proofs and checkers](proofs/README.md) are optional developer tools.
 
 ```python
 from ase.build import bulk
