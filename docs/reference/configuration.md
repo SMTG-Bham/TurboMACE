@@ -37,6 +37,8 @@ the usual CPU linear compositions. It cannot restore removed element rows.
 
 The CUDA loader automatically checks eligible fp32 and mixed models for
 [zero angular projections](../guide/compute.md#choose-an-engine).
+With `precision="fp32"` and `radial="exact"`, this check can also remove
+unused trailing columns of the final radial projection at load time.
 There is no magnitude threshold or additional setting. CUDA fp64 and
 the other backends keep all paths.
 

@@ -117,7 +117,9 @@
   OMAT-0 and liquid aluminium. Repeat the screening on an idle B200.
 
 - Extend the [zero projection study](bench/baselines/b200-projection-929.md)
-  to additional checkpoints. MPA-0 has live angular paths and still needs
+  to additional checkpoints. The [exact radial reduction](bench/baselines/cuda-radial-prefix.md)
+  covers MP-0 medium. Preserve adaptive grid selection in any spline follow-up.
+  MPA-0 has live angular paths and still needs
   faster forward and reverse convolutions.
 
 - #929 remains open for the 50% moving-structure target. Check the

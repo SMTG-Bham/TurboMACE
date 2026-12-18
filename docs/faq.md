@@ -6,6 +6,9 @@ In the tested MP-0 medium checkpoint, eight projections after the second
 convolution round entirely to zero in float32. The Python loader can
 remove their inputs and dependent products. MPA-0 uses those projections.
 Eligibility depends on the actual weights and operations in your export.
+In CUDA fp32 exact mode this also saves 1,024 radial outputs per edge
+in MP-0 medium. Existing files benefit on load. Spline evaluation keeps
+the original columns because they affect the grid used for interpolation.
 
 The optional `TM_PACK_ANGULAR=1` optimisation targets the first projection
 on B200 in fp32 and mixed precision. Only 38 of 128 channels were active across its angular

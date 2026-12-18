@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Skip unused trailing radial columns and their distance derivatives in
+  CUDA fp32 exact mode after zero angular projections are removed. Existing
+  MP-0 medium exports benefit without changing the file.
+
 - Try a shorter CUDA ASE neighbour list after 128 eligible calls for
   dense cells of 384–2,047 atoms. Preserve the existing SM80 and small
   SM100 schedules and explicit numeric skins.

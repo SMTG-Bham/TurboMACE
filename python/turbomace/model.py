@@ -532,9 +532,12 @@ class TurboMACE:
 
             lowered_program = factor_radial_basis(program)
         if self.is_cuda and engine_precision == "fp32" and not self.takes_system_inputs:
-            from ._zero_projection import prune_zero_projection
+            from ._zero_projection import prune_zero_projection, trim_radial_suffix
 
-            lowered_program = prune_zero_projection(lowered_program)
+            pruned = prune_zero_projection(lowered_program)
+            if exact_cuda and pruned is not lowered_program:
+                pruned = trim_radial_suffix(pruned)
+            lowered_program = pruned
             if precision in ("fp32", "mixed") and env_is("TM_PACK_ANGULAR", "1") and self._sm100_repeated():
                 from ._zero_projection import pack_angular_channels
 

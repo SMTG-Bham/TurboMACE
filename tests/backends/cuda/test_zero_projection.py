@@ -62,6 +62,92 @@ def test_zero_projection_guards(guard):
     assert zp.prune_zero_projection(p) is p
 
 
+def _shared_radial():
+    p = Program(meta={}, ops=[], tensors={})
+    group = dict(col=4, ncol=8, acts=[{"fn": "silu"}, None], post="none",
+                 bias=[False, False], ln_eps=[None, None])
+    w = p.add_tensor("projection", np.arange(24).reshape(3, 8))
+    p.add_op("radial", [], "R", {"n_out": 12, "groups": [dict(group, col=0, ncol=4), group]},
+             {"g1_w1": w})
+    for i, offset in enumerate((0, 7, 4)):
+        p.add_op("conv", ["h", "Y", "R"], f"c{i}",
+                 {"irreps_in": [[2, 0, 1]], "irreps_out": [[2, 0, 1]],
+                  "instructions": [dict(in_block=0, out_block=0, w_off=offset)]})
+    return p
+
+
+def test_radial_prefix_all_readers():
+    p = _shared_radial()
+    q = zp.trim_radial_suffix(p)
+    r = q.ops[0]
+    assert r.attrs["n_out"] == 9 and r.attrs["groups"][-1]["ncol"] == 5
+    assert q.ops[1:] == p.ops[1:]
+    w = p.tensors[p.ops[0].params["g1_w1"]]
+    np.testing.assert_array_equal(q.tensors[r.params["g1_w1"]], w[:, :5])
+    assert p.ops[0].attrs["n_out"] == 12 and p.ops[0].attrs["groups"][-1]["ncol"] == 8
+    assert w.shape == (3, 8)
+    assert zp.trim_radial_suffix(q) is q
+
+
+@pytest.mark.parametrize("guard", ["edge_sum", "normalization", "bias", "post", "full", "shape"])
+def test_radial_prefix_guards(guard):
+    p = _shared_radial()
+    group = p.ops[0].attrs["groups"][-1]
+    if guard == "edge_sum":
+        p.add_op("edge_sum", ["R"], "rho", {"col": 11})
+    elif guard == "normalization":
+        group["ln_eps"][-1] = 1e-5
+    elif guard == "bias":
+        group["bias"][-1] = True
+    elif guard == "post":
+        group["post"] = "tanh_sq"
+    elif guard == "full":
+        p.ops[1].attrs["instructions"][0]["w_off"] = 10
+    else:
+        p.tensors[p.ops[0].params["g1_w1"]] = np.zeros((3, 7))
+    assert zp.trim_radial_suffix(p) is p
+
+
+@pytest.mark.cuda
+@requires_cuda
+@pytest.mark.parametrize("elements", [None, [14], [8, 14]])
+def test_mp0_exact_radial_prefix(elements, monkeypatch):
+    from ase.build import bulk
+    from turbomace.export import restrict_elements
+
+    path = os.getenv("TM_REPEATED_MP0")
+    if not path:
+        pytest.skip("requires TM_REPEATED_MP0 medium")
+    p = Program.load(path)
+    if elements:
+        p = restrict_elements(p, elements)
+    widths = []
+    trim = zp.trim_radial_suffix
+
+    def record(program):
+        result = trim(program)
+        widths.append(tuple(next(op.attrs["n_out"] for op in p.ops if op.op == "radial")
+                            for p in (program, result)))
+        return result
+
+    monkeypatch.setattr(zp, "trim_radial_suffix", record)
+    model = load(p, device="cuda", precision="fp32", radial="exact")
+    # MP-0's residual reads the original embedding even for restricted files.
+    assert widths == [(1792, 768)]
+    assert model.program is p
+    monkeypatch.setattr(zp, "trim_radial_suffix", lambda program: program)
+    control = load(p, device="cuda", precision="fp32", radial="exact")
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 3
+    if elements != [14]:
+        atoms.numbers[::2] = 8
+    for seed in (17, 20):
+        atoms.rattle(.02, seed=seed)
+        got, ref = model.compute(atoms), control.compute(atoms)
+        assert abs(got["energy"] - ref["energy"]) / len(atoms) < 1e-6
+        for key, atol in (("forces", 1e-5), ("stress", 1e-7)):
+            np.testing.assert_allclose(got[key], ref[key], atol=atol, rtol=0)
+
+
 @pytest.mark.cuda
 @requires_cuda
 @pytest.mark.parametrize("precision", ["fp32", "mixed"])
@@ -74,6 +160,11 @@ def test_mp0_zero_projection(precision, monkeypatch, tmp_path):
     p = Program.load(path)
     if zp.prune_zero_projection(p) is p:
         pytest.skip("checkpoint has no dead angular projection")
+
+    def reject(_):
+        pytest.fail("spline selection needs all radial columns")
+
+    monkeypatch.setattr(zp, "trim_radial_suffix", reject)
     model = load(p, device="cuda", precision=precision)
     assert model.program is p
     saved = str(tmp_path / "model.tmace")

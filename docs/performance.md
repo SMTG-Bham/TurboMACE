@@ -215,6 +215,15 @@ separate the effect of pinned host outputs from matrix tile selection.
 On A100 the changes together reduced the time for a 512-atom silicon cell by 4.2%
 with MP-0 and 3.7% with MPA-0. The neighbouring 511- and 513-atom cells benefited less.
 
+## Exact radial inference on MP-0
+
+In the [MP-0 medium comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-radial-prefix.md),
+the CUDA fp32 loader reduced radial output width from 1,792 to 768.
+At 1,000 atoms, cached-graph wall time for energy, forces and stress
+fell by 15% on RTX 3060, 25% on A100 and 23% on B200. Both runs already
+skipped zero angular projections. These measurements use `radial="exact"`.
+The default spline path keeps the original grid.
+
 ## Single-call timing on B200
 
 In the [B200 projection measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-projection-929.md),

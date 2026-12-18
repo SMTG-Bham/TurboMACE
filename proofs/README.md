@@ -151,6 +151,17 @@ commutative. Choose polynomial multiplication to get equality of formal
 polynomials. The proof assumes correct extraction of the term streams and
 does not model backend scheduling, floating-point error or gradient code.
 
+## Exact radial columns
+
+Run `lean proofs/RadialPrefix.lean` with Lean 4.24.0.
+`projectPrefix` shows that projecting only the first columns produces
+the corresponding prefix of the full values and distance derivatives.
+`channel` proves this preserves every in-bounds instruction read,
+including reads into earlier groups. The proof assumes independent
+columns and the same ordered dot product. The loader checks the consumer
+ranges and final layer, and the [GPU tests](../tests/backends/cuda/test_zero_projection.py)
+check numerical agreement when the matrix shape changes.
+
 ## CUDA convolution algebra
 
 Run `lean proofs/Convolution.lean` with Lean 4.24.0. The file checks

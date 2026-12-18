@@ -108,6 +108,14 @@ the original scalar paths and radial offsets. Different kernel choices
 can change the summation order, so compare forces, stress and energy per
 atom within tolerance. The fp64 loader uses the original weights.
 
+In CUDA fp32 exact mode, shortening the final radial matrix preserves
+the dot product for each retained weight and its distance derivative.
+The [Lean check](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/RadialPrefix.lean)
+assumes independent output columns and fixed dot product order. The
+loader excludes final layer normalization, which couples the columns.
+CUDA may choose a different matrix multiplication kernel for a narrower
+matrix. The usual fp32 tolerances still apply.
+
 With `TM_PACK_ANGULAR=1`, the eligibility test uses exact zeros after casting
 to float32. Reordering channels can change rounding. A 192-frame B200
 check including strain found a peak force-component difference of

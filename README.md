@@ -50,6 +50,8 @@ with `radial="exact"`. CUDA spline inference keeps its existing layout.
 For a compound, [`--elements 1 8`](docs/guide/export.md#export-for-a-subset-of-elements)
 keeps only H and O. Compatible two-element exports can share radial
 activations across angular paths in CUDA exact mode.
+On compatible MP-0 exports the Python CUDA loader also [skips unused radial
+columns](bench/baselines/cuda-radial-prefix.md) in fp32 exact mode.
 Existing MPA-0 exports can use [aligned spline rows and shared angular
 gradients](docs/guide/compute.md#choose-an-engine) in CUDA fp32 without
 re-exporting. The [Lean proofs and checkers](proofs/README.md) are optional developer tools.

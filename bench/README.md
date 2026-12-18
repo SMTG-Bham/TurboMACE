@@ -27,6 +27,11 @@ For `--merge-symcon`, use the normally compacted program as the control.
 Report the mode, stored weight and coupling counts, and maximum differences
 in energy per atom, force components and stress components.
 
+For the [MP-0 radial comparison](baselines/cuda-radial-prefix.md), run
+[`cuda_zero_projection_exact.json`](configs/cuda_zero_projection_exact.json)
+with `--model mp0_medium.tmace --require-all` on both loaders. Keep the
+full export and the same native build on each GPU.
+
 For `--elements 1 8`, run [the exact CUDA matrix](configs/single_element_exact_cuda.json)
 with `--model ho.tmace` on both loaders. The bulk fixture samples H and O
 from that file. See the [two-element comparison](baselines/binary-exact-cuda.md).

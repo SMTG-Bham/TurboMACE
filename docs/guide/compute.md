@@ -110,6 +110,12 @@ precision and no other operation uses those intermediates, the loader
 can skip those angular channels. This also works for moving atoms.
 The original program is available through `model.program`.
 
+With `precision="fp32"` and `radial="exact"`, the loader also checks which
+radial columns the remaining convolutions read. If they all use a prefix
+of the radial output, the loader can shorten the last linear projection.
+This saves both a weight and its distance derivative per omitted column
+on each directed edge. Spline grid selection still sees every column.
+
 For a single species and 24–128 atoms, CUDA can also apply the first
 linear projection once to a table of spline coefficients. It still
 interpolates at each edge's current distance. This requires a compatible
