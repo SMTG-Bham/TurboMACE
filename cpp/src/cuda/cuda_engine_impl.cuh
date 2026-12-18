@@ -302,6 +302,7 @@ struct COp {
   virtual ~COp() = default;
   virtual void declare(CudaEngineImpl&) = 0;
   virtual void prepare(CudaEngineImpl&) {}
+  virtual void prepare_forward_choices(CudaEngineImpl&) {}
   // A convolution can request compact high coefficients on a disjoint
   // interval of a shared spline. Return false for unrelated readers.
   virtual bool conv_columns(int64_t&, int64_t&, bool&) const { return false; }
@@ -419,6 +420,22 @@ struct CudaEngineImpl {
   size_t max_shared = 48 * 1024;
   int n_sm = 108;
   bool sm80 = false, sm100 = false;
+  // The opt-in search shares one set of compiled candidates. Graph executables
+  // are invalidated separately on each change of launch configuration.
+  struct ForwardSchedule {
+    enum { Auto, Linear, Slab, Reuse, Pair, Four };
+    int mode = Auto, secondary = Auto;
+    int64_t atoms = 0, edges = 0, secondary_edges = 0, applied_epoch = -1;
+    std::vector<int32_t> elements;
+
+    bool enabled() const { return mode || secondary; }
+    int select(const CudaEngineImpl& e) const {
+      if (e.g.N != atoms || e.g.S != 1 || e.present != elements) return Auto;
+      auto near = [&](int64_t count) { return e.g.E >= count - count / 16 && e.g.E <= count + count / 16; };
+      if (near(edges)) return mode;
+      return secondary && near(secondary_edges) ? secondary : Auto;
+    }
+  } fwd_schedule;
   int replay_warm_calls = 0;  // consecutive uses of gwarm for the extended replay window
   // CUDA graph replay of the whole pipeline (stable staged inputs/outputs); see CudaEngine::compute
   cudaGraphExec_t gexec = nullptr;
@@ -433,6 +450,7 @@ struct CudaEngineImpl {
   int64_t io_last[6] = {0, 0, 0, 0, 0, 0};
   DBuf<double> st_pos, st_shift, st_en, st_fo, st_vi, st_ne;
   void drop_graph() {
+    fwd_schedule.applied_epoch = -1;
     if (gexec) cudaGraphExecDestroy(gexec);
     gexec = nullptr;
     for (auto& k : gkey) k = -1;
@@ -448,6 +466,7 @@ struct CudaEngineImpl {
   // inside compute (new graph, plan or buffers): the captured graph must not be replayed, but its executable
   // stays for an in-place update by the next capture (it is never launched before that update succeeds)
   void stale_graph() {
+    fwd_schedule.applied_epoch = -1;
     if (!graph_update()) { drop_graph(); return; }
     for (auto& k : gkey) k = -1;
     for (auto& k : gwarm) k = -1;

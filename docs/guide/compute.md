@@ -2,6 +2,13 @@
 
 Pass one ASE structure to `compute` for a single-point calculation. The model must support every element in the structure.
 
+For repeated CUDA fp32 evaluations, you can [tune an ASE calculator](interfaces.md#tune-a-cuda-calculator).
+The model can also use the selected kernel when you evaluate a matching graph
+directly. Selection follows the current edge count, so switching back to
+the original list also restores its schedule. Other shapes use the normal schedule. Only the explicit ASE search
+runs timing comparisons or reads the calibration cache.
+It can stop timing a candidate once its median must lose.
+
 ```python
 from ase.build import bulk
 import turbomace as tm
@@ -638,6 +645,14 @@ dE_dx = mixed["dE_dlambda"][1] - mixed["dE_dlambda"][0]
 ```
 
 Here `dE_dx` is the energy derivative for replacing Sr with Ba while the fractions sum to one. A vector mixes the sites together. A matrix supplies independent fractions per site, with one row per mixed site in atom order. This can require one joint state per candidate assignment (default limit 256). Create a new scan if the positions, cell or atom identities change. A CPU reference implementation accepts a `Program` through `turbomace.reference.AlchemicalReference`. See the [alchemical API](../reference/modules/alchemical.rst).
+
+## Shared memory for forward convolution
+
+When several warps sum contributions for one channel group, CUDA needs a
+buffer for their partial sums. A 96-channel layer with three fp64 channels
+per lane and 40 outputs per channel needs 120 KiB per block. If that exceeds
+the device limit, one warp handles the group and sums the edges directly.
+Other layers can still use several warps.
 
 ## CUDA table preparation
 

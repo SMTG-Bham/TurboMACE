@@ -60,7 +60,7 @@ def _cuda():
     skip_unless_cuda()
 
 
-def _run(tmp_path, precision, env_extra, tile=0):
+def _run(tmp_path, precision, env_extra, tile=0, *, cases=CASES):
     tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
     path = tmp_path / f"{precision}_{tag}_{tile}.npz"
     env = python_env()
@@ -70,7 +70,7 @@ def _run(tmp_path, precision, env_extra, tile=0):
     env["TM_CONV_BASIS"] = "0"  # (the first-layer convs take the basis path by default in fp64, #747)
     env.update(env_extra)
     env["TM_DEBUG"] = "1"
-    result = run_python(SCRIPT.replace("CASES", repr(CASES)), path, precision, str(tile), cwd=ROOT, env=env,
+    result = run_python(SCRIPT.replace("CASES", repr(cases)), path, precision, str(tile), cwd=ROOT, env=env,
                         timeout=1800)
     return dict(np.load(path)), result.stderr
 
@@ -110,6 +110,26 @@ def test_l0_deterministic(tmp_path, precision):
         assert np.array_equal(got[k], again[k]), k
         if "/run" in k:
             assert np.array_equal(got[k], got[k.rsplit("/run", 1)[0]]), k
+
+
+def test_forward_split_shared_limit(tmp_path):
+    """Three fp64 channels × 40 components × 128 threads need 120 KiB."""
+    _cuda()
+    import torch
+
+    # The second layer has 40 outputs per channel. Keep only this
+    # model so the decision in the debug log is unambiguous.
+    cases = [case for case in CASES if case[0] == "c96"]
+    props = torch.cuda.get_device_properties(torch.cuda.current_device())
+    assert cases
+    for stage in ("0", "1"):
+        env = {"TM_FWD_STAGE": stage, "TM_FWD_CPT": "3", "TM_CONV_L0": "0"}
+        one, _ = _run(tmp_path, "fp64", {**env, "TM_FWD_J": "1"}, cases=cases)
+        split, err = _run(tmp_path, "fp64", {**env, "TM_FWD_J": "4"}, cases=cases)
+        _close(split, one, 1e-11)
+        limit = getattr(props, "shared_memory_per_block_optin", None)
+        if limit is not None:
+            assert ("forward split needs 122880 shared bytes" in err) == (limit < 122880), err[-3000:]
 
 
 # channels per lane and warps per node forced: the same results to rounding (the receiver's do not depend on J)

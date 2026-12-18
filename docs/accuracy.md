@@ -3,6 +3,27 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+On CUDA, a forward convolution that exceeds the shared memory limit for a
+split reduction uses the single-warp summation order. Comparisons across
+GPUs with different limits can differ by rounding. The 96-channel fp64
+test checks both staged and unstaged kernels against `TM_FWD_J=1`.
+
+## CUDA forward calibration
+
+During [calibration](guide/interfaces.md#tune-a-cuda-calculator), the calculator
+checks each candidate against the same model's ordinary fp32 result
+before timing it, including candidates eliminated early.
+Limits on absolute differences are 10⁻⁵ eV per atom in total energy,
+10⁻⁵ eV/Å in any force component and 10⁻⁶ eV/Å³ in any available
+stress component. A nonfinite reference stops calibration. A failed
+candidate is excluded. If two neighbour lists are timed, each has its own
+reference. Factoring the radial weight into the input before the angular
+contraction changes fp32 rounding. The check covers the supplied frame. Each timing comparison repeats the
+check, and cached alternatives also need to pass. Include frames on both
+sides of a list switch and after a displacement restores the original list
+when checking your own trajectories. Validate
+other configurations against the original checkpoint before production.
+
 ## Short CUDA force reductions
 
 Mapped host positions reach the same device buffer as the ordinary upload and retain float64 precision. The geometry checks run after the transfer.

@@ -14,6 +14,40 @@ The {download}`figure provenance record <_static/paper/PROVENANCE.txt>` identifi
 
 ![Prepared-graph throughput on one A100 by size and precision](_static/paper/throughput.svg)
 
+When comparing wide fp64 layers across GPUs, check `TM_DEBUG=1` in a
+separate run. A message about the shared bytes required by a forward split
+means the timed layer uses one warp per channel group on that device.
+
+## Timing a calibrated calculator
+
+[Calibration](guide/interfaces.md#tune-a-cuda-calculator) measures wall time
+through synchronous ASE calls on one fixed structure. The `timings_ms` field
+gives medians for completed screens of 32 calls after warm-up. The first
+schedule runs all 32 calls. For each later candidate, once 17 calls are
+slower than the fastest completed median, both middle observations must
+be slower too. The search skips any remaining calls and records the number
+already measured in `pruned_calls`. Confirmations always use full samples.
+
+The fastest alternative must save at least 1.5% to qualify for a fresh
+comparison. This time the candidate runs first. A saving of at least 2%
+in screening and 3% in confirmation is sufficient.
+
+A smaller win needs another comparison with the default running first.
+Both confirmations must save at least 1%, and the median percentage saved
+over all three comparisons must reach 2%. The `confirmation_ms` list holds
+the completed comparisons. A cache hit has no timing samples.
+
+The `seconds` field includes setup and cache access. Measure the first
+cache hit in a new process separately from
+subsequent hits, which can reuse the native library digest.
+When a shorter list is available, `inner` has its own timings and
+`cached` flag. The top-level `cached` flag requires a hit for every list.
+
+Compare the selected schedule against a separately loaded model on the same
+moving frames. Include list rebuilds. Divide calibration time by the observed
+time saved per step to estimate the number of steps needed to break even.
+For short runs or frequent changes in size, the default can be cheaper overall.
+
 ## Measuring CUDA host preparation
 
 Set `TM_TABLE_DEVICE=0` and time the first call and each extension of the element set. The fp32 host builder retains one upload-ready coefficient array for reuse. Measure host RSS and peak VRAM separately.

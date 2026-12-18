@@ -1,5 +1,23 @@
 # Troubleshooting
 
+## Why did autotune return auto?
+
+The usual kernel can already be fastest. Calibration also keeps it when
+no eligible alternative passes the accuracy check or the timing improvement
+does not repeat. Inspect `report["timings_ms"]` on a fresh search.
+A lower screening time alone is insufficient. Check `confirmation_ms` for
+repeat timings. A candidate in `pruned_calls` passed the numerical check
+but could no longer beat the fastest complete screen. The report omits
+schedules that cannot run or fail the numerical check.
+
+An `inner` entry reports the shorter list separately. A moving trajectory
+may use only the original list, even when calibration finds a faster kernel
+for the shorter one. A cached list has no timing samples.
+The first lookup in a process reads the native library to identify the build.
+To repeat the measurement on an idle GPU, call
+`atoms.calc.autotune(atoms, refresh=True)`. See the
+[eligibility rules](reference/configuration.md#cuda-forward-calibration).
+
 ## Why does MP-0 speed up more than MPA-0 on CUDA?
 
 In the tested MP-0 medium checkpoint, eight projections after the second
@@ -170,6 +188,13 @@ Try `radial="exact"` for a one-off calculation. For several evaluations per mode
 `TM_TABLE_REACH=1` can reduce initial table preparation on CPU fp64. Set it
 before loading the model. The initial saving depends on how much of the distance
 range the current graph covers. See [short CPU jobs](guide/compute.md#short-cpu-jobs).
+
+## Why does CUDA use one warp even with `TM_FWD_J=4`?
+
+A split needs extra shared memory for the partial sums. Both two and four
+warps use a buffer sized for the whole block. If it would exceed the device
+limit, CUDA uses one warp per channel group. Set `TM_DEBUG=1` to see the
+requested byte count.
 
 ## Why does the fastest CUDA setting depend on system size?
 

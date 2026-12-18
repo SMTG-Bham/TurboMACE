@@ -114,6 +114,42 @@ the device, imbalance and size checks. Pass `staggered=False` for shared
 planes or `True` to allow a separate row of cuts per slab on the second
 split axis. See [large systems](../guide/large-systems.md#checkpoint-and-balance-long-runs).
 
+## CUDA forward calibration
+
+`TurboMACECalculator.autotune(atoms, *, cache_dir=None, refresh=False)` is opt-in.
+It requires a nonempty ASE structure and a CUDA fp32 spline model without TF32,
+dispersion or system inputs. Incompatible inputs raise `ValueError`.
+Only eligible ordered convolutions with 128 channels, ten paths and 40 output
+components per channel have alternatives. Explicit forward overrides and
+deterministic mode preserve the ordinary schedule.
+
+`linear` walks receivers in order. `slab` groups 32 channels at a time.
+`reuse` keeps spline coefficients across adjacent edges and uses 512-row
+tiles. `pair` processes two channels per thread and `four` splits their
+edge list across four warps. A kernel that spills registers can be
+unavailable. These names appear in the report and cache.
+
+The model remembers one choice per calibrated list. The probe measures
+the original list first. If it can build the automatic shorter list, it
+also measures that list independently, including trials on calls 16 and 256. Each choice applies to single
+systems with the same atom count and prepared element set, and an edge
+count within one sixteenth of the calibration count. Other shapes, tiled graphs, halos, checkpointing and
+unavailable kernels use the existing path. Loading a new model starts with
+the usual defaults. Only an explicit call to `autotune` reads the cache.
+
+Choices are JSON files in `cache_dir` or `$XDG_CACHE_HOME/turbomace/forward`
+(default `~/.cache/turbomace/forward`). Keys include the GPU configuration,
+CUDA driver API and runtime versions, native binary, model parameters, skin,
+neighbour backend, composition, approximate edge count and `TM_*` environment.
+The process reuses the native binary digest if the path, file identity,
+size and timestamps are unchanged. It hashes the model tensors once per
+calibration call, even when checking two lists.
+The report separates complete screening medians (`timings_ms`) from sample
+counts for early exits (`pruned_calls`). A cache hit leaves both empty. The calculator checks a cached alternative on the
+current structure before using it. Pass `refresh=True` to measure again,
+for example after a clock or power limit change. Failure to save a file
+issues a warning and leaves the in-memory choice in use.
+
 ## Engine settings
 
 Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) for backend support.
@@ -439,7 +475,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_CONV_ORDER=0` | Walk each atom's edges in list order in the CUDA convolution forward. The default walks them in spline-table order, so neighbouring edges read neighbouring table rows (rounding-level change). |
 | `TM_CONV_SPLIT=0/1` | Disable (0) or force (1) split CUDA convolution passes. Automatic fp64 sender splitting begins at `TM_CONV_SPLIT_MIN` (4096 atoms). `TM_CONV_SPLIT_REGS` sets the minimum register count. `TM_CONV_SPLIT_PASSES` and `TM_CONV_SPLIT_K` choose passes and groups. `TM_RECV_NARROW_L0` includes scalar inputs in narrow receiver passes. |
 | `TM_ENERGY_FUSE=0` | Use separate CUDA kernels for readout and energy terms. |
-| `TM_FWD_J=1/2/4`, `TM_FWD_JW=n` | Choose 1, 2 or 4 CUDA warps per node and channel slab. Without either override, eligible SM80 128-channel spline calls use four warps at 320–768 atoms in fp32. In fp64 they use two instead of one above four atoms per SM through 768 atoms. This requires floating-point atomics, non-scalar inputs and no halo, tiling, alchemy, repeated weights, checkpointing or path split. Eligible SM100 convolutions with 128 channels normally use one warp per slab at 3–8 atoms per SM and 32–64 edges per atom on average. Above four and through six atoms per SM, eligible fp32 and compact mixed spline calls use four warps per slab. This requires ordered spline records, 40 output components per channel, non-scalar inputs, floating-point atomics and no halo, alchemy or path split. The fp32 kernel must be available without spills. `TM_FWD_JW` sets the automatic warp target per SM (40 fp32, 32 fp64). |
+| `TM_FWD_J=1/2/4`, `TM_FWD_JW=n` | Choose 1, 2 or 4 CUDA warps per node and channel slab. Without either override, eligible SM80 128-channel spline calls use four warps at 320–768 atoms in fp32. In fp64 they use two instead of one above four atoms per SM through 768 atoms. This requires floating-point atomics, non-scalar inputs and no halo, tiling, alchemy, repeated weights, checkpointing or path split. Eligible SM100 convolutions with 128 channels normally use one warp per slab at 3–8 atoms per SM and 32–64 edges per atom on average. Above four and through six atoms per SM, eligible fp32 and compact mixed spline calls use four warps per slab. This requires ordered spline records, 40 output components per channel, non-scalar inputs, floating-point atomics and no halo, alchemy or path split. The fp32 kernel must be available without spills. `TM_FWD_JW` sets the automatic warp target per SM (40 fp32, 32 fp64). Both settings respect the per-block shared memory limit. A split that exceeds it uses one warp per slab. |
 | `TM_FWD_STAGE=0/1`, `TM_FWD_SB=n`, `TM_FWD_PF=0/1` | Use the previous (0) or the staged (1) CUDA forward convolution generator. By default fp64 uses staging. Except for the four-warp schedule above, SM100 also stages eligible compact mixed spline layers with two channels per thread at 3–8 atoms per SM and 32–64 edges per atom on average. This requires 128 channels, non-scalar input, 40 components per output channel, floating-point atomic mode, no path split, halo or alchemy, and automatic forward and compact spline settings. Setting STAGE explicitly selects the general generator. On SM100 the automatic fp64 schedule can use two channels per thread for 128 channels, 40 output components per channel and ten paths, with up to 16 bytes of local storage per thread. Eligible large mixed layers on SM100 with CUDA 13 can pair the final multiply-adds without changing the summation order within a channel. See [B200 timings](../performance.md#single-call-timing-on-b200) for a mixed-precision comparison. SB sets the edges staged per chunk (4 to 32, default 16, halved while a block's coupling rows exceed 48 KB). PF=1 loads the next edge's coefficients during the current one. |
 | `TM_GRAPH_MAX=n` | Set the exclusive atom limit for automatic CUDA graph replay. The usual limit is 1280. With both graph options unset, extended replay starts on the fifth use of a compatible key from 1280 atoms through 4096 atoms in fp32 and mixed on SM80, or through 36 atoms per SM in mixed on SM100. This requires a single system, static device buffers, a versioned topology, at most 96 edges per atom on average, and no tiling, node energies, additional inputs, long-range term or halo. Internal shifts exclude extended replay except for SM80 fp32 calls up to 2048 atoms with an image cell buffer. An explicit limit disables this extension. |
 | `TM_LIN_DIV=0/1` | Keep CUDA density normalisation (`node_div`) as its own pass (0) instead of folding it into the linear layer before it, or fold only its forward pass (1). On B200, eligible folded fp64 products share each row's reciprocal within a warp on complete tiles from 4,096 atoms. |

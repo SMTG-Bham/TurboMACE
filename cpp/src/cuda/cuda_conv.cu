@@ -4537,19 +4537,8 @@ struct CConv : COp {
     }
 )SRC";
   }
-  // ga (conv_atomic_on: the default): the gh variant's per-edge dE/dH contribution added straight into
-  // dE/dH[sender] with atomics (no per-edge rows, no sender pass; the sums' order, so the bits, vary between runs)
-  std::string gen_recv_src(int NY, bool wm, bool prelude, bool fused = false, std::vector<int> sel = {},
-                           const std::string& gname = "", bool gh = false, bool ga = false) const {
-    if (sel.empty()) sel = all_paths();
-    std::ostringstream o;
-    o.precision(17);
-    const std::string K = std::string(wm ? "_wm" : "") + gname;
-    const int nci_gh = int(host.ir_in.dim / host.C);
-    int nyp = 16;
-    while (nyp < NY) nyp *= 2;
-    if (nyp > 32) nyp = 0;  // very large lmax: plain shuffle trees
-    if (prelude) {
+  // Shared definitions for the main NVRTC program and the opt-in forward kernels.
+  void gen_prelude(std::ostringstream& o, int NY, int nyp, bool wm) const {
     o << "typedef " << (std::is_same_v<fp, float> ? "float" : "double") << " fp;\n";
     o << "typedef " << (std::is_same_v<fp, float> ? "float2" : "double2") << " fp2;\n";
     o << "#define FP32 " << (std::is_same_v<fp, float> ? 1 : 0) << "\n";
@@ -4580,9 +4569,8 @@ __device__ __forceinline__ float mx_w(const float* row, long long c, float s, fl
 }
 )SRC";
     }
-    }
     // Shared by the SM100 receiver and two-channel forward kernels. Each lane keeps its own accumulation order.
-    if (prelude && !wm && (pair_channels() || (ga_on(wm) && !ga_fixed(wm) && recv_pair_shape(NY))))
+    if (!wm && (pair_channels() || (ga_on(wm) && !ga_fixed(wm) && recv_pair_shape(NY))))
       o << R"SRC(
 __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, float c, float d) {
   asm("{ .reg .b64 p, q, r;\n"
@@ -4591,6 +4579,20 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       : "+f"(x), "+f"(y) : "f"(a), "f"(b), "f"(c), "f"(d));
 }
 )SRC";
+  }
+  // ga (conv_atomic_on: the default): the gh variant's per-edge dE/dH contribution added straight into
+  // dE/dH[sender] with atomics (no per-edge rows, no sender pass; the sums' order, so the bits, vary between runs)
+  std::string gen_recv_src(int NY, bool wm, bool prelude, bool fused = false, std::vector<int> sel = {},
+                           const std::string& gname = "", bool gh = false, bool ga = false) const {
+    if (sel.empty()) sel = all_paths();
+    std::ostringstream o;
+    o.precision(17);
+    const std::string K = std::string(wm ? "_wm" : "") + gname;
+    const int nci_gh = int(host.ir_in.dim / host.C);
+    int nyp = 16;
+    while (nyp < NY) nyp *= 2;
+    if (nyp > 32) nyp = 0;  // very large lmax: plain shuffle trees
+    if (prelude) gen_prelude(o, NY, nyp, wm);
     if (!fused && recv_kmode(wm)) {  // K-form receivers (#748)
       o << gen_recv_k(NY, wm, sel, gname, gh, ga);
       return o.str();
@@ -4808,7 +4810,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         auto cg = [&](size_t q) { return post ? I.cg[q] / post[base + out] : I.cg[q]; };
         o << "        { fp c = (fp)" << cg(qs[0]) << " * y" << I.sh_off + I.m2[qs[0]] << ";";
         for (size_t i = 1; i < qs.size(); ++i) o << " c += (fp)" << cg(qs[i]) << " * y" << I.sh_off + I.m2[qs[i]] << ";";
-        if (scale_input)
+        if (scale_input && !pair_inner) {
+          for (int cc = 0; cc < nc; ++cc)
+            o << " acc[" << cc << "][" << base + out << "] += c * (w" << sfx(cc)
+              << " * h" << pr.first << sfx(cc) << ");";
+        } else if (scale_input)
           o << " mx_acc(acc[0][" << base + out << "], acc[1][" << base + out << "], c, c, w_0*h"
             << pr.first << "_0, w_1*h" << pr.first << "_1);";
         else if (pair_inner)
@@ -4913,10 +4919,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const size_t t = size_t(4) * size_t(fwd_sb_eff(wide)) * size_t(fwd_ntp(fwd_nt(all_paths()))) * sizeof(fp);
     return std::max(t, red);
   }
-  void gen_fwd_warp(std::ostringstream& o, bool wm, bool full) const {
+  void gen_fwd_warp(std::ostringstream& o, bool wm, bool full, bool grid = false) const {
     // In a one-dimensional grid the same expression reduces to the
     // original warp index. Each warp still contracts edges in list order.
-    if (slab_rows && !h16_jit && !wm && full)
+    if ((slab_rows || grid) && !h16_jit && !wm && full)
       o << R"SRC(  const long long tile_block = (long long)blockIdx.z * gridDim.x + blockIdx.x;
   long long wid = ((tile_block * blockDim.x + threadIdx.x) >> 5) * gridDim.y + blockIdx.y;
 )SRC";
@@ -5313,7 +5319,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   }
 
   std::string gen_fwd_kernel(int NY, bool wm, std::vector<int> sel = {}, const std::string& gname = "",
-                             bool own = true, bool paired = false) const {
+                             bool own = true, bool paired = false, bool factor = false) const {
     if (fwd_staged()) return gen_fwd_staged(NY, wm, std::move(sel), gname, own);
     const bool full = sel.empty();
     if (full) sel = all_paths();
@@ -5333,7 +5339,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool tiny = gname == "_tiny";
     const bool four = gname == "_four";
     const int cpt = (tiny || reuse) ? 1 : paired ? 2 : fwd_cpt();
-    if (!full || paired || tiny || reuse) o << "#undef NCO\n#undef FCPT\n";  // the unsplit kernel, if present, came first
+    if (!full || paired || tiny || reuse || factor) o << "#undef NCO\n#undef FCPT\n";  // the unsplit kernel, if present, came first
     o << "#define NCO " << nco << "\n#define FCPT " << cpt << "\n";
     o << R"SRC(
 )SRC";
@@ -5343,8 +5349,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // The spill check guards other shapes.
     // Like the staged forward, reuse w*h for every output component of a path.
     // Leave deterministic and explicitly tuned calls on the original contraction order.
-    const bool scale_input = paired && !four && !wm && NY == 16 && ordered_pair() && pair_channels() &&
-                             mixed_full_rows() && host.ins.size() == 10 && !std::getenv("TM_CONV_SPLIT");
+    // The calibration module can also test this factorisation with
+    // scalar FMAs and with a four-way reduction. Each lane forms w*h
+    // once for all outputs that use the same input component.
+    const bool scale_input = factor || (paired && !four && !wm && NY == 16 && ordered_pair() && pair_channels() &&
+                             mixed_full_rows() && host.ins.size() == 10 && !std::getenv("TM_CONV_SPLIT"));
     // Leave room for the saved coefficient row and per-lane edge records.
     const int min_blocks = reuse ? 3 : fwd_min_blocks();
     const int lb = paired ? (h16_jit && ordered_pair() && !scale_input ? 3 : 0)
@@ -5361,7 +5370,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     else if (paired) o << "  C = 128; J = 1;\n";
     o << R"SRC(  // J warps share a (node, slab) on small graphs. For J = 1 no reduction is required.
 )SRC";
-    if (!reuse) gen_fwd_warp(o, wm, full);
+    if (!reuse) gen_fwd_warp(o, wm, full, gname == "_grid" || gname == "_slab");
     if (paired && !four) o << R"SRC(  // Visit the same 64 channels across a tile before switching slabs.
   // Keep the partial tile in row order.
   constexpr int T = 2048;
@@ -5501,7 +5510,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     } else if (!wm && !ordered && !gather)
       o << "    if (lq) {\n      if (q_c < 0) continue;\n      row = sp.table + (long long)q_c * 4 * sp.n_out;\n"
            "      t = v_c.x;\n      ih = v_c.y;\n    } else if (!sp.locate(species[s], species_r[n], r[e], row, t, ih)) continue;\n";
-    if (ordered && !reuse && NY == 16) {
+    if (ordered && (!reuse || factor) && NY == 16) {
       o << "    const float4* Ys = reinterpret_cast<const float4*>(Y + e * NY);\n";
       for (int k = 0; k < NY; ++k)
         o << "    const fp y" << k << " = Ys[" << k / 4 << "]." << "xyzw"[k % 4] << ";\n";
@@ -5580,7 +5589,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       }
       // Both channels keep their contraction order. The compact path
       // pairs only the final update.
-      const bool inner = paired && !hm && !four && pair_channels();
+      const bool inner = paired && !hm && (!four || factor) && pair_channels();
       gen_contract(o, I, false, cbase, cpt, inner || (paired && hm), inner, scale_input, scale_input ? post.data() : nullptr);
       o << "    }\n";
     }
@@ -6081,13 +6090,16 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const bool full_receiver = !E.mixed || (h16_jit && !std::getenv("TM_MX_H16"));
       sm86_receiver = sm86 && full_receiver && receiver_auto && host.C == 128 && host.ins.size() == 10 &&
                       host.ir_out.dim == 40 * host.C && input_has_l();
-      const bool ampere_auto = (E.sm80 || sm86) && host.C == 128 && host.ins.size() == 10 &&
+      const bool forward_auto = host.C == 128 && host.ins.size() == 10 &&
                   host.ir_out.dim == 40 * host.C && input_has_l() &&
                   conv_atomic_env() && !std::getenv("TM_CONV_ATOMIC") && !std::getenv("TM_CONV_SPLIT") &&
                   !std::getenv("TM_FWD_CPT") && !std::getenv("TM_FWD_STAGE") && !std::getenv("TM_FWD_SB") &&
                   !std::getenv("TM_FWD_PF") && !std::getenv("TM_FWD_J") && !std::getenv("TM_FWD_JW") &&
                   !std::getenv("TM_CONV_FWD_BOUNDS") && !std::getenv("TM_CONV_LOC") &&
                   !std::getenv("TM_CONV_ORDER") && !std::getenv("TM_SPLINE_PLANES") && !std::getenv("TM_MX_H16");
+      const bool ampere_auto = (E.sm80 || sm86) && forward_auto;
+      can_tune = forward_auto && sizeof(fp) == 4 && !E.mixed && !fwd_staged() && fwd_cpt() == 1 &&
+                 ordered_pair() && E.values[0].cols == 16 && !env_flag("TM_DETERMINISTIC");
       // The mixed fallback has two channels per lane and a linear grid.
       // Only launch its slab grid with the one-channel reuse kernel.
       const bool mixed_reuse = sm86 && h16_jit && !fwd_staged() && fwd_cpt() == 2;
@@ -6862,6 +6874,79 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     while (J < 4 && w * J * 2 <= int64_t(E.n_sm) * per_sm) J *= 2;  // w * J stays within per_sm warps per SM
     return J;
   }
+  using Schedule = CudaEngineImpl::ForwardSchedule;
+  struct Alternatives {
+    cuda_detail::DriverModule module;
+    CUfunction kernel[Schedule::Four + 1] = {};
+  };
+  std::unique_ptr<Alternatives> alternatives;
+  bool can_tune = false;
+
+  // An independent module leaves the normal kernels, including any
+  // register-pressure retries, untouched on all shapes and precisions.
+  void prepare_forward_choices(CudaEngineImpl& E) override {
+    if (!can_tune || !jit_fwd || !spline_w(E) || alternatives || h16_jit || split_on(E, 'f')) return;
+    auto choices = std::make_unique<Alternatives>();
+    std::ostringstream prelude;
+    gen_prelude(prelude, 16, 16, false);
+    const auto source = prelude.str() + gen_fwd_kernel(16, false, {}, "_grid") +
+                        gen_fwd_kernel(16, false, {}, "_slab", true, false, true) +
+                        gen_fwd_kernel(16, false, {}, "_reuse", true, false, true) +
+                        gen_fwd_kernel(16, false, {}, "_pair", true, true) +
+                        gen_fwd_kernel(16, false, {}, "_four", true, true, true);
+    const cuda_detail::NvrtcHeader header{"cuda_math.cuh", cuda_detail::cuda_math_source};
+    auto load = [&](const std::vector<char>& cubin) {
+      if (choices->module.load(cubin.data()) != CUDA_SUCCESS) return false;
+      auto find = [&](const char* name) -> CUfunction {
+        CUfunction f = nullptr;
+        int local = 0, threads = 0;
+        if (cuModuleGetFunction(&f, choices->module, name) != CUDA_SUCCESS ||
+            cuFuncGetAttribute(&local, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f) != CUDA_SUCCESS || local ||
+            cuFuncGetAttribute(&threads, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, f) != CUDA_SUCCESS ||
+            threads < 128) return nullptr;
+        return f;
+      };
+      auto* k = choices->kernel;
+      k[Schedule::Linear] = find("conv_fwd_jit_grid");
+      k[Schedule::Slab] = find("conv_fwd_jit_slab");
+      if (!k[Schedule::Slab]) k[Schedule::Slab] = k[Schedule::Linear];
+      k[Schedule::Reuse] = find("conv_fwd_jit_reuse");
+      k[Schedule::Pair] = find("conv_fwd_jit_pair");
+      k[Schedule::Four] = find("conv_fwd_jit_four");
+      return true;
+    };
+    cuda_detail::compile_and_load(source, "conv_choices.cu", nvrtc_architecture(E.device),
+                                  "forward alternatives", &header, load);
+    alternatives = std::move(choices);
+  }
+
+  bool launch_calibrated(CudaEngineImpl& E, void** args, int& J) const {
+    auto& s = E.fwd_schedule;
+    if (!alternatives || !can_tune || E.mixed || E.tf32 || E.halo.on || E.alch ||
+        E.active_tile_rows || E.geo_tiled || E.checkpoint || E.repeated_weights || E.gv.n0 != 0 ||
+        E.gv.N != E.g.N || !spline_w(E) || split_on(E, 'f')) return false;
+    const int mode = s.select(E);
+    const CUfunction f = alternatives->kernel[mode];
+    if (!f) return false;
+    const auto n = E.g.N;
+    dim3 grid(static_cast<unsigned>(n));  // four warps per block, four channel groups per node
+    unsigned shared = 0;
+    J = 1;
+    if (mode == Schedule::Slab) grid = dim3(32, 4, unsigned((n + 127) / 128));
+    if (mode == Schedule::Reuse) grid = dim3(64, 8, unsigned((n + 511) / 512));
+    if (mode == Schedule::Pair) grid = dim3(unsigned((n + 1) / 2));
+    if (mode == Schedule::Four) {
+      grid = dim3(unsigned(n * 2));
+      J = 4;
+      shared = 4 * 2 * 40 * 32 * sizeof(fp);
+    }
+    if (cuLaunchKernel(f, grid.x, grid.y, grid.z, 128, 1, 1, shared, E.stream, args, nullptr) != CUDA_SUCCESS)
+      throw cuda_detail::RuntimeError("NVRTC calibrated forward kernel launch failed");
+    s.applied_epoch = E.graph_epoch;
+    if (env_flag("TM_DEBUG"))
+      fprintf(stderr, "conv: calibrated fp32 forward, mode=%d, N=%lld\n", mode, (long long)n);
+    return true;
+  }
   bool halo_delegate() const override { return true; }
   void forward(CudaEngineImpl& E) override {
     // TM_HALO_OVERLAP: the engine left this layer's exchange of H to this op (hx_now)
@@ -6900,6 +6985,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       }
       if (l0 && l0_calls[0]++ == 0 && env_flag("TM_DEBUG"))
         fprintf(stderr, "conv: scalar-input forward kernel in use (%d channels per lane)\n", l0_cpt());
+      int Ji;
+      void* args[] = {&Nn, &NHn, &Ci, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O, &a_lq, &a_lt, &Ji,
+                      &n_beg, &a_lp};
+      if (E.fwd_schedule.enabled() && a_lp && a_lq && !l0 && launch_calibrated(E, args, Ji)) return;
       // Use whole-graph size across tile replays. For the four-warp
       // schedule, size the reduction for both channels in each lane.
       static const bool auto_split = !std::getenv("TM_FWD_J") && !std::getenv("TM_FWD_JW");
@@ -6945,7 +7034,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 small mixed forward, one channel per lane\n");
       }
       const int cpt = tiny ? 1 : l0 ? l0_cpt() : (four || paired) ? 2 : fwd_cpt();
-      int Ji = four ? 4 : mid ? 1 : fwd_split(E, cpt);
+      Ji = four ? 4 : mid ? 1 : fwd_split(E, cpt);
       // A few hundred rows leave the last wave of SM80 warps underfilled.
       // Preserve the original order for deterministic calls and tuning overrides.
       if (E.sm80 && auto_split && !E.mixed && !l0 && conv_atomic_env() && !E.halo.on && !E.alch &&
@@ -6955,12 +7044,22 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         if (sizeof(fp) == 8 && E.g.N > 4LL * E.n_sm && Ji == 1) Ji = 2;
         if (sizeof(fp) == 4 && E.g.N >= 320) Ji = 4;
       }
-      void* args[] = {&Nn, &NHn, &Ci, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_O, &a_lq, &a_lt, &Ji,
-                      &n_beg, &a_lp};
       // (the staged kernels' coupling rows, the J > 1 sums; the scalar-input kernel is not staged: its J > 1 sums only)
-      const unsigned shb = (l0 || four || tiny)
-          ? (Ji > 1 ? unsigned(4 * cpt * (host.ir_out.dim / c.C) * 32 * int64_t(sizeof(fp))) : 0u)
-          : unsigned(fwd_shmem(Ji, paired && staged_pair, paired && sizeof(fp) == 8));
+      auto shared_bytes = [&](int warps) -> size_t {
+        if (l0 || four || tiny)
+          return warps > 1 ? size_t(4 * cpt) * (host.ir_out.dim / c.C) * 32 * sizeof(fp) : 0;
+        return fwd_shmem(warps, paired && staged_pair, paired && sizeof(fp) == 8);
+      };
+      size_t shb = shared_bytes(Ji);
+      // All split sizes reserve sums for four warps. At three fp64
+      // channels per lane and 40 outputs that takes 120 KiB. A single
+      // warp needs only the staged rows and has no reduction buffer.
+      if (Ji > 1 && shb > E.max_shared) {
+        if (env_flag("TM_DEBUG"))
+          fprintf(stderr, "conv: forward split needs %zu shared bytes, using one warp per slab\n", shb);
+        Ji = 1;
+        shb = shared_bytes(Ji);
+      }
       const std::vector<CUfunction> kfs = l0 ? std::vector<CUfunction>{jit_fwd_l0} : pass_kernels(E, 'f', kf);
       // rows [r0, r1); the last block's spare warps may compute rows past r1 (before N): a later range overwrites them
       auto launch = [&](int64_t r0, int64_t r1) {

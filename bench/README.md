@@ -1,5 +1,27 @@
 # Reproducible benchmarks
 
+For CUDA forward calibration, compare a fresh default model with a separate
+`TurboMACECalculator` after `autotune(atoms, refresh=True)`. Record the returned
+schedule and calibration time separately. Measure repeated and moving frames
+with identical skin settings. Include an untuned build control, odd atom counts,
+changed graph densities and a return to the original graph. Profile outside
+timing and verify the schedule in the `TM_DEBUG=1` log. Check which list is
+active in each timing window. On a stationary structure, the switch may be
+as early as call 16 or as late as call 256.
+Check the fallback to the longer list after a displacement. Include incomplete
+512-row tiles for `reuse` and rattled structures to test the factored kernels.
+Record first and subsequent cache hits separately with the same saved schedule.
+Retain `confirmation_ms` and `pruned_calls` and use fresh frames for the
+independent comparison. Only complete samples have screening medians.
+The calibration thresholds do not change the 3% regression gate.
+The [CUDA calibration results](baselines/cuda-autotune-2026-12-18/README.md)
+include a trajectory replay script, time to recover the search cost and
+controlled comparisons on the RTX 3060, A100 and B200.
+
+For a CUDA forward split that exceeds the shared memory limit, use
+`TM_FWD_J=1` as the working control. Record the per-block limit, precision,
+channels per lane and output width. Check the switch in a separate debug run.
+
 For CUDA resident inputs, time host and device positions separately. Include a stream change and replace the pinned input while leaving the device storage in place. Compare energy, forces and virial with `TM_STATIC_IO=0`.
 
 Compare short CUDA force and virial calls with the default, `TM_TAIL_FUSE=1` and `TM_TAIL_FUSE=0` in separate processes. Include a graph with a row longer than 64 edges and a graph above 4,096 edges.

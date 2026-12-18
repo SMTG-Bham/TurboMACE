@@ -1,5 +1,13 @@
 ## CUDA spline measurements
 
+- Measure two channels per lane on wide fp64 layers where three would exceed the shared memory limit. Compare with the one-warp fallback.
+
+- Check the factored forward kernels on additional CUDA architectures and non-crystalline workloads before changing any default schedules.
+- Quantify how often each calibrated neighbour list runs during diffusion and variable-cell relaxation.
+- Check the cost of the first calibration cache lookup on shared filesystems.
+- Track how often small confirmed savings survive full trajectories on shared GPUs.
+- Compare cold and warm search costs separately when checking early exits on new GPU families.
+
 - Measure the SM80 fp32 linear schedule on more model widths before extending the 1,024–2,048 atom window.
 
 - Test the 1,024-atom SM80 fp32 forward crossover on other channel counts before extending it.
