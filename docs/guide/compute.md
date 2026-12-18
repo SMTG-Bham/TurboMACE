@@ -207,9 +207,9 @@ On A100, the fp64 forward pass can process one group of 32 channels across
 2,048 receivers at a time on large single-element and dense three-element
 cells. The engine checks the atom and edge counts when the graph changes.
 
-On SM86, large fp32 and mixed graphs with one species or three species at higher
-neighbour density can process two atoms per warp during forward
-convolution. Each half warp shares edge data across 16 channels. Consecutive neighbours in the same spline
+On SM86, forward convolution can process two atoms per warp from 512 atoms
+in fp32 and 8,192 in default mixed precision. The [neighbour density limits](../reference/configuration.md)
+depend on graph size and the number of prepared species (one or three). Each half warp shares edge data across 16 channels. Consecutive neighbours in the same spline
 interval can share coefficients for a given species pair. The backward pass can
 also split a receiver’s neighbours into two groups and visit them in
 the spline order prepared for the forward pass. Each group can use

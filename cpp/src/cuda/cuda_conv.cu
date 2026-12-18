@@ -6603,11 +6603,18 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     return small_reverse(E) && E.g.E <= 64 * E.g.N;
   }
   bool sm80_receiver = false, sm86_receiver = false, sm80_tiny = false;
-  static bool ampere_large_graph(const CudaEngineImpl& E) {
-    if (E.g.N < 8192 || E.g.N > 65536) return false;
-    // Include skin edges in the mean. Dense ternary cells cover a wider shell.
-    if (E.present.size() == 3) return E.g.E >= 64 * E.g.N && E.g.E <= 100 * E.g.N;
-    return E.present.size() == 1 && E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N;
+  static bool ampere_slab_graph(const CudaEngineImpl& E) {
+    const auto n = E.g.N;
+    if (n < 512 || n > 65536) return false;
+    // Only SM86 fp32 uses the smaller graphs. SM80 fp64 and SM86 mixed
+    // retain the large-cell rule. The caller checks the architecture.
+    if (n < 8192 && (E.sm80 || sizeof(fp) != 4 || E.mixed)) return false;
+    // Count skin edges too. Small ASE cells can carry a wider neighbour shell.
+    if (E.present.size() == 3) {
+      const int limit = n < 1024 ? 116 : n < 4096 ? 104 : 100;
+      return E.g.E >= 64 * n && E.g.E <= limit * n;
+    }
+    return E.present.size() == 1 && E.g.E >= 32 * n && E.g.E <= (n < 1024 ? 74 : 64) * n;
   }
   int slab_rows = 0;
   void prepare(CudaEngineImpl& E) override {
@@ -6966,12 +6973,12 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         // On A100, 1,024 rows already fill eight fp32 tiles per channel slab.
         const int slab_min = sizeof(fp) == 4 && !E.mixed ? 1024 : 2048;
         const bool slab_size = E.sm80 ? r1 >= slab_min && r1 <= 32768
-            : ampere_large_graph(E);
+            : ampere_slab_graph(E);
         const bool reuse = jit_fwd_reuse && a_lq && kfs.size() == 1;
         if (slab_rows && slab_size && Ji == 1 && (E.mixed ? reuse : cpt == 1) && !l0 && spline_w(E) && a_lp &&
             !E.halo.on && !E.alch && !E.active_tile_rows && !E.geo_tiled && !E.checkpoint && !E.repeated_weights &&
             r0 == 0 && r1 == E.g.N && !split_on(E, 'f')) {
-          const int rows = E.sm80 && sizeof(fp) == 8 && ampere_large_graph(E) ? 2048 : slab_rows;
+          const int rows = E.sm80 && sizeof(fp) == 8 && ampere_slab_graph(E) ? 2048 : slab_rows;
           grid = dim3(rows / 4, 4, unsigned((r1 + rows - 1) / rows));
           if (env_flag("TM_DEBUG"))
             fprintf(stderr, "conv: %s slab grid, N=%lld, rows=%d\n", E.sm80 ? "SM80" : "SM86", (long long)r1, rows);
@@ -7102,7 +7109,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (ga && !gx && mid_size(E) && spline_w(E) && recv_stage(false)) J = 2;
     // Two interleaved chunks share the receiver work across blocks on SM86.
     bool receiver_slabs = false;
-    if (sm86_receiver && ga && !gx && ampere_large_graph(E) && !E.halo.on && !E.alch &&
+    if (sm86_receiver && ga && !gx && ampere_slab_graph(E) && !E.halo.on && !E.alch &&
         !E.repeated_weights && !E.active_tile_rows && !E.checkpoint && nY == 16 && spline_w(E) &&
         recv_rb(false) == 8 && recv_stage(false) == 32 && recv_threads(false) == 128) {
       J = 2;

@@ -228,7 +228,9 @@ fixed. The [BlueBEAR measurements](https://github.com/SMTG-Bham/TurboMACE/blob/m
 show small gains on thermal frames and small slowdowns on some crystals.
 Setting `TM_FWD_CPT=1` bypasses both tile sizes.
 
-For large SM86 cells, time the default against `TM_FWD_CPT=1` in fresh
+On SM86, include sizes on either side of 512 atoms in fp32 and 8,192 in
+mixed precision. Record the active edge count, since changes to the
+neighbour skin can also change the schedule. Time the default against `TM_FWD_CPT=1` in fresh
 processes with the same prepared species and neighbour lists. Compare the
 forward kernel and full step separately. The 2,048-receiver schedule targets
 reuse of spline coefficients between receivers with the same channels.

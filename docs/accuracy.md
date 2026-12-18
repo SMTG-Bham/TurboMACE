@@ -261,8 +261,8 @@ SM80 forward tiles, including fp32 tiles from 1,024 atoms and the larger
 fp64 tiles, change the order in which blocks are scheduled. Each channel retains its spline coefficients, arithmetic and
 neighbour order. The backward pass retains its usual atomic rounding.
 
-Grouping receivers by channel in the large SM86 fp32 forward convolution
-preserves each receiver’s edge order. The two halves of a warp share
+Grouping receivers by channel in SM86 fp32 forward convolution preserves
+each receiver’s edge order, including on partial tiles from 512 atoms. The two halves of a warp share
 no edge data, even with unequal neighbour counts or only one active
 receiver in the final warp. Reusing the last spline row also
 preserves the local coordinate and polynomial evaluation for each edge.

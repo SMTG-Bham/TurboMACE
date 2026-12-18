@@ -316,10 +316,18 @@ atoms when the mean number of directed edges per atom (including skin) is
 above still apply. `TM_DEBUG=1` prints the row count on launch or capture.
 
 SM86 uses 2,048 receivers per forward tile in fp32 and default mixed precision.
-The other exclusions above still apply. It requires 8,192–65,536 atoms. The mean number of directed
-edges per atom, including any skin, must be 32–64 for one prepared species
-or 64–100 for three prepared species. Other species counts keep the general
-schedule.
+The other exclusions above still apply. Both passes use these inclusive limits
+on the mean number of directed edges per atom, including any skin. The wider
+ranges on smaller fp32 graphs accommodate ASE neighbour lists. Other species
+counts keep the general schedule.
+
+| Precision | Atoms | One prepared species | Three prepared species |
+|---|---:|---:|---:|
+| fp32 | 512–1,023 | 32–74 | 64–116 |
+| fp32 | 1,024–4,095 | 32–64 | 64–104 |
+| fp32 | 4,096–65,536 | 32–64 | 64–100 |
+| Default mixed | 8,192–65,536 | 32–64 | 64–100 |
+
 The ordered forward kernel can process two receivers per warp using
 the receiver’s fp32 spline coefficients.
 Each half warp covers 16 channels of one receiver and loads up to 16

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Start the SM86 fp32 forward and backward spline schedules at 512 atoms on eligible graphs.
+
 - Use fixed-width FP32 linear kernels on eligible A100 graphs of 1,024–2,048 atoms.
 
 - Start the A100 fp32 forward convolution tile schedule at 1,024 atoms.
