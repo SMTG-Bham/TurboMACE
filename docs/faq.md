@@ -435,6 +435,13 @@ sharing the density scale across output channels.
 
 For a batch using CUDA’s device neighbour list or HIP host inputs, lower `max_atoms` to limit atoms per engine call. A single structure must still fit by itself. For a large structure, check [tiling and domain decomposition](guide/large-systems.md). Use the [capability matrix](reference/capabilities.md) to check device support.
 
+## Why does my fp32 spline table have 1,800 columns?
+
+The 1,794 weights in an MPA-0 row are followed by six unused slots.
+Together with a one-time 112-byte offset, this aligns the second
+convolution's first coefficient to 128 bytes in every row. CUDA drops
+the padding first if space is tight. The file and grid are unchanged.
+
 ## Why does a CUDA model keep spline data in host memory?
 
 If GPU preparation runs out of scratch space or you set `TM_TABLE_DEVICE=0`, the host builder retains rows to reuse when the element set grows. The default fp32 host path keeps these rows in the same order as the GPU.

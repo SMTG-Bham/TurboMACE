@@ -1,5 +1,8 @@
 ## CUDA inference
 
+- Measure fp32 spline alignment with more trained 1,794-column exports
+  and different numbers of element pairs. Check tight budgets separately.
+
 - Check short single-species fp32 lists on other SM86 cards and measure
   skin lists above 48 edges per atom before extending the RTX 3060 result.
 

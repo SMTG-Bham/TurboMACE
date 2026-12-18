@@ -250,6 +250,11 @@ The exact radial network still uses the selected feature precision.
 
 ## Changing composition on CUDA
 
+The fp32 device builder can pad each 1,794-column cubic spline row
+to 1,800 columns. It selects intervals and checks interpolation error
+using the same 1,794 columns in both layouts. Padding changes addresses
+only. Use deterministic mode to compare outputs bit for bit.
+
 For deterministic comparisons across different call orders, predeclare all
 species with `elements=` and set `TM_DETERMINISTIC=1`. A new species can
 change the spline grid for earlier species in MPA-0. Selecting only active

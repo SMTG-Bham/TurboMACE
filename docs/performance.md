@@ -98,6 +98,11 @@ CUDA exact fp32 and fp64. The [H/O comparison](https://github.com/SMTG-Bham/Turb
 uses the same file in both loaders. Keep spline mode as a separate
 baseline when choosing the fastest mode for your workload.
 
+For default fp32 spline inference, the
+[CUDA row alignment comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/spline-row-alignment.md)
+measures a three-element graph with the original r2SCAN export.
+The B200 already used this layout and serves as a control.
+
 Run the same workload on an idle machine. Keep the model, precision, thread count,
 batch size, graph construction and requested outputs fixed. Warm up the model before
 timing 30 or more calls. For CUDA, use events or synchronise before starting and stopping

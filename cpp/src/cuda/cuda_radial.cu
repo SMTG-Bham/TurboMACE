@@ -1267,7 +1267,7 @@ struct CRadial : COp {
         // to 128 bytes in every row (and in both fp64 planes). Only the stored
         // stride changes. The builder still fits and tests 1794 logical columns.
         if (R.host.n_out == 1794 && (planes || sizeof(fp) == 4) &&
-            (E.sm80 || E.sm100)) {
+            (E.sm80 || E.sm100 || (sizeof(fp) == 4 && !E.mixed))) {
           pitch = 1800;
           prefix = int(112 / sizeof(fp));
         }

@@ -84,6 +84,11 @@ Structures and atoms keep their input order. For CUDA batches using the device n
 
 ## Choose an engine
 
+In fp32, CUDA automatically aligns the second convolution's spline
+weights in a standard 1,794-column MPA-0 table when the memory budget
+permits. Existing exports benefit without conversion. See
+[table configuration](../reference/configuration.md) for the fallback.
+
 With CUDA and `precision="fp32"` or `"mixed"`, the Python loader checks for
 a convolution followed by a linear projection and a scalar symmetric
 contraction. If all angular projection weights become zero in the engine

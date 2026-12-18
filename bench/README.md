@@ -1,5 +1,10 @@
 # Reproducible benchmarks
 
+Use [the fp32 spline cases](configs/cuda_spline_alignment.json) with the
+same full r2SCAN export for both runs. Check the
+[alignment comparison](baselines/spline-row-alignment.md) for timings
+and the memory budget test.
+
 Use [the B200 fp32 cases](configs/cuda_medium_pair.json) with a 128-channel
 MPA-0 style `.tmace` program. The [paired convolution comparison](baselines/b200-medium-pair.md)
 includes the two control sizes and describes the additional single-element test.

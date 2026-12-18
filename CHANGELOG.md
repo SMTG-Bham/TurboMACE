@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Align the second convolution's weights in 1,794-column fp32 cubic
+  spline tables across CUDA devices when the table budget permits.
+
 - Add `--elements` and `turbomace.export.restrict_elements` for standard
   single-head MACE exports. In CUDA exact fp32 and fp64, compatible
   two-element files share the first radial projection across angular paths.
