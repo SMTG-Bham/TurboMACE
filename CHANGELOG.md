@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add optional `--factor-symcon` and `turbomace.export.factor_symcon` to share
+  quadratic moment products in existing cubic models. Include a Lean checker.
+
 - Extend SM86 fp32 spline convolution scheduling to eligible single-species graphs with 216–511 atoms.
 
 - Reuse ordered edge records across two fp32 channels on eligible medium-sized B200 graphs.

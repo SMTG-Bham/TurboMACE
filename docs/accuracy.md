@@ -479,6 +479,13 @@ checks every weight sum with TwoSum. The `fp64` setting allows rounding.
 Even representable sums can change last bits when a backend distributes
 multiplication differently. Neither proof bounds the error of a complete model.
 
+The [moment factorisation proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/Moments.lean)
+checks each output, weight index and multiset of factors in coefficient
+order. It assumes associative, commutative multiplication. The exact
+polynomial is unchanged, including repeated factors. Floating-point
+evaluation and the order of gradient accumulation can change. Compare
+energy per atom, forces and stress with the ordinary export.
+
 ## Mixed precision (CUDA)
 
 For lists with a positive skin and a fixed, nonsingular periodic cell, a sufficient

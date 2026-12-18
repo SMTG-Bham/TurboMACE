@@ -62,6 +62,40 @@ merge_symcon(program, mode="exact").save("merged.tmace")
 Check energy, forces and stress on your intended backend before adopting the
 smaller file. See [accuracy and proof scope](../accuracy.md#symmetric-contraction-compaction).
 
+## Factor cubic moment products
+
+Use this optional pass to reduce repeated work in a trained model's
+symmetric contractions. It requires no training data or new model parameters.
+
+```bash
+turbomace-export mace.model -o factored.tmace --factor-symcon
+```
+
+You can also process a previously exported program.
+
+```python
+from turbomace import Program
+from turbomace.export import factor_symcon
+
+original = Program.load("model.tmace")
+factor_symcon(original).save("factored.tmace")
+```
+
+For example, two cubic terms `a*b*c` and `b*b*c` can reuse `b*c`. The
+exporter first uses pairs already required by quadratic terms. It then
+chooses the pair that serves the most remaining cubics across all output
+blocks of that operation. Terms keep their coefficients, weight indices
+and repeated factors. The exporter keeps the original layout unless both
+the shared product tree and its pair count shrink without increasing the
+total stored row count. It skips orders above three, noncanonical factor
+orders and shared index tables.
+
+The option is off by default. If both flags are supplied, merging runs
+first. Factoring alone keeps all weights unchanged. Products and sums can
+round differently, so [check accuracy](../accuracy.md#symmetric-contraction-compaction)
+and time both files on the intended backend. CUDA can already use a
+different contraction algorithm.
+
 ## Export a foundation model
 
 ```python

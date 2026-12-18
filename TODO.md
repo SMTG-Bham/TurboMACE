@@ -13,6 +13,10 @@
 
 ## Export optimisation
 
+- Compare shared cubic products on additional CPU workloads and on devices
+  using the monomial walk. Keep factoring optional while full-call gains
+  remain within measurement noise.
+
 - Check both column merge modes on GPU backends and investigate exact
   dependencies beyond equal or sign-reversed coupling columns.
 

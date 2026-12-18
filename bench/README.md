@@ -16,6 +16,11 @@ For `--merge-symcon`, use the normally compacted program as the control.
 Report the mode, stored weight and coupling counts, and maximum differences
 in energy per atom, force components and stress components.
 
+For `--factor-symcon`, keep the merge setting identical. Compare
+[shared product counts, contraction profiles and full-call times](baselines/moment-factoring.md).
+The two programs have distinct hashes, so the same-input engine regression
+gate cannot compare the two exports directly.
+
 For CUDA resident inputs, time host and device positions separately. Include a stream change and replace the pinned input while leaving the device storage in place. Compare energy, forces and virial with `TM_STATIC_IO=0`.
 
 Compare short CUDA force and virial calls with the default, `TM_TAIL_FUSE=1` and `TM_TAIL_FUSE=0` in separate processes. Include a graph with a row longer than 64 edges and a graph above 4,096 edges.

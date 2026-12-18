@@ -84,3 +84,25 @@ nonzero. Both modes skip nonfinite sums and conservatively exclude nonzero
 weight operands smaller than 2⁻⁹⁷⁰ in magnitude. The theorem covers the
 algebraic step. It assumes valid input tables and does not verify the
 generator, NumPy arithmetic, model evaluation order or backend derivatives.
+
+## Checking factored moment products
+
+Use two trusted programs from the same export, differing only in
+`--factor-symcon`. Choose an unused certificate filename.
+
+```sh
+python proofs/certify_moments.py original.tmace factored.tmace moments.json
+lean --run proofs/Moments.lean moments.json
+```
+
+The generator compares metadata, unchanged tensors (including coefficients
+and weights), parent availability and sparse row lookups. It expands the
+two term streams using their respective monomial tables. The Lean checker
+verifies a permutation of factors for every term with identical output and
+weight indices. Multiplicities matter, so `a*b*b` cannot become `a*a*b`.
+
+[Moments.check_sound](Moments.lean) proves equality for any deterministic
+accumulation over this stream when multiplication is associative and
+commutative. Choose polynomial multiplication to get equality of formal
+polynomials. The proof assumes correct extraction of the term streams and
+does not model backend scheduling, floating-point error or gradient code.

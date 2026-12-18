@@ -7,10 +7,14 @@ which are imported only when one of these names is first used, so ``import turbo
 and the command can set ``TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD`` before torch is imported.
 """
 
-__all__ = ["Exporter", "UnsupportedModelError", "export_model", "export_model_file", "merge_symcon"]
+__all__ = ["Exporter", "UnsupportedModelError", "export_model", "export_model_file", "factor_symcon", "merge_symcon"]
 
 
 def __getattr__(name):
+    if name == "factor_symcon":
+        from ._moments import factor_symcon
+
+        return factor_symcon
     if name == "merge_symcon":
         from ._symcon import merge_symcon
 

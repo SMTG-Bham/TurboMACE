@@ -14,6 +14,9 @@ The additional [`--merge-symcon`](../guide/export.md#merge-duplicate-contraction
 flag is off by default. Choose `exact` for representable weight sums or
 `fp64` to allow rounded sums. The Python helper `merge_symcon(program)`
 uses `mode="exact"` when called without a mode.
+[`--factor-symcon`](../guide/export.md#factor-cubic-moment-products) is also
+off by default. It runs after any column merge and shares quadratic
+products across cubic terms. Its Python equivalent is `factor_symcon(program)`.
 
 The CUDA loader automatically checks eligible fp32 and mixed models for
 [zero angular projections](../guide/compute.md#choose-an-engine).

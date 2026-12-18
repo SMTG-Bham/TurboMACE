@@ -145,6 +145,13 @@ requires a complete match up to sign. In `exact` mode one inexact sum in
 any element or channel rules out that merge. Try `fp64` only if you can
 accept rounding the combined weights and have checked the resulting model.
 
+## Why did factoring skip my model?
+
+[`--factor-symcon`](guide/export.md#factor-cubic-moment-products) needs
+cubic terms with reusable quadratic products. A model with only linear and
+quadratic terms has no eligible products. The exporter also keeps the
+original tables when regrouping fails to reduce the shared product count.
+
 ## My model rejects a structure
 
 An unsupported-element error identifies atomic numbers missing from the model. When loading with `elements=`, include all species in the intended batch. A missing per-graph feature means the model needs metadata such as `atoms.info["total_charge"]` or `atoms.info["total_spin"]`. Use the values appropriate to the system. See [model inputs](guide/compute.md).

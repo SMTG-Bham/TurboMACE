@@ -77,6 +77,10 @@ different representations of the same contraction.
 For optional column merging, compare the number of stored weight slices
 and coefficient entries as well. The CPU engine combines the weights
 before the atom loop, so fewer columns need not reduce per-step work.
+For `--factor-symcon`, compare the number of distinct products across
+blocks of each operation. The [r2SCAN measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/moment-factoring.md)
+show faster CPU contractions with little effect on full calls. CUDA's
+coupling trees can reconstruct the same calculation from either file.
 
 Run the same workload on an idle machine. Keep the model, precision, thread count,
 batch size, graph construction and requested outputs fixed. Warm up the model before

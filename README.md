@@ -42,6 +42,8 @@ turbomace-export mace.model -o model.tmace
 New exports omit unused symmetric contraction products and weight slices.
 For inference, [`--merge-symcon exact`](docs/guide/export.md#merge-duplicate-contraction-paths)
 can also combine duplicate paths whose weight sums are exactly representable.
+[`--factor-symcon`](docs/guide/export.md#factor-cubic-moment-products) shares
+quadratic products across cubic terms without changing the learned weights.
 Existing files still load. The [Lean proofs and checkers](proofs/README.md) are optional developer tools.
 
 ```python

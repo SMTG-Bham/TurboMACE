@@ -25,6 +25,8 @@ def main(argv=None):
         (``polar_pair_repulsion`` of :func:`~turbomace.export.mace_export.export_model`; default ``omit``, as
         in mace-torch through 0.3.17). Optional ``--merge-symcon {exact,fp64}`` folds duplicate
         contraction columns for inference (see :func:`turbomace.export.merge_symcon`).
+        Optional ``--factor-symcon`` shares quadratic products across cubic moment
+        terms (see :func:`turbomace.export.factor_symcon`).
 
     Raises
     ------
@@ -56,6 +58,8 @@ def main(argv=None):
     ap.add_argument("--merge-symcon", choices=("exact", "fp64"),
                     help="Merge identical or opposite contraction columns for inference. "
                          "exact requires representable sums, fp64 allows rounding. Both can change last bits.")
+    ap.add_argument("--factor-symcon", action="store_true",
+                    help="Share quadratic moment products across cubic contractions. Can change rounding.")
     a = ap.parse_args(argv)
 
     from .checkpoint import export_model_file
@@ -75,6 +79,13 @@ def main(argv=None):
         saved = sum(t.nbytes - merged.tensors[k].nbytes for k, t in prog.tensors.items())
         print(f"symcon merge ({a.merge_symcon}): saved {saved} tensor bytes")
         prog = merged
+    if a.factor_symcon:
+        from ._moments import factor_symcon
+
+        factored = factor_symcon(prog)
+        changed = sum(a is not b for a, b in zip(prog.ops, factored.ops))
+        print(f"factored {changed} symmetric contractions")
+        prog = factored
     prog.save(a.output)
     print(f"wrote {a.output}: {len(prog.ops)} ops, {len(prog.tensors)} tensors, "
           f"elements {prog.meta['atomic_numbers']}")
