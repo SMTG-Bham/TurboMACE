@@ -116,6 +116,19 @@ proof assumes the correct weights and angular coefficients. The export
 tests check element selection, graph rewrites and numerical derivatives
 separately. Floating-point and interpolation errors remain empirical.
 
+## Checking the CUDA angular receiver
+
+Run `lean proofs/AngularReceiver.lean`. For one channel on one edge,
+`diagonalDifferential` checks the product rule against the radial,
+sender and angular gradients of the scalar coupling. `shared` checks
+combining the three coefficients of the same vector in paths 1, 4 and 7.
+`joint` checks one row of the weighted matrix applied to the sender
+in paths 6, 7 and 9. Signs and multiplicities are part of its scalar inputs.
+
+These are exact algebraic identities. The proof assumes the input
+couplings and Cartesian tensors. CUDA tests check path selection,
+floating-point accuracy and graph replay separately.
+
 ## Checking factored moment products
 
 Use two trusted programs from the same export, differing only in

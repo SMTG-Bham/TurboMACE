@@ -6070,6 +6070,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                     !std::getenv("TM_RECV_SPILL_OK");
     sm80_receiver = receiver_auto && E.sm80;
     if (!wm) {
+      auto_joint = receiver_auto && !E.mixed;
       h16_jit = mx16_want(E);
       mixed_receiver = E.mixed;
       mx16_nout = h16_jit ? static_cast<const CudaRadial*>(E.val(in[2]).provider)->host.n_out : 0;
@@ -6603,6 +6604,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     return small_reverse(E) && E.g.E <= 64 * E.g.N;
   }
   bool sm80_receiver = false, sm86_receiver = false, sm80_tiny = false;
+  bool auto_joint = false;
   static bool ampere_slab_graph(const CudaEngineImpl& E) {
     const auto n = E.g.N;
     if (n < 216 || n > 65536) return false;
@@ -7096,9 +7098,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (kga && jit_recv_full && E.g.S == 1 && E.g.N <= 4 && E.g.E <= 12 && !E.mixed &&
         !E.halo.on && !E.alch && !E.repeated_weights && !gen_y00 && spline_w(E))
       kga = jit_recv_full;
-    // On SM80 a few hundred dense rows can already amortise the joint
-    // angular contraction. Keep small batches and explicit tuning unchanged.
-    const bool small_joint = sm80_receiver && !E.mixed && E.g.N >= 2LL * E.n_sm && E.g.N < 2048 &&
+    // The joint contraction saves work at moderate load, but can lose
+    // throughput with many resident rows. Preserve the existing SM80 range.
+    const bool small_joint = auto_joint && E.g.N >= 2LL * E.n_sm && E.g.N < 2048 &&
+                             (E.g.N <= 12LL * E.n_sm || sm80_receiver) &&
                              E.g.E >= 32 * E.g.N && !E.active_tile_rows && !E.checkpoint;
     if (kga && jit_recv_adjoint && E.g.S == 1 && (E.g.N >= 2048 || small_joint) &&
         !E.halo.on && !E.alch && !E.repeated_weights && !gen_y00 && spline_w(E))
@@ -7114,8 +7117,6 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
     const bool joint_ga = ga && !gx && small_joint && kga == jit_recv_adjoint;
-    if (joint_ga && env_flag("TM_DEBUG"))
-      fprintf(stderr, "conv: SM80 small joint receiver, N=%lld\n", (long long)E.g.N);
     if (ga && !gx && mid_size(E) && spline_w(E) && recv_stage(false)) J = 2;
     // Two interleaved chunks share the receiver work across blocks on SM86.
     bool receiver_slabs = false;
@@ -7372,6 +7373,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         if (ordered) {
           kga = jit_recv_ordered;
           if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM86 ordered receiver, N=%lld\n", Nn);
+        } else if (joint_ga && env_flag("TM_DEBUG")) {
+          fprintf(stderr, "conv: small joint receiver, N=%lld\n", Nn);
         }
         void* args_ga[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
                            &a_gr, &a_lq, &a_lt, &a_GH, &edge_arg, &a_gvec, &a_dvset};

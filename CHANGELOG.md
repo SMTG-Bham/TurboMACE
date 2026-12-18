@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reuse the joint angular derivative in the CUDA fp32 spline backward
+  pass for eligible dense graphs below 2,048 atoms across GPU architectures.
+
 - Align the second convolution's weights in 1,794-column fp32 cubic
   spline tables across CUDA devices when the table budget permits.
 

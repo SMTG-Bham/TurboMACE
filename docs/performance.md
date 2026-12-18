@@ -304,9 +304,11 @@ partial species tiles as well as multiples of 128 rows.
 On SM80, check `SM80 slab grid` with `TM_DEBUG=1` around the fp32
 forward threshold of 1,024 atoms. Turn debugging off before timing.
 
-On SM80, include 216–2,047 atom fp32 cells in backward timings. Check `TM_DEBUG=1`
-for the small joint receiver outside the timed loop. Repeat after a long warm-up,
-since sub-millisecond timings can change with GPU clocks.
+For the CUDA fp32 joint angular receiver, compare the same dense system
+on both builds with automatic settings. Check `TM_DEBUG=1` for
+`small joint receiver` outside the timed loop. Measure both the backward
+convolution and the full energy, force and virial call. Alternate builds
+after warm-up to check for clock drift. See the [two-GPU comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-joint-receiver.md).
 
 On SM80 and SM86, compare the default fp32 single-pair grid against
 `TM_GRID_STEPS=1`. Use `TM_DEBUG=1` separately to verify whether the

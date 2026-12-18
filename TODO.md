@@ -1,5 +1,8 @@
 ## CUDA inference
 
+- Check the joint angular receiver on additional trained exports and
+  moving cells as the neighbour count crosses 32 edges per atom.
+
 - Measure fp32 spline alignment with more trained 1,794-column exports
   and different numbers of element pairs. Check tight budgets separately.
 

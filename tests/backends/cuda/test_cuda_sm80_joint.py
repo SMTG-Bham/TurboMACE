@@ -1,4 +1,4 @@
-"""SM80 joint angular receiver selection, replay and fallback checks."""
+"""CUDA joint angular receiver selection, replay and fallback checks."""
 
 import os
 
@@ -23,13 +23,19 @@ sto = sys.argv[3] == "sto"
 unit = (Atoms("SrTiO3", scaled_positions=[[0,0,0],[.5,.5,.5],[.5,.5,0],[.5,0,.5],[0,.5,.5]],
               cell=[3.905]*3, pbc=True) if sto else bulk("Si", "diamond", a=5.43, cubic=True))
 out = {}
-for i, (repeat, scale) in enumerate([(2, 1.), (5, 1.), (5, 1.8), (5, 1.), (2, 1.)]):
+cases = [(2, 1.), (5, 1.), (5, 1.8), (5, 1.), (2, 1.)]
+if sys.argv[3] == "binary":
+    cases = [(1, 1.), (3, 1.), (3, 1.8), (5, 1.), (5, 1.8), (3, 1.), (1, 1.)]
+for i, (repeat, scale) in enumerate(cases):
     a = unit * repeat
     del a[-1]
+    if sys.argv[3] == "binary":
+        # Two species keep the separate ordered receiver out of this comparison.
+        a.numbers[::2] = 8
     a.set_cell(a.cell * scale, scale_atoms=True)
     a.rattle(.03, seed=7)
     graph, *_ = build_graph([a], model.r_max + .1, model.species_of)
-    if repeat == 5:
+    if repeat >= 3:
         assert (len(graph.sender) >= 32 * len(a)) == (scale == 1.)
     print("JOINT CASE", i, file=sys.stderr, flush=True)
     dg = model.device_graph(graph, repeated=False)
@@ -47,19 +53,33 @@ np.savez(sys.argv[1], **out)
 """
 
 
-@pytest.mark.parametrize("material,checkpoint", [("si", "TM_REPEATED_MPA0"), ("sto", "TM_OMAT_TMACE")])
-def test_sm80_small_joint_receiver(tmp_path, material, checkpoint):
+@pytest.mark.parametrize("material,checkpoint", [
+    ("binary", "TM_REPEATED_MPA0"), ("si", "TM_REPEATED_MPA0"), ("sto", "TM_OMAT_TMACE"),
+])
+def test_small_joint_receiver(tmp_path, material, checkpoint):
     """Check changing density and size, an explicit override and deterministic replay."""
     import torch
 
-    if torch.cuda.get_device_capability() != (8, 0) or not os.getenv(checkpoint):
-        pytest.skip(f"requires SM80 and {checkpoint} pointing to the medium model")
+    sm80 = torch.cuda.get_device_capability() == (8, 0)
+    if material != "binary" and not sm80:
+        pytest.skip("SM80 two-block schedule")
+    if not os.getenv(checkpoint):
+        pytest.skip(f"requires {checkpoint} pointing to the medium model")
+    expected = [False, True, False, True, False]
+    if material == "binary":
+        # 215 atoms fit the 3060 and 999 fit the B200. Exercise both
+        # bounds on the same device, with a sparse control at each size.
+        sms = torch.cuda.get_device_properties(0).multi_processor_count
+        upper = 2047 if sm80 else 12 * sms
+        medium = 2 * sms <= 215 <= upper
+        large = 2 * sms <= 999 <= upper
+        expected = [False, medium, False, large, False, medium, False]
     controls = [k for k in os.environ if k.startswith(("TM_FWD_", "TM_RECV_", "TM_CONV_", "TM_JIT"))]
     for name, opts in (("auto", {}), ("reference", {"TM_CONV_ATOMIC": "1"}), ("det", {"TM_DETERMINISTIC": "1"})):
         env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **opts}, remove=controls)
         child = run_python(_RUN, tmp_path / f"{name}.npz", os.environ[checkpoint], material, cwd=ROOT, env=env)
-        selected = ["SM80 small joint receiver" in c for c in child.stderr.split("JOINT CASE ")[1:]]
-        assert selected == ([False, True, False, True, False] if name == "auto" else [False] * 5), child.stderr
+        selected = ["small joint receiver" in c for c in child.stderr.split("JOINT CASE ")[1:]]
+        assert selected == (expected if name == "auto" else [False] * len(expected)), child.stderr
     with np.load(tmp_path / "auto.npz") as got, np.load(tmp_path / "reference.npz") as ref:
         assert got.files == ref.files and got.files
         for k in got.files:

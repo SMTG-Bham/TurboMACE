@@ -89,6 +89,12 @@ weights in a standard 1,794-column MPA-0 table when the memory budget
 permits. Existing exports benefit without conversion. See
 [table configuration](../reference/configuration.md) for the fallback.
 
+For a dense single system, the CUDA fp32 spline backward pass can
+combine angular gradients in the second convolution before multiplying
+by the sender features. This works with existing medium models whose
+couplings match the supported ten paths. With `TM_DEBUG=1`, look for
+`small joint receiver` on eligible graphs below 2,048 atoms.
+
 With CUDA and `precision="fp32"` or `"mixed"`, the Python loader checks for
 a convolution followed by a linear projection and a scalar symmetric
 contraction. If all angular projection weights become zero in the engine

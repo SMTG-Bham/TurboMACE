@@ -68,8 +68,9 @@ Many small derivative errors there can add coherently to the stress.
 Deterministic mode retains the previous mixed grid.
 
 When the angular coupling coefficients match the supported Cartesian
-form exactly, the receiver can evaluate its adjoint directly. The fp32
-and mixed kernels require a single system with at least 2,048 atoms.
+form exactly, the receiver can evaluate its adjoint directly. This works
+on single systems from 2,048 atoms in fp32 and mixed precision. The
+automatic fp32 path also covers eligible smaller dense systems.
 Both read the original fp32 spline coefficients for the reverse pass.
 Mixed precision with compact receiver coefficients keeps the full reduction.
 Floating-point accumulation order can affect components close to the
@@ -267,8 +268,9 @@ check. A different batch shape can change cuBLAS rounding. The first
 convolution can copy a subset of columns to the host for fitting, with
 the original coefficient precision and reconstruction checks.
 
-On smaller SM80 fp32 graphs the joint angular derivative and the two-block
-receiver can change rounding in forces and stress. Deterministic mode excludes
+On smaller CUDA fp32 graphs, combining angular derivatives before
+multiplication can change rounding in forces and stress. The SM80 two-block
+schedule can also change reduction order. Deterministic mode excludes
 this atomic path. Check replay across changes of size and neighbour count.
 
 On SM80 the fp32 image-list replay test changes the positions, cell and stream

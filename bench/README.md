@@ -542,6 +542,11 @@ separately and include a run with the permutation disabled to test fallback.
 See the [thermal frame measurements](baselines/sm86-thermal-2026-12-17.md)
 for the trajectory recipe, instruction counts and paired resident checks.
 
+For the CUDA fp32 [joint angular receiver](baselines/cuda-joint-receiver.md),
+use `configs/cuda_spline_alignment.json` on the same trained export and check
+the automatic selection separately with `TM_DEBUG=1`. Compare against the
+previous build because explicit tuning can affect other schedules too.
+
 On A100, include 216, 512 and 1,000 Si atoms and 625 and 1,080 SrTiO₃ atoms
 in small fp32 tests. Compare joint angular receiver timings against the previous
 build with automatic settings and repeat after sustained use.
