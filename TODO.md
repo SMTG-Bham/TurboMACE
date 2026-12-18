@@ -1,3 +1,9 @@
+## Export optimisation
+
+- Measure compact and original symmetric contractions on accelerator backends,
+  including both CUDA coupling trees and monomial walks. Compare energy,
+  forces and stress before drawing throughput conclusions.
+
 ## CUDA spline measurements
 
 - Measure the SM80 fp32 linear schedule on more model widths before extending the 1,024–2,048 atom window.

@@ -16,6 +16,18 @@ print(program.meta["atomic_numbers"], program.meta["r_max"])
 program.save("model.tmace")
 ```
 
+## Compact symmetric contractions
+
+Export automatically removes weight slices and monomials unused by the
+retained coupling terms. It keeps intermediate products needed to form longer
+monomials. The pass uses indices alone, so it also keeps referenced weights
+whose current value is zero. No extra packages or flags are required.
+
+Existing files still load. Re-export the original checkpoint to benefit from
+compaction. If you train from a saved program, keep its matching optimiser
+state. A fresh export can have smaller weight tensors.
+See [what the proof covers](../accuracy.md#symmetric-contraction-compaction).
+
 ## Export a foundation model
 
 ```python

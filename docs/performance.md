@@ -66,6 +66,11 @@ old and new buffers can coexist.
 
 ## Timing your own runs
 
+Record the exporter revision alongside the engine revision. Symmetric
+contraction compaction can reduce file size and the number of intermediate
+products. Measure warm inference separately because kernels can use
+different representations of the same contraction.
+
 Run the same workload on an idle machine. Keep the model, precision, thread count,
 batch size, graph construction and requested outputs fixed. Warm up the model before
 timing 30 or more calls. For CUDA, use events or synchronise before starting and stopping

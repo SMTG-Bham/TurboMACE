@@ -1,5 +1,10 @@
 # Reproducible benchmarks
 
+For exporter compaction, use the same checkpoint and head at both revisions.
+Record file sizes and [verify the index remapping](../proofs/README.md) on
+the original export. Compare both files on one engine build and report
+steady-state timing separately from storage savings.
+
 For CUDA resident inputs, time host and device positions separately. Include a stream change and replace the pinned input while leaving the device storage in place. Compare energy, forces and virial with `TM_STATIC_IO=0`.
 
 Compare short CUDA force and virial calls with the default, `TM_TAIL_FUSE=1` and `TM_TAIL_FUSE=0` in separate processes. Include a graph with a row longer than 64 edges and a graph above 4,096 edges.

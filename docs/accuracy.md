@@ -451,6 +451,16 @@ Synthetic exact-radial CPU qualification uses absolute limits of 10⁻¹⁰ eV/a
 - **Default calculation.** `radial="spline"` approximates the radial network. The default `spline_tol=1e-7` targets interpolation error relative to each column's maximum. A warning reports the achieved error if a table misses its target.
 - **Lower precision.** `precision="fp32"` changes network arithmetic and spline storage. Host geometry and outputs use float64. Resident Metal tensors use float32. On CUDA, `model.engine.tf32 = True` also lowers the precision of dense matrix products; `precision="mixed"` is the faster compensated variant described below.
 
+## Symmetric contraction compaction
+
+The [Lean theorem](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/Symcon.lean)
+shows that an accepted remapping preserves every ordered lookup and the result
+of any common accumulation step on those lookups. It assumes the selected rows
+are copied unchanged and the coefficients stay in order. The pass runs after
+the existing relative cutoff of `1e-14` on symmetrised coupling coefficients.
+That cutoff, the Python implementation and native forward and backward kernels
+are outside the proof. Check energy, forces and stress on the intended backend.
+
 ## Mixed precision (CUDA)
 
 For lists with a positive skin and a fixed, nonsingular periodic cell, a sufficient

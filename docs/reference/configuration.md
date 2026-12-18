@@ -8,6 +8,9 @@ from turbomace import load
 model = load("model.tmace", device="cpu", precision="fp64")
 ```
 
+[Symmetric contraction compaction](../guide/export.md#compact-symmetric-contractions)
+runs automatically at export and has no loader setting.
+
 The CUDA loader automatically checks eligible fp32 and mixed models for
 [zero angular projections](../guide/compute.md#choose-an-engine).
 There is no magnitude threshold or additional setting. CUDA fp64 and

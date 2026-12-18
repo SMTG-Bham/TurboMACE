@@ -132,6 +132,12 @@ Run `turbomace version` to see which backends were compiled, then `turbomace doc
 - **Apple GPUs** use `device="metal", precision="fp32"` when loading a model. PyTorch uses `mps` for its tensors.
 - **AMD GPUs** use a separate Linux HIP build. Check the compiled architecture and the [HIP workflow guide](guide/hip.md).
 
+## Why did my exported file get smaller?
+
+The [exporter](guide/export.md#compact-symmetric-contractions) can remove
+unreferenced symmetric contraction weights and products. The saving depends
+on the checkpoint. Loading an older file leaves its tables intact.
+
 ## My model rejects a structure
 
 An unsupported-element error identifies atomic numbers missing from the model. When loading with `elements=`, include all species in the intended batch. A missing per-graph feature means the model needs metadata such as `atoms.info["total_charge"]` or `atoms.info["total_spin"]`. Use the values appropriate to the system. See [model inputs](guide/compute.md).
