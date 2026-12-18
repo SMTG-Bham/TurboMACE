@@ -22,17 +22,24 @@ means the timed layer uses one warp per channel group on that device.
 
 [Calibration](guide/interfaces.md#tune-a-cuda-calculator) measures wall time
 through synchronous ASE calls on one fixed structure. The `timings_ms` field
-gives medians for completed screens of 32 calls after warm-up. The first
-schedule runs all 32 calls. For each later candidate, once 17 calls are
-slower than the fastest completed median, both middle observations must
-be slower too. The search skips any remaining calls and records the number
-already measured in `pruned_calls`. Confirmations always use full samples.
+gives medians for completed screens after warm-up. `screen_calls` gives
+the number of calls behind each median. The default always runs 32 calls.
+A challenger finishes after 16 calls if its median differs by more than
+3% from the fastest completed median in either direction. This is a
+heuristic. Timing noise can change which challenger reaches confirmation.
+
+Closer races reuse the first 16 calls and continue up to 32. If 17 calls
+are slower than the leader, both middle values must be slower too.
+The search skips any remaining calls and records the count in
+`pruned_calls`. Each confirmation still uses 32 fresh calls per schedule.
 
 The fastest alternative must save at least 1.5% to qualify for a fresh
 comparison. This time the candidate runs first. A saving of at least 2%
 in screening and 3% in confirmation is sufficient.
 
-A smaller win needs another comparison with the default running first.
+A smaller win can require another comparison with the default running first.
+If both savings are below 2%, the median can no longer reach 2%, so
+the search stops and keeps the default.
 Both confirmations must save at least 1%, and the median percentage saved
 over all three comparisons must reach 2%. The `confirmation_ms` list holds
 the completed comparisons. A cache hit has no timing samples.

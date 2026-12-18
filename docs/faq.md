@@ -5,8 +5,10 @@
 The usual kernel can already be fastest. Calibration also keeps it when
 no eligible alternative passes the accuracy check or the timing improvement
 does not repeat. Inspect `report["timings_ms"]` on a fresh search.
-A lower screening time alone is insufficient. Check `confirmation_ms` for
-repeat timings. A candidate in `pruned_calls` passed the numerical check
+Use `screen_calls` to distinguish short screens from full ones. A lower
+screening time alone is insufficient. Check `confirmation_ms` for
+repeat timings. If neither the screen nor the first confirmation saves 2%,
+a further comparison cannot change the result. A candidate in `pruned_calls` passed the numerical check
 but could no longer beat the fastest complete screen. The report omits
 schedules that cannot run or fail the numerical check.
 

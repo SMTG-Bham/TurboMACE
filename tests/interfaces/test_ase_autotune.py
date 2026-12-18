@@ -15,6 +15,8 @@ from turbomace.ase import TurboMACECalculator
     (0.94, 0.971, 1.01, "auto"), (1.01, None, None, "auto"),
     (0.979, 0.984, 0.978, "pair"), (0.985, 0.975, 0.98, "pair"),
     (0.986, None, None, "auto"), (0.975, 0.991, None, "auto"),
+    (0.981, 0.981, None, "auto"), (0.985, 0.99, None, "auto"),
+    (0.98, 0.988, 0.98, "pair"), (0.985, 0.98, 0.98, "pair"),
     (0.978, 0.988, 0.989, "auto"), (0.977, 0.976, 0.992, "auto"),
 ])
 def test_confirmation(monkeypatch, screen, confirmation, repeat, expected):
@@ -31,7 +33,8 @@ def test_confirmation(monkeypatch, screen, confirmation, repeat, expected):
         attempts.append(name)
         return name in ("auto", "pair")
 
-    name, times, checks, pruned = tune._search(activate, None)
+    name, times, checks, completed, pruned = tune._search(activate, None)
+    assert completed == {"auto": 32, "pair": 32}
     assert not pruned and not samples
     assert name == attempts[-1] == expected
     assert times == {"auto": 1., "pair": screen}
@@ -47,18 +50,22 @@ def test_confirmation_rejects_unavailable_kernel(monkeypatch):
         attempts.append(name)
         return name == "auto" or (name == "pair" and attempts.count("pair") <= 2)
 
-    name, _, checks, pruned = tune._search(activate, None)
+    name, _, checks, completed, pruned = tune._search(activate, None)
+    assert completed == {"auto": 32, "pair": 32}
     assert not pruned
     assert name == attempts[-1] == "auto"
     assert checks == [{"pair": 0.98, "auto": 1.}]
 
 
 @pytest.mark.parametrize("times,best,calls,expected", [
-    ([2] * 17 + [0] * 15, 1., 17, None),
-    ([2] * 16 + [0] * 16, 1.1, 32, 1.),
+    ([96] * 16, 100., 16, 96.),
+    ([104] * 16, 100., 16, 104.),
+    ([97] * 16 + [99] * 16, 100., 32, 98.),
+    ([103] * 17, 100., 17, None),
+    ([102] * 16 + [96] * 16, 100., 32, 99.),
     ([1] * 32, 1., 32, 1.),
     ([2] * 32, None, 32, 2.),
-    ([0] * 15 + [2] * 17, 1., 32, 2.),
+    ([99] * 15 + [101] * 17, 100., 32, 101.),
 ])
 def test_bounded_median(monkeypatch, times, best, calls, expected):
     # Simulate one begin and end timestamp per synchronous calculation.
@@ -70,7 +77,7 @@ def test_bounded_median(monkeypatch, times, best, calls, expected):
 
 
 def test_screen_tracks_the_fastest_complete_sample(monkeypatch):
-    results = iter([(1., 32), (.9, 32), (None, 17), (.89, 32), (1., 32)])
+    results = iter([(1., 32), (.9, 16), (None, 17), (.89, 32), (1., 32)])
     cutoffs = []
 
     def measure(step, best=None):
@@ -78,9 +85,10 @@ def test_screen_tracks_the_fastest_complete_sample(monkeypatch):
         return next(results)
 
     monkeypatch.setattr(tune, "_time", measure)
-    name, times, checks, pruned = tune._search(lambda k: k in ("auto", "reuse", "four"), None)
+    name, times, checks, completed, pruned = tune._search(lambda k: k in ("auto", "reuse", "four"), None)
     assert name == "reuse"
     assert times == {"auto": 1., "reuse": .9}
+    assert completed == {"auto": 32, "reuse": 16}
     assert pruned == {"four": 17}
     assert checks == [{"reuse": .89, "auto": 1.}]
     assert cutoffs == [None, 1., .9, None, None]

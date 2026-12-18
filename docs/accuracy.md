@@ -12,7 +12,9 @@ test checks both staged and unstaged kernels against `TM_FWD_J=1`.
 
 During [calibration](guide/interfaces.md#tune-a-cuda-calculator), the calculator
 checks each candidate against the same model's ordinary fp32 result
-before timing it, including candidates eliminated early.
+before timing it. The same checks apply to 16-call screens, extended
+screens and candidates eliminated early. The search can skip a redundant
+timing pair only after checking the candidate.
 Limits on absolute differences are 10⁻⁵ eV per atom in total energy,
 10⁻⁵ eV/Å in any force component and 10⁻⁶ eV/Å³ in any available
 stress component. A nonfinite reference stops calibration. A failed
