@@ -238,7 +238,8 @@ class TurboMACECalculator(Calculator):
         -------
         dict
             ``schedule`` (``"auto"`` keeps the default), ``cached`` (a cache hit),
-            ``timings_ms`` (screening medians), ``confirmation_ms`` (up to two
+            ``timings_ms`` (medians from complete screens), ``pruned_calls``
+            (sample counts for eliminated schedules), ``confirmation_ms`` (up to two
             fresh comparisons with the default, empty on a cache hit)
             and ``seconds`` (total elapsed time including preparation). The top-level
             choice applies to the original list. When ASE can build a shorter

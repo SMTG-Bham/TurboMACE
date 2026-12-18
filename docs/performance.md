@@ -22,9 +22,12 @@ means the timed layer uses one warp per channel group on that device.
 
 [Calibration](guide/interfaces.md#tune-a-cuda-calculator) measures wall time
 through synchronous ASE calls on one fixed structure. The `timings_ms` field
-gives screening medians over 32 calls per supported schedule after warm-up.
-For example, compare `slab` and `reuse` to see whether retaining spline
-coefficients helps on this structure.
+gives medians for completed screens of 32 calls after warm-up. The first
+schedule runs all 32 calls. For each later candidate, once 17 calls are
+slower than the fastest completed median, both middle observations must
+be slower too. The search skips any remaining calls and records the number
+already measured in `pruned_calls`. Confirmations always use full samples.
+
 The fastest alternative must save at least 1.5% to qualify for a fresh
 comparison. This time the candidate runs first. A saving of at least 2%
 in screening and 3% in confirmation is sufficient.

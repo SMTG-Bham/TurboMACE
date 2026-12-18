@@ -11,7 +11,8 @@ as early as call 16 or as late as call 256.
 Check the fallback to the longer list after a displacement. Include incomplete
 512-row tiles for `reuse` and rattled structures to test the factored kernels.
 Record first and subsequent cache hits separately with the same saved schedule.
-Retain `confirmation_ms` and use fresh frames for the independent comparison.
+Retain `confirmation_ms` and `pruned_calls` and use fresh frames for the
+independent comparison. Only complete samples have screening medians.
 The calibration thresholds do not change the 3% regression gate.
 
 For a CUDA forward split that exceeds the shared memory limit, use

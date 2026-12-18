@@ -24,15 +24,15 @@ def test_confirmation(monkeypatch, screen, confirmation, repeat, expected):
         samples.extend([confirmation, 1.])
     if repeat is not None:
         samples.extend([1., repeat])
-    monkeypatch.setattr(tune, "_time", lambda step: samples.pop(0))
+    monkeypatch.setattr(tune, "_time", lambda step, best=None: (samples.pop(0), 32))
     attempts = []
 
     def activate(name):
         attempts.append(name)
         return name in ("auto", "pair")
 
-    name, times, checks = tune._search(activate, None)
-    assert not samples
+    name, times, checks, pruned = tune._search(activate, None)
+    assert not pruned and not samples
     assert name == attempts[-1] == expected
     assert times == {"auto": 1., "pair": screen}
     assert checks == [{"auto": 1., "pair": t} for t in (confirmation, repeat) if t is not None]
@@ -40,16 +40,50 @@ def test_confirmation(monkeypatch, screen, confirmation, repeat, expected):
 
 def test_confirmation_rejects_unavailable_kernel(monkeypatch):
     samples = iter([1., 0.975, 0.98, 1., 1.])
-    monkeypatch.setattr(tune, "_time", lambda step: next(samples))
+    monkeypatch.setattr(tune, "_time", lambda step, best=None: (next(samples), 32))
     attempts = []
 
     def activate(name):
         attempts.append(name)
         return name == "auto" or (name == "pair" and attempts.count("pair") <= 2)
 
-    name, _, checks = tune._search(activate, None)
+    name, _, checks, pruned = tune._search(activate, None)
+    assert not pruned
     assert name == attempts[-1] == "auto"
     assert checks == [{"pair": 0.98, "auto": 1.}]
+
+
+@pytest.mark.parametrize("times,best,calls,expected", [
+    ([2] * 17 + [0] * 15, 1., 17, None),
+    ([2] * 16 + [0] * 16, 1.1, 32, 1.),
+    ([1] * 32, 1., 32, 1.),
+    ([2] * 32, None, 32, 2.),
+    ([0] * 15 + [2] * 17, 1., 32, 2.),
+])
+def test_bounded_median(monkeypatch, times, best, calls, expected):
+    # Simulate one begin and end timestamp per synchronous calculation.
+    clock = iter(t for ms in times for t in (0, ms * 1_000_000))
+    monkeypatch.setattr(tune.time, "perf_counter_ns", lambda: next(clock))
+    seen = []
+    assert tune._time(lambda: seen.append(1), best) == (expected, calls)
+    assert len(seen) == calls
+
+
+def test_screen_tracks_the_fastest_complete_sample(monkeypatch):
+    results = iter([(1., 32), (.9, 32), (None, 17), (.89, 32), (1., 32)])
+    cutoffs = []
+
+    def measure(step, best=None):
+        cutoffs.append(best)
+        return next(results)
+
+    monkeypatch.setattr(tune, "_time", measure)
+    name, times, checks, pruned = tune._search(lambda k: k in ("auto", "reuse", "four"), None)
+    assert name == "reuse"
+    assert times == {"auto": 1., "reuse": .9}
+    assert pruned == {"four": 17}
+    assert checks == [{"reuse": .89, "auto": 1.}]
+    assert cutoffs == [None, 1., .9, None, None]
 
 
 def test_cache(tmp_path):

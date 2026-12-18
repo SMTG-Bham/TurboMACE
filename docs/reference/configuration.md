@@ -144,7 +144,8 @@ neighbour backend, composition, approximate edge count and `TM_*` environment.
 The process reuses the native binary digest if the path, file identity,
 size and timestamps are unchanged. It hashes the model tensors once per
 calibration call, even when checking two lists.
-A cache hit skips timing. The calculator checks a cached alternative on the
+The report separates complete screening medians (`timings_ms`) from sample
+counts for early exits (`pruned_calls`). A cache hit leaves both empty. The calculator checks a cached alternative on the
 current structure before using it. Pass `refresh=True` to measure again,
 for example after a clock or power limit change. Failure to save a file
 issues a warning and leaves the in-memory choice in use.

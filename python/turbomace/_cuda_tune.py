@@ -106,33 +106,45 @@ def _matches(result, reference, n):
     return True
 
 
-def _time(step):
+def _time(step, best=None):
     # calculate() has already copied the outputs to the host on return.
     samples = []
+    slower = 0
     for _ in range(_CALLS):
         start = time.perf_counter_ns()
         step()
         samples.append(time.perf_counter_ns() - start)
-    return median(samples) / 1e6
+        # With 17 of 32 samples above the leader, both central order
+        # statistics must exceed it even if every remaining call is free.
+        if best is not None and samples[-1] / 1e6 > best:
+            slower += 1
+            if slower > _CALLS // 2 and len(samples) < _CALLS:
+                return None, len(samples)
+    return median(samples) / 1e6, len(samples)
 
 
 def _search(activate, step):
     # Screen once. Confirm the leader in reverse order so a warm GPU
     # alone cannot explain a win. Only close races need a third pair.
     timings = {}
+    pruned = {}
     checks = []
     for name in _MODES:
         if activate(name):
-            timings[name] = _time(step)
+            ms, calls = _time(step, min(timings.values(), default=None))
+            if ms is None:
+                pruned[name] = calls
+            else:
+                timings[name] = ms
         elif name == "auto":
-            return name, timings, checks
+            return name, timings, checks, pruned
 
     def measure(first, second):
         pair = {}
         for name in (first, second):
             if not activate(name):
                 return False
-            pair[name] = _time(step)
+            pair[name], _ = _time(step)
         checks.append(pair)
         return True
 
@@ -142,13 +154,13 @@ def _search(activate, step):
         confirm = checks[0][winner] / checks[0]["auto"]
         if screen <= 0.98 and confirm <= 0.97:
             if activate(winner):
-                return winner, timings, checks
+                return winner, timings, checks, pruned
         elif confirm <= 0.99 and measure("auto", winner):
             repeat = checks[1][winner] / checks[1]["auto"]
             if repeat <= 0.99 and median((screen, confirm, repeat)) <= 0.98 and activate(winner):
-                return winner, timings, checks
+                return winner, timings, checks, pruned
     activate("auto")
-    return "auto", timings, checks
+    return "auto", timings, checks, pruned
 
 
 def autotune(calculator, atoms, *, cache_dir, refresh):
@@ -180,7 +192,7 @@ def autotune(calculator, atoms, *, cache_dir, refresh):
         nonlocal fingerprint
         info = engine._forward_schedule_info()
         if not info["edges"] or info["atoms"] != len(sample):
-            return dict(schedule="auto", cached=False, timings_ms={}, confirmation_ms=[])
+            return dict(schedule="auto", cached=False, timings_ms={}, confirmation_ms=[], pruned_calls={})
         reference = {k: np.array(v, copy=True) for k, v in probe.results.items()
                      if k in ("energy", "forces", "stress")}
         if not all(np.isfinite(x).all() for x in reference.values()):
@@ -200,13 +212,14 @@ def autotune(calculator, atoms, *, cache_dir, refresh):
         path = Path(cache_dir) / (key + ".json")
         cached = None if refresh else _read(path)
         if cached == "auto" or (cached and activate(cached)):
-            return dict(schedule=cached, cached=True, timings_ms={}, confirmation_ms=[])
+            return dict(schedule=cached, cached=True, timings_ms={}, confirmation_ms=[], pruned_calls={})
         engine._set_forward_schedule(0)
         for _ in range(24):
             step()
-        name, timings, checks = _search(activate, step)
+        name, timings, checks, pruned = _search(activate, step)
         _write(path, name)
-        return dict(schedule=name, cached=False, timings_ms=timings, confirmation_ms=checks)
+        return dict(schedule=name, cached=False, timings_ms=timings, confirmation_ms=checks,
+                    pruned_calls=pruned)
 
     if cache_dir is None:
         root = os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache"

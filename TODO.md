@@ -6,6 +6,7 @@
 - Quantify how often each calibrated neighbour list runs during diffusion and variable-cell relaxation.
 - Check the cost of the first calibration cache lookup on shared filesystems.
 - Track how often small confirmed savings survive full trajectories on shared GPUs.
+- Compare cold and warm search costs separately when checking early exits on new GPU families.
 
 - Measure the SM80 fp32 linear schedule on more model widths before extending the 1,024–2,048 atom window.
 

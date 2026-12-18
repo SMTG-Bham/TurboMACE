@@ -7,6 +7,7 @@ The model can also use the selected kernel when you evaluate a matching graph
 directly. Selection follows the current edge count, so switching back to
 the original list also restores its schedule. Other shapes use the normal schedule. Only the explicit ASE search
 runs timing comparisons or reads the calibration cache.
+It can stop timing a candidate once its median must lose.
 
 ```python
 from ase.build import bulk
