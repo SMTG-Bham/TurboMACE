@@ -1,0 +1,191 @@
+"""Opt-in calibration of CUDA forward convolution on one ASE workload."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+import time
+import warnings
+from contextlib import suppress
+from pathlib import Path
+from statistics import median
+
+import numpy as np
+
+from . import _core
+from ._warn import TurboMACEWarning
+
+# CudaEngineImpl::ForwardSchedule, in order. Only names go on disk.
+_MODES = ("auto", "linear", "slab", "reuse", "pair", "four")
+_VERSION = 1
+_CALLS = 32
+
+
+def _key(model, neighbors, numbers, info):
+    """Group nearby graph densities without pinning a decision to exact coordinates."""
+    h = hashlib.sha256()
+
+    def add(value):
+        h.update(json.dumps(value, sort_keys=True, separators=(",", ":")).encode())
+        h.update(b"\0")
+
+    hardware = {k: v for k, v in info.items() if k not in ("edges", "mode", "applied")}
+    edges = info["edges"]
+    width = 1 << max(0, edges.bit_length() - 6)
+    species, counts = np.unique(numbers, return_counts=True)
+    add([_VERSION, hardware, edges // width * width, species.tolist(), counts.tolist(),
+         neighbors.skin, neighbors._auto, neighbors.backend, model.spline_tol, model.spline_mem_budget,
+         model.engine.auto_tile, model.engine.tile_rows, model.engine.conv_ghbuf])
+    add({k: v for k, v in os.environ.items() if k.startswith("TM_")})
+    program = model.program
+    add([program.meta, [op.to_json() for op in program.ops]])
+    for name, a in sorted(program.tensors.items()):
+        add([name, a.dtype.str, a.shape])
+        h.update(np.ascontiguousarray(a).view(np.uint8))
+    with open(_core.__file__, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _read(path):
+    try:
+        with path.open("rb") as f:
+            data = json.loads(f.read(512))
+        if (isinstance(data, dict) and data.get("key") == path.stem
+                and data.get("schedule") in _MODES):
+            return data["schedule"]
+    except (OSError, ValueError, RecursionError):
+        pass
+    return None
+
+
+def _write(path, schedule):
+    tmp = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w") as f:
+            tmp = Path(f.name)
+            json.dump({"key": path.stem, "schedule": schedule}, f)
+        tmp.replace(path)
+    except OSError as exc:
+        warnings.warn(f"Could not save CUDA schedule: {exc}", TurboMACEWarning, stacklevel=3)
+    finally:
+        if tmp is not None:
+            with suppress(OSError):
+                tmp.unlink()
+
+
+def _matches(result, reference, n):
+    # Require finite, absolute agreement in ASE units. The relaxation in
+    # total energy scales with N, never with the magnitude of the energy.
+    for key, limit in (("energy", n * 1e-5), ("forces", 1e-5), ("stress", 1e-6)):
+        if key == "stress" and key not in reference:
+            continue
+        x = np.asarray(result[key])
+        if x.shape != reference[key].shape or not np.all(np.abs(x - reference[key]) <= limit):
+            return False
+    return True
+
+
+def _time(step):
+    # calculate() has already copied the outputs to the host on return.
+    samples = []
+    for _ in range(_CALLS):
+        start = time.perf_counter_ns()
+        step()
+        samples.append(time.perf_counter_ns() - start)
+    return median(samples) / 1e6
+
+
+def _search(activate, step):
+    # Screen once, then remeasure the leader and default in reverse order.
+    # Both comparisons must favour the same schedule, including the fresh
+    # comparison independent of the samples used to pick the leader.
+    timings = {}
+    for name in _MODES:
+        if activate(name):
+            timings[name] = _time(step)
+        elif name == "auto":
+            return name, timings
+    winner = min(timings, key=timings.get)
+    if winner != "auto" and timings[winner] <= 0.98 * timings["auto"] and activate(winner):
+        trial = _time(step)
+        if not activate("auto"):
+            return "auto", timings
+        base = _time(step)
+        if trial <= 0.97 * base and activate(winner):
+            return winner, timings
+    activate("auto")
+    return "auto", timings
+
+
+def autotune(calculator, atoms, *, cache_dir, refresh):
+    from .ase import TurboMACECalculator
+
+    start = time.perf_counter()
+    model = calculator.model
+    if (not model.is_cuda or model.precision != "fp32" or model.radial != "spline"
+            or model.dispersion is not None or model.takes_system_inputs or model.engine.tf32
+            or model.engine.mixed):
+        raise ValueError("autotune requires a CUDA fp32 spline model without TF32, dispersion or system inputs")
+    if not len(atoms):
+        raise ValueError("autotune requires a nonempty structure")
+    engine = model.engine
+    neighbors = calculator.neighbors
+    probe = TurboMACECalculator(model, skin="auto" if neighbors._auto else neighbors.skin,
+                                neighbor_backend=neighbors.backend)
+    sample = atoms.copy()
+
+    def step():
+        probe.calculate(sample, properties=["energy", "forces", "stress"])
+
+    def report(name="auto", cached=False, timings=None):
+        return dict(schedule=name, cached=cached, timings_ms=timings or {}, seconds=time.perf_counter() - start)
+
+    engine._set_forward_schedule(0)
+    step()
+    # Resolve the optional shorter list on call 16. Keep any later trial
+    # out of the search, so every timing uses the same graph.
+    ref = probe.neighbors._ref
+    if ref is not None and isinstance(ref.get("inner"), int):
+        for _ in range(15):
+            step()
+        if isinstance(ref.get("inner"), int):
+            ref["inner"] = None
+    info = engine._forward_schedule_info()
+    if not info["edges"] or info["atoms"] != len(sample):
+        return report()
+    reference = {k: np.array(v, copy=True) for k, v in probe.results.items()
+                 if k in ("energy", "forces", "stress")}
+    if not all(np.isfinite(x).all() for x in reference.values()):
+        raise ValueError("nonfinite CUDA results before tuning")
+
+    def activate(name):
+        mode = _MODES.index(name)
+        engine._set_forward_schedule(mode)
+        for _ in range(6):
+            step()
+        return (engine._forward_schedule_info()["applied"] == mode
+                and _matches(probe.results, reference, len(sample)))
+
+    if cache_dir is None:
+        root = os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache"
+        cache_dir = Path(root) / "turbomace" / "forward"
+    key = _key(model, probe.neighbors, sample.numbers, info)
+    path = Path(cache_dir) / (key + ".json")
+    try:
+        cached = None if refresh else _read(path)
+        if cached == "auto" or (cached and activate(cached)):
+            return report(cached, True)
+        engine._set_forward_schedule(0)
+        for _ in range(24):
+            step()
+        name, timings = _search(activate, step)
+        _write(path, name)
+        return report(name, timings=timings)
+    except BaseException:
+        engine._set_forward_schedule(0)
+        raise

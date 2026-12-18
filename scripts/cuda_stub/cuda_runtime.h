@@ -19,6 +19,13 @@ enum cudaDeviceAttr { cudaDevAttrMaxSharedMemoryPerBlockOptin, cudaDevAttrComput
 struct cudaFuncAttributes {};
 template <class F> cudaError_t cudaFuncGetAttributes(cudaFuncAttributes*, F) { return cudaSuccess; }
 const char* cudaGetErrorString(cudaError_t);
+cudaError_t cudaDriverGetVersion(int*);
+cudaError_t cudaRuntimeGetVersion(int*);
+struct cudaDeviceProp {
+  int major, minor, multiProcessorCount, l2CacheSize, memoryBusWidth;
+  size_t totalGlobalMem;
+};
+cudaError_t cudaGetDeviceProperties(cudaDeviceProp*, int);
 cudaError_t cudaMalloc(void**, size_t);
 template <class T> cudaError_t cudaMalloc(T** p, size_t n) { return cudaMalloc((void**)p, n); }
 cudaError_t cudaFree(void*);

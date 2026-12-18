@@ -105,6 +105,9 @@ class CudaEngineT {
   // every size, and the per-atom energy summed in float64. Takes effect at the next preparation.
   void set_mixed(bool on);
   bool mixed() const;
+  // Per-engine calibration controls. A nonzero schedule targets the last evaluated graph shape.
+  void set_forward_schedule(int mode);
+  std::map<std::string, int64_t> forward_schedule_info() const;
   // Memory/speed trade-offs for large systems, each on its own switch:
   // lazy_tile_lists: build each tile's sender lists in the backward pass instead of keeping them for every
   //   tile (-1 when the plan with kept lists would not fit, the default; 0 keep them; 1 always build);

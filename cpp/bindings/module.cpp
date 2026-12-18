@@ -184,6 +184,8 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def_prop_ro("geometry_tiled", &Engine::geometry_tiled)
       .def_prop_rw("tf32", &Engine::tf32, &Engine::set_tf32)
       .def_prop_rw("mixed", &Engine::mixed, &Engine::set_mixed)
+      .def("_set_forward_schedule", &Engine::set_forward_schedule)
+      .def("_forward_schedule_info", &Engine::forward_schedule_info)
       .def_prop_rw("lazy_tile_lists", &Engine::lazy_tile_lists, &Engine::set_lazy_tile_lists)
       .def_prop_ro("tile_lists_lazy", &Engine::tile_lists_lazy)
       .def_prop_rw("keep_narrow", &Engine::keep_narrow, &Engine::set_keep_narrow)

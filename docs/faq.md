@@ -1,5 +1,14 @@
 # Troubleshooting
 
+## Why did autotune return auto?
+
+The usual kernel can already be fastest. Calibration also keeps it when
+no eligible alternative passes the accuracy check or the timing improvement
+does not repeat. Inspect `report["timings_ms"]` on a fresh search.
+A cached result has no timing samples. To repeat the measurement on an idle
+GPU, call `atoms.calc.autotune(atoms, refresh=True)`. See the
+[eligibility rules](reference/configuration.md#cuda-forward-calibration).
+
 ## Why does MP-0 speed up more than MPA-0 on CUDA?
 
 In the tested MP-0 medium checkpoint, eight projections after the second

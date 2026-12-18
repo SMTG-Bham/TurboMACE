@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add optional `TurboMACECalculator.autotune(atoms)` for repeated CUDA fp32 spline evaluations. It checks and caches a forward convolution schedule per workload.
+
 - Start the SM86 fp32 forward and backward spline schedules at 512 atoms on eligible graphs.
 
 - Use fixed-width FP32 linear kernels on eligible A100 graphs of 1,024–2,048 atoms.

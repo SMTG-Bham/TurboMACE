@@ -3,6 +3,16 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
+## CUDA forward calibration
+
+During [calibration](guide/interfaces.md#tune-a-cuda-calculator), the calculator
+checks each candidate against the same model's ordinary fp32 result.
+Limits on absolute differences are 10⁻⁵ eV per atom in total energy,
+10⁻⁵ eV/Å in any force component and 10⁻⁶ eV/Å³ in any available
+stress component. A nonfinite reference stops calibration. A failed
+candidate is excluded. This check covers the supplied frame. Validate
+other configurations against the original checkpoint before production.
+
 ## Short CUDA force reductions
 
 Mapped host positions reach the same device buffer as the ordinary upload and retain float64 precision. The geometry checks run after the transfer.

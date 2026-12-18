@@ -2,6 +2,9 @@
 
 Pass one ASE structure to `compute` for a single-point calculation. The model must support every element in the structure.
 
+For repeated CUDA fp32 evaluations, you can [tune an ASE calculator](interfaces.md#tune-a-cuda-calculator).
+The choice belongs to its model and can also affect matching graphs evaluated directly with that model.
+
 ```python
 from ase.build import bulk
 import turbomace as tm

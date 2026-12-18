@@ -14,6 +14,20 @@ The {download}`figure provenance record <_static/paper/PROVENANCE.txt>` identifi
 
 ![Prepared-graph throughput on one A100 by size and precision](_static/paper/throughput.svg)
 
+## Timing a calibrated calculator
+
+[Calibration](guide/interfaces.md#tune-a-cuda-calculator) measures wall time
+through synchronous ASE calls on one fixed structure. The `timings_ms` field
+gives screening medians over 32 calls per supported schedule after warm-up.
+The fastest alternative must cut the default time by at least 2% in screening
+and 3% in a fresh comparison in reverse order. Cache hits return an empty
+timing dictionary. The `seconds` field includes setup and cache access.
+
+Compare the selected schedule against a separately loaded model on the same
+moving frames. Include list rebuilds. Divide calibration time by the observed
+time saved per step to estimate the number of steps needed to break even.
+For short runs or frequent changes in size, the default can be cheaper overall.
+
 ## Measuring CUDA host preparation
 
 Set `TM_TABLE_DEVICE=0` and time the first call and each extension of the element set. The fp32 host builder retains one upload-ready coefficient array for reuse. Measure host RSS and peak VRAM separately.

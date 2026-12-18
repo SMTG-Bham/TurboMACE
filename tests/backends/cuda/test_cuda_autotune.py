@@ -1,0 +1,107 @@
+"""Schedule choice, CUDA graph invalidation and fallback on the same engine."""
+
+import os
+
+import pytest
+
+from support.devices import requires_cuda
+from support.process_helpers import ROOT, python_env, run_python
+
+pytestmark = [pytest.mark.cuda, requires_cuda]
+
+_RUN = """
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+from ase.build import bulk
+
+import turbomace as tm
+from turbomace import _cuda_tune as tune
+from turbomace.ase import TurboMACECalculator
+
+cache = Path(sys.argv[1])
+source = os.environ.get("TM_REPEATED_MPA0")
+if not source:
+    from support.helpers import make_model
+    from turbomace.export.mace_export import export_model
+    torch.set_default_dtype(torch.float64)
+    source = export_model(make_model(seed=9, hidden="128x0e+128x1o", zs=(14,), r_max=6.,
+                                     radial_MLP=(64, 64, 64)))
+calc = TurboMACECalculator(tm.load(source, device="cuda", precision="fp32"))
+eng = calc.model.engine
+a = bulk("Si", "diamond", a=5.43, cubic=True) * 4
+del a[-1]  # incomplete tile and half-full final block
+a.rattle(.03, seed=4)
+before = a.positions.copy()
+
+def evaluate(atoms):
+    for _ in range(7):
+        calc.calculate(atoms)
+    return {k: np.array(calc.results[k], copy=True) for k in ("energy", "forces", "stress")}
+
+if sys.argv[2] == "override":
+    result = calc.autotune(a, cache_dir=cache)
+    assert result["schedule"] == "auto" and set(result["timings_ms"]) == {"auto"}, result
+    assert eng._forward_schedule_info()["mode"] == 0
+    sys.exit(0)
+
+for bad in (-1, 6, 1):
+    try:
+        eng._set_forward_schedule(bad)
+    except ValueError:
+        continue
+    raise AssertionError("invalid schedule or missing graph")
+ref = evaluate(a)
+accepted = []
+for mode in range(1, len(tune._MODES)):
+    eng._set_forward_schedule(mode)
+    result = evaluate(a)
+    if eng._forward_schedule_info()["applied"] == mode:
+        accepted.append(mode)
+    assert tune._matches(result, ref, len(a)), mode
+assert accepted
+chosen = accepted[-1]
+eng._set_forward_schedule(chosen)
+assert tune._matches(evaluate(a), ref, len(a))
+assert eng._forward_schedule_info()["applied"] == chosen
+dilute = a.copy()
+dilute.set_cell(1.35 * a.cell, scale_atoms=True)
+for other in (dilute, a[:-5]):
+    # An affine expansion can legally retain every original skin edge.
+    # Use a fresh list to change the edge count while keeping N fixed.
+    TurboMACECalculator(calc.model).calculate(other)
+    assert eng._forward_schedule_info()["applied"] == 0, eng._forward_schedule_info()
+    assert tune._matches(evaluate(a), ref, len(a))
+    assert eng._forward_schedule_info()["applied"] == chosen
+
+# Exercise the cache hit independently of timing noise on CI.
+decision = calc.autotune(a, cache_dir=cache)
+assert not decision["cached"] and "auto" in decision["timings_ms"], decision
+path, = cache.glob("*.json")
+tune._write(path, tune._MODES[chosen])
+second = TurboMACECalculator(tm.load(source, device="cuda", precision="fp32"))
+hit = second.autotune(a, cache_dir=cache)
+assert hit["cached"] and hit["schedule"] == tune._MODES[chosen], hit
+assert second.model.engine._forward_schedule_info()["applied"] == chosen
+assert eng._forward_schedule_info()["mode"] == tune._MODES.index(decision["schedule"])
+np.testing.assert_array_equal(a.positions, before)
+
+# A syntactically valid but numerically unsound cached choice must lose.
+tune._matches = lambda *args: False
+bad = second.autotune(a, cache_dir=cache)
+assert not bad["cached"] and bad["schedule"] == "auto", bad
+assert second.model.engine._forward_schedule_info()["mode"] == 0
+"""
+
+
+@pytest.mark.parametrize("override", [None, "TM_FWD_CPT", "TM_DETERMINISTIC"])
+def test_forward_schedules(tmp_path, override):
+    settings = {"TM_GRAPH": "1", "TM_DETERMINISTIC": "0"}
+    if override:
+        settings[override] = "1"
+    env = python_env(settings, remove=[k for k in os.environ if k.startswith(
+        ("TM_FWD_", "TM_CONV_", "TM_JIT", "TM_SPLINE_PLANES", "TM_MX_H16"))])
+    run_python(_RUN, tmp_path, "override" if override else "search", cwd=ROOT, env=env)

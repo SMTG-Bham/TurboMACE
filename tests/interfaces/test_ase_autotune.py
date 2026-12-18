@@ -1,0 +1,81 @@
+"""CPU-only checks for CUDA calibration decisions and cache entries."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from turbomace import _cuda_tune as tune
+from turbomace.ase import TurboMACECalculator
+
+
+@pytest.mark.parametrize("screen,confirmation,expected", [
+    (0.95, 0.95, "pair"), (0.99, 0.95, "auto"), (0.94, 0.971, "auto"), (1.01, 1.02, "auto"),
+])
+def test_confirmation(monkeypatch, screen, confirmation, expected):
+    # Only two modes compiled. The second timing is independent of selection.
+    samples = iter([1., screen, confirmation, 1.])
+    monkeypatch.setattr(tune, "_time", lambda step: next(samples))
+    attempts = []
+
+    def activate(name):
+        attempts.append(name)
+        return name in ("auto", "pair")
+
+    name, times = tune._search(activate, None)
+    assert name == attempts[-1] == expected
+    assert times == {"auto": 1., "pair": screen}
+
+
+def test_cache(tmp_path):
+    path = tmp_path / "key.json"
+    assert tune._read(path) is None
+    for value in (b"{", b"[]", b'{"key":"key","schedule":0}', b'{"key":"key","schedule":"other"}'):
+        path.write_bytes(value)
+        assert tune._read(path) is None
+    for schedule in ("pair", "auto"):
+        tune._write(path, schedule)
+        assert tune._read(path) == schedule
+    other = tmp_path / "other.json"
+    path.rename(other)
+    assert tune._read(other) is None
+    with pytest.warns(UserWarning, match="Could not save"):
+        tune._write(other / "key.json", "pair")
+
+
+def test_cache_key(monkeypatch):
+    tensor = np.array([1.0])
+    program = SimpleNamespace(meta={"cutoff": 6}, ops=[], tensors={"w": tensor})
+    engine = SimpleNamespace(tile_rows=0, auto_tile=True, conv_ghbuf=0)
+    model = SimpleNamespace(program=program, engine=engine, spline_tol=1e-7, spline_mem_budget=512)
+    neighbors = SimpleNamespace(_auto=True, skin=0.5, backend="cuda")
+    monkeypatch.setattr(tune._core, "__file__", __file__)
+
+    def key(numbers=(14, 14), **kwargs):
+        info = dict(sm=86, driver=13000, edges=1024, atoms=2, mode=0, applied=0)
+        info.update(kwargs)
+        return tune._key(model, neighbors, numbers, info)
+
+    initial = key()
+    assert key(edges=1025, mode=1, applied=1) == initial
+    for changed in (key(edges=1100), key(sm=89), key(driver=12000), key((14, 8))):
+        assert changed != initial
+    tensor[0] = 2.
+    assert key() != initial
+    tensor[0] = 1.
+    monkeypatch.setenv("TM_FWD_CPT", "3")
+    assert key() != initial
+
+
+def test_accuracy_guard():
+    ref = dict(energy=np.array(1.), forces=np.zeros((2, 3)), stress=np.zeros(6))
+    assert tune._matches({**ref, "energy": 1.000015}, ref, 2)
+    for key, value in (("energy", 1.00003), ("forces", np.ones((2, 3)) * 2e-5),
+                       ("stress", np.ones(6) * 2e-6), ("energy", np.nan), ("stress", np.zeros(1))):
+        assert not tune._matches({**ref, key: value}, ref, 2)
+
+
+def test_reject_cpu():
+    calc = SimpleNamespace(model=SimpleNamespace(is_cuda=False))
+    with pytest.raises(ValueError, match="CUDA fp32"):
+        TurboMACECalculator.autotune(calc, None)

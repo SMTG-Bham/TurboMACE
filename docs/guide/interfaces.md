@@ -18,6 +18,30 @@ at the last build. Larger moves and cell changes use the full displacement and s
 
 A path accepts the loading options in [Options and environment variables](../reference/configuration.md). You can also pass an already loaded model. The calculator reuses the neighbour list across small displacements and cell changes. Use `skin=0` for unrelated single points. Stress requires a cell with positive volume, and polar models require full periodicity. Call `atoms.get_stresses()` for per-atom stresses on compatible CPU, CUDA or Metal models with a positive cell volume. Request `becs` or `polarizability` through the ASE calculator for supported field models. MACELES exposes latent charges through `get_charges()`. Use ASE's optimisers or dynamics with this calculator, or use the batched [Structure relaxation](relax.md) and [Molecular dynamics](md.md) drivers.
 
+## Tune a CUDA calculator
+
+For a long run, calibrate once on a representative structure with the GPU idle.
+Use the same model, skin and neighbour backend as the run.
+
+```python
+from ase.build import bulk
+from turbomace.ase import TurboMACECalculator
+
+atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 6
+atoms.calc = TurboMACECalculator("mpa.tmace", device="cuda", precision="fp32")
+report = atoms.calc.autotune(atoms)
+print(report["schedule"], report["cached"], report["seconds"])
+print(atoms.get_forces().shape)
+```
+
+The search uses a copy of the structure. It can cost hundreds of evaluations.
+A report of `auto` keeps the normal choice. Each call replaces the choice on the
+loaded model, including other calculators that share it. Use separate models
+to keep different choices. Finish tuning before starting concurrent work.
+
+See [eligibility and cache settings](../reference/configuration.md#cuda-forward-calibration)
+and [how to measure the benefit](../performance.md#timing-a-calibrated-calculator).
+
 ## Evaluate a torch-sim state
 
 Install the `torchsim` extra under Python 3.12 or newer. This example uses the torch-sim 0.5 API and a single-head model.

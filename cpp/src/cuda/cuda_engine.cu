@@ -1636,6 +1636,45 @@ template <class Impl> void CudaEngineT<Impl>::set_mixed(bool on) {
   impl->drop_graph();      // a captured graph holds the other kernels
 }
 template <class Impl> bool CudaEngineT<Impl>::mixed() const { return impl->mixed; }
+
+template <class Impl> void CudaEngineT<Impl>::set_forward_schedule(int mode) {
+  auto& E = *impl;
+  E.require_usable();
+  using Schedule = typename Impl::ForwardSchedule;
+  if (mode < 0 || mode > Schedule::Four) throw std::invalid_argument("invalid forward schedule");
+  if (mode && (sizeof(fp) != 4 || E.mixed || E.tf32 || !E.opt.spline || !E.prepared ||
+               E.g.S != 1 || E.g.N <= 0 || E.g.E <= 0))
+    throw std::invalid_argument("forward tuning requires one evaluated fp32 spline graph");
+  auto& s = E.fwd_schedule;
+  if (!mode && !s.mode) return;
+  CK(cudaSetDevice(E.device));
+  E.drop_graph();
+  if (mode)
+    for (auto& op : E.ops) op->prepare_forward_choices(E);
+  s.mode = mode;
+  s.atoms = E.g.N;
+  s.edges = E.g.E;
+  s.elements = E.present;
+  s.applied_epoch = -1;
+}
+
+template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::forward_schedule_info() const {
+  const auto& E = *impl;
+  const auto& s = E.fwd_schedule;
+  std::map<std::string, int64_t> info{{"mode", s.mode}, {"atoms", E.g.N}, {"edges", E.g.E},
+      {"applied", s.matches(E) && s.applied_epoch == E.graph_epoch ? s.mode : 0}};
+#if !defined(__HIPCC__)
+  int driver = 0, runtime = 0;
+  CK(cudaDriverGetVersion(&driver));
+  CK(cudaRuntimeGetVersion(&runtime));
+  cudaDeviceProp p{};
+  CK(cudaGetDeviceProperties(&p, E.device));
+  info.insert({{"driver", driver}, {"runtime", runtime}, {"sm", p.major * 10 + p.minor},
+               {"multiprocessors", p.multiProcessorCount}, {"l2", p.l2CacheSize},
+               {"bus_bits", p.memoryBusWidth}, {"bytes", int64_t(p.totalGlobalMem)}});
+#endif
+  return info;
+}
 template <class Impl> void CudaEngineT<Impl>::set_tile_geometry(int mode) {
   if (mode < -1 || mode > 1) throw std::invalid_argument("tile_geometry must be -1 (auto), 0 or 1");
   impl->geo_mode = mode;

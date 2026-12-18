@@ -114,6 +114,30 @@ the device, imbalance and size checks. Pass `staggered=False` for shared
 planes or `True` to allow a separate row of cuts per slab on the second
 split axis. See [large systems](../guide/large-systems.md#checkpoint-and-balance-long-runs).
 
+## CUDA forward calibration
+
+`TurboMACECalculator.autotune(atoms, *, cache_dir=None, refresh=False)` is opt-in.
+It requires a nonempty ASE structure and a CUDA fp32 spline model without TF32,
+dispersion or system inputs. Incompatible inputs raise `ValueError`.
+Only eligible ordered convolutions with 128 channels, ten paths and 40 output
+components per channel have alternatives. Explicit forward overrides and
+deterministic mode preserve the ordinary schedule.
+
+The model remembers one choice. It applies to single systems with the same atom
+count and prepared element set, and an edge count within one sixteenth of the
+calibration count. Other shapes, tiled graphs, halos, checkpointing and
+unavailable kernels use the existing path. Loading a new model starts with
+the usual defaults. Only an explicit call to `autotune` reads the cache.
+
+Choices are JSON files in `cache_dir` or `$XDG_CACHE_HOME/turbomace/forward`
+(default `~/.cache/turbomace/forward`). Keys include the GPU configuration,
+CUDA driver API and runtime versions, native binary, model parameters, skin,
+neighbour backend, composition, approximate edge count and `TM_*` environment.
+A cache hit skips timing. The calculator checks a cached alternative on the
+current structure before using it. Pass `refresh=True` to measure again,
+for example after a clock or power limit change. Failure to save a file
+issues a warning and leaves the in-memory choice in use.
+
 ## Engine settings
 
 Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) for backend support.

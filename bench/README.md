@@ -1,5 +1,12 @@
 # Reproducible benchmarks
 
+For CUDA forward calibration, compare a fresh default model with a separate
+`TurboMACECalculator` after `autotune(atoms, refresh=True)`. Record the returned
+schedule and calibration time separately. Measure repeated and moving frames
+with identical skin settings. Include an untuned build control, odd atom counts,
+changed graph densities and a return to the original graph. Profile outside
+timing and verify the schedule in the `TM_DEBUG=1` log.
+
 For CUDA resident inputs, time host and device positions separately. Include a stream change and replace the pinned input while leaving the device storage in place. Compare energy, forces and virial with `TM_STATIC_IO=0`.
 
 Compare short CUDA force and virial calls with the default, `TM_TAIL_FUSE=1` and `TM_TAIL_FUSE=0` in separate processes. Include a graph with a row longer than 64 edges and a graph above 4,096 edges.
