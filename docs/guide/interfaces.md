@@ -35,7 +35,8 @@ print(atoms.get_forces().shape)
 ```
 
 The search uses a copy of the structure. It can cost hundreds of evaluations.
-A report of `auto` keeps the normal choice for that list. If ASE would try a
+`schedule` names the chosen kernel. `auto` keeps the normal choice for that list.
+The available alternatives depend on the model and GPU. If ASE would try a
 shorter list after the initial warm-up, `report["inner"]` gives its own
 schedule and timings. Calibration leaves the calculator’s list and the
 delay before the trial unchanged. Each call replaces the choices on the

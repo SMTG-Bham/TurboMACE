@@ -123,6 +123,12 @@ Only eligible ordered convolutions with 128 channels, ten paths and 40 output
 components per channel have alternatives. Explicit forward overrides and
 deterministic mode preserve the ordinary schedule.
 
+`linear` walks receivers in order. `slab` groups 32 channels at a time.
+`reuse` keeps spline coefficients across adjacent edges and uses 512-row
+tiles. `pair` processes two channels per thread and `four` splits their
+edge list across four warps. A kernel that spills registers can be
+unavailable. These names appear in the report and cache.
+
 The model remembers one choice per calibrated list. When an automatic
 shorter list is still pending after 16 calls, the probe measures both
 lists separately if it can build the shorter one. Each choice applies to

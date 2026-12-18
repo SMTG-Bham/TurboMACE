@@ -3,7 +3,7 @@
 Pass one ASE structure to `compute` for a single-point calculation. The model must support every element in the structure.
 
 For repeated CUDA fp32 evaluations, you can [tune an ASE calculator](interfaces.md#tune-a-cuda-calculator).
-The choices for the calibrated neighbour lists belong to the model and can also affect matching graphs evaluated directly with that model.
+Each choice belongs to the model, so a matching graph evaluated directly can also use the selected kernel. Shapes outside the calibrated range use the normal schedule.
 
 ```python
 from ase.build import bulk

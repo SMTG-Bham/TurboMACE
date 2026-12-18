@@ -11,7 +11,8 @@ Limits on absolute differences are 10⁻⁵ eV per atom in total energy,
 10⁻⁵ eV/Å in any force component and 10⁻⁶ eV/Å³ in any available
 stress component. A nonfinite reference stops calibration. A failed
 candidate is excluded. If two neighbour lists are timed, each has its own
-reference. This check covers the supplied frame. Validate
+reference. Factoring the radial weight into the input before the angular
+contraction changes fp32 rounding. The check covers the supplied frame. Validate
 other configurations against the original checkpoint before production.
 
 ## Short CUDA force reductions

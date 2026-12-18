@@ -5,6 +5,7 @@
 The usual kernel can already be fastest. Calibration also keeps it when
 no eligible alternative passes the accuracy check or the timing improvement
 does not repeat. Inspect `report["timings_ms"]` on a fresh search.
+The timing report omits schedules that cannot run or fail the numerical check.
 An `inner` entry reports the shorter list separately. It can keep the default
 even when the longer list benefits, or vice versa. A cached list has no timing samples. To repeat the measurement on an idle
 GPU, call `atoms.calc.autotune(atoms, refresh=True)`. See the

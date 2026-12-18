@@ -112,6 +112,22 @@ if "inner" in hit:
     assert second.model.engine._forward_schedule_info()["applied"] == chosen
     assert tune._matches(second.results, ref, len(a))
 
+# Cross the 512-row tile boundary with nonuniform distances. A zero
+# component in a symmetric crystal can hide a wrong output scale.
+b = bulk("Si", "diamond", a=5.43, cubic=True) * 5
+del b[-3:]
+b.rattle(.05, seed=52)
+eng._set_forward_schedule(0)
+# Keep a fixed skin. A shorter list on call 16 would deliberately
+# invalidate the choice halfway through the sweep on some GPUs.
+calc = TurboMACECalculator(calc.model, skin=0.5)
+target = evaluate(b)
+for mode in accepted:
+    eng._set_forward_schedule(mode)
+    assert tune._matches(evaluate(b), target, len(b)), mode
+    assert eng._forward_schedule_info()["applied"] == mode, eng._forward_schedule_info()
+eng._set_forward_schedule(0)
+
 # A syntactically valid but numerically unsound cached choice must lose.
 tune._matches = lambda *args: False
 bad = second.autotune(a, cache_dir=cache)

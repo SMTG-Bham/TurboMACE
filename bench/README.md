@@ -7,7 +7,8 @@ with identical skin settings. Include an untuned build control, odd atom counts,
 changed graph densities and a return to the original graph. Profile outside
 timing and verify the schedule in the `TM_DEBUG=1` log. For a delayed shorter
 list, keep one timing window below call 256 and start a second after call 256.
-Check the fallback to the longer list after a displacement.
+Check the fallback to the longer list after a displacement. Include incomplete
+512-row tiles for `reuse` and rattled structures to test the factored kernels.
 
 For CUDA resident inputs, time host and device positions separately. Include a stream change and replace the pinned input while leaving the device storage in place. Compare energy, forces and virial with `TM_STATIC_IO=0`.
 

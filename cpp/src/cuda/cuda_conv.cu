@@ -4537,8 +4537,7 @@ struct CConv : COp {
     }
 )SRC";
   }
-  // ga (conv_atomic_on: the default): the gh variant's per-edge dE/dH contribution added straight into
-  // dE/dH[sender] with atomics (no per-edge rows, no sender pass; the sums' order, so the bits, vary between runs)
+  // Shared definitions for the main NVRTC program and the opt-in forward kernels.
   void gen_prelude(std::ostringstream& o, int NY, int nyp, bool wm) const {
     o << "typedef " << (std::is_same_v<fp, float> ? "float" : "double") << " fp;\n";
     o << "typedef " << (std::is_same_v<fp, float> ? "float2" : "double2") << " fp2;\n";
@@ -4581,6 +4580,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
 }
 )SRC";
   }
+  // ga (conv_atomic_on: the default): the gh variant's per-edge dE/dH contribution added straight into
+  // dE/dH[sender] with atomics (no per-edge rows, no sender pass; the sums' order, so the bits, vary between runs)
   std::string gen_recv_src(int NY, bool wm, bool prelude, bool fused = false, std::vector<int> sel = {},
                            const std::string& gname = "", bool gh = false, bool ga = false) const {
     if (sel.empty()) sel = all_paths();
@@ -4809,7 +4810,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         auto cg = [&](size_t q) { return post ? I.cg[q] / post[base + out] : I.cg[q]; };
         o << "        { fp c = (fp)" << cg(qs[0]) << " * y" << I.sh_off + I.m2[qs[0]] << ";";
         for (size_t i = 1; i < qs.size(); ++i) o << " c += (fp)" << cg(qs[i]) << " * y" << I.sh_off + I.m2[qs[i]] << ";";
-        if (scale_input)
+        if (scale_input && !pair_inner) {
+          for (int cc = 0; cc < nc; ++cc)
+            o << " acc[" << cc << "][" << base + out << "] += c * (w" << sfx(cc)
+              << " * h" << pr.first << sfx(cc) << ");";
+        } else if (scale_input)
           o << " mx_acc(acc[0][" << base + out << "], acc[1][" << base + out << "], c, c, w_0*h"
             << pr.first << "_0, w_1*h" << pr.first << "_1);";
         else if (pair_inner)
@@ -5314,7 +5319,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   }
 
   std::string gen_fwd_kernel(int NY, bool wm, std::vector<int> sel = {}, const std::string& gname = "",
-                             bool own = true, bool paired = false) const {
+                             bool own = true, bool paired = false, bool factor = false) const {
     if (fwd_staged()) return gen_fwd_staged(NY, wm, std::move(sel), gname, own);
     const bool full = sel.empty();
     if (full) sel = all_paths();
@@ -5334,7 +5339,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool tiny = gname == "_tiny";
     const bool four = gname == "_four";
     const int cpt = (tiny || reuse) ? 1 : paired ? 2 : fwd_cpt();
-    if (!full || paired || tiny || reuse) o << "#undef NCO\n#undef FCPT\n";  // the unsplit kernel, if present, came first
+    if (!full || paired || tiny || reuse || factor) o << "#undef NCO\n#undef FCPT\n";  // the unsplit kernel, if present, came first
     o << "#define NCO " << nco << "\n#define FCPT " << cpt << "\n";
     o << R"SRC(
 )SRC";
@@ -5344,8 +5349,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // The spill check guards other shapes.
     // Like the staged forward, reuse w*h for every output component of a path.
     // Leave deterministic and explicitly tuned calls on the original contraction order.
-    const bool scale_input = paired && !four && !wm && NY == 16 && ordered_pair() && pair_channels() &&
-                             mixed_full_rows() && host.ins.size() == 10 && !std::getenv("TM_CONV_SPLIT");
+    // The calibration module can also test this factorisation with
+    // scalar FMAs and with a four-way reduction. Each lane forms w*h
+    // once for all outputs that use the same input component.
+    const bool scale_input = factor || (paired && !four && !wm && NY == 16 && ordered_pair() && pair_channels() &&
+                             mixed_full_rows() && host.ins.size() == 10 && !std::getenv("TM_CONV_SPLIT"));
     // Leave room for the saved coefficient row and per-lane edge records.
     const int min_blocks = reuse ? 3 : fwd_min_blocks();
     const int lb = paired ? (h16_jit && ordered_pair() && !scale_input ? 3 : 0)
@@ -5362,7 +5370,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     else if (paired) o << "  C = 128; J = 1;\n";
     o << R"SRC(  // J warps share a (node, slab) on small graphs. For J = 1 no reduction is required.
 )SRC";
-    if (!reuse) gen_fwd_warp(o, wm, full, gname == "_grid");
+    if (!reuse) gen_fwd_warp(o, wm, full, gname == "_grid" || gname == "_slab");
     if (paired && !four) o << R"SRC(  // Visit the same 64 channels across a tile before switching slabs.
   // Keep the partial tile in row order.
   constexpr int T = 2048;
@@ -5502,7 +5510,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     } else if (!wm && !ordered && !gather)
       o << "    if (lq) {\n      if (q_c < 0) continue;\n      row = sp.table + (long long)q_c * 4 * sp.n_out;\n"
            "      t = v_c.x;\n      ih = v_c.y;\n    } else if (!sp.locate(species[s], species_r[n], r[e], row, t, ih)) continue;\n";
-    if (ordered && !reuse && NY == 16) {
+    if (ordered && (!reuse || factor) && NY == 16) {
       o << "    const float4* Ys = reinterpret_cast<const float4*>(Y + e * NY);\n";
       for (int k = 0; k < NY; ++k)
         o << "    const fp y" << k << " = Ys[" << k / 4 << "]." << "xyzw"[k % 4] << ";\n";
@@ -5581,7 +5589,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       }
       // Both channels keep their contraction order. The compact path
       // pairs only the final update.
-      const bool inner = paired && !hm && !four && pair_channels();
+      const bool inner = paired && !hm && (!four || factor) && pair_channels();
       gen_contract(o, I, false, cbase, cpt, inner || (paired && hm), inner, scale_input, scale_input ? post.data() : nullptr);
       o << "    }\n";
     }
@@ -6882,9 +6890,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     std::ostringstream prelude;
     gen_prelude(prelude, 16, 16, false);
     const auto source = prelude.str() + gen_fwd_kernel(16, false, {}, "_grid") +
-                        gen_fwd_kernel(16, false, {}, "_reuse") +
+                        gen_fwd_kernel(16, false, {}, "_slab", true, false, true) +
+                        gen_fwd_kernel(16, false, {}, "_reuse", true, false, true) +
                         gen_fwd_kernel(16, false, {}, "_pair", true, true) +
-                        gen_fwd_kernel(16, false, {}, "_four", true, true);
+                        gen_fwd_kernel(16, false, {}, "_four", true, true, true);
     const cuda_detail::NvrtcHeader header{"cuda_math.cuh", cuda_detail::cuda_math_source};
     auto load = [&](const std::vector<char>& cubin) {
       if (choices->module.load(cubin.data()) != CUDA_SUCCESS) return false;
@@ -6898,7 +6907,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         return f;
       };
       auto* k = choices->kernel;
-      k[Schedule::Linear] = k[Schedule::Slab] = find("conv_fwd_jit_grid");
+      k[Schedule::Linear] = find("conv_fwd_jit_grid");
+      k[Schedule::Slab] = find("conv_fwd_jit_slab");
+      if (!k[Schedule::Slab]) k[Schedule::Slab] = k[Schedule::Linear];
       k[Schedule::Reuse] = find("conv_fwd_jit_reuse");
       k[Schedule::Pair] = find("conv_fwd_jit_pair");
       k[Schedule::Four] = find("conv_fwd_jit_four");
@@ -6922,7 +6933,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     unsigned shared = 0;
     J = 1;
     if (mode == Schedule::Slab) grid = dim3(32, 4, unsigned((n + 127) / 128));
-    if (mode == Schedule::Reuse) grid = dim3(256, 8, unsigned((n + 2047) / 2048));
+    if (mode == Schedule::Reuse) grid = dim3(64, 8, unsigned((n + 511) / 512));
     if (mode == Schedule::Pair) grid = dim3(unsigned((n + 1) / 2));
     if (mode == Schedule::Four) {
       grid = dim3(unsigned(n * 2));

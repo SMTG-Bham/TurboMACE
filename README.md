@@ -101,7 +101,7 @@ with Langevin or Bussi, including the default thermostat and logging interval.
 
 ## Performance
 
-For repeated ASE evaluations on one NVIDIA GPU, try [`atoms.calc.autotune(atoms)`](docs/guide/interfaces.md#tune-a-cuda-calculator) with an fp32 spline model. It measures forward kernels on that GPU, including ASE’s delayed shorter list when available. Ordinary calculations skip the search.
+For repeated ASE evaluations on one NVIDIA GPU, try [`atoms.calc.autotune(atoms)`](docs/guide/interfaces.md#tune-a-cuda-calculator) with an fp32 spline model. It times several forward kernels on your GPU and can choose a different one when ASE switches to a shorter neighbour list. Ordinary calculations skip the search.
 
 Repeated loads of MPA-0 fp64 on B200 can reuse checked interval counts
 for three-element systems such as BaTiO₃. See [timing guidance](docs/performance.md).
