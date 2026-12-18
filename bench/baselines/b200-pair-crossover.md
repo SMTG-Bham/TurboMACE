@@ -62,3 +62,27 @@ build, set `tag` to `before` or `after` on the same GPU.
 python -m bench.suite run --config bench/configs/cuda_pair_crossover.json --model r2scan.tmace --require-all --output "$tag.json"
 python -m bench.suite compare before.json after.json
 ```
+
+## Including neighbour construction and host transfers
+
+On the same two builds and model, job 1022200 ran just the 1,000 and
+1,296 cases above with `scope=e2e`, 450 warm-ups and 17 blocks of 60.
+Both passed accuracy and the 3% gate, but these sequential measurements
+showed longer median times. Peak PyTorch allocations and device-wide
+snapshots were unchanged.
+
+| Atoms | Wall ms | Change | Atom-steps/s | Peak RSS MiB | Device MiB |
+|---:|---:|---:|---:|---:|---:|
+| 1,000 | 1.08956 → 1.11888 | +2.69% | 917,798 → 893,752 | 985.9 → 984.6 | 1161.7 |
+| 1,296 | 1.35199 → 1.38556 | +2.48% | 958,585 → 935,361 | 984.1 → 991.0 | 1181.7 |
+
+Two follow-ups alternated the order of the builds every pair of timing
+blocks on one B200 per job. Each process kept its own loaded model and
+called `compute(atoms, forces=True, stress=True)` on the same seeded
+fixtures. Each block timed 60 calls after 10 untimed calls. Job 1022203
+gave median paired changes of −2.16% and −2.50% across 36 pairs.
+Job 1022204 pinned both workers to the same CPU, warmed each separately
+for 501 calls, and reversed the starting order. Across 48 pairs the median
+changes were −1.10% and −2.97%. The candidate won 38 pairs at each size.
+Host timing varied between runs. Use the resident-graph measurements to
+isolate the CUDA change and remeasure full calls on the target host.
