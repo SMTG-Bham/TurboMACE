@@ -150,3 +150,24 @@ accumulation over this stream when multiplication is associative and
 commutative. Choose polynomial multiplication to get equality of formal
 polynomials. The proof assumes correct extraction of the term streams and
 does not model backend scheduling, floating-point error or gradient code.
+
+## CUDA convolution algebra
+
+Run `lean proofs/Convolution.lean` with Lean 4.24.0. The file checks
+the following identities used in the CUDA experiments.
+
+- `harmonicEuler` recovers three times a weighted cubic harmonic from
+  its three partial derivatives. The coefficients include the harmonic
+  normalization. `contractedTrace` and `jointTrace` use zero trace to
+  reconstruct one diagonal entry of the angular derivative.
+- `sharedHorner` checks the cubic value and derivative together.
+  `cachedRadial` also checks interval reuse, including missing edges,
+  under the assumption that the lookup key is unchanged.
+- `tileBounds` bounds the index in a 16-harmonic, 64-channel tile.
+  `localTile` preserves the result for any multiply-add operation if
+  the two memory layouts give the same values in the same order.
+
+The exact polynomial results leave floating-point rounding, CUDA
+dispatch, synchronization and the lookup key checks to implementation
+tests. See the [measurements](../bench/baselines/cuda-convolution-trials.md)
+for the timing and accuracy limits of these experiments.
