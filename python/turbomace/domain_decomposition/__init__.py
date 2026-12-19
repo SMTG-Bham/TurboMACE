@@ -1,4 +1,4 @@
-"""Distributed evaluation and dynamics of one large structure over many GPUs (#39).
+"""Distributed evaluation and dynamics of one large structure over many GPUs.
 
 :class:`Grid` splits a periodic cell into a 3D grid of domains, :class:`DistributedAtoms` holds each rank's
 atoms, :class:`DomainSystem` evaluates the structure with ghosts exchanged between neighbouring domains
@@ -6,7 +6,7 @@ atoms, :class:`DomainSystem` evaluates the structure with ghosts exchanged betwe
 starts the job). :mod:`turbomace.domain_decomposition.io` converts structure files (GROMACS ``.gro``, PDB) into
 blocks every rank reads its part of.
 
-``turbomace.md.MD(..., domains=)`` and ``turbomace.relax.Relaxation(..., domains=)`` (#44) run here
+``turbomace.md.MD(..., domains=)`` and ``turbomace.relax.Relaxation(..., domains=)`` run here
 (:mod:`turbomace.domain_decomposition.md`, :mod:`turbomace.domain_decomposition.relax`); :func:`run_md` is the
 lower-level MD loop on a :class:`DomainSystem`. Those modules import the MD and relaxation packages, so they load
 on first use.

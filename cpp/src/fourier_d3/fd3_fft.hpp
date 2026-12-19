@@ -1,6 +1,6 @@
 #pragma once
-// The host FourierD3's FFT (#551) is the shared mesh FFT (cpp/src/mesh/fft.hpp, also used by the MACELES mesh path,
-// #544); this header keeps its names in turbomace::fd3.
+// The host FourierD3's FFT is the shared mesh FFT (cpp/src/mesh/fft.hpp, also used by the MACELES mesh path);
+// this header keeps its names in turbomace::fd3.
 
 #include "../mesh/fft.hpp"
 

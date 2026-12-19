@@ -29,9 +29,14 @@ log.lammps
 *.out
 *.stats
 slurm-*
-# Result sets and the old archive/ live in TurboMACE-data-store (bench/README.md).
+# Local benchmark results and archives.
 /bench/baselines/
 /archive/
 
 # Local coding-agent instructions, not part of the repository
 AGENTS.md
+
+# coverage (pytest --cov)
+.coverage
+.coverage.*
+coverage.xml

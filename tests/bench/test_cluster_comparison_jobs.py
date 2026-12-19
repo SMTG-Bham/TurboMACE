@@ -1,4 +1,4 @@
-"""Run the actual A100 comparison jobs with lightweight stand-ins for cluster tools."""
+"""Run the actual A100 comparison jobs with lightweight stand-ins for the batch-system tools."""
 import json
 import os
 from pathlib import Path

@@ -37,7 +37,7 @@ def _f64(x) -> np.ndarray:
 
 
 def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: float = 1e-7,
-          spline_mem_budget: int = 512 << 20, fuse: Optional[bool] = None):
+          spline_mem_budget: int = 512 << 20, fuse: Optional[bool] = None, fold: bool = False):
     """Build a C++ engine from a program.
 
     Parameters
@@ -60,6 +60,12 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
     fuse : bool, optional
         Fuse the ``node_div -> add -> gate`` chain of the NonLinear interaction block into one
         ``nl_gate`` op (:func:`fuse_nl_gate`). The default fuses unless ``TM_NL_FUSE=0``.
+    fold : bool, optional
+        Compose chains of linear maps before building the engine (#771): the species embedding's linear into
+        the table, a linear through a following ``node_div`` into the next linear, a plain linear into the
+        linears that read it, and a narrowing linear through a residual ``add`` into both arms. Results change
+        at rounding level. :class:`~turbomace.model.TurboMACE` sets it for CPU engines unless
+        ``TM_LIN_FOLD=0``; the CUDA engine composes the same maps itself. Default ``False``.
 
     Returns
     -------
@@ -78,14 +84,15 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
     # Metadata and fusion share the native file reader's builder. Weight arrays retain the original
     # add_op protocol: normalize once, then let each engine binding copy only that op's parameters.
     description = json.dumps({"meta": program.meta, "ops": [op.to_json() for op in program.ops]})
-    lowered, head, ids = _native_lowering(_core._lower_program, description, program.tensors, bool(fuse))
+    lowered, head, ids = _native_lowering(_core._lower_program, description, program.tensors, bool(fuse),
+                                          bool(fold))
     calls = _core._lowered_calls(lowered)
     eng = (engine_cls or _isa.cpu.Engine)(*head)
     eng.set_options(spline, spline_tol, spline_mem_budget)
     frame = program.meta.get("sh_frame", "xyz")
     if frame != "xyz":
         if frame != "yzx" or not hasattr(eng, "set_sh_frame"):
-            # An engine that also rejects one of the ops (HIP and the polar ops of PolarMACE, #355) names
+            # An engine that also rejects one of the ops (HIP and the polar ops of PolarMACE) names
             # that op, which says more than the frame: let it see them before reporting the frame.
             for kind, inputs, output, ints, reals in calls:
                 eng.add_op(kind, inputs, output, ints, reals)
@@ -117,8 +124,12 @@ def _nl_fuse_enabled() -> bool:
     return os.environ.get("TM_NL_FUSE", "1").strip() != "0"
 
 
+def _lin_fold_enabled() -> bool:
+    return os.environ.get("TM_LIN_FOLD", "1").strip() != "0"
+
+
 def fuse_nl_gate(calls, ids):
-    """Fuse the NonLinear interaction block's ``node_div -> add -> gate`` chain into one op (#23).
+    """Fuse the NonLinear interaction block's ``node_div -> add -> gate`` chain into one op.
 
     ``gate(node_div(m1, rho) + res)`` becomes ``nl_gate(m1, rho, res)``: the engines form
     ``x = m1 / (a rho + b) + res`` per node inside the gate kernel, so the two intermediate node values

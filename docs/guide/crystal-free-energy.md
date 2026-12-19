@@ -1,133 +1,92 @@
 # Crystal free energies
 
-Use a relaxed periodic supercell, its potential energy and the full Cartesian Hessian in atom-major order. The reference
-checks the three rigid translations and the stability of every internal mode. The Hessian costs dense storage
-proportional to the square of the atom count.
+Free energies decide which crystal phase is stable at a given temperature and pressure. This page computes anharmonic free energies, which go beyond the harmonic approximation of atoms vibrating on springs about their sites, and includes nuclear quantum effects. Use it to rank close polymorphs or for crystals of light atoms, when phonon free energies are not accurate enough. It applies to a localised crystal, where every atom stays near its own site.
+
+## Helmholtz free energy at one volume
+
+The Helmholtz free energy is the free energy at fixed volume. Start with a periodic supercell relaxed on the same potential, and calculate its full Cartesian Hessian (the matrix of second derivatives of the energy). The Hessian defines a harmonic reference. `crystal_free_energy` then integrates from that reference to the MACE potential with classical MD, and adds the nuclear quantum contribution with path-integral MD (PIMD).
 
 ```python
-from turbomace.vibrations import Vibrations
+from ase.io import read
+import turbomace as tm
 from turbomace.pimd.crystal import HarmonicCrystal, crystal_free_energy
+from turbomace.vibrations import Vibrations
 
-vibrations = Vibrations(model).run(relaxed_supercell)
-reference = HarmonicCrystal.from_vibrations(vibrations)
-f = crystal_free_energy(reference, model, beads=16, temperature=300, run_dir="phase-I",
-                        points=4, mass_points=6, replicas=2, checkpoint_interval=1000)
-print(f.harmonic, f.anharmonic, f.quantum.delta_f, f.free_energy, f.error)  # eV per cell
+model = tm.load("model.tmace", device="cuda", radial="exact")
+crystal = read("relaxed-supercell.extxyz")
+vib = Vibrations(model).run(crystal)
+if vib.failed:
+    raise RuntimeError(vib.error)
+reference = HarmonicCrystal.from_vibrations(vib)
+result = crystal_free_energy(
+    reference, model, beads=16, temperature=300, points=4, mass_points=6,
+    replicas=2, run_dir="phase-I", checkpoint_interval=1000,
+)
+print(result.free_energy, result.error)  # eV per supercell
 ```
 
-The reference includes the classical free energy of the internal oscillators and a free centre of mass with partition
-factor $V/\Lambda_M^3$, where $M$ is the cell's total mass and $\Lambda_M=\sqrt{2\pi\hbar^2/(M k_B T)}$.
-The site energy sets the absolute potential energy origin. The first sampling stage uses one bead and fixes the
-centre of mass. Gauss–Legendre walkers sample $(1-\lambda)V_{\rm harm}+\lambda V$ and integrate
-$\langle V-V_{\rm harm}\rangle_\lambda$. The second stage integrates the quantum excess along the mass path on the
-physical potential. Free translation has zero quantum excess in the Boltzmann path integral used here.
+`radial="exact"` in fp64 gives the most accurate Hessian. The supercell must be fully periodic with at least two atoms. Its Hessian must have three translational zero modes and no unstable (imaginary) modes. The dense Hessian needs memory proportional to the square of the atom count.
 
-Each result refers to one labelled, localized crystal basin. Account for degeneracies of the phases being compared.
-The calculation assumes translational invariance and sustained localization about the reference sites. Use a separate
-run directory for each crystal and convergence setting. Repeating the same call restores the two stages. The reported
-error combines their sampling errors. Check the bead count, quadrature nodes, sampling time, integration timestep,
-supercell and the physical model when comparing polymorphs. The result is the Helmholtz free energy at the input
-volume. A Gibbs free energy also requires treating the cell's volume distribution or its free-energy dependence on
-volume. [Kapil and Engel (2022)](https://doi.org/10.1073/pnas.2111769119)
+`beads` is the number of ring-polymer beads, the imaginary-time copies of each atom in the quantum stage. `points` and `mass_points` are the Gauss–Legendre quadrature orders of the two integrations. `replicas` sets the independent walkers at each quadrature point. Each walker runs 20000 steps of 0.5 fs by default, and the first 1000 fs are discarded (`steps`, `timestep` and `discard`, in fs). Temperature is in K.
+
+The result also holds the parts of the total: `harmonic`, `anharmonic` and `quantum.delta_f`, all in eV per supercell. `error` combines the sampling errors of the two integrations. Check bead count, quadrature, timestep and supercell size separately. Reuse a run directory to resume the same calculation. Use a separate directory for each phase and convergence setting. Each result describes one labelled basin, so include relevant degeneracies when comparing phases. For the method, see [Crystal free-energy method](https://pmc.ncbi.nlm.nih.gov/articles/PMC8832981/).
+
+## Isotropic Gibbs free energy from a volume grid
+
+The Gibbs free energy adds the pressure–volume term and lets the volume fluctuate. `crystal_gibbs_free_energy` runs the fixed-volume calculation at each volume of a grid and integrates over volume. Scale one cell isotropically to each volume, then relax the internal coordinates at fixed cell. Here `volume-grid.extxyz` contains the relaxed cells in increasing volume order, all with the same atoms in the same order. This continues the first example.
+
+```python
+from turbomace.pimd.crystal import crystal_gibbs_free_energy
+
+cells = read("volume-grid.extxyz", index=":")
+spectra = Vibrations(model).run(cells)
+if any(vib.failed for vib in spectra):
+    raise RuntimeError("A volume-grid vibration calculation failed")
+references = [HarmonicCrystal.from_vibrations(vib) for vib in spectra]
+gibbs = crystal_gibbs_free_energy(
+    references, model, beads=16, temperature=300, pressure=0.1,
+    run_dir="phase-I-volumes", reference_volume=1.0,
+)
+print(gibbs.free_energy, gibbs.mean_volume)  # eV per supercell, Å³
+```
+
+Pressure is in GPa and the reference volume is in Å³. Use the same reference volume for all phases. Other keyword arguments, such as `points` or `steps`, pass to each fixed-volume calculation. Extend both ends of the volume grid until their weights (`gibbs.volume_weights`) are negligible, and refine the spacing to check integration error.
+
+To compare two phases at the same temperature and pressure, pass both results to `compare_crystal_phases(gibbs_a, gibbs_b, molecules_a=..., molecules_b=...)` from `turbomace.pimd.crystal`. It returns `delta_g` (B minus A) and `error` in eV per molecule, with diagnostics for the volume grids. If you already have Helmholtz free energies on a grid, `integrate_gibbs` performs the volume integration alone. See the [analysis API](../reference/modules/pimd-analysis.rst).
 
 ## Mapped energy and heat capacity
+
+Harmonically mapped averaging (HMA) subtracts the known harmonic motion from each sample. For a crystal, its energy and heat-capacity averages then converge with fewer samples than direct averages. Reuse the harmonic reference from the first example with a fixed-cell PIMD run. Values are per supercell, in eV for energy and eV/K for heat capacity.
 
 ```python
 from turbomace.pimd import pimd
 from turbomace.pimd.hma import HMA
 
-r = pimd(relaxed_supercell, model, beads=16, temperature=300, steps=5000,
-         trajectory_interval=20, hma=HMA(reference, discard=500.0))
-print(r.hma.energy_hma.mean(), r.hma.kinetic_hma.mean())  # eV per cell
-print(r.hma.heat_capacity_hma)                            # eV/K per cell
+run = pimd(
+    crystal, model, beads=16, temperature=300, steps=5000,
+    trajectory_interval=20, hma=HMA(reference, discard=500.0),
+)
+print(run.hma.energy_hma.mean(), run.hma.heat_capacity_hma)
 ```
 
-The driver saves continuous bead positions and evaluates the estimators after sampling. To reuse a full-bead
-trajectory, call `HMA(reference, discard=...).analyze(result, model)`. The harmonic map follows the Gaussian
-width of each joint lattice and ring-polymer normal mode as temperature or mass changes. For a harmonic potential
-the residual vanishes, giving the finite-bead energy, kinetic energy and heat capacity on every frame. The estimator
-includes the free centre of mass when it is mobile. With `FixCom` it reports the internal result.
+`discard=500.0` omits the first 500 fs. `run.hma` also holds the mapped kinetic energy, `kinetic_hma`. The heat capacity uses a finite-difference step, `HMA(..., epsilon=1e-3)`. Check its convergence at the model's precision. The run must be unbiased, at fixed cell and with a PILE thermostat (the default).
 
-For a polar potential, keep the sampled walker's charge, spin multiplicity and external field on its returned
-`Atoms` object. HMA checks these inputs by structure ID, together with the model's dispersion correction and
-any head or embedding features. Version-1 results stored polar inputs for the whole batch. HMA can verify an
-individual legacy walker when the batch shared those inputs, and checks its final mean bead energy against
-the supplied model before analyzing the trajectory.
+For classical MD, pass `hma=turbomace.md.HMA(crystal)` to `MD` with a fixed-cell `NVT` ensemble. Use the relaxed structure as the reference. The log then gains `energy_hma` (eV) and `pressure_hma` (GPa). See [Molecular dynamics](md.md).
 
-Heat capacity uses the variance of the mapped energy and the mean of `capacity_derivative`. The latter requires the
-directional derivative of the physical forces. At each frame the model evaluates the original beads and two sets of
-displaced beads. Vary `epsilon` to check the central finite difference, particularly with a single-precision model.
-Choose equilibrated frames from a single crystal basin with consistent unwrapped sites. Diffusion, structural
-transitions and strong anharmonicity degrade the reference and can increase the variance.
-[Moustafa and Schultz (2024)](https://arxiv.org/abs/2408.11214)
+In both cases, the reference sites must remain meaningful throughout sampling. Diffusion, melting or a phase transition breaks that assumption.
 
-In a four-atom fcc argon cell (5.3 Å, 20 K, four beads, fixed centre of mass), the shifted-force
-Lennard-Jones model (`tests.support.mtk_helpers.FastLJ`, default parameters) gave the following one-cell energies.
-The reference Hessian used central force differences of 0.001 Å. Six replicas ran 1,400 steps of 2 fs with
-`PILE(tau=80)`, `init="free"`, seed 137, a frame every 15 steps and the first 1,000 fs discarded.
+## Variational free energy with SSCHA
 
-| Observable | Centroid virial (eV) | Harmonic mapping (eV) | Variance ratio, centroid virial / mapped |
-| --- | ---: | ---: | ---: |
-| Total energy | −0.12291 ± 0.00052 | −0.122994 ± 0.000033 | 205 |
-| Kinetic energy | 0.01449 ± 0.00019 | 0.014111 ± 0.000032 | 31 |
-
-The paired changes in the two means were −0.000081 ± 0.000505 eV and −0.000384 ± 0.000165 eV.
-Errors combine the replicas' autocorrelation-adjusted standard errors.
-
-A second run at the same state point used 12 new replicas, seed 1420, 4 ps per replica and a
-1.2 ps equilibration. On the retained frames, the centroid-virial minus mapped energy was
-0.082 ± 0.349 meV per cell for total energy and 0.155 ± 0.110 meV for kinetic energy.
-The corresponding variance reductions were 207 and 40. The quoted error is the larger of
-the between-replica and autocorrelation-based standard errors. Comparing the first and
-second halves of production changed the paired total and kinetic differences by
-1.106 ± 0.855 meV and 0.116 ± 0.312 meV, respectively.
-
-For a four-bead anharmonic bond oscillator at 300 K, exact rejection sampling of its harmonic
-ring-polymer distribution supplied 2,000 independent configurations of the quartic system.
-Mapped minus centroid-virial energies were −0.184 ± 0.894 meV (total) and
-0.330 ± 0.247 meV (kinetic), with variance reductions of 111 and 15. Both checks are
-reproducible with `python -m pytest -q -s tests/pimd/test_pimd_hma.py`.
-
-## Isotropic Gibbs free energy from a volume grid
-
-Prepare a series of cells with the same shape, composition and phase. Relax the internal coordinates separately at
-each volume and compute each cell's own Hessian and site energy. Supply references in increasing volume order.
+The stochastic self-consistent harmonic approximation (SSCHA) finds the harmonic crystal that best describes the quantum, anharmonic crystal at temperature T. It samples random supercell configurations instead of running MD. It returns a variational free energy, which is an upper bound on the true value apart from sampling error, and temperature-dependent auxiliary phonons. It is approximate, because it treats the atomic distribution as a Gaussian. This continues the first example.
 
 ```python
-from turbomace.pimd.crystal import crystal_gibbs_free_energy, integrate_gibbs
+from turbomace.sscha import sscha
 
-g = crystal_gibbs_free_energy(references, model, beads=16, temperature=300, pressure=0.1,
-                              run_dir="phase-I-volumes", reference_volume=1.0)
-print(g.free_energy, g.error, g.mean_volume)  # eV, eV, Å³
-other = integrate_gibbs(g.volumes, g.helmholtz, g.helmholtz_errors, 300, pressure=0.2)
+result = sscha(reference, model, temperature=300, population=128, run_dir="phase-I-sscha")
+if not result.converged:
+    raise RuntimeError("SSCHA did not converge")
+print(result.free_energy, result.error)  # eV per supercell
+auxiliary = result.auxiliary  # a HarmonicCrystal with the self-consistent force constants
 ```
 
-Pressure is in GPa. The driver integrates $\exp[-(F(V)+pV)/(k_B T)]\,dV/V_0$ with the trapezoidal rule
-between the smallest and largest supplied volumes. The reference measure $V_0$ is in Å³ and must be the same
-when comparing phases. Each volume has independent quadrature walkers and checkpoints. `volume_weights` sums to
-one and gives the sensitivities of the result to the tabulated energies. The propagated error includes the independent
-sampling errors. Check that the integrand decays at both ends, extend the range and refine the grid to quantify
-truncation and quadrature errors. Temperature must match the fixed-volume sampling. Pressure can be changed using
-the same sampled grid. This isotropic treatment keeps the supercell shape fixed.
-
-For a polymorph comparison, sample both volume grids using independent seeds and the same
-model, temperature, pressure and reference measure. Supply the number of molecules in each cell.
-
-```python
-from turbomace.pimd.crystal import compare_crystal_phases
-
-g_ii = crystal_gibbs_free_energy(references_ii, model, beads=16, temperature=300, pressure=0.1,
-                                 run_dir="phase-II-volumes", reference_volume=1.0, seed=218)
-change = compare_crystal_phases(g, g_ii, molecules_a=4, molecules_b=2)
-print(change.delta_g, change.error)  # phase II minus phase I, eV per molecule
-print(change.endpoint_density_ratios, change.coarsening_shifts)
-```
-
-The two rows of `endpoint_density_ratios` give each phase's Boltzmann density at the lower and
-upper volume limits relative to its maximum on that grid. Extend the range if the density
-is appreciable there. `coarsening_shifts` gives the change in each phase's Gibbs energy
-per molecule when dropping alternate interior volumes while retaining both limits. Refine
-the grid and compare again to establish quadrature convergence. The reported sampling error
-combines the two independent phase errors after normalization. When cells contain different
-numbers of molecules, finite-size and reference-measure terms per molecule can also differ.
-Check convergence with supercell size.
+`population` is the number of configurations per iteration. `temperature=0` gives the quantum ground state. `symprec` (Å) enforces the starting space group. `stress=True` also returns the stress. `relax_sscha_volume` finds the volume at a target pressure at fixed cell shape, and `relax_sscha_cell` relaxes all six cell strains. Both are in `turbomace.sscha`, with pressures in GPa. See the [SSCHA API](../reference/modules/sscha.rst).

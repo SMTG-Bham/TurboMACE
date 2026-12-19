@@ -156,7 +156,7 @@ def test_metal_mps_tensors_with_dispersion(program, kind):
     close(res["energy"].cpu().double().numpy(), on_mps[0]["energy"], 1e-6)
     with pytest.raises(ValueError, match="cells and pbc"):
         tm.compute_torch(*args)
-    # an engine-owned graph (the GPU search, #391) with float32 mps cells: the same dispersion-corrected results
+    # an engine-owned graph (the GPU search) with float32 mps cells: the same dispersion-corrected results
     from turbomace import next_graph_version
 
     v = next_graph_version()

@@ -1,0 +1,112 @@
+"""Spline tables of a growing element set: the build that reuses the tables of earlier calls (TM_TABLE_INCR)
+against the full rebuild (TM_TABLE_INCR=0), on the CPU and on CUDA. The tables themselves (TM_TABLE_HASH: a hash of
+the table bytes, the pair index and the grids, with the stored-table error) and every result must be bit-identical.
+
+On CUDA this is the host build (TM_TABLE_DEVICE=0), which reuses the rows of the pairs it has, as on the CPU. The GPU
+build has a separate comparison against a fresh device build below.
+"""
+import json
+import re
+
+import pytest
+
+from support.devices import requires_cuda
+from support.process_helpers import ROOT, python_env, run_python
+
+CHILD = r"""
+import json, sys, warnings
+import numpy as np
+from ase import Atoms
+sys.path.insert(0, %(tests)r)
+from support.model_cases import VARIANTS
+from turbomace import load
+from turbomace._testing import make_model
+from turbomace.export.mace_export import export_model
+warnings.simplefilter("ignore")
+kw = dict(VARIANTS[%(variant)r]); kw["zs"] = (1, 6, 7, 8, 9)
+prog = export_model(make_model(**kw))
+tm = load(prog, device=%(device)r, radial="spline", precision=%(precision)r, spline_mem_budget=8 << 30)
+out = []
+for zs in %(stages)r:
+    pos = np.array([[0.0, 0, 0], [1.1, 0.2, 0.1], [0.3, 1.2, 0.1], [1.4, 1.5, 0.3], [2.6, 0.1, 1.0], [0.2, 2.5, 1.9]])
+    at = Atoms(numbers=(list(zs) * 3)[:6], positions=pos[:6] * 1.1, cell=[4.2, 4.4, 4.6], pbc=True)
+    r = tm.compute(at, forces=True, stress=True)
+    out.append({"e": float(np.sum(r["energy"])).hex(), "f": [float(x).hex() for x in np.ravel(r["forces"])],
+                "s": [float(x).hex() for x in np.ravel(r["stress"])], "serr": float(tm.spline_error).hex()})
+print("RESULT" + json.dumps(out))
+"""
+
+STAGES = [(1, 6), (1, 6, 8), (1, 6, 7, 8), (1, 6, 7, 8, 9)]
+
+DEVICES = ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, requires_cuda])]
+
+
+def run(device, variant, precision, env):
+    code = CHILD % {"tests": str(ROOT / "tests"), "device": device, "variant": variant, "precision": precision,
+                    "stages": STAGES}
+    env = dict(env, TM_TABLE_HASH="1", TM_PROFILE="1")
+    if device == "cuda":
+        env.setdefault("TM_TABLE_DEVICE", "0")
+    p = run_python(code, env=python_env(env))
+    line = [ln for ln in p.stdout.splitlines() if ln.startswith("RESULT")][0]
+    hashes = re.findall(r"TABLE_HASH (\w+) rows (\d+) tables (\d+) err (\S+)", p.stderr)
+    reused = [int(m) for m in re.findall(r"\((\d+) reused,", p.stderr)]
+    if device == "cuda" and precision == "fp32" and env["TM_TABLE_DEVICE"] == "0":
+        assert ("direct fp32 upload" in p.stderr) == (env.get("TM_TABLE_PAR") != "0")
+    return json.loads(line[6:]), hashes, reused
+
+
+@pytest.mark.parametrize("variant,precision", [("agnesi_zbl", "fp64"), ("nonlinear", "fp64"), ("agnesi_zbl", "fp32")])
+@pytest.mark.parametrize("device", DEVICES)
+def test_incremental_tables_bit_identical(device, variant, precision):
+    ref, ref_hashes, ref_reused = run(device, variant, precision, {"TM_TABLE_INCR": "0"})
+    new, new_hashes, new_reused = run(device, variant, precision, {})
+    assert len(new_hashes) == len(STAGES) and new_hashes == ref_hashes
+    assert new == ref
+    assert not any(ref_reused)
+    assert any(new_reused)  # the reuse path ran (without it the comparison would be a rebuild against a rebuild)
+    print(device, variant, precision, "reused per build:", new_reused)
+
+
+@pytest.mark.parametrize("variant", ["agnesi_zbl", "nonlinear"])
+def test_packed_fill_bit_identical(variant):
+    """The fp64 build writes the packed rows during its fill and a larger element set copies the packed rows it
+    keeps; TM_TABLE_PACK_FILL=0 fills the double table, packs it after and unpacks it before the next build. The
+    hash covers the rows as the double table holds them, so both must give the same hashes and results."""
+    ref, ref_hashes, ref_reused = run("cpu", variant, "fp64", {"TM_TABLE_PACK_FILL": "0"})
+    new, new_hashes, new_reused = run("cpu", variant, "fp64", {})
+    assert len(new_hashes) == len(STAGES) and new_hashes == ref_hashes
+    assert new == ref
+    assert new_reused == ref_reused and any(new_reused)
+
+
+@pytest.mark.cuda
+@requires_cuda
+@pytest.mark.parametrize("variant", ["agnesi_zbl", "nonlinear"])
+def test_cuda_direct_host_fill(variant):
+    """The float upload rows and the previous interleave agree throughout incremental growth."""
+    old = run("cuda", variant, "fp32", {"TM_TABLE_PAR": "0"})
+    new = run("cuda", variant, "fp32", {"TM_TABLE_PAR": "1"})
+    assert len(new[1]) == len(STAGES) and any(new[2])
+    assert new == old
+
+@pytest.mark.cuda
+@requires_cuda
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_cuda_device_reuse(precision):
+    """Device reuse follows the full grid search and must retain the measured error."""
+    import numpy as np
+
+    def prepared(incr):
+        return run("cuda", "nonlinear", precision, {"TM_TABLE_DEVICE": "1", "TM_TABLE_INCR": incr})
+
+    ref, _, old_counts = prepared("0")
+    out, _, counts = prepared("1")
+    assert len(counts) == len(STAGES) and not any(old_counts)
+    assert counts[0] == 0 and any(counts)
+    tol = 1e-12 if precision == "fp64" else 1e-6
+    for actual, expected in zip(out, ref, strict=True):
+        for key in ("e", "f", "s", "serr"):
+            def values(row):
+                return [float.fromhex(x) for x in np.atleast_1d(row[key])]
+            np.testing.assert_allclose(values(actual), values(expected), atol=tol, rtol=tol)

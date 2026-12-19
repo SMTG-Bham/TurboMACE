@@ -41,7 +41,7 @@ struct D3SpeciesTables {
 
 D3SpeciesTables make_d3_species(const ReferenceData& reference, const std::vector<int>& species_z);
 
-// DFT-D2 tables (#550): one reference per species, no coordination-number dependence; the C6 of a pair is
+// DFT-D2 tables: one reference per species, no coordination-number dependence; the C6 of a pair is
 // sqrt(C6_i C6_j) in hartree bohr^6. The species must be H to Xe.
 D3SpeciesTables make_d2_species(const std::vector<int>& species_z);
 

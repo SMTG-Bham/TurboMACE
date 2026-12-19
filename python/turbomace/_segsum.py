@@ -17,8 +17,8 @@ reduced by a thread block. Nothing synchronises with the host, so the sums can b
 ``index_add_`` is sequential and deterministic already and is kept, so CPU results are unchanged bit for bit; integer
 values also keep ``index_add_`` (integer atomics are exact).
 
-On ``mps`` (the float32 state of Metal models, #391) there is no ``segment_reduce``, and ``index_add_`` both uses
-atomics and is slow (2.2 ms for 1728 rows into one group on an M1 Max, against 0.02 ms for ``sum``). The plan is then
+On ``mps`` (the float32 state of Metal models) there is no ``segment_reduce``, and ``index_add_`` both uses
+atomics and is slow. The plan is then
 two gathers and two ``sum`` reductions over a padded layout (:func:`_mps_plan`): each group's rows, in their order, are
 cut into chunks of ``C`` rows, every chunk is summed, and every group sums its chunks; a padding index points at an
 appended zero row. Gathers and reductions over a dimension have a fixed order, so the sums repeat bit for bit.

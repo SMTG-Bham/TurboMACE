@@ -1,5 +1,8 @@
 """Architecture cases and assertions shared by backend and qualification tests."""
 
+import copy
+import functools
+
 import numpy as np
 import torch
 
@@ -51,15 +54,47 @@ FP32_VARIANTS = ["residual", "density", "agnesi_zbl", "corr4", "three_layers", "
                  "per_layer_corr", "embedding"]
 
 
+@functools.cache
+def _variant_model(name):
+    old = torch.get_default_dtype()
+    # built once per process, by whichever test asks first: pin float64 so an earlier test cannot change the model
+    torch.set_default_dtype(torch.float64)
+    try:
+        return make_model(**VARIANTS[name])
+    finally:
+        torch.set_default_dtype(old)
+
+
+def variant_model(name):
+    """A copy of the seeded model of ``VARIANTS[name]``. Building a mace-torch model costs about 0.7 s, a copy about
+    0.06 s, so the model is built once per process; the copy may be changed freely."""
+    return copy.deepcopy(_variant_model(name))
+
+
+@functools.cache
+def _variant_export(name, export_kw):
+    # from a copy: export_model moves the model it is given to float64 eval mode and freezes its parameters
+    return export_model(variant_model(name), **dict(export_kw))
+
+
+def variant_export(name, **export_kw):
+    """``export_model(<the model of VARIANTS[name]>, **export_kw)``, exported once per process; every call gets its
+    own copy. ``None`` keywords are the exporter's defaults."""
+    key = tuple(sorted((k, v) for k, v in export_kw.items() if v is not None))
+    return copy.deepcopy(_variant_export(name, key))
+
+
 def make_variant_cases(name):
     """Export every head and evaluate its MACE oracle once for this architecture."""
     kw = VARIANTS[name]
-    # The cases are built once per session, by whichever test asks first, and the model and oracle take torch's
-    # global default dtype: pin float64 so an earlier test cannot change them (#518).
+    # The cases are built once per session, by whichever test asks first, and the oracle takes torch's global
+    # default dtype: pin float64 so an earlier test cannot change it. The model is a copy from the per-process cache
+    # that the training tests share; exporting it leaves it in the state the oracle has always seen (float64, eval,
+    # frozen).
     old = torch.get_default_dtype()
     torch.set_default_dtype(torch.float64)
     try:
-        model = make_model(**kw)
+        model = variant_model(name)
         cases = []
         for head in kw.get("heads") or [None]:
             program = export_model(model, head=head)

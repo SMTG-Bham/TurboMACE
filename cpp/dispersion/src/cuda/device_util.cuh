@@ -18,7 +18,7 @@ __device__ __forceinline__ int global_warp() {
   return static_cast<int>((blockIdx.x * blockDim.x + threadIdx.x) / kWarpSize);
 }
 
-// The pair dispersion factor of the zero and D2 dampings (#550), as the host's damped_pair: ``g`` = (1 / r) d(edisp)/dr.
+// The pair dispersion factor of the zero and D2 dampings, as the host's damped_pair: ``g`` = (1 / r) d(edisp)/dr.
 __device__ __forceinline__ double damped_pair(const ModelView& m, const PairConst& pc, double r2, double& g) {
   const double r = ::sqrt(r2);
   double t6, g6, t8 = 0.0, g8 = 0.0;

@@ -1,4 +1,4 @@
-// Metal backend: the device graph (#391).
+// Metal backend: the device graph.
 //
 //   * MetalNlState: a batched cell-list neighbour search on the GPU (kernels in graph_kernels.hpp). The host builds
 //     the bin table (turbomace.neighbors, one NlSys row per system); the GPU assigns the atoms to bins, sorts them
@@ -46,6 +46,8 @@ id<MTLLibrary> graph_library(id<MTLDevice> dev) {
 
 id<MTLDevice> device_at(int index) {
   NSArray<id<MTLDevice>>* all = MTLCopyAllDevices();
+  if ([all count] == 0)  // a VM or CI runner without a GPU: the build has Metal, the machine has none
+    fail("no Metal device is visible on this machine; use device='cpu'");
   if (index < 0 || size_t(index) >= size_t([all count])) fail("device index out of range");
   id<MTLDevice> d = all[size_t(index)];
   if (g_device && g_device != d) fail("all Metal engines in a process must use the same device");
@@ -500,13 +502,18 @@ bool MetalEngine::owns_graph(int64_t version) const { return impl->g.owned && ve
 
 void MetalEngine::release_graph() { impl->g.owned = false; }
 
-void* MetalEngine::contents(MetalBufferRef r, size_t bytes) {
+const void* MetalEngine::contents(MetalBufferRef r, size_t bytes, std::vector<char>& keep) {
   if (!r.handle) return nullptr;
-  id<MTLBuffer> b = (__bridge id<MTLBuffer>)reinterpret_cast<void*>(r.handle);
-  if (r.offset + bytes > [b length]) fail("buffer is smaller than the array");
-  char* p = static_cast<char*>([b contents]);
-  if (!p) fail("buffer is not visible to the host (private storage)");
-  return p + r.offset;
+  @autoreleasepool {
+    id<MTLBuffer> b = (__bridge id<MTLBuffer>)reinterpret_cast<void*>(r.handle);
+    if (r.offset + bytes > [b length]) fail("buffer is smaller than the array");
+    id<MTLBuffer> stage = nil;
+    HostRegion h{b, r.offset, bytes};
+    host_read({&h}, stage);
+    if (!stage) return h.p;  // shared: in place
+    keep.assign(h.p, h.p + bytes);
+    return keep.data();
+  }
 }
 
 }  // namespace turbomace

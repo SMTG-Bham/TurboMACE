@@ -1,4 +1,4 @@
-"""PILE-L, the path-integral Langevin equation in normal-mode coordinates (#59).
+"""PILE-L, the path-integral Langevin equation in normal-mode coordinates.
 
 Ceriotti, Parrinello, Markland and Manolopoulos, J. Chem. Phys. 133, 124104 (2010): every normal mode of the free
 ring polymer gets its own Ornstein-Uhlenbeck thermostat, critically damped for the internal modes,
@@ -13,7 +13,7 @@ temperature ``T`` stays the physical one). The driver splits a step as O(dt/2) B
 ``PILE(tau=None)`` leaves the centroid unthermostatted (the internal modes keep theirs, as in thermostatted RPMD);
 ``thermostat=None`` in :func:`turbomace.pimd.pimd` runs the ring polymer at constant ``H_P``.
 
-**PILE-G** (``PILE(tau, centroid="global")``, #530; the same paper): the internal modes keep their Langevin
+**PILE-G** (``PILE(tau, centroid="global")``; the same paper): the internal modes keep their Langevin
 thermostats, and each walker's centroid momenta are rescaled together by stochastic velocity rescaling (Bussi,
 Donadio and Parrinello, J. Chem. Phys. 126, 014101 (2007), eq. A7) with ``c = exp(-delta/tau)``, on the centroid
 kinetic energy of its ``N_f`` free centroid coordinates (``3n``, less fixed components and frozen centroid
@@ -46,7 +46,7 @@ class PILE(Params):
         Scale of the internal-mode friction, ``gamma_k = 2 lambda omega_k`` (default 1, critical damping).
     centroid : str
         ``"local"`` (PILE-L, a Langevin thermostat on every centroid coordinate) or ``"global"`` (PILE-G, stochastic
-        rescaling of each walker's centroid momenta with relaxation time ``tau``; module docstring, #530).
+        rescaling of each walker's centroid momenta with relaxation time ``tau``; module docstring).
     """
 
     params = ("tau", "pile_lambda", "centroid")

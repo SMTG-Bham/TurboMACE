@@ -57,7 +57,7 @@ int main() {
             for (int j = n; j < ldc; ++j) assert(c[i * ldc + j] == 12345.0);
           }
 #ifdef _OPENMP
-          // #505: the packed path splits rows into groups of whole tiles by thread count; same bits at any count
+          // the packed path splits rows into groups of whole tiles by thread count; same bits at any count
           // (one thread takes the packed path only up to 9 rows)
           if (m >= 2 && (m <= 9 || omp_get_max_threads() > 1))
             for (int nt : {2, 3, 16}) {

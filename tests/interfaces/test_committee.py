@@ -1,4 +1,4 @@
-"""A committee of models (#547): mean, per-member values and variance; one graph; MD logs and the threshold stop."""
+"""A committee of models: mean, per-member values and variance; one graph; MD logs and the threshold stop."""
 
 import numpy as np
 import pytest
@@ -14,6 +14,16 @@ def members():
     # three seeds, the third with a shorter cutoff: the graph is built at 4.5 A and it drops its longer edges
     return [load(export_model(make_model(seed=0))), load(export_model(make_model(seed=1))),
             load(export_model(make_model(seed=2, r_max=3.7)))]
+
+
+def test_plain_md_skips_committee_import(members, monkeypatch):
+    import sys
+
+    from turbomace.md.driver import _is_committee
+
+    assert _is_committee(Committee(members))
+    monkeypatch.setitem(sys.modules, "turbomace.committee", None)
+    assert not _is_committee(members[0])
 
 
 def test_mean_members_and_variance_equal_separate_calls(members):

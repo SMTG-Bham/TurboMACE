@@ -1,4 +1,4 @@
-"""Correlation-aware averages of time series (#59, #61).
+"""Correlation-aware averages of time series.
 
 The statistical inefficiency ``g = 1 + 2 sum_t (1 - t/N) C(t)`` of a stationary series (``C`` the normalised
 autocorrelation) is the number of correlated samples worth one independent sample; the standard error of the mean
@@ -50,7 +50,7 @@ def mean_and_error(x, skip: int = 0):
 
 
 def reweighted_mean(x, log_weights, skip: int = 0, *, offset=None):
-    """``(mean, standard error, g)`` of ``x[skip:]`` with weights ``exp(log_weights[skip:])`` (#136).
+    """``(mean, standard error, g)`` of ``x[skip:]`` with weights ``exp(log_weights[skip:])``.
 
     The mean is the ratio ``sum w x / sum w``. Its error follows from the delta method: the correlation-aware
     standard error (:func:`mean_and_error`) of ``z = w (x - mean) / mean(w)``, whose statistical inefficiency is
@@ -79,7 +79,7 @@ def reweighted_mean(x, log_weights, skip: int = 0, *, offset=None):
 
 def effective_sample_fraction(log_weights, skip: int = 0) -> float:
     """Kish's effective sample size over the number of samples, ``(sum w)^2 / (n sum w^2)`` in ``(0, 1]``, of the
-    weights ``exp(log_weights[skip:])``: 1 for equal weights, small when a few samples dominate (#136)."""
+    weights ``exp(log_weights[skip:])``: 1 for equal weights, small when a few samples dominate."""
     lw = np.asarray(log_weights, dtype=np.float64)[skip:]
     if len(lw) == 0:
         return float("nan")
@@ -96,7 +96,7 @@ def subsample(x, g=None):
 
 
 def replica_mean(results, name: str, discard: float = 0.0):
-    """``(mean, standard error)`` of log field ``name`` over independent replica walkers (#102): the average of
+    """``(mean, standard error)`` of log field ``name`` over independent replica walkers: the average of
     the walkers' means (:meth:`~turbomace.pimd.PIMDResult.mean`, rows at times of at least ``discard`` fs), with
     their correlation-aware errors added in quadrature. Replicas must sample the same ensemble."""
     stats = [r.mean(name, discard) for r in results]

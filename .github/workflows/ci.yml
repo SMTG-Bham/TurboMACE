@@ -1,5 +1,8 @@
 name: ci
-on: [push, pull_request]
+on:
+  pull_request:
+  push:
+    branches: [main]
 concurrency:  # a newer push to the same branch supersedes a running check
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -20,6 +23,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
+      # Which CPU the runner has: results compared across code paths in fp32, and some bit checks, depend on it
+      - name: Runner CPU
+        run: lscpu 2>/dev/null || sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libopenblas-dev
       - if: runner.os == 'macOS'
@@ -28,19 +34,82 @@ jobs:
       - run: pip install -r build_tools/requirements-dev.txt torch-sim-atomistic==0.5.0
       - run: pip install --no-build-isolation -e . -Cbuild-dir=build/ci -Ccmake.define.OpenMP_ROOT=$(brew --prefix libomp 2>/dev/null || echo /usr)
       - run: python build_tools/record_build.py --build-dir build/ci
-      # CUDA tests need a GPU, slow tests download foundation models, Metal tests run in their own job below
-      - run: python -m pytest -q -W ignore tests/ -m "not cuda and not slow and not metal and not gaudi" --durations=20
+      # PLUMED's kernel for the turbomace.pimd bias, metadynamics and umbrella tests, which skip without it. Built from
+      # source (build_tools/install_plumed.sh) and cached; Linux only, since Codecov merges the Linux and macOS reports.
+      - name: Cache the PLUMED kernel
+        if: runner.os == 'Linux'
+        id: plumed-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/plumed
+          key: plumed-${{ runner.os }}-${{ hashFiles('build_tools/install_plumed.sh') }}
+      - name: Build the PLUMED kernel
+        if: runner.os == 'Linux' && steps.plumed-cache.outputs.cache-hit != 'true'
+        run: bash build_tools/install_plumed.sh "$HOME/plumed"
+      - name: PLUMED binding
+        if: runner.os == 'Linux'
+        run: |
+          pip install --no-deps plumed==2.10.0
+          echo "PLUMED_KERNEL=$HOME/plumed/lib/libplumedKernel.so" >> "$GITHUB_ENV"
+          # The standalone driver also needs the kernel on the dynamic linker search path.
+          echo "LD_LIBRARY_PATH=$HOME/plumed/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+      # CUDA tests need a GPU, slow tests download foundation models, Metal tests run in their own job below.
+      # One worker per runner core: OMP_NUM_THREADS=1 above leaves the other cores idle in a serial run.
+      - name: CPU test suite
+        run: >-
+          python -m pytest -q -W ignore tests/ -m "not cuda and not slow and not metal and not gaudi" -n auto --dist worksteal
+          --durations=20 --cov=turbomace --cov-report=
+
       - name: Benchmark smoke and accuracy checks
         run: python -m bench.suite run --config bench/configs/smoke.json --output bench/results/ci-smoke.json
-      # Keep the ordinary suite on its pinned MACE API; the polar oracle needs a newer one.
-      - name: Install polar oracle
-        run: pip install mace-torch==0.3.17 graph_longrange==0.4.4
+      # Keep the ordinary suite on its pinned MACE API; the polar and MACELES oracles need a newer one.
+      # les (ChengUCB/les) is not on PyPI: pinned to a commit.
+      - name: Install polar and MACELES oracles
+        run: >-
+          pip install mace-torch==0.3.17 graph_longrange==0.4.4
+          "les @ git+https://github.com/ChengUCB/les@35b971a650cf30adb84fef7138761e81aa47b3a2"
       - name: Require a working polar oracle
         run: >-
           PYTHONPATH=tests python -c "from support.polar_cases import oracle_skip;
           reason = oracle_skip(); assert reason is None, reason"
       - name: Polar CPU accuracy and batch consistency
-        run: python -m pytest -q -W ignore tests/parity/test_polar.py -m "not cuda and not slow" --durations=20
+        run: >-
+          python -m pytest -q -W ignore tests/parity/test_polar.py -m "not cuda and not slow" --durations=20
+          --cov=turbomace --cov-append --cov-report=
+      - name: Polar response and MACELES against their oracles
+        run: >-
+          python -m pytest -q -W ignore tests/parity/test_polar_response.py tests/parity/test_polar_pair_repulsion.py
+          tests/parity/test_maceles.py
+          tests/domain_decomposition/test_domains_cpu.py::test_two_cpu_domains_match_one_process_for_long_range_models
+          -m "not cuda and not slow and not metal" --durations=20
+          --cov=turbomace --cov-append --cov-report=
+      # Install the multi-head metatrain release after the oracles: its MACE extra uses mace-torch 0.3.14 and vesin 0.6.x.
+      - name: metatrain checkpoint export
+        run: |
+          pip install "metatrain[mace]==2026.4.1"
+          python -m pytest -q -W ignore tests/export/test_checkpoint.py --durations=20 --cov=turbomace --cov-append --cov-report=
+      # The earlier CPU suite exercises torch 2.8; newer macOS wheels use a different libomp install name.
+      - name: Two-thread CPU inference with PyTorch 2.15
+        if: runner.os == 'macOS'
+        run: |
+          python -m pip install --target "$RUNNER_TEMP/torch215" torch==2.15.0
+          PYTHONPATH="$RUNNER_TEMP/torch215" python -m pytest -q tests/backends/cpu/test_macos_openmp.py --cov=turbomace --cov-append --cov-report=
+      - name: Coverage report
+        if: ${{ !cancelled() && hashFiles('.coverage') != '' }}
+        run: |
+          # fold in any subprocess data files the pytest runs left uncombined (none is not an error)
+          python -m coverage combine --append || true
+          python -m coverage xml
+          python -m coverage report --sort=miss | tail -30
+      # Python line coverage of the CPU suite and the oracle checks; the C++ engines are not measured
+      - name: Upload coverage report artifact
+        if: ${{ !cancelled() && hashFiles('coverage.xml') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml-${{ matrix.os }}
+          path: coverage.xml
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -49,7 +118,7 @@ jobs:
           if-no-files-found: ignore
   metal-tests:
     # Report host arrays, resident torch MPS tensors (zero-copy) and TorchSim separately,
-    # so a failure names the path that broke (#355). The resident path used to segfault on GitHub's virtual macOS GPUs
+    # so a failure names the path that broke. The resident path used to segfault on GitHub's virtual macOS GPUs
     # (that step was report-only for it); if that comes back, this job fails, and the fix is the backend
     # or a skip marker on the offending tests, not continue-on-error.
     runs-on: macos-latest
@@ -66,14 +135,56 @@ jobs:
       - run: pip install -r build_tools/requirements-dev.txt
       - run: pip install --no-build-isolation -e . -Cbuild-dir=build/ci -Ccmake.define.OpenMP_ROOT=$(brew --prefix libomp)
       - name: Metal, host arrays
-        run: python -X faulthandler -m pytest -q -W ignore tests/ -m metal -p no:cacheprovider -k "not (mps or resident or zero_copy or torchsim or torch_op)"
+        run: python -X faulthandler -m pytest -q -W ignore tests/ -m metal -p no:cacheprovider -k "not (mps or resident or zero_copy or torchsim or torch_op)" --cov=turbomace --cov-report=
       - name: Metal, resident torch MPS tensors
-        run: python -X faulthandler -m pytest -q -W ignore tests/ -m metal -p no:cacheprovider -k "(mps or resident or zero_copy or torch_op) and not torchsim"
+        run: python -X faulthandler -m pytest -q -W ignore tests/ -m metal -p no:cacheprovider -k "(mps or resident or zero_copy or torch_op) and not torchsim" --cov=turbomace --cov-append --cov-report=
       - name: Metal, TorchSim on MPS
         run: |
           python -m pip install torch-sim-atomistic==0.5.0 mace-torch==0.3.17 graph_longrange==0.4.4
           PYTHONPATH=tests python -c "import torch_sim; from support.polar_cases import oracle_skip; reason = oracle_skip(); assert reason is None, reason"
-          python -X faulthandler -m pytest -q -rs -W ignore tests/ -m metal -p no:cacheprovider -k torchsim
+          python -X faulthandler -m pytest -q -rs -W ignore tests/ -m metal -p no:cacheprovider -k torchsim --cov=turbomace --cov-append --cov-report=
+      # The Metal-only Python (MPS graphs, segment sums, the float32 MD state), merged with the CPU reports on Codecov
+      - name: Metal coverage report
+        if: ${{ !cancelled() && hashFiles('.coverage') != '' }}
+        run: python -m coverage xml
+      - name: Upload Metal coverage report artifact
+        if: ${{ !cancelled() && hashFiles('coverage.xml') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml-metal-macOS
+          path: coverage.xml
+          if-no-files-found: error
+          retention-days: 7
+  codecov:
+    needs: [cpu-tests, metal-tests]
+    # Upload even when a test fails; the report check below still requires all three reports
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-xml-*
+          path: reports
+      - name: Verify all three coverage reports
+        id: reports
+        run: |
+          files=(reports/coverage-xml-{ubuntu-latest,macos-latest,metal-macOS}/coverage.xml)
+          for file in "${files[@]}"; do
+            if [[ ! -s "$file" ]]; then
+              echo "::error::Missing or empty coverage report $file"
+              exit 1
+            fi
+          done
+          IFS=,
+          echo "files=${files[*]}" >> "$GITHUB_OUTPUT"
+      - name: Upload complete coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ${{ steps.reports.outputs.files }}
+          disable_search: true
+          fail_ci_if_error: false
   cuda-compile:
     runs-on: ubuntu-latest
     container: nvidia/cuda:12.6.3-devel-ubuntu24.04

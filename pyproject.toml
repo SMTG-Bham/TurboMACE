@@ -4,15 +4,15 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "turbomace"
-version = "0.1.0"
+version = "0.1.1"
 description = "Fast standalone inference for MACE interatomic potentials on CPU, CUDA, Metal, and experimental AMD HIP"
 readme = "README.md"
 license = "MIT AND LGPL-3.0-or-later AND Apache-2.0"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md", "cpp/dispersion/LICENSE", "cpp/dispersion/THIRD_PARTY_NOTICES.md"]
 authors = [
-    { name = "Oskar Soulas" },
+    { name = "Oskar G. Soulas", email = "ogs353@bham.ac.uk" },
     { name = "Louie Slocombe", email = "l.slocombe@bham.ac.uk" },
-    { name = "George Smith" },
+    { name = "George E. H. Smith" },
     { name = "David O. Scanlon" },
 ]
 keywords = ["MACE", "interatomic potentials", "machine learning", "molecular dynamics", "CUDA", "Metal", "ASE", "LAMMPS"]
@@ -27,23 +27,27 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Environment :: GPU :: NVIDIA CUDA",
     "Topic :: Scientific/Engineering :: Chemistry",
     "Topic :: Scientific/Engineering :: Physics",
 ]
 requires-python = ">=3.10"
-dependencies = ["numpy>=2", "safetensors>=0.4"]
+dependencies = ["numpy>=2", "safetensors>=0.4", "ase>=3.23"]
 
 [project.urls]
 Repository = "https://github.com/SMTG-Bham/TurboMACE"
-Documentation = "https://github.com/SMTG-Bham/TurboMACE/tree/main/docs"
+Documentation = "https://turbomace.readthedocs.io/en/latest/"
 Issues = "https://github.com/SMTG-Bham/TurboMACE/issues"
 
 [project.optional-dependencies]
 export = ["torch>=2.3", "mace-torch>=0.3.10"]
+# ase is a core dependency; the extra is kept so that existing `turbomace[ase,...]` installs still resolve.
 ase = ["ase>=3.23"]
 torchsim = ["torch>=2.3", "torch-sim-atomistic>=0.5"]
 symmetry = ["moyopy>=0.4"]
+# The CUDA 12 GPU engine (Linux x86_64), for a CUDA 12 build of PyTorch; the turbomace wheel's engine is CUDA 13
+cuda12 = ["turbomace-cuda12==0.1.1; sys_platform == 'linux' and platform_machine == 'x86_64'"]
 test = ["pytest", "ase>=3.23", "vesin>=0.3", "torch>=2.3", "mace-torch>=0.3.10"]
 
 [project.scripts]
@@ -69,6 +73,39 @@ TURBOMACE_NATIVE = { env = "TURBOMACE_NATIVE", default = "OFF" }
 TURBOMACE_GAUDI = { env = "TURBOMACE_GAUDI", default = "OFF" }
 TURBOMACE_DISPERSION = { env = "TURBOMACE_DISPERSION", default = "ON" }
 
+[tool.coverage.run]
+# Paths relative to the checkout, so Codecov maps python/turbomace/... onto the repository
+relative_files = true
+# Measure the fresh interpreters the tests start (support.process_helpers.run_python and others) too
+patch = ["subprocess"]
+# CUDA-graph replay of the MD step and the packed CUDA transfers: no CPU path, and CI has no NVIDIA GPU
+omit = ["*/turbomace/md/_stepgraph.py", "*/turbomace/_cuda_io.py"]
+
+[tool.coverage.report]
+# Code that runs only on a CUDA device, which the CPU and Metal CI jobs cannot reach (the cuda-marked tests cover it
+# on GPU machines). A pattern on a def, class or if line leaves out that whole block.
+exclude_also = [
+    "def _compute_chunk_cuda_once\\(",  # model.py: compute() with the neighbour list built on the GPU
+    "def _compute_skin_cuda\\(",  # model.py: the ASE calculator's CUDA skin-list fast path
+    "def _launch_skin_cuda\\(",  # model.py: its launch
+    "def _collect_skin_cuda\\(",  # model.py: its read-back
+    "def _cuda_launch\\(",  # model.py: the CUDA engine call shared by compute_torch and the fast path
+    "def _compute_graph_cuda\\(",  # model.py: compute_graph on CUDA
+    "def _cuda_graph_inputs\\(",  # model.py: its device inputs (staged, cached or the graph's own tensors)
+    "def _device_graph_cuda\\(",  # model.py: device_graph's device copies
+    "def _cuda_index\\(",  # model.py: the CUDA device index of the engine
+    "def _counts_graph\\(",  # model.py: whether a large CUDA call builds a counts-only graph
+    "def _release_for_list\\(",  # model.py: releasing a large CUDA engine's workspace before a list build
+    "def _cuda_nl_core\\(",  # neighbors.py: the GPU cell-list search
+    "def _cuda_nl_search\\(",
+    "def _cuda_nl_numpy\\(",
+    "def capture\\(fn, side, pool",  # _graphed.py: CUDA-graph capture (CPU tensors run the function directly)
+    "def _capture\\(self, key, args, device\\)",
+    "class _StepGraphs\\b",  # pimd/driver.py: CUDA-graph replay of the PIMD step
+    "if k == 1 and sg_on and graph_single",  # md/driver.py: steps on the captured step graphs
+    "if sg_on and k > 1:",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # importlib: test files in different folders may share a name; "tests" makes the shared code importable as
@@ -78,25 +115,40 @@ pythonpath = [".", "tests"]
 markers = ["slow: extended dynamics qualification or foundation-model downloads", "cuda: needs an NVIDIA CUDA device", "metal: needs a Metal device", "hip: needs the experimental HIP extension and an AMD device", "gaudi: needs a Gaudi2 card (Sol gaudi partition) and the Gaudi runtime"]
 
 [tool.cibuildwheel]
-build = "cp310-* cp311-* cp312-* cp313-*"
+build = "cp310-* cp311-* cp312-* cp313-* cp314-*"
 skip = "*-musllinux_* *-win32 *_i686"
 test-command = [
     "python -c \"import turbomace._core as c; print(c.num_threads())\"",
     "turbomace-export --help",
     "turbomace-ipi --help",
     "turbomace doctor --require-smoke",
+    "python -c \"import importlib.util, sys; assert sys.platform != 'linux' or importlib.util.find_spec('turbomace._core_cuda13')\"",
 ]
 
 [tool.cibuildwheel.linux]
-before-all = "yum install -y openblas-devel || (apt-get update && apt-get install -y libopenblas-dev)"
-# The published wheels are CPU only for now (PyPI is on hold, #556). A CUDA wheel is one fat wheel for sm_80 and newer
-# (cubins for 80, 86, 89, 90 plus compute_90 PTX); V100 (sm_70) and T4 (sm_75) are not supported. The architecture
-# list is inert while TURBOMACE_CUDA is OFF: set TURBOMACE_CUDA=ON to build the CUDA wheel.
-environment = { TURBOMACE_CUDA = "OFF", CMAKE_ARGS = "-DCMAKE_CUDA_ARCHITECTURES=80-real;86-real;89-real;90" }
+# The image the Linux wheels were checked in. It has glibc 2.28, the same floor as PyTorch's own Linux wheels
+# (torch 2.8.0 is tagged manylinux_2_28_x86_64). It is cibuildwheel's default since v3; naming it keeps the floor
+# fixed if that default moves.
+manylinux-x86_64-image = "manylinux_2_28"
+# OpenBLAS and the CUDA 13.0 toolkit from NVIDIA's EL8 repository. The CUDA engine needs PyTorch and loads its CUDA
+# libraries, so the wheel has _core_cuda13 beside the CPU-only _core, for PyPI's default (CUDA 13) PyTorch; the CUDA 12
+# build is the turbomace-cuda12 add-on (packaging/turbomace-cuda12, turbomace[cuda12]): two CUDA builds in one wheel
+# exceed PyPI's 100 MB. turbomace/_core_loader.py picks the module that loads, the CPU-only _core otherwise. It is one
+# fat module for sm_80 and newer (cubins for 80, 86, 89, 90 plus compute_90 PTX); V100 (sm_70) and T4 (sm_75) are not
+# supported. The LAMMPS library is CPU-only in the wheel (its CUDA build would add 35 MB): build from source for it.
+before-all = """
+yum install -y openblas-devel dnf-plugins-core &&
+dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo &&
+dnf install -y cuda-nvcc-13-0 cuda-cudart-devel-13-0 cuda-cccl-13-0 cuda-driver-devel-13-0 cuda-nvrtc-devel-13-0 libcublas-devel-13-0 libcufft-devel-13-0
+"""
+environment = { SKBUILD_BUILD_DIR = "/project/build/cibw-linux", TURBOMACE_CUDA = "ON", CUDACXX = "/usr/local/cuda-13.0/bin/nvcc", CUDAToolkit_ROOT = "/usr/local/cuda-13.0", CMAKE_ARGS = "-DTURBOMACE_CUDA_MODULE=ON -DTURBOMACE_CUDA_MODULE_NAME=_core_cuda13 -DTURBOMACE_LAMMPS_CUDA_LIB=OFF -DCMAKE_CUDA_ARCHITECTURES=80-real;86-real;89-real;90" }
+# One build directory for every CPython (SKBUILD_BUILD_DIR): the CUDA objects do not depend on Python, so only the
+# first wheel compiles them. The repair step runs auditwheel without bundling the NVIDIA libraries.
+repair-wheel-command = "bash /project/build_tools/wheel_repair_linux.sh {wheel} {dest_dir}"
 
 [tool.cibuildwheel.macos]
-# CMakeLists.txt finds Homebrew's keg-only libomp; delocate bundles it and tags the wheel with the macOS version the
-# bottle was built for (the build host's: 14.0 on the macos-14 runner), above MACOSX_DEPLOYMENT_TARGET (#482). A
-# libomp built for 13.3 would be needed to keep the lower tag.
+# CMakeLists.txt finds Homebrew's keg-only libomp and delocate bundles it. The bottle is built for the runner's macOS
+# (15.0 on macos-15) and delocate refuses a deployment target below it, so the wheels need macOS 15. A libomp built
+# for an older target would be needed to lower it.
 before-all = "brew install libomp"
-environment = { TURBOMACE_CUDA = "OFF", MACOSX_DEPLOYMENT_TARGET = "13.3" }
+environment = { TURBOMACE_CUDA = "OFF", MACOSX_DEPLOYMENT_TARGET = "15.0" }

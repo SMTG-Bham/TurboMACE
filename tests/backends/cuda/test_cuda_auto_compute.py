@@ -1,0 +1,375 @@
+"""Automatic list reuse is exclusive to eligible single-structure CUDA calls."""
+import os
+
+import numpy as np
+import pytest
+from ase.build import bulk
+
+from support.devices import requires_cuda
+from turbomace import load
+
+pytestmark = [pytest.mark.cuda, requires_cuda]
+
+
+@pytest.fixture(scope="module", params=["synthetic", "TM_REPEATED_MP0", "TM_REPEATED_MPA0"])
+def potential(request):
+    if request.param == "synthetic":
+        from support.helpers import make_model
+        from turbomace.export.mace_export import export_model
+
+        source = export_model(make_model(seed=9, zs=(6, 8, 14, 22, 56), r_max=6.,
+                                         num_interactions=2, avg_num_neighbors=50.))
+    else:
+        source = os.getenv(request.param)
+        if not source:
+            pytest.skip(f"set {request.param} to an exported model")
+    model = load(source, device="cuda", precision="fp64")
+    # Establish process-wide reduction settings before testing the dispatch switch.
+    model.compute(_atoms(), skin=0.)
+    return model
+
+
+@pytest.fixture
+def model(potential, monkeypatch):
+    monkeypatch.setattr(type(potential), "_sm100_repeated", lambda self: True)
+    for name in ("TM_DETERMINISTIC", "TM_PACKED_IO", "TM_CRYSTAL_AUTO"):
+        monkeypatch.delenv(name, raising=False)
+    potential._auto_nl = potential._auto_probe = None
+    return potential
+
+
+def _atoms(repeat=4):
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * repeat
+    atoms.rattle(.025, seed=1)
+    return atoms
+
+
+def _compare(model, a, **kw):
+    got = model.compute(a, **kw)
+    fresh = model.compute(a, skin=0., **kw)
+    assert got.keys() == fresh.keys()
+    for key in fresh:
+        np.testing.assert_allclose(got[key], fresh[key], rtol=0, atol=1.e-10 * (len(a) if key == "energy" else 1))
+    return got
+
+
+@pytest.mark.parametrize("repeat", [2, 4, 8])
+def test_automatic_build_and_reuse(model, repeat):
+    a = _atoms(repeat)
+    _compare(model, a)
+    assert model._auto_nl is None
+    a.positions += .001
+    first = _compare(model, a)
+    nl = model._auto_nl
+    assert nl is not None and nl.n_builds == 1
+    first["forces"].fill(np.nan)
+    a.positions[-1] += .002
+    _compare(model, a, stress=False)
+    assert model._auto_nl is nl and model._auto_hits == 1
+    model.compute(a, skin=.5)
+    explicit = model._skin_nl
+    _compare(model, a)
+    assert model._skin_nl is explicit and model._auto_nl is nl
+    assert model._auto_hits == 2
+
+
+def test_auto_revalidates_all_atoms_and_cell(model):
+    a = _atoms()
+    model.compute(a)
+    _compare(model, a)
+    nl = model._auto_nl
+    # The last site is outside the admission sample. Its motion can
+    # bring a previously omitted neighbour through the physical cutoff.
+    a.positions[-1, 0] += .4
+    _compare(model, a)
+    assert model._auto_nl is not nl
+    nl = model._auto_nl
+    a.set_cell(a.cell.array * .999, scale_atoms=True)
+    _compare(model, a)
+    assert model._auto_nl is nl
+    a.set_cell(a.cell.array * .90, scale_atoms=True)
+    _compare(model, a)
+    assert model._auto_nl is not nl
+    for field in ("species", "pbc"):
+        _compare(model, a)
+        nl = model._auto_nl
+        assert nl is not None
+        if field == "species":
+            a.numbers[-1] = 6
+        else:
+            a.pbc[1] = False
+        _compare(model, a)
+        assert model._auto_nl is not nl
+
+
+def test_auto_ignores_ineligible_calls(model, monkeypatch):
+    a = _atoms()
+    for _ in range(2):
+        model.compute([a])
+        model.compute(a, skin=0.)
+        model.compute(a, max_atoms=len(a))
+        model.compute(a, node_energy=True)
+        model.compute(a, forces=False)
+        for key, value in (("TM_DETERMINISTIC", "1"), ("TM_PACKED_IO", "0")):
+            with monkeypatch.context() as m:
+                m.setenv(key, value)
+                model.compute(a)
+    assert model._auto_nl is None and model._auto_probe is None
+    model.compute(a)
+    _compare(model, a)
+    assert model._auto_nl is not None
+    # Unrelated structures and a change in size must not reuse the graph.
+    _compare(model, a[np.arange(len(a))[::-1]])
+    assert model._auto_nl is None
+    _compare(model, _atoms(2))
+    assert model._auto_nl is None
+
+
+def test_auto_prioritises_crystal_and_recovers_from_oom(model, monkeypatch):
+    import torch
+
+    a = bulk("Si", "diamond", a=5.43, cubic=True) * 8
+    model.compute(a)
+    model.compute(a)
+    assert model._crystal_plan is not None and model._auto_nl is None
+    a.rattle(.025)
+    model.compute(a)
+
+    def fail(*args):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    with monkeypatch.context() as m:
+        m.setattr(type(model), "_compute_skin_cuda", fail)
+        _compare(model, a)
+    assert model._auto_nl is None
+    model.compute(a)
+    _compare(model, a)
+    assert model._auto_nl is not None
+
+
+@pytest.mark.parametrize("stress", [False, True])
+def test_fresh_small_integer_images(model, monkeypatch, stress):
+    from turbomace import _auto_skin
+
+    a = _atoms(2)
+    a.cell[1, 0] += .57
+    a.positions[::4] += a.cell[1]
+    a.pbc[2] = False
+    results = []
+    original = _auto_skin._fresh_small
+
+    def observe(*args):
+        ret = original(*args)
+        results.append(ret is not None)
+        return ret
+
+    monkeypatch.setattr(_auto_skin, "_fresh_small", observe)
+    monkeypatch.delenv("TM_CG_LEAN", raising=False)
+    first = _compare(model, a, stress=stress)
+    old = first["forces"].copy()
+    _compare(model, a[::-1], stress=stress)
+    np.testing.assert_array_equal(first["forces"], old)
+    monkeypatch.setenv("TM_CG_LEAN", "0")
+    _compare(model, a, stress=stress)
+    assert results == [True, True, False]
+
+
+def test_fresh_small_oom(model, monkeypatch):
+    import torch
+    from turbomace import _auto_skin
+
+    def fail(*args):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(_auto_skin, "_fresh_small", fail)
+    _compare(model, _atoms(2))
+    assert model._auto_probe is None and model._auto_nl is None
+
+
+@pytest.mark.parametrize("n", [4097, 8192, 32768])
+def test_sm100_stable_bins(monkeypatch, n):
+    """The native bin order, shifts and error flags match the full torch search."""
+    import torch
+
+    from turbomace import _core
+    from turbomace.neighbors import batched_neighbor_list
+
+    if torch.cuda.get_device_capability() != (10, 0):
+        pytest.skip("SM100 neighbour dispatch")
+    a = bulk("Si", "diamond", a=5.43, cubic=True) * 16
+    a = a[:n]
+    a.rattle(.03, seed=1)
+    a.positions[3] += a.cell[0]
+    pos = torch.as_tensor(a.positions, device="cuda")
+    system = torch.zeros(n, dtype=torch.int64, device="cuda")
+    cell = a.cell.array[None]
+    orig = _core._nl_radix
+    calls = []
+
+    def track(*args):
+        calls.append(args[0])
+        return orig(*args)
+
+    monkeypatch.setattr(_core, "_nl_radix", track)
+
+    def search():
+        return batched_neighbor_list(pos, cell, a.pbc[None], 6., system, 1, compact=True, trusted_system=True)
+
+    monkeypatch.setenv("TM_NL_FUSE_SMALL", "0")
+    s0, r0, _, h0 = search()
+    assert not calls
+    monkeypatch.setenv("TM_NL_FUSE_SMALL", "1")
+    s1, r1, _, h1 = search()
+    assert calls
+    for x, y in ((s0, s1), (r0, r1), (h0, h1)):
+        assert torch.equal(x, y)
+    pos[-1] = pos[-2]
+    with pytest.raises(RuntimeError, match="coincident"):
+        search()
+    pos[-1, 0] = float("nan")
+    with pytest.raises(RuntimeError, match="nonfinite"):
+        search()
+
+
+@pytest.mark.parametrize("repeat", [2, 4])
+def test_prepared_hit_rechecks_slots(model, monkeypatch, repeat):
+    import torch
+    from turbomace import _auto_skin
+
+    monkeypatch.delenv("TM_CG_LEAN", raising=False)
+    monkeypatch.setenv("TM_STATIC_IO", "1")
+    a = _atoms(repeat)
+    model.compute(a)
+    model.compute(a)  # topology and pinned slots
+    calls = []
+    original = _auto_skin._prepared
+
+    def trace(*args):
+        ret = original(*args)
+        calls.append(ret is not None)
+        return ret
+
+    monkeypatch.setattr(_auto_skin, "_prepared", trace)
+    a.positions[-1, 1] += .001
+    saved = model.compute(a)
+    expect = {k: np.array(v, copy=True) for k, v in saved.items()}
+    assert calls == [True]
+    with torch.cuda.stream(torch.cuda.Stream()):
+        a.positions[0, 0] -= .001
+        model.compute(a)
+    assert calls[-1]
+    # A new output layout cannot use the old slots, even for the same graph.
+    model.compute(a, stress=False)
+    assert not calls[-1]
+    model.compute(a, stress=False)
+    assert calls[-1]
+    model._io()._grow_in(model._io()._in_dev.numel() + 1)
+    model.compute(a, stress=False)
+    assert not calls[-1]
+    _compare(model, a, stress=False)
+    assert calls[-1]
+    model.compute(a)
+    assert not calls[-1]  # explicit zero replaced the engine graph
+    monkeypatch.setenv("TM_CG_LEAN", "0")
+    _compare(model, a)
+    assert not calls[-1]
+    for k, v in saved.items():
+        np.testing.assert_array_equal(v, expect[k])
+
+
+def test_automatic_width_responds_to_short_lived_lists(model):
+    a = _atoms(4)
+    x = a.positions.copy()
+    widths = set()
+    # A common translation preserves every pair. Move two sublattices
+    # in opposite directions so that the skin really is exhausted.
+    for i in range(48):
+        a.positions[::2, 0] = x[::2, 0] + .03 * i
+        a.positions[1::2, 0] = x[1::2, 0] - .03 * i
+        model.compute(a)
+        if model._auto_nl is not None:
+            widths.add(model._auto_nl.skin)
+    assert widths == {.16, .32, .64, 1.}
+    # A jump on a site outside the sample must invalidate even a widened list.
+    wide = model._auto_nl
+    a.positions[-1, 1] += .65
+    _compare(model, a)
+    assert model._auto_nl is not wide
+    # A genuinely unrelated geometry should still revert to the tight path.
+    a.positions[::2, 0] += 2.
+    _compare(model, a)
+    assert model._auto_nl is None
+
+
+def test_fixed_cell_rebuild_keeps_only_invariant_inputs(model, monkeypatch):
+    import torch
+
+    from turbomace import _auto_skin
+
+    # Hold the skin constant so every deliberate jump expires this list.
+    monkeypatch.setattr(_auto_skin, "_build_width", lambda *args: .12)
+    monkeypatch.delenv("TM_CG_LEAN", raising=False)
+    monkeypatch.delenv("TM_ASE_DEVICE_LIST", raising=False)
+    a = _atoms()
+    a.cell[1, 0] = 1.25
+    model.compute(a)
+    old = model._auto_nl._ref
+    species = model._topo_dev[1]
+    a.positions[-1] += a.cell[1]
+    model.compute(a)
+    ref = model._auto_nl._ref
+    assert ref["position_scale"] == np.max(np.abs(a.positions))
+    assert ref["direct"] != ref["version"] != old["version"]
+    assert model._topo_dev[1] is species
+    assert ref["dev"][2] is not old["dev"][2]
+    table = ref["search_prep"]["search"][-1]
+    # A different CUDA stream may use the completed search table. Edges
+    # still come from a new search, including shifts for wrapped atoms.
+    with torch.cuda.stream(torch.cuda.Stream()):
+        a.positions[-1, 0] -= .15
+        model.compute(a)
+        again = model._auto_nl._ref
+        assert again["search_prep"]["search"][-1] is table
+        assert again["version"] != ref["version"]
+        assert again["direct"] != ref["direct"]
+        a.positions[0, 0] += .001
+        _compare(model, a)
+    # Replacing the engine graph and changing output layout must stay safe.
+    _compare(model, a)
+    _compare(model, a, stress=False)
+    _compare(model, a)
+    monkeypatch.setattr(_auto_skin, "_build_width", lambda *args: .36)
+    a.positions[-1, 0] += .14
+    _compare(model, a)
+    assert model._auto_nl._ref["search_prep"]["search"][-1] is not table
+    for change in ("cell", "species", "flags"):
+        if change == "cell":
+            a.set_cell(a.cell.array * .92, scale_atoms=True)
+        elif change == "species":
+            a.numbers[-1] = 6
+        else:
+            a.pbc[2] = False
+        _compare(model, a)
+        assert "search_prep" not in model._auto_nl._ref
+
+
+def test_fixed_cell_rebuild_invalid_geometry(model, monkeypatch):
+    from turbomace import _auto_skin
+
+    monkeypatch.setattr(_auto_skin, "_build_width", lambda *args: .12)
+    a = _atoms()
+    model.compute(a)
+    a.positions[-1, 0] += .15
+    model.compute(a)
+    assert "direct" in model._auto_nl._ref
+    valid = a.positions.copy()
+    a.positions[-1] = a.positions[-2]
+    with pytest.raises(RuntimeError, match="coincident"):
+        model.compute(a)
+    assert model._auto_nl is None
+    a.positions[:] = valid
+    _compare(model, a)
+    a.positions[-1, 0] = np.nan
+    with pytest.raises(RuntimeError, match="nonfinite"):
+        model.compute(a)
+    assert model._auto_nl is None

@@ -6,6 +6,9 @@ skip; the ``cuda`` and ``metal`` selection markers (``-m "not cuda"``) stay on t
 Tests that exercise torch itself, not the engine, keep ``torch.cuda.is_available()``.
 """
 
+import subprocess
+import sys
+
 import pytest
 
 import turbomace._core as _core
@@ -24,6 +27,20 @@ def cuda_available():
 def metal_available():
     """A Metal build of the engine and a Metal device."""
     return bool(getattr(_core, "has_metal", False) and _core.metal_devices())
+
+
+def virtual_metal_gpu():
+    """The Metal device is a virtual machine's paravirtual GPU, as on GitHub's macOS runners: a device name that says
+    "Virtual" (``Apple Paravirtual device``), or macOS reporting that it runs under a hypervisor."""
+    if sys.platform != "darwin":
+        return False
+    if any("virtual" in name.lower() for name in (_core.metal_devices() if metal_available() else [])):
+        return True
+    try:
+        vm = subprocess.run(["sysctl", "-n", "kern.hv_vmm_present"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return vm.stdout.strip() == "1"
 
 
 def skip_unless_cuda(reason="needs a CUDA build and device"):

@@ -132,7 +132,7 @@ def constraint_structure(constraints, at_in, da, n_total, comm):
     """The ``ase.Atoms`` the constraints bind to: ``at_in``, or, for a :class:`DistributedAtoms` input with
     explicit constraints, the structure gathered from the ranks (numbers, masses, unwrapped positions, cell; every
     rank calls it). :class:`DomainConstraints` gathers the full per-atom arrays at every call anyway, so a
-    constrained run already holds the whole structure on each rank (#430)."""
+    constrained run already holds the whole structure on each rank."""
     if at_in is not None or _none_given(constraints):
         return at_in
     from ase import Atoms
@@ -165,10 +165,10 @@ def domain_constraints(constraints, at_in, driver, variable_cell=False):
     )[0]
     if variable_cell:
         for c, _ in bound:
-            if isinstance(c, (cons_mod.Hookean, cons_mod.ExternalForce)):  # their virial is added on one device (#514)
+            if isinstance(c, (cons_mod.Hookean, cons_mod.ExternalForce)):  # their virial is added on one device
                 raise NotImplementedError(f"{type(c).__name__} with a variable cell and domains= is not implemented "
                                           "(its virial is added on one device only)")
-            if driver == "relax" and c.cell_frame == "cartesian":  # the single-device driver's Cartesian step (#514)
+            if driver == "relax" and c.cell_frame == "cartesian":  # the single-device driver's Cartesian step
                 raise NotImplementedError(f"{type(c).__name__} in a variable-cell relaxation with domains= is not "
                                           "implemented (the constraint acts on the Cartesian step after the atoms "
                                           "move with the cell, on one device only); FixAtoms, FixCom and FixSymmetry "

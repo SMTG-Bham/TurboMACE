@@ -2,6 +2,7 @@
 results to a cold compile, corrupt or unloadable entries are recompiled and overwritten, ``TM_KERNEL_CACHE=0``
 disables it, and different sources, architectures or options never share an entry."""
 
+import glob
 import hashlib
 import json
 import os
@@ -235,8 +236,9 @@ def test_prefetched_compiles_give_the_same_cache_and_bits(tmp_path, precision):
     ref, _, _ = _worker(tmp_path, "ref", ref_dir, precision, TM_NVRTC_THREADS="1")
     new, _, err = _worker(tmp_path, "new", new_dir, precision, TM_NVRTC_THREADS="4", TM_PROFILE="1")
     assert np.array_equal(ref, new)
-    # (the multi-node symcon kernels are only compiled when a call needs them, the eager build has them too)
-    assert set(_entries(new_dir)) < set(_entries(ref_dir)) and _entries(new_dir)
+    # (the multi-node walk kernels of TM_SYMCON_TREE=0 are only compiled when a call needs them, the eager build has
+    # them too; the default coupling-tree kernels have no multi-node set)
+    assert set(_entries(new_dir)) <= set(_entries(ref_dir)) and _entries(new_dir)
     # every program was taken from the prefetch: none was compiled a second time by the op
     assert "waited for the prefetch" in err
     assert len(re.findall(r"ms  compiled \(", err)) == len(_entries(new_dir))
@@ -245,11 +247,12 @@ def test_prefetched_compiles_give_the_same_cache_and_bits(tmp_path, precision):
 def test_multi_node_kernels_are_compiled_late_and_agree(tmp_path):
     """A call of at least TM_SYMCON_ATOMS_N nodes runs the one-node kernels while the multi-node set compiles on
     background threads; a later call takes them up. Same bits before and after, and the same cache entries as the
-    eager TM_NVRTC_THREADS=1 build."""
+    eager TM_NVRTC_THREADS=1 build. (The multi-node kernels are those of the depth-first walk, TM_SYMCON_TREE=0.)"""
     ref_dir, new_dir = tmp_path / "ref", tmp_path / "new"
-    ref, _, _ = _worker(tmp_path, "ref", ref_dir, "fp32", TM_NVRTC_THREADS="1", TM_SYMCON_ATOMS_N="1")
+    ref, _, _ = _worker(tmp_path, "ref", ref_dir, "fp32", TM_NVRTC_THREADS="1", TM_SYMCON_ATOMS_N="1",
+                        TM_SYMCON_TREE="0")
     first, last, err = _worker(tmp_path, "new", new_dir, "fp32", len(_entries(ref_dir)), TM_NVRTC_THREADS="4",
-                               TM_SYMCON_ATOMS_N="1", TM_PROFILE="1")
+                               TM_SYMCON_ATOMS_N="1", TM_PROFILE="1", TM_SYMCON_TREE="0")
     assert np.array_equal(ref, first) and np.array_equal(first, last)
     assert _entries(ref_dir) == _entries(new_dir)
     assert "multi-node kernels adopted" in err
@@ -277,11 +280,12 @@ _EXIT_WORKER = textwrap.dedent("""
 
 
 def _exit_worker(tmp_path, name, cache, calls, sleep=0.0, **env):
-    """A fresh process that makes `calls` calls large enough for the multi-node kernels (TM_SYMCON_ATOMS_N=1), `sleep`
-    seconds apart, and exits at once: its results, kernel-cache counters and standard error."""
+    """A fresh process that makes `calls` calls large enough for the multi-node kernels (TM_SYMCON_ATOMS_N=1, those of
+    the depth-first walk: TM_SYMCON_TREE=0), `sleep` seconds apart, and exits at once: its results, kernel-cache
+    counters and standard error."""
     script = tmp_path / "exit_worker.py"
     script.write_text(_EXIT_WORKER.format(tests=os.path.join(os.path.dirname(__file__), "..", "..")))
-    e = dict(os.environ, TM_KERNEL_CACHE=str(cache), TM_SYMCON_ATOMS_N="1", **env)
+    e = dict(os.environ, TM_KERNEL_CACHE=str(cache), TM_SYMCON_ATOMS_N="1", TM_SYMCON_TREE="0", **env)
     p = subprocess.run([sys.executable, str(script), str(tmp_path / f"{name}.npy"), str(calls), str(sleep)],
                        env=e,
                        capture_output=True, text=True, timeout=900)  # (a helper must not hold the output pipes)
@@ -302,8 +306,8 @@ def _settled(cache, want, timeout=300):
 
 
 def test_helper_process_compiles_the_background_programs(tmp_path):
-    """The multi-node kernels a second large call asks for are compiled by turbomace-nvrtc-helper (TM_NVRTC_HELPER,
-    #507), not by the process, which exits without waiting for them: the helper fills the cache with the entries the
+    """The multi-node kernels a second large call asks for are compiled by turbomace-nvrtc-helper (TM_NVRTC_HELPER),
+    not by the process, which exits without waiting for them: the helper fills the cache with the entries the
     in-process path (TM_NVRTC_HELPER=0) writes, and the next process compiles nothing and takes the multi-node kernels
     from the cache at its first call. Same bits throughout."""
     ref_dir, new_dir = tmp_path / "ref", tmp_path / "new"
@@ -347,19 +351,51 @@ def _job_file(directory, nvrtc, programs, threads=2):
     return out
 
 
+def test_nvrtc_library_is_the_loaded_file():
+    """_nvrtc_library() names the file this process loaded (a path), not the name it was opened by: a soname resolves
+    through the library path of whichever process opens it, which may find another libnvrtc (#821)."""
+    nvrtc = core._nvrtc_library()
+    assert nvrtc and os.path.isabs(nvrtc) and os.path.exists(nvrtc), nvrtc
+    maps = open("/proc/self/maps").read() if os.path.exists("/proc/self/maps") else ""
+    if maps:
+        assert os.path.realpath(nvrtc) in {os.path.realpath(ln.split()[-1]) for ln in maps.splitlines() if "/" in ln}
+
+
+def test_helper_finds_the_builtins_beside_its_libnvrtc(tmp_path):
+    """libnvrtc opens libnvrtc-builtins.so.<major>.<minor> by name when it compiles; a pip wheel's libnvrtc has no
+    RUNPATH, so the helper loads the copy beside the job's libnvrtc first. With no builtins on the library path the job
+    still compiles (before, every program failed: "failed to open libnvrtc-builtins.so.13.0") (#821)."""
+    exe = os.path.join(os.path.dirname(core.__file__), "turbomace-nvrtc-helper")
+    nvrtc = core._nvrtc_library()
+    cache = tmp_path / "kc"
+    src = 'extern "C" __global__ void k(float* x) { x[threadIdx.x] += 1.0f; }'
+    arch = "--gpu-architecture=sm_80"
+    key = core._kernel_cache_key(src, "k.cu", arch, "", "")
+    job = tmp_path / "job"
+    job.write_bytes(_job_file(str(cache), nvrtc, [("k.cu", src, arch, key)]))
+    # the library path without any libnvrtc-builtins (a toolkit's would be another version's in this test's setting)
+    path = [d for d in os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep)
+            if d and not glob.glob(os.path.join(d, "libnvrtc-builtins*"))]
+    env = dict(os.environ, LD_LIBRARY_PATH=os.pathsep.join(path), TM_DEBUG="1")
+    p = subprocess.run([exe, str(job)], capture_output=True, text=True, env=env, timeout=300)
+    assert p.returncode == 0, p.stderr
+    assert _entries(cache) == [key + ".cubin"]
+
+
 def test_helper_executable(tmp_path):
     """turbomace-nvrtc-helper (installed beside _core) on its own: a job compiles into a valid cache entry, a program
     whose key does not match its inputs is refused, the job file is deleted, a bad job fails cleanly."""
     exe = os.path.join(os.path.dirname(core.__file__), "turbomace-nvrtc-helper")
     assert os.access(exe, os.X_OK)
-    nvrtc = [ln.split()[-1] for ln in open("/proc/self/maps") if os.path.basename(ln.split()[-1]).startswith("libnvrtc.so")]
+    # The NVRTC version is part of the cache key: the job names the file this process loaded (#821).
+    nvrtc = core._nvrtc_library()
     assert nvrtc
     cache = tmp_path / "kc"
     src = 'extern "C" __global__ void k(float* x) { x[threadIdx.x] *= 2.0f; }'
     arch = "--gpu-architecture=sm_80"
     good = core._kernel_cache_key(src, "k.cu", arch, "", "")
     job = tmp_path / "job"
-    job.write_bytes(_job_file(str(cache), nvrtc[0], [("k.cu", src, arch, good), ("k2.cu", src, arch, "00" * 32)]))
+    job.write_bytes(_job_file(str(cache), nvrtc, [("k.cu", src, arch, good), ("k2.cu", src, arch, "00" * 32)]))
     p = subprocess.run([exe, str(job)], capture_output=True, text=True, timeout=300)
     assert p.returncode == 1 and "key mismatch" in p.stderr, p.stderr
     assert not job.exists()
@@ -368,7 +404,7 @@ def test_helper_executable(tmp_path):
     magic, fmt, _, size, key, sha = HEADER.unpack_from(data)
     assert magic == b"TMKCUBN\0" and key.hex() == good and size == len(data) - HEADER.size > 0
     assert hashlib.sha256(data[HEADER.size:]).digest() == sha
-    job.write_bytes(_job_file(str(cache), nvrtc[0], [("k.cu", src, arch, good)]))  # on disk already
+    job.write_bytes(_job_file(str(cache), nvrtc, [("k.cu", src, arch, good)]))  # on disk already
     assert subprocess.run([exe, str(job)], timeout=300).returncode == 0
     assert (cache / (good + ".cubin")).read_bytes() == data
     job.write_bytes(b"not a job")

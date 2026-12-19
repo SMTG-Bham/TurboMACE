@@ -69,7 +69,7 @@ class AnisotropicTrap(HarmonicTrap):
 
 
 class VolumeEinstein(HarmonicTrap):
-    """A periodic Einstein crystal (#524): every atom tethered to its lattice site ``R_i`` by
+    """A periodic Einstein crystal: every atom tethered to its lattice site ``R_i`` by
     ``k(V)/2 |r_i - R_i|^2`` with ``k(V) = k0 (V0/V)^gamma``, so the energy depends on the volume.
 
     The sites move affinely with a strain, so the strain derivative at fixed fractional coordinates is
@@ -144,6 +144,15 @@ def state_from(structures, P, temperature=300.0, masses=None, walker_ids=None, d
         np.array([a.cell.array for a in structures]), [bool(a.pbc.all()) for a in structures],
         np.arange(W) if walker_ids is None else walker_ids, np.full(W, temperature) if np.isscalar(temperature)
         else temperature, P, torch.device(device))
+
+
+def hydrogens(n_walkers, n_atoms, spacing=0.3):
+    """``n_walkers`` copies of ``n_atoms`` hydrogens on the diagonal, ``spacing`` A apart per axis (the trap tests'
+    start)."""
+    from ase import Atoms
+
+    return [Atoms("H" * n_atoms, positions=np.zeros((n_atoms, 3)) + spacing * np.arange(n_atoms)[:, None])
+            for _ in range(n_walkers)]
 
 
 def trap_calculator(k, centre=(0.0, 0.0, 0.0)):
@@ -283,3 +292,30 @@ class PairDoubleWell(HarmonicTrap):
         if virial:
             out["dE_dstrain"] = d[:, :, None] * (-f1)[:, None, :]
         return out
+
+
+# O, H and N (atoms 0, 1, 2) each in its own trap: the collective-variable cases of test_pimd_cv.py and test_pimd_kie.py
+K3 = {8: 8.0, 1: 0.3, 7: 8.0}  # O and N stiff, 1.2 A apart; H soft and off their axis
+C3 = {8: (-0.6, 0.0, 0.0), 1: (0.0, 0.4, 0.0), 7: (0.6, 0.0, 0.0)}
+
+
+def xi3():
+    """``r_OH - r_HN``: with the H trap off the O-N axis, ``Z = 1/m_O + 1/m_N + |u_OH + u_NH|^2 / m_H`` varies."""
+    from turbomace.pimd import DistanceCV
+
+    return DistanceCV([(0, 1), (1, 2)], [1, -1])
+
+
+def ohn():
+    """O, H and N at their trap centres ``C3``."""
+    from ase import Atoms
+
+    return Atoms("OHN", positions=[C3[8], C3[1], C3[7]])
+
+
+def ohn_centroids(n, rng, kt):
+    """``n`` samples ``[n, 3, 3]`` of the exact centroid density of O, H and N in ``SpeciesTraps(K3, C3)`` at
+    ``kT = kt`` (eV): independent Gaussians about ``C3`` with variance ``kt / K3``, for any bead count."""
+    sd = np.sqrt(kt / np.array([K3[8], K3[1], K3[7]]))
+    c = np.array([C3[8], C3[1], C3[7]])
+    return c + rng.normal(size=(n, 3, 3)) * sd[None, :, None]

@@ -27,7 +27,9 @@ from .melchionna import Melchionna, MelchionnaThermostat
 from .montecarlo import MonteCarloBarostat
 from .mtk import MTK, IsotropicMTK, MaskedMTK
 from .exchange import ReplicaExchange
+from .quartic import QuarticNVE
 from .schedule import Ramp
+from .surrogate_swap import ShellSurrogate, SurrogateSwapMonteCarlo, SurrogateSwapResult
 from .swap import SwapMonteCarlo, SwapResult
 from .thermostats import AdaptiveQTB, GJF, QTB, Andersen, Berendsen, Bussi, Langevin, NoseHooverChain, Thermostat, VECLangevin
 
@@ -40,9 +42,11 @@ def checkpoint_ensemble(checkpoint_dir):
     return None if saved is None else ensemble_from_dict(saved["ensemble"])
 
 
-__all__ = ["AdaptiveQTB", "Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "CRescale", "Constraint", "Contour",
+from .bias import MovingRestraint, NativeBias, Restraint, Wall
+
+__all__ = ["MovingRestraint", "NativeBias", "Restraint", "Wall", "AdaptiveQTB", "Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "CRescale", "Constraint", "Contour",
            "ContourExploration", "Ensemble",
            "ExternalForce", "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixInternals", "FixedLine", "FixedPlane", "GJF", "GLE",
            "HMA", "Hookean", "IsotropicMTK", "LOG_DTYPE", "Langevin", "LangevinPiston", "MDFrame", "MDResult", "MDStats", "MTK",
-           "MaskedMTK", "Melchionna", "MelchionnaThermostat", "MonteCarloBarostat", "NPT", "NVE", "NVT", "NoseHooverChain", "QTB", "Ramp", "ReplicaExchange", "Stage", "SwapMonteCarlo", "SwapResult", "Thermostat", "VECLangevin",
+           "MaskedMTK", "Melchionna", "MelchionnaThermostat", "MonteCarloBarostat", "NPT", "NVE", "NVT", "NoseHooverChain", "QTB", "QuarticNVE", "Ramp", "ReplicaExchange", "ShellSurrogate", "Stage", "SurrogateSwapMonteCarlo", "SurrogateSwapResult", "SwapMonteCarlo", "SwapResult", "Thermostat", "VECLangevin",
            "checkpoint_ensemble", "ensemble_from_dict", "MD", "repartition_masses"]

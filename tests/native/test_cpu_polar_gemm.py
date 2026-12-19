@@ -1,5 +1,5 @@
 """Packed double reductions: row/channel tails, transpose, beta=0 and scratch release; with OpenMP, the row groups
-of the packed path give the same bits at any thread count (#505)."""
+of the packed path give the same bits at any thread count."""
 
 import pytest
 

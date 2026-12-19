@@ -39,7 +39,7 @@ def test_multi_gpu_host_inference(two_hip_devices, variant_cases, monkeypatch,
     for options in (dict(forces=True, stress=True, node_energy=True),
                     dict(forces=False, stress=False, node_energy=False)):
         # Dispatch before either engine has prepared its tables: warming device
-        # zero for the reference hid a LibSci concurrent cold-table crash (#246).
+        # zero for the reference hid a LibSci concurrent cold-table crash.
         actual = multi.compute(structures, max_atoms=7, **options)
         expected = models[0].compute(structures, max_atoms=7, **options)
         repeat = multi.compute(structures, max_atoms=7, **options)

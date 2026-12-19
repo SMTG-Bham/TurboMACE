@@ -1,4 +1,4 @@
-"""CUDA readouts (#23, readout): hidden MLP widths (24, 40, 64) of the NonLinear and NonLinearBias readouts against
+"""CUDA readouts (readout): hidden MLP widths (24, 40, 64) of the NonLinear and NonLinearBias readouts against
 the CPU engine. The other readout variants (every head of a multihead model, one and three interaction layers, no
 scale/shift, the embedding readout added outside scale/shift) are q1 variants: tests/qualification/test_q1_parity.py
 compares them with the CPU engine and mace-torch.

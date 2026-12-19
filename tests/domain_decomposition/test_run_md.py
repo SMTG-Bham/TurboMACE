@@ -1,4 +1,4 @@
-"""Contracts of the lower-level domain MD loop (`run_md`, #39), exercised on CPU without a distributed runtime."""
+"""Contracts of the lower-level domain MD loop (`run_md`), exercised on CPU without a distributed runtime."""
 
 import math
 from types import SimpleNamespace

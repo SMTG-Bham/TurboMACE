@@ -1,4 +1,4 @@
-// CUDA FourierD3 (#551): the steps of fd3_host.cpp as kernels on one stream, with cuFFT for the transforms.
+// CUDA FourierD3: the steps of fd3_host.cpp as kernels on one stream, with cuFFT for the transforms.
 // Spreading adds with fp64 atomics (results agree with the host to rounding, not bit for bit across runs); every
 // reduction is in a fixed order.
 

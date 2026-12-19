@@ -1,4 +1,4 @@
-"""Energy, force and configurational-pressure parity across live torch-sim cell and batch changes (#492).
+"""Energy, force and configurational-pressure parity across live torch-sim cell and batch changes.
 
 Set TM_TORCHSIM_QUAL_STEPS to extend the CUDA runs on qualification hardware.
 """
@@ -16,6 +16,15 @@ ts = pytest.importorskip("torch_sim")
 from support.devices import skip_unless_cuda
 from turbomace import load
 from turbomace.torchsim import TorchSimModel
+
+
+def _integrate_crescale(inputs, model, seed, **kwargs):
+    if hasattr(ts.Integrator, "npt_crescale_isotropic"):
+        state = ts.initialize_state(inputs, model.device, model.dtype)
+        state.rng = seed
+        return ts.integrate(state, model, integrator=ts.Integrator.npt_crescale_isotropic, **kwargs)
+    return ts.integrate(inputs, model, integrator=ts.Integrator.npt_isotropic_crescale,
+                        init_kwargs={"seed": seed}, **kwargs)
 
 
 class CheckedSkin(TorchSimModel):
@@ -66,8 +75,8 @@ def test_autobatched_changing_cells_match_fresh_graphs(device, workflow):
     budget = dict(memory_scales_with="n_atoms", max_memory_scaler=3)
     if workflow == "npt":
         batches = ts.BinningAutoBatcher(model, **budget)
-        final = ts.integrate(inputs, model, integrator=ts.Integrator.npt_isotropic_crescale, n_steps=steps,
-                             temperature=100., timestep=.0005, autobatcher=batches, init_kwargs={"seed": 157},
+        final = _integrate_crescale(inputs, model, seed=157, n_steps=steps,
+                             temperature=100., timestep=.0005, autobatcher=batches,
                              external_pressure=0.0)
     else:
         batches = ts.InFlightAutoBatcher(model, **budget)
@@ -105,7 +114,7 @@ def _water(n_molecules, seed, density=0.95):
 @pytest.mark.parametrize("workflow", ["npt", "cell-filter"])
 @pytest.mark.filterwarnings("ignore:Optimize has reached max steps:UserWarning")
 def test_trained_water_autobatched_runs_match_fresh_graphs(workflow):
-    """The same check as above with a trained model on liquid-density water boxes (#492): three boxes of 27, 27
+    """The same check as above with a trained model on liquid-density water boxes: three boxes of 27, 27
     (strained) and 64 molecules, a memory budget that fits one large or two small boxes, so the autobatchers
     regroup them, and every call's energy, forces, stress and pressure against a separately loaded zero-skin
     model. ``TM_TORCHSIM_QUAL_STEPS`` sets the length (default 200)."""
@@ -123,8 +132,8 @@ def test_trained_water_autobatched_runs_match_fresh_graphs(workflow):
     budget = dict(memory_scales_with="n_atoms", max_memory_scaler=len(c))
     if workflow == "npt":
         batches = ts.BinningAutoBatcher(model, **budget)
-        final = ts.integrate(inputs, model, integrator=ts.Integrator.npt_isotropic_crescale, n_steps=steps,
-                             temperature=300., timestep=.0005, autobatcher=batches, init_kwargs={"seed": 492},
+        final = _integrate_crescale(inputs, model, seed=492, n_steps=steps,
+                             temperature=300., timestep=.0005, autobatcher=batches,
                              external_pressure=0.0)
     else:
         batches = ts.InFlightAutoBatcher(model, **budget)

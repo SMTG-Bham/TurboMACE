@@ -1,4 +1,4 @@
-// The CPU engines of libturbomace_lammps by instruction set (#513): the portable build linked here, or an ISA variant
+// The CPU engines of libturbomace_lammps by instruction set: the portable build linked here, or an ISA variant
 // beside this library (libturbomace_lammps_v4.so, libturbomace_lammps_v3.so), chosen once at the first CPU load as
 // turbomace/_isa.py chooses the Python package's _core modules: the newest this CPU supports, or TM_ISA=base|v3|v4.
 // A variant that is not there, not supported by the CPU or not loadable falls back (with a warning on stderr when

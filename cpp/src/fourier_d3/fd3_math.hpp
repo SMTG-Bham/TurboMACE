@@ -1,5 +1,5 @@
 #pragma once
-// Pointwise formulas of the native FourierD3 (#551), shared by the host and CUDA code. Each mirrors the torch
+// Pointwise formulas of the native FourierD3, shared by the host and CUDA code. Each mirrors the torch
 // reference in python/turbomace/fourier_d3.py operation for operation where that is cheap.
 
 #include <cmath>

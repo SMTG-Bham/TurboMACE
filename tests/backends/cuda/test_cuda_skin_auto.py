@@ -1,4 +1,4 @@
-"""``skin="auto"`` on a CUDA model (#118): small runs take a 1.0 A skin, and the result is that of the same skin given
+"""``skin="auto"`` on a CUDA model: small runs take a 1.0 A skin, and the result is that of the same skin given
 as a number."""
 
 import numpy as np

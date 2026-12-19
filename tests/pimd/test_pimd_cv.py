@@ -1,4 +1,4 @@
-"""Collective-variable dividing surfaces for RPMD rates (#66): ``CartesianCV``, ``DistanceCV``,
+"""Collective-variable dividing surfaces for RPMD rates: ``CartesianCV``, ``DistanceCV``,
 ``pimd(..., constrain_centroid=...)`` and ``rpmd_rate(..., cv=...)``.
 
 References are exact because every model here is harmonic in each atom's position: the ring polymer's centroid
@@ -12,7 +12,7 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import HarmonicTrap
+from support.pimd_helpers import C3, K3, HarmonicTrap, ohn, ohn_centroids, xi3
 from turbomace import units
 from turbomace.pimd import CartesianCV, DistanceCV, pimd, rpmd_rate
 
@@ -188,20 +188,12 @@ def test_distance_profile_has_the_jacobian_term():
     assert r.k_qtst_error < 0.1 * r.k_qtst
 
 
-K3 = {8: 8.0, 1: 0.3, 7: 8.0}  # O and N stiff, 1.2 A apart; H soft and off their axis
-C3 = {8: (-0.6, 0, 0), 1: (0, 0.4, 0), 7: (0.6, 0, 0)}
-XI3 = DistanceCV([(0, 1), (1, 2)], [1, -1])  # r_OH - r_HN
+XI3 = xi3()  # r_OH - r_HN
 
 
 def _gaussian_centroids(n, seed=0, kt=units.kB * 300.0):
     """Samples of the exact centroid density of ``SpeciesTraps(K3, C3)`` (any P): ``[n, 3, 3]``."""
-    sd = np.sqrt(kt / np.array([K3[8], K3[1], K3[7]]))
-    c = np.array([C3[8], C3[1], C3[7]])
-    return c + np.random.default_rng(seed).normal(size=(n, 3, 3)) * sd[None, :, None]
-
-
-def _ohn():
-    return Atoms("OHN", positions=[C3[8], C3[1], C3[7]])
+    return ohn_centroids(n, np.random.default_rng(seed), kt)
 
 
 def test_constraint_samples_the_blue_moon_weight():
@@ -211,10 +203,10 @@ def test_constraint_samples_the_blue_moon_weight():
     expectation rises by 36% from ``s = 0`` to ``s = 1.1``, and the runs follow it to 2%."""
     values = [0.0, 0.6, 1.1]
     n = 32
-    res = pimd([_ohn()] * (n * len(values)), SpeciesTraps(K3, C3), beads=2, temperature=300.0, timestep=0.5,
+    res = pimd([ohn()] * (n * len(values)), SpeciesTraps(K3, C3), beads=2, temperature=300.0, timestep=0.5,
                steps=3000, seed=3, trajectory_interval=10,
                constrain_centroid=(XI3, [v for v in values for _ in range(n)]))
-    m = _ohn().get_masses()
+    m = ohn().get_masses()
     x = _gaussian_centroids(4_000_000)
     s = XI3.value(x)
     for j, v in enumerate(values):
@@ -232,7 +224,7 @@ def test_bond_difference_profile_and_rate():
     around N and the ``1/r_HN`` term of ``div b`` makes the mean force heavy-tailed)."""
     T = 300.0
     kt = units.kB * T
-    r = rpmd_rate(_ohn(), SpeciesTraps(K3, C3), cv=XI3, x_reactant=0.0, x_barrier=0.9, beads=2, temperature=T,
+    r = rpmd_rate(ohn(), SpeciesTraps(K3, C3), cv=XI3, x_reactant=0.0, x_barrier=0.9, beads=2, temperature=T,
                   points=10, replicas=64, sampling_steps=3000, discard=100.0, shooting=256, shooting_steps=4,
                   timestep=0.5, seed=11, reactant="bound")
     x = _gaussian_centroids(4_000_000)
@@ -243,8 +235,247 @@ def test_bond_difference_profile_and_rate():
     sigma = np.sqrt(r.delta_f_error ** 2 + (kt * 0.02) ** 2)
     assert sigma < 0.05 * kt
     np.testing.assert_allclose(r.profile, f - f.min(), atol=4 * sigma)
-    sqrt_z = np.sqrt(XI3.metric(x[np.abs(s - 0.9) < half], _ohn().get_masses())).mean()
+    sqrt_z = np.sqrt(XI3.metric(x[np.abs(s - 0.9) < half], ohn().get_masses())).mean()
     w = np.full(len(r.nodes), r.nodes[1] - r.nodes[0])
     w[0] = w[-1] = 0.5 * w[0]
     k_ref = np.sqrt(kt / (2 * np.pi)) * sqrt_z * units.fs / (w @ (p / p[-1]))
     assert r.k_qtst == pytest.approx(k_ref, abs=4 * r.k_qtst_error + 0.02 * k_ref)
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_packed_cv_derivatives(periodic):
+    """Directional derivatives include the current cell and atoms crossing a triclinic face."""
+    from turbomace import cv
+    import torch
+
+    rng = np.random.default_rng(728)
+    cell = torch.tensor([[[3.0, 0.0, 0.0], [1.5, 2.7, 0.0], [0.3, 0.4, 3.1]]], dtype=torch.float64)
+    x = torch.from_numpy(rng.uniform(-1.8, 1.8, (6, 3)))
+    pbc = np.full((1, 3), periodic)
+    ref = rng.normal(size=(4, 3)).tolist()
+    variables = [
+        cv.Distance(1, 2),
+        cv.Angle(0, 2, 1),
+        cv.Torsion(3, 0, 1, 2),
+        cv.Cartesian(3, 2),
+        cv.GroupDistance([0, 1], [2, 3, 4], [1, 3]),
+        cv.GyrationRadius([0, 2, 5]),
+        cv.RMSD([2, 0, 4, 1], ref),
+        cv.Coordination([0, 1, 2], [0, 2, 3], 1.3, exclude=[(1, 2)]),
+        cv.Coordination([1], [2], 1.0, n=5, m=8),
+        cv.CellVolume(),
+        cv.CellLength(1),
+        cv.LinearCombination([cv.Distance(0, 1), cv.Cartesian(0, 0)], [2.0, -0.3]),
+    ]
+    velocity = torch.from_numpy(rng.normal(size=x.shape))
+    strain = torch.from_numpy(rng.normal(size=(3, 3)))
+    eye = torch.eye(3, dtype=torch.float64)
+    eps = 1.0e-6
+    for variable in variables:
+        f = cv.from_dict(variable.to_dict()).bind([0, 6], cell, pbc)
+        v, g, tensor = f(x, cell)
+        vp = f(x + eps * velocity, cell)[0]
+        vm = f(x - eps * velocity, cell)[0]
+        torch.testing.assert_close((vp - vm) / (2 * eps), (g * velocity).sum().reshape(1), atol=2e-8, rtol=2e-8)
+        plus, minus = eye + eps * strain, eye - eps * strain
+        vp, vm = f(x @ plus, cell @ plus)[0], f(x @ minus, cell @ minus)[0]
+        torch.testing.assert_close((vp - vm) / (2 * eps), (tensor * strain).sum((1, 2)), atol=3e-8, rtol=2e-8)
+        batched = variable.bind([0, 6, 13], cell.repeat(2, 1, 1), np.tile(pbc, (2, 1)))
+        v2, g2, t2 = batched(torch.cat((x, x, x[:1])), cell.repeat(2, 1, 1))
+        for actual, expected in ((v2, v.repeat(2)), (g2[:6], g), (t2, tensor.repeat(2, 1, 1))):
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0, msg=repr(variable))
+
+
+@pytest.mark.parametrize("periodic", [False, True])
+def test_packed_cv_plumed_oracle(tmp_path, periodic):
+    from turbomace import cv
+    from turbomace.pimd.plumed import _Context, plumed_kernel
+
+    pytest.importorskip("plumed")
+    kernel = plumed_kernel()
+    if not kernel:
+        pytest.skip("set PLUMED_KERNEL for the independent CV oracle")
+    seed = np.random.default_rng(723)
+    cell = np.array([[5.2, 0.0, 0.0], [1.4, 4.9, 0.0], [-0.5, 0.3, 5.7]])
+    xyz = seed.uniform(0.1, 0.7, (6, 3)) @ cell
+    if periodic:
+        xyz[2] += cell[0]
+    cells = torch.tensor(cell[None], dtype=torch.float64)
+    axes = np.full((1, 3), periodic)
+    nopbc = "" if periodic else " NOPBC"
+    reference = np.round(seed.normal(size=(4, 3)), 3)
+    pdb = tmp_path / "reference.pdb"
+    pdb.write_text(
+        "".join(
+            f"ATOM  {i + 1:5d}  CA  ALA A{i + 1:4d}    {x:8.3f}{y:8.3f}{z:8.3f}{1.0:6.2f}{1.0:6.2f}          C\n"
+            for i, (x, y, z) in enumerate(reference)
+        )
+        + "END\n"
+    )
+    cases = [
+        (cv.Distance(0, 2), "v: DISTANCE ATOMS=1,3" + nopbc, "v"),
+        (cv.Angle(0, 2, 1), "v: ANGLE ATOMS=1,3,2" + nopbc, "v"),
+        (cv.Torsion(3, 0, 1, 2), "v: TORSION ATOMS=4,1,2,3" + nopbc, "v"),
+        (cv.Cartesian(0, 0), "v: POSITION ATOM=1 NOPBC", "v.x"),
+        (
+            cv.GroupDistance([0, 1], [3, 4], [1, 2]),
+            "a: CENTER ATOMS=1,2 WEIGHTS=1,2"
+            + nopbc
+            + "\nb: CENTER ATOMS=4,5"
+            + nopbc
+            + "\nv: DISTANCE ATOMS=a,b"
+            + nopbc,
+            "v",
+        ),
+        (cv.GyrationRadius([0, 1, 2, 3]), "v: GYRATION ATOMS=1,2,3,4" + nopbc, "v"),
+        (cv.RMSD([0, 1, 2, 3], reference.tolist()), f"v: RMSD REFERENCE={pdb} TYPE=OPTIMAL" + nopbc, "v"),
+        (cv.Coordination([0, 1], [2, 3], 1.6), "v: COORDINATION GROUPA=1,2 GROUPB=3,4 R_0=1.6" + nopbc, "v"),
+        (
+            cv.LinearCombination([cv.Distance(0, 1), cv.Distance(0, 2)], [1.0, -2.0]),
+            "a: DISTANCE ATOMS=1,2"
+            + nopbc
+            + "\nb: DISTANCE ATOMS=1,3"
+            + nopbc
+            + "\nv: COMBINE ARG=a,b COEFFICIENTS=1,-2 PERIODIC=NO",
+            "v",
+        ),
+    ]
+    if periodic:
+        cases.extend(
+            [
+                (cv.CellVolume(), "v: VOLUME", "v"),
+                (cv.CellLength(0), "c: CELL\nv: CUSTOM ARG=c.ax,c.ay,c.az FUNC=sqrt(x*x+y*y+z*z) PERIODIC=NO", "v"),
+            ]
+        )
+    for i, (variable, commands, arg) in enumerate(cases):
+        output = tmp_path / f"COLVAR{i}"
+        inp = tmp_path / f"input{i}"
+        inp.write_text(
+            f"UNITS LENGTH=A ENERGY=eV TIME=fs\n{commands}\nbias: RESTRAINT ARG={arg} AT=0 KAPPA=1\n"
+            f"PRINT ARG={arg} FILE={output} STRIDE=1 FMT=%.17g\n"
+        )
+        ctx = _Context(
+            len(xyz),
+            np.ones(len(xyz)),
+            cell.copy() if periodic else None,
+            0.025,
+            1.0,
+            inp,
+            tmp_path / f"log{i}",
+            False,
+            kernel,
+        )
+        try:
+            energy = ctx.calc(0, xyz, False)
+            forces = ctx.forces.copy()
+            ctx.kernel.cmd("update")
+        finally:
+            ctx.close()
+        v, g, _ = variable.bind([0, len(xyz)], cells, axes)(torch.tensor(xyz), cells)
+        np.testing.assert_allclose(
+            v, np.loadtxt(output, ndmin=2)[:, 1], atol=1e-10, rtol=1e-10, err_msg=repr(variable)
+        )
+        np.testing.assert_allclose(0.5 * v.square(), energy, atol=1e-10, rtol=1e-10)
+        np.testing.assert_allclose(-v * g, forces, atol=1e-10, rtol=1e-10, err_msg=repr(variable))
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA graph capture")
+def test_packed_cv_graph_capture():
+    """Every CV captures with fixed addresses and observes new positions on replay."""
+    from turbomace import cv
+    from itertools import chain
+
+    rng = np.random.default_rng(1728)
+    x = torch.tensor(rng.normal(size=(8, 3)), dtype=torch.float64)
+    cell = torch.tensor([[[4.0, 0.0, 0.0], [1.0, 4.2, 0.0], [-0.5, 0.4, 4.7]]], dtype=torch.float64)
+    axes = np.ones((1, 3), dtype=bool)
+    ref = rng.normal(size=(8, 3)).tolist()
+    variables = [
+        cv.Cartesian(1, 2),
+        cv.Distance(0, 1),
+        cv.Angle(0, 1, 2),
+        cv.Torsion(0, 1, 2, 3),
+        cv.GroupDistance([0, 1], [2, 3]),
+        cv.GyrationRadius([0, 1, 2, 3]),
+        cv.RMSD(list(range(8)), ref),
+        cv.Coordination([0, 1], [2, 3], 2.0),
+        cv.CellVolume(),
+        cv.CellLength(1),
+    ]
+    dev, dc = x.cuda(), cell.cuda()
+    functions = [v.bind([0, 8], dc, axes) for v in variables]
+    side = torch.cuda.Stream()
+    side.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(side):
+        for evaluate in functions:
+            evaluate(dev, dc)
+    torch.cuda.current_stream().wait_stream(side)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        outputs = list(chain.from_iterable(f(dev, dc) for f in functions))
+    x[2, 1] += 0.17
+    dev.copy_(x)
+    graph.replay()
+    packed = torch.cat((dev, dev + 0.27))
+    packed_cells = dc.repeat(2, 1, 1)
+    for variable, single in zip(variables, functions):
+        many = variable.bind([0, 8, 16], packed_cells, np.repeat(axes, 2, axis=0))(packed, packed_cells)
+        for a, b in zip(single(dev, dc), many):
+            assert torch.equal(a, b[: len(a)]), type(variable).__name__
+    refs = chain.from_iterable(v.bind([0, 8], cell, axes)(x, cell) for v in variables)
+    for output, reference in zip(outputs, refs):
+        torch.testing.assert_close(output.cpu(), reference, atol=1e-11, rtol=1e-11)
+
+
+def test_packed_distance_after_large_shear():
+    """The closest image can leave the 27 neighbours of the setup basis under shear."""
+    from ase.geometry import find_mic
+    from turbomace.cv import Distance
+
+    cells = torch.eye(3, dtype=torch.float64)[None]
+    positions = torch.tensor([[0.0, 0.0, 0.0], [12.4, 0.49, 2.67]], dtype=torch.float64)
+    for axes in ([True, True, True], [True, True, False]):
+        f = Distance(0, 1).bind([0, 2], cells, np.array([axes]))
+        sheared = torch.tensor([[[1.0, 0.0, 0.0], [25.0, 1.0, 0.0], [0.3, 0.1, 1.0]]], dtype=torch.float64)
+        expected, r = find_mic(positions[1].numpy(), sheared[0].numpy(), axes)
+        val, grad, _ = f(positions, sheared)
+        np.testing.assert_allclose(val, r, rtol=1e-13)
+        np.testing.assert_allclose(grad[1], expected / r, rtol=1e-13)
+
+
+def test_packed_cv_layout_and_centroid_binding():
+    import json
+    from types import SimpleNamespace
+    from turbomace import cv
+
+    xyz = torch.arange(18, dtype=torch.float64).reshape(6, 3)
+    cell = torch.eye(3, dtype=xyz.dtype)[None].repeat(2, 1, 1)
+    state = SimpleNamespace(cells=cell, offsets=np.array([0, 3, 6]), pbc=np.zeros(2, dtype=bool))
+    var = cv.from_dict(json.loads(json.dumps(cv.GyrationRadius(np.arange(3), mic=False).to_dict())))
+    evaluate = var.bind_centroids(state)
+    value, _, _ = evaluate(xyz, cell)
+    assert (value > 0).all()
+    variables = [var, cv.Cartesian(0, 1)]
+    multiple = cv.bind_many(variables, state.offsets, cell, False)(xyz, cell)
+    assert [a.shape for a in multiple] == [(2, 2), (6, 2, 3), (2, 2, 3, 3)]
+    for i, variable in enumerate(variables):
+        for columns, one in zip(multiple, variable.bind_centroids(state)(xyz, cell)):
+            assert torch.equal(columns[:, i], one)
+    for x, c in ((xyz[:-1], cell), (xyz, cell[:1]), (xyz.float(), cell)):
+        with pytest.raises(ValueError, match="bound batch"):
+            evaluate(x, c)
+
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_packed_rmsd_exact_superposition(dtype):
+    from turbomace.cv import RMSD
+
+    ref = np.random.default_rng(728).normal(size=(9, 3))
+    rotation, _ = np.linalg.qr(np.random.default_rng(71).normal(size=(3, 3)))
+    x = torch.tensor(ref @ rotation + [1.0, -2.5, 0.7], dtype=dtype)
+    cell = torch.eye(3, dtype=dtype)[None]
+    value, gradient, strain = RMSD(list(range(9)), ref, mic=False).bind([0, 9], cell, False)(x, cell)
+    for output in (value, gradient, strain):
+        assert torch.count_nonzero(output) == 0

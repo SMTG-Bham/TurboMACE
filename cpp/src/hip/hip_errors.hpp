@@ -13,7 +13,7 @@ struct OutOfMemory : RuntimeError {
 };
 
 // A sticky error that lost the process's GPU context (the CUDA engine's cuda_detail::ContextLost, which the generated
-// engine names hip_detail::ContextLost, #490).
+// engine names hip_detail::ContextLost).
 struct ContextLost : RuntimeError {
   using RuntimeError::RuntimeError;
 };

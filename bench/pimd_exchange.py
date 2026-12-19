@@ -1,4 +1,4 @@
-"""MBAR barrier precision at matched force cost on replicated two-atom umbrella ladders (#526).
+"""MBAR barrier precision at matched force cost on replicated two-atom umbrella ladders.
 
 Run from the checkout with OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 and
 `python -m bench.pimd_exchange`. Add `--gated` for a radial double well whose

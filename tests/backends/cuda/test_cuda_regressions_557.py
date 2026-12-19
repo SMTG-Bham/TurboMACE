@@ -1,4 +1,4 @@
-"""CUDA regression checks prompted by the fixes in Symmetrix-XL 0.2.0 (#557): determinism of density-normalised
+"""CUDA regression checks prompted by the fixes in Symmetrix-XL 0.2.0: determinism of density-normalised
 models with and without tiling, skin pairs past the cutoff, frames without edges in fp32, and a cell change inside
 the neighbour-reuse window."""
 

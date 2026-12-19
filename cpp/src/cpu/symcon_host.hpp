@@ -29,13 +29,13 @@ struct Block {
   // prepared: unique (M, mono) pairs sorted by mono; coef per present element
   std::vector<int32_t> pM, pmono;
   std::vector<real> coef;  // [n_present, n_pairs, C]
-  // channel-chunked CPU kernels (#23): pairs grouped by output component M (q order kept within M),
+  // channel-chunked CPU kernels: pairs grouped by output component M (q order kept within M),
   // and the pair range of each monomial (pairs are sorted by monomial)
   std::vector<int32_t> fM_off, fM_q;  // [d + 1], [n_pairs]
   std::vector<int32_t> mono_poff;     // [n_mono + 1]
 };
 
-// Channel chunk of the CPU symmetric contraction (TM_SYMCON_CHUNK, #23): every node is processed in chunks of
+// Channel chunk of the CPU symmetric contraction (TM_SYMCON_CHUNK): every node is processed in chunks of
 // W channels so that its monomial values (and gradients) stay in L1 (the whole-row walk keeps n_mono x C values,
 // 213 KB in fp32 for a 128-channel L=1 block, in L2). 0 = whole rows (the previous kernel), else 4/8/16/32/64
 // (default: chunk_w).
@@ -68,13 +68,13 @@ inline bool symcon_split_tasks(int64_t n_nodes) {
 inline int symcon_chunk_env() {
   return int(env_int("TM_SYMCON_CHUNK", -1));  // -1: default
 }
-// Coefficient table of the CPU walk (TM_SYMCON_TABLE, #305): chunk-major [slot][C / W][P_total][W], so that a (node,
+// Coefficient table of the CPU walk (TM_SYMCON_TABLE): chunk-major [slot][C / W][P_total][W], so that a (node,
 // chunk) task reads its coefficients front to back; 0 = the shared [slot][P_total][C] table (W values per row, a
 // strided read). Same arithmetic in the same order: the same bits either way.
 inline bool symcon_table_env() {
   return env_on("TM_SYMCON_TABLE");
 }
-// Register accumulators of the CPU walk's forward pass (TM_SYMCON_REGACC, #306): an op with at most kRegOut output
+// Register accumulators of the CPU walk's forward pass (TM_SYMCON_REGACC): an op with at most kRegOut output
 // components keeps each component's W-channel sum in registers through the walk and stores it straight to the
 // output row; 0 = the previous accumulator rows in memory (a load and a store per pair), 1 = on at every width.
 // Each output component still sums its pairs in walk order: the same bits either way.
@@ -84,7 +84,7 @@ inline int symcon_regacc_env() {
   if (!e || !*e) return -1;  // default
   return std::string(e) == "0" ? 0 : 1;
 }
-// 64-byte alignment of the CPU walk's buffers (TM_SYMCON_ALIGN, #505): bit 0 the per-task scratch rows (X, the
+// 64-byte alignment of the CPU walk's buffers (TM_SYMCON_ALIGN): bit 0 the per-task scratch rows (X, the
 // forward accumulators, the backward dE/dX rows), bit 1 the chunk-major coefficient table; default 3 (both), 0 = the
 // previous plain std::vector addresses (16-byte aligned with glibc, so most W-channel vectors split a cache line).
 // Only addresses change: the same bits either way. Compiled out (always 0) without AVX: 16-byte vectors at glibc's
@@ -128,7 +128,7 @@ struct SymconOp : Op {
   std::vector<int32_t> el_slot;  // model element -> slot in coef tables
   int n_slots = 0;
   std::vector<int32_t> comp_block, comp_m;  // component i -> (input block, m)
-  // Depth-first walk (#23, TM_SYMCON_DFS): the union of every block's monomials as one forest (a monomial's parent
+  // Depth-first walk (TM_SYMCON_DFS): the union of every block's monomials as one forest (a monomial's parent
   // is its prefix, children ordered by their last component), flattened in preorder. Node i's subtree is
   // [i, end); its pairs [pb, pe) are (output slot = slot_base[block] + M, block, coefficient row q of the block,
   // row qg of the concatenated table coef_all, or of the CPU's chunk-major coef_cw). Used by the CPU kernels and the
@@ -146,12 +146,12 @@ struct SymconOp : Op {
   int64_t P_total = 0;
   // [n_slots][P_total][C]: the CUDA generic walk uploads it, and the CPU walk reads it under TM_SYMCON_TABLE=0
   std::vector<real> coef_all;
-  // CPU walk only (#305): coef_all chunk-major, [n_slots][C / cw][P_total][cw], built by the CPU prepare() when the
+  // CPU walk only: coef_all chunk-major, [n_slots][C / cw][P_total][cw], built by the CPU prepare() when the
   // walk runs at chunk width cw (0 = not built: the walk reads coef_all)
   std::vector<real> coef_cw;
   int cw = 0;
   int64_t cw_off = 0;  // first used element of coef_cw: its 64-byte boundary under TM_SYMCON_ALIGN bit 1, else 0
-  // CPU walk only (#306): with n_out <= kRegOut, the coefficient row (qg) of each walk node's pair to each output
+  // CPU walk only: with n_out <= kRegOut, the coefficient row (qg) of each walk node's pair to each output
   // slot, -1 if none, [walk.size()][n_out]; and each slot's output offset (N * block offset, set per call), block
   // size d and component m. Empty when not built (TM_SYMCON_REGACC=0, too many outputs).
   std::vector<int32_t> wrow;
@@ -300,7 +300,7 @@ struct SymconOp : Op {
     build_reg_rows();
   }
 
-  // the dense per-node rows of the register-accumulator walk (#306); left empty when it does not apply
+  // the dense per-node rows of the register-accumulator walk; left empty when it does not apply
   void build_reg_rows() {
     static const int env = symcon_regacc_env();
     wrow.clear();
@@ -327,13 +327,13 @@ struct SymconOp : Op {
   template <int W>
   int walk_reg_out() const {
     static const int env = symcon_regacc_env();
-    // default on at every width: with the default widths the forward symcon is 8-37% faster than the previous
-    // default (32 channels, accumulator rows; job 61650008; also faster at 8 and 16 channels, and at 64 except OMAT-0 fp32 on one thread)
+    // default on at every width: the forward symcon is faster than with accumulator rows in memory (at 64 channels,
+    // all but some fp32 single-thread cases)
     if (wrow.empty() || env == 0) return 0;
     return n_out;
   }
 
-  // the walk's chunk-major table (#305): built for the chunk width the walk will run at, else left empty (row and
+  // the walk's chunk-major table: built for the chunk width the walk will run at, else left empty (row and
   // chunked-row fallbacks read B.coef, TM_SYMCON_TABLE=0 reads coef_all)
   void build_chunk_table() {
     static const bool on = symcon_table_env();
@@ -448,13 +448,13 @@ struct SymconOp : Op {
     }
   }
 
-  // ---- channel-chunked kernels (#23): one node, W channels at a time (see symcon_chunk_env)
+  // ---- channel-chunked kernels: one node, W channels at a time (see symcon_chunk_env)
   int chunk_w() const {
     static const int env = symcon_chunk_env();
     constexpr int VW = simd::Vec<real>::W;
-    if (env < 0) {  // default (#306, job 61650008, with the chunk-major table and register accumulators): 32
-      // channels in fp32 (16 and 8 slower, 64 slower backward), 16 in fp64 (32 1-4% slower per call on the
-      // correlation-4 model; 64 11-15% slower), else the widest smaller width that divides C. Same bits at any width
+    if (env < 0) {  // default (with the chunk-major table and register accumulators): 32 channels in fp32
+      // (16 and 8 slower, 64 slower backward), 16 in fp64 (32 and 64 slower), else the widest smaller width that
+      // divides C. Same bits at any width
       constexpr int first = sizeof(real) == 8 ? 16 : 32;
       for (int w : {32, 16, 8, 4})
         if (w <= first && w % VW == 0 && C % w == 0) return w;
@@ -604,7 +604,7 @@ struct SymconOp : Op {
     }
   }
 
-  // ---- depth-first walk kernels (#23): one node, W channels at a time; a monomial's value (and, backward, its
+  // ---- depth-first walk kernels: one node, W channels at a time; a monomial's value (and, backward, its
   // gradient) is a W-wide register block alive only while its subtree is walked
   template <int W>
   struct WalkCtx {
@@ -617,7 +617,7 @@ struct SymconOp : Op {
     const real* const* go;  // backward: dE/dout row of each output slot (+ u0)
     const int32_t* rows;    // forward with register accumulators: wrow
   };
-  // forward walk with register accumulators (#306): a[s] is output slot s's W-channel sum; each slot gets at most one
+  // forward walk with register accumulators: a[s] is output slot s's W-channel sum; each slot gets at most one
   // pair per node, added in walk order as walk_fwd adds it to its accumulator row, so the sums are the same bits
   template <int W, int NOUT, int D>
   static void walk_fwd_reg(const WalkCtx<W>& c, int32_t i, const typename simd::Vec<real>::v* wp,

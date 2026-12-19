@@ -1,4 +1,4 @@
-"""Biases on the ring-polymer centroid (#60).
+"""Biases on the ring-polymer centroid.
 
 A physical bias ``B`` on the Cartesian centroids ``qbar = (1/P) sum_s q_s`` enters the path-integral Hamiltonian
 as ``H_P + P B(qbar)``. Sampled at ``exp(-beta H_P / P)`` this weights the centroid by ``exp(-beta B(qbar))``, the
@@ -15,7 +15,8 @@ The driver calls a bias at fixed points of each step (:func:`turbomace.pimd.pimd
    ``[A, 3]`` (device tensors), plus ``dB/dstrain`` ``[W, 3, 3]`` or ``None``; ``checkpoint`` asks
    history-keeping biases to flush;
 3. ``commit(step)`` exactly once per step, after the momenta and the thermostat are final: the bias may now change
-   its state (deposit a hill); the force already used is never recomputed;
+   its state (deposit a hill); the force already used is never recomputed; then ``stopped()`` lists the walkers
+   that asked to stop there (a PLUMED ``COMMITTOR``), which the driver ends at this step as finished and drops;
 4. at checkpoints, ``outputs()`` (files whose size must be restored on restart) and ``snapshots()`` (files copied
    into the checkpoint); on restart ``restore(files, sizes, step, state, timestep_fs)`` instead of ``setup``;
 5. ``drop(walkers)`` when walkers stop, ``close()`` at the end (also on errors).
@@ -52,7 +53,7 @@ class CentroidBias:
     def setup(self, state, timestep_fs: float, restart: bool = False, alive=None) -> None:
         """Prepare a run over ``state``'s walkers. ``alive`` (a restart after failures) is a boolean mask over the
         call's original walkers, whose ``True`` entries are ``state``'s walkers in order; per-walker data given to
-        the constructor are indexed by the original walkers (#96). The constructor's arguments are not changed,
+        the constructor are indexed by the original walkers. The constructor's arguments are not changed,
         so one bias can drive several calls."""
 
     def evaluate(self, step: int, state, checkpoint: bool = False, centroids=None):
@@ -62,7 +63,8 @@ class CentroidBias:
         raise NotImplementedError
 
     def evaluate_with_model(self, step, state, energy, forces, checkpoint=False, centroids=None):
-        """Evaluate after the model, with its physical energies [P,W] and forces [P,A,3] available.
+        """Evaluate after the model, with its physical energies [P,W] and forces [P,A,3] available. An override
+        that also takes ``virial`` is given the model's dE/dstrain [P,W,3,3] (None unless the run computes it).
 
         Ordinary centroid biases need only the positions. A one-bead mixed Hamiltonian can reuse the model
         evaluation here to form an energy and force difference.
@@ -72,15 +74,21 @@ class CentroidBias:
     def commit(self, step: int) -> None:
         pass
 
+    def stopped(self) -> list:
+        """Positions of the walkers that asked to stop at the last :meth:`commit` (a PLUMED ``COMMITTOR``): the
+        driver ends them at that step as finished, not failed, and drops them (:meth:`drop`)."""
+        return []
+
     def outputs(self) -> dict:
         return {}
 
     def snapshots(self) -> dict:
         return {}
 
-    def restore(self, files: dict, sizes: dict, step: int, state, timestep_fs: float = None, alive=None) -> None:
+    def restore(self, files: dict, sizes: dict, step: int, state, timestep_fs: float = None, alive=None):
         """Resume at checkpoint ``step`` (``alive`` as in :meth:`setup`): a stateless bias only sets itself up
-        again."""
+        again. A bias that evaluates itself again at the checkpoint returns that energy per walker (NaN where it
+        cannot be compared), and the driver raises unless it equals the checkpoint's; ``None`` skips the check."""
         self.setup(state, timestep_fs, restart=True, alive=alive)
 
     def drop(self, walkers) -> None:

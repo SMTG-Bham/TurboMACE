@@ -1,4 +1,4 @@
-"""cap_dd.py -- #120 capacity: the largest SrTiO3 system that runs domain-decomposed MD on this job's ranks,
+"""cap_dd.py -- capacity: the largest SrTiO3 system that runs domain-decomposed MD on this job's ranks,
 untiled and tiled.
 
 Two commands, both started on every rank of an srun step (one rank per GPU, as dd.py):

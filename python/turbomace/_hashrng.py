@@ -1,4 +1,4 @@
-"""The counter-based hash generator shared by the MD, domain-decomposed and path-integral noise (#44, #58).
+"""The counter-based hash generator shared by the MD, domain-decomposed and path-integral noise.
 
 A counter ``x`` (an int64 tensor, or a Python int for the host-side mixing) goes through xorshift-multiply rounds on
 63 bits; its top 52 bits give a uniform in ``(0, 1)``, and pairs of uniforms a standard normal (Box-Muller). The

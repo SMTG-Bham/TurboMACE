@@ -1,4 +1,4 @@
-"""Metal engine workspace API (#508, as the CPU and CUDA engines): ``memory_report()`` and ``release_workspace()``.
+"""Metal engine workspace API (as the CPU and CUDA engines): ``memory_report()`` and ``release_workspace()``.
 
 A release frees the per-call buffers (values, gradients, op scratch, the cached MPS matrices that hold them) and keeps
 the weights, spline tables and the graph; the next call reallocates them and gives the same bits."""

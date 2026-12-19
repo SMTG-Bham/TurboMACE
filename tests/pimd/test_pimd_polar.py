@@ -1,4 +1,4 @@
-"""Per-bead polar electrostatics, continuous dipoles and restart (#140)."""
+"""Per-bead polar electrostatics, continuous dipoles and restart."""
 
 import numpy as np
 import pytest
@@ -139,7 +139,7 @@ def test_dropping_one_walker_preserves_surviving_dipoles():
 
 
 def test_contracted_polar_correction_dipole_and_energy_gradient(polar_model):
-    """The polar part on P'=1 contributes its centroid dipole and the transpose-contracted force (#137)."""
+    """The polar part on P'=1 contributes its centroid dipole and the transpose-contracted force."""
     from support.pimd_helpers import HarmonicTrap
     from turbomace.pimd.forces import ContractedForces
 

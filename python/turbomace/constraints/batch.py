@@ -43,7 +43,7 @@ class BatchConstraints:
         self.packed = [cls.pack(entries, self) for cls, entries in ordered]
         self.proj = [p for p in self.packed if p.projects]
         # a variable-cell relaxation moves the atoms with the cell and then applies these in Cartesian coordinates
-        # (ASE's cell filters, #514); without them the reference-frame step gives the same result
+        # (ASE's cell filters); without them the reference-frame step gives the same result
         self.cartesian_steps = any(p.projects and cls.cell_frame == "cartesian" for (cls, _), p in zip(ordered,
                                                                                                          self.packed))
         self.has_cell = FixSymmetry in groups
@@ -95,7 +95,7 @@ class BatchConstraints:
         added (in place; not with ``bond_virial=False``), ``-sum_i x_i f_c,i`` over the atoms of bonded clusters with
         each cluster made whole, so a barostat sees the pressure of the constrained system (as GROMACS adds the
         constraint virial), and the virial ``-r (x) f`` of the atom-pair restraints (:class:`Hookean`,
-        :class:`ExternalForce`; #514). ``cell``: the current cells, when ``batch.cell`` is not them (a variable-cell
+        :class:`ExternalForce`). ``cell``: the current cells, when ``batch.cell`` is not them (a variable-cell
         relaxation keeps the reference cells there). ``molecular``: the barostat scales the bonded clusters as rigid
         bodies, so the virial gets the molecular correction instead of the bond constraints' own virial."""
         ctx = self._ctx(batch, cell)
@@ -105,7 +105,7 @@ class BatchConstraints:
             return
         if virial is not None and bond_virial and self.has_bonds and molecular:
             # a molecular barostat moves the rigid molecules as wholes: the engine's atomic virial plus the
-            # intramolecular part of the physical forces (the constraint forces are internal and drop out, #514)
+            # intramolecular part of the physical forces (the constraint forces are internal and drop out)
             virial.add_(self.molecular_virial(batch, pos, self.mass, forces))
         elif virial is not None and bond_virial and self.has_bonds:
             # the bond-type constraints' own forces (projected alone: other constraints' corrections are not
@@ -197,7 +197,7 @@ class BatchConstraints:
     def scale_molecules(self, batch, pos, mass, scale):
         """``pos`` after a volume move that scales the centre of mass of every bonded cluster (made whole along its
         bonds) and moves its atoms rigidly with it, so bond lengths and internal coordinates are unchanged; atoms in
-        no cluster scale about the origin (#514: the exact move for rigid molecules, Frenkel and Smit Sec. 5.4 for
+        no cluster scale about the origin (the exact move for rigid molecules, Frenkel and Smit Sec. 5.4 for
         molecular systems). ``scale``: a linear factor per system ``(S,)``, or a deformation per system ``(S, 3, 3)``
         acting on row vectors, ``x <- x M`` (anisotropic barostats)."""
         atoms, index, k, msys, _ = self._molecules(batch)
@@ -399,7 +399,7 @@ def bind_all(per_struct, structures, driver, variable_cell=False):
                 raise NotImplementedError(f"{type(c).__name__} is implemented for relax only, not md")
             if driver == "relax" and not c.in_relax:
                 raise NotImplementedError(f"{type(c).__name__} is implemented for md only, not relax")
-            if variable_cell and not c.variable_cell:  # (every class can: #514; kept for future ones)
+            if variable_cell and not c.variable_cell:  # (every class can: kept for future ones)
                 raise NotImplementedError(f"{type(c).__name__} with a variable cell is not implemented; use "
                                           "cell=NoCell() (structure {i})".replace("{i}", str(i)))
             try:

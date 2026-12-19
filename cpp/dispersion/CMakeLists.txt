@@ -43,7 +43,7 @@ function(turbomace_dispersion_host target)
     target_link_libraries(${target} PUBLIC OpenMP::OpenMP_CXX)
   endif()
 endfunction()
-turbomace_dispersion_host(turbomace_dispersion_host)
+turbomace_dispersion_host(turbomace_dispersion_host ${TM_BASE_ISA_FLAGS})  # x86-64 when the variants are built
 foreach(isa v3 v4)
   if(TARGET _core_${isa})
     turbomace_dispersion_host(turbomace_dispersion_host_${isa} -march=x86-64-${isa} -mprefer-vector-width=256)
@@ -59,6 +59,8 @@ if(TM_WITH_CUDA)
   set_target_properties(turbomace_dispersion PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON
     CUDA_RUNTIME_LIBRARY Shared CUDA_SEPARABLE_COMPILATION OFF POSITION_INDEPENDENT_CODE ON)
   target_link_libraries(turbomace_dispersion PUBLIC CUDA::cudart turbomace_dispersion_host)
+  # CUB in a private namespace, as the engine's turbomace_cuda (alias in src/cuda/cub_primitives.cu)
+  target_compile_definitions(turbomace_dispersion PRIVATE CUB_WRAPPED_NAMESPACE=turbomace_cub)
   target_compile_options(turbomace_dispersion PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-O3 -fno-fast-math>
     $<$<COMPILE_LANGUAGE:CUDA>:-O3 -lineinfo --prec-div=true --prec-sqrt=true --ftz=false --fmad=true -Xcompiler=-fno-fast-math>)

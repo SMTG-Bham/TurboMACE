@@ -1,4 +1,4 @@
-"""Physical estimators of a path-integral run (#59).
+"""Physical estimators of a path-integral run.
 
 With ``P`` beads, physical masses and ``beta = 1/(kB T)``, sampled at ``exp(-beta H_P / P)``:
 
@@ -20,7 +20,7 @@ With ``P`` beads, physical masses and ``beta = 1/(kB T)``, sampled at ``exp(-bet
 * ``bias``, ``bias_ext``: the physical bias ``B(qbar)`` and ``P B`` in ``H_P``;
 * ``rgyr``: the mean over atoms of the radius of gyration ``sqrt((1/P) sum_s |q_si - qbar_i|^2)``;
 * ``ti_correction``: the Takahashi-Imada correction ``dV = (eps^2 hbar^2/(24 P)) sum_{s,i} |F^V_si|^2/m_i`` with
-  ``eps = beta/P`` (eV), from the forces already computed (#136). The Takahashi-Imada partition function, fourth
+  ``eps = beta/P`` (eV), from the forces already computed. The Takahashi-Imada partition function, fourth
   order in ``1/P`` against Trotter's second, is the Trotter one reweighted by ``exp(-beta dV)``; derivatives of its
   logarithm give the fourth-order estimators of :func:`takahashi_imada` (Takahashi and Imada, J. Phys. Soc. Jpn.
   53, 3765 (1984); Jang, Jang and Voth, J. Chem. Phys. 115, 7832 (2001)). It is derived for Trotter springs, so an
@@ -31,11 +31,11 @@ With ``P`` beads, physical masses and ``beta = 1/(kB T)``, sampled at ``exp(-bet
 energies by thermodynamic integration (Ceriotti and Markland, J. Chem. Phys. 138, 014112 (2013)).
 :func:`kinetic_cv_tensors` resolves ``K_i`` into its tensor ``K_i,ab = (kB T/2) delta_ab - 1/(2P) sum_s
 sym[(q_si - qbar_i)_a F_si,b]`` (the outer product where ``K_i`` takes a dot product, symmetrised; its trace is
-``K_i``), and :func:`bond_frame` turns it into a frame that moves with a bond (#525).
+``K_i``), and :func:`bond_frame` turns it into a frame that moves with a bond.
 
 All estimators are per walker and computed on the device. They count three degrees of freedom per atom, less its
-fixed Cartesian components (``FixAtoms``, ``FixCartesian``; #527): a fixed coordinate is classical and immobile,
-with no kinetic energy, bead spread or Takahashi-Imada term. A walker with ``FixCom`` (#527) has a fixed centroid
+fixed Cartesian components (``FixAtoms``, ``FixCartesian``): a fixed coordinate is classical and immobile,
+with no kinetic energy, bead spread or Takahashi-Imada term. A walker with ``FixCom`` has a fixed centroid
 centre of mass: its kinetic estimators lose the centre of mass's ``(3/2) kB T`` (each atom its mass share
 ``m_i/M``), so that they give the kinetic energy of the motion relative to the centre of mass, and its temperature
 counts three fewer bead momenta. A biased run's averages are biased-ensemble averages and
@@ -51,18 +51,18 @@ __all__ = ["FIELDS", "STRESS_FIELDS", "STRESS_LOG_FIELDS", "TI_FIELDS", "bond_fr
 
 FIELDS = ("potential", "kinetic_cv", "kinetic_prim", "energy", "spring", "kinetic_md", "temperature", "conserved",
           "bias", "bias_ext", "rgyr", "ti_correction")
-#: The Voigt components of the logged stress (#524), with their tensor indices.
+#: The Voigt components of the logged stress, with their tensor indices.
 STRESS_FIELDS = (("stress_cv_xx", 0, 0), ("stress_cv_yy", 1, 1), ("stress_cv_zz", 2, 2), ("stress_cv_yz", 1, 2),
                  ("stress_cv_xz", 0, 2), ("stress_cv_xy", 0, 1))
-#: The log fields of a run with ``log_stress=True`` (#524), after :data:`FIELDS`.
+#: The log fields of a run with ``log_stress=True``, after :data:`FIELDS`.
 STRESS_LOG_FIELDS = ("pressure_cv",) + tuple(name for name, _, _ in STRESS_FIELDS)
 
-#: Log fields with a Takahashi-Imada estimator, and the multiple of ``ti_correction`` each adds (#136).
+#: Log fields with a Takahashi-Imada estimator, and the multiple of ``ti_correction`` each adds.
 TI_FIELDS = {"potential": 2.0, "kinetic_prim": 1.0, "energy": 3.0, "rgyr": 0.0}
 
 
 def _spread(state, free):
-    """``q_si - qbar_i`` ``[P, A, 3]``, zero along fixed coordinates (``free`` ``[A, 3]``, 1 where free; #527): their
+    """``q_si - qbar_i`` ``[P, A, 3]``, zero along fixed coordinates (``free`` ``[A, 3]``, 1 where free): their
     beads coincide, but their mean need not round back to the shared position."""
     d = state.q - state.centroid()[None]
     return d if free is None else d * free
@@ -76,8 +76,8 @@ def radius_of_gyration(state, free=None):
 
 def kinetic_cv_atoms(state, forces, free=None, com=None):
     """Per-atom centroid-virial kinetic energy ``[A]`` (eV), from the potential's own forces ``[P, A, 3]``. With
-    fixed coordinates (#527), ``free`` ``[A, 3]`` is 1 for the free ones: each counts ``kB T/2``, a fixed one
-    nothing. With a fixed centroid centre of mass (FixCom, #527), ``com`` ``[A]`` is each atom's mass share
+    fixed coordinates, ``free`` ``[A, 3]`` is 1 for the free ones: each counts ``kB T/2``, a fixed one
+    nothing. With a fixed centroid centre of mass (FixCom), ``com`` ``[A]`` is each atom's mass share
     ``m_i/M`` of its walker (0 for walkers without): atom ``i`` loses that share of the centre of mass's
     ``(3/2) kB T``."""
     virial_atom = (_spread(state, free) * forces).sum(-1).sum(0)
@@ -90,7 +90,7 @@ def kinetic_cv_atoms(state, forces, free=None, com=None):
 
 def kinetic_cv_tensors(state, forces, free=None, com=None):
     """Per-atom centroid-virial kinetic-energy tensor ``[A, 3, 3]`` (eV), from the potential's own forces
-    ``[P, A, 3]`` (#525): ``K_i,ab = (kB T/2) delta_ab - 1/(2P) sum_s sym[(q_si - qbar_i)_a F_si,b]``, symmetrised.
+    ``[P, A, 3]``: ``K_i,ab = (kB T/2) delta_ab - 1/(2P) sum_s sym[(q_si - qbar_i)_a F_si,b]``, symmetrised.
     Its trace is :func:`kinetic_cv_atoms`; with ``free`` (as there) the rows and columns of fixed coordinates are
     zero, and with ``com`` (as there) the diagonal loses ``(kB T/2) m_i/M``."""
     import torch
@@ -106,7 +106,7 @@ def kinetic_cv_tensors(state, forces, free=None, com=None):
 
 
 def bond_frame(tensors, positions, atom: int, bonded: int, plane=None, cell=None):
-    """An atom's tensors in a frame that moves with a bond (#525), as numpy ``[frames, 3, 3]``.
+    """An atom's tensors in a frame that moves with a bond, as numpy ``[frames, 3, 3]``.
 
     ``tensors`` ``[frames, n, 3, 3]`` (``PIMDResult.kinetic_cv_tensors``) and ``positions`` ``[frames, n, 3]`` (the
     centroids, ``PIMDResult.trajectory``). Axis 1 points from ``atom`` to ``bonded``; axis 2 is perpendicular to it
@@ -162,13 +162,13 @@ def estimators(state, energy, forces, heat, bias=None, springs=None, free=None, 
     energy removed by the thermostat; ``bias`` ``[W]`` the physical centroid bias or ``None``. ``springs``: ``None``
     for Trotter springs, or ``(C, omega, blocks)`` (the normal-mode transform, the mode frequencies ``[P, A]`` and the
     walkers' atom ranges, as the integrator uses them) for any other circulant springs. ``free``: ``None``, or
-    ``[A, 3]`` with 1 for free and 0 for fixed coordinates (#527): the kinetic estimators and the temperature count
+    ``[A, 3]`` with 1 for free and 0 for fixed coordinates: the kinetic estimators and the temperature count
     the free ones, ``rgyr`` averages over the atoms with any, and fixed atoms add no Takahashi-Imada term. ``com``:
-    ``None``, or each atom's mass share ``m_i/M`` of a walker whose centroid centre of mass is fixed (FixCom, #527;
+    ``None``, or each atom's mass share ``m_i/M`` of a walker whose centroid centre of mass is fixed (FixCom;
     0 elsewhere) ``[A]``: the kinetic estimators lose the centre of mass's ``(3/2) kB T`` and the temperature its
-    three centroid momenta. ``stress``: the centroid-virial pressure tensor ``[W, 3, 3]`` (eV/A^3, #524), giving the
+    three centroid momenta. ``stress``: the centroid-virial pressure tensor ``[W, 3, 3]`` (eV/A^3), giving the
     :data:`STRESS_LOG_FIELDS` too (GPa; NaN for isolated walkers), or ``None``. ``volume`` ``[W]`` (A^3): the
-    cells' volumes of a run with a barostat (#65), logged as ``volume``."""
+    cells' volumes of a run with a barostat, logged as ``volume``."""
     import torch
 
     P = state.P
@@ -195,14 +195,14 @@ def estimators(state, energy, forces, heat, bias=None, springs=None, free=None, 
         kinetic_prim = 1.5 * n * P * kt - spring / P
         rg = state.walker_sum(radius_of_gyration(state)) / n
         f2m = state.walker_sum((forces * forces).sum(-1).sum(0) / m)  # sum_{s,i} |F_si|^2 / m_i
-    else:  # fixed coordinates (#527)
+    else:  # fixed coordinates
         dof = state.walker_sum(free.sum(-1))
         kinetic_prim = 0.5 * dof * P * kt - spring / P
         rg = state.walker_sum(radius_of_gyration(state, free)) / state.walker_sum((free.sum(-1) > 0).to(m.dtype))
         ff = forces * free
         f2m = state.walker_sum((ff * ff).sum(-1).sum(0) / m)
     momenta = dof * P  # the bead momenta's degrees of freedom
-    if com is not None:  # FixCom (#527): 1 for a walker with it
+    if com is not None:  # FixCom: 1 for a walker with it
         on = state.walker_sum(com)
         kinetic_prim = kinetic_prim - 1.5 * on * kt
         momenta = momenta - 3.0 * on
@@ -235,7 +235,7 @@ def estimators(state, energy, forces, heat, bias=None, springs=None, free=None, 
 
 
 def takahashi_imada(log, name: str, temperature: float):
-    """Takahashi-Imada estimator of log field ``name`` (#136): ``(values, log_weights)``, the per-row estimator and
+    """Takahashi-Imada estimator of log field ``name``: ``(values, log_weights)``, the per-row estimator and
     ``-beta ti_correction``, for :func:`~turbomace.pimd.statistics.reweighted_mean`.
 
     With ``Z_TI = Z_Trotter <exp(-beta dV)>``, the mass derivative gives the kinetic energy

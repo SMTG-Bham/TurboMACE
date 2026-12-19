@@ -1,4 +1,4 @@
-"""Monte-Carlo barostat for :func:`turbomace.md.md` (a component of :class:`turbomace.md.NPT`, #117).
+"""Monte-Carlo barostat for :func:`turbomace.md.md` (a component of :class:`turbomace.md.NPT`).
 
 Written from the isothermal-isobaric Monte Carlo of D. Frenkel and B. Smit, *Understanding Molecular Simulation*
 (2nd ed., Academic Press 2002), Sec. 5.4 (volume moves in ``ln V``, the acceptance rule of their eq. 5.4.13 with the
@@ -26,7 +26,7 @@ in the rule becomes the position degrees of freedom the constraints leave over t
 coordinate constraints (rigid molecules: SHAKE water, X-H bonds) make the move scale the centre of mass of every
 bonded cluster, made whole along its bonds, and carry its atoms rigidly with it (molecular scaling, Frenkel and Smit
 Sec. 5.4 for molecules), so the bonds keep their lengths and ``N`` in the rule is the number of scaled centres, the
-clusters plus the atoms in none (#514). They combine with atom-pair restraints but not with the position
+clusters plus the atoms in none. They combine with atom-pair restraints but not with the position
 constraints (fixed atoms, lines, planes, the centre of mass: a fixed atom inside a moving cluster has no meaning).
 ``FixSymmetry`` is refused (not tested with the move).
 
@@ -65,7 +65,7 @@ class MonteCarloBarostat(Barostat):
     params = ("pressure", "interval", "max_dv", "adapt")
     needs_virial = False
     evaluates = True  # asks the driver for energies at trial geometries (state.trial_energy)
-    # speculative chunks and step graphs end before every move step (the driver's chunk cap, #503): inside them
+    # speculative chunks and step graphs end before every move step (the driver's chunk cap): inside them
     # apply() has nothing to do
     graph_safe = True
     state_tags = {"dlnv": "sys", "tries": "sys", "accepted": "sys", "window_tries": "sys", "window_accepted": "sys"}
@@ -85,7 +85,7 @@ class MonteCarloBarostat(Barostat):
                 "accepted": z.clone(), "window_tries": z.clone(), "window_accepted": z.clone()}
 
     def moves_at(self, nstep: int) -> bool:
-        """Whether step ``nstep`` makes a volume move (the driver takes those steps alone, #503)."""
+        """Whether step ``nstep`` makes a volume move (the driver takes those steps alone)."""
         return nstep % self.interval == 0
 
     def next_move(self, nstep: int) -> int:
@@ -106,7 +106,7 @@ class MonteCarloBarostat(Barostat):
         dln = cs["dlnv"] * (2.0 * u[:, 0] - 1.0)
         scale = torch.exp(dln / 3.0)
         rigid = st.constraints is not None and st.constraints.has_bonds
-        if rigid:  # bonded clusters move as rigid bodies: their centres of mass scale (#514)
+        if rigid:  # bonded clusters move as rigid bodies: their centres of mass scale
             pos_t = st.constraints.scale_molecules(st, st.pos, st.mass, scale)
         else:
             pos_t = st.pos * scale[st.system][:, None]
@@ -115,7 +115,7 @@ class MonteCarloBarostat(Barostat):
         e_t = st.trial_energy(pos_t, cell_t)
         # N of the acceptance rule: the atoms per system, or with position constraints and restraints the position
         # degrees of freedom they leave over three (each free Cartesian coordinate scales with V^(1/3), a fixed atom,
-        # line or plane coordinate stays at its place in the reference frame of the cell: #514)
+        # line or plane coordinate stays at its place in the reference frame of the cell)
         # (with bonded clusters: the scaled centres, the clusters plus the atoms in none)
         n = st.cached("mc_n_atoms", lambda: st.sum(torch.ones_like(st.mass)) if st.constraints is None
                       else st.constraints.scaled_centres(st).to(st.mass.dtype) if rigid

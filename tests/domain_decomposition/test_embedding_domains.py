@@ -1,4 +1,4 @@
-"""domains= evaluates the structure's joint-embedding charge and spin (#355).
+"""domains= evaluates the structure's joint-embedding charge and spin.
 
 Two ranks share one GPU through gloo, so the halo exchange runs between them; their MD trajectory and relaxation
 energy must match one GPU on the same charged structure. The structure's charge and spin change the energy by far

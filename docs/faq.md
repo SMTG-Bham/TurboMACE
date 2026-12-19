@@ -1,295 +1,478 @@
-# FAQ and troubleshooting
+# Troubleshooting
 
-## AMD GPUs (HIP)
+## Why did autotune return auto?
 
-For repeated HIP host graphs, may fresh NumPy arrays share a version? Yes, when species/system/edge values and dimensions are unchanged; the version describes immutable topology values, not pointer identity. Change it when those values change. Positions and Cartesian shifts can change at the same version and are always uploaded. #218 passes MI210 correctness/direct-copy and strict124 checks; minimal reversed-order graph/ASE timing also passes. The report retains the initial control-path limitation and limits the timing claims to the measured small fixture.
+The usual kernel can already be fastest. Calibration also keeps it when
+no eligible alternative passes the accuracy check or the timing improvement
+does not repeat. Inspect `report["timings_ms"]` on a fresh search.
+Use `screen_calls` to distinguish short screens from full ones. A lower
+screening time alone is insufficient. Check `confirmation_ms` for
+repeat timings. If neither the screen nor the first confirmation saves 2%,
+a further comparison cannot change the result. A candidate in `pruned_calls` passed the numerical check
+but could no longer beat the fastest complete screen. The report omits
+schedules that cannot run or fail the numerical check.
 
-### Can I differentiate resident ROCm energies?
+An `inner` entry reports the shorter list separately. A moving trajectory
+may use only the original list, even when calibration finds a faster kernel
+for the shorter one. A cached list has no timing samples.
+The first lookup in a process reads the native library to identify the build.
+To repeat the measurement on an idle GPU, call
+`atoms.calc.autotune(atoms, refresh=True)`. See the
+[eligibility rules](reference/configuration.md#cuda-forward-calibration).
 
-Use `turbomace.torch_op.energy` for first-order position gradients, including weighted batches.
-`compute_torch` itself returns detached outputs. Exported model weights are fixed; higher derivatives
-and gradients of shifts, cells or total charges are unsupported. Resident dispersion remains rejected.
+## Why does MP-0 speed up more than MPA-0 on CUDA?
 
-HIP independent multi-GPU inference is qualified on MI210 (#246); explicit `hip:N` models use native per-device guards. HIP multi-GPU MD, relaxation and domain decomposition remain unsupported.
+In the tested MP-0 medium checkpoint, eight projections after the second
+convolution round entirely to zero in float32. The Python loader can
+remove their inputs and dependent products. MPA-0 uses those projections.
+Eligibility depends on the actual weights and operations in your export.
 
-On dynamic LibSci, HIP serializes cold batched spline MLP evaluation to avoid the concurrent host DGEMM fault reproduced with LibSci 25.09 on ARCHER2. Cached-table GPU execution stays parallel; changing stack size or selecting heap allocation did not resolve that reproduction. Other providers and static/unknown BLAS builds keep their existing path.
-MI210 validation scope and measured costs: [integrated qualification report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
+The optional `TM_PACK_ANGULAR=1` optimisation targets the first projection
+on B200 in fp32 and mixed precision. Only 38 of 128 channels were active across its angular
+blocks in MP-0 medium. All 128 were active in MPA-0 and OMAT-0.
 
+## Why can a larger skin affect a short CUDA force call?
 
-Can HIP receiver tiling reduce memory? The MI210-qualified HIP path (#214/#228/#230) exposes explicit receiver rows, keep/replay and eager/lazy lists. Automatic receiver sizing remains disabled. Exact radial weights, geometry and virials are still full-graph; replay may not recover their allocation failures. Host-array automatic keep retries a typed OOM once with replay, but forced keep does not silently change policy. See [compute](guide/compute.md).
+The GPU can overlap force rows with the virial reduction when all the virial partial sums fit in one warp. Even inactive skin edges count towards the 4,096-edge limit.
 
-Can HIP add D3/D4? MI210-qualified #215 enables an explicit host correction via `Dispersion(...)`. MACE inference stays on HIP, then host float64 D3/D4 adds to returned outputs. It requires compiled host dispersion; resident paths fail rather than silently copying or omitting the correction. D4 accepts only fully periodic or nonperiodic systems and keeps its dense host EEQ cost. See [dispersion](guide/dispersion.md).
+## Why does reusing a CUDA model affect single-element timings?
 
-## Choosing settings
+The model can retain spline tables for previously encountered elements.
+For small fp32 and mixed graphs it checks the species in the current
+graph before reusing a projected table. Only one active element's
+projection is retained. Alternating between pure elements can cost
+more than repeated calls at fixed composition. Use `TM_DEBUG=1` to
+check for `conv: preprojected` during setup.
 
-### Why does CUDA report that graph replay needs host synchronization?
+## Why did the reduced fp64 basis stop being used?
 
-Lazy tile sender lists, per-tile receiver blocks and host-offload statistics under `TM_DEBUG` read
-metadata back during tiled gradient evaluation. CUDA forbids that synchronization inside a captured
-graph. TurboMACE runs these schedules directly and warns once, including when `TM_GRAPH=1`.
-The selected memory plan and numerical work are retained. Ordinary stored-list tiles and energy-only
-calls can still replay; `TM_GRAPH=0` explicitly selects direct execution without this warning.
+The reduction is specific to the prepared elements and the intervals
+that passed the numerical check. Motion can leave those intervals.
+With `TM_DEBUG=1`, look for `conv basis: projection pad` and
+`restoring full projection after support miss`. Exclude diagnostic
+logging from time comparisons.
 
-### Can a CUDA counts-only graph switch geometry modes without rebuilding?
+## Why can small MPA-0 timings change during an ASE run?
 
-Yes. With its cell list retained and topology unchanged, a graph from `prepare_graph_counts` can use the
-same version while `engine.tile_geometry` switches between `1` and `0`. Edges discarded after host-offload
-planning are materialised again when graph-sized geometry needs them. Changes to topology, species or system
-assignments still need a new version. See {doc}`guide/compute`.
+With automatic skin selection, a fixed cell with little motion can switch
+to a shorter neighbour list. On B200, this can also change which density
+kernel runs. With mixed precision on eligible graphs, a shorter list can
+also switch the forward convolution to ordered fp32 spline rows.
+A short-list hit can also avoid a second scan of the positions. The
+calculator checks the current stream on each call and copies forces out
+of its reusable buffer, so a later call leaves earlier forces intact.
 
-### Can I run on AMD GPUs or native Windows?
+Include the list build in trajectory timings and use an
+explicit positive skin to measure a fixed list policy.
 
-`TURBOMACE_HIP=ON` builds experimental Linux HIP inference. `device="hip"` supports host arrays and
-the default ASE path, in fp64/fp32 with exact or spline radial evaluation. Its synthetic-model numerical
-suite passed on ARCHER2 MI210 (`gfx90a`, ROCm 6.3.4) on 11 November 2026. Radeon/wave32 execution
-remains unqualified. The [MI210 host-workflow comparison](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md)
-passes its 124-case 3% timing gate. GPU neighbour search, MD/relax, torch-sim,
-domain decomposition is explicitly rejected for now; independent multi-GPU inference is being qualified separately.
-HIP interaction-layer checkpointing is opt-in (`model.engine.checkpointing=True`, or
-`auto_checkpoint=-1` for memory-based selection); its default remains off. Its
-[MI210 report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md) records replay cost, arena versus
-total-owned memory savings and calibrated pressure recovery separately from initial inference.
-Typed allocation failures can be handled by the caller; a ROCm/HSA process abort under extreme
-exhaustion cannot. Controlled checkpoint pressure tests retain a 512 MiB reserve and do not
-establish universal out-of-memory recovery.
-CPU/CUDA builds currently contain Unix/GNU assumptions and have no native Windows qualification;
-Metal requires macOS. Windows can be used for authoring and WSL for Linux host builds/tests, which does
-not qualify AMD execution. See {doc}`getting-started/installation`.
+## Do new host positions invalidate CUDA replay?
 
-HIP also supports host-batched Vibrations and Phonons with ASE analysis on the host. Its existing constraints,
-model-feature restrictions and failed-input isolation apply; native MD and relaxation remain unavailable.
+New coordinates are copied on each call. A resident graph reading a mapped staging buffer checks its address before replay. Replacing that buffer can require recapture.
 
-The resident tensor/stream/prepared-graph cluster is experimental and awaiting GPU qualification.
-ROCm tensors use Torch `cuda:N` names while native model selection remains `hip:N`; initialize
-ROCm Torch before native model creation. Host-only HIP inference still needs no ROCm Torch build.
-Read the compute guide for allocator lifetimes, output aliases and the single-instance contract.
+## Does direct ASE output require angular packing?
 
-### How does an AMD batch recover from running out of memory?
+No. On B200, a small single-system replay can skip a copy independently
+of the model weights. Set `TM_STATIC_IO=0` to compare with staged output.
 
-`model.compute(structures, max_atoms=...)` splits HIP host batches in input order. By default it
-estimates a budget from native free GPU memory; a single structure runs alone even if larger than the
-budget. Native allocation failures release temporary workspace, group remaining structures by species
-and retry smaller chunks with only their own species tables. Results return in their original order.
-A single structure gets one retry after discarding unused species. A structure
-that still cannot fit raises `turbomace._hip.OutOfMemoryError`; other runtime errors are not retried.
-There is no receiver tiling yet, so reducing a batch cannot make an oversized individual structure fit.
+## Why can fp32 timings change with TM_LIN_TC=3?
 
-HIP spline tables are built on host OpenMP threads, including with a GNU C++
-compiler. Set `OMP_NUM_THREADS` to the reserved CPU count. A build with
-`TURBOMACE_OPENMP=OFF` remains serial; GPU kernel execution uses the same HIP path.
+This setting opts into split-fp16 matrix products on eligible B200 fp32
+layers above 1,024 atoms. A smaller graph, a tiled calculation or a model
+with unsuitable channel dimensions can keep the usual kernels. The option
+can change rounding and uses extra storage for the packed weights.
+Benchmark again with the variable unset in a fresh process.
 
-The [MI210 report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-tables-2026-11/REPORT.md) records the cold setup and a passing warm
-3% gate; parallel setup uses more host memory, so reserve host memory as well as CPU cores for it. Speed figures for
-the MI210 are left out until they are measured again (#366).
+## Why did CUDA MD rebuild less often during drift?
 
-### fp64 or fp32?
+A common translation leaves every pair distance unchanged. After frequent
+rebuilds or rollbacks, eligible [periodic batches](guide/md.md#collective-motion)
+can measure relative displacement and cell contraction instead. Force
+evaluation still uses the supplied positions on every step.
 
-fp64 (the default) agrees with mace-torch to about 1e-10 eV/atom. fp32 is faster (1.3-2 times on GPUs; 1.5-1.8 times on
-the CPU for MACE-OMAT-0 medium on one Ice Lake socket, see {doc}`performance`) and agrees to
-about 1e-7 eV/atom and 3e-6 eV/Å, far below the model's own error; it is the usual choice for MD and
-relaxations on GPUs and works on the CPU too. Metal supports only fp32. See {doc}`accuracy`.
+## Why did my NVT skin stay the same?
 
-### Why are the radial functions splines?
+For at least 1,024 atoms the [SM100 schedule](guide/md.md#fixed-cell-nvt)
+can skip unused virials without changing the skin. Smaller cells keep
+the ordinary schedule for fast initial motion. A numeric skin, logging
+more often than every 10 steps or using a different thermostat from
+Langevin or Bussi also bypasses tuning.
 
-Evaluating the radial network for every pair of atoms is a large part of the cost, so TurboMACE tabulates it
-once, to a relative accuracy of `spline_tol` (default `1e-7`). `radial="exact"` evaluates the network
-directly (CPU and CUDA): slower, but identical to mace-torch to rounding. Use it to check results, or for
-finite-difference second derivatives.
+## Why did the NVE run keep its usual skin?
 
-### `turbomace.relax` / `turbomace.md`, ASE or torch-sim?
+Only smaller, slower cells are candidates for a narrower list.
+An explicit skin, frequent logging or a different ensemble bypasses
+the automatic schedule. See [NVE scheduling](guide/md.md#sparse-output-nve).
 
-For many structures, or long runs, use `turbomace.relax` and `turbomace.md`: they batch structures on the
-device with one host synchronisation per step and are several times faster than torch-sim with the same
-engine ({doc}`performance`). Use the ASE calculator when you need an ASE workflow (phonons, NEB, ASE's own
-optimisers or MD), and the torch-sim model inside torch-sim pipelines. See {doc}`guide/interfaces`.
+## Is a first call the same as starting a fresh process?
 
-### Can I run on an Intel Gaudi2 card?
+A first evaluation at a new size can include allocation and kernel setup
+even when the model is loaded. Time imports, loading, a first call at
+the target size and repeated evaluations separately.
 
-Yes, in development: `tm.load(path, device="hpu", precision="fp32")` returns a `turbomace.gaudi.GaudiModel` that
-runs the whole network on one card and works with `compute`, the ASE calculator, `turbomace.md` and
-`turbomace.relax`. `turbomace.gaudi.model.check_program(path)` lists anything a model needs that the backend does
-not run yet (attention blocks and polar models today). Setup, limits and timings are in {doc}`guide/gaudi`.
+On B200 the Python file loader can use a background thread to load
+kernel code during host work. `TM_CUDA_PRELOAD=0` leaves this to the
+first use. Neither setting evaluates the model in the background.
 
-### Why does a slab have a stress, and why does it differ from mace-torch's?
+On B200 a process can pay one-time costs for CUDA module loading and
+library initialisation. Use separate processes when comparing the
+default spline builder with `TM_TABLE_FIXED=0`.
+The B200 NVE driver also reduces one-time PyTorch costs for eligible
+systems. Set `TM_MD_FUSED=0` to compare all fused MD operations with
+the tensor implementation.
 
-Any cell whose vectors span a positive volume gets `virial / V_cell` (#552), so a vacuum-padded slab can relax its
-in-plane cell (`ExpCell(mask=[1, 1, 0, 0, 0, 1])`, {doc}`guide/relax`). mace-torch divides the same virial by the
-volume its neighbour search extends along the open axes, which depends on where the atoms are, so its value differs
-by the ratio of the two volumes. Components along an open axis are virial terms, not a pressure the slab could hold.
+## Will a defect be copied into every unit cell?
 
-### How do I use several GPUs?
+Only a defect already present at the same site in every copy can pass
+the complete basis check. Patterns of up to 1,024 sites can include
+several different defects as long as the whole pattern repeats. For a stationary crystal with a single vacancy,
+a second check can group atoms with equivalent neighbourhoods and retain
+distinct sites near the defect. Set `TM_CRYSTAL_AUTO=0` for a full-cell
+control and add `skin=0` for a fresh neighbour search.
 
-For many independent structures, {doc}`guide/multi-gpu` (one process). For one structure too large for a GPU,
-or one large MD run, {doc}`guide/large-systems` (one process per GPU).
+## Does calling compute again reuse the previous forces?
 
-### How many beads, and what timestep, for path-integral MD?
+No. On eligible B200 calls TurboMACE can keep a neighbour list and verify
+it against the new structure. It recomputes the forces using the new
+geometry. A rebuild can keep the bin table on the GPU while replacing
+the neighbour indices and periodic images. Set `skin=0` to disable list reuse or choose a positive width.
+See [automatic neighbour-list reuse](guide/compute.md#automatic-neighbour-list-reuse).
 
-The number of beads needed grows with `beta hbar omega_max`, the highest vibrational frequency over `kB T`. For
-O-H stretches at 300 K, 32 beads converge the kinetic energy to about 1%, and 6-8 beads are enough for heavy
-atoms or high temperatures. Converge the observable you need in both `beads` and `timestep`. The free
-ring-polymer step is exact, but the splitting still has resonances, so 0.25-0.5 fs is typical with hydrogens
-({doc}`guide/pimd`).
+## Does quartic NVE speed up individual force evaluations?
 
-For equilibrium sampling with fewer beads, the {doc}`Suzuki–Chin action <guide/suzuki-chin>` uses additional
-force evaluations, and {doc}`PIGLET <guide/piglet>` uses a fit for the temperature, frequencies and bead count.
-The {doc}`issue inventory <development/pimd-handover-wip>` identifies the published harmonic checks and
-outstanding liquid-water comparisons for each method.
+The [opt-in integrator](guide/md.md#opt-in-quartic-nve) reduces how often MD calls
+the full model. The individual force evaluation is unchanged. Short runs may spend
+more time fitting the inner potential than they save during integration. Use the
+ordinary driver for unsupported systems and to validate observables.
 
-For runs dominated by neighbour rebuilds, `TM_PIMD_CENTROID=1` shares centroid candidate lists across beads.
-It is opt-in because the extra candidate pairs can slow force evaluation; compare the full run using
-`bench.pimd --neighbor-list bead` and `--neighbor-list centroid`.
+## My device is missing
 
-### Is path-integral MD time physical time?
+Run `turbomace version` to see which backends were compiled, then `turbomace doctor` on the machine where the calculation will run. On a cluster, run the latter inside a compute job with a GPU allocation.
 
-No. `turbomace.pimd.pimd` samples the quantum canonical ensemble: averages are exact as the number of beads
-grows, but the bead dynamics (and its thermostat) is a sampling device. Use it for static properties such as
-energies, radii of gyration, structure and free energies, not for time correlation functions. For approximate
-quantum dynamics use `turbomace.pimd.rpmd` (RPMD or TRPMD, {doc}`guide/pimd`): it starts from canonical samples,
-runs the ring polymer with the physical masses and no thermostat on the centroid, and returns Kubo-transformed
-centroid correlation functions in fs. A free-energy profile along a CV of the centroid
-(an umbrella window, metadynamics) is a centroid PMF. It is in general not the free energy of the same CV
-evaluated on the beads.
+- **CUDA** needs the NVIDIA driver at run time. The Linux wheels include CUDA 13 for compute capability 8.0 or newer. It needs an NVIDIA driver for CUDA 13 (580 or newer) and a CUDA 13 build of PyTorch, PyPI's default on Linux. With a CUDA 12 build of PyTorch, install the CUDA 12 engine with `pip install "turbomace[cuda12]"`. `turbomace doctor` says why CUDA was not loaded. For older GPUs or drivers, [build from source](getting-started/installation.md#build-from-source) with `TURBOMACE_CUDA=ON` and a full toolkit. If specialised kernels fail to compile, check NVRTC and the [library settings](reference/configuration.md).
+- **Apple GPUs** use `device="metal", precision="fp32"` when loading a model. PyTorch uses `mps` for its tensors.
+- **AMD GPUs** use a separate Linux HIP build. Check the compiled architecture and the [HIP workflow guide](guide/hip.md).
+- **Intel Gaudi2 cards** (in development) use `device="hpu", precision="fp32"`, which returns a `turbomace.gaudi.GaudiModel` that runs the whole network on one card and works with `compute`, the ASE calculator, `turbomace.md` and `turbomace.relax`. The runtime libraries need a source build with `TURBOMACE_GAUDI=ON`. `turbomace.gaudi.model.check_program(path)` lists anything a model needs that the backend does not run yet (attention blocks and polar models today). See the [Gaudi2 guide](guide/gaudi.md).
 
-## Errors and warnings
+## My model rejects a structure
 
-### I see a `TurboMACEWarning`
+An unsupported-element error identifies atomic numbers missing from the model. When loading with `elements=`, include all species in the intended batch. A missing per-graph feature means the model needs metadata such as `atoms.info["total_charge"]` or `atoms.info["total_spin"]`. Use the values appropriate to the system. See [model inputs](guide/compute.md).
 
-TurboMACE took a slower path than usual (for example the spline tables exceed their memory budget, or the
-CUDA kernels could not be specialised for the model), or a spline table missed its accuracy target. Results
-are still correct. {doc}`reference/configuration` lists every case and how to turn the warning into an error;
-`model.notices` holds the messages.
+For a geometry error, check positions and cell vectors for non-finite values, overlapping atoms and duplicate periodic images. For a failed relaxation or MD run, inspect the warning for that structure before reusing its endpoint. The [relaxation](guide/relax.md) and [MD](guide/md.md) guides describe the result objects.
 
-### Steps became much slower after adding an element
+## My stress differs for a slab
 
-The spline tables of models whose radial functions depend on the element pair (MACE-OMAT-0, MACE-MPA-0) grow
-with the number of element pairs present. Past the memory budget the CPU and CUDA switch to the exact radial
-network, with a `TurboMACEWarning`. Raise the budget (`load(..., spline_mem_budget=4 << 30)`) or `spline_tol`.
-Passing a long `elements=` list makes it worse, not better.
+TurboMACE divides the virial by the volume of the supplied cell. For an open axis, mace-torch can use an extended neighbour-search cell with a different volume. Compare the virials or use the same normalisation. Changing only the vacuum thickness changes the reported three-dimensional stress.
 
-### `ValueError: elements [...] are not supported by this model`
+## The first calculation is slow
 
-The structure (or `elements=`) contains an element the model was not trained on. `model.atomic_numbers` lists
-the supported ones.
+On B200, the first mixed calculation for MP-0 and MPA-0 medium can skip a compilation retry. The largest saving occurs when both the CUDA and TurboMACE caches are empty.
 
-### `RuntimeError` about coincident atoms or non-finite geometry
+A later call can also pay a one-time capture cost. Eligible medium-sized mixed CUDA graphs on B200 wait for four calls with a matching key before capture. For a timing comparison, warm up past the capture step and compare with `TM_GRAPH=0` in a fresh process.
 
-Two atoms, or an atom and a periodic image of an atom, are at the same position, or a position or the cell is
-NaN or infinite. Fix the structure; the model stays usable for the next call.
+A CUDA model may also need CPU time to prepare the first layer. For large MPA-0 weight matrices an OpenMP build can divide the work by element. Keep the thread count within your CPU allocation.
 
-### `ValueError: model needs per-graph feature ...`
+The first call can build spline tables and compile model-specific GPU kernels. Warm up with the same model and elements before measuring throughput. To include neighbour-list construction in a benchmark, time the whole call to `compute`. See [timing and profiling](performance.md).
 
-The model is conditioned on a feature such as total charge or spin, and it has no default. Set it on the
-structure, for example `atoms.info["total_charge"] = -1` and `atoms.info["total_spin"] = 2`.
+A CUDA kernel cache hit still leaves model preparation and allocation.
+On B200, the engine can reuse validated spline interval counts for some
+alloys and three-element fp64 materials such as BaTiO₃. Each load still
+creates coefficients from the current weights.
+The first write can cost more than an uncached search. Use
+`TM_TABLE_CACHE=0` to measure this effect separately.
 
-### `ValueError: radial=... was passed with an already loaded model`
-
-`radial` and `spline_tol` belong to the model. Set them in `turbomace.load(...)` and pass the loaded model to
-the calculator or torch-sim model without them.
-
-### `ValueError` for `device="mps"`, or fp64 on a Mac GPU
-
-The device name is `"metal"`, and Apple GPUs need `precision="fp32"`:
-`turbomace.load("model.tmace", device="metal", precision="fp32")`.
-
-### `NotImplementedError` from `constraints`
-
-Some constraints do not combine with some barostats, with `domains=` or with `StrainCell` (bond and internal
-coordinate constraints); the table "What is not supported" lists them. If the error comes from constraints your ASE structures carry
-and you do not need, pass `constraints=[]`. See {doc}`guide/constraints`.
-
-### `ValueError: ... no unambiguous TurboMACE equivalent`
-
-`constraints="auto"` met an ASE constraint it cannot convert. Pass the constraints explicitly from
-`turbomace.constraints`, or `constraints=[]`.
-
-### A multi-node run stops at start-up: "client socket has timed out"
-
-The ranks of `MD(..., domains=...)` meet at a store that rank 0 hosts. When the first `import torch`/`turbomace` on a
-newly allocated node takes minutes (a slow shared file system), the others used to give up after torch.distributed's
-10 minutes. `init_from_slurm` now waits 30 minutes; raise it with `TM_DD_CONNECT_TIMEOUT` (seconds). Importing once on
-every node before the run (`srun python -c "import turbomace"`) also warms the file system's caches.
-
-### `RuntimeError`: turbomace was built without CUDA support
-
-The package was built without `nvcc`, or with `TURBOMACE_CUDA=OFF`. Rebuild on a machine with the CUDA
-toolkit ({doc}`getting-started/installation`). `python -c "import turbomace._core as c; print(c.has_cuda)"`
-shows what was built.
-
-### `import turbomace` fails with a missing `libcuda`, or `libnvrtc could not be loaded`
-
-The CUDA build needs the driver library at import time: run on a node with a GPU driver (on a cluster, load the
-CUDA module). The CUDA runtime compiler, `libnvrtc`, is loaded when the first model-specialised kernel is compiled;
-without it the engine runs its generic kernels, several times slower, and prints `libnvrtc could not be loaded`.
-Load the CUDA module, or point `TM_NVRTC_LIBRARY` at the library (for example the one in PyTorch's
-`nvidia/cuda_nvrtc/lib`).
-
-### The torch op raises in `backward`
-
-The engines give first derivatives only. `create_graph=True` and Hessians work through the op for a CPU or CUDA
-float64 model loaded with `radial="exact"` (the op then evaluates the second derivatives with the training path, slowly) and raise
-`RuntimeError` for any other model: load it with `radial="exact"` or use `turbomace.training.TrainableProgram`. For weight
-gradients (training, force matching), use `TrainableProgram` ({doc}`guide/training`): it is much slower than the engine
-(CPU or CUDA).
-
-### A structure comes back with `failed=True`
-
-In `relax` and `md` a structure stops early if its energy or forces become non-finite, if its cell volume
-leaves 1/3 to 3 times the starting one during a relaxation, if in MD an atom moves more than 10 Å in one
-step (see {doc}`guide/md`), or if it alone does not fit in GPU memory. A warning names the reason; the
-rest of the batch carries on. This usually means the starting geometry is unphysical for the model, or in
-MD that the time step is too large.
-
-### Exporting fails
-
-Only `MACE`, `ScaleShiftMACE`, `MACELES` (monopole latent charges, run by the CPU and CUDA engines, see
-{doc}`guide/maceles`) and `PolarMACE` models with the supported blocks can be exported; the error names
-the part that is not supported. Loading a `PolarMACE` checkpoint (and so exporting it) needs graph_longrange and
-a mace-torch whose `PolarMACE` runs with it, see {doc}`guide/polar`. Models converted to cuEquivariance must be converted back to e3nn first. With torch 2.6
-or later some checkpoints also need `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`, which `turbomace-export` sets for
-you. See {doc}`guide/export`.
-
-## Performance
-
-### Are results bit-identical across machines?
-
-Repeatability is checked within one numerical environment. Different compilers,
-instruction sets or math libraries can change the last floating-point bits.
-CPU planner/overwrite comparisons remain exact; historical trajectory recordings
-allow only documented FP64 roundoff while checking discrete results and current
-repeated runs exactly. See {doc}`accuracy`.
-
-### Why is the first call slow?
-
-The first call builds the spline tables and, on CUDA and Metal, compiles kernels specialised for the model
-(about a second and a half with an empty cache on CUDA, compiled in parallel). Later calls are fast. Warm up before timing. On CUDA the compiled kernels
-are kept on disk (`TM_KERNEL_CACHE`, default `~/.cache/turbomace/kernels`), so only the first process
-that runs a model on a GPU type pays for the compilation. On CUDA the spline tables are built on the GPU (a fraction of a second); on the CPU and with
-`TM_TABLE_DEVICE=0` they are built with OpenMP threads: check that `OMP_NUM_THREADS` (or your scheduler's CPU
-allocation) gives the process more than one core.
+Even with disk-cache hits, the first MD trajectory can initialise
+tensor operations and CUDA libraries. To measure that cost, start each
+trial in a new process. A new model in an existing process can reuse
+those libraries.
 
 On a Gaudi2 card the first call at each new structure size compiles about 60 device recipes and records the
 step's launches, so the second call replays them. A background thread then fuses the recorded launches into a
 few larger recipes, which later calls use. Both kinds of recipe are cached on disk (`TM_GAUDI_RCACHE`), so a
 later process mostly reads them back.
 
-### How often is the neighbour list rebuilt?
+## How can I shorten the first CPU call?
 
-The front ends build the list out to the cutoff plus `skin` (by default 1.0 Å for GPU calls of under 1024 atoms in
-`turbomace.md`, `turbomace.relax` and the ASE calculator, 0.5 Å otherwise) and reuse it while no pair can
-have entered the cutoff, also when the cell changes in NPT or a cell relaxation. If it is rebuilt every step,
-the skin is too small for how far atoms move per step; `skin=0` rebuilds every call on purpose.
+Try `radial="exact"` for a one-off calculation. For several evaluations per model,
+`TM_TABLE_REACH=1` can reduce initial table preparation on CPU fp64. Set it
+before loading the model. The initial saving depends on how much of the distance
+range the current graph covers. See [short CPU jobs](guide/compute.md#short-cpu-jobs).
 
-### How do I profile a run?
+## Why does CUDA use one warp even with `TM_FWD_J=4`?
 
-`TM_PROFILE=1 python script.py` prints the time of each operation to standard error. See {doc}`performance`.
+A split needs extra shared memory for the partial sums. Both two and four
+warps use a buffer sized for the whole block. If it would exceed the device
+limit, CUDA uses one warp per channel group. Set `TM_DEBUG=1` to see the
+requested byte count.
 
-## Building the documentation
+## Why does the fastest CUDA setting depend on system size?
 
-```bash
-pip install -r docs/requirements.txt
-make -C docs html            # output in docs/_build/html
-```
+On A100 and B200, eligible mixed layers can switch matrix kernels at 256 and 512 atoms,
+respectively. With more than 64 directed edges per atom on average, they keep the
+small-row path through 768 atoms. A larger skin can delay the switch.
+Small fp32 and fp64 graphs can change how many warps share a forward sum.
+For repeated fp32 and mixed calls at 1,280–4,096 atoms, the fifth call can include CUDA
+graph capture. This includes eligible fp32 ASE calls with prepared image shifts at
+1,280–2,048 atoms on SM80. Warm up on the same topology before measuring steady-state latency.
+For larger fp32 and fp64 calls, the forward pass can schedule the same 32 channels
+across nearby receivers. This depends on the number of atoms and the convolution shape.
+It works on disordered structures as well as crystals.
+On A100, the fixed-width fp32 path at 1,024–2,048 atoms uses ordinary fp32
+arithmetic. Setting `TM_LIN_BIG_BN=64` selects generic 64-column kernels.
+On A100, changing the number of species can change the dimensions of the first-layer
+basis products. For mixed precision at 512 or more active rows, the engine can then
+switch between fixed dimensions and a general matrix kernel.
+A100 can also change the width of the forward convolution on mixed graphs of
+48–96 atoms. The choice depends on the average number of edges per atom.
+From 1,536 atoms, a mixed linear layer may reuse activations across 128
+columns when the layer has enough work for two blocks per streaming
+multiprocessor. The threshold depends on the angular channels in the layer.
 
-The documentation builds without compiling TurboMACE: the compiled module is mocked.
+An A100 can also evaluate density and repulsion together for MPA-0. The shared pass requires 32–64 edges per atom on average. Raising the skin can take a graph outside that range.
+Across all three precisions, the backward convolution can change how it divides neighbours
+among blocks as the graph grows. Two cells with the same atom count can therefore run
+different kernels if their neighbour counts differ. See [A100 timing](performance.md#single-call-timing-on-a100).
 
-HIP runtime compilation and graph replay are experimental, opt-in and not GPU-qualified. Defaults remain generic. A local build or cache hit alone does not prove an optional kernel or graph ran; use actual dispatch counters during hardware validation. See [runtime preparation](guide/hip-runtime-preparation.md) for switches and unsupported combinations.
+The number of elements also matters. On B200, a large oxide can group first-layer edges by sender
+element and pair the harmonic sums. A single-element crystal of the same size skips that grouping
+by default.
+
+On B200, the mixed linear kernel uses the layer dimensions and atom count to estimate how many tiles can run concurrently. Forcing `TM_MX_BN=128` can bypass the fixed-dimension kernel even when the automatic tile width is also 128.
+
+For mixed precision on B200, large calls can read precomputed spline locations directly. The ordered forward kernel also uses fp32 spline coefficients, so results can differ slightly from an explicitly selected compact table (`TM_MX_H16=2`). If the graph needs wider indices or the workspace cannot hold the records, the engine can select a different kernel.
+
+On eligible B200 calls, the packed density pass also fills existing
+convolution buffers. This adds no persistent storage per edge.
+The split MPA-0 export already stores the density columns together.
+It can fuse repulsion on eligible B200 cells without a packed copy.
+The standard export is still preferable for small systems.
+
+B200 density packing uses an extra 32 bytes per spline interval in
+fp32 and mixed precision or 64 bytes in fp64. This copy counts toward the
+spline budget and uses at most
+1 MiB. The original columns remain available to smaller calls.
+
+The B200 density contraction uses one thread per channel in all three precisions. Its 128-channel
+specialisation can run even on an odd number of atoms because each block
+handles one atom. It works independently of how the neighbour list is split.
+
+The standard B200 MPA-0 schedule accepts a wider list in fp32 and mixed
+than in fp64. The mean degree includes neighbours in the skin. A graph
+with 70 neighbours per atom may therefore use a shared pass only in
+the lower precisions.
+
+On a single system with at least 2,048 atoms, the fp32 and mixed
+receivers can reduce three Cartesian angular derivatives directly.
+This requires the original angular coupling coefficients. Batches and
+modified coupling maps retain the general reduction.
+
+On smaller MPA-0 graphs, B200 can split a neighbour list across two warps per receiver. Increasing the atom count or widening the skin can change the schedule. See the [density and repulsion settings](reference/configuration.md).
+
+A repeated unit can contain more than 511 distinct displacement magnitudes
+in total. Each axis has its own limit of 511 nonzero values. Many decimal crystals qualify when a single lattice construction
+reproduces the original coordinates and shifts exactly. Otherwise, the
+directly computed vectors must match exactly.
+
+On A100 and B200, removing one atom can leave a species range with an incomplete matrix
+tile. An eligible 512-atom fp32 graph can therefore take less time than a 511-atom graph.
+A synchronous replay can avoid a separate transfer of energy, forces and virial to the host.
+This applies on A100 through 768 atoms in fp32, mixed and fp64 and on B200 through 1,280 atoms in all three precisions. The number of calls needed for capture depends on size and precision.
+
+On B200, eligible small 128-channel fp32 products keep their specialised arithmetic on a partially filled final tile by checking the row bounds. Other products can switch to the general kernel when a species segment ends partway through a tile. The dimensions of every term and the species counts matter. At 769–1,024 atoms, ordinary fp32 products with 128 channels in every block can still use small tiles when floating atomic reductions are enabled.
+
+The number of receiver rows determines how much work the GPU can run in parallel.
+On a B200, processing two channels per thread helped large fp32 silicon systems but
+slowed a 512-atom MPA-0 calculation. Compare [warmed calls](performance.md#single-call-timing-on-b200)
+at your target size before overriding the schedule.
+
+At 3–8 atoms per streaming multiprocessor and 32–64 edges per atom on average,
+B200 can stage mixed forward layers in shared memory. Above four and through
+six atoms per SM, eligible calls instead split each slab over four warps.
+Use `TM_FWD_J=1` in a fresh process to compare with one warp.
+For a comparison with one channel, start a new process with `TM_FWD_CPT=1`.
+This override leaves the receiver and first-layer basis schedules in place. It also disables paired channel arithmetic in the B200 fp32 forward pass.
+
+## Why can an ASE call take longer after several small displacements?
+
+The default CUDA calculator may build a second, shorter list on the 16th
+eligible call for 4,096 to 65,536 atoms and for 384 to 2,047 atoms on
+A100. For 64 to 1,023 atoms on B200 the trial runs on the 256th call.
+Further calls can recover that cost if the positions
+remain close and the cell stays fixed. For short sequences, set the outer
+skin explicitly to keep just the ordinary list. Use `skin=1.0` below
+1,024 atoms and `skin=0.5` above that range.
+
+## Why does a periodic cell still run the full graph?
+
+Periodicity alone does not guarantee repeated local environments. Independent
+displacements, floating-point differences between translated cells and
+asymmetric neighbour lists can
+prevent [exact grouping](guide/compute.md#repeated-crystals). If at least 90%
+of first-round labels or 50% of final labels are distinct, the full graph runs.
+Automatic grouping on SM100 requires at least fourfold compression of
+both rows and edges. A verified lattice with a short species motif can
+qualify on the first call from 4,096 atoms. Other inputs need repeated calls
+at unchanged positions. For a moving structure use
+`compute(atoms, skin=0.5)` on CPU or CUDA to reuse the neighbour list.
+
+## Why is a strain scan faster than passing deformed atoms?
+
+The explicit scan already knows that the deformation applies everywhere.
+For eligible SM100 repeats, the explicit scan verifies the periodic
+basis once. The [automatic check](guide/compute.md#automatic-cell-recognition)
+reads all positions and verifies every copy on each call. It can reuse
+the small neighbour list when the deformation stays within its bounds. Rattled sites or independently rounded coordinates
+may require the ordinary full evaluation.
+
+## Does the prepared basis cache energy or forces?
+
+No. Every call verifies the incoming geometry and species and evaluates
+the model again. The prepared data describe the periodic basis, its
+reference geometry and its neighbour list.
+
+## Can I combine automatic cell recognition with resident graph grouping?
+
+Yes. They use different entry points and can run successively on the
+same model. The reduced basis already represents every translation, so
+the two speedups do not multiply. For individual moves in an otherwise
+fixed cell, see [fixed background updates](guide/compute.md#fixed-background-updates).
+
+## Can the cell change during a grouped calculation?
+
+Yes, if all fractional coordinates stay fixed. Use
+[homogeneous strain](guide/compute.md#homogeneous-strain) with a
+reference crystal and supply the full deformation matrix on each call.
+Prepare a new reference when the internal coordinates change.
+
+## Why can a CUDA fp64 result change at the same spline tolerance?
+
+A coarse Bessel segment may get more intervals when the table has spare
+capacity. Repeated neighbour distances can amplify a small interpolation
+error. Check the [grid criteria](accuracy.md#cuda-bessel-tables) and
+compare with the exact radial network when a result is sensitive to the
+table budget.
+
+## Why can the result change after evaluating another material?
+
+Adding a new element can change the radial spline grid. For reproducible
+comparisons, [prepare the full set of elements](accuracy.md#changing-composition-on-cuda)
+before the first call. CUDA still uses only active elements for the first-layer basis.
+
+On A100, `SM80 small joint receiver` in `TM_DEBUG=1` output means that the fp32
+backward pass combines angular derivatives for a single dense graph below 2,048 atoms.
+`SM80 joint block sums` indicates that the launch uses four-warp reduction.
+It requires more than 12 atoms per streaming multiprocessor and at least
+32 edges per atom on average.
+
+On A100, `SM80 slab grid` shows the forward tile size. It can appear
+from 1,024 atoms in fp32 or 2,048 in fp64. Eligible large
+fp64 graphs use `rows=2048`. Changing the neighbour skin can move the mean
+edge count outside the eligible range and restore `rows=128`.
+
+On an RTX 3060, eligible fp32 graphs now use the same convolution schedule
+at 8,000 and 8,192 atoms. It starts at 512 atoms. The mean neighbour count
+including skin can still change which schedule runs.
+For eligible SM86 graphs, `SM86 slab grid` in the debug output describes
+how the GPU schedules forward convolution. `SM86 spline row reuse` means
+the kernel can keep coefficients across consecutive lookups. The
+`channels=16` label counts the channels in each half warp. Each receiver
+uses its own edge list and each edge still uses its own distance. Set `TM_FWD_CPT=1` in a fresh
+process to compare schedules while keeping the same spline coefficients.
+To isolate the backward pass, set only `TM_RECV_STAGE=32` and check that
+both `SM86 split receiver` and `SM86 receiver slabs` disappear from the
+debug output. For SrTiO₃, check
+that the model has three prepared species and the neighbour list averages
+64–100 directed edges per atom, including skin edges.
+`SM86 ordered receiver` means that the backward pass also uses the
+forward permutation. On silicon, look for `channels=32` and a mean of
+32–64 directed edges per atom. With `TM_CONV_ORDER=0` the receiver
+visits neighbours in list order and only groups channels for three species.
+In default mixed precision, `SM86 spline row reuse` means the forward
+pass reads the original fp32 coefficients. Set `TM_FWD_CPT=2` to keep
+the compact forward kernel while retaining receiver grouping.
+
+On SM80 and SM86, a single-element fp32 MPA-0 model can use a different grid
+from the host builder. Set `TM_GRID_STEPS=1` before loading for the
+ordinary adaptive search on both. Check `TM_DEBUG=1` for the selected
+interval count.
+
+If you set `TM_GRID_STEPS=2`, the B200 device builder can use a smaller
+grid than the host builder for single-element fp64 MPA-0 medium. Unset
+it on both runs for a direct comparison. The same applies to the optional
+fixed interval budget (`TM_GRID_STEPS=3`) in all three B200 precisions.
+Check that both runs use the same export. An experimental split MPA-0
+file lets B200 choose a separate grid for the last convolution in all
+three precisions.
+Rounding differences can remain.
+
+The B200 density kernel uses the set of elements prepared by the model.
+Once that set grows, a one-element input can still take the general path.
+Declare the same `elements` in both runs when comparing timing.
+For large B200 fp64 calls, check the number of atoms per element too.
+A partial 64-row segment can prevent the grouped linear kernel from
+sharing the density scale across output channels.
+
+## My calculation runs out of GPU memory
+
+For a batch using CUDA’s device neighbour list or HIP host inputs, lower `max_atoms` to limit atoms per engine call. A single structure must still fit by itself. For a large structure, check [tiling and domain decomposition](guide/large-systems.md). Use the [capability matrix](reference/capabilities.md) to check device support.
+
+## Why does a CUDA model keep spline data in host memory?
+
+If GPU preparation runs out of scratch space or you set `TM_TABLE_DEVICE=0`, the host builder retains rows to reuse when the element set grows. The default fp32 host path keeps these rows in the same order as the GPU.
+
+## My CPU spline tables exceed their budget
+
+Use `radial="exact"` or, if host memory permits, raise the budget above the 4 GiB default with `spline_mem_budget=8 << 30`. To reduce initial table preparation, load only the elements the intended structures use. See [configuration](reference/configuration.md).
+
+## Can I reduce memory during RFO relaxation?
+
+Large CUDA batches use compact storage automatically. Set `TM_RELAX_SUBSPACE=compact` to request it for smaller batches, or `1` for the earlier dense storage. Plan for a dense fallback if the update rank grows. For long runs with limited memory, consider L-BFGS.
+
+## I need a Hessian or gradients of the weights
+
+For second derivatives through the PyTorch op, use a CPU or CUDA float64 model with `radial="exact"`. For weight gradients and force matching, use the differentiable training implementation. See [training and higher derivatives](guide/training.md).
+
+## Why did a large CUDA calculation slow down after offloading?
+
+The calculator can rebuild neighbours to avoid holding a large explicit edge list. An explicit positive ASE skin retains the list if it fits. With `TM_H_STREAM_FWD=1`, sender rows also move back from host memory during the forward pass. Leave this option off when ordinary tiling fits. See [large systems](guide/large-systems.md).
+
+## Do several OPES walkers share their history automatically?
+
+Each ordinary `PlumedBias` input has its own context. To share a history, use
+[`PlumedReplicas`](guide/pimd.md#share-an-opes-bias-across-mpi-walkers) with
+`OPES_METAD WALKERS_MPI`. Use one bead for classical dynamics through this interface.
+Use the same model and model inputs on every rank. Each rank can use its own GPU.
+Pointing independent walkers at the same output file risks corrupting it.
+To continue a group, keep its [OPES state and rank checkpoints](guide/pimd.md#resume-a-shared-opes-run)
+together.
+
+## Which window follows a structure when MD splits the batch?
+
+The input order determines the static centre, stiffness and COLVAR path.
+Keep these arrays in step with the structures when reordering your inputs.
+`structure_ids` selects the random streams independently.
+
+## Can I use an existing PLUMED file?
+
+Yes. Pass a trusted file with `PlumedBias("plumed.dat", policy="passthrough")` as `bias=` to `MD.run` or `pimd`, with a
+kernel that includes the modules the file uses (OPES, for example, needs `PLUMED_OPES=1 bash
+build_tools/install_plumed.sh`). PLUMED reads the input and owns its files. Actions still need the data the driver
+supplies: fixed charges come from `charges=`, and `ENERGY` gets the model's energy (one bead in PIMD). The guides list
+what each driver supports: [MD](guide/md.md#bias-a-run-with-plumed) and [PIMD](guide/pimd.md#use-a-plumed-centroid-bias).
+The [angle wall example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/plumed_passthrough.py) runs one
+file in both drivers.
+
+## Why does CUDA search the grid again when I add an element?
+
+A new pair can change the column maxima used to scale interpolation errors. A pair can reuse its coefficients after the search confirms the same grid.
+
+## Why does CUDA use a spline after the cubic table exceeds the budget?
+
+Quintic tables use six coefficients per column but may need far fewer intervals. Set `TM_CUDA_QUINTIC=0` before loading to go directly from over-budget cubic tables to the exact network.
+
+## Why does one rank still dominate after balancing the slabs?
+
+Dense regions can lie on opposite sides of a cut in adjacent slabs. Try
+[staggered cuts](guide/large-systems.md#checkpoint-and-balance-long-runs)
+when two or more axes are split. On eligible four-GPU jobs the driver
+compares both axis orders automatically when you request rebalancing.
+Check the transfer cost and time per step.

@@ -1,12 +1,17 @@
-"""Field response of polar models (#545, part A): Born effective charges and polarisability by central finite
+"""Field response of polar models (part A): Born effective charges and polarisability by central finite
 differences in the external field, against mace-torch's autograd through ``external_field`` (double backward of the
 forces for the BECs, the derivative of the dipole readout for the polarisability, as mace-torch's own
 ``get_polarizability``), the acoustic sum rule, the ASE calculator properties and the IR intensities of a vibration
-result. Needs the polar oracle (graph_longrange and mace-torch >= 0.3.17) like the other polar tests."""
+result. Needs the polar oracle (graph_longrange and mace-torch >= 0.3.17) like the other polar tests.
+
+On CUDA, ``compute(..., response=True)`` and the ASE ``FieldContributionCalculator`` follow the CPU engine: both
+engines take the same central differences in the field, so in fp64 they agree to the rounding of the differenced
+energies and forces."""
 
 import numpy as np
 import pytest
 
+from support.devices import requires_cuda
 from support.polar_cases import oracle, oracle_skip, structures, with_inputs
 
 _SKIP = oracle_skip()
@@ -234,3 +239,58 @@ def test_ase_field_contribution_tracks_field_and_geometry(models):
         assert list(at.info["external_field"]) == field_before
         composite = SumCalculator([EMT(), contribution])
         np.testing.assert_allclose(composite.get_potential_energy(at), EMT().get_potential_energy(at) + delta)
+
+
+@pytest.fixture(scope="module")
+def cuda_engines(models):
+    """The CPU and CUDA engines of the dipole model (exact radial, fp64)."""
+    from turbomace import load
+
+    prog = models["dipoles"][1]
+    return load(prog, radial="exact"), load(prog, radial="exact", device="cuda")
+
+
+@pytest.mark.cuda
+@requires_cuda
+@pytest.mark.parametrize("batched", [False, True])
+def test_cuda_response_follows_the_cpu_engine(cuda_engines, batched):
+    from turbomace.response import compute_with_response
+
+    cpu, gpu = cuda_engines
+    cases = list(_cases().values())  # a crystal, an open molecule and a larger crystal
+    groups = [cases] if batched else [[a] for a in cases]
+    for group in groups:
+        for step in (None, 2e-5):  # the default step and the small one of the mace-torch comparison
+            if step is None:
+                ref, out = cpu.compute(group, response=True), gpu.compute(group, response=True)
+            else:
+                ref = compute_with_response(cpu, group, len(group) == 1, step=step)
+                out = compute_with_response(gpu, group, len(group) == 1, step=step)
+            # a central difference divides the force rounding by 2 * step: scale the tolerance with it
+            h = step or 1e-3
+            for key in ("becs", "polarizability"):
+                scale = max(1.0, np.abs(ref[key]).max())
+                assert np.abs(out[key] - ref[key]).max() <= 1e-9 / h * scale, key
+            pol = np.asarray(ref["polarization"])
+            assert np.array_equal(np.isnan(pol), np.isnan(np.asarray(out["polarization"])))
+            np.testing.assert_allclose(np.asarray(out["polarization"])[~np.isnan(pol)], pol[~np.isnan(pol)],
+                                       rtol=1e-10, atol=1e-12)
+            for key in ("energy", "forces", "dipole"):
+                np.testing.assert_allclose(out[key], ref[key], rtol=1e-10, atol=1e-10)
+
+
+@pytest.mark.cuda
+@requires_cuda
+def test_cuda_field_contribution_follows_the_cpu_engine(cuda_engines):
+    from turbomace.ase import FieldContributionCalculator
+
+    cpu, gpu = cuda_engines
+    at = _cases()["crystal"]
+    results = []
+    for tm in (cpu, gpu):
+        a = at.copy()
+        a.info.update(at.info)
+        a.calc = FieldContributionCalculator(tm)
+        results.append((a.get_potential_energy(), a.get_forces(), a.get_stress()))
+    for x, y in zip(*results):
+        np.testing.assert_allclose(y, x, rtol=1e-10, atol=1e-10)

@@ -1,4 +1,4 @@
-// Every shape of the instruction-level conv receiver kernel (recv_block in cpp/src/cpu/conv_host.hpp, #287)
+// Every shape of the instruction-level conv receiver kernel (recv_block in cpp/src/cpu/conv_host.hpp)
 // against a plain reference in long double: channel counts with whole vectors, an odd number of vectors and a
 // scalar tail, with and without the first-writer store. tests/backends/test_kernel_conv_fuse.py compiles it per
 // precision (-DTM_CPU_F32) and with the flags of each ISA build.

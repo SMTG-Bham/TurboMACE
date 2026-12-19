@@ -1,4 +1,4 @@
-"""The exporter warns about the energy step at r_max of NonLinear/attention blocks with apply_cutoff=True (#385)."""
+"""The exporter warns about the energy step at r_max of NonLinear/attention blocks with apply_cutoff=True."""
 
 import warnings
 

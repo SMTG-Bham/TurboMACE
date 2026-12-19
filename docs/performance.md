@@ -1,623 +1,734 @@
 # Performance
 
-This page gives typical speeds, the comparison with other codes, and how to choose settings for speed and memory.
-Every figure names the machine, model, structure and archived run it comes from; a figure measured on one machine,
-one model and one kind of structure is indicative for others.
-Archived runs cited as `bench/baselines/<set>/` are in
-[TurboMACE-data-store](https://github.com/SMTG-Bham/TurboMACE-data-store) at that path.
-
-## AMD GPUs (HIP)
-
-The HIP engine runs on AMD GPUs and was qualified on an MI210 (`gfx90a`, ROCm 6.3.4, ARCHER2). It uses eager
-execution, host-built graphs, strict hipBLAS and GPU kernels adapted from the CUDA implementation; JIT and graph
-replay are disabled, receiver tiling and interaction-layer checkpointing are explicit and off by default
-(`model.engine.checkpointing=True`, or `auto_checkpoint=-1` for memory-based selection), and the convolution sender
-uses block barriers. Radeon (wave32) GPUs are not qualified.
-
-- **What was qualified on the MI210:** the synthetic-model numerical suite; host-array, resident-tensor, prepared-graph
-  and caller-stream inference; multi-GPU inference over independent structures (#246, one thread per device,
-  structures split by atom count); first-order `torch_op.energy`; host D3/D4 dispersion after host-array readback
-  (#215); receiver tiling with kept or replayed tile values (#214, #228, #230); host spline preparation on OpenMP
-  threads (set `OMP_NUM_THREADS` within the allocated CPU count; with a dynamic LibSci BLAS the cold table builds of
-  several engines are serialised); batched vibrations and phonons; automatic native-memory budgets for `compute`
-  batches (20% of free memory reserved; `max_atoms` sets a lower target).
-- **Reports:** the 3% gates, wall times, atom-steps/s, owned device peaks and host RSS of these changes are in their
-  reports under `bench/baselines/`: [controlled baseline](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-mi210-controlled-2026-11/REPORT.md),
-  [host workflows](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-workflows-2026-11/REPORT.md),
-  [host uploads](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-uploads-2026-11/REPORT.md),
-  [autograd wrapper](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-autograd-2026-11/REPORT.md),
-  [multi-GPU](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-multigpu-2026-11/REPORT.md),
-  [table preparation](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-host-tables-2026-11/REPORT.md),
-  [checkpointing](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-checkpoint-2026-11/REPORT.md) and the
-  [integrated qualification](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/hip-resident-tiling-dispersion-2026-11/REPORT.md).
-- **Speed figures:** the MI210 cannot be reached from the cluster used for the other figures on this page, so its
-  speeds are left out until they are measured again on the present engine (#366).
-
-| Precision / radial (MI210, synthetic 512-atom model, graph scope) | Median wall time (ms/call) | Atom-steps/s | Owned device peak (MiB) |
-| --- | ---: | ---: | ---: |
-| fp64 / spline | | | |
-| fp64 / exact | | | |
-| fp32 / spline | | | |
-| fp32 / exact | | | |
-
 ## Typical speed
 
-**Single-point evaluations** (energy, forces and stress, steady state):
-
-| Hardware | Model | System | TurboMACE | Compared with |
-| --- | --- | --- | --- | --- |
-| A100 80 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms | 522k atom-steps/s on a prepared graph, 480k with the GPU neighbour list | 2.3x symmetrix-xl 0.1.2 (ASE, same GPU), 5.7x mace-torch + cuEquivariance 0.13 |
-| A100 80 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms in LAMMPS, 1 GPU | 471k atom-steps/s | 2.1x symmetrix-xl 0.1.2, 4.6x mace-million (ML-IAP) |
-| A100 80 GB, fp64 | MACE-OMAT-0 medium | SrTiO3, 40,000 atoms | 240k atom-steps/s with the GPU neighbour list (251k on a prepared graph) | 2.6x symmetrix-xl 0.1.2 (ASE) |
-| A100 40 GB, fp64 | MACE-OMAT-0 medium | SrTiO3, 1080 atoms | 148k atom-steps/s through torch-sim | 2.5x symmetrix-xl 0.1.1 serial |
-| A100 40 GB, fp32 | MACE-OMAT-0 medium | SrTiO3, 1080 atoms | 203k atom-steps/s; 280k batched x8 | 1.9x and 2.6x symmetrix-xl serial |
-| One Xeon socket, 16 threads, fp64 and fp32 | MACE-OMAT-0 medium | SrTiO3, 40-10985 atoms | see "CPU engine" below | see "Other codes on the CPU" below |
-| M1 Max, 10 threads, fp64 | MACE-MP-0 medium | 64-1000 atoms (ASE) | 7.3k-12.3k atom-steps/s (fp32: 11.6k-23.1k) | 39-60x mace-torch; 1.03-1.18x symmetrix 0.3.0 (fp32: 0.85-0.93x) |
-| M1 Max GPU (Metal), fp32 | synthetic 128-channel model | diamond, 1728 atoms | 112k atom-steps/s (engine call, cached graph) | |
-| M1 Max GPU (Metal), fp32 | MACE-MP-0 medium | 64-1728 atoms (ASE) | 21k-74k atom-steps/s | 1.9-2.2x Symmetrix-XL `d85c905` on Metal |
-| Gaudi2 (one card), fp32 | MACE-MP-0 medium | 97,556 atoms | 0.42 s per call (233k atom-steps/s); 7,212 atoms 306k | |
-| Gaudi2 (one card), fp32 | MACE-OFF23 small | water, 98,304 atoms | 150 ms per call (655k atom-steps/s) | |
-| Gaudi2 (one card), fp32 | MACE-MH-1 | 7,212 atoms | 110 ms per call (66k atom-steps/s) | |
-| A100 80 GB, fp64 and fp32 | MACE-MH-1, MACE-OFF23 small | Si 64-512 atoms, water 81-648 atoms | 25k-98k and 57k-368k atom-steps/s | 13-27x mace-torch on the same GPU |
-| A100 80 GB, fp64 and fp32 | MACE-OMOL-0 extra-large | Si 64-512 atoms, water 81-648 atoms | 7.9k-18k atom-steps/s | 3-16x mace-torch on the same GPU |
-
-"Atom-steps/s" is atoms times evaluations per second, counting every atom of a batch. The M1 Max rows come from
-`bench/baselines/m1max-2026-11-17/` (two rounds on an otherwise idle machine, 17 November 2026; #354), where
-the versions, threads and accuracy notes are. The Gaudi2 rows are warm `compute()`
-calls on ASU Sol (gaudi001, November 2026); the first call at a new size compiles device recipes (cached on disk),
-see {doc}`guide/gaudi`.
-
-**Trained checkpoints on the three backends** (#486; one structure per call, energy, forces and stress, a new
-displacement every call so the neighbour list is rebuilt, minimum over rounds of the median of 10 calls). The CPU and
-Metal columns are on an M1 Max (10 threads), and the CUDA columns are on one A100-SXM4-80GB with 8 host cores. The
-mace-torch CUDA column takes the faster of plain mace-torch 0.3.16 and mace-torch 0.3.17 with cuEquivariance 0.13 at
-each size. The A100 runs used TurboMACE `ls_dev` `dfcb174d`, because OMOL-0 in fp64 on CUDA needs `b907f171`, which is
-not on `main` yet.
-
-| model, system | atoms | mace-torch CPU fp64 | TurboMACE CPU fp64 / fp32 | TurboMACE Metal fp32 | mace-torch CUDA fp64 / fp32 | TurboMACE CUDA fp64 / fp32 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| MACE-MH-1 (`omat_pbe`), Si | 64 | 104 | 2,469 / 4,690 | 9,987 | 1,041 / 1,056 | 25,273 / 28,733 |
-| MACE-MH-1 (`omat_pbe`), Si | 512 | 111 | 3,583 / 8,318 | 18,711 | 5,742 / 5,501 | 77,509 / 98,486 |
-| MACE-OFF23 small, water | 81 | 751 | 16,734 / 21,610 | - | 2,675 / 2,976 | 56,580 / 62,776 |
-| MACE-OFF23 small, water | 375 | 887 | 32,321 / 46,984 | - | 9,459 / 9,420 | 214,851 / 244,674 |
-| MACE-OMOL-0 XL, Si | 64 | 47 | 295 / 763 | 2,646 | 626 / 618 | 8,553 / 10,124 |
-| MACE-OMOL-0 XL, Si | 216 | - | 408 / 1,129 | 2,876 | 2,044 / 2,038 | 12,447 / 15,566 |
-| MACE-OMOL-0 XL, water | 81 | 29 | 276 / 699 | 582 | 774 / 792 | 7,949 / 10,115 |
-| MACE-OMOL-0 XL, water | 192 | - | 348 / 862 | 639 | 1,819 / 1,810 | 10,318 / 14,213 |
-
-- **OMOL-0 water:** the CPU and Metal engines run the exact radial networks, because the tables exceed their default
-  spline budgets. CUDA fits the H/O tables and uses splines ({doc}`guide/compute`).
-- **OMOL-0 on CUDA flattens:** TurboMACE stays at 14-18k atom-steps/s from 512 atoms, while mace-torch with
-  cuEquivariance keeps scaling. At 512-648 atoms the lead is 3-4x.
-- **Sources** (in the data store): `bench/baselines/checkpoints-cpu-2026-11-29/`,
-  `bench/baselines/checkpoints-metal-2026-11-29/` and `bench/baselines/checkpoints-cuda-a100-80gb-2026-11-30/`, which
-  also has the other sizes and the plain and cuEquivariance mace-torch columns separately.
-
-**Polar models** (MACE-POLAR-1-S, energy, forces and stress through the ASE calculators, `bench/polar.py`). k-space:
-rattled NaCl; real space: a cluster of 64 water molecules. The electrostatics are float64 in both precisions, so they
-weigh most on GPUs with slow float64; their cost grows with the square of the atom count, as in mace-torch
-({doc}`guide/polar`). Milliseconds per call (median of 20 warm calls) and, in brackets, the speed-up over
-mace-torch 0.3.17 (graph_longrange 0.4.4) in the same precision, timed in the same job: A100 80 GB PCIe (ASU Phoenix),
-main 71bf968 with the receiver-bounds fix, 16 November 2026 (#367; `polar-cuda-fp32.json` and `polar-cuda-fp64.json`
-in `bench/baselines/pimd-a100-80gb-2026-11-16/`).
-
-| Hardware | Precision | NaCl 64 | NaCl 512 | NaCl 1728 | water 192 |
-| --- | --- | --- | --- | --- | --- |
-| A100 80 GB PCIe | fp32 | 3.56 (22x) | 6.24 (15x) | 11.8 (13x) | 4.70 (12x) |
-| A100 80 GB PCIe | fp64 | 3.61 (20x) | 7.16 (14x) | 14.5 (12x) | 5.09 (12x) |
-
-The three A100 80 GB rows come from the same-hardware competitor matrix (9 November 2026, TurboMACE main at #88, one A100-SXM4-80GB node type for every package, fidelity checked against mace-torch fp64 before timing where a reference exists). `bench/baselines/compete-2026-11/REPORT.md` has every table, the scope of each number (graph, end to end, ASE or LAMMPS), the competitors that could not be run, and what is not verified.
-
-**First call.** Loading a model builds the spline tables and, on CUDA, compiles kernels specialised for the
-model. For MACE-OMAT-0 medium this takes about 0.5 s on 16 CPU cores (SrTiO3, 40 atoms, one Ice Lake socket;
-the "First call" table of "CPU engine" below) and about 1.5 s on CUDA (fp32, A100,
-empty kernel cache; the NVRTC programs are compiled in parallel from the start of the first call, beside the
-table build, `TM_NVRTC_THREADS`), once per process. Warm up before timing anything. On CUDA the compiled kernels
-are cached on disk (`TM_KERNEL_CACHE`), which takes the compile off the first call of every later process (0.17 s
-instead of 1.5 s at 40 atoms; 12 s before the programs were compiled in parallel). The multi-node kernels used
-from 8192 atoms are compiled in the background from the second large call, in a helper process
-(`TM_NVRTC_HELPER`, #507) that writes them to the kernel cache, so a process that makes several large calls no longer
-waits for that compile when it exits (40,000 atoms, two calls, empty cache: exit 9.5 -> 0.57 s in fp32, 8.2 ->
-0.60 s in fp64; the helper finishes about 7-8.5 s later and the next process compiles nothing). On CUDA the spline tables are built on the GPU by default (#507; `TM_TABLE_DEVICE=0` builds them on the host
-instead, for A/B and as a fallback; the tables equal the host build's to rounding, not bit for bit): the warm first
-call at 40 atoms takes 0.17 s in fp32 and 0.12 s in fp64 (0.67 and 0.71 s with the host build) and at 40,000 atoms
-0.33 and 0.36 s (0.82 and 0.94 s), cold kernel cache 1.5 and 1.9 s at 40 atoms (1.8 and 2.1 s; then bound by the
-longest NVRTC program); medians of 3 fresh processes, MACE-OMAT-0 medium, SrTiO3, A100-SXM4 node with 16 Ice Lake
-cores, job 62886405. The table build no longer depends on the number of CPU cores. The host build runs on OpenMP
-threads; with one core (for example a job that leaves `OMP_NUM_THREADS=1`) it takes about 6 s for MACE-OMAT-0 medium
-with three elements (same table). The memory report is unchanged to 1% (`device_used` 780 MB with the device build, 786 MB with the host build, at 40 atoms).
-
-**Host-array calls at 40-1080 atoms.** `compute(atoms)` and the ASE calculator add the neighbour list, host transfers and the Python layer to the engine call. MACE-OMAT-0 medium on an A100-80, fp32, per call (engine call alone in brackets): 135 atoms `compute` 1.50 ms and ASE 0.95 ms (0.68), 320 atoms 1.94 and 1.36 ms (1.07), 1080 atoms 3.66 and 3.07 ms (2.73); fp64 1080 atoms 5.75 and 5.21 ms (4.73). An ASE optimiser or MD step (a move, then `get_potential_energy()` and `get_forces()`) adds ASE's own change detection: 1.31 ms at 135 atoms. Under 1024 atoms the calculator's list reaches 1.0 A past the cutoff (`skin="auto"`), which costs 1-2% of such a call and saves most rebuilds of a run: ASE Langevin MD at 600 K takes 1.39 ms per step at 64 atoms (1.55 with `skin=0.5`), 1.76 at 135 (1.94) and 2.33 at 320 (2.48). Transfers are packed into one copy each way (`TM_PACKED_IO`), the GPU list of `compute()` is one block for up to 4096 atoms (`TM_NL_FUSE_SMALL`) and the ASE calculator keeps its skin list in the engine, so a step stages only positions and cell. An unchanged and a slightly moved structure cost the same in the ASE calculator (the list is reused); `skin=0` rebuilds the list every call (2.19 ms at 135 atoms). `compute()` builds the list on the GPU from 128 atoms per call; the atoms of a structure with a non-periodic axis (a molecule, a cluster, a slab) count half, so such structures alone switch at 256 atoms, because the host list is faster for them for longer: a 135-atom SrTiO3 cluster takes 1.26 ms and a 320-atom one 1.88 ms. Since #502 the engine call is 0.4-3.1% shorter at 64-1080 atoms (fewer launches: gradients set by their first writer, system tails folded, narrow readouts; `bench/baselines/cuda-small-n-2026-11-24/`). `turbomace.md` avoids the host layer altogether. The records are in `bench/baselines/cuda-md-skin-2026-11-16/` (fp32 cells, ASE MD) and `bench/baselines/cuda-host-calls-2026-11-16/` (fp64, structures without a periodic axis).
-
-### CPU engine
-
-One socket of an exclusive node per CPU type, MACE-OMAT-0 medium on SrTiO3, energy, forces and stress on a prebuilt
-graph (no neighbour list, no Python front end), measured with the controlled procedure of #283
-(`scripts/cluster/cpu_gate.slurm`). The tables are generated from the archived sets by `python -m bench.report`.
-
-```{include} _generated/cpu.md
-```
-
-**Not measured:** AMD CPUs (Zen 2-5; `_isa.py` picks `v4` on Zen 4 and later and `v3` on Zen 2/3 without
-timings), x86 CPUs without AVX-512, aarch64 servers (Graviton, Ampere; only the `base` build exists there) and
-Apple Silicon CPUs with the procedure above. An M1 Max against symmetrix and mace-torch through the ASE calculators is
-in `bench/baselines/m1max-2026-11-17/`. Apple Clang targets `apple-m1` by default on arm64 macOS, so
-`TURBOMACE_NATIVE` does not change the machine code on an M1 (later Apple chips not measured).
-
-### Other codes on the CPU
-
-TurboMACE, Symmetrix-XL and mace-torch in one job on one exclusive Ice Lake node, each used as an installed package
-through its public API (generated by `python -m bench.report` from the archived set):
-
-```{include} _generated/cpu_codes.md
-```
-
-## Batched relaxation and MD
-
-The single-thread CPU regression check for model composition exercised Nosé–Hoover chain
-MD and gradient-descent relaxation with 1,000 and 100,000 atoms. Median wall times were
-0.3–1.3% lower across the four cases on an i7-14700KF.
-See the [timing report](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/issue-45-cpu-2026-11-20/README.md),
-[raw measurements](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/issue-45-cpu-2026-11-20/measurements.json) and
-[benchmark script](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/issue-45-cpu-2026-11-20/measure.py).
-
-`turbomace.relax` and `turbomace.md` (see {doc}`guide/relax` and {doc}`guide/md`) against the same work done
-through torch-sim (driving TurboMACE or mace-torch) and ASE (one structure at a time), on the same
-structures, model, precision and settings. Times are wall clock including neighbour lists. The tables and
-plots below are generated from the archived results by `python -m bench.report`.
-
-```{include} _generated/benchmarks.md
-:relative-images:
-```
-
-## Many GPUs: one structure over domains
-
-One structure split over GPUs with {doc}`guide/large-systems` (`MD(..., domains=...)`), measured on **Sulis**: three
-A100-PCIE-40GB per node with no NVLink, nodes joined by InfiniBand at 100 Gb/s (NCCL `NET/IB`, GPU Direct RDMA off).
-MACE-OMAT-0 medium in fp32 on SrTiO3, NVT Langevin, 2 fs, 0.5 Å skin; the rate runs from step 10 and includes
-neighbour-list rebuilds. 40 GB GPUs over PCIe are slower than the A100-SXM4-80GB of the other sections (one GPU at
-345k atoms: 753 ms per step here); compare scaling, not absolute rates. Raw records, the job list and the harness:
-`bench/baselines/sulis-dd-2026-11` and `bench/domain/` (read by hand, not by `bench.report`).
-
-Each series below runs one engine memory mode at every GPU count, so the points compare like with like: *untiled*
-(nothing recomputed), *tiled-keep* (32,768-row tiles keeping each tile's layer outputs: what the engine chooses by
-itself at 1M atoms per GPU) and *recompute* (32,768-row tiles recomputing them: what the largest systems need). The
-halo overlap and copy-engine P2P (`NCCL_P2P_LEVEL=SYS NCCL_P2P_USE_CUDA_MEMCPY=1`) are on. Every point is the mean of
-three runs (spread under 2%, except 345k atoms on 18 and 21 GPUs: 4.7% and 3.4%); 1-9 GPUs ran on 18-23 Nov, 12-30
-GPUs (4-10 nodes) on 24-26 Nov 2026.
-
-```{image} _static/multi_gpu/speedup30.png
-:alt: Strong- and weak-scaling speed-up on 1 to 30 A100 40 GB GPUs, log-log axes, against the ideal
-:width: 100%
-```
-
-**Strong scaling** (ms per step; efficiency = speed-up / GPUs; 2.03M atoms against 12 GPUs, its smallest count here):
-
-| GPUs (nodes) | grid | 344,605 atoms, untiled | 2,026,120 atoms, recompute | 6,655,000 atoms, recompute |
-| --- | --- | --- | --- | --- |
-| 1 | | 753.4 | | 23,958 |
-| 2 | 1x1x2 | 409.8 (91.9%) | | 12,040 (99.5%) |
-| 3 | 1x1x3 | 264.6 (94.9%) | | 8,006 (99.7%) |
-| 6 (2) | 1x2x3 | 149.5 (84.0%) | | 4,063 (98.3%) |
-| 9 (3) | 1x3x3 | 108.9 (76.9%) | | 2,730 (97.5%) |
-| 12 (4) | 2x2x3 | 88.8 (70.7%) | 617.7 (100%) | 2,088 (95.6%) |
-| 15 (5) | 1x3x5 | 71.4 (70.3%) | 491.7 (100.5%) | 1,608 (99.3%) |
-| 18 (6) | 2x3x3 | 70.8 (59.1%) | 414.9 (99.2%) | 1,349 (98.6%) |
-| 21 (7) | 1x3x7 | 59.1 (60.7%) | 368.5 (95.8%) | 1,159 (98.4%) |
-| 24 (8) | 2x3x4 | 60.1 (52.2%) | 323.2 (95.6%) | 1,008 (99.0%) |
-| 27 (9) | 3x3x3 | 54.8 (50.9%) | 290.5 (94.5%) | 900.7 (98.5%) |
-| 30 (10) | 2x3x5 | 54.7 (45.9%) | 264.2 (93.5%) | 809.1 (98.7%) |
-
-**Weak scaling** (ms per step; efficiency = per-GPU throughput against 1 GPU; recompute on 1-9 GPUs is one run each
-from the host-offload jobs, an earlier build):
-
-| GPUs (nodes) | 170k atoms per GPU, untiled | 1M per GPU, tiled-keep | 1M per GPU, recompute |
-| --- | --- | --- | --- |
-| 1 | 355.6 | 2,661 | 3,434 |
-| 2 | 409.3 (91.4%) | 2,929 (94.4%) | |
-| 3 | 397.6 (94.5%) | 2,884 (93.4%) | 3,532 (98.5%) |
-| 6 (2) | 413.5 (89.8%) | 2,942 (92.0%) | 3,653 (95.6%) |
-| 9 (3) | 412.5 (87.9%) | 2,932 (91.6%) | 3,616 (95.8%) |
-| 12 (4) | 424.4 (86.4%) | 3,076 (88.9%) | 3,842 (91.9%) |
-| 15 (5) | 420.6 (88.1%) | 3,027 (89.7%) | 3,769 (93.0%) |
-| 18 (6) | 424.0 (87.3%) | 3,040 (89.3%) | 3,805 (92.0%) |
-| 21 (7) | 424.5 (85.8%) | 2,994 (90.5%) | 3,682 (95.0%) |
-| 24 (8) | 428.3 (84.9%) | 3,093 (88.7%) | 3,882 (91.2%) |
-| 27 (9) | 419.6 (87.4%) | 3,035 (89.2%) | 3,800 (91.9%) |
-| 30 (10) | 434.1 (85.9%) | 3,141 (87.3%) | 3,846 (92.0%) |
-
-```{image} _static/multi_gpu/scale30.png
-:alt: Parallel efficiency and the halo time left exposed per step, strong and weak scaling, 1 to 30 GPUs
-:width: 100%
-```
-
-- **Large systems scale to 30 GPUs.** 6.66M atoms run at 98.7% on 30 GPUs over 10 nodes (29.6 times one GPU, 222k
-  atoms per GPU), 2.03M atoms at 93.5% of their 12-GPU rate.
-- **Where the time goes.** The engine splits perfectly: on 3 GPUs each rank's engine takes its ideal share (21.3 ms at
-  29k atoms, 242-251 ms against 249 at 345k). What is lost is the halo. With the overlap, 345k atoms on 3 GPUs leave
-  under 1 ms of halo exposed per step (94.9%). Across nodes 11-17 ms per step stays exposed at every count from 6 to 30
-  GPUs (on 9 GPUs each rank holds 38k atoms with 52% ghosts and the transfer takes ~43 ms at ~4 GB/s), while the
-  ideal step falls to 25 ms on 30 GPUs: the halo is 30% of the step there, and 27 and 30 GPUs run at the same speed.
-  Weak scaling levels off at 85-92% from 12 GPUs, with 4-9% of the step exposed.
-- **The grid shape shows.** GPU counts whose domain grid cuts an axis in two (12, 18, 24, 30) run slower and leave
-  more halo exposed (345k: 15-17 ms against 11-15 ms) than 15, 21 and 27, although their ranks hold fewer ghosts per
-  atom; a grid-shape comparison is queued.
-- **The two 1M series.** Recompute scales better only because its step is ~30% longer; tiled-keep is faster at every
-  GPU count (9.6M against 7.8M atom-steps/s on 30 GPUs).
-- **Weak 170k and strong 345k dip at 2 GPUs**, below 3. The overlap runs each rank's owned rows as an interior and a
-  boundary tile; on one node (job 2297806, three runs each) that cut alone costs 13.6 ms per step on 2 GPUs and
-  nothing on 3, so on 2 GPUs the overlap gains nothing over the exchange it hides (406.4 against 405.5 ms with the
-  overlap off at 170k atoms per GPU), while on 3 it saves 17.7 ms (394.9 against 412.5 ms).
-
-```{image} _static/multi_gpu/overlap_ab.png
-:alt: Step time with the halo overlap off, with the tiles cut but no overlap, and with the overlap on, at 2 and 3 GPUs
-:width: 100%
-```
-
-- **Same answer on any number of GPUs.** Runs of one structure agree in potential energy on every GPU count from 1 to
-  30 to 3.0e-9 eV per atom (345k and 2.03M atoms; summation order only, no drift over 40 steps;
-  `bench/domain/check_energies.py`); repeats are bit-identical across jobs and nodes.
-
-```{image} _static/multi_gpu/gap.png
-:alt: Strong scaling on 3 GPUs and the share of the step lost to the halo exchange, with and without the overlap
-:width: 100%
-```
-
-**Halo overlap** (`TM_HALO_OVERLAP`, on by default for domain runs): each layer's exchange runs beside the work on the
-atoms that have no ghost neighbour.
-
-| Case | Exchange first | Overlap | Overlap + copy-engine P2P | Halo left exposed |
-| --- | --- | --- | --- | --- |
-| 345k atoms, 3 GPUs (one node) | ~295 ms | 267-273 ms | 261-262 ms | 37-45 → 0.1-0.4 ms |
-| Weak 1M, 6 GPUs (2 nodes) | 2,980 ms | 2,722 ms | 2,656 ms | 426 → 96 ms |
-| Weak 1M, 9 GPUs (3 nodes) | 2,988 ms | 2,712 ms | 2,677 ms | 452 → 128 ms |
-
-**NCCL transport** inside a Sulis node (all GPU pairs `SYS`, no NVLink): the default (`SHM`, through host memory) moves
-12-20 GB/s between a pair but ~2 GB/s when three GPUs exchange with each other; copy-engine P2P
-(`NCCL_P2P_LEVEL=SYS NCCL_P2P_USE_CUDA_MEMCPY=1`) ~4.2 GB/s. Between nodes 12 GB/s one way, ~4 GB/s both ways at once
-(the halo's pattern). On PCIe nodes like these, set copy-engine P2P.
-
-**Capacity** (largest system that runs domain-decomposed MD, 40 GB GPUs, counts-only graph; per GPU in brackets):
-
-| GPUs (nodes) | Recompute | + host offload | Untiled |
-| --- | --- | --- | --- |
-| 1 | 6.84M | 10.2M | 487k |
-| 3 | 20.1M (6.70M) | 30.1M (10.0M) | 1.37M (458k) |
-| 6 (2) | 40.6M (6.77M) | 55.4M (9.24M) | 2.66M (443k) |
-| 9 (3) | 60.8M (6.76M) | 83.9M (9.32M) | 3.65M (405k) |
-| 12 (4) | 71.7M (5.98M) | 107M (8.95M) | 4.85M (404k) |
-| 18 (6) | 121M (6.70M) | 165M (9.19M) | 7.21M (401k) |
-| 24 (8) | 145M (6.03M) | 218M (9.09M) | 9.53M (397k) |
-| 30 (10) | 180M (5.99M) | **270M (9.00M)** | 12.0M (401k) |
-
-```{image} _static/multi_gpu/capacity30.png
-:alt: Largest system against the number of 40 GB A100 GPUs by memory mode, and per GPU with the search bracket
-:width: 100%
-```
-
-- Capacity grows with the GPUs: 270M atoms on 30 GPUs with host offload, 88% of 30 times one GPU. The search brackets
-  each limit to within 15%, so read these to that: the recompute dips to ~6.0M per GPU on 12, 24 and 30 GPUs are its
-  steps (12 GPUs ran 5.98M and failed at 6.75M per GPU, 18 GPUs ran 6.70M).
-- Host offload (conv inputs in pinned host memory for the backward pass; automatic when no tile size fits) adds
-  24-26%, and with the counts-only graph (no stored neighbour list; automatic when edges are rebuilt from the cell
-  list) 53% over recompute with stored edges on one GPU. Offload costs 1-2% per step on one node and 2-2.5% across
-  nodes, plus the halo overlap, which it turns off (+7-8% at 6 and 9 GPUs).
-- Untiled runs stop at about 0.4-0.5M atoms per GPU; with more atoms the engine tiles by itself.
-
-The first pass of 15-16 Nov let the engine choose its memory settings per run; its 2.0M-atom strong series looked
-superlinear (105% on 3 GPUs) because the one-GPU baseline recomputed and the others did not. Its tables, the step-time
-split, the ghost-row counts and the transport probes are in the set's `README.md`.
-
-## Path-integral MD
-
-With MACE-POLAR-1-S and two periodic water molecules on one CPU thread in fp64, the
-four-bead run took 35.3 ms/step and the 32-bead run took 221.9 ms/step. The explicit
-long-range feature and energy operators (`lr_feat`, `lr_energy`, forward and backward)
-together used 0.083 and 0.370 ms per force call, respectively, or 0.26% and 0.18% of
-the profiled engine time. Learned charge and multipole prediction also uses other
-operators. The small periodic cell limits the reciprocal-space work in this example.
-To reproduce, run `python -m bench.pimd` with the exported checkpoint,
-`--device cpu --precision fp64 --molecules 2 --beads 4 32 --skin 1 --warmup 3 --steps 12
---repeat 3 --profile-engine` and set OMP, MKL and OpenBLAS thread counts to one.
-The step times include driver setup amortized over each 12-step run.
-
-`turbomace.pimd.pimd` ({doc}`guide/pimd`) evaluates every bead of every walker in one engine call per step, so
-its force cost is that of classical MD on `P x N` atoms. On CUDA the work around the force call costs little:
-- **Half steps:** the half steps before and after the force call (normal-mode products, thermostat noise, kicks,
-  free ring-polymer step) replay as two captured CUDA graphs.
-- **Host syncs:** without a host-side bias, steps run in speculative chunks of up to `TM_PIMD_SYNC` steps (default
-  16) with one host sync each. A chunk that met a rebuild or a non-finite value is undone and its good steps taken
-  again, with the same numbers.
-- **PLUMED:** a PLUMED bias needs its centroids on the host every step, and the non-finite check and, usually, the
-  neighbour-list check travel in the same copy.
-
-`python -m bench.pimd` measures this against `turbomace.md` on `P` replicas of the same box (MACE-OFF23 small,
-fp32, liquid-density water on a grid, one walker, 0.25 fs, PILE-L, skin 1.0 Å, 200 steps, best of 3). A100 80 GB
-PCIe (ASU Phoenix), main 71bf968, 16 November 2026 (#367); the reports are in
-`bench/baselines/pimd-a100-80gb-2026-11-16/`. Host syncs per step are counted in a separate run with
-`return_stats=True`; most of them are neighbour-list rebuilds of the unequilibrated box (14-20 in 200 steps).
-
-| Water box | Beads | ms per step | Bead-atom steps/s | Host syncs per step | Classical MD, P replicas (ms) | Ratio |
-| --- | --- | --- | --- | --- | --- | --- |
-| 32 molecules (96 atoms) | 8 | 1.82 | 4.2e5 | 0.56 | 1.12 | 1.62 |
-| 32 molecules | 32 | 3.61 | 8.5e5 | 0.76 | 2.73 | 1.32 |
-| 64 molecules (192 atoms) | 8 | 2.07 | 7.4e5 | 0.50 | 1.53 | 1.35 |
-| 64 molecules | 32 | 4.75 | 1.3e6 | 0.73 | 4.12 | 1.15 |
-| 32 molecules, PLUMED restraint | 8 | 2.00 | 3.8e5 | 1.17 | 1.09 | 1.83 |
-| 32 molecules, PLUMED restraint | 32 | 3.63 | 8.5e5 | 1.25 | 2.68 | 1.35 |
-
-- **Remaining syncs:** they come from neighbour-list rebuilds. Bead momenta have variance `m P kB T`, so beads move
-  about `sqrt(P)` times faster than atoms; this is why `pimd`'s default skin is 1.0 Å, twice that of `turbomace.md`.
-- **Profiling:** `pimd(..., return_stats=True)` reports `host_syncs`, `chunks`, `replays` and per-stage times.
-  The stage times sync the device at every stage, so use them to profile, not to time a run.
-- **A/B switches:** `TM_PIMD_GRAPH=0` and `TM_PIMD_SYNC=1` turn the graphs and chunks off; the trajectories are
-  the same bit for bit.
-- **Shared neighbour searches:** `TM_PIMD_CENTROID=1` searches once per walker and replicates centroid
-  candidates across beads. This is opt-in: it shortens many rebuilds, but extra candidates can increase force
-  time and memory. Compare full runs using `bench.pimd --neighbor-list bead|centroid`; the
-  [13 November measurements](https://github.com/SMTG-Bham/TurboMACE-data-store/blob/main/bench/baselines/pimd-neighbors-2026-11/REPORT.md)
-  record both costs, rebuild frequency and the tested CPU/CUDA scope.
-
-## Choosing settings for speed
-
-| Setting | Faster choice | Cost |
-| --- | --- | --- |
-| `precision` | `"fp32"`: 1.3-2x on GPUs; on the CPU see "CPU engine" (summary) | errors of about 1e-7 eV/atom and 3e-6 eV/Å ({doc}`accuracy`) |
-| `radial` | `"spline"` (default) | `"exact"` on the CPU: the factor in "CPU engine" (exact against splines); on CUDA about 2x |
-| `model.engine.tf32 = True` | CUDA fp32: dense layers 10-15% faster | errors of about 1e-3 relative |
-| Batching | Give `relax`, `md` or `compute` many structures at once | none; small structures gain most |
-| `skin` (`relax`, `md`, ASE, torch-sim) | the neighbour list is rebuilt only when needed. `relax`, `md` and the ASE calculator default to `"auto"`: 1.0 Å for GPU calls of under 1024 atoms, where the wider list costs little and removes most rebuilds (MD of 64-512 atoms 3-22% faster per step than with 0.5 Å), and 0.5 Å otherwise (larger calls, other devices, torch-sim) | `0` rebuilds every call |
-| Front end | `turbomace.relax` / `turbomace.md` | ASE drives one structure at a time with Python overhead per step |
-| Threads (CPU) | `OMP_NUM_THREADS` = physical cores of the job; the engine's graph build also uses them from 32768 atoms or edges (`TM_PARALLEL_GRAPH`). Several models in one process: give each its own count with `load(..., num_threads=n)` or `model.num_threads` (#314, {doc}`reference/configuration`). The BLAS library is kept at one thread inside engine calls whatever its own setting (OpenBLAS, MKL, BLIS, FlexiBLAS) | |
-| OpenMP wait policy (CPU) | leave `OMP_WAIT_POLICY` and `GOMP_SPINCOUNT` unset (libgomp's default: spin, then sleep). `active` and `GOMP_SPINCOUNT=100000000` are within 1% of it (5-200 atoms, 4 and 16 threads, one Ice Lake socket, job 61846959); `passive` and `GOMP_SPINCOUNT=0` are slower: +16 to +81% at 5-40 atoms and +5 to +10% at 135-200 atoms on 16 threads (job 61846959), +13 to +29% at 1080 atoms and +2 to +3% at 10985 atoms on 64-72 threads over two sockets (job 61846960) | `active` keeps idle threads spinning, which slows other work sharing the cores |
-| CPU module | automatic; the time of each module is in "CPU engine" (ISA modules) | see `TM_ISA` in {doc}`reference/configuration` |
-| Compiler (CPU build) | GCC 14.3 or newer: 4-11% faster per call than GCC 13.3 in 15 of 16 cases (MACE-OMAT-0 medium, 40-1080 atoms, fp32 and fp64, 1 and 16 threads, Ice Lake; #313, #506). The Conda environment (`make dev`) already uses a newer GCC; on a cluster, build with the newest GCC module rather than the toolchain's default | the `v3` and `v4` modules differ from a GCC 13 build at rounding level (fp64 about 1e-15, fp32 forces 6e-7); `base` is bit-identical. Clang was not faster |
-
-Small structures on the CPU (MACE-OMAT-0 medium on SrTiO3, ZnO, H2O and C6H6, one Ice Lake socket, 3-200 atoms,
-main 30d33575, job 61846959; tables in `bench/baselines/icelake-cpu-advice-2026-11-15/small-systems/`): 16 threads
-is the fastest of 1, 2, 4, 8 and 16 from 5 atoms of SrTiO3 on (tied with 8 at 5 atoms in fp32); the 3- and 4-atom
-cells (H2O, wurtzite ZnO) are 2-11% faster on 8 threads. The wait-policy row above covers `OMP_WAIT_POLICY` and
-`GOMP_SPINCOUNT`: leave both unset. Of a 40-atom ASE step in fp64 on 16 threads (3.8 ms) the Python and
-neighbour-list side is about 0.4 ms (ASE's `check_state` 0.17 ms). On a two-socket node, 36 threads run 15-21% faster spread over both
-sockets (18 + 18) than on one full socket, which runs at its power limit (1080-98415 atoms, job 61846960); do not
-bind the memory of a two-socket run to one node (see "Running across two sockets" below). At 72 threads over both
-sockets a 1080- or 10985-atom call runs at 50-64% of the efficiency of one thread (job 61846960; tables in
-`bench/baselines/icelake-cpu-advice-2026-11-15/threads/`).
-
-**Subnormal weights.** Some trained models hold weights so small that they are subnormal numbers (below
-2.2e-308 in fp64, 1.18e-38 in fp32), and on x86 CPUs arithmetic whose result is subnormal runs far slower; MACE-MPA-0
-medium has 3217 of them in fp64, MACE-OMAT-0 medium and MACE-OFF23 small and medium have none. Every engine (CPU,
-CUDA, HIP, Metal) sets the weights that are subnormal in its precision to zero when it loads a model, and the exporter
-writes no fp64-subnormal value into a new `.tmace` file. On the CPU this gave the same energy, forces and stress bit
-for bit on every model measured; on CUDA (A100, MACE-MPA-0 medium, 1080 and 10985 atoms, fp64 and fp32) flushed and kept weights gave the same bits and the same call time, so there the flush is for consistency between backends, not speed;
-HIP and Metal were not run. `TM_FLUSH_SUBNORMAL=0` set before loading (or exporting) keeps the stored values, and the
-engine then warns that the model has them ({doc}`reference/configuration`).
-
-**Small and mid-size systems on CUDA** (under 1280 atoms) replay a captured CUDA graph automatically when the
-neighbour list is reused (MD and relaxation with a skin), which removes kernel launch overhead; batching many small
-structures is still much faster than calling them one by one. The internal neighbour graph is built on the GPU from
-about 60 atoms per call. Tiled gradient schedules that build sender lists or receiver sub-blocks during execution
-require host synchronization and run directly, with a notice, even when `TM_GRAPH=1`; host-offload statistics under
-`TM_DEBUG` have the same restriction. Stored-list tiles, untiled receiver chunks and energy-only calls remain eligible
-for replay. `turbomace.md` on CUDA lets steps run ahead of the host and checks the neighbour-list skin once every few
-steps (`TM_MD_SYNC`); its integrator halves replay as CUDA graphs of two fused kernels (`TM_MD_GRAPH`, `TM_MD_FUSED`).
-`turbomace.relax` replays the L-BFGS step and the `ExpCell` cell algebra as CUDA graphs on batches padded to a few
-bucket shapes. The per-structure sums of `turbomace.relax` and `turbomace.md` run in a fixed order on CUDA, so
-identical runs repeat bit for bit (`TM_DET_SUM=0` restores the atomic sums). The switches of these paths and of the
-CUDA kernels (`TM_FWD_J`, `TM_LIN_SMALL`, `TM_CONV_SPLIT`, `TM_CONV_GHBUF`, `TM_SPLINE_PLANES`, `TM_CONV_LOC`) are
-described in {doc}`reference/configuration`; what each change gained when it was made is recorded in `CHANGELOG.md`.
-
-## Running across two sockets
-
-A server with two processor sockets has two **NUMA nodes**: each socket has its own memory, and a core reads
-memory attached to the other socket more slowly than its own. Linux places each page of memory on the node of the
-thread that writes it first (**first touch**), unless `numactl` sets another policy.
-
-Measured on the present engine (main 30d33575; MACE-OMAT-0 medium, SrTiO3 at 1080, 10985 and 98415 atoms, energy,
-forces and stress on a prebuilt graph, fp64 and fp32, an exclusive node with two Ice Lake 8360Y sockets of 36 cores,
-three interleaved rounds, job 61846961; tables in `bench/baselines/icelake-cpu-advice-2026-11-15/numa/`):
-
-- **Do not bind the memory of a two-socket run to one node.** With `numactl --membind=0` and 72 threads a call
-  takes 8-23% longer than with local first touch (fp64 18% at 10985 atoms and 23% at 98415, fp32 8% and 14%).
-- The default (local first touch) and `numactl --interleave=all` give the same time, within 1.1%. The engine's
-  working memory is first written by its worker threads, so it is already spread about evenly over both nodes.
-- The convolution, the largest part of a call, gives each NUMA node's threads their own contiguous part of the atoms
-  first (`TM_CONV_NUMA`, {doc}`reference/configuration`). With 72 and 64 threads over both sockets a call takes
-  3.6-3.9% (fp64) and 2.1-2.3% (fp32) longer at 10985 atoms and 5.2-9.4% (fp64) and 3.9-5.0% (fp32) longer at
-  98415 atoms with `TM_CONV_NUMA=0`; at 1080 atoms it is within 1.2%. The results are the same bits. On one socket
-  nothing changes.
-- Two separate processes, one per socket, each with 36 threads on its own node's cores and memory, compute
-  12-15% more structures per second than one process with 72 threads over both sockets (10985 and 98415 atoms;
-  each call takes longer, since it has half the cores); with interleaved memory the two processes gain 6-7%. For
-  many independent structures, such as a screening run, one process per socket with local memory is the faster
-  layout.
-
-Example settings for one process over both sockets of a 2 x 36-core node:
-
-```bash
-export OMP_NUM_THREADS=72 OMP_PLACES=cores OMP_PROC_BIND=close
-python run.py                        # memory: default local first touch
-numactl --interleave=all python run.py   # equivalent
-```
-
-and for one process per socket:
-
-```bash
-export OMP_NUM_THREADS=36 OMP_PLACES=cores OMP_PROC_BIND=close
-numactl --cpunodebind=0 --membind=0 python run.py part0 &
-numactl --cpunodebind=1 --membind=1 python run.py part1 &
-wait
-```
-
-With fewer threads than cores, spread them over both sockets (36 threads as 18 + 18 were 15-21% faster than one
-full socket, which runs at its power limit; job 61846960), for example with `OMP_PROC_BIND=spread`.
-
-## Order of the atoms in the input
-
-On the CPU, large structures run faster when their atoms are **ordered spatially**. That means atoms that are
-close in space are also close in the list of atoms: their indices are close. The neighbours of an atom then sit
-near each other in memory, so the engine finds their data in the cache instead of fetching it from main memory.
-The order does not change the results beyond rounding.
-
-Measured on the present engine (main 30d33575; MACE-OMAT-0 medium, SrTiO3 at 10985 and 98415 atoms, fp32 and fp64,
-1 and 16 threads, one Ice Lake 8360Y socket, three rotated rounds, job 61847093; tables in
-`bench/baselines/icelake-cpu-advice-2026-11-15/order/`):
-
-- Atoms in random order are 17-40% slower per call than the same atoms in spatial (Morton) order.
-- A supercell in lattice order is already within 4% of the Morton order (Morton 0.5-3.9% faster at 98415 atoms,
-  within 1% at 10985). Re-sorting it gains little.
-- Not measured: fewer atoms, other structures (molecules, liquids, surfaces), other models, more than 16
-  threads or two sockets, other CPUs, and the GPU backends.
-
-Input that is usually ordered already:
-
-- a supercell made by repeating a cell, for example ASE's `atoms * (n, n, n)` or `atoms.repeat((n, n, n))`.
-  The same holds when the repeated cell itself is unordered: a shuffled 135-atom cell repeated to 10985 or
-  98415 atoms was within 2.5% of the lattice order.
-
-Input that is often not ordered:
-
-- atoms in random order, for example after a shuffle;
-- atoms appended in the order a packing or insertion tool placed them;
-- a structure sorted by something unrelated to position, such as charge or a residue label.
-
-The engine groups the atoms by element itself and keeps your order within each element. Ordering the whole list
-spatially is therefore enough. The recipe below sorts the atoms along a Morton (Z-order) curve. It cuts the cell
-into a fine grid along each cell vector and numbers the grid boxes so that boxes with nearby numbers are near
-each other in space. Each atom's key is the number of its box. For a loaded `model` and an `ase.Atoms` object
-`atoms`:
-
-```python
-import numpy as np
-
-def morton_order(atoms, bits=10):
-    """Indices that sort the atoms along a Morton (Z-order) curve of their fractional coordinates."""
-    q = np.floor(atoms.get_scaled_positions(wrap=True) * (1 << bits)).astype(np.uint64)
-    q = np.minimum(q, np.uint64((1 << bits) - 1))
-    key = np.zeros(len(atoms), dtype=np.uint64)
-    for b in range(bits):  # interleave the bits of the three coordinates: x0 y0 z0 x1 y1 z1 ...
-        for d in range(3):
-            key |= ((q[:, d] >> np.uint64(b)) & np.uint64(1)) << np.uint64(3 * b + d)
-    return np.argsort(key, kind="stable")
-
-perm = morton_order(atoms)
-sorted_atoms = atoms[perm]
-res = model.compute(sorted_atoms)
-forces = np.empty_like(res["forces"])
-forces[perm] = res["forces"]  # forces in the original order of `atoms`
-```
-
-- The energy and stress are the same as for `atoms`, up to rounding.
-- Forces and other per-atom results (`node_energy`, `charges`) come back in the order of `sorted_atoms`. The last
-  two lines map them back to the order of `atoms`.
-- In MD or a relaxation, sort once before the run. Atoms usually stay near their starting positions, so the order
-  should stay good; this was not measured.
-
-## Choosing settings for memory
-
-On CUDA, `relax`, `md` and `compute` size their batches from the free device memory and halve the batch
-after an out-of-memory error, so most runs need no tuning. When a single structure is very large:
-
-- **fp32** halves the memory of the network values.
-- **Tiling** is automatic: when a system does not fit, interaction layers run over blocks of atoms.
-  MACE-OMAT-0 medium in fp32 runs 1.6 million atoms of SrTiO3 untiled (with automatic checkpointing) and 25.3 million tiled on one 80 GB
-  A100 (fp64: 0.85 million and 13.0 million; MPA-0 medium on water, fp32: 25.7 million; bisected to 3% over three consecutive calls, `bench/baselines/compete-2026-11`), at some cost in speed (2.8e5 atom-steps/s at 25.3 million atoms against 5e5 untiled). Tiles are as large as memory allows (up to 32k atoms), and from 2^20 atoms `compute()` keeps the
-  engine's buffers across neighbour-list rebuilds when the new list fits beside them. From the second tiled call the graph is built from the search's per-atom neighbour counts alone and every tile's edges are regenerated from its cell list (no pair arrays, no graph sort, the arena stays allocated; `TM_COUNTS_GRAPH`): 10.0 million atoms 29.4 -> 27.8 s per call, 4.0 million 11.2 -> 9.6 s. MACE-OMAT-0 medium fp32,
-  SrTiO3, A100-80, a new neighbour list every call: 2.0 million atoms 4.6 s per call (4.4e5 atom-steps/s), 4.0
-  million 9.8 s with 8k-atom tiles, 10.0 million 23-27 s (see below), 12.0 million 35.1 s with every tile kept;
-  untiled 400k atoms 0.87 s (4.7e5). Above about 2 million atoms the layers cannot keep their values on the device
-  and recompute their conv tile by tile in the backward pass, unless they keep the output of each conv's first
-  consumer in pinned host memory (`TM_TILE_HOST`; the copies run beside the computation and the results are
-  identical). That costs host memory: 16 KB per atom for OMAT-0 medium for every tile kept (153 GiB at 10 million
-  atoms for all of them). By default it uses at most a quarter of the host memory available to the process
-  (`TM_TILE_HOST_SHARE` sets another share, `TM_TILE_HOST_MB` a budget), keeps as many tiles as that holds, the layer with the
-  more expensive conv first (its replay costs 2.4 times the other layer's per kept byte on OMAT-0 medium), and is off below a quarter of the
-  tiles. 10.0 million
-  atoms in a job with 240 GB of host memory (`bench/baselines/cuda-tiled-host-keep-2026-11-16/`, measured before the device keep and the materialised edges described below, so as with `TM_REGEN_ONCE=0 TM_TILE_DEV_KEEP=0`): no host keep 27.2 s per call; the default budget (59 GiB, 39% of the
-  tiles) 24.5 s (4.08e5 atom-steps/s); half the available memory (`TM_TILE_HOST_SHARE=0.5`, 119 GiB, 78% of the tiles) 23.2 s; every tile (`TM_TILE_HOST=1`, 153 GiB) 22.9 s. The pinned buffer is allocated at once (`TM_HK_SYNC=0`: in the background while the first calls replay), so the first call keeps too; it is touched and registered in 128 MiB chunks beside the first call (`TM_HK_PROGRESSIVE`), so the call does not wait for it (10.0 million atoms with the default budget: first call 24.7-26.7 s, later calls 24.5 s). A job with
-  about 128 GB gets a budget under a quarter of the tiles and runs without it. Set `TM_TILE_HOST=0` to give no host
-  memory to it. Such a call also uses the device memory it would leave free (#105 round 2, on by default since the
-  capacity runs of `bench/baselines/cuda-tiled-defaults-2026-11-17/`, same results): it materialises the edges once
-  per call instead of regenerating them in every pass (`TM_REGEN_ONCE=0` turns that off), and keeps the tiles the
-  host-keep budget leaves to replay in device memory (`TM_TILE_DEV_KEEP=0` turns that off). Both leave room for the
-  next neighbour search and 3 GiB, and are off whenever the host offload is in use. 10.0 million atoms: 23.0 s per
-  call (4.35e5 atom-steps/s; 73 GiB of device memory) against 24.5 s (54 GiB) with both off, and 22.5 s (4.45e5) with
-  `TM_TILE_HOST_SHARE=0.5` as well (main `e140c456`, `bench/baselines/cuda-tiled-r2-2026-11-17/`). 12.0 million: 29.9
-  against 30.3 s; from 14 million atoms there is no room and nothing changes.
-- **Host offload** is automatic too: when no tile size fits, each tiled layer's input features wait in pinned
-  host memory during the layer's backward pass (`model.engine.host_offload`, identical results). MACE-OMAT-0
-  medium fp32 then needs about 3.3 KB of device memory per atom instead of 4.6, so one 80 GB A100 runs 25
-  million atoms of SrTiO3; it costs 2.5 KB of host memory per atom (64 GB at 25 million atoms) and about 1% of
-  speed at the same tile size (the copies from host memory run beside the computation). Near the limit the
-  first call may use smaller tiles than later ones: the tile size grows once the free memory at the end of a
-  call is known (#500, A100-80, `bench/baselines/cuda-tiled-500-2026-11-24/`: 24.1 million atoms 32k-row tiles from the
-  first call, first call 80.1 s with the offload's pinned buffer registered beside it (82.5 s before), later calls
-  76.1 s; 25.0 million 16k rows, 86.0 s and 79.3 s; 25.44 million 8k rows since the growth takes 0.9 of the room
-  instead of half (4k rows before), 91.1 s and 84.6 s against 96.8 s and 89.6 s; earlier figures: 24.1 million 90 s and 85 s; 25.0 million 109 s and 90 s; 25.74 million 128 s and 123 s, three calls in a row: `compute()` returns torch's cache before staging a large call's inputs, since the last call's outputs left a forces-sized block of it reserved, #115). From the second call `compute()` builds the counts-only graph here too (#105 round 2, `TM_COUNTS_OFFLOAD=0` for the stored list): 25.4 million atoms fp32 91.7 -> 89.8 s per call (2.83e5 atom-steps/s), 13.0 million fp64 96.3 -> 95.2 s, three calls in a row (`bench/baselines/cuda-tiled-r2-2026-11-17/`). At the very limit that graph needs a little more device memory than the stored list: 25.74 million atoms run with it (127 s, then 121-122 s), and at 25.89 million the second call runs out of memory, is repeated with the stored list, and later calls keep to it (128 s, then 124-126 s; `bench/baselines/cuda-tiled-defaults-2026-11-17/`). In fp64 the limit is about 13.0 million atoms (6.4 KB of device memory per atom). `md` and `relax` take the same counts-only graph from 2^21 atoms (10 million atoms 29.0 s per MD step against 30.8 s with stored edges; 20 million atoms run, stored edges fail at 16 million; the skin list holds at most 2^31 edges, about 22 million atoms). On a shared node, ask the scheduler
-  for that much host memory.
-  An offload estimate can temporarily materialise the edges of a counts-only graph, even if the host-memory
-  guard later declines offload. A fully tiled regenerating plan frees those arrays and restores counts-only
-  state; later calls using the same graph materialise them again if their geometry plan needs stored edges.
-  `memory_report()["graph_counts_only"]` reports the current state, not how the graph was originally built.
-- **`model.engine.checkpointing = True`** recomputes each layer's internals during the backward pass:
-  about 1.3x less memory per atom, about 8% slower, identical results. With tiling turned off (`auto_tile = False`) a
-  call that would not fit checkpoints by itself (`model.engine.auto_checkpoint`, default automatic): MACE-OMAT-0
-  medium fp32 then needs about 54 KB per atom instead of 70.
-- **Spline tables** have a budget (by default 1/16 of GPU memory between 512 MiB and 4 GiB on CUDA, 4 GiB on
-  the CPU, 512 MiB on Metal; `load(..., spline_mem_budget=bytes)` changes it). Models whose radial functions
-  depend on the element pair (MACE-OMAT-0, MACE-MPA-0) need tables per pair of elements present, so many
-  elements in one structure grow them. Every backend gives each pair its own grid of intervals (per-pair grids;
-  on Metal since #508: a 128-channel synthetic Agnesi model with 3 elements 148 -> 92 MB, a NonLinear one
-  308 -> 142 MB, the same time per call). On the CPU, models with `apply_cutoff=False`, a distance transform and no
-  element-pair inputs in the radial network switch to one table for all pairs (20-35x smaller, somewhat slower per
-  call) when the per-pair tables exceed the budget (`TM_XTABLE`, #491). Otherwise, over budget, every backend falls back to `radial="exact"` with a warning
-  (slower; on Metal the exact radial values and r derivatives take 16 bytes per edge per radial output column,
-  for every edge of the graph). On CUDA, tiled convolutions and density sums compute radial weights
-  per tile. Untiled consumers, including some layers of partially tiled attention models, still need weights
-  for every graph edge and can limit system size; the planner accounts for both. Raise `spline_tol` or the
-  budget, or use fewer distinct elements. Switching back to splines releases the per-view weights before
-  uploading the tables, while retaining the shared radial scratch.
-- `model.engine.memory_report()` lists device memory by category. On CUDA, `radial_exact_held` includes exact
-  weight-buffer capacities and shared scratch; `radial_exact_planned` reports the current plan's raw byte
-  requirement, with actual maximum tile edges and full-graph needs for untiled consumers. Held bytes can be
-  higher due to retained capacity and allocation headroom. These diagnostics overlap `op_workspaces` and
-  `radial_exact_scratch`, so do not add them to the category totals.
-- Beyond one GPU, use {doc}`guide/large-systems`.
-
-`torch.cuda.max_memory_allocated` does not see TurboMACE's memory, which is allocated outside torch's
-allocator; use `nvidia-smi` or `memory_report()`.
+A 21-round interleaved repeat on one A100-SXM4-80GB evaluated a 40,000-atom SrTiO₃ cell with MACE-OMAT-0 medium in fp32. Each evaluation requested energy, forces and stress. The LAMMPS row includes integration and neighbour-list updates over 100 steps.
+
+| Timed workload | TurboMACE (atom-steps/s) | Comparator | Speed ratio |
+| --- | ---: | --- | ---: |
+| Prepared graph | 547,000 | mace-torch + cuEquivariance 0.13 | 5.97× |
+| Whole call including neighbours | 508,000 | Symmetrix-XL 0.2.0 through ASE | 2.03× |
+| LAMMPS MD loop | 507,000 | Symmetrix-XL 0.2.0 in LAMMPS | 1.94× |
+
+The {download}`figure provenance record <_static/paper/PROVENANCE.txt>` identifies the paper figures, benchmark inputs and plotting script.
+
+![Prepared-graph throughput on one A100 by size and precision](_static/paper/throughput.svg)
+
+When comparing wide fp64 layers across GPUs, check `TM_DEBUG=1` in a
+separate run. A message about the shared bytes required by a forward split
+means the timed layer uses one warp per channel group on that device.
+
+## Timing a calibrated calculator
+
+[Calibration](guide/interfaces.md#tune-a-cuda-calculator) measures wall time
+through synchronous ASE calls on one fixed structure. The `timings_ms` field
+gives medians for completed screens after warm-up. `screen_calls` gives
+the number of calls behind each median. The default always runs 32 calls.
+A challenger finishes after 16 calls if its median differs by more than
+3% from the fastest completed median in either direction. This is a
+heuristic. Timing noise can change which challenger reaches confirmation.
+
+Closer races reuse the first 16 calls and continue up to 32. If 17 calls
+are slower than the leader, both middle values must be slower too.
+The search skips any remaining calls and records the count in
+`pruned_calls`. Each confirmation still uses 32 fresh calls per schedule.
+
+The fastest alternative must save at least 1.5% to qualify for a fresh
+comparison. This time the candidate runs first. A saving of at least 2%
+in screening and 3% in confirmation is sufficient.
+
+A smaller win can require another comparison with the default running first.
+If both savings are below 2%, the median can no longer reach 2%, so
+the search stops and keeps the default.
+Both confirmations must save at least 1%, and the median percentage saved
+over all three comparisons must reach 2%. The `confirmation_ms` list holds
+the completed comparisons. A cache hit has no timing samples.
+
+The `seconds` field includes setup and cache access. Measure the first
+cache hit in a new process separately from
+subsequent hits, which can reuse the native library digest.
+When a shorter list is available, `inner` has its own timings and
+`cached` flag. The top-level `cached` flag requires a hit for every list.
+
+Compare the selected schedule against a separately loaded model on the same
+moving frames. Include list rebuilds. Divide calibration time by the observed
+time saved per step to estimate the number of steps needed to break even.
+For short runs or frequent changes in size, the default can be cheaper overall.
+
+## Measuring CUDA host preparation
+
+Set `TM_TABLE_DEVICE=0` and time the first call and each extension of the element set. The fp32 host builder retains one upload-ready coefficient array for reuse. Measure host RSS and peak VRAM separately.
+
+## Moving structures on CUDA
+
+On eligible 16–128 atom fp32 and mixed resident graphs, embedding can upload the pinned coordinates before geometry runs. The first list build and calls with device positions use different transfer paths.
+
+For short force and stress calls, record the edge count as well as the atom count. Above 4,096 edges the independent force rows no longer apply. A larger skin can change both the list length and the reduction method.
+
+Report preparation, warm calls and whole trajectories separately. A
+small first projection can need up to 32 MiB of extra coefficients.
+Include a change of element and a return to the original one when timing
+the table build. Record which elements the model has already prepared.
+They can affect the spline grid and the time to evaluate the same geometry.
+
+On B200, measure fresh and cached builds of three-element MPA-0 fp64
+systems separately. The six-pair grid search can reuse validated interval
+counts. Keep the kernel cache warm when isolating the table cost.
+
+Measure the resident native graph separately from `compute(atoms)`
+and ASE. For trajectories, include neighbour rebuilds and synchronisation
+stalls. The [moving-structure report](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-round44-929.md)
+gives the protocol and separates the two checkpoints.
+
+When timing MPA-0 in mixed precision, record the number of systems in
+each call. At 2,048 atoms, a single system can switch to the Cartesian
+receiver. A batch with the same total atom count keeps the full reduction.
+
+To time a moving system, report the median of complete timed streams as
+well as the median individual call. A memory query during a list rebuild
+can stall the host for much longer than one evaluation. For previously
+untiled CUDA systems up to 8,192 atoms with at most 1,048,576 edges, a
+shorter list with at least half as many edges can reuse that decision.
+The atom count, gradient request and checkpoint choice must match.
+Tile, offload, halo and long-range paths keep their existing checks.
+
+## Measuring relaxation memory
+
+RFO and trust-region relaxation select compact storage automatically for [large CUDA batches](guide/relax.md). Use `TM_RELAX_SUBSPACE=1` as the dense storage control while keeping the same projected steps. For D padded coordinates and K allocated directions, the basis and matrix use D × K + K² values per system. Compare time to the same force threshold against the default and L-BFGS. Include spare columns, dense fallback and model workspace when measuring peak memory.
+
+## Measuring CPU spline preparation
+
+Time the first evaluation after loading a fresh engine separately from warm calls.
+Compare full tables, `TM_TABLE_REACH=1` and `radial="exact"` over the intended
+number of steps. Include changes of cell and species in the timed sequence.
+`TM_DEBUG=1` reports the initial coverage and subsequent misses for partial grids.
+Measure process peak memory separately from coefficient storage. During growth
+old and new buffers can coexist.
 
 ## Timing your own runs
 
-- Time steady-state calls (after a few warm-up calls), 30 or more of them.
-- CUDA work is asynchronous: synchronise (`torch.cuda.synchronize()`) before reading the clock, or use CUDA
-  events.
-- Compare like with like: the same outputs (energy, forces, stress), batch size, precision and device.
-- `TM_PROFILE=1` prints the time of every operation to standard error (it disables CUDA graph replay, so
-  total times are slightly higher).
-- On the CPU, `model.engine.set_profiling(True)` records the time of every call by op (forward and backward)
-  and by stage outside the ops (graph build, spline preparation, geometry, buffer plan, spherical harmonics,
-  gradient zeroing, dE/dvec, forces, virial); `model.engine.profile()` returns the sums since
-  `reset_profile()`. The stages and ops tile the call, so they add up to the engine's call time; the
-  difference to a call timed in Python is the Python front end. With profiling off nothing is timed.
-  A `TURBOMACE_PROFILE_CONV=ON` build also splits the convolution (see {doc}`reference/configuration`).
-  `python -m bench.suite run` stores this record for three extra calls after the timed samples
-  (`--profile-calls`).
+Run the same workload on an idle machine. Keep the model, precision, thread count,
+batch size, graph construction and requested outputs fixed. Warm up the model before
+timing 30 or more calls. For CUDA, use events or synchronise before starting and stopping
+the wall clock. A prepared-graph measurement excludes neighbour-list construction.
 
-## Reproducing the benchmarks
-
-The repository's benchmark suite times fixed workloads with seeded synthetic models, so it needs no model
-download:
+From the repository root, run the smoke workload on the baseline and candidate builds,
+changing the output filename on the second run. The smoke configuration uses seeded synthetic models. Install the `test` extra for the smoke dependencies. Use `build_tools/build.sh` or run `python build_tools/record_build.py --build-dir /path/to/exact-build` for each installed native build before timing it. Record from the build environment, where the matching `nanobind` and `scikit-build-core` versions are installed. `compare` reports runs without recorded or compatible build provenance as incomparable.
 
 ```bash
-python -m bench.suite run --config bench/configs/smoke.json --output smoke.json --require-all
-python -m bench.suite run --config bench/configs/cpu.json --model /path/to/model.tmace --output cpu.json
+python -m bench.suite run --config bench/configs/smoke.json --output baseline.json --require-all
+# Repeat on the candidate build with --output candidate.json
+python -m bench.suite compare baseline.json candidate.json
 ```
 
-The CPU tables of this page come from `scripts/cluster/cpu_gate.slurm` (the controlled procedure of #283) and the
-scripts archived with each set under `bench/baselines/`; `python -m bench.report` turns the archived sets into the
-generated tables. `python -m bench.compare_serial` and `python -m bench.compare_batched` compare TurboMACE with
-mace-torch (and symmetrix-xl, if installed) on your own model; `bench/README.md` describes every tool and the archived
-result sets.
+Record wall time, atom-steps/s and peak memory. The smoke suite checks synthetic workloads. For an engine timing on a compatible Sr/Ti/O checkpoint, run `turbomace bench engine model.tmace --device cuda`. Use `TM_PROFILE=1` separately to inspect per-op
+timings because profiling disables CUDA graph replay.
+For SM80 fp32 ASE systems of 1,280–2,048 atoms with prepared image shifts,
+measure calls one through five separately from replay. Use `TM_GRAPH_MAX=1280`
+for a comparison without extended replay.
+[Benchmark suite](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md)
 
-Experimental HIP preparation deduplicates full-key code objects within an engine and optionally persists them on disk. Measure cold compiler/provider hashing, warm cache startup, retained code memory and steady-state inference separately. Experimental graph replay stages geometry and outputs on each call; reduced launch overhead must outweigh these copies. Neither experiment has a GPU speed or 3% regression acceptance claim yet; see [runtime preparation](guide/hip-runtime-preparation.md).
+## Timing shared OPES walkers
+
+Measure elapsed time across the slowest MPI rank. Report both the trajectory
+length per walker and the sum across walkers. Ranks compare model identities once
+at startup using the existing checkpoint digests. The group coordinates before each
+bias evaluation and update. This path skips speculative PLUMED evaluation on CUDA.
+The independent walker benchmark excludes these communication costs.
+Include the checkpoint interval when reporting throughput. Each rank reads
+the shared OPES state to verify its digest at every checkpoint.
+
+## Choosing settings for speed and memory
+
+- **CPU.** Set `num_threads` to the cores available to the model. For several CPU jobs, bind each job to its own cores. On NUMA machines also bind its memory to the same socket.
+- **GPU.** Batch independent small structures. Request only the outputs you need. Validate fp32 against a representative fp64 calculation before switching precision. See [accuracy targets](accuracy.md).
+- **Large systems.** CUDA selects tiles when a full call exceeds device memory. Check `model.engine.memory_report()` for engine allocations. PyTorch's memory counters cover only allocations through its allocator. See [large systems](guide/large-systems.md).
+- **AMD GPUs.** Use the MI210 reports for the measured model, hardware and software configuration. See [the HIP guide](guide/hip.md).
+
+## Repeated calls through ASE
+
+For the [moving-frame comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-portable-929.md)
+time the ASE calculator and native resident graph separately. The ASE
+calculator checks the host coordinates and can reuse pinned input and
+output slots on the current CUDA stream. The native benchmark supplies a
+valid topology. Include the cost of building it for a cold-call measurement.
+
+When testing B200 mixed precision, include partial species ranges near
+512 and 768 atoms. For large fp32 and mixed structures, compare single-
+and multi-element inputs. Record compiler flags and basis register use
+alongside end-to-end time, since a rebuild can change occupancy. Include
+a return to pure silicon after a multi-element input on the same model.
+
+On B200, record the number of edges before and after list shortening.
+Small MPA-0 systems can switch density kernels as this count changes.
+Report time per call across the transition as well as the steady state.
+
+For dense fixed cells, time the full sequence including both list builds
+before comparing warm calls. For 384 to 2,047 atoms on A100, compare
+automatic skin with a fixed skin over at least 128 calls. Use `skin=1.0`
+below 1,024 atoms and `skin=0.5` from 1,024 atoms. If displacement
+invalidates the new list soon after call 16, the extra build can cost
+more than it saves. For 64 to 1,023 atoms on B200, compare
+`skin="auto"` with `skin=1.0` after 330 warm-ups. See the
+[small-system measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-929.md).
+For 4,096 to 65,536 atoms on CUDA, use `skin=0.5` and at least 30 warm-ups. Also test moving frames that leave the
+[shorter list](guide/compute.md#ase-calculator-lists).
+
+## Single-call timing on A100
+
+The [combined A100 results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-combined-2026-12-15.md)
+compare moving inputs against Symmetrix and include a separate check against the
+main branch at `40a7e123`. The [convolution trials](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-trials-2026-12-15.md)
+isolate the effect of grouping channels and sharing density lookups. For example, on
+MPA-0 fp64 the channel schedule alone reduced Si 32,768 time from 49.43 to 47.52 ms.
+These are shared-node measurements. Recheck small differences on an idle GPU.
+
+The [native A100 comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-native-2026-12-15.md)
+covers both medium models, three precisions and five systems. It includes an isolated comparison of density and repulsion fusion at 512 atoms. Each pair uses the same GPU,
+input frames and outputs. Compare runtime ratios within a row. A faster MP-0 result does
+not establish the same speedup for MPA-0.
+
+The [A100 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-small-2026-12-15.md)
+compare warmed MP-0 and MPA-0 calls with changing positions on a resident topology.
+Include the time to return energy, forces and virial to the host when comparing with Symmetrix.
+
+In mixed precision, eligible linear layers can switch to the large matrix kernels at 256 atoms.
+The [mixed basis trial](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-mixed-basis-2026-12-15.md)
+tests a separate first-layer schedule from 512 active rows. Its effect on whole calls
+was below one percent in both orders. Recheck with your own structure and GPU.
+
+On A100 at 48–96 atoms, using one channel per lane can expose more parallelism
+in a mixed forward convolution. Measure a warm graph and the first call
+separately because compiling both widths can increase startup time. The
+previous schedule remains in use at 32 atoms, where the trial slowed MPA-0.
+
+The [128-column mixed linear trial](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-mixed-linear-2026-12-15.md)
+reduced single-call wall time by 0.77–1.17% for MP-0 and MPA-0 on two silicon
+cells and one oxide. Compare builds with the same automatic settings because
+explicit tuning can change several kernels at once.
+
+To reproduce the [B200 first-call timings](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-mixed-startup-2026-12-15.md),
+start a fresh process with separate empty directories for `CUDA_CACHE_PATH`
+and `TM_KERNEL_CACHE`. Repeat in another process with the same directories
+to measure a cache hit. Time subsequent calls separately.
+
+For the [B200 mixed forward comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-mixed-forward-2026-12-15.md),
+use moving inputs and leave `TM_MX_H16` unset in both builds. Measure on either
+side of 24 atoms per streaming multiprocessor. Setting the variable explicitly
+also changes the kernel schedule.
+
+The backward convolution has a separate threshold. At four to twelve atoms per streaming
+multiprocessor, two blocks per receiver can reduce repeated loads of gradient rows.
+On a 108-SM A100, this range covers 432–1,296 atoms. Check the average neighbour count
+and [kernel settings](reference/configuration.md) before comparing two systems of the same size.
+
+For small fp32 calls, [matched A100 and B200 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-small-fp32-2026-12-15.md)
+separate the effect of pinned host outputs from matrix tile selection.
+On A100 the changes together reduced the time for a 512-atom silicon cell by 4.2%
+with MP-0 and 3.7% with MPA-0. The neighbouring 511- and 513-atom cells benefited less.
+
+## Single-call timing on B200
+
+In the [B200 projection measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-projection-929.md),
+MP-0 medium benefited from zero angular weights in fp32 and mixed precision.
+Report the model and precision separately, since MPA-0 and fp64 kept the
+full calculation.
+
+For [B200 angular packing](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-packing-929.md),
+alternate `TM_PACK_ANGULAR=1` and the default in separate model loads
+for each of fp32 and mixed precision.
+Keep the native and ASE measurements separate. The XL comparison uses
+ASE only and reports the default and staged pipelines independently.
+
+Small B200 ASE calls can also save a device-to-host copy on static replay.
+Include the calculator snapshot and completion wait in the wall time.
+Measure moving coordinates separately from fixed-geometry timing checks.
+
+See the [B200 tensor-core study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-tensor-929.md)
+for results with and without `TM_LIN_TC=3`. Compare both to the same
+precision first. Mixed precision also changes convolution arithmetic.
+
+The [B200 replay of the five A100 structures](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/a100-fixtures-b200-2026-12-15.md)
+uses moving inputs and default Symmetrix calculator settings. With matching exports,
+run `python -m bench.compare_native` with `--case si512 --burn 0.6 --rounds 3`
+and repeat with `--first sym`. Use `--mode ase` to time the calculator separately.
+
+For [first-call measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-prepare-2026-12-15.md),
+record the number of OpenMP threads and the state of the CUDA kernel
+cache. A fresh model can spend time composing the per-element matrices
+and transferring the spline columns for the first convolution even
+when the compiled kernels are cached. Time the first call on a new model
+separately from calls that reuse those results.
+
+Measure the one-time cost of CUDA fp64 Bessel grid refinement separately
+from warm inference. To measure shared small projections, compare identical
+single-species graphs in fp32 and mixed with 512, 768 and 769 atoms. Keep
+the output requests and reduction mode fixed. The
+[Round 42 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-round42-929.md)
+separate native resident calls from ASE and include accuracy checks.
+
+For single-element MPA-0 medium in fp64, time preparation separately
+from warm calls. On B200 the [single-pair grid study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-grid-2026-12-15.md)
+reduced the silicon table from 2,248 to 1,541 intervals. Compare with
+`TM_GRID_STEPS=2` and the default in fresh processes. The smaller grid
+improved the first call. Warm diamond carbon calls were slightly slower.
+
+On A100, compare the 128- and 2,048-row fp64 forward schedules on the
+same thermal frames and lightly displaced crystals. Keep the neighbour skin
+fixed. The [BlueBEAR measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/sm80-fp64-2026-12-17.md)
+show small gains on thermal frames and small slowdowns on some crystals.
+Setting `TM_FWD_CPT=1` bypasses both tile sizes.
+
+On SM86, include sizes on either side of 512 atoms in fp32 and 8,192 in
+mixed precision. Record the active edge count, since changes to the
+neighbour skin can also change the schedule. Time the default against `TM_FWD_CPT=1` in fresh
+processes with the same prepared species and neighbour lists. Compare the
+forward kernel and full step separately. The 2,048-receiver schedule targets
+reuse of spline coefficients between receivers with the same channels.
+The SM86 forward kernel can also reuse a row within one receiver.
+Check for `SM86 spline row reuse` with `channels=16` in an untimed run.
+Include nearly equal bond lengths and disordered structures. Compare
+with the preceding revision to isolate the effect of processing two
+receivers per warp.
+Time the receiver independently with `TM_RECV_STAGE=32`. The automatic
+edge split can cover up to 64 edges per receiver in one stage per block.
+Check for `SM86 receiver slabs` and measure the 32-thread single-species
+or 64-thread three-species receiver separately from the full step.
+For mixed precision, compare automatic settings with `TM_FWD_CPT=2`
+to isolate the forward change. Compare `TM_FWD_CPT=2` alone against
+`TM_MX_H16=2` alone to isolate the receiver with compact forward rows.
+Use fresh processes and verify the schedules with `TM_DEBUG=1` before timing.
+Compare crystalline and quenched silicon at fixed atom count. The
+distribution of distances affects spline locality even at similar density.
+The density check uses the mean, so individual receivers can need more stages.
+For dense three-species cells such as SrTiO₃, expect some blocks to process
+a second stage. Compare both schedules on identical moving frames.
+Record the mean directed edge count including the skin. A thermal
+SrTiO₃ list with a 0.5 Å skin can approach the upper limit of 100.
+To isolate the ordered receiver, compare the same frames against the
+preceding revision. `TM_CONV_ORDER=0` changes the forward pass too.
+
+At 1,024–2,048 atoms on A100, use `TM_LIN_BIG_BN=64` to compare the
+automatic fp32 linear kernels with their generic counterparts. Include
+partial species tiles as well as multiples of 128 rows.
+
+On SM80, check `SM80 slab grid` with `TM_DEBUG=1` around the fp32
+forward threshold of 1,024 atoms. Turn debugging off before timing.
+
+On SM80, include 216–2,047 atom fp32 cells in backward timings. Check `TM_DEBUG=1`
+for the small joint receiver outside the timed loop. To measure the reduction
+across four warps, bracket 12 atoms per SM, include graphs above 2,048 atoms and compare the receiver
+pass in a separate `TM_PROFILE=1` run. Repeat after a long warm-up,
+since sub-millisecond timings can change with GPU clocks.
+
+On SM80 and SM86, compare the default fp32 single-pair grid against
+`TM_GRID_STEPS=1`. Use `TM_DEBUG=1` separately to verify whether the
+1,792-interval trial passed. Measure preparation separately from warm
+calls. A rejected trial adds preparation work and keeps the ordinary grid.
+
+The [fixed grid measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-fixed-grid-2026-12-15.md)
+use `TM_GRID_STEPS=3` with the original MPA-0 medium export. This reduces
+the silicon table to 1,792 intervals in all three precisions. Compare on
+moving coordinates with the same graph and outputs. Small graphs can be
+slower even when the table takes less memory.
+
+On full single-element B200 graphs with at least 4,096 atoms, the first
+convolution can skip sender species lookups. In fp64 the reverse pass can
+combine the radial and harmonic reductions. Time the [independent grid
+experiment](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-independent-2026-12-15.md)
+separately because it also changes the model export and table preparation.
+For [fp32 and mixed precision](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-split-float-2026-12-15.md),
+measure both the first call and warm calls on moving frames. Compare the
+two builds with the same split file before comparing to the original model.
+
+For [B200 fp64 density scaling](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-reciprocal-2026-12-15.md),
+include calls below and above 4,096 atoms and check complete and partial
+species groups. Compare both matrix kernel time and the whole call.
+
+The [B200 comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-native-2026-12-15.md) times native calls on moving coordinates. It separates the cost of switching from MP-0 to MPA-0 from the time each engine takes on the same model.
+
+On B200, the [same fp32 study](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-small-fp32-2026-12-15.md)
+found a 2.3% reduction for both models at 512 atoms. The 64-by-64 tile reuses each input
+block for twice as many output columns. Compare complete and partial species ranges
+separately. These shared-node timings cover warmed calls with changing positions.
+
+Pairing harmonic sums on BaTiO₃ with 20,480 atoms reduced first-layer basis kernel time by
+11.1–11.3% forward and 2.2–2.4% reverse. Complete warm calls saved 0.35–0.48% on MP-0 and
+MPA-0 in fp32 and mixed precision. These shared-node measurements include moving host coordinates,
+energy, forces and strain derivatives. Graph upload and initial preparation were excluded.
+
+For [B200 density fusion](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-wide-807.md),
+compare equal skins on the same moving frames. Time both density and
+repulsion together because the candidate can combine their kernels.
+
+For the [B200 packed density measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-packed-2026-12-15.md),
+test both single-element and multi-element graphs in all three precisions.
+Measure both first-call preparation and warm calls. For the
+[ZBL pair table](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-pair-table-2026-12-15.md),
+include compressed cells with active repulsive pairs.
+To measure [location reuse](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-density-locations-2026-12-15.md),
+sum the forward density and standalone convolution location timings.
+Check wall time on moving inputs with the same graph and output flags.
+
+For [B200 density column packing](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-density-columns-2026-12-15.md),
+measure both density passes and total wall time. The reduction in kernel time
+is a small fraction of a complete call. Use the same graph and varying positions.
+
+For [single-element B200 calls](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-single-density-2026-12-15.md),
+use a fresh model and record its prepared element set. A smaller set can
+also affect spline construction. To isolate the cost of species reads,
+compare builds on the same material and alternate their timing order.
+
+The [B200 density and repulsion timings](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-density-pair-2026-12-15.md)
+compare the two builds separately for the standard and experimental split
+exports. Compare like exports to isolate the effect of the kernel changes.
+
+The [density contraction measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-density-2026-12-15.md)
+cover fp32 and mixed. The [fp64 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-density-fp64-2026-12-15.md)
+use separate processes for each build. The change in full-call time was usually below
+1%, so compare paired runs on the same GPU and check the kernel times separately.
+
+For [MPA-0](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-mpa-2026-12-15.md), check the complete call alongside forward and backward convolution times. Use changing coordinates and report whether the spline budget permitted aligned receiver rows.
+
+For fp32 linears, include 768, 769, 1,024 and 1,025 atoms to measure the transition from small to large tiles. Compare single and multiple species at the same atom count.
+
+The [small-material comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-small-materials.md) covers changing coordinates on a resident topology. Test sizes close to four, five and six rows per streaming multiprocessor. Above four rows, a partial wave can leave much of the device waiting for its last receivers. The forward and backward kernels use different thresholds. Include host reads in latency measurements. A mapped replay may show no separate device-to-host copy in a CUDA trace. For [host launch and mapped output measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-host-2026-12-15.md), time changing coordinates and include the return of host arrays. The resident tensor benchmark omits this work.
+
+For the first interaction, time a pristine cell and a vacancy at the same
+composition. The vacancy can introduce a partial fp32 species tile. Test mixed
+projections on both sides of 8,192 atoms. Measure the full backward pass as
+well as the fp64 spline derivative and the fp32 or mixed receiver.
+
+For small fp32 calls, compare 512 and 1,000 atoms to check both sides of the forward scheduling threshold. Measure complete and partial 128-channel tiles separately. For grouped fp64 products, compare a complete crystal with a vacancy and report the linear kernels separately from the full call. To measure the effect of fp64 forward staging, also profile the convolution with interleaved spline rows.
+
+Report the first evaluation separately from subsequent calls. The first evaluation can include fitting and checking a basis for the first convolution. For startup measurements, use a fresh model on an uploaded topology and check that the same basis was selected in both runs. For large mixed calls, compare the forward convolution with and without ordered spline records. For fp64, time the receiver with the default atomics as well as checking accuracy in deterministic mode.
+
+To isolate the grouped fp32 products on CUDA 13, compare the default with `TM_LIN_BIG_BN=64` in a fresh process. Include graphs just above and below a multiple of 128 rows per species. Keep the same precision, spline tolerance and set of requested outputs. The receiver uses paired arithmetic only in eligible atomic calls. Report deterministic checks separately from default timings.
+
+For current builds, measure graph creation, the first five calls and sustained reuse separately. In the extended mixed replay range on SM100, a sequence of four calls can finish before capture. Include host outputs and use changing coordinates when assessing dynamics. See the [combined native results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-native-2026-12-14.md) for current dispatch measurements.
+
+These measurements use one NVIDIA B200 on a shared Baskerville node with CUDA 13.3.
+Each mixed-precision `compute_graph` call reads new host positions for a resident neighbour
+graph and returns energy, forces and the strain derivative to the host. The timer excludes
+position generation and neighbour construction. Each entry averages two medians in reverse
+run order, after warm-up. Times are in microseconds.
+
+| Model | Silicon atoms | Before (53bed10e) | Earlier default (e0f3314) | Earlier build with `TM_FWD_STAGE=1` |
+|---|---:|---:|---:|---:|
+| MP-0 medium | 512 | 300.60 | 288.84 | 278.15 |
+| MPA-0 medium | 512 | 324.77 | 312.26 | 300.02 |
+| MP-0 medium | 4,096 | 1321.56 | 1286.88 | 1267.10 |
+| MPA-0 medium | 4,096 | 1378.97 | 1342.18 | 1326.04 |
+
+These measurements predate automatic mixed staging. Compare overrides in separate processes.
+For large fp32 systems `TM_FWD_CPT=2` can also help. In a separate B200 sweep on 53bed10e
+it saved 2.5–4.4% on these models at 4,096 and 32,768 silicon atoms but cost 2.5% on MPA-0
+at 512 atoms. These figures apply to the tested hardware and workloads.
+
+For large mixed layers, compare the automatic 128-column kernel with `TM_MX_BN=128` only when every layer under test already selects this width. For a whole-model comparison, use the same default settings in both builds. See the [B200 mixed linear measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-mixed-linear-2026-12-15.md).
+
+### Large fp32 graphs
+
+The following B200 results compare the earlier receiver and mixed-kernel build
+(`e0f3314`) with automatic channel scheduling, packed receiver loads and grouped
+basis kernels. The graph is resident and each call uses new host positions.
+The two builds ran in A, B, B, A order on the same GPU. Each entry averages two
+medians after 1.5 seconds of burn-in and 30 warm-ups. The median covers 200 calls
+at 512 atoms and 40 calls for larger systems. Compilation and neighbour
+construction are excluded.
+
+| Model | Atoms | Earlier build (µs) | Combined (µs) | Time saved | Atom-steps/s |
+|---|---:|---:|---:|---:|---:|
+| MP-0 | Si 512 | 289.13 | 288.48 | 0.23% | 1,774,820 |
+| MP-0 | Si 4,096 | 1,577.42 | 1,492.34 | 5.39% | 2,744,692 |
+| MP-0 | Si 32,768 | 10,749.72 | 9,991.03 | 7.06% | 3,279,740 |
+| MP-0 | BaTiO3 20,480 | 10,515.70 | 9,622.54 | 8.49% | 2,128,336 |
+| MPA-0 | Si 512 | 312.66 | 312.52 | 0.04% | 1,638,295 |
+| MPA-0 | Si 4,096 | 1,635.41 | 1,562.01 | 4.49% | 2,622,271 |
+| MPA-0 | Si 32,768 | 10,989.33 | 10,323.82 | 6.06% | 3,174,019 |
+| MPA-0 | BaTiO3 20,480 | 10,773.96 | 9,905.81 | 8.06% | 2,067,474 |
+
+At 512 atoms the differences are within timing noise. On the BaTiO₃
+case the MPA-0 device memory snapshot was 3,589 MiB for both builds.
+Peak process RSS across the sweep increased from 1,693 to 1,786 MiB.
+These are shared-node measurements. The automatic channel schedule is specific
+to SM100.
+
+### Mid-sized mixed graphs
+
+Record the average neighbour count including the skin. The [dense mixed comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/mixed-crossover-2026-12-15.md)
+measures the cost of retaining small-row arithmetic for compressed cells.
+
+This paired B200 comparison uses the previous large-graph
+schedule (`b7e9dee`) and the combined changes for mixed staging, receiver
+loads, basis reductions and fp64 linears. Both models use mixed precision.
+The timing order matches the large fp32 comparison above. Each median covers
+200 calls for 512 and 1,000 atoms and 40 calls for 4,096 atoms.
+
+| Model | Si atoms | Earlier (µs) | Combined (µs) | Atom-steps/s |
+|---|---:|---:|---:|---:|
+| MP-0 | 512 | 288.33 | 276.64 | 1,850,781 |
+| MPA-0 | 512 | 312.44 | 300.38 | 1,704,508 |
+| MP-0 | 1,000 | 437.90 | 405.31 | 2,467,278 |
+| MPA-0 | 1,000 | 474.01 | 442.06 | 2,262,162 |
+| MP-0 | 4,096 | 1,259.86 | 1,260.24 | 3,250,187 |
+| MPA-0 | 4,096 | 1,317.09 | 1,318.43 | 3,106,737 |
+
+At 4,096 atoms the default mixed path stays unstaged and both differences are
+under 0.2%. A100 retains staging for fp64 only. These are warmed single calls
+on a shared node. They exclude the first compilation and neighbour search.
+
+## Timing grouped fp64 products
+
+On a shared B200, the four-stage kernel reduced the time for three fixed
+128 by 128 products on Si 32,768 from 1.573 to 1.529 ms. Full calls improved
+by about 0.2%. The larger difference between grouped products and separate
+cuBLAS launches includes earlier optimisations. See the [grouped linear
+benchmark](https://github.com/SMTG-Bham/TurboMACE/tree/main/scripts/experiments/grouped_763)
+for the comparison protocol and per-case results.
+
+## Timing repeated crystals
+
+For 512 to 4,095 atoms, record at least eight calls to include the automatic
+grouping trial. Report the setup cost and the number of calls needed to recover
+it. For arrays with a repeating motif, count distinct absolute displacement
+values separately on each axis. A large total can still fit all three tables.
+
+Measure the first several calls together when benchmarking the automatic path.
+On SM100, regular crystals from 4,096 atoms can pay for classification
+on the first call. Time a fresh device graph separately from reuse of its
+classification. For an isolated call or a changing trajectory, use `repeated=False` as the control. For moving
+cells compare `compute(atoms, skin=0.5)` with fresh evaluations including all
+uploads, neighbour rebuilds and returned forces and stress.
+
+Time the [repeated graph option](guide/compute.md#repeated-crystals) on the
+actual structure and precision. Measure neighbour construction, upload and
+the first call separately from warm calls. A changed geometry can require
+a fresh classification. Include both exactly translated cells and the
+original unmodified structures in a benchmark. Report how often grouping succeeds. Compare energy, all site energies, forces and strain
+derivatives against the same graph with grouping disabled. Use a separate
+run for `TM_PROFILE=1`. The [benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/repeated_788.py)
+reports construction and first-call costs and compares warm calls in both
+orders on perfect, defective and disordered silicon.
+
+For a [strain scan](guide/compute.md#homogeneous-strain), time
+`model.prepare_crystal_strain` separately. Compare against a full
+resident graph with the same enlarged cutoff, transforming positions
+and shifts on every frame. Also measure the ordinary changing-cell
+interface when comparing total cost. The scan assumes fixed fractional
+coordinates. Independent motion can destroy all of these repetitions.
+
+Benchmark [automatic cell recognition](guide/compute.md#automatic-cell-recognition)
+on ordinary `compute(atoms)` calls with and without `TM_CRYSTAL_AUTO=0`.
+Include an initial repeat before applying strain. Independently moving
+controls measure the cost of declining the optimisation. Compare the
+same input interface on both sides. For large periodic motifs include a
+control with one site displaced and report how many copies are evaluated.
+See the [B200 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-general-877.md). A resident graph already has a
+neighbour list and measures a different scope.
+
+### Trajectory replay
+
+Time complete integrations separately from replay. The
+[B200 driver comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-drivers-893.md)
+uses the same ASE integrator for both calculators and shows native MD
+separately. Include integrator setup and distinguish the first run after
+loading from subsequent runs. For host calls, the
+[fixed-cell rebuild measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-fixed-880.md)
+and [large trajectory results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-large-final-893.md)
+report total call time including list changes.
+
+The [B200 trajectory comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-trajectory-880.md)
+includes force calls on identical MD frames. Compare total wall time over
+the whole sequence so neighbour rebuilds count. For small perturbations
+where every list is reusable, report the median call separately.
+For static defects include the classification call in short-run timings.
+
+### Fixed-cell NVT timing
+
+Compare `TM_MD_NVT_TUNE=0` with the unset default on the same GPU.
+Keep the initial state, seed, bath, timestep, logging and COM setting
+fixed. Include neighbour rebuilds and rejected chunks. See the
+[B200 NVT results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-nvt-893.md)
+for separate native comparisons and full simulation timings against
+Symmetrix through ASE. The latter also change the integrator implementation.
+
+### Sparse-output NVE timing
+
+When comparing `TM_MD_NVE_TUNE=0` with automatic tuning, start each run from the
+same positions and velocities. Include rebuilds, speculative replays,
+pressure logging and final output retrieval. Compare each seed separately
+and report the actual skin and the number of host synchronisations.
+
+### CUDA MD with collective motion
+
+Compare `TM_MD_STRETCH=0` against the default on identical trajectories.
+Include graph capture, retries and rebuilds. Record `rebuilds`, `replays`
+and `host_syncs` with `return_stats=True`. Separate imposed drift and
+cell rotation from ordinary thermal motion. The extra graph has a setup
+cost, so a short run may end before it saves time.
+
+### CUDA MD startup
+
+Use a separate process for each CUDA preload setting and include
+model loading in the total. See the
+[SM100 file load measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-overlap-896.md).
+On SM100, graph-only preparation defers JIT source generation to
+the first evaluation. A cold compiler cache can still dominate it.
+
+For a single periodic NVE system on B200, profile the initial reductions
+and graph setup separately. The [native reduction measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-reduce-896.md)
+use a separate process for each run, including the tensor control.
+
+Use a fresh process for each value of `TM_TABLE_FIXED` on B200. The
+specialised kernels avoid the first use of some cuBLAS routines. When
+the library is warm, the general products can prepare a table faster.
+Measure setup and integration separately.
+
+A first trajectory in a process can initialise operations that later
+models share. Report the first case in each process separately from
+the median across all cases. Include the same logging, rebuilds, final
+force access and initial velocities in both arms. The
+[B200 NVE comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-nve-896.md)
+reports the ASE and native drivers separately.
+
+### First calls and unrelated structures
+
+Measure the first integration on a newly loaded model and a warm
+integration of equal length from identical inputs. Report model loading
+separately. Their time difference estimates startup overhead, including
+stalls. Keep process order and disk cache state explicit. The host times
+printed by `TM_PROFILE=1` include waits and can overlap asynchronous GPU
+work. Disable profiling for throughput measurements.
+
+See the [B200 startup measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-startup-896.md)
+for the complete integration and load-plus-first-compute protocols.
+
+For [B200 first-call measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-startup-882.md)
+the model was already loaded and had evaluated a different size.
+Measure each implementation in a fresh process when comparing two builds
+of TurboMACE. Reverse the order of the two evaluators. Check the returned
+energy, forces and stress on exactly the same coordinates.
+For unrelated structures, keep both neighbour policies at their defaults
+and verify that actual neighbours change between frames.
+
+### Repeated cells and local movement
+
+Time the first call separately from subsequent verified reuse. In a
+changing-cell comparison, distinguish automatic verification of all
+coordinates from passing a known deformation to a prepared scan.
+For small independent movements, compare both default ASE calculators
+with the same requested properties. Benchmark direct `compute(atoms)` separately.
+On eligible SM100 inputs compare automatic reuse with `skin=0` on
+identical frames. Report the first call, list build, warm hits and
+unrelated inputs separately. See the [B200 moving-frame measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-auto-skin-880.md).
+See the [B200 comparisons](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-promotion-877.md).
+
+For a fixed repeated crystal, time ordinary cell recognition against a
+resident graph with unchanged geometry. For a known deformation scan,
+include the cost of preparing the reference and report the number of
+calls. For independent motion, state whether each method reuses a
+neighbour list. See the [paired B200 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-paths-877.md).
+
+Time shape changes separately from independent motion, which usually
+fails automatic recognition. For a known symmetry constraint, working
+directly on the periodic basis also avoids rebuilding the supercell.
+For bounded local movement, compare preparation and warm calls against
+the same padded full graph. Scattered mobile sites can remove the saving.
+See the [B200 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-reuse-877.md).
+
+## Initial MI210 measurements
+
+On 11 November 2026, a 512-atom synthetic model on one shared ARCHER2 MI210
+(`gfx90a`, ROCm 6.3.4) took 5.59 ms per call in fp64 spline mode and 4.69 ms in fp32
+spline mode. Exact radial evaluation took 6.14 ms and 5.18 ms respectively. These
+graph-scope timings include transfers and outputs with the neighbour graph cached.
+The report records owned device memory and process RSS separately. The later controlled MI210 baseline covers 124 cases on an exclusive allocation. [MI210 baseline tracker](https://github.com/SMTG-Bham/TurboMACE/issues/203)
+
+## Initial Gaudi2 measurements
+
+Warm `compute()` calls in fp32 on one Intel Gaudi2 card (`device="hpu"`, in development), energy, forces and stress, on ASU Sol (gaudi001, November 2026). The first call at a new size compiles device recipes, which are cached on disk; see the [Gaudi2 guide](guide/gaudi.md).
+
+| Model | System | Time per call | Atom-steps/s |
+| --- | --- | ---: | ---: |
+| MACE-MP-0 medium | 97,556 atoms | 0.42 s | 233k |
+| MACE-MP-0 medium | 7,212 atoms | | 306k |
+| MACE-OFF23 small | water, 98,304 atoms | 150 ms | 655k |
+| MACE-MH-1 | 7,212 atoms | 110 ms | 66k |
+
+## Single-GPU capacity and multi-GPU scaling
+
+When the work varies along two axes, compare ordinary and staggered cuts on
+the same ranks. Time the slowest rank and include the initial redistribution
+cost over the intended number of steps. Check ghost memory as well as the
+ratio of maximum to mean edge count. For an automatic trial on four
+ranks, the selector adds half the maximum incoming ghost count and one
+sixteenth of the maximum incoming migration count, each divided by mean
+owned atoms, to peak work divided by mean work. These weights are
+heuristics. Check the actual cost on your interconnect.
+
+On an 80 GB A100, the tiled engine completed three consecutive energy, force and stress
+calls on 25.74 million atoms in fp32 and 13.05 million in fp64 (SrTiO₃, MACE-OMAT-0
+medium). Untiled capacities were 1.60 million and 0.847 million respectively. The 25,738,940-atom probe took 118.97 s for its third call and used 65.89 GB of pinned host memory. The 26.19 million-atom probe exceeded available memory.
+
+Under the same three-call capacity protocol, untiled Symmetrix-XL 0.2.0 reached 1.352 million (speed profile) and 1.080 million (capacity profile) in fp32, and 0.541 million and 0.446 million respectively in fp64. The figure’s tiled Symmetrix-XL segment used a separate LAMMPS protocol.
+
+![Single-GPU cell capacity by precision, implementation and memory mode](_static/paper/capacity.svg)
+
+Largest completed SrTiO₃ cells on one A100. The hatched Symmetrix-XL value was reported
+by its authors under a different, two-evaluation LAMMPS protocol.
+
+The domain-scaling runs used one to thirty 40 GB A100 GPUs connected over PCIe and InfiniBand. For a fixed 2.03 million-atom cell, 30 GPUs achieved 90.4% strong-scaling efficiency relative to one GPU. A separate 30-GPU capacity probe completed two MD steps at 270.05 million atoms with host offload. See the [large systems guide](guide/large-systems.md) and the [checked-in scaling records](https://github.com/SMTG-Bham/TurboMACE/tree/452e07e1/tests/fixtures/benchmarks/sulis-dd-2026-11).
+
+![Strong and weak scaling of molecular dynamics from one to thirty A100 GPUs](_static/multi_gpu/speedup30.png)
+
+Strong scaling keeps the total system size fixed. Weak scaling keeps the work per GPU fixed.
+
+## CPU engine
+
+The generated measurements below cover energy, forces and stress on a prebuilt graph
+on one Xeon socket. The controlled CPU runs use commit `30d33575` and GCC 13.3. These are historical measurements. Later CPU changes are outside their scope, and the CPU code comparison used Symmetrix-XL 0.1.2. Each comparison names its model, CPU and thread count.
+
+<details>
+<summary>CPU throughput by model, socket and precision</summary>
+
+[View the full table](_generated/cpu.md)
+
+</details>
+
+<details>
+<summary>CPU comparison with Symmetrix-XL and mace-torch</summary>
+
+[View the full table](_generated/cpu_codes.md)
+
+</details>
+
+## Batched relaxation and MD
+
+Independent [umbrella windows](guide/md.md#batch-independent-umbrella-windows)
+can share a force evaluation. A single window uses scalar parameters even
+when supplied as one-element lists. Time the whole batch and divide by its window
+count for amortised time per window. Compare `MDStats.graph_chunks` and
+`host_syncs` at matching log intervals and include any automatic splits.
+
+For rattled 512-atom MgO cells, fp32 on one A100-80GB, the native drivers took
+0.668 s per structure for relaxation and 2.13 s per structure for 1,000 MD steps.
+These were single runs on a shared cluster. The following tables include neighbour
+lists and show the exact workloads, structure sizes and software versions.
+
+[View the MD and relaxation measurements](_generated/benchmarks.md)
+
+For [quartic NVE](guide/md.md#opt-in-quartic-nve), measure physical time simulated
+per wall second including fitting and graph capture. Compare from the same initial
+state at a full-force timestep that passes the same accuracy checks. Report the
+observation interval and any differences in logging. An outer step spans 8 fs.
+
+## Match the work in each comparison
+
+Measure a force call on a fresh composition and again after another composition has used the same model. CUDA selects the first-layer basis from the active species. The prepared spline tables can still grow. Include alternating compositions to measure cache reuse. Keep graph construction, requested outputs, model precision and repeated-environment settings identical. Separate setup from steady-state calls.
+
+For displacements include graph searches and unpacking. For constrained relaxation time the full run to the same force threshold and record rebuilds. For large CUDA systems report device memory, host pinned memory and elapsed time separately. Streamed offload trades additional transfers for a smaller node arena.
+
+For CUDA device builds, compare element additions with and without `TM_TABLE_INCR=0`. The profile reports how many pair tables were copied. Include both buffers in peak VRAM measurements.
+
+Compare CUDA table choices with `TM_CUDA_QUINTIC=0`, `=1` and the default. Use the same element sequence, report time spent on both searches and include the materialised per-edge weights in peak memory. Check `TM_DEBUG=1` for the selected polynomial and coefficient bytes.

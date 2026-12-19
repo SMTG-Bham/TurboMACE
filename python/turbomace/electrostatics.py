@@ -135,7 +135,7 @@ class Electrostatics:
             if forces:
                 gradients.append(result["forces"].cpu().numpy())
             if stress:
-                vol = stress_volume(at.cell.array, at.pbc)  # any cell with a positive volume (#552)
+                vol = stress_volume(at.cell.array, at.pbc)  # any cell with a positive volume
                 stresses.append(result["dE_dstrain"][0].cpu().numpy() / vol if vol else np.zeros((3, 3)))
             if node_energy:
                 nodes.append(result["node_energy"].cpu().numpy())

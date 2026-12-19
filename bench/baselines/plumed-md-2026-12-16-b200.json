@@ -1,0 +1,235 @@
+{
+ "meta": {
+  "python": "3.12.16",
+  "torch": "2.9.1+cu130",
+  "cpu": "x86_64",
+  "threads": 1,
+  "model": "MACE-OFF23_small.tmace",
+  "precision": "fp32",
+  "molecules": 32,
+  "steps": [
+   20,
+   220
+  ],
+  "gpu": "NVIDIA B200",
+  "plumed_binding": null
+ },
+ "rows": [
+  {
+   "device": "cuda",
+   "structures": 1,
+   "atoms": 96,
+   "variant": "none",
+   "step_ms": 0.23089195950888097,
+   "step_ms_range": [
+    0.23082240601070225,
+    0.24883789941668508
+   ],
+   "over_none_us": 0.0
+  },
+  {
+   "device": "cuda",
+   "structures": 1,
+   "atoms": 96,
+   "variant": "eager",
+   "step_ms": 0.6275619252119213,
+   "step_ms_range": [
+    0.6251995754428208,
+    0.6301452999468893
+   ],
+   "over_none_us": 396.6699657030403
+  },
+  {
+   "device": "cuda",
+   "structures": 1,
+   "atoms": 96,
+   "variant": "device",
+   "step_ms": 1.199282215675339,
+   "step_ms_range": [
+    1.1967477446887642,
+    1.2059203395619988
+   ],
+   "over_none_us": 968.390256166458
+  },
+  {
+   "device": "cuda",
+   "structures": 1,
+   "atoms": 96,
+   "variant": "plumed",
+   "step_ms": 0.9318836452439427,
+   "step_ms_range": [
+    0.9242906246799976,
+    0.9356189798563719
+   ],
+   "over_none_us": 700.9916857350618
+  },
+  {
+   "device": "cuda",
+   "structures": 1,
+   "atoms": 96,
+   "variant": "print",
+   "step_ms": 0.9493389597628266,
+   "step_ms_range": [
+    0.9486127900891006,
+    0.9496892709285021
+   ],
+   "over_none_us": 718.4470002539456
+  },
+  {
+   "device": "cuda",
+   "structures": 1,
+   "atoms": 96,
+   "variant": "metad",
+   "step_ms": 0.9434173547197133,
+   "step_ms_range": [
+    0.9412546153180301,
+    0.9540084551554173
+   ],
+   "over_none_us": 712.5253952108324
+  },
+  {
+   "device": "cuda",
+   "structures": 8,
+   "atoms": 768,
+   "variant": "none",
+   "step_ms": 0.38786748540587723,
+   "step_ms_range": [
+    0.38397379918023944,
+    0.3881939605344087
+   ],
+   "over_none_us": 0.0
+  },
+  {
+   "device": "cuda",
+   "structures": 8,
+   "atoms": 768,
+   "variant": "eager",
+   "step_ms": 0.6753510050475597,
+   "step_ms_range": [
+    0.6734932004474103,
+    0.7549525902140886
+   ],
+   "over_none_us": 287.4835196416825
+  },
+  {
+   "device": "cuda",
+   "structures": 8,
+   "atoms": 768,
+   "variant": "device",
+   "step_ms": 1.2740571447648108,
+   "step_ms_range": [
+    1.2608378054574132,
+    1.275315210223198
+   ],
+   "over_none_us": 886.1896593589335
+  },
+  {
+   "device": "cuda",
+   "structures": 8,
+   "atoms": 768,
+   "variant": "plumed",
+   "step_ms": 1.1353985965251923,
+   "step_ms_range": [
+    1.1342571896966547,
+    1.138173365034163
+   ],
+   "over_none_us": 747.531111119315
+  },
+  {
+   "device": "cuda",
+   "structures": 8,
+   "atoms": 768,
+   "variant": "print",
+   "step_ms": 1.15970867453143,
+   "step_ms_range": [
+    1.1595731240231544,
+    1.1651058949064463
+   ],
+   "over_none_us": 771.8411891255528
+  },
+  {
+   "device": "cuda",
+   "structures": 8,
+   "atoms": 768,
+   "variant": "metad",
+   "step_ms": 1.1456889961846173,
+   "step_ms_range": [
+    1.1439975397661328,
+    1.1576659348793328
+   ],
+   "over_none_us": 757.8215107787399
+  },
+  {
+   "device": "cuda",
+   "structures": 32,
+   "atoms": 3072,
+   "variant": "none",
+   "step_ms": 1.0433418047614396,
+   "step_ms_range": [
+    1.0400613397359848,
+    1.0450655955355614
+   ],
+   "over_none_us": 0.0
+  },
+  {
+   "device": "cuda",
+   "structures": 32,
+   "atoms": 3072,
+   "variant": "eager",
+   "step_ms": 1.2063168094027787,
+   "step_ms_range": [
+    1.2029025808442384,
+    1.251937800552696
+   ],
+   "over_none_us": 162.97500464133927
+  },
+  {
+   "device": "cuda",
+   "structures": 32,
+   "atoms": 3072,
+   "variant": "device",
+   "step_ms": 1.4735151245258749,
+   "step_ms_range": [
+    1.4723210502415895,
+    1.476063624722883
+   ],
+   "over_none_us": 430.17331976443523
+  },
+  {
+   "device": "cuda",
+   "structures": 32,
+   "atoms": 3072,
+   "variant": "plumed",
+   "step_ms": 1.831205413909629,
+   "step_ms_range": [
+    1.8265480047557503,
+    1.8312105047516525
+   ],
+   "over_none_us": 787.8636091481895
+  },
+  {
+   "device": "cuda",
+   "structures": 32,
+   "atoms": 3072,
+   "variant": "print",
+   "step_ms": 1.9002831738907844,
+   "step_ms_range": [
+    1.8959313549567014,
+    1.9360453344415873
+   ],
+   "over_none_us": 856.9413691293449
+  },
+  {
+   "device": "cuda",
+   "structures": 32,
+   "atoms": 3072,
+   "variant": "metad",
+   "step_ms": 1.8627646705135703,
+   "step_ms_range": [
+    1.861536914948374,
+    1.8628337746486068
+   ],
+   "over_none_us": 819.4228657521307
+  }
+ ]
+}

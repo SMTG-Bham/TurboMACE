@@ -1,4 +1,4 @@
-"""Reading PLUMED output of path-integral runs (#60) and free-energy analysis of umbrella windows (#61).
+"""Reading PLUMED output of path-integral runs and free-energy analysis of umbrella windows.
 
 :func:`free_energy_profile` turns CV samples of biased windows into a free-energy profile with MBAR (Shirts and
 Chodera 2008) or histogram WHAM (Kumar et al. 1992). Samples are first thinned by each window's statistical

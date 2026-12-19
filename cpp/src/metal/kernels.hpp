@@ -401,7 +401,7 @@ kernel void k_node_div_bwd(constant long& N [[buffer(0)]], constant int& nb [[bu
   }
 }
 
-// Vectorised node_div (#497, as the CUDA engine's; TM_NODE_DIV=0 for the kernels above): the block table is a kernel
+// Vectorised node_div (as the CUDA engine's; TM_NODE_DIV=0 for the kernels above): the block table is a kernel
 // argument, and the node's features move as float4 when every block offset and width is a multiple of 4 and the
 // buffers are 16-byte aligned. The forward is the same arithmetic per element. The backward's per-node sum is
 // reduced in the same fixed order (per-thread partials, simdgroup tree, simdgroups in order), but each thread's
@@ -440,7 +440,7 @@ kernel void k_node_div_es_v(constant long& N [[buffer(0)]], constant NdBlocksDev
     for (int e = row_ptr[n] + int(tid); e < row_ptr[n + 1]; e += 32) {
       const int li = loc_idx[e];
       if (li < 0) continue;
-      device const fp* row = table + ulong(li) * 4 * ulong(n_out);
+      device const fp* row = table + ulong(li) * sp_nk * ulong(n_out);
       s += sp_val(row, loc_t[e], col, n_out);
     }
     s = simd_tree_sum(s);
@@ -504,7 +504,7 @@ kernel void k_node_div_bwd_v(constant long& N [[buffer(0)]], constant NdBlocksDe
   for (int e = row_ptr[n] + int(tid); e < row_ptr[n + 1]; e += int(B)) {
     const int li = loc_idx[e];
     if (li < 0) continue;
-    device const fp* row = table + ulong(li) * 4 * ulong(n_out);
+    device const fp* row = table + ulong(li) * sp_nk * ulong(n_out);
     gr[e] += go * sp_der(row, loc_t[e], loc_ih[e], col, n_out);
   }
 }
@@ -524,7 +524,7 @@ kernel void k_edge_sum(constant long& N [[buffer(0)]], constant long& n_out [[bu
   for (int e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
     const int li = loc_idx[e];
     if (li < 0) continue;
-    device const fp* row = table + ulong(li) * 4 * ulong(n_out);
+    device const fp* row = table + ulong(li) * sp_nk * ulong(n_out);
     if (bwd) gr[e] += go[n] * sp_der(row, loc_t[e], loc_ih[e], col, n_out);
     else s += sp_val(row, loc_t[e], col, n_out);
   }
@@ -540,17 +540,22 @@ struct ZblDev {
   fp a_exp, a_pref, r_cut;
   int p;
 };
+// The polynomial cutoff 1 - c1 u^p + c2 u^(p+1) - c3 u^(p+2) in a form without cancellation near r_max, where the
+// expanded sum loses about 3 digits in float32: f = (1-u)^3 sum_{k<p} C(k+2,2) u^k,
+// df/du = -p(p+1)(p+2)/2 u^(p-1) (1-u)^2.
 inline void d_poly_cutoff(fp r, fp r_max, int p, thread fp& f, thread fp& df) {
   if (r >= r_max) {
     f = 0;
     df = 0;
     return;
   }
-  const fp pf = fp(p);
-  const fp u = r / r_max, up = pow(u, pf);
-  const fp c1 = (pf + 1.0f) * (pf + 2.0f) / 2.0f, c2 = pf * (pf + 2.0f), c3 = pf * (pf + 1.0f) / 2.0f;
-  f = 1.0f - c1 * up + c2 * up * u - c3 * up * u * u;
-  df = u == 0 ? 0.0f : (-c1 * pf * up / u + c2 * (pf + 1.0f) * up - c3 * (pf + 2.0f) * up * u) / r_max;
+  const fp u = r / r_max, w = 1.0f - u;
+  fp q = 0;
+  for (int k = p - 1; k >= 0; --k) q = q * u + 0.5f * fp(k + 1) * fp(k + 2);
+  fp upm1 = 1;
+  for (int k = 1; k < p; ++k) upm1 *= u;
+  f = w * w * w * q;
+  df = -0.5f * fp(p) * fp(p + 1) * fp(p + 2) * upm1 * w * w / r_max;
 }
 inline void d_zbl(constant ZblDev& z, device const fp* radii, device const fp* Zs, int si, int ri, fp r,
                   thread fp& V, thread fp& dV) {
@@ -699,7 +704,7 @@ kernel void k_mlp_out(constant long& E [[buffer(0)]], constant long& K [[buffer(
   const fp m = r[e] < r_max ? (apply_cutoff ? 1.0f : cut[e]) : 0.0f;
   R[gi] = m * Hl[gi];
 }
-// the lean edge MLP (#508): the cutoff mask on the last hidden layer, X [E, H] -> Y, so that the last GEMM writes
+// the lean edge MLP: the cutoff mask on the last hidden layer, X [E, H] -> Y, so that the last GEMM writes
 // R = (m * H) W straight into the edge value
 kernel void k_mlp_mask(constant long& E [[buffer(0)]], constant long& H [[buffer(1)]],
                        constant fp& r_max [[buffer(2)]], constant int& apply_cutoff [[buffer(3)]],
@@ -853,7 +858,7 @@ kernel void k_conv_fwd(constant long& N [[buffer(0)]], constant ConvDev& c [[buf
     if (!c.use_wm) {
       const int li = loc_idx[e];
       if (li < 0) continue;  // uniform across the threadgroup
-      row = table + ulong(li) * 4 * ulong(n_out);
+      row = table + ulong(li) * sp_nk * ulong(n_out);
       t = loc_t[e];
     }
     threadgroup fp* Ts = Tbuf + par * c.nT;
@@ -927,7 +932,7 @@ kernel void k_conv_bwd_recv(constant long& N [[buffer(0)]], constant ConvDev& c 
     if (!c.use_wm) {
       const int li = loc_idx[e];
       if (li < 0) continue;  // uniform across the threadgroup
-      row = table + ulong(li) * 4 * ulong(n_out);
+      row = table + ulong(li) * sp_nk * ulong(n_out);
       t = loc_t[e];
       ih = loc_ih[e];
     }
@@ -1039,7 +1044,7 @@ kernel void k_conv_bwd_send_blk(constant long& N [[buffer(0)]], constant ConvDev
     if (!c.use_wm) {
       const int li = loc_idx[e];
       if (li < 0) continue;  // uniform
-      row = table + ulong(li) * 4 * ulong(n_out);
+      row = table + ulong(li) * sp_nk * ulong(n_out);
       t = loc_t[e];
     }
     threadgroup fp* Ts = Tbuf + par * c.nT;
@@ -1113,7 +1118,7 @@ kernel void k_conv_bwd_send(constant long& N [[buffer(0)]], constant ConvDev& c 
     if (!c.use_wm) {
       const int li = loc_idx[e];
       if (li < 0) continue;
-      row = table + ulong(li) * 4 * ulong(n_out);
+      row = table + ulong(li) * sp_nk * ulong(n_out);
       t = loc_t[e];
     }
     threadgroup fp* Ts = wbase + par * c.nT;
@@ -1254,7 +1259,7 @@ struct SplineLoc {
   int seg_start[33];
   int seg_n[32];
   float seg_inv_h[32];
-  int nsp;  // per-pair grids (#508): segments per pair, 0 = the shared grid
+  int nsp;  // per-pair grids: segments per pair, 0 = the shared grid
   float pseg_len, inv_pseg_len;
 };
 struct PairSegF {  // [ordered pair][segment]: 1/h, first row, intervals
@@ -1366,7 +1371,7 @@ kernel void k_forces(constant long& N [[buffer(0)]], device const int* row_ptr [
   for (int k = 0; k < 3; ++k) forces[3 * u + k] = f[k];
 }
 
-// Per-atom virials (#513, as the CPU engine): half of each edge's symmetrised vec (x) dE/dvec to its sender and half
+// Per-atom virials (as the CPU engine): half of each edge's symmetrised vec (x) dE/dvec to its sender and half
 // to its receiver, [N][9] in user order; the atoms sum to the virial.
 inline void atom_virial_half(thread float* W, device const float* vec, device const float* gvec, int e) {
   for (int a = 0; a < 3; ++a)
@@ -1466,23 +1471,6 @@ struct RexLayerDev {
 struct RexOutDev {
   int ld, ncol, col, post;
 };
-// The polynomial cutoff of d_poly_cutoff in a form without cancellation near r_max (there the expanded
-// 1 - c1 u^p + c2 u^(p+1) - c3 u^(p+2) loses about 3 digits in float32, which the spline tables, built in
-// float64, never see): f = (1-u)^3 sum_{k<p} C(k+2,2) u^k, df/du = -p(p+1)(p+2)/2 u^(p-1) (1-u)^2.
-inline void rex_cutoff(fp r, fp r_max, int p, thread fp& f, thread fp& df) {
-  if (!(r < r_max)) {
-    f = 0;
-    df = 0;
-    return;
-  }
-  const fp u = r / r_max, w = 1.0f - u;
-  fp q = 0;
-  for (int k = p - 1; k >= 0; --k) q = q * u + 0.5f * fp(k + 1) * fp(k + 2);
-  fp upm1 = 1;
-  for (int k = 1; k < p; ++k) upm1 *= u;
-  f = w * w * w * q;
-  df = -0.5f * fp(p) * fp(p + 1) * fp(p + 2) * upm1 * w * w / r_max;
-}
 
 // basis (cutoff included when apply_cutoff) and the per-element pair inputs, which do not depend on r
 kernel void k_rex_in(constant long& m [[buffer(0)]], constant long& e0 [[buffer(1)]],
@@ -1501,9 +1489,9 @@ kernel void k_rex_in(constant long& m [[buffer(0)]], constant long& e0 [[buffer(
   device fp* hv = H + i * w;
   device fp* hd = H + (m + i) * w;
   d_basis(B, bw, radii, r[e], s, t, hv, hd);  // B.apply_cutoff = 0: the raw basis
-  if (cut_in) {  // the cutoff applied here, with rex_cutoff
+  if (cut_in) {  // the cutoff applied here, with d_poly_cutoff
     fp c, dc;
-    rex_cutoff(r[e], B.cut_rmax, B.cut_p, c, dc);
+    d_poly_cutoff(r[e], B.cut_rmax, B.cut_p, c, dc);
     for (int k = 0; k < B.n_basis; ++k) {
       hd[k] = hd[k] * c + hv[k] * dc;
       hv[k] *= c;
@@ -1589,7 +1577,7 @@ kernel void k_rex_out(constant long& m [[buffer(0)]], constant long& e0 [[buffer
   }
   if (!B.apply_cutoff) {
     fp c, dc;
-    rex_cutoff(r[e], B.cut_rmax, B.cut_p, c, dc);
+    d_poly_cutoff(r[e], B.cut_rmax, B.cut_p, c, dc);
     d = d * c + v * dc;
     v = v * c;
   }

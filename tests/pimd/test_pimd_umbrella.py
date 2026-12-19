@@ -1,4 +1,4 @@
-"""Stage 2 workflow (#61): WHAM/MBAR free-energy profiles and batched, restartable umbrella windows."""
+"""Stage 2 workflow: WHAM/MBAR free-energy profiles and batched, restartable umbrella windows."""
 
 import numpy as np
 import pytest
@@ -52,7 +52,7 @@ def test_profile_recovers_an_analytic_free_energy(method):
 
 
 def test_wham_takes_a_temperature():
-    """``wham`` takes the temperature in K, like ``free_energy_profile`` (#95)."""
+    """``wham`` takes the temperature in K, like ``free_energy_profile``."""
     from turbomace.pimd.analysis import wham
 
     centres = np.linspace(-0.8, 0.8, 9)
@@ -135,7 +135,7 @@ def test_windows_write_absolute_inputs(tmp_path):
         other.write()
     with pytest.raises(ValueError, match="placeholder"):
         UmbrellaWindows("RESTRAINT ARG=x AT=1 KAPPA=1", [0.0], 1.0, tmp_path)
-    # argument checks (#98)
+    # argument checks
     with pytest.raises(ValueError, match="stride"):
         UmbrellaWindows.proton_transfer(0, 1, 2, [0.0], 4.0, tmp_path / "s", stride=0)
     with pytest.raises(ValueError, match="finite"):
@@ -143,6 +143,66 @@ def test_windows_write_absolute_inputs(tmp_path):
     template = UmbrellaWindows.proton_transfer(0, 1, 2, [0.0], 4.0, tmp_path / "t").template
     with pytest.raises(ValueError, match="cv='x'"):
         UmbrellaWindows(template, [0.0], 4.0, tmp_path / "cv", cv="x").write()
+
+
+def _colvar_text(times, x, centre, kappa):
+    rows = "".join(f"{float(t)!r} {float(v)!r} {float(0.5 * kappa * (v - centre) ** 2)!r}\n" for t, v in zip(times, x))
+    return "#! FIELDS time pt umbrella.bias\n#! SET min_pt -pi\n\n" + rows
+
+
+def test_read_colvar_drops_the_bootstrap_records_of_a_restart(tmp_path):
+    import json
+
+    from turbomace.pimd.analysis import read_colvar
+
+    path = tmp_path / "COLVAR"
+    head = _colvar_text([0.0, 1.0, 2.0], [0.1, 0.2, 0.3], 0.0, 1.0)
+    # a restart repeats the FIELDS line and writes the checkpoint step again (the bootstrap) before going on
+    restart = "#! FIELDS time pt umbrella.bias\n"
+    boot = "2.0 0.3 0.045\n"
+    tail = "3.0 0.4 0.08\n"
+    path.write_text(head + restart + boot + tail)
+    start = len((head + restart).encode())
+    (tmp_path / "COLVAR.continuation.json").write_text(json.dumps({"bootstrap": [{"start": start,
+                                                                                  "end": start + len(boot)}]}))
+    col = read_colvar(path)
+    assert col.dtype.names == ("time", "pt", "umbrella.bias")
+    np.testing.assert_array_equal(col["time"], [0.0, 1.0, 2.0, 3.0])
+    np.testing.assert_array_equal(col["pt"], [0.1, 0.2, 0.3, 0.4])
+    every = read_colvar(path, exclude_bootstrap=False)
+    np.testing.assert_array_equal(every["time"], [0.0, 1.0, 2.0, 2.0, 3.0])
+    path.write_text(head + "#! FIELDS time pt\n" + tail)
+    with pytest.raises(ValueError, match="the FIELDS line changes"):
+        read_colvar(path)
+    path.write_text("0.0 0.1\n")
+    with pytest.raises(ValueError, match="has no '#! FIELDS' line"):
+        read_colvar(path)
+
+
+def test_umbrella_pmf_of_saved_windows(tmp_path):
+    """umbrella_pmf reads each window's COLVAR (after ``discard``) and its centres and stiffness from the run
+    directory, as free_energy_profile of the same samples; the temperature is the recorded run's."""
+    centres, kappa = np.linspace(-0.8, 0.8, 5), 2.0
+    win = UmbrellaWindows.proton_transfer(0, 1, 2, centres, kappa, tmp_path)
+    win.write()
+    x_k = sample_windows(centres, kappa, 300, seed=4)
+    times = 10.0 * np.arange(300)
+    for k, x in enumerate(x_k):
+        win.colvar(k).write_text(_colvar_text(times, x, centres[k], kappa))
+    with pytest.raises(ValueError, match="records no run; pass the temperature"):
+        umbrella_pmf(tmp_path)
+    bins = np.linspace(-1.0, 1.0, 11)
+    pmf = umbrella_pmf(tmp_path, T, bins=bins, discard=500.0, n_bootstrap=0)
+    kept = [x[times >= 500.0] for x in x_k]
+    direct = free_energy_profile(kept, harmonic_bias(centres, kappa), T, bins=bins, n_bootstrap=0)
+    np.testing.assert_array_equal(pmf.free_energy, direct.free_energy)
+    assert pmf.label == "centroid PMF of pt" and pmf.samples.sum() <= 5 * 250
+    win._record_run({"temperature": T, "beads": 4, "timestep": 0.5, "checkpoint_dir": str(tmp_path / "checkpoint")})
+    loaded = UmbrellaWindows.load(tmp_path)
+    np.testing.assert_array_equal(umbrella_pmf(loaded, bins=bins, discard=500.0, n_bootstrap=0).free_energy,
+                                  pmf.free_energy)
+    with pytest.raises(ValueError, match="differs from the run's"):
+        umbrella_pmf(tmp_path, T + 10)
 
 
 def _has_plumed():
@@ -182,9 +242,9 @@ def test_umbrella_windows_run_restart_and_reconstruct(tmp_path):
     assert all(r.steps == 1500 for r in first)
     assert win.run == {"temperature": T, "beads": 4, "timestep": 0.5,
                        "checkpoint_dir": str(tmp_path / "run" / "checkpoint")}
-    with pytest.raises(ValueError, match="beads=4"):  # resuming with other values (#99)
+    with pytest.raises(ValueError, match="beads=4"):  # resuming with other values
         umbrella(mol, Traps(1.0), win, steps=3000, **dict(kw, beads=8))
-    loaded = UmbrellaWindows.load(tmp_path / "run")  # resumes from the run directory alone (#99)
+    loaded = UmbrellaWindows.load(tmp_path / "run")  # resumes from the run directory alone
     assert loaded.template == win.template
     again = umbrella(mol, Traps(1.0), loaded, steps=3000, **kw)
     assert all(r.steps == 3000 for r in again)
@@ -231,3 +291,123 @@ def test_exchanged_plumed_records_accepted_geometry(tmp_path):
     altered = UmbrellaWindows(windows[0].template + "# custom input\n", centres, stiffness, tmp_path / "custom")
     with pytest.raises(ValueError, match="generated"):
         umbrella(mol, HarmonicTrap(1), altered, steps=1, **opts)
+
+
+_PT_HEAD = """UNITS LENGTH=A ENERGY=eV TIME=fs
+dh: DISTANCE ATOMS=1,2 NOPBC
+ah: DISTANCE ATOMS=3,2 NOPBC
+pt: COMBINE ARG=dh,ah COEFFICIENTS=1,-1 PERIODIC=NO
+"""
+_PT_PRINT = "PRINT ARG=pt,r.bias STRIDE={STRIDE} FILE={DIR}/COLVAR\n"
+
+
+@pytest.mark.parametrize("restraint, units, problem", [
+    ("r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA} SLOPE=0.1\n", None, "SLOPE=0.1"),
+    ("r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA}\n", "UNITS LENGTH=A TIME=fs", "UNITS"),
+    ("r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA}\n", "", "UNITS"),
+    ("r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA}\nw: RESTRAINT ARG=dh AT=1.0 KAPPA=3.0\n", None, "2 RESTRAINT"),
+    ("r: RESTRAINT ARG=dh AT={AT} KAPPA={KAPPA}\n", None, "not on the printed CV pt"),
+    ("r: RESTRAINT ARG=pt AT=0.1 KAPPA={KAPPA}  # (centre {AT} unused)\n", None, "AT=0.1"),
+    ("r: RESTRAINT ARG=pt AT={KAPPA} KAPPA={AT}\n", None, "AT=KAPPA KAPPA=AT"),
+    ("r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA} SLOPE=0\n", None, None),
+    ("r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA}\n", "UNITS LENGTH=A ENERGY=eV", None),  # time units: isotopes only
+    ("r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA}\n", None, None),
+])
+def test_umbrella_pmf_refuses_a_bias_it_does_not_rebuild(tmp_path, restraint, units, problem):
+    """umbrella_pmf rebuilds every window's bias as KAPPA/2 (cv - AT)^2 (#849): a template with a slope, other
+    units, extra restraints or metadynamics, a restraint on another CV or swapped placeholders raises, for windows
+    as written and as loaded from disk; it analyses them with an explicit bias. A valid custom template gives the
+    PMF of free_energy_profile with the harmonic bias."""
+    from turbomace.pimd.umbrella import harmonic_window_problem
+
+    head = _PT_HEAD if units is None else _PT_HEAD.replace("UNITS LENGTH=A ENERGY=eV TIME=fs", units)
+    template = head + restraint + _PT_PRINT
+    centres, kappa = np.linspace(-0.8, 0.8, 5), 2.0
+    win = UmbrellaWindows(template, centres, kappa, tmp_path, cv="pt")
+    win.write()
+    x_k = sample_windows(centres, kappa, 200, seed=6)
+    for k, x in enumerate(x_k):
+        win.colvar(k).write_text(_colvar_text(10.0 * np.arange(200), x, centres[k], kappa).replace("umbrella", "r"))
+    bins = np.linspace(-1.0, 1.0, 11)
+    harmonic = harmonic_bias(centres, kappa)
+    direct = free_energy_profile(x_k, harmonic, T, bins=bins, n_bootstrap=0)
+    found = harmonic_window_problem(template, "pt")
+    if problem is None:
+        assert found is None, found
+        for w in (win, tmp_path):
+            np.testing.assert_array_equal(umbrella_pmf(w, T, bins=bins, n_bootstrap=0).free_energy,
+                                          direct.free_energy)
+        return
+    assert problem in found, found
+    for w in (win, tmp_path):
+        with pytest.raises(ValueError, match="requires exactly one harmonic restraint"):
+            umbrella_pmf(w, T, bins=bins, n_bootstrap=0)
+    pmf = umbrella_pmf(tmp_path, T, bins=bins, n_bootstrap=0, bias=harmonic)  # the caller vouches for the bias
+    np.testing.assert_array_equal(pmf.free_energy, direct.free_energy)
+
+
+@pytest.mark.parametrize("head", [
+    _PT_HEAD.replace("COEFFICIENTS=1,-1", "COEFFICIENTS=1,{KAPPA}"),
+    _PT_HEAD.replace("dh: DISTANCE ATOMS=1,2 NOPBC", "x: DISTANCE ATOMS=1,2 NOPBC\n"
+                     "dh: COMBINE ARG=x COEFFICIENTS={AT} PERIODIC=NO"),
+])
+def test_umbrella_pmf_refuses_a_cv_that_changes_between_windows(tmp_path, head):
+    """A placeholder in the CV's definition (not only in the RESTRAINT) makes each window sample a different CV,
+    which the harmonic reweighting cannot combine (#849, ported from codex/plumed-runtime 4d34e25f)."""
+    from turbomace.pimd.umbrella import harmonic_window_problem
+
+    template = head + "r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA}\n" + _PT_PRINT
+    assert "CV definition changes between windows" in harmonic_window_problem(template, "pt")
+    assert harmonic_window_problem(_PT_HEAD + "r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA}\n" + _PT_PRINT, "pt") is None
+    win = UmbrellaWindows(template, np.linspace(-0.8, 0.8, 3), 2.0, tmp_path, cv="pt")
+    with pytest.raises(ValueError, match="CV definition changes"):
+        umbrella_pmf(win, T, bins=np.linspace(-1.0, 1.0, 11), n_bootstrap=0)
+
+
+def test_umbrella_pmf_checks_an_explicit_bias_and_old_run_directories(tmp_path):
+    """An explicit bias must be a function giving finite (windows, samples) energies; a run directory without the
+    template (windows.json from before templates were recorded) needs one. Metadynamics on top of the restraint
+    (which UmbrellaWindows.write refuses today) is not the harmonic bias either."""
+    import json
+
+    from turbomace.pimd.umbrella import harmonic_window_problem
+
+    metad = (_PT_HEAD + "r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA}\nm: METAD ARG=pt SIGMA=0.1 HEIGHT=0.01 PACE=10 "
+             "BIASFACTOR=5 FILE={DIR}/HILLS\n" + _PT_PRINT)
+    assert "also applies METAD" in harmonic_window_problem(metad, "pt")
+
+    centres, kappa = np.linspace(-0.8, 0.8, 5), 2.0
+    win = UmbrellaWindows.proton_transfer(0, 1, 2, centres, kappa, tmp_path)
+    win.write()
+    x_k = sample_windows(centres, kappa, 100, seed=2)
+    for k, x in enumerate(x_k):
+        win.colvar(k).write_text(_colvar_text(10.0 * np.arange(100), x, centres[k], kappa))
+    bins = np.linspace(-1.0, 1.0, 11)
+    with pytest.raises(TypeError, match="function"):
+        umbrella_pmf(win, T, bins=bins, n_bootstrap=0, bias=np.zeros((5, 3)))
+    with pytest.raises(ValueError, match="shape"):
+        umbrella_pmf(win, T, bins=bins, n_bootstrap=0, bias=harmonic_bias(centres[:4], kappa))
+    with pytest.raises(ValueError, match="finite"):
+        umbrella_pmf(win, T, bins=bins, n_bootstrap=0, bias=lambda x: np.full((5, len(x)), np.nan))
+    meta = json.loads((tmp_path / "windows.json").read_text())
+    del meta["template"]
+    (tmp_path / "windows.json").write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="records no template"):
+        umbrella_pmf(tmp_path, T, bins=bins, n_bootstrap=0)
+    np.testing.assert_array_equal(umbrella_pmf(tmp_path, T, bins=bins, n_bootstrap=0,
+                                               bias=harmonic_bias(centres, kappa)).free_energy,
+                                  umbrella_pmf(win, T, bins=bins, n_bootstrap=0).free_energy)
+
+
+@pytest.mark.parametrize("restraint, units, problem", [
+    ("r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA} SLOPE=0.1\n", None, "SLOPE=0.1"),
+    ("r: RESTRAINT ARG=pt AT={AT} KAPPA={KAPPA}\n", "UNITS LENGTH=A ENERGY=eV", "TIME=fs"),
+])
+def test_isotope_windows_need_the_harmonic_restraint(tmp_path, restraint, units, problem):
+    """The isotope perturbation's MBAR rebuilds the same harmonic biases, so it refuses the same templates before
+    running (the shared check of umbrella_pmf), and it also needs PLUMED times in fs."""
+    head = _PT_HEAD if units is None else _PT_HEAD.replace("UNITS LENGTH=A ENERGY=eV TIME=fs", units)
+    win = UmbrellaWindows(head + restraint + _PT_PRINT, [-0.2, 0.2], 2.0, tmp_path, cv="pt")
+    atoms = Atoms("OHO", positions=[[0, 0, 0], [1.2, 0, 0], [2.4, 0, 0]])
+    with pytest.raises(ValueError, match=f"isotope MBAR requires exactly one harmonic restraint.*{problem}"):
+        umbrella(atoms, HarmonicTrap(0.2), win, beads=2, steps=1, isotope_masses={"H": 2.014})

@@ -1,4 +1,4 @@
-"""Per-atom virials on the Metal engine (#513, as the CPU and CUDA engines, #429/#477): each edge's symmetrised
+"""Per-atom virials on the Metal engine (as the CPU and CUDA engines): each edge's symmetrised
 vec (x) dE/dvec, half at its sender and half at its receiver. Host arrays give float64 from the engine's float64
 dE/dvec (as the forces), resident ``mps`` tensors float32 from the GPU. They match the CPU engine's fp64 values to
 fp32 rounding, mace-torch's atomic virials likewise, and the atoms sum to the virial."""

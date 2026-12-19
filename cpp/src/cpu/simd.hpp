@@ -1,11 +1,32 @@
 #pragma once
 // Portable explicit SIMD (GCC/Clang vector extensions) for the CPU kernels whose inner loops the
-// auto-vectoriser cannot handle (fused reductions). 32-byte vectors: 8 floats or 4 doubles. Targets
-// without 256-bit registers lower them to narrower instructions.
+// auto-vectoriser cannot handle (fused reductions). TM_SIMD_BYTES-byte vectors:
+//   x86-64: 32 bytes (8 floats or 4 doubles), the AVX width; the baseline module (SSE2) lowers them to pairs of
+//     16-byte registers.
+//   every other architecture: 16 bytes (4 floats or 2 doubles), the width of the vector registers of arm64
+//     (NEON; SVE machines such as Grace also have 128-bit vectors). GCC keeps wider generic vectors that a target
+//     has no register for in stack slots: on arm64 its 32-byte kernels copied every accumulator through the
+//     stack (recv_block<1, 7>: 193 instructions per 8 channels at 32 bytes, 60 at 16, the same arithmetic).
+// The default depends on the architecture only, never on ISA flags such as -mavx, so every file of a module
+// (C++, CUDA host, Objective-C++) gets the same width. The kernels below and in the *_host.hpp headers have the
+// same names at every width, so two widths in one module would be merged by the linker and give wrong results:
+// set another width only for the whole build (CMake -DTURBOMACE_SIMD_BYTES=N, which defines it for every
+// language), never through one language's flags.
+#include <cmath>
 #include <cstdint>
+#include <type_traits>
+#include <utility>
 
 #ifndef TM_SIMD_BYTES
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 #define TM_SIMD_BYTES 32
+#else
+#define TM_SIMD_BYTES 16
+#endif
+#endif
+static_assert(TM_SIMD_BYTES == 16 || TM_SIMD_BYTES == 32, "TM_SIMD_BYTES: 16 or 32");
+#if defined(__FMA__) && defined(__AVX__)
+#include <immintrin.h>
 #endif
 
 namespace turbomace::simd {
@@ -43,6 +64,46 @@ template <class T>
 inline typename Vec<T>::v zero() {
   return splat<T>(T(0));
 }
+// a * b + c as one explicit step, for paths that must give the same bits. x86 builds with FMA: always fused (one
+// rounding), whatever GCC would contract; GCC 15 fused two such paths differently (in t0 x0 + t1 x1 it may fuse either
+// product). x86 base: two roundings. Other targets: the plain expression, which Clang's default contraction
+// (-ffp-contract=on, arm64) fuses in every call alike.
+template <class T>
+__attribute__((always_inline)) inline T madd(T a, T b, T c) {
+#if defined(__FMA__)
+  return std::fma(a, b, c);
+#else
+  return a * b + c;
+#endif
+}
+// the same for a vector (16, 32 or 64 bytes of float or double)
+template <class V>
+__attribute__((always_inline)) inline V vmadd(V a, V b, V c) {
+#if defined(__FMA__) && defined(__AVX__)
+  using E = std::remove_cv_t<std::remove_reference_t<decltype(a[0])>>;
+  if constexpr (sizeof(V) == 16 && sizeof(E) == 8) {
+    return (V)_mm_fmadd_pd((__m128d)a, (__m128d)b, (__m128d)c);
+  } else if constexpr (sizeof(V) == 16) {
+    return (V)_mm_fmadd_ps((__m128)a, (__m128)b, (__m128)c);
+  } else if constexpr (sizeof(V) == 32 && sizeof(E) == 8) {
+    return (V)_mm256_fmadd_pd((__m256d)a, (__m256d)b, (__m256d)c);
+  } else if constexpr (sizeof(V) == 32) {
+    return (V)_mm256_fmadd_ps((__m256)a, (__m256)b, (__m256)c);
+#if defined(__AVX512F__)
+  } else if constexpr (sizeof(V) == 64 && sizeof(E) == 8) {
+    return (V)_mm512_fmadd_pd((__m512d)a, (__m512d)b, (__m512d)c);
+  } else if constexpr (sizeof(V) == 64) {
+    return (V)_mm512_fmadd_ps((__m512)a, (__m512)b, (__m512)c);
+#endif
+  } else {
+    V r;
+    for (int i = 0; i < int(sizeof(V) / sizeof(E)); ++i) r[i] = std::fma(a[i], b[i], c[i]);
+    return r;
+  }
+#else
+  return a * b + c;
+#endif
+}
 // fixed-order horizontal sum (deterministic)
 template <class T>
 inline T hsum(typename Vec<T>::v x) {
@@ -55,7 +116,7 @@ inline T hsum(typename Vec<T>::v x) {
   return t[0];
 }
 
-// ---------------------------------------------------------------- exp and activations (#304)
+// ---------------------------------------------------------------- exp and activations
 // Whole-vector exp, sigmoid, SiLU and tanh, each activation returning its value and derivative from one
 // exponential, for the activation loops of the CPU ops (act_eval in ops_common.hpp). Plain IEEE operations only
 // (no -ffast-math, no approximate reciprocals), so the code is the same in the base, v3 and v4 builds up to FMA
@@ -64,10 +125,9 @@ inline T hsum(typename Vec<T>::v x) {
 //   whose product with n is exact, and a tail); expm1(r) from its Taylor polynomial, degree 13 in fp64 and 7 in
 //   fp32 (truncation error below 0.1 ulp); then 2^n applied as two exact powers of two, so that overflow gives
 //   +inf. Results that would be subnormal (t < lo = log of the smallest normal number, -708.39 in fp64, -87.33
-//   in fp32) are flushed to 0: subnormal operands and results cost x86 cores a microcode assist each (on
-//   a randomised synthetic attention model with large pre-activations subnormal SiLU outputs fed to the next
-//   SGEMM made fp32 calls 40-75% slower, job 61595201); the C library's fp32 1 / (1 + exp(-x)) is 0 from
-//   x = -88.7 on as well (exp overflows).
+//   in fp32) are flushed to 0: subnormal operands and results cost x86 cores a microcode assist each (subnormal
+//   SiLU outputs fed to the next SGEMM can make fp32 calls much slower); the C library's fp32 1 / (1 + exp(-x))
+//   is 0 from x = -88.7 on as well (exp overflows).
 //   sigmoid / SiLU use e = exp(-|x|) in (0, 1] only: s(x) = (x >= 0 ? 1 : e) / (1 + e) and
 //   1 - s(x) = s(-x) = (x >= 0 ? e : 1) / (1 + e), so neither the value nor the derivative s (1 + x s(-x)) /
 //   s s(-x) cancels. tanh |x| = -expm1(-2|x|) / (2 + expm1(-2|x|)) and tanh' = 4 exp(-2|x|) / (2 + expm1)^2,

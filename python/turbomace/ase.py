@@ -13,12 +13,13 @@ from ase.calculators.calculator import Calculator, all_changes, equal
 from ase.stress import full_3x3_to_voigt_6_stress
 
 from .embedding import features_from_atoms
-from .model import resolve_potential
+from ._env import env_get
+from .model import _PACKED_IO_MAX_ATOMS, resolve_potential
 from ._threads import omp_threads
 from ._stress import stress_volume
-from .neighbors import SkinGraphBuilder, check_neighbor_backend
+from .neighbors import ASE_INNER_LIMIT, SkinGraphBuilder, check_neighbor_backend
 
-#: The keywords of ASE's ``Calculator.__init__`` the calculator passes on; any other raises ``TypeError`` (#474).
+#: The keywords of ASE's ``Calculator.__init__`` the calculator passes on; any other raises ``TypeError``.
 _ASE_KEYWORDS = frozenset(("restart", "ignore_bad_restart_file", "label", "atoms", "directory"))
 
 
@@ -45,6 +46,20 @@ def _refresh_atoms(target, atoms) -> bool:
     return True
 
 
+def _voigt(s):
+    """ASE's ``full_3x3_to_voigt_6_stress`` (``[xx, yy, zz, yz, xz, xy]``, off-diagonal pairs averaged), with the same
+    bits: for one float64 3x3 matrix the same IEEE additions and halvings on its elements as Python floats, in a
+    quarter of the time (ASE's builds six indexed views and transposes a list of them)."""
+    if type(s) is np.ndarray and s.shape == (3, 3) and s.dtype == np.float64:
+        (xx, xy, xz), (yx, yy, yz), (zx, zy, zz) = s.tolist()
+        return np.array([xx, yy, zz, (yz + zy) / 2, (xz + zx) / 2, (xy + yx) / 2])
+    return full_3x3_to_voigt_6_stress(s)
+
+
+def _launch_first() -> bool:
+    return env_get("TM_ASE_LAUNCH_FIRST") != "0"
+
+
 _ARRAY_CHANGES = tuple(c for c in all_changes if c not in ("cell", "pbc"))
 _INF = float("inf")
 
@@ -55,10 +70,18 @@ def _differs(a, b, tol) -> bool:
     ``equal`` is ``np.allclose(a, b, rtol=0, atol=tol)``: 4 to 5 array temporaries and a ``float(any)`` per call, 30-40 us
     each. Identical arrays are equal; float64 arrays with one finite largest difference are equal exactly when that
     difference is within ``tol`` (``|a - b| <= tol``, the test ``isclose`` makes for finite values); anything else
-    (other dtypes, NaN or infinity involved: ``isclose`` treats equal infinities as close) is left to ``equal``."""
+    (other dtypes, NaN or infinity involved: ``isclose`` treats equal infinities as close) is left to ``equal``.
+    Integer and boolean arrays of one dtype are equal exactly when their bytes are; float64 arrays are compared with
+    ``==`` (``np.array_equal`` without its argument handling: this runs 8 times per ASE force-and-stress call)."""
     if a.shape != b.shape:
         return True
-    if a.size == 0 or np.array_equal(a, b):
+    if a.dtype == b.dtype and a.dtype.kind in "biu":
+        if a.tobytes() == b.tobytes():
+            return False
+    elif a.dtype == np.float64 and b.dtype == np.float64:
+        if (a == b).all():  # also an empty array
+            return False
+    elif a.size == 0 or np.array_equal(a, b):
         return False
     if a.dtype == np.float64 and b.dtype == np.float64:
         m = np.abs(a - b).max()
@@ -83,9 +106,9 @@ class TurboMACECalculator(Calculator):
         A loaded :class:`~turbomace.model.TurboMACE`, or the path of a ``.tmace`` file that is
         loaded with the options below (on the CPU by default).
     radial, spline_tol, device, precision, dispersion, elements, spline_mem_budget, num_threads, head : optional
-        The options of :func:`turbomace.load` (``head``, #549: one head of a multi-head file), by one rule for every
+        The options of :func:`turbomace.load` (``head``: one head of a multi-head file), by one rule for every
         front end
-        (:func:`~turbomace.model.as_model`, #474): they configure a model loaded from a path
+        (:func:`~turbomace.model.as_model`): they configure a model loaded from a path
         (``precision`` defaults to ``"fp32"`` on ``device="metal"``, else ``"fp64"``), and for a
         loaded model a value that differs from its configuration raises ``ValueError``
         (``device="cuda"`` matches any CUDA device). D4 dispersion reads the total charge from
@@ -99,7 +122,14 @@ class TurboMACECalculator(Calculator):
         including under a changing cell (see :class:`~turbomace.neighbors.SkinGraphBuilder`), so
         MD, relaxations and finite-difference loops rebuild it only now and then. The extra edges
         between ``r_max`` and ``r_max + skin`` cost a little engine time. ``0`` rebuilds the
-        list on every call.
+        list on every call. For large CUDA graphs eligible for tiled edge
+        regeneration, the default and zero skin use the model's capacity-aware
+        neighbour search. An explicit positive skin retains Verlet reuse.
+        For dense CUDA systems of 4096 to 65536 atoms and SM80 systems of
+        384 to 2047 atoms, automatic skin can try a second 0.1 Angstrom list
+        on call 16 at almost unchanged positions and fixed cell. On SM100
+        with 64 to 1023 atoms it can try on call 256. An explicit skin
+        disables this trial.
     neighbor_backend : str, optional
         ``"native"`` (C++ on the CPU), ``"vesin"`` or ``"cuda"`` (the GPU cell list, needs a
         CUDA build and device); another name raises ``ValueError``. The default is ``"cuda"`` for a
@@ -117,15 +147,16 @@ class TurboMACECalculator(Calculator):
         ASE results after a calculation. ``"energy"`` and ``"free_energy"`` are floats in eV,
         ``"forces"`` has shape ``(N, 3)`` in eV/Angstrom, ``"energies"`` (per-atom energies, shape
         ``(N,)``, eV) is stored only when requested, and ``"stress"`` (Voigt, shape ``(6,)``,
-        eV/Angstrom^3) is stored only when requested and the cell spans a positive volume (#552: also slabs,
+        eV/Angstrom^3) is cached with forces when the cell spans a positive volume (also slabs,
         wires and molecules in a box; polar models only when periodic in all three directions). ``"stresses"`` (per-atom stresses, Voigt, shape ``(N, 6)``, eV/Angstrom^3) is stored only when
-        requested when ``"stress"`` is (#477): ASE's convention (that of its
+        requested when ``"stress"`` is: ASE's convention (that of its
         Lennard-Jones calculator and of mace-torch's), each atom's virial share divided by the cell volume, so the
-        atoms sum to ``"stress"`` (``atoms.get_stresses().sum(0) == atoms.get_stress()``). Polar models, models with
+        atoms sum to ``"stress"`` (``atoms.get_stresses().sum(0) == atoms.get_stress()``). Polar models, MACELES models, models with
         a dispersion correction and HIP models do not list it. Polar models also store ``"charges"``
         (atomic charges, shape ``(N,)``, e) and ``"dipole"`` (the total dipole ``sum_i (q_i r_i + p_i)``, shape
         ``(3,)``, e Angstrom) on every evaluation, so ``atoms.get_charges()`` and ``atoms.get_dipole_moment()``
-        work; other models do not list these properties.
+        work. MACELES returns its latent charges as ``"charges"``. MACEField returns a field-derived dipole.
+        Polar and MACEField models also accept requests for ``"becs"`` and ``"polarizability"``.
 
     Raises
     ------
@@ -139,7 +170,7 @@ class TurboMACECalculator(Calculator):
     -----
     Stress is evaluated together with the forces whenever the cell spans a positive volume: the virial over
     the cell volume, for fully periodic structures and also for vacuum-padded slabs, wires and molecules in a
-    box (#552). Without such a cell (or for a polar model that is not periodic in all three directions) the
+    box. Without such a cell (or for a polar model that is not periodic in all three directions) the
     stress is not computed, so asking for it makes ASE raise its usual error for a missing property.
     """
 
@@ -158,15 +189,15 @@ class TurboMACECalculator(Calculator):
                                        dispersion=dispersion, device=device, precision=precision, elements=elements,
                                        spline_mem_budget=spline_mem_budget, num_threads=num_threads, head=head)
         props = list(type(self).implemented_properties)
-        try:  # per-atom stresses: CPU, CUDA and Metal models without polar terms or dispersion (#477, #513)
+        try:  # per-atom stresses: CPU, CUDA and Metal models without polar terms or dispersion
             self.model._check_atom_virial()
         except (AttributeError, ValueError, NotImplementedError):  # AttributeError: a stand-in without the check
             props.remove("stresses")
         if getattr(self.model, "is_polar", False):
-            props += ["charges", "dipole", "becs", "polarizability"]  # the last two: field response (#545)
-        elif getattr(self.model, "is_field", False):  # MACEField: the dipole -dE/dfield and the field response (#545)
+            props += ["charges", "dipole", "becs", "polarizability"]  # the last two: field response
+        elif getattr(self.model, "is_field", False):  # MACEField: the dipole -dE/dfield and the field response
             props += ["dipole", "becs", "polarizability"]
-        elif getattr(self.model, "is_les", False):  # MACELES: the latent charges (#544)
+        elif getattr(self.model, "is_les", False):  # MACELES: the latent charges
             props += ["charges"]
         if props != type(self).implemented_properties:
             self.implemented_properties = props
@@ -179,13 +210,50 @@ class TurboMACECalculator(Calculator):
         self.neighbors = SkinGraphBuilder(self.model.r_max, self.model.species_of, skin=skin,
                                           cuda=bool(getattr(self.model, "is_cuda", False)),
                                           backend=neighbor_backend)
+        if (getattr(self.model, "is_cuda", False) and getattr(self.model, "dispersion", None) is None
+                and not getattr(self.model, "takes_system_inputs", False)):
+            self.neighbors.device_lists = _PACKED_IO_MAX_ATOMS  # the CUDA fast path's structures (_compute_skin_cuda)
         self._feature_state = None
         self._dispersion_charge_state = None
         self._polar_state = None
 
+    def autotune(self, atoms, *, cache_dir=None, refresh=False):
+        """Choose a CUDA fp32 forward schedule for a representative ASE structure.
+
+        Time repeated evaluations on an idle GPU before starting a long run. The
+        choice belongs to the loaded model, including other calculators sharing it.
+        Only matching, untiled graphs use it. A new call replaces the last choice.
+
+        Parameters
+        ----------
+        atoms : ase.Atoms
+            Nonempty structure to evaluate with the current skin and neighbour backend.
+        cache_dir : path-like, optional
+            Directory for validated choices. Defaults to ``turbomace/forward`` under
+            ``XDG_CACHE_HOME`` or ``~/.cache``.
+        refresh : bool, optional
+            Repeat the search even if a matching choice exists.
+
+        Returns
+        -------
+        dict
+            ``schedule`` (``"auto"`` keeps the default), ``cached`` (a cache hit),
+            ``timings_ms`` (screening medians), ``screen_calls`` (16 or 32
+            samples per completed screen), ``pruned_calls``
+            (sample counts for eliminated schedules), ``confirmation_ms`` (up to two
+            fresh comparisons with the default, empty on a cache hit)
+            and ``seconds`` (total elapsed time including preparation). The top-level
+            choice applies to the original list. When ASE can build a shorter
+            one, ``inner`` reports its choice and ``first_call`` gives its
+            earliest possible use. A hit then requires both entries.
+        """
+        from ._cuda_tune import autotune
+
+        return autotune(self, atoms, cache_dir=cache_dir, refresh=refresh)
+
     def _snapshot(self, atoms):
         """ASE's ``self.atoms = atoms.copy()`` of :meth:`Calculator.calculate`, without a new object when the copy
-        this calculator made last has the same layout (#104). ASE drops ``self.atoms`` whenever the structure has
+        this calculator made last has the same layout. ASE drops ``self.atoms`` whenever the structure has
         changed (``reset`` and ``get_property`` set it to ``None``), so the calculator keeps its own reference to
         that copy and refreshes it. ``self.atoms`` then is the same object from one calculation to the next, holding
         the new values; :meth:`get_atoms` still returns a copy. Only a copy made here is ever written to: an object
@@ -201,7 +269,7 @@ class TurboMACECalculator(Calculator):
         """ASE's ``compare_atoms(self.atoms, atoms, tol)``: the same set of change names, from the same comparisons,
         for every kind of change (positions, numbers, cell, pbc, initial charges and magnetic moments, an array present
         on one side only). ``cell`` and ``pbc`` come first, then the arrays in ``all_changes`` order (ASE's own
-        order of the arrays follows a set). ASE's check cost 115-145 us per call (#505), this one 14-19 us.
+        order of the arrays follows a set). ASE's check cost 115-145 us per call, this one 14-19 us.
         ``TM_ASE_CHECK=0`` calls ASE's check (A/B)."""
         last = self.atoms
         if last is None or os.environ.get("TM_ASE_CHECK", "") == "0":
@@ -246,11 +314,11 @@ class TurboMACECalculator(Calculator):
             ASE change names, plus ``"features"`` if the input features changed.
         """
         changes = self._geometry_changes(atoms, tol)
-        if changes:  # a new calculation anyway: skip reading the inputs from atoms.info (#522)
+        if changes:  # a new calculation anyway: skip reading the inputs from atoms.info
             return changes
         meta = self.model.program.meta
         if self.atoms is not None and (meta.get("embedding") or len(meta.get("program_heads") or ()) > 1):
-            features = features_from_atoms(self.model.program, [atoms])  # also atoms.info["head"] (#516)
+            features = features_from_atoms(self.model.program, [atoms])  # also atoms.info["head"]
             if (self._feature_state is None
                     or features.keys() != self._feature_state.keys()
                     or any(not np.array_equal(v, self._feature_state[k])
@@ -269,6 +337,16 @@ class TurboMACECalculator(Calculator):
                 changes.append("dispersion_charge")
         return changes
 
+    def _large_cuda_search(self, n):
+        """Avoid constructing a stored ASE graph before the model can count its edges."""
+        from .model import TurboMACE
+        from ._driver_graph import _regen_cells
+
+        return (self.neighbors.backend == "cuda"
+                and (self.neighbors._auto or self.neighbors.skin == 0)
+                and isinstance(self.model, TurboMACE) and self.model.dispersion is None
+                and not self.model.takes_system_inputs and _regen_cells(self.model, n, gate=False))
+
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
         """Evaluate energy and forces, and stress or per-atom energies if requested.
 
@@ -278,33 +356,65 @@ class TurboMACECalculator(Calculator):
             Structure to evaluate.
         properties : sequence of str, optional
             Requested properties. The stress is always computed together with the forces when the cell spans a
-            positive volume (#552), so that ASE caches it and a later
+            positive volume, so that ASE caches it and a later
             ``get_stress()`` (for example from a barostat) does not trigger a second evaluation;
             ``"energies"`` returns per-atom energies and ``"stresses"`` per-atom stresses (only when the stress is
             computed).
         system_changes : list of str, optional
             Changes since the last calculation, as given by ASE.
         """
-        # ASE's Calculator.calculate: keep a copy of the atoms and make sure the directory exists (the directory is
-        # looked at once per value rather than on every step)
-        if atoms is not None:
-            self._snapshot(atoms)
-        if getattr(self, "_directory_seen", None) != self._directory:
+        # ASE's Calculator.calculate keeps a copy of the atoms (self.atoms) and makes sure the directory exists. On the
+        # CUDA fast path the engine is launched first, from ``atoms`` itself (the copy has the same values), and the
+        # copy is made while the device runs (TM_ASE_LAUNCH_FIRST=0: the copy first, A/B)
+        src = self.atoms if atoms is None else atoms
+        if getattr(self, "_directory_seen", None) != self._directory:  # looked at once per value, not every step
             os.makedirs(self._directory, exist_ok=True)
             self._directory_seen = self._directory
-        want_stress = stress_volume(self.atoms.cell.array, self.atoms.pbc, self.model.is_polar) > 0  # (#552)
+        if atoms is not None and not _launch_first():
+            self._snapshot(atoms)
+            atoms, src = None, self.atoms
+        # the stress volume (a 3x3 determinant) changes only with the cell, the periodic flags or the model: kept
+        cell_array, pbc = src.cell.array, src.pbc
+        key = (cell_array.tobytes(), pbc.tobytes(), cell_array.dtype, pbc.dtype, self.model.is_polar)
+        held = getattr(self, "_volume_held", None)
+        if held is not None and held[0] == key:
+            volume = held[1]
+        else:
+            volume = stress_volume(cell_array, pbc, self.model.is_polar)
+            self._volume_held = (key, volume)
+        want_stress = volume > 0
         want_energies = "energies" in properties
-        want_stresses = want_stress and "stresses" in properties  # per-atom stresses (#477)
+        want_stresses = want_stress and "stresses" in properties  # per-atom stresses
         # the features are read from atoms.info once per calculation: for the engine and as the state compared by
-        # check_state (#522; features_from_atoms returns new arrays, never views of atoms.info or atoms.arrays)
-        features = features_from_atoms(self.model.program, [self.atoms])
-        res = None
-        if self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
-            ref, cell, pbc, pos = self.neighbors.topology(self.atoms)
-            res = self.model._compute_skin_cuda(self.atoms, ref, cell, pbc, pos, want_stress, want_energies,
-                                                features=features)
+        # check_state (features_from_atoms returns new arrays, never views of atoms.info or atoms.arrays)
+        features = features_from_atoms(self.model.program, [src])
+        res = pending = None
+        # Decide before topology() allocates the full edge list. A large compute
+        # builds the cell list once and can regenerate edges tile by tile.
+        large = self.model.is_cuda and len(src) > _PACKED_IO_MAX_ATOMS and self._large_cuda_search(len(src))
+        try:
+            if not large and self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
+                if not want_energies and (4096 <= len(src) <= 65536 or 64 <= len(src) < ASE_INNER_LIMIT):
+                    ref, cell, pbc, pos = self.neighbors._ase_topology(src)
+                else:
+                    ref, cell, pbc, pos = self.neighbors.topology(src)
+                if (want_stress and not want_energies and not features and isinstance(ref, dict)
+                        and ref.get("contained")
+                        and self.model.dispersion is None and not self.model.takes_system_inputs):
+                    pending = self.model._launch_fixed_ase(ref, cell, pbc, pos, volume)
+                if pending is None:
+                    pending = self.model._launch_skin_cuda(src, ref, cell, pbc, pos, want_stress, want_energies,
+                                                           features=features, volume=volume)
+        finally:  # (while the device runs)
+            if atoms is not None:
+                self._snapshot(atoms)
+            if pending is not None:
+                res = self.model._collect_skin_cuda(pending)
+        if large:
+            res = self.model.compute(self.atoms, forces=True, stress=want_stress,
+                                     node_energy=want_energies, atom_virial=want_stresses)
         if res is None:
-            with omp_threads(self.model):  # the model's num_threads (#505)
+            with omp_threads(self.model):  # the model's num_threads
                 g, cells, pbcs = self.neighbors(self.atoms)
             res = self.model._compute_built([self.atoms], g, cells, pbcs, True, want_stress, want_energies, True,
                                             features=features, **({"atom_virial": True} if want_stresses else {}))
@@ -313,7 +423,7 @@ class TurboMACECalculator(Calculator):
         if want_energies:
             self.results["energies"] = res["node_energy"]
         if want_stress:
-            self.results["stress"] = full_3x3_to_voigt_6_stress(res["stress"])
+            self.results["stress"] = _voigt(res["stress"])
         if want_stresses:  # ASE's per-atom stress: the atom's virial share over the cell volume, summing to "stress"
             vol = abs(np.linalg.det(self.atoms.cell.array))
             w = res["atom_virial"] / vol if vol > 1e-10 else np.zeros_like(res["atom_virial"])  # as compute's stress
@@ -321,11 +431,11 @@ class TurboMACECalculator(Calculator):
         if "charges" in res:  # polar models
             self.results["charges"] = res["charges"]
             self.results["dipole"] = res["dipole"]
-        elif "dipole" in res:  # MACEField: -dE/dfield (#545)
+        elif "dipole" in res:  # MACEField: -dE/dfield
             self.results["dipole"] = res["dipole"]
-        if "latent_charges" in res:  # MACELES (#544): mace-torch's latent charges as ASE's charges
+        if "latent_charges" in res:  # MACELES: mace-torch's latent charges as ASE's charges
             self.results["charges"] = res["latent_charges"]
-        if "becs" in properties or "polarizability" in properties:  # field response, only when asked (#545)
+        if "becs" in properties or "polarizability" in properties:  # field response, only when asked
             from .response import compute_with_response
 
             r = compute_with_response(self.model, [self.atoms], True, forces=False, stress=False)
@@ -349,12 +459,12 @@ class FieldContributionCalculator(Calculator):
     Subtract the zero-field prediction at the same geometry (and, for polar models, charge and spin) from the
     prediction at the field: ``atoms.info["external_field"]`` (V/Angstrom), or ``electric_field`` when given. The
     difference can be added to another zero-field potential with ASE's ``SumCalculator``, for a field acting on a model
-    that has no field input of its own. Stress follows the polar calculator's fully periodic cell convention.
+    that has no field input of its own. Stress requires a cell of positive volume. Polar models also require full periodicity.
 
     Parameters
     ----------
     model : TurboMACE or path-like
-        Polar model, or MACEField model (#545), or the path of its exported file.
+        Polar model, or MACEField model, or the path of its exported file.
     electric_field : array_like of 3 floats, optional
         The field in V/Angstrom. A given field overrides ``atoms.info["external_field"]``.
     skin, neighbor_backend : optional
@@ -365,8 +475,8 @@ class FieldContributionCalculator(Calculator):
     Notes
     -----
     ``results`` holds ``"energy"`` (= ``"free_energy"``), ``"forces"`` and, for a cell of positive volume, ``"stress"``
-    (Voigt, eV/Angstrom^3): all of them differences ``X(field) - X(0)``. A MACEField model's dipole, polarisation, Born
-    charges and susceptibility belong to the model itself: ``TurboMACECalculator`` returns them.
+    (Voigt, eV/Angstrom^3): all of them differences ``X(field) - X(0)``. Use ``TurboMACECalculator`` to request a MACEField
+    dipole, Born effective charges or polarizability.
     """
 
     implemented_properties = ["energy", "free_energy", "forces", "stress"]

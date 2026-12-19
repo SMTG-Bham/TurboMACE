@@ -1,4 +1,4 @@
-"""Packed fp64 spline table on the CPU (#294, TM_SPLINE_PACK): rows of [double A, double B, float C, float D]
+"""Packed fp64 spline table on the CPU (TM_SPLINE_PACK): rows of [double A, double B, float C, float D]
 (24 bytes per column instead of 32). The grid search and the stored-table error include the float rounding of C and
 D, so the packed table meets spline_tol like the double one; results change at the level of the spline tolerance
 (another grid), not beyond the fp64 accuracy targets. TM_SPLINE_PACK=0 is the double table of main. fp32 is unchanged.

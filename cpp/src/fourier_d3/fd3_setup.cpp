@@ -1,4 +1,4 @@
-// FourierD3 (#551): reference tables, the low-rank C6 decomposition, mesh selection and option checks.
+// FourierD3: reference tables, the low-rank C6 decomposition, mesh selection and option checks.
 
 #include <algorithm>
 #include <cmath>

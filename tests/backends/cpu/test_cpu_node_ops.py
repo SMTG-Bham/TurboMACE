@@ -1,4 +1,4 @@
-"""CPU node operations (#307): the unfused ``GateOp`` (``TM_NL_FUSE=0``) with its per-op scratch and first-writer
+"""CPU node operations: the unfused ``GateOp`` (``TM_NL_FUSE=0``) with its per-op scratch and first-writer
 store, ``ZblOp`` with the dV/dr kept from the forward, and the single-pass ``EnergyOp``.
 
 The previous code is not in the tree, so the bit-for-bit claim against it is checked in a job that builds the base

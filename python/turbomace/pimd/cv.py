@@ -1,4 +1,4 @@
-"""Collective variables of the centroid for constrained sampling and RPMD dividing surfaces (#66).
+"""Collective variables of the centroid for constrained sampling and RPMD dividing surfaces.
 
 A collective variable ``xi(q_c)`` is a function of the centroid positions of one walker; the same atom indices apply
 in every walker (like :class:`~turbomace.pimd.bias.DistanceRestraint`). :func:`~turbomace.pimd.pimd` holds one at a

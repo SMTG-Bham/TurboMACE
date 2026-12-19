@@ -1,4 +1,4 @@
-"""``turbomace version`` / ``doctor`` / ``bench`` (turbomace_doctor, #556): provenance read without importing the
+"""``turbomace version`` / ``doctor`` / ``bench`` (turbomace_doctor): provenance read without importing the
 extension, the checks of a healthy installation (CPU, and CUDA when a device is visible), and what a broken or stale
 installation looks like."""
 
@@ -39,6 +39,17 @@ def test_version_reads_the_provenance_without_importing_the_extension():
     assert build["version"] == prov["version"]
 
 
+def test_every_compiled_file_carries_the_same_provenance():
+    """The extension modules, the LAMMPS library and its ISA variants all embed the build's provenance: the
+    variants lacked it, so `turbomace doctor` warned on every Linux x86-64 build."""
+    prov = info.provenance()
+    files = [e for e in prov["extensions"] if e["file"].startswith(("_core", "_hip", "libturbomace_lammps"))]
+    assert files
+    assert [e["file"] for e in files if not e.get("build")] == []
+    assert len({json.dumps(e["build"], sort_keys=True) for e in files}) == 1
+    assert not [w for w in prov["warnings"] if "no build provenance" in w]
+
+
 def test_build_provenance_matches_the_loaded_extension():
     from turbomace import _core
 
@@ -47,6 +58,22 @@ def test_build_provenance_matches_the_loaded_extension():
     assert build["metal"] == bool(_core.has_metal)
     assert build["dispersion"] == bool(getattr(_core, "has_host_dispersion", False))
     assert json.loads(_core.build_info_json) == build  # the string the module exports is the one in the file
+
+
+def test_lammps_library_names_the_build_embedded_in_it():
+    """turbomace_lammps_build(), the text pair_style turbomace prints in the LAMMPS log: the version, short commit and
+    dirty flag of the provenance in the same file."""
+    path = next((str(p) for p in Path(info.package_dir()).glob("libturbomace_lammps.*")
+                 if p.suffix in (".so", ".dylib")), None)
+    if path is None:
+        pytest.skip("the package has no libturbomace_lammps")
+    build = info.read_build_info(path)
+    code = ("import ctypes, sys; f = ctypes.CDLL(sys.argv[1]).turbomace_lammps_build; f.restype = ctypes.c_char_p; "
+            "print(f().decode())")
+    out = subprocess.run([sys.executable, "-c", code, path], capture_output=True, text=True, timeout=300)
+    assert out.returncode == 0, out.stderr
+    dirty = ", modified" if build["dirty"] == "true" else ""
+    assert out.stdout.strip() == f"{build['version']} (commit {build['commit'][:8]}{dirty})"
 
 
 def test_version_command_prints_and_json_parses():
@@ -70,6 +97,20 @@ def test_doctor_passes_on_this_machine():
     assert human.returncode == 0 and "all checks passed" in human.stdout
 
 
+def test_doctor_fails_when_two_openmp_runtimes_are_loaded(monkeypatch):
+    from turbomace_doctor import cli
+
+    images = ["/torch/lib/libomp.dylib", "/homebrew/lib/libomp.dylib"]
+    extension = dict(version="test", cpu_module="_core", cpu_isa="base", cpu_modules_built=["_core"],
+                     blas={}, num_threads=1, has_host_dispersion=True, has_cuda=False, has_metal=False,
+                     hip_module=False, openmp_images=images)
+    monkeypatch.setattr(cli, "_probe", lambda args, timeout: extension)
+    report = cli.run_doctor(smoke=False)
+    check = next(c for c in report["checks"] if c["name"] == "openmp")
+    assert not report["ok"] and check["status"] == "fail"
+    assert all(path in check["detail"] for path in images)
+
+
 def test_doctor_checks_the_cuda_backend_when_a_device_is_visible():
     from support.devices import cuda_available
 
@@ -80,6 +121,43 @@ def test_doctor_checks_the_cuda_backend_when_a_device_is_visible():
     assert status["cuda build"] == "ok" and status["cuda device"] == "ok", status
     assert status["smoke cuda fp64"] == "ok" and status["smoke cuda fp32"] == "ok", status
     assert any("kernel cache" in c["detail"] for c in rep["checks"] if c["name"] == "nvrtc")
+
+
+
+@pytest.mark.parametrize("library,setting,require_smoke,expected", [
+    ("libnvrtc.so.13", None, True, "ok"),
+    ("", None, False, "warn"),
+    ("", None, True, "fail"),  # the CUDA 13 wheel ran its generic kernels while doctor --require-smoke passed
+    ("", "none", True, "warn"),  # generic kernels on request
+])
+def test_doctor_reports_the_cuda_engine_without_nvrtc(monkeypatch, library, setting, require_smoke, expected):
+    from turbomace_doctor import cli
+
+    reference = json.loads((Path(cli.DATA) / "doctor.json").read_text())
+    good = dict(status="ran", energy=reference["energy"], forces=reference["forces"],
+                first_call_s=.1, second_call_s=.01, repeatable=True)
+
+    def probe(args, timeout):
+        if args == ["ext"]:
+            return dict(version="test", cpu_module="_core", cpu_isa="base", cpu_modules_built=["_core"], blas={},
+                        num_threads=1, has_host_dispersion=True, has_cuda=True, has_metal=False, hip_module=False,
+                        nvrtc_library=library, kernel_cache_dir="/cache")
+        assert args[0] == "smoke"
+        return good
+
+    if setting is None:
+        monkeypatch.delenv("TM_NVRTC_LIBRARY", raising=False)
+    else:
+        monkeypatch.setenv("TM_NVRTC_LIBRARY", setting)
+    monkeypatch.setattr(cli, "_probe", probe)
+    monkeypatch.setattr(info, "provenance", lambda: dict(installed=True, package_dir="wheel", build={}))
+    monkeypatch.setattr(info, "gpus", lambda: {"devices": []})
+    report = cli.run_doctor(require_smoke=require_smoke)
+    check = next(c for c in report["checks"] if c["name"] == "nvrtc")
+    assert check["status"] == expected, check
+    assert "kernel cache: /cache" in check["detail"]
+    assert (library in check["detail"]) if library else ("generic kernels" in check["detail"])
+    assert report["ok"] == (expected != "fail")
 
 
 _HIP_DEVICES = [

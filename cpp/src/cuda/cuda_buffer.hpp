@@ -11,7 +11,7 @@
 
 namespace turbomace::cuda_detail {
 
-// A failed CUDA runtime or cuBLAS call. The engine rolls its state back on every failure (#490); only a lost context
+// A failed CUDA runtime or cuBLAS call. The engine rolls its state back on every failure; only a lost context
 // (ContextLost, or CUDA still failing after the rollback) makes it unusable.
 struct RuntimeError : std::runtime_error {
   using std::runtime_error::runtime_error;
@@ -68,7 +68,7 @@ inline void check_buffer_cuda(cudaError_t result, const char* operation) {
     throw_cuda_error(result, std::string("CUDA error from ") + operation + ": " + cudaGetErrorString(result));
 }
 
-// The process-wide allocator of the engines' device buffers (#501): cudaMalloc/cudaFree unless set, e.g. to PyTorch's
+// The process-wide allocator of the engines' device buffers: cudaMalloc/cudaFree unless set, e.g. to PyTorch's
 // caching allocator (turbomace.set_cuda_allocator), so the engine and torch share one pool. alloc returns nullptr when
 // it cannot allocate (reported as out of memory). A buffer frees its block with the free function that was set when it
 // was allocated, so the allocator can change between calls; it synchronizes the device first, as cudaFree does, so

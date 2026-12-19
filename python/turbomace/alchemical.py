@@ -1,4 +1,4 @@
-"""Training-free alchemical mixing on the native CPU and CUDA engines (#546; Nam, Peng and Gomez-Bombarelli,
+"""Training-free alchemical mixing on the native CPU and CUDA engines (Nam, Peng and Gomez-Bombarelli,
 arXiv:2404.10746).
 
 :class:`Alchemical` evaluates the same compositional states as :class:`turbomace.reference.AlchemicalReference`
@@ -47,7 +47,7 @@ class Alchemical(AlchemicalStructure):
         self._cuda = bool(getattr(model, "is_cuda", False))
         if (model.device != "cpu" and not self._cuda) or getattr(model, "is_metal", False):
             raise NotImplementedError(f"alchemical evaluation runs on the CPU and CUDA engines only so far, not "
-                                      f"{model.device} (#546)")
+                                      f"{model.device}")
         if model.precision != "fp64" and not self._cuda:
             raise NotImplementedError("alchemical evaluation needs the float64 engine (precision='fp64')")
         if model.dispersion is not None:

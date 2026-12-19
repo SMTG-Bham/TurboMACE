@@ -1,4 +1,4 @@
-"""Kinetic isotope effects by path-integral free-energy perturbation (#536).
+"""Kinetic isotope effects by path-integral free-energy perturbation.
 
 PI-FEP (Major and Gao, J. Chem. Theory Comput. 3, 949 (2007)): the heavy isotope is a mass perturbation of the
 light isotope's ring polymers, sampled with the centroid reaction coordinate held at a point. Scaling the changed

@@ -1,4 +1,4 @@
-"""Vectorised activations of the CPU ops (#304).
+"""Vectorised activations of the CPU ops.
 
 simd.hpp's exp / sigmoid / SiLU / tanh with their derivatives (``Engine.debug_act``, the code the act, gate,
 nl_gate and edge_mlp ops run) against long-double references over dense ranges in both precisions, against the
@@ -20,8 +20,7 @@ NAMES = {SILU: "silu", TANH: "tanh", SIGMOID: "sigmoid"}
 PRECISIONS = {"fp64": ("Engine", np.float64), "fp32": ("EngineF32", np.float32)}
 # Largest error in ulp of the result (derivative of SiLU: in ulp of the sum of the magnitudes of its terms),
 # against long-double references, wherever the result and exp(-|x|) (tanh: exp(-2|x|)) are normal numbers.
-# Measured maxima (job 61593014, every ISA module, fp64 / fp32): exp 1.0 / 1.0, sigmoid 2.4 / 2.5, tanh 3.0 / 3.0,
-# derivatives of sigmoid 4.5 / 4.3 and tanh 5.2 / 5.1. Where that exponential would be subnormal (argument below
+# Where that exponential would be subnormal (argument below
 # LO) it is flushed to 0, so the results there are within (1 + |x|) times the smallest normal number.
 ULP_VALUE, ULP_DERIV = 4.0, 6.0
 LO = {np.float64: -708.39, np.float32: -87.33}  # simd.hpp VMath<T>::lo

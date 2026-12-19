@@ -1,5 +1,9 @@
 // Batched CUDA cell list (see turbomace/cuda_neighbors.hpp).
 #include <cuda_runtime.h>
+#include <cub/device/device_radix_sort.cuh>
+#ifdef CUB_WRAPPED_NAMESPACE
+namespace cub = CUB_NS_QUALIFIER;
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -81,6 +85,26 @@ __global__ void k_nl_assign(int64_t N, const double* __restrict__ pos, const int
   assign_one(i, pos, sys, tab, bin_id, wrap, xw, err);
 }
 
+// Counts and starts are still unused during binning. Recycle them as
+// scratch for a stable sort, preserving input order within each bin.
+__global__ void k_nl_ids(int n, int64_t* ids, int64_t* status) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < n) ids[i] = i;
+  if (i == 0) status[2] = int64_t(1) << 62;
+}
+
+__global__ void k_nl_offsets(int n, int bins, const int64_t* sorted, int64_t* offsets) {
+  const int b = blockIdx.x * blockDim.x + threadIdx.x;
+  if (b > bins) return;
+  int lo = 0, hi = n;
+  while (lo < hi) {
+    int mid = (lo + hi) / 2;
+    if (sorted[mid] < b) lo = mid + 1;
+    else hi = mid;
+  }
+  offsets[b] = lo;
+}
+
 // Small systems (N <= kSmallN): assignment, the stable sort of the atoms by bin and the bin offsets in ONE block, in
 // place of assign + torch's stable argsort + arange + searchsorted (~15 launches). ``order`` is the stable argsort of
 // ``bin_id`` (the atom's rank among the atoms of its bin is counted directly: O(N^2 / threads)), ``bin_start[k]`` the
@@ -146,7 +170,7 @@ __global__ void __launch_bounds__(kSmallBlock)
   for (int64_t i = tid; i < N; i += bd) order[bin_start[sb[i]] + rk[i]] = i;
 }
 
-// Extent of the atoms of every system in its search frame (#104): f = pos @ cinv per atom, its minimum and maximum
+// Extent of the atoms of every system in its search frame: f = pos @ cinv per atom, its minimum and maximum
 // per system and axis and the atom count per system, in ONE block, in place of torch's einsum, two scatter
 // reductions and a bincount (about seven launches per search of a batch with a non-periodic axis). ``out``
 // (uint64[7 S + 1]): [0, 3 S) the minima and [3 S, 6 S) the maxima as float64 bit patterns (+inf and -inf where a
@@ -196,7 +220,7 @@ __global__ void __launch_bounds__(kSmallBlock)
   }
 }
 
-// Multi-block extent (TM_NL_EXTENT_MB, #502): the one-block kernel above stops paying between 3840 and 15360 atoms.
+// Multi-block extent (TM_NL_EXTENT_MB): the one-block kernel above stops paying between 3840 and 15360 atoms.
 // An init kernel writes the identities, then every warp reduces its 32 atoms in registers when they belong to one
 // system (atoms are grouped by system) and its lane 0 does the atomics; mixed warps take the per-atom atomics.
 // Minima, maxima, counts and the flag do not depend on the order, so the values are those of the one-block kernel.
@@ -337,7 +361,7 @@ __device__ int64_t lane_pairs(int64_t i, int lane, int64_t N, const double* __re
     const double xiv[3] = {xi, yi, zi};
     for (int64_t t = bin_start[cell_id]; t < bin_start[cell_id + 1]; ++t) {
       const int64_t j = order[t];
-      if (j >= rcv_limit) continue;  // receivers past the limit are not wanted (a domain's ghosts, #39)
+      if (j >= rcv_limit) continue;  // receivers past the limit are not wanted (a domain's ghosts)
       if (!(nl_pair_r2(T, q0, q1, q2, xw + 3 * j, xiv) < rc2)) continue;
       if (j == i && q0 == 0 && q1 == 0 && q2 == 0 && !self_inter) continue;
       // shift for the unwrapped input positions
@@ -468,7 +492,7 @@ void cuda_nl_prep_small(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintpt
 void cuda_nl_extent(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t cinv, int64_t n_systems,
                     uintptr_t out, uintptr_t stream) {
   static const bool mb = env_on("TM_NL_EXTENT_MB");
-  if (mb && n_atoms > kExtentMbMin && n_systems > 0) {  // (#502; TM_NL_EXTENT_MB=0: one block up to 2^18 atoms)
+  if (mb && n_atoms > kExtentMbMin && n_systems > 0) {  // (TM_NL_EXTENT_MB=0: one block up to 2^18 atoms)
     const auto st = reinterpret_cast<cudaStream_t>(stream);
     k_nl_extent_init<<<unsigned(std::min<int64_t>((7 * n_systems + 256) / 256, 1024)), 256, 0, st>>>(
         n_systems, ptr<unsigned long long>(out));
@@ -487,6 +511,27 @@ void cuda_nl_extent(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t 
       n_atoms, ptr<const double>(pos), ptr<const int64_t>(system), ptr<const double>(cinv), n_systems,
       ptr<unsigned long long>(out));
   check_launch("extent");
+}
+
+size_t cuda_nl_radix(int n, int bins, uintptr_t keys, uintptr_t sorted, uintptr_t ids, uintptr_t order,
+                     uintptr_t offsets, uintptr_t status, uintptr_t workspace, size_t bytes, uintptr_t stream) {
+  if (n <= 0 || n > 131072 || bins < 1 || bins > 16777216)
+    throw std::invalid_argument("invalid neighbour bin sort dimensions");
+  auto st = reinterpret_cast<cudaStream_t>(stream);
+  int bits = 1;
+  while ((1 << bits) < bins) ++bits;
+  if (workspace) {
+    k_nl_ids<<<(n + 255) / 256, 256, 0, st>>>(n, ptr<int64_t>(ids), ptr<int64_t>(status));
+    check_launch("bin indices");
+  }
+  auto err = cub::DeviceRadixSort::SortPairs(reinterpret_cast<void*>(workspace), bytes, ptr<int64_t>(keys),
+      ptr<int64_t>(sorted), ptr<int64_t>(ids), ptr<int64_t>(order), n, 0, bits, st);
+  if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
+  if (workspace) {
+    k_nl_offsets<<<(bins + 256) / 256, 256, 0, st>>>(n, bins, ptr<int64_t>(sorted), ptr<int64_t>(offsets));
+    check_launch("bin offsets");
+  }
+  return bytes;
 }
 
 void cuda_nl_scan(int64_t n_atoms, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream) {

@@ -1,4 +1,4 @@
-"""Batches of independent structures on several GPUs (#37): MultiGPU against one device."""
+"""Batches of independent structures on several GPUs: MultiGPU against one device."""
 
 import numpy as np
 import pytest

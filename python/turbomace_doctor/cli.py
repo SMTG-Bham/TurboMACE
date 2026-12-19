@@ -1,4 +1,4 @@
-"""The ``turbomace`` command: ``version``, ``doctor`` and ``bench <name>`` (#556; benchmarks.py has the names).
+"""The ``turbomace`` command: ``version``, ``doctor`` and ``bench <name>`` (benchmarks.py has the names).
 
 ``version`` and the first half of ``doctor`` use only the standard library (see :mod:`turbomace_doctor.info`), so
 they work when ``import turbomace`` fails. The probes that load the extension each run in a subprocess.
@@ -145,23 +145,42 @@ def run_doctor(smoke: bool = True, timeout: float = 180.0, *, require_smoke: boo
     check("blas", OK if blas.get("name") else WARN,
           f"{blas.get('name') or 'not identified'} {blas.get('version') or ''} {blas.get('path') or ''}".strip())
     omp = prov.get("build", {}) and prov["build"].get("openmp")
-    check("openmp", OK if omp or ext["num_threads"] > 1 else WARN,
-          f"{ext['num_threads']} thread(s) by default" + ("" if omp else "; built without OpenMP"))
+    images = ext.get("openmp_images", [])
+    if len(images) > 1:
+        check("openmp", FAIL, "multiple OpenMP runtimes loaded: " + ", ".join(images))
+    else:
+        check("openmp", OK if omp or ext["num_threads"] > 1 else WARN,
+              f"{ext['num_threads']} thread(s) by default" + ("" if omp else "; built without OpenMP"))
     check("dispersion", OK if ext["has_host_dispersion"] else WARN,
           "host D3/D4 built" if ext["has_host_dispersion"] else "dispersion not built (TURBOMACE_DISPERSION=OFF)")
     gpu = report["gpus"]
     if ext["has_cuda"]:
         dev = gpu["devices"]
-        check("cuda build", OK, "built with CUDA " + str((prov.get("build") or {}).get("cuda_toolkit", "")))
+        # The provenance of the module that was loaded: in the wheels, _core_cuda13 or the add-on's _core_cuda12
+        build = (info.read_build_info(ext["core_file"]) if ext.get("core_file") else None) or prov.get("build") or {}
+        check("cuda build", OK, "built with CUDA " + str(build.get("cuda_toolkit", ""))
+              + (f" ({ext['core_module']})" if ext.get("core_module", "turbomace._core") != "turbomace._core" else ""))
         if dev:
             check("cuda device", OK, "; ".join(f"{d['name']} (driver {d['driver']}, {d['memory']}, "
                                                f"cc {d['compute_capability']})" for d in dev))
         else:
             check("cuda device", WARN, gpu.get("error") or "no NVIDIA GPU found (nvidia-smi missing or empty)")
+        # _nvrtc_library() loads libnvrtc: empty means none could be, and the engine runs its generic kernels
         nv = ext.get("nvrtc_library")
-        check("nvrtc", OK if nv and "unavailable" not in str(nv) else WARN,
-              f"library: {nv or 'not loaded until the first CUDA call (or none found: generic kernels)'}; "
-              f"kernel cache: {ext.get('kernel_cache_dir') or 'disabled'}")
+        cache = f"kernel cache: {ext.get('kernel_cache_dir') or 'disabled'}"
+        if nv and "unavailable" not in str(nv):
+            check("nvrtc", OK, f"library: {nv}; {cache}")
+        elif os.environ.get("TM_NVRTC_LIBRARY") in ("0", "none"):
+            check("nvrtc", WARN, f"disabled by TM_NVRTC_LIBRARY: the CUDA engine uses its generic kernels; {cache}")
+        else:
+            # several times slower than the JIT kernels: a failure when the run must be as installed
+            check("nvrtc", FAIL if require_smoke else WARN,
+                  f"{nv or 'no libnvrtc could be loaded'}: the CUDA engine uses its generic kernels, several times "
+                  "slower (set TM_NVRTC_LIBRARY to the path of libnvrtc.so.<CUDA major>); " + cache)
+    elif ext.get("cuda_unavailable_reason"):
+        reason = ext["cuda_unavailable_reason"]
+        check("cuda build", SKIP if "driver" in reason or "TM_CUDA_MODULE" in reason else WARN,
+              "the CUDA module is installed but was not loaded: " + reason)
     else:
         check("cuda build", SKIP, "this installation has no CUDA backend")
     if ext["has_metal"]:
@@ -264,7 +283,7 @@ def _bench_parity(checkpoint, atoms, tm, result, precision, skip_if_unavailable=
         except ImportError as exc:
             if skip_if_unavailable:
                 return {"skipped": f"mace-torch, torch and ase must be importable for the parity check ({exc})"}
-            raise SystemExit(f"--reference requires the TurboMACE export and ase extras ({exc})") from exc
+            raise SystemExit(f"--reference requires the TurboMACE export extra ({exc})") from exc
         reference = torch.load(checkpoint, map_location="cpu", weights_only=False)
         head = tm.head
         heads = list(getattr(reference, "heads", None) or ["Default"])
@@ -356,7 +375,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     d.add_argument("--json", action="store_true", help="machine-readable output, for bug reports")
     smoke = d.add_mutually_exclusive_group()
     smoke.add_argument("--no-smoke", action="store_true", help="probe available runtimes and devices without loading a model")
-    smoke.add_argument("--require-smoke", action="store_true", help="fail if the bundled parity test is missing")
+    smoke.add_argument("--require-smoke", action="store_true", help="fail if the bundled parity test is missing or the CUDA engine has no "
+                       "NVRTC (generic kernels)")
     d.add_argument("--timeout", type=float, default=180.0, help="seconds allowed to each probe (default 180)")
     b = sub.add_parser("bench", add_help=False, help="run a benchmark by name: 'turbomace bench --list' lists them, "
                        "'turbomace bench engine MODEL.tmace' times the engine on a SrTiO3 supercell")

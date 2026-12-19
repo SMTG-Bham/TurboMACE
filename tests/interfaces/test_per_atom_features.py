@@ -1,4 +1,4 @@
-"""Per-atom joint-embedding features from ``atoms.arrays`` (#431) through every ASE-input frontend.
+"""Per-atom joint-embedding features from ``atoms.arrays`` through every ASE-input frontend.
 
 A copy of the embedding test model declares ``total_spin`` per atom (the same weights; the charge stays per system).
 With every atom at a structure's spin it must give the per-system model's results; with spins that vary over the

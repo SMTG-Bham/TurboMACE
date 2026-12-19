@@ -110,3 +110,40 @@ def test_cuda_compute_single_structure_skips_the_memory_query(monkeypatch):
         monkeypatch.setattr(where, lambda *a: pytest.fail("queried device memory"))
     assert model.TurboMACE._compute_cuda(tm, structures[:1], True, False, False, False, None)["energy"].tolist() == [0]
     assert calls == [[0]]
+
+
+def _chunk_stand_in(monkeypatch, error, counts_graph=True):
+    """A stand-in CUDA model for TurboMACE._compute_chunk_cuda whose first call raises ``error``, having taken the
+    counts-only graph after a host-offload call (``counts_graph``) or not."""
+    log = []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: log.append("cache"))
+    tm = SimpleNamespace(engine=SimpleNamespace(release_workspace=lambda: log.append("workspace")),
+                         _counts_offload_failed=False)
+
+    def once(atoms_list, forces, stress, node_energy, atom_virial=False):
+        log.append(("call", tm._counts_after_offload))
+        if len(log) == 1:
+            tm._counts_after_offload = counts_graph
+            raise error
+        return {"energy": len(atoms_list)}
+
+    tm._compute_chunk_cuda_once = once
+    return tm, log
+
+
+def test_cuda_chunk_repeats_once_with_the_stored_list_after_a_counts_graph_oom(monkeypatch, capsys):
+    monkeypatch.setenv("TM_DEBUG", "1")
+    tm, log = _chunk_stand_in(monkeypatch, RuntimeError("CUDA error: out of memory"))
+    assert model.TurboMACE._compute_chunk_cuda(tm, [1, 2], True, False, False) == {"energy": 2}
+    assert log == [("call", False), "workspace", "cache", ("call", False)]
+    assert tm._counts_offload_failed and not tm._counts_after_offload
+    assert "repeating with the stored list" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("error, counts_graph", [(RuntimeError("an engine error"), True),
+                                                 (torch.cuda.OutOfMemoryError("CUDA out of memory"), False)])
+def test_cuda_chunk_errors_other_than_a_counts_graph_oom_propagate(monkeypatch, error, counts_graph):
+    tm, log = _chunk_stand_in(monkeypatch, error, counts_graph)
+    with pytest.raises(type(error), match=str(error)):
+        model.TurboMACE._compute_chunk_cuda(tm, [1], True, False, False)
+    assert log == [("call", False)] and not tm._counts_offload_failed

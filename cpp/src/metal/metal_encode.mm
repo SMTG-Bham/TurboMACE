@@ -422,7 +422,7 @@ struct MEdgeSum : MOp {
   void run(Eng& E, bool bwd) {
     MRadial* R = radial_of(E, in[0]);
     const MBuf<float>& go = bwd ? E.val(out).grad : E.val(out).data;
-    E.run_1d(E.pso("k_edge_sum"), E.NA * 32, L(E.NA), L(R->host.n_out), L(col), R->table, E.g.row_ptr,
+    E.run_1d(E.pso("k_edge_sum", nil, R->quintic), E.NA * 32, L(E.NA), L(R->host.n_out), L(col), R->table, E.g.row_ptr,
              R->loc_idx, R->loc_t, R->loc_ih, go, E.val(out).data, E.val(E.r_id).grad, I(bwd));
   }
   void forward(Eng& E) override;  // after MNodeDiv (its consumer may do this forward)
@@ -436,8 +436,8 @@ struct MEdgeSum : MOp {
   }
 };
 
-// node_div (#23 density blocks). TM_NODE_DIV=0: the scalar kernels with the block table in a buffer; 1: the
-// vectorised kernels (#497, as the CUDA engine's); 2 or unset (the default): also rho's edge_sum forward and
+// node_div (density blocks). TM_NODE_DIV=0: the scalar kernels with the block table in a buffer; 1: the
+// vectorised kernels (as the CUDA engine's); 2 or unset (the default): also rho's edge_sum forward and
 // backward fused into this op's when rho has no other reader and there is no halo.
 struct MNodeDiv : MOp {
   float a, b;
@@ -497,9 +497,9 @@ struct MNodeDiv : MOp {
     if (vb.nb && al(X.data) && al(Y.data)) {
       if (MEdgeSum* es = fused_edge_sum(E)) {
         MRadial* R = radial_of(E, es->in[0]);
-        // one simdgroup per node: the edge sum is a simdgroup's work, and wider groups left 96 threads idle (OMAT-0 medium,
-        // 1728 atoms: 1.3% slower than the vectorised kernel with 128 threads, level with it at 32)
-        E.run_groups(E.pso("k_node_div_es_v"), E.NA, 32, 0, L(E.g.N), vb, a, b, E.val(in[1]).data, X.data, Y.data,
+        // one simdgroup per node: the edge sum is a simdgroup's work, and wider groups leave threads idle (with 128
+        // threads slower than the vectorised kernel)
+        E.run_groups(E.pso("k_node_div_es_v", nil, R->quintic), E.NA, 32, 0, L(E.g.N), vb, a, b, E.val(in[1]).data, X.data, Y.data,
                      L(R->host.n_out), L(es->col), R->table, E.g.row_ptr, R->loc_idx, R->loc_t);
         return;
       }
@@ -518,7 +518,7 @@ struct MNodeDiv : MOp {
       MEdgeSum* es = Rho.needs_grad ? fused_edge_sum(E) : nullptr;
       if (es) {
         MRadial* R = radial_of(E, es->in[0]);
-        E.run_groups(E.pso("k_node_div_bwd_v"), E.NA, 128, 0, L(E.g.N), vb, a, b, Rho.data, Y.data, Y.grad,
+        E.run_groups(E.pso("k_node_div_bwd_v", nil, R->quintic), E.NA, 128, 0, L(E.g.N), vb, a, b, Rho.data, Y.data, Y.grad,
                      X.needs_grad ? X.grad : E.none_f(), Rho.grad, I(X.needs_grad), I(1), I(1), L(R->host.n_out),
                      L(es->col), R->table, E.g.row_ptr, R->loc_idx, R->loc_t, R->loc_ih, E.val(E.r_id).grad);
         es->bwd_done = true;
@@ -615,7 +615,7 @@ struct MConv : MOp {
   int threads = 32;
   id<MTLLibrary> jit = nil;  // model-specialised kernels; nil = generic kernels
   bool jit_tried = false;
-  bool jit_wm = false;  // jit was generated for materialised weights (#508: the attention block's edge_mlp output)
+  bool jit_wm = false;  // jit was generated for materialised weights (the attention block's edge_mlp output)
   std::vector<int32_t> it;  // tables under construction
   std::vector<float> ft;
 
@@ -713,7 +713,7 @@ struct MConv : MOp {
         try {
           auto src = metal_src::gen_conv_src(host, int(E.val(E.Y_id).cols), env_flag("TM_FUSE"), wm);
           jit_wm = wm;
-          // Exercise the real compiler error and generic fallback once at model preparation (#510).
+          // Exercise the real compiler error and generic fallback once at model preparation.
           if (env_flag("TM_TEST_METAL_CONV_COMPILE_FAILURE")) src += "\n#error forced convolution compile failure\n";
           jit = E.compile(src, "specialised convolution", env_on("TM_FASTMATH"));
           if (wm && env_flag("TM_DEBUG")) fprintf(stderr, "metal conv: specialised kernels for materialised weights\n");
@@ -725,7 +725,7 @@ struct MConv : MOp {
       }
     }
     // The generic kernels keep a per-channel column per node in threadgroup memory and only run without the
-    // specialised ones, which reduce in registers: a 1024-channel layer (MACE-OMOL-0) fits only those (#486).
+    // specialised ones, which reduce in registers: a 1024-channel layer (MACE-OMOL-0) fits only those.
     if (jit) return;
     const char* why = " (the model-specialised kernels, which need less, are unavailable: TM_JIT=0 or a compile failure)";
     if (sh_fwd() > E.max_tg_mem)
@@ -740,10 +740,10 @@ struct MConv : MOp {
   bool recv_slices_reported = false;
   int64_t sh_recv_jit(int nY, int tg) const { return int64_t(sizeof(float)) * 2 * (nY + 1) * (tg / 32); }
   // The specialised receiver pass over channel slices of at most the pipeline's thread limit (a power of two),
-  // in order: a single dispatch whenever the limit admits every channel (#486).
+  // in order: a single dispatch whenever the limit admits every channel.
   template <class... A>
-  void run_recv_jit(Eng& E, int64_t groups, int nY, const A&... a) {
-    auto p = E.pso("conv_recv_jit", jit);
+  void run_recv_jit(Eng& E, bool quintic, int64_t groups, int nY, const A&... a) {
+    auto p = E.pso("conv_recv_jit", jit, quintic);
     // TM_TEST_METAL_RECV_THREADS caps the slice (tests: several slices on a small model)
     size_t cap = [p maxTotalThreadsPerThreadgroup];
     if (const char* v = std::getenv("TM_TEST_METAL_RECV_THREADS")) cap = std::min(cap, size_t(std::max(32, std::atoi(v))));
@@ -766,7 +766,7 @@ struct MConv : MOp {
     cc.wstride = R ? 0 : int(Wv.cols);
     const MValue& Yv = E.val(in[1]);
     if (jit && R) {
-      E.run_1d(E.pso("conv_fwd_jit", jit), E.NA * c.slabs * 32, L(E.g.N), I(c.C), L(R->host.n_out), R->table,
+      E.run_1d(E.pso("conv_fwd_jit", jit, R->quintic), E.NA * c.slabs * 32, L(E.g.N), I(c.C), L(R->host.n_out), R->table,
                E.g.row_ptr, E.g.sender, R->loc_idx, R->loc_t, Yv.data, E.val(in[0]).data, E.val(out).data);
       return;
     }
@@ -775,7 +775,7 @@ struct MConv : MOp {
                E.g.sender, E.none, E.none_f(), Yv.data, E.val(in[0]).data, E.val(out).data);
       return;
     }
-    E.run_groups(E.pso("k_conv_fwd"), E.NA * c.slabs, 128, sh_fwd(), L(E.g.N), cc, itab, ftab,
+    E.run_groups(E.pso("k_conv_fwd", nil, R && R->quintic), E.NA * c.slabs, 128, sh_fwd(), L(E.g.N), cc, itab, ftab,
                  R ? R->table : E.none_f(), L(R ? R->host.n_out : 0), E.g.row_ptr, E.g.sender,
                  R ? R->loc_idx : E.none, R ? R->loc_t : E.none_f(), R ? E.none_f() : Wv.data, Yv.data,
                  I(Yv.cols), E.val(in[0]).data, E.val(out).data);
@@ -807,7 +807,7 @@ struct MConv : MOp {
       const int64_t he_elems = E.g.E * c.nci * int64_t(c.C);
       const bool use_he = Hv.needs_grad && size_t(he_elems) * sizeof(float) <= kHeBudget && env_flag("TM_FUSE");  // fused is opt-in: the sender pass got cheap with float4 rows
       if (use_he) E.he.ensure(size_t(he_elems));
-      run_recv_jit(E, E.NA * cc.J, nY, L(E.g.N), I(c.C), I(cc.J), L(n_out), tbl, E.g.row_ptr, E.g.sender, R->loc_idx,
+      run_recv_jit(E, R->quintic, E.NA * cc.J, nY, L(E.g.N), I(c.C), I(cc.J), L(n_out), tbl, E.g.row_ptr, E.g.sender, R->loc_idx,
                    R->loc_t, R->loc_ih, Yv.data, Hv.data, E.val(out).grad, Yv.grad, E.val(E.r_id).grad,
                    use_he ? E.he : E.none_f(), I(use_he));
       E.mark("conv receiver pass");
@@ -815,14 +815,14 @@ struct MConv : MOp {
         E.run_1d(E.pso("k_conv_gather_he"), E.g.N * c.slabs * 32, L(E.g.N), cc, itab, E.g.send_ptr, E.g.send_edges,
                  R->loc_idx, E.he, Hv.grad);
       else if (Hv.needs_grad)
-        E.run_1d(E.pso("conv_send_jit", jit), E.g.N * c.slabs * 32, L(E.g.N), I(c.C), L(n_out), tbl, E.g.send_ptr,
+        E.run_1d(E.pso("conv_send_jit", jit, R->quintic), E.g.N * c.slabs * 32, L(E.g.N), I(c.C), L(n_out), tbl, E.g.send_ptr,
                  E.g.send_edges, E.g.receiver, R->loc_idx, R->loc_t, Yv.data, E.val(out).grad, Hv.grad);
       E.mark("conv sender pass");
       return;
     }
     if (jit && jit_wm) {  // materialised weights: dE/dWm through the gr slot when Wm needs a gradient
       const bool gw = Wv.needs_grad;
-      run_recv_jit(E, E.NA * cc.J, nY, L(E.g.N), I(c.C), I(cc.J), L(Wv.cols), Wv.data, E.g.row_ptr, E.g.sender,
+      run_recv_jit(E, false, E.NA * cc.J, nY, L(E.g.N), I(c.C), I(cc.J), L(Wv.cols), Wv.data, E.g.row_ptr, E.g.sender,
                    E.none, E.none_f(), E.none_f(), Yv.data, Hv.data, E.val(out).grad, Yv.grad,
                    gw ? Wv.grad : E.none_f(), E.none_f(), I(gw));
       E.mark("conv receiver pass");
@@ -832,7 +832,7 @@ struct MConv : MOp {
       E.mark("conv sender pass");
       return;
     }
-    E.run_groups(E.pso("k_conv_bwd_recv"), E.NA * cc.J, threads, sh_recv(nY), L(E.g.N), cc, itab, ftab, tbl,
+    E.run_groups(E.pso("k_conv_bwd_recv", nil, R && R->quintic), E.NA * cc.J, threads, sh_recv(nY), L(E.g.N), cc, itab, ftab, tbl,
                  L(n_out), E.g.row_ptr, E.g.sender, R ? R->loc_idx : E.none, R ? R->loc_t : E.none_f(),
                  R ? R->loc_ih : E.none_f(), R ? E.none_f() : Wv.data,
                  (!R && Wv.needs_grad) ? Wv.grad : E.none_f(), I(!R && Wv.needs_grad), Yv.data, I(nY), Hv.data,
@@ -840,11 +840,11 @@ struct MConv : MOp {
     if (!Hv.needs_grad) return;
     const bool blk = E.g.N >= 160 ? sh_send_blk() <= E.max_tg_mem : sh_send() > E.max_tg_mem;
     if (blk)
-      E.run_groups(E.pso("k_conv_bwd_send_blk"), E.g.N, threads, sh_send_blk(), L(E.g.N), cc, itab, ftab, tbl,
+      E.run_groups(E.pso("k_conv_bwd_send_blk", nil, R && R->quintic), E.g.N, threads, sh_send_blk(), L(E.g.N), cc, itab, ftab, tbl,
                    L(n_out), E.g.send_ptr, E.g.send_edges, E.g.receiver, R ? R->loc_idx : E.none,
                    R ? R->loc_t : E.none_f(), R ? E.none_f() : Wv.data, Yv.data, I(nY), E.val(out).grad, Hv.grad);
     else
-      E.run_groups(E.pso("k_conv_bwd_send"), E.g.N * c.slabs, 128, sh_send(), L(E.g.N), cc, itab, ftab, tbl,
+      E.run_groups(E.pso("k_conv_bwd_send", nil, R && R->quintic), E.g.N * c.slabs, 128, sh_send(), L(E.g.N), cc, itab, ftab, tbl,
                    L(n_out), E.g.send_ptr, E.g.send_edges, E.g.receiver, R ? R->loc_idx : E.none,
                    R ? R->loc_t : E.none_f(), R ? E.none_f() : Wv.data, Yv.data, I(nY), E.val(out).grad, Hv.grad);
   }
@@ -1039,7 +1039,7 @@ struct MEdgeMlp : MOp {
   int64_t nb, K;
   float r_max;
   MBuf<float> F_, dF, cut, dcut, G, Gp, gF, HM;
-  bool lean = false;  // the last forward wrote R with one GEMM from the masked last hidden layer (#508)
+  bool lean = false;  // the last forward wrote R with one GEMM from the masked last hidden layer
   std::vector<MBuf<float>> Z, Hs;
   explicit MEdgeMlp(const Params& p) : host(p) {
     nb = host.n_basis;
@@ -1091,7 +1091,7 @@ struct MEdgeMlp : MOp {
     E.gemm(false, false, Ne, width[0], nb, 1.0f, at(F_), nb, at(W[0]), width[0], 0.0f, at(Z[0]), width[0]);
     E.run_1d(E.pso("k_mlp_addnodes"), Ne * width[0], L(Ne), L(width[0]), E.g.sender, E.g.receiver,
              E.val(in[1]).data, E.val(in[2]).data, Z[0]);
-    // lean (#508; TM_METAL_MLP_LEAN=0: the previous passes, A/B): with a linear last layer, R = m * (H W) =
+    // lean (TM_METAL_MLP_LEAN=0: the previous passes, A/B): with a linear last layer, R = m * (H W) =
     // (m H) W, so the cutoff mask goes on the last hidden layer and the GEMM writes R directly: no [E, K] copy,
     // mask pass or (backward) per-edge K-wide reduction
     lean = Lr >= 2 && act[Lr - 1] < 0 && width[Lr - 1] == K && env_on("TM_METAL_MLP_LEAN");
@@ -1172,7 +1172,7 @@ struct MNodeInput : MOp {
     float* dst = E.val(out).data.p();
     auto ps = E.input_per_system.find(out);
     if (it != E.inputs.end() && ps != E.input_per_system.end() && ps->second) {
-      // one row per system, gathered by the internal graph's system index (host memory, #23)
+      // one row per system, gathered by the internal graph's system index (host memory)
       const int64_t S = E.g.S;
       if (int64_t(it->second.size()) != S * D || int64_t(E.hg.system.size()) != N)
         fail("node_input: missing or wrong-size input");
@@ -1189,6 +1189,34 @@ struct MNodeInput : MOp {
     const int64_t* perm = E.node_perm.data();
     par_for(N, [&](int64_t j) {
       for (int64_t k = 0; k < D; ++k) dst[j * D + k] = float(src[perm[j] * D + k]);
+    });
+  }
+};
+
+// The uniform external electric field of each atom's system as a 1x1o vector per atom (V/Angstrom), the input of a
+// MACEField model's field blocks (on the CPU, cpu/edge_mlp.cpp FieldInputOp; Metal). Written on the host
+// (unified memory, as node_input) from the per-system inputs that set_system_inputs stores on the host float64 engine
+// (metal_polar.mm; the field blocks' dot_uvu / scale_uvu run there), zero when none is set. The value always needs a
+// gradient: its rows summed over a system are dE/dfield (MetalEngine::grad_system_sums). No backward: no inputs.
+struct MFieldInput : MOp {
+  explicit MFieldInput(const Params& p) {
+    if (Irreps::from(p.ints("irreps_out")).dim != 3) fail("field_input: irreps_out must be 1x1o");
+  }
+  void declare(Eng& E) override {
+    polar_host_ensure(E);  // set_system_inputs keeps the field there
+    MValue& v = E.val(out);
+    v.kind = Kind::NodeFeat;
+    v.ir = Irreps::from({1, 1, -1});
+    v.needs_grad = true;
+  }
+  void forward(Eng& E) override {  // host write before the work that reads it is committed
+    const int64_t N = E.g.N;
+    if (int64_t(E.hg.system.size()) != N) fail("field_input: no system index");
+    const double* f = polar_field(E);
+    float* dst = E.val(out).data.p();
+    const int32_t* sys = E.hg.system.data();
+    par_for(N, [&](int64_t j) {
+      for (int c = 0; c < 3; ++c) dst[3 * j + c] = f ? float(f[3 * int64_t(sys[j]) + c]) : 0.0f;
     });
   }
 };
@@ -1214,11 +1242,12 @@ std::unique_ptr<MOp> make_metal_op(const std::string& kind, const Params& p) {
   if (kind == "symcon") return std::make_unique<MSymcon>(p);
   if (kind == "edge_mlp") return std::make_unique<MEdgeMlp>(p);
   if (kind == "node_input") return std::make_unique<MNodeInput>(p);
+  if (kind == "field_input") return std::make_unique<MFieldInput>(p);
   if (auto op = make_polar_metal_op(kind, p)) return op;  // fukui, dot/scale_uvu, node_mlp, lr_feat, lr_energy
   fail("unknown op '" + kind + "'");
 }
 
-// ---------------------------------------------------------------- halo (#513; the CPU engine's halo_exchange)
+// ---------------------------------------------------------------- halo (the CPU engine's halo_exchange)
 // Ghost rows skipped after the first interaction layer (TM_SKIP_GHOSTS=0 turns it off, as for the CPU engine).
 bool skip_ghosts(const MetalEngineImpl& E) {
   static const bool on = env_on("TM_SKIP_GHOSTS");
@@ -1354,27 +1383,36 @@ bool encode_network(MetalEngineImpl& E, int64_t N, int64_t Ne, bool need_grad, b
   // dispatches, the chunk doubling each time so a step has a handful of command buffers. Not while profiling
   // (it flushes per op anyway) and not with host-side ops (node inputs, polar), which write buffers between ops.
   bool split = E.replay && !prof;
-  const std::vector<MOp*>& order = polar_order(E);
+  // a halo exchanges values at the ops of E.ops order (hv, rows below): program order then, also with host ops
+  std::vector<MOp*> program;
+  if (E.halo.on)
+    for (auto& op : E.ops) program.push_back(op.get());
+  const std::vector<MOp*>& order = E.halo.on ? program : polar_order(E);
   E.polar_syncs[0] = E.polar_syncs[1] = 0;
   E.gpu_since_host = true;
-  for (auto& op : E.ops) split = split && op->tag != "node_input" && !E.polar;
+  for (auto& op : E.ops) split = split && op->tag != "node_input" && op->tag != "field_input" && !E.polar;
   int chunk = 4;
   auto boundary = [&] {
     if (!split || E.cb_dispatches < chunk) return;
     E.commit_async();
     chunk *= 2;
   };
-  // a halo (#513): the values exchanged at each op (E.ops order; polar models, whose order differs, run on one rank
+  // a halo: the values exchanged at each op (E.ops order; polar models, whose order differs, run on one rank
   // without a halo), the GPU work completed at every exchange
   const bool halo = E.halo.on;
   std::map<const MOp*, std::vector<int>> hv;
   E.halo.exchanges = 0;
   E.halo.exchange_ms = E.halo.wait_ms = E.halo.cb_ms = 0.0;
   if (halo) {
-    if (E.polar) fail("a halo (domain decomposition) does not run polar models");
+    // host ops without positions (MACEField's field blocks) are row-local: they follow the owned rows
+    // (metal_polar.mm copies the live rows only); the long-range sums of polar and MACELES models need every atom
+    if (polar_long_range(E) && !E.lr_reduce)
+      fail("a halo (domain decomposition) runs polar and MACELES models only with set_halo_allreduce (their sums over "
+           "the ranks)");
     halo_map(E);
     for (size_t i = 0; i < E.ops.size(); ++i) hv[E.ops[i].get()] = halo_values(E, i);
   }
+  polar_domain(E, halo);  // the host engine's long-range ops over the ranks, or the whole structure
   // rows per op (E.NA): all N up to the first interaction layer (its senders' inputs include ghosts), then the
   // owned rows when the graph sorts the ghosts last (skip_ghosts; as the CPU engine's rows_for)
   const bool skip = halo && E.owned_rows >= 0 && E.split_built && skip_ghosts(E);

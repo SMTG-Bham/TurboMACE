@@ -13,7 +13,8 @@ Program
 TurboMACE
     A loaded model that evaluates energies, forces and stresses.
 MultiGPU
-    One model per CUDA device; batches of structures split across them (``compute``, ``relax``, ``md``).
+    Batch independent structures across CUDA or HIP devices with ``compute``.
+    CUDA also supports ``relax``, ``md`` and ``pimd``.
 load
     Load a ``.tmace`` file or :class:`Program` into a :class:`TurboMACE`.
 TurboMACEWarning
@@ -26,6 +27,14 @@ set_cuda_allocator
 
 import atexit as _atexit
 import sys as _sys
+
+from ._openmp import share_torch_openmp as _share_torch_openmp
+
+_share_torch_openmp()  # before anything loads _core
+
+from ._core_loader import load_core as _load_core
+
+_load_core()  # wheels: the CUDA build of _core when the NVIDIA driver and libraries load
 
 from ._cuda_alloc import set_cuda_allocator
 from ._graph_version import next_graph_version
@@ -49,7 +58,7 @@ _atexit.register(_drain_nvrtc)
 __all__ = ["Dispersion", "Graph", "MultiGPU", "Program", "TurboMACE", "TurboMACEWarning", "load", "next_graph_version",
            "set_cuda_allocator",
            "SumModel", "Committee", "Electrostatics", "FourierD3", "Vibrations", "VibrationResult", "VibrationStats", "Phonons", "PhononResult", "PhononStats"]
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 
 def __getattr__(name):

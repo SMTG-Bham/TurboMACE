@@ -1,4 +1,4 @@
-"""Isotope free energies by mass thermodynamic integration (#64).
+"""Isotope free energies by mass thermodynamic integration.
 
 Per Cartesian component, a P-bead ring polymer in a harmonic trap ``k`` has ``Z_P = prod_k omega_P /
 sqrt(omega^2 + omega_k^2)`` with ``omega^2 = k/m``; ``omega_P`` and ``omega_k`` do not depend on the mass, so the
@@ -11,10 +11,13 @@ import numpy as np
 import pytest
 import torch
 from ase import Atoms
+from ase.constraints import FixAtoms
 
+from support.exact_refs import (quantum_excess, quantum_substitution_free_energy, substitution_free_energy,
+                                trap_potential)
 from support.pimd_helpers import Crash, HarmonicTrap, crash_after
 from turbomace import units
-from turbomace.pimd import PILE, isotope_fep, isotope_free_energy
+from turbomace.pimd import PILE, isotope_fep, isotope_free_energy, quantum_excess_free_energy
 from turbomace.pimd.isotopes import gauss_legendre, mass_path
 
 torch.set_default_dtype(torch.float64)
@@ -23,27 +26,20 @@ K_TRAP, T, MH, MD = 1.0, 300.0, 1.008, 2.01410178
 BETA = 1.0 / (units.kB * T)
 
 
-def _wk(P):
-    wP = P / (BETA * units.hbar)
-    return 2 * wP * np.sin(np.pi * np.arange(P) / P)
-
-
 def exact_delta_f(P, m0, m1):
     """Substitution free energy per Cartesian component (eV)."""
-    wk2 = _wk(P) ** 2
-    return 0.5 / BETA * np.sum(np.log((K_TRAP / m1 + wk2) / (K_TRAP / m0 + wk2)))
+    return substitution_free_energy(P, T, m0, m1, K_TRAP)
 
 
 def exact_integrand(P, m0, m1, lam):
-    """``dF/dlambda`` per Cartesian component on the m^(-1/2) path (eV)."""
+    """``dF/dlambda`` per Cartesian component on the m^(-1/2) path (eV): twice the centroid-virial kinetic energy,
+    which equals the potential."""
     m = mass_path(m0, m1, lam)
-    kin = 0.5 * K_TRAP * np.sum(1.0 / (BETA * m * (K_TRAP / m + _wk(P) ** 2)))
-    return 2 * kin * np.sqrt(m) * (m1 ** -0.5 - m0 ** -0.5)
+    return 2 * trap_potential(P, m, K_TRAP, T) * np.sqrt(m) * (m1 ** -0.5 - m0 ** -0.5)
 
 
 def quantum_delta_f(m0, m1):
-    hw = lambda m: BETA * units.hbar * np.sqrt(K_TRAP / m) / 2  # noqa: E731
-    return np.log(np.sinh(hw(m1)) / np.sinh(hw(m0))) / BETA
+    return quantum_substitution_free_energy(m0, m1, K_TRAP, T)
 
 
 def test_exact_values_path_and_quadrature():
@@ -55,7 +51,7 @@ def test_exact_values_path_and_quadrature():
     assert vals[-1] == pytest.approx(quantum_delta_f(MH, MD), rel=1e-5)
     h = 1e-6  # dF/dm by central difference against -<K>/m
     m, P = 1.5, 8
-    kin = 0.5 * K_TRAP * np.sum(1.0 / (BETA * m * (K_TRAP / m + _wk(P) ** 2)))
+    kin = trap_potential(P, m, K_TRAP, T)
     fd = (exact_delta_f(P, 1.0, m + h) - exact_delta_f(P, 1.0, m - h)) / (2 * h)
     assert fd == pytest.approx(-kin / m, rel=1e-7)
     np.testing.assert_allclose(mass_path(MH, MD, np.array([0.0, 1.0])), [MH, MD], rtol=1e-14)
@@ -115,7 +111,7 @@ def test_argument_checks():
 
 
 def test_isotope_free_energy_resumes_from_its_run_directory(tmp_path):
-    """Interrupted and called again, isotope_free_energy gives the uninterrupted result bit for bit (#144)."""
+    """Interrupted and called again, isotope_free_energy gives the uninterrupted result bit for bit."""
     atoms = Atoms("H2", positions=[[0, 0, 0], [0.7, 0, 0]])
     kw = dict(beads=4, temperature=T, points=2, replicas=2, steps=60, discard=5.0, trajectory_interval=5, seed=3)
     ref = isotope_free_energy(atoms, HarmonicTrap(K_TRAP), {"H": MD}, **kw)
@@ -130,7 +126,7 @@ def test_isotope_free_energy_resumes_from_its_run_directory(tmp_path):
 
 
 def test_isotope_fep_matches_the_exact_harmonic_result_and_ti():
-    """Free-energy perturbation (#142): at P = 1 there are no internal modes, so ``dV = 0`` and FEP is the classical
+    """Free-energy perturbation: at P = 1 there are no internal modes, so ``dV = 0`` and FEP is the classical
     value exactly; at P = 8 one run at the H mass gives the H -> D substitution of two trapped atoms within four
     standard errors of the exact finite-P value (as mass TI does above); ``per_atom`` gives each atom's own
     substitution (half of it, the traps being independent)."""
@@ -162,3 +158,66 @@ def test_isotope_fep_resumes_and_checks_arguments(tmp_path):
                 {"temperature": [300.0, 310.0]}):
         with pytest.raises(ValueError):
             isotope_fep(atoms, HarmonicTrap(K_TRAP), {"H": MD}, **{**kw, **bad})
+
+
+# ----------------------------------------------------------------------------------------------------
+# The nuclear quantum part of the free energy from the classical limit (the quantum step).
+#
+# For a trapped atom the finite-P partition function is ``prod_k P / (beta hbar sqrt(omega^2 + omega_k^2))`` per
+# component and the classical one ``1 / (beta hbar omega)``, so
+# ``F_q - F_cl = -kB T ln P + (kB T/2) sum_{k>=1} ln((omega^2 + omega_k^2) (beta hbar/P)^2)`` per component: zero at
+# one bead and for an infinite mass.
+# (was test_pimd_quantum_excess.py)
+
+K = 1.0  # MH and MD as above
+
+
+def exact_excess(P, T, m, k=K):
+    """``F_q - F_cl`` of one trapped Cartesian component at ``P`` beads (eV)."""
+    return quantum_excess(P, T, m, k)
+
+
+def hydrogens(n):
+    return Atoms("H" * n, positions=0.3 * np.arange(n)[:, None] * np.ones(3))
+
+
+def test_harmonic_excess_matches_the_closed_form():
+    """Four trapped hydrogens (P = 8, 300 K), at the hydrogen and at the deuterium mass: the integrated excess matches
+    the exact finite-P value within its error, is positive (zero-point energy) and smaller for the heavier isotope;
+    the exact excess falls to zero as the mass grows."""
+    T, P, n = 300.0, 8, 4
+    kw = dict(beads=P, temperature=T, points=6, replicas=4, steps=6000, discard=500.0, timestep=0.5,
+              thermostat=PILE(tau=20.0), seed=3)
+    h = quantum_excess_free_energy(hydrogens(n), HarmonicTrap(K), **kw)
+    d = quantum_excess_free_energy(hydrogens(n), HarmonicTrap(K), masses={"H": MD}, **kw)
+    for r, m in ((h, MH), (d, MD)):
+        exact = 3 * n * exact_excess(P, T, m)
+        assert abs(r.delta_f - exact) < 4 * r.error and r.error < 0.03 * exact, (r.delta_f, exact, r.error)
+    assert 0 < d.delta_f < h.delta_f
+    assert exact_excess(P, T, 1e6) < 1e-5 * exact_excess(P, T, MH)  # it falls as 1/m
+    np.testing.assert_allclose(h.masses[:, 0], MH / h.lambdas ** 2)
+    assert np.all(np.diff(h.integrand) > 0)  # the excess kinetic energy grows towards the light end
+
+
+def test_one_bead_is_exactly_classical_and_fixed_atoms_count_nothing():
+    """At one bead the centroid-virial kinetic energy is ``(d/2) kB T`` exactly, so the excess is zero; a fixed atom
+    adds nothing to it (its components are not counted, its kinetic energy is zero)."""
+    one = quantum_excess_free_energy(hydrogens(2), HarmonicTrap(K), beads=1, temperature=300.0, points=3, steps=200,
+                                     discard=10.0, trajectory_interval=5, timestep=0.5)
+    assert one.delta_f == 0.0 and one.error == 0.0
+    a = Atoms("H3", positions=[[0, 0, 0], [0.3, 0, 0], [0.6, 0.2, 0.1]])
+    a.set_constraint(FixAtoms([2]))
+    kw = dict(beads=4, temperature=300.0, points=3, replicas=2, steps=3000, discard=200.0, timestep=0.5,
+              thermostat=PILE(tau=20.0), seed=1)
+    fixed = quantum_excess_free_energy(a, HarmonicTrap(K), **kw)
+    exact = 6 * exact_excess(4, 300.0, MH)
+    assert abs(fixed.delta_f - exact) < 4 * fixed.error
+
+
+def test_quantum_excess_argument_checks():
+    with pytest.raises(ValueError, match="initial_masses"):
+        quantum_excess_free_energy(hydrogens(1), HarmonicTrap(K), beads=2, initial_masses={"H": MD})
+    with pytest.raises(ValueError, match="points"):
+        quantum_excess_free_energy(hydrogens(1), HarmonicTrap(K), beads=2, points=0)
+    with pytest.raises(ValueError, match="discard"):
+        quantum_excess_free_energy(hydrogens(1), HarmonicTrap(K), beads=2, steps=10, discard=100.0)

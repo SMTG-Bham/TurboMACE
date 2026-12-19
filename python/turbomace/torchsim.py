@@ -6,8 +6,8 @@ and reused while atoms remain within the Verlet skin, also under a changing cell
 strain-aware bound of :func:`turbomace.neighbors.skin_bound`). A change of the PBC flags
 rebuilds the list. Edges beyond ``r_max`` contribute exactly zero, so reuse is exact.
 
-Positions and cell are evaluated in float64; the returned tensors are cast to the ``dtype`` of
-the model. On the Apple GPU (``device="mps"``, a Metal model) the state tensors are float32 and are
+The loaded model sets the engine precision. The adapter casts outputs to its requested ``dtype``.
+On the Apple GPU (``device="mps"``, a Metal model) the state tensors are float32 and are
 read in place by the engine; the neighbour list, the skin test and a configured D3/D4 dispersion correction run on
 the host in float64. Energies are in eV, forces in eV/Angstrom and stresses in eV/Angstrom^3.
 """
@@ -35,7 +35,7 @@ except ImportError as exc:  # pragma: no cover
 
 def _with_open_cell(tm: TurboMACE, value: Optional[str]) -> TurboMACE:
     """``tm``, or a model built from its program with ``polar_open_cell=value`` and ``tm``'s settings when that
-    changes anything (a polar program with ``pbc_handling`` ``"pbc"`` or ``"slab"`` and another choice, #511). The
+    changes anything (a polar program with ``pbc_handling`` ``"pbc"`` or ``"slab"`` and another choice). The
     given model is not changed. ``elements`` only prepares the engine in advance, so it is not needed here."""
     if value is None or not open_cell_applies(tm.program) or open_cell(tm.program) == value:
         return tm
@@ -70,7 +70,7 @@ class TorchSimModel(ModelInterface):
         the model's device.
     dtype : torch.dtype, optional
         Floating dtype of the returned energy, forces and stress (default ``torch.float64``).
-        The calculation itself is always float64.
+        Use ``torch.float32`` on Metal. On CPU and CUDA, the loaded model sets the calculation precision.
     compute_forces : bool, optional
         Return forces (default ``True``). Can be changed later through the property of the same
         name.
@@ -83,8 +83,8 @@ class TorchSimModel(ModelInterface):
         calculator and the drivers do (:func:`~turbomace.neighbors.resolve_skin`: 1.0 on a CUDA model
         under 1024 atoms, else 0.5); a call whose skin differs from the last one rebuilds the list.
     radial, spline_tol, precision, dispersion, elements, spline_mem_budget, num_threads, head : optional
-        The other options of :func:`turbomace.load` (``head``, #549: one head of a multi-head file), by the rule of
-        :func:`~turbomace.model.as_model` (#474): they configure a model loaded from a path, and for
+        The other options of :func:`turbomace.load` (``head``: one head of a multi-head file), by the rule of
+        :func:`~turbomace.model.as_model`: they configure a model loaded from a path, and for
         a loaded model a value that differs from its configuration raises ``ValueError``.
     neighbor_list_fn : callable, optional
         Neighbour list function with the signature of ``torch_sim.neighbors.torchsim_nl``:
@@ -99,17 +99,17 @@ class TorchSimModel(ModelInterface):
         :func:`~turbomace.neighbors.torchsim_neighbor_list`. The default, as in the ASE calculator, is
         ``"cuda"`` on a CUDA model and ``"native"`` otherwise. Not together with ``neighbor_list_fn``.
     per_atom_energies : bool, optional
-        Also return per-atom energies as ``"energies"`` (default ``False``; #477). torch-sim's name, as in its pair
+        Also return per-atom energies as ``"energies"`` (default ``False``). torch-sim's name, as in its pair
         potential models.
     per_atom_stresses : bool, optional
-        Also return per-atom stresses as ``"stresses"`` (default ``False``; #477; torch-sim's name). CPU, CUDA and
-        Metal models without polar terms or dispersion: others raise here.
+        Also return per-atom stresses as ``"stresses"`` (default ``False``; torch-sim's name). CPU, CUDA and
+        Metal support this for models without polar terms, latent Ewald terms or a dispersion correction.
     polar_open_cell : str, optional
         Polar models exported with ``pbc_handling`` ``"pbc"`` or ``"slab"``: the cell of the k-space sum of an open
         structure (no periodic flag), as for :func:`~turbomace.model.load`. ``"given"`` (default) uses the state's
         cell, as mace-torch's torch-sim model does (and runs on CUDA); ``"box"`` is mace-torch's box around the
         atoms, as mace-torch's ASE calculator and TurboMACE's ``compute`` and ASE calculator use by default (also
-        on CUDA from #511, where it reads the atoms' extent back and runs without a CUDA graph); ``None`` keeps the model's own choice. A model given as a path is loaded with it. A loaded
+        on CUDA, where it reads the atoms' extent back and runs without a CUDA graph); ``None`` keeps the model's own choice. A model given as a path is loaded with it. A loaded
         model whose choice differs is not changed: the adapter wraps a new model built from its program with the
         same settings (a second engine, with its own memory on the device). Other models ignore it.
 
@@ -134,12 +134,12 @@ class TorchSimModel(ModelInterface):
         finite non-negative number, if a load option conflicts with an already loaded model, if
         ``neighbor_backend`` is unknown (or ``"cuda"`` on another device), if both
         ``neighbor_backend`` and ``neighbor_list_fn`` are given, or if ``per_atom_stresses`` is asked of a polar
-        model or one with a dispersion correction, or if ``polar_open_cell`` is not ``"given"``, ``"box"`` or
+        model, a MACELES model or one with a dispersion correction, or if ``polar_open_cell`` is not ``"given"``, ``"box"`` or
         ``None``. On a call, with torch-sim's ``torchsim_nl`` passed as
         ``neighbor_list_fn``, for a structure periodic in some directions only whose cell is singular (ASE's slab cell
-        ``[a, b, 0]``): that list gave wrong pairs for it (#490).
+        ``[a, b, 0]``): that list gave wrong pairs for it.
     NotImplementedError
-        If ``per_atom_stresses`` is asked of a HIP model.
+        If a HIP device or a HIP model is supplied.
     TypeError
         If ``model`` is not a TurboMACE model or a path (``SumModel``, ``Electrostatics`` and ``MultiGPU`` run in
         ``MD`` and ``Relaxation``, not in this adapter).
@@ -162,8 +162,8 @@ class TorchSimModel(ModelInterface):
                 or (device is not None and (str(device) == "hip" or str(device).startswith("hip:")))):
             raise NotImplementedError("the HIP backend does not support TorchSimModel yet; use compute or "
                                       "the ASE calculator with host arrays")
-        # one rule for paths and loaded models (#474); "mps" loads a path for Metal, in float32 by default. A path
-        # is loaded with polar_open_cell; a loaded model with another choice is wrapped as a copy (#511)
+        # one rule for paths and loaded models; "mps" loads a path for Metal, in float32 by default. A path
+        # is loaded with polar_open_cell; a loaded model with another choice is wrapped as a copy
         self.tm = _with_open_cell(resolve_potential(
             model, "TorchSimModel", radial=radial, spline_tol=spline_tol,
             device=None if device is None else str(torch.device(device)), dispersion=dispersion, precision=precision,
@@ -188,7 +188,7 @@ class TorchSimModel(ModelInterface):
         if self.per_atom_stresses:
             self.tm._check_atom_virial()  # HIP, polar models and dispersion raise here, not at the first step
         self._polar = bool(getattr(self.tm, "is_polar", False))
-        self._les = bool(getattr(self.tm, "is_les", False))  # MACELES (#544): the cells and pbc reach the engine
+        self._les = bool(getattr(self.tm, "is_les", False))  # MACELES: the cells and pbc reach the engine
         self._memory_scales_with = "n_atoms_x_density"
         check_skin(skin)
         self._auto_skin = isinstance(skin, str)  # "auto": resolved from the atoms of each call
@@ -251,17 +251,19 @@ class TorchSimModel(ModelInterface):
         return bool(rebuild)  # One device predicate synchronization on the reuse path.
 
     def _stress_rows(self, c, vol):
-        """Per system (or one value for the batch): whether it has a stress (#552, ``_stress.stress_volume``)."""
+        """Per system (or one value for the batch): whether it has a stress (``_stress.stress_volume``)."""
         rows = vol > 1e-10
-        return rows & c["periodic_rows"] if self._polar else rows
+        # periodic_rows lives on the device of the cell it was built from, which on Metal (mps state) need not be the
+        # volume's
+        return rows & c["periodic_rows"].to(rows.device) if self._polar else rows
 
     @staticmethod
     def _refuse_open_singular(cell, pbc):
-        """Raise ``ValueError`` for a partially periodic structure whose cell is singular (a slab's zero c vector, #490):
+        """Raise ``ValueError`` for a partially periodic structure whose cell is singular (a slab's zero c vector):
         torch-sim's ``torchsim_nl`` gave wrong energies for such cells in our tests (and the right ones with a proper
         vector), while TurboMACE's own searches accept them. Called on rebuilds with a periodic singular cell only
         (skin reference mode ``cell_must_match``)."""
-        c = cell.detach().cpu().to(torch.float64).reshape(-1, 3, 3)  # two steps on mps: see neighbors.py (#510)
+        c = cell.detach().cpu().to(torch.float64).reshape(-1, 3, 3)  # two steps on mps: see neighbors.py
         p = torch.as_tensor(pbc).detach().to("cpu").reshape(-1, 3).bool().expand(c.shape[0], 3)
         singular = ~(torch.linalg.det(c).abs() > 1e-12)
         open_ = p.any(1) & ~p.all(1) & singular & torch.isfinite(c).all((1, 2))
@@ -307,7 +309,7 @@ class TorchSimModel(ModelInterface):
         if not spec and not heads:
             return None
         out = {}
-        if heads:  # several heads in one program (#516): one head per system, required
+        if heads:  # several heads in one program: one head per system, required
             # torch-sim keeps a per-system extra (state.system_extras["head"]) through its split, slicing, pop,
             # concatenation and state conversions, and state.head reads it; a plain attribute is dropped by them.
             # A state without a head is refused rather than given the default head, so a head lost on the way
@@ -342,7 +344,7 @@ class TorchSimModel(ModelInterface):
             attributes are used if present; otherwise the defaults apply. A polar model also reads an
             optional ``external_field`` attribute, shape ``(S, 3)`` (or ``(3,)``, applied to every
             system), in the units of :mod:`turbomace.polar`; a missing field is zero. Models without
-            polar inputs do not use it. A program with several heads (``export_model(..., heads=...)``, #516)
+            polar inputs do not use it. A program with several heads (``export_model(..., heads=...)``)
             needs the head of every system: ``state.system_extras["head"]``, an integer tensor of program-head
             indices (``program.meta["program_heads"]``), which torch-sim keeps through its split, slicing and
             concatenation (autobatching). A plain ``state.head`` attribute (indices or head names) is read too,
@@ -361,7 +363,7 @@ class TorchSimModel(ModelInterface):
                 Shape ``(N, 3)``, eV/Angstrom (only if ``compute_forces``).
             ``"stress"``
                 Shape ``(S, 3, 3)``, eV/Angstrom^3 (only if ``compute_stress``): the virial over the cell volume
-                for any cell spanning a positive volume, slabs and molecules in a box included (#552). Zero for a
+                for any cell spanning a positive volume, slabs and molecules in a box included. Zero for a
                 singular cell, and for a polar model's system that is not periodic in all three directions (per
                 system, also in a batch of mixed periodicity).
             ``"energies"``
@@ -375,9 +377,9 @@ class TorchSimModel(ModelInterface):
             ``"charges"``, ``"dipoles"``, ``"dipole"``, ``"spins"``, ``"spin_charge_density"``
                 Polar models only, on every call (the engine reads them back anyway): atomic charges ``(N,)`` in e,
                 atomic dipoles ``(N, 3)``, the total dipole ``sum_i (q_i r_i + p_i)`` of each system ``(S, 3)``
-                in e Angstrom and the spin outputs (#511), as :meth:`~turbomace.model.TurboMACE.compute` returns them.
+                in e Angstrom and the spin outputs, as :meth:`~turbomace.model.TurboMACE.compute` returns them.
             ``"latent_charges"``, ``"les_energy"``, ``"les_node_energy"``
-                MACELES models only (#544): the latent charges ``(N,)``, the long-range energy of each system
+                MACELES models only: the latent charges ``(N,)``, the long-range energy of each system
                 ``(S,)`` in eV and, with ``per_atom_energies``, its per-atom split ``(N,)``, as
                 :meth:`~turbomace.model.TurboMACE.compute` returns them. A system periodic along some axes only raises
                 ``ValueError``.
@@ -389,7 +391,7 @@ class TorchSimModel(ModelInterface):
             input feature that is missing, or a model with several heads gets a state without a head.
         RuntimeError
             From the default neighbour lists, if a system periodic in all three directions has a singular cell, as
-            in ``compute()``. A slab or wire with a zero vector along an open direction is searched (#490).
+            in ``compute()``. A slab or wire with a zero vector along an open direction is searched.
         """
         mps = self._device.type == "mps"
         # On mps the neighbour list, the Verlet-skin test and the cell shifts are handled on the host in
@@ -435,7 +437,7 @@ class TorchSimModel(ModelInterface):
             field = system_value(state, POLAR_KEYS["external_field"])
             dispersion_inputs.update(cells=cell, pbc=pbc, total_charges=charge, total_spins=spin,
                                      external_fields=field)
-        elif self._les:  # MACELES (#544): its latent Ewald op reads each system's cell and periodic flags
+        elif self._les:  # MACELES: its latent Ewald op reads each system's cell and periodic flags
             dispersion_inputs.update(cells=cell, pbc=pbc)
         if mps:
             res = self.tm.compute_torch(
@@ -457,7 +459,7 @@ class TorchSimModel(ModelInterface):
         if self._compute_forces:
             out["forces"] = res["forces"].to(self._dtype)
         if self._compute_stress:
-            # per system: the virial over the cell volume for any cell with a positive volume (#552), zero for a
+            # per system: the virial over the cell volume for any cell with a positive volume, zero for a
             # singular cell; polar models only for systems periodic along all three axes (also within a mixed
             # batch). A fully periodic batch (the only kind torch-sim's SimState makes) takes no mask: the
             # per-step device ops stay those of the batch-wide rule.
@@ -466,9 +468,9 @@ class TorchSimModel(ModelInterface):
             if not c["periodic"]:
                 st = torch.where(self._stress_rows(c, vol).view(-1, 1, 1), st, torch.zeros_like(st))
             out["stress"] = st.to(self._dtype)
-        if self.per_atom_energies:  # (#477)
+        if self.per_atom_energies:  #
             out["energies"] = res["node_energy"].to(self._dtype)
-        if self.per_atom_stresses:  # (#477) each atom's virial share over its system's volume, as the stress above
+        if self.per_atom_stresses:  # each atom's virial share over its system's volume, as the stress above
             vol = torch.linalg.det(cell).abs().clamp_min(1e-12)
             sa = res["atom_virial"] / vol[system].view(-1, 1, 1)
             if not c["periodic"]:
@@ -476,12 +478,12 @@ class TorchSimModel(ModelInterface):
                 rows = rows if rows.numel() == 1 else rows[system]
                 sa = torch.where(rows.view(-1, 1, 1), sa, torch.zeros_like(sa))
             out["stresses"] = sa.to(self._dtype)
-        if self._polar:  # (#477) the polar outputs the engine call has read back already, named as compute() names them
+        if self._polar:  # the polar outputs the engine call has read back already, named as compute() names them
             for k in ("charges", "dipoles", "dipole", "spins", "spin_charge_density"):
                 v = res.get(k)
                 if v is not None:
                     out[k] = v.to(self._dtype)
-        elif self._les:  # MACELES (#544): the latent charges and the long-range energy, as compute() names them
+        elif self._les:  # MACELES: the latent charges and the long-range energy, as compute() names them
             for k in ("latent_charges", "les_energy", "les_node_energy"):
                 v = res.get(k)
                 if v is not None:

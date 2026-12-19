@@ -32,8 +32,8 @@ TM_HD int perm(int m) { return m == 0 ? 1 : (m == 1 ? 2 : 0); }
 // pbc_handling codes (lowering: auto 0, realspace 1, pbc 2, slab 3, mixed_periodic 4, molecule_in_box 5; plus the
 // flag H_OPEN_BOX below) and
 // per-system modes (S_KMOL: k-space in mace-torch's box around an open system plus graph_longrange's molecule-in-box
-// corrections; the CPU and CUDA engines, #511)
-// H_LES: the latent Ewald op of MACELES (lr_les, #544): a fully periodic system in k-space, a fully open one in real
+// corrections; the CPU and CUDA engines)
+// H_LES: the latent Ewald op of MACELES (lr_les): a fully periodic system in k-space, a fully open one in real
 // space, anything else refused (mace-torch's MACELES would treat a slab as periodic in all three directions).
 enum Handling { H_AUTO = 0, H_REALSPACE = 1, H_PBC = 2, H_SLAB = 3, H_MIXED = 4, H_MOL = 5, H_LES = 6 };
 enum SysMode { S_REAL = 0, S_K = 1, S_KSLAB = 2, S_KMOL = 3 };
@@ -128,7 +128,7 @@ TM_HD void pow_phase(double c1, double s1, double c2, double s2, double c3, doub
 // ------------------------------------------------------------------------------------------- host only
 // Flag of a handling code (LrParams::mode; the .tmace reader sets it from the lr ops' "open_cell" attribute, which
 // load(..., polar_open_cell=) sets): an open system (no periodic flag) under 'pbc' or 'slab' runs in k-space in
-// mace-torch's box around its atoms, as mace-torch's calculator does (the default, #511). Without it
+// mace-torch's box around its atoms, as mace-torch's calculator does (the default). Without it
 // (polar_open_cell='given') it runs in the cell given with it, as TurboMACE did before.
 constexpr int H_OPEN_BOX = 8;
 
@@ -145,7 +145,7 @@ inline int system_mode(int handling, const bool* p, bool box_ok = false, bool* b
                                     "'mixed_periodic' or 'molecule_in_box') run on the CPU engine only");
       throw std::invalid_argument(
           "polar: an open system (no periodic direction) under pbc_handling 'pbc' or 'slab' runs in mace-torch's box "
-          "around its atoms by default (#511), which only the CPU engine builds; load the model with "
+          "around its atoms by default, which only the CPU engine builds; load the model with "
           "polar_open_cell='given' to use the cell given with the structure instead (TurboMACE's behaviour before)");
     }
     if (box) *box = true;
@@ -167,7 +167,7 @@ inline int system_mode(int handling, const bool* p, bool box_ok = false, bool* b
     case H_LES:
       if (any && !(p[0] && p[1] && p[2]))
         throw std::invalid_argument("MACELES: slabs and other partially periodic systems are not supported (fully "
-                                    "periodic or fully open structures only, #544)");
+                                    "periodic or fully open structures only)");
       return any ? int(S_K) : int(S_REAL);
     default: return !any ? S_REAL : (slab ? S_KSLAB : S_K);
   }
@@ -222,7 +222,7 @@ struct KCell {
 // The error of a cell of zero volume. A system periodic in some directions only (pbc p) is told what to do: the
 // k-space sum takes images along all three cell vectors, so each non-periodic direction needs a cell vector with
 // vacuum (ASE's slab cell [a, b, 0] has none). There is no 2D Ewald sum: the energy depends on that vacuum length.
-// The text keeps "has a singular cell", which the MD driver's failure path matches (_CELL_ERRORS, #490).
+// The text keeps "has a singular cell", which the MD driver's failure path matches (_CELL_ERRORS).
 inline std::string singular_cell_error(int64_t system, const bool* p) {
   std::string msg = "polar: system " + std::to_string(system) + " has a singular cell";
   if (!p || !(p[0] || p[1] || p[2]) || (p[0] && p[1] && p[2])) return msg;
@@ -244,7 +244,7 @@ inline std::string singular_cell_error(int64_t system, const bool* p) {
          "); the energy depends on that vacuum length (no 2D Ewald sum)";
 }
 
-// The block layout an lr op reads and writes (#478): nchan spin channels of l = 0..lmax, every block mul copies of its
+// The block layout an lr op reads and writes: nchan spin channels of l = 0..lmax, every block mul copies of its
 // l (lr_feat: the multipoles in, 1 copy, and the features out, one copy per GTO width; lr_energy: the total
 // multipoles, one channel). The ops index the blocks by (channel, l) and the rows by node * (2l + 1) * mul, so a
 // program with another layout would read and write out of bounds: refuse it when the op is added (CPU and CUDA).
@@ -270,11 +270,11 @@ inline void check_lr_irreps(const char* op, const char* attr, const IR& ir, int 
 // k-vectors of one cell (rows a_i) in the half space (n1 > 0, or n1 = 0 and n2 > 0, or n1 = n2 = 0 and n3 > 0)
 // with |k| <= kc, appended to k [.,3], k2 and their integer triplets n [.,3]. k = 0 carries no Coulomb energy.
 // p: the system's periodic flags (for the error of a singular cell), or null.
-// rel >= 0 (lr_les, #544): the inclusive sphere |k|^2 <= kc^2 (1 + rel) with |n_a| <= floor(kc |a_a| / 2 pi), so a
+// rel >= 0 (lr_les): the inclusive sphere |k|^2 <= kc^2 (1 + rel) with |n_a| <= floor(kc |a_a| / 2 pi), so a
 // k-vector on the sphere is kept whatever the rounding of its length (the reference executor's rule). The default
 // (rel < 0) is the polar ops' rule, unchanged.
 // The reciprocal rows rc (b_a = 2 pi inv(cell)^T rows) of a cell (rows a_i) and its determinant; refuses nonfinite and
-// singular cells. Shared by kvectors and the MACELES mesh path (#544), so both see the same k-vectors.
+// singular cells. Shared by kvectors and the MACELES mesh path, so both see the same k-vectors.
 inline double reciprocal_rows(const double* cell, double* rc, int64_t system, const bool* p = nullptr) {
   for (int i = 0; i < 9; ++i)
     if (!std::isfinite(cell[i])) throw std::runtime_error("polar: nonfinite cell of system " + std::to_string(system));
@@ -319,7 +319,7 @@ inline KCell kvectors(const double* cell, double kc, std::vector<double>& k, std
     if (!(nmax[i] < (int64_t(1) << 30)))
       throw std::runtime_error("polar: system " + std::to_string(system) + " needs too many k-vectors");
   }
-  // #490: the loop below visits nmax0 x 2 nmax1 x 2 nmax2 integer triplets, an upper bound of the k-vectors it
+  // the loop below visits nmax0 x 2 nmax1 x 2 nmax2 integer triplets, an upper bound of the k-vectors it
   // appends (44 bytes each here, more per system and atom downstream). A thin or skewed cell can make that huge
   // although each direction is in range: admitted up to 2^31 - 1 before anything is appended (a product of
   // factors below 2^31 in double: exact below 2^53, so the comparison is too).
@@ -415,7 +415,7 @@ LrParams read_lr_params(const P& p, int max_widths, const char* too_many) {
   q.ext = p.reals("ext_matrix");
   q.norms = p.reals("norms");
   // the ops index these by (l, width) and feature column without bounds (CPU std::vector, CUDA fixed arrays): refuse
-  // a program whose arrays do not have the sizes the exporter writes (#478)
+  // a program whose arrays do not have the sizes the exporter writes
   const size_t nw = size_t(q.feat.nw), F = nw * size_t((q.lf + 1) * (q.lf + 1));
   auto need = [](const char* name, const std::vector<double>& v, size_t n, const char* shape) {
     if (v.size() != n)

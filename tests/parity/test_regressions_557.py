@@ -1,4 +1,4 @@
-"""Regression checks prompted by the fixes in Symmetrix-XL 0.2.0 (#557), on the CPU engine.
+"""Regression checks prompted by the fixes in Symmetrix-XL 0.2.0, on the CPU engine.
 
 Each is a failure mode any MACE evaluator can hit: an export option whose effect would be silently lost, spline
 tables that do not vanish at the cutoff, and a prepared calculator reused on a smaller structure.
@@ -64,7 +64,7 @@ def test_bias_readout_keeps_its_biases():
 
 
 def test_multihead_with_per_layer_correlation_and_a_head():
-    """A multihead model with correlation ``[3, 2]`` per layer, one head selected at export and at load (#549)."""
+    """A multihead model with correlation ``[3, 2]`` per layer, one head selected at export and at load."""
     model = make_model(correlation=[3, 2], heads=["a", "b"])
     for h in ("a", "b"):
         _against_mace(model, export_model(model, head=h), head=h)
@@ -128,7 +128,7 @@ def test_ase_calculator_reused_on_fewer_atoms():
 @pytest.mark.parametrize("radial", ["spline", "exact"])
 def test_frames_without_edges(precision, radial):
     """An all-isolated frame (every atom beyond the cutoff of every other), alone and in a batch, gives the sum of
-    the isolated atoms' E0 and zero forces and stress (CPU). On macOS the energies are equal to rounding (#480)."""
+    the isolated atoms' E0 and zero forces and stress (CPU). On macOS the energies are equal to rounding."""
     model = make_model()
     tm = load(export_model(model), radial=radial, precision=precision)
     far = Atoms("HCO", positions=[[0, 0, 0], [10, 0, 0], [0, 10, 0]], cell=np.eye(3) * 40, pbc=True)

@@ -1,4 +1,4 @@
-"""The CUDA engine's domain halo (CudaEngine.set_halo, #38-#40) across model variants, in one process (#23 V3).
+"""The CUDA engine's domain halo (CudaEngine.set_halo -) across model variants, in one process (V3).
 
 The CUDA twin of tests/backends/cpu/test_cpu_halo.py: one domain holding a whole periodic cell, its periodic
 images within the cutoff as explicit ghost atoms (no shifts), only owned atoms receiving edges, the ghosts sorted
@@ -110,13 +110,13 @@ def test_cuda_halo_matches_periodic(name, precision, tile_rows, variant_cases):
 
 @pytest.mark.parametrize("name", ["att", "density"])
 def test_cuda_halo_with_exact_radial(name, variant_cases):
-    """The exact radial MLP (#23) under the halo: graph-sized geometry, ghost rows skipped by the tiled convs."""
+    """The exact radial MLP under the halo: graph-sized geometry, ghost rows skipped by the tiled convs."""
     _check(variant_cases(name)[0][0], "fp64", 32, radial="exact")
 
 
 @pytest.mark.parametrize("precision,keep", [(p, k) for p in ("fp64", "fp32") for k in (0, 1)])
 def test_cuda_halo_with_host_offload(precision, keep, variant_cases):
-    """Host offload under the halo (#120): a tiled layer's conv input goes to pinned host memory once its ghost rows
+    """Host offload under the halo: a tiled layer's conv input goes to pinned host memory once its ghost rows
     have arrived (the copy waits for the layer's forward exchange), and the backward fetches the tiles' sender rows,
     ghosts included, from there. Bit-identical to the same halo run without the offload, at the same tile size."""
     from turbomace import load

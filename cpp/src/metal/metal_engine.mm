@@ -33,6 +33,8 @@ namespace {
 
 id<MTLDevice> select_device(int index) {
   NSArray<id<MTLDevice>>* all = MTLCopyAllDevices();
+  if ([all count] == 0)  // a VM or CI runner without a GPU: the build has Metal, the machine has none
+    fail("no Metal device is visible on this machine; use device='cpu'");
   if (index < 0 || size_t(index) >= size_t([all count])) fail("device index out of range");
   id<MTLDevice> d = all[size_t(index)];
   if (g_device && g_device != d) fail("all Metal engines in a process must use the same device");
@@ -77,7 +79,7 @@ MetalEngine::~MetalEngine() = default;
 
 std::string MetalEngine::device_name() const { return [[impl->dev name] UTF8String]; }
 
-// Subnormal parameters (subnormal.hpp, #505): as the CPU engine, every real-valued parameter subnormal in fp32 is set
+// Subnormal parameters (subnormal.hpp): as the CPU engine, every real-valued parameter subnormal in fp32 is set
 // to zero before the op is built (TM_FLUSH_SUBNORMAL=0 keeps them, with a notice); the polar ops, which run on the
 // host float64 engine, in fp64 as there.
 void MetalEngine::add_op(const std::string& kind, std::vector<int> in, int out, const Params& p) {
@@ -122,7 +124,7 @@ void MetalEngine::set_input(int id, const std::vector<double>& v, bool per_syste
   impl->input_per_system[id] = per_system;
 }
 
-// domain decomposition (#513; the exchange is in metal_encode.mm)
+// domain decomposition (the exchange is in metal_encode.mm)
 void MetalEngine::set_halo(const std::vector<int64_t>& send_off, const int32_t* send_rows,
                            const std::vector<int64_t>& recv_off, const int32_t* recv_rows, int64_t max_cols,
                            HaloFn callback) {
@@ -229,7 +231,7 @@ std::map<std::string, double> MetalEngine::mps_boundary_selftest() {
   auto& E = *impl;
   E.flush();
   std::map<std::string, double> out;
-  // a GEMM the size of the one that failed (#508): [M x K] x [K x N] into a result buffer with a 2 GiB-aligned GPU
+  // a GEMM the size of the one that failed: [M x K] x [K x N] into a result buffer with a 2 GiB-aligned GPU
   // address inside it, the 8 MiB below that address inside too
   const int64_t M = 60000, N = 256, K = 256;
   const size_t bytes = size_t(M * N) * sizeof(float);
@@ -318,6 +320,38 @@ void MetalEngine::add_output(int id) {
   if (impl->val(id).kind == Kind::Edge) throw std::invalid_argument("add_output: not a node value");
   auto& o = impl->out_values;
   if (std::find(o.begin(), o.end(), id) == o.end()) o.push_back(id);
+}
+void MetalEngine::set_halo_allreduce(std::function<void(double*, int64_t)> callback, bool first) {
+  impl->lr_reduce = std::move(callback);
+  impl->lr_first = first;
+}
+void MetalEngine::add_grad_output(int id) {
+  if (impl->val(id).kind == Kind::Edge) throw std::invalid_argument("add_grad_output: not a node value");
+  if (!impl->val(id).needs_grad)  // the gradient arena is planned from needs_grad (field_input sets it)
+    throw std::invalid_argument("add_grad_output: value " + std::to_string(id) + " has no gradient");
+  auto& o = impl->grad_out_values;
+  if (std::find(o.begin(), o.end(), id) == o.end()) o.push_back(id);
+}
+void MetalEngine::grad_system_sums(int id, int64_t S, double* out) const {
+  // as the CPU Engine's: each value has its own slot in the gradient arena, kept until the next call clears it
+  const auto& o = impl->grad_out_values;
+  if (std::find(o.begin(), o.end(), id) == o.end())
+    throw std::invalid_argument("grad_system_sums: value " + std::to_string(id) + " is not a gradient output");
+  const MValue& v = impl->val(id);
+  const int64_t N = impl->g.N, w = v.width();
+  if (!impl->outputs_ready || !impl->grad_ready || v.grad.n < size_t(N * w) ||
+      int64_t(impl->hg.system.size()) != N)
+    throw std::runtime_error("grad_system_sums: no gradient (the last call ran no backward pass)");
+  std::vector<int64_t> base, stride;
+  node_columns(v.kind == Kind::NodeFeat ? &v.ir : nullptr, w, N, {}, base, stride);
+  std::fill(out, out + S * w, 0.0);
+  const float* d = v.grad.p();
+  const int32_t* sys = impl->hg.system.data();
+  for (int64_t j = 0; j < N; ++j) {  // serial in node order: deterministic, float64 sums of the float32 rows
+    const int64_t s = sys[j];
+    if (s < 0 || s >= S) throw std::runtime_error("grad_system_sums: system index out of range");
+    for (int64_t c = 0; c < w; ++c) out[s * w + c] += double(d[base[size_t(c)] + j * stride[size_t(c)]]);
+  }
 }
 int64_t MetalEngine::value_width(int id) const { return impl->val(id).width(); }
 int64_t MetalEngine::n_nodes() const { return impl->g.N; }
@@ -488,10 +522,10 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     // about 2-5 ms of a 35-300 ms step) and it gives up the float64 accumulation.
     static const bool gpu_forces = env_flag("TM_GPU_FORCES");
     // polar models: float64 forces / virial on the host (the long-range ops add to them; metal_polar.mm)
-    if (E.atom_vir && E.polar)
+    if (E.atom_vir && polar_long_range(E))  // host ops without positions (MACEField's field blocks) are fine
       fail("per-atom virials (set_atom_virial_output) are not available for polar models: the long-range strain "
            "terms belong to no atom");
-    // per-atom virials (#513) are formed on the host from the float64 dE/dvec, as the CPU engine
+    // per-atom virials are formed on the host from the float64 dE/dvec, as the CPU engine
     const bool gpu_post = (need_forces || need_virial) && gpu_forces && !E.polar && !E.sh_yzx && !E.atom_vir;
     validate_geometry(E, N, Ne, positions, shifts, gpu_post);
     if (gpu_post) ensure_device_graph(E, N, Ne, S);
@@ -586,6 +620,7 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     const auto t_gpu0 = now();
     E.flush();
     E.outputs_ready = true;
+    E.grad_ready = want_grad;  // the gradients grad_system_sums reads (add_grad_output) were written
     polar_notices(E);
     const double gpu_tail_ms = ms(t_gpu0, now());
     static const bool timing = env_flag("TM_TIMING");
@@ -651,8 +686,7 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
     // Default: dE/dvec four edges at a time (the harmonics' gradient in 4-lane vectors, the model's lmax a
     // constant), forces in parallel from 512 atoms, the virial chunks in parallel with each system's sums in
     // registers. The same float64 operations in the same order per edge, atom and chunk as the scalar loops, so the
-    // forces and the virial are bitwise the same (0.84 -> 0.42 ms dE/dvec, 0.37 -> 0.1 ms virial at 77k edges on an
-    // M1 Max). TM_METAL_HOST_POST=0: the scalar loops (read at every call; for A/B).
+    // forces and the virial are bitwise the same. TM_METAL_HOST_POST=0: the scalar loops (read at every call; for A/B).
     const bool fast_post = env_on("TM_METAL_HOST_POST");
     E.g_vec.resize(size_t(3 * Ne));
     if (fast_post) {
@@ -774,7 +808,7 @@ void MetalEngine::compute(int64_t N, int64_t Ne, int64_t S, const double* positi
         par_for(N, atom);
       }
     }
-    if (double* av = E.atom_vir) {  // per-atom virials (#513): half of each edge's symmetrised vec (x) dE/dvec to
+    if (double* av = E.atom_vir) {  // per-atom virials: half of each edge's symmetrised vec (x) dE/dvec to
       const double* vv = hg.vec.data();  // each end, as the CPU engine (each atom's sum in a fixed order)
       auto half = [&](double* W, int64_t e) {  // each off-diagonal pair formed once (an FMA contraction of the
         for (int a = 0; a < 3; ++a)              // two orders would round differently): exactly symmetric

@@ -1,4 +1,4 @@
-"""Small deterministic checks of the Suzuki–Chin action and its estimators (#529)."""
+"""Small deterministic checks of the Suzuki–Chin action and its estimators."""
 
 import numpy as np
 import pytest

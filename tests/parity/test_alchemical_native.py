@@ -1,4 +1,4 @@
-"""Alchemical mixing on the native CPU engine (#546) against the CPU reference (turbomace.reference.alchemical)."""
+"""Alchemical mixing on the native CPU engine against the CPU reference (turbomace.reference.alchemical)."""
 
 import os
 

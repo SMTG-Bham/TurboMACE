@@ -1,4 +1,4 @@
-"""CPU engine time record (#284): Engine.set_profiling / profile / reset_profile in both precisions."""
+"""CPU engine time record: Engine.set_profiling / profile / reset_profile in both precisions."""
 
 import numpy as np
 import pytest

@@ -1,4 +1,4 @@
-"""Classical crystal free energies including free translation, coupling integration and restart (#535)."""
+"""Classical crystal free energies including free translation, coupling integration and restart."""
 
 import numpy as np
 import pytest

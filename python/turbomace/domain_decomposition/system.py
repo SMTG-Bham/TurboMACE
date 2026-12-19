@@ -1,4 +1,4 @@
-"""Atoms stored across ranks (#39): every rank holds only the atoms its domain owns.
+"""Atoms stored across ranks: every rank holds only the atoms its domain owns.
 
 Built per rank from a unit cell and repetitions (:meth:`DistributedAtoms.from_unit_cell`, nothing global is
 ever held), or selected from a structure every rank has (:meth:`DistributedAtoms.from_replicated`, for tests
@@ -23,7 +23,7 @@ def _hash_normal(ids, seed: int, dim: int = 3):
 
     from .._hashrng import KEY_MUL, OFFSET, STREAM_MUL, box_muller, rounds, unit
 
-    real = torch.float32 if ids.device.type == "mps" else torch.float64  # (MPS has no float64: Metal state, #391)
+    real = torch.float32 if ids.device.type == "mps" else torch.float64  # (MPS has no float64: Metal state)
     # one column per uniform, its stream offset a host integer (an offset beyond int64 raises, as it always has)
     out = [unit(rounds(ids.to(torch.int64) * KEY_MUL + (seed * 2 * dim + k) * STREAM_MUL + OFFSET), real)
            for k in range(2 * dim)]
@@ -42,7 +42,7 @@ class DistributedAtoms:
         self.image = image if image is not None else torch.zeros_like(positions, dtype=torch.int64)
         self.velocities = velocities
         # other per-atom arrays (first dimension the owned atoms) that move with the atoms at migrations and are
-        # written with them by save, e.g. MD components' per-atom state in a checkpoint (#430)
+        # written with them by save, e.g. MD components' per-atom state in a checkpoint
         self.extra = {}
         self.wrap()
 
@@ -141,7 +141,7 @@ class DistributedAtoms:
         if not np.allclose(np.asarray(meta["cell"]), grid.cell):
             raise ValueError("saved cell differs from the grid's cell")
         P_old, dims_old, step = int(meta["P"]), tuple(meta["dims"]), int(meta["step"])
-        cuts_old = meta.get("cuts")  # balanced cut planes (#43); absent: even
+        cuts_old = meta.get("cuts")  # balanced cut planes; absent: even
         same = P_old == grid.P and dims_old == grid.dims and (
             all(np.array_equal(np.asarray(c), g) for c, g in zip(cuts_old, grid.cuts)) if cuts_old is not None
             else grid.uniform)

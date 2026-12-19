@@ -1,9 +1,9 @@
-"""Relaxation and NpT above 2^21 atoms with the counts-only graph (#122; #88/#89 follow-up: only fixed-cell NVT, NpT
-at 2.1M atoms and relaxation at 1.1M atoms had been compared with stored edges, never fp64, FIRE or a relaxation
-above 2.1M atoms). From 2^21 atoms the drivers pick the counts-only graph themselves (``TM_MD_REGEN`` unset): no
+"""Relaxation and NpT above 2^21 atoms with the counts-only graph.
+
+From 2^21 atoms the drivers pick the counts-only graph themselves (``TM_MD_REGEN`` unset): no
 edge arrays, the engine regenerates every tile's edges from the search's cell list. At a fixed tile size that must
 follow the stored-edge list (``TM_MD_REGEN=0``) bit for bit, rebuilds included, with ``TM_REGEN_ONCE=0`` (the edges
-regenerated in every pass) and with its default (materialised once per call when they fit, #105). The small-system
+regenerated in every pass) and with its default (materialised once per call when they fit). The small-system
 twins are in ``test_relax.py`` / ``tests/md/test_md.py``. Needs an 80 GB GPU; a few minutes per case on an A100."""
 
 import numpy as np

@@ -341,7 +341,7 @@ bool CudaEngineImpl::h_ensure_host(int64_t bytes) {
   // the first call with cudaHostAlloc; TM_H_ALLOC=1 keeps cudaHostAlloc (A/B)
   static const bool old_alloc = env_flag("TM_H_ALLOC");
   const size_t abytes = std::max<size_t>(size_t(bytes), 16);
-  static const bool chunked = env_on("TM_H_CHUNKED");  // (default on, #499/#500; 0: one allocation before the call)
+  static const bool chunked = env_on("TM_H_CHUNKED");  // (default on; 0: one allocation before the call)
   int host_ptr_ok = 0;  // kernels may read registered memory at its host address (no per-chunk device pointers)
   if (chunked) (void)cudaDeviceGetAttribute(&host_ptr_ok, cudaDevAttrCanUseHostPointerForRegisteredMem, device);
   if (chunked && !old_alloc && host_ptr_ok && abytes > 2 * h_chunk_bytes() && posix_memalign(&p, size_t(2) << 20, abytes) == 0) {
@@ -476,9 +476,30 @@ void CudaEngineImpl::h_wait(size_t end_bytes) {
   if (h_prog_failed.load()) throw cuda_detail::OutOfMemory("host offload: registering the pinned host buffer failed");
 }
 
+// Split at host registration boundaries. Same-stream copies finish before
+// the producer reuses the tile, and before the consumer fetches its first rows.
+void CudaEngineImpl::h_store_tile(const HOff& h, const Tile& t, const fp* src) {
+  const auto& ir = values[size_t(h.v)].ir;
+  const int64_t nt = t.n1 - t.n0;
+  for (size_t k = 0; k < ir.b.size(); ++k) {
+    const int64_t dim = ir.block_dim(int(k)), off = ir.b[k].off;
+    size_t at = size_t(h.host_off + g.N * off + t.n0 * dim) * sizeof(fp);
+    const char* p = reinterpret_cast<const char*>(src + nt * off);
+    for (size_t left = size_t(nt * dim) * sizeof(fp); left;) {
+      const size_t n = h_chunked ? std::min(left, h_chunk_bytes() - at % h_chunk_bytes()) : left;
+      h_wait(at + n);
+      CK(cudaMemcpyAsync(reinterpret_cast<char*>(h_host) + at, p, n, cudaMemcpyDeviceToHost, stream));
+      left -= n;
+      at += n;
+      p += n;
+    }
+  }
+}
+
 void CudaEngineImpl::h_store(int op) {
   for (size_t k = 0; k < h_list.size(); ++k) {
     const HOff& h = h_list[k];
+    if (h.direct) continue;
     if (h.from == op && !h.late) h_copy(k);
     if (h.after == op) CK(cudaStreamWaitEvent(stream, h_ev[2 * k + 1], 0));
   }
@@ -754,7 +775,7 @@ void CudaEngineImpl::hk_select() {
     hk_base_l[l] = base;
     base += rows_l[l] * tsegs[l].hk_w;
   }
-  // device keep (TM_TILE_DEV_KEEP, #105 round 2): the tiles left to replay, in the same layer order, while the device
+  // device keep (TM_TILE_DEV_KEEP round 2): the tiles left to replay, in the same layer order, while the device
   // budget lasts; a layer's device-kept blocks follow each other in hk_dev
   double drem = double(hk_dev_budget);
   int64_t dbase = 0;
@@ -862,7 +883,7 @@ bool CudaEngineImpl::hk_ensure_host(int64_t elems) {
     return size_t(std::max(1L, mb)) << 20;
   }();
   static const bool progressive = env_on_prefix("TM_HK_PROGRESSIVE");
-  if (sync && progressive && bytes > 2 * chunk) {  // #115: prepared beside the call, chunk by chunk
+  if (sync && progressive && bytes > 2 * chunk) {  // prepared beside the call, chunk by chunk
     void* p = nullptr;
     if (posix_memalign(&p, size_t(2) << 20, bytes) != 0) {
       hk_fail_n = size_t(elems);

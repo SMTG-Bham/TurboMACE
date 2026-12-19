@@ -266,7 +266,7 @@ def test_mean_image_option_matches_ase_when_available(tmp_path):
                            delta=0.01, use_mean_minimum_images=True, name=str(tmp_path / "images"))
     reference.run()
     reference.read(method="Frederiksen", symmetrize=3, acoustic=True)
-    qpoints = [[0.17, 0.29, 0.08], [0.31, -0.19, 0.23]]
+    qpoints = np.array([[0.17, 0.29, 0.08], [0.31, -0.19, 0.23]])  # ASE 3.30 needs an array
     np.testing.assert_allclose(result.band_structure(qpoints), reference.band_structure(qpoints), atol=2e-12)
 
 
@@ -486,9 +486,25 @@ def test_invalid_options_reject_before_model_loading(monkeypatch, kind, options)
         kind("missing.tmace", **options)
 
 
+@pytest.mark.parametrize("options, message", [
+    ({"supercell": 2}, "supercell must be three positive integers"),
+    ({"supercell": (2, 2, 0)}, "supercell must be three positive integers"),
+    ({"supercell": (2, True, 2)}, "supercell must be three positive integers"),
+    ({"supercell": (2, 2, 2.0)}, "supercell must be three positive integers"),
+    ({"supercell": (2, 2, 2), "symmetrize": -1}, "symmetrize must be a nonnegative integer"),
+    ({"supercell": (2, 2, 2), "symmetrize": True}, "symmetrize must be a nonnegative integer"),
+    ({"supercell": (2, 2, 2), "acoustic": 1}, "acoustic and use_mean_minimum_images must be booleans"),
+    ({"supercell": (2, 2, 2), "use_mean_minimum_images": "yes"}, "acoustic and use_mean_minimum_images must be"),
+])
+def test_invalid_phonon_options_name_the_option(monkeypatch, options, message):
+    monkeypatch.setattr("turbomace.model.as_model", lambda *args: pytest.fail("unexpected model loading"))
+    with pytest.raises(ValueError, match=message):
+        Phonons("missing.tmace", **options)
+
+
 def test_unsupported_constraints_and_empty_selection_are_explicit():
     atoms = molecule()
-    atoms.set_constraint(FixBondLength(0, 1))  # FixCartesian, FixedPlane, FixedLine are supported (#431)
+    atoms.set_constraint(FixBondLength(0, 1))  # FixCartesian, FixedPlane, FixedLine are supported
     with pytest.raises((ValueError, NotImplementedError), match="constraint|FixBondLength"):
         Vibrations(HarmonicModel()).run(atoms)
     atoms.set_constraint(FixAtoms(indices=[0, 1]))

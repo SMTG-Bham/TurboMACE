@@ -1,4 +1,4 @@
-"""Path-integral runs on CUDA (#58, #59, #60): the same trajectories as the CPU engine, restarts and biases."""
+"""Path-integral runs on CUDA: the same trajectories as the CPU engine, restarts and biases."""
 
 import numpy as np
 import pytest
@@ -125,7 +125,7 @@ def test_cuda_plumed_matches_the_device_restraint(synthetic, tmp_path):
 
 def test_cuda_callback_and_disk_frames_under_chunks(synthetic, tmp_path):
     """With speculative chunks the callback still gets every log step once, in order, with the logged rows, and
-    the on-disk frames of a checkpointed run match the in-memory frames (#102)."""
+    the on-disk frames of a checkpointed run match the in-memory frames."""
     from turbomace import load
 
     model = load(synthetic, device="cuda")
@@ -143,7 +143,7 @@ def test_cuda_callback_and_disk_frames_under_chunks(synthetic, tmp_path):
 
 
 def test_cuda_centroid_constraint_in_graphs_and_restarts(synthetic, tmp_path):
-    """``constrain_centroid`` inside the captured half steps and speculative chunks (#66): a bond-distance difference
+    """``constrain_centroid`` inside the captured half steps and speculative chunks: a bond-distance difference
     of methanol's centroid stays on its surface, a resumed run (its first use of the variable after a restore)
     continues the uninterrupted one, and CUDA follows the CPU engine (a Cartesian coordinate is the frozen-coordinate
     mask, test_pimd_cv.py)."""
@@ -167,7 +167,7 @@ def test_cuda_centroid_constraint_in_graphs_and_restarts(synthetic, tmp_path):
 
 
 def test_cuda_bcocb_follows_the_cpu_engine(synthetic):
-    """``splitting="bcocb"`` with the Cayley step inside the captured half steps and speculative chunks (#139):
+    """``splitting="bcocb"`` with the Cayley step inside the captured half steps and speculative chunks:
     fp64 CUDA follows the CPU engine."""
     from ase.build import molecule
 
@@ -182,8 +182,28 @@ def test_cuda_bcocb_follows_the_cpu_engine(synthetic):
     np.testing.assert_allclose(gpu.log["kinetic_cv"], cpu.log["kinetic_cv"], rtol=1e-8)
 
 
+@pytest.mark.parametrize("free_ring, splitting", [("exact", "obabo"), ("cayley", "bcocb")])
+def test_cuda_eco_follows_the_cpu_engine(synthetic, free_ring, splitting):
+    """Eco springs on CUDA, with its tables in the captured half steps and speculative chunks: fp64 CUDA
+    follows the CPU engine step by step for a crystal and a molecule at two walker temperatures (one Eco table each),
+    with both free ring-polymer steps and splittings."""
+    from turbomace import load
+
+    kw = dict(beads=8, temperature=[300.0, 250.0], timestep=0.25, steps=40, seed=4, log_interval=5, init="free",
+              thermostat=PILE(tau=50.0), path_integral="eco", omega_max=4000.0, free_ring=free_ring,
+              splitting=splitting)
+    cpu = pimd(_walkers(), load(synthetic), **kw)
+    gpu = pimd(_walkers(), load(synthetic, device="cuda"), **kw)
+    for a, b in zip(cpu, gpu):
+        np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-8)
+        scale = max(1.0, float(np.abs(a.log["potential"]).max()))
+        np.testing.assert_allclose(b.log["potential"], a.log["potential"], rtol=0, atol=1e-9 * scale)
+        np.testing.assert_allclose(b.log["kinetic_cv"], a.log["kinetic_cv"], rtol=1e-7)
+        np.testing.assert_allclose(b.log["kinetic_prim"], a.log["kinetic_prim"], rtol=1e-7)
+
+
 def test_cuda_kinetic_cv_tensors_follow_the_cpu_engine(synthetic):
-    """The per-atom kinetic-energy tensors (#525) of an fp64 CUDA run agree with the CPU run's, and their traces are
+    """The per-atom kinetic-energy tensors of an fp64 CUDA run agree with the CPU run's, and their traces are
     the per-atom kinetic energies."""
     from turbomace import load
 
@@ -198,7 +218,7 @@ def test_cuda_kinetic_cv_tensors_follow_the_cpu_engine(synthetic):
 
 
 def test_cuda_fixed_atoms_stay_and_follow_the_cpu_engine(synthetic):
-    """Fixed atoms (#527) stay at their input positions on every bead of a CUDA run, which agrees with the CPU
+    """Fixed atoms stay at their input positions on every bead of a CUDA run, which agrees with the CPU
     run."""
     from ase.constraints import FixAtoms, FixCartesian
 
@@ -219,7 +239,7 @@ def test_cuda_fixed_atoms_stay_and_follow_the_cpu_engine(synthetic):
 
 
 def test_cuda_pressure_follows_the_cpu_engine(synthetic):
-    """The centroid-virial pressure and stress (#524) of an fp64 CUDA run of a periodic crystal agree with the CPU
+    """The centroid-virial pressure and stress of an fp64 CUDA run of a periodic crystal agree with the CPU
     run's."""
     from turbomace import load
     from turbomace._testing import bulk_structures
@@ -234,7 +254,7 @@ def test_cuda_pressure_follows_the_cpu_engine(synthetic):
 
 
 def test_cuda_pile_g_follows_the_cpu_engine(synthetic):
-    """PILE-G (#530) on CUDA, in the captured half steps, follows the CPU run."""
+    """PILE-G on CUDA, in the captured half steps, follows the CPU run."""
     from turbomace import load
 
     kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=20, seed=1, log_interval=5, init="free",
@@ -248,7 +268,7 @@ def test_cuda_pile_g_follows_the_cpu_engine(synthetic):
 
 @pytest.mark.parametrize("biased", [False, True])
 def test_cuda_barostat_follows_the_cpu_engine(synthetic, biased):
-    """Constant-pressure runs (#65) on CUDA, with the barostat's step inside the captured half steps and the cell
+    """Constant-pressure runs on CUDA, with the barostat's step inside the captured half steps and the cell
     changing under the neighbour lists, follow the CPU run; with a centroid restraint, the step reads the bias's
     strain derivative."""
     from turbomace import load
@@ -269,7 +289,7 @@ def test_cuda_barostat_follows_the_cpu_engine(synthetic, biased):
 
 
 def test_cuda_replica_exchange_follows_the_cpu_engine(synthetic):
-    """A temperature ladder with replica exchange (#526) on CUDA makes the same swaps as on the CPU."""
+    """A temperature ladder with replica exchange on CUDA makes the same swaps as on the CPU."""
     from turbomace import load
     from turbomace.pimd import ReplicaExchange
 
@@ -313,7 +333,7 @@ def test_cuda_exchange_graph_replay_and_restart(synthetic, tmp_path, monkeypatch
 
 
 def test_cuda_fix_com_follows_the_cpu_engine(synthetic):
-    """A fixed centroid centre of mass (FixCom, #527) on CUDA, with PILE-G in the captured half steps: the centre of
+    """A fixed centroid centre of mass (FixCom) on CUDA, with PILE-G in the captured half steps: the centre of
     mass stays put and the run follows the CPU run."""
     from ase.constraints import FixCom
 
@@ -335,7 +355,7 @@ def test_cuda_fix_com_follows_the_cpu_engine(synthetic):
 
 
 def test_two_devices_follow_one_device_and_restart(synthetic, tmp_path):
-    """Walkers split over two physical CUDA devices (#67) follow the same walkers on one device, keep their
+    """Walkers split over two physical CUDA devices follow the same walkers on one device, keep their
     structure IDs, and resume from the per-device checkpoints exactly as an uninterrupted two-device run."""
     from turbomace import load
     from turbomace.multi_gpu import MultiGPU
@@ -387,7 +407,7 @@ class _FailsWalker:
 
 def test_cuda_dropped_walker_recaptures_the_step_graphs(synthetic, monkeypatch):
     """A walker that fails after the half-step graphs were captured is dropped and the others continue in new
-    graphs (#67): the rebind destroys every graph, so the next capture needs a fresh memory pool (torch asserts
+    graphs: the rebind destroys every graph, so the next capture needs a fresh memory pool (torch asserts
     ``use_count > 0`` on the old one). The survivors follow the run without the failing walker, which stops at the
     failure."""
     from ase.build import molecule
@@ -413,3 +433,40 @@ def test_cuda_dropped_walker_recaptures_the_step_graphs(synthetic, monkeypatch):
         for a, b in zip(alone, (runs[0], runs[2])):
             # another batch composition before the drop: GEMM rounding only (fp64)
             np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-9)
+
+
+def test_cuda_plumed_overlap_matches_the_blocking_path(synthetic, tmp_path, monkeypatch):
+    """The overlap of #855 (centroids and cells copied ahead of the force call, the bias computed on the host while
+    the device runs the model, its outputs uploaded after) gives the same run as the blocking path
+    (TM_PIMD_BIAS_OVERLAP=0) under a barostat, with an ENERGY input (one bead, as ENERGY needs) and a distance
+    restraint, through rebuilds."""
+    from turbomace import load
+    from turbomace.pimd import CentroidBarostat, PlumedBias
+    from turbomace.pimd.plumed import plumed_kernel
+
+    pytest.importorskip("plumed")
+    if not plumed_kernel():
+        pytest.skip("needs a PLUMED kernel (PLUMED_KERNEL)")
+    model = load(synthetic, device="cuda")
+    walker = _walkers()[:1]
+    u0 = float(model.calculate(walker[0])["energy"]) if hasattr(model, "calculate") else 0.0
+
+    def run(tag, overlap):
+        d = tmp_path / tag
+        d.mkdir()
+        (d / "plumed.dat").write_text(
+            "UNITS LENGTH=A ENERGY=eV TIME=fs\ne: ENERGY\nre: RESTRAINT ARG=e AT=%r KAPPA=0.05\n"
+            "d: DISTANCE ATOMS=1,2\nrd: RESTRAINT ARG=d AT=1.6 KAPPA=2.0\nPRINT ARG=e,d FILE=%s/COLVAR\n" % (u0, d))
+        monkeypatch.setenv("TM_PIMD_BIAS_OVERLAP", "1" if overlap else "0")
+        out, stats = pimd(walker, model, bias=PlumedBias(d / "plumed.dat", policy="passthrough"), return_stats=True,
+                          beads=1, temperature=300.0, timestep=0.5, steps=40, seed=5, log_interval=1, init="free",
+                          skin=0.2, barostat=CentroidBarostat(pressure=0.5, compressibility=1.0, tau=100.0))
+        return out[0], stats
+
+    a, sa = run("on", True)
+    b, sb = run("off", False)
+    assert sa.rebuilds == sb.rebuilds > 1 and sa.host_syncs == sb.host_syncs
+    assert np.ptp(a.log["volume"]) > 0 and np.ptp(a.log["bias"]) > 0
+    np.testing.assert_allclose(a.beads, b.beads, rtol=0, atol=1e-10)
+    np.testing.assert_allclose(a.log["volume"], b.log["volume"], rtol=1e-12)
+    np.testing.assert_allclose(a.log["bias"], b.log["bias"], rtol=1e-12, atol=1e-14)

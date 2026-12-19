@@ -1,5 +1,5 @@
 #pragma once
-// Setup shared by the host and CUDA FourierD3 contexts (#551).
+// Setup shared by the host and CUDA FourierD3 contexts.
 
 #include <array>
 #include <cstdint>

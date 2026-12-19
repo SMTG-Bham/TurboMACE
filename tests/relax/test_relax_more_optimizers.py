@@ -1,4 +1,4 @@
-"""The remaining optimisers of #45 (item 13): ConjugateGradient, GradientDescent, RFO, TrustRegionQuasiNewton and
+"""The remaining optimisers: ConjugateGradient, GradientDescent, RFO, TrustRegionQuasiNewton and
 GPMin.
 
 * Construction: validated arguments, ``repr`` and ``to_dict`` round trips.
@@ -77,6 +77,30 @@ def test_repr_and_dict_round_trip(cls, kw):
 def test_invalid_arguments_raise(cls, kw):
     with pytest.raises(ValueError):
         cls(**kw)
+
+
+@pytest.mark.parametrize("cls,kw,message", [
+    (TrustRegionQuasiNewton, dict(eta=0.25), "eta must be in"), (TrustRegionQuasiNewton, dict(eta=-0.1), "eta must be"),
+    (TrustRegionQuasiNewton, dict(eta=True), "eta must be in"),
+    (GPMin, dict(update_hyperparams=1), "update_hyperparams must be True or False"),
+])
+def test_invalid_arguments_name_the_argument(cls, kw, message):
+    with pytest.raises(ValueError, match=message):
+        cls(**kw)
+
+
+def test_gpmin_refuses_kernel_matrices_over_the_budget():
+    """The dense kernel matrices of a batch are bounded before any state is touched: large systems need smaller
+    batches, a shorter memory or L-BFGS."""
+    from types import SimpleNamespace
+
+    from turbomace.relax.gpmin import GPMIN_BUDGET
+
+    opt = GPMin(memory=20).fresh()
+    lay = SimpleNamespace(max_rows=2000, n_sys=2)
+    assert (20 * (3 * 2000 + 1)) ** 2 * 8 * 2 > GPMIN_BUDGET
+    with pytest.raises(ValueError, match="GPMin: kernel matrices of 2 systems of up to 2000 rows with memory 20"):
+        opt.step({}, lay, None, None, None, energy=torch.zeros(2))
 
 
 @pytest.mark.parametrize("cls", [TrustRegionQuasiNewton, GPMin])

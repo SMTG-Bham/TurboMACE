@@ -1,4 +1,4 @@
-# LAMMPS plugin for TurboMACE (#40): builds turbomaceplugin.so, loaded with `plugin load turbomaceplugin.so`.
+# LAMMPS plugin for TurboMACE: builds turbomaceplugin.so, loaded with `plugin load turbomaceplugin.so`.
 #
 #   cmake -S lammps -B build/lammps -DLAMMPS_HEADER_DIR=<lammps>/src \
 #         -DTURBOMACE_LAMMPS_LIBRARY=<turbomace build>/libturbomace_lammps.so
@@ -30,7 +30,7 @@ endif()
 find_package(MPI REQUIRED COMPONENTS CXX)
 
 option(TURBOMACE_KOKKOS "Also build pair_style turbomace/kk (needs a KOKKOS LAMMPS build)" OFF)
-set(TM_SOURCES turbomaceplugin.cpp pair_turbomace.cpp)
+set(TM_SOURCES turbomaceplugin.cpp pair_turbomace.cpp compute_turbomace_timing.cpp)
 if(TURBOMACE_KOKKOS)
   list(APPEND TM_SOURCES pair_turbomace_kokkos.cpp)
 endif()

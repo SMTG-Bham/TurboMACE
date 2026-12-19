@@ -1,4 +1,4 @@
-"""Two-bead anharmonic centroid spectra against the adiabatic limit, without a trained model (#539).
+"""Two-bead anharmonic centroid spectra against the adiabatic limit, without a trained model.
 
 The centroid c and half bead separation y have physical positions c±y in units of the
 classical harmonic thermal width. Energy and time units are kBT and 1/omega_stretch.

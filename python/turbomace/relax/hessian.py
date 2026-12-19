@@ -1,6 +1,6 @@
-"""Optimisers with a dense model Hessian per system (#45): :class:`RFO` and :class:`TrustRegionQuasiNewton`.
+"""Optimisers with a dense model Hessian per system: :class:`RFO` and :class:`TrustRegionQuasiNewton`.
 
-Both keep the Hessian ``B`` itself (not its inverse) of every system as a dense ``[3 n, 3 n]`` matrix over its padded
+Both model the Hessian ``B`` itself (not its inverse) of every system over its padded
 rows (``n`` the largest number of rows in the batch), start it at ``alpha I`` and update it with the BFGS formula
 for the Hessian (J. Nocedal and S. J. Wright, *Numerical Optimization*, 2nd ed., Springer 2006, eq. 6.19)::
 
@@ -18,9 +18,27 @@ zero gradient, so they decouple and never move.
   553 (1983)) from the eigenvalues of ``B``.
 
 Neither runs with ``domains=`` (their dense matrices are per device).
+
+Steps in the update subspace (#781; ``TM_RELAX_SUBSPACE=0`` diagonalises the dense ``B`` every step). Every BFGS
+update adds ``-(B s)(B s)^T / (s . B s) + y y^T / (y . s)``, and ``B s`` lies in the span of ``s`` and of what
+earlier updates added, so ``B - alpha I`` is zero outside the span ``V`` of the accepted pairs' ``s`` and ``y``.
+Each system keeps an orthonormal basis ``Q`` of ``V`` (``s`` and ``y`` orthogonalised in two Gram-Schmidt passes
+as they are accepted). With the step's gradient ``g`` appended to ``Q`` (as ``Qe``), the orthogonal complement of
+``Qe`` has curvature ``alpha`` and no gradient, so both steps lie in ``Qe``: the RFO eigenvector of the lowest
+eigenvalue (which is at most 0, below ``alpha``) and the trust-region step ``-(B + lam I)^-1 g``, whose spectrum
+outside ``Qe`` is ``alpha``. The steps are solved with ``Qe^T B Qe`` (``k + 1`` rows for ``k`` accepted directions)
+instead of ``B`` (``3 n`` rows) and are the dense ones up to rounding. The basis holds up to half the coordinates;
+a batch in which a system has filled it, or whose matrices have fewer than ``SUBSPACE_MIN_ROWS`` rows, takes the
+dense step.
+
+Large CUDA batches (or ``TM_RELAX_SUBSPACE=compact``) store only ``H = Q^T B Q`` and update it in basis coordinates.
+Extending Q adds uncoupled rows of curvature alpha. Reconstruct ``B = alpha I + Q (H - alpha I) Q^T``
+before a dense fallback. The shapes of b and q distinguish compact and legacy dense restart state.
 """
 
 from __future__ import annotations
+
+import os
 
 import torch
 
@@ -29,11 +47,52 @@ from .optimizers import CURVATURE_EPS, BFGS, Optimizer, _positive, cap_rows, _re
 
 __all__ = ["RFO", "TrustRegionQuasiNewton"]
 
+SUBSPACE_MIN_ROWS = 48  # smaller dense matrices are diagonalised directly (no gain to win there)
+_INDEPENDENT = 1e-10    # a direction joins the basis when its part outside it is at least this fraction of it
+
+
+def _subspace_on():
+    return not os.environ.get("TM_RELAX_SUBSPACE", "").strip().startswith("0")
+
+
+def _basis_cols(d):
+    """Columns of the basis of a system with ``d`` dense rows: half of them, none for small matrices."""
+    return d // 2 if d >= SUBSPACE_MIN_ROWS and _subspace_on() else 0
+
+
+def _orthogonalise(q, v):
+    """``v`` ``[S, D]`` minus its projection on the orthonormal columns of ``q`` ``[S, D, K]`` (two passes; columns
+    that are zero do nothing)."""
+    for _ in range(2):
+        v = v - torch.einsum("sdk,sk->sd", q, torch.einsum("sdk,sd->sk", q, v))
+    return v
+
+
+def _compact_on(d, n_sys, like):
+    """Choose storage once per fresh batch. The padded matrix size predicts the cost of dense updates."""
+    mode = os.environ.get("TM_RELAX_SUBSPACE", "").strip()
+    if mode not in ("", "auto"):
+        return mode == "compact"
+    # Avoid changing the short CPU and small-batch paths. Eight Si-512 matrices
+    # need 144 MiB even before the basis or transient updates are allocated.
+    return (like.is_cuda and torch.version.hip is None and like.dtype == torch.float64
+            and d >= 3 * 512 and n_sys * d * d * 8 >= (144 << 20))
+
+
+def _compact(st):
+    return st["b"].shape[-1] != st["q"].shape[1]
+
+
+def _initial_matrix(count, size, scale, like):
+    out = like.new_zeros(count, size, size)
+    out.diagonal(dim1=1, dim2=2).fill_(scale)
+    return out
+
 
 class _HessianOptimizer(Optimizer):
-    """Dense model Hessian ``B`` per system with BFGS updates (see the module docstring)."""
+    """Model Hessian ``B`` per system with BFGS updates (see the module docstring)."""
 
-    tags = {"b": "dense", "prev_x": "row", "prev_g": "row", "has_prev": "sys"}
+    tags = {"b": "dense", "q": "dense", "nq": "sys", "prev_x": "row", "prev_g": "row", "has_prev": "sys"}
     params = ("maxstep", "alpha")
 
     def __init__(self, maxstep=0.2, alpha=70.0):
@@ -45,11 +104,83 @@ class _HessianOptimizer(Optimizer):
 
     def new_state(self, n_rows, n_sys, max_rows, like):
         z = like.new_zeros
-        return {"b": self._eye(n_sys, max_rows, like), "prev_x": z((n_rows, 3)), "prev_g": z((n_rows, 3)),
+        d = 3 * max_rows
+        k = _basis_cols(d)
+        if k and _compact_on(d, n_sys, like):
+            k = min(k, 16)
+            b = _initial_matrix(n_sys, k, self.alpha, like)
+        else:
+            b = self._eye(n_sys, max_rows, like)
+        return {"b": b, "q": z((n_sys, d, k)),
+                "nq": torch.zeros(n_sys, dtype=torch.int64, device=like.device),
+                "prev_x": z((n_rows, 3)), "prev_g": z((n_rows, 3)),
                 "has_prev": torch.zeros(n_sys, dtype=torch.bool, device=like.device)}
 
+    def _resize_compact(self, st, d, k):
+        """Pad unused directions with zero columns in Q and alpha on the diagonal of H."""
+        q, b = st["q"], st["b"]
+        if q.shape[1:] == (d, k):
+            return
+        n, rows, cols = q.shape
+        fresh = q.new_zeros(n, d, k)
+        rows, cols = min(rows, d), min(cols, k)
+        fresh[:, :rows, :cols] = q[:, :rows, :cols]
+        st["q"] = fresh
+        if k != b.shape[-1]:
+            st["b"] = _initial_matrix(n, k, self.alpha, b)
+            st["b"][:, :cols, :cols] = b[:, :cols, :cols]
+
+    def _materialise(self, st):
+        q, h = st["q"], st["b"]
+        correction = q @ h - self.alpha * q
+        dense = _initial_matrix(q.shape[0], q.shape[1], self.alpha, q)
+        st["b"] = dense.baddbmm_(correction, q.transpose(1, 2))
+        st["q"] = q.new_empty(q.shape[0], q.shape[1], 0)
+        st["nq"] = torch.zeros_like(st["nq"])
+
+    def align_fresh(self, st, fresh):
+        """A refill inherits the retained systems' storage mode and spare capacity."""
+        n, d, _ = fresh["q"].shape
+        k = st["q"].shape[-1]
+        size = st["b"].shape[-1]
+        if fresh["b"].shape[-1] != size:
+            fresh["b"] = _initial_matrix(n, size, self.alpha, fresh["b"])
+        if fresh["q"].shape[-1] != k:
+            fresh["q"] = fresh["q"].new_zeros(n, d, k)
+
     def resize_dense(self, st, max_rows):
+        d = 3 * max_rows
+        if _compact(st):
+            limit = _basis_cols(d)
+            k = st["q"].shape[2]
+            if limit and (k <= limit or int(st["nq"].max()) <= limit):
+                # A larger new batch needs two free columns for its next pair.
+                self._resize_compact(st, d, min(limit, max(k, int(st["nq"].max()) + 2)))
+                return
+            self._materialise(st)
+        if not st["q"].shape[2] and (st["q"].shape[1] >= SUBSPACE_MIN_ROWS
+                                     or os.environ.get("TM_RELAX_SUBSPACE", "").strip() == "compact"):
+            # Once a batch has fallen back keep its dense representation through refills.
+            _resize_dense(st, "b", self.alpha, max_rows)
+            st["q"] = st["q"].new_empty(len(st["b"]), d, 0)
+            return
         _resize_dense(st, "b", self.alpha, max_rows)
+        # The basis follows B: the rows added or cropped are padding rows of every system (zero in every basis
+        # vector), so the columns stay orthonormal. A system with more directions than the new size holds is
+        # marked full (nq > columns: dense steps from then on).
+        q = st["q"]
+        d_new, d_old, k_old = 3 * max_rows, q.shape[1], q.shape[2]
+        k_new = _basis_cols(d_new)
+        if d_new == d_old and k_new == k_old:
+            return
+        out = q.new_zeros((q.shape[0], d_new, k_new))
+        d, k = min(d_new, d_old), min(k_new, k_old)
+        out[:, :d, :k] = q[:, :d, :k]
+        st["q"] = out
+        # Growing a previously full (or untracked) basis cannot recover the directions lost
+        # before the resize. Keep those systems on dense steps when new systems enter the batch.
+        incomplete = (st["nq"] > min(k_new, k_old)) | ((k_old == 0) & st["has_prev"])
+        st["nq"] = torch.where(incomplete, torch.full_like(st["nq"], k_new + 1), st["nq"])
 
     _dense = staticmethod(BFGS._dense)
 
@@ -57,16 +188,98 @@ class _HessianOptimizer(Optimizer):
     def _rows(lay, d):
         return d.view(lay.n_sys, lay.max_rows, 3)[lay.row_sys, lay.row_local]
 
-    def _update(self, b, s, y, ok):
-        """BFGS update of the Hessians ``b`` ``[S, D, D]`` with dense pairs ``s``, ``y`` where ``ok``."""
-        sy = (s * y).sum(-1)
+    def _update(self, b, s, y, ok, sy=None):
+        """BFGS update of the Hessians ``b`` ``[S, D, D]`` with dense pairs ``s``, ``y`` where ``ok``; returns the
+        updated matrices and which systems took their pair."""
+        if sy is None:
+            sy = (s * y).sum(-1)
         bs = torch.einsum("sij,sj->si", b, s)
         sbs = (s * bs).sum(-1)
         ok = ok & (sy > CURVATURE_EPS) & (sbs > 0)
         one = torch.ones_like(sy)
         upd = (-bs[:, :, None] * bs[:, None, :] / torch.where(ok, sbs, one)[:, None, None]
                + y[:, :, None] * y[:, None, :] / torch.where(ok, sy, one)[:, None, None])
-        return b + upd * ok[:, None, None]
+        return b + upd * ok[:, None, None], ok
+
+    def _update_all(self, st, s, y, ok):
+        """``_update`` of ``st["b"]``, and the pair's directions added to the basis of the systems that took it."""
+        compact = _compact(st)
+        if compact:
+            sy = (s * y).sum(-1)
+            ok = ok & (sy > CURVATURE_EPS)
+            if not _subspace_on():
+                self._materialise(st)
+                compact = False
+        if not compact:
+            st["b"], ok = self._update(st["b"], s, y, ok)
+        q, nq = st["q"], st["nq"]
+        k = q.shape[2]
+        if k == 0:
+            return
+        if compact:
+            # The driver saves a shallow snapshot for a CUDA OOM retry. Scatter
+            # into a fresh basis so the snapshot still matches its rank and H.
+            st["q"] = q = q.clone()
+        for v in (s, y):
+            vo = _orthogonalise(q, v)
+            norm = torch.linalg.vector_norm(vo, dim=-1)
+            new = ok & (norm > _INDEPENDENT * torch.linalg.vector_norm(v, dim=-1))
+            room = new & (nq < k)
+            # Fixed-shape gather/scatter keeps the acceptance mask on the GPU. Inactive
+            # systems write their existing column back without touching the stored basis.
+            column = nq.clamp_max(k - 1)[:, None, None].expand(-1, q.shape[1], 1)
+            direction = vo / torch.where(room, norm, torch.ones_like(norm))[:, None]
+            value = torch.where(room[:, None, None], direction[:, :, None], q.gather(2, column))
+            q.scatter_(2, column, value)
+            nq = torch.where(room, nq + 1, torch.where(new & (nq >= k), torch.full_like(nq, k + 1), nq))
+        st["nq"] = nq
+        if compact:
+            m = int(nq.max()) if nq.numel() else 0
+            if m > k:
+                # New columns still have the identity curvature. Materialise before
+                # applying either term, including when just the second column overflowed.
+                self._materialise(st)
+                st["b"], _ = self._update(st["b"], s, y, ok, sy)
+                return
+            sq = torch.einsum("sdk,sd->sk", q, s)
+            yq = torch.einsum("sdk,sd->sk", q, y)
+            st["b"], _ = self._update(st["b"], sq, yq, ok, sy)
+            # Reserve room for both directions in the next step until the fallback limit.
+            limit = _basis_cols(q.shape[1])
+            if k < limit and m + 2 > k:
+                self._resize_compact(st, q.shape[1], min(limit, 2 * k))
+            return m
+
+    def _projected(self, st, g, live, rank=None):
+        """The step's subspace: ``Qe`` ``[S, D, m]`` (the basis and ``g``'s part outside it), ``Qe^T B Qe`` (columns
+        that are zero get ``alpha`` on the diagonal: the complement) and ``Qe^T g``; None when a live system's basis
+        is full, or there is none (small matrices, or ``TM_RELAX_SUBSPACE=0``)."""
+        q, nq = st["q"], st["nq"]
+        k = q.shape[2]
+        if rank is None:
+            if k == 0 or not _subspace_on() or bool((live & (nq > k)).any()):
+                return None
+            m = int(nq.max()) if nq.numel() else 0
+        else:
+            m = rank
+        qm = q[:, :, :m]
+        gr = _orthogonalise(qm, g)
+        gn = torch.linalg.vector_norm(gr, dim=-1)
+        keep = gn > _INDEPENDENT * torch.linalg.vector_norm(g, dim=-1)
+        gq = torch.where(keep[:, None], gr / torch.where(keep, gn, torch.ones_like(gn))[:, None], torch.zeros_like(gr))
+        qe = torch.cat([qm, gq[:, :, None]], 2)
+        if rank is not None:
+            # The last column points outside the pair span, so it has no coupling to H.
+            bs = _initial_matrix(q.shape[0], m + 1, self.alpha, q)
+            bs[:, :m, :m] = st["b"][:, :m, :m]
+            return qe, bs, torch.einsum("sdk,sd->sk", qe, g)
+        bq = torch.einsum("sij,sjk->sik", st["b"], qe)
+        bs = torch.einsum("sik,sil->skl", qe, bq)
+        bs = 0.5 * (bs + bs.transpose(1, 2))
+        empty = torch.linalg.vector_norm(qe, dim=1) < 0.5  # zero columns: padding of a smaller basis
+        bs = bs + torch.diag_embed(empty.to(bs.dtype) * self.alpha)
+        gs = torch.einsum("sdk,sd->sk", qe, g)
+        return qe, bs, gs
 
 
 class RFO(_HessianOptimizer):
@@ -91,18 +304,23 @@ class RFO(_HessianOptimizer):
         g = -f
         gd = self._dense(lay, g)
         ok = live & st["has_prev"]
-        b = self._update(st["b"], self._dense(lay, x - st["prev_x"]), self._dense(lay, g - st["prev_g"]), ok)
-        st["b"] = b
+        rank = self._update_all(st, self._dense(lay, x - st["prev_x"]), self._dense(lay, g - st["prev_g"]), ok)
+        sub = self._projected(st, gd, live, rank)
+        # dense: [[B, g], [g^T, 0]]; in the subspace: [[Qe^T B Qe, Qe^T g], [g^T Qe, 0]], step lifted with Qe
+        b, gv = (st["b"], gd) if sub is None else (sub[1], sub[2])
         n, d = b.shape[0], b.shape[-1]
         aug = b.new_zeros((n, d + 1, d + 1))
         aug[:, :d, :d] = b
-        aug[:, :d, d] = gd
-        aug[:, d, :d] = gd
+        aug[:, :d, d] = gv
+        aug[:, d, :d] = gv
         _, vec = torch.linalg.eigh(aug)
         v = vec[:, :, 0]
         v0 = v[:, d]
         good = v0.abs() > 1e-12
-        s = torch.where(good[:, None], v[:, :d] / torch.where(good, v0, torch.ones_like(v0))[:, None], gd / -self.alpha)
+        sv = v[:, :d] / torch.where(good, v0, torch.ones_like(v0))[:, None]
+        if sub is not None:
+            sv = torch.einsum("sdk,sk->sd", sub[0], sv)
+        s = torch.where(good[:, None], sv, gd / -self.alpha)
         dr = cap_rows(lay, self._rows(lay, s), self.maxstep) * lay.rows(live)
         lv = lay.rows(live)
         st["prev_x"] = torch.where(lv, x, st["prev_x"])
@@ -167,16 +385,22 @@ class TrustRegionQuasiNewton(_HessianOptimizer):
                   pred=z(n_sys), slen=z(n_sys))
         return st
 
-    def _subproblem(self, b, g, r):
-        """Minimiser of ``g . s + s.B s/2`` over ``|s| <= r`` for every system (dense ``[S, D]``)."""
+    def _subproblem(self, b, g, r, complement=None):
+        """Minimiser of ``g . s + s.B s/2`` over ``|s| <= r`` for every system (dense ``[S, D]``). ``complement``:
+        ``b`` and ``g`` are a subspace's (``Qe^T B Qe``, ``Qe^T g``) whose orthogonal complement has curvature
+        ``complement`` and no gradient; it then counts in the lowest and largest eigenvalues as in the dense ``B``."""
         lam_b, q = torch.linalg.eigh(b)
         gh = torch.einsum("sji,sj->si", q, g)                 # Q^T g
         lmin = lam_b[:, 0]
+        lmax = lam_b.abs().amax(-1)
+        if complement is not None:
+            lmin = lmin.clamp_max(complement)
+            lmax = lmax.clamp_min(abs(complement))
         pos = lmin > 1e-12
         newton = -gh / torch.where(lam_b.abs() > 1e-300, lam_b, torch.full_like(lam_b, 1e-300))
         inside = pos & (torch.linalg.vector_norm(newton, dim=-1) <= r)
         # boundary solution: lam > max(0, -lmin) with |s(lam)| = r (eq. 4.39, Newton on 1/r - 1/|s|)
-        lam = (-lmin).clamp_min(0) + 1e-6 * (1 + lam_b.abs().amax(-1))
+        lam = (-lmin).clamp_min(0) + 1e-6 * (1 + lmax)
         for _ in range(self.hard_iterations):
             den = lam_b + lam[:, None]
             s2 = (gh * gh / (den * den)).sum(-1)
@@ -201,8 +425,7 @@ class TrustRegionQuasiNewton(_HessianOptimizer):
         first = live & ~st["has_prev"]
         tried = live & st["has_prev"]
         # B learns from every evaluated pair (the previous evaluation to this one)
-        st["b"] = self._update(st["b"], self._dense(lay, x - st["prev_x"]), self._dense(lay, g - st["prev_g"]),
-                               tried)
+        rank = self._update_all(st, self._dense(lay, x - st["prev_x"]), self._dense(lay, g - st["prev_g"]), tried)
         actual = e - st["eb"]
         rho = actual / torch.where(st["pred"] < 0, st["pred"], -torch.ones_like(st["pred"]))
         rho = w(st["pred"] < 0, rho, w(actual <= 0, torch.ones_like(rho), -torch.ones_like(rho)))
@@ -217,11 +440,20 @@ class TrustRegionQuasiNewton(_HessianOptimizer):
         st["gb"] = w(ra, g, st["gb"])
         st["eb"] = w(accept, e, st["eb"])
         gb = self._dense(lay, st["gb"])
-        s = self._subproblem(st["b"], gb, st["r"])
+        sub = self._projected(st, gb, live, rank)
+        if sub is None:
+            s = self._subproblem(st["b"], gb, st["r"])
+        else:
+            s = torch.einsum("sdk,sk->sd", sub[0], self._subproblem(sub[1], sub[2], st["r"], complement=self.alpha))
         s = cap_rows(lay, self._rows(lay, s), self.maxstep)
         sd = self._dense(lay, s)
-        st["pred"] = w(live, (gb * sd).sum(-1) + 0.5 * (sd * torch.einsum("sij,sj->si", st["b"], sd)).sum(-1),
-                       st["pred"])
+        if rank is None:
+            curvature = (sd * torch.einsum("sij,sj->si", st["b"], sd)).sum(-1)
+        else:
+            # Evaluate the quadratic model after the row cap, in the enlarged step basis.
+            qs = torch.einsum("sdk,sd->sk", sub[0], sd)
+            curvature = (qs * torch.einsum("sij,sj->si", sub[1], qs)).sum(-1)
+        st["pred"] = w(live, (gb * sd).sum(-1) + 0.5 * curvature, st["pred"])
         st["slen"] = w(live, torch.linalg.vector_norm(sd, dim=-1), st["slen"])
         lv = lay.rows(live)
         st["prev_x"] = w(lv, x, st["prev_x"])

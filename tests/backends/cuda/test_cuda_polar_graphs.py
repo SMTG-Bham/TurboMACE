@@ -1,4 +1,4 @@
-"""CUDA-graph replay of polar models (#427, step 3).
+"""CUDA-graph replay of polar models (step 3).
 
 The long-range ops' host geometry (k-vectors, per-system data, the field upload) is prepared before the pipeline, and
 the per-system inputs (cells, periodicity, total charge, spin, external field) are part of the graph key, so a change

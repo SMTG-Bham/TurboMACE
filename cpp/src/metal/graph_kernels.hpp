@@ -1,5 +1,5 @@
 #pragma once
-// Metal shader sources of the device graph (metal_graph.mm, #391): the cell-list neighbour search, the
+// Metal shader sources of the device graph (metal_graph.mm): the cell-list neighbour search, the
 // transposes of the engine's graph, and the geometry of an engine-owned graph (integer image shifts and cells).
 //
 // kGraph is compiled on its own (no fast-math). kGraphGeom is appended to the device-geometry library (kDevice

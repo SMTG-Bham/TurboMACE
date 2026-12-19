@@ -12,6 +12,19 @@ def argon(cells=(2, 2, 2), temperature=60.0, seed=0, a=5.3):
     return thermal_argon(cells, temperature, seed, a)
 
 
+# Lennard-Jones argon at 60 K and 0.05 GPa under stochastic cell rescaling: the state point and the CRescale reference
+# of the volume checks in tests/md/test_md_montecarlo.py (Monte-Carlo barostat) and test_md_molecular_barostats.py
+# (molecular pressure); one home for both (#741)
+ARGON_NPT = dict(temperature=60.0, pressure=0.05, timestep=4.0, friction=0.02)  # K, GPa, fs, 1/fs
+
+
+def argon_crescale(**kw):
+    """``CRescale`` at ``ARGON_NPT``'s pressure (compressibility 0.3/GPa, tau 400 fs); ``kw``: e.g. ``molecular``."""
+    from turbomace.md import CRescale
+
+    return CRescale(ARGON_NPT["pressure"], compressibility=0.3, tau=400.0, **kw)
+
+
 class HarmonicModel(StubModel):
     """Every atom bound to its input position by a spring ``k/2 |r - r0|^2`` (eV/A^2); a TurboMACE stand-in.
 

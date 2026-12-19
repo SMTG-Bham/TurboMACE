@@ -1,73 +1,28 @@
-# MACEField models (uniform electric field)
+# Apply a uniform electric field with MACEField
 
-[MACE-Field](https://github.com/mdi-group/mace-field) (`mace-field-torch`, MIT licence) extends MACE with a uniform
-electric field `E` as an input. The network has one field-coupled block between its interaction layers and returns
-one scalar energy `E(R, E)`. The mechanical properties and the electric response follow from it:
+MACEField takes a uniform electric field as a network input. Its scalar energy gives the forces, stress and total dipole at that field. Export a trusted checkpoint in a separate environment with `mace-field-torch` installed. That package provides the same Python namespace as mace-torch.
 
-| Quantity | Definition | Here |
-| --- | --- | --- |
-| forces, stress | `-dE/dR`, `-dE/d(strain) / V` at fixed field | `forces`, `stress` |
-| dipole `mu` | `-dE/dE` (e Angstrom) | `dipole`, from the backward pass (no extra evaluation) |
-| polarisation `P` | `mu / V` (e / Angstrom^2), periodic cells | `polarization` |
-| Born effective charges | `Z*[i, a, b] = dF_{i,b} / dE_a = V dP_a / dr_{i,b}` (e) | `becs` |
-| polarisability | `alpha[a, b] = dmu_a / dE_b` (e Angstrom^2 / V) | `polarizability` |
-| susceptibility | `chi = alpha / (V eps0)`, dimensionless (`eps0` = 0.0055263494 e / (V Angstrom)) | `susceptibility` |
-
-`chi` is what mace-field's calculator names `polarizability` (its `results["polarizability"]` is the relative
-susceptibility in `eps0` units); TurboMACE's `polarizability` keeps the meaning it has for polar models
-(`dmu/dE`, part A of #545), so the two model kinds give comparable numbers.
-
-## Convert and run
-
-Export needs mace-field installed (`pip install mace-field-torch`, which provides the `mace` namespace; do not install
-it in an environment that has mace-torch) and a checkpoint. Running the converted model needs neither.
-
-```python
-import torch
-from turbomace.export import export_model
-
-model = torch.load("MACE-Field-BaTiO3.model", map_location="cpu", weights_only=False)
-export_model(model).save("batio3-field.tmace")
+```bash
+turbomace-export MACE-Field-BaTiO3.model -o batio3-field.tmace
 ```
 
 ```python
-import turbomace
+from ase.io import read
+import turbomace as tm
 
-tm = turbomace.load("batio3-field.tmace")
-atoms.info["external_field"] = [0.0, 0.0, 0.1]  # V/Angstrom
-res = tm.compute(atoms, forces=True, stress=True)            # energy, forces, stress at the field; "dipole" -dE/dE
-res = tm.compute(atoms, response=True)                       # + "becs", "polarizability", "polarization", "susceptibility"
+atoms = read("batio3.extxyz")
+atoms.info["external_field"] = [0.0, 0.0, 0.1]  # V/Å
+model = tm.load("batio3-field.tmace")
+out = model.compute(atoms, response=True)
+print(out["dipole"], out["becs"].shape, out["polarizability"])
 ```
 
-The field is `atoms.info["external_field"]` as for polar models (not mace-field's `electric_field` key); zero when
-absent. The ASE calculator (`TurboMACECalculator`) stores `results["dipole"]` on every evaluation and
-`results["becs"]`, `results["polarizability"]` when asked (`atoms.calc.get_property("becs", atoms)`); changing the
-field recalculates. `VibrationResult.get_ir_intensities(becs)` gives infrared intensities from the BECs.
+The default field is zero. The dipole is the negative energy derivative with respect to field. `response=True` adds six evaluations for the field derivatives. `polarizability` is the derivative of dipole with respect to field. The dimensionless quantity that mace-field's calculator calls polarisability appears here as `susceptibility`. See the [field response definitions](polar.md#measure-field-response).
 
-The Born charges and the susceptibility are central differences in the field of the forces and of the analytic dipole
-(six more evaluations of the batch; step `1e-3` V/Angstrom in fp64, `1e-2` in fp32; see
-{ref}`field-response <polar-field-response>` in the polar guide for the shared definitions and the polarisation
-convention). The polarisation is `-dE/dE / V` of the model itself, so it has no branch ambiguity: it is the single value
-mace-field returns.
+With ASE, `TurboMACECalculator` reads the same `external_field` key. See [Add a field contribution to an existing potential](polar.md#add-a-field-contribution-to-an-existing-potential) for using a separate zero-field potential.
 
-## Field term for another model
+## Device and model coverage
 
-`turbomace.ase.FieldContributionCalculator(model, electric_field=...)` returns the energy, forces and stress at the field
-minus those at zero field, for adding to another calculator's results (one class for polar and MACEField models: see
-{ref}`the polar guide <polar-field-response>`; `electric_field` is optional and overrides `atoms.info["external_field"]`).
+CPU and single-device CUDA support fp32 and fp64, including higher angular orders. Metal supports fp32 with scalar-even and vector-odd hidden features. CUDA domain decomposition (`domains=`) runs MD and relaxation at the field in `atoms.info["external_field"]`, with energies, forces and stress; it reports no dipole or response. HIP is unavailable for MACEField. The LAMMPS plugin supports CPU, CUDA or Metal ranks with `efield EX EY EZ`; the KOKKOS style does not. See [Run a model in LAMMPS](lammps.md).
 
-## What is supported
-
-- Models: `MACEField` with one field block between each pair of interaction layers (`field_feats`, `field_linear`),
-  hidden features of `0e` and `1o` blocks (MACE-Field-BaTiO3 and MACE-field-SiO2, the checkpoints of mace-field's
-  tutorial repository), one head. Other shapes raise `UnsupportedModelError` on export: hidden features with `l >= 2`
-  (the `MACEField-MH-*` foundation models, whose checkpoints are not on this cluster) need the general `1o` coupling to
-  `2e` blocks; several heads have no checkpoint to check against.
-- The field blocks are read by probing the module's public API at the three unit fields, as the exporter reads
-  every other linear map, and lowered to existing ops (`field_input`, `dot_uvu`, `scale_uvu`, `linear`). The export
-  checks the reconstruction against the module on random features and fields.
-- Devices: the CPU engine (fp64 and fp32). CUDA, HIP and Metal raise `NotImplementedError` at load.
-- LAMMPS: `pair_style turbomace ... device cpu efield EX EY EZ` ({doc}`lammps`), any number of ranks.
-- The oracle in the tests is mace-field's own calculator in a separate process: its checkpoint loader rounds the field
-  to float32, so the tests use fields that float32 holds exactly (a field of 0.1 V/Angstrom differs by 1.5e-9 V/Angstrom,
-  9e-7 eV in the energy of a 135-atom cell).
+For multihead checkpoints, use `head=` when loading one head, or select the head per structure in a CPU batch. See [Export a model](export.md).

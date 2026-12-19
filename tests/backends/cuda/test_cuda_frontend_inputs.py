@@ -1,5 +1,4 @@
-"""CUDA runs of the #355 frontend fixes: charge/spin through every driver (defect 1) and torch-sim's external field
-(defect 4).
+"""CUDA runs of the frontend input contracts: charge/spin through every driver and torch-sim's external field.
 
 The CPU tests (``tests/interfaces/test_embedding_frontends.py``, ``tests/interfaces/test_torchsim.py``) cover the
 same contracts on the host; these repeat them with the model and the drivers' state on the GPU, where MD,

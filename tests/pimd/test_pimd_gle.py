@@ -1,4 +1,4 @@
-"""GLE mode covariance, PILE limit, packing and checkpoint continuation (#135)."""
+"""GLE mode covariance, PILE limit, packing and checkpoint continuation."""
 
 from io import StringIO
 
@@ -34,7 +34,7 @@ def test_gle_checkpoint_and_batch(tmp_path, monkeypatch, P):
     cp = tmp_path / "restart"
     pimd([atom], HarmonicTrap(0.4), **dict(options, steps=4, checkpoint_dir=cp, checkpoint_interval=4))
     resumed, = pimd([atom], HarmonicTrap(0.4), **options, checkpoint_dir=cp, checkpoint_interval=4)
-    for other in (pair, resumed):  # beside another structure: on macOS to rounding (#480); a restart: its bits
+    for other in (pair, resumed):  # beside another structure: on macOS to rounding; a restart: its bits
         same = assert_batch_equal if other is pair else np.testing.assert_array_equal
         same(other.beads, full.beads)
         same(other.bead_momenta, full.bead_momenta)

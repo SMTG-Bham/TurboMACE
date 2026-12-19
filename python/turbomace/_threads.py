@@ -1,4 +1,4 @@
-"""The OpenMP thread count of a model's host-side work (#505)."""
+"""The OpenMP thread count of a model's host-side work."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Independent ring-polymer walkers and umbrella windows distributed over CUDA devices (#67)."""
+"""Independent ring-polymer walkers and umbrella windows distributed over CUDA devices."""
 
 from copy import deepcopy
 from dataclasses import replace
@@ -38,7 +38,7 @@ def run(pool, structures, beads, options):
     from .umbrella import _PlumedWindowBias
 
     if pool.is_hip:
-        raise NotImplementedError("PIMD on HIP requires AMD qualification (#269)")
+        raise NotImplementedError("PIMD on HIP requires AMD qualification")
     items, single = _structure_list(structures)
     n = len(items)
     if n == 0:
@@ -119,7 +119,8 @@ def run(pool, structures, beads, options):
             kw["bias"] = bias.subset(idx)
         elif type(bias) is PlumedBias:
             kw["bias"] = PlumedBias([bias.inputs[i] for i in idx], logs=[bias.logs[i] for i in idx],
-                                    kernel=bias.kernel_path)
+                                    kernel=bias.kernel_path, policy=bias.policy, continuation=bias.continuation,
+                                    backend=bias.backend)
         if constraint is not None:
             kw["constrain_centroid"] = (deepcopy(cv), targets[idx])
         callback = options.get("callback")

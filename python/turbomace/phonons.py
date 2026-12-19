@@ -8,7 +8,8 @@ from ._displacement_evaluation import DisplacementStats
 from ._displacement_run import run_displacements, validate_settings
 from ._simulation import _SimulationConfig
 
-__all__ = ["Phonons", "PhononResult", "PhononStats"]
+__all__ = ["Phonons", "PhononResult", "PhononStats", "CommensuratePhonons", "CommensuratePhononResult",
+           "CommensurateSupercell", "commensurate_supercell"]
 
 
 @dataclass
@@ -38,9 +39,57 @@ class PhononResult:
             raise RuntimeError(f"phonon calculation failed: {self.error or 'incomplete result'}")
         return self._analysis
 
-    def band_structure(self, qpoints, modes=False, verbose=False):
-        """Return energies (and optionally modes) at scaled reciprocal coordinates."""
-        return self._require_analysis().band_structure(qpoints, modes=modes, verbose=verbose)
+    def _response_inputs(self, caller, becs, dielectric):
+        """Validated (volume, masses, becs, symmetric dielectric) of a neutral, fully periodic input cell."""
+        from .embedding import ALIASES, system_value
+
+        atoms = self.atoms
+        charge = system_value(atoms.info, ("total_charge", *ALIASES["total_charge"]), 0.0)
+        if not atoms.pbc.all() or float(charge) != 0.0:
+            raise ValueError(f"{caller} requires a neutral, fully periodic input cell")
+        volume = atoms.cell.volume
+        if not np.isfinite(volume) or volume <= 0:
+            raise ValueError(f"{caller} requires a positive finite cell volume")
+        masses = atoms.get_masses()
+        if not np.isfinite(masses).all() or np.any(masses <= 0):
+            raise ValueError(f"{caller} requires positive finite atomic masses")
+        z = _real_array(becs, (len(atoms), 3, 3), "becs")
+        if np.any(np.abs(z.sum(axis=0)) > 1e-5):
+            raise ValueError("becs must obey the acoustic sum rule (sum over atoms within 1e-5 e)")
+        eps = _real_array(dielectric, (3, 3), "dielectric")
+        if not np.allclose(eps, eps.T, rtol=1e-8, atol=1e-10):
+            raise ValueError("dielectric must be symmetric")
+        eps = (eps + eps.T) / 2
+        if np.linalg.eigvalsh(eps)[0] <= 0:
+            raise ValueError("dielectric must be positive definite")
+        return volume, masses, z, eps
+
+    def _nac(self, becs, dielectric):
+        """The analysis to use: ASE's, or with ``becs`` and ``dielectric`` its non-analytic (LO-TO) version."""
+        analysis = self._require_analysis()
+        if becs is None and dielectric is None:
+            return analysis
+        if becs is None or dielectric is None:
+            raise ValueError("the non-analytic correction needs both becs and dielectric")
+        if getattr(analysis, "use_mean_minimum_images", False) or getattr(analysis, "_use_mean_minimum_images", False):
+            raise NotImplementedError("the non-analytic correction interpolates with ASE's plain lattice sum; it is "
+                                      "not available for results run with use_mean_minimum_images=True")
+        _, _, z, eps = self._response_inputs("the non-analytic correction", becs, dielectric)
+        return _NacAnalysis(self, analysis, z, eps)
+
+    def band_structure(self, qpoints, modes=False, verbose=False, *, becs=None, dielectric=None):
+        """Return energies (and optionally modes) at scaled reciprocal coordinates.
+
+        With ``becs`` and ``dielectric`` (as in :meth:`gamma_limit`) the dipole-dipole interaction of the Born charges
+        is treated as in Gonze and Lee (Phys. Rev. B 55, 10355, 1997): its Ewald sum, for the supercell's own lattice,
+        is subtracted from the force constants, the remainder is interpolated as usual, and the full Ewald sum at each
+        q is added back. This gives LO-TO splitting at every q near Gamma; it leaves commensurate points of the
+        supercell unchanged. At exactly Gamma (or a reciprocal lattice vector) the direction is undefined and the
+        analytic result is returned: use :meth:`gamma_limit` for the directional limit.
+        """
+        # ASE 3.30 reads ``path_kc.shape``: q-points must be an array, not a list
+        qpoints = np.asarray(qpoints, dtype=float)
+        return self._nac(becs, dielectric).band_structure(qpoints, modes=modes, verbose=verbose)
 
     def gamma_limit(self, direction, *, becs, dielectric, modes=False):
         """Return signed phonon energies (eV) as q approaches Gamma along a Cartesian direction.
@@ -58,42 +107,16 @@ class PhononResult:
         """
         from ase.units import Bohr, Hartree
 
-        from .embedding import ALIASES, system_value
         from .units import hbar
 
         self._require_analysis()
         atoms = self.atoms
-        charge = system_value(atoms.info, ("total_charge", *ALIASES["total_charge"]), 0.0)
-        if not atoms.pbc.all() or float(charge) != 0.0:
-            raise ValueError("gamma_limit requires a neutral, fully periodic input cell")
-        volume = atoms.cell.volume
-        if not np.isfinite(volume) or volume <= 0:
-            raise ValueError("gamma_limit requires a positive finite cell volume")
-        masses = atoms.get_masses()
-        if not np.isfinite(masses).all() or np.any(masses <= 0):
-            raise ValueError("gamma_limit requires positive finite atomic masses")
-
-        def real_array(value, shape, name):
-            value = np.asarray(value)
-            if (value.shape != shape or not np.issubdtype(value.dtype, np.number)
-                    or np.iscomplexobj(value) or not np.isfinite(value).all()):
-                raise ValueError(f"{name} must be a finite real array with shape {shape}")
-            return value.astype(float, copy=False)
-
-        direction = real_array(direction, (3,), "direction")
+        volume, masses, z, eps = self._response_inputs("gamma_limit", becs, dielectric)
+        direction = _real_array(direction, (3,), "direction")
         scale = np.abs(direction).max()
         if scale == 0:
             raise ValueError("direction must be nonzero")
         q = direction / scale  # only the direction enters the ratio
-        z = real_array(becs, (len(atoms), 3, 3), "becs")
-        if np.any(np.abs(z.sum(axis=0)) > 1e-5):
-            raise ValueError("becs must obey the acoustic sum rule (sum over atoms within 1e-5 e)")
-        eps = real_array(dielectric, (3, 3), "dielectric")
-        if not np.allclose(eps, eps.T, rtol=1e-8, atol=1e-10):
-            raise ValueError("dielectric must be symmetric")
-        eps = (eps + eps.T) / 2
-        if np.linalg.eigvalsh(eps)[0] <= 0:
-            raise ValueError("dielectric must be positive definite")
 
         # Gonze-Lee q -> 0 dipolar force constants; Hartree * Bohr = e²/(4 pi eps0) in eV Å.
         projected = np.einsum("a,iab->ib", q, z).ravel()
@@ -111,12 +134,16 @@ class PhononResult:
             return energies, (eigenvectors.T * inv_sqrt_mass).reshape(-1, len(atoms), 3)
         return energies
 
-    def get_band_structure(self, path, modes=False, verbose=False):
-        """Return ASE BandStructure for an ASE BandPath, optionally with modes."""
-        return self._require_analysis().get_band_structure(path, modes=modes, verbose=verbose)
+    def get_band_structure(self, path, modes=False, verbose=False, *, becs=None, dielectric=None):
+        """Return ASE BandStructure for an ASE BandPath, optionally with modes (``becs``, ``dielectric``: the
+        non-analytic correction of :meth:`band_structure`)."""
+        return self._nac(becs, dielectric).get_band_structure(path, modes=modes, verbose=verbose)
 
-    def get_dos(self, kpts=(10, 10, 10), indices=None, verbose=False):
+    def get_dos(self, kpts=(10, 10, 10), indices=None, verbose=False, *, becs=None, dielectric=None):
         """Return ASE RawDOSData in eV, optionally projected onto selected atoms.
+
+        ``becs`` and ``dielectric`` add the non-analytic correction of :meth:`band_structure` (the Gamma point of an
+        odd mesh keeps its analytic modes).
 
         Projection requires an ASE implementation that honors ``indices``; older
         releases accepting but ignoring it raise NotImplementedError here.
@@ -124,7 +151,7 @@ class PhononResult:
         import inspect
         from ase.spectrum.dosdata import RawDOSData
 
-        analysis = self._require_analysis()
+        analysis = self._nac(becs, dielectric)
         options = dict(kpts=kpts, indices=indices)
         # ASE 3.23 has the same DOS data API but no verbosity keyword.
         if "verbose" in inspect.signature(analysis.get_dos).parameters:
@@ -192,10 +219,14 @@ class Phonons(_SimulationConfig):
         Atom target per native batch; a larger single geometry runs alone.
     max_batch : int or None
         Maximum displaced structures per native compute submission.
+    coloring : bool
+        If True, group two-point displacements with disjoint force supports on
+        eligible local fp64 models. Otherwise use ordinary batching (default).
+        Ineligible structures always use ordinary batching.
 
     Requires ASE and PyTorch. Cells must be fully periodic and unconstrained.
     The N-cell supercell carries the total charge N q and the spin multiplicity
-    N (M - 1) + 1 of the cell's q and M (#431). No automatic relaxation is done.
+    N (M - 1) + 1 of the cell's q and M. No automatic relaxation is done.
     """
 
     _run_options = frozenset(("return_stats", "checkpoint_dir"))
@@ -204,8 +235,8 @@ class Phonons(_SimulationConfig):
     _result_type = PhononResult
 
     def __init__(self, model, *, supercell, delta=0.01, method="Frederiksen", symmetrize=3,
-                 acoustic=True, use_mean_minimum_images=False, max_atoms=None, max_batch=None):
-        validate_settings(delta, max_atoms, max_batch, method)
+                 acoustic=True, use_mean_minimum_images=False, max_atoms=None, max_batch=None, coloring=False):
+        validate_settings(delta, max_atoms, max_batch, method, coloring)
         try:
             repeats = tuple(supercell)
         except TypeError as exc:
@@ -221,7 +252,7 @@ class Phonons(_SimulationConfig):
         self._configure(model, dict(supercell=tuple(int(v) for v in repeats), delta=float(delta),
                                     method=method, symmetrize=int(symmetrize), acoustic=bool(acoustic),
                                     use_mean_minimum_images=bool(use_mean_minimum_images),
-                                    max_atoms=max_atoms, max_batch=max_batch, domains=None))
+                                    max_atoms=max_atoms, max_batch=max_batch, coloring=bool(coloring), domains=None))
 
     def run(self, structures, *, return_stats=False, checkpoint_dir=None):
         """Calculate independent phonon results in input order.
@@ -233,3 +264,592 @@ class Phonons(_SimulationConfig):
         """
         return run_displacements(self, structures, kind="phonons", return_stats=return_stats,
                                  checkpoint_dir=checkpoint_dir)
+
+
+def _real_array(value, shape, name):
+    value = np.asarray(value)
+    if (value.shape != shape or not np.issubdtype(value.dtype, np.number)
+            or np.iscomplexobj(value) or not np.isfinite(value).all()):
+        raise ValueError(f"{name} must be a finite real array with shape {shape}")
+    return value.astype(float, copy=False)
+
+
+def _lattice_points(cell, radius):
+    """Integer triples n whose translation n @ cell can lie within ``radius`` of the origin (a superset)."""
+    recip = np.linalg.inv(cell).T  # rows: b_i / (2 pi)
+    bound = np.ceil(radius * np.linalg.norm(recip, axis=1)).astype(int) + 1
+    axes = [np.arange(-b, b + 1) for b in bound]
+    return np.stack(np.meshgrid(*axes, indexing="ij"), -1).reshape(-1, 3)
+
+
+def _dipole_dipole(atoms, z, eps, q_cart, lam=None, tol=36.0):
+    """Dipole-dipole force constants of the Born charges in ASE's lattice convention.
+
+    Returns the complex (3N, 3N) matrix ``sum_R Phi(a 0, b R) exp(-i q.R)`` (eV / Angstrom^2) of point dipoles
+    ``p = Z u`` (``z[a, field, displacement]``) in a medium of relative permittivity ``eps``, by Ewald summation
+    (Gonze and Lee, Phys. Rev. B 55, 10355, 1997): a reciprocal sum over ``K = q + G != 0`` with the Gaussian factor
+    ``exp(-K.eps.K / (4 lam^2))``, a real-space sum of the ``erfc`` remainder over the anisotropic distance
+    ``D = sqrt(r.eps^-1.r)``, and the self term. The result does not depend on ``lam``; ``tol`` sets both cutoffs
+    (``exp(-tol)``). The ``K = 0`` term is left out, so ``q`` equal to a reciprocal lattice vector gives the
+    analytic (zero-field) part.
+    """
+    from math import erfc, sqrt, pi
+
+    from .electrostatics import COULOMB
+
+    cell = np.asarray(atoms.cell.array, dtype=float)
+    pos = np.asarray(atoms.positions, dtype=float)
+    n = len(atoms)
+    volume = abs(np.linalg.det(cell))
+    if lam is None:
+        lam = sqrt(pi) / volume ** (1 / 3)
+    eps_inv = np.linalg.inv(eps)
+    det = np.linalg.det(eps)
+    lo, hi = np.linalg.eigvalsh(eps)[[0, -1]]
+    out = np.zeros((n, 3, n, 3), dtype=complex)
+
+    # reciprocal sum: K = q + G with K.eps.K / (4 lam^2) < tol
+    kmax = 2 * lam * sqrt(tol / lo)
+    recip = 2 * pi * np.linalg.inv(cell).T  # rows b_i
+    g = _lattice_points(recip, kmax + np.linalg.norm(q_cart)) @ recip
+    k = q_cart + g
+    kek = np.einsum("ka,ab,kb->k", k, eps, k)
+    keep = (kek > 1e-24) & (kek / (4 * lam**2) < tol)
+    k, kek = k[keep], kek[keep]
+    w = (4 * pi / volume) * np.exp(-kek / (4 * lam**2)) / kek  # [K]
+    v = np.einsum("ka,iab->kib", k, z) * np.exp(-1j * (k @ pos.T))[:, :, None]  # (K.Z_a) e^{-i K.tau_a}
+    out += np.einsum("k,kai,kbj->aibj", w, v, v.conj())
+
+    # real-space sum over r = R + tau_b - tau_a, D(r) < tol^(1/2) / lam, excluding r = 0
+    rmax = sqrt(tol) / lam * sqrt(hi)
+    shifts = _lattice_points(cell, rmax + np.ptp(pos, axis=0).max() + 1.0) @ cell
+    rnorm = 1.0 / sqrt(det)
+    for a in range(n):
+        for b in range(n):
+            r = shifts + (pos[b] - pos[a])
+            d2 = np.einsum("ra,ab,rb->r", r, eps_inv, r)
+            sel = (d2 > 1e-20) & (d2 < tol / lam**2)
+            if not sel.any():
+                continue
+            rs, d = r[sel], np.sqrt(d2[sel])
+            phase = np.exp(-1j * ((rs - (pos[b] - pos[a])) @ q_cart))  # exp(-i q.R)
+            x = lam * d
+            ec = np.array([erfc(t) for t in x])
+            gauss = (2 * lam / sqrt(pi)) * np.exp(-x * x)
+            h1 = -ec / d**2 - gauss / d                       # d/dD [erfc(lam D) / D]
+            h2 = 2 * ec / d**3 + gauss * (2 / d**2 + 2 * lam**2)  # second derivative
+            u = rs @ eps_inv  # eps^-1 r
+            # -d_alpha d_beta of erfc(lam D) / (sqrt(det eps) D)
+            f = -(h2[:, None, None] - h1[:, None, None] / d[:, None, None]) * \
+                np.einsum("ra,rb->rab", u, u) / (d * d)[:, None, None] - (h1 / d)[:, None, None] * eps_inv
+            fq = np.einsum("r,rab->ab", phase, f) * rnorm
+            out[a, :, b, :] += z[a].T @ fq @ z[b]
+    # self term of the Gaussian charge cloud: -(4 lam^3 / (3 sqrt(pi) sqrt(det eps))) eps^-1 per atom
+    self_t = (4 * lam**3 / (3 * sqrt(pi) * sqrt(det))) * eps_inv
+    for a in range(n):
+        out[a, :, a, :] -= z[a].T @ self_t @ z[a]
+    return COULOMB * out.reshape(3 * n, 3 * n)
+
+
+class _NacAnalysis:
+    """ASE phonon analysis with the non-analytic dipole-dipole correction of Gonze and Lee.
+
+    The supercell's dipole-dipole force constants (the Ewald sum sampled on the supercell's commensurate q-points and
+    transformed back to its lattice vectors) are subtracted from the force constants; the remainder is interpolated
+    by ASE's plain lattice sum and the Ewald sum at q is added back. ``get_band_structure`` and ``get_dos`` are ASE's
+    own methods, run on this ``band_structure``.
+    """
+
+    def __init__(self, result, analysis, z, eps):
+        self.atoms = analysis.atoms
+        self.indices = analysis.indices
+        if len(self.indices) != len(result.atoms):
+            raise NotImplementedError("the non-analytic correction needs the force constants of every atom")
+        self._atoms, self._z, self._eps = result.atoms, z, eps
+        if hasattr(analysis, "get_lattice_vectors"):  # ASE >= 3.30: (cells, 3)
+            lattice = analysis.get_lattice_vectors().T
+        else:
+            lattice = getattr(analysis, "_lattice_vectors_array", None)
+            lattice = lattice if lattice is not None else analysis.compute_lattice_vectors()
+        self._R = np.asarray(lattice)  # (3, cells)
+        # ASE >= 3.30 Fourier-sums over atom-to-atom vectors, exp(+2 pi i q.(R + s_b - s_a)) in scaled coordinates,
+        # where earlier releases used exp(-2 pi i q.R): the same energies, modes conjugated and rephased per atom.
+        # Follow the installed ASE so that the corrected modes are ASE's: s_b - s_a is the vector to the reference cell.
+        vectors = getattr(analysis, "atom2atom_vectors", None)
+        self._relative = None if vectors is None else np.asarray(vectors[:, analysis.refcell_offset], dtype=float)
+        self._C = result._force_constant_blocks()
+        self._supercell = tuple(int(x) for x in np.asarray(analysis.supercell if hasattr(analysis, "supercell")
+                                                           else analysis.N_c))
+        self._m_inv = np.repeat(self._atoms.get_masses()[self.indices] ** -0.5, 3)
+        self._recip = 2 * np.pi * np.linalg.inv(self._atoms.cell.array).T  # rows b_i, q_cart = q_c @ recip
+        # the supercell's own dipole-dipole force constants: C_dd[R] = 1/Nq sum_q D_dd(q) exp(+2 pi i q.R)
+        grid = np.stack(np.meshgrid(*[np.arange(s) / s for s in self._supercell], indexing="ij"), -1).reshape(-1, 3)
+        cdd = np.zeros(self._C.shape, dtype=complex)
+        for qc in grid:
+            d = self._dd(qc)
+            cdd += np.exp(2j * np.pi * (qc @ self._R))[:, None, None] * d[None]
+        cdd /= len(grid)
+        if np.abs(cdd.imag).max() > 1e-8 * max(1.0, np.abs(cdd.real).max()):
+            raise RuntimeError("non-analytic correction: the supercell dipole-dipole force constants are not real")
+        self._short = self._C - cdd.real
+
+    def _dd(self, q_c):
+        return _dipole_dipole(self._atoms, self._z, self._eps, np.asarray(q_c, dtype=float) @ self._recip)
+
+    def dynamical_matrix(self, q_c):
+        """The mass-weighted dynamical matrix (eV / Angstrom^2 / amu) at scaled q, with the correction, in the
+        installed ASE's phase convention."""
+        q_c = np.asarray(q_c, dtype=float)
+        if self._relative is None:
+            return self._lattice_sum(q_c)
+        phase = np.repeat(np.repeat(np.exp(2j * np.pi * (self._relative @ q_c)), 3, axis=0), 3, axis=1)
+        return self._lattice_sum(-q_c) * phase
+
+    def _lattice_sum(self, q_c):
+        """The dynamical matrix in the convention of ASE before 3.30, sum_R D(R) exp(-2 pi i q.R)."""
+        phase = np.exp(-2j * np.pi * (q_c @ self._R))
+        c = np.einsum("n,nij->ij", phase, self._short) + self._dd(q_c)
+        # (not symmetrised: as ASE, band_structure reads the upper triangle; the lattice sum of an even supercell is
+        # not exactly Hermitian away from its commensurate points)
+        return self._m_inv[:, None] * c * self._m_inv[None, :]
+
+    def band_structure(self, path_kc, modes=False, born=False, verbose=False):
+        from ase import units
+
+        if born:
+            raise ValueError("born=True is ASE's own correction; this analysis applies Gonze and Lee's")
+        omega, vecs = [], []
+        for q_c in np.atleast_2d(np.asarray(path_kc, dtype=float)):
+            d = self.dynamical_matrix(q_c)
+            if modes:
+                w2, u = np.linalg.eigh(d, UPLO="U")
+                order = w2.argsort()
+                vecs.append((self._m_inv[:, None] * u[:, order]).T.reshape(-1, len(self.indices), 3))
+            else:
+                w2 = np.linalg.eigvalsh(d, UPLO="U")
+            w2 = np.sort(w2)
+            omega.append(np.sign(w2) * np.sqrt(np.abs(w2)))
+        s = units._hbar * 1e10 / np.sqrt(units._e * units._amu)  # sqrt(eV / Angstrom^2 / amu) -> eV, as ASE
+        omega = s * np.asarray(omega)
+        return (omega, np.asarray(vecs)) if modes else omega
+
+    def get_band_structure(self, path, modes=False, verbose=False):
+        from ase.phonons import Phonons as ASEPhonons
+
+        return ASEPhonons.get_band_structure(self, path, modes=modes)
+
+    def get_dos(self, kpts=(10, 10, 10), indices=None, verbose=False):
+        from ase.phonons import Phonons as ASEPhonons
+
+        return ASEPhonons.get_dos(self, kpts=kpts, indices=indices)
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Phonons at selected commensurate wave vectors in non-diagonal supercells (#782)
+
+
+def _rational_qpoints(qpoints, max_denominator):
+    """Exact fractions in [0, 1) of scaled wave vectors, as an (n, 3) integer numerator array and a common
+    denominator per point."""
+    from fractions import Fraction
+    from math import lcm
+
+    q = np.asarray(qpoints, dtype=float)
+    if q.ndim == 1:
+        q = q[None]
+    if q.ndim != 2 or q.shape[1] != 3 or not len(q) or not np.isfinite(q).all():
+        raise ValueError("qpoints must be a finite (n, 3) array of scaled reciprocal coordinates")
+    out = []
+    for row in q:
+        fr = [Fraction(float(x)).limit_denominator(max_denominator) for x in row]
+        if any(abs(float(f) - x) > 1e-8 for f, x in zip(fr, row)):
+            raise ValueError(f"q-point {row.tolist()} is not a fraction with denominator at most {max_denominator}: "
+                             "it is not commensurate with a supercell of that size")
+        den = lcm(*(f.denominator for f in fr))
+        out.append((tuple(int((f * den).numerator) % den for f in fr), den))
+    return out
+
+
+def _reduced(num, den):
+    """The exact point num / den in the form of :func:`_rational_qpoints`: numerators in [0, den), lowest terms."""
+    from math import gcd
+
+    num = [int(x) % den for x in num]
+    g = gcd(den, *num)
+    return tuple(x // g for x in num), den // g
+
+
+def _hnf_rows(rows):
+    """A basis (3 rows) of the integer lattice spanned by ``rows`` (full rank), in upper-triangular Hermite form."""
+    a = [list(map(int, r)) for r in rows]
+    basis = []
+    for col in range(3):
+        while True:
+            nz = [r for r in a if r[col] != 0]
+            if len(nz) <= 1:
+                break
+            nz.sort(key=lambda r: abs(r[col]))
+            pivot = nz[0]
+            for r in nz[1:]:
+                f = r[col] // pivot[col]
+                for k in range(3):
+                    r[k] -= f * pivot[k]
+            a = [r for r in a if any(r)]
+        pivot = next(r for r in a if r[col] != 0)
+        if pivot[col] < 0:
+            pivot = [-x for x in pivot]
+        a = [r for r in a if r[col] == 0]
+        basis.append(pivot)
+    for i in range(3):  # reduce entries above each pivot
+        for j in range(i):
+            f = basis[j][i] // basis[i][i]
+            basis[j] = [x - f * y for x, y in zip(basis[j], basis[i])]
+    return np.array(basis, dtype=np.int64)
+
+
+def _commensurate_index(points):
+    """Index of Z^3 in the group generated by Z^3 and the given exact q-points: the smallest supercell size."""
+    from math import lcm
+
+    den = lcm(*(d for _, d in points))
+    gens = [[den if i == j else 0 for j in range(3)] for i in range(3)]
+    gens += [[n * (den // d) for n in num] for num, d in points]
+    b = _hnf_rows(gens)
+    return den**3 // int(round(abs(np.linalg.det(b)))), den, b
+
+
+def commensurate_supercell(qpoints, cell=None, *, max_denominator=64):
+    """The smallest integer supercell matrix ``M`` (rows: supercell vectors in units of the input cell's) with
+    ``M @ q`` integral for every scaled wave vector ``q`` given.
+
+    Its determinant is the order of the group the points generate modulo reciprocal lattice vectors, so the cell is
+    also commensurate with every integer multiple of each point, including ``-q``. For q = (1, 2, 1)/5 that is 5, not
+    the 125 of a diagonal 5 x 5 x 5 cell. With ``cell`` (rows: the input cell's vectors in Angstrom), the result is
+    Minkowski-reduced: the same superlattice with the shortest vectors.
+    """
+    points = _rational_qpoints(qpoints, max_denominator)
+    index, den, b = _commensurate_index(points)
+    # the supercell lattice is the dual of the lattice spanned by the points: M = den * inv(B)^T, B = den * that basis
+    adj = np.round(np.linalg.inv(b.astype(float)) * np.linalg.det(b.astype(float))).astype(np.int64)
+    detb = int(round(np.linalg.det(b.astype(float))))
+    m = den * adj.T
+    if np.any(m % detb):
+        raise RuntimeError("commensurate supercell: non-integral dual basis")
+    m //= detb
+    if np.linalg.det(m.astype(float)) < 0:
+        m[0] = -m[0]
+    if cell is not None:
+        from ase.geometry.minkowski_reduction import minkowski_reduce
+
+        _, op = minkowski_reduce(m @ np.asarray(cell, dtype=float))
+        m = np.asarray(op, dtype=np.int64) @ m
+        if np.linalg.det(m.astype(float)) < 0:
+            m = -m
+    assert int(round(np.linalg.det(m.astype(float)))) == index
+    for num, d in points:
+        assert not np.any((m @ np.array(num, dtype=np.int64)) % d)
+    return m
+
+
+def _symmetry_rotations(atoms, tol=1e-5):
+    """Integer rotations R (fractional coordinates, s -> R s + t) of the crystal's space group with entries in
+    {-1, 0, 1}. Complete for a Minkowski-reduced cell; otherwise a subgroup, which only costs savings."""
+    from itertools import product
+
+    cell = np.asarray(atoms.cell.array, dtype=float)
+    metric = cell @ cell.T
+    frac = atoms.get_scaled_positions(wrap=True)
+    numbers = atoms.numbers
+    scale = max(np.abs(metric).max(), 1.0)
+    rs = np.array(list(product((-1, 0, 1), repeat=9)), dtype=np.int64).reshape(-1, 3, 3)
+    rs = rs[np.abs(np.abs(np.linalg.det(rs.astype(float))) - 1) < 1e-6]
+    rs = rs[np.abs(np.einsum("nji,jk,nkl->nil", rs, metric, rs) - metric).max(axis=(1, 2)) <= tol * scale]
+    found = []
+    for r in rs:
+        moved = frac @ r.T
+        for j in np.flatnonzero(numbers == numbers[0]):
+            shift = frac[j] - moved[0]
+            ok = True
+            for i in range(len(atoms)):
+                d = moved[i] + shift - frac
+                d -= np.rint(d)
+                hit = (np.linalg.norm(d @ cell, axis=1) < 1e-4) & (numbers == numbers[i])
+                if not hit.any():
+                    ok = False
+                    break
+            if ok:
+                found.append(r)
+                break
+    return found
+
+
+@dataclass
+class CommensurateSupercell:
+    """One supercell of a :class:`CommensuratePhonons` plan: ``matrix`` (rows: supercell vectors in units of the
+    input cell's), its ``size`` (determinant, input cells) and the indices of the requested q-points it serves."""
+
+    matrix: np.ndarray
+    size: int
+    qpoints: list
+
+
+@dataclass
+class CommensuratePhononResult:
+    """Phonon energies at the requested wave vectors.
+
+    ``energies`` has shape (q-points, 3N), in eV, sorted, with ASE's signed convention for unstable modes (negative
+    for an imaginary frequency). ``modes`` (only with ``modes=True``) has shape (q-points, 3N, N, 3): Cartesian
+    displacement patterns in the cell-periodic convention of :meth:`dynamical_matrix`, normalised to unit mass norm.
+    ``supercells`` is the plan that was run. ``evaluations`` counts displaced structures and ``atoms_evaluated``
+    their atoms. ``hermitian_error`` is the largest ``|D - D^H| / |D|`` before symmetrisation over the computed
+    points (finite-displacement noise; it vanishes for exact force constants).
+    """
+
+    atoms: object
+    qpoints: np.ndarray
+    energies: np.ndarray
+    supercells: list
+    evaluations: int
+    atoms_evaluated: int
+    hermitian_error: float
+    modes: np.ndarray | None = None
+    equivalent: np.ndarray | None = field(default=None, repr=False)
+    _dynamical: dict = field(default_factory=dict, repr=False)
+
+    def dynamical_matrix(self, index):
+        """The mass-weighted dynamical matrix (eV / Angstrom^2 / amu) of requested point ``index`` (computed
+        directly, not by symmetry): ``sum_R Phi(a 0, b R) exp(-2 pi i q.R) / sqrt(m_a m_b)``, the lattice-vector
+        convention of ASE before 3.30."""
+        if index not in self._dynamical:
+            raise KeyError(f"q-point {index} was obtained by symmetry from q-point {int(self.equivalent[index])}")
+        return self._dynamical[index].copy()
+
+
+class CommensuratePhonons:
+    """Phonons at a few commensurate wave vectors, each from the smallest supercell that contains its phases.
+
+    A diagonal ``supercell=(n, n, n)`` serves every point of an n x n x n grid. A single point q = p/n needs only a
+    cell of n input cells (:func:`commensurate_supercell`), and its multiples, including ``-q``, come with it. This
+    plans the supercells for a requested set, displaces each atom of one input cell by ``+-delta`` along x, y and z
+    in every supercell, and Fourier-transforms the force constants at the requested points. At a commensurate point
+    that is the exact harmonic dynamical matrix, up to the finite displacement: there is no interpolation.
+
+    Parameters
+    ----------
+    model : TurboMACE or path-like
+        The potential (anything with TurboMACE's ``compute``).
+    delta : float
+        Two-point displacement in Angstrom (default 0.01).
+    plan : {"auto", "nondiagonal", "diagonal"}
+        ``"nondiagonal"`` groups the points into the fewest atoms in total: a point joins another's cell when one
+        cell for both is no larger than the two. ``"diagonal"`` uses one diagonal cell commensurate with every point
+        (the plan of :class:`Phonons`). ``"auto"`` (default) takes the plan with fewer atoms per displacement.
+    symmetry : bool
+        Compute one point per set of points related by the crystal's rotations and time reversal, and give the others
+        its energies (default True). Not used with ``modes=True``.
+    acoustic : bool
+        Impose the translational sum rule on each supercell's force constants (default True), so the Gamma point has
+        three zero modes.
+    max_atoms : int
+        Atoms per native ``compute`` call (default 3000).
+    max_denominator : int
+        Largest denominator of a requested coordinate (default 64).
+
+    Notes
+    -----
+    The input cell must be periodic, unconstrained, and relaxed with the same model. The polar non-analytic
+    correction is zero at every point a supercell contains except Gamma, so these energies are complete for
+    q != 0; for the direction-dependent Gamma limit use :meth:`PhononResult.gamma_limit`. The energies are those
+    at the requested points only: for a smooth band structure or a DOS on a dense mesh, use :class:`Phonons`, whose
+    force constants interpolate anywhere.
+    """
+
+    def __init__(self, model, *, delta=0.01, plan="auto", symmetry=True, acoustic=True, max_atoms=3000,
+                 max_denominator=64):
+        from .model import resolve_potential
+
+        if plan not in ("auto", "nondiagonal", "diagonal"):
+            raise ValueError('plan must be "auto", "nondiagonal" or "diagonal"')
+        if not (isinstance(delta, (int, float)) and np.isfinite(delta) and delta > 0):
+            raise ValueError("delta must be a positive finite number")
+        for name, value in (("max_atoms", max_atoms), ("max_denominator", max_denominator)):
+            if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        self.model = resolve_potential(model, "CommensuratePhonons", needs=("compute",))
+        self.delta, self.plan_kind, self.symmetry, self.acoustic = float(delta), plan, bool(symmetry), bool(acoustic)
+        self.max_atoms, self.max_denominator = int(max_atoms), int(max_denominator)
+
+    def _classes(self, atoms, points):
+        """For each point, the index of the first equivalent point (rotations and time reversal), or itself."""
+        rotations = _symmetry_rotations(atoms) if self.symmetry else [np.eye(3, dtype=np.int64)]
+        inverses = [np.round(np.linalg.inv(r.astype(float))).astype(np.int64) for r in rotations]
+        keys = {}
+        rep = []
+        for i, (num, den) in enumerate(points):
+            v = np.array(num, dtype=np.int64)
+            orbit = set()
+            for inv in inverses:
+                w = v @ inv  # q' = q R^-1 (row vector)
+                for s in (1, -1):
+                    orbit.add((tuple(int(x) for x in (s * w) % den), den))
+            hit = next((keys[o] for o in orbit if o in keys), None)
+            if hit is None:
+                keys[(tuple(int(x) for x in v % den), den)] = i
+                rep.append(i)
+            else:
+                rep.append(hit)
+        return np.array(rep)
+
+    def plan(self, atoms, qpoints, *, modes=False):
+        """The supercells :meth:`run` would use, and for each requested point the point it is computed at."""
+        from math import lcm
+
+        points = _rational_qpoints(qpoints, self.max_denominator)
+        equivalent = (self._classes(atoms, points) if self.symmetry and not modes else np.arange(len(points)))
+        needed = sorted(set(equivalent.tolist()))
+        cell = np.asarray(atoms.cell.array, dtype=float)
+        diag = [lcm(*(d // np.gcd(int(n[k]), d) for n, d in (points[i] for i in needed))) for k in range(3)]
+        diag_size = int(np.prod(diag))
+        if self.plan_kind == "diagonal":
+            return [CommensurateSupercell(np.diag(diag).astype(np.int64), diag_size, needed)], equivalent
+        # a point in the cyclic group of another shares its cell; then merge two groups while one cell for both is
+        # no larger than the two cells (greedy, for up to 64 groups: beyond that the gain rarely pays for the search)
+        groups, orbits = [], []
+        for i in sorted(needed, key=lambda i: -_commensurate_index([points[i]])[0]):
+            hit = next((g for g, orbit in zip(groups, orbits) if points[i] in orbit), None)
+            if hit is not None:
+                hit.append(i)
+                continue
+            groups.append([i])
+            orbits.append({_reduced([k * x for x in points[i][0]], points[i][1]) for k in range(points[i][1])})
+        sizes = [_commensurate_index([points[g[0]]])[0] for g in groups]
+        joint = {}
+
+        def joined(a, b):
+            key = (tuple(groups[a]), tuple(groups[b]))
+            if key not in joint:
+                joint[key] = _commensurate_index([points[i] for i in groups[a] + groups[b]])[0]
+            return joint[key]
+
+        while 1 < len(groups) <= 64:
+            best = None
+            for a in range(len(groups)):
+                for b in range(a + 1, len(groups)):
+                    size = joined(a, b)
+                    gain = sizes[a] + sizes[b] - size
+                    if gain >= 0 and (best is None or (gain, -size) > (best[0], -best[3])):
+                        best = (gain, a, b, size)
+            if best is None:
+                break
+            _, a, b, size = best
+            groups[a] = sorted(groups[a] + groups.pop(b))
+            sizes[a] = size
+            sizes.pop(b)
+        if self.plan_kind == "auto" and diag_size <= sum(sizes):
+            cells = [CommensurateSupercell(np.diag(diag).astype(np.int64), diag_size, needed)]
+        else:
+            cells = [CommensurateSupercell(commensurate_supercell([_qpoint_row(points[i]) for i in g], cell,
+                                                                  max_denominator=self.max_denominator),
+                                           s, sorted(g)) for g, s in zip(groups, sizes)]
+        return cells, equivalent
+
+    def run(self, atoms, qpoints, *, modes=False):
+        """Energies (and with ``modes=True`` displacement patterns) at the scaled wave vectors ``qpoints``."""
+        from ase import units
+        from ase.build import make_supercell
+
+        from ._displacement_run import _inputs, _supercell_info
+
+        (atoms,), _, _, _ = _inputs([atoms], "phonons", None)
+        q = np.atleast_2d(np.asarray(qpoints, dtype=float))
+        cells, equivalent = self.plan(atoms, q, modes=modes)
+        n = len(atoms)
+        masses = atoms.get_masses()
+        frac0 = atoms.get_scaled_positions(wrap=False)
+        prim = np.asarray(atoms.cell.array, dtype=float)
+        jobs, layout = [], []
+        for c, plan in enumerate(cells):
+            sc = make_supercell(atoms, plan.matrix.astype(float), order="cell-major", wrap=False)
+            sc.info = _supercell_info(atoms.info, (plan.size,))
+            # each supercell atom as (basis atom, integer translation in input cells)
+            basis = np.arange(len(sc)) % n
+            t = sc.positions @ np.linalg.inv(prim) - frac0[basis]
+            trans = np.rint(t).astype(np.int64)
+            if np.abs(t - trans).max() > 1e-6:
+                raise RuntimeError("commensurate supercell: atoms are not at lattice translations of the input cell")
+            ref = [int(np.flatnonzero(basis == b)[0]) for b in range(n)]
+            layout.append((basis, trans, ref))
+            for b in range(n):
+                for axis in range(3):
+                    for sign in (1, -1):
+                        d = sc.copy()
+                        d.positions[ref[b], axis] += sign * self.delta
+                        jobs.append((c, b, axis, sign, d))
+        forces = self._forces([job[-1] for job in jobs])
+        # raw force constants per supercell: phi[c][b, axis, atom, beta] = -dF / du
+        phi = [np.zeros((n, 3, len(layout[c][0]), 3)) for c in range(len(cells))]
+        for (c, b, axis, sign, _), f in zip(jobs, forces):
+            phi[c][b, axis] -= sign * f / (2 * self.delta)
+        if self.acoustic:
+            for c in range(len(cells)):
+                basis, _, ref = layout[c]
+                total = phi[c].sum(axis=2)  # (n, 3, 3): should vanish
+                for b in range(n):
+                    phi[c][b, :, ref[b], :] -= total[b]
+        inv_sqrt = np.repeat(masses ** -0.5, 3)
+        dyn, herm = {}, 0.0
+        for c, plan in enumerate(cells):
+            basis, trans, ref = layout[c]
+            onehot = np.zeros((len(basis), n))
+            onehot[np.arange(len(basis)), basis] = 1.0
+            qs = q[plan.qpoints]
+            d = np.zeros((len(qs), n, 3, n, 3), dtype=complex)
+            for b in range(n):
+                phase = np.exp(-2j * np.pi * (qs @ (trans - trans[ref[b]]).T))  # [q, supercell atom]
+                d[:, b] = np.einsum("qa,ac,xay->qxcy", phase, onehot, phi[c][b], optimize=True)
+            d = d.reshape(len(qs), 3 * n, 3 * n) * inv_sqrt[None, :, None] * inv_sqrt[None, None, :]
+            for i, di in zip(plan.qpoints, d):
+                scale = max(np.abs(di).max(), 1e-300)
+                herm = max(herm, float(np.abs(di - di.conj().T).max() / scale))
+                dyn[i] = (di + di.conj().T) / 2
+        factor = units._hbar * 1e10 / np.sqrt(units._e * units._amu)
+        energies = np.zeros((len(q), 3 * n))
+        vectors = np.zeros((len(q), 3 * n, n, 3), dtype=complex) if modes else None
+        for i in range(len(q)):
+            d = dyn[int(equivalent[i])]
+            if modes:
+                w2, u = np.linalg.eigh(d)
+                vectors[i] = (inv_sqrt[:, None] * u).T.reshape(3 * n, n, 3)
+            else:
+                w2 = np.linalg.eigvalsh(d)
+            energies[i] = factor * np.sign(w2) * np.sqrt(np.abs(w2))
+        return CommensuratePhononResult(atoms=atoms, qpoints=q.copy(), energies=energies, supercells=cells,
+                                        evaluations=len(jobs), atoms_evaluated=sum(len(j[-1]) for j in jobs),
+                                        hermitian_error=herm, modes=vectors, equivalent=equivalent,
+                                        _dynamical=dyn)
+
+    def _forces(self, structures):
+        out, batch, count = [], [], 0
+
+        def flush():
+            if not batch:
+                return
+            res = self.model.compute(batch, forces=True, stress=False, max_atoms=self.max_atoms)
+            f = np.asarray(res["forces"], dtype=float)
+            if f.shape != (sum(len(s) for s in batch), 3) or not np.isfinite(f).all():
+                raise ValueError("CommensuratePhonons needs finite forces for every displaced structure")
+            offsets = np.cumsum([0] + [len(s) for s in batch])
+            out.extend(f[a:b] for a, b in zip(offsets[:-1], offsets[1:]))
+
+        for s in structures:
+            if batch and count + len(s) > self.max_atoms:
+                flush()
+                batch, count = [], 0
+            batch.append(s)
+            count += len(s)
+        flush()
+        return out
+
+
+def _qpoint_row(point):
+    num, den = point
+    return [x / den for x in num]

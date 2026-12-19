@@ -1,5 +1,5 @@
 #pragma once
-// A self-contained mixed-radix FFT for the host mesh codes (FourierD3 #551, the MACELES mesh path #544): Stockham
+// A self-contained mixed-radix FFT for the host mesh codes (FourierD3 the MACELES mesh path): Stockham
 // passes of radix 4, 2, 3, 5 and a generic radix for other prime factors (O(n p) per factor p: sizes with large prime
 // factors are slow, not wrong), and 3D real-to-complex / complex-to-real transforms of channel batches, OpenMP-parallel
 // over lines. Built once per CPU module as its own static library (turbomace_mesh, CMakeLists.txt), so the FourierD3

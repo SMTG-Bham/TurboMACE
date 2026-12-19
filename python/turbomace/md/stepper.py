@@ -36,11 +36,11 @@ class MDState:
     timestep: float
     dt: float
     constraints = None  # a turbomace.constraints.BatchConstraints
-    kt_schedule = None  # a turbomace.md.schedule.KtSchedule when a target temperature moves (#127)
+    kt_schedule = None  # a turbomace.md.schedule.KtSchedule when a target temperature moves
     com_mask = None     # per system: 1.0 where remove_com_velocity acts (None: everywhere)
-    pos_lo = None       # float32 state (Metal, #391): what ``pos`` lacks of the positions (see compensated_drift)
+    pos_lo = None       # float32 state (Metal): what ``pos`` lacks of the positions (see compensated_drift)
     pos_ver = -1        # ``pos._version`` after the last compensated drift
-    static_cell = False  # ``volume`` is a buffer written in place (a CUDA step graph's, #503): set_cell copies into it
+    static_cell = False  # ``volume`` is a buffer written in place (a CUDA step graph's): set_cell copies into it
 
     @property
     def segments(self):
@@ -64,7 +64,7 @@ class MDState:
 
     def centre_velocities(self):
         """Per atom the velocity of its scaled centre: the cluster's centre-of-mass velocity for the atoms of a bonded
-        cluster, its own otherwise (molecular barostats, #514)."""
+        cluster, its own otherwise (molecular barostats)."""
         return self.constraints.centre_velocity(self, self.vel, self.mass)
 
     def kinetic_molecular(self):
@@ -101,7 +101,7 @@ class MDState:
 
     def kt_cached(self, key, make):
         """As :meth:`cached` for a value derived from ``kt``: made again at every use while a target-temperature
-        schedule moves ``kt`` (#127), so thermostats follow the ramp (and CUDA step graphs capture the recomputation)."""
+        schedule moves ``kt``, so thermostats follow the ramp (and CUDA step graphs capture the recomputation)."""
         return make() if self.kt_schedule is not None else self.cached(key, make)
 
     def clear_cache(self):
@@ -121,7 +121,7 @@ class MDState:
 
 def compensated_drift(st, h):
     """``pos += h vel`` with the rounding carried in ``st.pos_lo`` (Kahan's compensated summation): the positions are
-    ``pos + pos_lo``. Float32 state (Metal, #391) rounds every drift to the positions' spacing (2e-6 A at 30 A), a
+    ``pos + pos_lo``. Float32 state (Metal) rounds every drift to the positions' spacing (2e-6 A at 30 A), a
     random walk in the energy: NVE, 1728 Si at 600 K, MACE-MP-0 medium, 2000 fs, three seeds, the fitted drift of the
     conserved energy (eV per 1000 steps) was +3.2, +1.2, +1.3e-4 with the float64 host state, +2.7, +1.2, +0.9e-4
     carried and +1.5, -3.1, +4.6e-4 plain float32. ``pos`` itself stays the float32 value the engine reads. Anything else that moves
@@ -130,7 +130,9 @@ def compensated_drift(st, h):
     pos, lo = st.pos, st.pos_lo
     if pos._version != st.pos_ver:
         lo.zero_()
-    y = torch.add(lo, st.vel, alpha=h)
+    # Plain multiply then add, not torch's fused add_(alpha=)/addcmul_/lerp: on arm64 those round differently in
+    # their vector loop and scalar tail, so an atom's bits would depend on the batch it runs in.
+    y = lo + st.vel * h
     t = pos + y
     lo.copy_(y - (t - pos))
     pos.copy_(t)
@@ -163,7 +165,7 @@ class MDStepper:
         self.split_drift = bool(self.at[Stage.MID])
         self.needs_virial = ensemble.needs_virial
         self.varies_cell = ensemble.varies_cell
-        # a barostat that scales the bonded clusters as rigid bodies (molecular=True, #514): the pressure is the
+        # a barostat that scales the bonded clusters as rigid bodies (molecular=True): the pressure is the
         # molecular one (virial without the constraint forces', kinetic term of the centres of mass)
         self.molecular = any(getattr(c, "molecular", False) for c in ensemble.components)
         # stages at which a barostat acts: with constraints the cell move is followed by _constrain_cell
@@ -216,16 +218,16 @@ class MDStepper:
             if st.pos_lo is not None:
                 compensated_drift(st, h)
                 return
-            st.pos.add_(st.vel, alpha=h)
+            st.pos.add_(st.vel * h)
             return
         x_old = st.pos.clone()
-        st.pos.add_(st.vel, alpha=h)
+        st.pos.add_(st.vel * h)
         x_free = st.pos.clone()
         if self.varies_cell and c.has_bonds and not self.molecular:  # a barostat sees the bond constraints' centripetal forces too
             w = c.shake_virial(st, x_old, x_free, h, st.dt)
             st.w_shake = w if getattr(st, "w_shake", None) is None else st.w_shake + w
         c.adjust_positions(st, x_old, st.pos)
-        st.vel.add_(st.pos - x_free, alpha=1.0 / h)  # RATTLE: the constraint impulse of the position correction
+        st.vel.add_((st.pos - x_free) * (1.0 / h))  # RATTLE: the constraint impulse of the position correction
 
     def constrain_forces(self, st):
         """Add restraint forces and energies and project the forces (after every force evaluation). With a barostat
@@ -242,7 +244,7 @@ class MDStepper:
     def before_forces(self, st):
         """Pre-step components, half kick, drift (split around the ``MID`` components)."""
         half = 0.5 * st.dt
-        if st.kt_schedule is not None:  # the target temperature of this step (#127; a function of st.nstep alone)
+        if st.kt_schedule is not None:  # the target temperature of this step (a function of st.nstep alone)
             st.kt_schedule.apply(st)
         if st.constraints is not None:
             st.w_shake = None

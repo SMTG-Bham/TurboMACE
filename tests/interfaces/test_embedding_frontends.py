@@ -1,4 +1,4 @@
-"""Joint-embedding charge and spin reach the engine through every frontend (#355 defect 1).
+"""Joint-embedding charge and spin reach the engine through every frontend (defect 1).
 
 ``TurboMACE.compute`` reads ``total_charge``/``total_spin`` from ``atoms.info``; MD, relaxation (batches and
 refills), PIMD (bead expansion and microbatches), ``bead_energies`` and ``torch_op.energy`` must evaluate the same
@@ -180,7 +180,7 @@ def test_invalid_feature_fails_before_the_run(model):
 
 
 def test_per_atom_features_come_from_atoms_arrays():
-    """The drivers read a per-atom feature from atoms.arrays (#431; tests/interfaces/test_per_atom_features.py runs
+    """The drivers read a per-atom feature from atoms.arrays (tests/interfaces/test_per_atom_features.py runs
     them): one array per structure, selected in batch order; a missing one fails by name before the run."""
     from turbomace.embedding import PerAtom, select_features
 
@@ -240,7 +240,7 @@ def test_metal_md_and_pimd_keep_features(exported):
 
 
 def test_fixed_features_fold_into_the_element_table(exported, model):
-    """fix_features (#429): a copy with the charge and spin folded into the element table has no per-atom input
+    """fix_features: a copy with the charge and spin folded into the element table has no per-atom input
     and gives the original model's results for those values, on structures without charge or spin."""
     from turbomace.embedding import fix_features
 

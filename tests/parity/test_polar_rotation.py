@@ -1,4 +1,4 @@
-"""MACE-POLAR-1 rotation error of open-boundary systems, against mace-torch's own (#386).
+"""MACE-POLAR-1 rotation error of open-boundary systems, against mace-torch's own.
 
 graph_longrange's real-space electrostatics (``pbc=False``) evaluate each l = 1 multipole as point charges displaced
 by a small ``delta`` along the lab-frame axes, so a model with atomic dipoles is not exactly rotationally invariant
@@ -121,7 +121,7 @@ def test_rotation_error_matches_mace_torch(checkpoint, device):
                   f"max |dF| {np.abs(df_m).max():.3e} eV/A; TurboMACE dE {de_t:+.3e} eV, "
                   f"max |dF| {np.abs(df_t).max():.3e} eV/A")
             msg = (f"{name}, rotation {k}: TurboMACE's rotation error no longer matches mace-torch's. If mace-torch "
-                   "changed its open-boundary l = 1 evaluation, follow it (#386)")
+                   "changed its open-boundary l = 1 evaluation, follow it")
             assert abs(de_t - de_m) < 1e-9, msg
             assert np.abs(df_t - df_m).max() < 1e-8, msg
             if lmax == 0 or all(at.pbc):

@@ -1,4 +1,4 @@
-// turbomace-nvrtc-helper (#507): compiles the NVRTC programs of a job file into the on-disk kernel cache and exits
+// turbomace-nvrtc-helper: compiles the NVRTC programs of a job file into the on-disk kernel cache and exits
 // (cuda_nvrtc_helper.hpp starts it and describes the protocol).
 //
 // usage: turbomace-nvrtc-helper <job file>
@@ -75,6 +75,22 @@ nvrtcResult nvrtcGetProgramLog(nvrtcProgram prog, char* log) { return api.log(pr
 nvrtcResult nvrtcGetCUBINSize(nvrtcProgram prog, size_t* size) { return api.cubin_size(prog, size); }
 nvrtcResult nvrtcGetCUBIN(nvrtcProgram prog, char* cubin) { return api.cubin(prog, cubin); }
 
+// libnvrtc opens libnvrtc-builtins.so.<major>.<minor> by name when it compiles. A pip wheel's libnvrtc has no
+// RUNPATH: the starting process has the builtins from PyTorch or its library path, but here that name resolves through
+// the helper's own library path, which may hold none (every program then fails) or another version's. Loading the
+// copy beside the job's libnvrtc first makes the name resolve to it (a loaded library is found by its soname).
+// Without one there, the library path decides, as before.
+static void preload_builtins(const std::string& nvrtc) {
+  const size_t slash = nvrtc.rfind('/');
+  int major = 0, minor = 0;
+  if (slash == std::string::npos || api.version(&major, &minor) != NVRTC_SUCCESS) return;
+  const std::string path =
+      nvrtc.substr(0, slash + 1) + "libnvrtc-builtins.so." + std::to_string(major) + "." + std::to_string(minor);
+  if (::access(path.c_str(), R_OK) != 0) return;
+  if (!dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL))
+    fprintf(stderr, "turbomace-nvrtc-helper: cannot load %s: %s\n", path.c_str(), dlerror());
+}
+
 int main(int argc, char** argv) {
   using namespace turbomace::cuda_detail;
   signal(SIGPIPE, SIG_IGN);
@@ -109,7 +125,8 @@ int main(int argc, char** argv) {
     fprintf(stderr, "turbomace-nvrtc-helper: cannot load %s: %s\n", job.nvrtc.c_str(), lib ? "symbols" : dlerror());
     return 3;
   }
-  // the shared compile code reaches NVRTC through nvrtc_api() (cuda_nvrtc.hpp, #501): this library, the parent's
+  preload_builtins(job.nvrtc);
+  // the shared compile code reaches NVRTC through nvrtc_api() (cuda_nvrtc.hpp): this library, the parent's
   static NvrtcApi loaded;
   loaded.version = api.version;
   loaded.create = api.create;

@@ -9,6 +9,9 @@ import torch
 from ..md import integrators as integ
 
 GATHER_AUTO_ATOMS = 20_000_000
+# Below this many atoms per rank, CPU domains (one process per socket) ran slower than one process over all cores:
+# on 2 x 48-core Xeon 8568Y+ sockets, 0.94x at 5.5k atoms per rank and 1.02x at 16k (#577, bench/domain).
+CPU_MIN_ATOMS_PER_RANK = 10_000
 ENSEMBLE_FILE = "ensemble.json"
 
 
@@ -23,20 +26,41 @@ def _require_dist():
 
 
 def _device(model=None):
-    if getattr(model, "halo_host", False):  # Gaudi (#178): tensors on the host, the model reaches its card itself
+    """This rank's device for ``domains=``: the CPU for a CPU model (or a configuration that loads one with
+    ``device="cpu"``) and when the ranks run on the CPU (``init_from_slurm("gloo", device="cpu")``, or a gloo group
+    without a visible GPU: one process per domain, typically one per socket, #577); otherwise this process's GPU.
+    A Gaudi model (``halo_host``, #178; also as a simulation configuration's model) keeps its tensors on the host
+    and reaches its card itself."""
+    from .comm import cpu_ranks
+
+    if getattr(model, "halo_host", False) or getattr(getattr(model, "model", None), "halo_host", False):
+        return torch.device("cpu")
+    if hasattr(model, "compute_torch"):
+        asked = getattr(model, "device", None)
+    else:
+        asked = (getattr(model, "_options", None) or {}).get("device")
+    if (asked is not None and str(asked).split(":")[0] == "cpu") or cpu_ranks():
         return torch.device("cpu")
     if not torch.cuda.is_available():
-        raise ValueError("domains= needs CUDA (one GPU per rank)")
+        raise ValueError("domains= needs CUDA (one GPU per rank), or CPU ranks in a gloo group "
+                         "(init_from_slurm('gloo', device='cpu'))")
     return torch.device("cuda", torch.cuda.current_device())
 
 
 def _model(model, dev, precision="fp64", **load_options):
     if hasattr(model, "compute_torch"):
-        if load_options:  # a loaded model takes no other configuration (#474)
+        if load_options:  # a loaded model takes no other configuration
             from ..model import as_model
 
             model = as_model(model, **load_options)
-        if not (getattr(model, "is_cuda", False) or getattr(model, "halo_host", False)):
+        if getattr(model, "is_metal", False):
+            raise ValueError("domains= does not run Metal models: CUDA, or the CPU (one gloo process per domain)")
+        if getattr(model, "halo_host", False):  # Gaudi (#178): host tensors, the model reaches its card itself
+            pass
+        elif torch.device(dev).type == "cpu":
+            if str(getattr(model, "device", "")).split(":")[0] != "cpu":
+                raise ValueError("CPU ranks need a CPU model (load(..., device='cpu'))")
+        elif not getattr(model, "is_cuda", False):
             raise ValueError(
                 "domains= needs the model on this rank's GPU (load(..., device='cuda:<local rank>'))"
             )
@@ -94,37 +118,46 @@ def _resume(directory, comm, tm, skin, dev):
 
 
 def _polar_inputs(tm, at):
-    """A polar model's total charge and spin multiplicity of the structure, read from ``at.info`` as ``compute`` reads
-    them (#427), or ``None`` for other models. A ``DistributedAtoms`` input (``at`` ``None``) has the defaults, charge 0
-    and spin 1. An external field is refused: its energy depends on the positions relative to the structure's
-    barycentre, which the ranks see wrapped differently. A MACELES model (#544) gets the defaults, which it ignores:
-    its latent Ewald op takes the structure's cell and all-reduces its structure factors over the ranks as the polar
-    ops do."""
+    """A polar or MACEField model's per-system inputs of the structure, read from ``at.info`` as ``compute`` reads
+    them, or ``None`` for other models: the total charge and spin multiplicity, and for a MACEField model the external
+    field. A ``DistributedAtoms`` input (``at`` ``None``) has the defaults: charge 0, spin 1, no field.
+
+    A polar model refuses an external field: its energy depends on the positions relative to the structure's
+    barycentre, which the ranks see wrapped differently. A MACEField model's field blocks act on each atom's own
+    features, so every rank evaluates its atoms with the structure's field. A MACELES model gets the defaults, which
+    it ignores: its latent Ewald op takes the structure's cell and all-reduces its structure factors over the ranks
+    as the polar ops do."""
     if getattr(tm, "is_les", False):
         return {"total_charge": 0.0, "total_spin": 1.0}
-    if not getattr(tm, "is_polar", False):
+    polar = getattr(tm, "is_polar", False)
+    field = getattr(tm, "is_field", False) and not polar
+    if not polar and not field:
         return None
     if at is None:
-        return {"total_charge": 0.0, "total_spin": 1.0}
+        out = {"total_charge": 0.0, "total_spin": 1.0}
+        return {**out, "external_field": [0.0, 0.0, 0.0]} if field else out
     from ..polar import inputs_from_atoms
 
     p = inputs_from_atoms([at])
+    out = {"total_charge": float(p["total_charge"][0]), "total_spin": float(p["total_spin"][0])}
+    if field:
+        return {**out, "external_field": [float(x) for x in p["external_field"][0]]}
     if np.any(np.asarray(p["external_field"]) != 0):
         raise NotImplementedError("domains= runs polar models without an external field: its energy depends on the "
                                   "positions relative to the barycentre, which the ranks wrap differently")
-    return {"total_charge": float(p["total_charge"][0]), "total_spin": float(p["total_spin"][0])}
+    return out
 
 
 def _embedding_features(tm, at):
     """Joint-embedding features (charge, spin) of the structure, one row each, read from ``at.info`` as
-    ``compute(at)`` reads them and checked before the first evaluation (#355); ``None`` when the model has no joint
+    ``compute(at)`` reads them and checked before the first evaluation; ``None`` when the model has no joint
     embedding or the atoms come without an ``ase.Atoms`` (a :class:`DistributedAtoms` input, or a checkpoint resumed
     without the structure), which carry no ``info``: the model then sees the defaults (charge 0, spin
     multiplicity 1)."""
     from ..embedding import driver_features, per_atom_names
 
     per_atom = per_atom_names(getattr(tm, "program", None))
-    if per_atom:  # their rows would have to migrate with the atoms between the ranks (#431)
+    if per_atom:  # their rows would have to migrate with the atoms between the ranks
         raise NotImplementedError(f"domains= does not support per-atom embedding features ({sorted(per_atom)}); run "
                                   "without domains=")
     if at is None:
@@ -146,8 +179,10 @@ def setup(
     resume_dir=None,
     constraints=None,
 ):
-    """Common set-up of the multi-GPU md and relax: (tm, dev, comm, DomainSystem, input ase.Atoms or None,
-    total atoms, single input, first step). With ``resume_dir`` holding a checkpoint, the atoms come from it.
+    """Common set-up of the ``domains=`` md and relax (GPU ranks, or CPU ranks in a gloo group): (tm, dev, comm,
+    DomainSystem, input ase.Atoms or None, total atoms, single input, first step). With ``resume_dir`` holding a
+    checkpoint, the atoms come from it. On CPU ranks, rank 0 warns below :data:`CPU_MIN_ATOMS_PER_RANK` atoms per
+    rank.
     """
     from .comm import Comm
     from .driver import DomainSystem
@@ -155,7 +190,7 @@ def setup(
     from .._batching import _structure_list
 
     _require_dist()
-    dev = _device(getattr(model, "model", model))  # a simulation config holds the model it will resolve
+    dev = _device(model)  # a simulation configuration: its options, or the Gaudi model it holds
     comm = Comm()
     from .._simulation import _SimulationConfig
 
@@ -213,6 +248,14 @@ def setup(
     n = torch.tensor([float(len(da))], dtype=torch.float64, device=dev)
     comm.allreduce(n)
     n_total = int(n.item())
+    if dev.type == "cpu" and comm.size > 1 and n_total < CPU_MIN_ATOMS_PER_RANK * comm.size and comm.rank == 0:
+        import warnings
+
+        from .._warn import TurboMACEWarning
+
+        warnings.warn(f"domains= on {comm.size} CPU ranks with {n_total} atoms ({n_total // comm.size} per rank): "
+                      f"below about {CPU_MIN_ATOMS_PER_RANK} atoms per rank, one process over all cores (without "
+                      "domains=) is usually faster", TurboMACEWarning, stacklevel=3)
     if need_velocities and da.velocities is None:  # distributed input without velocities: counter-based draw
         from .system import _hash_normal
 
@@ -232,7 +275,7 @@ class SkinRule:
     ranks. With a fixed cell it is ``u >= skin / 2``.
 
     ``dt`` (MD, ASE time units): the same reduction also carries the largest ``|v| dt`` over the ranks, and above
-    :data:`turbomace.md.driver._RUNAWAY_STEP` :meth:`due` raises :class:`RunawayStep` on every rank (#387)."""
+    :data:`turbomace.md.driver._RUNAWAY_STEP` :meth:`due` raises :class:`RunawayStep` on every rank."""
 
     def __init__(self, dom, r_list, dt=None):
         self.dom, self.r_list = dom, float(r_list)
@@ -253,7 +296,7 @@ class SkinRule:
             if len(at)
             else torch.zeros(1, dtype=torch.float64, device=at.device)
         )
-        if self.dt is not None:  # the step's largest displacement |v| dt, in the same reduction (#387)
+        if self.dt is not None:  # the step's largest displacement |v| dt, in the same reduction
             s = (
                 torch.linalg.vector_norm(at.velocities, dim=-1).max().reshape(1) * self.dt
                 if len(at)
@@ -276,7 +319,7 @@ class SkinRule:
 
 class RunawayStep(FloatingPointError):
     """An atom moved more than :data:`turbomace.md.driver._RUNAWAY_STEP` in one step (``|v| dt``, the largest over
-    the ranks, so every rank raises it at the same step); the message is the batched driver's reason (#387)."""
+    the ranks, so every rank raises it at the same step); the message is the batched driver's reason."""
 
     def __init__(self, step_length):
         from ..md.driver import _fast_reason

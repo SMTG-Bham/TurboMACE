@@ -1,4 +1,4 @@
-"""The capability matrix (docs/reference/capabilities.md) against the code (#391, #205, #23).
+"""The capability matrix (docs/reference/capabilities.md) against the code.
 
 ``turbomace._capabilities`` is the source of the page. These tests keep three things in agreement: the page and the
 table (the page embeds the rendered tables verbatim), the table and the guards (every "no" and "gap" cell names
@@ -138,16 +138,12 @@ def probe_create_graph_rejected(models, backend, program, atoms):
         torch.autograd.grad(e.sum(), pos, create_graph=True)
 
 
-def probe_domains_need_cuda(models, backend, program, atoms):
-    import torch
-
+def probe_domains_reject_metal(models, backend, program, atoms):
     from turbomace.domain_decomposition import execution
 
-    _model(models, backend)
-    if torch.cuda.is_available():
-        pytest.skip("a CUDA device is visible: the check passes there")
-    with pytest.raises(ValueError, match="needs CUDA"):
-        execution._device()
+    tm = _model(models, backend)
+    with pytest.raises(ValueError, match="does not run Metal models"):
+        execution._model(tm, "cpu")
 
 
 def probe_multigpu_rejects_model(models, backend, program, atoms):
@@ -250,6 +246,6 @@ def test_page_embeds_the_rendered_tables():
 
 
 def test_page_is_linked_from_the_reference_index_and_the_readme():
-    assert re.search(r"\{doc\}`capabilities`", (ROOT / "docs/reference/index.md").read_text())
-    assert "docs/reference/capabilities.md" in (ROOT / "README.md").read_text()
-    assert "capabilities" in re.findall(r"^capabilities$", (ROOT / "docs/reference/index.md").read_text(), re.M)
+    # Standalone Markdown links in the index also generate the Sphinx navigation.
+    assert re.search(r"^- \[[^\]]+\]\(capabilities\.md\)$", (ROOT / "docs/reference/index.md").read_text(), re.M)
+    assert "turbomace.readthedocs.io/en/latest/reference/capabilities.html" in (ROOT / "README.md").read_text()

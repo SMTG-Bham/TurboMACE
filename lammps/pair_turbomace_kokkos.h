@@ -1,4 +1,4 @@
-/* LAMMPS pair style for TurboMACE, KOKKOS variant (#40).
+/* LAMMPS pair style for TurboMACE, KOKKOS variant.
 
    pair_style turbomace/kk model.tmace [precision fp32|fp64] [chunk N]     (run with -k on g N -sf kk)
 

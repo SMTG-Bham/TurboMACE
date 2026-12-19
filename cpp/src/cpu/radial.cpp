@@ -17,8 +17,8 @@ std::unique_ptr<Op> make_radial_op(const std::string& kind, const Params& p) {
   return nullptr;
 }
 
-// The last layer of the blocked exact MLP on the packed-weight kernel of the linear layers (#296; RexKernel in
-// radial_host.hpp). Default as TM_LIN_KERNEL (#302): on in the x86 builds with FMA, where every output element is
+// The last layer of the blocked exact MLP on the packed-weight kernel of the linear layers (RexKernel in
+// radial_host.hpp). Default as TM_LIN_KERNEL: on in the x86 builds with FMA, where every output element is
 // one chain of fused multiply-adds; off in the baseline build and on other architectures, which keep the BLAS.
 namespace {
 void rex_pack(const real* W, int64_t K, int64_t n, RexPacked& out) { lin::pack_panels(W, K, n, n, 1, out); }
@@ -42,8 +42,8 @@ void rex_gemm(const real* P, int64_t K, const real* X, int64_t ldx, int64_t m, i
   }
 }
 // RadialOp::rex_layer_v: rex_layer (bias, LayerNorm, activation and its derivative per row) with the activation of
-// whole rows through act_eval (#304). Defined here, not in the shared header, so that the GPU hosts compile the same
-// inline code as the CPU sources (#296).
+// whole rows through act_eval. Defined here, not in the shared header, so that the GPU hosts compile the same
+// inline code as the CPU sources.
 void rex_act_layer(const Layer& L, int64_t n, real* zv, int64_t ldv, real* zd, int64_t ldd) {
   const int64_t wo = L.n_out;
   const real* b = L.b.empty() ? nullptr : RadialOp::tp_<real>(L.b, L.bf);

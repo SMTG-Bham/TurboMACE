@@ -1,5 +1,5 @@
 """Element-pair spline tables with per-pair grids (TM_PAIR_GRID, TM_GRID_STEPS, TM_PAIR_SEGS) and the ZBL
-early return (TM_ZBL_SKIP), #23.
+early return (TM_ZBL_SKIP).
 
 Per-pair grids choose the interval counts of every pair table separately (the Agnesi and Soft transforms
 move each pair's rough short-range part to its own r0), so the tables are smaller for the same tolerance
@@ -7,7 +7,7 @@ and the results stay within the spline tolerance of the exact radial MLP. The ZB
 results bit-identical.
 
 Models with apply_cutoff=False and no element-pair inputs get one CPU table in the transformed distance instead
-(TM_XTABLE, #491): it serves every pair, is far smaller, and meets the same tolerance against the exact MLP.
+(TM_XTABLE): it serves every pair, is far smaller, and meets the same tolerance against the exact MLP.
 """
 
 import re
@@ -17,6 +17,7 @@ import pytest
 
 from support.helpers import make_model, sample_structures
 from support.devices import skip_unless_cuda
+from support.process_helpers import ROOT, python_env, run_python
 from turbomace import load
 from turbomace.export.mace_export import export_model
 
@@ -60,7 +61,7 @@ def _close(x, ref, tol):
 
 
 def _table_mb(text):
-    # the host build prints "radial: ...", the CUDA device build (the CUDA default, #507) "radial (device build): ..."
+    # the host build prints "radial:...", the CUDA device build (the CUDA default) "radial (device build):..."
     found = re.findall(r"radial(?: \(device build\))?: \d+ pair tables x .* ([0-9.]+) MB", text)
     assert found, text[-2000:]
     return float(found[-1])
@@ -75,7 +76,7 @@ def test_pair_grids_are_smaller_and_accurate(program, device, monkeypatch, capfd
     err = capfd.readouterr().err
     mb_pair = _table_mb(err)
     assert "per-pair grids" in err
-    assert "x-table" not in err  # apply_cutoff=True: the MLP input carries the envelope (#491)
+    assert "x-table" not in err  # apply_cutoff=True: the MLP input carries the envelope
     assert mb_pair < 0.8 * mb_shared, (mb_pair, mb_shared)
     _, exact = _run(program, device, monkeypatch, {}, radial="exact")
     capfd.readouterr()
@@ -122,32 +123,61 @@ def test_zbl_skip_is_bit_identical(agnesi, device, monkeypatch):
         assert np.array_equal(x, y), k
 
 
-@pytest.mark.parametrize("device", DEVICES)
-def test_pairs_with_equal_radii_share_a_table(device, monkeypatch, capfd):
-    """Zr and Hf have the same covalent radius (1.75 A): O-Zr/O-Hf and Zr-Zr/Zr-Hf/Hf-Hf share tables
-    (TM_PAIR_DEDUP), 3 tables instead of 6, and the results are bit-identical."""
-    _need(device)
-    zs = (8, 40, 72)
-    prog = export_model(make_model(zs=zs, distance_transform="Agnesi", pair_repulsion=True))
-    outs, counts = [], []
-    for env in ({"TM_PAIR_DEDUP": "0"}, {}):
-        monkeypatch.delenv("TM_PAIR_DEDUP", raising=False)
-        for k, v in env.items():
-            monkeypatch.setenv(k, v)
-        monkeypatch.setenv("TM_DEBUG", "1")
-        m = load(prog, device=device)
-        outs.append(m.compute(sample_structures(zs=zs), forces=True, stress=True))
-        found = re.findall(r"radial(?: \(device build\))?: (\d+) pair tables", capfd.readouterr().err)
-        assert found
-        counts.append(int(found[-1]))
-    assert counts == [6, 3], counts
+_DEDUP_SCRIPT = r'''
+import os, re, sys
+import numpy as np
+from support.helpers import make_model, sample_structures
+from turbomace import load
+from turbomace.export.mace_export import export_model
+
+zs = (8, 40, 72)
+prog = export_model(make_model(zs=zs, distance_transform="Agnesi", pair_repulsion=True))
+out = {}
+for tag, dedup in (("d0", "0"), ("d1", None)):
+    if dedup is None:
+        os.environ.pop("TM_PAIR_DEDUP", None)
+    else:
+        os.environ["TM_PAIR_DEDUP"] = dedup
+    res = load(prog, device=sys.argv[2]).compute(sample_structures(zs=zs), forces=True, stress=True)
     for k in ("energy", "forces", "stress"):
-        x = np.concatenate([np.ravel(v) for v in outs[0][k]]) if isinstance(outs[0][k], list) else np.ravel(outs[0][k])
-        y = np.concatenate([np.ravel(v) for v in outs[1][k]]) if isinstance(outs[1][k], list) else np.ravel(outs[1][k])
-        assert np.array_equal(x, y), k
+        v = res[k]
+        out[f"{tag}/{k}"] = np.concatenate([np.ravel(a) for a in v]) if isinstance(v, list) else np.ravel(v)
+np.savez(sys.argv[1], **out)
+'''
+
+# CUDA: the conv forward ranks each receiver's edges by global spline-table row (TM_CONV_ORDER), and sharing a table
+# changes those rows, so the sums run in another order; the K-form receivers' warp atomics (TM_RECV_WARP_ATOMIC) are
+# run-to-run order outside deterministic mode. Bit identity therefore holds with the list order and
+# TM_DETERMINISTIC=1; the defaults agree to rounding. TM_CONV_ORDER is read once per process: one subprocess each.
+_DEDUP_CASES = [
+    pytest.param("cpu", {}, True, id="cpu"),
+    pytest.param("cuda", {"TM_CONV_ORDER": "0", "TM_DETERMINISTIC": "1"}, True, id="cuda-list-det",
+                 marks=pytest.mark.cuda),
+    pytest.param("cuda", {}, False, id="cuda", marks=pytest.mark.cuda),
+]
 
 
-# ---------------------------------------------------------------- one table in the transformed distance (#491)
+@pytest.mark.parametrize("device, env, bitwise", _DEDUP_CASES)
+def test_pairs_with_equal_radii_share_a_table(device, env, bitwise, tmp_path):
+    """Zr and Hf have the same covalent radius (1.75 A): O-Zr/O-Hf and Zr-Zr/Zr-Hf/Hf-Hf share tables
+    (TM_PAIR_DEDUP), 3 tables instead of 6, and the results are bit-identical (CUDA: with the list order and
+    TM_DETERMINISTIC=1; to rounding with the defaults)."""
+    _need(device)
+    path = tmp_path / "dedup.npz"
+    err = run_python(_DEDUP_SCRIPT, path, device, cwd=ROOT, timeout=900,
+                     env=python_env({"TM_DEBUG": "1", **env}, remove=("TM_PAIR_DEDUP",))).stderr
+    counts = [int(c) for c in re.findall(r"radial(?: \(device build\))?: (\d+) pair tables", err)]
+    assert counts == [6, 3], counts
+    out = dict(np.load(path))
+    for k in ("energy", "forces", "stress"):
+        x, y = out[f"d0/{k}"], out[f"d1/{k}"]
+        if bitwise:
+            assert np.array_equal(x, y), k
+        else:  # fp64; the measured differences are below 1e-15 of the largest component
+            np.testing.assert_allclose(y, x, rtol=0, atol=1e-12 * np.abs(x).max(), err_msg=k)
+
+
+# ---------------------------------------------------------------- one table in the transformed distance
 XZ = (1, 6, 8, 16)  # covalent radii 0.31, 0.76, 0.66, 1.05: ten distinct radius sums
 
 

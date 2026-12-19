@@ -64,11 +64,12 @@ def test_ghbuf_matches_sender_kernels(precision, monkeypatch):
         tm = _load(name, radial, precision, "auto", monkeypatch)
         out = tm.compute_graph(g, node_energy=True)
         again = tm.compute_graph(g, node_energy=True)
-        assert tm.engine.memory_report()["conv_gh_edge"] > 0, name  # small graph: always fits
+        rep = tm.engine.memory_report()  # small graph: always fits; in fp64 the fixed-point pass instead (#766)
+        assert rep["conv_gh_edge"] > 0 or (precision == "fp64" and rep["conv_gx"] > 0), name
         for k in ref:
             assert np.array_equal(out[k], again[k]), (name, k)
         _close(out, ref, precision, (name, radial))
-        # the sender pass in receiver blocks (#36) sums the same rows over the chunks' sender lists
+        # the sender pass in receiver blocks sums the same rows over the chunks' sender lists
         tm.engine.sender_chunk_rows = 7
         _close(tm.compute_graph(g, node_energy=True), ref, precision, (name, radial, "chunks"))
 
@@ -115,14 +116,16 @@ def test_ghbuf_graph_replay_and_fallback(precision, monkeypatch):
 
 
 @pytest.mark.parametrize("precision", ["fp32"])
-def test_ghbuf_choice_stable_across_calls(precision, monkeypatch):
-    """The room choose_ghbuf measures does not depend on what earlier calls left allocated.
+def test_ghbuf_choice_stable_across_calls(precision, monkeypatch, capfd):
+    """The chooser must count sender lists retained from the previous call.
 
-    A device-built graph keeps its arrays and (with sender_chunk_rows) the block lists between calls; free memory
-    no longer shows them, but the estimate of the plan counts them, so the chooser adds them back. Left out, the
-    second call of a near-full device saw 1-2 GiB less room than the first and dropped the buffer ("-> off") that
-    the first call used (1M atoms fp32). The room (free memory plus those buffers) must therefore be the same
-    when the lists of the previous call are held and when they are not, and the buffer must stay on."""
+    Without that credit the second call on a near-full device lost 1-2 GiB
+    of available room and dropped the buffer. Other processes can allocate
+    memory on the same GPU between calls, so compare only the engine's
+    contribution to the estimate.
+    """
+    import re
+
     _setup()
     from ase.build import bulk
 
@@ -132,26 +135,36 @@ def test_ghbuf_choice_stable_across_calls(precision, monkeypatch):
     at = bulk("C", "diamond", a=3.57, cubic=True) * (16, 16, 16)
     at.set_atomic_numbers(rng.choice((1, 6, 8), size=len(at)))
     at.rattle(0.05, seed=1)
-    # warm: first-use allocations (kernel modules, workspaces) come before the checks. The chunked sender pass's
-    # kernels load lazily on their first launch (3.4 MB fp64, 1.3 MB fp32 of device memory), so warm with block
-    # lists too, then drop them; otherwise the test failed when run alone and passed after other tests loaded them.
+    # Warm both paths so the engine has already allocated its workspaces.
     e = tm.engine
     for rows in (4096, 0):
         e.sender_chunk_rows = rows
         tm.compute(at, forces=True, max_atoms=len(at))
-    rooms = []
+    monkeypatch.setenv("TM_DEBUG", "1")
+    capfd.readouterr()
+    credits = []
     for rows in (4096, 8192, 4096, 0):  # block lists: none held, built, rebuilt over the held ones, dropped
+        # The chooser runs before this call rebuilds or drops the lists.
+        previous_lists = e.memory_report()["tile_lists"]
         e.sender_chunk_rows = rows
         at.positions += 1e-3 * rng.normal(size=at.positions.shape)  # a new neighbour list every call
         tm.compute(at, forces=True, max_atoms=len(at))
         rep = e.memory_report()
         assert rep["conv_gh_edge"] > 0, rows
-        rooms.append((rep["conv_gh_room"], rep["tile_lists"]))
-    lists = max(r[1] for r in rooms)
-    assert lists > 6 << 20  # the lists are large enough to see in the free memory
-    base = rooms[0][0]
-    for room, _ in rooms[1:]:
-        assert abs(room - base) <= lists // 4, (rooms, lists)
+        # Use the free-memory sample from the choice itself. A later
+        # cudaMemGetInfo would also see allocations made after the choice.
+        samples = re.findall(r"room\[ghbuf\]: free ([0-9.]+) \+", capfd.readouterr().err)
+        assert len(samples) == 1, (rows, samples)
+        free = round(float(samples[0]) * (1 << 30))
+        credits.append((rep["conv_gh_room"] - free, previous_lists))
+    base, initial_lists = credits[0]
+    assert initial_lists == 0
+    for held, lists in credits[1:]:
+        # TM_DEBUG rounds free memory to 0.001 GiB. Even two rounding
+        # errors are smaller than a quarter of one list allocation.
+        assert lists > 6 << 20
+        assert abs(held - base - lists) <= lists // 4, credits
+    assert rep["tile_lists"] == 0
     e.sender_chunk_rows = 0
 
 
@@ -199,7 +212,7 @@ def test_ghbuf_tile_receiver_blocks(precision, monkeypatch):
 
 @pytest.mark.parametrize("precision", ["fp64"])
 def test_ghbuf_engine_property(precision, monkeypatch):
-    """`engine.conv_ghbuf` (the LAMMPS `ghbuf` keyword, #121) overrides TM_CONV_GHBUF: 0 frees the rows and gives the
+    """`engine.conv_ghbuf` (the LAMMPS `ghbuf` keyword) overrides TM_CONV_GHBUF: 0 frees the rows and gives the
     sender kernels' bits, -1/1 use them again (the receiver variant was compiled since the initial mode was auto)."""
     _setup()
     from support.helpers import sample_structures
@@ -211,7 +224,9 @@ def test_ghbuf_engine_property(precision, monkeypatch):
     tm = _load("residual", "", precision, "auto", monkeypatch)
     assert tm.engine.conv_ghbuf == -1
     tm.compute_graph(g, node_energy=True)
-    assert tm.engine.conv_ghbuf_active and tm.engine.memory_report()["conv_gh_edge"] > 0
+    rep = tm.engine.memory_report()  # the rows, or the fixed-point receiver pass that needs none (fp64, #766)
+    rows, fixed = rep["conv_gh_edge"] > 0, rep["conv_gx"] > 0
+    assert (tm.engine.conv_ghbuf_active and rows) or (fixed and not rows)
     tm.engine.conv_ghbuf = 0
     out = tm.compute_graph(g, node_energy=True)
     assert tm.engine.conv_ghbuf == 0 and not tm.engine.conv_ghbuf_active
@@ -246,3 +261,35 @@ def test_ghbuf_skin_edges_past_the_cutoff(precision, monkeypatch):
         assert np.array_equal(tm.compute_graph(skin, node_energy=True)["forces"], out["forces"]), name
         _close(out, ref, precision, (name, radial, "skin vs sender kernels"))
         _close(out, tm.compute_graph(exact, node_energy=True), precision, (name, radial, "skin vs exact list"))
+
+
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+def test_serial_sender_order_across_empty_chunks(precision, monkeypatch):
+    """A skin, empty chunks and senders that span many receiver blocks (#786)."""
+    _setup()
+    from ase import Atoms
+    from ase.build import bulk
+    from turbomace.neighbors import build_graph
+
+    monkeypatch.setenv("TM_GRAPH", "1")
+    model = _load("residual", "", precision, "1", monkeypatch)
+    z = int(model.atomic_numbers[0])
+    atoms = bulk("Si", "diamond", a=4.8, cubic=True) * 3
+    atoms.numbers[:] = z
+    atoms.rattle(.03, seed=71)
+    systems = [Atoms(numbers=[z], positions=[[0, 0, 0]]) for _ in range(33)] + [atoms]
+    g, *_ = build_graph(systems, model.r_max + 1, model.species_of)
+    dg = model.device_graph(g)
+    reference = []
+    for rows in (0, 7, 17, 31):
+        model.engine.sender_chunk_rows = rows
+        for j, delta in enumerate((0., .001, 0.)):
+            dg.positions = g.positions.copy()
+            dg.positions[-1, 1] += delta
+            result = model.compute_graph(dg, node_energy=True)
+            assert model.engine.memory_report()["conv_gh_edge"] > 0
+            if rows == 0:
+                reference.append({k: v.tobytes() for k, v in result.items()})
+            else:
+                for key, value in result.items():
+                    assert value.tobytes() == reference[j][key], (rows, j, key)

@@ -1,4 +1,4 @@
-"""CUDA engine-owned graph, integer image shifts and the device graph build (#19, W1/W2 close-out).
+"""CUDA engine-owned graph, integer image shifts and the device graph build (W1/W2 close-out).
 
 The CUDA twin of ``tests/backends/cpu/test_cpu_owned_graph.py`` plus the checks that were scripts outside the
 repository: ``TM_DEVICE_GRAPH_EDGES=1`` (graph built on the device) gives the same bits as the host build, and
@@ -108,7 +108,7 @@ def test_owned_graph_packing_modes():
 
 
 def test_owned_graph_packing_modes_device_build():
-    """#118: on the device build (>= 4096 edges) the graph check reads the image indices' width, so the packing needs
+    """On the device build (>= 4096 edges) the graph check reads the image indices' width, so the packing needs
     no flag of its own, and edge_perm's buffer is kept between rebuilds. Every width, in an order that grows and
     shrinks them, against explicit shift vectors."""
     import torch
@@ -254,7 +254,7 @@ np.savez(sys.argv[1], **out)
 
 
 def test_graphs_under_256_edges_are_built_on_the_device_with_the_same_bits(tmp_path):
-    """#507: the default (device build from 1 edge) against the host build, for graphs of fewer than 256 edges."""
+    """The default (device build from 1 edge) against the host build, for graphs of fewer than 256 edges."""
     from support.process_helpers import ROOT, python_env, run_python
 
     _need_cuda()
@@ -319,7 +319,7 @@ def test_indexing_above_two_to_the_31_flat_feature_elements():
 @pytest.mark.slow
 @pytest.mark.parametrize("precision,reps,tol_f,tol_e", [("fp32", 32, 2e-5, 2e-5), ("fp64", 20, 1e-10, 1e-10)])
 def test_rattled_replica_matches_the_small_cell(precision, reps, tol_f, tol_e):
-    """Coordinates far from the origin (#111): a rattled SrTiO3 cell of 135 atoms replicated reps^3 times (fp32 4.4M
+    """Coordinates far from the origin: a rattled SrTiO3 cell of 135 atoms replicated reps^3 times (fp32 4.4M
     atoms in a 375 A cube, fp64 1.1M in 234 A) gives every replica atom the environment of its original, so its
     per-atom energy and force must equal the small cell's to rounding, and the atoms farthest from the origin must be
     no worse than the nearest. A precision loss of absolute coordinates (fp32 positions or edge vectors formed from

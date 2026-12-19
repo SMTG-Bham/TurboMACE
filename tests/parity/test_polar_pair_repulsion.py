@@ -1,4 +1,4 @@
-"""PolarMACE trained with pair repulsion (#384).
+"""PolarMACE trained with pair repulsion.
 
 Mace-torch through 0.3.17 computes the ZBL term of a PolarMACE and leaves it out of the energy (ACEsuit/mace#1776).
 The upstream fix adds it, scaled with the interaction energy as in ScaleShiftMACE (ACEsuit/mace#1799). TurboMACE

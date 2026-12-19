@@ -1,4 +1,4 @@
-"""Counter-based Gaussian noise for path-integral runs (#58).
+"""Counter-based Gaussian noise for path-integral runs.
 
 Every random number is a function of ``(seed, purpose, walker id, normal mode, atom of the walker, counter)``
 alone, so it does not depend on how walkers and beads are packed into force calls, on the order of the walkers or

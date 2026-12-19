@@ -1,4 +1,4 @@
-"""The device allocator of the CUDA engines' buffers (#501)."""
+"""The device allocator of the CUDA engines' buffers."""
 
 import os
 

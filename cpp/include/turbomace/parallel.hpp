@@ -43,7 +43,7 @@ void gemm_rows(bool transB, int64_t m, int64_t n, int64_t k, double alpha, const
 void gemm_rows(bool transB, int64_t m, int64_t n, int64_t k, double alpha, const float* A,
                int64_t lda, const float* B, int64_t ldb, double beta, float* C, int64_t ldc);
 
-// Threads of one engine call (#314, blas.cpp): keeps the linked BLAS single-threaded for the call (thread-local where
+// Threads of one engine call (blas.cpp): keeps the linked BLAS single-threaded for the call (thread-local where
 // the library allows it, else process-wide while any call runs) and runs the call's OpenMP regions with
 // engine_threads threads (0: the calling thread's current count, OMP_NUM_THREADS). Both are restored on exit; only the
 // calling thread's OpenMP setting is touched.

@@ -1,4 +1,4 @@
-"""The CPU timing gate (#283): noise rule of `compare`, environment checks, round aggregation, the driver, the configs."""
+"""The CPU timing gate: noise rule of `compare`, environment checks, round aggregation, the driver, the configs."""
 
 from __future__ import annotations
 

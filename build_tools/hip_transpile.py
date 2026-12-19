@@ -20,7 +20,7 @@ STAGES = ("engine", "plan", "graph", "offload", "node_ops", "radial", "conv", "s
 # Op kinds of make_cuda_polar_op (cuda_polar.cu). Polar (long-range) models are not part of the generic HIP port, so
 # cuda_polar.cu is not a stage; the generated factory rejects these kinds by name. generate() checks this list
 # against the canonical factory, so a new polar op cannot fall through to a less clear error.
-POLAR_KINDS = ("fukui", "dot_uvu", "scale_uvu", "node_mlp", "lr_feat", "lr_energy", "lr_les")
+POLAR_KINDS = ("fukui", "dot_uvu", "scale_uvu", "field_tp", "node_mlp", "lr_feat", "lr_energy", "lr_les")
 
 
 def once(source: str, old: str, new: str) -> str:
@@ -43,6 +43,18 @@ def adapt(name: str, source: str) -> str:
     # These edits are intentionally before API/name translation so their anchors
     # are directly reviewable against the canonical CUDA files.
     from hip_generic_ops import transform, _function
+    # The SM100 file-loader hint probes NVIDIA kernel entry points. Remove it
+    # before selecting the portable operations, including in the fp32 wrappers.
+    preload = {
+        "cuda_engine.cu": "preload_engine()",
+        "cuda_graph.cu": "preload_graph()",
+        "cuda_conv.cu": "preload_conv()",
+        "cuda_radial.cu": "preload_radial()",
+        "cuda_node_ops.cu": "preload_modules(int device)",
+    }.get(name)
+    if preload:
+        source = once(source, '#include "turbomace/cuda_preload.hpp"\n', "")
+        source = once(source, _function(source, "void " + preload), "")
     source = transform(name, source)
     if name == "cuda_graph.cu":
         # Large counts-only graphs and tile-local ids have separate HIP gates.
@@ -95,17 +107,43 @@ def adapt(name: str, source: str) -> str:
                         "// HIP generic linear uses strict hipBLAS S/Dgemm; no NVIDIA PTX.\n\n")
         a, b = source.index("struct CLinear : COp {"), source.index("struct CAdd : COp {")
         linear = source[a:b]
+        # HIP runs these projections independently through hipBLAS. The
+        # CUDA sibling dispatch relies on the small-row descriptors.
+        linear = region(linear, "  // The composed readout and the next interaction",
+                        "  void forward(CudaEngineImpl& E) override {", "")
+        for reverse in ("false", "true"):
+            begin = f"    if (auto* u = sibling(E, {reverse})) {{"
+            end = "      return;\n    }\n"
+            i = linear.index(begin)
+            j = linear.index(end, i) + len(end)
+            linear = linear[:i] + linear[j:]
         linear = region(linear, "    // the small-row kernel needs every multiplicity",
                         "  void declare(CudaEngineImpl& E) override {", "  }\n")
         source = source[:a] + linear + source[b:]
         for backward in (False, True):
             x, y, acc = ("gy", "gx", "!ovw(0)") if backward else ("x", "y", "false")
-            for path, extra in (("tc", ", true"), ("small", ""), ("narrow", ", false, true")):
-                call = f"use_{path}(E)" if path == "narrow" else f"use_{path}(E, {x}, {y})"
-                source = once(source,
-                    f"    if (N > 0 && {call}) {{\n"
-                    f"      run_small(E, {'true' if backward else 'false'}, {x}, {y}, {acc}{extra});\n"
-                    "      return;\n    }\n", "")
+            for path in ("tc", "small", "narrow"):
+                call = (f"use_{path}(E)" if path == "narrow" else
+                        f"use_{path}(E, {x}, {y}{', true' if backward and path == 'tc' else ''})")
+                # the call's trailing arguments (path flags, the folded density scale) are free
+                pattern = (re.escape(f"    if (N > 0 && {call}) {{\n"
+                                     f"      run_small(E, {'true' if backward else 'false'}, {x}, {y}, {acc}")
+                           + r"[^;\n]*\);\n      (?:if \(fold\) fold->forward_inplace\(E, y\);\n      )?return;\n    \}\n")
+                hits = re.findall(pattern, source)
+                if len(hits) != 1:
+                    raise ValueError(f"HIP adaptation expected one {path} linear path (backward={backward}), found {len(hits)}")
+                source = re.sub(pattern, "", source)
+        # The projected scalar readout is a CUDA JIT path with its own small-row checks.
+        for signature in ("bool linear_readout_bind(", "bool linear_readout_args("):
+            source = once(source, _function(source, signature), "")
+        # the folded density scale rides on the small-row kernels only: HIP's generic linear scales separately
+        source = once(source, "    const fp* rs = fold && !fold->fwd_by_consumer ? E.val(fold->rho).data.p : nullptr;\n", "")
+        source = once(source,
+                      "    const bool sc_rows = fold && !byc && rows_bwd && X.needs_grad && N > 0 && use_tc(E, gy, gx, true) && tc2_on(E);\n",
+                      "    const bool sc_rows = false;\n    (void)rows_bwd;\n")
+        # (compose_linears: the small-row eligibility it refreshes is CUDA-only)
+        source = once(source, "        R->set_ok();\n", "")
+        source = once(source, "    R->set_ok();  // (compose_div_linears)\n", "")
     if name == "cuda_engine.cu":
         source = once(source,
                       '               "%.2f GiB for %lld edges, with %.2f GiB available, and receiver tiling (which computes them per tile) is "\n'
@@ -161,7 +199,7 @@ def adapt(name: str, source: str) -> str:
                         "  const int64_t device_graph_edges = std::numeric_limits<int64_t>::max();\n")
         source = once(source, "  CB(cublasSetMathMode(E.blas, on ? CUBLAS_TF32_TENSOR_OP_MATH : CUBLAS_DEFAULT_MATH));",
                       '  if (on) throw std::invalid_argument("HIP TF32 is not implemented");')
-        # cuda_polar.cu is not compiled for HIP: no reference to its definitions may remain (#355). Polar ops are
+        # cuda_polar.cu is not compiled for HIP: no reference to its definitions may remain. Polar ops are
         # rejected when the model is loaded (add_op); E.lr, which only polar ops set, stays false, so the
         # long-range position/gradient set-up and its geometry bytes are dead code here. The text below passes the
         # renames that follow, so it does not name the NVIDIA backend.
@@ -175,6 +213,20 @@ def adapt(name: str, source: str) -> str:
         source = once(source, "  if (E.lr) lr_backward_begin(E);\n", "")
         source = once(source, " + int64_t(lr_geom_bytes(E));", ";")
     if name == "cuda_radial.cu":
+        # Only SM100 packs the density columns. Exclude its warp-local
+        # location writer and dispatch together. The barrier is unsafe to
+        # widen to a block because some rows may already have returned.
+        source = region(source, "// Rank the first and second half of a receiver",
+                        "// Both density schedules", "")
+        source = region(source, "    } else if constexpr (LOC) {\n      __syncwarp();",
+                        "    s1 = warp_sum(s1);\n    s2 = warp_sum(s2);\n    sz = warp_sum(sz);", "    }\n")
+        source = once(source, "    const bool joined = !bwd && fixed_packed(packed) && zp.pairs && zp.p == 5;",
+                      "    const bool joined = false;")
+        source = region(source, "          if (loc.q) {\n            if (single) return k_edge_sum2_zbl",
+                        "          if (single) return k_edge_sum2_zbl<false, false, false, true, true, true>;", "")
+        # The independent-grid writer uses the same warp-local ranking.
+        source = region(source, "      if (second && loc.q) {",
+                        "        auto kernel = density_kernel<false>(E, packed, loc);", "      {\n")
         # Preserve the qualified full-graph exact allocation even when the CUDA
         # A/B variable TM_REX_VIEW is set in the caller's environment.
         source = once(source, _function(source, "bool rex_view_on()"),
@@ -188,17 +240,30 @@ def adapt(name: str, source: str) -> str:
         # linear region removed from cuda_node_ops.cu: the exact radial MLP's
         # GEMMs take hipBLAS, the path TM_REX_TC=0 selects on CUDA.
         source = once(source, "    if (!tc_gemm(E, m, n, k, A, B, C, ldc)) E.gemm(", "    E.gemm(")
-        # The GPU table build (cuda_table_device.cuh, #507) is CUDA only (cuBLAS DGEMMs and device kernels): HIP
+        # The GPU table build (cuda_table_device.cuh) is CUDA only (cuBLAS DGEMMs and device kernels): HIP
         # always builds the tables on the host.
         source = once(source, '#include "cuda_table_device.cuh"\n\n', "")
         source = region(source, "    // The tables are built on the GPU by default",
-                        "    // incremental (#295/#507)", "    const bool dev = false;  // the GPU table build is CUDA only\n")
+                        "    // incremental", "    const bool dev = false;  // the GPU table build is CUDA only\n")
     if name == "cuda_engine_impl.cuh":
         # No HIP definition exists; without the declaration a remaining call fails to compile.
         source = once(source,
                       "// cuda_node_ops.cu: C = A B (row-major, A [m, k], B [k, n], C row stride ldc) on the 3xTF32 kernel; false: not\n"
-                      "// applicable (fp64, TM_REX_TC=0, shapes/alignment), use E.gemm (#113)\n"
-                      "bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc);\n",
+                      "// applicable (fp64, TM_REX_TC=0, shapes/alignment), use E.gemm\n"
+                      "bool tc_gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const fp* A, const fp* B, fp* C, int64_t ldc);\n"
+                      "// cuda_node_ops.cu: GEMMs in one launch, each distinct C = the sum of its entries' A B (row-major, dense); false: not\n"
+                      "// applicable (nothing launched), make them with tc_gemm / E.gemm\n"
+                      "struct LinGemm {\n"
+                      "  const fp* A;\n"
+                      "  const fp* B;\n"
+                      "  fp* C;\n"
+                      "  int64_t m, n, k;\n"
+                      "  // (LinScale: the entry's rows are those of nodes n0 .. n0 + nodes, nodes 0: all N; the conv basis's per-element\n"
+                      "  // ranges, TM_CONV_BASIS_ELEM)\n"
+                      "  int64_t n0 = 0, nodes = 0;\n"
+                      "};\n"
+                      "// (dry: only whether the call would take the products, nothing launched; sc: LinScale)\n"
+                      "bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale* sc = nullptr, bool dry = false, bool trim40 = false);\n",
                       "")
         # Polar ops and the long-range entry points are defined only in cuda_polar.cu, which HIP does not compile.
         source = once(source,
@@ -206,7 +271,7 @@ def adapt(name: str, source: str) -> str:
                       "// cuda_polar.cu: positions of the call in internal order (forward), zeroed position / strain gradients (backward),\n"
                       "// bytes of the shared long-range geometry\n"
                       "void lr_prepare(CudaEngineImpl& E, const double* pos);  // pos: positions in input order (device)\n"
-                      "bool lr_boxed(const CudaEngineImpl& E);                 // a system runs in mace-torch's box: no graph (#511)\n"
+                      "bool lr_boxed(const CudaEngineImpl& E);                 // a system runs in mace-torch's box: no graph\n"
                       "void lr_begin(CudaEngineImpl& E, const double* pos);\n"
                       "void lr_backward_begin(CudaEngineImpl& E);\n"
                       "size_t lr_geom_bytes(const CudaEngineImpl& E);\n",
@@ -286,6 +351,7 @@ def adapt(name: str, source: str) -> str:
     source = source.replace("cudaErrorMemoryAllocation", "hipErrorOutOfMemory")
     source = source.replace("cudaDevAttrMaxSharedMemoryPerBlockOptin", "hipDeviceAttributeMaxSharedMemoryPerBlock")
     source = source.replace("cudaDevAttrMultiProcessorCount", "hipDeviceAttributeMultiprocessorCount")
+    source = re.sub(r'\bcudaDevAttr(\w+)', r'hipDeviceAttribute\1', source)  # HIP's name for the rest
     source = re.sub(r'\bcublas([A-Za-z0-9_]+)', r'hipblas\1', source)
     source = source.replace("CUBLAS_", "HIPBLAS_")
     source = re.sub(r'\bcuda([A-Z][A-Za-z0-9_]*)', r'hip\1', source)

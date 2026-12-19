@@ -1,4 +1,4 @@
-"""Hydrogen mass repartitioning (#42): heavier hydrogens for larger MD time steps.
+"""Hydrogen mass repartitioning: heavier hydrogens for larger MD time steps.
 
 The fastest motions of organic and biological systems are the X-H bond stretches and the hydrogens' bends. Moving
 mass from each heavy atom onto the hydrogens bonded to it (Feenstra, Hess and Berendsen, J. Comput. Chem. 20, 786

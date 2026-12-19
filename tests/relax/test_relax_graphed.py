@@ -99,8 +99,8 @@ def test_constrained_cell_runs_eagerly():
 @pytest.mark.cuda
 @needs_cuda
 def test_graphed_recaptures_after_a_device_loses_its_last_graph():
-    """The graph cache is shared by every device, so evictions for one device can destroy all the graphs of another
-    (#67). A capture into the old pool would then hit torch's ``use_count > 0`` allocator assert; a device without
+    """The graph cache is shared by every device, so evictions for one device can destroy all the graphs of another.
+    A capture into the old pool would then hit torch's ``use_count > 0`` allocator assert; a device without
     a cached graph captures into a fresh pool. Emptying the cache reproduces that state on one device."""
     from turbomace._graphed import graphed
 

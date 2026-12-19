@@ -1,4 +1,4 @@
-"""Fixed-cell Helmholtz free energy of a crystal by harmonic-to-model and quantum mass integration (#535)."""
+"""Fixed-cell Helmholtz free energy of a crystal by harmonic-to-model and quantum mass integration."""
 
 from __future__ import annotations
 

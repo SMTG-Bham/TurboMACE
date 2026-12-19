@@ -138,7 +138,7 @@ class _MTKBase(Barostat):
         p0 = self.pressure * units.GPa
         if stage is Stage.PRE_STEP:
             self._chain_half(st, cs, wb, nb, q)
-            cs["p"].add_(self._force(st, p0), alpha=half)
+            cs["p"].add_(self._force(st, p0) * half)  # no fused add: batch-independent bits
             self._scale_velocities(st, self._cell_velocity(st, cs["p"], wb), half)
         elif stage is Stage.MID:
             vg = self._cell_velocity(st, cs["p"], wb)
@@ -148,7 +148,7 @@ class _MTKBase(Barostat):
             st.set_cell(self._orient(st, cs, st.cell @ m), st.volume * torch.exp(tr * st.dt))
         else:
             self._scale_velocities(st, self._cell_velocity(st, cs["p"], wb), half)
-            cs["p"].add_(self._force(st, p0), alpha=half)
+            cs["p"].add_(self._force(st, p0) * half)
             self._chain_half(st, cs, wb, nb, q)
 
     def _expm_cell(self, st, p, wb, vg):
@@ -294,6 +294,11 @@ class MaskedMTK(_MTKBase):
     the other two cell vectors (eq. 9; ``ValueError`` otherwise), e.g. ``mask=(False, False, True)`` for a slab or
     interface normal to ``c`` in an orthorhombic or monoclinic-in-plane cell.
 
+    With two or three active axes the cell's shape can change at constant volume. Nothing restores it in an ideal gas
+    (and only weakly in a liquid): the ratio of the axis lengths drifts without bound, one axis can shrink far below
+    the cutoff, and the number of periodic images in the neighbour list, with the cost per step, then grows over the
+    run. Use one active axis, or :class:`IsotropicMTK`, for such systems.
+
     Parameters
     ----------
     mask : tuple of three bool
@@ -349,7 +354,7 @@ class MaskedMTK(_MTKBase):
         if cons is not None and cons.has_cell and not bool(cons.axes_invariant(e, self.mask).all()):
             raise ValueError(f"MaskedMTK(mask={self.mask}) with FixSymmetry: an operation of the space group maps a "
                              "fluctuating cell axis onto a fixed one, so the symmetrised cell move would not be the "
-                             "barostat's own; choose a mask the group leaves invariant (#514)")
+                             "barostat's own; choose a mask the group leaves invariant")
 
     def _force(self, st, p0):
         e = self._axes(st)

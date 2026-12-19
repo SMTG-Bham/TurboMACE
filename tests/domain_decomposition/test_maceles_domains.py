@@ -1,7 +1,7 @@
-"""MACELES models over domains (#544): two ranks sharing one GPU through gloo against one GPU.
+"""MACELES models over domains: two ranks sharing one GPU through gloo against one GPU.
 
 The latent Ewald op sums the structure factors of each rank's owned atoms and all-reduces them over the ranks, ghosts
-take no part, and the per-k-vector strain terms count on one rank, as for the polar models (#427). So the energy, forces
+take no part, and the per-k-vector strain terms count on one rank, as for the polar models. So the energy, forces
 and stress of a periodic MACELES structure, and of a rattled copy, must match one GPU to rounding (single points
 through a variable-cell relaxation of one step). The charges depend on the positions through the message passing,
 so the forces include the dE/dq dq/dr term across the domain boundaries.

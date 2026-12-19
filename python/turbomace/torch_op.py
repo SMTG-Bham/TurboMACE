@@ -20,7 +20,7 @@ def _second_order_unavailable(model, positions) -> str:
 
     It can when the training path computes the same function as the engine: a CPU or CUDA float64 model with the
     exact radial MLP (``radial="exact"``; splines differ at their tolerance), no dispersion correction and no polar
-    ops, evaluated on float64 positions on the model's device (the training path runs there, #516).
+    ops, evaluated on float64 positions on the model's device (the training path runs there).
     """
     program = getattr(model, "program", None)
     if program is None:
@@ -119,8 +119,8 @@ def _embedding_features(model, features, total_charges, total_spins):
     """``features`` completed from ``total_charges``/``total_spins`` for the joint embedding's charge and spin.
 
     ``compute`` feeds the embedding, D4 and polar inputs from the same ``atoms.info`` charge and spin; the op
-    takes them as ``total_charges``/``total_spins``, so they must not be dropped by a nonpolar joint embedding
-    (#355). Values given both ways must agree.
+    takes them as ``total_charges``/``total_spins``, so they must not be dropped by a nonpolar joint embedding.
+    Values given both ways must agree.
     """
     import numpy as np
 
@@ -155,7 +155,7 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
     Resident ROCm tensors use the model's caller-stream HIP route, without host staging.
     Index tensors must be int32 and shifts float64 (float32 for tensors on the ``mps`` device of a
     Metal model, which are evaluated in place without copies). Backward requests with
-    ``create_graph=True`` and higher-derivative APIs (Hessians) are evaluated by the training path for a CPU
+    ``create_graph=True`` and higher-derivative APIs (Hessians) are evaluated by the training path for a CPU or CUDA
     float64 model loaded with ``radial="exact"`` (no dispersion, no polar ops; the second derivatives are those
     of the exact-radial function the engine evaluates) and raise ``RuntimeError`` for any other model.
 
@@ -212,7 +212,7 @@ def energy(model, positions, species, system, sender, receiver, shifts, n_system
         different values for the same embedding feature.
     RuntimeError
         During backward, if gradient mode is enabled (``create_graph=True`` or a higher
-        derivative is requested) and the model is not a CPU float64 ``radial="exact"`` model without dispersion
+        derivative is requested) and the model is not a CPU or CUDA float64 ``radial="exact"`` model without dispersion
         or polar ops.
 
     Notes

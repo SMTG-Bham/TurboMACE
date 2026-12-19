@@ -1,4 +1,4 @@
-"""CPU engine-owned graph (prepare_graph, integer image shifts with cells) and workspace release (#23).
+"""CPU engine-owned graph (prepare_graph, integer image shifts with cells) and workspace release.
 
 The CPU twin of the CUDA API: after ``prepare_graph`` a ``compute_torch`` call may pass
 ``sender = receiver = shifts = None`` with the current ``cells``; int32 image indices with ``cells`` work
@@ -48,7 +48,7 @@ def test_owned_graph_matches_cartesian_shifts(variant_cases, precision):
     _close(ref, via_images)
     # the engine-owned graph: no edge arrays at all
     v2 = next_graph_version()
-    tm.prepare_graph(species, sys32, snd, rcv, ish, S, v2)
+    tm.prepare_graph(species, sys32, snd, rcv, ish, S, v2, positions=pos)  # the node order compute() uses
     assert tm.engine.owned_version == v2
     owned = tm.compute_torch(pos, species, sys32, None, None, None, S, v2, cells=cell.contiguous())
     _close(ref, owned)
@@ -61,7 +61,7 @@ def test_owned_graph_matches_cartesian_shifts(variant_cases, precision):
     cell2 = (cell @ strain).contiguous()
     pos2 = (pos @ strain).contiguous()
     ref2 = tm.compute_torch(pos2, species, sys32, snd, rcv, image_shifts(sh, cell2, esys), S, next_graph_version())
-    tm.prepare_graph(species, sys32, snd, rcv, ish, S, v2)  # the call above replaced the owned graph
+    tm.prepare_graph(species, sys32, snd, rcv, ish, S, v2, positions=pos2)  # the call above replaced the owned graph
     owned2 = tm.compute_torch(pos2, species, sys32, None, None, None, S, v2, cells=cell2)
     _close(ref2, owned2)
 

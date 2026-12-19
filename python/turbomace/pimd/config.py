@@ -1,4 +1,4 @@
-"""Versioned configuration of a path-integral run (#59).
+"""Versioned configuration of a path-integral run.
 
 Everything that defines the sampled ensemble and the trajectory is recorded: the model's identity, the bead count,
 temperatures, timestep, masses, cells and periodicity, the thermostat, the seed and noise policy, the structure
@@ -24,18 +24,18 @@ CONFIG_VERSION = 2
 # fields a restart must keep: they define the ensemble, the dynamics or the noise
 _FIXED = ("beads", "temperature", "timestep", "thermostat", "seed", "noise", "structure_ids", "numbers", "masses",
           "cells", "pbc", "model", "bias", "dispersion", "walker_inputs",
-          "beads_in_trajectory",  # the frame files' layout (#102)
-          "initial_beads", "freeze_centroid",  # digests of the starting paths and frozen-coordinate masks (#144)
-          "free_ring", "splitting",  # the free ring-polymer step and the order of a step's parts (#139)
-          "constrain_centroid",  # the centroid's collective-variable constraint (#66)
-          "contraction",  # ring-polymer contraction of a correction: P2 and the full model (#137)
-          "path_integral", "omega_max", "fd_epsilon",  # the spring frequencies: Trotter or Eco and its cutoff (#373)
-          "kinetic_cv_tensors",  # the frame files' kinetic-energy tensors (#525)
-          "fixed",  # digest of the fixed coordinates (FixAtoms, FixCartesian; #527)
-          "log_stress",  # the model's strain derivative at every step (#524)
-          "barostat",  # the path-integral barostat (#65)
-          "exchange",  # replica exchange: its interval, kind and groups (#526)
-          "fix_com")  # the structure ids with a fixed centroid centre of mass (FixCom; #527)
+          "beads_in_trajectory",  # the frame files' layout
+          "initial_beads", "freeze_centroid",  # digests of the starting paths and frozen-coordinate masks
+          "free_ring", "splitting",  # the free ring-polymer step and the order of a step's parts
+          "constrain_centroid",  # the centroid's collective-variable constraint
+          "contraction",  # ring-polymer contraction of a correction: P2 and the full model
+          "path_integral", "omega_max", "fd_epsilon",  # the spring frequencies: Trotter or Eco and its cutoff
+          "kinetic_cv_tensors",  # the frame files' kinetic-energy tensors
+          "fixed",  # digest of the fixed coordinates (FixAtoms, FixCartesian)
+          "log_stress",  # the model's strain derivative at every step
+          "barostat",  # the path-integral barostat
+          "exchange",  # replica exchange: its interval, kind and groups
+          "fix_com")  # the structure ids with a fixed centroid centre of mass (FixCom)
 # ``frequencies`` (the Eco tables a run fitted) is not compared: a restart takes the saved tables instead of fitting
 # again, since a refit need not reproduce them bit for bit on another machine (turbomace.pimd.eco)
 

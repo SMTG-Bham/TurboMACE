@@ -23,7 +23,7 @@ def _host_hip():
 
 
 def test_host_hip_phonons_preserve_constraint_restrictions():
-    # replicated phonons of embedding models scale the supercell's charge and spin since #431
+    # replicated phonons of embedding models scale the supercell's charge and spin
     # (tests/vibrations/test_displacement_scaling.py)
     model = _host_hip()
     atoms = lattice_cell(model)

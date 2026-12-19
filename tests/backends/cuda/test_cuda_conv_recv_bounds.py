@@ -1,4 +1,4 @@
-"""Exercise the adaptive CUDA receiver launch on 512-channel models (#367, #425).
+"""Exercise the adaptive CUDA receiver launch on 512-channel models.
 
 Compare against the CPU with spline and exact radials for both precisions.
 """

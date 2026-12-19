@@ -6,8 +6,13 @@
 // sums sequential in row order like torch.segment_reduce), so trajectories are bit-identical to the unfused
 // graphs. All pointers are device pointers, ``stream`` is a cudaStream_t.
 #include <cstdint>
+#include <cstddef>
 
 namespace turbomace {
+
+void cuda_cv_rotation(int64_t batches, uintptr_t covariance, uintptr_t output, uintptr_t stream);
+void cuda_cv_images(int64_t batches, int64_t pairs, uintptr_t displacements, uintptr_t cells,
+                    uintptr_t ranks, uintptr_t output, uintptr_t stream);
 
 struct MdPreArgs {
   int64_t n_atoms;     // atoms, sorted by system
@@ -30,9 +35,28 @@ struct MdPreArgs {
   uintptr_t ticket;         // uint32[1], zero between launches
 };
 
+// Single NVE system. scratch holds two doubles per block.
+void cuda_md_pre_split(const MdPreArgs& a, int blocks, uintptr_t stream);
 void cuda_md_pre(const MdPreArgs& a, uintptr_t stream);
 // v += half f / m on every atom and the step counter (int64[1]) += 1
 void cuda_md_post(int64_t n_atoms, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass,
                   uintptr_t nstep, uintptr_t stream);
+
+// Single-system float64 checks and NVE log. flags writes a bool for each
+// requested test (energy/force first, then speed). status appends vmax
+// to count double checks. twice_ke writes n terms, log writes 7 doubles.
+void cuda_md_flags(int n, uintptr_t energy, uintptr_t force, uintptr_t vel, double dt, double limit,
+                   uintptr_t flags, uintptr_t stream);
+void cuda_md_status(int n, uintptr_t vel, int count, uintptr_t checks, uintptr_t result, uintptr_t stream);
+bool cuda_md_sum(uintptr_t values, uintptr_t offsets, uintptr_t total, uintptr_t work, std::size_t bytes, uintptr_t stream);
+// Per-system bounds on closing distance, one double per system. For fixed
+// cells pass zero for all three cell pointers. Positions and anchors are
+// contiguous (N,3) doubles. System indices are packed int64.
+void cuda_md_stretch(int n, int systems, double radius, uintptr_t pos, uintptr_t anchor, uintptr_t system,
+                     uintptr_t inv, uintptr_t ref, uintptr_t cell, uintptr_t result, uintptr_t stream);
+void cuda_md_begin(uintptr_t slot, uintptr_t nstep, int64_t step, uintptr_t stream);
+void cuda_md_twice_ke(int n, uintptr_t vel, uintptr_t mass, uintptr_t terms, uintptr_t stream);
+void cuda_md_log(uintptr_t twice_ke, uintptr_t energy, uintptr_t virial, uintptr_t volume, double dof,
+                 double kb, double gpa, double kt, uintptr_t row, uintptr_t stream);
 
 }  // namespace turbomace

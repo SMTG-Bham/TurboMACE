@@ -1,4 +1,4 @@
-"""RPMD rate constants by the Bennett-Chandler factorisation (#66).
+"""RPMD rate constants by the Bennett-Chandler factorisation.
 
 Craig and Manolopoulos, J. Chem. Phys. 122, 084106 (2005); 123, 034102 (2005). The reaction coordinate is one
 Cartesian component of one atom's centroid, ``xi = q_c[atom, axis]``, or a collective variable of the centroid
@@ -142,8 +142,8 @@ def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_ba
     reactant : str
         ``"unbound"`` (scattering along the coordinate) or ``"bound"`` (a well; see the module docstring).
     run_dir : str or os.PathLike, optional
-        Checkpoint the three stages under ``run_dir/profile``, ``run_dir/surface`` and ``run_dir/shooting``
-        (#144). Called again with the same arguments, ``rpmd_rate`` restores finished stages, resumes an
+        Checkpoint the three stages under ``run_dir/profile``, ``run_dir/surface`` and ``run_dir/shooting``.
+        Called again with the same arguments, ``rpmd_rate`` restores finished stages, resumes an
         unfinished one and gives the uninterrupted result; ``run_dir/driver.json`` refuses other arguments
         (``discard`` may change). Pass ``checkpoint_interval`` for checkpoints within a stage.
     cv : CartesianCV or DistanceCV, optional
@@ -152,8 +152,8 @@ def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_ba
         reactant density along ``xi`` for an unbound reactant.
     **pimd_kwargs
         Passed to every :func:`~turbomace.pimd.pimd` call (``masses``, ``max_atoms``, ``checkpoint_interval``,
-        ...). ``path_integral="eco"`` is not accepted: RPMD with Eco springs is not validated (#373). Nor are
-        fixed atoms (``atoms.constraints``, #527).
+        ...). ``path_integral="eco"`` is not accepted: RPMD with Eco springs is not validated. Nor are
+        fixed atoms (``atoms.constraints``).
     """
     from .driver import pimd
     from .state import resolve_masses

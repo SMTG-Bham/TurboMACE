@@ -1,4 +1,4 @@
-"""Replay of the small-call fixed cost on Metal (#391): the MPS GEMM objects kept per graph epoch and the chunked
+"""Replay of the small-call fixed cost on Metal: the MPS GEMM objects kept per graph epoch and the chunked
 command-buffer commits (``TM_METAL_REPLAY``), and the GEMM routing of small shapes and pre-transposed backward weights
 (``TM_METAL_FAST_GEMM``). Both switches are read at every call, so one engine can run with and without them.
 

@@ -1,4 +1,4 @@
-"""Path-integral MD timing (#59, #67): step time, its stages, throughput and memory.
+"""Path-integral MD timing: step time, its stages, throughput and memory.
 
 Memory: ``engine_device_bytes`` is what the CUDA engine holds in its planned buffers (graph, edge values, node
 arena, workspaces; ``memory_report()``), ``peak_torch_bytes`` torch's allocator peak (the ring-polymer state, CUDA
@@ -172,7 +172,7 @@ def main(argv=None):
     p.add_argument("--skin", type=float, default=0.5)
     p.add_argument("--repeat", type=int, default=3)
     p.add_argument("--neighbor-list", choices=["bead", "centroid"], default="bead",
-                   help="Per-bead searches (default), or opt-in shared centroid candidates (#138)")
+                   help="Per-bead searches (default), or opt-in shared centroid candidates")
     p.add_argument("--output")
     args = p.parse_args(argv)
     if args.log_interval < 1:

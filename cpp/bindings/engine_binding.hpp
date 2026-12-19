@@ -9,6 +9,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <algorithm>
 #include <initializer_list>
 #include <limits>
 
@@ -212,7 +213,7 @@ inline void bind_engine(nb::module_& m, const char* name) {
       .def(
           "set_alchemical_weights",
           [](Engine& e, F64 node_w, F64 edge_w) {
-            // alchemical weights (#546): node_w [N] and edge_w [E] in the caller's order; two empty arrays clear them
+            // alchemical weights: node_w [N] and edge_w [E] in the caller's order; two empty arrays clear them
             if (node_w.ndim() != 1 || edge_w.ndim() != 1)
               throw nb::value_error("node_w and edge_w must be one-dimensional");
             e.set_alchemical_weights(std::vector<double>(node_w.data(), node_w.data() + node_w.size()),
@@ -313,7 +314,7 @@ inline void bind_engine(nb::module_& m, const char* name) {
           "set_halo",
           [](Engine& e, const std::vector<int64_t>& send_off, I32 send_rows, const std::vector<int64_t>& recv_off,
              I32 recv_rows, int64_t max_cols, nb::callable callback) {
-            // the domain-decomposition halo (#40; Engine::set_halo): callback(reverse, cols, send, recv) gets
+            // the domain-decomposition halo (Engine::set_halo): callback(reverse, cols, send, recv) gets
             // NumPy views of the engine's buffers ([rows * cols] of the feature type) and fills recv
             if (send_off.empty() || recv_off.size() != send_off.size())
               throw nb::value_error("send_off and recv_off need one prefix offset per peer plus one");
@@ -336,6 +337,20 @@ inline void bind_engine(nb::module_& m, const char* name) {
           },
           nb::arg("send_off"), nb::arg("send_rows"), nb::arg("recv_off"), nb::arg("recv_rows"),
           nb::arg("max_cols"), nb::arg("callback"))
+      .def(
+          "set_halo_allreduce",
+          [](Engine& e, nb::callable callback, bool first) {
+            // long-range ops over the domain halo (Engine::set_halo_allreduce): callback(ptr, n) sums n float64
+            // values at host address ptr over the ranks in place; the per-k-vector terms count where first is set
+            nb::object cb = callback;
+            e.set_halo_allreduce(
+                [cb](double* p, int64_t n) {
+                  nb::gil_scoped_acquire gil;
+                  cb(uintptr_t(p), n);
+                },
+                first);
+          },
+          nb::arg("callback"), nb::arg("first"))
       .def("clear_halo", &Engine::clear_halo)
       .def_prop_ro("halo_width", &Engine::halo_width)
       .def_prop_ro("owned_rows", &Engine::skipped_ghosts_after)
@@ -343,14 +358,33 @@ inline void bind_engine(nb::module_& m, const char* name) {
       .def_prop_ro("notices", [](Engine& e) { return e.notices; })
       .def("release_workspace", &Engine::release_workspace, nb::call_guard<nb::gil_scoped_release>())
       .def("memory_report", &Engine::memory_report)
-      // per-call time record (#284): set_profiling(True) starts accumulating, profile() returns the sums since
+      // shared spline tables (Engine::table_buffers / adopt_tables), for tests: the byte sizes of the read-only table
+      // rows, and adopting another engine's rows in place of this engine's own (the other engine must stay alive and
+      // must not prepare again while this one reads them; Python keeps it alive)
+      .def("_table_bytes",
+           [](const Engine& e) {
+             const void* p[64];
+             size_t n[64];
+             const int k = std::min(e.table_buffers(p, n, 64), 64);
+             return std::vector<size_t>(n, n + k);
+           })
+      .def(
+          "_adopt_tables_of",
+          [](Engine& e, const Engine& src) {
+            const void* p[64];
+            size_t n[64];
+            const int k = std::min(src.table_buffers(p, n, 64), 64);
+            return e.adopt_tables(p, n, k);
+          },
+          nb::arg("src"), nb::keep_alive<1, 2>())
+      // per-call time record: set_profiling(True) starts accumulating, profile() returns the sums since
       // the last reset_profile(); TM_PROFILE=1 turns it on as well
-      // OpenMP threads of this engine's calls (#314): 0 = OMP_NUM_THREADS (the calling thread's count)
+      // OpenMP threads of this engine's calls: 0 = OMP_NUM_THREADS (the calling thread's count)
       .def_prop_rw("num_threads", &Engine::num_threads, &Engine::set_num_threads)
       .def("set_profiling", &Engine::set_profiling, nb::arg("on"))
       .def_prop_ro("profiling", &Engine::profiling)
       .def("reset_profile", &Engine::reset_profile)
-      // per-atom virials (#429): [N][9] float64 at host address ptr (0: off), written by the calls while set
+      // per-atom virials: [N][9] float64 at host address ptr (0: off), written by the calls while set
       .def(
           "set_atom_virial_output",
           [](Engine& e, uintptr_t ptr) { e.set_atom_virial_output(reinterpret_cast<double*>(ptr)); }, nb::arg("ptr"))
@@ -388,7 +422,7 @@ inline void bind_engine(nb::module_& m, const char* name) {
       .def(
           "prepare_graph",
           [](Engine& e, I32 species, I32 system, I32 sender, I32 receiver, I32 image_shifts, int64_t n_systems,
-             int64_t nl_version) {
+             int64_t nl_version, nb::object positions) {
             // the engine-owned graph (Engine::prepare_graph): compute may then omit sender/receiver/shifts
             if (species.ndim() != 1 || sender.ndim() != 1)
               throw nb::value_error("species must have shape [N] and sender shape [E]");
@@ -400,12 +434,19 @@ inline void bind_engine(nb::module_& m, const char* name) {
             require_shape(system, {N}, "system", "[N]");
             require_shape(receiver, {E}, "receiver", "[E]");
             require_shape(image_shifts, {E, 3}, "image_shifts", "[E, 3]");
+            // positions [N, 3] (optional): the spatial node order of this graph (Engine::set_order_positions)
+            F64 pos;
+            if (!positions.is_none()) {
+              pos = nb::cast<F64>(positions);
+              require_shape(pos, {N, 3}, "positions", "[N, 3]");
+            }
             nb::gil_scoped_release release;
+            e.set_order_positions(positions.is_none() ? nullptr : pos.data());
             e.prepare_graph(int64_t(N), int64_t(E), n_systems, species.data(), system.data(), sender.data(),
                             receiver.data(), image_shifts.data(), nl_version);
           },
           nb::arg("species"), nb::arg("system"), nb::arg("sender"), nb::arg("receiver"), nb::arg("image_shifts"),
-          nb::arg("n_systems"), nb::arg("nl_version"))
+          nb::arg("n_systems"), nb::arg("nl_version"), nb::arg("positions").none() = nb::none())
       .def(
           "compute",
           [](Engine& e, F64 pos, I32 species, I32 system, nb::object sender_o, nb::object receiver_o,

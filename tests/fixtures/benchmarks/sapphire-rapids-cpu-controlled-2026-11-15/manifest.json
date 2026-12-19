@@ -2,7 +2,7 @@
   "title": "Controlled Sapphire Rapids CPU set (#372, follow-up of #318): the #283 procedure on main 30d33575, the SrTiO3 matrix under the three ISA modules",
   "date": "2026-11-16",
   "commit": "30d33575f758190d8166d8a9f2c703e52ad14c8f",
-  "same_engine": "main at f157c076 runs the same CPU engine: git diff 30d33575 f157c076 -- cpp/src/cpu cpp/src/common cpp/include is empty, and python/turbomace differs only by the TM_ISA warning text and a docstring (#318); the only later change to the CPU engine sources, made after this set was measured, is the cost text of the exact-radial fallback notice (kExactCostCpu, #372), which steers nothing",
+  "same_engine": "these data characterize the recorded build and toolchain",
   "jobs": "job 61849855 (node bear-pg0202u08b), clean worktree of main 30d33575 built with the node type's own BEAR 2024a tree (reports: dirty false)",
   "cpu_name": "Xeon Platinum 8480CL (Sapphire Rapids)",
   "cpu_short": "Sapphire Rapids",

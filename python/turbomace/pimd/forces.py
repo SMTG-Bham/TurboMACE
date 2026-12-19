@@ -1,4 +1,4 @@
-"""Physical forces on every bead of every walker from one model (#58).
+"""Physical forces on every bead of every walker from one model.
 
 A force request is the ring-polymer positions ``q`` ``[P, A, 3]``; the reply is ``energy [P, W]``, ``forces
 [P, A, 3]`` (minus the gradient of the energy, eV/Angstrom) and, on request, ``dE_dstrain [P, W, 3, 3]`` (the
@@ -82,11 +82,11 @@ class BeadForces:
         ``bead_charges [P,A]`` and ``bead_dipoles [P,A,3]`` (atomic dipoles, e Angstrom).
     features : dict of str to array_like, optional
         Joint-embedding features (e.g. ``total_charge``, ``total_spin``) with one row per walker, or one row per
-        atom of the walkers (state order) for a per-atom feature (#431)
+        atom of the walkers (state order) for a per-atom feature
         (:func:`turbomace.embedding.driver_features`). Every bead of a walker gets its walker's row. Required for a
         model with a joint embedding whose walkers are not at the default charge and spin.
     fixed_cell : bool
-        The cells never change (default). ``False`` for a barostat (#65): the lists keep integer images, whose
+        The cells never change (default). ``False`` for a barostat: the lists keep integer images, whose
         Cartesian shifts follow the cells at every call, the skin bound adds the strain since the last rebuild, and
         :meth:`set_cells` updates the cells; the shared centroid lists are not used.
     """
@@ -99,8 +99,8 @@ class BeadForces:
 
         tm = resolve_potential(model, "BeadForces", needs=(("compute_torch", "engine"),))
         if getattr(tm, "is_hip", False):
-            # Without this a HIP model fell through to the CPU-tensor path below, unqualified (#355).
-            raise NotImplementedError("path-integral runs do not support HIP models yet (not qualified on AMD, #269); "
+            # Without this a HIP model fell through to the CPU-tensor path below, unqualified.
+            raise NotImplementedError("path-integral runs do not support HIP models yet (not qualified on AMD); "
                                       "load the model on the CPU or CUDA")
         self.tm = tm
         # A Metal model takes the CPU path: float64 host tensors (the state stays on the CPU), explicit edges with
@@ -128,7 +128,7 @@ class BeadForces:
         self.walker_pbc = torch.as_tensor(state.pbc, device=dev)
         self.sys_rows = np.concatenate([[0], np.cumsum(np.tile(state.counts(), P))])
         self.polar = bool(getattr(tm, "is_polar", False))
-        # MACELES (#544): every bead system's cell and periodic flags reach the latent Ewald op (charge, spin and
+        # MACELES: every bead system's cell and periodic flags reach the latent Ewald op (charge, spin and
         # field are not inputs of the model)
         self.les = bool(getattr(tm, "is_les", False))
         self.system_inputs = {}
@@ -144,7 +144,7 @@ class BeadForces:
         elif charges is not None:
             self.system_inputs["total_charges"] = np.tile(np.asarray(charges, dtype=np.float64), P)
         # system s = p W + w is bead p of walker w: tiling the walker rows over the beads gives each bead its walker's;
-        # a per-atom feature (#431) has one row per atom of the walkers (state order), and row p A + a is bead p's
+        # a per-atom feature has one row per atom of the walkers (state order), and row p A + a is bead p's
         from ..embedding import per_atom_names
 
         self.per_atom = per_atom_names(getattr(tm, "program", None))
@@ -192,7 +192,7 @@ class BeadForces:
         return len(self.parts)
 
     def set_cells(self, cells):
-        """Take the walkers' cells ``[W, 3, 3]`` (a barostat's, #65) into every bead system, in place: the
+        """Take the walkers' cells ``[W, 3, 3]`` (a barostat's) into every bead system, in place: the
         microbatches hold views of this buffer."""
         if self.fixed_cell:
             raise RuntimeError("this adapter was built for fixed cells")
@@ -273,7 +273,7 @@ class BeadForces:
         # Round the bound outwards, including the norm/centroid arithmetic at the radius boundary.
         cutoff = np.nextafter(self.r_list + 2 * spread + 1e-12 * max(1.0, self.r_list), np.inf)
         try:
-            with omp_threads(self.tm):  # a CPU model's num_threads (#505)
+            with omp_threads(self.tm):  # a CPU model's num_threads
                 return batched_neighbor_list(centre, state.cells, self.pbc[:self.W], cutoff, state.walker, self.W,
                                              compact=True, trusted_system=True)
         except RuntimeError as exc:
@@ -387,7 +387,7 @@ class BeadForces:
 
 
 class Contraction:
-    """Ring-polymer contraction of a slowly varying correction (#137; Markland and Manolopoulos, J. Chem. Phys. 129,
+    """Ring-polymer contraction of a slowly varying correction (Markland and Manolopoulos, J. Chem. Phys. 129,
     024105 (2008)).
 
     ``pimd(structures, model, ..., contraction=Contraction(full, beads=P2))`` splits the potential as
@@ -397,8 +397,7 @@ class Contraction:
     contracted potential ``sum_s V_model(q_s) + (P/P2) sum_s' dV(q'_s')`` has exact forces, so ``H_P`` stays
     conserved; ``P2 = P`` is the uncontracted ``full`` (to rounding), ``P2 = 1`` evaluates the difference at the
     centroid. Fixed-cell runs; with ``pimd(..., log_stress=True)`` the strain derivative of the difference on the
-    ``P2`` beads is added like its energy (the contraction is linear in the positions, so it commutes with a strain,
-    #524).
+    ``P2`` beads is added like its energy (the contraction is linear in the positions, so it commutes with a strain).
 
     Parameters
     ----------
@@ -524,7 +523,7 @@ class ContractedForces:
         e_fast, f_fast, w_fast = self.fast(self.st2, virial=virial)
         forces.add_(expand_forces(self.T, f_full - f_fast, self.blocks))
         energy.add_((e_full - e_fast).sum(0, keepdim=True) / self.P2)  # [P, W] += the mean difference per walker
-        if virial:  # the contraction is linear in the bead positions, so it commutes with a strain (#524)
+        if virial:  # the contraction is linear in the bead positions, so it commutes with a strain
             strain.add_((w_full - w_fast).sum(0, keepdim=True) / self.P2)
         return energy, forces, strain
 

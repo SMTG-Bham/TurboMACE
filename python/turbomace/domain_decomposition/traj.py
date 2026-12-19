@@ -1,4 +1,4 @@
-"""Per-rank trajectory files for the distributed driver (#39).
+"""Per-rank trajectory files for the distributed driver.
 
 Every rank appends its own atoms to ``<directory>/rank<rank>.tmtraj`` (no gathering, one file per rank for the
 whole run, so hundreds of ranks do not create a file per frame). A frame record is a 32-byte header (magic,

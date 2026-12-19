@@ -1,4 +1,4 @@
-"""Kinetic isotope effects by path-integral free-energy perturbation (#536).
+"""Kinetic isotope effects by path-integral free-energy perturbation.
 
 Benchmark: hydrogen and deuterium on the symmetric Eckart barrier of ``tests/pimd/test_pimd_rates.py`` (a reactant
 free along the coordinate), whose exact quantum rates follow from the transmission probability. Along a collective
@@ -12,7 +12,7 @@ import torch
 from ase import Atoms
 
 from support.eckart import A, MH, Eckart, exact_rate, hydrogen
-from support.pimd_helpers import HarmonicTrap
+from support.pimd_helpers import C3, K3, HarmonicTrap, ohn, ohn_centroids, xi3
 from turbomace import units
 from turbomace.pimd import PILE, CartesianCV, DistanceCV, kinetic_isotope_effect, rpmd_rate
 
@@ -130,13 +130,7 @@ def test_bound_kie_matches_two_rpmd_rate_calculations():
 
 # ---------------------------------------------------------------- a collective variable (cv=)
 
-K3 = {8: 8.0, 1: 0.3, 7: 8.0}  # O and N stiff, 1.2 A apart; H soft and off their axis
-C3 = {8: (-0.6, 0.0, 0.0), 1: (0.0, 0.4, 0.0), 7: (0.6, 0.0, 0.0)}
-XI3 = DistanceCV([(0, 1), (1, 2)], [1, -1])  # r_OH - r_HN: Z = 1/m_O + 1/m_N + |u_OH + u_NH|^2 / m_H varies
-
-
-def ohn():
-    return Atoms("OHN", positions=[C3[8], C3[1], C3[7]])
+XI3 = xi3()  # r_OH - r_HN (support.pimd_helpers: K3, C3 and ohn() as in test_pimd_cv.py)
 
 
 class TransferWell(HarmonicTrap):
@@ -208,12 +202,10 @@ def test_blue_moon_reweighting_of_the_flux_factor():
     r = kinetic_isotope_effect(ohn(), TransferWell(v0=0.0), {"H": MD}, beads=1, x_reactant=-0.3, x_barrier=xb,
                                cv=XI3, temperature=T, replicas=16, **dict(KW, steps=8000, discard=500.0))
     kt = units.kB * T
-    sd = np.sqrt(kt / np.array([K3[8], K3[1], K3[7]]))
-    c = np.array([C3[8], C3[1], C3[7]])
     rng = np.random.default_rng(0)
     num = den = 0.0
     for _ in range(20):
-        x = c + rng.normal(size=(500000, 3, 3)) * sd[None, :, None]
+        x = ohn_centroids(500000, rng, kt)
         x = x[np.abs(XI3.value(x) - xb) < 0.01]
         m = ohn().get_masses()
         num += np.sqrt(XI3.metric(x, m)).sum()

@@ -1,4 +1,4 @@
-"""Options that ``domains=`` used to reject (#430), with two ranks sharing one GPU through gloo.
+"""Options that ``domains=`` used to reject, with two ranks sharing one GPU through gloo.
 
 * ``relax(domains=)`` with the linear cell variables ``UnitCell`` and ``StrainCell`` takes the single-GPU steps to
   the same positions, cell and energy.

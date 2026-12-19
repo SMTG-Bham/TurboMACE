@@ -1,4 +1,4 @@
-"""Centroid candidate lists preserve per-bead forces and a complete Verlet skin (#138)."""
+"""Centroid candidate lists preserve per-bead forces and a complete Verlet skin."""
 
 import numpy as np
 import pytest

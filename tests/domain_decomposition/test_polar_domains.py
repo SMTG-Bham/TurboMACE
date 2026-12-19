@@ -1,10 +1,10 @@
-"""Polar models over domains (#427, step 4): two ranks sharing one GPU through gloo against one GPU.
+"""Polar models over domains (step 4): two ranks sharing one GPU through gloo against one GPU.
 
 The long-range sums over the structure's atoms (structure factors, Fukui totals and their gradients) are each rank's
 owned atoms all-reduced over the ranks, ghosts take no part, and the per-k-vector strain terms count on one rank; so
 the energy, forces and stress of a periodic polar structure with its own charge and spin, and of a rattled copy, must
 match one GPU to rounding (single points through a variable-cell relaxation of one step). The seeded random-weight
-polar model has forces of thousands of eV/A on some atoms (#425), so even one GPU's MD blows up at 0.01 fs: no MD
+polar model has forces of thousands of eV/A on some atoms, so even one GPU's MD blows up at 0.01 fs: no MD
 here. An external field is refused under domains=.
 """
 import os

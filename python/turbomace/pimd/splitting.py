@@ -1,4 +1,4 @@
-"""Ground-state tunnelling splitting of two symmetry-equivalent wells from a fixed-ended instanton (#143)."""
+"""Ground-state tunnelling splitting of two symmetry-equivalent wells from a fixed-ended instanton."""
 
 from dataclasses import dataclass
 

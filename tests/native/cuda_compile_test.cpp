@@ -67,7 +67,7 @@ nvrtcResult nvrtcVersion(int* major, int* minor) {  // part of the on-disk cache
 int main() {
   setenv("TM_KERNEL_CACHE", "0", 1);  // every call must reach NVRTC: no hits from (or writes to) the user's cache
   using namespace turbomace::cuda_detail;
-  NvrtcApi api;  // the entry points the engine would load with dlopen (cuda_nvrtc.hpp, #501)
+  NvrtcApi api;  // the entry points the engine would load with dlopen (cuda_nvrtc.hpp)
   api.version = nvrtcVersion;
   api.create = nvrtcCreateProgram;
   api.destroy = nvrtcDestroyProgram;

@@ -1,4 +1,4 @@
-"""Ring-polymer contraction operator (#137): ``contraction``, ``contract`` and ``expand_forces``.
+"""Ring-polymer contraction operator: ``contraction``, ``contract`` and ``expand_forces``.
 
 Contraction is trigonometric interpolation of the bead path by its ``P2`` lowest normal modes, evaluated at the
 contracted beads (Markland and Manolopoulos, J. Chem. Phys. 129, 024105 (2008)). Checked here: identity at

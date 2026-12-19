@@ -1,4 +1,4 @@
-"""Economised (Eco) ring-polymer spring frequencies (#373).
+"""Economised (Eco) ring-polymer spring frequencies.
 
 Zeng and Manolopoulos, J. Chem. Phys. 165, 134104 (2026) (arXiv:2607.06414): any spring matrix that is a real
 symmetric circulant with a zero centroid eigenvalue is diagonalised by the Trotter normal-mode transform

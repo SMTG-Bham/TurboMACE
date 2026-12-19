@@ -22,6 +22,7 @@ TM_PREC_BEGIN
 Engine::Engine(int n_values, int n_elements_, int sh_lmax_, double r_max_)
     : sh_lmax(sh_lmax_), r_max(r_max_), n_elements(n_elements_), values(n_values) {
   if (sh_lmax > sph::kMaxL) throw std::runtime_error("sh_lmax above generated maximum");
+  reachable_tables = std::is_same_v<real, double> && env_flag("TM_TABLE_REACH");
   Y_id = 0;
   r_id = 1;
   E_id = 2;
@@ -33,7 +34,7 @@ Engine::Engine(int n_values, int n_elements_, int sh_lmax_, double r_max_)
   values[r_id].needs_grad = true;
 }
 
-// Subnormal parameters (#281, follow-up of #303; subnormal.hpp): by default every real-valued parameter with
+// Subnormal parameters (subnormal.hpp): by default every real-valued parameter with
 // 0 < |x| < numeric_limits<real>::min() is set to zero before the op is built (MACE-MPA-0 medium fp64: the msg1
 // forward ~12x faster on x86). TM_FLUSH_SUBNORMAL=0 keeps the values as stored (A/B) and, when some of them stay
 // subnormal in this precision (fp32: those a float cast does not already make zero), records one notice with the
@@ -146,8 +147,11 @@ void Engine::set_halo(const std::vector<int64_t>& send_off, const int32_t* send_
   h.max_cols = max_cols;
   h.cb = std::move(callback);
   h.on = true;
+  const bool same_rows = split_built && h.recv_user == split_rows;
   halo = std::move(h);
-  graph_version = -1;  // the ghost rows decide the node order (skip_ghosts): rebuild on the next compute
+  // the ghost rows decide the node order (skip_ghosts): rebuild on the next compute unless the graph's order holds
+  const bool want = skip_ghosts();
+  if (want != split_built || (want && !same_rows)) graph_version = -1;
 }
 
 int64_t Engine::halo_width() const {
@@ -174,7 +178,7 @@ void Engine::halo_map() {
   map(halo.recv_user, halo.recv_idx);
   halo.ghost.assign(size_t(N), 0);
   for (int64_t r : halo.recv_idx) halo.ghost[size_t(r)] = 1;
-  // for the parallel exchange (#312): distinct ghost rows, and the send slots of each distinct owned row in
+  // for the parallel exchange: distinct ghost rows, and the send slots of each distinct owned row in
   // ascending order (a counting sort by row keeps k ascending within a row)
   halo.recv_uniq.clear();
   for (int64_t r = 0; r < N; ++r)
@@ -198,7 +202,7 @@ void Engine::halo_map() {
 }
 
 namespace {
-// TM_HALO_OVW=0 (#312): no first-writer overwrite at all while a halo is set (every gradient zeroed), as before.
+// TM_HALO_OVW=0: no first-writer overwrite at all while a halo is set (every gradient zeroed).
 // Default: overwrite where no one reads the ghost rows the first writer leaves unwritten (Engine::plan).
 bool halo_ovw() {
   static const bool on = env_on("TM_HALO_OVW");
@@ -229,7 +233,7 @@ void Engine::halo_exchange(int v, bool reverse) {
   if (halo.sendbuf.size() < cap) halo.sendbuf.resize(cap);
   if (halo.recvbuf.size() < cap) halo.recvbuf.resize(cap);
   real* src = reverse ? d.grad.data() : d.data.data();
-  if (detail::halo_par()) {  // #312: every pass in parallel; each element written by one task, sums in the serial order
+  if (detail::halo_par()) {  // every pass in parallel; each element written by one task, sums in the serial order
     std::vector<int64_t> cb(static_cast<size_t>(chunk)), cd(static_cast<size_t>(chunk));  // column base, row stride
     const int64_t nu = int64_t(halo.recv_uniq.size()), no = int64_t(halo.own_row.size());
     for (int64_t q0 = 0; q0 < width; q0 += chunk) {
@@ -311,7 +315,7 @@ void Engine::halo_exchange(int v, bool reverse) {
 }
 
 // With a halo, the ghosts (its receive rows) sort after the owned rows, by (ghost, species): the row-local ops
-// after the first interaction layer then process only the owned rows (#40, as the CUDA engine's tiles do).
+// after the first interaction layer then process only the owned rows (as the CUDA engine's tiles do).
 bool Engine::skip_ghosts() const {
   static const bool on = env_on("TM_SKIP_GHOSTS");
   return on && halo.on && !halo.recv_user.empty();
@@ -322,7 +326,7 @@ void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species
                          const int32_t* receiver) {
   // A rejected input (std::runtime_error, raised before anything changes) keeps the previous graph. Any other failure
   // (std::bad_alloc in a resize) can come after some of its arrays were rewritten: the engine then holds no graph,
-  // so the next call rebuilds instead of reusing a mixed one under the previous version (#490).
+  // so the next call rebuilds instead of reusing a mixed one under the previous version.
   try {
     build_graph_checked(N, E, S, species, system, sender, receiver);
   } catch (const std::runtime_error&) {
@@ -343,7 +347,24 @@ void Engine::build_graph_checked(int64_t N, int64_t E, int64_t S, const int32_t*
   for (int64_t i = 0; split && i < N; ++i) split = species[i] >= 0 && species[i] < n_elements;  // else: exact error
   for (int32_t r : halo.recv_user) split = split && r >= 0 && r < N;
   if (!split) {
-    build_graph_host(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender, receiver);
+    // Without a halo the nodes follow a Morton curve of the positions within each system and species, so atoms
+    // given in any order sit near their neighbours in memory. By default from TM_MORTON_MIN atoms (3072), counted over
+    // all systems: smaller graphs gain little and keep the input order, so a continued MD run repeats the unbroken one
+    // bit for bit. TM_MORTON=1: at every size, 0: never. A halo's rows keep the caller's order.
+    static const int mode = [] {
+      const char* v = std::getenv("TM_MORTON");
+      return v && *v ? std::atoi(v) : -1;
+    }();
+    static const int64_t min_n = [] {
+      const char* v = std::getenv("TM_MORTON_MIN");
+      return v && *v ? std::atoll(v) : int64_t(3072);
+    }();
+    const bool morton = spatial_order_ && order_pos_ && !halo.on && mode != 0 && (mode == 1 || N >= min_n);
+    bool valid = morton;  // an invalid system index: no order, the build reports it
+    for (int64_t i = 0; valid && i < N; ++i) valid = system[i] >= 0 && system[i] < S;
+    const std::vector<int64_t> order = valid ? morton_order(N, system, order_pos_) : std::vector<int64_t>();
+    build_graph_host(g, node_perm, node_inv, edge_perm, n_elements, N, E, S, species, system, sender, receiver,
+                     order.empty() ? nullptr : order.data());
     return;
   }
   std::vector<int32_t> key(species, species + N);  // class 1: the halo's receive rows (each once)
@@ -360,11 +381,17 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
   if (nl_version < 0) throw std::invalid_argument("prepare_graph needs a non-negative graph version");
   if (E > 0 && !image_shifts) throw std::invalid_argument("prepare_graph needs the image shifts");
   blas::ThreadScope threads(num_threads_);
-  build_graph(N, E, S, species, system, sender, receiver);  // validates; a rejected build keeps the old graph
+  {
+    struct OrderPos {  // set_order_positions serves this build only
+      const double*& p;
+      ~OrderPos() { p = nullptr; }
+    } order_guard{order_pos_};
+    build_graph(N, E, S, species, system, sender, receiver);  // validates; a rejected build keeps the old graph
+  }
   outputs_ready = false;  // the node order changed
-  split_built = skip_ghosts();
+  note_split();
   // no graph until the image indices below are in place: a failed resize must not leave an owned graph without
-  // them under this version (#490)
+  // them under this version
   graph_version = -1;
   owned = false;
   halo.mapped_version = -2;
@@ -398,7 +425,7 @@ void Engine::prepare_graph(int64_t N, int64_t E, int64_t S, const int32_t* speci
   owned = true;
 }
 
-// Operand fusion (#507): a value written by one op and read by one other op alone, as that op's input 0, whose data
+// Operand fusion: a value written by one op and read by one other op alone, as that op's input 0, whose data
 // nothing else needs (no backward pass reads it, not an engine output, not exchanged by a halo, not a well-known
 // value) is offered to its reader, which may compute it while it loads it (Op::fuse_input). Its producer then stores
 // nothing and the planned arena has no data buffer for it. Decided from the ops and outputs alone, once per change.
@@ -444,7 +471,7 @@ void Engine::link_fusions() {
   }
 }
 
-// Lifetime-planned arena (#23, F8). Every value's data and gradient gets an interval of times in which it must
+// Lifetime-planned arena (F8). Every value's data and gradient gets an interval of times in which it must
 // keep its contents; buffers whose intervals intersect get disjoint arena ranges (first fit, largest first).
 void Engine::plan(int64_t N, int64_t E, bool backward) {
   if (!fusions_linked_) link_fusions();
@@ -518,13 +545,13 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
     for (int v : grad_out_values)  // read back after the call (grad_system_sums)
       if (values[size_t(v)].needs_grad) ge[size_t(v)] = T_END;
   }
-  // first writers that overwrite (#23, O7): the gradient is then not zeroed. With a halo only where it is safe
-  // (below; TM_HALO_OVW=0: never, as before #312). Never for dE/dr, dE/dY (several writers per element) or the
+  // first writers that overwrite (O7): the gradient is then not zeroed. With a halo only where it is safe
+  // (below; TM_HALO_OVW=0: never). Never for dE/dr, dE/dY (several writers per element) or the
   // seeded energy.
   static const bool overwrite_on = env_on("TM_OVERWRITE");
   std::vector<char> no_zero(nv, 0);
   for (auto& op : ops) op->overwrite.assign(op->in.size(), 0);
-  // With a halo (#312, TM_HALO_OVW): when the ghosts are skipped after the first conv (owned_rows >= 0), a
+  // With a halo (TM_HALO_OVW): when the ghosts are skipped after the first conv (owned_rows >= 0), a
   // row-local first writer there writes the owned rows only, so with overwrite the ghost rows of that gradient
   // would keep whatever the arena held. That is safe exactly when no one reads those ghost rows: the value is not
   // exchanged (the reverse halo pass reads the ghost rows of exchanged values' gradients), and its producer reads
@@ -594,7 +621,7 @@ void Engine::plan(int64_t N, int64_t E, bool backward) {
   const int64_t used = detail::place_lifetimes(bufs, kAlign);
   if (int64_t(arena.size()) < used) {
     // A kept arena that is too small (a rebuilt graph with a few more edges: the MD and relaxation drivers keep the
-    // workspace across rebuilds when the next list fits, #505) grows with 1/32 headroom, so the rebuilds after it keep
+    // workspace across rebuilds when the next list fits) grows with 1/32 headroom, so the rebuilds after it keep
     // it instead of faulting a new arena in; a first allocation (or one after release_workspace) is exact.
     const int64_t want = arena.empty() ? used : used + used / 32;
     decltype(arena)().swap(arena);
@@ -646,6 +673,29 @@ void Engine::release_workspace() {
   std::vector<double>().swap(g_strain);
 }
 
+int Engine::table_buffers(const void** p, size_t* n, int cap) const {
+  int k = 0;
+  for (const auto& op : ops) {
+    const void* q = nullptr;
+    const size_t m = op->table_rows(&q);
+    if (!m) continue;
+    if (k < cap) p[k] = q, n[k] = m;
+    ++k;
+  }
+  return k;
+}
+
+int Engine::adopt_tables(const void* const* p, const size_t* n, int count) {
+  int k = 0, taken = 0;
+  for (auto& op : ops) {
+    const void* q = nullptr;
+    if (!op->table_rows(&q)) continue;
+    if (k < count && p[k] && op->adopt_table_rows(p[k], n[k])) ++taken;
+    ++k;
+  }
+  return taken;
+}
+
 std::map<std::string, int64_t> Engine::memory_report() const {
   std::map<std::string, int64_t> m;
   auto bytes = [](const auto& v) { return int64_t(v.capacity() * sizeof(v[0])); };
@@ -654,7 +704,7 @@ std::map<std::string, int64_t> Engine::memory_report() const {
   for (const auto& op : ops)
     if (op->out >= 0 && size_t(op->out) < producer.size()) producer[size_t(op->out)] = op->name();
   // node_values / edge_values: the sizes of the values' data and gradients (what they would take unplanned);
-  // values_allocated: what is allocated for them, i.e. the planned arena (#23, F8; buffers overlap by lifetime)
+  // values_allocated: what is allocated for them, i.e. the planned arena (F8; buffers overlap by lifetime)
   // plus any value in its own vector
   m["node_values"] = 0;
   m["edge_values"] = 0;
@@ -735,9 +785,9 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
                           const int32_t* system, const int32_t* sender, const int32_t* receiver,
                           const double* shifts, const int32_t* images, int64_t nl_version, bool need_forces,
                           bool need_virial, double* energy, double* forces, double* virial, double* node_energy) {
-  blas::ThreadScope threads(num_threads_);  // the call's OpenMP thread count, the BLAS single-threaded (#314)
+  blas::ThreadScope threads(num_threads_);  // the call's OpenMP thread count, the BLAS single-threaded
   outputs_ready = false;
-  // Time record (#284): a lap clock charges each interval since the last mark to a stage or an op; nothing is
+  // Time record: a lap clock charges each interval since the last mark to a stage or an op; nothing is
   // timed with profiling off. The destructor adds the call's wall time (read separately) and counts the call.
   struct Lap {
     using clk = std::chrono::steady_clock;
@@ -782,8 +832,15 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   if ((use_owned || images) && E > 0 && !image_cells)
     throw std::invalid_argument("integer image shifts need cells (set_image_cells)");
   if (!use_owned && (rebuild || want_split != split_built)) {
-    build_graph(N, E, S, species, system, sender, receiver);
-    split_built = want_split;
+    {
+      struct OrderPos {  // this call's positions order the nodes of its graph
+        const double*& p;
+        ~OrderPos() { p = nullptr; }
+      } order_guard{order_pos_};
+      order_pos_ = positions;
+      build_graph(N, E, S, species, system, sender, receiver);
+    }
+    note_split();  // (want_split)
     graph_version = nl_version;
     halo.mapped_version = -2;
     owned = false;  // these edge arrays replace the graph prepare_graph built
@@ -795,11 +852,19 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   if (need_positions && atom_vir_out_)
     throw std::invalid_argument("per-atom virials (set_atom_virial_output) are not available for polar models: the "
                                 "long-range strain terms belong to no atom");
-  if (need_positions && halo.on)
-    throw std::invalid_argument("long-range (polar) models do not run with a domain halo");
+  // long-range ops over a domain decomposition: this rank's owned atoms, the sums over the ranks
+  // (set_halo_allreduce); without a halo the ops run on the whole structure, as before
+  if (need_positions && halo.on) {
+    if (!lr_domain.reduce)
+      throw std::invalid_argument("long-range (polar) models with a domain halo need set_halo_allreduce (the sums over "
+                                  "the ranks)");
+    lr_domain.ghost = halo.ghost;
+  } else if (!lr_domain.ghost.empty()) {
+    lr_domain.ghost.clear();
+  }
   alch_grad_ready_ = false;
   const bool alch = alch_on_;
-  if (alch) {  // alchemical weights (#546) in internal order for this call
+  if (alch) {  // alchemical weights in internal order for this call
     if (int64_t(alch_user_wn.size()) != N || int64_t(alch_user_we.size()) != E)
       throw std::invalid_argument("alchemical weights: one node weight per atom and one edge weight per edge needed");
     if (halo.on || need_positions || atom_vir_out_)
@@ -814,13 +879,17 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
   ++call_id;
   if (detail::extend_present_elements(present, g.elem_ptr, n_elements)) prepared = false;
   lap.stage(ProfileRecord::Graph);
-  if (!prepared) {
-    last_spline_error = 0.0;
-    if (const char* m = blas::thread_notice()) notify(m);  // a BLAS whose threads are not controlled (#314)
-    for (auto& op : ops) op->prepare(*this, g);
-    prepared = true;
-  }
-  lap.stage(ProfileRecord::Prepare);
+  if (stage_hook_) stage_hook_(0);  // compute turbomace/timing: the graph is ready
+  auto prepare_ops = [&] {
+    if (!prepared) {
+      last_spline_error = 0.0;
+      if (const char* m = blas::thread_notice()) notify(m);  // a BLAS whose threads are not controlled
+      for (auto& op : ops) op->prepare(*this, g);
+      prepared = true;
+    }
+    lap.stage(ProfileRecord::Prepare);
+  };
+  if (!reachable_tables) prepare_ops();
 
   // ------------------------------------------------------------ geometry
   {
@@ -917,6 +986,18 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       for (int k = 0; k < 3; ++k) pos[size_t(3 * j + k)] = positions[3 * node_perm[size_t(j)] + k];
   }
   lap.stage(ProfileRecord::Geometry);
+  if (reachable_tables) {
+    // g.r is current even when the graph version is unchanged. Check before the
+    // first consumer, including energy-only calls and image-cell updates.
+    if (prepared)
+      for (const auto& op : ops)
+        if (!op->covers_distances(g)) {
+          prepared = false;  // re-enter preparation with current distances and saved rows
+          if (env_flag("TM_DEBUG")) fprintf(stderr, "radial: uncovered distance, expanding tables\n");
+          break;
+        }
+    prepare_ops();
+  }
   plan(N, E, need_forces || need_virial);
   lap.stage(ProfileRecord::Plan);
   {
@@ -928,7 +1009,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     for (int64_t e = 0; e < E; ++e)
       sph::eval<real>(sh_lmax, real(g.unit[3 * e + c0]), real(g.unit[3 * e + c1]),
                       real(g.unit[3 * e + c2]), Y.data.data() + e * nY);
-    if (alch) {  // every conv message is linear in one harmonic: weighting Y weights the edge's messages (#546)
+    if (alch) {  // every conv message is linear in one harmonic: weighting Y weights the edge's messages
       real* yd = Y.data.data();
       TM_PARALLEL_FOR
       for (int64_t e = 0; e < E; ++e) {
@@ -974,6 +1055,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     for (int64_t j = 0; j < N; ++j) node_energy[node_perm[j]] = final_node_energy[j];
   outputs_ready = true;  // add_output values are complete (and kept through the backward pass)
   lap.stage(ProfileRecord::Energy);
+  if (stage_hook_) stage_hook_(1);  // the forward pass is done
   if (!need_forces && !need_virial) return;
 
   // ------------------------------------------------------------ backward
@@ -1047,7 +1129,7 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
         sph::eval_grad<real>(sh_lmax, real(g.unit[3 * e + c0]), real(g.unit[3 * e + c1]),
                              real(g.unit[3 * e + c2]), real(1.0 / r), Yb, G);
         double o0 = 0, o1 = 0, o2 = 0;  // gradient in the harmonics' frame, permuted once below
-        if (alch) {  // gY is dE/d(w Y): dE/dY = w gY, and dE/dw = gY . Y (#546)
+        if (alch) {  // gY is dE/d(w Y): dE/dY = w gY, and dE/dw = gY. Y
           const double aw = alch_we[size_t(e)];
           double ga = 0;
           for (int64_t k = 0; k < nY; ++k) {
@@ -1093,9 +1175,9 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
       for (int k = 0; k < 3; ++k) forces[3 * u + k] = f[k];
     }
   }
-  if (atom_vir_out_) {  // per-atom virials (#429): half of each edge's symmetrised vec (x) dE/dvec to each end
+  if (atom_vir_out_) {  // per-atom virials: half of each edge's symmetrised vec (x) dE/dvec to each end
     // each pair (a, b) is computed once and written to both entries: computed twice, a compiler that contracts to FMA
-    // (clang on arm64) rounds x_a g_b + x_b g_a and x_b g_a + x_a g_b differently and W is not exactly symmetric (#480)
+    // (clang on arm64) rounds x_a g_b + x_b g_a and x_b g_a + x_a g_b differently and W is not exactly symmetric
     auto half = [&](double* W, int64_t e) {
       for (int a = 0; a < 3; ++a)
         for (int b = a; b < 3; ++b) {

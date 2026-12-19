@@ -44,7 +44,7 @@ def test_native_rejects_singular_periodic_cells():
             _core.neighbor_list(np.zeros((1, 3)), np.array(cell), pbc, 1.0)
 
 
-# name -> (singular, explicit frame, proper): partially periodic structures with a singular cell (#490)
+# name -> (singular, explicit frame, proper): partially periodic structures with a singular cell
 OPEN_CASES = open_cell_cases()
 
 
@@ -170,7 +170,7 @@ def _search_error(monkeypatch, pos, cell, cutoff):
 
 
 def test_native_rejects_total_image_count_beyond_int32(monkeypatch):
-    """#490: 1000 images on each side of every direction fit int, but 2001^3 = 8.0e9 images overflow the search's int32
+    """1000 images on each side of every direction fit int, but 2001^3 = 8.0e9 images overflow the search's int32
     image index (and its 2 nrep + 1 products before): refused before anything is allocated (the image table alone
     would have been 96 GB)."""
     msg = _search_error(monkeypatch, np.zeros((1, 3)), np.eye(3), 999.5)
@@ -178,7 +178,7 @@ def test_native_rejects_total_image_count_beyond_int32(monkeypatch):
 
 
 def test_native_refuses_huge_image_enumeration_before_allocating(monkeypatch):
-    """#490: a valid thin cell (plane spacing 1e-3 A along c, cutoff 5 A) spans 3 x 3 x 10001 images; with 30000 atoms
+    """A valid thin cell (plane spacing 1e-3 A along c, cutoff 5 A) spans 3 x 3 x 10001 images; with 30000 atoms
     that is 2.7e9 candidate points (108 GB at the earlier path's 40 bytes per point), above even the 2^31 - 1 limit of
     a bulk cell. The search refuses it with a clear error before it allocates: had it tried, the earlier path's
     reservation would have raised std::bad_alloc (or the job run out of memory) instead of this message."""
@@ -195,7 +195,7 @@ def test_native_refuses_huge_image_enumeration_before_allocating(monkeypatch):
 
 
 def test_native_thin_cell_limit_is_2_28(monkeypatch):
-    """#490: a thin cell keeps nearly every enumerated point (72 bytes each at the peak of the default path), so it is
+    """A thin cell keeps nearly every enumerated point (72 bytes each at the peak of the default path), so it is
     admitted only up to 2^28 points: 3000 atoms in the 90009 images above are 2.7e8, below the bulk limit but
     refused, before anything is allocated (about 19 GB had it been searched). TM_NL_MAX_POINTS above 2^28 raises it."""
     monkeypatch.delenv("TM_NL_MAX_POINTS", raising=False)
@@ -211,7 +211,7 @@ def test_native_thin_cell_limit_is_2_28(monkeypatch):
 
 
 def test_gpu_bin_table_refuses_more_bin_offsets_than_int32(monkeypatch):
-    """#490: the GPU searches (CUDA, Metal) scan (2 reach + 1) bins per direction around each atom; the Metal kernel
+    """The GPU searches (CUDA, Metal) scan (2 reach + 1) bins per direction around each atom; the Metal kernel
     counts those offsets in int. A cell with 1e-4 A plane spacings along a and b and a 5 A cutoff is within the 2^20
     limit per direction (reach 5e4) but has 1e5 x 1e5 x 5 = 5e10 offsets: the host bin table refuses it (numpy code
     and, in CUDA builds, ``_core.nl_table``), with the per-direction limit's message. 1e-3 A (5e8 offsets) is

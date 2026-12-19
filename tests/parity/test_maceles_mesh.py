@@ -1,4 +1,4 @@
-"""The opt-in particle-mesh path of the native MACELES ``lr_les`` op (#544, ``TM_LES_MESH``).
+"""The opt-in particle-mesh path of the native MACELES ``lr_les`` op (``TM_LES_MESH``).
 
 The mesh path keeps the direct sum's k-sphere and Gaussian and estimates the structure factors by smooth particle-mesh
 Ewald, so it agrees with the direct sum to a tolerance set by the spline order and the oversampling, not bit for bit.

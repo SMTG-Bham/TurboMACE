@@ -1,4 +1,4 @@
-"""MD and relaxation state of Metal models on mps (#391): float32 positions, velocities, forces, cells and the
+"""MD and relaxation state of Metal models on mps: float32 positions, velocities, forces, cells and the
 optimiser/thermostat state stay on the GPU and ``compute_torch`` reads them in place, against the float64 host state
 (``TM_METAL_STATE=cpu``, the path every Metal run took before)."""
 

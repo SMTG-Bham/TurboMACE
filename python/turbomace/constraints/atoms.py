@@ -68,7 +68,7 @@ class FixCartesian(Constraint):
     """Fix Cartesian components of the atoms ``indices``: ``mask`` (3 booleans, ``True`` = fixed; default all three)
     applies to every listed atom. Removes one degree of freedom per fixed component.
 
-    With a variable cell (``relax``, #514) the atoms first move with the cell and the fixed components then do not
+    With a variable cell (``relax``) the atoms first move with the cell and the fixed components then do not
     change in the rest of the step (ASE's cell filters): a fixed component still follows the strain."""
 
     params = ("indices", "mask")
@@ -116,7 +116,7 @@ class FixedLine(Constraint):
     """Keep the atoms ``indices`` on lines through their positions along ``direction`` (a 3-vector, normalised).
     Removes 2 degrees of freedom per atom.
 
-    With a variable cell (``relax``, #514) the atoms first move with the cell, then along ``direction`` (a fixed
+    With a variable cell (``relax``) the atoms first move with the cell, then along ``direction`` (a fixed
     Cartesian vector): the line rides the strain with its atom (ASE's cell filters)."""
 
     params = ("indices", "direction")
@@ -162,7 +162,7 @@ class FixedPlane(Constraint):
     """Keep the atoms ``indices`` in planes through their positions with normal ``direction`` (a 3-vector,
     normalised). Removes 1 degree of freedom per atom.
 
-    With a variable cell (``relax``, #514) the atoms first move with the cell, then within the plane of normal
+    With a variable cell (``relax``) the atoms first move with the cell, then within the plane of normal
     ``direction`` (a fixed Cartesian vector): the plane rides the strain with its atom (ASE's cell filters)."""
 
     params = ("indices", "direction")
@@ -256,10 +256,10 @@ class Hookean(Constraint):
         Threshold distance in Angstrom (default 0: a spring of zero rest length).
 
     It adds a force and energy (included in the reported potential energy) and removes no degree of freedom. A spring
-    between two atoms also adds its virial ``-r (x) f`` to the one a barostat reads, so it works with barostats
-    (#514). A spring to a point does not: the point is fixed in space while the cell changes, so its virial depends
+    between two atoms also adds its virial ``-r (x) f`` to the one a barostat reads, so it works with barostats.
+    A spring to a point does not: the point is fixed in space while the cell changes, so its virial depends
     on the origin; it is refused with a barostat. Both forms work in a variable-cell relaxation: the spring adds its
-    force on the atoms, and the atom-pair form also its virial to the cell force (#559), which ASE's cell filters
+    force on the atoms, and the atom-pair form also its virial to the cell force, which ASE's cell filters
     leave out (``TM_RELAX_RESTRAINT_VIRIAL=0`` does the same).
     """
 
@@ -362,7 +362,7 @@ class ExternalForce(Constraint):
     (``f_ext < 0`` pushes them together): the potential energy changes by ``-f_ext d`` with ``d`` their distance
     (minimum image in periodic directions, from the starting structure). Removes no degree of freedom. Its virial
     ``-f_ext d u (x) u`` (``u`` the unit vector from ``a1`` to ``a2``) is added to the one a barostat or a
-    variable-cell relaxation reads (#514, #559); ASE's cell filters leave it out of the cell force
+    variable-cell relaxation reads; ASE's cell filters leave it out of the cell force
     (``TM_RELAX_RESTRAINT_VIRIAL=0`` does the same)."""
 
     params = ("a1", "a2", "f_ext")

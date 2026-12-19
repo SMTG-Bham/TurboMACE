@@ -59,7 +59,7 @@ class CellFilter:
     rows; ``None``: the system's atom count) and ``params`` (the constructor's arguments, for ``repr`` and
     ``to_dict``)."""
 
-    mps_state = True  # every filter runs on the float32 state of a Metal model on mps (#391)
+    mps_state = True  # every filter runs on the float32 state of a Metal model on mps
 
     variable_cell = False
     relax_positions = True
@@ -169,7 +169,7 @@ class _VariableCell(CellFilter):
 
     def check_structure(self, index, pbc, cell=None):
         """A fully periodic structure takes any options. A structure periodic along some axes only (a slab or a
-        wire, #552) relaxes its periodic cell vectors: each open axis ``i`` must be Cartesian axis ``i`` (cell row
+        wire) relaxes its periodic cell vectors: each open axis ``i`` must be Cartesian axis ``i`` (cell row
         ``i`` along it, the periodic rows normal to it, as ASE's slabs are built), the ``mask`` must leave every
         strain component involving an open axis at zero, the pressure must be zero (``p V`` would count the
         vacuum) and neither ``hydrostatic_strain`` nor ``constant_volume`` may be set (both move the open axes)."""
@@ -186,10 +186,10 @@ class _VariableCell(CellFilter):
             raise ValueError(f"structure {index}: periodic along {''.join(a for a, p in zip(axes, pbc) if p)} only; "
                              f"{name} needs a mask that fixes every strain component involving the open "
                              f"{'/'.join(a for a, o in zip(axes, open_) if o)} axis, e.g. "
-                             "mask=[1, 1, 0, 0, 0, 1] for a slab normal to z (#552)")
+                             "mask=[1, 1, 0, 0, 0, 1] for a slab normal to z")
         if self.pressure != 0 or self.hydrostatic_strain or self.constant_volume:
             raise ValueError(f"structure {index}: a structure periodic along some axes only relaxes with pressure=0 "
-                             "and without hydrostatic_strain or constant_volume (#552)")
+                             "and without hydrostatic_strain or constant_volume")
         if cell is not None:
             c = np.asarray(cell, dtype=np.float64).reshape(3, 3)
             scale = max(np.abs(c).max(), 1.0)
@@ -198,14 +198,14 @@ class _VariableCell(CellFilter):
                 if abs(c[i, i]) <= 1e-8 * scale or np.abs(off).max() > 1e-8 * scale \
                         or np.abs(c[pbc, i]).max() > 1e-8 * scale:
                     raise ValueError(f"structure {index}: open axis {axes[i]} must be Cartesian axis {axes[i]}: cell "
-                                     f"row {i} along it and the periodic rows normal to it (#552)")
+                                     f"row {i} along it and the periodic rows normal to it")
 
 
 class ExpCell(_VariableCell):
     """Variable cell through the exponential of a log-strain (see :mod:`turbomace.relax.cell`).
 
     Minimises the enthalpy ``E + p V``; the cell rows of the optimiser carry ``-dH/dL`` divided by the number of
-    atoms (as ASE's ``FrechetCellFilter`` scales them). Needs structures periodic in all three directions, or slabs and wires with the open axes masked (#552).
+    atoms (as ASE's ``FrechetCellFilter`` scales them). Needs structures periodic in all three directions, or slabs and wires with the open axes masked.
 
     Parameters
     ----------
@@ -360,7 +360,7 @@ class _LinearCell(_VariableCell):
     """
 
     symmetric = False
-    supports_domains = True  # relax(domains=) runs gradients and advance on its one system (#430)
+    supports_domains = True  # relax(domains=) runs gradients and advance on its one system
     params = ("pressure", "mask", "hydrostatic_strain", "constant_volume", "cell_factor")
 
     def __init__(self, pressure: float = 0.0, mask=None, hydrostatic_strain: bool = False,
@@ -448,7 +448,7 @@ class UnitCell(_LinearCell):
     module docstring derives it from ``d eps = dF F^-1`` and Jacobi's formula). This is the exact gradient
     (not the small-strain approximation ``-(W + p V I)``). The optimiser's cell rows are ``X = c (F - I)`` with
     forces ``-dH/dF / c`` (``c`` the number of atoms, or ``cell_factor``). ``F`` has nine components; its rotation
-    part has zero force, as the energy is rotation invariant. Needs structures periodic in all three directions, or slabs and wires with the open axes masked (#552).
+    part has zero force, as the energy is rotation invariant. Needs structures periodic in all three directions, or slabs and wires with the open axes masked.
 
     Parameters
     ----------
@@ -475,7 +475,7 @@ class StrainCell(_LinearCell):
     which is on the cell forces only). The force is the symmetric part of ``-dH/dF = -(W + p V I) F^-T``
     (``H = E + p V``), the exact gradient of ``H`` along symmetric strains. No paper describes this filter; it is
     the homogeneous-deformation (Cauchy-Born) energy minimised over the strain, with the stress conjugate to
-    ``F`` as in Tadmor et al., Phys. Rev. B 59, 235 (1999). Needs structures periodic in all three directions, or slabs and wires with the open axes masked (#552).
+    ``F`` as in Tadmor et al., Phys. Rev. B 59, 235 (1999). Needs structures periodic in all three directions, or slabs and wires with the open axes masked.
 
     Parameters
     ----------
@@ -518,4 +518,4 @@ def as_cell_filter(cell) -> CellFilter:
         return cell
     raise ValueError(f"cell must be a cell filter (NoCell(), ExpCell(pressure=...), FrechetCell(), UnitCell() or "
                      f"StrainCell()) from turbomace.relax, got {cell!r} (relax_cell=True/False was replaced by "
-                     "cell=ExpCell()/NoCell() in #48)")
+                     "cell=ExpCell()/NoCell())")

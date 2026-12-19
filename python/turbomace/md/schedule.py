@@ -1,4 +1,4 @@
-"""Target-temperature schedules for :class:`turbomace.md.MD` (#127).
+"""Target-temperature schedules for :class:`turbomace.md.MD`.
 
 ``MD(...).run(structures, temperature=Ramp(300, 1500, steps=5000))`` moves every thermostat's target from 300 K to
 1500 K: the target of step ``n`` (the step being taken, 1 for the first) is
@@ -13,7 +13,7 @@ domain-decomposed driver all see the same target at the same step. Initial Maxwe
 
 Components whose masses scale with the target (``NoseHooverChain``'s chain, the MTK barostats' cell and chain masses)
 need a positive ``start`` and ``end``; the other thermostats accept 0 K. A single-device run continues the schedule
-across calls with ``run(..., first_step=N)`` (steps numbered from ``N + 1``; the ramp then needs its ``steps``, #519).
+across calls with ``run(..., first_step=N)`` (steps numbered from ``N + 1``; the ramp then needs its ``steps``).
 A ``domains=`` checkpoint stores the resolved schedule (:func:`checkpoint_record`) and a resumed run with another moving
 schedule is refused (:func:`check_resumed`).
 """
@@ -86,7 +86,7 @@ def resolve(temperature, n: int, run_steps: int, first_step: int = 0):
 
     ``temperature`` is a float, a :class:`Ramp`, or one of either per structure. Constant structures get
     ``(T, T, 0, 1)``. Raises ``ValueError`` for a wrong length or invalid temperatures, and for a moving
-    ``Ramp(steps=None)`` continued from ``first_step > 0`` (it would span only this call's steps, #519)."""
+    ``Ramp(steps=None)`` continued from ``first_step > 0`` (it would span only this call's steps)."""
     import numpy as np
 
     vals = [temperature] * n if (is_schedule(temperature) or np.ndim(temperature) == 0) else list(temperature)
@@ -132,7 +132,7 @@ def check_positive(st, name: str, why: str):
 
 def checkpoint_record(entry) -> dict:
     """The resolved schedule ``(start, end, hold, length)`` of a structure as a ``domains=`` checkpoint stores it
-    (``ensemble.json``, key ``"temperature"``, #519): ``{"start", "end"}`` in K, ``{"hold", "steps"}`` in steps.
+    (``ensemble.json``, key ``"temperature"``): ``{"start", "end"}`` in K, ``{"hold", "steps"}`` in steps.
     A constant temperature ``T`` is ``(T, T, 0, 1)``."""
     s, e, hold, length = entry
     return {"start": float(s), "end": float(e), "hold": int(hold), "steps": int(length)}
@@ -166,7 +166,7 @@ class KtSchedule:
     into ``st.kt`` in place (so CUDA graphs that read ``st.kt`` see it; ``st.nstep`` may be a device counter)."""
 
     def __init__(self, kt0, kt1, hold, length, device, dtype=torch.float64):
-        f64 = self.dtype = dtype  # (float32 for the Metal state, #391)
+        f64 = self.dtype = dtype  # (float32 for the Metal state)
         self.kt0 = torch.as_tensor(kt0, dtype=f64, device=device)
         self.kt1 = torch.as_tensor(kt1, dtype=f64, device=device)
         self.hold = torch.as_tensor(hold, dtype=f64, device=device)

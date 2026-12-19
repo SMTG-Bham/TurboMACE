@@ -1,4 +1,4 @@
-/* C interface between the TurboMACE engines and the LAMMPS pair styles (#40).
+/* C interface between the TurboMACE engines and the LAMMPS pair styles.
  *
  * libturbomace_lammps.so (.dylib on macOS) exports turbomace_lammps_api(), a table of plain C functions. The pair
  * style loads a .tmace file through it (native reader, no Python) onto a CUDA device, the Metal GPU (macOS, one
@@ -23,6 +23,7 @@
 #ifndef TURBOMACE_LAMMPS_API_H
 #define TURBOMACE_LAMMPS_API_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -67,7 +68,7 @@ typedef struct tm_model_info {
   int on_metal;                /* loaded on the Metal GPU (v6): host arrays only (flags 0), one MPI rank */
   int long_range;              /* a polar (long-range electrostatic) model (v8): needs set_polar */
   int field_model;             /* a MACEField model (v11): takes the external field through set_field; CPU only */
-  int les;                     /* a MACELES model (v13, #544): long_range is set too, and set_polar takes its box (cell,
+  int les;                     /* a MACELES model (v13): long_range is set too, and set_polar takes its box (cell,
                                   pbc); charge, spin and field are not inputs of the model and must be 0, 1, 0 */
 } tm_model_info;
 
@@ -101,6 +102,8 @@ typedef struct tm_lammps_api {
   /* Set an engine option before the first compute (v5). "conv_ghbuf": -1 automatic (default; TM_CONV_GHBUF sets
      the initial value), 0 off, 1 on: the conv sender pass from per-edge dE/dH rows (CUDA; 2 KiB per edge
      in fp32 on MACE-OMAT-0 medium, 15% faster per call at 40,000 atoms); the CPU engines accept it and ignore it.
+     "mixed": 0 or 1, mixed precision (turbomace.load's precision="mixed") on a CUDA engine loaded with fp32; any
+     other engine refuses 1. (A library without it reports an unknown option.)
      Returns 0, or nonzero with a message in err (unknown name or value). */
   int (*set_option)(void* state, const char* name, int64_t value, char* err, int errlen);
   /* Metal devices visible to this process (v6; 0 without the Metal backend, which is built on macOS only) */
@@ -122,7 +125,7 @@ typedef struct tm_lammps_api {
      next compute calls; zero until it is set. The model is node-local (no long-range sums), so any number of ranks
      runs it with the ordinary halo. Returns 0, or nonzero with a message in err. */
   int (*set_field)(void* state, const double* field, char* err, int errlen);
-  /* FourierD3 (v12, #551): the opt-in reciprocal-space D3(BJ) of a whole fully periodic structure, independent of the
+  /* FourierD3 (v12): the opt-in reciprocal-space D3(BJ) of a whole fully periodic structure, independent of the
      model. fd3_create makes a context for the atomic numbers of the n atoms (in the order compute will pass them):
      real_params [7] = s6, s8, a1, a2 (atomic units, a2 in bohr), cn_cutoff (Angstrom), mesh_spacing (Angstrom, 0:
      none), rank_tol; int_params [5] = mesh0, mesh1, mesh2 (all 0: from the spacing or by atom count), order,
@@ -144,6 +147,45 @@ const tm_lammps_api* turbomace_lammps_api(void);
    "x86-64 portable", "-march=<flag>" (a TURBOMACE_LAMMPS_MARCH build) or the target's name. The pair styles
    declare it weak, so they also run with a library from before it. */
 const char* turbomace_lammps_cpu_isa(void);
+
+/* The version and commit this library was built from, for the start-up lines of the pair styles (outside the table
+   and declared weak there, like turbomace_lammps_cpu_isa): "0.1.1 (commit a87ada76)", "0.1.1 (commit a87ada76,
+   modified)" when tracked files had uncommitted changes at the configure, or "0.1.1 (commit unknown)" for a build
+   without git (an sdist). */
+const char* turbomace_lammps_build(void);
+
+/* Stage timing for the LAMMPS compute turbomace/timing, outside the table too (the pair styles declare them
+   weak). turbomace_lammps_set_timing turns a state's time record on (1) or off (0) and clears it; off is the default,
+   and then compute() times nothing and the engines synchronise nothing extra. While on, the engines mark the end of
+   the graph and of the forward pass (CUDA: after a stream synchronisation; no CUDA-graph replay) and the halo
+   callbacks time the exchange (CUDA: after a device synchronisation). turbomace_lammps_read_timing writes up to n
+   values, the sums since the last read in ms (TM_TIMING_* order; the last is the number of compute calls), clears the
+   record and returns the number written. Forward and backward exclude the halo exchange they wait for; an engine
+   without phase marks (Metal) reports its whole pass as forward. Both return -1 for a NULL state. */
+enum {
+  TM_TIMING_GRAPH = 0, /* the graph and halo setup, and the engine's graph */
+  TM_TIMING_H2D,       /* copies into the engine (CUDA: positions to the device) */
+  TM_TIMING_FORWARD,   /* the forward pass (energies) */
+  TM_TIMING_BACKWARD,  /* the backward pass (forces, virial) */
+  TM_TIMING_D2H,       /* copies out of the engine (CUDA: energies, forces and virials from the device) */
+  TM_TIMING_COMM_FWD,  /* the halo exchange of layer inputs */
+  TM_TIMING_COMM_REV,  /* the halo exchange of their gradients */
+  TM_TIMING_CALLS,
+  TM_TIMING_NVALUES
+};
+int turbomace_lammps_set_timing(void* state, int on);
+int turbomace_lammps_read_timing(void* state, double* out, int n);
+
+/* One copy of the CPU engines' spline tables for several ranks, outside the table too (the pair styles declare them
+   weak). After the first compute() has built the tables, turbomace_lammps_table_buffers writes up to cap pointers to
+   the state's read-only table rows and their sizes in bytes, and returns how many there are (-1: not a CPU engine).
+   turbomace_lammps_adopt_tables hands the state copies of them, in the same order, in memory the caller keeps alive
+   until the state is destroyed (pair turbomace: an MPI shared-memory window per NUMA node). Each copy is compared
+   byte for byte with the state's own rows and taken only if equal, which frees the state's own, so results are
+   unchanged; returns the number taken. A state that must rebuild its tables later (a new element) copies the rows
+   back first and builds privately. */
+int turbomace_lammps_table_buffers(void* state, const void** p, size_t* n, int cap);
+int turbomace_lammps_adopt_tables(void* state, const void* const* p, const size_t* n, int count);
 
 #ifdef __cplusplus
 }

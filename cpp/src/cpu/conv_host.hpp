@@ -32,22 +32,16 @@
 #endif
 
 namespace turbomace::simd {
-// Helpers of the instruction-level receiver kernel (recv_block, #287).
+// Helpers of the instruction-level receiver kernel (recv_block).
 // Broadcast from a vector initialiser: one broadcast instruction (splat's element loop compiles to a chain of
 // inserts, five shuffles per value).
+template <class T, size_t... I>
+__attribute__((always_inline)) inline typename Vec<T>::v bcast_(T x, std::index_sequence<I...>) {
+  return typename Vec<T>::v{((void)I, x)...};
+}
 template <class T>
 __attribute__((always_inline)) inline typename Vec<T>::v bcast(T x) {
-#if TM_SIMD_BYTES == 32
-  if constexpr (sizeof(T) == 4) {
-    typename Vec<T>::v r = {x, x, x, x, x, x, x, x};
-    return r;
-  } else {
-    typename Vec<T>::v r = {x, x, x, x};
-    return r;
-  }
-#else
-  return splat<T>(x);
-#endif
+  return bcast_<T>(x, std::make_index_sequence<Vec<T>::W>{});
 }
 // hsum (same pairwise tree over the lanes), always inlined: the kernels call it once per pair
 template <class T>
@@ -73,7 +67,7 @@ __attribute__((always_inline)) inline Vv in_reg(Vv x) {
 namespace turbomace {
 TM_PREC_BEGIN
 
-// Materialised weights read in place (#291). TM_CONV_INPLACE=0: copy each edge's row into scratch (and zero-fill
+// Materialised weights read in place. TM_CONV_INPLACE=0: copy each edge's row into scratch (and zero-fill
 // the unused d/dr row of an edge value) as before; bit-identical, the kernels read the same values.
 inline bool conv_inplace() {
   static const bool v = env_on_prefix("TM_CONV_INPLACE");
@@ -87,11 +81,11 @@ struct WeightSource {
   Value* V = nullptr;
   int64_t col0, ncol;
   double rcut = std::numeric_limits<double>::infinity();  // edges with r >= rcut have zero weights (skin): skipped
-  // in-place rows (#291): edge e's weights are W0 + e * ws, its d/dr dW0 + e * ws (null: not stored)
+  // in-place rows: edge e's weights are W0 + e * ws, its d/dr dW0 + e * ws (null: not stored)
   const real* W0 = nullptr;
   const real* dW0 = nullptr;
   int64_t ws = 0;
-  bool blk = false;  // the radial function keeps blocks of edges (exact radial MLP, #296): rows read in its block
+  bool blk = false;  // the radial function keeps blocks of edges (exact radial MLP): rows read in its block
   WeightSource(Engine& eng, int id, int64_t c0, int64_t nc, const Graph* g = nullptr) : col0(c0), ncol(nc) {
     Value& v = eng.val(id);
     if (v.provider) {
@@ -146,7 +140,7 @@ struct WeightSource {
     }
   }
   // dE/dweights of edge e: chain to dE/dr (radial) or store (materialised; `set`: the gradient was not zeroed and
-  // this writes every column, #23 att)
+  // this writes every column)
   inline void add_grad(int64_t e, const real* gw, const real* dw, real* gr, bool set = false) const {
     if (R) {
       gr[e] += dot8(gw, dw, ncol);
@@ -158,7 +152,7 @@ struct WeightSource {
     }
   }
   // The sender pass holds one of these: a radial function that evaluates a block of edges at once (exact radial
-  // MLP, #296) then takes its blocks from the sender's edge list instead of the receiver's row
+  // MLP) then takes its blocks from the sender's edge list instead of the receiver's row
   struct SenderOrder {
     const RadialFn* R;
     explicit SenderOrder(const RadialFn* r) : R(r) {
@@ -172,12 +166,12 @@ struct WeightSource {
   };
 };
 
-// Chunk of nodes per dynamic-schedule grab in the conv node loops (TM_CONV_CHUNK, #23 residual; was 16, then 4).
+// Chunk of nodes per dynamic-schedule grab in the conv node loops (TM_CONV_CHUNK).
 // Default: about 16 chunks per thread, between 1 and 4 nodes (n / (16 threads)). Small graphs (40-320 atoms on
 // 16 threads) take one node per grab, so no thread waits on a short tail (chunks of 4 left 40 nodes as 10 chunks
-// for 16 threads); large graphs keep 4, since one node per grab was 1-3.5% slower on a 10k-atom water box
-// (MACE-OFF23, 16 threads; not in every run). TM_CONV_CHUNK=n > 0 forces n nodes. The schedule never changes results.
-// The loops hand out the chunks with TM_CONV_LOOP (conv_numa.hpp, #298): over several NUMA nodes each node's threads
+// for 16 threads); large graphs keep 4, since one node per grab is slightly slower there. TM_CONV_CHUNK=n > 0
+// forces n nodes. The schedule never changes results.
+// The loops hand out the chunks with TM_CONV_LOOP (conv_numa.hpp): over several NUMA nodes each node's threads
 // take the chunks of their own node's share of the rows first.
 inline int conv_chunk(int64_t n_nodes) {
   static const int forced = [] {
@@ -189,7 +183,7 @@ inline int conv_chunk(int64_t n_nodes) {
   return int(c < 1 ? 1 : c > 4 ? 4 : c);
 }
 
-// TURBOMACE_PROFILE_CONV builds (TM_PROFILE_CONV, #284; a diagnostic, it slows the conv): per-thread lap clocks
+// TURBOMACE_PROFILE_CONV builds (TM_PROFILE_CONV; a diagnostic, it slows the conv): per-thread lap clocks
 // in the node loops split the conv's time into spline evaluation, receiver groups, dE/dY scatter and the sender
 // part; at the end of a parallel loop each part's thread time / threads is added to the engine profile
 // (Engine::add_profile_part) and the rest of the loop's wall time (idle threads, scheduling) as "other".
@@ -287,7 +281,7 @@ inline void send_group(const real* const* gq, const real* t, const real* __restr
 }
 
 // The same for an input component with more than 8 pairs (an output block with l >= 4, e.g. max_ell = 4), the
-// number of pairs at run time: one pass over the channels with the sum in a register, in pair order (#292).
+// number of pairs at run time: one pass over the channels with the sum in a register, in pair order.
 // TM_CONV_SENDN=0: the previous path for those components (the sum formed in a scratch row, one pass over the
 // channels per pair, then a pass that adds it; A/B, bit-identical).
 inline bool conv_sendn() {
@@ -299,15 +293,16 @@ inline void send_group_n(const real* const* gq, const real* t, int np, const rea
   using V = simd::Vec<real>;
   constexpr int W = V::W;
   int64_t u = 0;
+  // The scratch-row path's operations exactly: the sum from zero, one explicit multiply-add per pair (simd::madd)
   for (; u + W <= Cn; u += W) {
-    auto sum = simd::bcast<real>(t[0]) * simd::load(gq[0] + u);
-    for (int i = 1; i < np; ++i) sum += simd::bcast<real>(t[i]) * simd::load(gq[i] + u);
-    simd::store(gm + u, simd::load(gm + u) + simd::load(wb + u) * sum);
+    auto sum = simd::zero<real>();
+    for (int i = 0; i < np; ++i) sum = simd::vmadd(simd::bcast<real>(t[i]), simd::load(gq[i] + u), sum);
+    simd::store(gm + u, simd::vmadd(simd::load(wb + u), sum, simd::load(gm + u)));
   }
   for (; u < Cn; ++u) {
-    real sum = t[0] * gq[0][u];
-    for (int i = 1; i < np; ++i) sum += t[i] * gq[i][u];
-    gm[u] += wb[u] * sum;
+    real sum = 0;
+    for (int i = 0; i < np; ++i) sum = simd::madd(t[i], gq[i][u], sum);
+    gm[u] = simd::madd(wb[u], sum, gm[u]);
   }
 }
 
@@ -373,7 +368,7 @@ inline void recv_group(const real* __restrict go, const real* const* h, const re
   for (int i = 0; i < NP; ++i) gt[i] = r[i];
 }
 
-// Instruction-level receiver kernel (#287). TM_CONV_RECV=0: one recv_group call per output component and a zero
+// Instruction-level receiver kernel. TM_CONV_RECV=0: one recv_group call per output component and a zero
 // fill of dE/dweights per edge, as before (A/B; results differ at rounding level).
 inline bool conv_recv() {
   static const bool v = env_on_prefix("TM_CONV_RECV");
@@ -506,7 +501,133 @@ inline RecvFn recv_block_fn(int nh, int np) {
   }
 }
 
-// Instruction-level forward kernel (#288). TM_CONV_FWD=0: the previous loops (weighted inputs h * w written to a
+// One-pass backward (TM_CONV_ONEPASS, default on): the whole backward of the reverse edge e' = (s <- n) of an edge
+// of node n, done in n's task. The hubs are input components m1 (rows of H[n]); the partners are output components
+// M (rows of GO[s], the adjoint of e''s receiver). Per hub and vector the sum s = sum_i t[i] go[M_i] serves three
+// uses:
+//   gw    += h[m1] * s                       dE/dweights of e'
+//   gh[m1] += w * s                          dE/dH[n] through e' (n's own row: written in its task)
+//   r[k]   = sum_u w h[m1] go[M_k]           dE/dT of pair k of e'
+// recv_block computes the first and third; the second is today's sender term (send_instr), which forms the same
+// s again. Hubs of one row may repeat in a block (pieces of a hub), so gh is not restrict.
+// Every multiply-add is simd::vmadd / simd::madd (one rounding with FMA whatever GCC contracts), as in recv_block,
+// so the bits do not depend on the code around a call (the channel count a template constant or not).
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__CUDACC__)
+#define TM_OP_UNROLL _Pragma("GCC unroll 16")
+#else
+#define TM_OP_UNROLL
+#endif
+template <int NH, int NP, bool ST>
+void op_block(const real* xb, const real* yb, const int32_t* hub, const int32_t* part, const int32_t* pid,
+              const real* T, const real* __restrict wb, real* __restrict gwb, real* gt, real* ghb, int64_t Cn) {
+  using V = simd::Vec<real>;
+  typedef typename V::v vec;
+  constexpr int W = V::W, NK = NH * NP, NC = NK <= 3 ? 2 : 1;
+  const real* x[NH];
+  real* gh[NH];
+  const real* y[NK];
+  real ts[NK];
+  vec tv[NK], d[NK][NC];
+  TM_OP_UNROLL
+  for (int h = 0; h < NH; ++h) {
+    x[h] = xb + hub[h];
+    gh[h] = ghb + hub[h];
+  }
+  TM_OP_UNROLL
+  for (int k = 0; k < NK; ++k) {
+    y[k] = yb + part[k];
+    ts[k] = T[pid[k]];
+    tv[k] = simd::bcast<real>(ts[k]);
+    TM_OP_UNROLL
+    for (int c = 0; c < NC; ++c) d[k][c] = simd::zero<real>();
+  }
+  const int64_t nv = Cn & ~int64_t(W - 1);
+  for (int64_t u = 0; u < nv; u += NC * W) {
+    TM_OP_UNROLL
+    for (int c = 0; c < NC; ++c) {
+      const int64_t o = u + c * W;
+      if (o >= nv) break;
+      const vec wv = simd::load(wb + o);
+      vec gw = ST ? simd::zero<real>() : simd::load(gwb + o);
+      TM_OP_UNROLL
+      for (int h = 0; h < NH; ++h) {
+        const vec xv = simd::in_reg(simd::load(x[h] + o));
+        const vec wx = wv * xv;
+        vec yv = simd::in_reg(simd::load(y[h * NP] + o));
+        vec s = tv[h * NP] * yv;
+        d[h * NP][c] = simd::vmadd(wx, yv, d[h * NP][c]);
+        TM_OP_UNROLL
+        for (int i = 1; i < NP; ++i) {
+          const int k = h * NP + i;
+          yv = simd::in_reg(simd::load(y[k] + o));
+          s = simd::vmadd(tv[k], yv, s);
+          d[k][c] = simd::vmadd(wx, yv, d[k][c]);
+        }
+        gw = simd::vmadd(xv, s, gw);
+        simd::store(gh[h] + o, simd::vmadd(wv, s, simd::load(gh[h] + o)));
+      }
+      simd::store(gwb + o, gw);
+    }
+  }
+  real r[NK];
+  TM_OP_UNROLL
+  for (int k = 0; k < NK; ++k) {
+    vec dk = d[k][0];
+    TM_OP_UNROLL
+    for (int c = 1; c < NC; ++c) dk += d[k][c];
+    r[k] = simd::hsum_inl<real>(dk);
+  }
+  const int tail = int(Cn & (W - 1));
+  for (int q = 0; q < tail; ++q) {
+    const int64_t u = nv + q;
+    const real wv = wb[u];
+    real gw = ST ? real(0) : gwb[u];
+    TM_OP_UNROLL
+    for (int h = 0; h < NH; ++h) {
+      const real xv = x[h][u], wx = wv * xv;
+      real s = ts[h * NP] * y[h * NP][u];
+      r[h * NP] = simd::madd(wx, y[h * NP][u], r[h * NP]);
+      TM_OP_UNROLL
+      for (int i = 1; i < NP; ++i) {
+        const int k = h * NP + i;
+        s = simd::madd(ts[k], y[k][u], s);
+        r[k] = simd::madd(wx, y[k][u], r[k]);
+      }
+      gw = simd::madd(xv, s, gw);
+      gh[h][u] = simd::madd(wv, s, gh[h][u]);
+    }
+    gwb[u] = gw;
+  }
+  TM_OP_UNROLL
+  for (int k = 0; k < NK; ++k) gt[pid[k]] = r[k];
+}
+#undef TM_OP_UNROLL
+using OpFn = void (*)(const real*, const real*, const int32_t*, const int32_t*, const int32_t*, const real*,
+                      const real*, real*, real*, real*, int64_t);
+template <bool ST>
+inline OpFn op_block_fn(int nh, int np) {
+  switch (nh * 16 + np) {
+#define TM_OP_SHAPE(H, P) \
+  case H * 16 + P: return &op_block<H, P, ST>;
+    TM_OP_SHAPE(1, 1) TM_OP_SHAPE(2, 1) TM_OP_SHAPE(3, 1) TM_OP_SHAPE(4, 1) TM_OP_SHAPE(5, 1)
+    TM_OP_SHAPE(6, 1) TM_OP_SHAPE(7, 1) TM_OP_SHAPE(8, 1) TM_OP_SHAPE(9, 1) TM_OP_SHAPE(10, 1)
+    TM_OP_SHAPE(1, 2) TM_OP_SHAPE(2, 2) TM_OP_SHAPE(3, 2) TM_OP_SHAPE(4, 2) TM_OP_SHAPE(5, 2)
+    TM_OP_SHAPE(1, 3) TM_OP_SHAPE(2, 3) TM_OP_SHAPE(3, 3)
+    TM_OP_SHAPE(1, 4) TM_OP_SHAPE(2, 4)
+    TM_OP_SHAPE(1, 5) TM_OP_SHAPE(2, 5)
+    TM_OP_SHAPE(1, 6) TM_OP_SHAPE(1, 7) TM_OP_SHAPE(1, 8)
+#undef TM_OP_SHAPE
+    default: return nullptr;
+  }
+}
+// One-pass backward of the fused conv (TM_CONV_ONEPASS=0: the receiver kernel and the sender term per edge, as
+// before; the results differ in rounding only).
+inline bool conv_onepass() {
+  static const bool v = env_on_prefix("TM_CONV_ONEPASS");
+  return v;
+}
+
+// Instruction-level forward kernel. TM_CONV_FWD=0: the previous loops (weighted inputs h * w written to a
 // scratch row per input component, then one auto-vectorised pass over the channels per output component; A/B,
 // bit-identical).
 inline bool conv_fwd() {
@@ -526,10 +647,9 @@ inline bool conv_fwd() {
 //  MODE kFwdByM: hubs are output components (rows of the accumulator ab), partners input components (rows of hb):
 //    s = t0 x0, s += t1 x1 (, s += t2 x2), a[M] += s   NP = 2, 3: the sum of the previous loops, in the same order
 //    a[M] += t_i x_i, i = 0, 1, ...                    NP = 1 or >= 4: one term at a time, as the previous loops
-//  so results are bit-identical to the previous loops. Both write each sum in the same statements: Clang's default
-//  FMA contraction (-ffp-contract=on, arm64 and x86 v3/v4) fuses a product only into the addition of its own
-//  expression, so "a + t x" fuses while "s = t x; a + s" does not; GCC contracts the same SSA form either way. An
-//  input row used by several hubs is weighted once per
+//  so results are bit-identical to the previous loops. Both write each step with simd::vmadd/madd ("a + t x", fused
+//  in the x86 FMA builds) or a plain addition ("s = t x; a + s", not fused), so they do not depend on where a compiler
+//  would contract (GCC 15 fused the two kernels differently). An input row used by several hubs is weighted once per
 //  hub (one multiplication more per pair, against two loads and a store per row saved).
 //  MODE kFwdShared: the same sums, but every hub of the block has the same partner rows (given once, part[0..NP)):
 //  each weighted input is formed once per chunk and kept in a register across the hubs.
@@ -571,11 +691,11 @@ void fwd_block(const real* hb, real* ab, const int32_t* hub, const int32_t* part
         if constexpr (NP == 2 || NP == 3) {
           vec s = tv[h * NP] * xs[0];
           TM_CONV_FWD_UNROLL
-          for (int i = 1; i < NP; ++i) s = s + tv[h * NP + i] * xs[i];
+          for (int i = 1; i < NP; ++i) s = simd::vmadd(tv[h * NP + i], xs[i], s);
           a = a + s;
         } else {
           TM_CONV_FWD_UNROLL
-          for (int i = 0; i < NP; ++i) a = a + tv[h * NP + i] * xs[i];
+          for (int i = 0; i < NP; ++i) a = simd::vmadd(tv[h * NP + i], xs[i], a);
         }
         simd::store(p, a);
       }
@@ -588,7 +708,7 @@ void fwd_block(const real* hb, real* ab, const int32_t* hub, const int32_t* part
         TM_CONV_FWD_UNROLL
         for (int i = 0; i < NP; ++i) {
           real* p = const_cast<real*>(y[h * NP + i]) + o;
-          simd::store(p, simd::load(p) + tv[h * NP + i] * xv);
+          simd::store(p, simd::vmadd(tv[h * NP + i], xv, simd::load(p)));
         }
       } else {
         real* p = const_cast<real*>(x[h]) + o;
@@ -596,11 +716,11 @@ void fwd_block(const real* hb, real* ab, const int32_t* hub, const int32_t* part
         if constexpr (NP == 2 || NP == 3) {
           vec s = tv[h * NP] * (simd::load(y[h * NP] + o) * wv);
           TM_CONV_FWD_UNROLL
-          for (int i = 1; i < NP; ++i) s = s + tv[h * NP + i] * (simd::load(y[h * NP + i] + o) * wv);
+          for (int i = 1; i < NP; ++i) s = simd::vmadd(tv[h * NP + i], simd::load(y[h * NP + i] + o) * wv, s);
           a = a + s;
         } else {
           TM_CONV_FWD_UNROLL
-          for (int i = 0; i < NP; ++i) a = a + tv[h * NP + i] * (simd::load(y[h * NP + i] + o) * wv);
+          for (int i = 0; i < NP; ++i) a = simd::vmadd(tv[h * NP + i], simd::load(y[h * NP + i] + o) * wv, a);
         }
         simd::store(p, a);
       }
@@ -615,7 +735,7 @@ void fwd_block(const real* hb, real* ab, const int32_t* hub, const int32_t* part
         TM_CONV_FWD_UNROLL
         for (int i = 0; i < NP; ++i) {
           real* p = const_cast<real*>(y[h * NP + i]) + u;
-          *p = *p + ts[h * NP + i] * xu;
+          *p = simd::madd(ts[h * NP + i], xu, *p);
         }
       } else {
         real* p = const_cast<real*>(x[h]) + u;
@@ -623,11 +743,11 @@ void fwd_block(const real* hb, real* ab, const int32_t* hub, const int32_t* part
         if constexpr (NP == 2 || NP == 3) {
           real s = ts[h * NP] * (y[h * NP][u] * wu);
           TM_CONV_FWD_UNROLL
-          for (int i = 1; i < NP; ++i) s = s + ts[h * NP + i] * (y[h * NP + i][u] * wu);
+          for (int i = 1; i < NP; ++i) s = simd::madd(ts[h * NP + i], y[h * NP + i][u] * wu, s);
           a = a + s;
         } else {
           TM_CONV_FWD_UNROLL
-          for (int i = 0; i < NP; ++i) a = a + ts[h * NP + i] * (y[h * NP + i][u] * wu);
+          for (int i = 0; i < NP; ++i) a = simd::madd(ts[h * NP + i], y[h * NP + i][u] * wu, a);
         }
         *p = a;
       }
@@ -656,13 +776,13 @@ inline FwdFn fwd_block_fn(int nh, int np) {
   }
 }
 
-// ---------------------------------------------------------------- edge-tiled forward kernel (#316)
-// The forward pass in tiles of a node's edges (archive/cpu-conv-tiles/README.md, "Design for the engine"). Per
+// ---------------------------------------------------------------- edge-tiled forward kernel
+// The forward pass in tiles of a node's edges. Per
 // instruction and channel chunk (two vectors) the accumulator rows of the instruction's output block stay in
 // registers across the tile's edges, loaded and stored once per tile instead of once per edge; the weights of an
 // edge on the spline path are evaluated from its table row in registers where they are used (no scratch row), and
 // the pair coefficients T of the tile are formed for all its edges at once.
-// TM_CONV_TILE: 0 the per-edge fwd_block path (#288); 1 the tiled kernel with the per-edge path's sums: an output
+// TM_CONV_TILE: 0 the per-edge fwd_block path; 1 the tiled kernel with the per-edge path's sums: an output
 // row with 2 or 3 pairs adds their sum, formed first (as fwd_block and the loops before it), every other row adds
 // one term at a time, so results are bit-identical; 2 the tiled kernel adding one term at a time everywhere
 // (rounding-level against 0 and 1). Unset: the build's default (kConvTileDefault). TM_CONV_TILE_EDGES=n: edges per tile
@@ -673,18 +793,15 @@ inline FwdFn fwd_block_fn(int nh, int np) {
 #define TM_CONV_TILE_UNROLL
 #endif
 #if defined(__x86_64__) && defined(__AVX2__) && defined(__FMA__)
-// v3 and v4 builds: one term at a time (#316, #506), 0.1-1.4% faster per call than the order-keeping kernel (1)
-// in the same job (Ice Lake 8360Y, MACE-OMAT-0 medium, conv forward at 1080 atoms 12.2 -> 11.7 ms fp64,
-// 6.2 -> 6.0 ms fp32); results differ from TM_CONV_TILE=0/1 at rounding level
+// v3 and v4 builds: one term at a time, slightly faster per call than the order-keeping kernel (1); results
+// differ from TM_CONV_TILE=0/1 at rounding level
 constexpr int kConvTileDefault = 2;
 #elif defined(__x86_64__)
-// base build (a 32-byte vector is two SSE registers): on in fp32 (3.7-4.1% faster per call, job 61814599); in fp64
-// since tile_f2d converts the packed rows with cvtps2pd (#505; before 6-7% slower, so off) 1.0-2.6% faster per call
-// (MACE-OMAT-0 medium SrTiO3 320/1080 atoms, 1 and 16 threads, jobs 62868784 and 62870593)
+// base build (a 32-byte vector is two SSE registers): faster per call in fp32, and in fp64 as tile_f2d converts the
+// packed rows with cvtps2pd
 constexpr int kConvTileDefault = 1;
 #elif defined(__aarch64__)
-// arm64 (NEON with FMA; Apple M1 Max, MACE-MP-0 medium, 64-1000 atoms, 10 threads, interleaved A/B): the forward
-// conv 5-12% faster per call in fp32 and 5-7% in fp64, so on in both
+// arm64 (NEON with FMA): the forward conv is faster per call in fp32 and fp64, so on in both
 constexpr int kConvTileDefault = 1;
 #else
 constexpr int kConvTileDefault = 0;  // other targets: not measured
@@ -720,20 +837,20 @@ struct TileArgs {
   int64_t Cn;
   int ne;
   bool first;   // the accumulators start from zero (the first instruction that writes the block)
-  bool packed;  // kTileSpline in fp64: packed rows (#294), else rows of four real arrays (TM_SPLINE_PACK=0)
+  bool packed;  // kTileSpline in fp64: packed rows, else rows of four real arrays (TM_SPLINE_PACK=0)
+  bool ilv;     // kTileSpline in fp32: interleaved rows (RadialOp::build_ilv), chunks [4][16] of columns
 };
 using TileFn = void (*)(const TileArgs&);
 
-// W floats from p as a vector of doubles (D = double). With AVX one vcvtps2pd from memory: GCC 13's
-// __builtin_convertvector of a may_alias vector made the fp64 kernel 17% slower per call in the v3 build and took
-// half its gain in v4 (jobs 61810971, 61812179)
+// W floats from p as a vector of doubles (D = double). With AVX one vcvtps2pd from memory (GCC 13's
+// __builtin_convertvector of a may_alias vector makes the fp64 kernel markedly slower)
 template <class D>
 __attribute__((always_inline)) inline typename simd::Vec<D>::v tile_f2d(const float* p) {
 #if defined(__AVX__) && TM_SIMD_BYTES == 32 && !defined(__CUDACC__)
   return (typename simd::Vec<D>::v)_mm256_cvtps_pd(_mm_loadu_ps(p));  // one vcvtps2pd from memory
 #elif defined(__SSE2__) && defined(__GNUC__) && TM_SIMD_BYTES == 32 && !defined(__CUDACC__)
   // base build (SSE2): two cvtps2pd of two floats each, loaded as 8 bytes (no read past p[3]); the conversion is
-  // exact, so the values are those of the other branches (#505)
+  // exact, so the values are those of the other branches
   const __m128d lo = _mm_cvtps_pd(_mm_castsi128_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p))));
   const __m128d hi = _mm_cvtps_pd(_mm_castsi128_ps(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p + 2))));
   return (typename simd::Vec<D>::v)__builtin_shufflevector(lo, hi, 0, 1, 2, 3);
@@ -746,7 +863,7 @@ __attribute__((always_inline)) inline typename simd::Vec<D>::v tile_f2d(const fl
   return r;
 #endif
 }
-// Vector types of the tiled kernel. TileY: the build's vectors (simd::Vec, 32 bytes). TileZ (#505, builds with
+// Vector types of the tiled kernel. TileY: the build's vectors (simd::Vec, TM_SIMD_BYTES). TileZ (builds with
 // AVX-512, i.e. the v4 module): 64-byte vectors. The kernel has no operation across lanes, so every lane does the
 // same operations with either type and the results are the same bits.
 template <class T>
@@ -787,15 +904,14 @@ using TileZ = TileZT<real>;
 #endif
 // TM_CONV_TILE_ZMM (v4 module only): 1 the tiled forward on chunks of two 64-byte vectors, 0 two of the build's 32-byte
 // vectors. An op whose channel count is not a multiple of the 64-byte chunk (16 in fp64, 32 in fp32) keeps the 32-byte
-// kernel. Default 1 in fp64, 0 in fp32 (Ice Lake 8360Y, MACE-OMAT-0 medium SrTiO3, 1 and 16 threads: in fp64 2.6-5.7%
-// faster per call at 40-320 atoms, job 62875420, and 2.6-3.0% at 1080, job 62870593; in fp32 0.7-1.8% faster at 16
-// threads, 0.4-0.6% slower at one; one 64-byte vector per chunk, tried in job 62868784, was no faster than two)
+// kernel. Default 1 in fp64 (a few percent faster per call), 0 in fp32 (a little faster on many threads, slower on
+// one). One 64-byte vector per chunk is no faster than two.
 inline bool conv_tile_zmm() {
   static const bool v = env_int("TM_CONV_TILE_ZMM", sizeof(real) == 8 ? 1 : 0) != 0;
   return v;
 }
 
-// the cubic from a packed fp64 row (#294): double A, B; float C, D (only instantiated in fp64)
+// the cubic from a packed fp64 row: double A, B; float C, D (only instantiated in fp64)
 template <int NV, class VT>
 __attribute__((always_inline)) inline void tile_w_packed(const TileArgs& a, int j, int64_t o, typename VT::v* w) {
   constexpr int W = VT::W;
@@ -806,12 +922,13 @@ __attribute__((always_inline)) inline void tile_w_packed(const TileArgs& a, int 
   const float* Cf = reinterpret_cast<const float*>(P + 16 * n) + a.woff + o;
   TM_CONV_TILE_UNROLL
   for (int v = 0; v < NV; ++v)
-    w[v] = VT::load(A + v * W) +
-           tv * (VT::load(A + n + v * W) + tv * (VT::f2d(Cf + v * W) + tv * VT::f2d(Cf + n + v * W)));
+    w[v] = simd::vmadd(tv, simd::vmadd(tv, simd::vmadd(tv, VT::f2d(Cf + n + v * W), VT::f2d(Cf + v * W)),
+                                       VT::load(A + n + v * W)),
+                       VT::load(A + v * W));
 }
 
 // Edge j's weights at channel o of the instruction, NV vectors: loaded (kTileRows), or the cubic of spline_eval
-// from the table row, A + t (B + t (C + t D)) with the same operations, so the same values
+// from the table row, A + t (B + t (C + t D)) with the same explicit multiply-adds, so the same values
 template <int NV, int WSRC, class VT>
 __attribute__((always_inline)) inline void tile_w(const TileArgs& a, int j, int64_t o, typename VT::v* w) {
   constexpr int W = VT::W;
@@ -820,14 +937,28 @@ __attribute__((always_inline)) inline void tile_w(const TileArgs& a, int j, int6
     if constexpr (std::is_same_v<real, double>) packed = a.packed;  // packed fp64 rows (else TM_SPLINE_PACK=0)
     if (packed) {
       if constexpr (std::is_same_v<real, double>) tile_w_packed<NV, VT>(a, j, o, w);
+    } else if (std::is_same_v<real, float> && a.ilv) {  // interleaved: column c's A at (c/16*4)*16 + c%16, B 16 on
+      constexpr int64_t Q = 16;
+      static_assert(Q % W == 0, "a vector must not straddle a chunk of the interleaved row");
+      const typename VT::v tv = VT::bcast(a.tf[j]);
+      const real* R = static_cast<const real*>(a.wp[j]);
+      TM_CONV_TILE_UNROLL
+      for (int v = 0; v < NV; ++v) {
+        const int64_t c = a.woff + o + v * W;
+        const real* A = R + (c / Q * 4) * Q + c % Q;
+        w[v] = simd::vmadd(tv, simd::vmadd(tv, simd::vmadd(tv, VT::load(A + 3 * Q), VT::load(A + 2 * Q)),
+                                           VT::load(A + Q)),
+                           VT::load(A));
+      }
     } else {
       const typename VT::v tv = VT::bcast(a.tf[j]);
       const int64_t n = a.n_out;
       const real* A = static_cast<const real*>(a.wp[j]) + a.woff + o;
       TM_CONV_TILE_UNROLL
       for (int v = 0; v < NV; ++v)
-        w[v] = VT::load(A + v * W) +
-               tv * (VT::load(A + n + v * W) + tv * (VT::load(A + 2 * n + v * W) + tv * VT::load(A + 3 * n + v * W)));
+        w[v] = simd::vmadd(tv, simd::vmadd(tv, simd::vmadd(tv, VT::load(A + 3 * n + v * W), VT::load(A + 2 * n + v * W)),
+                                           VT::load(A + n + v * W)),
+                           VT::load(A + v * W));
     }
   } else {
     const real* q = static_cast<const real*>(a.wp[j]) + a.woff + o;
@@ -880,7 +1011,7 @@ __attribute__((noinline)) void tile_instr(const TileArgs& a) {
               if ((MASK >> (M * D1 + m1)) & 1) {
                 const vec tb = VT::bcast(Tj[(M * D1 + m1) * tep]);
                 TM_CONV_TILE_UNROLL
-                for (int v = 0; v < NV; ++v) s[v] = any ? s[v] + tb * x[m1][v] : tb * x[m1][v];
+                for (int v = 0; v < NV; ++v) s[v] = any ? simd::vmadd(tb, x[m1][v], s[v]) : tb * x[m1][v];
                 any = true;
               }
             }
@@ -893,7 +1024,7 @@ __attribute__((noinline)) void tile_instr(const TileArgs& a) {
             if ((MASK >> (M * D1 + m1)) & 1) {
               const vec tb = VT::bcast(Tj[(M * D1 + m1) * tep]);
               TM_CONV_TILE_UNROLL
-              for (int v = 0; v < NV; ++v) acc[M][v] = acc[M][v] + tb * x[m1][v];
+              for (int v = 0; v < NV; ++v) acc[M][v] = simd::vmadd(tb, x[m1][v], acc[M][v]);
             }
           }
         }
@@ -908,7 +1039,7 @@ __attribute__((noinline)) void tile_instr(const TileArgs& a) {
             TM_CONV_TILE_UNROLL
             for (int v = 0; v < NV; ++v) {
               vec s = t0 * x[r[1]][v];
-              s = s + t1 * x[r[2]][v];
+              s = simd::vmadd(t1, x[r[2]][v], s);
               acc[M][v] = acc[M][v] + s;
             }
           } else if (ORD && npm == 3) {
@@ -917,15 +1048,15 @@ __attribute__((noinline)) void tile_instr(const TileArgs& a) {
             TM_CONV_TILE_UNROLL
             for (int v = 0; v < NV; ++v) {
               vec s = t0 * x[r[1]][v];
-              s = s + t1 * x[r[2]][v];
-              s = s + t2 * x[r[3]][v];
+              s = simd::vmadd(t1, x[r[2]][v], s);
+              s = simd::vmadd(t2, x[r[3]][v], s);
               acc[M][v] = acc[M][v] + s;
             }
           } else {
             for (int k = 0; k < npm; ++k) {
               const vec tb = VT::bcast(Tr[r[1 + k] * tep]);
               TM_CONV_TILE_UNROLL
-              for (int v = 0; v < NV; ++v) acc[M][v] = acc[M][v] + tb * x[r[1 + k]][v];
+              for (int v = 0; v < NV; ++v) acc[M][v] = simd::vmadd(tb, x[r[1 + k]][v], acc[M][v]);
             }
           }
         }
@@ -985,7 +1116,7 @@ struct Instr {
   std::vector<int32_t> mm_ptr, mm_pairs;  // pair ids with input component m1: mm_pairs[mm_ptr[m1]..)
 };
 
-// Partial reverse-edge map (#293): edges are paired where they can be and the rest is listed by sender. Edge e and
+// Partial reverse-edge map: edges are paired where they can be and the rest is listed by sender. Edge e and
 // rev[e] are a pair when each is the other's only edge with the ends swapped and the exactly negated vector, so the
 // pairing is an involution; every other edge has rev[e] = -1 and is "unpaired" (in a domain halo: the edges whose
 // sender is a ghost row, which receives no edges). The fused pass forms a paired edge's sender term in the receiver
@@ -997,7 +1128,7 @@ struct ConvRevPart {
   int64_t E = -1;                   // edge count the map was built for (-1: none)
   int64_t n_paired = 0;             // edges with a partner
 };
-// Reverse-edge map shared by the conv ops of one engine (#289; Engine::conv_rev): built once per graph and verified
+// Reverse-edge map shared by the conv ops of one engine (Engine::conv_rev): built once per graph and verified
 // once per compute call (the first conv op's forward starts a call) instead of once per op. TM_CONV_REVT=0: each op
 // keeps and verifies its own map and forms the reverse edge's T from that edge's harmonics, as before.
 struct ConvRevMap {
@@ -1005,7 +1136,7 @@ struct ConvRevMap {
   int64_t bad_e = -1, bad_E = 0;   // an edge without a unique reverse edge in the last failed scan
   uint64_t call = 0, checked = 0;  // compute calls started; the call the map was last verified in (0: none)
   bool ok = false;                 // the result of that verification
-  ConvRevPart part;                // the partial map (#293), verified once per call as well
+  ConvRevPart part;                // the partial map, verified once per call as well
   uint64_t part_checked = 0;
   bool part_ok = false;            // it has at least one pair
 };
@@ -1013,7 +1144,7 @@ inline bool conv_revt() {
   static const bool v = env_on_prefix("TM_CONV_REVT");
   return v;
 }
-// Partial fusion (#293). TM_CONV_FUSE_PART=0: one edge without a unique reverse edge sends the whole graph to the
+// Partial fusion. TM_CONV_FUSE_PART=0: one edge without a unique reverse edge sends the whole graph to the
 // separate sender pass, as before (A/B). On a symmetric list both give the same fused pass, bit for bit.
 inline bool conv_fuse_part() {
   static const bool v = env_on_prefix("TM_CONV_FUSE_PART");
@@ -1029,17 +1160,17 @@ struct ConvOp : Op {
   int64_t n_pairs_total = 0;
   std::vector<int64_t> t_off;  // offset of each instruction's pairs in the per-edge T buffer
 
-  // Fused sender pass (TM_CONV_FUSE=0 disables, #23 residual): when every edge e = s->n has a reverse edge
+  // Fused sender pass (TM_CONV_FUSE=0 disables): when every edge e = s->n has a reverse edge
   // rev[e] = n->s with exactly the negated vector (so the same r) and the radial weights do not depend on the
   // direction (radial function, not pair-ordered), the receiver pass of node n also forms dE/dH[n] from the
   // reverse edges of its incoming edges: same weights, so the separate sender pass and its spline evaluations go.
-  // Since #293 an edge without a reverse edge no longer stops this: see ConvRevPart (TM_CONV_FUSE_PART=0 for the
-  // rule above).
+  // An edge without a reverse edge does not stop this: see ConvRevPart (TM_CONV_FUSE_PART=0: every edge needs its
+  // reverse, as above).
   std::vector<int64_t> rev;
   int64_t bad_e = -1, bad_E = 0;  // an edge without a unique reverse edge in the last failed scan
   std::shared_ptr<ConvRevMap> rmap_;  // the engine's shared map (TM_CONV_REVT); null for host-only copies
   bool rmap_first_ = false;           // the engine's first conv op: its forward starts a compute call
-  // Reverse edge's T by parity (#289): per instruction +1 (even l of the harmonic) or -1 (odd l), 0 when its
+  // Reverse edge's T by parity: per instruction +1 (even l of the harmonic) or -1 (odd l), 0 when its
   // harmonic components are not one whole l block of the engine's Y layout (offset l * l, 2l + 1 components)
   std::vector<int8_t> sh_par;
   bool sh_par_ok = false;  // every instruction has a parity
@@ -1061,11 +1192,11 @@ struct ConvOp : Op {
   bool reverse_map(const Graph& g, const WeightSource& R) {
     // The weights must not depend on the direction: decided from the radial's structure (no element-pair
     // inputs), not by sampling edges; skin edges (r >= r_max) give zero weights both ways even for
-    // pair-dependent radials, so a sampled check passed wrongly (review of #23).
+    // pair-dependent radials, so a sampled check could pass wrongly.
     if (!R.R || !R.R->direction_symmetric()) return false;
     return rev_scan(g, rev, bad_e, bad_E);
   }
-  // the same from the engine's shared map, verified at most once per compute call (#289)
+  // the same from the engine's shared map, verified at most once per compute call
   bool shared_reverse_map(const Graph& g, const WeightSource& R) {
     if (!R.R || !R.R->direction_symmetric()) return false;
     ConvRevMap& M = *rmap_;
@@ -1123,7 +1254,7 @@ struct ConvOp : Op {
     return true;
   }
 
-  // Partial fusion (#293): the partial map of this graph, or null when the op cannot fuse (weights that depend on
+  // Partial fusion: the partial map of this graph, or null when the op cannot fuse (weights that depend on
   // the direction, or no pair at all). `shared`: the engine's map, verified at most once per compute call.
   ConvRevPart part_;  // this op's own map (TM_CONV_REVT=0)
   const ConvRevPart* partial_map(const Graph& g, const WeightSource& R, bool shared) {
@@ -1279,7 +1410,7 @@ struct ConvOp : Op {
       max_d1 = std::max(max_d1, d1);
       t_off.push_back(n_pairs_total);
       n_pairs_total += int64_t(I.pM.size());
-      // One channel count for the whole op (#292): every kernel, row offset and weight column uses C for the
+      // One channel count for the whole op: every kernel, row offset and weight column uses C for the
       // input block, the output block and the weights of every instruction. Before, C was the multiplicity of
       // the last instruction's input block and nothing compared the others with it.
       const int64_t mul_in = ir_in.b[I.in_block].mul, mul_out = ir_out.b[I.out_block].mul;
@@ -1306,6 +1437,7 @@ struct ConvOp : Op {
       }
     for (char h : hit) w_cover = w_cover && h;
     plan_recv();
+    plan_onepass();
     plan_fwd();
     plan_tile();
     plan_parity();
@@ -1378,7 +1510,7 @@ struct ConvOp : Op {
         }
       }
       // blocks: runs of hubs with the same number of partners, split evenly into blocks of at most
-      // kRecvMaxPairs pairs (blocks of up to 16 pairs in the v4 module were no faster, #505)
+      // kRecvMaxPairs pairs (blocks of up to 16 pairs in the v4 module were no faster)
       bool first = true;
       for (size_t a = 0; a < hubs.size();) {
         const int np = int(hubs[a].part.size());
@@ -1408,7 +1540,74 @@ struct ConvOp : Op {
     }
   }
 
-  // Blocks of the instruction-level forward kernel (fwd_block, #288; CPU schedule, built once per op).
+  // Blocks of the one-pass kernel (op_block): as plan_recv with the hubs always the input components m1
+  struct OpBlock {
+    OpFn fn;
+    int32_t hub_off, pair_off;
+  };
+  std::vector<OpBlock> oblk;
+  std::vector<int32_t> ob_ptr, ob_hub, ob_part, ob_pid;
+  bool op_ok = false;
+  void plan_onepass() {
+    op_ok = true;
+    oblk.clear();
+    ob_hub.clear();
+    ob_part.clear();
+    ob_pid.clear();
+    ob_ptr.assign(1, 0);
+    struct Hub {
+      int32_t row;
+      std::vector<int32_t> part, pid;
+    };
+    for (const auto& I : ins) {
+      op_ok = op_ok && int64_t(std::max(I.d1, I.d2)) * C <= INT32_MAX;
+      std::vector<Hub> hubs;
+      for (int m = 0; m < I.d1; ++m) {
+        std::vector<int32_t> part, pid;
+        for (int q = I.mm_ptr[m]; q < I.mm_ptr[m + 1]; ++q) {
+          pid.push_back(I.mm_pairs[q]);
+          part.push_back(I.pM[I.mm_pairs[q]]);
+        }
+        const int n = int(part.size());
+        if (n == 0) continue;
+        const int pieces = (n + kRecvMaxPartners - 1) / kRecvMaxPartners;
+        for (int q = 0; q < pieces; ++q) {
+          const int a = n * q / pieces, b = n * (q + 1) / pieces;
+          Hub piece;
+          piece.row = m;
+          piece.part.assign(part.begin() + a, part.begin() + b);
+          piece.pid.assign(pid.begin() + a, pid.begin() + b);
+          hubs.push_back(std::move(piece));
+        }
+      }
+      bool first = true;
+      for (size_t a = 0; a < hubs.size();) {
+        const int np = int(hubs[a].part.size());
+        size_t b = a;
+        while (b < hubs.size() && int(hubs[b].part.size()) == np) ++b;
+        const int run = int(b - a), per = std::max(1, kRecvMaxPairs / np), nb = (run + per - 1) / per;
+        for (int q = 0; q < nb; ++q) {
+          const size_t h0 = a + size_t(run * q / nb), h1 = a + size_t(run * (q + 1) / nb);
+          OpBlock B;
+          B.fn = recv_store && first ? op_block_fn<true>(int(h1 - h0), np) : op_block_fn<false>(int(h1 - h0), np);
+          first = false;
+          B.hub_off = int32_t(ob_hub.size());
+          B.pair_off = int32_t(ob_part.size());
+          for (size_t h = h0; h < h1; ++h) {
+            ob_hub.push_back(int32_t(hubs[h].row * C));
+            for (int32_t row : hubs[h].part) ob_part.push_back(int32_t(row * C));
+            ob_pid.insert(ob_pid.end(), hubs[h].pid.begin(), hubs[h].pid.end());
+          }
+          op_ok = op_ok && B.fn != nullptr;
+          oblk.push_back(B);
+        }
+        a = b;
+      }
+      ob_ptr.push_back(int32_t(oblk.size()));
+    }
+  }
+
+  // Blocks of the instruction-level forward kernel (fwd_block; CPU schedule, built once per op).
   struct FwdBlock {
     FwdFn fn;
     int32_t hub_off, pair_off;  // into fb_hub; into fb_part and fb_pid
@@ -1522,7 +1721,7 @@ struct ConvOp : Op {
       fb_ptr.push_back(int32_t(fblk.size()));
     }
   }
-  // Plan of the edge-tiled forward kernel (#316; CPU schedule, built once per op). Per instruction its kernels
+  // Plan of the edge-tiled forward kernel (CPU schedule, built once per op). Per instruction its kernels
   // ([weight source][fused accumulation]), the offset of its D1 x D2 coefficients in the tile's T block and of its
   // run-time pattern in tl_rows; per pair of every instruction the T row it writes and its triples (tile pair_T).
   struct TileIns {
@@ -1599,7 +1798,7 @@ struct ConvOp : Op {
       tl_ndense += I.d1 * I.d2;
       tl.push_back(t);
     }
-    // whole chunks only (a scalar tail in the kernel, tried in #505, was not bit-identical to the per-edge path with
+    // whole chunks only (a scalar tail in the kernel is not bit-identical to the per-edge path with
     // every weight source; the 64-byte kernel falls back to the 32-byte one above)
     if (C % (kTileNV * TileY::W) != 0) tile_plan_why = "channels not a multiple of two vectors";
   }
@@ -1614,7 +1813,7 @@ struct ConvOp : Op {
   int tile_dbg_ = -1;  // the path last reported under TM_DEBUG
 
   // materialised weights (Att block): the receiver pass writes every column of every edge when the paths cover
-  // the whole edge value, so it may overwrite that gradient (#23 att; TM_ATT_OVW=0 disables)
+  // the whole edge value, so it may overwrite that gradient (att; TM_ATT_OVW=0 disables)
   bool w_cover = false;
   Engine* eng_ = nullptr;
   std::string name() const override { return "conv"; }
@@ -1628,7 +1827,7 @@ struct ConvOp : Op {
   void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }  // not its output
   void declare(Engine& eng) override {
     eng_ = &eng;
-    if (!eng.conv_rev) {  // the engine's first conv op creates the shared reverse-edge map (#289)
+    if (!eng.conv_rev) {  // the engine's first conv op creates the shared reverse-edge map
       eng.conv_rev = std::make_shared<ConvRevMap>();
       rmap_first_ = true;
     }
@@ -1641,7 +1840,7 @@ struct ConvOp : Op {
     const int np = int(I.pM.size());
     for (int p = 0; p < np; ++p) {
       real t = 0;
-      for (int k = I.pair_k[p]; k < I.pair_k[p + 1]; ++k) t += I.tcg[k] * Y[I.sh_off + I.tm2[k]];
+      for (int k = I.pair_k[p]; k < I.pair_k[p + 1]; ++k) t = simd::madd(I.tcg[k], Y[I.sh_off + I.tm2[k]], t);
       T[p] = t;
     }
   }
@@ -1674,7 +1873,7 @@ struct ConvOp : Op {
           case 7: send_group<7>(gq, tq, wb, gm, Cn); break;
           default: send_group<8>(gq, tq, wb, gm, Cn); break;
         }
-      } else if (np <= 32 && simd_on && conv_sendn()) {  // 9 or more pairs (#292)
+      } else if (np <= 32 && simd_on && conv_sendn()) {  // 9 or more pairs
         const real* gq[32];
         real tq[32];
         for (int q = 0; q < np; ++q) {
@@ -1704,26 +1903,25 @@ struct ConvOp : Op {
         for (int q = 0; q < np; ++q) {
           const real tq = T[pp[q]];
           const real* __restrict gq = gob + int64_t(I.pM[pp[q]]) * Cn;
-          for (int64_t u = 0; u < Cn; ++u) tp[u] += tq * gq[u];
+          for (int64_t u = 0; u < Cn; ++u) tp[u] = simd::madd(tq, gq[u], tp[u]);
         }
-        for (int64_t u = 0; u < Cn; ++u) gm[u] += wb[u] * tp[u];
+        for (int64_t u = 0; u < Cn; ++u) gm[u] = simd::madd(wb[u], tp[u], gm[u]);
       }
     }
   }
 
-  // Channel dispatch (#292). forward_impl and backward_impl take the channel count as a template constant for
-  // C = 16, 32, 64, 96, 128 and 192 (before #292: 32, 64 and 128) and as a run-time value (CC = 0) for every other
+  // Channel dispatch. forward_impl and backward_impl take the channel count as a template constant for
+  // C = 16, 32, 64, 96, 128 and 192 and as a run-time value (CC = 0) for every other
   // count. The block kernels (recv_block, fwd_block) are reached through function pointers and take the count at
   // run time for every model, so the constant only reaches the row offsets and the sender kernels (send_instr,
-  // send_group); the results are the same bytes either way. Measured per call (Ice Lake, SrTiO3 320-1080 atoms,
-  // CHANGELOG #292): the constant is worth 3.4-5.9% at 16 channels, 0.1-2.7% at 96, 0.3-2.0% at 128 and 0.5-1.5%
-  // at 192. TM_CONV_CC=0: the run-time count for every model (A/B).
+  // send_group); the results are the same bytes either way. The constant is worth a few percent per call, most at
+  // 16 channels. TM_CONV_CC=0: the run-time count for every model (A/B).
   static bool conv_cc() {
     static const bool v = env_on_prefix("TM_CONV_CC");
     return v;
   }
   void forward(Engine& eng, const Graph& g) override {
-    if (rmap_first_) ++rmap_->call;  // a compute call starts: the shared reverse map is verified again (#289)
+    if (rmap_first_) ++rmap_->call;  // a compute call starts: the shared reverse map is verified again
     switch (conv_cc() ? C : 0) {
       case 192: return forward_impl<192>(eng, g);
       case 128: return forward_impl<128>(eng, g);
@@ -1746,7 +1944,19 @@ struct ConvOp : Op {
     }
   }
 
-  // The edge-tiled forward pass (#316). False when this call keeps the per-edge path; TM_DEBUG prints the path of
+  // The interleaved spline rows (layout 3) hold whole vectors (up to the 16 floats of TM_CONV_TILE_ZMM) only from a
+  // slot that is a multiple of their chunk of 16: true when every instruction's weights start there and lie in
+  // consecutive slots (RadialOp starts each group on a chunk; channels are a multiple of two vectors, see
+  // tile_plan_why)
+  bool ilv_aligned(const RadialFn& R) const {
+    for (const Instr& I : ins) {
+      const int64_t s = R.spline_slot(I.w_off);
+      if (s % 16 != 0 || R.spline_slot(I.w_off + C - 1) != s + C - 1) return false;
+    }
+    return true;
+  }
+
+  // The edge-tiled forward pass. False when this call keeps the per-edge path; TM_DEBUG prints the path of
   // each op (and why it is not tiled) when it changes.
   bool forward_tiled(Engine& eng, const Graph& g, const WeightSource& R) {
     const int mode = conv_tile_mode();
@@ -1754,14 +1964,17 @@ struct ConvOp : Op {
     // TM_SPLINE_PACK=0, the float table in fp32), or rows of weights: materialised rows in place (attention,
     // TM_REX_BLOCK=0), otherwise evaluated into the tile's scratch (the per-edge exact MLP, TM_CONV_INPLACE=0,
     // TM_CONV_SKIP=0) or copied there
-    // (blocked exact rows, #296: a pointer into a thread's block is valid only until the block changes)
+    // (blocked exact rows: a pointer into a thread's block is valid only until the block changes)
     int64_t n_out = 0;
     const int layout = R.R ? R.R->spline_layout(&n_out) : 0;
     const bool spline = layout != 0 && R.rcut <= R.R->cutoff();
     const char* why = mode == 0 ? (std::getenv("TM_CONV_TILE") ? "TM_CONV_TILE=0" : "off by default in this build")
                       : tile_plan_why                ? tile_plan_why
                       : !(conv_simd() && conv_fwd()) ? "TM_CONV_FWD=0 or TM_CONV_SIMD=0"
-                                                     : nullptr;
+                      : spline && layout == 3 && !ilv_aligned(*R.R)
+                          ? "an instruction's first weight column is not a multiple of the vector width (interleaved "
+                            "spline rows)"
+                          : nullptr;
     const bool scratch = !spline && !R.W0;
     const int path = why ? 0 : spline ? 1 : scratch ? 2 : 3;
     if (path != tile_dbg_ && env_flag("TM_DEBUG")) {
@@ -1807,6 +2020,7 @@ struct ConvOp : Op {
       a.tf = tfb.p;
       a.n_out = n_out;
       a.packed = layout == 1;
+      a.ilv = layout == 3;
       a.tep = TEP;
       a.Cn = Cn;
       int64_t e = g.row_ptr[n];
@@ -1841,7 +2055,7 @@ struct ConvOp : Op {
           for (int k = tl_pt_k[p]; k < tl_pt_k[p + 1]; ++k) {
             const real c = tl_cg[size_t(k)];
             const real* __restrict yp = Ys.p + int64_t(tl_ym[size_t(k)]) * TEP;
-            for (int j = 0; j < TEP; ++j) tr[j] += c * yp[j];
+            for (int j = 0; j < TEP; ++j) tr[j] = simd::madd(c, yp[j], tr[j]);  // pair_T's multiply-adds
           }
         }
         a.ne = ne;
@@ -1849,7 +2063,7 @@ struct ConvOp : Op {
           const Instr& I = ins[ii];
           const TileIns& t = tl[ii];
           a.hb = hp.data() + size_t(I.in_block) * size_t(TE);
-          a.woff = spline ? I.w_off : I.w_off - wcol0;
+          a.woff = spline ? R.R->spline_slot(I.w_off) : I.w_off - wcol0;
           a.T = Tt.p + t.doff * TEP;
           a.rows = tl_rows.data() + t.rows_off;
           a.ab = acc.p + ir_out.b[I.out_block].off;
@@ -1879,7 +2093,7 @@ struct ConvOp : Op {
     const real* H = eng.val(in[0]).data.data();
     const Value& Yv = eng.val(in[1]);
     const WeightSource R(eng, in[2], wcol0, wncol, &g);
-    if (forward_tiled(eng, g, R)) return;  // edge-tiled kernel (#316)
+    if (forward_tiled(eng, g, R)) return;  // edge-tiled kernel
     real* O = eng.val(out).data.data();
     const int64_t nY = Yv.cols;
     const int64_t odim = ir_out.dim;
@@ -1934,18 +2148,18 @@ struct ConvOp : Op {
           for (int gi = 0; gi < ng; ++gi) {
             real* __restrict a = ab + int64_t(I.grp_M[gi]) * Cn;
             const int p0 = I.grp_p[gi], np = I.grp_p[gi + 1] - p0;
-            // the sums of fwd_block in the same statements (its comment: Clang contracts within an expression)
+            // the sums of fwd_block, with its explicit multiply-adds
             if (np == 1) {
               const real t0 = T[p0];
               const real* __restrict x0 = hw.p + I.pm1[p0] * Cn;
-              for (int64_t u = 0; u < Cn; ++u) a[u] += t0 * x0[u];
+              for (int64_t u = 0; u < Cn; ++u) a[u] = simd::madd(t0, x0[u], a[u]);
             } else if (np == 2) {
               const real t0 = T[p0], t1 = T[p0 + 1];
               const real* __restrict x0 = hw.p + I.pm1[p0] * Cn;
               const real* __restrict x1 = hw.p + I.pm1[p0 + 1] * Cn;
               for (int64_t u = 0; u < Cn; ++u) {
                 real sum = t0 * x0[u];
-                sum = sum + t1 * x1[u];
+                sum = simd::madd(t1, x1[u], sum);
                 a[u] += sum;
               }
             } else if (np == 3) {
@@ -1955,15 +2169,15 @@ struct ConvOp : Op {
               const real* __restrict x2 = hw.p + I.pm1[p0 + 2] * Cn;
               for (int64_t u = 0; u < Cn; ++u) {
                 real sum = t0 * x0[u];
-                sum = sum + t1 * x1[u];
-                sum = sum + t2 * x2[u];
+                sum = simd::madd(t1, x1[u], sum);
+                sum = simd::madd(t2, x2[u], sum);
                 a[u] += sum;
               }
             } else {
               for (int q = p0; q < p0 + np; ++q) {
                 const real tq = T[q];
                 const real* __restrict xq = hw.p + I.pm1[q] * Cn;
-                for (int64_t u = 0; u < Cn; ++u) a[u] += tq * xq[u];
+                for (int64_t u = 0; u < Cn; ++u) a[u] = simd::madd(tq, xq[u], a[u]);
               }
             }
           }
@@ -1980,6 +2194,42 @@ struct ConvOp : Op {
     TM_PC_REGION_END(true);
   }
 
+  // The one-pass backward of the reverse edge e2 = (s <- n) of an edge of node n (see op_block), in n's task: dE/dY
+  // and dE/dr of e2 and its sender term dE/dH[n] into n's accumulator row. One function for every channel dispatch
+  // (not inlined into backward_impl<CC>), so the template constant cannot change how its sums are compiled.
+  __attribute__((noinline)) void onepass_edge(const WeightSource& R, const Graph& g, int64_t n, int64_t s, int64_t e2,
+                                              const real* H, const real* GO, const real* Yd, real* Yg, int64_t nY,
+                                              const real* wp, const real* dwp, real* gw, real* Tr, real* gT,
+                                              real* gacc, real* gr, bool gw_set, int64_t Cn) const {
+    const int64_t N = g.N;
+    const real* Y2 = Yd + e2 * nY;
+    real* gY2 = Yg + e2 * nY;
+    for (size_t ii = 0; ii < ins.size(); ++ii) {
+      const Instr& I = ins[ii];
+      const auto& Bi = ir_in.b[I.in_block];
+      const auto& Bo = ir_out.b[I.out_block];
+      const real* hb = H + N * Bi.off + n * I.d1 * Cn;
+      const real* gos = GO + N * Bo.off + s * I.d2 * Cn;
+      const real* __restrict wb = wp + (I.w_off - wcol0);
+      real* __restrict gwb = gw + (I.w_off - wcol0);
+      real* T = Tr + t_off[ii];
+      real* gt = gT + t_off[ii];
+      pair_T(I, Y2, T);
+      for (int32_t bi = ob_ptr[ii]; bi < ob_ptr[ii + 1]; ++bi) {
+        const OpBlock& B = oblk[size_t(bi)];
+        B.fn(hb, gos, ob_hub.data() + B.hub_off, ob_part.data() + B.pair_off, ob_pid.data() + B.pair_off, T, wb, gwb,
+             gt, gacc + Bi.off, Cn);
+      }
+      const int npair = int(I.pM.size());
+      for (int pi = 0; pi < npair; ++pi) {
+        const real gp = gt[pi];
+        for (int k = I.pair_k[pi]; k < I.pair_k[pi + 1]; ++k)
+          gY2[I.sh_off + I.tm2[k]] = simd::madd(I.tcg[k], gp, gY2[I.sh_off + I.tm2[k]]);
+      }
+    }
+    R.add_grad(e2, gw, dwp, gr, gw_set);
+  }
+
   template <int CC>
   void backward_impl(Engine& eng, const Graph& g) {
     const int64_t N = g.N;
@@ -1993,8 +2243,8 @@ struct ConvOp : Op {
     const int64_t nY = Yv.cols;
     real* gr = eng.val(eng.r_id).grad.data();
     static const bool fuse_env = [] { const char* v = std::getenv("TM_CONV_FUSE"); return !(v && std::string(v) == "0"); }();
-    const bool revt = conv_revt() && rmap_;  // shared map and the reverse edge's T by parity (#289)
-    // Partial fusion (#293): every paired edge is fused, the unpaired ones (`resid`) take a residual sender pass
+    const bool revt = conv_revt() && rmap_;  // shared map and the reverse edge's T by parity
+    // Partial fusion: every paired edge is fused, the unpaired ones (`resid`) take a residual sender pass
     const ConvRevPart* const part =
         fuse_env && Hv.needs_grad && conv_fuse_part() ? partial_map(g, R, revt) : nullptr;
     const bool fuse = part || (fuse_env && Hv.needs_grad && !conv_fuse_part() &&
@@ -2005,7 +2255,7 @@ struct ConvOp : Op {
     // requires vec[rev] == -vec bit for bit and both rows divide by the same r), as a sum of degree-l monomials: so
     // Y[rev] = (-1)^l Y with the same magnitudes, and pair_T of the reverse edge is 0 - T (with FMA contraction an
     // exactly zero sum can come out -0 there; a zero T adds nothing, so at most the sign of an exact zero differs).
-    // Alchemical edge weights (#546) scale Y per edge, and an edge and its reverse can differ: no parity shortcut.
+    // Alchemical edge weights scale Y per edge, and an edge and its reverse can differ: no parity shortcut.
     const bool par = revt && sh_par_ok && in[1] == eng.Y_id && !eng.alchemical();
     real* GHf = fuse ? Hv.grad.data() : nullptr;
     const bool setf = ovw(0);
@@ -2019,6 +2269,13 @@ struct ConvOp : Op {
     const int32_t* const rbq = rb_part.data();
     const int32_t* const rbi = rb_pid.data();
     const int64_t idim = ir_in.dim;
+    // One pass: each paired edge e = (n <- s) hands n's task its reverse edge e' = (s <- n). Every output of e' comes
+    // from the adjoint GO[s] of its receiver, and one sum per hub serves all three: dE/dY and dE/dr of e' (rows of
+    // e', which only this task writes) and its sender term dE/dH[n] (n's own row, summed in row order). Edge e
+    // itself is done in s's task, so the receiver kernel and the separate sender term (a second contraction against
+    // another adjoint) go. Unpaired edges (senders that are another rank's ghosts) keep the receiver kernel here
+    // and the residual sender pass below.
+    const bool onepass = conv_onepass() && fuse && recv_ins && op_ok;
 
     // receiver pass: dE/dY and dE/dr per edge (and, fused, dE/dH of node n through the reverse edges)
     [[maybe_unused]] const int chunk = conv_chunk(N);
@@ -2045,6 +2302,12 @@ struct ConvOp : Op {
         if (gw_zero) gw.zero(size_t(wncol));
         const bool fuse_e = fuse && (!resid || rv[size_t(e)] >= 0);  // this edge has a reverse edge
         TM_PC(Spline);
+        if (onepass && fuse_e) {  // e' = (s <- n): its dE/dY, dE/dr and its sender term dE/dH[n], from GO[s]
+          onepass_edge(R, g, n, g.sender[e], rv[size_t(e)], H, GO, Yv.data.data(), Yv.grad.data(), nY, wp, dwp, gw.p,
+                       Tr.p, gT.p, gacc.p, gr, gw_set, Cn);
+          TM_PC(Recv);  // (dE/dr of e2 included)
+          continue;
+        }
         const real* Y = Yv.data.data() + e * nY;
         real* gY = Yv.grad.data() + e * nY;
         const int64_t s = g.sender[e];
@@ -2137,12 +2400,12 @@ struct ConvOp : Op {
     TM_PC_REGION_END(false);
     if (fuse && !resid) return;
 
-    // sender pass: dE/dH (gathers over edges grouped by sender; deterministic). After a partial fusion (#293) it
+    // sender pass: dE/dH (gathers over edges grouped by sender; deterministic). After a partial fusion it
     // is the residual pass: only the senders with unpaired edges, over those edges, added to the rows the fused
     // pass has written (so the order of a row's sum is fixed: its paired edges, then its unpaired ones).
     if (!Hv.needs_grad) return;
     real* GH = Hv.grad.data();
-    // blocked exact weights (#296) are taken in blocks of the sender's whole edge list (g.send_edges), also in the
+    // blocked exact weights are taken in blocks of the sender's whole edge list (g.send_edges), also in the
     // residual pass, which visits only some of a sender's edges: a row's value depends on the graph alone
     const WeightSource::SenderOrder by_sender(R.R);
     const bool set = setf && !resid;  // every sender row is written

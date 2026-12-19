@@ -1,4 +1,4 @@
-"""Metal device graph (#391): engine-owned graphs (prepare_graph, prepare_graph_search) and the GPU cell-list
+"""Metal device graph: engine-owned graphs (prepare_graph, prepare_graph_search) and the GPU cell-list
 search, against the host graph path."""
 
 import numpy as np

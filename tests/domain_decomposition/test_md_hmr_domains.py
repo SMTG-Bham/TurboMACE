@@ -1,4 +1,4 @@
-"""Hydrogen mass repartitioning and rigid X-H bonds (#42) over domains: two gloo ranks (sharing the GPUs, one is
+"""Hydrogen mass repartitioning and rigid X-H bonds over domains: two gloo ranks (sharing the GPUs, one is
 enough) against the single-GPU run with counter-based noise, on water whose molecules straddle the domain boundary.
 The repartitioned masses reach the domains and the bonds hold across ranks."""
 

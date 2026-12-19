@@ -103,9 +103,9 @@ class Constraint:
     position in the sequence of projections), and the capability flags
 
     * ``in_md`` / ``in_relax``: usable in :class:`turbomace.md.MD` / :class:`turbomace.relax.Relaxation`;
-    * ``variable_cell``: usable in a variable-cell relaxation (every constraint is: #514);
+    * ``variable_cell``: usable in a variable-cell relaxation (every constraint is:);
     * ``cell_frame``: how its position correction behaves under a changing cell. ``"cartesian"`` (default): it acts
-      on the Cartesian step after the atoms have moved with the cell, as in ASE's cell filters (#514), so a
+      on the Cartesian step after the atoms have moved with the cell, as in ASE's cell filters, so a
       variable-cell relaxation applies it there. ``"reference"``: it commutes with moving every atom with the cell
       (fixed atoms, the centre of mass, the symmetrised step), so it can act on the reference-frame step directly,
       which gives the same result without the change of frame;
@@ -155,7 +155,7 @@ class Constraint:
     def touched(self, data):
         """The atoms (indices into the structure) whose positions, velocities or forces this constraint reads or
         changes, as an integer array; ``None`` when it reads every atom (:class:`FixCom`, :class:`FixSymmetry`). The
-        sparse ``domains=`` path (#514) exchanges only the rows of these atoms. The default reads the bound data's
+        sparse ``domains=`` path exchanges only the rows of these atoms. The default reads the bound data's
         ``idx`` (atom constraints), ``pair`` / ``pairs`` (bonds, pair restraints) or ``point_atom`` entries."""
         found = False
         out = []

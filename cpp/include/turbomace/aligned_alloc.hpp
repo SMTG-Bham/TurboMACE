@@ -1,9 +1,8 @@
 #pragma once
-// Allocator for the CPU engine's large buffers (#297): 64-byte aligned (cache-line and vector-load aligned), and
+// Allocator for the CPU engine's large buffers: 64-byte aligned (cache-line and vector-load aligned), and
 // optionally non-initialising (resize leaves the values uninitialised).
-//   TM_ALIGN=0      plain operator new (16-byte aligned with glibc), the previous behaviour (A/B)
-// Only addresses change, never values. (madvise(MADV_HUGEPAGE) on 2 MiB aligned blocks was measured and not kept:
-// see #297 and bench/baselines/todo-records-2026-11-22/RECORDS.md.)
+//   TM_ALIGN=0      plain operator new (16-byte aligned with glibc; A/B)
+// Only addresses change, never values. (madvise(MADV_HUGEPAGE) on 2 MiB aligned blocks does not help.)
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>

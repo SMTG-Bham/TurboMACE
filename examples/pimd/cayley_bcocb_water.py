@@ -1,4 +1,4 @@
-"""Larger timesteps for a water molecule (#139): the Cayley free ring step with the BCOCB splitting, against the
+"""Larger timesteps for a water molecule: the Cayley free ring step with the BCOCB splitting, against the
 exact step with OBABO at 0.25 fs; and RPMD correlation functions with the Cayley step against the exact step.
 
     python examples/pimd/cayley_bcocb_water.py                      # about 10 min on an A100 (fp64)

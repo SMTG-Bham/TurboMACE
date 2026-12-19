@@ -110,7 +110,7 @@ inline vanderfast::Geometry geometry(std::size_t n, bool is_d4, const double* ce
   result.n_atoms = n;
   for (int k = 0; k < 9; ++k) result.cell[k] = to_bohr(is_d4, cell_A[k]);
   for (int k = 0; k < 3; ++k) result.pbc[k] = pbc[k];
-  // D4 takes partial periodicity too (#428): its neighbour sums keep these flags, its EEQ Ewald sum is 3D
+  // D4 takes partial periodicity too: its neighbour sums keep these flags, its EEQ Ewald sum is 3D
   return result;
 }
 

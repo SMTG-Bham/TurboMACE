@@ -1,6 +1,6 @@
 // read_lr_params / read_gto_basis (polar_common.hpp) against a minimal Params: every field lands where the CPU and
 // CUDA long-range ops read it, the width limit and its message are the caller's, a missing key throws, and l above 1
-// or an array of another size than the exporter writes is refused (#478).
+// or an array of another size than the exporter writes is refused.
 #include "polar_common.hpp"
 
 #include <cassert>
@@ -87,7 +87,7 @@ int main() {
   missing.F.erase("norms");
   assert(throws_with(missing, 4, "too many widths"));
   assert(throws_with(missing, 8, "missing norms"));
-  // l above 1 is refused before any array sized by l is read, and every array must have the exported size (#478)
+  // l above 1 is refused before any array sized by l is read, and every array must have the exported size
   auto l2 = make(2, 3);
   l2.I["field_l"] = {2};
   assert(throws_with(l2, 4, "polar: multipoles and field features up to l = 1 are supported, got multipoles_l = 1, "
@@ -102,7 +102,7 @@ int main() {
   si.F["si_energy"] = {4};
   assert(throws_with(si, 4, "polar: si_energy has 1 values; expected 2 (one per l = 0..multipoles_l)"));
 
-  // kvectors (#490): a 1e4 A cube at a 1.25 cutoff is in range along each direction (1990 < 2^30) but spans
+  // kvectors: a 1e4 A cube at a 1.25 cutoff is in range along each direction (1990 < 2^30) but spans
   // 1990 x 3980 x 3980 = 3.2e10 integer triplets (about 1.6e10 k-vectors, 700 GB here): refused before anything is
   // appended. A 10 A cube is enumerated as before.
   {

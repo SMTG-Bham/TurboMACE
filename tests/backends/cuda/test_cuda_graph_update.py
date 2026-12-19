@@ -1,4 +1,4 @@
-"""CUDA graph replay across neighbour-list versions (#23): a new version re-captures the pipeline and updates the
+"""CUDA graph replay across neighbour-list versions: a new version re-captures the pipeline and updates the
 executable graph in place (cudaGraphExecUpdate) instead of instantiating it again. Energies, forces and virials must equal those
 without graphs (TM_GRAPH=0) and with re-instantiation (TM_GRAPH_UPDATE=0). Environment switches are read once
 per process, so each configuration runs in a fresh subprocess."""

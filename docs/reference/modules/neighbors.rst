@@ -1,6 +1,46 @@
 turbomace.neighbors
 ===================
 
+.. contents:: On this page
+   :local:
+   :depth: 1
+
 .. automodule:: turbomace.neighbors
-   :members:
-   :show-inheritance:
+   :no-members:
+
+Build graphs and neighbour lists
+--------------------------------
+
+.. autofunction:: build_graph
+
+.. autofunction:: batched_neighbor_list
+
+.. autofunction:: image_shifts
+
+Neighbour-list backends
+-----------------------
+
+.. autodata:: NEIGHBOR_BACKENDS
+
+.. autofunction:: check_neighbor_backend
+
+.. autofunction:: cuda_neighbor_list
+
+.. autofunction:: metal_neighbor_list
+
+.. autofunction:: torchsim_neighbor_list
+
+Reuse graphs with a neighbour-list skin
+---------------------------------------
+
+.. autoclass:: SkinGraphBuilder
+
+.. autofunction:: call_atoms
+
+.. autofunction:: resolve_skin
+
+.. autofunction:: check_skin
+
+.. autofunction:: skin_reference
+
+.. autofunction:: skin_bound

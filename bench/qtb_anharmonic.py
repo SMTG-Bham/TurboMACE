@@ -1,4 +1,4 @@
-"""Quantum thermal bath leakage in a resonant anharmonic two-atom trap (#532).
+"""Quantum thermal bath leakage in a resonant anharmonic two-atom trap.
 
 Each Cartesian direction is an independent copy of the same coupled oscillator.
 For dimensionless coordinates x, y the potential is

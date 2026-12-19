@@ -1,4 +1,4 @@
-"""Field response of polar models: Born effective charges, polarisability and polarisation (#545, part A).
+"""Field response of polar models: Born effective charges, polarisability and polarisation (part A).
 
 A polar model (mace-torch's ``PolarMACE``) takes a uniform external electric field ``E`` (``atoms.info["external_field"]``,
 V/Angstrom) and returns forces and the total dipole ``mu = sum_i (q_i r_i + p_i)`` (e Angstrom) with it. The response
@@ -64,7 +64,7 @@ def compute_with_response(model, atoms_list, single, *, step: Optional[float] = 
         kw = dict(kw, forces=True)
         drop_forces = True
     if step is None:
-        step = DEFAULT_STEP["fp32" if getattr(model, "precision", "fp64") == "fp32" else "fp64"]
+        step = DEFAULT_STEP["fp32" if getattr(model, "precision", "fp64") in ("fp32", "mixed") else "fp64"]
     step = float(step)
     if not (step > 0 and np.isfinite(step)):
         raise ValueError("the field step must be a positive finite number")

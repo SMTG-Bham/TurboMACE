@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <initializer_list>
 #include <map>
 #include <mutex>
 #include <memory>
@@ -104,7 +105,9 @@ struct MBuf {
   T* p() const { return buf ? reinterpret_cast<T*>(static_cast<char*>([buf contents]) + off) : nullptr; }
   void ensure(size_t m) {  // grow-only; contents are not preserved when it grows
     if (m <= n && buf) return;
-    const size_t cap = std::max<size_t>(m + m / 4, 4);
+    allocate(std::max<size_t>(m + m / 4, 4));
+  }
+  void allocate(size_t cap) {  // a new buffer of this capacity
     if (cap > SIZE_MAX / sizeof(T) || cap * sizeof(T) > [g_device maxBufferLength])
       fail("buffer of " + std::to_string(cap * sizeof(T) >> 20) + " MB exceeds the device limit");
     buf = [g_device newBufferWithLength:cap * sizeof(T) options:MTLResourceStorageModeShared];
@@ -165,7 +168,7 @@ struct NlGateDev {
   int ns, S0, n_g, fs, fg, r0off, gm, gr, grho;
   float cs, cg, a, b;
 };
-struct NdBlocksDev {  // vectorised node_div (#497): the block table in float4 vectors
+struct NdBlocksDev {  // vectorised node_div: the block table in float4 vectors
   static constexpr int kMax = 8;
   int nb;
   int off[kMax], w[kMax];
@@ -200,7 +203,7 @@ struct SplineLoc {
   int seg_start[RadialOp::kSeg + 1];
   int seg_n[RadialOp::kSeg];
   float seg_inv_h[RadialOp::kSeg];
-  // per-pair grids (#508, RadialOp::per_pair): nsp > 0, segments of pseg_len, records in the pseg buffer
+  // per-pair grids (RadialOp::per_pair): nsp > 0, segments of pseg_len, records in the pseg buffer
   int nsp;
   float pseg_len, inv_pseg_len;
 };
@@ -264,7 +267,7 @@ struct MetalNlState {
 
 struct MOp;
 struct MPolarHost;  // metal_polar.mm
-// The halo of a domain decomposition (MetalEngine::set_halo, #513): the caller's rows, the internal rows of the
+// The halo of a domain decomposition (MetalEngine::set_halo): the caller's rows, the internal rows of the
 // current graph epoch (halo_map), and the host staging buffers of the exchange.
 struct MHalo {
   bool on = false;
@@ -352,6 +355,14 @@ struct MetalEngineImpl {
   bool sh_yzx = false;
   std::vector<int> out_values;
   bool outputs_ready = false;  // the last call completed (node_output)
+  // node values whose gradient is read back after a call (add_grad_output, grad_system_sums: MACEField's field
+  // input), and whether the last completed call ran the backward pass that wrote it
+  std::vector<int> grad_out_values;
+  bool grad_ready = false;
+  // the long-range sums of polar and MACELES models over a domain decomposition (set_halo_allreduce): the host
+  // engine's (metal_polar.mm, polar_domain) while a halo is on
+  std::function<void(double*, int64_t)> lr_reduce;
+  bool lr_first = false;
   // engine-owned graph (metal_graph.mm): the cells of the calls on it, and the engine's own search
   std::vector<double> cells64, owned_shifts, owned_shifts_cells;  // owned_shifts: of graph epoch owned_shifts_epoch
   int64_t owned_shifts_epoch = -1;                                 // and cells owned_shifts_cells (host calls)
@@ -360,8 +371,8 @@ struct MetalEngineImpl {
   std::unique_ptr<MetalNlState> nl;
   MBuf<int32_t> geo_bad;  // [0] smallest invalid edge, [1] smallest nonfinite atom of the owned geometry
 
-  MHalo halo;  // set_halo (#513)
-  double* atom_vir = nullptr;   // set_atom_virial_output: [N][9] float64, host compute() (#513)
+  MHalo halo;  // set_halo
+  double* atom_vir = nullptr;   // set_atom_virial_output: [N][9] float64, host compute()
   MetalBufferRef atom_vir_dev;  // set_atom_virial_output_device: [N][9] float32, compute_device
   // Ghost rows skipped after the first interaction layer (as the CPU engine's skip_ghosts, TM_SKIP_GHOSTS): with a
   // halo the host graph sorts the ghosts (its receive rows) after the owned rows (split_built; elem_ptr then has
@@ -396,13 +407,12 @@ struct MetalEngineImpl {
   bool replay = true;
   // TM_METAL_FAST_GEMM=0 turns off (read at the start of every call): GEMMs with at most kSmallGemm output columns
   // (any row count: MPS takes 113 us for one column at 64-4096 rows), or at most kSmallGemm inner dimension and
-  // kTransposedRows rows (above that MPS is faster: 3% slower exact-radial calls at 512-1000 atoms without the row
-  // cap), run in k_gemm_small instead of MPS; and the linear backward uses pre-transposed weights at up to
-  // kTransposedRows rows (MPS is twice as slow with a transposed right operand there, 40 against 20 us at 64-448
-  // rows, and as fast or faster above). Results may then differ from the MPS ones at float32 rounding level.
+  // kTransposedRows rows (above that MPS is faster), run in k_gemm_small instead of MPS; and the linear backward
+  // uses pre-transposed weights at up to kTransposedRows rows (MPS is twice as slow with a transposed right operand
+  // there, and as fast or faster above). Results may then differ from the MPS ones at float32 rounding level.
   bool fast_gemm = true;
   static constexpr int64_t kSmallGemm = 16, kTransposedRows = 2048;
-  // MPS result guard (#508): MPSMatrixMultiplication writes NaN into about 4 MiB of the result in the 8 MiB below a
+  // MPS result guard: MPSMatrixMultiplication writes NaN into about 4 MiB of the result in the 8 MiB below a
   // 2 GiB-aligned GPU virtual address (and up to a few rows above it) when a large result matrix (58 MiB and more in
   // our tests; not 32 MiB) covers that address, whatever the inputs (macOS 27.2, M1 Max; reproduced outside
   // TurboMACE). The inputs may lie there, and our own kernels write there correctly. A result that comes within
@@ -427,9 +437,9 @@ struct MetalEngineImpl {
   // TM_METAL_LIN_FUSED (read at the start of every call): the linear and element-linear layers run as one
   // k_lin_fused launch per layer and pass (every block, element and path) instead of one GEMM per block, path and
   // element (about 50 per MACE-MP-0 medium call, each with an MPS fixed cost of 20-40 us of GPU time). 0 off,
-  // 1 at any size; default (-1) while the graph has at most kLinFusedMaxN nodes (MACE-MP-0 medium, M1 Max: 3-4%
-  // faster per call at 512 atoms; forced, 0.7-1.4% slower at 1000 and 1.0-1.1% at 1728, where the MPS GEMMs are
-  // efficient). Single-GEMM layers with a short inner dimension stay on k_gemm_small (MLinear::run_fused).
+  // 1 at any size; default (-1) while the graph has at most kLinFusedMaxN nodes (faster there; on larger graphs the
+  // MPS GEMMs are efficient and the fused kernel is slower). Single-GEMM layers with a short inner dimension stay
+  // on k_gemm_small (MLinear::run_fused).
   int lin_fused = -1;
   // output tile of k_lin_fused: 32 x 32 up to kLinTile64N nodes (more threadgroups for small graphs), else 64 x 32
   // (fewer operand loads per multiply-add; 64 x 64 spills registers and is 1.5x slower per call);
@@ -466,7 +476,8 @@ struct MetalEngineImpl {
       }
   }
 
-  id<MTLComputePipelineState> pso(const std::string& name, id<MTLLibrary> from = nil);  // metal_pipelines.mm
+  // quintic: the kernel reads the six-coefficient spline rows (MRadial::quintic)
+  id<MTLComputePipelineState> pso(const std::string& name, id<MTLLibrary> from = nil, bool quintic = false);  // metal_pipelines.mm
   // fast_math only for sources without transcendental functions (the specialised conv / symmetric
   // contraction kernels are pure multiply-adds): it lets the compiler fuse them into FMAs
   id<MTLLibrary> compile(const std::string& src, const char* what, bool fast_math = false);  // metal_pipelines.mm
@@ -501,8 +512,8 @@ struct MetalEngineImpl {
   }
 
   // row-major C[m,n] = alpha op(A)[m,k] op(B)[k,n] + beta C (leading dimensions in elements), via MPS. A custom
-  // simdgroup-matrix GEMM inside the compute encoder was tried twice: 20% slower than MPS at 512-1728 atoms and
-  // within noise of it at 64 atoms, so the encoder switches around MPS calls are not the small-system floor.
+  // simdgroup-matrix GEMM inside the compute encoder is slower than MPS on large graphs and no faster on small
+  // ones, so the encoder switches around MPS calls are not the small-system floor.
   void gemm(bool tA, bool tB, int64_t m, int64_t n, int64_t k, float alpha, Slice A, int64_t lda, Slice B,
             int64_t ldb, float beta, Slice C, int64_t ldc) {
     if (m == 0 || n == 0 || k == 0) return;
@@ -530,7 +541,7 @@ struct MOp {
   virtual void forward(MetalEngineImpl&) = 0;
   virtual void backward(MetalEngineImpl&) {}
   // per-call buffers the op keeps between calls (sized by the graph and reallocated by the next call): reported by
-  // memory_report, freed by release_workspace (#508)
+  // memory_report, freed by release_workspace
   virtual int64_t workspace_bytes() const { return 0; }
   virtual void release_workspace() {}
 };
@@ -549,6 +560,12 @@ struct MRadialExact;  // metal_radial_exact.mm
 struct MRadial {
   RadialOp host;
   bool exact = false;
+  bool quintic = false;  // the table rows hold six coefficients per column (else four, as the exact mode's rows)
+  struct {                // the cubic tables of these elements exceeded the budget at this tolerance
+    std::vector<int32_t> present;
+    int64_t budget = -1;
+    double tol = 0, rmin = 0;
+  } cubic_over;
   std::shared_ptr<MRadialExact> ex;
   MBuf<float> table;
   MBuf<int32_t> loc_idx;
@@ -639,30 +656,48 @@ struct MRadialOp : MOp {
     v.provider = &R;
   }
   void prepare(Eng& E) override {
-    // per-pair grids as on the CPU and CUDA (#508; TM_PAIR_GRID=0: one grid shared by every pair); a larger
+    // per-pair grids as on the CPU and CUDA (TM_PAIR_GRID=0: one grid shared by every pair); a larger
     // element set reuses the tables of the pairs it has (TM_TABLE_INCR)
-    R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, true, RadialOp::pair_grid_enabled(), true);
+    // Cubic tables when they fit the memory budget, else quintic ones, which need fewer intervals for the same
+    // tolerance but cost more per read, else the exact radial. TM_METAL_QUINTIC=0: never quintic, =1: always.
+    const char* const force = std::getenv("TM_METAL_QUINTIC");
+    const bool choose = !(force && *force) && E.opt.spline;
+    bool quintic = force && *force && env_on("TM_METAL_QUINTIC");
+    // The builder writes the float32 rows straight into a Metal buffer; the one in use stays until it has copied the
+    // rows it keeps.
+    MBuf<float> next;
+    R.host.float_buffer = [&next](int64_t n) {
+      next.allocate(size_t(std::max<int64_t>(n, 1)));
+      return next.p();
+    };
+    auto tables = [&] {
+      R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, true, RadialOp::pair_grid_enabled(), true,
+                            false, false, nullptr, quintic, choose && !quintic);
+    };
+    if (choose) {
+      // more elements only add tables: do not try the cubic ones again (it would drop the quintic ones to extend)
+      auto& o = R.cubic_over;
+      quintic = o.budget == E.opt.spline_mem_budget && o.tol == E.opt.spline_tol && o.rmin == E.opt.spline_rmin &&
+                std::all_of(o.present.begin(), o.present.end(), [&](int32_t z) {
+                  return std::find(E.present.begin(), E.present.end(), z) != E.present.end();
+                });
+    }
+    tables();
+    if (choose && !quintic && !R.host.use_spline) {
+      R.cubic_over = {E.present, E.opt.spline_mem_budget, E.opt.spline_tol, E.opt.spline_rmin};
+      quintic = true;
+      tables();
+    }
+    R.host.float_buffer = nullptr;
     if (!R.host.accuracy_notice.empty()) E.notify(R.host.accuracy_notice);
     if (!R.host.storage_notice.empty()) E.notify(R.host.storage_notice);
     R.exact = !R.host.use_spline;
+    R.quintic = quintic && !R.exact;
     if (R.exact) {
       exact_radial_prepare(E, R);
       return;
     }
-    // interleave the coefficients: [table][interval][4][n_out] -> [table][interval][n_out][4]
-    {
-      const auto& src = R.host.table;
-      const int64_t n_out = R.host.n_out, rows = int64_t(src.size()) / (4 * n_out);
-      R.table.ensure(src.size());
-      float* dst = R.table.p();
-      const double* sp = src.data();
-      par_for(rows, [&](int64_t r) {
-        const double* a = sp + r * 4 * n_out;
-        float* b = dst + r * 4 * n_out;
-        for (int64_t c = 0; c < n_out; ++c)
-          for (int k = 0; k < 4; ++k) b[4 * c + k] = float(a[k * n_out + c]);
-      });
-    }
+    R.table = std::move(next);
     R.fill_sploc();
   }
   void forward(Eng& E) override {
@@ -683,6 +718,10 @@ void polar_notices(MetalEngineImpl& E);  // fallbacks the polar ops took, into E
 const std::vector<MOp*>& polar_order(MetalEngineImpl& E);  // the ops in execution order (E.ops unless polar)
 void polar_set_system_inputs(MetalEngineImpl& E, int64_t S, const double* cells, const double* pbc,
                              const double* charge, const double* spin, const double* field);
+void polar_host_ensure(MetalEngineImpl& E);  // the host float64 engine (E.polar), created on first use
+const double* polar_field(const MetalEngineImpl& E);  // external field [S,3] of set_system_inputs (null: none)
+bool polar_long_range(const MetalEngineImpl& E);  // a long-range op reads the positions (lr_feat, lr_energy, lr_les)
+void polar_domain(MetalEngineImpl& E, bool halo);  // the host engine's domain context: ghost mask, sums
 // metal_engine.mm
 // owned: no edge arrays, the graph the engine owns for nl_version (stage_owned says whether there is one)
 void stage_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S, const int32_t* species,
@@ -700,6 +739,18 @@ void halo_exchange(MetalEngineImpl& E, int v, bool reverse);
 std::vector<int> halo_values(const MetalEngineImpl& E, size_t op);
 // metal_device.mm
 void ensure_device_graph(MetalEngineImpl& E, int64_t N, int64_t Ne, int64_t S);
+// Host access to regions of a caller's MTLBuffer (a torch MPS tensor). Recent PyTorch allocates MPS tensors in
+// shared buffers, read and written in place; PyTorch 2.8 allocates them in private buffers, whose
+// `contents` is no host address (nil or a small heap offset), so a region of any non-shared buffer goes through a
+// shared staging copy (a blit on the GPU, completed before the call returns).
+struct HostRegion {
+  id<MTLBuffer> b = nil;
+  size_t off = 0, bytes = 0;
+  const char* p = nullptr;  // set by host_read: the region's host address (null for a nil buffer or no bytes)
+};
+// sets p of each region: in place in a shared buffer, the others copied into `stage` (one command buffer)
+void host_read(std::initializer_list<HostRegion*> regions, id<MTLBuffer> __strong& stage);
+void host_write(id<MTLBuffer> b, size_t off, const void* src, size_t bytes);  // src (host) into the region
 // metal_graph.mm
 void ensure_host_edges(MetalEngineImpl& E);  // the edges of a GPU-built graph, copied into the host Graph
 void owned_shift(const MetalEngineImpl& E, int64_t e, double out[3]);  // float64 shift of internal edge e

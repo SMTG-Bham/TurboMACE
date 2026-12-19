@@ -7,10 +7,13 @@
 #include <vector>
 
 #include "turbomace/neighbors.hpp"
+#include "turbomace/cv_geometry.hpp"
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
+#include "turbomace/cuda_preload.hpp"
 #include "turbomace/cuda_md.hpp"
 #include "turbomace/cuda_neighbors.hpp"
+#include "turbomace/cuda_repeated.hpp"
 #endif
 #include "turbomace/tmace_reader.hpp"
 #ifdef TURBOMACE_HOST_DISPERSION
@@ -19,7 +22,7 @@
 #endif
 #include "turbomace_build_info.h"
 
-// Build provenance (#556): the string stays in the binary between its markers, where turbomace_doctor finds it
+// Build provenance: the string stays in the binary between its markers, where turbomace_doctor finds it
 // without importing the module (`used`: the compiler keeps it although nothing refers to the array).
 // (exported, so the linker's section collection keeps it)
 extern "C" __attribute__((visibility("default"), used)) const char tm_build_info_marker[] =
@@ -113,7 +116,7 @@ static int nl_table_host(int64_t S, int64_t N, const double* frame, const double
     if (r > double(1 << 20)) return 2;
     reach[i] = r;
   }
-  // #490: the bin offsets each atom scans, (2 reach + 1) per direction multiplied, must fit int (the Metal kernel's
+  // the bin offsets each atom scans, (2 reach + 1) per direction multiplied, must fit int (the Metal kernel's
   // n_off; the CUDA kernel counts them in int64 but more than 2^31 per atom is no usable search): as the numpy code
   for (int64_t s = 0; s < S; ++s) {
     double w = 1.0;
@@ -180,6 +183,9 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def_prop_rw("tile_geometry", &Engine::tile_geometry, &Engine::set_tile_geometry)
       .def_prop_ro("geometry_tiled", &Engine::geometry_tiled)
       .def_prop_rw("tf32", &Engine::tf32, &Engine::set_tf32)
+      .def_prop_rw("mixed", &Engine::mixed, &Engine::set_mixed)
+      .def("_set_forward_schedule", &Engine::set_forward_schedule, nb::arg("mode"), nb::arg("retain") = false)
+      .def("_forward_schedule_info", &Engine::forward_schedule_info)
       .def_prop_rw("lazy_tile_lists", &Engine::lazy_tile_lists, &Engine::set_lazy_tile_lists)
       .def_prop_ro("tile_lists_lazy", &Engine::tile_lists_lazy)
       .def_prop_rw("keep_narrow", &Engine::keep_narrow, &Engine::set_keep_narrow)
@@ -189,7 +195,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def_prop_rw("node_virial", &Engine::node_virial, &Engine::set_node_virial)
       .def_prop_rw("regen_edges", &Engine::regen_edges, &Engine::set_regen_edges)
       .def("set_owned_rows", &Engine::set_owned_rows, nb::arg("n_owned"), nb::arg("n_total"))
-      // per-atom virials (#429): [N][9] float64 at device address ptr (0: off), written by the calls while set
+      // per-atom virials: [N][9] float64 at device address ptr (0: off), written by the calls while set
       .def("set_atom_virial_output", &Engine::set_atom_virial_output, nb::arg("ptr"))
       .def(
           "set_halo",
@@ -239,13 +245,15 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def(
           "set_alchemical_weights",
           [](Engine& e, F64 node_w, F64 edge_w) {
-            // alchemical weights (#546): host node_w [N] and edge_w [E] in the caller's order; two empty arrays clear
+            // alchemical weights: host node_w [N] and edge_w [E] in the caller's order; two empty arrays clear
             if (node_w.ndim() != 1 || edge_w.ndim() != 1)
               throw nb::value_error("node_w and edge_w must be one-dimensional");
             e.set_alchemical_weights(node_w.data(), int64_t(node_w.size()), edge_w.data(), int64_t(edge_w.size()));
           },
           nb::arg("node_w"), nb::arg("edge_w"))
       .def_prop_ro("alchemical", &Engine::alchemical)
+      .def("_set_repeated_weights", &Engine::set_repeated_weights)
+      .def_prop_ro("_repeated_allowed", &Engine::repeated_allowed)
       .def(
           "alchemical_edge_grad",
           [](Engine& e, nb::ndarray<double, nb::c_contig, nb::device::cpu> out) {
@@ -257,6 +265,19 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
           nb::arg("out"))
       .def_prop_ro("long_range", &Engine::long_range)
       .def("add_output", &Engine::add_output, nb::arg("id"))
+      .def("add_grad_output", &Engine::add_grad_output, nb::arg("id"))
+      .def(
+          "grad_system_sums",
+          [](Engine& e, int id, int64_t S, nb::ndarray<double, nb::c_contig, nb::device::cpu> out) {
+            // sums over each system's atoms of the gradient (kept by add_grad_output) of a node value of the last call
+            // with a backward pass, into the host array out [S, width] (float64; MACEField's dE/dfield)
+            if (S < 0) throw nb::value_error("grad_system_sums: negative system count");
+            if (out.ndim() != 2 || int64_t(out.shape(0)) != S || int64_t(out.shape(1)) != e.value_width(id))
+              throw nb::value_error("grad_system_sums: out must have shape [S, value_width]");
+            nb::gil_scoped_release release;
+            e.grad_system_sums(id, S, out.data());
+          },
+          nb::arg("id"), nb::arg("n_systems"), nb::arg("out"))
       .def("value_width", &Engine::value_width, nb::arg("id"))
       // an output of the last call into the device array out [N, value_width] (float64, user atom order), or its
       // columns cols into out [N, len(cols)]
@@ -273,6 +294,9 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
       .def("set_input_ptr", &Engine::set_input_ptr, nb::arg("value_id"), nb::arg("ptr"), nb::arg("n"),
            nb::arg("per_system") = false)
       .def("check_geometry", &Engine::check_geometry, nb::call_guard<nb::gil_scoped_release>())
+      .def("check_geometry_synced", &Engine::check_geometry_synced)
+      .def("finish_io", &Engine::finish_io, nb::call_guard<nb::gil_scoped_release>())
+      .def("compute_io", &Engine::compute_io, nb::call_guard<nb::gil_scoped_release>())
       .def(
           "compute_ptr",
           [](Engine& e, int64_t N, int64_t E, int64_t S, uintptr_t pos, uintptr_t species,
@@ -296,7 +320,7 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
 #define TM_NB_MODULE(name, var) NB_MODULE(name, var)
 TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.doc() = "TurboMACE engine (CPU backend)";
-  m.def("_lower_program", [](const std::string& json, nb::dict sources, bool fuse) {
+  m.def("_lower_program", [](const std::string& json, nb::dict sources, bool fuse, bool fold) {
     const auto np = nb::module_::import_("numpy");
     const auto contiguous = np.attr("ascontiguousarray");
     const auto f64 = np.attr("float64"), i64 = np.attr("int64");
@@ -325,11 +349,12 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       return tmace::TensorView{array.data(), nullptr, array.size(), shape(array), false};
     };
     auto lowered = tmace::lower_borrowed(json, lookup, fuse);
+    if (fold) tmace::fold_linears(lowered);  // composed weights are owned; the rest stay borrowed
     auto owner = lowering_binding::own(std::move(lowered), std::move(tensors));
     const auto& p = lowering_binding::get(owner);
     return nb::make_tuple(owner, nb::make_tuple(p.n_values, p.n_elements, p.sh_lmax, p.r_max),
                           lowering_binding::ids(p));
-  });
+  }, nb::arg("json"), nb::arg("sources"), nb::arg("fuse"), nb::arg("fold") = false);
   m.def("_lowered_calls", &lowering_binding::calls);
   m.def("_fuse_nl_gate", [](nb::list calls, nb::dict ids) {
     tmace::Lowered program;
@@ -362,7 +387,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     auto owner = lowering_binding::own(std::move(program));
     return nb::make_tuple(lowering_binding::calls(owner), lowering_binding::ids(lowering_binding::get(owner)));
   });
-  // The native .tmace reader (#40, used by the LAMMPS library): its lowering, for tests against
+  // The native .tmace reader (used by the LAMMPS library): its lowering, for tests against
   // turbomace.lowering.lower. Returns (meta, ops), ops = [(kind, inputs, output, ints, reals)] with
   // {name: (values, shape)}.
   m.def("_read_tmace", [](const std::string& path, nb::object head) {
@@ -405,7 +430,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #ifdef TURBOMACE_HOST_DISPERSION
   m.attr("has_host_dispersion") = true;
   bind_host_dispersion(m);
-  bind_host_fourier_d3(m);  // native FourierD3 (#551)
+  bind_host_fourier_d3(m);  // native FourierD3
 #ifdef TURBOMACE_FOURIER_D3_CUDA
   m.attr("has_cuda_fourier_d3") = true;
   bind_cuda_fourier_d3(m);
@@ -423,7 +448,8 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #endif
 #ifdef TURBOMACE_CUDA
   m.attr("has_cuda") = true;
-  m.attr("nl_extent_mb") = true;  // nl_extent takes any number of atoms (multi-block above 4096, #502)
+  m.attr("_packed_host_output") = true;  // compute_io accepts a scratch output buffer at energy
+  m.attr("nl_extent_mb") = true;  // nl_extent takes any number of atoms (multi-block above 4096)
 #else
   m.attr("has_cuda") = false;
 #endif
@@ -436,7 +462,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
                                          sizeof(tm_build_info_marker) - sizeof("TURBOMACE_BUILD_INFO_BEGIN") -
                                              sizeof("TURBOMACE_BUILD_INFO_END") + 1);
   m.def("num_threads", &tm_max_threads);
-  // The calling thread's OpenMP count for the length of a `with` block (#505): turbomace.model runs the neighbour
+  // The calling thread's OpenMP count for the length of a `with` block: turbomace.model runs the neighbour
   // search and the host dispersion of a model with `num_threads` set inside it, as the engine's ThreadScope does for
   // the engine calls (the BLAS is not touched: neither of them calls it). n <= 0 or a build without OpenMP: nothing.
   struct OmpThreads {
@@ -468,7 +494,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #endif
         return false;
       });
-  // the linked BLAS as detected at run time and how its threads are kept to one during engine calls (#314)
+  // the linked BLAS as detected at run time and how its threads are kept to one during engine calls
   m.def("blas_info", [] {
     const turbomace::blas::Info i = turbomace::blas::info();
     nb::dict d;
@@ -480,6 +506,53 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     d["threads"] = i.threads;
     return d;
   });
+  using CvVectors = nb::ndarray<const double, nb::shape<-1, -1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using CvCells = nb::ndarray<const double, nb::shape<-1, 3, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using CvRanks = nb::ndarray<const int32_t, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using CvOutput = nb::ndarray<double, nb::shape<-1, -1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  m.def("_cv_images", [](CvVectors d, CvCells cell, CvRanks rank, CvOutput out) {
+    if (d.shape(0) != cell.shape(0) || rank.shape(0) != cell.shape(0) ||
+        out.shape(0) != d.shape(0) || out.shape(1) != d.shape(1)) throw std::invalid_argument("incompatible CV batches");
+    for (size_t s = 0; s < d.shape(0); ++s) {
+      if (rank.data()[s] < 0 || rank.data()[s] > 3) throw std::invalid_argument("invalid periodic rank");
+      for (size_t i = 0; i < d.shape(1); ++i) {
+        size_t k = 3*(s*d.shape(1)+i);
+        cv_image(d.data()+k, cell.data()+9*s, rank.data()[s], out.data()+k);
+      }
+    }
+  }, nb::arg("vectors").noconvert(), nb::arg("cell").noconvert(), nb::arg("rank").noconvert(), nb::arg("output").noconvert());
+  m.def("_cv_rotation", [](CvCells cov, CvOutput out) {
+    if (out.shape(0) != cov.shape(0) || out.shape(1) != 3) throw std::invalid_argument("incompatible RMSD batches");
+    for (size_t s = 0; s < cov.shape(0); ++s) cv_rotation(cov.data()+9*s, out.data()+9*s);
+  }, nb::arg("covariance").noconvert(), nb::arg("rotation").noconvert());
+  // A sufficient fixed-cell reuse test. Each component is below skin/4,
+  // so twice the largest Euclidean displacement is below sqrt(3)*skin/2.
+  // Keep the original norm test for all other cases, including NaNs.
+  using SkinPositions = nb::ndarray<const double, nb::shape<-1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  m.def("_skin_small_motion", [](SkinPositions pos, SkinPositions ref, double skin) {
+    if (pos.shape(0) != ref.shape(0) || !(skin > 0.0 && skin < 1e150)) return false;
+    const double limit = 0.25 * skin;
+    const double *p = pos.data(), *q = ref.data();
+    int ok = 1;
+    if ((reinterpret_cast<uintptr_t>(p) | reinterpret_cast<uintptr_t>(q)) % alignof(double)) return false;
+    const size_t count = 3 * pos.shape(0);
+    for (size_t i = 0; i < count; ++i) ok &= std::abs(p[i] - q[i]) < limit;
+    return ok != 0;
+  }, nb::arg("positions").noconvert(), nb::arg("reference").noconvert(), nb::arg("skin"));
+  // Test the actual Verlet bound for fixed cells before falling back to
+  // SkinGraphBuilder.reusable. Leave near-boundary cases to that test.
+  m.def("_skin_fixed_motion", [](SkinPositions pos, SkinPositions ref, double skin) {
+    if (pos.shape(0) != ref.shape(0) || !(skin > 0.0 && skin < 1e150)) return false;
+    const double *p = pos.data(), *q = ref.data();
+    if ((reinterpret_cast<uintptr_t>(p) | reinterpret_cast<uintptr_t>(q)) % alignof(double)) return false;
+    const double limit = (0.25 - 1e-12) * skin * skin;
+    int ok = 1;
+    for (size_t i = 0; i < 3 * pos.shape(0); i += 3) {
+      const double x = p[i] - q[i], y = p[i + 1] - q[i + 1], z = p[i + 2] - q[i + 2];
+      ok &= x * x + y * y + z * z < limit;
+    }
+    return ok != 0;
+  }, nb::arg("positions").noconvert(), nb::arg("reference").noconvert(), nb::arg("skin"));
   m.def("neighbor_list", [](F64 pos, F64 cell, std::vector<bool> pbc, double cutoff) {
     if (pos.ndim() != 2 || pos.shape(1) != 3)
       throw nb::value_error("neighbour list: positions must have shape [N, 3]");
@@ -498,7 +571,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     return std::make_tuple(own_array(std::move(s), {size_t(0)}), own_array(std::move(r), {size_t(0)}),
                            own_array(std::move(sh), {size_t(0), size_t(3)}));
   });
-  // the native search's image-point admission limit (#490, neighbors.hpp): images x atoms per system, the lower one
+  // the native search's image-point admission limit (neighbors.hpp): images x atoms per system, the lower one
   // when thin (a periodic direction needs more than one image on each side)
   m.def("nl_point_limit", &nl_point_limit, nb::arg("thin") = false);
   // Neighbour lists of a batch of systems (see neighbor_list_batch); used by
@@ -538,6 +611,11 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
 #endif
 
 #ifdef TURBOMACE_CUDA
+  m.def("_repeated_lattice", &cuda_repeated_lattice, nb::call_guard<nb::gil_scoped_release>());
+  m.def("_repeated_changed", &cuda_repeated_changed, nb::call_guard<nb::gil_scoped_release>());
+  m.def("_repeated_lift", &cuda_repeated_lift, nb::call_guard<nb::gil_scoped_release>());
+  m.def("_repeated_axis_compact", &cuda_repeated_compact, nb::call_guard<nb::gil_scoped_release>());
+  m.def("_repeated_axis_classes", &cuda_repeated_classes, nb::call_guard<nb::gil_scoped_release>());
   // batched CUDA cell list; driven by turbomace.neighbors.cuda_neighbor_list (device pointers)
   m.def("nl_assign",
         [](int64_t n, uintptr_t pos, uintptr_t system, uintptr_t tab, uintptr_t bin_id, uintptr_t wrap,
@@ -565,6 +643,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
           nb::gil_scoped_release release;
           cuda_nl_prep_small(n, pos, system, tab, total_bins, bin_id, wrap, xw, order, bin_start, status, stream);
         });
+  m.def("_nl_radix", &cuda_nl_radix, nb::call_guard<nb::gil_scoped_release>());
   m.def("nl_scan", [](int64_t n, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream) {
     nb::gil_scoped_release release;
     cuda_nl_scan(n, counts, starts, status, stream);
@@ -574,10 +653,10 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     nb::gil_scoped_release release;
     cuda_nl_extent(n, pos, system, cinv, n_systems, out, stream);
   });
-  // The search's per-system bin table (#118) in one host call instead of ~40 small numpy operations (0.15-0.25 ms
+  // The search's per-system bin table in one host call instead of ~40 small numpy operations (0.15-0.25 ms
   // per relaxation rebuild), written into the caller's zeroed NlSys rows. Returns (code, total_bins): code 1 = no
   // finite search box, 2 = periodic image count beyond 2^20 along a direction or more than 2^31 - 1 bin offsets per
-  // atom (#490), 3 = call again with ``shrink`` = np.cbrt(max_bins /
+  // atom, 3 = call again with ``shrink`` = np.cbrt(max_bins /
   // total_bins). TM_NL_TABLE=0 keeps the numpy code (A/B).
   m.def("nl_table", [](F64 frame, F64 cinv, nb::ndarray<const uint8_t, nb::c_contig, nb::device::cpu> pbc, F64 fmin,
                        F64 fmax, nb::ndarray<const uint8_t, nb::c_contig, nb::device::cpu> used, double cutoff,
@@ -623,10 +702,24 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       .def_rw("chk", &MdPreArgs::chk)
       .def_rw("scratch", &MdPreArgs::scratch)
       .def_rw("ticket", &MdPreArgs::ticket);
+  m.def("md_pre_split", &cuda_md_pre_split);
+  m.def("_cuda_cv_rotation", &cuda_cv_rotation);
+  m.def("_cuda_cv_images", &cuda_cv_images);
+  m.def("md_flags", &cuda_md_flags);
+  m.def("md_status", &cuda_md_status);
+  m.def("md_twice_ke", &cuda_md_twice_ke);
+  m.def("md_log", &cuda_md_log);
+  m.def("md_sum", &cuda_md_sum);
+  m.def("_md_stretch", &cuda_md_stretch);
+  m.def("md_begin", &cuda_md_begin);
   m.def("md_pre", [](const MdPreArgs& a, uintptr_t stream) { cuda_md_pre(a, stream); });
   m.def("md_post", [](int64_t n, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass, uintptr_t nstep,
                       uintptr_t stream) { cuda_md_post(n, half, vel, forces, inv_mass, nstep, stream); });
 
+  m.def("_cuda_preload", [](int device, bool single) {
+    if (single) f32::preload_modules(device);
+    else d64::preload_modules(device);
+  }, nb::call_guard<nb::gil_scoped_release>());
   bind_cuda_engine<CudaEngine>(m, "CudaEngine");
   bind_cuda_engine<CudaEngineF32>(m, "CudaEngineF32");
   // NVRTC cubin cache (TM_KERNEL_CACHE), for tests
@@ -636,7 +729,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("_kernel_cache_stats", &cuda_kernel_cache_stats);
   m.def("_nvrtc_drain", &cuda_nvrtc_drain, nb::call_guard<nb::gil_scoped_release>());
   m.def("_nvrtc_library", &cuda_nvrtc_library);
-  // The engines' device allocator (#501): alloc(nbytes) -> int pointer (0 or an exception: out of memory) and
+  // The engines' device allocator: alloc(nbytes) -> int pointer (0 or an exception: out of memory) and
   // free(pointer), e.g. PyTorch's caching allocator (turbomace.set_cuda_allocator); None, None: cudaMalloc/cudaFree.
   m.def("_set_device_allocator", [](nb::object alloc, nb::object free) {
     if (alloc.is_none() || free.is_none()) {

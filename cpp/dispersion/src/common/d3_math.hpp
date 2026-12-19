@@ -76,7 +76,7 @@ VF_HD double exponential(double value) {
 #endif
 }
 
-// Pair terms of the dampings other than rational (#550). ``t`` is the damped term f(r) / r^n and ``g`` is
+// Pair terms of the dampings other than rational. ``t`` is the damped term f(r) / r^n and ``g`` is
 // (1 / r) dt/dr, so that the pair energy is -c6 t and its gradient along d is -c6 g d, as for the rational form.
 //
 // Zero damping (Grimme 2010): f = 1 / (1 + 6 (r / r0)^-alpha), r0 = s_r,n R0_ab.

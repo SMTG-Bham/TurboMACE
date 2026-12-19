@@ -1,4 +1,4 @@
-"""Alchemical mixing on the CUDA engine (#546) against the native CPU engine (tests/parity/test_alchemical_native.py
+"""Alchemical mixing on the CUDA engine against the native CPU engine (tests/parity/test_alchemical_native.py
 checks the CPU engine against the reference executor).
 
 fp64 with exact radial functions matches the CPU to rounding (the summation orders differ); fp64 with spline tables
@@ -65,7 +65,22 @@ CASES = {
     "nonlinear": dict(block="RealAgnosticResidualNonLinearInteractionBlock",
                       first_block="RealAgnosticResidualNonLinearInteractionBlock"),
     "zbl": dict(pair_repulsion=True),
+    # attention: the first block folded into the radial op (export default), and only in the second layer (edge_mlp)
+    "attention": dict(block="RealAgnosticAttResidualInteractionBlock",
+                      first_block="RealAgnosticAttResidualInteractionBlock"),
+    "attention-second": dict(block="RealAgnosticAttResidualInteractionBlock", apply_cutoff=False),
 }
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_cuda_attention_unfolded_matches_cpu(monkeypatch, precision):
+    # both attention blocks with their own edge networks (TM_ATT_PAIR=0): edge_mlp in both layers
+    monkeypatch.setenv("TM_ATT_PAIR", "0")
+    program = _model(**CASES["attention"])
+    gpu = Alchemical(TurboMACE(program, device="cuda", precision=precision, radial="exact"), ATOMS, **KW)
+    cpu = Alchemical(TurboMACE(program, radial="exact"), ATOMS, **KW)
+    for fractions in FRACTIONS:
+        _check(gpu, cpu, fractions, FP64 if precision == "fp64" else FP32)
 
 
 def _diff(got, want):

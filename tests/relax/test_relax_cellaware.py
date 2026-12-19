@@ -1,4 +1,4 @@
-"""CellAwareBFGS (#45) and the FIRE / FIRE 2.0 rules of Guenole et al., Comput. Mater. Sci. 175, 109584 (2020).
+"""CellAwareBFGS and the FIRE / FIRE 2.0 rules of Guenole et al., Comput. Mater. Sci. 175, 109584 (2020).
 
 ASE is used only as a black-box oracle (its public optimisers and FrechetCellFilter on the same Lennard-Jones
 potential).
@@ -263,7 +263,7 @@ def test_fire2_initial_delay_and_dt_min():
 
 
 def test_fire2_evaluates_after_the_half_step_back():
-    """#517: an uphill iteration returns only the half step back (line 28); the next call takes the MD step from
+    """An uphill iteration returns only the half step back (line 28); the next call takes the MD step from
     rest with the forces of the corrected point and starts no iteration. Without reevaluate, the MD step uses the
     force of the point before the step back, in the same displacement."""
     def run(opt, forces):
@@ -287,7 +287,7 @@ def test_fire2_evaluates_after_the_half_step_back():
 
 
 class _FIRE2Before517(FIRE2):
-    """``FIRE2.step`` as it was before #517 (a frozen copy): ``reevaluate=False`` must reproduce it bit for bit."""
+    """``FIRE2.step`` as it was before FIRE 2.0 re-evaluated after the half step back (a frozen copy): ``reevaluate=False`` must reproduce it bit for bit."""
 
     tags = {k: v for k, v in FIRE2.tags.items() if k != "pend"}
 
@@ -329,7 +329,7 @@ class _FIRE2Before517(FIRE2):
 
 @pytest.mark.parametrize("abc", [False, True])
 def test_fire2_without_reevaluate_is_the_step_before_517(abc):
-    """FIRE2(reevaluate=False), and ABC-FIRE by default, take the steps of the code before #517 bit for bit (with
+    """FIRE2(reevaluate=False), and ABC-FIRE by default, take the steps of the code before that change bit for bit (with
     refills, a variable cell and a fixed cell)."""
     structures = [strained(seed, reps=(1, 1, 1 + seed % 2)) for seed in range(4)]
     for cell in (ExpCell(), NoCell()):

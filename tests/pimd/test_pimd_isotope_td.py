@@ -1,4 +1,4 @@
-"""Thermodynamic free-energy perturbation of isotopes and direct fractionation estimators (#528, items 1 and 2).
+"""Thermodynamic free-energy perturbation of isotopes and direct fractionation estimators (items 1 and 2).
 
 At fixed bead positions a mass change enters the path-integral weight only through the spring energy (linear in
 the mass, for Trotter and Eco springs) and the kinetic prefactor ``(m1/m0)^(d P/2)`` (``d`` free Cartesian
@@ -7,16 +7,21 @@ components), so ``F(m1) - F(m0) = -(d P/2) kB T ln(m1/m0) - kB T ln <exp(-(beta/
 exact finite-P value is ``(kB T/2) sum_k ln((k/m1 + omega_k^2) / (k/m0 + omega_k^2))`` per component.
 """
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import torch
 from ase import Atoms
+from ase.constraints import FixAtoms
 
+from support.exact_refs import substitution_free_energy
 from support.pimd_helpers import HarmonicTrap
 from turbomace import units
 from turbomace.pimd import PILE, isotope_fep
 from turbomace.pimd.eco import eco_fit, reduced_cutoff
-from turbomace.pimd.normal_modes import frequencies
+from turbomace.pimd.normal_modes import frequencies, transform
+from turbomace.pimd.statistics import mean_and_error
 
 torch.set_default_dtype(torch.float64)
 
@@ -26,9 +31,7 @@ M1 = 1.25 * MH  # a small mass change, where the thermodynamic estimator's expon
 
 def delta_f(k, P, T, m0, m1, ratios=None):
     """Exact finite-P substitution free energy of one trapped Cartesian component (eV)."""
-    beta = 1.0 / (units.kB * T)
-    wk2 = ((frequencies(P) if ratios is None else ratios) * P / (beta * units.hbar)) ** 2
-    return 0.5 * units.kB * T * np.sum(np.log((k / m1 + wk2) / (k / m0 + wk2)))
+    return substitution_free_energy(P, T, m0, m1, k, ratios)
 
 
 def two_sites():
@@ -152,7 +155,9 @@ def test_paired_cost_matches_evaluated_geometries_and_standalone_results(
                 np.testing.assert_array_equal(site[:, 0], joint)
 
 
-@pytest.mark.parametrize("method, m1", [("sc", MD), ("td", M1)])
+# slow for td (#741): the per-atom td path is checked above, and the fractionation is the same combination of
+# per-atom results for both methods
+@pytest.mark.parametrize("method, m1", [("sc", MD), pytest.param("td", M1, marks=pytest.mark.slow)])
 def test_direct_fractionation_between_two_sites(method, m1):
     """The fractionation between the soft and the stiff site, ``F(heavy at the soft site) - F(heavy at the stiff
     site)``, from one all-H run with the correlation of the two averages in its error, matches the exact value with
@@ -177,3 +182,132 @@ def test_argument_checks():
     fep = isotope_fep(two_sites(), HarmonicTrap(1.0), [MD, MD], beads=2, temperature=300.0, steps=40, discard=1.0)
     with pytest.raises(ValueError, match="per_atom"):
         fep.fractionation(0, 1)
+
+
+# ----------------------------------------------------------------------------------------------------
+# Fourth-order direct isotope estimators for a finite-P isotropic oscillator.
+# (was test_pimd_isotope_fourth_order.py)
+
+@pytest.mark.parametrize("method", ["td", "sc"])
+def test_ti_isotope_perturbation_and_harmonic_partition(monkeypatch, method):
+    # Probe every normal-mode curvature separately, then integrate the resulting
+    # sampled quadratic forms exactly over the original Gaussian path distribution.
+    P, temperature = 4, 300
+    k = np.array([2., 5., 1.])
+    m0, m1 = np.array([1., 1., 1.]), np.array([1.4, 1.4, 1.4])
+    atoms = Atoms("HLiHe", masses=m0, positions=np.zeros((3, 3)))
+    model = HarmonicTrap(dict(zip(atoms.numbers, k)))
+    # Distinct centres prevent coincident positions even when only one mode is
+    # excited. HarmonicTrap is centred at the origin, so choose different y,z offsets
+    # and subtract the resulting constant from each recovered curvature below.
+    P0 = np.zeros((P, 3, 3))
+    P0[:, :, 1] = [0, 0.5, 1.]
+    q = [P0.copy()]
+    for atom in range(len(k)):
+        for mode in transform(P).T:
+            path = P0.copy()
+            path[:, atom, 0] = mode
+            q.append(path)
+    q = np.array(q)
+    run = SimpleNamespace(failed=False, trajectory=q, trajectory_steps=np.arange(len(q)), config={})
+    monkeypatch.setattr("turbomace.pimd.driver.pimd", lambda *args, timestep=0.5, **kwargs: [run])
+    out = isotope_fep(atoms, model, m1, beads=P, temperature=temperature, reweight="ti", method=method,
+                      per_atom=True, steps=len(q), discard=0)
+    beta = 1 / (units.kB * temperature)
+    ref, delta = out.ti_reference[0], out.delta_v[0]
+    wk = frequencies(P) * P / (beta * units.hbar)
+    variance = P / beta / (k[:, None] + m0[:, None] * wk**2)
+    def log_average(values):
+        curvature = 2 * (values[1:] - values[0]).reshape(3, P)
+        # Every Cartesian axis has identical normal-mode curvatures.
+        return -1.5 * np.log1p(beta * variance * curvature).sum()
+    prefix = out.delta_f_classical * (P if method == "td" else 1)
+    integrated = prefix - (log_average(delta + ref) - log_average(ref)) / beta
+    def log_z(m):
+        kt = k + (beta * units.hbar / P)**2 * k**2 / (12 * m)
+        return 1.5 * (P * np.log(m).sum() - np.log(kt[:, None] + m[:, None] * wk**2).sum())
+    np.testing.assert_allclose(integrated, -(log_z(m1) - log_z(m0)) / beta, atol=5e-13)
+    a = np.exp(-beta * (delta + ref))
+    b = np.exp(-beta * ref)
+    np.testing.assert_allclose(out.delta_f, prefix - np.log(a.mean() / b.mean()) / beta)
+    np.testing.assert_allclose(out.error, mean_and_error((a / a.mean() - b / b.mean()) / beta)[1])
+    site_ratio = np.exp(-beta * out.delta_f_atoms)
+    f, error = out.fractionation([0, 2], [1])
+    np.testing.assert_allclose(f, -np.log(site_ratio[[0, 2]].mean() / site_ratio[1]) / beta)
+    assert error > 0
+    site_f, site_error = out.site_substitution([0, 2])
+    np.testing.assert_allclose(site_f, -np.log(site_ratio[[0, 2]].mean()) / beta)
+    assert site_error > 0
+    with pytest.raises(ValueError, match="disjoint"):
+        out.fractionation([0, 1], [1, 2])
+
+
+# ----------------------------------------------------------------------------------------------------
+# Harmonic detailed balance for two-site isotope-exchange proposals.
+# (was test_pimd_isotope_swap.py)
+
+def test_one_bead_exchange_accepts_both_directions():
+    atoms = Atoms("H2", positions=[[0, 0, 0], [1, 0, 0]], masses=[1., 2.])
+    for _ in range(2):
+        target = atoms.get_masses()[::-1]
+        result = isotope_fep(atoms, HarmonicTrap(1.), target, beads=1, method="both",
+                             steps=4, trajectory_interval=1, discard=0)
+        assert result.sc.swap_acceptance() == result.td.swap_acceptance() == (1., 0.)
+        atoms.set_masses(target)
+    changed = isotope_fep(atoms, HarmonicTrap(1.), [2., 2.], beads=1, steps=4, trajectory_interval=1, discard=0)
+    with pytest.raises(ValueError, match="exchange of two"):
+        changed.swap_acceptance()
+    atoms.set_constraint(FixAtoms(indices=[0]))
+    fixed = isotope_fep(atoms, HarmonicTrap(1.), [2., 1.], beads=1, method="both",
+                        steps=4, trajectory_interval=1, discard=0)
+    # Only the mobile atom contributes a momentum integral. It changes from mass 2 to 1.
+    for result in (fixed.sc, fixed.td):
+        assert result.swap_acceptance()[0] == pytest.approx(2**-1.5)
+
+
+@pytest.mark.parametrize("reweight", [None, "ti"])
+def test_bidirectional_acceptance_recovers_exact_heavy_site_occupation(monkeypatch, reweight):
+    # Draw independent Gaussian normal modes for the two assignments. Conditional mean
+    # acceptances a and b obey p(heavy at stiff site) = a / (a+b) by detailed balance.
+    beads, frames, temperature = 16, 2048, 300.
+    kt = units.kB * temperature
+    spring = (2 * beads * kt / units.hbar * np.sin(np.pi * np.arange(beads) / beads))**2
+    stiffness = np.array([1., 4.])
+    atoms = Atoms("H2", positions=[[0, 0, 0], [2, 0, 0]])
+    rng = np.random.default_rng(805)
+
+    def harmonic_energy(paths, *, force_square=False):
+        displacement = paths - atoms.positions
+        energy = 0.5 * ((displacement**2).sum(-1) * stiffness).sum(-1)
+        force2 = ((displacement * stiffness[:, None])**2).sum(-1).mean(1) if force_square else None
+        return energy, force2
+
+    monkeypatch.setattr("turbomace.pimd.isotopes._bead_evaluator", lambda *a: harmonic_energy)
+    means = {method: [] for method in ("td", "sc")}
+    errors = {method: [] for method in means}
+    log_partition = []
+    # Begin with the heavy isotope at the softer site.
+    for mass in (np.array([2., 1.]), np.array([1., 2.])):
+        precision = stiffness + spring[:, None] * mass
+        modes = rng.normal(size=(frames, beads, 2, 3)) * np.sqrt(beads * kt / precision)[:, :, None]
+        paths = np.einsum("sk,fkia->fsia", transform(beads), modes, optimize=True) + atoms.positions
+        run = SimpleNamespace(atoms=atoms, trajectory=paths, trajectory_steps=np.arange(frames),
+                              failed=False, config={"beads": beads})
+        monkeypatch.setattr("turbomace.pimd.driver.pimd", lambda *args, timestep=0.5, **kw: [run])
+        result = isotope_fep(atoms, None, mass[::-1], initial_masses=mass, beads=beads, temperature=temperature,
+                             method="both", reweight=reweight, steps=frames, trajectory_interval=1, discard=0)
+        for method in means:
+            mean, error = getattr(result, method).swap_acceptance()
+            means[method].append(mean)
+            errors[method].append(error)
+        if reweight:
+            precision = precision + (units.hbar / (beads * kt))**2 * stiffness**2 / (12 * mass)
+        # The momenta have the same product of masses in both assignments.
+        log_partition.append(-1.5 * np.log(precision).sum())
+
+    occupation = 1 / (1 + np.exp(log_partition[0] - log_partition[1]))
+    assert occupation > 0.6
+    for method, (a, b) in means.items():
+        se = np.hypot(b * errors[method][0], a * errors[method][1]) / (a + b)**2
+        assert abs(a / (a + b) - occupation) < 4 * se
+    assert min(means["sc"]) > 4 * max(means["td"])

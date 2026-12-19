@@ -1,4 +1,4 @@
-"""Deconvolution of Langevin thermostat broadening from power spectra (#531).
+"""Deconvolution of Langevin thermostat broadening from power spectra.
 
 A harmonic mode of frequency ``w0`` under Langevin friction ``gamma`` has the velocity spectrum
 ``(kB T/m) 2 gamma w^2 / ((w0^2 - w^2)^2 + gamma^2 w^2)``; :func:`turbomace.pimd.rpmd.langevin_kernel` builds it for
@@ -80,7 +80,10 @@ def test_synthetic_lines_are_recovered():
 def test_harmonic_oscillators_under_langevin_recover_the_unthermostatted_line():
     """Hydrogens in a trap (one bead: classical Langevin dynamics, PILE's centroid friction ``1/tau``, ``tau`` =
     20 fs): the thermostatted velocity spectrum is four times wider than the unthermostatted one; deconvolved, its
-    line is back at the harmonic wavenumber with the unthermostatted width (set by the correlation's length)."""
+    line is back at the harmonic wavenumber with the unthermostatted width (set by the correlation's length).
+    Deconvolved below 4000 cm^-1: the spectra's grid runs to about 67,000 cm^-1, where forming the kernel took half of
+    the test's time. Over seeds 1-5 the result was that of the whole grid within 4e-5 of its peak, the peak within
+    7 cm^-1 of the harmonic wavenumber and the width within 9% of the unthermostatted one."""
     k, tau = 10.0, 20.0
     nu0 = wavenumber_of(k)
     kw = dict(beads=1, temperature=300.0, timestep=0.25, steps=12000, seed=1, init="classical", log_interval=1000,
@@ -96,11 +99,12 @@ def test_harmonic_oscillators_under_langevin_recover_the_unthermostatted_line():
 
     nu, langevin = power(PILE(tau=tau))
     _, nve = power(None)
-    got, res = deconvolve(nu, langevin, 1.0 / tau, iterations=400)
     band = nu < 4000
+    nu, langevin, nve = nu[band], langevin[band], nve[band]
+    got, res = deconvolve(nu, langevin, 1.0 / tau, iterations=400)
     for y in (nve, got):
-        assert nu[band][np.argmax(y[band])] == pytest.approx(nu0, abs=15.0)
-    w_lang, w_nve, w_got = fwhm(nu[band], langevin[band]), fwhm(nu[band], nve[band]), fwhm(nu[band], got[band])
+        assert nu[np.argmax(y)] == pytest.approx(nu0, abs=15.0)
+    w_lang, w_nve, w_got = fwhm(nu, langevin), fwhm(nu, nve), fwhm(nu, got)
     assert w_lang > 3 * w_nve
     assert w_got == pytest.approx(w_nve, rel=0.35), (w_lang, w_nve, w_got)
 

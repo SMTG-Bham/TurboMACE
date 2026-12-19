@@ -1,4 +1,4 @@
-"""Isotropic constant-pressure path-integral MD: stochastic cell rescaling of the centroids (#65).
+"""Isotropic constant-pressure path-integral MD: stochastic cell rescaling of the centroids.
 
 **Which coordinates scale.** Write every bead as its centroid plus an internal displacement,
 ``q_si = qbar_i + u_si``. A volume change scales the cell and the centroids (``qbar = L s`` with fractional
@@ -14,8 +14,8 @@ integrals with the centroid-virial pressure. Sampled at ``exp(-beta H_P / P)`` w
 ``d ln pi / d eps = beta V [P_cv + kB T/V - P0]``,
 
 contains exactly the instantaneous centroid-virial pressure ``P_cv = N kB T/V + (1/(3 V P)) sum_s [tr W_s -
-sum_i u_si . F_si]`` (``W_s = -dE_s/dstrain``): the trace of :mod:`turbomace.pimd`'s ``pressure_cv`` tensor
-(#524), which is therefore the generalised force on the volume, not only its average.
+sum_i u_si . F_si]`` (``W_s = -dE_s/dstrain``): the trace of :mod:`turbomace.pimd`'s ``pressure_cv`` tensor,
+which is therefore the generalised force on the volume, not only its average.
 
 **The step** (Bernetti and Bussi, J. Chem. Phys. 153, 114107 (2020): first-order stochastic cell rescaling, here on
 the centroids alone). Overdamped Langevin dynamics of ``eps`` at fixed ``s``, ``u`` and momenta, with the diffusion

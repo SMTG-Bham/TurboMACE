@@ -138,7 +138,7 @@ def ensemble_from_dict(d: dict) -> Ensemble:
 
 
 def as_ensemble(ensemble) -> Ensemble:
-    """Check ``md``'s ``ensemble`` argument (the string API was removed in #48)."""
+    """Check ``md``'s ``ensemble`` argument (strings are not accepted)."""
     if isinstance(ensemble, Ensemble):
         return ensemble
     if isinstance(ensemble, str):

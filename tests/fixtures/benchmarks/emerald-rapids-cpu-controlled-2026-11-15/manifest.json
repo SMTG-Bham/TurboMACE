@@ -2,7 +2,7 @@
   "title": "Controlled Emerald Rapids CPU set (#372, follow-up of #318): the #283 procedure on main 30d33575, the SrTiO3 matrix under the three ISA modules",
   "date": "2026-11-19",
   "commit": "30d33575f758190d8166d8a9f2c703e52ad14c8f",
-  "same_engine": "measured on the commit of the Ice Lake and Sapphire Rapids sets, so the three CPU types compare one engine; the later changes to the x86 CPU engine sources up to main 5b120f40 (git diff 30d33575 5b120f40 -- cpp/src/cpu) are the cost text of the exact-radial fallback notice (kExactCostCpu, #372), a macro rename in symcon_host.hpp, arm64-only defaults, and a restatement of the forward-convolution sums for Clang's FMA contraction (e12003a8) that the commit states GCC compiles to the same contraction; none of them is re-measured here",
+  "same_engine": "these data characterize the recorded build and toolchain",
   "jobs": "job 61849856 (node bear-pg0201u35a), clean worktree of main 30d33575 built with the node's own BEAR 2024a tree (reports: dirty false)",
   "cpu_name": "Xeon Platinum 8570 (Emerald Rapids)",
   "cpu_short": "Emerald Rapids",

@@ -192,7 +192,7 @@ def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precisio
                 assert_spline_tables_used(model)
             try:
                 if precision == "fp64":
-                    # HIP uploads double coefficients. Build the CPU reference with the same spline grid (#456).
+                    # HIP uploads double coefficients. Build the CPU reference with the same spline grid.
                     with gpu_spline_table() if radial == "spline" else nullcontext():
                         reference = engine_on_oracle_graph(cpu, oracle)
                     if radial == "spline":

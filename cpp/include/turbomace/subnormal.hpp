@@ -1,5 +1,5 @@
 #pragma once
-// Subnormal model parameters (#281, follow-up of #303; the GPU engines since #505). A model may carry weights whose
+// Subnormal model parameters. A model may carry weights whose
 // magnitude is below the smallest normal number of the engine's precision (MACE-MPA-0 medium: 3217 in fp64, 513 of
 // them still subnormal after a float cast). Arithmetic that produces subnormal results takes a slow microcode path on
 // x86 (MACE-MPA-0 fp64 on the CPU: the msg1 forward ~12x slower); GPUs handle them at full speed but may flush them

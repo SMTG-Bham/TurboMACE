@@ -25,9 +25,9 @@ inline void put(double* out, std::int64_t index, double value, bool accumulate) 
   else out[index] = value;
 }
 
-// The A/B switches of the host paths (#317), read when a context is created.
-//   TM_ATM_SIMD=0       the scalar ATM triangle loop instead of the vector kernel (=1: the vector kernel of
-//                       #317 instead of that of #512)
+// The A/B switches of the host paths, read when a context is created.
+//   TM_ATM_SIMD=0       the scalar ATM triangle loop instead of the vector kernel (=1: the plain vector
+//                       kernel instead of the rescheduled one)
 //   TM_C6_CACHE_MB=n    largest per-atom-pair C6 table of the vector ATM kernel in MiB (0: no table)
 //   TM_EEQ_MINRES=n     D4: MINRES on the packed charge-model matrix from n atoms (0: always the dense LU)
 vanderfast::HostOptions host_options() {

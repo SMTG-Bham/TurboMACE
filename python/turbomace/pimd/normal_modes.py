@@ -1,4 +1,4 @@
-"""Normal modes of the free ring polymer and its exact propagator (#58).
+"""Normal modes of the free ring polymer and its exact propagator.
 
 For ``P`` beads with cyclic springs ``sum_s m omega_P^2/2 |q_s - q_{s+1}|^2`` the real orthonormal transform
 ``q = C Q`` (``C[s, k]``, beads ``s`` and modes ``k``) diagonalises the springs:
@@ -59,7 +59,7 @@ def _mode_function(P: int, k: int, tau) -> np.ndarray:
 
 
 def contraction(P: int, P2: int) -> np.ndarray:
-    """Ring-polymer contraction matrix ``T`` (``[P2, P]``) from ``P`` to ``P2 <= P`` beads (#137).
+    """Ring-polymer contraction matrix ``T`` (``[P2, P]``) from ``P`` to ``P2 <= P`` beads.
 
     ``q' = T q`` evaluates the ``P2`` lowest-frequency normal modes of the ``P``-bead path at the imaginary times
     ``s'/P2`` of the contracted beads: trigonometric interpolation of the path with its higher modes dropped
@@ -134,7 +134,7 @@ def free_ring_coefficients(omega, mass, dt, scheme: str = "exact"):
     ``(a, b, c)`` of ``[P, A, 1]`` with ``P_k <- a P_k + b Q_k`` and ``Q_k <- c P_k + a Q_k``: a rotation in the
     ``(P_k, Q_k)`` plane for internal modes and the drift ``Q_0 <- Q_0 + dt P_0/m`` for the centroid.
 
-    ``scheme="exact"`` rotates mode ``k`` by ``omega_k dt``. ``"cayley"`` (#139; Korol, Bou-Rabee and Miller,
+    ``scheme="exact"`` rotates mode ``k`` by ``omega_k dt``. ``"cayley"`` (Korol, Bou-Rabee and Miller,
     J. Chem. Phys. 151, 124103 (2019)) replaces ``exp(dt L)`` by its Cayley transform
     ``(1 - dt L/2)^-1 (1 + dt L/2)``. For a harmonic mode that is the exact rotation of the same oscillator by the
     angle ``2 atan(omega_k dt/2)`` (below ``pi`` for every mode): it keeps each mode's energy

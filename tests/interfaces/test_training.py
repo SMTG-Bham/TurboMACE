@@ -1,4 +1,4 @@
-"""The training path (#516): ``TrainableProgram`` evaluates a program in torch with its weights as parameters.
+"""The training path: ``TrainableProgram`` evaluates a program in torch with its weights as parameters.
 
 Weight gradients of energy and force losses are checked against mace-torch's own through the exporter (directional
 derivatives: the mace parameters move along V, the program tensors along the exporter's derivative), position
@@ -12,12 +12,12 @@ import pytest
 import torch
 
 from support.helpers import FEATURES, mace_batch, make_model, sample_structures
-from support.model_cases import VARIANTS
+from support.model_cases import VARIANTS, variant_export, variant_model
 from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 from turbomace.program import Op, Program
-from turbomace.training import TrainableProgram
+from turbomace.training import CompositionOffsets, TrainableProgram, centred_energy_mse, composition_counts
 
 
 def _graph(program, structures):
@@ -40,11 +40,12 @@ def _close(ref_e, ref_f, e, f, n_atoms):
 
 # the module's own plumbing: plain graph, weights kept as op attributes (node_div), joint-embedding rows, heads per
 # structure
+# (variant, export keywords, features)
 PARITY = {
-    "residual": (dict(), {}, None),
-    "nonlinear_mixed": (VARIANTS["nonlinear_mixed"], {}, None),
-    "embedding": (VARIANTS["embedding"], {}, {k: np.asarray(v) for k, v in FEATURES.items()}),
-    "mixed_heads": (VARIANTS["bias_readout_multihead"], dict(heads="all"), {"head": ["b", "a", "c"]}),
+    "residual": ("residual", {}, None),
+    "nonlinear_mixed": ("nonlinear_mixed", {}, None),
+    "embedding": ("embedding", {}, {k: np.asarray(v) for k, v in FEATURES.items()}),
+    "mixed_heads": ("bias_readout_multihead", dict(heads="all"), {"head": ["b", "a", "c"]}),
 }
 
 
@@ -52,8 +53,8 @@ PARITY = {
 def test_matches_exact_engine_and_trained_weights_round_trip(name):
     """Energies and forces equal the exact-radial engine's; after an optimiser step on an energy + force loss, the
     weights written back by to_program give the engine the module's new energies and forces."""
-    kw, export_kw, features = PARITY[name]
-    program = export_model(make_model(**kw), **export_kw)
+    variant, export_kw, features = PARITY[name]
+    program = variant_export(variant, **export_kw)
     before = {k: v.copy() for k, v in program.tensors.items()}
     tm, g, args = _graph(program, sample_structures())
     n_atoms = np.bincount(g.system)
@@ -118,20 +119,22 @@ def test_training_after_first_forward_in_inference_mode():
 def test_every_exported_weight_a_mace_parameter_moves_is_a_parameter():
     """For every architecture variant (and a program with several heads), moving all mace-torch parameters moves only
     program tensors and op attributes that are parameters of the module, apart from the joint embedding's weights
-    (fixed by design: evaluated in NumPy). Guards the "trained" list against exporter changes."""
+    (fixed by design: evaluated in NumPy). Guards the "trained" list against exporter changes. The unmoved program
+    and the model that is moved come from the per-process caches (``variant_export``, ``variant_model``) that the
+    test below and the parity cases share."""
     problems = []
-    cases = [(name, kw, {}) for name, kw in VARIANTS.items()]
-    cases.append(("mixed_heads", VARIANTS["bias_readout_multihead"], dict(heads="all")))
-    for name, kw, export_kw in cases:
-        moved = []
-        for sign in (1.0, -1.0):
-            m = make_model(**kw)
-            gen = torch.Generator().manual_seed(11)
-            with torch.no_grad():
-                for p in m.parameters():
-                    if p.requires_grad:
-                        p.add_(sign * 1e-3 * torch.randn(p.shape, generator=gen, dtype=p.dtype))
-            moved.append(export_model(m, **export_kw))
+    cases = [(name, name, {}) for name in VARIANTS]
+    cases.append(("mixed_heads", "bias_readout_multihead", dict(heads="all")))
+    for name, variant, export_kw in cases:
+        kw = VARIANTS[variant]
+        m = variant_model(variant)  # a copy of the cached model
+        assert any(p.requires_grad for p in m.parameters()), name
+        gen = torch.Generator().manual_seed(11)
+        with torch.no_grad():
+            for p in m.parameters():
+                if p.requires_grad:
+                    p.add_(1e-3 * torch.randn(p.shape, generator=gen, dtype=p.dtype))
+        moved = [variant_export(variant, **export_kw), export_model(m, **export_kw)]
         tp = TrainableProgram(moved[0])
         attrs = set(tp.attr_names.values())
         for i, (a, b) in enumerate(zip(moved[0].ops, moved[1].ops)):
@@ -139,6 +142,7 @@ def test_every_exported_weight_a_mace_parameter_moves_is_a_parameter():
                 if (i, k) not in attrs and a.attrs[k] != b.attrs[k]:
                     problems.append(f"{name}: attribute {k} of {a.op} op {i}")
         names = set(tp.tensor_names.values())
+        assert any(not np.array_equal(moved[0].tensors[k], moved[1].tensors[k]) for k in names), name  # it moved
         for k, v in moved[0].tensors.items():
             if k not in names and not k.startswith("emb_") and not np.array_equal(v, moved[1].tensors[k]):
                 problems.append(f"{name}: tensor {k}")
@@ -146,15 +150,23 @@ def test_every_exported_weight_a_mace_parameter_moves_is_a_parameter():
     assert not problems, problems
 
 
+def _has_node_div(kw):
+    """Density and non-linear interaction blocks are the ones that export ``node_div`` ops."""
+    return any(s in kw.get(k, "") for k in ("block", "first_block") for s in ("Density", "NonLinear"))
+
+
 def test_density_blocks_norm_frozen_unless_train_density_norm():
-    """Over all variants: by default only the non-linear blocks' node_div a, b (mace-torch's beta, alpha, which the
-    screen above shows move with the mace parameters) are parameters; the density blocks' constants a = b = 1 are
-    not, and are written back unchanged. train_density_norm=True adds them, and they are written back when
-    changed."""
+    """Over the variants with density or non-linear blocks (the others have no node_div): by default only the
+    non-linear blocks' node_div a, b (mace-torch's beta, alpha, which the screen above shows move with the mace
+    parameters) are parameters; the density blocks' constants a = b = 1 are not, and are written back unchanged.
+    train_density_norm=True adds them, and they are written back when changed."""
     n_density = n_nonlinear = 0
-    for name, kw in VARIANTS.items():
-        program = export_model(make_model(**kw))
+    names = [name for name, kw in VARIANTS.items() if _has_node_div(kw)]
+    assert len(names) == 5, names
+    for name in names:
+        program = variant_export(name)
         divs = [i for i, op in enumerate(program.ops) if op.op == "node_div"]
+        assert divs, name
         density = [i for i in divs if program.ops[i].attrs == {"a": 1.0, "b": 1.0}]
         frozen = TrainableProgram(program)
         on = TrainableProgram(program, train_density_norm=True)
@@ -194,10 +206,10 @@ def test_weight_and_position_second_derivatives_match_mace_torch(name):
     a random direction V of the mace parameters: mace-torch gives <dL/dtheta, V>, the training path
     <dL/dT, dT/dtheta V> with dT/dtheta V from central differences of the exporter (exact for the exporter's
     linear and bilinear maps up to rounding)."""
-    kw = VARIANTS[name]
     structures = sample_structures()
-    model = make_model(**kw)
+    model = variant_model(name)
     params = [p for p in model.parameters() if p.requires_grad]
+    assert params
     rng = np.random.default_rng(5)
     V = [torch.as_tensor(rng.normal(size=tuple(p.shape))) for p in params]
     we = torch.as_tensor(rng.normal(size=len(structures)))
@@ -215,7 +227,7 @@ def test_weight_and_position_second_derivatives_match_mace_torch(name):
     h = 1e-5
     moved = []
     for sign in (1.0, -1.0):
-        m = make_model(**kw)
+        m = variant_model(name)
         with torch.no_grad():
             for p, vv in zip([p for p in m.parameters() if p.requires_grad], V):
                 p.add_(sign * h * vv)
@@ -333,3 +345,513 @@ def test_parameters_and_refusals():
         tp(args[0].float(), *args[1:])
     with pytest.raises(TypeError, match="n_systems"):
         tp(*args[:-1], 1.0)
+
+
+# ------------------------------------------------------------------- backward restricted to the parameters (#800)
+
+def _loss(net, args, features=None, positions=None, seed=724):
+    """The guide's energy + force MSE against seeded targets offset from the current predictions."""
+    gen = torch.Generator().manual_seed(seed)
+    pos = args[0] if positions is None else positions
+    e, f = net.energy_forces(pos, *args[1:], features=features)
+    e_ref = e.detach() + 0.03 * torch.randn(e.shape, generator=gen, dtype=e.dtype)
+    f_ref = f.detach() + 0.1 * torch.randn(f.shape, generator=gen, dtype=f.dtype)
+    return (e - e_ref).square().mean() + (f - f_ref).square().mean()
+
+
+def _same_gradient(a, b, name):
+    """Equal to 1e-12 of the largest entry: the unrestricted backward's own run-to-run differences reach 5e-16 of it
+    (the order of its sums is not fixed)."""
+    scale = float(b.abs().max())
+    err = float((a - b).abs().max())
+    assert err <= 1e-12 * max(scale, 1e-300), (name, err, scale)
+
+
+def _grads(net):
+    return {k: (None if p.grad is None else p.grad.clone()) for k, p in net.weights.items()}
+
+
+@pytest.mark.parametrize("name, kw", [("residual", {}), ("nonlinear_mixed", {}),
+                                      ("density", dict(train_density_norm=True)), ("embedding", {}),
+                                      ("bias_readout_multihead", {})])
+def test_backward_restricted_to_the_parameters_gives_the_same_weight_gradients(name, kw):
+    """``loss.backward(inputs=trainable)`` (the guide's faster step when nothing else needs gradients) gives every
+    trainable weight the gradient of ``loss.backward()``: with ``train_e0``, density norms, frozen weights (which get
+    none either way) and over gradient accumulation. Only the inputs go without: a caller's position leaf, and edge
+    shifts that require gradients unless they are named in ``inputs`` too."""
+    export_kw = dict(heads="all") if name == "bias_readout_multihead" else {}
+    program = variant_export(name, **export_kw)
+    features = {"head": ["b", "a", "c"]} if name == "bias_readout_multihead" else (
+        {k: np.asarray(v) for k, v in FEATURES.items()} if name == "embedding" else None)
+    net = TrainableProgram(program, train_e0=True, **kw)
+    frozen = list(net.weights)[:2]
+    for k in frozen:
+        net.weights[k].requires_grad_(False)
+    trainable = tuple(p for p in net.parameters() if p.requires_grad)
+    assert len(trainable) == len(net.weights) - 2
+    _, _, args = _graph(program, sample_structures())
+    halves = [sample_structures()[:2], sample_structures()[2:]]
+
+    def leaves():  # a caller's position leaf, and edge shifts that require gradients (how strain enters)
+        shifts = args[5].clone().requires_grad_(True)
+        return args[0].clone().requires_grad_(True), args[:5] + (shifts,) + args[6:], shifts
+
+    pos, a, shifts = leaves()
+    _loss(net, a, features, positions=pos).backward()
+    full, pos_grad, shift_grad = _grads(net), pos.grad, shifts.grad
+    assert pos_grad is not None and torch.isfinite(pos_grad).all() and pos_grad.abs().max() > 0
+    assert shift_grad is not None and shift_grad.abs().max() > 0
+    net.zero_grad(set_to_none=True)
+    pos, a, shifts = leaves()
+    _loss(net, a, features, positions=pos).backward(inputs=trainable)
+    restricted = _grads(net)
+    assert pos.grad is None and shifts.grad is None  # restricted: nothing accumulates into the inputs
+    net.zero_grad(set_to_none=True)
+    pos, a, shifts = leaves()
+    _loss(net, a, features, positions=pos).backward(inputs=trainable + (shifts,))  # strain kept by naming it
+    _same_gradient(shifts.grad, shift_grad, "shifts")
+    assert pos.grad is None
+    for k in net.weights:
+        if k in frozen:
+            assert full[k] is None and restricted[k] is None, k
+        else:
+            _same_gradient(restricted[k], full[k], k)
+
+    accumulated = {}
+    for restrict in (False, True):  # two batches accumulated before one step
+        net.zero_grad(set_to_none=True)
+        for part in halves:
+            _, _, a = _graph(program, part)
+            feats = features
+            if name == "bias_readout_multihead":
+                feats = {"head": ["b", "a", "c"][:2] if part is halves[0] else ["c"]}
+            elif name == "embedding":
+                feats = {k: v[:2] if part is halves[0] else v[2:] for k, v in features.items()}
+            loss = _loss(net, a, feats)
+            loss.backward(inputs=trainable) if restrict else loss.backward()
+        accumulated[restrict] = _grads(net)
+    for k in net.weights:
+        if k not in frozen:
+            _same_gradient(accumulated[True][k], accumulated[False][k], k)
+
+
+def _penalised(net, trainable, args, restrict):
+    """The loss's weight gradient and the gradient of a penalty on it (a caller that differentiates the weight
+    gradient again: ``backward(create_graph=True)``, then a second derivative)."""
+    net.zero_grad(set_to_none=True)
+    loss = _loss(net, args)
+    if restrict:
+        loss.backward(inputs=trainable, create_graph=True)
+    else:
+        loss.backward(create_graph=True)
+    grads = [p.grad for p in trainable]
+    second = torch.autograd.grad(sum(g.square().sum() for g in grads), trainable)
+    return [g.detach() for g in grads], list(second)
+
+
+@pytest.mark.filterwarnings("ignore:Using backward\\(\\) with create_graph=True:UserWarning")
+def test_backward_restricted_to_the_parameters_keeps_higher_order_gradients():
+    """``loss.backward(inputs=trainable, create_graph=True)`` builds the same differentiable weight gradient as the
+    unrestricted call: a gradient penalty differentiated again gives the same second derivatives (#800)."""
+    program = variant_export("residual")
+    net = TrainableProgram(program, train_e0=True)
+    net.weights[next(iter(net.weights))].requires_grad_(False)
+    trainable = tuple(p for p in net.parameters() if p.requires_grad)
+    _, _, args = _graph(program, sample_structures()[:2])
+    full, restricted = _penalised(net, trainable, args, False), _penalised(net, trainable, args, True)
+    for i, (a, b) in enumerate(zip(restricted[0] + restricted[1], full[0] + full[1])):
+        _same_gradient(a, b, i)
+
+
+def _ddp_losses(module, args, rank, step):
+    """The guide's loss with the energies taken through ``module`` (the DDP wrapper) and the forces by autograd."""
+    pos = args[0].clone().requires_grad_(True)
+    e = module(pos, *args[1:])
+    f = -torch.autograd.grad(e.sum(), pos, create_graph=True)[0]
+    gen = torch.Generator().manual_seed(100 * step + rank)
+    return (e - e.detach() - 0.03 * torch.randn(e.shape, generator=gen, dtype=e.dtype)).square().mean() + \
+        (f - f.detach() - 0.1 * torch.randn(f.shape, generator=gen, dtype=f.dtype)).square().mean()
+
+
+def _ddp_setup(path):
+    program = Program.load(path)
+    net = TrainableProgram(program, train_e0=True)
+    net.weights[next(iter(net.weights))].requires_grad_(False)
+    s = sample_structures()
+    return net, [_graph(program, s[:2])[2], _graph(program, s[2:])[2]]
+
+
+def _ddp_worker(rank, size, port, path, out):
+    import os
+
+    import torch.distributed as dist
+
+    os.environ.update(MASTER_ADDR="127.0.0.1", MASTER_PORT=str(port))
+    dist.init_process_group("gloo", rank=rank, world_size=size)
+    try:
+        net, halves = _ddp_setup(path)
+        ddp = torch.nn.parallel.DistributedDataParallel(net)
+        trainable = tuple(p for p in net.parameters() if p.requires_grad)
+        got = {}
+        for restrict in (False, True):
+            for step in range(2):
+                net.zero_grad(set_to_none=True)
+                loss = _ddp_losses(ddp, halves[rank], rank, step)
+                loss.backward(inputs=trainable) if restrict else loss.backward()
+                got[f"{int(restrict)}_{step}"] = torch.cat([p.grad.flatten() for p in trainable]).numpy()
+        np.savez(f"{out}/rank{rank}.npz", **got)
+    finally:
+        dist.destroy_process_group()
+
+
+def test_backward_restricted_to_the_parameters_under_distributed_data_parallel(tmp_path):
+    """Under ``DistributedDataParallel`` (two gloo ranks, one half of the batch each, energies through the wrapper and
+    forces by ``torch.autograd.grad``), ``loss.backward(inputs=trainable)`` triggers the same gradient all-reduce as
+    ``loss.backward()``: on both ranks and over two steps every weight gradient is the mean of the two halves'
+    single-process gradients (#800)."""
+    import socket
+
+    import torch.multiprocessing as mp
+
+    path = str(tmp_path / "residual.tmace")
+    variant_export("residual").save(path)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    mp.start_processes(_ddp_worker, args=(2, port, path, str(tmp_path)), nprocs=2, start_method="spawn")
+    net, halves = _ddp_setup(path)
+    trainable = tuple(p for p in net.parameters() if p.requires_grad)
+    ranks = [np.load(tmp_path / f"rank{r}.npz") for r in range(2)]
+    for step in range(2):
+        alone = []
+        for rank in range(2):
+            net.zero_grad(set_to_none=True)
+            _ddp_losses(lambda *a: net(*a), halves[rank], rank, step).backward()
+            alone.append(torch.cat([p.grad.flatten() for p in trainable]))
+        mean = (alone[0] + alone[1]) / 2
+        for rank in range(2):
+            for restrict in (0, 1):
+                _same_gradient(torch.from_numpy(ranks[rank][f"{restrict}_{step}"]), mean, (rank, restrict, step))
+
+
+def _conformers(m, seed=0):
+    """``m`` rattled copies of one structure from the sample set: one composition."""
+    base = sample_structures()[0]
+    out = []
+    for i in range(m):
+        at = base.copy()
+        at.rattle(0.05, seed=seed + i)
+        out.append(at)
+    return out
+
+
+def test_centred_energy_mse_is_unbiased_for_the_training_set_variance():
+    """Averaged over every batch of b distinct structures out of M, the loss is the training set's residual
+    variance, which is the energy MSE at the best intercept; the whole set as one batch gives it exactly; a
+    constant added to the references changes nothing; without ``population`` the factor is b / (b - 1) (#805)."""
+    import itertools
+
+    gen = torch.Generator().manual_seed(805)
+    m, b = 7, 3
+    e = torch.randn(m, generator=gen, dtype=torch.float64)
+    ref = e + 0.2 * torch.randn(m, generator=gen, dtype=torch.float64) - 1234.5
+    r = e - ref
+    variance = (r - r.mean()).square().mean()
+    best = min((r - c).square().mean() for c in torch.linspace(float(r.mean()) - 1e-3, float(r.mean()) + 1e-3, 201))
+    assert float(variance) == pytest.approx(float(best), rel=1e-6, abs=0)
+    batches = [list(c) for c in itertools.combinations(range(m), b)]
+    mean = sum(centred_energy_mse(e[i], ref[i], population=m) for i in batches) / len(batches)
+    assert float(mean) == pytest.approx(float(variance), rel=1e-13)
+    assert float(centred_energy_mse(e, ref, population=m)) == pytest.approx(float(variance), rel=1e-13)
+    i = batches[5]
+    shifted = centred_energy_mse(e[i], ref[i] + 1e4, population=m)
+    assert float(shifted) == pytest.approx(float(centred_energy_mse(e[i], ref[i], population=m)), rel=1e-9)
+    rb = r[i] - r[i].mean()
+    assert float(centred_energy_mse(e[i], ref[i])) == pytest.approx(float(rb.square().mean()) * b / (b - 1),
+                                                                     rel=1e-13)
+
+
+def test_centred_energy_mse_with_unequal_sampling_probabilities():
+    """Batches drawn with replacement with unequal probabilities p (#805, box 2). With importance weights 1 / p the
+    exact expectation over every batch approaches the training set's variance as b grows (the bias is of order
+    1 / b); without them it is the sampler-weighted variance at every b. Uniform weights give the unweighted loss,
+    the weights' scale and a constant added to the references change nothing, and on one batch the gradient is that
+    of the weighted energy MSE at its best intercept, times the correction."""
+    import itertools
+
+    gen = torch.Generator().manual_seed(805)
+    m = 5
+    e = torch.randn(m, generator=gen, dtype=torch.float64)
+    ref = e + 0.2 * torch.randn(m, generator=gen, dtype=torch.float64) - 1234.5
+    r = e - ref
+    variance = float((r - r.mean()).square().mean())
+    p = torch.tensor([0.4, 0.3, 0.15, 0.1, 0.05], dtype=torch.float64)
+    sampler_variance = float((p * (r - (p * r).sum()).square()).sum())
+    bias = []
+    for b in (3, 6):
+        weighted = unweighted = 0.0
+        for t in itertools.product(range(m), repeat=b):
+            i = list(t)
+            prob = float(p[i].prod())
+            weighted += prob * float(centred_energy_mse(e[i], ref[i], weights=1 / p[i]))
+            unweighted += prob * float(centred_energy_mse(e[i], ref[i]))
+        assert unweighted == pytest.approx(sampler_variance, rel=1e-12)
+        bias.append(abs(weighted / variance - 1))
+    assert abs(sampler_variance / variance - 1) > 0.2  # the case is one where the weights matter
+    assert bias[1] < 0.6 * bias[0] and bias[1] < 0.07
+    i = [0, 0, 1, 3, 4, 2, 1]
+    w = 1 / p[i]
+    loss = centred_energy_mse(e[i], ref[i], weights=w)
+    assert float(centred_energy_mse(e[i], ref[i], weights=torch.ones(7, dtype=torch.float64))) == pytest.approx(
+        float(centred_energy_mse(e[i], ref[i])), rel=1e-13)
+    assert float(centred_energy_mse(e[i], ref[i], weights=37.0 * w)) == pytest.approx(float(loss), rel=1e-13)
+    assert float(centred_energy_mse(e[i], ref[i] + 1e4, weights=w)) == pytest.approx(float(loss), rel=1e-9)
+    x = e[i].clone().requires_grad_(True)
+    centred_energy_mse(x, ref[i], weights=w).backward()
+    y = e[i].clone().requires_grad_(True)
+    wn = w / w.sum()
+    c = (wn * (ref[i] - y)).sum().detach()  # the intercept minimising the weighted MSE, held fixed
+    ((wn * (y + c - ref[i]).square()).sum() / (1 - wn.square().sum())).backward()
+    torch.testing.assert_close(x.grad, y.grad, rtol=1e-9, atol=1e-12)
+
+
+def test_centred_energy_mse_gives_the_weight_gradient_of_the_best_intercept_objective():
+    """Through a model, on conformers of one structure: the whole training set as one batch gives the weight
+    gradient of the energy MSE with the intercept minimised explicitly (and held at its optimum), and shifting the
+    references by a large constant, or casting them to float32 after subtracting their training mean, changes
+    neither (#805)."""
+    program = variant_export("residual")
+    net = TrainableProgram(program)
+    params = tuple(p for p in net.parameters() if p.requires_grad)
+    _, _, args = _graph(program, _conformers(5))
+    with torch.no_grad():
+        e0 = net(*args)
+    gen = torch.Generator().manual_seed(5)
+    ref = e0 + 0.05 * torch.randn(e0.shape, generator=gen, dtype=e0.dtype) - 5000.0
+
+    def grads(loss_of):
+        net.zero_grad(set_to_none=True)
+        loss_of(net(*args)).backward(inputs=params)
+        return [p.grad.clone() for p in params]
+
+    def explicit(e):
+        c = (ref - e).mean().detach()  # the intercept that minimises the MSE, held fixed
+        return (e + c - ref).square().mean()
+
+    want = grads(explicit)
+    got = grads(lambda e: centred_energy_mse(e, ref, population=5))
+    shifted = grads(lambda e: centred_energy_mse(e, ref + 1e6, population=5))
+    for i, (a, b, c) in enumerate(zip(got, want, shifted)):
+        torch.testing.assert_close(a, b, rtol=1e-8, atol=1e-10)  # rounding of the -5000 eV offset
+        torch.testing.assert_close(c, b, rtol=1e-6, atol=1e-8)
+    net32 = TrainableProgram(program).to(torch.float32)
+    args32 = (args[0].float(), *args[1:5], args[5].float(), args[6])
+    ref32 = (ref - ref.mean()).float()  # the training mean subtracted in float64, then cast
+    loss32 = centred_energy_mse(net32(*args32), ref32, population=5)
+    assert float(loss32) == pytest.approx(float(explicit(net(*args))), rel=1e-3)
+
+
+def test_centred_energy_mse_refusals():
+    """One structure, a population smaller than the batch, mismatched shapes, bad weights or weights with a
+    population, and mixed compositions are refused; species and system of one composition pass (#805)."""
+    e = torch.zeros(3, dtype=torch.float64)
+    with pytest.raises(ValueError, match="at least two structures"):
+        centred_energy_mse(e[:1], e[:1])
+    with pytest.raises(ValueError, match="one shape"):
+        centred_energy_mse(e, e[:2])
+    with pytest.raises(ValueError, match="one shape"):
+        centred_energy_mse(e[None], e[None])
+    for population in (2, 3.0, True, None):
+        if population is None:
+            centred_energy_mse(e, e, population=population)
+            continue
+        with pytest.raises(ValueError, match="population must be an integer"):
+            centred_energy_mse(e, e, population=population)
+    species = torch.tensor([0, 1, 1, 0, 1, 1, 1, 0, 1])
+    system = torch.tensor([0, 0, 0, 1, 1, 1, 2, 2, 2])
+    centred_energy_mse(e, e, population=3, species=species, system=system)
+    with pytest.raises(ValueError, match="differ in composition"):
+        centred_energy_mse(e, e, species=torch.tensor([0, 1, 1, 0, 1, 1, 1, 1, 1]), system=system)
+    with pytest.raises(ValueError, match="together"):
+        centred_energy_mse(e, e, species=species)
+    w = torch.ones(3, dtype=torch.float64)
+    with pytest.raises(ValueError, match="not both"):
+        centred_energy_mse(e, e, population=3, weights=w)
+    for bad in (torch.ones(2), torch.tensor([1.0, 0.0, 1.0]), torch.tensor([1.0, -1.0, 1.0]),
+                torch.tensor([1.0, float("nan"), 1.0]), torch.tensor([1.0, float("inf"), 1.0])):
+        with pytest.raises(ValueError, match="positive finite importance weights"):
+            centred_energy_mse(e, e, weights=bad)
+    with pytest.raises(ValueError, match="at least two structures"):
+        centred_energy_mse(e[:1], e[:1], weights=w[:1])  # a singleton is never fitted silently, weighted or not
+    with pytest.raises(ValueError, match="system indices below 2"):
+        centred_energy_mse(e[:2], e[:2], species=species, system=system)
+    _, g, args = _graph(variant_export("residual"), _conformers(3))
+    centred_energy_mse(e, e, species=args[1], system=args[2])
+    _, g, args = _graph(variant_export("residual"), sample_structures()[:3])
+    if len({tuple(sorted(a.numbers)) for a in sample_structures()[:3]}) > 1:
+        with pytest.raises(ValueError, match="differ in composition"):
+            centred_energy_mse(e, e, species=args[1], system=args[2])
+
+
+
+# elements= (#801): the variants span H, C and O; the data below has H and O only
+COMPACT = {"residual": ({}, None), "nonlinear_mixed": ({}, None), "agnesi_zbl": ({}, None),
+           "att_mixed": ({}, None), "agnostic": ({}, None), "soft_transform": ({}, None), "embedding": ({}, "features"),
+           "bias_readout_multihead": (dict(heads="all"), "heads")}
+
+
+def _compact_case(name):
+    export_kw, extra = COMPACT[name]
+    program = variant_export(name, **export_kw)
+    structures = sample_structures(zs=(1, 8))
+    features = None
+    if extra == "features":
+        features = {k: np.asarray(v)[: len(structures)] for k, v in FEATURES.items()}
+    elif extra == "heads":
+        features = {"head": ["b", "a", "c"][: len(structures)]}
+    return program, structures, features
+
+
+def _adam_steps(net, batches, steps=3):
+    opt = torch.optim.Adam(net.parameters(), lr=1e-3)
+    for step in range(steps):
+        args, features = batches[step % len(batches)]
+        opt.zero_grad(set_to_none=True)
+        _loss(net, args, features, seed=step).backward()
+        opt.step()
+    return net
+
+
+@pytest.mark.parametrize("name", list(COMPACT))
+def test_compact_element_rows_train_like_the_dense_module(name):
+    """With ``elements=`` only the rows of the data's elements are parameters: energies, forces and every weight
+    gradient equal the dense module's (whose gradient on the other rows is zero), Adam steps give the same exported
+    program, the other rows come back bit for bit and the engine reloads it."""
+    program, structures, features = _compact_case(name)
+    dense = TrainableProgram(program, train_e0=True)
+    compact = TrainableProgram(program, train_e0=True, elements=[8, 1, 8])
+    assert compact.active_numbers == [1, 8] and compact.element_rows.tolist() == [0, 2]
+    assert sum(p.numel() for p in compact.parameters()) < sum(p.numel() for p in dense.parameters())
+    assert compact.element_shapes, name
+    _, _, args = _graph(program, structures)
+    e_d, f_d = dense.energy_forces(*args, features=features)
+    e_c, f_c = compact.energy_forces(*args, features=features)
+    torch.testing.assert_close(e_c, e_d, rtol=1e-13, atol=1e-12)
+    torch.testing.assert_close(f_c, f_d, rtol=1e-13, atol=1e-12)
+    _loss(dense, args, features).backward()
+    _loss(compact, args, features).backward()
+    e0 = {op.params["e0"] for op in program.ops if op.op == "energy"}
+
+    def by_element(key, a):  # the module's view: (heads, element, rest) for e0, (1, element, rest) otherwise
+        return a.reshape(-1, 3, 1) if compact.tensor_names[key] in e0 else a.reshape(1, 3, -1)
+    for key, p in compact.weights.items():
+        g = dense.weights[key].grad
+        if key in compact.element_shapes:
+            g = by_element(key, g)
+            assert float(g[:, 1].abs().max()) == 0.0, key  # carbon rows: no gradient from H/O data
+            g = g[:, [0, 2]]
+        _same_gradient(p.grad, g.reshape(p.shape), key)
+    # a selected element absent from some steps keeps its Adam moments, as in the dense module
+    _, _, only_h = _graph(program, [structures[0][[a.number == 1 for a in structures[0]]] or structures[0]])
+    hf = None if features is None else {k: v[:1] for k, v in features.items()}
+    batches = [(args, features), (only_h, hf)]
+    out_d = _adam_steps(TrainableProgram(program, train_e0=True), batches).to_program()
+    out_c = _adam_steps(TrainableProgram(program, train_e0=True, elements=[1, 8]), batches).to_program()
+    for tensor, value in out_c.tensors.items():
+        np.testing.assert_allclose(value, out_d.tensors[tensor], rtol=0, atol=1e-13, err_msg=tensor)
+    for key in compact.element_shapes:  # the carbon rows are the program's, bit for bit
+        tensor = compact.tensor_names[key]
+        np.testing.assert_array_equal(by_element(key, np.asarray(out_c.tensors[tensor]))[:, 1],
+                                      by_element(key, np.asarray(program.tensors[tensor]))[:, 1])
+    tm, g, _ = _graph(out_c, structures)
+    ref = tm.compute_graph(g, features=features)
+    e, f = TrainableProgram(out_c).energy_forces(*args, features=features)
+    _close(ref["energy"], ref["forces"], e, f, np.bincount(g.system))
+
+
+def test_compact_element_rows_policy():
+    """A graph with an element outside ``elements`` is refused, as are elements the model lacks; the selection is in
+    the state dict and a state trained on other elements is refused; float32 works."""
+    program, structures, _ = _compact_case("residual")
+    net = TrainableProgram(program, elements=[1, 8])
+    _, _, mixed = _graph(program, sample_structures())  # has carbon
+    with pytest.raises(ValueError, match="trains only"):
+        net(*mixed)
+    for bad in ([2], []):
+        with pytest.raises(ValueError, match="elements"):
+            TrainableProgram(program, elements=bad)
+    state = net.state_dict()
+    assert state["element_rows"].tolist() == [0, 2] and not any(k.startswith("_template") for k in state)
+    again = TrainableProgram(program, elements=[8, 1])
+    again.load_state_dict(state)
+    with pytest.raises(ValueError, match="trained on the elements"):
+        TrainableProgram(program, elements=[1, 6]).load_state_dict(state)
+    with pytest.raises(RuntimeError):
+        TrainableProgram(program).load_state_dict(state)
+    _, _, args = _graph(program, structures)
+    def to32(a):
+        return tuple(x.to(torch.float32) if torch.is_tensor(x) and x.is_floating_point() else x for x in a)
+    e32 = net.to(torch.float32)(*to32(args))
+    ref32 = TrainableProgram(program).to(torch.float32)(*to32(args))
+    torch.testing.assert_close(e32, ref32, rtol=1e-6, atol=1e-5)
+
+
+# Train-only, rank-aware per-element energy offsets (CompositionOffsets, #805)
+
+
+def test_one_composition_is_the_mean_residual():
+    """One composition: rank 1, and the offset of every structure is the mean training residual."""
+    rng = np.random.default_rng(0)
+    N = np.tile([2.0, 6.0, 1.0], (20, 1))
+    r = 3.7 + 0.01 * rng.normal(size=20)
+    fit = CompositionOffsets(N, r)
+    assert fit.rank == 1
+    np.testing.assert_allclose(fit(N[:3]), r.mean(), rtol=0, atol=1e-12)
+    np.testing.assert_allclose(fit.rms, r.std(), rtol=1e-12)
+    with pytest.raises(ValueError, match="outside the span"):
+        fit([[2.0, 6.0, 2.0]])  # another composition: its offset is not identified by one composition
+
+
+def test_mixed_compositions_recover_element_offsets_and_keep_reaction_energies():
+    """Full-rank compositions recover the per-element offsets exactly; a rank-deficient set (every structure AB2
+    multiples plus C) fits its identified directions, leaves the rest at zero (least norm) and refuses compositions
+    outside its span; atom-conserving energy differences are unchanged by the correction."""
+    rng = np.random.default_rng(1)
+    w = np.array([-1.5, 0.25, 3.0])
+    N = rng.integers(1, 9, size=(40, 3)).astype(float)
+    r = N @ w + 1e-3 * rng.normal(size=40)
+    fit = CompositionOffsets(N, r)
+    assert fit.rank == 3
+    np.testing.assert_allclose(fit.weights, w, atol=1e-3)
+    # rank 2: A and B always in ratio 1:2
+    k = rng.integers(1, 5, size=30).astype(float)
+    c = rng.integers(0, 4, size=30).astype(float)
+    N2 = np.stack([k, 2 * k, c], axis=1)
+    r2 = N2 @ w
+    fit2 = CompositionOffsets(N2, r2)
+    assert fit2.rank == 2
+    np.testing.assert_allclose(fit2(N2), r2, atol=1e-10)
+    np.testing.assert_allclose(fit2.weights @ np.array([2.0, -1.0, 0.0]), 0.0, atol=1e-12)  # least norm
+    np.testing.assert_allclose(fit2([[3.0, 6.0, 5.0]]), [[3.0, 6.0, 5.0]] @ w, atol=1e-10)
+    with pytest.raises(ValueError, match="outside the span"):
+        fit2([[1.0, 1.0, 0.0]])
+    # a reaction A + 2 B -> AB2 conserves atoms: its energy is unchanged by the per-element correction
+    reactants, product = np.array([[1.0, 0, 0], [0, 2.0, 0]]), np.array([[1.0, 2.0, 0]])
+    e_react, e_prod = np.array([-3.0, -5.0]), np.array([-9.0])
+    fit3 = CompositionOffsets(np.vstack([reactants, product, N]), rng.normal(size=43))
+    before = e_prod.sum() - e_react.sum()
+    after = (e_prod + fit3(product)).sum() - (e_react + fit3(reactants)).sum()
+    np.testing.assert_allclose(after, before, atol=1e-12)
+
+
+def test_counts_from_a_batch_graph_and_refusals():
+    species = torch.tensor([0, 1, 1, 2, 0, 0, 1])
+    system = torch.tensor([0, 0, 0, 0, 1, 1, 1])
+    np.testing.assert_array_equal(composition_counts(species, system, 2, 4), [[1, 2, 1, 0], [2, 1, 0, 0]])
+    with pytest.raises(ValueError, match="expected counts"):
+        CompositionOffsets(np.ones((3, 2)), np.ones(2))
+    fit = CompositionOffsets(np.ones((3, 2)), np.ones(3))
+    with pytest.raises(ValueError, match="columns"):
+        fit(np.ones((1, 3)))
+    zero = CompositionOffsets(np.zeros((2, 2)), np.ones(2))
+    assert zero.rank == 0 and not zero.weights.any()

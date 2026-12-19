@@ -1,4 +1,4 @@
-"""Molecular scaling for the time-stepping barostats (``molecular=True``, #514).
+"""Molecular scaling for the time-stepping barostats (``molecular=True``).
 
 Rigid molecules (clusters held by FixBondLengths) scale by their centres of mass, their atoms move rigidly with them,
 only the centre-of-mass velocity is rescaled, and the pressure is the molecular one.
@@ -17,7 +17,8 @@ import pytest
 from ase import Atoms, units
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 
-from support.md_helpers import IdealGasModel
+from support.exact_refs import gamma_law
+from support.md_helpers import ARGON_NPT, IdealGasModel, argon_crescale
 from support.relax_helpers import LJModel, thermal_argon
 from turbomace.constraints import FixAtoms, FixBondLengths
 from turbomace.md import (MD, NPT, BerendsenBarostat, CRescale, GJF, IsotropicMTK, Langevin, LangevinPiston,
@@ -63,7 +64,9 @@ def _barostat(name, p, molecular):
         "berendsen": lambda: BerendsenBarostat(p, compressibility=1 / p, tau=200.0, **kw),
         "mtk": lambda: MTK(p, tau=300.0, **kw),
         "mtk_iso": lambda: IsotropicMTK(p, tau=300.0, **kw),
-        "mtk_masked": lambda: MaskedMTK((True, True, True), p, tau=300.0, **kw),
+        # one free axis: with two or three, an ideal gas's cell shape has no restoring force, one axis collapses and
+        # the run's periodic images grow without bound (#742)
+        "mtk_masked": lambda: MaskedMTK((False, False, True), p, tau=300.0, **kw),
         "piston": lambda: LangevinPiston(p, compressibility=1 / p, tau=300.0, friction=0.01, **kw),
         "piston_aniso": lambda: LangevinPiston(p, compressibility=1 / p, tau=300.0, friction=0.01, anisotropic=True,
                                                **kw),
@@ -83,14 +86,25 @@ def _gas_volumes(name, structures, constraints, molecular, steps=3000, dt=4.0):
     return np.stack([r.log["volume"][len(r.log) // 5:] for r in res]), res
 
 
-@pytest.mark.parametrize("name", ["crescale", "berendsen", "mtk_iso", "mtk_masked", "piston"])
+# The isotropic barostats start at the mean volume, 6 kT/P (about 1550 A^3: the centres' Gamma law), and run 1000
+# steps (#741; 3000 from 1000 A^3 before): over MD seeds 1-6 the difference uses at most 31% of the gate (crescale 7%,
+# mtk_iso 31%), against 15% at 3000 steps. Six free centres counted as twelve atoms would give about 10 kT/P.
+SHORT = {"crescale", "mtk_iso"}
+MEAN_BOX = gamma_law(6, units.kB * TEMP, P_GPA * units.GPa)[0] ** (1 / 3)
+
+
+# slow: berendsen's molecular branch is CRescale's _move without the velocity scaling; piston (#741): the molecular
+# piston is checked against the exact Gamma law in test_langevin_piston_of_rigid_dimers_follows_the_exact_gamma_law
+@pytest.mark.parametrize("name", ["crescale", pytest.param("berendsen", marks=pytest.mark.slow), "mtk_iso",
+                                  "mtk_masked", pytest.param("piston", marks=pytest.mark.slow)])
 def test_ideal_gas_of_rigid_dimers_has_the_volume_statistics_of_free_centres(name):
     """Six rigid dimers with ``molecular=True`` against six free atoms, same barostat: the centres are the particles
     (both have 15 degrees of freedom), so the mean volume agrees within the statistical error; the bonds keep their
     length. The errors come from the per-system means (independent systems)."""
     systems = 32
-    mol, res = _gas_volumes(name, [_dimers(6, seed=s) for s in range(systems)], _bonds(6), True)
-    free, _ = _gas_volumes(name, [_atoms(6, seed=100 + s) for s in range(systems)], None, False)
+    box, steps = (MEAN_BOX, 1000) if name in SHORT else (10.0, 3000)
+    mol, res = _gas_volumes(name, [_dimers(6, length=box, seed=s) for s in range(systems)], _bonds(6), True, steps)
+    free, _ = _gas_volumes(name, [_atoms(6, length=box, seed=100 + s) for s in range(systems)], None, False, steps)
     vm, vf = mol.mean(1), free.mean(1)
     err = np.hypot(vm.std(ddof=1), vf.std(ddof=1)) / np.sqrt(systems)
     assert abs(mol.mean() - free.mean()) < 4 * err + 0.02 * free.mean(), (mol.mean(), free.mean(), err)
@@ -108,7 +122,7 @@ def test_langevin_piston_of_rigid_dimers_follows_the_exact_gamma_law():
     kt = units.kB * TEMP
     p_gpa = 0.01
     p = p_gpa * units.GPa
-    mean = 12 * kt / p
+    mean, var = gamma_law(12, kt, p)
     box = mean ** (1 / 3)
     gases = [_dimers(12, length=box, seed=s) for s in range(16)]
     ens = NPT(GJF(friction=0.01), LangevinPiston(p_gpa, compressibility=1 / p_gpa, tau=400.0, friction=0.01,
@@ -119,11 +133,12 @@ def test_langevin_piston_of_rigid_dimers_follows_the_exact_gamma_law():
     assert not any(r.failed for r in res)
     v = np.concatenate([r.log["volume"][steps // 6:] for r in res])
     assert abs(v.mean() / mean - 1) < 0.04, (v.mean(), mean)
-    assert abs(v.var() / (mean * kt / p) - 1) < 0.2, (v.var(), mean * kt / p)
+    assert abs(v.var() / var - 1) < 0.2, (v.var(), var)
 
 
 def _dumbbell_argon(seed):
-    at = thermal_argon(seed=seed, temperature=60.0)  # 2 x 2 x 2 cubic fcc cells: atoms 2k, 2k+1 are neighbours
+    # 2 x 2 x 2 cubic fcc cells: atoms 2k, 2k+1 are neighbours
+    at = thermal_argon(seed=seed, temperature=ARGON_NPT["temperature"])
     return at
 
 
@@ -137,9 +152,10 @@ def test_interacting_rigid_dimers_have_the_same_mean_volume_with_atomic_and_mole
     out = {}
     for molecular in (False, True):
         kw = dict(molecular=True) if molecular else {}
-        res = MD(LJModel(), ensemble=NPT(Langevin(0.02), CRescale(0.05, compressibility=0.3, tau=400.0, **kw)),
-                 timestep=4.0, seed=1, skin=0.5, log_interval=10, noise="hash", constraints=cons).run(
-            [a.copy() for a in systems], steps=6000, temperature=60.0)
+        res = MD(LJModel(), ensemble=NPT(Langevin(ARGON_NPT["friction"]), argon_crescale(**kw)),
+                 timestep=ARGON_NPT["timestep"], seed=1, skin=0.5, log_interval=10, noise="hash",
+                 constraints=cons).run([a.copy() for a in systems], steps=3000,  # 6000 before #741: same margin, 6 seeds
+                                       temperature=ARGON_NPT["temperature"])
         assert not any(r.failed for r in res)
         out[molecular] = np.array([r.log["volume"][100:].mean() for r in res])
         for r in res:

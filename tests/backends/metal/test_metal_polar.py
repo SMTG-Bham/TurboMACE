@@ -115,7 +115,7 @@ def test_metal_polar_compute_and_mps_tensors(cases):
         assert torch.equal(r1[k], r2[k]), k
         got = r1[k].cpu().double().numpy()
         assert np.abs(got - ref[k]).max() <= 2e-4 * max(1.0, float(np.abs(ref[k]).max())), k
-    # an engine-owned graph (#391): the polar path on MPS falls back to the host compute() without edge arrays
+    # an engine-owned graph: the polar path on MPS falls back to the host compute() without edge arrays
     from turbomace import next_graph_version
 
     v = next_graph_version()
@@ -131,7 +131,7 @@ def test_metal_polar_compute_and_mps_tensors(cases):
 def test_metal_polar_contracts(cases):
     """The polar input checks and the engine's errors reach Python on Metal, and the engine stays usable after an
     error raised inside a polar op (a periodic system under ``molecule_in_box``); an open molecule under it (the
-    molecule-in-box corrections of the CPU ops, #511) as on the CPU."""
+    molecule-in-box corrections of the CPU ops) as on the CPU."""
     import copy
 
     from turbomace import load

@@ -1,14 +1,10 @@
-# Training: second derivatives and weight gradients
+# Train weights or compute second derivatives
 
-The engines give energies and first derivatives (forces, stress), with the model weights fixed. Training a model,
-force matching and autograd Hessians need more: gradients with respect to the weights, and derivatives of the forces
-(`create_graph=True`). `turbomace.torch_op.energy` gives second derivatives in the positions (through this path) for a
-CPU or CUDA float64 model loaded with `radial="exact"`, on the model's device, and raises `RuntimeError` for any other
-model.
-`turbomace.training.TrainableProgram` provides them, and weight gradients, through a separate, much slower path: it
-evaluates the model's program with plain torch operations (the reference executor the engines are tested against), on
-the CPU or a CUDA device, in float64 or float32, with the weights as
-`torch.nn.Parameter`. The energy is differentiable to any order in the positions, the edge shifts and the weights.
+Use `TrainableProgram` to fine-tune an exported model with an energy or force loss. It evaluates the exact radial networks using PyTorch operations and keeps the gradient graph through the forces. Use the inference engine for routine predictions.
+
+## Fit energies and forces
+
+The following step takes a batch of ASE `structures`, a reference energy per structure (`e_ref`, eV), and one reference force per atom (`f_ref`, eV/Å). Reference arrays must be PyTorch tensors on the same device and in the same dtype as the model.
 
 ```python
 import torch
@@ -17,118 +13,194 @@ from turbomace.neighbors import build_graph
 from turbomace.training import TrainableProgram
 
 program = tm.Program.load("model.tmace")
-net = TrainableProgram(program)            # trainable weights: net.parameters()
+model = tm.load(program)
+net = TrainableProgram(program)
 opt = torch.optim.Adam(net.parameters(), lr=1e-4)
-
-model = tm.load(program)                   # only for its element map and cutoff
+trainable = tuple(p for p in net.parameters() if p.requires_grad)
 g, _, _ = build_graph(structures, model.r_max, model.species_of)
-as_t = lambda x: torch.from_numpy(x)
-args = (as_t(g.positions), as_t(g.species), as_t(g.system), as_t(g.sender), as_t(g.receiver),
-        as_t(g.shifts), g.n_systems)
+args = [torch.from_numpy(x) for x in
+        (g.positions, g.species, g.system, g.sender, g.receiver, g.shifts)]
 
-for _ in range(100):
-    opt.zero_grad()
-    energies, forces = net.energy_forces(*args)            # forces keep their graph (create_graph=True)
-    loss = ((energies - e_ref) ** 2).mean() + ((forces - f_ref) ** 2).mean()
-    loss.backward()                                        # d(loss)/d(weights), through the forces
-    opt.step()
-
-tm.load(net.to_program()).compute(atoms)                   # the trained model on the fast engine
+opt.zero_grad(set_to_none=True)
+energies, forces = net.energy_forces(*args, g.n_systems)
+loss = (energies - e_ref).square().mean() + (forces - f_ref).square().mean()
+loss.backward(inputs=trainable)  # gradients for the weights only; see below
+opt.step()
 net.to_program().save("trained.tmace")
 ```
 
-`forward` takes the graph of {doc}`interfaces` (`torch_op.energy`): positions and shifts as float64 CPU tensors,
-the index tensors as any integer type, and `features=` for joint-embedding features and per-structure heads
-(`{"head": [...]}` for a program exported with several heads). It returns the per-system energies;
-`energy_forces` also returns the forces, differentiable in turn. For a Hessian, use `torch.autograd.functional.hessian`
-on `net(...)`. For a stress or virial loss, strain the positions and the (Cartesian) shifts with a strain per
-structure that requires gradients and differentiate with respect to it; the shifts may require gradients here.
-The result is the engine's `dE_dstrain` (the stress times the cell volume):
+Install the `export` extra for this example. Some older e3nn versions need a scoped `torch.serialization.safe_globals([slice])` context when importing `e3nn.o3` under PyTorch's weights-only loading. Apply it only for the installed e3nn package you trust.
+
+`loss.backward(inputs=trainable)` gives every trainable weight the same gradient as `loss.backward()`. This includes `train_e0`, density norms and gradients accumulated over several batches; frozen weights get none either way. The difference is that it skips accumulating a gradient into the positions, which no optimiser uses. On one B200 (MACE-OMAT-0 medium, PyTorch 2.9.1) a full step was 6–8% faster, from ethanol to 135-atom SrTiO₃ in fp32 and fp64, with the same peak memory (#800).
+
+Use plain `loss.backward()`, or add the tensor to `inputs`, when anything other than the weights needs its gradient:
+- positions you read gradients from;
+- edge `shifts` that carry a strain for a stress loss;
+- features produced by a learned model upstream.
+
+The restricted form also works with `DistributedDataParallel` and with higher-order uses of the weight gradient: `loss.backward(inputs=trainable, create_graph=True)` followed by a second derivative (a gradient penalty, for example) gives the same result as the unrestricted call. It changes nothing in `TrainableProgram` itself. `trainable` is a snapshot: rebuild it whenever you change a weight's `requires_grad`, or a weight unfrozen later gets no gradient.
+
+Under `DistributedDataParallel`, take the energies through the wrapper and the forces with `torch.autograd.grad`:
 
 ```python
-pos, species, system, sender, receiver, shifts, n = args
-eps = torch.zeros(n, 3, 3, dtype=torch.float64, requires_grad=True)
-b = system.long()
-energies = net(pos + torch.einsum("ni,nij->nj", pos, eps[b]), species, system, sender, receiver,
-               shifts + torch.einsum("ei,eij->ej", shifts, eps[b[sender.long()]]), n)
-de_dstrain, = torch.autograd.grad(energies.sum(), eps, create_graph=True)   # (n, 3, 3)
+ddp = torch.nn.parallel.DistributedDataParallel(net)
+positions = args[0].requires_grad_(True)
+energies = ddp(positions, *args[1:], g.n_systems)
+forces = -torch.autograd.grad(energies.sum(), positions, create_graph=True)[0]
+loss = (energies - e_ref).square().mean() + (forces - f_ref).square().mean()
+loss.backward(inputs=trainable)  # the gradients are averaged over the ranks as with loss.backward()
 ```
 
-## What is trained
+Do not call `net.energy_forces` (or `net(...)`) on the wrapped module: that skips the wrapper's forward, and the ranks' gradients are then not averaged, with no error, whichever backward you use.
 
-The parameters are the program's weight tensors: the element embedding, the radial MLPs (weights, biases,
-LayerNorm and the pair inputs of the non-linear blocks), every linear and per-element linear map, the symmetric
-contraction weights, the attention edge MLP and the readouts. `net.weights` holds them, keyed by the program tensor
-name (`"linear_w#12"` is the key `"linear_w_12"`; `net.tensor_names` maps them back). To freeze some, set
-`requires_grad_(False)` on them.
+By default the training path evaluates two operations in a projected order:
+- **The symmetric contraction:** the monomials are multiplied by a dense constant map onto the weight basis, then by each atom's weights (#799).
+- **The convolution:** each instruction's couplings are packed into a dense table, and the messages are formed by one batched product with the sender's features (#798).
 
-Fixed: the coupling coefficients of the convolution and of the symmetric contraction (constants of the
-architecture), everything stored as op attributes (scale and shift, radial basis frequencies, ZBL constants, covalent
-radii), the joint embedding's weights (charge and spin features are embedded in NumPy), and the reference energies
-`e0` unless `TrainableProgram(program, train_e0=True)` (mace-torch keeps its atomic energies fixed too).
+It is the same function as the reference executor's order, which expands every sparse coupling across the channels. On a B200 a MACE-OMAT-0 force-training step is 9–21% faster and peaks 54–57% lower, and on the CPU it is 1.3–2.1× faster. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/training-conv-2026-12-16.md). `TrainableProgram(program, contraction="reference")` keeps the old order.
 
-The density normalisation `1 / (a rho + b)` is kept as attributes of the `node_div` ops; their `a` and `b` are
-parameters (`net.attr_names`), because the non-linear interaction blocks train them in mace-torch (`beta`, `alpha`).
-The density blocks use the same op with the constants `a = b = 1`, which mace-torch does not train: they are fixed by
-default (not parameters, written back unchanged by `to_program()`), so the parameters stay within mace-torch's model.
-`TrainableProgram(program, train_density_norm=True)` makes them parameters too. The two kinds of `node_div` are told
-apart from the program: a non-linear block's output is added to its residual before the gate, a density block's is not.
+The example weights the two mean-squared losses equally. Choose weights appropriate to the units and scales of your targets. Reference atomic energies are fixed by default. Enable `train_e0=True` to fit them. Weights can be frozen individually with `requires_grad_(False)`.
 
-The program's tensors are a reparametrisation of the mace-torch weights the exporter read: e3nn's normalisation
-constants are folded into them and per-element maps are expanded. The model is the same function and the gradients
-are exact for it (checked against mace-torch's), but learning rates and weight decay do not carry over from a
-mace-torch training run one to one.
+### One composition: leave the energy offset free
 
-## Accuracy and cost
+When every training structure has the same composition (fine-tuning on one molecule's conformers, for example), and the references come from another electronic-structure method than the model's training data, the model's energies are typically off by a near-constant offset. The total-energy MSE above then spends its early updates on that offset. `centred_energy_mse` removes it: it is the residuals' variance (the energy MSE at the best constant offset), estimated without bias from a batch drawn uniformly from the `M` training structures:
 
-The training path evaluates the radial MLP exactly, as `load(..., radial="exact")` does: its energies and forces
-equal that engine's to rounding (1e-10 eV/atom, 1e-9 eV/A), and the default spline engine's to the spline tolerance.
-Weight gradients of energy and force losses and position Hessian-vector products agree with mace-torch's own
-autograd to 1e-7 relative (`tests/interfaces/test_training.py`).
+```python
+from turbomace.training import centred_energy_mse
 
-It is much slower than the engine and slower than mace-torch itself; use it for fine-tuning and for derivatives the
-engine does not give, not for inference. One training step (energies, forces with `create_graph=True`, a
-force + energy loss and `loss.backward()`) on a 64-atom cell, 16 threads of a shared Ice Lake node, float64; the
-mean of the medians of two runs of five calls each, with the fastest and slowest call in brackets:
+e_shift = float(e_ref_train.mean())        # training references only, in float64
+e_ref = (e_ref - e_shift).to(net_dtype)    # then cast: large absolute energies lose digits in float32
+loss = centred_energy_mse(energies, e_ref, population=M, species=args[1], system=args[2]) \
+    + (forces - f_ref).square().mean()
+```
 
-| Model | Engine energy + forces (spline) | Training path, energy + forces | Training path, training step | mace-torch, energy + forces | mace-torch, training step |
-| --- | --- | --- | --- | --- | --- |
-| 16x0e+16x1o, 4450 edges | 1.4 ms (1.41-1.62) | 0.08 s (0.08-0.32) | 0.28 s (0.20-0.49) | 0.05 s (0.05-0.35) | 0.23 s (0.15-0.50) |
-| 128x0e+128x1o, 5664 edges | 6.2 ms (5.9-6.7) | 0.67 s (0.62-0.90) | 1.6 s (1.46-1.96) | 0.45 s (0.40-0.75) | 1.3 s (1.17-1.78) |
+- Each batch needs at least two distinct structures; one structure has no energy information left once the offset is free, and the function refuses it rather than fitting forces alone. `species` and `system` are optional; given, they check that the batch has one composition.
+- The loss is in eV², like the energy MSE it replaces, so weigh it against the force MSE (eV²/Å²) as you would that one. The example weights them equally.
+- After training, fit the offset on the training residuals only, `offset = (e_ref_train - e_train).mean()`, and add it to the model's energies before comparing them with validation or test references. Calibrate any baseline you compare with the same way.
+- With gradient accumulation or `DistributedDataParallel`, compute the loss per batch (or per rank) and average as usual: each batch's estimate is unbiased, so their mean is too. Do not pool the residuals of different batches into one centring.
+- With a weighted sampler (structures drawn with replacement with probabilities `p_i`), pass `weights=1 / p` for the batch instead of `population`. Without them the loss fits the sampler-weighted variance, not the training set's. The weighted loss stays exactly invariant to the offset on every batch; its bias is of order `1/b`, so prefer batches of more than a few structures.
+- This is for one composition. Across compositions a single offset is not the only freedom: fit reference atomic energies (`train_e0=True`) instead.
+- #805 reports, for single-molecule fine-tuning of MACE-OMAT-0 medium, lower validation errors after 80 updates with the centred loss than after 160 with the total-energy loss in 17 of 18 matched cases. This repository's `turbomace bench centred-energy` reproduces that comparison's second subset on a B200 ([baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/centred-energy-2026-12-16.md)). For mixed compositions, calibrate with `CompositionOffsets` below.
 
-A training step costs about 1.2 times mace-torch's and 250 times the engine's energy and forces. At 128 channels a
-training step raised the process's peak memory by 5.8 GB over its state after loading, against 2.5 GB for
-mace-torch's step, because the convolution and the symmetric contraction keep their per-edge and per-atom products
-for the double backward.
+### Calibrate per-element offsets on the training set
 
-## On a GPU
+`CompositionOffsets` fits per-element energy offsets to the training residuals alone, by least squares in the composition directions the training set identifies. With one composition it is the mean offset above. With mixed compositions it fits as many directions as the rank of the training composition matrix and leaves the rest at zero. Applying it to a composition outside that span raises `ValueError`, because the training data do not determine that offset.
 
-Move the module with `net.to("cuda", torch.float32)` (or `torch.float64`) and give `forward` tensors on that device and
-of that dtype (the index tensors on the device, any integer type). Nothing else changes: the same pure-torch executor
-runs on the CUDA tensors. The gain is limited because the path is built of unfused torch kernels (elementwise
-products, `index_add`, gathers). Training step as above on an A100 80 GB (CUDA 12.6, torch 2.7.1), median of five
-calls. `tests/backends/cuda/test_cuda_training.py` checks energies, forces, weight gradients and Hessian-vector
-products against the CPU float64 module, to 1e-9 in float64 and 3e-3 in float32.
+```python
+from turbomace.training import CompositionOffsets, composition_counts
 
-| Model, atoms | Dtype | Training path, training step | mace-torch, training step | Peak GPU memory, ours / mace-torch |
-| --- | --- | --- | --- | --- |
-| 16 channels, 64 atoms (4450 edges) | fp64 | 77 ms | 78 ms | 0.5 / 0.2 GiB |
-| 16 channels, 64 atoms | fp32 | 73 ms | 75 ms | 0.3 / 0.1 GiB |
-| 128 channels, 64 atoms (5664 edges) | fp64 | 91 ms | 82 ms | 4.7 / 1.6 GiB |
-| 128 channels, 64 atoms | fp32 | 76 ms | 80 ms | 2.4 / 0.8 GiB |
-| 128 channels, 256 atoms (22784 edges) | fp64 | 233 ms | 142 ms | 18.7 / 5.9 GiB |
-| 128 channels, 256 atoms | fp32 | 147 ms | 110 ms | 9.4 / 3.0 GiB |
+counts = composition_counts(species, system, n_train, n_elements)  # (M, Z), from the training graph
+fit = CompositionOffsets(counts, e_ref_train - e_train)            # float64 residuals, training structures only
+e_test_calibrated = e_test + fit(composition_counts(species_test, system_test, n_test, n_elements))
+```
 
-A step costs 1.0 to 1.6 times mace-torch's and about three times its memory. The small cases are limited by kernel
-launches (the Python calls take longer than the GPU work). The 128-channel, 64-atom step is about 18 times faster than
-on 16 CPU threads (1.6 s). A faster step needs native weight-adjoint kernels (design options on #516).
+Per-element offsets cancel in every energy difference that conserves atoms, such as formation and reaction energies and differences between structures of one composition, so the calibration changes none of them. `fit.rank` and `fit.rms` report the identified directions and the training residual left.
 
-## Limits
+### Train only the elements in your data
 
-- CPU and CUDA only (HIP and Metal are untested): tensors on another device than the weights raise `ValueError`,
-  other dtypes than the weights' `TypeError`. `to_program()` writes float64 tensors whatever the dtype trained.
-- Polar models (long-range electrostatics) raise `NotImplementedError`; a model with a dispersion correction raises
-  `ValueError` (the correction is not part of the program; pass `model.program` to train the MACE part).
-- The engines are unchanged: `compute` and the drivers never use this path. `torch_op.energy` uses it only to build a
-  derivative graph (`create_graph=True`, Hessians), for a CPU or CUDA float64 `radial="exact"` model without
-  dispersion or polar ops (on a CUDA model it runs on that GPU), and only for the derivatives with respect to the positions; first derivatives still come from the engine.
+A foundation model carries weights for every element it knows: 89 for MACE-OMAT-0, most of them in per-element tables. Fine-tuning data usually has a few elements, and the rows of the others get no gradient. Pass the data's elements to keep only their rows as parameters:
+
+```python
+elements = sorted({int(z) for atoms in training_set for z in atoms.numbers})  # every shard, chosen once
+net = TrainableProgram(program, elements=elements)
+...
+net.to_program().save("trained.tmace")  # the full model: the other elements' rows unchanged, bit for bit
+```
+
+- **What changes:** the per-element weights (embedding, element-dependent linears and symmetric-contraction weights, pair embeddings and, with `train_e0=True`, `e0`) hold only the selected rows. Everything shared by all elements stays whole. For MACE-OMAT-0 medium and three elements, trainable parameters fall from 9.06 M to 0.75 M, and gradients and Adam's state fall by the same factor. The module's cached copies of the weights fall from 104 to 9 MiB in fp32. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/training-compact-2026-12-15.md) (`turbomace bench training-compact`).
+- **Same training:** energies, forces, gradients and the exported program equal those of the full module trained the same way. A selected element missing from some batches keeps its optimiser state, as in the full module. Step time is unchanged on a B200 and on the CPU, so this saves memory, not time.
+- **Choose the set once,** from all the training data, before building the optimiser. A graph with any other element is refused with an error rather than evaluated with frozen rows. The selection (`net.element_rows`) is part of `state_dict()`, and loading a state trained on other elements is refused.
+- The exported program is the complete model: inference on any element works as before, with the untouched rows exactly the original ones.
+
+## Fit the readouts in one solve
+
+With every other weight fixed, the energy is affine in the final linear readouts: for MACE, the first layer's scalar readout and the last linear map of the non-linear one (144 weights in MACE-OMAT-0 medium). `turbomace.readout_fit` evaluates the energies, forces and their exact derivatives with respect to those weights once. It then solves a ridge regression for every penalty from one SVD and writes the result into a copy of the program:
+
+```python
+from turbomace.readout_fit import apply_fit, readout_features, ridge_path
+
+train = readout_features(program, train_structures, device="cuda")  # E, F, dE/dw, dF/dw
+valid = readout_features(program, valid_structures, device="cuda")
+fits = ridge_path(train, train_energies, train_forces, lambdas=[10.0 ** k for k in range(-10, 2)])
+best = min(fits, key=lambda fit: score(fit.predict(valid)))  # your validation criterion
+apply_fit(program, best, train).save("refit.tmace")
+```
+
+- **Stress.** `readout_features(..., stress=True)` also caches stresses and their derivatives, for `ridge_path(..., stresses=...)`.
+- **Readouts are found from the data flow.** `readout_weights(program)` lists the weights of the `linear` maps whose output only the energy sum reads; it excludes any map feeding an activation, another layer or a shared path. A multi-head program takes `head=`, and the fit changes only that head's readouts and offsets.
+- **Objective.** The fit minimises energy and force-component mean-squared errors, each divided by its own count, plus `lambda |d|^2`. It also fits one unpenalised energy offset per element. Only the combinations of offsets that the training compositions determine are fitted: a single stoichiometry fixes only their composition-weighted sum. `fit.null_directions` lists the undetermined directions. `apply_fit` writes the minimum-norm offsets into `e0`.
+- **Exactness.** Predictions from the cached features equal the exported program on the engine to rounding (2e-12 eV in fp64).
+- **Results.** On rMD17 ethanol, malonaldehyde and uracil (64 frames to fit, 32 to validate), MACE-OMAT-0 medium's test errors fall from 48–67 meV and 262–314 meV/Å with an offset only to 11–22 meV and 50–66 meV/Å. That beats Adam on the same weights (21–29 meV, 66–79 meV/Å).
+- **Cost.** Features dominate the cost, and each solve takes milliseconds.
+  - One backward pass gives every structure's `dE/dw` in a batch.
+  - The force derivatives need one more pass per readout weight, or one per atom coordinate seeded in every structure at once. `orientation="auto"` takes the one with fewer passes.
+  - For the rMD17 molecules (192 frames) this takes 1.3–2.1 s per molecule on a B200 and 33 s on 10 CPU threads. Sweeping the 144 weights instead would take 6 s and 6 minutes.
+  - **Memory.** The force derivatives keep the derivative graph of each batch until its last pass. The peak is 3.5–3.8× that of `forces=False` with the weight sweep, and 4.5–5.0× with the coordinate sweep: about 230 MiB per 9-atom molecule in fp64 and 115 MiB in fp32. Lower `batch_size` if it does not fit.
+  - See the baselines [readout-ridge](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/readout-ridge-2026-12-15.md), [readout-sweeps](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/readout-sweeps-2026-12-15.md) and [its memory](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/readout-sweeps-memory-2026-12-19-rtx4080.md).
+- **Limits.** Small penalties give large weight changes: |d| ≈ 460 for ethanol, against weights of order 1. Check force stability and out-of-distribution geometries before running dynamics with the result. Full fine-tuning reaches lower errors; this is a fast baseline or a starting point.
+
+## Muon on the channel matrices
+
+`turbomace.optim.hybrid_optimizer` puts an orthogonalised-momentum (Muon) step on the hidden channel matrices and Adam on every other weight:
+
+```python
+from turbomace.optim import hybrid_optimizer, parameter_roles
+
+opt = hybrid_optimizer(net, lr=1e-4, elements=[1, 6, 8], adam_kwargs=dict(fused=True))  # the data's elements
+for batch in batches:
+    opt.zero_grad()
+    loss(net, batch).backward()
+    opt.step()
+```
+
+- **Roles.** `parameter_roles(net)` sorts the weights from the program's data flow:
+  - `"channel"`: the hidden `linear` maps, one matrix each, acting on channel space with the same map on every magnetic component;
+  - `"element_channel"`: the `elem_linear` maps, one matrix per element;
+  - `"readout"`: the maps that reach the energy only through linear maps and activations;
+  - `"embedding"`, `"radial"`, `"contraction"`: the remaining weights.
+
+  For MACE-OMAT-0 medium, Muon takes 25 tensors (35 matrices for H, C and O) and Adam the other 17. `elements` limits the element maps' Muon updates to the data's rows.
+- **The step.** `ChannelMuon` keeps one momentum per matrix and batches equal shapes through five Newton–Schulz iterations. It scales the step by `0.2 √max(m, n)` to match Adam's update size.
+  - A matrix with a non-finite gradient is skipped, and its momentum is kept.
+  - Frozen weights (`requires_grad=False`) are left out.
+  - `state_dict()` and `load_state_dict()` resume exactly.
+- **Results.** On #806's held-out rMD17 fine-tuning, the hybrid lowered the median test errors against Adam on every weight. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hybrid-muon-2026-12-15.md) (`turbomace bench hybrid-muon`). It is an option, not the default: three seeds on short, correlated trajectories are weak evidence.
+
+## Choose a device and derivative
+
+- CPU and CUDA are tested in float64 and float32. Move `net` and every input to the same device. Floating inputs must match the model dtype.
+- For position Hessians from `torch_op.energy`, load a CPU or CUDA fp64 model with `radial="exact"` and request a derivative graph. Higher derivatives use the slower PyTorch implementation.
+- For a strain derivative, apply the same differentiable strain to positions and Cartesian edge shifts before calling `net`. The energy gradient with respect to strain is stress times volume.
+- This training path excludes polar electrostatics and external dispersion corrections. See the [training API](../reference/modules/training.rst) for parameter names and model restrictions.
+
+## Replay a step as a CUDA graph
+
+On a GPU, a small batch's training step is mostly kernel launches: MACE-OMAT-0 medium takes about 35 ms per step on a B200 for one ethanol molecule or for sixteen. `GraphedStep` records one whole step as a CUDA graph and replays it for each new batch of the same shape. The step covers clearing the gradients, energies and forces with `create_graph=True`, the loss, the backward pass to the parameters and the optimiser step.
+
+```python
+import torch
+from turbomace.training import TrainableProgram
+from turbomace.training_graph import GraphedStep, pad_edges
+
+net = TrainableProgram(program).to("cuda", torch.float32)
+lr = torch.tensor(1e-4, device="cuda")  # a tensor, so schedules reach the replayed step
+opt = torch.optim.Adam(net.parameters(), lr=lr, capturable=True)
+
+def loss_fn(energy, forces, batch):
+    return ((energy - batch["energy"]) ** 2).mean() + ((forces - batch["forces"]) ** 2).mean()
+
+# batches: dicts of CUDA tensors (positions, species, system, sender, receiver, shifts, energy, forces)
+n_edges = max(b["sender"].shape[0] for b in batches)
+batches = [pad_edges(b, n_edges, r_max) for b in batches]
+step = GraphedStep(net, opt, loss_fn, batches[0])
+for batch in batches:
+    loss = step(batch)  # a CUDA tensor; .item() synchronises
+```
+
+- **Speed.** On a B200, replay is 4.9× faster for one ethanol in fp32 (7.2 ms against 35.1 ms), 3.6× for 8 and 2.7× for 16 ([baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/training-graph-2026-12-16.md)). Recording takes about 60 ms.
+- **Fixed shapes.** Every batch must have the recorded shapes, dtypes and number of systems. Features and heads are fixed too, unless every batch carries its own `"inputs"` from `net.prepare_inputs(system, n_systems, features)`; those are copied in per replay, so each batch can use its own heads. `pad_edges` brings batches to one edge count. Its extra edges join atom 0 to itself beyond the cutoff, so they change no energy, force or gradient.
+- **Warm-up steps train.** `GraphedStep` runs `warmup` ordinary steps (default 3) on the example batch before recording, as PyTorch's capture needs, so the weights move.
+- **Optimiser and loss.** The optimiser must step on the device: create Adam or AdamW with `capturable=True`. The loss function must not synchronise with the host, so no `.item()` and no boolean indexing.
+- **Learning rate.** A float learning rate is recorded as a constant, so a later change wouldn't reach the replay. `GraphedStep` raises `ValueError` if one changes. To schedule the rate, pass a device tensor as `lr` and change it in place; PyTorch's schedulers do this for tensor rates.
+- **Prepared inputs.** `net.prepare_inputs(system, n_systems, features)` builds the joint-embedding and head inputs on the device once. `net(..., inputs=...)` then makes no host copy. `GraphedStep` uses this for you.
+

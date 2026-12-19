@@ -359,7 +359,7 @@ struct D4Context::Impl {
                                            " positions, got " + std::to_string(input.n_atoms));
     }
     // The charge model's Ewald sum: periodic in all three directions when any is (as dftd4). The neighbour
-    // lattice of the coordination numbers, pair and three-body sums keeps the input's periodicity (TurboMACE #428).
+    // lattice of the coordination numbers, pair and three-body sums keeps the input's periodicity (TurboMACE).
     const Geometry geometry = promoted(input);
     // Resident coordinates are validated by NeighborCache::ensure_device.
     // make_lattice only receives host coordinates for the host API.

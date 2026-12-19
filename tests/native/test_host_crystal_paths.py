@@ -1,0 +1,162 @@
+"""CPU checks for the host-side decisions used by the CUDA compute paths."""
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from ase.build import bulk
+
+from turbomace import _auto_skin, _crystal, _local_updates
+from turbomace._repeated import _MP
+from turbomace.neighbors import build_graph
+
+
+class PairModel:
+    """Evaluate a quadratic pair sum on host arrays to check graph construction and lifting."""
+
+    r_max = 6.
+    dispersion = _hx_id = _head_id = None
+    takes_system_inputs = False
+    program = SimpleNamespace(ops=[SimpleNamespace(op=op) for op in _MP.split()])
+
+    def __init__(self):
+        self.engine = SimpleNamespace(_repeated_allowed=True)
+        self.uploads = 0
+
+    @staticmethod
+    def species_of(numbers):
+        return np.asarray(numbers, dtype=np.int32)
+
+    def device_graph(self, graph, *, repeated):
+        assert not repeated
+        self.uploads += 1
+        return graph
+
+    def compute_graph(self, g, **kwargs):
+        x = g.positions
+        d = x[g.receiver] - x[g.sender] + g.shifts
+        d2 = np.einsum("ij,ij->i", d, d)
+        inside = d2 < self.r_max ** 2
+        forces = np.zeros_like(x)
+        np.add.at(forces, g.sender[inside], d[inside])
+        np.add.at(forces, g.receiver[inside], -d[inside])
+        site = np.bincount(g.receiver[inside], weights=.5 * d2[inside], minlength=len(x))
+        return dict(energy=np.array([site.sum()]), forces=forces, node_energy=site,
+                    dE_dstrain=(d[inside].T @ d[inside])[None])
+
+    @staticmethod
+    def _finish(out, *args):
+        return out
+
+    def full(self, atoms):
+        graph, *_ = build_graph([atoms], self.r_max, self.species_of)
+        return self.compute_graph(graph)
+
+
+def check_fields(actual, reference):
+    for key in reference:
+        np.testing.assert_allclose(actual[key], reference[key], rtol=2e-12, atol=2e-8)
+
+
+def test_cached_basis_tracks_geometry_and_rejects_single_defect():
+    model = PairModel()
+    unit = bulk("Si", "diamond", a=5.43, cubic=True)
+    unit.rattle(.01, seed=10)
+    original = unit * 8
+
+    def verify(atoms):
+        out = _crystal.try_crystal(model, atoms, True, True, True)
+        check_fields(out, model.full(atoms))
+
+    verify(original)
+    plan = model._crystal_plan
+    assert plan is not None
+    verify(original.copy())
+    moved = unit.copy()
+    moved.positions[1, 2] += .006
+    verify(moved * 8)
+    strained = original.copy()
+    strained.set_cell(original.cell.array @ np.diag([1.002, .998, 1.]), scale_atoms=True)
+    verify(strained)
+    assert model._crystal_plan is plan and model.uploads == 1
+    broken = strained.copy()
+    broken.positions[-1, 1] += 1.e-8
+    assert _crystal.try_crystal(model, broken, True, True, True) is None
+    # Padding is measured from the build, even after many small successful moves.
+    moved.positions[1, 2] += .19
+    assert plan.match(moved * 8, model.r_max) is None
+    verify(moved * 8)
+    assert model.uploads == 2
+
+
+def test_strain_scan_uses_original_coordinates_and_shifts():
+    model = PairModel()
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 8
+    transform = _crystal.prepare_basis_strain(model, atoms, 6.35)
+    assert transform is not None
+    for scale in (1.01, .99, 1.):
+        f = np.diag([1., scale, 1.])
+        other = atoms.copy()
+        other.set_cell(atoms.cell.array @ f, scale_atoms=True)
+        check_fields(transform(f, True, True, True), model.full(other))
+    assert model.uploads == 1
+    atoms.numbers[-1] = 6
+    assert _crystal.prepare_basis_strain(model, atoms, 6.35) is None
+
+
+def test_local_update_on_small_cell_and_invalid_inputs():
+    model = PairModel()
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True)
+    for rows in ([], [1, 1], [-1], [8], [1.5]):
+        with pytest.raises(ValueError, match="mobile"):
+            _local_updates.prepare(model, atoms, rows, .1)
+    for limit in (True, 0, np.nan, 6.01):
+        with pytest.raises(ValueError, match="max_displacement"):
+            _local_updates.prepare(model, atoms, [1], limit)
+    ids = np.array([4, 2])
+    update = _local_updates.prepare(model, atoms, ids, .1)
+    atoms.positions[ids, 0] += [.04, -.06]
+    check_fields(update(atoms.positions[ids]), model.full(atoms))
+    with pytest.raises(ValueError, match="shape"):
+        update(atoms.positions)
+    for shift in (np.nan, .2):
+        with pytest.raises(ValueError, match="max_displacement"):
+            update(atoms.positions[ids] + shift)
+    model.engine._repeated_allowed = False
+    with pytest.raises(ValueError, match="no longer"):
+        update(atoms.positions[ids])
+
+
+def test_local_dependency_halo_and_frozen_pair_pruning():
+    # A line with a gap just beyond the cutoff. The two frozen endpoints
+    # cannot close that gap, but a mobile endpoint can.
+    from ase import Atoms
+
+    x = np.arange(30) * 4.
+    x[12:] += 2.08
+    atoms = Atoms("Si30", positions=np.column_stack([x, x * 0., x * 0.]))
+    graph, *_ = build_graph([atoms], 6.2, PairModel.species_of)
+    for mobile, last in [(10, 11), (11, 15)]:
+        sites, ix, edges = _local_updates._region(graph, [mobile], 6., .1)
+        assert ix[-1] == last
+        assert np.flatnonzero(sites)[-1] == min(last, mobile + 2)
+        assert np.isin(graph.sender[edges], ix).all()
+        assert np.isin(graph.receiver[edges], ix).all()
+
+
+def test_padding_policy_does_not_authorise_sampled_motion():
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 4
+    model = PairModel()
+    assert _auto_skin._build_width(model, atoms, None) is None
+    ref = dict(n=len(atoms), pos=atoms.positions.copy(), cell=atoms.cell.array.copy(),
+               pbc=atoms.pbc.copy(), numbers=atoms.numbers.copy())
+    nl = SimpleNamespace(_ref=ref, skin=.16)
+    atoms.positions[1, 0] += .3
+    assert _auto_skin._build_width(model, atoms, None) == .04
+    assert not _auto_skin._core._skin_fixed_motion(atoms.positions, ref["pos"], nl.skin)
+    model._auto_hits = 3
+    assert _auto_skin._build_width(model, atoms, nl) == .32
+    model._auto_hits = 12
+    assert _auto_skin._build_width(model, atoms, nl) == .16
+    atoms.positions[0, 0] += 2.
+    assert _auto_skin._build_width(model, atoms, nl) is None
+    assert _auto_skin._build_width(model, atoms[:-1], nl) is None

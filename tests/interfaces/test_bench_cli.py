@@ -27,6 +27,17 @@ def test_every_bench_module_is_a_benchmark_or_shared_code():
     assert not registered & benchmarks.LIBRARIES
 
 
+@pytest.mark.parametrize("name", [
+    "collective-variables", "committee-force-variance", "committee-mean-folding",
+    "committee-trained-mean", "committee-trained-readouts", "domain-staggered",
+    "md-skin-pilot", "pimd-compact", "relax-subspace", "relax-subspace-convergence",
+    "skin-ase-timing", "skin-crossover", "skin-stretch", "skin-stretch-driver",
+    "skin-trajectories", "umbrella-md",
+])
+def test_simulation_and_committee_commands_dispatch_to_drivers(name):
+    assert benchmarks.resolve(name, ["--help"], ROOT) == ("bench." + name.replace("-", "_"), ["--help"])
+
+
 def test_listing_imports_nothing_heavy():
     code = ("import sys\nfrom turbomace_doctor.cli import main\nassert main(['bench', '--list']) == 0\n"
             "heavy = [m for m in ('turbomace', 'bench', 'torch', 'numpy') if m in sys.modules]\n"
@@ -46,6 +57,9 @@ def test_unknown_names_and_the_old_engine_form_fail_with_a_hint(capsys):
 
 def test_selectors_and_shortcuts_resolve_to_the_right_driver():
     resolve = benchmarks.resolve
+    for name, module in (("spline-shells", "bench.spline_shells"), ("split-radial", "bench.split_radial")):
+        args = ["a.tmace", "b.tmace"]
+        assert resolve(name, args, ROOT) == (module, args)
     assert resolve("md", ["--model", "m", "--sweep"], ROOT) == ("bench.sweep_md", ["--model", "m"])
     assert resolve("md", ["--model", "m"], ROOT) == ("bench.compare_md", ["--model", "m"])
     assert resolve("pimd", ["--dispersion"], ROOT)[0] == "bench.pimd_dispersion"

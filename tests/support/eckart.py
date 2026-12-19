@@ -1,4 +1,4 @@
-"""The symmetric Eckart barrier of the RPMD rate tests (#66, #536): ``V = V0 sech^2(x/a)`` along x, free along y
+"""The symmetric Eckart barrier of the RPMD rate tests: ``V = V0 sech^2(x/a)`` along x, free along y
 and z, and its exact quantum rate (Craig and Manolopoulos, J. Chem. Phys. 122, 084106 (2005))."""
 
 import numpy as np

@@ -1,4 +1,4 @@
-"""CudaEngine.memory_report: byte counts by buffer category after an evaluation (#20)."""
+"""CudaEngine.memory_report: byte counts by buffer category after an evaluation."""
 
 import numpy as np
 import pytest
@@ -24,7 +24,7 @@ def test_memory_report_counts_engine_buffers(precision):
     for key in ("node_values", "edge_values", "graph", "edge_geometry", "device_used", "device_total"):
         assert rep[key] > 0, key
     per_value = sum(v for k, v in rep.items() if k.startswith("value "))
-    # node buffers share an arena by lifetime (#22): what is allocated is at most the sum of the values
+    # node buffers share an arena by lifetime: what is allocated is at most the sum of the values
     assert rep["edge_values"] + rep["node_values"] <= per_value * 1.3
     assert 0 < rep["node_arena_used"] <= rep["node_values"]
     # Y (values[0]) holds data and gradient for every edge: at least 2 * nY * E elements
@@ -53,7 +53,7 @@ for name in NAMES:
         out[f"{name}/{precision}/node_bytes"] = np.array(tm.engine.memory_report()["node_arena_used"])
         res = tm.compute_graph(g, forces=False, virial=False)  # energy only: a plan without gradients
         out[f"{name}/{precision}/energy_only"] = res["energy"]
-        tm.engine.checkpointing = True  # replay layer internals before their backward (#24)
+        tm.engine.checkpointing = True  # replay layer internals before their backward
         for k, v in tm.compute_graph(g, node_energy=True).items():
             out[f"{name}/{precision}/ckpt/{k}"] = v
         out[f"{name}/{precision}/ckpt_bytes"] = np.array(tm.engine.memory_report()["node_arena_used"])
@@ -70,7 +70,7 @@ np.savez(sys.argv[1], **out)
 
 
 def test_planned_buffers_are_bit_identical(tmp_path):
-    """The lifetime-planned node arena (#22) and layer checkpointing (#24) change only where buffers live
+    """The lifetime-planned node arena and layer checkpointing change only where buffers live
     and what is recomputed: every output must equal TM_PLAN=0 (each value in its own buffers, no replay)
     bit for bit, the arena must be smaller, and checkpointing must not enlarge it."""
     from support.process_helpers import ROOT, python_env, run_python
@@ -110,7 +110,7 @@ def test_planned_buffers_are_bit_identical(tmp_path):
 
 @pytest.mark.parametrize("precision", ["fp32"])
 def test_reserve_external_makes_the_choosers_leave_room(precision):
-    """engine.reserve_external (#114): bytes the caller keeps beside the engine. Every chooser plans as if that much less
+    """engine.reserve_external: bytes the caller keeps beside the engine. Every chooser plans as if that much less
     were free, so a reservation of the whole device turns an untiled call into a tiled or checkpointed one (same results
     to rounding); without automatic checkpointing the tile chooser tiles it by itself (deterministic, same results to
     rounding), and setting it back to 0 returns to the untiled plan with the first call's bits."""
@@ -162,7 +162,7 @@ def test_reserve_external_makes_the_choosers_leave_room(precision):
 
 
 def test_repeated_large_compute_keeps_torch_cache_flat(monkeypatch):
-    """compute() on large systems returns torch's cache before staging its inputs (#115).
+    """compute() on large systems returns torch's cache before staging its inputs.
 
     The previous call's outputs stay in torch's cache; staging the next call's inputs into those blocks left a block
     partly in use, so the empty_cache() after the neighbour list could not return it and every later call ran with a
@@ -201,7 +201,7 @@ def test_repeated_large_compute_keeps_torch_cache_flat(monkeypatch):
 
 def test_counts_graph_with_host_offload(monkeypatch):
     """A large compute() after a tiled call takes the counts-only graph also when that call used the host offload
-    (#105 round 2: the capacity limit, where it saves the stored list and graph build); TM_COUNTS_OFFLOAD=0 restores the
+    (round 2: the capacity limit, where it saves the stored list and graph build); TM_COUNTS_OFFLOAD=0 restores the
     earlier rule (decide from the free memory after the count pass)."""
     import types
     skip_unless_cuda()
@@ -225,8 +225,7 @@ def test_counts_graph_with_host_offload(monkeypatch):
 
 def test_counts_graph_after_offload_falls_back_to_stored_edges(monkeypatch):
     """A compute() chunk that took the counts-only graph after a host-offload call and runs out of device memory is
-    repeated once with the stored rule, and the model keeps to that rule (#105: 25.89M atoms of SrTiO3 with
-    MACE-OMAT-0 medium fp32 ran with stored edges only). Other errors, and out of memory on any other path, are raised."""
+    repeated once with the stored rule, and the model keeps to that rule (large systems that only fit with stored edges). Other errors, and out of memory on any other path, are raised."""
     import types
     skip_unless_cuda()
     from turbomace.model import TurboMACE

@@ -1,4 +1,4 @@
-/* LAMMPS pair style for TurboMACE, KOKKOS variant (#40); see pair_turbomace_kokkos.h. */
+/* LAMMPS pair style for TurboMACE, KOKKOS variant; see pair_turbomace_kokkos.h. */
 #include "pair_turbomace_kokkos.h"
 
 #include "atom_kokkos.h"
@@ -61,7 +61,7 @@ void PairTurboMACEKokkos<DeviceType>::init_style()
   auto ha = Kokkos::create_mirror_view(d_active_of_type);
   for (int t = 0; t <= n; ++t) {
     const int sp = t < int(species_of_type.size()) ? species_of_type[size_t(t)] : -1;
-    h(t) = std::max(sp, 0);  // NULL types (pair_style hybrid, #553) take species 0, have no edges, and no energy
+    h(t) = std::max(sp, 0);  // NULL types (pair_style hybrid) take species 0, have no edges, and no energy
     ha(t) = sp >= 0 ? 1 : 0;
   }
   Kokkos::deep_copy(d_species_of_type, h);
@@ -69,25 +69,27 @@ void PairTurboMACEKokkos<DeviceType>::init_style()
 }
 
 // Compare the species of every row with its type's (the types can change without a neighbour-list rebuild, fix
-// sgcmc, #553) and refresh the rows that differ. True if any did.
+// sgcmc) and refresh the rows that differ. True if any did.
 template <class DeviceType>
 bool PairTurboMACEKokkos<DeviceType>::refresh_species(int64_t N)
 {
   auto type = atomKK->k_type.template view<DeviceType>();
   auto sp = d_species;
   auto sot = d_species_of_type;
-  int changed = 0;
+  // A sum counts the refreshed rows: its identity is 0. Kokkos::Max's identity is INT_MIN, which read as "changed"
+  // on every step without a rebuild and so rebuilt the engine's graph on every step.
+  int64_t changed = 0;
   Kokkos::parallel_reduce(
       "turbomace:species_check", Kokkos::RangePolicy<DeviceType>(0, N),
-      KOKKOS_LAMBDA(const int i, int &acc) {
+      KOKKOS_LAMBDA(const int i, int64_t &acc) {
         const int s = sot(type(i));
         if (sp(i) != s) {
           sp(i) = s;
-          acc = 1;
+          acc += 1;
         }
       },
-      Kokkos::Max<int>(changed));
-  return changed != 0;
+      changed);
+  return changed > 0;
 }
 
 // sender/receiver of every neighbour pair (owned receivers, all skin pairs: the engine's cutoff zeroes the rest)
@@ -142,6 +144,12 @@ void PairTurboMACEKokkos<DeviceType>::build_edges(int64_t N)
 template <class DeviceType>
 void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
 {
+  // compute turbomace/timing: KOKKOS fences only while it is defined, so the times are the kernels'
+  const bool timed = timing.on;
+  if (timed) {
+    Kokkos::fence();
+    timing.t0 = Timing::clk::now();
+  }
   ev_init(eflag, vflag, 0);
   if (vflag_atom) error->all(FLERR, "pair_style turbomace/kk does not compute per-atom virials");
   if (on_cpu || on_metal)
@@ -159,9 +167,17 @@ void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
   const bool rebuild = neighbor->ago == 0 || N != last_rows;
   bool changed = rebuild;
   if (rebuild) {
+    if (timed) {
+      Kokkos::fence();
+      timing.tg = Timing::clk::now();
+    }
     build_edges(N);
     build_halo();
     last_rows = N;
+    if (timed) {
+      Kokkos::fence();
+      timing.graph += Timing::ms(timing.tg);
+    }
   } else {
     changed = refresh_species(N);
   }
@@ -217,6 +233,11 @@ void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
     virial[3] -= vir[1];
     virial[4] -= vir[2];
     virial[5] -= vir[5];
+  }
+  if (timed) {
+    Kokkos::fence();
+    timing.total += Timing::ms(timing.t0);
+    ++timing.calls;
   }
 }
 

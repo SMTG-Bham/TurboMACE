@@ -1,4 +1,4 @@
-"""Spatial node order of the CUDA device graph build (#109, ``TM_MORTON``).
+"""Spatial node order of the CUDA device graph build (``TM_MORTON``).
 
 From ``TM_MORTON_MIN`` atoms the build orders the nodes along a Morton curve of their positions within each system and
 species, so atoms given in any order sit near their neighbours in memory. Only the summation order changes: results

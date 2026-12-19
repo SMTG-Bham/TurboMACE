@@ -1,4 +1,4 @@
-// #289: the conv fused sender pass forms the reverse edge's T from the edge's T by parity. This checks the identity
+// the conv fused sender pass forms the reverse edge's T from the edge's T by parity. This checks the identity
 // it relies on, bit for bit, as the engine forms its harmonics: unit = v * (1 / sqrt(|v|^2)) in float64, Y from
 // sph::eval in the feature type; for the reverse edge v is exactly negated. Expected: Y_rev[k] = -Y[k] for odd l and
 // Y[k] for even l (zeros may differ in sign only), and a CG-weighted sum t = sum c * Y (pair_T's loop) gives

@@ -1,4 +1,4 @@
-"""Stage 2 of the path-integral code (#60): biases on the centroid, PLUMED's lifecycle and restarts.
+"""Stage 2 of the path-integral code: biases on the centroid, PLUMED's lifecycle and restarts.
 
 ``H_P + P B(qbar)`` sampled at ``exp(-beta H_P / P)`` weights the centroid by ``exp(-beta B)``: a harmonic restraint
 on the centroid distance of two free particles gives the classical distance distribution ``r^2 exp(-beta B(r))``
@@ -13,9 +13,9 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import HarmonicTrap, NaNLater, OOMOnce, state_from
+from support.pimd_helpers import Crash, HarmonicTrap, NaNLater, OOMOnce, RunawayLater, crash_after, state_from
 from turbomace import units
-from turbomace.pimd import PILE, DistanceRestraint, PlumedBias, pimd, read_colvar
+from turbomace.pimd import PILE, CentroidBarostat, DistanceRestraint, PlumedBias, pimd, read_colvar
 from turbomace.pimd.plumed import parse_input, plumed_kernel, validate_input
 
 torch.set_default_dtype(torch.float64)
@@ -186,15 +186,17 @@ def test_restart_preserves_the_minimum_image_convention(tmp_path, skew, periodic
 
 
 def test_centroid_restraint_samples_exp_minus_beta_b_with_beads():
-    """At P = 4 the restraint keeps the classical width (a bead force divided by P would widen it four-fold)."""
+    """At P = 4 the restraint keeps the classical width (a bead force divided by P would widen it four-fold).
+    2000 steps: over ten seeds the mean distance was within 0.0009 A of the exact one and the variance within 7% of it
+    (standard deviation 3.4% between seeds), against tolerances of 0.004 A and 15%."""
     T, kappa, at, P = 300.0, 5.0, 2.0, 4
-    res = pimd([pair()] * 48, HarmonicTrap(0.0), beads=P, temperature=T, timestep=0.5, steps=6000,
+    res = pimd([pair()] * 48, HarmonicTrap(0.0), beads=P, temperature=T, timestep=0.5, steps=2000,
                thermostat=PILE(tau=20.0), seed=P, bias=DistanceRestraint(0, 1, at, kappa),
                trajectory_interval=10)
     r = centroid_distance(res)[48 * 20:]
     mean, var = exact_distance_moments(kappa, at, T)
     assert np.mean(r) == pytest.approx(mean, abs=0.004)
-    assert np.var(r) == pytest.approx(var, rel=0.08)
+    assert np.var(r) == pytest.approx(var, rel=0.15)
 
 
 def test_bias_appears_in_log_and_conserved_quantity():
@@ -327,7 +329,7 @@ PRINT ARG=d1 FILE={tmp_path}/COLVAR
 @needs_plumed
 def test_plumed_restart_after_a_failed_walker_and_reuse(tmp_path):
     """After a walker fails, a restart gives PLUMED the surviving walkers' own inputs, and one PlumedBias drives
-    several calls: dropping a failed walker leaves the inputs it was given unchanged (#96)."""
+    several calls: dropping a failed walker leaves the inputs it was given unchanged."""
     walkers = [Atoms("H2", positions=[[0, 0, 0], [0.5, 0, 0]]), Atoms("HeH", positions=[[0, 0, 0], [0.5, 0, 0]]),
                Atoms("H2", positions=[[0, 0, 0], [0, 0.5, 0]])]
     kw = dict(beads=3, seed=1, log_interval=5)
@@ -354,7 +356,7 @@ def test_plumed_rejects_shared_files_and_counts_inputs(tmp_path):
         pimd([pair(), pair()], HarmonicTrap(0.1), beads=2, steps=2, bias=PlumedBias(paths))
     with pytest.raises(ValueError, match="inputs for"):
         pimd([pair(), pair()], HarmonicTrap(0.1), beads=2, steps=2, bias=PlumedBias(paths[:1]))
-    # inputs side by side get their own default logs (#100)
+    # inputs side by side get their own default logs
     side = []
     for k, at in enumerate((1.9, 2.1)):
         p = tmp_path / f"w{k}.dat"
@@ -418,3 +420,208 @@ def test_force_retry_completes_before_plumed(tmp_path):
         col = read_colvar(run_dir / f"window_{w:03d}" / "COLVAR")
         np.testing.assert_allclose(col["time"], 0.5 * np.arange(31), atol=1e-6)  # one update per step
         np.testing.assert_array_equal(col, read_colvar(ref_dir / f"window_{w:03d}" / "COLVAR"))
+
+
+class CountingTrap(HarmonicTrap):
+    """A trap that refuses more than ``limit`` model calls (a rebuild loop fails fast instead of hanging)."""
+
+    def __init__(self, k, limit):
+        super().__init__(k)
+        self.limit = limit
+
+    def compute_torch(self, *args, **kwargs):
+        if self.calls >= self.limit:
+            raise RuntimeError(f"more than {self.limit} model calls")
+        return super().compute_torch(*args, **kwargs)
+
+
+@needs_plumed
+def test_plumed_steps_check_runaway_forces_as_the_device_bias_does(tmp_path):
+    """With PLUMED (the host bias path) a finite runaway model force (RunawayLater, 1e6 eV/A) fails its walker at the
+    step it appears, as with the device restraint (#847): the other walker runs on with the trajectory it has alone
+    (same structure id), and PLUMED saw one update per completed step of each walker, none for the failed step."""
+    walkers = [Atoms(s, positions=[[0, 0, 0], [0.9, 0, 0]]) for s in ("H2", "HeH")]
+    kw = dict(beads=2, temperature=300.0, timestep=0.5, steps=6, seed=3, log_interval=1, init="free")
+    for d in ("pair", "alone"):
+        (tmp_path / d).mkdir()
+    native = pimd(walkers, RunawayLater(after=1), bias=DistanceRestraint(0, 1, 1.0, 1.0), **kw)
+    assert [(r.failed, r.steps) for r in native] == [(False, 6), (True, 0)], [(r.failed, r.steps) for r in native]
+    run = pimd(walkers, RunawayLater(after=1), bias=PlumedBias(_write_inputs(tmp_path / "pair", [1.0, 1.0], 1.0)),
+               **kw)
+    assert [(r.failed, r.steps) for r in run] == [(False, 6), (True, 0)], [(r.failed, r.steps) for r in run]
+    alone = pimd(walkers[:1], RunawayLater(after=1), bias=PlumedBias(_write_inputs(tmp_path / "alone", [1.0], 1.0)),
+                 structure_ids=[0], **kw)[0]
+    np.testing.assert_array_equal(run[0].beads, alone.beads)
+    np.testing.assert_array_equal(run[0].log, alone.log)
+    rows = [len(read_colvar(tmp_path / "pair" / f"window_{w:03d}" / "COLVAR")) for w in range(2)]
+    assert rows == [7, 1], rows  # steps 0-6, and step 0 only
+
+
+@needs_plumed
+@pytest.mark.parametrize("bias", ["plumed", "device"])
+def test_zero_skin_rebuilds_once_per_step(tmp_path, bias):
+    """With ``skin=0`` every step rebuilds its list and calls the model once, with PLUMED (the host bias path, which
+    looped on the rebuilt list before #847) as with the device restraint: one call to start and one per step, and
+    one PLUMED update per step."""
+    steps = 4
+    model = CountingTrap(0.2, limit=3 * (steps + 1))
+    b = PlumedBias(_write_inputs(tmp_path, [1.0], 1.0)) if bias == "plumed" else DistanceRestraint(0, 1, 1.0, 1.0)
+    res, stats = pimd(Atoms("H2", positions=[[0, 0, 0], [0.9, 0, 0]]), model, beads=2, steps=steps, skin=0,
+                      bias=b, return_stats=True)
+    assert not res.failed and model.calls == steps + 1, model.calls
+    if bias == "plumed":
+        np.testing.assert_allclose(read_colvar(tmp_path / "window_000" / "COLVAR")["time"],
+                                   np.arange(steps + 1) * res.config["timestep"], atol=1e-9)
+
+
+@needs_plumed
+@pytest.mark.parametrize("barostat", [True, False])
+def test_non_finite_plumed_strain_fails_its_walker_under_a_barostat(tmp_path, monkeypatch, barostat):
+    """A non-finite PLUMED virial (dB/dstrain, which a barostat adds to its pressure) fails its walker at that step
+    under a barostat (#847); without one it is not used and the walker runs on."""
+    from turbomace.pimd import plumed as plumed_module
+
+    contexts = []
+    init, calc = plumed_module._Context.__init__, plumed_module._Context.calc
+
+    def record(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        contexts.append(self)
+
+    def poison(self, step, positions, checkpoint):
+        out = calc(self, step, positions, checkpoint)
+        if self is contexts[1] and step >= 3:
+            self.virial[...] = np.nan
+        return out
+
+    monkeypatch.setattr(plumed_module._Context, "__init__", record)
+    monkeypatch.setattr(plumed_module._Context, "calc", poison)
+    box = 6.0
+    walkers = [Atoms("H3", positions=box / 2 + 0.3 * np.arange(3)[:, None] * np.ones(3), cell=np.eye(3) * box,
+                     pbc=True) for _ in range(2)]
+    for w, path in enumerate(_write_inputs(tmp_path, [0.6, 0.6], 2.0)):
+        path.write_text(path.read_text().replace("ATOMS=1,2 NOPBC", "ATOMS=1,3"))
+    kw = dict(beads=2, temperature=300.0, timestep=0.5, steps=6, seed=5, log_interval=1, init="free")
+    if barostat:
+        kw["barostat"] = CentroidBarostat(pressure=0.5, compressibility=1.0, tau=100.0)
+    res = pimd(walkers, HarmonicTrap(1.0, centre=(3.0, 3.0, 3.0)), bias=PlumedBias(sorted(tmp_path.glob("*/plumed.dat"))),
+               **kw)
+    expected = [(False, 6), (True, 2)] if barostat else [(False, 6), (False, 6)]
+    assert [(r.failed, r.steps) for r in res] == expected, [(r.failed, r.steps) for r in res]
+
+
+def _print_input(d, strides, restraint=False):
+    """A PLUMED input in ``d`` printing the distance every ``stride`` steps to one COLVAR per stride."""
+    d.mkdir(parents=True, exist_ok=True)
+    lines = ["UNITS LENGTH=A ENERGY=eV TIME=fs", "d: DISTANCE ATOMS=1,2 NOPBC"]
+    if restraint:
+        lines.append("r: RESTRAINT ARG=d AT=0.9 KAPPA=1.0")
+    lines += [f"PRINT ARG=d STRIDE={k} FILE={d}/COLVAR{k}" for k in strides]
+    (d / "plumed.dat").write_text("\n".join(lines) + "\n")
+    return d / "plumed.dat"
+
+
+@needs_plumed
+@pytest.mark.parametrize("strides, restraint, legs, interval", [
+    ((2,), False, (5, 9, 12), 0),  # only PRINT, every checkpoint (the final ones) off its stride
+    ((2, 3), False, (5, 12), 0),  # mixed strides, neither on the checkpoint step
+    ((2,), False, (12,), 3),  # intermediate checkpoints every 3 steps, crashed in step 5 (restart from 3)
+    ((1,), True, (5, 12), 0),  # aligned control (a restraint runs every step)
+])
+def test_plumed_rows_survive_off_stride_checkpoints(tmp_path, strides, restraint, legs, interval):
+    """Rows a PRINT buffered before a checkpoint step on which no PLUMED action runs are flushed before the
+    checkpoint records the file sizes (#848): restarted and extended runs give every row of an uninterrupted run."""
+    atoms = Atoms("H2", positions=[[0, 0, 0], [0.9, 0, 0]])
+    kw = dict(beads=2, timestep=0.5, seed=4, init="free")
+    ref = _print_input(tmp_path / "ref", strides, restraint)
+    pimd(atoms, HarmonicTrap(0.2), steps=legs[-1], bias=PlumedBias(ref), **kw)
+    run = _print_input(tmp_path / "run", strides, restraint)
+    ck = dict(checkpoint_dir=tmp_path / "ck", checkpoint_interval=interval)
+    if interval:
+        with pytest.raises(Crash):
+            pimd(atoms, crash_after(HarmonicTrap(0.2), 5), steps=legs[-1], bias=PlumedBias(run), **kw, **ck)
+    for n in legs:
+        pimd(atoms, HarmonicTrap(0.2), steps=n, bias=PlumedBias(run), **kw, **ck)
+    for k in strides:
+        got, want = read_colvar(tmp_path / "run" / f"COLVAR{k}"), read_colvar(tmp_path / "ref" / f"COLVAR{k}")
+        np.testing.assert_allclose(got["time"], 0.5 * np.arange(0, legs[-1] + 1, k), atol=1e-9)
+        np.testing.assert_allclose(got["d"], want["d"], rtol=0, atol=1e-12)
+
+
+@needs_plumed
+def test_fresh_start_moves_the_continuation_record_with_its_colvar(tmp_path):
+    """A fresh run (no checkpoint) writing the COLVAR of an earlier restarted run starts without that run's
+    continuation record, which follows the old file to PLUMED's backup (#848): both files read correctly."""
+    atoms = Atoms("H2", positions=[[0, 0, 0], [0.9, 0, 0]])
+    kw = dict(beads=2, timestep=0.5, seed=4, init="free")
+    dat = _print_input(tmp_path / "w", (1,), restraint=True)
+    col = tmp_path / "w" / "COLVAR1"
+    for n in (3, 6):
+        pimd(atoms, HarmonicTrap(0.2), steps=n, bias=PlumedBias(dat), checkpoint_dir=tmp_path / "ck", **kw)
+    assert Path(str(col) + ".continuation.json").exists() and len(read_colvar(col, exclude_bootstrap=False)) == 8
+    pimd(atoms, HarmonicTrap(0.2), steps=10, bias=PlumedBias(dat), **kw)
+    assert not Path(str(col) + ".continuation.json").exists()
+    assert len(read_colvar(col)) == len(read_colvar(col, exclude_bootstrap=False)) == 11
+    old = tmp_path / "w" / "bck.0.COLVAR1"
+    np.testing.assert_allclose(read_colvar(old)["time"], 0.5 * np.arange(7), atol=1e-9)
+
+
+@needs_plumed
+def test_plumed_rejects_files_written_twice_under_other_names(tmp_path):
+    """Written files (outputs, logs, continuation records) are compared by resolved path, within a walker and
+    across walkers, and no written file may be an input (#848)."""
+    head = "UNITS LENGTH=A ENERGY=eV TIME=fs\nd: DISTANCE ATOMS=1,2 NOPBC\n"
+
+    def inputs(case, *bodies):
+        out = []
+        for w, body in enumerate(bodies):
+            d = tmp_path / f"case{case}_w{w}"
+            d.mkdir()
+            (d / "plumed.dat").write_text(head + body.format(d=d, root=tmp_path) + "\n")
+            out.append(d / "plumed.dat")
+        return out
+
+    (tmp_path / "sub").mkdir()
+    cases = [
+        (("PRINT ARG=d FILE={root}/COLVAR", "PRINT ARG=d FILE={root}/sub/../COLVAR"), "both write"),
+        (("PRINT ARG=d FILE={d}/plumed.dat",), "input"),
+        (("PRINT ARG=d FILE={d}/C\nPRINT ARG=d STRIDE=2 FILE={d}/./C",), "twice"),
+        (("PRINT ARG=d FILE={d}/C\nPRINT ARG=d FILE={d}/C.continuation.json",), "twice"),
+        (("PRINT ARG=d FILE={d}/plumed.log",), "twice"),
+        (("PRINT ARG=d FILE={d}/C", "PRINT ARG=d FILE={root}/case5_w0/plumed.log"), "both write"),
+    ]
+    for case, (bodies, match) in enumerate(cases):
+        paths = inputs(case, *bodies)
+        with pytest.raises(ValueError, match=match):
+            pimd([pair() for _ in paths], HarmonicTrap(0.1), beads=2, steps=1, bias=PlumedBias(paths))
+
+
+def test_plumed_missing_dependencies_name_what_is_missing(tmp_path, monkeypatch):
+    """Without PLUMED's binding, a run with a PlumedBias raises ImportError with the install hint (this case needs no
+    PLUMED, so it runs everywhere); with the binding, a kernel path that does not exist and no kernel at all raise
+    PLUMED's own errors, naming the path and PLUMED_KERNEL (#851)."""
+    import sys
+
+    from turbomace.pimd import plumed as plumed_module
+
+    p = tmp_path / "plumed.dat"
+    p.write_text("UNITS LENGTH=A ENERGY=eV TIME=fs\nd: DISTANCE ATOMS=1,2 NOPBC\nr: RESTRAINT ARG=d AT=1 KAPPA=1\n")
+    run = dict(beads=2, steps=2)
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, "plumed", None)  # import plumed raises ImportError
+        with pytest.raises(ImportError, match="pip install plumed.*PLUMED_KERNEL"):
+            pimd(pair(), HarmonicTrap(0.5), bias=PlumedBias(p), **run)
+    try:
+        import plumed  # noqa: F401
+    except ImportError:
+        pytest.skip("the kernel cases need PLUMED's binding")
+    with pytest.raises(RuntimeError, match="/nonexistent/libplumedKernel.so"):
+        pimd(pair(), HarmonicTrap(0.5), bias=PlumedBias(p, kernel="/nonexistent/libplumedKernel.so"), **run)
+    monkeypatch.delenv("PLUMED_KERNEL", raising=False)
+    monkeypatch.setattr(plumed_module, "plumed_kernel", lambda: None)
+    try:
+        pimd(pair(), HarmonicTrap(0.5), bias=PlumedBias(p), **run)
+    except RuntimeError as exc:
+        assert "PLUMED_KERNEL" in str(exc), exc
+    else:
+        pytest.skip("this binding finds a kernel without PLUMED_KERNEL")

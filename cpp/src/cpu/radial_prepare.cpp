@@ -2,11 +2,12 @@
 // Keep OpenMP out of HIP translation units when the host compiler uses a different runtime.
 #include "radial_host.hpp"
 
+#include <atomic>
 #include <map>
 #include <string>
 
 #ifdef __linux__
-#include <sys/mman.h>  // madvise: the old rows of an incremental rebuild go back page by page (#507)
+#include <sys/mman.h>  // madvise: the old rows of an incremental rebuild go back page by page
 #endif
 
 #ifdef TM_HIP_HOST_TABLES
@@ -20,10 +21,10 @@ namespace turbomace {
 
 #ifdef TM_HIP_HOST_TABLES
 namespace {
-// LibSci 25.09's overlapping host DGEMMs faulted with private, valid buffers on
-// ARCHER2. Guard only cold HIP table evaluation, across both engines and OMP
-// workers. Inspect the resolved symbol, not BLA_VENDOR or an unrelated loaded
-// library. Static/unknown providers and other backends keep their existing path.
+// LibSci 25.09's overlapping host DGEMMs fault with private, valid buffers.
+// Guard only cold HIP table evaluation, across both engines and OMP workers.
+// Inspect the resolved symbol, not BLA_VENDOR or an unrelated loaded library.
+// Static/unknown providers and other backends keep their existing path.
 bool libsci_host_tables() {
   static const bool required = [] {
     Dl_info info{};
@@ -42,13 +43,15 @@ TM_PREC_BEGIN
 
 void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vector<int32_t>& present,
                              double& last_err, bool store_float, bool pair_grid, bool incremental, bool hi_float,
-                             bool pack_rows) {
-  // hi_float (#294, the packed fp64 CPU table): C and D are rounded to float, A and B stay double; the grid search
+                             bool pack_rows, const Graph* reach, bool quintic, bool stop_over_budget) {
+  partial_grid = false;
+  // hi_float (the packed fp64 CPU table): C and D are rounded to float, A and B stay double; the grid search
   // and the stored-table error include that rounding
-  hi_float = hi_float && !store_float;
+  hi_float = hi_float && !store_float && !quintic;
   hi_float_used = false;
-  // pack_rows (#505): the fill writes the packed rows (RadialOp::packed) itself, so the double table never exists
+  // pack_rows: the fill writes the packed rows (RadialOp::packed) itself, so the double table never exists
   const bool fill_packed = std::is_same_v<real, double> && pack_rows && hi_float;
+  const bool fill_floats = store_float && bool(float_buffer);  // the rows go to the caller's float buffer
   struct {
     int n_elements;
     const Options& opt;
@@ -106,7 +109,9 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
       }
   }
   const int64_t P = int64_t(pairs.size());
-  per_pair = pair_grid && P > 1;
+  // the quintic needs few intervals, so a single table also gains from the finer per-pair segments
+  per_pair = pair_grid && (P > 1 || quintic);
+  const int nk = quintic ? 6 : 4;  // coefficients per column and interval
   const bool fine_steps = per_pair && env_on("TM_GRID_STEPS");
   const int64_t NG = per_pair ? P : 1;  // grids: one per table, or one shared
   // TM_PROFILE: phase times of the table build on stderr (model load / first call setup cost)
@@ -126,7 +131,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   // column scale: max |R| over the physical range, per column
   std::vector<double> colmax(n_out, double(0));
   const double rmin = eng.opt.spline_rmin;
-  // The table build evaluates the MLP in batches (exact_rows, GEMMs per layer; #23 follow-up) instead of one
+  // The table build evaluates the MLP in batches (exact_rows, GEMMs per layer) instead of one
   // distance at a time. TM_TABLE_BATCH=0 keeps the per-distance evaluation (A/B).
   static const bool batched = env_on("TM_TABLE_BATCH");
   // value and d/dr of n distances for pair (s, t): rows of Y/D [n, n_out]
@@ -143,7 +148,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     }
   };
   auto knot_r = [&](double r) { return std::min<double>(std::max<double>(r, 1e-4), cut_rmax * (1 - 1e-12)); };
-  // Reuse of the earlier build (#295, TM_TABLE_INCR=0 disables): the tables of pairs the engine already had keep
+  // Reuse of the earlier build (TM_TABLE_INCR=0 disables): the tables of pairs the engine already had keep
   // their grids and rows when everything the search reads is the same. A pair's grid depends only on its own MLP
   // values and on the column scale colmax, so a larger element set changes it only through colmax.
   static const bool incr_env = env_on("TM_TABLE_INCR");
@@ -151,13 +156,14 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   std::vector<int64_t> old_of(size_t(P), -1);  // index of the table's entry in table_cache, or -1: build it
   // the cached rows are still held, in the form this build writes (packed rows, or the table)
   const bool rows_held =
-      table_cache.packed == fill_packed &&
-      (fill_packed ? packed_stride == packed_row_bytes(n_out) && packed_rows == table_cache.rows && table.empty()
-                   : packed_stride == 0 && int64_t(table.size()) == table_cache.rows * 4 * n_out);
+      table_cache.packed == fill_packed && table_cache.floats == fill_floats &&
+      (fill_floats ? float_rows != nullptr
+       : fill_packed ? packed_stride == packed_row_bytes(n_out) && packed_rows == table_cache.rows && table.empty()
+                   : packed_stride == 0 && int64_t(table.size()) == table_cache.rows * nk * n_out);
   if (want_incr && table_cache.valid && table_cache.store_float == store_float && table_cache.hi_float == hi_float &&
       table_cache.tol == eng.opt.spline_tol && table_cache.rmin == rmin && table_cache.NS == NS &&
-      table_cache.fine_steps == fine_steps && table_cache.dedup == dedup_used && table_cache.n_out == n_out &&
-      rows_held) {
+      table_cache.fine_steps == fine_steps && table_cache.quintic == quintic &&
+      table_cache.dedup == dedup_used && table_cache.n_out == n_out && rows_held) {
     std::map<std::pair<int64_t, int64_t>, int64_t> have;
     for (size_t e = 0; e < table_cache.entries.size(); ++e)
       have[{table_cache.entries[e].a, table_cache.entries[e].b}] = int64_t(e);
@@ -225,7 +231,8 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     bool capped_any = false;
     for (int sgi = 0; sgi < NS; ++sgi) capped_any = capped_any || en.capped[size_t(sgi)];
     if (capped_any) { old_of[size_t(pi)] = -1; continue; }  // its notice reads the errors of the old scale
-    for (int sgi = 0; sgi < NS; ++sgi) build[size_t(pi * NS + sgi)] = !(en.fail_min[size_t(sgi)] > fail_limit);
+    for (int sgi = 0; sgi < NS; ++sgi)
+      build[size_t(pi * NS + sgi)] = !en.nseg[size_t(sgi)] || !(en.fail_min[size_t(sgi)] > fail_limit);
   }
   const int64_t n_reused = std::count_if(old_of.begin(), old_of.end(), [](int64_t o) { return o >= 0; });
   auto is_new = [&](int64_t gs) { return build[size_t(gs)] != 0; };
@@ -240,6 +247,51 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   std::vector<double> gerr(size_t(NG * NS), 0.0);
   // smallest error among the levels (and fine-step trials) that failed, per segment: the reuse bound above
   std::vector<double> fail_min(size_t(NG * NS), std::numeric_limits<double>::infinity());
+  std::vector<uint8_t> covered;
+  if (reach && want_incr && fill_packed && reach->E && std::isfinite(inv_pseg_len)) {
+    // Occupancy is relative to the actual table ID, so pairs sharing a
+    // transform share the union of their segments, in either edge order.
+    std::vector<uint8_t> occupied(size_t(P * NS), 0);
+    bool valid = true;
+    for (int64_t e = 0; e < reach->E; ++e) {
+      const double r = reach->r[e];
+      if (r > cut_rmax + 0.30) continue;
+      const int tab = pair_table[reach->species[reach->sender[e]] * n_el + reach->species[reach->receiver[e]]];
+      if (tab < 0) { valid = false; break; }
+      occupied[size_t(tab) * NS + int(std::min(double(NS - 1), r * inv_pseg_len))] = 1;
+    }
+    // Allow a 0.30 A margin plus a bin for endpoints. This is a sizing
+    // heuristic only. Every evaluation still verifies all current distances.
+    const int pad = 1 + int(std::min(double(NS), std::ceil(0.30 * inv_pseg_len)));
+    if (valid && pad < NS) {
+      covered.assign(occupied.size(), 0);
+      for (int64_t pi = 0; pi < P; ++pi) {
+        auto start = covered.begin() + pi * NS;
+        // Reuse only tables accepted by the full-grid scale and identity
+        // checks above. Keep their coverage when adding new segments.
+        if (old_of[size_t(pi)] >= 0) {
+          const auto& old = table_cache.entries[size_t(old_of[size_t(pi)])];
+          for (int s = 0; s < NS; ++s) start[s] = old.nseg[size_t(s)] > 0;
+        }
+        for (int s = 0; s < NS; ++s)
+          if (occupied[size_t(pi * NS + s)])
+            std::fill(start + std::max(0, s - pad), start + std::min(NS, s + pad + 1), 1);
+      }
+      const int64_t count = std::count(covered.begin(), covered.end(), uint8_t(1));
+      partial_grid = count > 0 && count * 8 < 7 * P * NS;
+      if (partial_grid && env_flag("TM_DEBUG"))
+        fprintf(stderr, "radial: reachable segments %lld/%lld\n", (long long)count, (long long)(P * NS));
+    }
+  }
+  if (partial_grid) {
+    // Zero intervals means no row is allocated. Both lookup paths reject
+    // this sentinel. No uninitialized placeholder can become a coefficient.
+    for (size_t gs = 0; gs < covered.size(); ++gs)
+      if (!covered[gs]) {
+        build[gs] = 0;
+        nseg[gs] = 0;
+      }
+  }
   for (int64_t pi = 0; pi < P; ++pi) {  // clean segments of reused tables keep their grids
     if (old_of[size_t(pi)] < 0) continue;
     const auto& en = table_cache.entries[size_t(old_of[size_t(pi)])];
@@ -249,51 +301,74 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
       fail_min[size_t(pi * NS + sgi)] = en.fail_min[size_t(sgi)] / (rho * (1 + 1e-12));  // a bound at the new scale
     }
   }
-  static constexpr double kTs[3] = {0.25, 0.5, 0.75};
+  // test points of an interval. Quintic: near the extrema of the leading value (0.21, 0.79) and derivative (0.08,
+  // 0.92) errors, which vanish or are small at the cubic's points.
+  static constexpr double kTs3[3] = {0.25, 0.5, 0.75};
+  static constexpr double kTs5[4] = {0.1, 0.2, 0.8, 0.9};
+  const double* const kTs = quintic ? kTs5 : kTs3;
+  const int nt = quintic ? 4 : 3;   // test points per interval
+  const int nkn = quintic ? 3 : 2;  // radii per interval its polynomial is built from
   // sampled interpolation error of segment sgi (of NS, length SL) with n intervals for one element pair
   struct SearchScratch {
     RexBuf<double> buf;
     std::vector<double> rr, Y, D;
     std::vector<int> ks;
   };
-  auto seg_err = [&](int sgi, int32_t n, const std::pair<int, int>& pr, SearchScratch& sc) {
+  // Grid probe (#790; TM_GRID_PROBE=0 disables): one sampled point over the tolerance fails a trial grid, so a trial of
+  // 8 to 2048 intervals first measures only its first and last sampled intervals (the same points and checks), and
+  // returns that error when it exceeds 1.02 x the tolerance; otherwise it measures the whole sample as before, those
+  // two included. The margin covers the rounding of the MLP rows evaluated in a different batch, so a probe rejects
+  // only trials the whole sample would reject too: the grids, errors and tables are the same. The probe's error is a
+  // lower bound on the trial's, so the failed-level bound kept for incremental rebuilds (fail_min) can only get
+  // smaller, which rebuilds a segment where it might otherwise have been kept.
+  static const bool probe = env_on("TM_GRID_PROBE");
+  std::atomic<int64_t> rows_searched{0};
+  auto sampled_err = [&](int sgi, int32_t n, const std::pair<int, int>& pr, SearchScratch& sc, const int* ks,
+                         int64_t m) {
     const double a = sgi * SL;
     const double hh = SL / n;
     double err = 0;
-    const int stride = std::max(1, n / 64);
-    auto& ks = sc.ks;
-    ks.clear();
-    for (int k = 0; k < n; k = k == n - 1 ? n : std::min(k + stride, n - 1))
-      if (a + k * hh + hh >= rmin) ks.push_back(k);
-    // rows per sampled interval: its two knots (clamped), then the three test points
-    const int64_t m = int64_t(ks.size()), rows = 5 * m;
+    // rows per sampled interval: its knots (clamped; quintic: and the midpoint), then the test points
+    const int64_t nr = nkn + nt, rows = nr * m;
+    if (prof) rows_searched += rows;
     sc.rr.resize(size_t(rows));
     sc.Y.resize(size_t(rows * n_out));
     sc.D.resize(size_t(rows * n_out));
     for (int64_t q = 0; q < m; ++q) {
-      const double r0 = a + ks[size_t(q)] * hh;
-      sc.rr[size_t(5 * q)] = knot_r(r0);
-      sc.rr[size_t(5 * q + 1)] = knot_r(r0 + hh);
-      for (int j = 0; j < 3; ++j) sc.rr[size_t(5 * q + 2 + j)] = r0 + kTs[j] * hh;
+      const double r0 = a + ks[q] * hh;
+      sc.rr[size_t(nr * q)] = knot_r(r0);
+      sc.rr[size_t(nr * q + 1)] = knot_r(r0 + hh);
+      if (quintic) sc.rr[size_t(nr * q + 2)] = knot_r(r0 + 0.5 * hh);
+      for (int j = 0; j < nt; ++j) sc.rr[size_t(nr * q + nkn + j)] = r0 + kTs[j] * hh;
     }
     eval_rows(rows, sc.rr.data(), pr.first, pr.second, sc.Y.data(), sc.D.data(), sc.buf);
     for (int64_t q = 0; q < m; ++q) {
-      const double r0 = a + ks[size_t(q)] * hh;
-      const double* y0 = &sc.Y[size_t(5 * q * n_out)];
-      const double* d0 = &sc.D[size_t(5 * q * n_out)];
+      const double r0 = a + ks[q] * hh;
+      const double* y0 = &sc.Y[size_t(nr * q * n_out)];
+      const double* d0 = &sc.D[size_t(nr * q * n_out)];
       const double* y1 = y0 + n_out;
       const double* d1 = d0 + n_out;
-      for (int j = 0; j < 3; ++j) {
+      for (int j = 0; j < nt; ++j) {
         const double t = kTs[j];
         if (r0 + t * hh < rmin) continue;
-        const double* ye = y0 + (2 + j) * n_out;
-        const double* de = d0 + (2 + j) * n_out;
+        const double* ye = y0 + (nkn + j) * n_out;
+        const double* de = d0 + (nkn + j) * n_out;
+        if (quintic) {
+          const double *ym = y1 + n_out, *dm = d1 + n_out;
+          for (int64_t c = 0; c < n_out; ++c) {
+            double a5[6];
+            quintic_coefs(y0[c], ym[c], y1[c], hh * d0[c], hh * dm[c], hh * d1[c], a5);
+            err = std::max(err, scaled_error(quintic_val(a5, 1, t) - ye[c], colmax[c]));
+            err = std::max(err, scaled_error(0.1 * (quintic_der(a5, 1, t) / hh - de[c]), colmax[c]));
+          }
+          continue;
+        }
         // Value error and derivative error over a 0.1 A length scale.
         for (int64_t c = 0; c < n_out; ++c) {
           const double A = y0[c], m1 = hh * d1[c];
           double B = hh * d0[c];
           double C = 3 * (y1[c] - A) - 2 * B - m1, Dd = 2 * (A - y1[c]) + B + m1;
-          if (hi_float) {  // the packed table's float C, D (#294): the grid must meet the tolerance with them
+          if (hi_float) {  // the packed table's float C, D: the grid must meet the tolerance with them
             C = double(float(C));
             Dd = double(float(Dd));
           }
@@ -306,6 +381,22 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     }
     return err;
   };
+  auto seg_err = [&](int sgi, int32_t n, const std::pair<int, int>& pr, SearchScratch& sc) {
+    const double a = sgi * SL;
+    const double hh = SL / n;
+    const int stride = std::max(1, n / 64);
+    auto& ks = sc.ks;
+    ks.clear();
+    for (int k = 0; k < n; k = k == n - 1 ? n : std::min(k + stride, n - 1))
+      if (a + k * hh + hh >= rmin) ks.push_back(k);
+    const int64_t m = int64_t(ks.size());
+    if (probe && n >= 8 && n < 4096 && m > 2) {
+      const int ends[2] = {ks.front(), ks.back()};
+      const double e = sampled_err(sgi, n, pr, sc, ends, 2);
+      if (e > 1.02 * eng.opt.spline_tol) return e;
+    }
+    return sampled_err(sgi, n, pr, sc, ks.data(), m);
+  };
   // grid gi covers the pairs [pairs_lo(gi), pairs_hi(gi)): its own pair (per-pair grids) or all of them (shared)
   auto pairs_lo = [&](int64_t gi) { return per_pair ? gi : int64_t(0); };
   auto pairs_hi = [&](int64_t gi) { return per_pair ? gi + 1 : P; };
@@ -313,6 +404,13 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   // Default: level-synchronous, one task per (active grid-segment, pair) at each power, a segment stops once
   // all its pairs meet the tolerance. Same evaluations and the same maxima, so the same tables.
   static const bool by_level = env_on("TM_TABLE_LEVEL");
+  const int64_t row_bytes_all = nk * n_out * int64_t(store_float ? sizeof(float) : sizeof(real));
+  auto drop_tables = [&] {  // over the budget: the caller uses the exact MLP (or another table)
+    use_spline = false;
+    table_cache.valid = false;
+    table.clear();
+    drop_packed();
+  };
   blas_serial();
   if (by_level) {
     std::vector<int32_t> cur(size_t(NG * NS), n_start);
@@ -361,6 +459,13 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
         }
       }
       active.swap(next);
+      if (stop_over_budget && !active.empty()) {
+        // every segment ends with at least 5/8 of the power of two it has reached (the smallest fine step)
+        int64_t least = 0;
+        for (int64_t gs = 0; gs < NG * NS; ++gs)
+          if (nseg[size_t(gs)]) least += 5 * int64_t(std::max(nseg[size_t(gs)], cur[size_t(gs)])) / 8;
+        if ((per_pair ? least : P * least) * row_bytes_all > eng.opt.spline_mem_budget) return drop_tables();
+      }
     }
   } else {
 #if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
@@ -393,10 +498,11 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     for (int64_t gs = 0; gs < NG * NS; ++gs) {
       const int32_t n = nseg[size_t(gs)];
       const double err = gerr[size_t(gs)];
-      if (!(std::isfinite(err) && n >= 8 && n <= 4096 && err <= eng.opt.spline_tol)) continue;
+      if (!(std::isfinite(err) && n >= (quintic ? 4 : 8) && n <= 4096 && err <= eng.opt.spline_tol)) continue;
       if ((gs % NS) * SL + SL <= rmin || !is_new(gs)) continue;
       SearchScratch sc;
       for (int m : {5 * n / 8, 3 * n / 4, 7 * n / 8}) {
+        if (m <= n / 2) continue;  // n = 4 (quintic): 2 has failed
         const double e = seg_err(int(gs % NS), m, pairs[size_t(gs / NS)], sc);
         if (std::isfinite(e) && e <= eng.opt.spline_tol) {
           nseg[size_t(gs)] = m;
@@ -412,10 +518,10 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     throw std::runtime_error("radial spline preparation encountered nonfinite values or derivatives");
   if (n_reused > 0 && std::any_of(capped.begin(), capped.end(), [](int c) { return c != 0; })) {
     // the notice of a capped segment quotes the errors of all segments at the new scale: build everything (with the
-    // same float C, D request as the full build: before #505 this rebuild dropped it and kept a double table)
+    // same float C, D request as the full build)
     table_cache.valid = false;
     return prepare_tables(n_elements, opt, present, last_err, store_float, pair_grid, incremental, hi_float,
-                          pack_rows);
+                          pack_rows, nullptr, quintic, stop_over_budget);
   }
   const double t_search = prof ? ms_since(t_search0) : 0;
   n_int = 0;
@@ -461,12 +567,10 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     seg_start[kSeg] = n_int;
   }
   const int64_t rows_all = per_pair ? n_int : P * n_int;  // rows of all tables
-  const int64_t bytes = rows_all * 4 * n_out * int64_t(store_float ? sizeof(float) : sizeof(real));
+  const int64_t bytes = rows_all * row_bytes_all;
   if (bytes > eng.opt.spline_mem_budget) {
-    use_spline = false;  // fall back to the exact MLP
-    table_cache.valid = false;
-    table.clear();
-    drop_packed();
+    drop_tables();
+    if (stop_over_budget) return;
     char buf[512];
     snprintf(buf, sizeof buf,
              "the %lld spline table(s) need %.0f MB, above the spline memory budget of %.0f MB: "
@@ -492,18 +596,24 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   table.clear();
   table.shrink_to_fit();
   drop_packed();
-  // every entry is written by the fill tasks below: rows of the table [4][n_out], or packed rows (fill_packed)
-  const size_t row_bytes = fill_packed ? size_t(packed_row_bytes(n_out)) : size_t(4 * n_out) * sizeof(real);
-  if (fill_packed) {
+  // every entry is written by the fill tasks below: rows of the table [nk][n_out], or packed rows (fill_packed)
+  const size_t row_bytes = fill_packed ? size_t(packed_row_bytes(n_out))
+                                       : size_t(nk * n_out) * (fill_floats ? sizeof(float) : sizeof(real));
+  float* floats = nullptr;
+  if (fill_floats) {
+    floats = float_buffer(rows_all * nk * n_out);
+  } else if (fill_packed) {
     packed_stride = packed_row_bytes(n_out);
     packed_rows = rows_all;
     packed.resize(size_t(rows_all) * row_bytes);
     if (!par_alloc) std::fill(packed.begin(), packed.end(), static_cast<unsigned char>(0));
   } else {
-    table.resize(size_t(rows_all * 4 * n_out));
+    table.resize(size_t(rows_all * nk * n_out));
     if (!par_alloc) std::fill(table.begin(), table.end(), real(0));
   }
-  unsigned char* const rows_base = fill_packed ? packed.data() : reinterpret_cast<unsigned char*>(table.data());
+  unsigned char* const rows_base = fill_floats   ? reinterpret_cast<unsigned char*>(floats)
+                                   : fill_packed ? packed.data()
+                                                 : reinterpret_cast<unsigned char*>(table.data());
   // Stored-table error: the fill tasks record per column the largest |difference| they measure (infinite when it is
   // not finite), per (table, segment) slot when reused tables must keep theirs, else in one slot; the quotient by the
   // column scale is taken at the end (the maximum of the quotients is the quotient of the maximum, so the value is the
@@ -513,7 +623,9 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
   auto slot_of = [&](int64_t pi, int sgi) { return want_incr ? size_t(pi) * size_t(NS) + size_t(sgi) : size_t(0); };
   if (n_reused > 0) {  // clean segments of reused tables: rows to their place in the new layout, and their error
     const unsigned char* const old_base =
-        fill_packed ? old_packed.data() : reinterpret_cast<const unsigned char*>(old_table.data());
+        fill_floats   ? reinterpret_cast<const unsigned char*>(float_rows)
+        : fill_packed ? old_packed.data()
+                      : reinterpret_cast<const unsigned char*>(old_table.data());
     std::vector<int64_t> old_seg0(size_t(P) * size_t(NS), 0);  // first old row of the segment
     for (int64_t pi = 0; pi < P; ++pi) {
       if (old_of[size_t(pi)] < 0) continue;
@@ -527,9 +639,9 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     // the kept segments in the order of their old rows
     std::vector<int64_t> kept;
     for (int64_t gs = 0; gs < int64_t(P) * NS; ++gs)
-      if (old_of[size_t(gs / NS)] >= 0 && !build[size_t(gs)]) kept.push_back(gs);
+      if (old_of[size_t(gs / NS)] >= 0 && !build[size_t(gs)] && nseg[size_t(gs)]) kept.push_back(gs);
     std::sort(kept.begin(), kept.end(), [&](int64_t x, int64_t y) { return old_seg0[size_t(x)] < old_seg0[size_t(y)]; });
-    // Release of the old rows (#507; TM_TABLE_RELEASE=0: the old rows stay resident until all are copied, as before).
+    // Release of the old rows (TM_TABLE_RELEASE=0: the old rows stay resident until all are copied).
     // The segments are copied in groups of about kGroup bytes of old rows, in the order of the old rows, and after
     // each group the whole pages of old rows below the next kept segment go back to the system (MADV_DONTNEED; Linux
     // only, and only for old tables of at least kGroup bytes, which the allocator maps by themselves). So the old and
@@ -630,20 +742,23 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     RexBuf<double> buf;
     std::vector<double> rr, Y, D, te, Ye, De;
     std::vector<int64_t> tl;
-    std::vector<real> rowbuf(fill_packed ? size_t(4 * n_out) : 0);  // fill_packed: the row before it is packed
+    // fill_packed, fill_floats: the row before it is packed or interleaved
+    std::vector<real> rowbuf(fill_packed || fill_floats ? size_t(nk * n_out) : 0);
     {
       const int64_t nl = std::min(kFill, ns - l0);
-      rr.resize(size_t(nl + 1));
-      Y.resize(size_t((nl + 1) * n_out));
-      D.resize(size_t((nl + 1) * n_out));
+      const int64_t nrow = nl + 1 + (quintic ? nl : 0);  // the knots, then the quintic's midpoints
+      rr.resize(size_t(nrow));
+      Y.resize(size_t(nrow * n_out));
+      D.resize(size_t(nrow * n_out));
       for (int64_t k = 0; k <= nl; ++k) {
         const int64_t local = l0 + k;
         // as before: an interval's left end is r0, its right end r0 + hh
         const double r0 = sgi * SL + (local < ns ? local : local - 1) * hh;
         rr[size_t(k)] = knot_r(local < ns ? r0 : r0 + hh);
       }
+      for (int64_t k = nl + 1; k < nrow; ++k) rr[size_t(k)] = knot_r(sgi * SL + (l0 + (k - nl - 1) + 0.5) * hh);
       const auto t_m0 = clk::now();
-      eval_rows(nl + 1, rr.data(), s, t, Y.data(), D.data(), buf);
+      eval_rows(nrow, rr.data(), s, t, Y.data(), D.data(), buf);
       // sampled test points of this block
       tl.clear();
       te.clear();
@@ -652,10 +767,10 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
         const int64_t local = l0 + k;
         if (local % stride == 0 || local == ns - 1) {
           const double r0 = sgi * SL + local * hh;
-          for (int j = 0; j < 3; ++j) {
+          for (int j = 0; j < nt; ++j) {
             const double r = r0 + kTs[j] * hh;
             if (r < rmin || r >= cut_rmax) continue;
-            tl.push_back(k * 3 + j);
+            tl.push_back(k * nt + j);
             te.push_back(r);
           }
         }
@@ -672,8 +787,17 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
         const double* d0 = &D[size_t(k * n_out)];
         const double* y1 = y0 + n_out;
         const double* d1 = d0 + n_out;
-        real* dst = fill_packed ? rowbuf.data() : table.data() + size_t(i) * 4 * n_out;
-        for (int64_t c = 0; c < n_out; ++c) {
+        real* dst = fill_packed || fill_floats ? rowbuf.data() : table.data() + size_t(i) * nk * n_out;
+        if (quintic) {
+          const double* ym = &Y[size_t((nl + 1 + k) * n_out)];
+          const double* dm = &D[size_t((nl + 1 + k) * n_out)];
+          for (int64_t c = 0; c < n_out; ++c) {
+            double cf[6];
+            quintic_coefs(y0[c], ym[c], y1[c], hh * d0[c], hh * dm[c], hh * d1[c], cf);
+            for (int q = 0; q < 6; ++q) dst[q * n_out + c] = store_float ? real(float(cf[q])) : real(cf[q]);
+          }
+        }
+        for (int64_t c = 0; c < (quintic ? 0 : n_out); ++c) {
           const double A = y0[c], m0 = hh * d0[c], B = y1[c], m1 = hh * d1[c];
           const double cf[4] = {A, m0, 3 * (B - A) - 2 * m0 - m1, 2 * (A - B) + m0 + m1};
           for (int q = 0; q < 4; ++q)
@@ -693,14 +817,19 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
           double* __restrict s = sc.data();
           const real* __restrict cf = dst;
           const int64_t nc = n_out;
-          auto column = [&](int64_t c) {
-            const double A = cf[c], B = cf[nc + c], C = cf[2 * nc + c], Dd = cf[3 * nc + c];
-            const double v = A + tq * (B + tq * (C + tq * Dd));
-            const double dv = (B + tq * (2 * C + 3 * tq * Dd)) / hh;
+          auto record = [&](int64_t c, double v, double dv) {
             const double a1 = std::abs(v - y[c]), a2 = std::abs(0.1 * (dv - d[c]));
             const double m1 = a1 <= kMax ? a1 : kInf, m2 = a2 <= kMax ? a2 : kInf;
             const double m = m1 > m2 ? m1 : m2;
             s[c] = s[c] > m ? s[c] : m;
+          };
+          if (quintic) {
+            for (int64_t c = 0; c < nc; ++c) record(c, quintic_val(cf + c, nc, tq), quintic_der(cf + c, nc, tq) / hh);
+            return;
+          }
+          auto column = [&](int64_t c) {
+            const double A = cf[c], B = cf[nc + c], C = cf[2 * nc + c], Dd = cf[3 * nc + c];
+            record(c, A + tq * (B + tq * (C + tq * Dd)), (B + tq * (2 * C + 3 * tq * Dd)) / hh);
           };
           if (simd_measure) {
 #if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
@@ -713,9 +842,14 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
         };
         measure(0, y0, d0);
         measure(1, y1, d1);
-        for (; ti < tl.size() && tl[ti] / 3 == k; ++ti)
-          measure(kTs[tl[ti] % 3], &Ye[ti * size_t(n_out)], &De[ti * size_t(n_out)]);
+        for (; ti < tl.size() && tl[ti] / nt == k; ++ti)
+          measure(kTs[tl[ti] % nt], &Ye[ti * size_t(n_out)], &De[ti * size_t(n_out)]);
         if (fill_packed) pack_row(dst, n_out, int64_t(row_bytes), rows_base + size_t(i) * row_bytes);
+        if (fill_floats) {
+          float* row = floats + i * nk * n_out;
+          for (int64_t c = 0; c < n_out; ++c)
+            for (int q = 0; q < nk; ++q) row[nk * c + q] = float(dst[q * n_out + c]);
+        }
       }
     }
     double* slot = seg_sc.data() + slot_of(pi, sgi) * size_t(n_out);
@@ -736,9 +870,9 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
       if (old_of[size_t(pi)] >= 0)
         for (int sgi = 0; sgi < NS; ++sgi) redone += build[size_t(pi * NS + sgi)];
     fprintf(stderr, "spline tables: %lld pair(s) (%lld reused, %lld segments redone), %lld intervals, %lld columns: "
-            "colmax %.1f ms, search %.1f ms, fill %.1f ms (MLP %.1f thread-ms)\n", (long long)P,
+            "colmax %.1f ms, search %.1f ms (%lld MLP rows%s), fill %.1f ms (MLP %.1f thread-ms)\n", (long long)P,
             (long long)n_reused, (long long)redone, (long long)n_int, (long long)n_out, t_colmax, t_search,
-            ms_since(t_fill0), t_mlp);
+            (long long)rows_searched.load(), probe ? ", probed" : "", ms_since(t_fill0), t_mlp);
   }
   if (!std::isfinite(stored_err))
     throw std::runtime_error("radial spline storage produced nonfinite values or derivatives");
@@ -763,12 +897,14 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     nc.store_float = store_float;
     nc.hi_float = hi_float;
     nc.fine_steps = fine_steps;
+    nc.quintic = quintic;
     nc.dedup = dedup_used;
     nc.tol = eng.opt.spline_tol;
     nc.rmin = rmin;
     nc.NS = NS;
     nc.n_out = n_out;
     nc.packed = fill_packed;
+    nc.floats = fill_floats;
     nc.rows = rows_all;
     nc.colmax = colmax;
     nc.entries.resize(size_t(P));
@@ -788,6 +924,7 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
     }
     table_cache = std::move(nc);
   }
+  float_rows = floats;
   last_err = std::max(last_err, stored_err);
   int capped_count = 0;  // segments capped in any table
   for (int sgi = 0; sgi < NS; ++sgi) {
@@ -824,6 +961,14 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
       std::vector<real> row(size_t(4 * n_out));
       for (int64_t q = 0; q < rows_all; ++q) {
         unpack_row(packed.data() + size_t(q) * row_bytes, n_out, row.data());
+        mix(row.data(), row.size() * sizeof(real));
+      }
+    } else if (fill_floats) {  // likewise
+      std::vector<real> row(size_t(nk * n_out));
+      for (int64_t q = 0; q < rows_all; ++q) {
+        const float* f = floats + q * nk * n_out;
+        for (int64_t c = 0; c < n_out; ++c)
+          for (int k = 0; k < nk; ++k) row[size_t(k * n_out + c)] = real(f[nk * c + k]);
         mix(row.data(), row.size() * sizeof(real));
       }
     } else {
@@ -896,7 +1041,7 @@ void RadialOp::xg_rows(int64_t n, const double* xs, double* out, double* dout, R
   }
 }
 
-// One table of G in the transformed distance x for every element pair (#491). The grid is chosen in x, segment by
+// One table of G in the transformed distance x for every element pair. The grid is chosen in x, segment by
 // segment, against the error the table makes in R and dR/dr of the pairs: an error (eG, eG') of G at x is an error
 // eG cut(r) of R and eG' x'(r) cut(r) + eG cut'(r) of dR/dr at every (pair, r) with x_st(r) = x. Per segment of x the
 // search bounds these with the largest cut, |x'| cut and |cut'| over the pairs' distances r >= spline_rmin that fall
@@ -1128,7 +1273,7 @@ bool RadialOp::prepare_xtable(int n_elements, const Options& opt, const std::vec
   const auto t_fill0 = clk::now();
   table.clear();
   table.shrink_to_fit();
-  drop_packed();  // packed rows of an earlier per-pair build (#505): prepare() packs this table afterwards
+  drop_packed();  // packed rows of an earlier per-pair build: prepare() packs this table afterwards
   table.resize(size_t(rows_all * 4 * n_out));
   // fill: one task per (segment, block of up to 128 intervals); the stored polynomial is measured as in the search
   // (both knots and the sampled quarter/midpoints), in the same weighted measure

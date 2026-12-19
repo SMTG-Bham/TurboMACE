@@ -1,4 +1,4 @@
-"""Statistical agreement with i-PI for the same potential (#59, NPT #65).
+"""Statistical agreement with i-PI for the same potential (NPT).
 
 i-PI is a black-box reference: we write its documented XML input, run its ``i-pi`` executable and serve its force
 requests with ASE's socket client and an ASE calculator of the same potential. Set ``TM_IPI`` to the ``i-pi``
@@ -177,7 +177,7 @@ def test_harmonic_trap_agrees_with_ipi(tmp_path):
 @needs_ipi
 @pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a .tmace model")
 def test_turbomace_ipi_client_serves_the_model_energy(tmp_path):
-    """``turbomace-ipi`` answers i-PI with the model (#145): i-PI starts every bead on the input geometry, so its
+    """``turbomace-ipi`` answers i-PI with the model: i-PI starts every bead on the input geometry, so its
     potential at step 0 is the model's energy there (to the unit conversions and i-PI's printed digits)."""
     from ase.build import molecule
 
@@ -193,7 +193,7 @@ def test_turbomace_ipi_client_serves_the_model_energy(tmp_path):
 @needs_ipi
 @pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a .tmace model")
 def test_water_agrees_with_ipi(tmp_path):
-    """A water molecule with a MACE model at P = 32 and 300 K: i-PI served by four ``turbomace-ipi`` clients (#145)
+    """A water molecule with a MACE model at P = 32 and 300 K: i-PI served by four ``turbomace-ipi`` clients
     and ``turbomace.pimd`` agree on the potential and the centroid-virial kinetic energy."""
     from ase.build import molecule
 
@@ -211,7 +211,7 @@ def test_water_agrees_with_ipi(tmp_path):
 
 @needs_ipi
 def test_npt_argon_agrees_with_ipi(tmp_path):
-    """LJ argon (32 atoms, 60 K, 0.2 GPa) at P = 4 (#65): ``CentroidBarostat`` (stochastic cell rescaling of the
+    """LJ argon (32 atoms, 60 K, 0.2 GPa) at P = 4: ``CentroidBarostat`` (stochastic cell rescaling of the
     centroids) and i-PI's Bussi-Zykova-Parrinello path-integral barostat sample the same isothermal-isobaric
     ensemble, so the mean volume, potential and centroid-virial pressure agree."""
     T, P, dt, tau, p0 = 60.0, 4, 4.0, 100.0, 0.2
@@ -232,7 +232,7 @@ def test_npt_argon_agrees_with_ipi(tmp_path):
 @pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a water .tmace model")
 @pytest.mark.parametrize("fix_oxygen", [False, True])
 def test_water_estimators_on_ipi_paths(tmp_path, fix_oxygen):
-    """Compare the instantaneous estimators on identical noncollapsed P=32 water paths (#524, #525, #528)."""
+    """Compare the instantaneous estimators on identical noncollapsed P=32 water paths."""
     from ase.build import molecule
     from ase.constraints import FixAtoms
     from ase.io import read
@@ -289,7 +289,7 @@ def test_water_estimators_on_ipi_paths(tmp_path, fix_oxygen):
 @needs_ipi
 @pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a water .tmace model")
 def test_periodic_water_pressure_in_independent_ensembles(tmp_path):
-    """Short 32-bead fixed-volume pressure comparison for four periodic waters at 1 g/cm³ (#524)."""
+    """Short 32-bead fixed-volume pressure comparison for four periodic waters at 1 g/cm³."""
     from ase.build import molecule
 
     import turbomace
@@ -321,7 +321,7 @@ def test_periodic_water_pressure_in_independent_ensembles(tmp_path):
 @needs_ipi
 @pytest.mark.skipif(not os.environ.get("TM_PIMD_MODEL"), reason="set TM_PIMD_MODEL to a water .tmace model")
 def test_water_tensor_in_independent_ensembles(tmp_path):
-    """Independent finite-P water ensembles, compared in the rotating H-O-H frame (#525)."""
+    """Independent finite-P water ensembles, compared in the rotating H-O-H frame."""
     from ase.build import molecule
     from ase.io import read
 
@@ -351,7 +351,7 @@ def test_water_tensor_in_independent_ensembles(tmp_path):
 
 @needs_ipi
 def test_fixed_atoms_in_independent_ensembles(tmp_path):
-    """The mobile H in a fixed H + mobile H harmonic system agrees with i-PI fixatoms (#527)."""
+    """The mobile H in a fixed H + mobile H harmonic system agrees with i-PI fixatoms."""
     from ase.constraints import FixAtoms
 
     atoms = Atoms("H2", positions=[[0.3, 0., 0.], [0., 0., 0.]])
@@ -368,3 +368,49 @@ def test_fixed_atoms_in_independent_ensembles(tmp_path):
     agree(result.log["potential"] - site_energy, reference[:, 1] - site_energy, discard, 0.)
     mobile_kinetic = result.kinetic_cv_tensors[:, 1].trace(axis1=1, axis2=2)
     agree(mobile_kinetic, reference[:, 2:5].sum(axis=1), discard, 0.)
+
+
+def _trap_delta_f(P, k, T, m0, m1):
+    """Exact finite-P free energy of moving one atom in an isotropic 3D trap ``k`` from mass ``m0`` to ``m1`` (eV)."""
+    from turbomace import units
+
+    beta = 1.0 / (units.kB * T)
+    wk2 = (2 * P / (beta * units.hbar) * np.sin(np.pi * np.arange(P) / P)) ** 2
+    return 1.5 / beta * np.sum(np.log((k / m1 + wk2) / (k / m0 + wk2)))
+
+
+@needs_ipi
+def test_isotope_td_fep_agrees_with_ipi(tmp_path):
+    """#528: i-PI's thermodynamic direct estimator of an isotope substitution, ``isotope_zetatd(alpha;atom)``, and
+    ``isotope_fep(..., method="td")`` from TurboMACE's own run give the H -> D free energy of a hydrogen in a
+    harmonic trap (P = 8, 300 K). Each agrees with the exact finite-P value for its hydrogen mass (i-PI's 1.00794,
+    ASE's 1.008) within four standard errors, and the two agree with each other within four combined errors.
+
+    i-PI's third column is the ratio of the internal-mode partition functions: at its first frame (no excess spring
+    energy) it is ``alpha^(3 (P - 1)/2)`` exactly, so the free energy is ``-(3/2) kT ln(alpha) - kT ln <column>``,
+    the centroid's classical term added."""
+    from turbomace import units
+    from turbomace.pimd import isotope_fep
+
+    P, T, k, md = 8, 300.0, 1.0, 2.01410178
+    kt = units.kB * T
+    atoms = Atoms("H", positions=[[0.0, 0.0, 0.0]])
+    m_ipi = 1.00794
+    alpha = md / m_ipi
+    data = run_ipi(tmp_path, atoms, trap_calculator(k), P, T, timestep=0.25, steps=80000, tau=50.0, stride=4,
+                   properties=["step", f"isotope_zetatd(alpha={alpha!r};atom=0)"])
+    assert data[0, 1] == 0.0 and data[0, 3] == pytest.approx(alpha ** (1.5 * (P - 1)), rel=1e-6)
+    z = data[1000:, 3]  # after 1 ps (stride 4 x 0.25 fs)
+    mean, err, _ = mean_and_error(z)
+    ipi = -1.5 * kt * np.log(alpha) - kt * np.log(mean)
+    ipi_err = kt * err / mean
+    exact_ipi = _trap_delta_f(P, k, T, m_ipi, md)
+    ours = isotope_fep(atoms, HarmonicTrap(k), {"H": md}, beads=P, temperature=T, replicas=16, steps=4000,
+                       discard=200.0, trajectory_interval=5, timestep=0.5, seed=1, method="td")
+    exact_ours = _trap_delta_f(P, k, T, atoms.get_masses()[0], md)
+    print(f"i-PI {ipi:.6f} +- {ipi_err:.6f} (exact {exact_ipi:.6f}); TurboMACE {ours.delta_f:.6f} +- "
+          f"{ours.error:.6f} (exact {exact_ours:.6f})")
+    assert abs(ipi - exact_ipi) < 4 * ipi_err
+    assert abs(ours.delta_f - exact_ours) < 4 * ours.error
+    assert abs(ours.delta_f - ipi) < 4 * np.hypot(ours.error, ipi_err) + abs(exact_ours - exact_ipi)
+    assert 4 * max(ipi_err, ours.error) < abs(exact_ours - ours.delta_f_classical)  # the quantum part is resolved

@@ -1,4 +1,4 @@
-"""Path-integral walkers on one CUDA device against a ``MultiGPU`` pool (#67): throughput, scaling and memory.
+"""Path-integral walkers on one CUDA device against a ``MultiGPU`` pool: throughput, scaling and memory.
 
 Every case runs ``W`` independent water walkers (``P`` beads each, liquid density, ``bench.pimd.water_box`` with
 another seed per walker, keeping boxes whose walkers survive a warm-up) for the same number of steps, first all on

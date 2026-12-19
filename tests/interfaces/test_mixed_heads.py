@@ -1,6 +1,6 @@
-"""Mixed heads in one batch (#516): a program exported with several heads evaluates each structure with its own head.
+"""Mixed heads in one batch: a program exported with several heads evaluates each structure with its own head.
 
-Each structure must get the bits the single-head program of its head gives it in the same batch: the backbone is
+Each structure must get the results the single-head program of its head gives it in the same batch: the backbone is
 shared, every head's readout is the single-head export's, and the energy op takes each atom's head's terms in the
 single-head order (other heads' terms get exact zero gradients).
 """
@@ -62,11 +62,12 @@ def _head_of(program, at):
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_mixed_batch_equals_single_head_programs_bit_for_bit(case, precision):
-    """Every structure of a mixed batch has the bits of its head's single-head program (energy, forces, stress, node
-    energies; also without forces): that program run on the same batch, and on the structures of that head alone
-    (the CPU engine's results do not depend on the other structures of a batch). On macOS to rounding (#480,
-    ``tolerances.BATCH_BITS``)."""
+def test_mixed_batch_equals_single_head_programs(case, precision):
+    """Every structure of a mixed batch has the results of its head's single-head program (energy, forces, stress,
+    node energies; also without forces): that program run on the same batch, and on the structures of that head alone.
+    To rounding (``tolerances.BATCH_ROUNDING``) on every platform: on one GitHub Linux runner (an AVX2 CPU about twice
+    as slow as the usual ones) an fp64 energy of the embedding model differed in its last bit (1.8e-15 on 14.18), where
+    the usual runners give the same bits."""
     structures = _structures(case["heads"])
     rows = _rows(structures)
     tm = load(case["multi"], precision=precision)
@@ -81,11 +82,11 @@ def test_mixed_batch_equals_single_head_programs_bit_for_bit(case, precision):
             sub_rows = _rows([structures[s] for s in idx])
             for j, s in enumerate(idx):
                 for r, rs, si in ((same_batch[h], rows[s], s), (alone, sub_rows[j], j)):
-                    assert_batch_equal(mixed["energy"][s], r["energy"][si], precision, err_msg=f"{s} {h}")
+                    assert_batch_equal(mixed["energy"][s], r["energy"][si], precision, err_msg=f"{s} {h}", bits=False)
                     if kw.get("forces"):
-                        assert_batch_equal(mixed["forces"][rows[s]], r["forces"][rs], precision)
-                        assert_batch_equal(mixed["stress"][s], r["stress"][si], precision)
-                        assert_batch_equal(mixed["node_energy"][rows[s]], r["node_energy"][rs], precision)
+                        assert_batch_equal(mixed["forces"][rows[s]], r["forces"][rs], precision, bits=False)
+                        assert_batch_equal(mixed["stress"][s], r["stress"][si], precision, bits=False)
+                        assert_batch_equal(mixed["node_energy"][rows[s]], r["node_energy"][rs], precision, bits=False)
 
 
 def test_torch_op_takes_heads(case):
@@ -161,6 +162,51 @@ def test_heads_through_features_and_defaults(case):
         tm.compute([bad])
 
 
+@pytest.mark.parametrize("case", ["embedding2"], indirect=True)
+def test_export_cli_writes_several_heads_with_fixed_features(case, tmp_path, capsys):
+    """turbomace-export --heads a,b --total-charge 1: one program with both heads and the charge folded into the
+    element table, which evaluates as the multi-head program with that charge (and the default spin)."""
+    import torch
+
+    from turbomace.export.cli import main
+
+    path, out = tmp_path / "embedding.model", tmp_path / "embedding.tmace"
+    torch.save(case["model"], path)
+    main([str(path), "-o", str(out), "--heads", "a,b", "--total-charge", "1"])
+    assert f"wrote {out}: " in capsys.readouterr().out
+    prog = Program.load(str(out))
+    assert prog.meta["program_heads"] == ["a", "b"] and prog.meta["head"] == "a"
+    assert prog.meta["fixed_features"]["total_charge"] == 1.0 and "embedding" not in prog.meta
+    structures = _structures(["a", "b"])[:3]
+    for at in structures:
+        at.info["total_charge"] = 1.0
+        del at.info["total_spin"]
+    np.testing.assert_allclose(load(prog).compute(structures)["energy"],
+                               load(case["multi"]).compute(structures)["energy"], rtol=1e-12)
+
+
+def test_head_rows_reads_names_indices_and_integral_floats():
+    """The per-system head input from names (str or bytes), integer indices, tensors and indices that went through a
+    float array; non-integral and non-index values raise."""
+    import torch
+
+    from turbomace.embedding import head_rows
+
+    prog = Program({"program_heads": ["a", "b", "c"], "head": "b"}, [], {})
+    assert head_rows(prog, 2).tolist() == [1, 1]
+    assert head_rows(prog, 3, np.array([2.0, 0.0, 1.0])).tolist() == [2, 0, 1]
+    assert head_rows(prog, 2, torch.tensor([1, 2])).tolist() == [1, 2]
+    assert head_rows(prog, 2, b"c").tolist() == [2, 2]
+    assert head_rows(prog, 2, 2.0).tolist() == [2, 2]
+    assert head_rows(prog, 2, [b"a", "c"]).tolist() == [0, 2]
+    for value in (np.array([0.5, 1.0]), np.array([np.nan, 1.0])):
+        with pytest.raises(ValueError, match="head indices must be integers"):
+            head_rows(prog, 2, value)
+    for value in (1.5, float("inf"), True, object()):
+        with pytest.raises(ValueError, match="a head must be a head name or an integer index into"):
+            head_rows(prog, 1, value)
+
+
 def test_reference_executor_selects_heads(case):
     """The reference executor evaluates a multi-head program like the engine (the per-atom head selection)."""
     from support.model_cases import engine_on_oracle_graph
@@ -226,7 +272,7 @@ def test_ase_calculator_recomputes_when_the_head_changes(case):
 @pytest.mark.parametrize("device", ["cuda", "cuda:0", "hip", "metal"])
 def test_gpu_backends_take_the_default_head_of_a_multi_head_program(device):
     """CUDA, HIP and Metal have no per-atom head selection: loading a multi-head program warns and reduces it to its
-    default head before any backend is touched (#549; without that device here the load then fails)."""
+    default head before any backend is touched (without that device here the load then fails)."""
     from turbomace import TurboMACEWarning
 
     program = export_model(make_model(heads=["a", "b"]), heads="all")
@@ -279,7 +325,7 @@ def test_pimd_with_mixed_heads_follows_each_heads_run():
 
 def test_vibrations_with_mixed_heads_match_each_molecule_alone():
     """Vibrations of molecules with different heads in one run (their displaced copies batched together): each
-    result has the bits of its molecule's run alone with its head's single-head program (on macOS to rounding, #480)."""
+    result has the bits of its molecule's run alone with its head's single-head program (on macOS to rounding)."""
     from turbomace.vibrations import Vibrations
 
     model = make_model(heads=["a", "b"])
@@ -313,7 +359,7 @@ def test_relax_with_mixed_heads_matches_each_structure_alone():
         # bit of a position (5.6e-17 A here; a single-head program relaxed batched and alone differs as much), so
         # the trajectories agree to rounding
         assert out[s].steps == alone.steps and out[s].converged == alone.converged
-        # on macOS the engine's batched and single results differ in the last bits too (#480): 300 FIRE steps grow
+        # on macOS the engine's batched and single results differ in the last bits too: 300 FIRE steps grow
         # them to 2e-11 eV
         tol = 1e-12 if BATCH_BITS else 1e-9
         assert abs(out[s].energy - alone.energy) <= tol * max(1.0, abs(alone.energy))

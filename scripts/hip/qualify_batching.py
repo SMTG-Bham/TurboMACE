@@ -96,8 +96,8 @@ class Pressure:
 
     def hold_free(self, requested):
         # MI210 allocator/runtime accounting can consume more than the requested
-        # final block. Keep 32 MiB above the runtime reserve; a 2 MiB allowance
-        # crossed the floor on ROCm 6.3.4. The floor is not an exact target.
+        # final block. Keep 32 MiB above the runtime reserve; a smaller allowance
+        # can cross the floor. The floor is not an exact target.
         target = max(self.minimum_free + 32*MIB, int(requested))
         tolerance = max(4*MIB, target//20)
         free, total = self.runtime.memory()

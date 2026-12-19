@@ -1,4 +1,4 @@
-"""Energy contour exploration (#45, item 8): Waters and Rondinelli, arXiv:2103.08054, Algorithm 1.
+"""Energy contour exploration (item 8): Waters and Rondinelli, arXiv:2103.08054, Algorithm 1.
 
 * Harmonic springs, whose contours are hyperspheres ``|x - x0| = sqrt(2 U/k)`` of curvature ``1/r``: the walk stays on
   the sphere, each step is the arc chord of the angle limit (``s = sqrt(2 - 2 cos phi) r``) or ``maxstep``, and the

@@ -1,0 +1,13 @@
+gpu,case,run,prior,adaptive,prior_ms,adaptive_ms,delta_pct,gate
+3060,si512,gate0,auto,auto,2.034297,2.036063,0.087,pass
+3060,si512,loop1,auto,auto,2.089714,2.045874,-2.098,pass
+3060,si512,loop2,auto,auto,2.162565,2.032432,-6.018,pass
+3060,si512,loop3,auto,auto,2.151782,2.113378,-1.785,pass
+3060,si512,loop4,auto,auto,2.117322,2.124764,0.351,pass
+3060,si512,loop5,auto,auto,2.137802,2.096368,-1.938,pass
+A100,si216,gate0,auto,auto,0.495669,0.492417,-0.656,pass
+A100,si216,loop1,auto,auto,0.494263,0.494964,0.142,pass
+A100,si216,loop2,auto,auto,0.49525,0.494673,-0.117,pass
+A100,si216,loop3,auto,auto,0.498667,0.499264,0.12,pass
+A100,si216,loop4,auto,auto,0.498102,0.496014,-0.419,pass
+A100,si216,loop5,auto,auto,0.49412,0.494497,0.076,pass

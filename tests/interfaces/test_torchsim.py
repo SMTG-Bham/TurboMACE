@@ -33,14 +33,14 @@ def test_invalid_skin_is_rejected(models):
 @pytest.mark.parametrize("skin, message", [(-0.1, "finite and non-negative"), (float("inf"), "finite and non-negative"),
                                            ("-1", "'auto' or a finite"), ("0.25", "'auto' or a finite")])
 def test_skin_is_checked_as_given(models, skin, message):
-    """The torch-sim skin goes to ``neighbors.check_skin`` unconverted, as in the ASE calculator (#476)."""
+    """The torch-sim skin goes to ``neighbors.check_skin`` unconverted, as in the ASE calculator."""
     _, tm = models
     with pytest.raises(ValueError, match=message):
         TorchSimModel(tm, skin=skin)
 
 
 def test_auto_skin_is_the_default_and_follows_the_call_size(models, monkeypatch):
-    """``skin="auto"`` (the default) is resolved from the atoms of each call; a change of skin rebuilds (#476)."""
+    """``skin="auto"`` (the default) is resolved from the atoms of each call; a change of skin rebuilds."""
     import turbomace.torchsim as ts
 
     _, tm = models
@@ -64,7 +64,7 @@ def test_auto_skin_is_the_default_and_follows_the_call_size(models, monkeypatch)
 
 @pytest.mark.parametrize("backend", ["native", "vesin"])
 def test_neighbor_backend_matches_torchsim_list(models, backend):
-    """``neighbor_backend`` selects the list by the ASE calculator's names, with the same results (#476)."""
+    """``neighbor_backend`` selects the list by the ASE calculator's names, with the same results."""
     _, tm = models
     atoms = sample_structures(zs=(1, 6, 8))[:2]
     state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
@@ -162,7 +162,7 @@ def test_zero_skin_rebuilds_unchanged_state(models):
         torch.testing.assert_close(first[name], second[name], atol=1e-10, rtol=0)
 
 
-# ------------------------------------------------------------------ strain-based reuse (#1) and value comparison (#2)
+# ------------------------------------------------------------------ strain-based reuse and value comparison
 def _h2_state(tm, gap, box_factor=3.0):
     """Two atoms ``gap`` apart in a large periodic cubic cell (their images are far away)."""
     box = box_factor * tm.r_max
@@ -248,7 +248,7 @@ def test_unversioned_atom_identity_changes_rebuild_the_list(models, field, index
 
 
 def test_cell_written_without_bumping_the_version_counter_still_rebuilds(models):
-    """A write through .data or a numpy view does not change tensor._version (#2)."""
+    """A write through .data or a numpy view does not change tensor._version."""
     _, tm = models
     atoms = Atoms("H", positions=[[0, 0, 0]], cell=[6, 6, 6], pbc=True)
     state = torch_sim.io.atoms_to_state(atoms, device=torch.device("cpu"), dtype=torch.float64)
@@ -267,7 +267,7 @@ def test_cell_written_without_bumping_the_version_counter_still_rebuilds(models)
 
 
 def test_singular_cell_with_periodic_directions_rebuilds_on_cell_changes(models):
-    """A slab whose open direction has a zero cell vector: the default C++ list searches it (#490), and the list is
+    """A slab whose open direction has a zero cell vector: the default C++ list searches it, and the list is
     reused or rebuilt as the cell changes."""
     _, tm = models
     atoms = Atoms("H2", positions=[[0, 0, 0], [1.0, 0, 0]], cell=[[6, 0, 0], [0, 6, 0], [0, 0, 0]],
@@ -336,7 +336,7 @@ def test_polar_missing_external_field_is_zero_and_single_field_broadcasts(polar_
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_polar_outputs_match_compute(polar_model, precision):
     """A polar model's charges, atomic dipoles and total dipole are in the output dict on every call, as ``compute``
-    returns them; ``per_atom_energies`` adds the per-atom energies; per-atom stresses are refused (#477)."""
+    returns them; ``per_atom_energies`` adds the per-atom energies; per-atom stresses are refused."""
     tm = polar_model if precision == "fp64" else load(polar_model.program, radial="exact", precision="fp32")
     fields = [[.1, .05, 0.], [0., 0., .2]]
     atoms = [_water(f) for f in fields]
@@ -357,7 +357,7 @@ def test_polar_outputs_match_compute(polar_model, precision):
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_per_atom_energies_and_stresses(models, precision):
-    """``per_atom_energies`` and ``per_atom_stresses`` (#477, torch-sim's names): ``"energies"`` sum to ``"energy"``
+    """``per_atom_energies`` and ``per_atom_stresses`` (torch-sim's names): ``"energies"`` sum to ``"energy"``
     and equal ``compute``'s ``node_energy``; ``"stresses"`` sum to ``"stress"`` and equal ``compute``'s
     ``atom_virial`` over the volume; the other outputs are bit-identical to a model without them."""
     model, _ = models
@@ -391,12 +391,12 @@ def test_per_atom_energies_and_stresses(models, precision):
 
 
 def test_per_atom_stresses_are_zero_where_the_stress_is(models):
-    """In a batch of mixed periodicity, the atoms of a system without stress get zero per-atom stresses (#477)."""
+    """In a batch of mixed periodicity, the atoms of a system without stress get zero per-atom stresses."""
     from types import SimpleNamespace
 
     _, tm = models
     ats = sample_structures(zs=(1, 6, 8))  # a crystal, a small triclinic cell and an open molecule
-    ats[2].cell = np.zeros((3, 3))  # without a cell volume the molecule has no stress (#552)
+    ats[2].cell = np.zeros((3, 3))  # without a cell volume the molecule has no stress
     state = SimpleNamespace(
         positions=torch.tensor(np.concatenate([a.positions for a in ats])),
         row_vector_cell=torch.tensor(np.stack([a.cell.array for a in ats])),
@@ -413,7 +413,7 @@ def test_per_atom_stresses_are_zero_where_the_stress_is(models):
 
 def test_polar_outputs_are_passed_through_without_the_oracle(models, monkeypatch):
     """Needs no graph_longrange: an engine call that returns polar outputs (a stand-in for a polar model) has them in
-    the output dict, cast to ``dtype``; a polar model refuses per-atom stresses (#477)."""
+    the output dict, cast to ``dtype``; a polar model refuses per-atom stresses."""
     model, _ = models
     tm = load(export_model(model), radial="exact")
     real = tm.compute_torch
@@ -499,7 +499,7 @@ def _check_heads(multi, single, state, names):
 
 
 def test_state_head_selects_each_systems_head():
-    """A program with several heads (#516) reads the head of every system: state.system_extras["head"] (program-head
+    """A program with several heads reads the head of every system: state.system_extras["head"] (program-head
     indices) or a plain state.head (indices or names); each system gets the bits of its head's single-head model on
     the same state. A state without a head raises instead of taking the default head."""
     multi, single, state = _mixed_head_case()
@@ -580,7 +580,7 @@ def test_swap_monte_carlo_energies_follow_the_accepted_configurations(models):
 
 def test_mixed_periodicity_batch_gets_per_system_stress(models):
     """A batch of periodic and open systems gets stress per system, as compute() (DR4): the virial over the cell volume
-    for every cell with a positive volume, the slab and the boxed molecule too (#552). torch-sim's SimState requires one pbc for the whole batch, so the
+    for every cell with a positive volume, the slab and the boxed molecule too. torch-sim's SimState requires one pbc for the whole batch, so the
     (S, 3) flags come in a duck-typed state; the neighbour list takes them."""
     from types import SimpleNamespace
 
@@ -626,7 +626,7 @@ def _turbomace_nl(pos, cell, pbc, cutoff, system):
 
 
 def test_partial_pbc_singular_cell(models):
-    """#490: torch-sim's ``torchsim_nl`` (the default before #476) gave wrong energies for a slab with a singular cell (ASE's
+    """torch-sim's ``torchsim_nl`` gives wrong energies for a slab with a singular cell (ASE's
     ``[a, b, 0]``), so the adapter refuses it, naming the system; a zero cell of an open molecule is fine. With
     TurboMACE's own search the slab gives compute()'s energies."""
     from support.helpers import open_cell_cases, sample_structures

@@ -41,7 +41,7 @@ OPEN_CELLS = ("box", "given")
 
 def open_cell(program) -> str:
     """The cell of an open structure under ``pbc_handling`` ``"pbc"`` or ``"slab"`` in a polar program: ``"box"``
-    (mace-torch's box around the atoms; also for programs that do not say) or ``"given"`` (#511)."""
+    (mace-torch's box around the atoms; also for programs that do not say) or ``"given"``."""
     for op in program.ops:
         if op.op in ("lr_feat", "lr_energy"):
             return str(op.attrs.get("open_cell", "box"))
@@ -50,17 +50,17 @@ def open_cell(program) -> str:
 
 def open_cell_applies(program) -> bool:
     """Whether ``polar_open_cell`` changes anything for ``program``: a polar program exported with ``pbc_handling``
-    ``"pbc"`` or ``"slab"`` (#511)."""
+    ``"pbc"`` or ``"slab"``."""
     return any(op.op in ("lr_feat", "lr_energy") and op.attrs.get("mode") in ("pbc", "slab") for op in program.ops)
 
 
 def with_open_cell(program, value: str):
-    """``program`` with the long-range ops' ``open_cell`` set to ``value`` (``"box"`` or ``"given"``, #511): a shallow
+    """``program`` with the long-range ops' ``open_cell`` set to ``value`` (``"box"`` or ``"given"``): a shallow
     copy (meta and tensors shared) when it changes anything, else ``program`` itself.
 
     Under ``pbc_handling`` ``"pbc"`` and ``"slab"`` an open structure (no periodic flag) runs its k-space sum in
     mace-torch's box around the atoms (``"box"``: their extent plus ``2 r_max + 1`` along x, y and z, as mace-torch's
-    calculator does) or in the cell given with it (``"given"``: TurboMACE before #511). Other handlings ignore it.
+    calculator does) or in the cell given with it (``"given"``). Other handlings ignore it.
     """
     import copy
     from dataclasses import replace

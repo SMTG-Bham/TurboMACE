@@ -1,4 +1,4 @@
-"""Float64 host post-processing of the Metal engine (#391, ``TM_METAL_HOST_POST``): dE/dvec four edges at a time with
+"""Float64 host post-processing of the Metal engine (``TM_METAL_HOST_POST``): dE/dvec four edges at a time with
 the model's lmax a constant, the forces and the virial chunks in parallel, against the scalar loops
 (``TM_METAL_HOST_POST=0``). Same float64 operations in the same order per edge, atom and chunk, so energies, forces
 and dE/dstrain are bitwise the same: on every synthetic architecture, on larger multi-system graphs (parallel loops,

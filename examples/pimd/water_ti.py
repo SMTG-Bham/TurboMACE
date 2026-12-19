@@ -1,4 +1,4 @@
-"""Takahashi-Imada reweighting for liquid water (#136): energies at P = 8 and 16 against plain P = 64, and the
+"""Takahashi-Imada reweighting for liquid water: energies at P = 8 and 16 against plain P = 64, and the
 effective sample size of the weights against system size.
 
 A box of water at 1 g/cm^3 and 300 K (``_common.water_box``) is run with PILE-L at 0.25 fs for ``--beads`` bead

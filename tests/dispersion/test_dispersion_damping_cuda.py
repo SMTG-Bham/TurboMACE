@@ -1,4 +1,4 @@
-"""DFT-D2 and the D3 zero damping on the CUDA device against the host (#550): energy, forces, virial and per-atom
+"""DFT-D2 and the D3 zero damping on the CUDA device against the host: energy, forces, virial and per-atom
 energies agree to rounding, including the three-body term with zero damping."""
 
 import numpy as np

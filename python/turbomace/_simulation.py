@@ -26,10 +26,10 @@ class _SimulationConfig:
 
         given = load_options(options)
         if given and isinstance(model, TurboMACE):
-            as_model(model, **given)  # a loaded model must match them (#474)
+            as_model(model, **given)  # a loaded model must match them
         elif given and not isinstance(model, (Program, str, os.PathLike)):
             raise ValueError(f"{type(self).__name__}: {', '.join(sorted(given))} configure a TurboMACE model loaded "
-                             f"from a path; a {type(model).__name__} was given, so set them when building it (#474)")
+                             f"from a path; a {type(model).__name__} was given, so set them when building it")
         if options.get("domains") is not None:
             if not getattr(model, "supports_domains", True):
                 raise NotImplementedError(f"{type(model).__name__} does not support domains=")
@@ -121,7 +121,7 @@ def state_device(tm, unsupported=None, atoms=None, min_atoms=0):
     """``(device, real dtype)`` of a single-device driver's packed state (positions, velocities, forces, cells and the
     optimiser or thermostat state).
 
-    CUDA models keep float64 state on their device; CPU models float64 state on the CPU. Metal models (#391) can keep
+    CUDA models keep float64 state on their device; CPU models float64 state on the CPU. Metal models can keep
     float32 state on ``mps``, where ``compute_torch`` reads and writes it in place (Apple GPUs have no float64), so a
     step makes no host round trip beyond the drivers' neighbour-list and finiteness checks and the log rows.
     ``unsupported``: why this run cannot keep its state on ``mps`` (``None`` when it can); it then keeps float64 state

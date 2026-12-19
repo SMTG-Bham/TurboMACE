@@ -1,4 +1,4 @@
-// Spline tables built on the GPU (#507; TM_TABLE_DEVICE=1). Included by cuda_radial.cu inside its anonymous namespace
+// Spline tables built on the GPU (TM_TABLE_DEVICE=1). Included by cuda_radial.cu inside its anonymous namespace
 // (both precisions; everything here is float64).
 //
 // RadialOp::prepare_tables (radial_prepare.cpp) builds the tables on the host: the radial MLP evaluated by OpenBLAS in
@@ -11,12 +11,15 @@
 // powers of two, the 5/8, 3/4, 7/8 steps, the cap at 4096, the column scale, the memory budget and the notices) in the
 // order and with the rules of the host build. It mirrors the host default path: per-pair grids (TM_PAIR_GRID),
 // TM_GRID_STEPS, TM_PAIR_DEDUP, TM_PAIR_SEGS; the host-only switches (TM_TABLE_LEVEL, TM_TABLE_BATCH, TM_TABLE_SIMD,
-// TM_TABLE_PAR) do not apply, and there is no incremental reuse of an earlier build (#295).
+// TM_TABLE_PAR) do not apply, and unchanged per-pair grids can reuse device rows after the search.
 //
 // Not bit-identical to the host build: the MLP's sums run in another order (cuBLAS against OpenBLAS) and the device's
 // exp/sin/tanh/pow round differently from glibc's, so the table values differ at rounding level, and a segment whose
 // sampled error lies within that rounding of spline_tol can choose another interval count. The host build stays the
-// default; tests/backends/cuda/test_cuda_table_device.py pins how close the two are.
+// fallback. TM_GRID_STEPS=2 also tests an intermediate single-pair grid on SM100 for fp64 MPA-0 (#807).
+// Mode 3 tries a fixed interval budget and a nonuniform distance map on SM100.
+// SM80 and SM86 try the same checked map by default for an unsplit fp32 Agnesi table.
+// tests/backends/cuda/test_cuda_table_device.py compares the two builds.
 
 struct TbBasis {
   int basis, n_basis, cut_p, transform, apply_cutoff;
@@ -253,31 +256,83 @@ __global__ void k_tb_colmax(int64_t m, int64_t n_out, const double* __restrict__
     cm[k * n_out + c] = v;
   }
 }
-// sampled interval of the search (seg_err): its two knots and three test points are rows 5 q .. 5 q + 4
+// Three cubic test rows follow right. Quintics insert the midpoint before four tests.
+// Adjacent intervals of one task can share their common knot.
 struct TbIv {
-  double r0, hh;
+  double hh;
+  int32_t left, right;
   int32_t task, tmask;  // tmask bit j: test point j counts (r0 + kTs[j] hh >= rmin)
 };
+template <bool Quintic>
+__device__ __forceinline__ double tb_meas(const double*, double, double, double, double);
+// Pack one cubic into 128 bits. Keep 47 and 39 high bits of the two
+// leading doubles, then 25 and 17 high bits of the two trailing floats.
+// Round d first. With residual ed, c += 1.5 ed cancels the derivative's
+// odd part about t=1/2. The least-squares linear fit to ec t² + ed t³
+// on [0,1] has slope ec + 0.9 ed. After rounding this slope, transfer
+// the remaining mean residual to a. Check the stored polynomial below.
+__device__ __forceinline__ void tb_compact(double* cf) {
+  auto keep = [](double x, int discard) {
+    const auto n = (unsigned long long)__double_as_longlong(x) + (1ull << (discard - 1));
+    return __longlong_as_double((long long)(n & (~0ull << discard)));
+  };
+  auto keep_float = [](double x, int discard) {
+    const unsigned n = __float_as_uint(float(x)) + (1u << (discard - 1));
+    return double(__uint_as_float(n & (~0u << discard)));
+  };
+  const double d = keep_float(cf[3], 15), ed = cf[3] - d;
+  const double c = keep_float(cf[2] + 1.5 * ed, 7), ec = cf[2] - c;
+  const double b = keep(cf[1] + ec + 0.9 * ed, 25), eb = cf[1] - b;
+  cf[0] = keep(cf[0] + 0.5 * eb + ec / 3. + 0.25 * ed, 17);
+  cf[1] = b;
+  cf[2] = c;
+  cf[3] = d;
+}
 // the search's error of each sampled interval, max-reduced into terr[task] (block per interval)
+template <bool Quintic>
 __global__ void k_tb_seg_err(int64_t n_out, const TbIv* __restrict__ iv, const double* __restrict__ Y,
-                             const double* __restrict__ D, const double* __restrict__ colmax, double* __restrict__ terr) {
+                             const double* __restrict__ D, const double* __restrict__ colmax, double* __restrict__ terr, int begin, int end) {
   const int64_t q = blockIdx.x;
   const TbIv v = iv[q];
-  const double* y0 = Y + 5 * q * n_out;
-  const double* d0 = D + 5 * q * n_out;
+  const int64_t lo = v.left * n_out, hi = v.right * n_out;
   const double hh = v.hh;
   const double ts[3] = {0.25, 0.5, 0.75};
   double err = 0;
   for (int64_t c = threadIdx.x; c < n_out; c += blockDim.x) {
-    const double A = y0[c], m1 = hh * d0[n_out + c], B = hh * d0[c], y1 = y0[n_out + c];
+    const double A = Y[lo + c], m1 = hh * D[hi + c], B = hh * D[lo + c], y1 = Y[hi + c];
+    if constexpr (Quintic) {
+      const double points[] = {0.1, 0.2, 0.8, 0.9};
+      const int64_t mid = hi + n_out + c;
+      double cf[6];
+      RadialOp::quintic_coefs(A, Y[mid], y1, B, hh * D[mid], m1, cf);
+      for (int j = 0; j < 4; ++j) {
+        if (!(v.tmask >> j & 1)) continue;
+        const double t = points[j];
+        const int64_t test = mid + (j + 1) * n_out;
+        err = fmax(err, tb_scaled(RadialOp::quintic_val(cf, 1, t) - Y[test], colmax[c]));
+        err = fmax(err, tb_scaled(0.1 * (RadialOp::quintic_der(cf, 1, t) / hh - D[test]), colmax[c]));
+      }
+      continue;
+    }
     const double C = 3 * (y1 - A) - 2 * B - m1, Dd = 2 * (A - y1) + B + m1;
+    if (DSpline::record_bytes(begin) == 16 && c >= begin && c < end && v.tmask) {
+      double cf[4] = {A, B, C, Dd};
+      tb_compact(cf);
+      if (v.tmask == 7) err = fmax(err, tb_scaled(tb_meas<false>(cf, 0, hh, A, D[lo + c]), colmax[c]));
+      err = fmax(err, tb_scaled(tb_meas<false>(cf, 1, hh, y1, D[hi + c]), colmax[c]));
+      for (int k = 0; k < 3; ++k) {
+        if (!(v.tmask >> k & 1)) continue;
+        const long long idx = hi + (1 + k) * n_out + c;
+        err = fmax(err, tb_scaled(tb_meas<false>(cf, ts[k], hh, Y[idx], D[idx]), colmax[c]));
+      }
+    }
     for (int j = 0; j < 3; ++j) {
       if (!(v.tmask >> j & 1)) continue;
       const double t = ts[j];
       const double val = A + t * (B + t * (C + t * Dd));
       const double dv = (B + t * (2 * C + 3 * t * Dd)) / hh;
-      err = fmax(err, tb_scaled(val - y0[(2 + j) * n_out + c], colmax[c]));
-      err = fmax(err, tb_scaled(0.1 * (dv - d0[(2 + j) * n_out + c]), colmax[c]));
+      err = fmax(err, tb_scaled(val - Y[hi + (1 + j) * n_out + c], colmax[c]));
+      err = fmax(err, tb_scaled(0.1 * (dv - D[hi + (1 + j) * n_out + c]), colmax[c]));
     }
   }
   tb_block_max(terr + v.task, err);
@@ -287,10 +342,11 @@ __device__ __forceinline__ int64_t tb_dix(int64_t q, int64_t c, int k, int64_t n
   return planes ? q * 4 * no + (k >> 1) * 2 * no + c * 2 + (k & 1) : (q * no + c) * 4 + k;
 }
 // |difference| for the stored-table error: the value and the 0.1 A derivative, infinite when not finite
+template <bool Quintic>
 __device__ __forceinline__ double tb_meas(const double* cf, double tq, double hh, double y, double d) {
   const double kInf = tb_inf(), kMax = 1.7976931348623157e308;
-  const double v = cf[0] + tq * (cf[1] + tq * (cf[2] + tq * cf[3]));
-  const double dv = (cf[1] + tq * (2 * cf[2] + 3 * tq * cf[3])) / hh;
+  const double v = Quintic ? RadialOp::quintic_val(cf, 1, tq) : cf[0] + tq * (cf[1] + tq * (cf[2] + tq * cf[3]));
+  const double dv = Quintic ? RadialOp::quintic_der(cf, 1, tq) / hh : (cf[1] + tq * (2 * cf[2] + 3 * tq * cf[3])) / hh;
   const double a1 = fabs(v - y), a2 = fabs(0.1 * (dv - d));
   const double m1 = a1 <= kMax ? a1 : kInf, m2 = a2 <= kMax ? a2 : kInf;
   return m1 > m2 ? m1 : m2;
@@ -299,53 +355,167 @@ __device__ __forceinline__ double tb_meas(const double* cf, double tq, double hh
 struct TbFill {
   int64_t q, k0;
   double hh;
-  int32_t emask, pad;  // bit 0: measure at t = 0, bit 1: at t = 1 (the end lies in [rmin, r_max))
+  int32_t midpoint;
+  int32_t emask, pair;  // bit 0: measure at t = 0, bit 1: at t = 1 (the end lies in [rmin, r_max))
 };
 // coefficients of each interval into the device table (float-rounded for the measure when store_float), and the
 // stored error at both ends: per-column maxima into colerr (block per kTbPer intervals)
 constexpr int kTbPer = 16;
-template <class T>
-__global__ void k_tb_fill(int64_t n_iv, int64_t n_out, const TbFill* __restrict__ fl, const double* __restrict__ Y,
-                          const double* __restrict__ D, T* __restrict__ table, int planes, double* __restrict__ colerr) {
+template <class T, bool Quintic>
+__global__ void k_tb_fill(int64_t n_iv, int64_t n_out, int64_t pitch, const TbFill* __restrict__ fl, const double* __restrict__ Y,
+                          const double* __restrict__ D, T* __restrict__ table, int planes, int lo, int hi, double* __restrict__ colerr) {
   const int64_t q0 = int64_t(blockIdx.x) * kTbPer, q1 = min(q0 + kTbPer, n_iv);
   for (int64_t c = threadIdx.x; c < n_out; c += blockDim.x) {
     double m = 0;
     for (int64_t q = q0; q < q1; ++q) {
       const TbFill f = fl[q];
+      if (q > q0 && f.pair != fl[q - 1].pair) {
+        tb_atomic_max(colerr + fl[q - 1].pair * n_out + c, m);
+        m = 0;
+      }
       const double A = Y[f.k0 * n_out + c], d0 = D[f.k0 * n_out + c];
       const double B = Y[(f.k0 + 1) * n_out + c], d1 = D[(f.k0 + 1) * n_out + c];
       const double m0 = f.hh * d0, m1 = f.hh * d1;
-      double cf[4] = {A, m0, 3 * (B - A) - 2 * m0 - m1, 2 * (A - B) + m0 + m1};
-      for (int k = 0; k < 4; ++k) {
+      double cf[6] = {A, m0, 3 * (B - A) - 2 * m0 - m1, 2 * (A - B) + m0 + m1};
+      if constexpr (Quintic) {
+        const int64_t mid = f.midpoint * n_out + c;
+        RadialOp::quintic_coefs(A, Y[mid], B, m0, f.hh * D[mid], m1, cf);
+        for (int k = 0; k < 6; ++k) {
+          const T s = T(cf[k]);
+          table[(f.q * pitch + c) * 6 + k] = s;
+          cf[k] = double(s);
+        }
+      } else if (DSpline::record_bytes(lo) == 16 && c >= lo && c < hi) {
+        tb_compact(cf);
+        if (!isfinite(cf[0]) || !isfinite(cf[1]) || !isfinite(cf[2]) || !isfinite(cf[3])) m = INFINITY;
+        T* row = table + f.q * (4 * pitch - DSpline::saved(lo, hi));
+        auto* records = reinterpret_cast<uint4*>(row);
+        records[c] = make_uint4(__double2hiint(cf[0]), __double2hiint(cf[1]),
+                                __double2loint(cf[0]) | (__float_as_uint(float(cf[3])) >> 15),
+                                __double2loint(cf[1]) | (__float_as_uint(float(cf[2])) >> 7));
+      } else if (c >= lo && c < hi) {
+        // Match the original derivative at t=3/4 before rounding d.
+        // Since p'(t) = b + 2ct + 3dt^2, compensate the rounded c
+        // by 2/(3t) of the residual at this interior test point.
+        cf[3] += (cf[2] - double(float(cf[2]))) * (8.0 / 9.0);
+        cf[2] = double(float(cf[2]));
+        cf[3] = double(float(cf[3]));
+        T* row = table + f.q * (4 * pitch - DSpline::saved(lo, hi));
+        row[2 * c] = T(cf[0]);
+        row[2 * c + 1] = T(cf[1]);
+        *reinterpret_cast<float2*>(row + 2 * pitch + lo + c) = make_float2(float(cf[2]), float(cf[3]));
+      } else for (int k = 0; k < 4; ++k) {
         const T s = T(cf[k]);
-        table[tb_dix(f.q, c, k, n_out, planes)] = s;
+        table[tb_dix(f.q, c, k, pitch, planes) - f.q * DSpline::saved(lo, hi) - (c >= hi && k >= 2 ? DSpline::saved(lo, hi) : 0)] = s;
         cf[k] = double(s);  // the stored coefficient (prepare_tables: real(float(cf)) when store_float)
       }
-      if (f.emask & 1) m = fmax(m, tb_meas(cf, 0.0, f.hh, A, d0));
-      if (f.emask & 2) m = fmax(m, tb_meas(cf, 1.0, f.hh, B, d1));
+      if (f.emask & 1) m = fmax(m, tb_meas<Quintic>(cf, 0.0, f.hh, A, d0));
+      if (f.emask & 2) m = fmax(m, tb_meas<Quintic>(cf, 1.0, f.hh, B, d1));
     }
-    tb_atomic_max(colerr + c, m);
+    tb_atomic_max(colerr + fl[q1 - 1].pair * n_out + c, m);
   }
 }
 // a sampled test point of the fill: table row q, t in the interval, its row i of the batch
 struct TbTest {
   int64_t q;
   double tq, hh;
+  int64_t pair;
 };
-template <class T>
-__global__ void k_tb_test(int64_t n_pt, int64_t n_out, const TbTest* __restrict__ pt, const double* __restrict__ Y,
-                          const double* __restrict__ D, const T* __restrict__ table, int planes,
+template <class T, bool Quintic>
+__global__ void k_tb_test(int64_t n_pt, int64_t n_out, int64_t pitch, const TbTest* __restrict__ pt, const double* __restrict__ Y,
+                          const double* __restrict__ D, const T* __restrict__ table, int planes, int lo, int hi,
                           double* __restrict__ colerr) {
   const int64_t p0 = int64_t(blockIdx.x) * kTbPer, p1 = min(p0 + kTbPer, n_pt);
   for (int64_t c = threadIdx.x; c < n_out; c += blockDim.x) {
     double m = 0;
     for (int64_t p = p0; p < p1; ++p) {
       const TbTest t = pt[p];
-      double cf[4];
-      for (int k = 0; k < 4; ++k) cf[k] = double(table[tb_dix(t.q, c, k, n_out, planes)]);
-      m = fmax(m, tb_meas(cf, t.tq, t.hh, Y[p * n_out + c], D[p * n_out + c]));
+      if (p > p0 && t.pair != pt[p - 1].pair) {
+        tb_atomic_max(colerr + pt[p - 1].pair * n_out + c, m);
+        m = 0;
+      }
+      double cf[6];
+      if constexpr (Quintic) {
+        for (int k = 0; k < 6; ++k) cf[k] = double(table[(t.q * pitch + c) * 6 + k]);
+      } else if (DSpline::record_bytes(lo) == 16 && c >= lo && c < hi) {
+        const T* row = table + t.q * (4 * pitch - DSpline::saved(lo, hi));
+        const uint4 v = reinterpret_cast<const uint4*>(row)[c];
+        cf[0] = __hiloint2double(v.x, v.z & 0xfffe0000u);
+        cf[1] = __hiloint2double(v.y, v.w & 0xfe000000u);
+        cf[2] = __uint_as_float(v.w << 7);
+        cf[3] = __uint_as_float(v.z << 15);
+      } else if (c >= lo && c < hi) {
+        const T* row = table + t.q * (4 * pitch - DSpline::saved(lo, hi));
+        const auto cd = *reinterpret_cast<const float2*>(row + 2 * pitch + lo + c);
+        cf[0] = row[2 * c]; cf[1] = row[2 * c + 1];
+        cf[2] = cd.x; cf[3] = cd.y;
+      } else {
+        for (int k = 0; k < 4; ++k)
+          cf[k] = double(table[tb_dix(t.q, c, k, pitch, planes) - t.q * DSpline::saved(lo, hi) - (c >= hi && k >= 2 ? DSpline::saved(lo, hi) : 0)]);
+      }
+      m = fmax(m, tb_meas<Quintic>(cf, t.tq, t.hh, Y[p * n_out + c], D[p * n_out + c]));
     }
-    tb_atomic_max(colerr + c, m);
+    tb_atomic_max(colerr + pt[p1 - 1].pair * n_out + c, m);
+  }
+}
+
+// B200 radial table products. Avoid loading the general GEMM library
+// kernels for the two widths used by medium MP-0 and MPA-0.
+__global__ void k_tb_input_product(int m, int n, const double* __restrict__ a,
+                                   const double* __restrict__ b, double* __restrict__ c, int ldc) {
+  const int i = blockIdx.x * 256 + threadIdx.x;
+  const int row = i / n, col = i % n;
+  if (row >= m) return;
+  a += row * 10;
+  double t = 0;
+  if (n == 1) {
+    // The scalar density projection is a matrix-vector product. Use
+    // three short partial sums to preserve its observed SM100 rounding.
+    double part[3];
+    #pragma unroll
+    for (int j = 0; j < 3; ++j) {
+      const int p = 3 * j;
+      const double x = __fma_rn(a[p + 1], b[p + 1], __dmul_rn(a[p], b[p]));
+      part[j] = __fma_rn(a[p + 2], b[p + 2], x);
+    }
+    t = (part[0] + part[2]) + (part[1] + __dmul_rn(a[9], b[9]));
+  } else {
+    #pragma unroll
+    for (int j = 0; j < 10; ++j) t = __fma_rn(a[j], b[j * n + col], t);
+  }
+  c[row * ldc + col] = t;
+}
+
+// The 64-wide product uses a 16 by 32 tile. Each warp writes four rows.
+__global__ void k_tb_product(int m, int n, const double* __restrict__ a,
+                             const double* __restrict__ b, double* __restrict__ c, int ldc) {
+  const int x = threadIdx.x, y = threadIdx.y;
+  const int col = blockIdx.x * 32 + x, row = blockIdx.y * 16 + y;
+  __shared__ double sa[16][9];
+  __shared__ double sb[8][32];
+  double r0 = 0, r1 = 0, r2 = 0, r3 = 0;
+  #pragma unroll 1
+  for (int p = 0; p < 64; p += 8) {
+    const int i = y * 4 + x / 8, ai = blockIdx.y * 16 + i;
+    sa[i][x % 8] = ai < m ? a[ai * 64 + p + x % 8] : 0.;
+    sb[y][x] = col < n ? b[(p + y) * n + col] : 0.;
+    sb[y + 4][x] = col < n ? b[(p + y + 4) * n + col] : 0.;
+    __syncthreads();
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+      const double t = sb[j][x];
+      r0 = __fma_rn(sa[y][j], t, r0);
+      r1 = __fma_rn(sa[y + 4][j], t, r1);
+      r2 = __fma_rn(sa[y + 8][j], t, r2);
+      r3 = __fma_rn(sa[y + 12][j], t, r3);
+    }
+    __syncthreads();
+  }
+  if (col < n) {
+    if (row < m) c[row * ldc + col] = r0;
+    if (row + 4 < m) c[(row + 4) * ldc + col] = r1;
+    if (row + 8 < m) c[(row + 8) * ldc + col] = r2;
+    if (row + 12 < m) c[(row + 12) * ldc + col] = r3;
   }
 }
 
@@ -424,7 +594,7 @@ struct TbMlp {
     }
     // rows per batch: the scratch (two [2 rows, mw] activations) and Y, D [rows, n_out] within about 512 MB, and at
     // least one whole segment's knots (4097) plus slack
-    cap = std::max<int64_t>(8192, (int64_t(512) << 20) / (8 * (4 * mw + 2 * n_out + 4)));
+    cap = std::max<int64_t>(8193, (int64_t(512) << 20) / (8 * (4 * mw + 2 * n_out + 4)));
   }
   void reserve(int64_t rows) {
     X.ensure_exact(size_t(2 * rows * mw));
@@ -440,6 +610,18 @@ struct TbMlp {
   static void gemm(CudaEngineImpl& E, int64_t m, int64_t n, int64_t k, const double* A, const double* Bm, double* C,
                    int64_t ldc) {  // row-major C[m, n] = A[m, k] B[k, n]
     if (m == 0 || n == 0) return;
+    const bool input = k == 10 && (n == 1 || n == 64);
+    const bool hidden = k == 64 && (n == 64 || n == 512 || n == 1280);
+    if (E.sm100 && (input || hidden) && m <= 32768 && ldc <= 8192 && env_on("TM_TABLE_FIXED")) {
+      if (input) {
+        k_tb_input_product<<<nblocks(m * n, 256), 256, 0, E.stream>>>(int(m), int(n), A, Bm, C, int(ldc));
+      } else {
+        const dim3 blocks(unsigned(n / 32), unsigned((m + 15) / 16)), threads(32, 4);
+        k_tb_product<<<blocks, threads, 0, E.stream>>>(int(m), int(n), A, Bm, C, int(ldc));
+      }
+      CK(cudaGetLastError());
+      return;
+    }
     const double one = 1, zero = 0;
     CB(tm_gemm(E.blas, CUBLAS_OP_N, CUBLAS_OP_N, int(n), int(m), int(k), &one, Bm, int(n), A, int(k), &zero, C,
                int(ldc)));
@@ -488,13 +670,71 @@ struct TbMlp {
   }
 };
 
+// The cache stores only trial interval counts. Keep all the radial inputs
+// in the key, including the present element indices and the pair map. A
+// stale or damaged hint must never supply coefficients or skip validation.
+static cuda_detail::kernel_cache::Key tb_grid_key(const RadialOp& h, const CudaEngineImpl& E,
+                                                  bool store_float, bool planes, int64_t pitch,
+                                                  int prefix, const std::vector<double>& colmax, int record_bytes) {
+  using namespace cuda_detail::kernel_cache;
+  Sha256 hash;
+  hash.field("turbomace.cuda.spline-grid.v1");
+  // Packed angular coefficients can require a finer grid. Keep the
+  // compressed and ordinary interval hints separate across processes.
+  if (record_bytes == 16) hash.field("turbomace.cuda.angular16.v2-4-1.5");
+  if (store_float && E.mixed && h.n_out == 1792 && E.present.size() > 1 && !E.alch && !env_flag("TM_DETERMINISTIC"))
+    hash.field("turbomace.cuda.mixed.cutoff.v1");
+  auto add = [&](const auto&... x) { (hash.field(&x, sizeof(x)), ...); };
+  auto vec = [&](const auto& x) { hash.field(x.data(), x.size() * sizeof(x[0])); };
+  add(store_float, planes, pitch, prefix, E.opt.spline_tol, E.opt.spline_rmin, E.opt.spline_mem_budget,
+      h.n_el, h.nsp, h.n_out, h.basis, h.n_basis, h.cut_p, h.cut_rmax, h.apply_cutoff,
+      h.prefactor, h.gcoeff, h.transform, h.tq, h.tp, h.ta, h.talpha, h.pair_dependent,
+      env_int("TM_GRID_STEPS", 1), env_on("TM_PAIR_DEDUP"));
+  vec(E.present);
+  vec(h.pair_table);
+  vec(h.bw);
+  vec(h.radii);
+  vec(colmax);
+  add(h.groups.size());
+  for (const auto& g : h.groups) {
+    add(g.post, g.col, g.ncol, g.pair_inputs, g.pair_w, g.layers.size());
+    vec(g.src);
+    vec(g.tgt);
+    for (const auto& l : g.layers) {
+      add(l.n_in, l.n_out, l.ln_eps, l.act, l.cst);
+      vec(l.W);
+      vec(l.b);
+      vec(l.ln_g);
+      vec(l.ln_b);
+    }
+  }
+  Key key;
+  hash.finish(key.digest);
+  return key;
+}
+
+// One cache per radial op. Only the last successful device build owns reusable
+// rows. Unscaled per-pair errors can be reduced again with a new column scale.
+struct TbPrevious {
+  int ns = 0, prefix = 0;
+  int64_t pitch = 0;
+  bool planes = false, quintic = false;
+  double rmin = 0, tol = 0;
+  std::vector<int32_t> lookup, counts;
+  std::vector<int64_t> starts;
+  std::vector<double> errors;
+  int lo = 0, hi = 0;  // compact column range, part of the cached row layout
+};
+
 // RadialOp::prepare_tables on the device (see the top of this file). Sets the same host fields (grids, pair tables,
 // notices; `h.table` stays empty) and writes the coefficients into `table` in the device layout (planes: the fp64
 // [a, b | c, d] planes of TM_SPLINE_PLANES). Returns false, with nothing changed, when it does not apply (splines off).
-template <class T>
-bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes) {
+template <class T, bool Quintic>
+bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes, int& prefix, int64_t& pitch,
+                             bool allow_fixed, TbPrevious& previous, DBuf<T>& old, int lo = 0, int hi = 0) {
   const Options& opt = E.opt;
   if (!opt.spline) return false;
+  constexpr int nk = Quintic ? 6 : 4;
   const bool store_float = std::is_same_v<T, float>;
   using clk = std::chrono::steady_clock;
   const auto t_start = clk::now();
@@ -547,9 +787,11 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
       }
   }
   const int64_t P = int64_t(pairs.size());
-  const bool per_pair = RadialOp::pair_grid_enabled() && P > 1;
+  const bool per_pair = RadialOp::pair_grid_enabled() && (P > 1 || Quintic);
   h.per_pair = per_pair;
   const bool fine_steps = per_pair && env_on("TM_GRID_STEPS");
+  const bool predict = !Quintic && E.sm100 && !store_float && P == 1 && no == 1794 &&
+                       h.transform == TRANSFORM_AGNESI && env_int("TM_GRID_STEPS", 1) == 2;
   const int64_t NG = per_pair ? P : 1;
   h.seg_len = h.cut_rmax / RadialOp::kSeg;
   h.inv_seg_len = 1 / h.seg_len;
@@ -559,7 +801,10 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
   h.pseg_len = SL;
   h.inv_pseg_len = 1 / SL;
   const int32_t n_start = per_pair ? std::max(1, 4 * RadialOp::kSeg / NS) : 4;
-  const double rmin = opt.spline_rmin, tol = opt.spline_tol, r_max = h.cut_rmax;
+  // Reserve additional margin where different element pairs use
+  // independent grids. An over-budget search retries the original layout.
+  const double rmin = opt.spline_rmin, tol = opt.spline_tol * (DSpline::record_bytes(lo) == 16 && per_pair ? 0.5 : 1.);
+  const double r_max = h.cut_rmax;
   auto knot_r = [&](double r) { return std::min<double>(std::max<double>(r, 1e-4), r_max * (1 - 1e-12)); };
 
   TbMlp mlp(h);
@@ -618,9 +863,12 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
   std::vector<double> gerr(size_t(NG * NS), 0.0);
   auto pairs_lo = [&](int64_t gi) { return per_pair ? gi : int64_t(0); };
   auto pairs_hi = [&](int64_t gi) { return per_pair ? gi + 1 : P; };
-  static constexpr double kTs[3] = {0.25, 0.5, 0.75};
+  constexpr double kTs3[] = {0.25, 0.5, 0.75};
+  constexpr double kTs5[] = {0.1, 0.2, 0.8, 0.9};
+  const double* kTs = Quintic ? kTs5 : kTs3;
   DBuf<TbIv> div;
-  div.ensure_exact(size_t(cap / 5 + 1));
+  const bool share_knots = E.sm100 && no == 1794 && h.transform == TRANSFORM_AGNESI;
+  div.ensure_exact(size_t(cap / (share_knots ? 4 : 5) + 1));
   DBuf<double> dterr;
   std::vector<TbIv> ivs;
   // errors of tasks (segment sgi, n intervals, pair) into err[task]
@@ -641,7 +889,7 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
       if (ivs.empty()) return;
       mlp.eval(E, int64_t(rr.size()), rr.data(), ss.data(), tt.data());
       CK(cudaMemcpyAsync(div.p, ivs.data(), ivs.size() * sizeof(TbIv), cudaMemcpyHostToDevice, E.stream));
-      k_tb_seg_err<<<unsigned(ivs.size()), 256, 0, E.stream>>>(no, div.p, mlp.Y.p, mlp.D.p, dcolmax.p, dterr.p);
+      k_tb_seg_err<Quintic><<<unsigned(ivs.size()), 256, 0, E.stream>>>(no, div.p, mlp.Y.p, mlp.D.p, dcolmax.p, dterr.p, lo, hi);
       CK(cudaGetLastError());
       CK(cudaStreamSynchronize(E.stream));  // rr/ivs are refilled next
       clear_rows();
@@ -657,23 +905,131 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
       for (int k = 0; k < n; k = k == n - 1 ? n : std::min(k + stride, n - 1))
         if (a + k * hh + hh >= rmin) ks.push_back(k);
       for (int k : ks) {
-        if (int64_t(rr.size()) + 5 > cap) flush();
+        if (int64_t(rr.size()) + (Quintic ? 7 : 5) > cap) flush();
         const double r0 = a + k * hh;
         const auto& pr = pairs[size_t(tk.pi)];
-        push_row(knot_r(r0), pr);
+        // Task identity fixes both elements. Compare the actual radii,
+        // since consecutive expressions may round differently. After a
+        // flush ivs is empty and the next interval starts a fresh batch.
+        const double x0 = knot_r(r0);
+        int32_t left;
+        if (share_knots && !ivs.empty() && ivs.back().task == q && rr[ivs.back().right] == x0) {
+          left = ivs.back().right;
+        } else {
+          left = int32_t(rr.size());
+          push_row(x0, pr);
+        }
+        const int32_t right = int32_t(rr.size());
         push_row(knot_r(r0 + hh), pr);
+        if (Quintic) push_row(knot_r(r0 + 0.5 * hh), pr);
         int mask = 0;
-        for (int j = 0; j < 3; ++j) {
+        for (int j = 0; j < (Quintic ? 4 : 3); ++j) {
           push_row(r0 + kTs[j] * hh, pr);
           if (!(r0 + kTs[j] * hh < rmin)) mask |= 1 << j;
         }
-        ivs.push_back(TbIv{r0, hh, int32_t(q), mask});
+        ivs.push_back(TbIv{hh, left, right, int32_t(q), mask});
       }
     }
     flush();
     CK(cudaMemcpy(err.data(), dterr.p, size_t(nt) * sizeof(double), cudaMemcpyDeviceToHost));
+    // The per-column normalisation can hide errors from short contacts
+    // where the Cartesian force is sensitive to small derivative errors.
+    // Give these segments a smaller interpolation allowance. This applies
+    // equally to fresh grids and checks of persisted interval counts.
+    if (DSpline::record_bytes(lo) == 16 && per_pair)
+      for (int64_t q = 0; q < nt; ++q)
+        if (tasks[size_t(q)].sgi * SL < 1.5) err[size_t(q)] *= 4;
   };
-  {
+  // Fit a piecewise-linear distance-to-row map using the existing segment
+  // offsets and inverse spacings. No extra lookup or transform at inference.
+  // Probe at 32 intervals per segment. Cubic Hermite derivative error is
+  // O(h^3), so cube-root scaling predicts the minimum counts. Reserve 5.5%
+  // for estimation and coefficient rounding. Spend spare rows in proportion
+  // to the estimated error at uniform spacing, concentrating them where the
+  // radial function changes fastest. Only measured errors can accept the map.
+  auto fixed_grid = [&] {
+    // The optional split export gives the final convolution its own grid.
+    // Fit and validate each table independently, including coefficient rounding.
+    const bool split = no == 514 || no == 1280;
+    const int rows = split && no == 1280 ? 1536 : 1792;
+    if (!allow_fixed || P != 1 || (!split && no != 1794) || h.transform != TRANSFORM_AGNESI ||
+        tol != 1e-7 || rmin != 0.4 || r_max != 6.0 || opt.spline_mem_budget < rows * 4 * no * int64_t(sizeof(T)))
+      return false;
+    // Only unsplit single-pair fp32 graphs on SM80 and SM86 opt in by default.
+    const bool ampere = !E.sm100 && !split && store_float && !E.mixed &&
+                        (E.sm80 || nvrtc_architecture(E.device) == "--gpu-architecture=sm_86");
+    if ((!ampere && !E.sm100) || env_int("TM_GRID_STEPS", ampere ? 3 : 1) != 3) return false;
+    std::vector<Task> tasks;
+    for (int i = 0; i < NS; ++i)
+      if (i * SL + SL > rmin) tasks.push_back({i, 32, 0});
+    std::vector<double> errors;
+    seg_errs(tasks, errors);
+    int remaining = rows - (NS - int(tasks.size())) * n_start;
+    double weight = 0;
+    for (size_t i = 0; i < tasks.size(); ++i) {
+      const double need = std::ceil(32 * std::cbrt(errors[i] / tol) * 1.055);
+      if (!std::isfinite(need) || need > remaining) return false;
+      const int n = tasks[i].n = std::max(n_start, int32_t(need));
+      remaining -= n;
+      weight += double(n) * n * n;
+    }
+    if (remaining < 0 || weight == 0) return false;
+    double cumulative = 0;
+    int assigned = 0;
+    for (Task& task : tasks) {
+      const double n = task.n;
+      cumulative += n * n * n;
+      const int target = int(std::round(cumulative * remaining / weight));
+      task.n += target - assigned;
+      assigned = target;
+    }
+    seg_errs(tasks, errors);
+    for (double e : errors)
+      if (!(e <= tol)) return false;
+    for (size_t i = 0; i < tasks.size(); ++i) {
+      nseg[tasks[i].sgi] = tasks[i].n;
+      gerr[tasks[i].sgi] = errors[i];
+    }
+    return true;
+  };
+  // For many distinct pairs the adaptive search costs several full table
+  // evaluations. Single-pair searches are cheaper than hashing the weights.
+  namespace cache = cuda_detail::kernel_cache;
+  const bool cacheable = !Quintic && E.sm100 && per_pair && fine_steps && no == 1794 &&
+                         (P >= 8 || (P == 6 && DSpline::record_bytes(lo) == 16)) &&
+                         h.transform == TRANSFORM_AGNESI && env_on("TM_TABLE_CACHE") &&
+                         !cache::directory().empty();
+  cache::Key grid_key{};
+  auto cached_grid = [&] {
+    if (!cacheable) return false;
+    grid_key = tb_grid_key(h, E, store_float, planes, pitch, prefix, colmax, DSpline::record_bytes(lo));
+    std::vector<char> bytes;
+    if (!cache::load(grid_key, bytes, ".grid", nseg.size() * sizeof(int32_t))) return false;
+    std::vector<int32_t> trial(nseg.size());
+    std::memcpy(trial.data(), bytes.data(), bytes.size());
+    std::vector<Task> tasks;
+    int64_t rows = 0;
+    for (int64_t gs = 0; gs < NG * NS; ++gs) {
+      const int32_t n = trial[size_t(gs)];
+      if (n < n_start || n > 4096) return false;
+      rows += n;
+      if ((gs % NS) * SL + SL > rmin) tasks.push_back({int(gs % NS), n, gs / NS});
+      else if (n != n_start) return false;
+    }
+    if (rows > opt.spline_mem_budget / (no * 4 * int64_t(sizeof(T)))) return false;
+    // Repeat every retained segment's interpolation test. The normal
+    // storage-error test, memory budget and fallback below still apply.
+    std::vector<double> err;
+    seg_errs(tasks, err);
+    for (double e : err)
+      if (!(std::isfinite(e) && e <= tol)) return false;
+    nseg.swap(trial);
+    if (prof || env_flag("TM_DEBUG")) fprintf(stderr, "spline tables: validated cached grid\n");
+    return true;
+  };
+  const bool cached = cached_grid();
+  const bool fixed = fixed_grid();
+  if (!fixed && !cached) {
     std::vector<int32_t> cur(size_t(NG * NS), n_start);
     std::vector<int64_t> active;
     for (int64_t gs = 0; gs < NG * NS; ++gs)
@@ -700,14 +1056,28 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
           capped[size_t(gs)] = err > tol;
           gerr[size_t(gs)] = err;
         } else {
-          cur[size_t(gs)] *= 2;
+          // The derivative error of a smooth cubic Hermite interpolant scales
+          // as h^3. Try an intermediate count with 2% headroom, then measure
+          // it exactly as for a doubling. On a miss resume at the next power
+          // of two. Never accept the prediction without the sampled test.
+          int32_t& n = cur[size_t(gs)];
+          if (predict && (n & (n - 1))) {
+            int32_t next_power = n_start;
+            while (next_power < n) next_power *= 2;
+            n = next_power;
+          } else if (predict && tol > 0 && err < 7.5 * tol) {
+            const auto trial = int32_t(std::ceil(n * 1.02 * std::cbrt(err / tol)));
+            n = std::clamp(trial, n + 1, 2 * n);
+          } else {
+            n *= 2;
+          }
           next.push_back(gs);
         }
       }
       active.swap(next);
     }
   }
-  if (fine_steps) {  // 5/8, 3/4, 7/8 of the power of two that met the tolerance, in that order (one round each)
+  if (fine_steps && !cached) {  // 5/8, 3/4, 7/8 of the power of two that met the tolerance, in that order (one round each)
     std::vector<int64_t> open;
     for (int64_t gs = 0; gs < NG * NS; ++gs) {
       const int32_t n = nseg[size_t(gs)];
@@ -740,8 +1110,41 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
       open.swap(still);
     }
   }
+  // The global per-column scale can hide interpolation errors in weak
+  // Bessel tails. A shell near the cutoff can repeat that error many times
+  // in the energy and stress. Recheck coarse segments on a finer grid if
+  // the additional rows fit both the user's budget and 1% of this table.
+  const bool mixed_tail = E.mixed && no == 1792 && E.present.size() > 1 && !E.alch && !env_flag("TM_DETERMINISTIC");
+  if (!Quintic && (!store_float || mixed_tail) && P == 1 && !h.pair_dependent && h.basis == BASIS_BESSEL &&
+      h.transform == TRANSFORM_NONE && h.apply_cutoff && tol == 1e-7) {
+    // In mixed precision, narrow only the outer eighth of the cutoff
+    // range. The many weak edges there add coherently to the stress.
+    const int32_t floor_n = store_float ? 12 : 16;
+    const int first = store_float ? NS - NS / 8 : 0;
+    std::vector<Task> tasks;
+    int64_t rows = 0, extra = 0;
+    for (int s = 0; s < NS; ++s) {
+      rows += nseg[s];
+      if (s >= first && nseg[s] < floor_n && (s + 1) * SL > rmin) {
+        tasks.push_back({s, floor_n, 0});
+        extra += floor_n - nseg[s];
+      }
+    }
+    if (extra && extra <= rows / 100 && rows + extra <= opt.spline_mem_budget / (4 * no * int64_t(sizeof(T)))) {
+      std::vector<double> trial;
+      seg_errs(tasks, trial);
+      for (size_t i = 0; i < tasks.size(); ++i) {
+        const int s = tasks[i].sgi;
+        if (trial[i] <= tol && trial[i] < gerr[s]) {
+          nseg[s] = floor_n;
+          gerr[s] = trial[i];
+        }
+      }
+    }
+  }
   double err_all = 0;
   for (double e : gerr) err_all = std::max(err_all, e);
+  if (hi > lo && (!std::isfinite(err_all) || err_all > tol)) return false;
   if (!std::isfinite(err_all)) throw std::runtime_error("radial spline preparation encountered nonfinite values or derivatives");
   const double t_search = ms_since(t_search0);
 
@@ -763,6 +1166,7 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
       }
       h.pseg_start[pi * (NS + 1) + NS] = h.n_int;
     }
+    if (hi > lo && h.n_int >= (int64_t(1) << 31)) return false;
     if (h.n_int >= (int64_t(1) << 31)) throw std::runtime_error("radial spline: too many per-pair rows");
     h.pseg_rec.assign(size_t(n_el) * n_el * NS, RadialOp::PairSeg{0.0, 0, 1});
     for (int64_t st = 0; st < int64_t(n_el) * n_el; ++st) {
@@ -782,8 +1186,16 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
     }
     h.seg_start[RadialOp::kSeg] = h.n_int;
   }
+  if (predict && env_flag("TM_DEBUG"))
+    fprintf(stderr, "spline (device): single-pair fp64 grid search on SM100, %lld intervals\n",
+            (long long)h.n_int);
   const int64_t rows_all = per_pair ? h.n_int : P * h.n_int;
-  const int64_t bytes = rows_all * 4 * no * int64_t(store_float ? sizeof(float) : sizeof(double));
+  const int64_t bytes = rows_all * nk * no * int64_t(store_float ? sizeof(float) : sizeof(double));
+  // Reserve compact storage for large angular coefficient streams.
+  // Small tables retain all bits even when the sampled tolerance would
+  // allow rounding. The 64 MiB floor uses the logical unpadded size.
+  if (hi > lo && bytes < (int64_t(64) << 20)) return false;
+  if (hi > lo && bytes > opt.spline_mem_budget) return false;
   if (bytes > opt.spline_mem_budget) {  // the exact MLP instead (the host build's notice)
     h.use_spline = false;
     char buf[512];
@@ -803,10 +1215,57 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
   // both ends of every interval, then the sampled test points (up to 65 intervals per segment) against the table
   const auto t_fill0 = clk::now();
   table = DBuf<T>();
-  table.ensure_exact(size_t(std::max<int64_t>(rows_all * 4 * no, 1)));
+  // Prefer the original sector alignment (or no prefix) over exceeding the budget.
+  if (prefix && opt.spline_mem_budget - bytes < int64_t((rows_all * 4 * (pitch - no) + prefix) * sizeof(T))) {
+    pitch = no;
+    prefix = opt.spline_mem_budget - bytes >= 16 ? int(16 / sizeof(T)) : 0;
+  }
+  const int64_t stride = nk * pitch - DSpline::saved(lo, hi);
+  // The search above always uses the current column maxima. Copy a pair only
+  // if all its segment counts agree, so the coefficients and sampled radii
+  // are unchanged. Pair lookup also handles reordering and radius aliases.
+  const bool incremental = per_pair && env_on("TM_TABLE_INCR");
+  const int64_t slots = incremental ? P : 1;
+  std::vector<double> sc(size_t(no * slots), 0.0);
+  std::vector<int> keep(size_t(P), -1);
+  int reused = 0;
+  if (old.p && incremental && previous.ns == NS && previous.pitch == pitch &&
+      previous.lo == lo && previous.hi == hi &&
+      previous.planes == planes && previous.quintic == Quintic && previous.rmin == rmin && previous.tol == tol) {
+    for (int64_t pi = 0; pi < P; ++pi) {
+      const auto& pair = pairs[size_t(pi)];
+      const int id = previous.lookup[size_t(pair.first * n_el + pair.second)];
+      if (id < 0 || !std::equal(nseg.begin() + pi * NS, nseg.begin() + (pi + 1) * NS,
+                                 previous.counts.begin() + int64_t(id) * NS)) continue;
+      keep[size_t(pi)] = id;
+      ++reused;
+    }
+  }
+  if (!reused) old = DBuf<T>();
+  table.ensure_exact(size_t(std::max<int64_t>(rows_all * stride, 1)) + prefix);
+  if (reused) {
+    for (int64_t pi = 0; pi < P; ++pi) {
+      const int id = keep[size_t(pi)];
+      if (id < 0) continue;
+      const int64_t dst = h.pseg_start[pi * (NS + 1)];
+      const int64_t rows = h.pseg_start[pi * (NS + 1) + NS] - dst;
+      const int64_t src = previous.starts[int64_t(id) * (NS + 1)];
+      CK(cudaMemcpyAsync(table.p + prefix + dst * stride, old.p + previous.prefix + src * stride,
+                         size_t(rows * stride) * sizeof(T), cudaMemcpyDeviceToDevice, E.stream));
+      std::copy_n(previous.errors.data() + id * no, no, sc.data() + pi * no);
+    }
+    CK(cudaStreamSynchronize(E.stream));
+    old = DBuf<T>();
+  }
+  if (prof || env_flag("TM_DEBUG"))
+    fprintf(stderr, "spline tables (device): %lld pairs (%d reused, %lld built)\n",
+            (long long)P, reused, (long long)(P - reused));
   DBuf<double> colerr;
-  colerr.ensure_exact(size_t(no));
-  CK(cudaMemsetAsync(colerr.p, 0, size_t(no) * sizeof(double), E.stream));
+  colerr.ensure_exact(sc.size());
+  if (reused)
+    CK(cudaMemcpyAsync(colerr.p, sc.data(), sc.size() * sizeof(double), cudaMemcpyHostToDevice, E.stream));
+  else
+    CK(cudaMemsetAsync(colerr.p, 0, sc.size() * sizeof(double), E.stream));
   auto seg_row0 = [&](int64_t pi, int sgi) {
     return per_pair ? h.pseg_start[pi * (NS + 1) + sgi] : pi * h.n_int + h.seg_start[sgi];
   };
@@ -819,8 +1278,8 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
       if (fl.empty()) return;
       mlp.eval(E, int64_t(rr.size()), rr.data(), ss.data(), tt.data());
       CK(cudaMemcpyAsync(dfl.p, fl.data(), fl.size() * sizeof(TbFill), cudaMemcpyHostToDevice, E.stream));
-      k_tb_fill<T><<<nblocks(int64_t(fl.size()), kTbPer), 256, 0, E.stream>>>(int64_t(fl.size()), no, dfl.p, mlp.Y.p,
-                                                                              mlp.D.p, table.p, planes ? 1 : 0,
+      k_tb_fill<T, Quintic><<<nblocks(int64_t(fl.size()), kTbPer), 256, 0, E.stream>>>(int64_t(fl.size()), no, pitch, dfl.p, mlp.Y.p,
+                                                                              mlp.D.p, table.p + prefix, planes ? 1 : 0, lo, hi,
                                                                               colerr.p);
       CK(cudaGetLastError());
       CK(cudaStreamSynchronize(E.stream));
@@ -830,8 +1289,9 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
     clear_rows();
     for (int64_t pi = 0; pi < P; ++pi)
       for (int sgi = 0; sgi < NS; ++sgi) {
+        if (keep[size_t(pi)] >= 0) continue;
         const int64_t ns = seg_cnt(pi, sgi);
-        if (int64_t(rr.size()) + ns + 1 > cap) flush();
+        if (int64_t(rr.size()) + (Quintic ? 2 * ns : ns) + 1 > cap) flush();
         const double hh = SL / ns;
         const int64_t k0 = int64_t(rr.size()), row0 = seg_row0(pi, sgi);
         for (int64_t local = 0; local <= ns; ++local) {  // an interval's left end is r0, its right end r0 + hh
@@ -844,7 +1304,9 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
           if (!(r0 < rmin || r0 >= r_max)) mask |= 1;
           const double r1 = r0 + 1.0 * hh;
           if (!(r1 < rmin || r1 >= r_max)) mask |= 2;
-          fl.push_back(TbFill{row0 + local, k0 + local, hh, mask, 0});
+          const int32_t midpoint = int32_t(rr.size());
+          if (Quintic) push_row(knot_r(r0 + 0.5 * hh), pairs[size_t(pi)]);
+          fl.push_back(TbFill{row0 + local, k0 + local, hh, midpoint, mask, incremental ? int(pi) : 0});
         }
       }
     flush();
@@ -857,8 +1319,8 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
       if (pts.empty()) return;
       mlp.eval(E, int64_t(rr.size()), rr.data(), ss.data(), tt.data());
       CK(cudaMemcpyAsync(dpt.p, pts.data(), pts.size() * sizeof(TbTest), cudaMemcpyHostToDevice, E.stream));
-      k_tb_test<T><<<nblocks(int64_t(pts.size()), kTbPer), 256, 0, E.stream>>>(int64_t(pts.size()), no, dpt.p, mlp.Y.p,
-                                                                               mlp.D.p, table.p, planes ? 1 : 0,
+      k_tb_test<T, Quintic><<<nblocks(int64_t(pts.size()), kTbPer), 256, 0, E.stream>>>(int64_t(pts.size()), no, pitch, dpt.p, mlp.Y.p,
+                                                                               mlp.D.p, table.p + prefix, planes ? 1 : 0, lo, hi,
                                                                                colerr.p);
       CK(cudaGetLastError());
       CK(cudaStreamSynchronize(E.stream));
@@ -868,34 +1330,47 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
     clear_rows();
     for (int64_t pi = 0; pi < P; ++pi)
       for (int sgi = 0; sgi < NS; ++sgi) {
+        if (keep[size_t(pi)] >= 0) continue;
         const int64_t ns = seg_cnt(pi, sgi), row0 = seg_row0(pi, sgi);
         const double hh = SL / ns;
         const int64_t stride = std::max<int64_t>(1, ns / 64);
         for (int64_t local = 0; local < ns; ++local) {
           if (!(local % stride == 0 || local == ns - 1)) continue;
           const double r0 = sgi * SL + local * hh;
-          for (int j = 0; j < 3; ++j) {
+          for (int j = 0; j < (Quintic ? 4 : 3); ++j) {
             const double r = r0 + kTs[j] * hh;
             if (r < rmin || r >= r_max) continue;
             if (int64_t(rr.size()) + 1 > cap) flush();
             push_row(r, pairs[size_t(pi)]);
-            pts.push_back(TbTest{row0 + local, kTs[j], hh});
+            pts.push_back(TbTest{row0 + local, kTs[j], hh, incremental ? pi : 0});
           }
         }
       }
     flush();
   }
-  std::vector<double> sc(static_cast<size_t>(no));
-  CK(cudaMemcpy(sc.data(), colerr.p, size_t(no) * sizeof(double), cudaMemcpyDeviceToHost));
+  CK(cudaMemcpy(sc.data(), colerr.p, sc.size() * sizeof(double), cudaMemcpyDeviceToHost));
   double stored_err = 0;
-  for (int64_t c = 0; c < no; ++c) stored_err = std::max(stored_err, RadialOp::scaled_error(sc[size_t(c)], colmax[size_t(c)]));
+  for (int64_t i = 0; i < slots; ++i)
+    for (int64_t c = 0; c < no; ++c)
+      stored_err = std::max(stored_err, RadialOp::scaled_error(sc[size_t(i * no + c)], colmax[size_t(c)]));
   if (prof) {
     prof_mark("spline tables end (device)");
     fprintf(stderr, "spline tables (device): %lld pair(s), %lld intervals, %lld columns: colmax %.1f ms, search %.1f ms, "
             "fill %.1f ms, %lld rows per batch\n", (long long)P, (long long)h.n_int, (long long)no, t_colmax, t_search,
             ms_since(t_fill0), (long long)cap);
   }
+  if (hi > lo && !std::isfinite(stored_err)) return false;
   if (!std::isfinite(stored_err)) throw std::runtime_error("radial spline storage produced nonfinite values or derivatives");
+  if ((fixed || hi > lo) && stored_err > tol) return false;
+  if (fixed && env_flag("TM_DEBUG"))
+    fprintf(stderr, "spline (device): fixed single-pair grid on %s, %lld intervals\n",
+            E.sm100 ? "SM100" : E.sm80 ? "SM80" : "SM86", (long long)h.n_int);
+  if (incremental)
+    previous = {NS, prefix, pitch, planes, Quintic, rmin, tol, h.pair_table, nseg, h.pseg_start, std::move(sc), lo, hi};
+  if (DSpline::record_bytes(lo) == 16 && per_pair && E.present.size() == 3) {
+    E.basis_column_scale = colmax;
+    E.basis_scale_table = table.p + prefix;
+  }
   last_err = std::max(last_err, stored_err);
   int capped_count = 0;
   for (int sgi = 0; sgi < NS; ++sgi) {
@@ -912,6 +1387,10 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
              tol, capped_count, err_all, stored_err);
     h.accuracy_notice = buf;
   }
+  if (cacheable && !cached && !capped_count) {
+    const auto* data = reinterpret_cast<const char*>(nseg.data());
+    cache::store(grid_key, {data, data + nseg.size() * sizeof(int32_t)}, ".grid");
+  }
   if (stored_err > tol) {
     char buf[512];
     snprintf(buf, sizeof buf,
@@ -927,4 +1406,34 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
             (long long)P, double(rows_all) / double(P), per_pair ? " (mean, per-pair grids)" : "", (long long)no,
             stored_err, bytes / 1048576.0);
   return true;
+}
+
+template <class T>
+bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes,
+                         int& prefix, int64_t& pitch, TbPrevious& previous, DBuf<T>& old, bool quintic, int& lo, int& hi) {
+  if (quintic) {
+    lo = hi = 0;
+    pitch = h.n_out;
+    prefix = 0;
+    return try_build_tables_device<T, true>(E, h, last_err, table, false, prefix, pitch, false, previous, old);
+  }
+  if (!E.opt.spline) return false;
+  const int original_prefix = prefix;
+  const int64_t original_pitch = pitch;
+  // Always retry the original table and tolerance if compact storage
+  // fails any size, grid or stored-value check. Keep only one allocation.
+  if (hi > lo) {
+    if (try_build_tables_device<T, false>(E, h, last_err, table, planes, prefix, pitch, true, previous, old, lo, hi)) return true;
+    lo = hi = 0;
+    table = DBuf<T>();
+    prefix = original_prefix;
+    pitch = original_pitch;
+  }
+  if (try_build_tables_device<T, false>(E, h, last_err, table, planes, prefix, pitch, true, previous, old)) return true;
+  // Rounding the proposed coefficients exceeded the tolerance. Release all
+  // temporary storage before repeating the standard search and budget check.
+  table = DBuf<T>();
+  prefix = original_prefix;
+  pitch = original_pitch;
+  return try_build_tables_device<T, false>(E, h, last_err, table, planes, prefix, pitch, false, previous, old);
 }

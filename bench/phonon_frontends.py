@@ -1,4 +1,4 @@
-"""Time native displacement batches against serial ASE phonons with the same model, corrections and device (#487).
+"""Time native displacement batches against serial ASE phonons with the same model, corrections and device.
 
 Each round runs the native and the ASE series in fresh spawned processes, alternating which goes first. Within a
 process every displacement size is measured ``--samples`` times and the first sample of each size is dropped, so the

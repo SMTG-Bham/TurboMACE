@@ -1,4 +1,4 @@
-"""Path-integral molecular dynamics: nuclear quantum effects with batched MACE forces (#47).
+"""Path-integral molecular dynamics: nuclear quantum effects with batched MACE forces.
 
 Each atom is a ring polymer of ``P`` beads coupled by harmonic springs; every bead of every walker is one system of
 the engine's batched force call. :func:`pimd` samples the quantum canonical ensemble with the PILE-L thermostat and
@@ -10,7 +10,7 @@ runs RPMD and TRPMD and returns centroid correlation functions (:func:`spectrum`
 :func:`rpmd_rate` gives RPMD rate constants along a Cartesian coordinate or a :class:`DistanceCV` of the
 centroid. See ``docs/guide/pimd.md``.
 
-This namespace holds the user API (#101). The building blocks stay in their submodules:
+This namespace holds the user API. The building blocks stay in their submodules:
 :mod:`~turbomace.pimd.state` (``RingPolymerState``, ``resolve_masses``), :mod:`~turbomace.pimd.forces`
 (``BeadForces``), :mod:`~turbomace.pimd.normal_modes`, :mod:`~turbomace.pimd.eco` (``eco_fit``, the economised
 spring frequencies of ``pimd(path_integral="eco")``), :mod:`~turbomace.pimd.thermostats`
@@ -34,7 +34,8 @@ from .instanton import InstantonRate, instanton_rate
 from .isotopes import (IsotopeFEP, IsotopeFEPComparison, IsotopeTI, QuantumExcess, isotope_fep, isotope_free_energy,
                        quantum_excess_free_energy)
 from .kie import IsotopeTransmission, KineticIsotopeEffect, kinetic_isotope_effect
-from .plumed import PlumedBias
+from .plumed import PlumedBias, ReplicaError
+from .replicas import PlumedReplicas
 from .rates import RPMDRate, rpmd_rate
 from .rpmd import RPMDCorrelation, rpmd, spectrum
 from .splitting import InstantonSplitting, instanton_splitting
@@ -47,7 +48,8 @@ __all__ = [
     "CartesianCV", "CentroidBarostat", "CentroidBias", "CrystalFreeEnergy", "CrystalGibbsEnergy", "DistanceCV",
     "DistanceRestraint", "HMA", "HarmonicCrystal", "HarmonicEstimates", "InstantonRate", "InstantonSplitting",
     "IsotopeFEP", "IsotopeFEPComparison", "IsotopeTI", "IsotopeTransmission", "KineticIsotopeEffect", "LOG_DTYPE", "PIGLET", "PILE",
-    "PIMDFrame", "PIMDResult", "PIMDStats", "PMF", "PlumedBias", "QuantumExcess", "RPMDCorrelation", "RPMDRate",
+    "PIMDFrame", "PIMDResult", "PIMDStats", "PMF", "PlumedBias", "PlumedReplicas", "ReplicaError",
+    "QuantumExcess", "RPMDCorrelation", "RPMDRate",
     "ReplicaExchange", "UmbrellaIsotopeEffect", "UmbrellaWindows", "crystal_free_energy", "crystal_gibbs_free_energy", "free_energy_profile",
     "instanton_rate", "instanton_splitting", "isotope_fep", "isotope_free_energy", "kinetic_isotope_effect",
     "mean_and_error", "pimd", "quantum_excess_free_energy", "read_colvar", "read_log", "read_trajectory", "replica_mean",

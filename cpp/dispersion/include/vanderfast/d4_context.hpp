@@ -61,7 +61,7 @@ class D4Context {
 
   // Evaluate the requested properties. Any periodic flag makes the EEQ Ewald sum
   // periodic in all three directions (as dftd4); the coordination, pair and
-  // three-body sums keep the flags (TurboMACE #428). Throws Error(ContextBusy) if
+  // three-body sums keep the flags (TurboMACE). Throws Error(ContextBusy) if
   // another thread is evaluating with the same context.
   D4Result evaluate(const Geometry& geometry, unsigned properties);
 

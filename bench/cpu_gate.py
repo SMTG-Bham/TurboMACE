@@ -1,4 +1,4 @@
-"""Controlled CPU timing gate: a base build against a candidate build, interleaved (#283, see bench/README.md).
+"""Controlled CPU timing gate: a base build against a candidate build, interleaved (see bench/README.md).
 
 Runs every case of one or more bench/configs/*.json files in a fresh interpreter, ROUNDS times for each of the two
 builds, alternating which build goes first so that neither gets the warmer or the colder machine. It writes one
@@ -43,7 +43,7 @@ def aggregate_rounds(rows):
     """One bench.suite result row from the worker rows of the successive rounds of one case and build.
 
     The first round is the validated one (the later rounds may skip the accuracy oracle), so its accuracy is kept, and
-    the only one with a per-op profile pass (#284), so its profile is kept.
+    the only one with a per-op profile pass, so its profile is kept.
     A case that failed or was skipped in any round keeps that round's row, so a failure cannot hide in an average.
     """
     for row in rows:
@@ -113,7 +113,7 @@ def run_worker(python, root, case, prefix, round_index, timeout, validate_all):
         env["TM_BENCH_VALIDATE"] = "repeat"  # the oracle ran in round 1; later rounds only time
     else:
         env.pop("TM_BENCH_VALIDATE", None)
-    # the per-op profile pass (#284, after the timed samples) runs in round 1 only; TM_BENCH_PROFILE_CALLS=0 skips it
+    # the per-op profile pass (after the timed samples) runs in round 1 only; TM_BENCH_PROFILE_CALLS=0 skips it
     env["TM_BENCH_PROFILE_CALLS"] = env.get("TM_BENCH_PROFILE_CALLS", "3") if round_index == 0 else "0"
     return suite.run_worker(case, env, timeout, python=python, prefix=prefix, cwd=root, tail=2000)
 

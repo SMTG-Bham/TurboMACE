@@ -34,8 +34,13 @@ def test_generated_engine_has_no_nvidia_execution_paths(tmp_path, translator):
     # calls and ambiguous-width collectives must not reach the AMD compiler.
     assert not re.search(r"\basm\s*(?:volatile\s*)?\(|\bcuLaunchKernel\b|\bCUfunction\b|\bcompile_nvrtc\b", compiled)
     assert "__syncwarp" not in compiled
+    assert "sort_density_keys" not in compiled
+    assert "k_edge_sum2_zbl<false, false, true," not in compiled
     assert not re.search(r"\b__shfl\w*_sync\b", compiled)
     assert "hipGraphLaunch(" not in compiled
+    assert "preload_" not in compiled
+    assert "hipFuncGetAttributes(" not in compiled
+    assert "hipDevAttr" not in compiled  # HIP spells device attributes hipDeviceAttribute*
     node = (tmp_path / "hip_node_ops.hip").read_text()
     assert "E.gemm(" in node and "lsm::" not in node
     assert "k_conv_bwd_send_blk" in (tmp_path / "hip_conv.hip").read_text()
@@ -51,7 +56,7 @@ def test_generic_port_preserves_all_operator_factories(tmp_path, translator):
     # Factory dispatch is the actual lowered op contract, including fused ops.
     kinds = lambda text: set(re.findall(r'kind\s*==\s*"([a-z_]+)"', text))
     assert kinds(source) and kinds(source) == kinds(target)
-    # Every canonical op kind is either ported or rejected by name: the polar ops (not compiled for HIP, #355).
+    # Every canonical op kind is either ported or rejected by name: the polar ops (not compiled for HIP).
     polar = kinds((ROOT / "cpp/src/cuda/cuda_polar.cu").read_text())
     assert polar == set(translator.POLAR_KINDS) and not polar & kinds(source)
     rejected = re.search(r"for \(const char\* polar : \{([^}]*)\}\)", (tmp_path / "hip_engine.hip").read_text())
@@ -88,7 +93,7 @@ int main(int argc, char** argv) {
 
 
 def test_generated_factory_rejects_polar_ops_by_name(tmp_path, translator):
-    """Host stand-in for the generated HIP op factory (#355): a polar model fails at load with a clear error.
+    """Host stand-in for the generated HIP op factory: a polar model fails at load with a clear error.
 
     The generated make_cuda_op is extracted and compiled with stub stage factories; not a HIP build."""
     from hip_generic_ops import _function
@@ -166,9 +171,11 @@ def _referenced(name, code):
     return re.search(rf"(?<![\w.])(?<!->){re.escape(name)}\s*[(<]", code) is not None
 
 
-# Definitions the HIP build omits that the generated code used to reference (#355): tc_gemm (the removed NVIDIA
+# Definitions the HIP build omits that the generated code used to reference: tc_gemm (the removed NVIDIA
 # linear region) and the polar factory and long-range entry points (cuda_polar.cu, not compiled for HIP).
 OMITTED_HIP_DEFINITIONS = ("tc_gemm", "make_cuda_polar_op", "lr_begin", "lr_backward_begin", "lr_geom_bytes")
+# also in the removed linear region, called only by CUDA code HIP does not port (the conv basis products, #763)
+OMITTED_HIP_LINEAR = ("lin_gemms", "run_small", "use_small", "use_tc")
 
 
 def _generated(tmp_path, translator):
@@ -202,15 +209,15 @@ def _missing_definitions(generated):
 
 def test_generated_sources_reference_no_missing_definition(tmp_path, translator):
     """A call into a function whose definition transpilation removed (or never ported) fails here, not at link
-    time on a ROCm host (#355: tc_gemm, defined in the removed NVIDIA linear region, called by the exact radial MLP)."""
+    time on a ROCm host (tc_gemm, defined in the removed NVIDIA linear region, called by the exact radial MLP)."""
     missing = _missing_definitions(_generated(tmp_path, translator))
     assert not missing, missing
 
 
 def test_generated_sources_do_not_name_omitted_definitions(tmp_path, translator):
-    """Not even a declaration: a call reintroduced by a canonical change must fail to compile, not to link (#355)."""
+    """Not even a declaration: a call reintroduced by a canonical change must fail to compile, not to link."""
     generated = _generated(tmp_path, translator)
-    for name in OMITTED_HIP_DEFINITIONS:
+    for name in OMITTED_HIP_DEFINITIONS + OMITTED_HIP_LINEAR:
         users = sorted(file for file, text in generated.items() if re.search(rf"\b{name}\b", _code(text)))
         assert not users, (name, users)
     hip = "\n".join(path.read_text() for path in sorted((ROOT / "cpp/src/hip").iterdir()))
@@ -345,6 +352,14 @@ def test_structural_source_changes_require_port_review(translator):
                                "// relocated NVIDIA linear kernel section")
     with pytest.raises(ValueError, match="anchors changed"):
         translator.adapt("cuda_node_ops.cu", changed)
+
+
+def test_generic_symcon_keeps_a_separate_backward(tmp_path, translator):
+    translator.generate(ROOT, tmp_path)
+    symcon = (tmp_path / "hip_symcon.hip").read_text()
+    assert "static constexpr bool joint_fb() { return false; }" in symcon
+    assert "fb_did" not in symcon
+    assert "jit_joint" not in symcon
 
 
 def test_generic_port_preserves_checkpoint_backward_reads_and_replay(tmp_path, translator):

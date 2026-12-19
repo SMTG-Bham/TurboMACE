@@ -1,4 +1,4 @@
-"""Private CUDA resource ownership and the CUDA engine's failure contract (#490).
+"""Private CUDA resource ownership and the CUDA engine's failure contract.
 
 A failed call rolls the engine back to the state of a freshly loaded engine (no graph, graph version, prepared tables,
 plan or memory-based choices; grown buffers kept) and leaves it usable, whatever failed: an out-of-memory error,

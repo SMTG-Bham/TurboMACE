@@ -59,7 +59,7 @@ using real = float;  // feature type of the float32 CPU engine
 #endif
 
 // A value's data or gradient: its own vector (TM_PLAN=0), or a view into the engine's lifetime-planned arena
-// (#23, F8; the CPU twin of CudaEngineImpl::plan). The vector-like interface is what the ops use.
+// (F8; the CPU twin of CudaEngineImpl::plan). The vector-like interface is what the ops use.
 struct Buf {
   std::vector<real, AlignedAlloc<real>> own;  // 64-byte aligned (TM_ALIGN=0: plain)
   real* p = nullptr;
@@ -106,7 +106,7 @@ TM_PREC_END
 struct Graph {
   int64_t N = 0, E = 0, S = 0;
   // rows the row-local CPU ops process: N, or the owned rows (first in internal order) when a domain's ghost rows
-  // are skipped after the first interaction layer (#40); strides of the block-major layout stay N
+  // are skipped after the first interaction layer; strides of the block-major layout stay N
   int64_t NA = 0;
   int n_el = 0;
   std::vector<int32_t> species;     // internal node order
@@ -143,14 +143,19 @@ void node_columns(const Irreps* ir, int64_t width, int64_t N, const std::vector<
                   std::vector<int64_t>& base, std::vector<int64_t>& stride);
 
 // Build the internal graph (species-sorted nodes, receiver-sorted edges,
-// transpose CSR) from user-ordered arrays. Shared by all backends.
+// transpose CSR) from user-ordered arrays. Shared by all backends. `order` (optional, a permutation of the atoms):
+// within each species the nodes follow it instead of the input order.
 void build_graph_host(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
                       std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E,
                       int64_t S, const int32_t* species, const int32_t* system,
-                      const int32_t* sender, const int32_t* receiver);
+                      const int32_t* sender, const int32_t* receiver, const int64_t* order = nullptr);
+
+// The atoms along a Morton curve of their positions (10 bits per axis over the bounding box of all atoms), grouped
+// by system; equal keys keep the input order. Empty for no atoms or no positions.
+std::vector<int64_t> morton_order(int64_t N, const int32_t* system, const double* pos);
 
 // build_graph_host with the nodes sorted by (class, species) instead of species alone, as the halo contract needs
-// (#40: owned rows first, ghosts last). key[i] = species[i] + n_elements * class(i) for n_classes classes; the caller
+// (owned rows first, ghosts last). key[i] = species[i] + n_elements * class(i) for n_classes classes; the caller
 // chooses the classes. elem_ptr then has n_classes * n_elements + 1 entries (class-major) and the graph's species
 // and n_el are the plain species again. With one class this is build_graph_host.
 void build_graph_host_split(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
@@ -165,6 +170,8 @@ struct Op {
   virtual ~Op() = default;
   virtual void declare(Engine& eng) = 0;  // shape of the output value
   virtual void prepare(Engine&, const Graph&) {}  // per-graph setup (e.g. spline tables)
+  // Checked after geometry, before any consumer reads an optional distance-limited table.
+  virtual bool covers_distances(const Graph&) const { return true; }
   virtual void forward(Engine& eng, const Graph& g) = 0;
   virtual void backward(Engine&, const Graph&) {}
   virtual std::string name() const = 0;
@@ -172,19 +179,24 @@ struct Op {
   // release_workspace (the next call reallocates them)
   virtual size_t workspace_bytes() const { return 0; }
   virtual void release_workspace() {}
-  // values whose *data* backward() reads, besides those it always may: the planner (#23) keeps them alive until
+  // values whose *data* backward() reads, besides those it always may: the planner keeps them alive until
   // then. The default is conservative (every input and the output); ops that read less say so.
   virtual void bwd_reads(std::vector<int>& v) const {
     v.insert(v.end(), in.begin(), in.end());
     v.push_back(out);
   }
   // Backward may overwrite (instead of accumulate into) the gradient of input q when it writes every element of
-  // it (#23, O7; as CUDA's COp::may_overwrite). The planner sets overwrite[q] when this op is that gradient's
+  // it (O7; as CUDA's COp::may_overwrite). The planner sets overwrite[q] when this op is that gradient's
   // first writer and then does not zero it; with the flag clear, backward must accumulate as usual.
   virtual bool may_overwrite(int /*q*/) const { return false; }
+  // Read-only table rows that processes may share (Engine::table_buffers): the op's rows and their size in bytes
+  // (0: none). adopt_table_rows points the op's reads at an identical copy the caller keeps alive (compared byte for
+  // byte; a copy that differs is refused) and frees the op's own; the op copies them back before it prepares again.
+  virtual size_t table_rows(const void** /*p*/) const { return 0; }
+  virtual bool adopt_table_rows(const void* /*p*/, size_t /*n*/) { return false; }
   std::vector<char> overwrite;
   bool ovw(int q) const { return q < int(overwrite.size()) && overwrite[size_t(q)]; }
-  // Operand fusion (#507): the engine offers this op the producer of its input 0 when nothing else reads that value
+  // Operand fusion: the engine offers this op the producer of its input 0 when nothing else reads that value
   // (no other op, no backward pass reads its data, not an engine output, no halo exchange). An op that accepts
   // returns true and from then on computes that input itself where it loads it; the producer's forward then stores
   // nothing (out_unstored) and the planner gives the value no data buffer (its gradient is unchanged) and keeps the
@@ -216,7 +228,7 @@ struct Options {
   }
 };
 
-// Time record of the CPU engine's compute calls (#284), accumulated while profiling is on (Engine::set_profiling,
+// Time record of the CPU engine's compute calls, accumulated while profiling is on (Engine::set_profiling,
 // or TM_PROFILE=1) until reset_profile(). A lap clock on the calling thread charges every interval of a call to one
 // stage or one op, so the stages and the ops' forward and backward times add up to the call (total_ms is read
 // separately at the call's end). With profiling off nothing is timed.
@@ -275,6 +287,11 @@ class Engine {
   // cells [S,3,3] (float64, row vectors) for the next compute calls that use integer image shifts (an
   // engine-owned graph, or compute_images); nullptr clears. The caller keeps the array alive meanwhile.
   void set_image_cells(const double* cells) { image_cells = cells; }
+  // positions [N,3] (float64, caller order) for the next prepare_graph: the nodes of its graph follow a Morton
+  // curve within each system and species (TM_MORTON); nullptr clears. compute() uses its own positions.
+  void set_order_positions(const double* positions) { order_pos_ = positions; }
+  // false: graphs keep the caller's atom order within each species (the LAMMPS glue: LAMMPS sorts its atoms itself)
+  void set_spatial_order(bool on) { spatial_order_ = on; }
   // the version of the graph prepare_graph built, or -1 (none, or replaced by a call with edge arrays)
   int64_t owned_version() const { return owned ? graph_version : -1; }
   int64_t graph_edges() const { return g.E; }  // edges of the cached graph
@@ -290,6 +307,14 @@ class Engine {
   // bytes by category (node_values, edge_values, graph, graph_shifts, edge_geometry, op_workspaces, halo, ...)
   // plus one "value <id> <producer>" entry per allocated value and the n_nodes / n_edges counts
   std::map<std::string, int64_t> memory_report() const;
+  // One copy of the spline tables for several processes (the LAMMPS plugin: the ranks of a NUMA node). After the
+  // first call has built the tables, table_buffers lists the ops' read-only rows (pointers and byte sizes, up to cap;
+  // returns how many there are). adopt_tables hands the ops copies of them, in the same order, that the caller keeps
+  // alive until the engine is destroyed: an op takes its copy only if it holds the same bytes as its own rows, then
+  // frees its own, so results are unchanged. Returns the number taken. An op that prepares again (a new element)
+  // copies the rows back and builds privately.
+  int table_buffers(const void** p, size_t* n, int cap) const;
+  int adopt_tables(const void* const* p, const size_t* n, int count);
 
   Value& val(int id) { return values.at(id); }
   const std::vector<int64_t>& internal_to_user_nodes() const { return node_perm; }
@@ -299,7 +324,7 @@ class Engine {
   // call or release_workspace.
   void add_output(int id);
   void node_output(int id, double* out, const std::vector<int>& cols = {}) const;
-  // Gradient readback (#545, MACEField's field_input value): add_grad_output keeps the gradient of node value id to
+  // Gradient readback (MACEField's field_input value): add_grad_output keeps the gradient of node value id to
   // the end of a call that runs the backward pass (forces or virial); grad_system_sums then writes the sums of its
   // rows over each system's atoms to out [S, width] (float64): dE/dfield for the field_input value. It throws when the
   // last call had no backward pass.
@@ -307,7 +332,7 @@ class Engine {
   void grad_system_sums(int id, int64_t S, double* out) const;
   std::vector<int> grad_out_values;
   // inputs for node_input ops, keyed by value id: per-atom rows (user order), or with per_system one row per
-  // system that the op gathers to the atoms through the graph's system index (#23, the joint embedding)
+  // system that the op gathers to the atoms through the graph's system index (the joint embedding)
   void set_input(int id, const std::vector<double>& v, bool per_system = false) {
     inputs[id] = std::vector<real>(v.begin(), v.end());
     if (per_system)
@@ -322,7 +347,7 @@ class Engine {
     return it == inputs.end() ? empty : it->second;
   }
 
-  // Domain decomposition (#40, the CPU twin of CudaEngine::set_halo): the graph holds this rank's owned atoms
+  // Domain decomposition (the CPU twin of CudaEngine::set_halo): the graph holds this rank's owned atoms
   // (the only receivers) and its ghosts. send_off/recv_off are per-peer prefix offsets into send_rows (owned rows
   // each peer needs) and recv_rows (ghost rows each peer owns), node indices in input order. Before every
   // interaction layer after the first the engine packs those owned rows of the layer's input into its send
@@ -331,15 +356,16 @@ class Engine {
   // ghost rows' gradients (recv_off order, the ghost rows are then zeroed), calls callback(1, cols, send, recv)
   // and adds the receive buffer (send_off order) to the owned rows, peer by peer. Layers wider than max_cols
   // (0: no limit) go in column chunks. Ghost rows get no energy gradient (callers sum the owned node energies).
-  // Takes effect from the next compute(); clear_halo() ends it.
+  // Takes effect from the next compute(); clear_halo() ends it. Neither drops a graph whose node order does not
+  // depend on the change: one built without the ghosts split off (TM_SKIP_GHOSTS=0, or no receive rows) under a
+  // halo that does not split them either, or one split off with the same receive rows. So a caller can install its
+  // halo for each call and clear it after (the Python domain driver, as on CUDA) and keep its prepare_graph graph;
+  // compute() refuses that graph when the halo it needs is not installed.
   using HaloFn = std::function<void(int reverse, int64_t cols, const real* send, real* recv)>;
   void set_halo(const std::vector<int64_t>& send_off, const int32_t* send_rows, const std::vector<int64_t>& recv_off,
                 const int32_t* recv_rows, int64_t max_cols, HaloFn callback);
-  void clear_halo() {
-    halo = Halo{};
-    graph_version = -1;
-  }
-  // OpenMP threads of this engine's calls (#314): 0 (default) uses the calling thread's count (OMP_NUM_THREADS), n > 0
+  void clear_halo() { halo = Halo{}; }
+  // OpenMP threads of this engine's calls: 0 (default) uses the calling thread's count (OMP_NUM_THREADS), n > 0
   // runs every compute / prepare_graph call with n threads. Set on the calling thread for the call and restored after
   // it, so other engines, NumPy and torch keep their own counts. Results do not depend on it beyond what the thread
   // count itself changes (the same bits as OMP_NUM_THREADS=n).
@@ -348,17 +374,20 @@ class Engine {
     num_threads_ = n;
   }
   int num_threads() const { return num_threads_; }
-  // Per-call time record (#284; see ProfileRecord). TM_PROFILE=1 also turns it on (and prints per-op lines).
+  // Per-call time record (see ProfileRecord). TM_PROFILE=1 also turns it on (and prints per-op lines).
   void set_profiling(bool on) { profiling_ = on; }
   bool profiling() const { return profiling_ || profile_env(); }
   static bool profile_env();
   // Per-atom virial: [N][9] (row-major, symmetrised) in the caller's atom order, written to `p` by the calls with
   // forces or the virial while it is set (nullptr: off). Each edge's vec (x) dE/dvec, symmetrised, goes half to its
-  // sender and half to its receiver, so the atoms sum to the virial. For LAMMPS per-atom virials (#429); not for
+  // sender and half to its receiver, so the atoms sum to the virial. For LAMMPS per-atom virials; not for
   // polar models.
   void set_atom_virial_output(double* p) { atom_vir_out_ = p; }
   void reset_profile() { profile_ = ProfileRecord{}; }
   const ProfileRecord& profile() const { return profile_; }
+  // Phase marks of the compute calls (LAMMPS compute turbomace/timing): while set, hook(0) runs when the graph
+  // is ready (the forward pass starts) and hook(1) when the energies are (the backward pass starts). Empty: off.
+  void set_stage_hook(std::function<void(int)> hook) { stage_hook_ = std::move(hook); }
   std::vector<std::string> op_names() const;
   // an op's part of its own time (TURBOMACE_PROFILE_CONV builds): charged to the op that is running
   void add_profile_part(const char* part, double ms) {
@@ -385,7 +414,7 @@ class Engine {
       systems.pbc = sys_pbc.data();
     }
   }
-  // Alchemical weights (#546; Nam, Peng and Gomez-Bombarelli, arXiv:2404.10746), for the next compute calls until
+  // Alchemical weights (Nam, Peng and Gomez-Bombarelli, arXiv:2404.10746), for the next compute calls until
   // cleared: node_w [N] and edge_w [E] in the caller's atom and edge order (copied). The energy is then
   // sum_j node_w[j] E_j (node_energy still returns E_j, which is dE/dnode_w), and each edge's message, learned
   // neighbour density and pair repulsion are multiplied by edge_w[e]. Calls with a backward pass (forces or virial)
@@ -409,10 +438,11 @@ class Engine {
   int n_elements;
   std::vector<int32_t> present;  // present elements (model indices); empty = all
   int Y_id = -1, R_id = -1, r_id = -1, E_id = -1;  // well-known values
-  std::shared_ptr<void> conv_rev;  // reverse-edge map the conv ops share (cpu/conv_host.hpp ConvRevMap, #289)
+  std::shared_ptr<void> conv_rev;  // reverse-edge map the conv ops share (cpu/conv_host.hpp ConvRevMap)
   // The final energy head retains model offsets in float64, including with fp32 features.
   std::vector<double> final_node_energy;
   double last_spline_error = 0.0;
+  bool reachable_tables = false;  // opt-in CPU fp64 per-pair grids with on-demand coverage
   // Messages about fallbacks the engine took (e.g. exact radial MLP instead of spline tables);
   // the Python layer turns them into TurboMACEWarning.
   std::vector<std::string> notices;
@@ -432,6 +462,28 @@ class Engine {
   int64_t call_id = 0;
   std::shared_ptr<LrGeom> lr;
   int64_t lr_budget_bytes = -1;  // phase tables kept per call (-1: TM_LR_MB or a quarter of the memory)
+  // Long-range ops over a domain decomposition (the CPU twin of CudaEngine::set_halo_allreduce): every
+  // global sum over a system's atoms (structure factors, Fukui totals and their gradients) is this rank's owned atoms
+  // (ghost rows masked) summed over the ranks in place by lr_domain.reduce(p, n); the per-k-vector and per-system
+  // strain terms, alike on every rank, count on the rank with lr_domain.first only. On while lr_domain.reduce is set
+  // and the ghost mask (internal node order) covers the graph: the CPU engine fills the mask from its halo
+  // (set_halo), the Metal engine's host engine from the Metal halo. Only fully periodic k-space systems run under it.
+  using LrReduceFn = std::function<void(double* p, int64_t n)>;
+  struct LrDomain {
+    LrReduceFn reduce;
+    bool first = true;
+    std::vector<uint8_t> ghost;  // per internal node, 1: a ghost row
+  } lr_domain;
+  void set_halo_allreduce(LrReduceFn callback, bool first) {
+    lr_domain.reduce = std::move(callback);
+    lr_domain.first = first;
+  }
+  bool lr_split(int64_t N) const { return bool(lr_domain.reduce) && int64_t(lr_domain.ghost.size()) == N; }
+  bool lr_ghost(int64_t n) const { return !lr_domain.ghost.empty() && lr_domain.ghost[size_t(n)]; }
+  void lr_allreduce(double* p, int64_t n) const {
+    if (lr_domain.reduce && !lr_domain.ghost.empty() && n > 0) lr_domain.reduce(p, n);
+  }
+  double lr_once() const { return lr_domain.reduce && !lr_domain.ghost.empty() && !lr_domain.first ? 0.0 : 1.0; }
 
  private:
   void build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,
@@ -442,13 +494,13 @@ class Engine {
                     const int32_t* system, const int32_t* sender, const int32_t* receiver, const double* shifts,
                     const int32_t* images, int64_t nl_version, bool need_forces, bool need_virial,
                     double* energy, double* forces, double* virial, double* node_energy);
-  // lifetime-planned arena (#23, F8): every value's data and gradient is a view into one buffer, placed so that
+  // lifetime-planned arena (F8): every value's data and gradient is a view into one buffer, placed so that
   // buffers live at the same time do not overlap. Times: forward op i at i, backward op i at 2K-1-i (K ops),
   // dE/dvec at 2K. A gradient is zeroed when its lifetime starts (zero_at), before the backward op at that time.
   struct Plan {
     int64_t N = -1, E = -1;
     bool backward = false, halo = false;
-    int64_t owned_rows = -1;                      // the graph's owned_rows when planned (halo overwrite, #312)
+    int64_t owned_rows = -1;                      // the graph's owned_rows when planned (halo overwrite)
     bool ghost_recv = false;                      // a ghost row received edges (halo overwrite off for the graph)
     bool on = false;                              // false: every buffer in its own vector (TM_PLAN=0)
     std::vector<std::vector<int>> zero_at;        // per time: values whose gradient is zeroed then
@@ -458,7 +510,7 @@ class Engine {
   void plan(int64_t N, int64_t E, bool backward);
   bool fusions_linked_ = false;  // link_fusions ran for the current ops and outputs
   std::vector<int> fused_reader_;  // per op: the op that computes its output while loading it, or -1
-  void link_fusions();           // offer each op its input's producer (Op::fuse_input, #507)
+  void link_fusions();           // offer each op its input's producer (Op::fuse_input)
   bool owned = false;                // the cached graph came from prepare_graph and keeps its image indices
   std::vector<uint8_t> ishp;          // packed images (all in [-1, 1]): (n0+1)*9 + (n1+1)*3 + (n2+1), internal order
   std::vector<int8_t> ish8;           // [E,3] internal order
@@ -471,6 +523,8 @@ class Engine {
   size_t first_conv_ = size_t(-1);  // index of the first "conv" op (set by add_op), or -1
   Graph g;
   int64_t graph_version = -1;
+  const double* order_pos_ = nullptr;  // positions for the spatial node order of the next graph build
+  bool spatial_order_ = true;
   std::vector<int64_t> node_perm, node_inv;  // internal <- user, user <- internal
   std::vector<int64_t> edge_perm;            // internal edge -> user edge
   std::vector<double> g_vec;                 // dE/dvec per internal edge
@@ -482,13 +536,14 @@ class Engine {
   bool profiling_ = false;
   ProfileRecord profile_;
   int profile_op_ = -1;  // the op whose forward or backward is running (for add_profile_part)
+  std::function<void(int)> stage_hook_;  // set_stage_hook
   struct Halo {
     bool on = false;
     std::vector<int64_t> send_off, recv_off;
     std::vector<int32_t> send_user, recv_user;  // input order (as given)
     std::vector<int64_t> send_idx, recv_idx;    // internal order, for the current graph
     std::vector<uint8_t> ghost;                 // per internal node
-    // parallel exchange (#312, TM_HALO_PAR): the distinct ghost rows (zeroed after the reverse pack), and per
+    // parallel exchange (TM_HALO_PAR): the distinct ghost rows (zeroed after the reverse pack), and per
     // distinct owned row the send slots k that add into it, ascending (the serial loop's order)
     std::vector<int64_t> recv_uniq, own_row, own_ptr, own_k;
     int64_t mapped_version = -2, mapped_N = -1;
@@ -508,6 +563,12 @@ class Engine {
   std::vector<uint8_t> sys_pbc;
   int64_t owned_rows = -1;  // with ghosts sorted after the owned rows: their count (-1: not sorted)
   bool split_built = false; // the graph was built while skip_ghosts() held
+  std::vector<int32_t> split_rows;  // the halo's receive rows when it was (they set its node order)
+  void note_split() {               // after a graph build: whether and how it split the ghosts off
+    split_built = skip_ghosts();
+    if (split_built) split_rows = halo.recv_user;
+    else std::vector<int32_t>().swap(split_rows);
+  }
   bool skip_ghosts() const;
   void halo_exchange(int v, bool reverse);
 };

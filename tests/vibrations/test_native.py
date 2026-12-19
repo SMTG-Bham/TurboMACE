@@ -44,7 +44,7 @@ def test_native_phonon_bands_and_dos_match_serial_ase(variant_cases, tmp_path):
                            name=str(tmp_path / "native-phonons"))
     reference.run()
     reference.read(method="Frederiksen", symmetrize=3, acoustic=True)
-    qpoints = [[0.17, 0.29, 0.08], [0.31, -0.19, 0.23]]
+    qpoints = np.array([[0.17, 0.29, 0.08], [0.31, -0.19, 0.23]])  # ASE 3.30 needs an array
     np.testing.assert_allclose(result.band_structure(qpoints), reference.band_structure(qpoints),
                                atol=2e-7, rtol=2e-6)
     actual = result.get_dos(kpts=(2, 2, 2))

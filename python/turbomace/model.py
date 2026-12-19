@@ -14,6 +14,8 @@ import os
 import re
 import sys
 import warnings
+import weakref
+from contextlib import contextmanager as _contextmanager
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence
 
@@ -23,30 +25,25 @@ from . import _core
 from . import _isa
 from ._warn import TurboMACEWarning
 from . import _cuda_io
-from ._env import env_is, env_set, env_str
+from ._env import env_get, env_is, env_set, env_str
 from ._graph_version import next_graph_version
 from ._memory import _is_oom
 from ._threads import omp_threads
 from ._stress import stress_volume
 from ._hip_backend import serialized as _hip_serialized
-from .lowering import _f64, lower
+from .lowering import _f64, _lin_fold_enabled, lower
 from .program import Program
 
 # compute() on CUDA builds the neighbour list on the GPU from this many atoms per call; below it the host list is
-# faster. Measured on main at 71bf9685 with MACE-OMAT-0 medium fp32 on an A100 (#104, jobs 61914796 and 61915700; ms per
-# call, GPU list against host list): Si 64 1.34 against 1.21, SrTiO3 90 1.62 against 1.62, SrTiO3 135 1.61 against
-# 1.76, so the lists cross near 90-130 atoms depending on the density (the host list of #311 costs about half of what
-# it did when the threshold was set).
+# faster (the lists cross near 90-130 atoms, depending on the density).
 _CUDA_NL_MIN_ATOMS = 128
-# #502 (bench/baselines/cuda-small-n-2026-11-24): with MACE-OMAT-0 medium the GPU list is now faster from about 3000
-# expected edges of a periodic cell (Si 64 1.10 against 1.20 ms, SrTiO3 40 1.15 against 1.19 fp32), but with a small
-# model (the bench's 16x0e+16x1o, Si-like 64-atom cell) it is 19% slower there: the crossover depends on the model's cost,
-# so a threshold by expected edges alone was tried and not kept (nl-edges.tried.patch) and the rule stays by atoms.
+# With MACE-OMAT-0 medium the GPU list is faster from about 3000 expected edges of a periodic cell, but with a small
+# model it is slower there: the crossover depends on the model's cost, so the rule stays by atoms rather than by
+# expected edges.
 # With a non-periodic axis (molecules, clusters, slabs) the GPU search has no cached preparation (its bins follow the
-# extent of the atoms) and the host list has fewer pairs per atom to find: the host list wins up to 135 atoms (cluster
-# 1.39 against 1.58 ms, 90-atom slab 1.27 against 1.57) and the GPU list from 320 (cluster 1.99 against 2.06, slab
-# 2.22 against 2.38). The atoms of such structures therefore count 1 / _CUDA_NL_OPEN_FACTOR towards the threshold
-# above: a call of them alone takes the GPU list from 256 atoms, a periodic cell with a few molecules beside it as before.
+# extent of the atoms) and the host list has fewer pairs per atom to find: the host list wins up to about 135 atoms and
+# the GPU list from about 320. The atoms of such structures therefore count 1 / _CUDA_NL_OPEN_FACTOR towards the threshold
+# above: a call of them alone takes the GPU list from 256 atoms.
 _CUDA_NL_OPEN_FACTOR = 2
 
 
@@ -60,10 +57,23 @@ def _cuda_gpu_list(atoms_list) -> bool:
 # a polar model's total multipoles per atom are [q, p_y, p_z, p_x] (l = 1 in the order of the harmonics of (y, z, x),
 # PolarMACE's frame; charge-only models have column 0 alone): the columns of the charges and Cartesian dipoles
 _CHARGE_COLS, _DIPOLE_COLS = [0], [3, 1, 2]
+# compute()'s per-atom outputs, rows in the order of the concatenated atoms; every other output has one row per
+# structure. Whatever splits a batch and puts the results back (the HIP species regrouping, MultiGPU.compute) moves
+# these structure by structure: a new per-atom output must be added here.
+_PER_ATOM_OUTPUTS = ("forces", "node_energy", "atom_virial", "charges", "dipoles", "spins", "spin_charge_density",
+                     "latent_charges", "les_node_energy")
 _CUDA_RELEASE_CACHE_ATOMS = 1 << 20  # compute(): free torch's cached neighbour-list blocks before larger engine calls
 _PACKED_IO_MAX_ATOMS = 1 << 18  # packed host transfers (_cuda_io) up to this many atoms per call; larger calls copy per array
-# compute_graph(atom_virial=...) of the inner call that runs with the per-atom virial output already set (#477)
+_INT32_MAX = int(np.iinfo(np.int32).max)
+# compute_graph(atom_virial=...) of the inner call that runs with the per-atom virial output already set
 _ATOM_VIRIAL_SET = object()
+
+
+def _raw_stream(torch, index: int) -> int:
+    """The current CUDA stream of device ``index`` as an address (torch's raw-stream query where it has one: a tenth
+    of ``torch.cuda.current_stream(index).cuda_stream``'s host time)."""
+    raw = getattr(torch._C, "_cuda_getCurrentRawStream", None)
+    return raw(index) if raw is not None else torch.cuda.current_stream(index).cuda_stream
 # The next neighbour list next to a large engine (W2): the search peaks at about 25 bytes per edge (OMAT-0 medium,
 # SrTiO3) and its 20-byte list stays alive while the engine builds its graph (24 bytes per edge at that peak), so
 # the engine's workspace is kept when this much per edge (estimated from its last graph) is free; otherwise it is
@@ -158,18 +168,16 @@ def _host_free_bytes():
     return free
 
 
-# The CPU search's peak per edge (#505: SrTiO3 98415 atoms, 7.28M edges, peak RSS +145.5 bytes per edge while the
-# list is built, 65.5 kept; job 62872779), with some margin
+# The CPU search's peak per edge (about 146 bytes while the list is built, 65.5 kept), with some margin
 _CPU_LIST_BYTES_PER_EDGE = 160
 
 
 def _release_cpu_for_list(engine, n_atoms):
-    """The MD and relaxation drivers' rebuilds from 2^20 atoms on the CPU (#505): release the engine's workspace before
+    """The MD and relaxation drivers' rebuilds from 2^20 atoms on the CPU: release the engine's workspace before
     the next neighbour list only when the list (``_CPU_LIST_BYTES_PER_EDGE`` per edge, estimated from the engine's last
     graph, plus 1 GiB) would not fit in the free host memory beside it (the CUDA rule W2 above). A released arena is
-    faulted in again by the next call: MACE-OMAT-0 medium, SrTiO3 98415 atoms, 72 Ice Lake threads, +212 ms fp32 and
-    +275 ms fp64 (18% and 13% of a call; 25-40 ms per GB of arena, so about 2-3 s per rebuild at 1M atoms; job
-    62872163). ``TM_NL_RELEASE=1`` always releases (the rule before #505); no estimate (not Linux, no graph yet) releases.
+    faulted in again by the next call, which costs 25-40 ms per GB of arena (about 2-3 s per rebuild at 1M atoms).
+    ``TM_NL_RELEASE=1`` always releases; no estimate (not Linux, no graph yet) releases.
     """
     if n_atoms < _CUDA_RELEASE_CACHE_ATOMS:
         return
@@ -226,14 +234,13 @@ class _StageMarks:
 
 
 def default_spline_budget(device: str = "cpu") -> int:
-    """Default spline-table memory budget (bytes) for a device (#21).
+    """Default spline-table memory budget (bytes) for a device.
 
     CUDA/HIP: 1/16 of the GPU's memory, between 512 MiB and 4 GiB (4 GiB on an 80 GB A100, 1 GiB on a 16 GB card);
     MACE-OMAT-0 medium needs 232 MiB (fp32) and 464 MiB (fp64) for three elements with per-pair grids
     (TM_PAIR_GRID=0, the shared grid: 871 / 1742 MiB) and 1979 MiB in fp64 for eight
-    ((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3, pairs with equal radii sums sharing tables). CPU: 4 GiB (#491; was 2 GiB, which
-    9-10 elements of MACE-OMAT-0 medium in fp64 exceed; host memory is rarely the limit, and over budget the CPU
-    falls back to the exact MLP, 1.8-2.3x slower on MACE-OMAT-0 medium, one Ice Lake socket). Metal: 512 MiB."""
+    ((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3, pairs with equal radii sums sharing tables). CPU: 4 GiB (host memory is rarely the limit, and over budget the CPU
+    falls back to the exact MLP, which is 1.8-2.3x slower). Metal: 512 MiB."""
     if device.startswith("cuda"):
         try:
             import torch
@@ -281,7 +288,9 @@ class Graph:
         Neighbour-list version. The engine reuses its cached graph metadata when the version
         is non-negative and equal to the previous call (and the atom, edge and system counts
         match); a negative value (default ``-1``) rebuilds it on every call. Change it whenever
-        the sender, receiver, species or system arrays change. Take new versions from
+        the sender, receiver, species or system arrays change (a CUDA model also keeps its device copy of
+        those arrays for the version). :meth:`TurboMACE.device_graph` gives a copy with a version and device
+        arrays, the fastest way to call ``compute_graph`` repeatedly on one topology. Take new versions from
         :func:`turbomace.next_graph_version`: the ASE calculator and the torch-sim model use the same
         process-wide counter, so one model can serve several front ends without them being handed each
         other's cached graph. Versions chosen by hand can collide with theirs.
@@ -329,11 +338,14 @@ class TurboMACE:
         tables and kernels for these elements are then built during loading instead of in the
         first call (``TM_PREPARE_AT_LOAD=0`` defers them to the first call).
     precision : str, optional
-        ``"fp64"`` (default) or ``"fp32"``. ``"fp32"`` uses the single-precision engine
-        (float32 node features and spline tables). Positions, shifts and outputs remain
+        ``"fp64"`` (default), ``"fp32"`` or ``"mixed"``. ``"fp32"`` uses the single-precision engine
+        (float32 node features and spline tables). ``"mixed"`` (CUDA only) is that engine with faster
+        arithmetic where it keeps the fp32 accuracy: tensor-core linears and the first interaction layer
+        through its radial basis (see the accuracy documentation). Positions, shifts and outputs remain
         float64 on CPU/CUDA/HIP and the Metal host-array path; resident MPS tensors are float32.
     dispersion : Dispersion, optional
-        Optional D3(BJ) or D4 correction (CUDA, or float64 OpenMP on the host for CPU/HIP/Metal).
+        Optional DFT-D2, D3 (BJ, zero, D3M) or D4 correction (CUDA, or float64 OpenMP on the host for
+        CPU/HIP/Metal).
         Geometry and outputs remain in Angstrom/eV. CUDA adds the correction
         within its native evaluation call. HIP completes output readback, then
         adds the host correction synchronously before returning the combined result.
@@ -344,10 +356,10 @@ class TurboMACE:
         Polar models exported with ``pbc_handling`` ``"pbc"`` or ``"slab"``: the periodic cell of the k-space sum of
         an open structure (no periodic flag). ``"box"`` is mace-torch's box around the atoms (their extent plus
         ``2 r_max + 1`` along x, y and z), as mace-torch's calculator uses; ``"given"`` is the cell given with the
-        structure (TurboMACE before #511; mace-torch's torch-sim model uses the state's cell too, and so does
+        structure (mace-torch's torch-sim model uses the state's cell too, and so does
         :class:`~turbomace.torchsim.TorchSimModel` by default). ``None`` (default)
         keeps the program's choice, ``"box"`` unless it was saved with another. The CPU, Metal and CUDA engines
-        build the box (on CUDA from #511: the k-vectors follow the positions, so such a call reads the atoms' extent
+        build the box (on CUDA: the k-vectors follow the positions, so such a call reads the atoms' extent
         back and runs without a CUDA graph). Stored in :attr:`program` (the long-range ops' ``open_cell`` attribute).
 
     Attributes
@@ -357,7 +369,7 @@ class TurboMACE:
     is_cuda : bool
         Whether the model runs on a CUDA device.
     is_hip : bool
-        Whether the model runs on an AMD HIP device through host-array staging.
+        Whether the model uses the AMD HIP backend.
     radial : str
         Radial mode, ``"spline"`` or ``"exact"``.
     spline_tol : float
@@ -388,8 +400,8 @@ class TurboMACE:
 
     is_metal = False  # set per instance; a class default keeps partially built test doubles valid
     is_polar = False  # long-range electrostatics (PolarMACE); set per instance
-    is_les = False  # latent Ewald summation (MACELES, #544); set per instance
-    is_field = False  # a MACEField model (#545): reads the system's external field; set per instance
+    is_les = False  # latent Ewald summation (MACELES); set per instance
+    is_field = False  # a MACEField model: reads the system's external field; set per instance
     takes_system_inputs = False  # is_polar or is_field: the engine reads per-system inputs (cells, charge, spin, field)
     is_hip = False
     dispersion = None
@@ -407,22 +419,25 @@ class TurboMACE:
                              "'hip' or 'hip:<nonnegative index>'")
         if radial not in ("exact", "spline"):
             raise ValueError("radial must be 'exact' or 'spline'")
-        if precision not in ("fp64", "fp32"):
-            raise ValueError("precision must be 'fp64' or 'fp32'")
+        if precision not in ("fp64", "fp32", "mixed"):
+            raise ValueError("precision must be 'fp64', 'fp32' or 'mixed'")
         self.is_hip = self.device.startswith("hip")
         self.is_cuda = self.device.startswith("cuda")
+        if precision == "mixed" and not self.is_cuda:
+            raise ValueError("precision='mixed' runs on CUDA only; use 'fp32' on this device")
+        engine_precision = "fp32" if precision == "mixed" else precision
         if program is not None and len(program.meta.get("program_heads") or ()) > 1 and self.device != "cpu":
-            # a head per structure (#516) runs on the CPU only: elsewhere the file's default head alone (#549)
+            # a head per structure runs on the CPU only: elsewhere the file's default head alone
             from .embedding import select_head
 
             heads = program.meta["program_heads"]
             program = select_head(program, program.meta["head"])
             warnings.warn(f"this multi-head program evaluates one head per structure on the CPU only; on {self.device} "
                           f"its default head {program.meta['head']!r} of {heads} is used for every structure "
-                          "(choose one with load(..., head=...), #549)", TurboMACEWarning, stacklevel=3)
+                          "(choose one with load(..., head=...))", TurboMACEWarning, stacklevel=3)
         if dispersion is not None:
             from .dispersion import Dispersion
-            if getattr(dispersion, "model", None) == "fourier_d3":  # opt-in native turbomace.FourierD3 (#551)
+            if getattr(dispersion, "model", None) == "fourier_d3":  # opt-in native turbomace.FourierD3
                 dispersion._check_native(self.device)
             elif not isinstance(dispersion, Dispersion):
                 raise TypeError("dispersion must be a turbomace.Dispersion or turbomace.FourierD3 configuration "
@@ -454,7 +469,7 @@ class TurboMACE:
         self.radial = radial
         self.spline_tol = float(spline_tol)
         self._warned: set = set()
-        if polar_open_cell is not None:  # #511: kept in the program, so copies of the model (MultiGPU, files) keep it
+        if polar_open_cell is not None:  # kept in the program, so copies of the model (MultiGPU, files) keep it
             program = with_open_cell(program, polar_open_cell)
         self.program = program
         self.meta = program.meta
@@ -469,8 +484,8 @@ class TurboMACE:
 
             from ._cuda_alloc import allocator_from_env
 
-            allocator_from_env()  # TM_CUDA_ALLOCATOR (#501)
-            cls = {"fp64": "CudaEngine", "fp32": "CudaEngineF32"}[precision]
+            allocator_from_env()  # TM_CUDA_ALLOCATOR
+            cls = {"fp64": "CudaEngine", "fp32": "CudaEngineF32"}[engine_precision]
             engine_cls = functools.partial(getattr(_core, cls), device=idx)
         elif self.is_hip:
             import functools
@@ -490,27 +505,43 @@ class TurboMACE:
         self.is_polar = is_polar(program)
         self.is_field = "field" in program.meta
         les_ops = [op for op in program.ops if op.op == "lr_les"]
-        # MACELES (#544): the latent Ewald op reads each system's cell and periodic flags, as the polar ops do
+        # MACELES: the latent Ewald op reads each system's cell and periodic flags, as the polar ops do
         self.is_les = bool(les_ops)
         self.takes_system_inputs = self.is_polar or self.is_field or self.is_les
-        if self.is_field and (self.is_cuda or self.is_hip or self.is_metal):
-            raise NotImplementedError("MACEField models (#545) run on the CPU only so far: their field blocks have no "
-                                      f"{self.device} kernels yet")
-        if self.is_les and (self.is_hip or self.is_metal):
-            raise NotImplementedError(f"MACELES models (#544) run on the CPU and CUDA engines so far: the latent Ewald "
-                                      f"op has no {self.device} kernels yet")
+        if self.is_field and self.is_hip:
+            raise NotImplementedError("MACEField models run on the CPU, CUDA and Metal engines so far: their field "
+                                      f"blocks have no {self.device} kernels yet")
+        if self.is_field and self.is_metal and any(op.op == "field_tp" for op in program.ops):
+            raise NotImplementedError("MACEField models with l >= 2 hidden features (the field_tp op) run on "
+                                      "the CPU and CUDA engines so far, not on Metal")
+        if self.is_les and self.is_hip:
+            raise NotImplementedError("MACELES models run on the CPU, CUDA and Metal engines so far: the latent "
+                                      "Ewald op has no HIP kernels yet")
         if len(les_ops) > 1:
             raise NotImplementedError("a program with more than one lr_les op is not supported")
-        self.engine, self.value_ids = lower(program, engine_cls=engine_cls,
+        # CPU engines take the linear compositions from the lowering (#771); CUDA composes its own
+        fold = not (self.is_cuda or self.is_hip or self.is_metal) and _lin_fold_enabled()
+        lowered_program = program
+        if self.is_cuda and engine_precision == "fp32" and not self.takes_system_inputs:
+            from ._zero_projection import prune_zero_projection
+
+            lowered_program = prune_zero_projection(program)
+            if precision in ("fp32", "mixed") and env_is("TM_PACK_ANGULAR", "1") and self._sm100_repeated():
+                from ._zero_projection import pack_angular_channels
+
+                lowered_program = pack_angular_channels(lowered_program)
+        self.engine, self.value_ids = lower(lowered_program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
-                                            spline_mem_budget=self.spline_mem_budget)
+                                            spline_mem_budget=self.spline_mem_budget, fold=fold)
+        if precision == "mixed":  # before the first preparation, which chooses its kernels and tables
+            self.engine.mixed = True
         self._hx_id = self.value_ids.get("hx")
-        # several heads in one program (#516): the program-head index of every system, one row per system that the
+        # several heads in one program: the program-head index of every system, one row per system that the
         # engine gathers to the atoms; set again only when the rows change
         from .embedding import available_heads, program_heads
 
         self._head_id = self.value_ids["head_index"] if program_heads(program) else None
-        #: The heads this model evaluates (#549): every head of a multi-head program (each structure picks one), else
+        #: The heads this model evaluates: every head of a multi-head program (each structure picks one), else
         #: the one head it was exported or loaded with.
         self.available_heads = available_heads(program)
         #: The default head (of structures that name none).
@@ -519,19 +550,19 @@ class TurboMACE:
         # polar models: the total multipoles per atom (charges, dipoles) are read back after every call
         self._rho_id = self._spin_id = None
         self._field_id = None
-        if self.is_field:  # dE/dfield of every system is read back after a call with forces: the dipole (#545)
+        if self.is_field:  # dE/dfield of every system is read back after a call with forces: the dipole
             self._field_id = self.value_ids[self.meta["field"]["input"]]
             self.engine.add_grad_output(self._field_id)
         if self.is_polar:
             self._rho_id = self.value_ids[self.meta["polar"]["rho"]]
             self.engine.add_output(self._rho_id)
             self._rho_dipoles = self.engine.value_width(self._rho_id) >= 4
-            # the spin-resolved multipoles (two channels of [q, p_y, p_z, p_x]), for spins and spin_charge_density (#511)
+            # the spin-resolved multipoles (two channels of [q, p_y, p_z, p_x]), for spins and spin_charge_density
             self._spin_id = self.value_ids.get(self.meta["polar"].get("charges", ""))
             if self._spin_id is not None:
                 self.engine.add_output(self._spin_id)
                 self._spin_width = int(self.engine.value_width(self._spin_id))
-        # MACELES: the latent charges and the per-atom long-range energies are read back after every call (#544)
+        # MACELES: the latent charges and the per-atom long-range energies are read back after every call
         self._les_q_id = self._les_e_id = None
         if self.is_les:
             self._les_q_id = self.value_ids[les_ops[0].inputs[0]]
@@ -539,14 +570,15 @@ class TurboMACE:
             self.engine.add_output(self._les_q_id)
             self.engine.add_output(self._les_e_id)
         # joint embedding with per-system features only: the engine gathers one row per system to the atoms, and
-        # the last rows are reused while the features do not change (#23; TM_EMB_SYSTEM=0: per-atom rows, A/B)
+        # the last rows are reused while the features do not change (TM_EMB_SYSTEM=0: per-atom rows, A/B)
         from .embedding import per_system
 
         self._hx_per_system = (self._hx_id is not None and per_system(program)
                                and os.environ.get("TM_EMB_SYSTEM", "1") not in ("0", ""))
         self._hx_cache = None  # (key, rows: numpy array (CPU, Metal) or device tensor (CUDA))
         self._prepared = None  # (version, N, E, S) of the graph the CUDA engine owns (prepare_graph)
-        self._prepared_counts = False  # it was prepare_graph_counts (#112: may exceed 2^31 edges)
+        self._graph_cache = _cuda_io.GraphIndexCache()  # compute_graph's device index arrays (CUDA)
+        self._prepared_counts = False  # it was prepare_graph_counts (may exceed 2^31 edges)
         self._dispersion_state = None
         if dispersion is not None:
             from .dispersion import _DispersionState
@@ -556,9 +588,16 @@ class TurboMACE:
             self.engine.set_present_elements(self.species_of(elements).tolist())
             prepare = getattr(self.engine, "prepare", None) if self.is_cuda else None
             if prepare is not None and os.environ.get("TM_PREPARE_AT_LOAD", "1") not in ("0", ""):
-                # spline tables, coefficients and NVRTC kernels now, not in the first compute (#115)
+                # spline tables, coefficients and NVRTC kernels now, not in the first compute
                 prepare()
                 self._flush_notices()
+        # Resolve the optional CUDA policy at load time for torch users.
+        # Loading a standalone model should never force a torch import.
+        self._auto_compute = None
+        if self.is_cuda and self.r_max == 6. and "torch" in sys.modules:
+            from ._auto_skin import evaluate
+
+            self._auto_compute = evaluate
         if num_threads is not None:
             self.num_threads = num_threads
 
@@ -570,7 +609,7 @@ class TurboMACE:
         whatever ``OMP_NUM_THREADS`` says, for example several models in one process. The count is set on the
         calling thread for each call and restored afterwards, so other models, NumPy and torch keep their own.
         Results are the same bits as a process started with ``OMP_NUM_THREADS`` equal to it. It covers the engine
-        call (graph build, spline tables, forward and backward) and, since #505, the host neighbour search of
+        call (graph build, spline tables, forward and backward) and the host neighbour search of
         :meth:`compute` and of the ASE calculator and drivers, and the host dispersion. The neighbour list (edges,
         their order, image indices) is the same at every thread count. The D3/D4 sums of the dispersion add their
         per-thread partial results in thread order (the ATM term and the EEQ gradient), so they are the same bits
@@ -687,7 +726,7 @@ class TurboMACE:
         return None
 
     def _set_heads(self, n_systems, value):
-        """Hand the engine the program-head index of every system (#516), when it changed since the last call."""
+        """Hand the engine the program-head index of every system, when it changed since the last call."""
         from .embedding import head_rows
 
         rows = head_rows(self.program, n_systems, value)
@@ -754,9 +793,9 @@ class TurboMACE:
         version : int
             Graph version (``next_graph_version()``), non-negative.
         positions : torch.Tensor, optional
-            CUDA: float64 ``(N, 3)`` positions of this list. From ``TM_MORTON_MIN`` atoms (16384) the engine then orders
-            the atoms along a Morton curve within each species, so input in any order runs as fast as spatially
-            ordered input (#109; ``TM_MORTON=0`` off). Results change at rounding level only.
+            CPU and CUDA: ``(N, 3)`` positions of this list. From ``TM_MORTON_MIN`` atoms (CPU 3072, CUDA
+            16384) the engine then orders the atoms along a Morton curve within each system and species, so input in
+            any order runs as fast as spatially ordered input (``TM_MORTON=0`` off). Results change at rounding level only.
         """
         if self.is_hip:
             from ._hip_torch import prepare_graph
@@ -777,7 +816,13 @@ class TurboMACE:
                 arrays.append(t.numpy())
             if int(version) < 0:
                 raise ValueError("prepare_graph needs a non-negative graph version")
-            self.engine.prepare_graph(*arrays, S, int(version))
+            pos = None
+            if positions is not None:
+                pos = torch.as_tensor(positions).detach().to("cpu", torch.float64).contiguous()
+                if tuple(pos.shape) != (N, 3):
+                    raise ValueError(f"positions must have shape ({N}, 3)")
+                pos = pos.numpy()
+            self.engine.prepare_graph(*arrays, S, int(version), pos)
             self._prepared = (int(version), N, E, S)
             self._prepared_counts = False
             return
@@ -796,7 +841,7 @@ class TurboMACE:
             self.engine.prepare_graph(N, E, S, species.data_ptr(), system.data_ptr(), sender.data_ptr(),
                                       receiver.data_ptr(), image_shifts.data_ptr(), int(version), stream)
         except Exception as exc:
-            # a failed build may have overwritten the owned graph (the device build reads its check at the end, #118):
+            # a failed build may have overwritten the owned graph (the device build reads its check at the end):
             # no call may take the earlier version without edge arrays any more
             self._prepared = None
             if isinstance(exc, RuntimeError) and _is_oom(exc):
@@ -831,7 +876,7 @@ class TurboMACE:
 
     def prepare_graph_search(self, positions, species, system, cells, pbc, n_systems: int, version: int,
                              cutoff=None):
-        """Metal: build the engine's graph with the neighbour search on the Apple GPU (#391).
+        """Metal: build the engine's graph with the neighbour search on the Apple GPU.
 
         A cell-list search (:func:`turbomace.neighbors.metal_neighbor_list`, float32) runs in the engine's node
         order and its output is the engine's graph: the receiver CSR comes from its count pass, the senders and
@@ -904,7 +949,7 @@ class TurboMACE:
         """Hand the engine the cell list of the CUDA neighbour search that built the prepared graph (the
         ``cells`` dict filled by :func:`turbomace.neighbors.batched_neighbor_list`), so that with
         ``engine.regen_edges = 1`` fully tiled plans can drop the stored senders and image shifts and rebuild
-        each tile's in the same order (#35)."""
+        each tile's in the same order."""
         if self.is_hip:
             raise NotImplementedError("HIP device cell lists are not implemented; use host neighbour lists")
         if self.is_metal:
@@ -947,7 +992,7 @@ class TurboMACE:
         dev = torch.device("cuda", int(self.device.split(":")[1]) if ":" in self.device else 0)
         N, S, E = int(species.shape[0]), int(n_systems), int(cells["n_edges"])
         counts = cells["counts"]
-        ghost = cells.get("ghost_counts")  # a domain's search (receiver_limit): owned atoms' ghost neighbours (#120)
+        ghost = cells.get("ghost_counts")  # a domain's search (receiver_limit): owned atoms' ghost neighbours
         checks = [("species", species, (N,), torch.int32), ("system", system, (N,), torch.int32),
                   ("counts", counts, (N,), torch.int64)] + ([] if ghost is None else
                                                             [("ghost_counts", ghost, (N,), torch.int64)])
@@ -968,10 +1013,10 @@ class TurboMACE:
             raise
         self._prepared = (int(version), N, E, S)
         self.set_cell_list(cells)
-        self._prepared_counts = True  # (beyond 2^31 edges allowed: the tiles regenerate theirs, #112)
+        self._prepared_counts = True  # (beyond 2^31 edges allowed: the tiles regenerate theirs)
 
     def _order_positions(self, positions, n_atoms: int, dev):
-        """Hand the next graph build its positions for the spatial node order (#109); ``None`` leaves the input order.
+        """Hand the next graph build its positions for the spatial node order; ``None`` leaves the input order.
         (A float64 copy, when needed, is freed in stream order, after the build that reads it.)"""
         if positions is None or not hasattr(self.engine, "set_order_positions"):
             return
@@ -988,7 +1033,7 @@ class TurboMACE:
 
         With ``regen`` (the plan may regenerate its tiles' edges: ``regen_edges`` 1, or automatic from 2^20 atoms) the
         graph is counts-only when the last call here was tiled (and about this size: a tiled plan regenerates; with the
-        host offload too since #105 round 2, ``TM_COUNTS_OFFLOAD=0`` for the earlier rule), or when
+        host offload too unless ``TM_COUNTS_OFFLOAD=0``), or when
         the list and graph build of the stored path (36 bytes per edge) would not fit beside the engine's workspace
         (the capacity limit); a plan that is not fully tiled materialises the edges first, so a wrong guess costs one
         regeneration pass, never correctness. ``TM_COUNTS_GRAPH=1`` always, ``0`` never (A/B).
@@ -1004,10 +1049,8 @@ class TurboMACE:
         try:
             rep = self.engine.memory_report()
             n_prev = int(rep.get("n_nodes", 0))
-            # Also with the host offload (#105 round 2; TM_COUNTS_OFFLOAD=0: not there, as before). It was left out when
-            # 25M atoms went from 8k-row to 4k-row tiles with it (+3%); on main e140c456 the stored path also runs 4k-row
-            # tiles there, and the counts-only graph saves the stored list and graph build: 25.4M atoms fp32 91.7 ->
-            # 89.6 s per call, same tiles, same results (job 61983920).
+            # Also with the host offload (TM_COUNTS_OFFLOAD=0: not there). The counts-only graph saves the stored list
+            # and graph build, with the same tiles and results.
             # A call that then runs out of device memory is repeated with the stored rule, and the model keeps to it
             # (_compute_chunk_cuda): at the very limit the stored path needs a little less (25.89M atoms).
             offload = bool(getattr(self.engine, "host_offload_active", False))
@@ -1021,7 +1064,7 @@ class TurboMACE:
             pass
 
         def no_room(n_edges):
-            if n_edges > np.iinfo(np.int32).max:  # stored graphs use int32 edge ids (#112)
+            if n_edges > np.iinfo(np.int32).max:  # stored graphs use int32 edge ids
                 return True
             return _free_bytes(dev) < _STORED_GRAPH_BYTES_PER_EDGE * n_edges + (2 << 30)
 
@@ -1032,7 +1075,7 @@ class TurboMACE:
                       version: int = -1, forces: bool = True, virial: bool = True,
                       features=None, node_energy: bool = False, *, check_geometry: bool = False,
                       cells=None, pbc=None, atomic_numbers=None, total_charges=None, total_spins=None,
-                      external_fields=None, out=None, atom_virial: bool = False):
+                      external_fields=None, out=None, atom_virial: bool = False, host_cells=None):
         """Evaluate the model on torch tensors without copying (CPU or CUDA, the model's device).
 
         Index tensors must be int32, float tensors float64 and contiguous; outputs
@@ -1087,7 +1130,8 @@ class TurboMACE:
             tensor ``(S, 3, 3)`` on the model's device (CUDA or CPU; on Metal float64 on the CPU or float32 on
             ``mps``). Required with dispersion:
             row-vector cells in Angstrom, shape ``(S, 3, 3)``, and boolean periodic flags ``(S, 3)`` or ``(3,)``. Host arrays avoid an extra
-            device-to-host transfer. D4 requires all or no periodic directions per system. Metal and HIP models add the
+            device-to-host transfer. D4 takes slabs and wires in a cell of non-zero volume (its charge model sums
+            images in three dimensions for any periodic system). Metal and HIP models add the
             correction on the host in float64; with resident MPS tensors it is computed from the float32 positions
             and added to the float32 outputs.
         atomic_numbers : array_like, optional
@@ -1109,7 +1153,12 @@ class TurboMACE:
             it currently uses eager execution, not HIP graph capture.
         atom_virial : bool, keyword-only, optional
             Also return per-atom virials (default ``False``; CPU, CUDA and Metal models without polar terms or
-            dispersion, #477, #513). Not together with ``out``.
+            dispersion). Not together with ``out``.
+        host_cells : numpy.ndarray, keyword-only, optional
+            A float64 host copy of ``cells``, shape ``(S, 3, 3)``, with the same values. The dispersion correction
+            and the inputs of a polar model then read it instead of copying ``cells`` from the device on every call
+            (a host sync on CUDA). The caller keeps the two equal; the MD driver passes it while the cell is fixed.
+
 
         Returns
         -------
@@ -1138,7 +1187,7 @@ class TurboMACE:
                 dipole ``sum_i (q_i r_i + p_i)`` of each system ``(n_systems, 3)`` in e Angstrom, with the
                 positions as given (mace-torch's ``charges``, ``density_coefficients`` and ``dipole``).
             ``"spins"``, ``"spin_charge_density"``
-                Polar models only (#511): the atomic spin (up minus down charge, ``(N,)``, e) and each spin
+                Polar models only: the atomic spin (up minus down charge, ``(N,)``, e) and each spin
                 channel's multipoles ``(N, 2, w)`` (``[q, p_y, p_z, p_x]`` per channel), mace-torch's ``spins`` and
                 ``spin_charge_density``.
 
@@ -1163,7 +1212,7 @@ class TurboMACE:
         """
         import torch
 
-        if atom_virial:  # opt-in (#477): the same call with the engine's per-atom virial output set
+        if atom_virial:  # opt-in: the same call with the engine's per-atom virial output set
             if out is not None:
                 raise ValueError("atom_virial cannot be combined with out=")
             if not isinstance(positions, torch.Tensor):
@@ -1173,7 +1222,7 @@ class TurboMACE:
                                            forces, True, features, node_energy, check_geometry=check_geometry,
                                            cells=cells, pbc=pbc, atomic_numbers=atomic_numbers,
                                            total_charges=total_charges, total_spins=total_spins,
-                                           external_fields=external_fields),
+                                           external_fields=external_fields, host_cells=host_cells),
                 positions.shape[0] if positions.ndim == 2 else 0, virial,
                 on_mps=self.is_metal and positions.device.type == "mps")
         if self.is_cuda and getattr(torch.version, "hip", None):
@@ -1212,7 +1261,7 @@ class TurboMACE:
         else:
             expected_device = torch.device("cpu")
         real = torch.float32 if on_mps else torch.float64  # Apple GPUs have no float64
-        # a graph the engine owns (prepare_graph, #32): no edge arrays, the cells form the shifts
+        # a graph the engine owns (prepare_graph): no edge arrays, the cells form the shifts
         owned = (sender is None and receiver is None and shifts is None)
         if owned and not (self._prepared is not None and self._prepared[0] == int(version)
                           and self._prepared[1] == int(positions.shape[0]) and self._prepared[3] == S):
@@ -1247,7 +1296,7 @@ class TurboMACE:
         big = np.iinfo(np.int32).max
         if N > big or (E > big and not (owned and getattr(self, "_prepared_counts", False))):
             raise ValueError("atom and edge counts must fit int32 indices (more edges: an engine-owned counts-only graph, "
-                             "as large compute() and md/relax batches build, #112)")
+                             "as large compute() and md/relax batches build)")
         if N and S == 0:
             raise ValueError("n_systems must be positive for nonempty positions")
         for name, tensor, shape in (("species", species, (N,)), ("system", system, (N,)),
@@ -1256,23 +1305,24 @@ class TurboMACE:
                 continue
             if tensor.shape != shape:
                 raise ValueError(f"{name} must have shape {shape}, got {tuple(tensor.shape)}")
-        if image_shifts and self.is_metal:  # owned graph: the engine forms the shifts from the cells (#391)
+        if image_shifts and self.is_metal:  # owned graph: the engine forms the shifts from the cells
             if not (isinstance(cells, torch.Tensor) and cells.is_contiguous() and cells.shape == (S, 3, 3)
                     and ((cells.device.type == "cpu" and cells.dtype == torch.float64)
                          or (cells.device.type == "mps" and cells.dtype == torch.float32))):
                 raise ValueError("an engine-owned Metal graph needs cells as a contiguous (n_systems, 3, 3) tensor: "
                                  "float64 on the CPU or float32 on mps")
-        elif image_shifts:  # integer image indices: the engine forms the vectors from the cells (#31)
+        elif image_shifts:  # integer image indices: the engine forms the vectors from the cells
             if not (isinstance(cells, torch.Tensor) and cells.device == expected_device
                     and cells.dtype == torch.float64 and cells.is_contiguous() and cells.shape == (S, 3, 3)):
                 raise ValueError("int32 image shifts need cells as a contiguous float64 (n_systems, 3, 3) tensor "
                                  f"on {expected_device}")
         dev = positions.device
         _keep = self._set_features(system, S, features)  # noqa: F841
+        hcells = cells if host_cells is None else host_cells  # the host-side readers' cells
         if self.takes_system_inputs:
             from .polar import set_inputs
 
-            set_inputs(self.engine, S, cells, pbc, total_charges, total_spins, external_fields)
+            set_inputs(self.engine, S, hcells, pbc, total_charges, total_spins, external_fields)
         if out is not None:
             energy, F, W = out
             if not (self.is_cuda and energy.shape == (S,) and (F is None) == (not forces) and (W is None) == (not virial)
@@ -1301,7 +1351,7 @@ class TurboMACE:
                 disp = (np.zeros(S), np.zeros((N, 3)) if forces else None,
                         np.zeros((S, 3, 3)) if virial else None, np.zeros(N) if node_energy else None)
                 self._add_host_dispersion(positions.detach().cpu().numpy().astype(np.float64), species, system, S,
-                                          int(version), cells, pbc, atomic_numbers, total_charges, *disp)
+                                          int(version), hcells, pbc, atomic_numbers, total_charges, *disp)
             ref = lambda t: (0, 0) if t is None else (t.untyped_storage().data_ptr(),  # noqa: E731
                                                     t.storage_offset() * t.element_size())
             self.engine.compute_device(N, E, S, ref(positions), ref(species), ref(system), ref(sender),
@@ -1317,13 +1367,11 @@ class TurboMACE:
             args = (N, E, S, ptr(positions), ptr(species), ptr(system), ptr(sender),
                     ptr(receiver), ptr(shifts), int(version), forces, virial,
                     ptr(energy), ptr(F), ptr(W), ptr(NE), stream)
-            self.engine.set_image_cells(cells.data_ptr() if image_shifts else 0)
-            self.engine.set_static_io(out is not None and self.dispersion is None
-                                      and os.environ.get("TM_STATIC_IO", "").strip() != "0")
-            try:
-                if self.dispersion is not None:
+            run = None
+            if self.dispersion is not None:
+                def run():
                     contexts, host_cells, host_pbc = self._dispersion_state.prepare(
-                        species, system, S, int(version), cells, pbc, atomic_numbers, total_charges)
+                        species, system, S, int(version), hcells, pbc, atomic_numbers, total_charges)
                     if self.dispersion.model == "fourier_d3":  # the engine, then each system on the same stream
                         self.engine.compute_ptr(*args)
                         for s, context in enumerate(contexts):
@@ -1332,17 +1380,9 @@ class TurboMACE:
                                                 ptr(NE), 0, stream, True)
                     else:
                         self.engine.compute_dispersion_ptr(*args, contexts, host_cells, host_pbc)
-                else:
-                    self.engine.compute_ptr(*args)
-            except RuntimeError as exc:
-                # Raise torch's own type so callers that back off on OOM (torch-sim's autobatchers,
-                # turbomace.relax) recognise it; the engine reallocates on the next call.
-                if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
-                    raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
-                raise
-            finally:
-                self.engine.set_image_cells(0)
-                self.engine.set_static_io(False)
+            self._cuda_launch(args, cells.data_ptr() if image_shifts else 0,
+                              out is not None and self.dispersion is None
+                              and os.environ.get("TM_STATIC_IO", "").strip() != "0", run)
             if check_geometry:
                 self.engine.check_geometry()
         else:
@@ -1354,13 +1394,13 @@ class TurboMACE:
                 self.engine.compute(positions.numpy(), species.numpy(), system.numpy(),
                                     sender.numpy(), receiver.numpy(), shifts.numpy(), S, int(version),
                                     forces, virial, energy.numpy(), np_(F), np_(W), np_(NE))
-            else:  # CPU: Cartesian shifts, int32 image indices with cells, or the engine-owned graph (#23)
+            else:  # CPU: Cartesian shifts, int32 image indices with cells, or the engine-owned graph
                 self.engine.compute(positions.numpy(), species.numpy(), system.numpy(), np_(sender),
                                     np_(receiver), np_(shifts), S, int(version), forces, virial,
                                     energy.numpy(), np_(F), np_(W), np_(NE),
                                     cells=cells.numpy() if image_shifts else None)
             if self.dispersion is not None:
-                self._add_host_dispersion(positions.numpy(), species, system, S, int(version), cells, pbc,
+                self._add_host_dispersion(positions.numpy(), species, system, S, int(version), hcells, pbc,
                                           atomic_numbers, total_charges, energy.numpy(),
                                           None if F is None else F.numpy(), None if W is None else W.numpy(),
                                           None if NE is None else NE.numpy())
@@ -1374,14 +1414,40 @@ class TurboMACE:
             out["node_energy"] = NE
         if self.is_polar:
             out.update(self._polar_outputs_torch(positions, system, N, S))
-        elif self.is_field and (forces or virial):  # the dipole -dE/dfield (#545)
-            out["dipole"] = torch.from_numpy(self._field_dipole(S))
+        elif self.is_field and (forces or virial):  # the dipole -dE/dfield (CUDA and Metal)
+            d = torch.from_numpy(self._field_dipole(S))
+            # Metal resident (MPS) tensors: float64 on the host, returned like the other outputs (float32 on MPS)
+            out["dipole"] = (d.to(device=positions.device, dtype=positions.dtype) if positions.device.type == "mps"
+                             else d.to(positions.device))
         if self.is_les:
             out.update(self._les_outputs_torch(system, N, S, node_energy))
         return out
 
+    def _cuda_launch(self, args, image_cells: int, static_io: bool, run=None):
+        """The CUDA engine call of :meth:`compute_torch`: ``engine.compute_ptr(*args)`` (or ``run()``) with the image
+        cells and static IO set for the call and reset after it, and the engine's out-of-memory errors raised as
+        torch's."""
+        import torch
+
+        self.engine.set_image_cells(image_cells)
+        self.engine.set_static_io(static_io)
+        try:
+            if run is None:
+                self.engine.compute_ptr(*args)
+            else:
+                run()
+        except RuntimeError as exc:
+            # Raise torch's own type so callers that back off on OOM (torch-sim's autobatchers,
+            # turbomace.relax) recognise it; the engine reallocates on the next call.
+            if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
+                raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
+            raise
+        finally:
+            self.engine.set_image_cells(0)
+            self.engine.set_static_io(False)
+
     def _les_outputs(self, system, N, S, node_energy):
-        """CPU engines, MACELES (#544): ``latent_charges`` ``(N,)``, ``les_energy`` ``(S,)`` and, with ``node_energy``,
+        """CPU engines, MACELES: ``latent_charges`` ``(N,)``, ``les_energy`` ``(S,)`` and, with ``node_energy``,
         ``les_node_energy`` ``(N,)`` of the last call (NumPy, user atom order)."""
         q, e = np.empty((N, 1)), np.empty((N, 1))
         self.engine.node_output(self._les_q_id, q, [0])
@@ -1392,7 +1458,7 @@ class TurboMACE:
         return out
 
     def _les_outputs_torch(self, system, N, S, node_energy):
-        """MACELES (#544): :meth:`_les_outputs` as float64 torch tensors on the model's device."""
+        """MACELES: :meth:`_les_outputs` as float64 torch tensors on the model's device."""
         import torch
 
         if not self.is_cuda:
@@ -1412,7 +1478,7 @@ class TurboMACE:
 
     def _field_dipole(self, S):
         """A MACEField's total dipole ``-dE/dfield`` ``(S, 3)`` (e Angstrom) of the last call, which ran a backward
-        pass: the sum over each system's atoms of the gradient of the field input (#545)."""
+        pass: the sum over each system's atoms of the gradient of the field input."""
         g = np.empty((int(S), 3))
         self.engine.grad_system_sums(self._field_id, int(S), g)
         return -g
@@ -1428,7 +1494,7 @@ class TurboMACE:
                 else (positions, system)
             q, p = torch.from_numpy(q), torch.from_numpy(p)
             out = {"charges": q, "dipoles": p, "dipole": torch.from_numpy(
-                _system_sums(torch.addcmul(p, q[:, None], pos).numpy(), sys_.numpy(), S))}
+                _system_sums((p + q[:, None] * pos).numpy(), sys_.numpy(), S))}
             out.update({k: torch.from_numpy(v) for k, v in self._spin_outputs(N).items()})
             if positions.device.type == "mps":
                 out = {k: v.to(device=positions.device, dtype=positions.dtype) for k, v in out.items()}
@@ -1442,10 +1508,10 @@ class TurboMACE:
             self.engine.node_output_ptr(self._rho_id, p.data_ptr(), stream, _DIPOLE_COLS)
         else:
             p = torch.zeros((N, 3), **f64)
-        moments = torch.addcmul(p, q[:, None], positions)
+        moments = p + q[:, None] * positions
         self.engine.system_sums_ptr(moments.data_ptr(), 3, D.data_ptr(), stream)  # deterministic, unlike index_add_
         out = {"charges": q, "dipoles": p, "dipole": D}
-        if self._spin_id is not None:  # (#511)
+        if self._spin_id is not None:  #
             scd = torch.empty((N, 2, self._spin_width // 2), **f64)
             self.engine.node_output_ptr(self._spin_id, scd.data_ptr(), stream, list(range(self._spin_width)))
             out.update(spins=scd[:, 0, 0] - scd[:, 1, 0], spin_charge_density=scd)
@@ -1462,7 +1528,7 @@ class TurboMACE:
 
     def _spin_outputs(self, N):
         """CPU engines: ``spins`` ``(N,)`` (up minus down charge) and ``spin_charge_density`` ``(N, 2, w)`` (each spin
-        channel's multipoles ``[q, p_y, p_z, p_x]``, mace-torch's layout) of the last call (#511); empty without them."""
+        channel's multipoles ``[q, p_y, p_z, p_x]``, mace-torch's layout) of the last call; empty without them."""
         if self._spin_id is None:
             return {}
         scd = np.empty((N, self._spin_width))
@@ -1471,7 +1537,7 @@ class TurboMACE:
         return {"spins": scd[:, 0, 0] - scd[:, 1, 0], "spin_charge_density": scd}
 
     def _check_atom_virial(self):
-        """Raise unless this model can return per-atom virials (``atom_virial=True``, #477)."""
+        """Raise unless this model can return per-atom virials (``atom_virial=True``)."""
         if self.is_hip:
             raise NotImplementedError("per-atom virials are not implemented on the HIP backend; use a CPU, CUDA or "
                                       "Metal model")
@@ -1480,7 +1546,7 @@ class TurboMACE:
                              "belong to no atom")
         if self.is_les:
             raise ValueError("per-atom virials are not available for MACELES models: the latent Ewald strain terms "
-                             "belong to no atom (#544)")
+                             "belong to no atom")
         if self.dispersion is not None:
             raise ValueError("per-atom virials are not available with a dispersion correction: the D3/D4 code "
                              "returns no per-atom virials, so the atoms would not sum to the virial")
@@ -1490,7 +1556,7 @@ class TurboMACE:
         ``(n_atoms, 3, 3)`` float64 buffer on the model's device, unset afterwards also on error. The result gains
         ``"atom_virial"`` (NumPy if ``numpy``) and keeps ``"dE_dstrain"`` only if ``virial``. The engine fills the
         buffer in its backward pass, which the forced virial makes it run. ``on_mps``: a Metal call on resident
-        ``mps`` tensors (#513), whose per-atom virials are float32 on ``mps``, as its other outputs."""
+        ``mps`` tensors, whose per-atom virials are float32 on ``mps``, as its other outputs."""
         import torch
 
         self._check_atom_virial()
@@ -1524,7 +1590,10 @@ class TurboMACE:
         Parameters
         ----------
         g : Graph
-            Batched graph; arrays are converted to the required dtypes if necessary.
+            Batched graph; arrays are converted to the required dtypes if necessary. On a CUDA model they may also
+            be torch tensors on the model's device, read in place (:meth:`device_graph` makes such a copy for
+            repeated calls on one topology); host arrays are copied to the device every call, except that the
+            index arrays of a non-negative ``version`` are kept on the device after its first call.
         forces : bool, optional
             Return the forces (default ``True``).
         virial : bool, optional
@@ -1560,7 +1629,7 @@ class TurboMACE:
                 Shape ``(N, 3, 3)``, eV (only if ``atom_virial``): each atom's share of ``"dE_dstrain"``, as in
                 :meth:`compute_torch`.
             ``"charges"``, ``"dipoles"``, ``"dipole"``, ``"spins"``, ``"spin_charge_density"``
-                Polar models: atomic charges, atomic dipoles, total dipoles and the spin outputs (#511), as in
+                Polar models: atomic charges, atomic dipoles, total dipoles and the spin outputs, as in
                 :meth:`compute_torch`.
 
         Raises
@@ -1576,7 +1645,7 @@ class TurboMACE:
             output transfer to the host.
         """
         if atom_virial and atom_virial is not _ATOM_VIRIAL_SET:
-            # opt-in (#477): the same call with the engine's per-atom virial output set (the marker keeps that call
+            # opt-in: the same call with the engine's per-atom virial output set (the marker keeps that call
             # off the packed CUDA transfers, as node_energy does)
             return self._with_atom_virial(
                 lambda: self.compute_graph(g, forces, True, node_energy, features, cells=cells, pbc=pbc,
@@ -1585,33 +1654,13 @@ class TurboMACE:
                                            atom_virial=_ATOM_VIRIAL_SET),
                 len(g.positions), virial, numpy=True)
         if self.is_cuda:
-            import torch
-
-            dev = torch.device(self.device)
-            if (_cuda_io.enabled() and self.dispersion is None and not node_energy and not self.takes_system_inputs
-                    and not atom_virial):
-                # packed transfers: one host-to-device copy of every input, one device-to-host copy of the outputs
-                io = self._io()
-                pos, sp, sy, sn, rc, sh = io.stage([
-                    np.ascontiguousarray(g.positions, dtype=np.float64),
-                    np.ascontiguousarray(g.species, dtype=np.int32), np.ascontiguousarray(g.system, dtype=np.int32),
-                    np.ascontiguousarray(g.sender, dtype=np.int32), np.ascontiguousarray(g.receiver, dtype=np.int32),
-                    np.ascontiguousarray(g.shifts, dtype=np.float64).reshape(-1, 3)])
-                views = io.outputs(len(g.positions), int(g.n_systems), forces, virial)
-                self.compute_torch(pos, sp, sy, sn, rc, sh, g.n_systems, g.version, forces, virial, features,
-                                   out=(views["e"], views.get("f"), views.get("w")))
-                return self._fetch_io()
-            t = lambda a, dt: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=dev)  # noqa
-            res = self.compute_torch(
-                t(g.positions, torch.float64), t(g.species, torch.int32),
-                t(g.system, torch.int32), t(g.sender, torch.int32), t(g.receiver, torch.int32),
-                t(np.asarray(g.shifts).reshape(-1, 3), torch.float64), g.n_systems, g.version,
-                forces, virial, features, node_energy=node_energy, cells=cells, pbc=pbc,
-                atomic_numbers=atomic_numbers, total_charges=total_charges, total_spins=total_spins,
-                external_fields=external_fields)
-            out = {k: v.cpu().numpy() for k, v in res.items()}
-            self.engine.check_geometry()
-            return out
+            repeated = getattr(g, "_repeated", None)
+            if repeated is not None and not atom_virial and features is None:
+                result = repeated.evaluate(self, g, forces, virial, node_energy)
+                if result is not None:
+                    return result
+            return self._compute_graph_cuda(g, forces, virial, node_energy, features, cells, pbc, atomic_numbers,
+                                            total_charges, total_spins, external_fields, atom_virial)
         if self.is_hip:
             self._prepared = None  # host topology replaces any resident-owned graph
         N, S = len(g.positions), int(g.n_systems)
@@ -1659,10 +1708,363 @@ class TurboMACE:
             out.update(charges=q, dipoles=p,
                        dipole=_system_sums(q[:, None] * _f64(g.positions).reshape(-1, 3) + p, g.system, S),
                        **self._spin_outputs(N))
-        elif self.is_field and (forces or virial):  # the dipole -dE/dfield (#545)
+        elif self.is_field and (forces or virial):  # the dipole -dE/dfield
             out["dipole"] = self._field_dipole(S)
         if self.is_les:
             out.update(self._les_outputs(g.system, N, S, node_energy))
+        return out
+
+    def _compute_graph_cuda(self, g, forces, virial, node_energy, features, cells, pbc, atomic_numbers,
+                            total_charges, total_spins, external_fields, atom_virial):
+        """:meth:`compute_graph` on a CUDA model."""
+        packed = (_cuda_io.enabled() and self.dispersion is None and not node_energy and not self.takes_system_inputs
+                  and not atom_virial)
+        if packed:
+            out = self._compute_device_graph(g, forces, virial, features)
+            if out is not None:
+                return out
+        import torch
+
+        dev = torch.device(self.device)
+        if packed:
+            # packed transfers: one host-to-device copy of every input, one device-to-host copy of the outputs
+            io = self._io()
+            pos, sp, sy, sn, rc, sh = self._cuda_graph_inputs(g, io)
+            views = io.outputs(len(g.positions), int(g.n_systems), forces, virial)
+            try:
+                if not self._lean_graph_launch(pos, sp, sy, sn, rc, sh, g.n_systems, g.version, forces, virial,
+                                               features, views):
+                    self.compute_torch(pos, sp, sy, sn, rc, sh, g.n_systems, g.version, forces, virial, features,
+                                       out=(views["e"], views.get("f"), views.get("w")))
+            except BaseException:
+                getattr(self, "_graph_cache", _cuda_io.GraphIndexCache()).clear()  # (out of memory: free it)
+                raise
+            return self._fetch_io()
+
+        def t(a, dt):  # device tensors of the graph are used in place (converted only when needed)
+            if isinstance(a, torch.Tensor):
+                return torch.as_tensor(a, dtype=dt, device=dev).contiguous()
+            return torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device=dev)
+
+        res = self.compute_torch(
+            t(g.positions, torch.float64), t(g.species, torch.int32),
+            t(g.system, torch.int32), t(g.sender, torch.int32), t(g.receiver, torch.int32),
+            t(g.shifts, torch.float64).reshape(-1, 3), g.n_systems, g.version,
+            forces, virial, features, node_energy=node_energy, cells=cells, pbc=pbc,
+            atomic_numbers=atomic_numbers, total_charges=total_charges, total_spins=total_spins,
+            external_fields=external_fields)
+        out = {k: v.cpu().numpy() for k, v in res.items()}
+        self.engine.check_geometry()
+        return out
+
+    def _compute_device_graph(self, g, forces, virial, features):
+        """:meth:`compute_graph` on a graph whose index arrays and shifts are this model's device tensors (as from
+        :meth:`device_graph`), with float64 positions on the host or the device: one engine call that copies the host
+        positions in, runs the model and copies energy, forces and virial back into pinned memory, then synchronizes
+        and checks the geometry (``compute_io``, #765). The arrays are checked once per graph (kept with their
+        addresses) instead of every call. ``None`` when the call does not qualify (the packed path takes it), and with
+        ``TM_CG_LEAN=0`` (A/B)."""
+        import torch
+
+        engine = self.engine
+        lean = env_get("TM_CG_LEAN")  # (the per-call switches by env_get: a tenth of os.environ.get's host time, #746)
+        if (lean is not None and lean.strip() == "0") or not hasattr(engine, "compute_io"):
+            return None
+        sp, sy, sn, rc, sh = g.species, g.system, g.sender, g.receiver, g.shifts
+        pos = g.positions
+        rec = getattr(self, "_dg_rec", None)
+        try:
+            S = operator.index(g.n_systems)
+            version = operator.index(g.version)
+        except TypeError:
+            return None
+        key = (S, version, bool(forces), bool(virial))
+        io = getattr(self, "_cuda_io", None)
+        hit = (rec is not None and rec["key"] == key and io is not None and io._in_host is rec["in_host"]
+               and io._out_host is rec["out_host"])
+        if hit:  # Check both object identity and storage. A tensor can be resized in place.
+            a, b, c, d, e = rec["arrays"]
+            ptrs = rec["ptrs"]
+            hit = (sp is a() and sy is b() and sn is c() and rc is d() and sh is e()
+                   and sp.data_ptr() == ptrs[0] and sy.data_ptr() == ptrs[1] and sn.data_ptr() == ptrs[2]
+                   and rc.data_ptr() == ptrs[3] and sh.data_ptr() == ptrs[4])
+        if not hit:
+            rec = self._device_graph_record((sp, sy, sn, rc, sh), S, version, forces, virial)
+            if rec is None:
+                return None
+        N = rec["N"]
+        if isinstance(pos, torch.Tensor):
+            if (pos.device != rec["dev"] or pos.dtype != torch.float64 or pos.shape != (N, 3)
+                    or not pos.is_contiguous() or pos.is_neg()):
+                return None
+            pos_ptr, in_bytes = pos.data_ptr(), 0
+            head = (N, rec["E"], S, pos_ptr, *rec["ptrs"], version, forces, virial, *rec["outs"])
+        else:
+            if getattr(pos, "shape", None) != (N, 3):  # (no broadcasting; lists take the packed path)
+                return None
+            try:
+                np.copyto(rec["h_pos"], pos)  # float64, or a type that casts to it
+            except (TypeError, ValueError):
+                return None
+            pos_ptr, in_bytes = rec["d_pos"], rec["in_bytes"]
+            head = rec["head"]  # (the arguments before the stream, made once per record, #746)
+        self._prepared = None  # these edge arrays replace the graph the engine owned
+        self._prepared_counts = False
+        cache = getattr(self, "_graph_cache", None)
+        if cache is not None and cache.key is not None:  # (as _cuda_graph_inputs with device index arrays)
+            cache.clear()
+        _keep = self._set_features(sy, S, features)  # noqa: F841 (alive until the call returns)
+        try:
+            stream = _raw_stream(torch, rec["index"])
+            static = (env_get("TM_STATIC_IO") or "").strip() != "0"
+            if in_bytes and stream == rec["stream"] and static == rec["static"]:
+                engine.compute_io(*rec["args"])
+            else:
+                args = (*head, stream, rec["in_ptr"], rec["d_pos"], in_bytes, rec["out_ptr"], rec["d_out"],
+                        rec["out_bytes"], static, 0, True)
+                if in_bytes:
+                    rec.update(stream=stream, static=static, args=args)
+                engine.compute_io(*args)
+        except RuntimeError as exc:
+            self._dg_rec = None
+            if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
+                raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
+            raise
+        self._flush_notices()
+        hv = rec["h_out"]
+        out = {"energy": hv["e"].copy()}
+        if forces:
+            out["forces"] = hv["f"].copy()
+        if virial:
+            out["dE_dstrain"] = hv["w"].copy()
+        return out
+
+    def _device_graph_record(self, arrays, S, version, forces, virial):
+        """:meth:`_compute_device_graph`'s checks of a graph's device arrays and its pinned buffers, or ``None``."""
+        import torch
+
+        if (getattr(torch.version, "hip", None) or self.is_polar or self.is_field or self.is_les
+                or not all(isinstance(a, torch.Tensor) for a in arrays)):
+            return None
+        index = self._cuda_index()
+        dev = torch.device("cuda", index)
+        sp, sy, sn, rc, sh = arrays
+        N, E = sp.shape[0] if sp.ndim == 1 else -1, sn.shape[0] if sn.ndim == 1 else -1
+        if (not 0 < S <= N <= _INT32_MAX or not 0 <= E <= _INT32_MAX or sy.shape != (N,) or rc.shape != (E,)
+                or sh.shape != (E, 3) or sh.dtype != torch.float64
+                or any(a.device != dev or not a.is_contiguous() or a.is_neg() for a in arrays)
+                or any(a.dtype != torch.int32 for a in arrays[:4])):
+            return None
+        io = self._io()
+        views = io.outputs(N, S, forces, virial)
+        h_out, out_ptr, d_out, out_bytes = io.out_slots()
+        # Only the host slots are consumed here. New engines can write them directly on a static graph.
+        if getattr(_core, "_packed_host_output", False) and views["e"].data_ptr() == d_out:
+            d_out = 0
+        (h_pos,), (d_pos,), in_ptr, _, in_bytes = io.slots([((N, 3), np.float64)])
+        # (weak references: the record must not keep a dropped graph's device memory alive)
+        rec = dict(stream=None, key=(S, version, bool(forces), bool(virial)), arrays=[weakref.ref(a) for a in arrays],
+                   ptrs=[a.data_ptr() for a in arrays],
+                   N=N, E=E, dev=dev, index=index, h_pos=h_pos, d_pos=d_pos.data_ptr(), in_ptr=in_ptr,
+                   in_bytes=in_bytes, h_out=h_out, out_ptr=out_ptr, d_out=d_out, out_bytes=out_bytes,
+                   outs=[views["e"].data_ptr(), views["f"].data_ptr() if forces else 0,
+                         views["w"].data_ptr() if virial else 0],
+                   in_host=io._in_host, out_host=io._out_host)
+        rec["head"] = (N, E, S, rec["d_pos"], *rec["ptrs"], version, forces, virial, *rec["outs"])
+        self._dg_rec = rec
+        return rec
+
+    def _lean_graph_launch(self, pos, sp, sy, sn, rc, sh, n_systems, version, forces, virial, features, views):
+        """:meth:`compute_torch`'s CUDA launch for the packed :meth:`compute_graph` path without its argument checks,
+        which cost about as much host time as the rest of a small call (#765). Every tensor here comes from
+        :meth:`_cuda_graph_inputs` (float64/int32, contiguous, on the engine's device), so only the shapes and counts are
+        checked; returns ``False`` (nothing done) where :meth:`compute_torch` must take the call: a ROCm torch, integer
+        image shifts, empty graphs, models with system inputs or extra outputs, or ``TM_CG_LEAN=0`` (A/B)."""
+        import torch
+
+        if (os.environ.get("TM_CG_LEAN", "").strip() == "0" or getattr(torch.version, "hip", None)
+                or self.is_polar or self.is_field or self.is_les or sh.dtype != torch.float64
+                or isinstance(n_systems, (bool, np.bool_, torch.Tensor))):
+            return False
+        try:
+            S = operator.index(n_systems)
+        except TypeError:
+            return False
+        N, E = pos.shape[0], sn.shape[0]
+        if (not 0 < S <= N <= _INT32_MAX or E > _INT32_MAX or pos.shape != (N, 3) or sp.shape != (N,)
+                or sy.shape != (N,) or rc.shape != (E,) or sh.shape != (E, 3) or sn.ndim != 1
+                or any(t.is_neg() for t in (pos, sp, sy, sn, rc, sh))):
+            return False
+        e, f, w = views["e"], views.get("f"), views.get("w")
+        self._prepared = None  # these edge arrays replace the graph the engine owned
+        self._prepared_counts = False
+        _keep = self._set_features(sy, S, features)  # noqa: F841 (alive until the launch is queued)
+        self._cuda_launch((N, E, S, pos.data_ptr(), sp.data_ptr(), sy.data_ptr(), sn.data_ptr(), rc.data_ptr(),
+                           sh.data_ptr(), int(version), forces, virial, e.data_ptr(), 0 if f is None else f.data_ptr(),
+                           0 if w is None else w.data_ptr(), 0, torch.cuda.current_stream(pos.device).cuda_stream),
+                          0, os.environ.get("TM_STATIC_IO", "").strip() != "0")
+        self._flush_notices()
+        return True
+
+    def prepare_local_updates(self, atoms, mobile, *, max_displacement=0.16):
+        """Prepare repeated CUDA evaluations with a fixed background and cell.
+
+        ``mobile`` is a nonempty sequence of distinct zero-based atom indices.
+        The returned callable takes their current Cartesian positions, a host
+        array of shape ``(len(mobile), 3)`` in the same order. Each atom must
+        remain within ``max_displacement`` Angstrom of its original position.
+        Supply unwrapped coordinates. The bound must be positive and at most the cutoff.
+        Later changes to ``atoms`` are ignored.
+
+        Results have the one-system :meth:`compute_graph` form with energy,
+        forces on every atom and ``dE_dstrain``. The two-interaction MP-0 and
+        MPA-0 paths use a weighted local energy difference or a full graph
+        if the affected region is large. Reprepare after changing the model,
+        cell, frozen sites, species or mobile set.
+        """
+        if not self.is_cuda:
+            raise ValueError("prepare_local_updates requires CUDA")
+        from ._local_updates import prepare
+
+        return prepare(self, atoms, mobile, max_displacement)
+
+    def prepare_crystal_strain(self, atoms, *, max_strain=0.02):
+        """Prepare homogeneous deformations of one periodic CUDA crystal.
+
+        The returned callable accepts a real host matrix ``F`` of shape (3, 3)
+        and the keyword flags ``forces=True``, ``virial=True``, ``node_energy=False``.
+        Every call applies ``positions @ F`` and ``cell @ F`` to the original
+        structure and returns :meth:`compute_graph` outputs in the deformed
+        frame. Later edits to the input atoms are ignored.
+
+        ``max_strain`` bounds the largest singular value of ``F - I`` and
+        must be between 0 and 0.1 inclusive. Preparation expands the
+        neighbour cutoff to cover this range. Eligible SM100 repeats
+        use the periodic basis. Other inputs require a groupable CUDA
+        graph as for ``device_graph(..., repeated=True)``. Raises ValueError
+        for unsupported crystals or deformations. Use :meth:`compute` for
+        independent atomic motion.
+        """
+        if not self.is_cuda:
+            raise ValueError("prepare_crystal_strain requires CUDA")
+        from ._repeated import prepare_strain
+
+        return prepare_strain(self, atoms, max_strain)
+
+    def device_graph(self, g: Graph, *, repeated: bool | None = None) -> Graph:
+        """A copy of ``g`` for repeated :meth:`compute_graph` calls on one topology (an MD loop without ASE).
+
+        On a CUDA model the copy's arrays are torch tensors on the model's device (float64 positions and Cartesian
+        shifts, int32 indices), which :meth:`compute_graph` reads in place: a call copies only the host arrays
+        assigned to the copy since (typically the positions), using the full or grouped path described below. On the other
+        engines the arrays are contiguous host copies in the engine's dtypes. A negative ``g.version`` (as from
+        :func:`~turbomace.neighbors.build_graph`) is replaced by :func:`~turbomace.next_graph_version`, so the
+        engine keeps its graph metadata between calls instead of rebuilding it every call.
+
+        By default (``repeated=None``) SM100 tries to group repeated environments.
+        From 4,096 atoms a regular lattice with a short species motif can group
+        on the first call. Other graphs wait for several unchanged calls.
+        Automatic grouping needs 512–1,048,576 atoms, 16–128 edges per atom
+        on average and at least fourfold compression of both rows and edges.
+        A failed classification or movement disables it for this graph.
+        Deterministic mode skips automatic grouping. Use ``repeated=False`` for
+        the full graph or ``repeated=True`` to try immediately on CUDA.
+        MP-0 and MPA-0 two-interaction programs support fp64, fp32 and mixed.
+        Eligible symmetric graphs have at most 511 nonzero magnitudes per axis.
+        A regular lattice must reproduce the supplied coordinates and image
+        shifts exactly. Its representative vectors can differ by roundoff
+        from direct subtraction. Other graphs use exact float64 edge vectors.
+        Only the classification is cached. All outputs are recomputed and
+        floating-point reductions can differ from full evaluation.
+
+        Typical loop::
+
+            graph, cells, pbc = build_graph([atoms], model.r_max, model.species_of)
+            dg = model.device_graph(graph)
+            for step in range(n_steps):
+                dg.positions = new_positions  # (N, 3) host array (one copy per call), or a CUDA tensor
+                out = model.compute_graph(dg, forces=True, virial=True)
+
+        Assign new ``positions`` (and new ``shifts``, after a cell change) to the copy, or overwrite its tensors in
+        place; build a new graph and call this again when the neighbour list changes.
+        """
+        version = int(g.version)
+        if version < 0:
+            version = next_graph_version()
+        dtypes = (np.float64, np.int32, np.int32, np.int32, np.int32)
+        fields = (g.positions, g.species, g.system, g.sender, g.receiver)
+        if self.is_cuda:
+            arrays = self._device_graph_cuda(fields + (g.shifts,), dtypes + (np.float64,))
+        else:
+            sh = np.asarray(g.shifts.cpu() if hasattr(g.shifts, "cpu") else g.shifts)
+            arrays = [np.array(a.cpu() if hasattr(a, "cpu") else a, dtype=dt, order="C", copy=True)
+                      for a, dt in zip(fields, dtypes)]
+            # integer image indices stay integers (the CPU engine forms n . cell with cells=)
+            arrays.append(np.array(sh, dtype=np.int32 if sh.dtype.kind in "iu" else np.float64, order="C",
+                                   copy=True).reshape(-1, 3))
+        graph = Graph(arrays[0], arrays[1], arrays[2], arrays[3], arrays[4], arrays[5], int(g.n_systems), version)
+        auto = (repeated is None and self.is_cuda and graph.n_systems == 1
+                and 512 <= len(graph.positions) <= 2**20
+                and 16 * len(graph.positions) <= len(graph.sender) <= 128 * len(graph.positions)
+                and env_get("TM_DETERMINISTIC") in (None, "", "0")
+                and self.engine._repeated_allowed and self._sm100_repeated())
+        if (auto or repeated) and self.is_cuda:
+            from ._repeated import Repeated
+
+            graph._repeated = Repeated(automatic=auto, species=g.species)
+        return graph
+
+    def _sm100_repeated(self):
+        import torch
+
+        return torch.cuda.get_device_capability(self._cuda_index()) == (10, 0)
+
+    def _device_graph_cuda(self, fields, dtypes):
+        """:meth:`device_graph`'s arrays on a CUDA model: new contiguous allocations on the model's device (never views
+        of the caller's memory), the last one the ``(E, 3)`` shifts."""
+        import torch
+
+        dev = torch.device("cuda", self._cuda_index())
+        tdt = {np.float64: torch.float64, np.int32: torch.int32}
+
+        def own(a, dt):
+            if isinstance(a, torch.Tensor):
+                return a.detach().to(device=dev, dtype=tdt[dt], copy=True).contiguous()
+            return torch.as_tensor(np.ascontiguousarray(a, dtype=dt), device=dev).clone()
+
+        arrays = [own(a, dt) for a, dt in zip(fields, dtypes)]
+        arrays[-1] = arrays[-1].reshape(-1, 3)
+        return arrays
+
+    def _cuda_graph_inputs(self, g, io):
+        """The CUDA inputs of a packed :meth:`compute_graph` call (positions, species, system, sender, receiver, shifts)
+        as device tensors: the graph's torch tensors in place (converted only when needed), its host arrays staged in
+        one copy, except the index arrays of a non-negative version after its first call, which come from the
+        model's :class:`._cuda_io.GraphIndexCache` (that version promises they are unchanged)."""
+        import torch
+
+        dev = torch.device("cuda", self._cuda_index())
+        arrays = [g.positions, g.species, g.system, g.sender, g.receiver, g.shifts]
+        types = ((np.float64, torch.float64),) + ((np.int32, torch.int32),) * 4 + ((np.float64, torch.float64),)
+        on_dev = [isinstance(a, torch.Tensor) for a in arrays]
+        cache = getattr(self, "_graph_cache", None)
+        if cache is None:
+            cache = self._graph_cache = _cuda_io.GraphIndexCache()
+        key = None if any(on_dev[1:5]) else cache.make_key(g.version, len(g.positions), len(g.sender), g.n_systems)
+        held = cache.get(key)  # (a miss drops the old entry before this call stages its arrays)
+        stage = [None if on_dev[i] or (held is not None and 1 <= i <= 4) else np.ascontiguousarray(a, dtype=nt)
+                 for i, (a, (nt, _)) in enumerate(zip(arrays, types))]
+        if stage[5] is not None:
+            stage[5] = stage[5].reshape(-1, 3)
+        out = io.stage(stage) if any(a is not None for a in stage) else [None] * 6
+        for i, (a, (_, tt)) in enumerate(zip(arrays, types)):
+            if on_dev[i]:
+                x = torch.as_tensor(a, dtype=tt, device=dev)
+                out[i] = (x.reshape(-1, 3) if i == 5 else x).contiguous()
+            elif held is not None and 1 <= i <= 4:
+                out[i] = held[i - 1]
+        if held is None and key is not None:  # own copies: the next call's staging overwrites these views
+            cache.put(key, [t.clone() for t in out[1:5]])
         return out
 
     def _io(self):
@@ -1672,7 +2074,20 @@ class TurboMACE:
             io = self._cuda_io = _cuda_io.CudaIO(self.device)
         return io
 
-    def _compute_skin_cuda(self, atoms, ref, cell, pbc, pos, stress, node_energy, features=None):
+    def _cuda_index(self) -> int:
+        """The index of the CUDA device this model's engine runs on (``"cuda"`` is device 0, as in compute_torch)."""
+        idx = getattr(self, "_cuda_device_index", None)
+        if idx is None:
+            idx = self._cuda_device_index = int(self.device.split(":")[1]) if ":" in self.device else 0
+        return idx
+
+    def _compute_skin_cuda(self, atoms, ref, cell, pbc, pos, stress, node_energy, features=None, volume=None):
+        """:meth:`_launch_skin_cuda` then :meth:`_collect_skin_cuda`: the result dict, or ``None`` when the fast path
+        does not apply."""
+        pending = self._launch_skin_cuda(atoms, ref, cell, pbc, pos, stress, node_energy, features, volume)
+        return None if pending is None else self._collect_skin_cuda(pending)
+
+    def _launch_skin_cuda(self, atoms, ref, cell, pbc, pos, stress, node_energy, features=None, volume=None):
         """ASE calculator fast path on CUDA: one structure on a Verlet-skin list kept by the engine.
 
         ``ref`` is :meth:`SkinGraphBuilder.topology`'s record. The list (species, system, edges, int32 image shifts) is
@@ -1680,37 +2095,174 @@ class TurboMACE:
         positions and the cell (one copy), passes ``sender=receiver=shifts=None`` (the engine forms the shifts from the
         cell, so no per-call shift update or Cartesian-shift copy) with persistent buffers so that the engine's
         captured graph reads and writes them directly (static IO), and reads energy, forces and virial back in one
-        copy. Returns the dict of :meth:`_finish`, or ``None`` when the fast path does not apply.
+        copy. Returns, without waiting for the device, what :meth:`_collect_skin_cuda` takes to read the results back
+        (the dict of :meth:`_finish`), or ``None`` when the fast path does not apply. ``volume``:
+        ``stress_volume(cell, pbc, self.is_polar)`` when the caller has it already.
         """
         import torch
 
-        N, E, ver = len(atoms), len(ref["i32"]), int(ref["version"])
+        N, E, ver = len(atoms), ref.n_edges(), int(ref["version"])
         if (not _cuda_io.enabled() or E == 0 or ver < 0 or self.dispersion is not None or node_energy
                 or self.takes_system_inputs or N > _PACKED_IO_MAX_ATOMS):
             return None
         io = self._io()
+        # On a hit we only need the current stream address. The staging path
+        # also needs a torch stream object for event recording and copies.
+        st = cached = None
         td = getattr(self, "_topo_dev", None)
-        if td is None or td[0] != ver or self._prepared != (ver, N, E, 1):
-            sp, sy, sn, rc, sh = io.stage([ref["species"], ref["system"], ref["i32"], ref["j32"], ref["S32"]])
+        restaged = td is None or td[0] != ver or self._prepared != (ver, N, E, 1)
+        if restaged:
+            cached = _cuda_io._views_cached()
+            st = torch.cuda.current_stream(io.device)
+            edges = ref.engine_edges(self._cuda_index())  # the GPU search's device arrays as they are (#762)
+            host = [e for e in edges if isinstance(e, np.ndarray)]  # or host arrays: staged with the species
+            sp, sy, *staged = io.stage([ref["species"], ref["system"]] + host, st, cached)
+            sn, rc, sh = staged or edges
             sp, sy = sp.clone(), sy.clone()
             self.prepare_graph(sp, sy, sn, rc, sh, 1, ver)
             self._topo_dev = td = (ver, sp, sy)
-        pos_t, cell_t = io.stage([np.ascontiguousarray(pos), np.ascontiguousarray(cell).reshape(1, 3, 3)])
-        views = io.outputs(N, 1, True, stress)
         if features is None:
             from .embedding import features_from_atoms
 
             features = features_from_atoms(self.program, [atoms])
-        self.compute_torch(pos_t, td[1], td[2], None, None, None, 1, ver, forces=True, virial=stress,
-                           features=features, cells=cell_t,
-                           out=(views["e"], views["f"], views.get("w")))
-        res = self._fetch_io()
-        return self._finish(res, [cell], [pbc], True, stress, False, True)
+        index = io.device.index if io.device.index is not None else torch.cuda.current_device()
+        rec = self._skin_io_record(io, N, stress, index)
+        if rec is not None:
+            # (#765) the positions and the cell go into the pinned staging buffer here and the engine copies them in,
+            # runs, and copies the outputs back in one call; _collect_skin_cuda synchronizes (finish_io)
+            stream = st.cuda_stream if restaged else _raw_stream(torch, index)
+            if restaged:
+                io._ev.synchronize()  # (the topology's copy out of the staging buffer)
+            np.copyto(rec["h_pos"], pos)
+            np.copyto(rec["h_cell"], cell)
+            _keep = self._set_features(ref["system"], 1, features)  # (td[2]'s host copy: no device read)
+            # Only the current stream and the per-call static-I/O switch
+            # can change while this record and topology are both current.
+            before = (N, E, 1, rec["d_pos"], td[1].data_ptr(), td[2].data_ptr(),
+                      0, 0, 0, ver, True, stress, *rec["outs"])
+            copies = (rec["in_ptr"], rec["d_pos"], rec["in_bytes"], rec["out_ptr"],
+                      0 if (N <= 1280 and stress and rec["outs"][0] == rec["d_out"]
+                            and getattr(_core, "_packed_host_output", False)) else rec["d_out"],
+                      rec["out_bytes"])
+            if ref.get("contained") and stress and index == io.device.index:
+                rec["fixed"] = (self._prepared, td, before, copies)
+            self._submit_skin_io(io, rec, before, copies, stream)
+            return (stream, cached, cell, pbc, stress, volume, _keep, rec)
+        if st is None:
+            cached = _cuda_io._views_cached()
+            st = torch.cuda.current_stream(io.device)
+        pos_t, cell_t = io.stage([np.ascontiguousarray(pos), np.ascontiguousarray(cell).reshape(1, 3, 3)], st, cached)
+        views = io.outputs(N, 1, True, stress, cached=cached)
+        if features is None:
+            from .embedding import features_from_atoms
 
-    def _fetch_io(self):
+            features = features_from_atoms(self.program, [atoms])
+        e, f, w = views["e"], views["f"], views.get("w")
+        _keep = None  # the joint embedding's device rows, kept alive until the results are read
+        if pos_t.device.index != self._cuda_index() or getattr(torch.version, "hip", None):
+            # buffers on another device than the engine's (or ROCm torch): compute_torch's checks report it
+            self.compute_torch(pos_t, td[1], td[2], None, None, None, 1, ver, forces=True, virial=stress,
+                               features=features, cells=cell_t, out=(e, f, w))
+        else:
+            # compute_torch's CUDA path for the engine-owned graph without its argument checks, which cost about as
+            # much host time as the rest of this call: every tensor here was made above (float64/int32, contiguous,
+            # on the engine's device, of the prepared shapes), the graph is the one prepared for (ver, N, E, 1) and
+            # the model has no dispersion or per-system inputs (checked above)
+            _keep = self._set_features(ref["system"], 1, features)  # (td[2]'s host copy: no device read)
+            self._cuda_launch((N, E, 1, pos_t.data_ptr(), td[1].data_ptr(), td[2].data_ptr(), 0, 0, 0, ver, True,
+                               stress, e.data_ptr(), f.data_ptr(), 0 if w is None else w.data_ptr(), 0,
+                               (st if st.device_index == pos_t.device.index
+                                else torch.cuda.current_stream(pos_t.device)).cuda_stream),
+                              cell_t.data_ptr(), os.environ.get("TM_STATIC_IO", "").strip() != "0")
+            self._flush_notices()
+        return (st, cached, cell, pbc, stress, volume, _keep, None)
+
+    def _launch_fixed_ase(self, ref, cell, pbc, pos, volume):
+        """Submit a previously staged narrow list after the calculator has checked its geometry."""
+        rec = getattr(self, "_skin_rec", None)
+        plan = rec.get("fixed") if rec is not None else None
+        if plan is None:
+            return None
+        prepared, td, before, copies = plan
+        io = self._cuda_io
+        if (prepared is not self._prepared or td is not self._topo_dev or ref["version"] != td[0]
+                or rec["key"] != (len(pos), True) or io._in_host is not rec["in_host"]
+                or io._out_host is not rec["out_host"] or io.device.index != rec["index"]
+                or self._cuda_device_index != rec["index"] or self._head_id is not None or self._hx_id is not None
+                or not _cuda_io.enabled() or (env_get("TM_CG_LEAN") or "").strip() == "0"):
+            return None
+        stream = _raw_stream(io.torch, rec["index"])
+        np.copyto(rec["h_pos"], pos)
+        np.copyto(rec["h_cell"], cell)
+        self._submit_skin_io(io, rec, before, copies, stream)
+        return stream, None, cell, pbc, True, volume, None, rec
+
+    def _submit_skin_io(self, io, rec, before, copies, stream):
+        try:
+            self.engine.compute_io(*before, stream, *copies,
+                                   (env_get("TM_STATIC_IO") or "").strip() != "0", rec["d_cell"], False)
+        except RuntimeError as exc:
+            self._skin_rec = None
+            if _is_oom(exc) and not isinstance(exc, io.torch.cuda.OutOfMemoryError):
+                raise io.torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
+            raise
+        self._flush_notices()
+
+    def _skin_io_record(self, io, N, stress, stream_index):
+        """The pinned slots of :meth:`_launch_skin_cuda`'s ``compute_io`` call for ``N`` atoms, kept between calls while
+        the staging buffers are the same; ``None`` where the call stages through :meth:`._cuda_io.CudaIO.stage`
+        (``TM_CG_LEAN=0``, a ROCm torch, an engine without ``compute_io``, or buffers on another device)."""
+        import torch
+
+        if (env_get("TM_CG_LEAN") or "").strip() == "0":
+            self._skin_rec = None
+            return None
+        rec = getattr(self, "_skin_rec", None)
+        if (rec is not None and rec["key"] == (N, bool(stress)) and io._in_host is rec["in_host"]
+                and io._out_host is rec["out_host"] and stream_index == rec["index"] == self._cuda_index()):
+            return rec
+        self._skin_rec = None
+        if getattr(torch.version, "hip", None) or not hasattr(self.engine, "compute_io"):
+            return None
+        views = io.outputs(N, 1, True, stress)
+        (h_pos, h_cell), (d_pos, d_cell), in_ptr, _, in_bytes = io.slots([((N, 3), np.float64),
+                                                                          ((3, 3), np.float64)])
+        index = self._cuda_index()
+        if d_pos.device.index != index or stream_index != index:
+            return None
+        h_out, out_ptr, d_out, out_bytes = io.out_slots()
+        rec = dict(key=(N, bool(stress)), index=index, h_pos=h_pos, h_cell=h_cell, d_pos=d_pos.data_ptr(),
+                   d_cell=d_cell.data_ptr(), in_ptr=in_ptr, in_bytes=in_bytes, h_out=h_out, out_ptr=out_ptr,
+                   d_out=d_out, out_bytes=out_bytes,
+                   outs=[views["e"].data_ptr(), views["f"].data_ptr(), views["w"].data_ptr() if stress else 0],
+                   in_host=io._in_host, out_host=io._out_host)
+        self._skin_rec = rec
+        return rec
+
+    def _collect_skin_cuda(self, pending):
+        """The results of a :meth:`_launch_skin_cuda` call: one copy back, the geometry check, and the dict of
+        :meth:`_finish` (one structure; formed here directly, the same bits)."""
+        st, cached, cell, pbc, stress, volume, _, rec = pending
+        if rec is not None:  # compute_io: the outputs are in the pinned buffer once the stream is done
+            self.engine.finish_io(st)
+            hv = rec["h_out"]
+            out = {"energy": hv["e"][0], "forces": hv["f"].copy()}
+            if stress:
+                vol = stress_volume(cell, pbc, self.is_polar) if volume is None else volume
+                out["stress"] = hv["w"][0] / vol if vol else np.zeros((3, 3))
+            return out
+        res = self._fetch_io(st, cached)
+        out = {"energy": res["energy"][0], "forces": res["forces"]}
+        if stress:
+            vol = stress_volume(cell, pbc, self.is_polar) if volume is None else volume
+            out["stress"] = res["dE_dstrain"][0] / vol if vol else np.zeros((3, 3))
+        return out
+
+    def _fetch_io(self, stream=None, cached=None):
         """Outputs of the last packed call as the dict of :meth:`compute_graph` (one copy, geometry checked)."""
-        res = self._io().fetch()
-        self.engine.check_geometry()
+        res = self._io().fetch(stream, cached)
+        # (fetch synchronized the stream: the flag's host copy, written by the call's last node, is current; #765)
+        getattr(self.engine, "check_geometry_synced", self.engine.check_geometry)()
         names = {"e": "energy", "f": "forces", "w": "dE_dstrain"}
         return {names[k]: v for k, v in res.items()}
 
@@ -1720,18 +2272,18 @@ class TurboMACE:
         state = self._dispersion_state
         contexts, host_cells, host_pbc = state.prepare(species, system, S, version, cells, pbc,
                                                        atomic_numbers, total_charges)
-        with omp_threads(self):  # the model's num_threads (#505)
+        with omp_threads(self):  # the model's num_threads
             state.add_host(contexts, host_cells, host_pbc, np.ascontiguousarray(positions, dtype=np.float64),
                            energy, F, W, NE)
 
     @_hip_serialized
     def compute(self, atoms_list, forces: bool = True, stress: bool = True,
-                node_energy: bool = False, max_atoms: Optional[int] = None, skin: float = 0.0,
+                node_energy: bool = False, max_atoms: Optional[int] = None, skin: Optional[float] = None,
                 atom_virial: bool = False, response: bool = False):
         """Evaluate energies, forces and stresses of one or several ``ase.Atoms``.
 
-        A neighbour list within ``r_max`` is built for every structure (honouring its cell and
-        pbc) and the structures are evaluated as one batch. On a CUDA model, from 128 atoms per
+        Neighbours within ``r_max`` contribute for each structure (honouring its cell and
+        pbc). The structures are evaluated as one batch. On a CUDA model, from 128 atoms per
         call (the atoms of a structure with a non-periodic axis count half: 256 atoms of
         molecules, clusters or slabs), the
         neighbour list is built on the GPU and the batch is split into consecutive
@@ -1739,6 +2291,10 @@ class TurboMACE:
         size is halved and the chunk retried. HIP uses the same ordered batch contract with
         host-built neighbour lists at every size and typed native OOM recovery. Models with a joint embedding read
         ``total_charge`` and ``total_spin`` (or ``charge``, ``spin``) from ``atoms.info``.
+        On SM100 a single regular periodic ASE repeat can be evaluated on
+        its basis after checking every coordinate and atomic number. The
+        prepared basis can be reused after the same checks on each call.
+        This can change the last bits. Set ``TM_CRYSTAL_AUTO=0`` to disable it.
         Optional ``node_energy`` is a flat array in input atom order, including
         for batches, whose per-system sums equal the total energies.
 
@@ -1762,8 +2318,10 @@ class TurboMACE:
             CUDA calls that use the host neighbour list (under 128 atoms, the atoms of
             structures with a non-periodic axis counting half). HIP accepts an empty list and returns correctly shaped empty outputs.
         skin : float, optional
-            Verlet skin in Angstrom (default ``0``: a fresh list within ``r_max`` on every call, as before). With
-            ``skin > 0`` (one structure on a CPU model; #507) the model keeps the list of the last call, built out to
+            Verlet skin in Angstrom. The default (``None``) can automatically reuse a checked list
+            for repeated single-structure force calls on SM100 with a 6 Angstrom MP-0 or MPA-0
+            layout and 64 to 131072 atoms. Zero disables list reuse. With
+            ``skin > 0`` (one structure on CPU or CUDA) the model keeps the list of the last call, built out to
             ``r_max + skin``, and reuses it while no pair can have entered the cutoff
             (:class:`~turbomace.neighbors.SkinGraphBuilder`, the rule of the ASE calculator): the same atomic numbers
             and periodic flags, and ``2u + eps (r_max + skin) < skin`` for the displacement ``u`` and strain
@@ -1773,10 +2331,10 @@ class TurboMACE:
             so results can differ from ``skin=0`` at rounding level (a 2-atom cell: 3.6e-15 eV in fp64). Calls on
             unrelated structures rebuild the wider list every time, which is slower than ``skin=0``.
         atom_virial : bool, optional
-            Also return per-atom virials (default ``False``; CPU and CUDA models without polar terms or dispersion,
-            #477).
+            Also return per-atom virials (default ``False``). Available on CPU, CUDA and Metal for
+            compatible models without dispersion. Polar models and MACELES are excluded.
         response : bool, optional
-            Polar and MACEField models only (default ``False``, #545): also return the field response, by central
+            Polar and MACEField models only (default ``False``): also return the field response, by central
             finite differences in the external field (six extra evaluations of the batch): ``"becs"``,
             ``"polarizability"``, ``"polarization"`` and ``"susceptibility"`` (see :mod:`turbomace.response` for
             definitions, units and the polarisation branch).
@@ -1803,7 +2361,7 @@ class TurboMACE:
                 Shape ``(B, 3, 3)`` (``(3, 3)`` for a single structure), eV/Angstrom^3 (only if
                 ``stress``): the virial over the cell volume for any cell whose vectors span a positive
                 volume, including vacuum-padded slabs, wires and molecules in a box (components along an open
-                axis are virial terms; mace-torch divides by another volume there, #552). Zero when the cell
+                axis are virial terms; mace-torch divides by another volume there). Zero when the cell
                 volume is below ``1e-10`` Angstrom^3, and for polar models not periodic in all three directions.
             ``"node_energy"``
                 Shape ``(N,)``, eV (only if ``node_energy``).
@@ -1822,7 +2380,7 @@ class TurboMACE:
                 ``sum_i (q_i r_i + p_i)`` of each structure ``(B, 3)`` (``(3,)`` for a single structure) in
                 e Angstrom, from the positions as given.
             ``"spins"``, ``"spin_charge_density"``
-                Polar models only (#511): the atomic spin ``(N,)`` (up minus down charge, e) and each spin channel's
+                Polar models only: the atomic spin ``(N,)`` (up minus down charge, e) and each spin channel's
                 multipoles ``(N, 2, w)`` (``[q, p_y, p_z, p_x]`` per channel; mace-torch's ``spins`` and
                 ``spin_charge_density``).
 
@@ -1833,8 +2391,8 @@ class TurboMACE:
         ------
         ValueError
             If a structure contains an element the model does not support, or the model needs an
-            input feature that is missing or invalid. ``atom_virial`` with a polar model (the long-range strain
-            terms belong to no atom) or a dispersion correction.
+            input feature that is missing or invalid. ``atom_virial`` with a polar model, MACELES or a
+            dispersion correction.
         NotImplementedError
             ``atom_virial`` on a HIP model.
         torch.cuda.OutOfMemoryError
@@ -1855,36 +2413,90 @@ class TurboMACE:
         if atom_virial:
             self._check_atom_virial()  # before any neighbour list is built
         if skin:
+            if self.is_cuda:
+                from ._batching import _validate_batch_limits
+
+                _validate_batch_limits(max_atoms=max_atoms)
             return self._compute_skin(atoms_list, single, skin, forces, stress, node_energy, atom_virial)
         if self.is_hip:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
-        if self.is_cuda and _cuda_gpu_list(atoms_list):
-            return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms,
-                                      atom_virial=atom_virial)
+        if self.is_cuda:
+            if single and max_atoms is None and not atom_virial and env_get("TM_DETERMINISTIC") in (None, "", "0"):
+                atoms = atoms_list[0]
+                n = len(atoms)
+                if 4096 <= n <= 131072 and env_get("TM_CRYSTAL_AUTO") != "0" and self._sm100_repeated():
+                    from ._crystal import try_crystal
+
+                    result = try_crystal(self, atoms, forces, stress, node_energy)
+                    if result is None and skin is None and n >= 24576:
+                        from ._crystal import try_subset
+
+                        result = try_subset(self, atoms, forces, stress, node_energy)
+                    if result is not None:
+                        return result
+                if (skin is None and 64 <= n <= 131072 and forces and not node_energy and self.r_max == 6.
+                        and self.dispersion is None and not self.takes_system_inputs
+                        and self._hx_id is None and self._head_id is None and self.engine._repeated_allowed
+                        and getattr(self.engine, "regen_edges", 0) != 1 and _cuda_io.enabled()):
+                    if self._auto_compute is None:
+                        from ._auto_skin import evaluate
+
+                        self._auto_compute = evaluate
+                    result = self._auto_compute(self, atoms, stress)
+                    if result is not None:
+                        return result
+            if _cuda_gpu_list(atoms_list):
+                return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms,
+                                          atom_virial=atom_virial)
         # CPU: keep the list's int32 indices and image indices, the engine forms the shifts (TM_NL_IMAGES=0: old path)
         images = not (self.is_cuda or self.is_metal) and os.environ.get("TM_NL_IMAGES", "") != "0"
-        with omp_threads(self):  # the model's num_threads (#505)
+        with omp_threads(self):  # the model's num_threads
             g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of, images=images)
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single,
                                    atom_virial=atom_virial)
 
     def _compute_skin(self, atoms_list, single, skin, forces, stress, node_energy, atom_virial=False):
-        """:meth:`compute` with ``skin > 0``: one structure on a CPU model, on a Verlet-skin list kept by the model."""
+        """:meth:`compute` with ``skin > 0``: one structure on CPU or CUDA, on a Verlet-skin list kept by the model."""
         from .neighbors import SkinGraphBuilder, check_skin
 
         if isinstance(skin, str) or isinstance(skin, bool):
             raise ValueError("compute(skin=...) takes a finite non-negative number of Angstrom")
         skin = float(check_skin(float(skin)))
-        if self.is_cuda or self.is_metal or self.is_hip:
-            raise NotImplementedError("compute(skin=...) runs on CPU models; on a GPU use the ASE calculator or "
-                                      "TorchSimModel, which keep skin lists")
+        if self.is_metal or self.is_hip:
+            raise NotImplementedError("compute(skin=...) runs on CPU and CUDA models")
         if len(atoms_list) != 1:
             raise ValueError("compute(skin=...) takes one structure (a list of one is fine); batches build a fresh "
                              "list per call")
+        atoms = atoms_list[0]
+        if self.is_cuda and (not 0 < len(atoms) <= _PACKED_IO_MAX_ATOMS or self.dispersion is not None
+                             or self.takes_system_inputs or not _cuda_io.enabled()):
+            # In particular, never force a full outer list on a counts-only workload.
+            return self.compute(atoms if single else atoms_list, forces=forces, stress=stress, skin=0.,
+                                node_energy=node_energy, atom_virial=atom_virial)
         nl = getattr(self, "_skin_nl", None)
         if nl is None or nl.skin != skin:
-            nl = self._skin_nl = SkinGraphBuilder(self.r_max, self.species_of, skin=skin)
-        with omp_threads(self):  # the model's num_threads (#505)
+            nl = self._skin_nl = SkinGraphBuilder(self.r_max, self.species_of, skin=skin,
+                                                  backend="cuda" if self.is_cuda else "native")
+            if self.is_cuda:
+                nl.device_lists = _PACKED_IO_MAX_ATOMS
+        if self.is_cuda:
+            import torch
+
+            # Use the ASE fast path's ownership and integer images. Recompute
+            # shifts from the current cell even when the version stays fixed.
+            with torch.cuda.device(self._cuda_index()):
+                if forces and not node_energy and not atom_virial:
+                    out = self._compute_skin_cuda(atoms, *nl.topology(atoms), stress, False)
+                    if out is not None:
+                        if not single:
+                            out["energy"] = np.asarray([out["energy"]])
+                            if stress:
+                                out["stress"] = out["stress"][None]
+                        return out
+                g, cells, pbcs = nl(atoms)
+                return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single,
+                                           atom_virial=atom_virial)
+        with omp_threads(self):  # the model's num_threads
             g, cells, pbcs = nl(atoms_list[0])
         return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single,
                                    atom_virial=atom_virial)
@@ -1966,15 +2578,14 @@ class TurboMACE:
         result = {key: np.concatenate([part[key] for part in parts]) for key in parts[0]}
         if order is not None and any(index != position for position, index in enumerate(order)):
             inverse = np.argsort(order)
-            for key in ("energy", "stress", "dipole", "les_energy"):  # per system (dipole: polar; les_energy: #544)
+            for key in ("energy", "stress", "dipole", "les_energy"):  # per system (dipole: polar; les_energy:)
                 if key in result:
                     result[key] = result[key][inverse]
             # Per-atom arrays need variable-length row slices, not the inverse
             # system permutation. Empty structures own an empty slice.
             offsets = np.zeros(len(original_atoms) + 1, dtype=np.int64)
             np.cumsum([len(atoms) for atoms in original_atoms], out=offsets[1:])
-            for key in ("forces", "node_energy", "charges", "dipoles", "spins", "spin_charge_density",  # per atom
-                        "latent_charges", "les_node_energy"):
+            for key in _PER_ATOM_OUTPUTS:
                 if key not in result:
                     continue
                 grouped, restored, cursor = result[key], np.empty_like(result[key]), 0
@@ -2025,11 +2636,10 @@ class TurboMACE:
     def _compute_chunk_cuda(self, atoms_list, forces, stress, node_energy, atom_virial=False):
         """One engine call for ``atoms_list`` with the neighbour list built on the GPU; NumPy outputs.
 
-        A call that took the counts-only graph because the last call used the host offload (``_counts_graph``, #105
+        A call that took the counts-only graph because the last call used the host offload (``_counts_graph``,
         round 2) and runs out of device memory is repeated once with the stored list and graph build, and later calls
         of this model keep to that rule: at the very capacity limit the stored path needs a little less device
-        memory (MACE-OMAT-0 medium fp32, SrTiO3, A100-80: 25.74M atoms run either way, 25.89M only with stored
-        edges, jobs 62004341 and 62019956).
+        memory.
         """
         self._counts_after_offload = False
         try:
@@ -2065,7 +2675,7 @@ class TurboMACE:
         if len(pos_np) >= _CUDA_RELEASE_CACHE_ATOMS:
             # The last call's outputs sit in torch's cache. This call's inputs would be carved out of those blocks,
             # and a block partly in use stays reserved through the empty_cache() below (0.57 GiB at 25.4M atoms,
-            # enough for the second call at the capacity limit to run out of memory, #115). Return them first.
+            # enough for the second call at the capacity limit to run out of memory). Return them first.
             torch.cuda.empty_cache()
         cell_np = np.ascontiguousarray(np.stack([a.cell.array for a in atoms_list]), dtype=np.float64)
         pbc_np = np.stack([a.pbc for a in atoms_list]).astype(bool)
@@ -2082,6 +2692,10 @@ class TurboMACE:
             cell = torch.as_tensor(cell_np, **f64)
             pbc = torch.as_tensor(pbc_np, dtype=torch.bool, device=dev)
             system = torch.repeat_interleave(torch.arange(S, device=dev), torch.as_tensor(counts, device=dev))
+            # Staged with the other inputs, as on the packed path. Made after the search, they were carved out of
+            # its freed blocks and kept those segments in torch's cache through the empty_cache() before the engine
+            # call (18 MiB more cached on every call after the first at 2.1M atoms).
+            species_t, system32 = torch.as_tensor(species, device=dev), system.to(torch.int32)
         marks("setup")
         from ._driver_graph import _regen_cells
 
@@ -2089,10 +2703,10 @@ class TurboMACE:
         # a regen plan needs no edge arrays at all: the search counts each atom's degree, the engine takes row_ptr from
         # it and regenerates every tile's edges from the cell list (no 20 B/edge list, no graph build)
         counts_only = self._counts_graph(len(pos), regen)  # True, False or a callable of the edge count
-        # the new list must fit next to the engine's graph (#32); a counts-only search needs little
+        # the new list must fit next to the engine's graph; a counts-only search needs little
         _release_for_list(self.engine, len(pos), dev, _COUNTS_SEARCH_BYTES_PER_ATOM if counts_only is True else 0)
         marks("release")
-        cells = {} if regen else None  # the search's cell list, for edges regenerated per tile (#35)
+        cells = {} if regen else None  # the search's cell list, for edges regenerated per tile
         prep = None
         if packed and cells is None and not counts_only:  # same cells, flags and counts as the last call: keep the host-side search preparation
             key = (cell_np.tobytes(), pbc_np.tobytes(), counts.tobytes(), float(self.r_max))
@@ -2103,17 +2717,15 @@ class TurboMACE:
         snd, rcv, _, sh = batched_neighbor_list(pos, cell_np if packed else cell, pbc, self.r_max, system, S,
                                                compact=True, cells=cells, prep=prep, trusted_system=True,
                                                with_system=False,  # the engine forms the shifts from the int32 image
-                                               counts_only=counts_only,  # indices and the cells (#31)
-                                               host_extent=(pos_np, counts))  # molecules, clusters, slabs (#104)
+                                               counts_only=counts_only,  # indices and the cells
+                                               host_extent=(pos_np, counts))  # molecules, clusters, slabs
         marks("neighbour list")
-        if not packed:
-            species_t, system32 = torch.as_tensor(species, device=dev), system.to(torch.int32)
         version = next_graph_version()
         counts_only = bool(cells) and cells.get("counts") is not None  # the search may have decided itself
         if counts_only:
             self.prepare_graph_counts(species_t, system32, cells, S, version, positions=pos)
         else:
-            # the engine keeps its own copy of the graph and image indices (#32): free the list before the
+            # the engine keeps its own copy of the graph and image indices: free the list before the
             # engine sizes its buffers
             self.prepare_graph(species_t, system32, snd, rcv, sh, S, version, positions=pos)
         del snd, rcv, sh
@@ -2170,8 +2782,9 @@ class TurboMACE:
                                  node_energy=node_energy, cells=cells, pbc=pbcs, atom_virial=atom_virial, **inputs)
         return self._finish(res, cells, pbcs, forces, stress, node_energy, single)
 
-    def _finish(self, res, cells, pbcs, forces, stress, node_energy, single):
-        """Turn engine outputs (NumPy) into the result of :meth:`compute` (stress from the virial)."""
+    def _finish(self, res, cells, pbcs, forces, stress, node_energy, single, volumes=None):
+        """Turn engine outputs (NumPy) into the result of :meth:`compute` (stress from the virial). ``volumes``: the
+        ``stress_volume`` of each system, when the caller has them already."""
         out = {"energy": res["energy"]}
         if node_energy:
             out["node_energy"] = res["node_energy"]
@@ -2180,12 +2793,13 @@ class TurboMACE:
         if stress:
             st = np.zeros((len(cells), 3, 3))
             for s, (cell, pbc) in enumerate(zip(cells, pbcs)):
-                vol = stress_volume(cell, pbc, self.is_polar)  # any cell with a positive volume (#552)
+                # any cell with a positive volume
+                vol = stress_volume(cell, pbc, self.is_polar) if volumes is None else volumes[s]
                 if vol:
                     st[s] = res["dE_dstrain"][s] / vol
             out["stress"] = st
-        for k in ("charges", "dipoles", "dipole", "spins", "spin_charge_density", "atom_virial",  # polar; #477
-                  "latent_charges", "les_energy", "les_node_energy"):  # MACELES (#544)
+        for k in ("charges", "dipoles", "dipole", "spins", "spin_charge_density", "atom_virial",  # polar;
+                  "latent_charges", "les_energy", "les_node_energy"):  # MACELES
             if k in res:
                 out[k] = res[k]
         if single:
@@ -2219,13 +2833,13 @@ def _atoms_sequence(atoms_list):
     return list(atoms_list), False
 
 
-#: Where the composite potentials run (#475), named in the error of a front end that takes only engine models.
+#: Where the composite potentials run, named in the error of a front end that takes only engine models.
 _COMPOSITES_RUN_IN = ("SumModel and Electrostatics run in their own compute and in turbomace.md.MD and "
                       "turbomace.relax.Relaxation; MultiGPU in compute, MD and Relaxation")
 
 
 def _not_a_potential(model, frontend: str, needs=()) -> TypeError:
-    """The ``TypeError`` of a front end given an object it cannot run (#475)."""
+    """The ``TypeError`` of a front end given an object it cannot run."""
     accepted = "a loaded TurboMACE model or the path of a .tmace file"
     if needs:
         accepted += " (or a potential with " + " or ".join(
@@ -2242,19 +2856,19 @@ def _all_of(need):
     return (need,) if isinstance(need, str) else tuple(need)
 
 
-#: The options of :func:`load` that every front end taking a model path accepts and passes to :func:`as_model` (#474).
+#: The options of :func:`load` that every front end taking a model path accepts and passes to :func:`as_model`.
 LOAD_OPTIONS = ("device", "precision", "radial", "spline_tol", "dispersion", "elements", "spline_mem_budget",
                 "num_threads", "head")
 
 
 def load_options(options) -> dict:
-    """The load options a front end was given (#474): the entries of ``options`` named in :data:`LOAD_OPTIONS` that are
+    """The load options a front end was given: the entries of ``options`` named in :data:`LOAD_OPTIONS` that are
     not ``None``."""
     return {k: options[k] for k in LOAD_OPTIONS if options.get(k) is not None}
 
 
 def resolve_potential(model, frontend: str, needs=(), **load_options):
-    """The potential a front end runs, by one rule for every front end (#475).
+    """The potential a front end runs, by one rule for every front end.
 
     A ``str`` or ``os.PathLike`` (the path of a ``.tmace`` file) or a :class:`~turbomace.program.Program` is loaded,
     and a loaded :class:`TurboMACE` is checked, by :func:`as_model` with ``load_options``. Any other object is
@@ -2295,7 +2909,7 @@ def resolve_potential(model, frontend: str, needs=(), **load_options):
         if given:
             kind = type(model).__name__
             raise ValueError(f"{frontend}: {', '.join(given)} configure a TurboMACE model loaded from a path; a {kind} "
-                             "was given, so set them when building it (#474)")
+                             "was given, so set them when building it")
         return model
     raise _not_a_potential(model, frontend, needs)
 
@@ -2307,7 +2921,7 @@ def _load_device(device) -> str:
 
 
 def default_precision(device) -> str:
-    """The precision of a model a front end loads from a path on ``device`` when none is given (#474): ``"fp32"`` on
+    """The precision of a model a front end loads from a path on ``device`` when none is given: ``"fp32"`` on
     Metal (``"metal"`` or torch's ``"mps"``; the Apple GPU has no float64), ``"fp64"`` everywhere else."""
     return "fp32" if _load_device(device) == "metal" else "fp64"
 
@@ -2330,7 +2944,7 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
 
     Every option of :func:`load` configures a model loaded from a path (the defaults are those of :func:`load`, except
     that ``precision`` defaults to ``"fp32"`` on Metal: :func:`default_precision`). A loaded model cannot be
-    reconfigured (#474): an option that differs from its configuration raises ``ValueError`` (``None`` means "not
+    reconfigured: an option that differs from its configuration raises ``ValueError`` (``None`` means "not
     specified"). ``device`` matches when it names the model's device (``"cuda"`` matches any CUDA device, an index only
     that one, ``"mps"`` a Metal model); ``elements`` only prepares a model while loading, so any value raises.
 
@@ -2347,7 +2961,7 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
     dispersion : Dispersion, optional
         Dispersion correction.
     precision : str, optional
-        ``"fp64"`` or ``"fp32"``.
+        ``"fp64"``, ``"fp32"`` or ``"mixed"`` (CUDA).
     elements : sequence of int, optional
         Atomic numbers to prepare a model loaded from a path for.
     spline_mem_budget : int, optional
@@ -2355,10 +2969,10 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
     num_threads : int, optional
         OpenMP threads of a CPU model's engine calls.
     polar_open_cell : str, optional
-        ``"box"`` or ``"given"`` (#511); for a loaded model, compared with its choice where it applies (a polar
+        ``"box"`` or ``"given"``; for a loaded model, compared with its choice where it applies (a polar
         model exported with ``pbc_handling`` ``"pbc"`` or ``"slab"``).
     head : str or int, optional
-        Head of a multi-head file to evaluate (#549, :func:`load`). A loaded model matches only if it evaluates
+        Head of a multi-head file to evaluate (:func:`load`). A loaded model matches only if it evaluates
         exactly that head.
 
     Returns
@@ -2415,6 +3029,41 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
                 polar_open_cell=polar_open_cell, head=head)
 
 
+_cuda_prefetched = set()
+
+
+@_contextmanager
+def _preload_cuda(path_or_program, device, precision):
+    """Overlap first-use SM100 code loading with a file read and lowering."""
+    # Only an explicit CUDA request can initialise a device here. A failed
+    # hint leaves normal load and launch error handling in charge.
+    if (isinstance(path_or_program, Program) or not hasattr(_core, "_cuda_preload") or
+            not isinstance(device, str) or not re.fullmatch(r"cuda(?::[0-9]+)?", device) or
+            precision not in ("fp32", "mixed", "fp64") or env_is("TM_CUDA_PRELOAD", "0")):
+        yield
+        return
+    key = (int(device.partition(":")[2] or 0), precision != "fp64")
+    if key[0] > 2**31 - 1 or key in _cuda_prefetched:
+        yield
+        return
+    import threading
+
+    # A concurrent load may query the same code twice. Nothing shares a
+    # model, stream or tensor, and each load joins its own worker even if
+    # the file read fails. CUDA tracks the loaded modules per context.
+    thread = threading.Thread(target=_core._cuda_preload, args=key)
+    try:
+        thread.start()
+    except RuntimeError:
+        yield
+        return
+    try:
+        yield
+    finally:
+        thread.join()
+    _cuda_prefetched.add(key)
+
+
 def load(path_or_program, device: str = "cpu", radial: str = "spline",
          spline_tol: float = 1e-7, elements=None, precision: str = "fp64", dispersion=None,
          spline_mem_budget: Optional[int] = None, num_threads: Optional[int] = None,
@@ -2428,7 +3077,9 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     device : str, optional
         ``"cpu"`` (default), ``"cuda"``, ``"cuda:<index>"`` or ``"metal"`` (Apple GPU; needs
         ``precision="fp32"``; NumPy arrays and CPU tensors are used directly through unified memory).
-        ``"hip"`` / ``"hip:<index>"`` selects experimental AMD inference.
+        ``"hip"`` / ``"hip:<index>"`` selects experimental AMD inference. Host arrays
+        are supported directly. With ROCm PyTorch and a resident-capable HIP extension,
+        :meth:`TurboMACE.compute_torch` also accepts tensors on the selected GPU.
         ``"hpu"`` / ``"hpu:<index>"`` selects Intel Gaudi2 (in development) and returns a
         :class:`turbomace.gaudi.GaudiModel` with the same ``compute`` results; it needs
         ``precision="fp32"``, the default spline options, a supported program and the Gaudi
@@ -2442,10 +3093,11 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     spline_mem_budget : int, optional
         Spline-table memory budget in bytes (default: per device, see :class:`TurboMACE`).
     precision : str, optional
-        ``"fp64"`` (default) or ``"fp32"`` (float32 features and spline tables).
+        ``"fp64"`` (default), ``"fp32"`` (float32 features and spline tables) or ``"mixed"`` (CUDA:
+        ``"fp32"`` with tensor-core linears and the first layer's radial basis at fp32 accuracy, opt-in).
         Geometry and outputs stay float64 except for resident MPS tensors, which are float32.
     dispersion : Dispersion, optional
-        Add native D3(BJ) or D4 energy, forces and strain derivatives. For example,
+        Add native D2, D3 or D4 energy, forces and strain derivatives. For example,
         ``Dispersion(model="d3", method="pbe", atm=False)``. On the GPU with CUDA; on the host (float64)
         with CPU, Metal and HIP models. With ``"hpu"``, D3(BJ) without ATM runs on the card and D4 or ATM on the
         host (float64).
@@ -2454,13 +3106,14 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         :attr:`TurboMACE.num_threads`.
     polar_open_cell : str, optional
         Polar models under ``pbc_handling`` ``"pbc"`` or ``"slab"``: the cell of an open structure's k-space sum,
-        ``"box"`` (mace-torch's box around the atoms, the default) or ``"given"`` (the structure's cell, as before
-        #511); ``None`` keeps the program's choice. See :class:`TurboMACE`.
+        ``"box"`` (mace-torch's box around the atoms, the default) or ``"given"`` (the structure's cell);
+        ``None`` keeps the program's choice. See :class:`TurboMACE`.
     head : str or int, optional
-        Evaluate this head of a multi-head file (#549; a name or an index into
+        Evaluate this head of a multi-head file (a name or an index into
         :func:`~turbomace.embedding.available_heads`): the model keeps the shared backbone and that head's readouts
         only (:func:`~turbomace.embedding.select_head`), on any device. ``None`` (default) keeps every head of the file:
-        each structure then picks its head (``atoms.info["head"]``, CPU only, #516), and a GPU model needs ``head``.
+        on CPU each structure can pick its head (``atoms.info["head"]``). A GPU uses the saved default head for
+        every structure and emits a warning. Pass ``head`` to select one explicitly.
         For a single-head file ``head`` must name its head.
 
     Returns
@@ -2479,27 +3132,28 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     NotImplementedError
         If HIP is requested with an older development-only extension without inference support.
     """
-    prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
-        str(path_or_program))
-    if head is not None:
-        from .embedding import select_head
+    with _preload_cuda(path_or_program, device, precision):
+        prog = path_or_program if isinstance(path_or_program, Program) else Program.load(
+            str(path_or_program))
+        if head is not None:
+            from .embedding import select_head
 
-        prog = select_head(prog, head)
-    if isinstance(device, str) and re.fullmatch(r"hpu(?::[0-9]+)?", device):
-        if precision != "fp32":
-            raise ValueError("device='hpu' runs float32 on the Gaudi card; pass precision='fp32'")
-        if radial != "spline" or spline_tol != 1e-7:
-            raise ValueError("device='hpu' supports radial='spline' with the default spline_tol only")
-        if spline_mem_budget is not None:
-            raise ValueError("device='hpu' does not support spline_mem_budget")
-        if dispersion is not None:
-            from .dispersion import Dispersion
-            if not isinstance(dispersion, Dispersion):
-                raise TypeError("dispersion must be a turbomace.Dispersion configuration or None")
-        from .gaudi import GaudiModel
+            prog = select_head(prog, head)
+        if isinstance(device, str) and re.fullmatch(r"hpu(?::[0-9]+)?", device):
+            if precision != "fp32":
+                raise ValueError("device='hpu' runs float32 on the Gaudi card; pass precision='fp32'")
+            if radial != "spline" or spline_tol != 1e-7:
+                raise ValueError("device='hpu' supports radial='spline' with the default spline_tol only")
+            if spline_mem_budget is not None:
+                raise ValueError("device='hpu' does not support spline_mem_budget")
+            if dispersion is not None:
+                from .dispersion import Dispersion
+                if not isinstance(dispersion, Dispersion):
+                    raise TypeError("dispersion must be a turbomace.Dispersion configuration or None")
+            from .gaudi import GaudiModel
 
-        # D3/D4 dispersion runs on the host in float64 and is added to the card's results (#191)
-        return GaudiModel(prog, card=int(device.split(":")[1]) if ":" in device else None, dispersion=dispersion)
-    return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
-                     elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget,
-                     num_threads=num_threads, polar_open_cell=polar_open_cell)
+            # D3/D4 dispersion runs on the host in float64 and is added to the card's results (#191)
+            return GaudiModel(prog, card=int(device.split(":")[1]) if ":" in device else None, dispersion=dispersion)
+        return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
+                         elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget,
+                         num_threads=num_threads, polar_open_cell=polar_open_cell)

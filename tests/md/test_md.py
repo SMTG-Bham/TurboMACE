@@ -227,10 +227,9 @@ def test_engine_matches_ase_with_turbomace_calculator(synthetic):
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
 def test_partial_pbc_singular_cells_run(synthetic, precision):
-    """#490: slabs and wires whose cell is singular along their open directions (ASE's ``[a, b, 0]``) run, in a batch
+    """Slabs and wires whose cell is singular along their open directions (ASE's ``[a, b, 0]``) run, in a batch
     with a crystal, with trajectories bit for bit those of the same structures with the search's frame written out;
-    the pressure is NaN (not periodic in all three directions), as for any slab. Before, the neighbour search raised
-    and each such structure failed at step 0."""
+    the pressure is NaN (not periodic in all three directions), as for any slab."""
     from support.helpers import open_cell_cases, sample_structures
     from turbomace import load
 
@@ -247,6 +246,40 @@ def test_partial_pbc_singular_cells_run(synthetic, precision):
         assert np.array_equal(bad.atoms.get_velocities(), frame.atoms.get_velocities())
         assert bad.energy == frame.energy
     assert all(np.isnan(r.log["pressure"]).all() for r in runs[0][1:])
+
+
+@pytest.mark.cuda
+@requires_cuda
+@pytest.mark.skipif(torch.version.hip is not None, reason="NVIDIA CUDA skin path")
+def test_cuda_md_fixed_cell_rebuild_anchors(synthetic, monkeypatch):
+    """Each rebuild must take a fresh Cartesian snapshot and reject a changed trial cell."""
+    from support.helpers import sample_structures
+    from turbomace import _driver_graph, load
+    from turbomace.neighbors import skin_bound
+
+    original = _driver_graph.skin_reference
+    modes = []
+
+    def check(pos, cell, *args, **kwargs):
+        ref = original(pos, cell, *args, **kwargs)
+        modes.append(ref["mode"])
+        if ref["mode"] == "cell_must_match":
+            assert ref["pos"].data_ptr() != pos.data_ptr()
+            assert torch.equal(ref["pos"], pos)
+            assert skin_bound(pos, cell, ref, 6.0).item() == 0
+            assert torch.isinf(skin_bound(pos, cell * 1.01, ref, 6.0)).item()
+        return ref
+
+    monkeypatch.setattr(_driver_graph, "skin_reference", check)
+    atoms = next(a for a in sample_structures() if a.pbc.all())
+    model = load(synthetic, device="cuda")
+    for enabled, mode in (("1", "cell_must_match"), ("0", "strain")):
+        modes.clear()
+        monkeypatch.setenv("TM_MD_REBUILD_CACHE", enabled)
+        md = MD(model, ensemble=NVE(), timestep=1.0, skin=0.1, seed=2)
+        result = md.run(atoms.copy(), steps=20, temperature=600)
+        assert not result.failed
+        assert len(modes) > 1 and set(modes) == {mode}
 
 
 @pytest.mark.cuda
@@ -401,7 +434,7 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
 @requires_cuda
 @pytest.mark.parametrize("name", ["crescale", "crescale_hash", "berendsen", "piston", "nhc", "nhc_crescale", "mc"])
 def test_cuda_step_graph_npt_and_state_bit_identical(synthetic, monkeypatch, name):
-    """#503: step graphs with the cell, volume and components' state as static buffers (snapshotted in the chunk's
+    """Step graphs with the cell, volume and components' state as static buffers (snapshotted in the chunk's
     ring) give the eager trajectory bit for bit: NpT with CRescale (fused pre half, the batch generator's noise, and
     hash noise on the torch kernels), the Berendsen barostat, the Langevin piston (state, a pre-step cell move),
     Nose-Hoover chains (state at two stages), and Monte-Carlo volume moves, whose chunks end before every move step.
@@ -456,7 +489,7 @@ def test_cuda_md_counts_only_graph_matches_stored_edges(synthetic, monkeypatch):
     """MD rebuilds with a counts-only graph (``TM_MD_REGEN=1``, W1: no edge arrays, the engine regenerates each tile's
     edges from the search's cell list) follow the trajectory of the stored-edge list (``TM_MD_REGEN=0``) at a fixed
     tile size, rebuilds included, and the engine reports the counts-only graph. With ``TM_REGEN_ONCE=0`` (the edges
-    regenerated in every pass) and with its default (materialised once per call, #105)."""
+    regenerated in every pass) and with its default (materialised once per call)."""
     from support.helpers import regen_cases, regen_env, sample_structures
     from turbomace import load
 
@@ -481,7 +514,7 @@ def test_cuda_md_counts_only_graph_matches_stored_edges(synthetic, monkeypatch):
 @pytest.mark.cuda
 @requires_cuda
 def test_cuda_npt_counts_only_graph_matches_stored_edges(synthetic, monkeypatch):
-    """The same for NpT (the cell moves, so the rebuilds take a moving cell and the skin rule uses the strain; #88
+    """The same for NpT (the cell moves, so the rebuilds take a moving cell and the skin rule uses the strain;
     follow-up: only the fixed-cell NVT run was tested): ``TM_MD_REGEN=1`` follows ``TM_MD_REGEN=0`` bit for bit at a
     fixed tile size, with rebuilds."""
     from support.helpers import regen_cases, regen_env, sample_structures
@@ -566,7 +599,7 @@ def test_cuda_md_chunks_follow_the_free_memory(synthetic, monkeypatch):
 @requires_cuda
 @pytest.mark.parametrize("at_call", [1, 6])
 def test_cuda_md_single_structure_retries_an_out_of_memory_call(synthetic, monkeypatch, at_call):
-    """A batch of one structure that runs out of memory (#114: 15.9M atoms fp32 at its first skin rebuild, 3 GiB free
+    """A batch of one structure that runs out of memory (at its first skin rebuild, with little free memory
     beside the engine's workspace) is not reported failed: the driver frees the workspace and takes the structure again
     from its last completed step, so NpT (thermostat noise and a moving cell) ends bit for bit with an uninterrupted
     run (every ensemble is checked on the CPU in test_md_oom.py). A second out-of-memory error at the same step still
@@ -599,3 +632,128 @@ def test_cuda_md_single_structure_retries_an_out_of_memory_call(synthetic, monke
     calls["n"], calls["failing"] = 0, {at_call, at_call + 1}  # the retry of the same step runs out of memory too
     got = config.run([a], steps=12, temperature=600)[0]
     assert got.failed
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA graph capture")
+def test_native_graph_capture(synthetic, monkeypatch):
+    from turbomace.cv import Distance
+    from turbomace.md import MovingRestraint, NativeBias
+    from support.helpers import sample_structures
+    from turbomace import load
+
+    at = next(a for a in sample_structures() if a.pbc.all())
+    tm = load(synthetic, device="cuda", precision="fp64")
+    md = MD(tm, ensemble=NVE(), skin=1.5, timestep=0.2, log_interval=4, trajectory_interval=4, seed=8)
+    kwargs = dict(steps=40, temperature=150.0, return_stats=True)
+    monkeypatch.setenv("TM_MD_SYNC", "8")
+    monkeypatch.setenv("TM_MD_GRAPH", "1")
+    _, plain = md.run(at, **kwargs)
+    term = MovingRestraint(Distance(0, 1), [0, 20, 40], [1.0, 1.2, 1.1], [0.12, 0.1, 0.18])
+    got, graphed = md.run(at, bias=NativeBias(term), **kwargs)
+    assert graphed.graph_chunks == plain.graph_chunks > 0
+    assert graphed.host_syncs == plain.host_syncs
+    monkeypatch.setenv("TM_MD_GRAPH", "0")
+    ref, eager = md.run(at, bias=NativeBias(term), **kwargs)
+    assert eager.graph_chunks == 0
+    np.testing.assert_array_equal(got.trajectory, ref.trajectory)
+    for name in ("bias", "cv", "cv_work", "conserved"):
+        np.testing.assert_array_equal(got.log[name], ref.log[name])
+
+
+@pytest.mark.cuda
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA graph capture")
+def test_umbrella_graph_replay_and_retry(synthetic, monkeypatch):
+    import turbomace.md.driver as driver
+    from support.helpers import sample_structures
+    from turbomace import load
+    from turbomace.cv import Distance
+    from turbomace.md import NativeBias, Restraint
+
+    at = next(a for a in sample_structures() if a.pbc.all() and len(a) >= 2)
+    md = MD(load(synthetic, device="cuda", precision="fp64"), ensemble=NVT(Langevin(0.05)),
+            timestep=1.0, log_interval=6, skin=0.3, seed=4, noise="hash")
+    monkeypatch.setattr(driver, "_plan_chunk", lambda last, step, bound, vmax, cfg:
+                        ((step, bound, step if bound == 0.0 else last[2]), 16))
+    bias = NativeBias(Restraint(Distance(0, 1), [1.1, 1.3], [0.02, 0.05]))
+    opts = dict(steps=80, temperature=600, return_stats=True, bias=bias)
+    monkeypatch.setenv("TM_MD_GRAPH", "1")
+    monkeypatch.setenv("TM_MD_SYNC", "16")
+    got, stats = md.run([at, at], **opts)
+    assert stats.graph_chunks > 0 and stats.replays > 0
+    monkeypatch.setenv("TM_MD_SYNC", "1")
+    ref, eager = md.run([at, at], **opts)
+    assert stats.host_syncs < eager.host_syncs
+    for a, b in zip(got, ref):
+        np.testing.assert_array_equal(a.atoms.positions, b.atoms.positions)
+        np.testing.assert_array_equal(a.log["bias"], b.log["bias"])
+
+
+@pytest.mark.cuda
+@requires_cuda
+@pytest.mark.skipif(torch.version.hip is not None, reason="NVIDIA CUDA graphs")
+@pytest.mark.parametrize("motion", ["drift", "rotation"])
+def test_cuda_selective_list_reuse(synthetic, monkeypatch, motion):
+    """Frequent rebuilds and rolled-back chunks can switch to a tighter list check."""
+    from turbomace import load
+    from turbomace.md import driver
+
+    class Rotate(CRescale):
+        def apply(self, st, stage):
+            # A synthetic post-step rotation. No volume or strain change.
+            c, s = np.cos(.03), np.sin(.03)
+            mat = st.cached("rotation", lambda: torch.tensor(
+                [[c, s, 0.], [-s, c, 0.], [0., 0., 1.]], device=st.pos.device, dtype=st.pos.dtype))
+            st.pos.copy_(st.pos @ mat)
+            st.vel.copy_(st.vel @ mat)
+            st.set_cell(st.cell @ mat, st.volume)
+
+    model = load(synthetic, device="cuda", precision="fp64")
+    structures = [bulk("C", "diamond", a=3.6, cubic=True) * (n, 2, 2) for n in (2, 3)]
+    for at, speed in zip(structures, (.055, -.04)):
+        v = np.zeros((len(at), 3))
+        if motion == "drift":
+            v[:, 0] = speed / units.fs
+        at.set_velocities(v)
+    ensemble = NVE() if motion == "drift" else NPT(Langevin(0.01), Rotate())
+    monkeypatch.setenv("TM_MD_SYNC", "16")
+    monkeypatch.delenv("TM_MD_STRETCH", raising=False)
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    monkeypatch.setenv("TM_MD_GRAPH", "1")
+    monkeypatch.setenv("TM_MD_GRAPH_NPT", "1")
+    seen = []
+    old = driver.StepGraph._try_stretch
+
+    def attempt(self, b):
+        old(self, b)
+        seen.append(self._original_pre is not None)
+
+    monkeypatch.setattr(driver.StepGraph, "_try_stretch", attempt)
+
+    def run():
+        return MD(model, ensemble=ensemble, timestep=1., fix_com=False, skin=.4, seed=960).run(
+            structures, steps=40, temperature=10., return_stats=True)
+
+    automatic, sa = run()
+    assert any(seen)
+    seen.clear()
+    monkeypatch.setenv("TM_MD_STRETCH", "0")
+    control, sb = run()
+    assert not any(seen) and sa.rebuilds < sb.rebuilds
+    if motion == "rotation":
+        assert 2 <= sa.replays < sb.replays
+    for a, b in zip(automatic, control):
+        assert not a.failed and not b.failed
+        np.testing.assert_allclose(a.atoms.positions, b.atoms.positions, atol=1.e-9, rtol=0.)
+        np.testing.assert_allclose(a.energy, b.energy, atol=1.e-9, rtol=0.)
+        np.testing.assert_allclose(a.atoms.get_forces(), b.atoms.get_forces(), atol=1.e-9, rtol=0.)
+
+    if motion == "drift":
+        monkeypatch.delenv("TM_MD_STRETCH")
+        monkeypatch.setenv("TM_DETERMINISTIC", "1")
+        run()
+        assert not any(seen)
+        monkeypatch.delenv("TM_DETERMINISTIC")
+        structures[0].pbc = (True, False, True)
+        run()
+        assert not any(seen)

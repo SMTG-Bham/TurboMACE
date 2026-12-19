@@ -130,7 +130,7 @@ def test_dispersion_rss_keeps_its_mib_unit(monkeypatch):
     assert dispersion_cpu._maxrss_mb() != dispersion_cpu._maxrss_mb()  # NaN without the resource module
 
 
-# Every allocation-failure message the plan drivers have recorded (bench/baselines/**/*.jsonl reasons) or can see,
+# Every allocation-failure message the plan drivers have recorded or can see,
 # and messages that must stay "failed". The rule in bench.plan.common is the union of the old drv rule ("failed to
 # allocate", Symmetrix-XL's Kokkos) and the old kernels rule (a bare "oom" token).
 OOM_MESSAGES = [
@@ -229,3 +229,28 @@ def test_phonon_frontends_alternate_processes_and_agree(tmp_path):
     assert row["native_vs_ase"]["force_constants"]["max_abs"] < 1e-10
     assert row["native_min_wall_seconds"] > 0 and row["ase_min_wall_seconds"] > 0
     assert all(len(v) == 2 for memory in report["memory"].values() for v in memory.values())
+
+
+def test_readout_stability_graph_test_has_hysteresis():
+    """#803's dynamics check: a bond stretched to 1.4x the covalent sum (a hot vibration) still counts as intact,
+    beyond 1.6x it is lost, and a new pair counts only below 1.0x."""
+    from ase import Atoms
+    from ase.data import covalent_radii
+
+    from bench.readout_stability import _bonds, _graph_changes
+
+    s = covalent_radii[8] + covalent_radii[1]
+    start = Atoms("OHH", positions=[[0, 0, 0], [s, 0, 0], [-0.3, 0.9 * s, 0]])
+    bonds = _bonds(start)
+    assert bonds == {(0, 1), (0, 2)}
+    hot = start.copy()
+    hot.positions[1, 0] = 1.4 * s
+    assert _graph_changes(hot, bonds) == (set(), set())
+    broken = start.copy()
+    broken.positions[1, 0] = 1.7 * s
+    assert _graph_changes(broken, bonds) == ({(0, 1)}, set())
+    hh = 2 * covalent_radii[1]
+    for factor, formed in ((1.1, set()), (0.9, {(1, 2)})):
+        close = start.copy()
+        close.positions[2] = close.positions[1] + [0, factor * hh, 0]  # O-H(2) stays below 1.6x
+        assert _graph_changes(close, bonds) == (set(), formed)

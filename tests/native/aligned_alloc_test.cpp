@@ -1,4 +1,4 @@
-// AlignedAlloc (#297): 64-byte alignment, value-initialising resize unless NoInit, growth keeps the contents, and
+// AlignedAlloc: 64-byte alignment, value-initialising resize unless NoInit, growth keeps the contents, and
 // allocators of different value types compare equal.
 #include "turbomace/aligned_alloc.hpp"
 

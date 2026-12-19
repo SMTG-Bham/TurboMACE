@@ -1,4 +1,4 @@
-"""``build_graph`` of a batch through one native ``neighbor_list_batch`` call (#311, with #310's image indices).
+"""``build_graph`` of a batch through one native ``neighbor_list_batch`` call.
 
 For two or more structures on the native list, ``build_graph`` makes one ``_core.neighbor_list_batch`` call
 instead of one ``_core.neighbor_list`` per structure. The claim tested here: every array of the graph (positions,

@@ -39,6 +39,9 @@ class DisplacementStats:
     ``max_atoms`` is the initial atom target; a larger single geometry is admitted
     alone. ``cached`` counts jobs supplied by the caller's persistent force store;
     ``failed`` counts jobs with nonfinite results or an unrecoverable device OOM.
+    With coloring, ``colored_columns`` counts uncached Cartesian columns in
+    accepted plans and ``color_groups`` counts their groups before separating
+    signs. Both are zero on ordinary batches.
     """
 
     evaluations: int = 0
@@ -49,6 +52,8 @@ class DisplacementStats:
     batch_sizes: list[int] = field(default_factory=list)
     cached: int = 0
     failed: int = 0
+    colored_columns: int = 0
+    color_groups: int = 0
 
 
 def _submit(model, jobs, budget, kind, stats):
@@ -115,7 +120,7 @@ def evaluate_displacements(model, jobs, *, max_atoms=None, max_batch=None, stats
     _validate_batch_limits(max_atoms=max_atoms, max_batch=max_batch)
     if not callable(getattr(model, "compute", None)):
         raise TypeError("finite-displacement calculations require a native model with compute()")
-    # a MultiGPU model (#431) splits each batch over its devices: the budget is per device, a batch fills them all
+    # a MultiGPU model splits each batch over its devices: the budget is per device, a batch fills them all
     members = list(getattr(model, "models", None) or [model])
     ref = members[0]
 

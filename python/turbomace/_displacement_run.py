@@ -1,12 +1,14 @@
 """Per-run ASE orchestration shared by vibrations and periodic phonons."""
 
 from copy import deepcopy
+from itertools import chain
 import inspect
 import math
 
 import numpy as np
 
 from ._batching import _structure_list, _validate_batch_limits
+from ._displacement_coloring import Group, grouped_jobs, plan
 from ._displacement_evaluation import DisplacementJob, evaluate_displacements
 from .embedding import features_from_atoms
 from ._displacement_store import (
@@ -14,7 +16,9 @@ from ._displacement_store import (
 )
 
 
-def validate_settings(delta, max_atoms, max_batch, method):
+def validate_settings(delta, max_atoms, max_batch, method, coloring=False):
+    if not isinstance(coloring, (bool, np.bool_)):
+        raise ValueError("coloring must be a boolean")
     if isinstance(delta, (bool, np.bool_)) or not isinstance(delta, (int, float, np.integer, np.floating)):
         raise ValueError("delta must be positive and finite")
     if not math.isfinite(delta) or delta <= 0:
@@ -56,12 +60,12 @@ def _inputs(structures, kind, indices):
         if kind == "phonons":
             if not periodic.all():
                 raise ValueError("Phonons requires a fully periodic cell")
-            if atoms.constraints:  # a supercell's displacements break the cells' translational equivalence (#431)
+            if atoms.constraints:  # a supercell's displacements break the cells' translational equivalence
                 raise ValueError("Phonons does not support constrained structures: phonons are the periodic "
                                  "crystal's modes, with every atom free")
             selected = bases = None
         else:
-            # FixAtoms, FixCartesian, FixedPlane, FixedLine (#431): each atom's free directions; none = fixed
+            # FixAtoms, FixCartesian, FixedPlane, FixedLine: each atom's free directions; none = fixed
             bases = free_bases(atoms)
             fixed = {i for i, b in enumerate(bases) if b.shape[1] == 0}
             if indices is None:
@@ -100,7 +104,7 @@ def _phonon_kwargs(config):
 
 
 def _supercell_info(info, repeats):
-    """The ``info`` of an N-cell supercell (#431): the total charge is extensive (N q) and the spin multiplicity
+    """The ``info`` of an N-cell supercell: the total charge is extensive (N q) and the spin multiplicity
     that of every cell's unpaired spins aligned (N (M - 1) + 1), so a neutral closed-shell cell (q = 0, M = 1) is
     unchanged. Read by the joint embedding and by D4 (``total_charge`` or ``charge``, ``total_spin`` or ``spin``)."""
     from .embedding import ALIASES
@@ -131,7 +135,7 @@ def _phonon_geometries(atoms, repeats, delta):
                 yield f"{atom}{'xyz'[axis]}{'+' if sign > 0 else '-'}", displaced
 
 
-GATHER_JOBS = 256  # displacements per all-reduce when the results are gathered over MPI ranks (#431)
+GATHER_JOBS = 256  # displacements per all-reduce when the results are gathered over MPI ranks
 
 
 def run_displacements(config, structures, *, kind, indices=None, return_stats=False, checkpoint_dir=None,
@@ -139,7 +143,7 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
     """Run the displacements of ``structures`` and assemble the ASE analyses.
 
     Under several ASE MPI ranks (``ase.parallel.world``, or ``_comm`` with ``rank``, ``size`` and an in-place
-    ``sum``) rank ``r`` evaluates displacements ``r, r + size, ...`` and every rank gathers all of them (#431),
+    ``sum``) rank ``r`` evaluates displacements ``r, r + size,...`` and every rank gathers all of them,
     so each returns the same results."""
     import ase
     from ase.calculators.singlepoint import SinglePointCalculator
@@ -157,21 +161,21 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
         return ([], stats) if return_stats else []
     extra = _phonon_kwargs(config) if kind == "phonons" else {}
     from .multi_gpu import MultiGPU
-    if isinstance(config.model, MultiGPU):  # batches split over its devices (#431)
+    if isinstance(config.model, MultiGPU):  # batches split over its devices
         model = config.model
         reference_model = model.models[0]
     else:
         model = config._resolve_model()
         reference_model = model
     # embedding features of every input read up front (a missing one fails before any evaluation): per-system ones
-    # from atoms.info, per-atom ones from atoms.arrays (#431), which displaced copies and atoms.repeat supercells
+    # from atoms.info, per-atom ones from atoms.arrays, which displaced copies and atoms.repeat supercells
     # carry along
     program = getattr(reference_model, "program", None)
     if (getattr(program, "meta", None) or {}).get("embedding"):
         features_from_atoms(program, atoms_list)
 
     physical_options = {k: v for k, v in config._options.items()
-                        if k not in ("max_atoms", "max_batch", "domains")}
+                        if k not in ("max_atoms", "max_batch", "domains") and (k != "coloring" or v)}
     manifest = dict(kind=kind, ase=ase.__version__, settings=physical_options,
                     structures=[atoms_identity(atoms) for atoms in atoms_list], indices=selections)
     if checkpoint_dir is not None:
@@ -185,7 +189,7 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
             # ASE uses this name for its cache identity; the read-only adapter
             # below supplies force records without creating an ASE cache tree.
             name = str(store.directory / "analysis" / str(i))
-            if bases is not None:  # partly constrained atoms: displaced along their free directions only (#431)
+            if bases is not None:  # partly constrained atoms: displaced along their free directions only
                 from ._constrained_vibrations import ConstrainedPlan
 
                 analysis = ConstrainedPlan(working, selected, bases, config.delta, config.nfree)
@@ -208,14 +212,30 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
 
         def jobs():
             for parent, (atoms, analysis) in enumerate(zip(atoms_list, analyses)):
+                grouped = None
+                eligible = config.coloring and comm is None and not atoms.constraints
                 if hasattr(analysis, "geometries"):  # ConstrainedPlan
                     geometries = analysis.geometries()
-                elif kind == "vibrations":
-                    geometries = ((disp.name, image) for disp, image in analysis.iterdisplace(inplace=False))
                 else:
-                    from itertools import chain
-                    geometries = chain([("reference", atoms)],
-                                       _phonon_geometries(atoms, config.supercell, config.delta))
+                    if kind == "vibrations":
+                        active = selections[parent]
+                        eligible = eligible and config.nfree == 2
+                        geometries = ((disp.name, image) for disp, image in analysis.iterdisplace(inplace=False))
+                        header = []
+                    else:
+                        # Only the first reference cell contributes active phonon columns.
+                        active = range(len(atoms))
+                        geometries = _phonon_geometries(atoms, config.supercell, config.delta)
+                        header = [("reference", atoms)]
+                    if eligible:
+                        label, eq = next(geometries)
+                        header.append((label, eq))
+                        support = plan(model, eq, active, config.delta)
+                        if support is not None:
+                            grouped = grouped_jobs(parent, eq, active, config.delta, support,
+                                                   records[parent], seen, store, stats)
+                            geometries = ()
+                    geometries = chain(header, geometries)
                 for label, image in geometries:
                     if parent in failed:
                         break
@@ -230,18 +250,39 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
                         stats.cached += 1
                         continue
                     yield DisplacementJob(parent, label, image)
+                if grouped is not None and parent not in failed:
+                    yield from grouped
 
-        def finish(parent, label, natoms, energy, forces):
+        def finish(parent, label, natoms, energy, forces, *, force_only=False):
             if not np.isfinite(energy) or not np.isfinite(forces).all():
                 failed[parent] = ("nonfinite energy/forces or insufficient device memory for "
                                   f"displacement {label}")
                 return
-            store.put_by_key(records[parent][label][0], natoms, energy, forces)
+            key = records[parent][label][0]
+            store.put_by_key(key, natoms, None if force_only else energy, forces)
 
         limits = dict(max_atoms=config.max_atoms, max_batch=config.max_batch, stats=stats)
         if comm is None:
             for job, energy, forces in evaluate_displacements(model, jobs(), **limits):
-                finish(job.parent, job.key, len(job.atoms), energy, forces)
+                if not isinstance(job, Group):
+                    finish(job.parent, job.key, len(job.atoms), energy, forces)
+                    continue
+                if not np.isfinite(energy):
+                    if len(job.members) == 1:
+                        finish(job.parent, job.key, len(job.atoms), energy, forces, force_only=True)
+                        continue
+                    # The batch evaluator marks a failed group with NaNs. Retry
+                    # its members as ordinary jobs and report only actual failures.
+                    stats.failed -= 1
+                    for item, value, raw in evaluate_displacements(model, job.individual(), **limits):
+                        finish(item.parent, item.key, len(item.atoms), value, raw, force_only=True)
+                    continue
+                ref = store.get_by_key(*records[job.parent]["eq"])
+                if ref is None:
+                    failed.setdefault(job.parent, "incomplete equilibrium force evaluation")
+                    continue
+                for label, raw in job.decode(forces, ref[1]):
+                    store.put_by_key(records[job.parent][label][0], len(job.atoms), None, raw)
         else:  # several ranks: this rank's share, then every result on every rank
             order, local, index_of = [], {}, {}
 
@@ -285,7 +326,7 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
             analysis.cache = ASEForceCache(store, records[parent], store.directory)
             atoms.calc = SinglePointCalculator(atoms, energy=energy, forces=forces)
             try:
-                if hasattr(analysis, "assemble"):  # ConstrainedPlan: the reduced Hessian (#431)
+                if hasattr(analysis, "assemble"):  # ConstrainedPlan: the reduced Hessian
                     def forces_of(label, records=records[parent]):
                         got = store.get_by_key(*records[label]) if label in records else None
                         return None if got is None else got[1]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Qualify the HIP host-batch force route on bead paths saved by CPU PIMD (#269)."""
+"""Qualify the HIP host-batch force route on bead paths saved by CPU PIMD."""
 from __future__ import annotations
 
 import argparse

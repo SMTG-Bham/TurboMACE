@@ -94,7 +94,7 @@ class FixInternals(Constraint):
     ``W grad sigma_k`` the same way. ``W`` is the metric of the projections (inverse masses in MD, ones in a
     relaxation; zero on :class:`FixAtoms` atoms). Gradients are analytic (angles: the derivative of ``arccos``;
     dihedrals: Blondel and Karplus, J. Comput. Chem. 17, 1132 (1996)). Removes one degree of freedom per constraint
-    (they must be independent). With a variable cell (``relax``, #514, not :class:`~turbomace.relax.StrainCell`) the
+    (they must be independent). With a variable cell (``relax``, not :class:`~turbomace.relax.StrainCell`) the
     atoms first move with the cell and the iteration then restores the coordinates in Cartesian coordinates at the new
     cell, as for :class:`FixBondLengths` (ASE's cell filters; unlike ASE's ``FixInternals`` the forces keep the whole
     structure's rigid translations and rotations).

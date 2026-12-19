@@ -1,4 +1,4 @@
-"""Umbrella sampling with independent path-integral windows (#61).
+"""Umbrella sampling with independent path-integral windows.
 
 :class:`UmbrellaWindows` writes one PLUMED input per window from a template, each with absolute paths into its own
 directory; :func:`umbrella` runs every window as a walker of one batched :func:`turbomace.pimd.pimd` call (one GPU,
@@ -9,7 +9,9 @@ centroid PMF with MBAR or WHAM, its bootstrap uncertainty and the windows' overl
 Template placeholders: ``{AT}`` (the window's centre), ``{KAPPA}`` (force constant), ``{DIR}`` (the window's absolute
 directory) and ``{STRIDE}``. The restraint must be ``RESTRAINT ARG=<cv> AT={AT} KAPPA={KAPPA}`` on the CV that
 ``PRINT`` writes to ``{DIR}/COLVAR``, with ``UNITS LENGTH=A ENERGY=eV`` so that ``KAPPA`` is in eV per CV unit
-squared. All windows share one physical temperature.
+squared (and ``TIME=fs`` for the isotope analysis), and no other bias: :func:`umbrella_pmf` and the isotope analysis rebuild every window's bias as
+``KAPPA/2 (cv - AT)^2`` and refuse a template that applies anything else (#849). A template that samples with another
+bias runs, and its PMF needs an explicit ``bias`` function. All windows share one physical temperature.
 """
 
 from __future__ import annotations
@@ -37,6 +39,65 @@ PRINT ARG=pt,umbrella.bias STRIDE={STRIDE} FILE={DIR}/COLVAR
 ``{HYDROGEN}``, ``{ACCEPTOR}`` filled by :meth:`UmbrellaWindows.proton_transfer`)."""
 
 _WINDOWS_FILE = "windows.json"
+
+
+_NOT_BIASES = {"UNITS", "DISTANCE", "COMBINE", "PRINT", "ENDPLUMED"}  # the tested actions that apply no bias
+
+
+def harmonic_window_problem(template, cv, time=False):
+    """Why the windows' bias is not the one harmonic restraint ``KAPPA/2 (cv - AT)^2`` in eV that the analysis
+    rebuilds (``None`` when it is): one ``RESTRAINT ARG=<cv> AT={AT} KAPPA={KAPPA}`` without ``SLOPE``, no other
+    biasing action, the same CV in every window (no placeholder in its definition), and ``UNITS LENGTH=A
+    ENERGY=eV`` (with ``time``, also ``TIME=fs``)."""
+    if template is None:
+        return "the run directory records no template"
+    actions = parse_input(template)
+    others = sorted({name for name, *_ in actions if name not in _NOT_BIASES and name != "RESTRAINT"})
+    if others:
+        return f"it also applies {', '.join(others)}"
+
+    def definitions(token):  # the CV's actions with every placeholder set to one value (the parser strips braces)
+        text = template
+        for name in ("{AT}", "{KAPPA}", "{DIR}", "{STRIDE}"):
+            text = text.replace(name, token)
+        return [a for a in parse_input(text) if a[0] not in ("RESTRAINT", "PRINT")]
+
+    if definitions("1") != definitions("2"):
+        return "its CV definition changes between windows (a placeholder outside the RESTRAINT and PRINT)"
+    restraints = [keys for name, _, keys, _, _ in actions if name == "RESTRAINT"]
+    if len(restraints) != 1:
+        return f"it has {len(restraints)} RESTRAINT actions"
+    r = restraints[0]
+    if r.get("ARG") != cv:
+        return f"its RESTRAINT acts on ARG={r.get('ARG')}, not on the printed CV {cv}"
+    if r.get("AT") != "AT" or r.get("KAPPA") != "KAPPA":
+        return f"its RESTRAINT has AT={r.get('AT')} KAPPA={r.get('KAPPA')} instead of AT={{AT}} KAPPA={{KAPPA}}"
+    if "SLOPE" in r:
+        try:
+            slope = float(r["SLOPE"])
+        except ValueError:
+            slope = None
+        if slope != 0.0:
+            return f"its RESTRAINT has SLOPE={r['SLOPE']}"
+    want = (("LENGTH", "a"), ("ENERGY", "ev")) + ((("TIME", "fs"),) if time else ())
+    units = [keys for name, _, keys, _, _ in actions if name == "UNITS"]
+    if len(units) != 1 or any(units[0].get(k, "").lower() != v for k, v in want):
+        return "it does not set " + _units_text(time)
+    return None
+
+
+def _units_text(time):
+    return "UNITS LENGTH=A ENERGY=eV" + (" TIME=fs" if time else "")
+
+
+def require_harmonic_windows(windows, what, time=False):
+    """``ValueError`` naming ``what`` unless the windows' template is the harmonic restraint the analysis rebuilds
+    (``time``: in PLUMED units of fs too)."""
+    problem = harmonic_window_problem(windows.template, windows.cv, time)
+    if problem is not None:
+        raise ValueError(f"{what} requires exactly one harmonic restraint on the printed CV {windows.cv!r} "
+                         f"(RESTRAINT ARG={windows.cv} AT={{AT}} KAPPA={{KAPPA}}, {_units_text(time)}, "
+                         f"no other bias), but {problem}")
 
 
 def _proton_template(donor, hydrogen, acceptor):
@@ -75,12 +136,6 @@ class _PlumedWindowBias(PlumedBias):
         base = torch.as_tensor(state.offsets[:-1], device=state.device)
         value, _ = self.cv.torch_terms(state.centroid(), base)
         return value, self._at, self._kappa
-
-    def discard_evaluation(self, step):
-        """Replace this step's calcNoUpdate with one at the accepted coordinates before its single update."""
-        if self.pending != step:
-            raise RuntimeError(f"expected a provisional PLUMED evaluation at step {step}, found {self.pending}")
-        self.pending = None
 
     def drop(self, walkers):
         keep = np.setdiff1d(np.arange(len(self._at)), walkers).tolist()
@@ -190,7 +245,7 @@ class UmbrellaWindows:
     @classmethod
     def load(cls, run_dir):
         """The windows described by ``run_dir/windows.json``, template included, so that :func:`umbrella` can
-        resume them and :func:`umbrella_pmf` analyse them from the run directory alone (#99)."""
+        resume them and :func:`umbrella_pmf` analyse them from the run directory alone."""
         run_dir = Path(run_dir).absolute()
         meta = json.loads((run_dir / _WINDOWS_FILE).read_text())
         obj = cls.__new__(cls)
@@ -275,15 +330,25 @@ def umbrella(structures, model, windows: UmbrellaWindows, beads: int, temperatur
 
 
 def umbrella_pmf(windows, temperature=None, method: str = "mbar", bins=50, discard: float = 0.0,
-                 n_bootstrap: int = 100, seed: int = 0, decorrelate: bool = True):
+                 n_bootstrap: int = 100, seed: int = 0, decorrelate: bool = True, bias=None):
     """Centroid PMF along the windows' CV (:class:`~turbomace.pimd.analysis.PMF`, eV).
 
     ``windows``: an :class:`UmbrellaWindows` or its ``run_dir``; ``temperature`` (K): by default the one
     :func:`umbrella` recorded, and a different value raises; ``discard``: equilibration time to drop from each
     window (in the COLVAR's time unit, fs with ``UNITS TIME=fs``); the other arguments go to
-    :func:`~turbomace.pimd.analysis.free_energy_profile`."""
+    :func:`~turbomace.pimd.analysis.free_energy_profile`.
+
+    ``bias``: every window's bias as a function of the CV, ``bias(x) -> [windows, len(x)]`` in eV. By default the
+    windows' harmonic restraints (:func:`~turbomace.pimd.analysis.harmonic_bias` of their centres and stiffness),
+    which requires the template to apply exactly that and nothing else (module docstring); a template that biases
+    otherwise raises unless its bias is passed here."""
     if not isinstance(windows, UmbrellaWindows):
         windows = UmbrellaWindows.load(windows)
+    if bias is None:
+        require_harmonic_windows(windows, "umbrella_pmf without an explicit bias")
+        bias = harmonic_bias(windows.centres, windows.kappa)
+    elif not callable(bias):
+        raise TypeError(f"bias must be a function of the CV values, got {bias!r}")
     run = windows.run
     if temperature is None:
         if run is None:
@@ -295,6 +360,10 @@ def umbrella_pmf(windows, temperature=None, method: str = "mbar", bins=50, disca
     for k in range(len(windows)):
         col = read_colvar(windows.colvar(k))
         x_k.append(col[windows.cv][col["time"] >= discard])
-    return free_energy_profile(x_k, harmonic_bias(windows.centres, windows.kappa), temperature, bins=bins,
+    probe = np.asarray(bias(np.concatenate(x_k)))
+    if probe.shape != (len(windows), sum(len(x) for x in x_k)) or not np.isfinite(probe).all():
+        raise ValueError(f"bias(x) must give finite values of shape (windows, samples) = "
+                         f"({len(windows)}, {sum(len(x) for x in x_k)}), got shape {probe.shape}")
+    return free_energy_profile(x_k, bias, temperature, bins=bins,
                                method=method, n_bootstrap=n_bootstrap, seed=seed, decorrelate=decorrelate,
                                label=f"centroid PMF of {windows.cv}")

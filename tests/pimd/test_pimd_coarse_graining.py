@@ -1,4 +1,4 @@
-"""Centroid and single-replica force matching train different potentials (#534)."""
+"""Centroid and single-replica force matching train different potentials."""
 
 import numpy as np
 import pytest

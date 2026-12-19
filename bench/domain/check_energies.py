@@ -1,13 +1,13 @@
 """check_energies.py SOURCE [SOURCE ...] [--tol EV_PER_ATOM] [--require 1,3,6,9] -- the domain-decomposition runs of
-one structure must give the same potential energies on every GPU count (#120).
+one structure must give the same potential energies on every GPU count.
 
 A SOURCE is a records file written by ``collect.py`` (``.jsonl``) or a job log (its ``DD`` lines). ``dd.py`` logs the
 potential energy at every log step, and its Langevin noise is hashed from atom ids, so runs of the same structure
 follow the same trajectory on any number of ranks, in any memory mode, up to summation order. Runs are grouped by
 atom count (one SrTiO3 supercell each); each run's energy at every step it shares with the reference (the 1-GPU run
-of that structure, else its smallest GPU count) may differ by at most ``--tol`` eV per atom. On the Sulis set
-(sulis-dd-2026-11, MACE-OMAT-0 medium fp32, 40 MD steps) the largest difference over 1-30 GPUs and every mode is
-3.0e-9 eV/atom (rounding); a halo or exchange error moves boundary atoms and shows as a far larger difference.
+of that structure, else its smallest GPU count) may differ by at most ``--tol`` eV per atom. The expected
+difference is summation-order rounding, far below the tolerance; a halo or exchange error moves boundary atoms and
+shows as a far larger difference.
 
 ``--require 1,3,6,9``: also fail unless some structure has passing runs on every one of those GPU counts.
 Exit status 1 when a check fails."""
@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # the repository root, however this is started
 from bench.domain.collect import MARK, parse  # noqa: E402
 
-DEFAULT_TOL = 1e-8  # eV/atom: 3x the largest rounding difference of the Sulis set
+DEFAULT_TOL = 1e-8  # eV/atom: well above the summation-order rounding difference
 
 
 def load(sources):

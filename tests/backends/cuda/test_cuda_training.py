@@ -1,4 +1,4 @@
-"""The training path on CUDA tensors (#516): ``TrainableProgram`` moved with ``.to(device, dtype)`` gives the CPU float64
+"""The training path on CUDA tensors: ``TrainableProgram`` moved with ``.to(device, dtype)`` gives the CPU float64
 module's energies, forces, weight gradients through the forces and Hessian-vector products (float64 to rounding,
 float32 to single precision), and refuses tensors on another device or dtype than its weights."""
 
@@ -85,3 +85,45 @@ def test_cuda_training_path_refusals():
         net(*dev_args)
     with pytest.raises(TypeError, match="positions must be float32"):
         TrainableProgram(program).to("cuda", torch.float32)(*dev_args)
+
+
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32], ids=["fp64", "fp32"])
+def test_cuda_compact_element_rows_match_the_dense_module(dtype):
+    """elements= on CUDA (#801): the energies, forces and the gradients of the selected rows equal the dense module's
+    on the same device; an Adam step exports the same program."""
+    program = export_model(make_model(**VARIANTS["bias_readout_multihead"]), heads="all")
+    tm = load(program, radial="exact")
+    g, _, _ = build_graph(sample_structures(zs=(1, 8)), tm.r_max, tm.species_of)
+    dev = torch.device("cuda")
+    t = lambda a, dt=None: torch.as_tensor(np.ascontiguousarray(a), dtype=dt).to(dev)  # noqa: E731
+    args = (t(g.positions, dtype), t(g.species), t(g.system), t(g.sender), t(g.receiver), t(g.shifts, dtype),
+            g.n_systems)
+    features = {"head": ["b", "a", "c"]}
+    out = {}
+    for name, kw in (("dense", {}), ("compact", dict(elements=[1, 8]))):
+        net = TrainableProgram(program, train_e0=True, **kw).to(dev, dtype)
+        opt = torch.optim.Adam(net.parameters(), lr=1e-3)
+        e, f = net.energy_forces(*args, features=features)
+        ((e ** 2).sum() * 1e-2 + (f ** 2).sum()).backward()
+        opt.step()
+        out[name] = (e.detach(), f.detach(), net.to_program())
+    tol = TOL[dtype]
+    for a, b in zip(out["compact"][:2], out["dense"][:2]):
+        assert float((a - b).abs().max()) <= tol * max(1.0, float(b.abs().max()))
+    for tensor, value in out["compact"][2].tensors.items():
+        ref = out["dense"][2].tensors[tensor]
+        assert np.abs(value - ref).max() <= tol * max(1.0, np.abs(ref).max()), tensor
+
+
+def test_cuda_readout_features_match_the_cpu():
+    """turbomace.readout_fit's energies, forces and their readout derivatives on CUDA equal the CPU's (fp64)."""
+    from support.model_cases import variant_export
+    from turbomace.readout_fit import readout_features
+
+    program = variant_export("nonlinear_mixed")
+    structures = sample_structures()
+    cpu = readout_features(program, structures, batch_size=2)
+    gpu = readout_features(program, structures, batch_size=2, device="cuda")
+    for name in ("energy", "forces", "phi", "jac"):
+        a, b = getattr(cpu, name), getattr(gpu, name)
+        np.testing.assert_allclose(b, a, rtol=0, atol=1e-11 * max(1.0, np.abs(a).max()), err_msg=name)

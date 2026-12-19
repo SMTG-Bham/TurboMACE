@@ -1,4 +1,4 @@
-"""The Vanden-Eijnden-Ciccotti Langevin thermostat (#45, item 8: ASE's non-BAOAB ``Langevin``).
+"""The Vanden-Eijnden-Ciccotti Langevin thermostat (item 8: ASE's non-BAOAB ``Langevin``).
 
 * One step against the scheme of Vanden-Eijnden and Ciccotti, Chem. Phys. Lett. 429, 310 (2006), with the same
   normals (``noise="hash"``).

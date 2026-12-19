@@ -57,11 +57,13 @@ def test_reuse_and_rebuild_rules():
     moved = at.copy()
     moved.positions[0] += [0.2, 0.0, 0.0]  # 2 * 0.2 < 0.5
     assert b(moved)[0].version == g0.version
-    moved.positions[0] += [0.1, 0.0, 0.0]  # 2 * 0.3 > 0.5
+    moved.positions[0] += [0.1, 0.0, 0.0]  # only one atom moved 0.3: two distinct residuals still fit
+    assert b(moved)[0].version == g0.version
+    moved.positions[0] += [0.3, 0.0, 0.0]  # relative motion of 0.6 exceeds the skin
     assert b(moved)[0].version != g0.version and b.n_builds == 2
     v = b.version
     assert b(strained(moved, np.diag([1.001] * 3)))[0].version == v  # tiny strain: reused
-    assert b(strained(moved, np.diag([1.2] * 3)))[0].version != v  # large strain: rebuilt
+    assert b(strained(moved, np.diag([1.2] * 3)))[0].version == v  # uniform expansion keeps omitted pairs outside the cutoff
     n = b.n_builds
     other = at.copy()
     other.numbers[0] = 29
@@ -193,7 +195,7 @@ def _close(a, b):
 
 
 def test_compute_skin_reuses_the_list_and_matches_fresh_lists(model):
-    """compute(atoms, skin=...) (#507): one list kept by the model, reused while the skin rule holds, rebuilt when
+    """compute(atoms, skin=...): one list kept by the model, reused while the skin rule holds, rebuilt when
     an atom moves beyond it, the cell strains, the numbers or the periodic flags change; results agree with fresh
     lists to rounding throughout, including a two-atom cell with many images."""
     rng = np.random.default_rng(7)
@@ -210,8 +212,8 @@ def test_compute_skin_reuses_the_list_and_matches_fresh_lists(model):
             cur.positions += rng.normal(scale=0.01, size=cur.positions.shape)
             _close(model.compute(cur, skin=0.5, **kw), model.compute(cur, **kw))
         assert nl.n_builds == 1 and model._skin_nl is nl
-        cases = [at.copy(), strained(at, np.diag([1.2] * 3)), at.copy(), at.copy()]
-        cases[0].positions[0] += [0.3, 0.0, 0.0]  # 2 * 0.3 > 0.5
+        cases = [at.copy(), strained(at, np.diag([0.76] * 3)), at.copy(), at.copy()]
+        cases[0].positions[0] += [0.65, 0.0, 0.0]  # exceeds the skin even for a two-atom list
         cases[2].numbers[0] = 6 if at.numbers[0] != 6 else 8
         cases[3].pbc = [True, True, False]
         for k, cur in enumerate(cases):
@@ -238,7 +240,7 @@ def test_non_periodic_structures_still_work(model):
 
 
 def test_auto_skin_follows_size_and_device():
-    """``skin="auto"`` (#118): 1.0 for calls of under 1024 atoms on CUDA, 0.5 otherwise; a number is itself."""
+    """``skin="auto"``: 1.0 for calls of under 1024 atoms on CUDA, 0.5 otherwise; a number is itself."""
     from turbomace.neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin
 
     assert AUTO_SKIN_ATOMS == 1024
@@ -252,6 +254,29 @@ def test_auto_skin_follows_size_and_device():
     for bad in ("big", -0.1, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="skin"):
             check_skin(bad)
+
+
+def test_skin_record_copies_a_device_list_to_the_host_on_first_read():
+    """A GPU search's list stays in the record as device arrays; the host i, j, S (int64, int64, float64, as
+    _single_nl returns them) are made from them when first read (#762)."""
+    import torch
+
+    from turbomace.neighbors import _SkinRecord
+
+    snd = torch.tensor([0, 1, 1], dtype=torch.int32)
+    rcv = torch.tensor([1, 0, 2], dtype=torch.int32)
+    img = torch.tensor([[0, 0, 0], [0, -1, 0], [1, 0, 0]], dtype=torch.int32)
+    ref = _SkinRecord(n=3, dev=(snd, rcv, img))
+    assert "i" not in ref and ref.get("S") is None
+    assert ref["S"].dtype == np.float64 and ref["S"].shape == (3, 3)
+    assert ref["i"].dtype == ref["j"].dtype == np.int64
+    np.testing.assert_array_equal(ref["i"], [0, 1, 1])
+    np.testing.assert_array_equal(ref["j"], [1, 0, 2])
+    np.testing.assert_array_equal(ref["S"], img.numpy())
+    with pytest.raises(KeyError):
+        ref["version"]
+    with pytest.raises(KeyError):
+        _SkinRecord(n=3)["i"]
 
 
 def test_auto_skin_in_the_builder_and_the_drivers():
@@ -287,3 +312,88 @@ def test_auto_skin_in_the_builder_and_the_drivers():
     for driver in (MD, Relaxation):
         with pytest.raises(ValueError, match="skin"):
             driver._run_with_options(argon, LJModel(), steps=3, skin="wide")
+
+
+@pytest.mark.parametrize("periodic", [True, False])
+@pytest.mark.parametrize("cuda, repeat", [(False, (8, 4, 4)), (True, (4, 2, 2))])
+def test_large_motion_check(periodic, cuda, repeat):
+    """The sufficient test must fall back near the exact boundary."""
+    from turbomace import _core
+
+    at = bulk("Cu", cubic=True, a=4.0) * repeat
+    at.pbc = periodic
+    b = SkinGraphBuilder(CUT, species_of, skin=SKIN, cuda=cuda)
+    b(at)
+    ref = at.positions.copy()
+    for x, expected in ((0.0, True), (0.124, True), (0.125, True), (0.24, True),
+                        (np.nextafter(.25, 0.), True), (.25, periodic), (.26, periodic),
+                        (.49, periodic), (.51, False),
+                        (np.nan, False), (np.inf, False)):
+        at.positions[0, 0] = x
+        assert _core._skin_small_motion(at.positions, ref, SKIN) == (x < SKIN / 4)
+        assert b.reusable(at) is expected
+    at.positions[:] = ref
+    at.positions[-1] += [.124] * 3
+    assert b.reusable(at)
+    at.positions[-1] += [.025] * 3
+    assert b.reusable(at) is periodic
+    at.positions[:] = ref
+    at.arrays["positions"] = np.asfortranarray(ref)
+    assert b.reusable(at)
+    at.positions[0] = [.20, .20, .20]
+    assert b.reusable(at) is periodic
+    if periodic:
+        at.positions[:] = ref
+        assert b.reusable(strained(at, np.eye(3) * 1.001))
+        assert b.reusable(strained(at, np.eye(3) * 1.2))
+        assert not b.reusable(strained(at, np.eye(3) * 0.8))
+
+
+def test_fixed_motion_uses_all_coordinates_and_a_strict_bound():
+    from turbomace import _core
+
+    ref = np.zeros((512, 3))
+    x = ref.copy()
+    x[-1, 0] = .199
+    assert not _core._skin_small_motion(x, ref, .4)
+    assert _core._skin_fixed_motion(x, ref, .4)
+    for bad in ([.2, 0., 0.], [.16, .12, 0.], [.15, .14, 0.],
+                [0., 0., np.nan], [np.inf, 0., 0.]):
+        x[-1] = bad
+        assert not _core._skin_fixed_motion(x, ref, .4)
+    assert not _core._skin_fixed_motion(ref[:-1], ref, .4)
+    assert not _core._skin_fixed_motion(ref, ref, 0.)
+    rng = np.random.default_rng(26)
+    for _ in range(64):
+        x = rng.normal(0., .04, ref.shape)
+        limit = 2. * np.linalg.norm(x - ref, axis=1).max()
+        assert not _core._skin_fixed_motion(x, ref, limit)
+        assert _core._skin_fixed_motion(x, ref, limit * 1.001)
+
+
+@pytest.mark.parametrize("pbc", [(True, True, True), (True, False, True)])
+def test_rigid_motion_keeps_image_pairs(pbc):
+    atoms = cu()
+    atoms.pbc = pbc
+    builder = SkinGraphBuilder(CUT, species_of, skin=SKIN)
+    builder(atoms)
+    atoms.rotate(57, "z", rotate_cell=True)
+    atoms.translate([12, -9, 4])
+    assert pairs_within(builder, atoms) == fresh_pairs(atoms)
+    assert builder.n_builds == 1
+
+
+def test_wrap_and_extreme_offset_do_not_allow_unsafe_reuse():
+    atoms = cu()
+    builder = SkinGraphBuilder(CUT, species_of, skin=SKIN)
+    builder(atoms)
+    wrapped = atoms.copy()
+    wrapped.positions[0] += atoms.cell[0]
+    assert not builder.reusable(wrapped)
+    assert pairs_within(builder, wrapped) == fresh_pairs(wrapped)
+    distant = wrapped.copy()
+    distant.translate([1e15, 0, 0])
+    assert not builder.reusable(distant)
+    compressed = wrapped.copy()
+    compressed.set_cell(wrapped.cell.array @ np.diag([1e-10, 1, 1]), scale_atoms=True)
+    assert not builder.reusable(compressed)

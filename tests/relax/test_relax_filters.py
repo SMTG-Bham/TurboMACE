@@ -1,4 +1,4 @@
-"""Cell filters UnitCell, StrainCell and FrechetCell (#45).
+"""Cell filters UnitCell, StrainCell and FrechetCell.
 
 * Their cell and atom forces are the exact negative gradients of the enthalpy ``E + p V`` (central finite
   differences on the Lennard-Jones stand-in of ``relax_helpers``), also projected under the constraints.
@@ -220,7 +220,7 @@ def test_advance_rejects_a_nan_volume_ratio(cls):
 
 
 def test_every_filter_runs_with_domains():
-    # relax(domains=) runs the linear cell variables too (#430; the two-rank CUDA run is
+    # relax(domains=) runs the linear cell variables too (the two-rank CUDA run is
     # tests/domain_decomposition/test_domains_options.py)
     assert UnitCell.supports_domains and StrainCell.supports_domains
 

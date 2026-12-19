@@ -43,7 +43,7 @@ def test_hpu_host_tensor_model_uses_its_batch_budget(kind):
 @pytest.mark.parametrize("device", ["cpu", pytest.param("metal", marks=[pytest.mark.metal, requires_metal])])
 @pytest.mark.parametrize("driver", [MD, Relaxation])
 def test_native_simulation_object_reuse(device, driver, record_property):
-    """Reusing a native model after a different batch must reproduce a fresh run on the same backend (#484)."""
+    """Reusing a native model after a different batch must reproduce a fresh run on the same backend."""
     from turbomace import load
 
     data = files("turbomace_doctor") / "data"
@@ -273,6 +273,116 @@ def test_multigpu_object_dispatch_preserves_temperatures_and_ids(monkeypatch):
     convenience = multi.relax(atoms, cell=NoCell(), steps=2)
     for result, other in zip(relaxed, convenience):
         np.testing.assert_array_equal(result.atoms.positions, other.atoms.positions)
+
+
+class _TaggedOutputs:
+    """compute() with every per-atom and per-structure output of a polar MACELES model, valued by global atom and
+    structure index (``atoms.arrays["gid"]``, ``atoms.info["sid"]``), so misplaced rows show."""
+
+    def __init__(self, device):
+        self.device = device
+
+    def compute(self, atoms_list, forces=True, stress=True, node_energy=False, max_atoms=None):
+        gid = np.concatenate([a.arrays["gid"] for a in atoms_list]).astype(float)
+        sid = np.array([a.info["sid"] for a in atoms_list], dtype=float)
+        out = {"energy": sid, "stress": sid[:, None, None] * np.ones((3, 3)), "dipole": np.outer(sid, [1, 2, 3]),
+               "les_energy": -sid, "forces": np.outer(gid, [1, 2, 3]), "charges": gid,
+               "dipoles": np.outer(gid, [3, 2, 1]), "spins": -gid,
+               "spin_charge_density": gid[:, None, None] * np.ones((2, 4)), "latent_charges": 2 * gid}
+        if node_energy:
+            out.update(node_energy=gid / 2, les_node_energy=gid / 3)
+        return out
+
+
+def test_multigpu_compute_returns_every_per_atom_output_in_input_order(monkeypatch):
+    """Polar (spins, spin_charge_density) and MACELES (latent_charges, les_node_energy) outputs are per atom too."""
+    from turbomace import MultiGPU
+    from turbomace.multi_gpu import split_by_work
+
+    def sequential(self, fn, items, work):
+        groups = split_by_work(work, len(self.models))
+        return groups, {d: fn(self.models[d], [items[i] for i in g], g) for d, g in enumerate(groups) if g}
+
+    monkeypatch.setattr(MultiGPU, "_run", sequential)
+    atoms, start = [], 0
+    for sid, n in enumerate([3, 5, 2, 4, 1, 6]):  # uneven sizes: each device gets several multi-atom structures
+        a = Atoms(f"H{n}", positions=np.arange(3 * n, dtype=float).reshape(n, 3))
+        a.arrays["gid"], a.info["sid"] = np.arange(start, start + n), sid
+        atoms.append(a)
+        start += n
+    multi = MultiGPU([_TaggedOutputs("cuda:0"), _TaggedOutputs("cuda:1")])
+    expected = _TaggedOutputs("cpu").compute(atoms, node_energy=True)
+    actual = multi.compute(atoms, node_energy=True)
+    assert set(actual) == set(expected)
+    for key, value in expected.items():
+        np.testing.assert_array_equal(actual[key], value, err_msg=key)
+
+
+@pytest.mark.parametrize("backend", ["hip", "cuda"])
+def test_multigpu_compute_runs_the_devices_in_threads(monkeypatch, backend):
+    """The real ``_run``: one thread per busy device, each inside its CUDA device context (HIP models select their
+    own device), results put back in input order; a batch that fits one device runs on the calling thread."""
+    import contextlib
+    import threading
+
+    from turbomace import MultiGPU
+
+    entered, threads = [], set()
+
+    @contextlib.contextmanager
+    def device(name):
+        entered.append(name)
+        yield
+
+    monkeypatch.setattr(torch.cuda, "device", device)
+
+    class Recording(_TaggedOutputs):
+        def compute(self, atoms_list, **kw):
+            threads.add(threading.current_thread().name)
+            return super().compute(atoms_list, **kw)
+
+    atoms, start = [], 0
+    for sid, n in enumerate([3, 5, 2, 4, 1, 6]):
+        a = Atoms(f"H{n}", positions=np.arange(3 * n, dtype=float).reshape(n, 3))
+        a.arrays["gid"], a.info["sid"] = np.arange(start, start + n), sid
+        atoms.append(a)
+        start += n
+    devices = [f"{backend}:0", f"{backend}:1"]
+    multi = MultiGPU([Recording(d) for d in devices])
+    assert multi.is_hip == (backend == "hip")
+    expected = _TaggedOutputs("cpu").compute(atoms, node_energy=True)
+    actual = multi.compute(atoms, node_energy=True)
+    for key, value in expected.items():
+        np.testing.assert_array_equal(actual[key], value, err_msg=key)
+    assert sorted(entered) == ([] if backend == "hip" else devices)
+    assert threads and threading.current_thread().name not in threads  # (an idle pool thread may take both)
+    threads.clear()
+    one = multi.compute(atoms[:1])  # one busy device: no pool
+    np.testing.assert_array_equal(one["energy"], [0.0])
+    assert threads == {threading.current_thread().name}
+    groups, parts = multi._run(lambda m, sub, idx: idx, [], [])
+    assert parts == {} and all(not g for g in groups)
+
+
+def test_multigpu_needs_gpu_models_of_one_backend(monkeypatch):
+    from turbomace import MultiGPU
+    import turbomace.model as model_mod
+
+    with pytest.raises(ValueError, match="MultiGPU needs at least one model"):
+        MultiGPU([])
+    with pytest.raises(ValueError, match="MultiGPU cannot mix HIP and other backends"):
+        MultiGPU([_TaggedOutputs("cuda:0"), _TaggedOutputs("hip:1")])
+    with pytest.raises(ValueError, match="MultiGPU requires CUDA or HIP models"):
+        MultiGPU([_TaggedOutputs("cpu")])
+    with pytest.raises(ValueError, match="MultiGPU needs one model per device"):
+        MultiGPU([_TaggedOutputs("cuda:0"), _TaggedOutputs("cuda:0")])
+    monkeypatch.setattr(model_mod, "load", lambda program, device, **kw: _TaggedOutputs(device))
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 0)
+    with pytest.raises(ValueError, match="no visible GPU devices"):
+        MultiGPU.load("m.tmace")
+    assert [m.device for m in MultiGPU.load("m.tmace", devices=["hip:0", "hip:1"]).models] == ["hip:0", "hip:1"]
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    assert [m.device for m in MultiGPU.load("m.tmace").models] == ["cuda:0", "cuda:1"]
 
 
 class _HarmonicDomain:

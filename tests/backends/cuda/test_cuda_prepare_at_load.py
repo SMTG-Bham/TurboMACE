@@ -1,4 +1,4 @@
-"""Preparation at load (#115): ``load(..., elements=)`` on CUDA builds the spline tables, symcon coefficients and
+"""Preparation at load: ``load(..., elements=)`` on CUDA builds the spline tables, symcon coefficients and
 NVRTC kernels while loading (``CudaEngine.prepare``) instead of in the first call. The first call then finds the
 engine prepared; results must be bit-identical to preparing in the first call (``TM_PREPARE_AT_LOAD=0``), also when
 a later graph adds an element (the engine prepares again) and for the exact radial MLP.

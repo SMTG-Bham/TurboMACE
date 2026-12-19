@@ -1,5 +1,5 @@
 #pragma once
-// Parallel O(N + E) passes of the host graph build (#299). Defined in common/graph.cpp, once per extension
+// Parallel O(N + E) passes of the host graph build. Defined in common/graph.cpp, once per extension
 // module (non-inline functions, no shared header-only state).
 
 #include <cstdint>
@@ -29,7 +29,7 @@ void stable_counting_sort(int64_t n, int64_t K, const int32_t* key, int64_t* ptr
 void build_graph_host_min(Graph& g, std::vector<int64_t>& node_perm, std::vector<int64_t>& node_inv,
                           std::vector<int64_t>& edge_perm, int n_elements, int64_t N, int64_t E, int64_t S,
                           const int32_t* species, const int32_t* system, const int32_t* sender,
-                          const int32_t* receiver, int64_t min_parallel);
+                          const int32_t* receiver, int64_t min_parallel, const int64_t* order = nullptr);
 
 }  // namespace detail
 }  // namespace turbomace

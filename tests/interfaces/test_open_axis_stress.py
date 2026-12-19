@@ -1,4 +1,4 @@
-"""Stress of cells with an open axis (#552): ``virial / V_cell`` for any cell spanning a positive volume."""
+"""Stress of cells with an open axis: ``virial / V_cell`` for any cell spanning a positive volume."""
 
 import numpy as np
 import pytest

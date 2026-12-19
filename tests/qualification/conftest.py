@@ -1,4 +1,4 @@
-"""Shared fixtures and the results table for the qualification set (issue #7).
+"""Shared fixtures and the results table for the qualification set.
 
 Every check calls ``qual.check(item, case, achieved, tol)``, which records the achieved error next
 to its criterion and asserts it. At the end of the session the table is written to
@@ -59,7 +59,7 @@ def spline(program):
 
 @pytest.fixture(scope="session")
 def metal(program):
-    """The same model on the Apple GPU in float32 (#486); skips without a Metal device."""
+    """The same model on the Apple GPU in float32; skips without a Metal device."""
     from support.devices import metal_available
 
     if not metal_available():

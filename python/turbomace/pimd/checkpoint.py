@@ -1,4 +1,4 @@
-"""Atomic, versioned checkpoints of path-integral runs (#59).
+"""Atomic, versioned checkpoints of path-integral runs.
 
 Layout of ``checkpoint_dir``:
 
@@ -160,7 +160,7 @@ def _plain_record(v):
 
 
 def driver_record(run_dir, driver: str, args: dict, *, mutable=()):
-    """Write ``run_dir/driver.json`` for a multi-stage driver (#144), or check that a resumed call has the same
+    """Write ``run_dir/driver.json`` for a multi-stage driver, or check that a resumed call has the same
     arguments (``ValueError`` naming the ones that differ). Returns ``run_dir`` as a path."""
     run_dir = Path(run_dir).absolute()
     run_dir.mkdir(parents=True, exist_ok=True)

@@ -20,7 +20,7 @@ ONE_SOCKET=${ONE_SOCKET:-numactl --cpunodebind=0 --membind=0}   # binds the case
 WIDE=${WIDE:-}                             # binds the cases with more threads than one socket has cores (default: whole node)
 # ---- End of site-specific lines ---------------------------------------------------------------------------------
 #
-# CPU timing gate (#283): a base build against a candidate build, built and timed in ONE job on an exclusive node.
+# CPU timing gate: a base build against a candidate build, built and timed in ONE job on an exclusive node.
 #   sbatch --export=ALL,BASE=<worktree or git ref>,CAND=<worktree or git ref> scripts/cluster/cpu_gate.slurm
 # Both are built here (a worktree is built in place, a ref gets a detached worktree and its own venv), one fresh
 # process per case and build and round, ROUNDS (default 3) rounds interleaved with the build order alternating, one

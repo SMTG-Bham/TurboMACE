@@ -1,9 +1,8 @@
-"""CPU convolution: channel-count dispatch, sender groups of more than 8 pairs and mixed multiplicities (#292).
+"""CPU convolution: channel-count dispatch, sender groups of more than 8 pairs and mixed multiplicities.
 
-The convolution takes the channel count C as a template constant for C = 16, 32, 64, 96, 128 and 192 (16, 96 and
-192 since #292) and at run time for every other count. Since #287 and #288 the receiver and forward block kernels
+The convolution takes the channel count C as a template constant for C = 16, 32, 64, 96, 128 and 192 and at run time for every other count. The receiver and forward block kernels
 take C at run time for every model, so the constant only reaches the row offsets and the sender kernels:
-``TM_CONV_CC=0`` (the run-time count for every model, the path of 16, 96 and 192 channels before #292) must give
+``TM_CONV_CC=0`` (the run-time count for every model) must give
 the same bytes. Input components with more than 8 pairs (output blocks with l >= 4) run a one-pass
 sender kernel; ``TM_CONV_SENDN=0`` keeps the previous scratch-row path, again with the same bytes.
 """
@@ -16,6 +15,7 @@ import pytest
 
 from support.model_cases import VARIANTS
 from support.process_helpers import ROOT, python_env, run_python
+from support.isa_helpers import isa_params
 
 SCRIPT = r'''
 import sys
@@ -24,23 +24,23 @@ from support.helpers import sample_structures
 from turbomace import load, Graph
 from turbomace.neighbors import build_graph
 
-precision = sys.argv[2]
 out = {}
-for name, program in CASES:
-    tm = load(program, device="cpu", precision=precision)
-    g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
-    keep = np.ones(len(g.sender), bool)
-    keep[len(keep) // 3] = False
-    drop = Graph(positions=g.positions, species=g.species, system=g.system, sender=g.sender[keep],
-                 receiver=g.receiver[keep], shifts=g.shifts[keep], n_systems=g.n_systems)
-    # one engine, two calls: a symmetric list (fused sender pass), then an asymmetric one (separate sender pass)
-    for tag, gg in (("sym", g), ("drop", drop)):
-        for k, v in tm.compute_graph(gg, node_energy=True, forces=True, virial=True).items():
-            out[f"{name}/{tag}/{k}"] = v
+for precision in ("fp64", "fp32"):
+    for name, program in CASES:
+        tm = load(program, device="cpu", precision=precision)
+        g, _, _ = build_graph(sample_structures(), tm.r_max, tm.species_of)
+        keep = np.ones(len(g.sender), bool)
+        keep[len(keep) // 3] = False
+        drop = Graph(positions=g.positions, species=g.species, system=g.system, sender=g.sender[keep],
+                     receiver=g.receiver[keep], shifts=g.shifts[keep], n_systems=g.n_systems)
+        # one engine, two calls: a symmetric list (fused sender pass), then an asymmetric one (separate sender pass)
+        for tag, gg in (("sym", g), ("drop", drop)):
+            for k, v in tm.compute_graph(gg, node_energy=True, forces=True, virial=True).items():
+                out[f"{precision}/{name}/{tag}/{k}"] = v
 np.savez(sys.argv[1], **out)
 '''
 
-# Every channel count with a template constant (16, 96 and 192 are new in #292; 32, 64, 128) and one without (12:
+# Every channel count with a template constant (16, 32, 64, 96, 128, 192) and one without (12:
 # the run-time count in both runs, a scalar tail in fp32); l = 2 hidden features; materialised weights (att: the
 # weight gradient is stored per edge)
 CC_CASES = [
@@ -77,28 +77,38 @@ def _export(directory, cases):
 
 
 @pytest.fixture(scope="module")
-def cc_programs(tmp_path_factory):
+def programs(tmp_path_factory):
     """Export each model once for the whole file; every run below still gets a fresh process and engine."""
-    return _export(tmp_path_factory.mktemp("cc-programs"), CC_CASES)[0]
+    directory = tmp_path_factory.mktemp("conv-channels")
+    cases, programs = _export(directory, CC_CASES + SENDN_CASES)
+    return directory, cases, programs
 
 
-@pytest.fixture(scope="module")
-def sendn_programs(tmp_path_factory):
-    return _export(tmp_path_factory.mktemp("sendn-programs"), SENDN_CASES)
+_RUNS = {}
 
 
-def _run(tmp_path, cases, precision, env_extra):
-    tag = "_".join(f"{k}{v}" for k, v in sorted(env_extra.items())) or "default"
-    path = tmp_path / f"conv_{precision}_{tag}.npz"
-    env = python_env(remove=("TM_CONV_CC", "TM_CONV_SENDN", "TM_CONV_SIMD", "TM_CONV_FUSE"))
-    env.update(env_extra)
-    run_python(SCRIPT.replace("CASES", repr(cases)), path, precision, cwd=ROOT, env=env, timeout=1800)
-    return dict(np.load(path))
+def _run(programs, names, env_extra):
+    """The cases ``names``, both precisions, in one fresh process with ``env_extra``; made once per worker process (the
+    two tests share the default runs)."""
+    directory, cases, _ = programs
+    key = (tuple(names), tuple(sorted(env_extra.items())))
+    if key not in _RUNS:
+        path = directory / f"conv_{len(_RUNS)}.npz"
+        env = python_env(remove=("TM_CONV_CC", "TM_CONV_SENDN", "TM_CONV_SIMD", "TM_CONV_FUSE"))
+        env.update(env_extra)
+        run_python(SCRIPT.replace("CASES", repr([c for c in cases if c[0] in names])), path, cwd=ROOT, env=env,
+                   timeout=1800)
+        _RUNS[key] = dict(np.load(path))
+    return _RUNS[key]
 
 
-def _same_bytes(got, ref):
-    assert ref.keys() == got.keys()
-    for k in ref:  # byte for byte (the sign of a zero too)
+ALL = [name for name, _ in CC_CASES + SENDN_CASES]
+
+
+def _same_bytes(got, ref, names):
+    keys = [k for k in ref if k.split("/")[1] in names]
+    assert keys and set(keys) <= got.keys()
+    for k in keys:  # byte for byte (the sign of a zero too)
         assert got[k].dtype == ref[k].dtype and got[k].tobytes() == ref[k].tobytes(), \
             (k, float(np.abs(got[k] - ref[k]).max()))
 
@@ -118,34 +128,30 @@ def _pairs_per_input_component(program):
     return largest
 
 
-@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cpu_conv_channel_dispatch_bit_identical(tmp_path, cc_programs, precision, isa):
+@pytest.mark.parametrize("isa", isa_params())
+def test_cpu_conv_channel_dispatch_bit_identical(programs, isa):
     """The default dispatch (the channel count a template constant for 16, 32, 64, 96, 128 and 192 channels)
-    gives the bytes of TM_CONV_CC=0 (the count at run time for every model; for 16, 96 and 192 channels the path
-    before #292): each ISA build (an unsupported one falls back to base), both precisions, one and four threads,
+    gives the bytes of TM_CONV_CC=0 (the count at run time for every model): each ISA module this machine loads, both precisions (in one process), one and four threads,
     the fused and the separate sender pass."""
+    names = [name for name, _ in CC_CASES]
     for threads in ("1", "4"):
         env = {"TM_ISA": isa, "OMP_NUM_THREADS": threads}
-        ref = _run(tmp_path, cc_programs, precision, dict(env, TM_CONV_CC="0"))
-        got = _run(tmp_path, cc_programs, precision, env)
-        _same_bytes(got, ref)
+        ref = _run(programs, names, dict(env, TM_CONV_CC="0"))
+        _same_bytes(_run(programs, ALL, env), ref, names)
 
 
-@pytest.mark.parametrize("isa", ["auto", "base", "v3"])
-@pytest.mark.parametrize("precision", ["fp64", "fp32"])
-def test_cpu_conv_sender_many_pairs_bit_identical(tmp_path, sendn_programs, precision, isa):
+@pytest.mark.parametrize("isa", isa_params())
+def test_cpu_conv_sender_many_pairs_bit_identical(programs, isa):
     """Sender groups of 9 pairs (max_ell = 4) in one pass (send_group_n) against the previous scratch-row path
     (TM_CONV_SENDN=0): the same terms in the same order, so the same bytes. Each ISA build, both precisions,
     one and four threads, the fused and the separate sender pass."""
-    cases, programs = sendn_programs
-    for name, program in programs.items():  # the models do reach the new kernel
-        assert _pairs_per_input_component(program) >= 9, name
+    names = [name for name, _ in SENDN_CASES]
+    for name in names:  # the models do reach the new kernel
+        assert _pairs_per_input_component(programs[2][name]) >= 9, name
     for threads in ("1", "4"):
         env = {"TM_ISA": isa, "OMP_NUM_THREADS": threads}
-        ref = _run(tmp_path, cases, precision, dict(env, TM_CONV_SENDN="0"))
-        got = _run(tmp_path, cases, precision, env)
-        _same_bytes(got, ref)
+        ref = _run(programs, names, dict(env, TM_CONV_SENDN="0"))
+        _same_bytes(_run(programs, ALL, env), ref, names)
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])

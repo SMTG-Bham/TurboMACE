@@ -1,4 +1,4 @@
-"""Shared inputs of the golden md/relax trajectories (#48; tests/fixtures/ensembles_golden).
+"""Shared inputs of the golden md/relax trajectories (tests/fixtures/ensembles_golden).
 
 Each case is the arguments every API version shares (time step, steps, logging, seeds); the dynamics or optimiser
 arguments are in the recorder (the string API it replaced) and in tests/md/test_ensembles_golden.py (the classes).
@@ -91,7 +91,7 @@ def md_record(name, results):
         out[p + "energy"] = np.array([r.energy])
         out[p + "steps"] = np.array([r.steps])
         for f in r.log.dtype.names:
-            if f not in ("conserved", "target_temperature"):  # added after the fixtures were recorded (#45, #127)
+            if f not in ("conserved", "target_temperature"):  # added after the fixtures were recorded
                 out[p + "log_" + f] = r.log[f]
         out[p + "trajectory"] = r.trajectory
         out[p + "trajectory_steps"] = r.trajectory_steps

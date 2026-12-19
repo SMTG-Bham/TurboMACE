@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from bench.plan import common
+from bench.plan.records import latest, read_jsonl, row_files
 
 
 def test_ase_runner_keeps_measurement_outputs_separate_from_fidelity():
@@ -79,7 +80,7 @@ def test_driver_keeps_the_last_record(monkeypatch):
 
 
 def test_cluster_fetch_skips_existing_and_fails_without_a_partial_file(tmp_path):
-    """A checkpoint that exists is not fetched again. A failed fetch fails the call (the cluster jobs stop at it, #496:
+    """A checkpoint that exists is not fetched again. A failed fetch fails the call (the cluster jobs stop at it, see
     tests/bench/test_cluster_comparison_jobs.py) and publishes no file."""
     helper = Path(__file__).resolve().parents[2] / "scripts/cluster/fetch_model.sh"
     existing = tmp_path / "existing.model"
@@ -92,3 +93,34 @@ def test_cluster_fetch_skips_existing_and_fails_without_a_partial_file(tmp_path)
                             capture_output=True, text=True)
     assert result.returncode != 0 and result.stdout == "" and result.stderr == "called\n"
     assert not (tmp_path / "missing.model").exists()
+
+
+# ----------------------------------------------------------------------------------------------------
+# Append order, strict parsing and rerun selection are reporting contracts.
+# (was test_plan_records.py)
+
+def test_row_files_and_records_preserve_filename_then_append_order(tmp_path):
+    (tmp_path / "P1-z.jsonl").write_text('{"v": 3}\n')
+    (tmp_path / "P1-a.jsonl").write_text('{"v": 1}\n\n{"v": 2}\n')
+    (tmp_path / "P2-a.jsonl").write_text('{"v": 4}\n')
+    files = row_files(tmp_path, "P1")
+    assert [p.name for p in files] == ["P1-a.jsonl", "P1-z.jsonl"]
+    assert [r["v"] for path in files for r in read_jsonl(path)] == [1, 2, 3]
+    assert row_files(tmp_path, "missing") == []
+
+
+def test_json_errors_and_explicit_blank_policy_are_retained(tmp_path):
+    path = tmp_path / "rows.jsonl"
+    path.write_text('{"v": 1}\n\n')
+    with pytest.raises(json.JSONDecodeError):
+        list(read_jsonl(path, skip_blank=False))
+    path.write_text('{"v": 1}\nmalformed\n')
+    with pytest.raises(json.JSONDecodeError):
+        list(read_jsonl(path))
+    with pytest.raises(FileNotFoundError):
+        list(read_jsonl(tmp_path / "missing.jsonl"))
+
+
+def test_latest_keeps_last_value_and_first_key_position():
+    records = [{"key": "b", "value": 1}, {"key": "a", "value": 2}, {"key": "b", "value": 3}]
+    assert latest(records, lambda row: row["key"]) == [records[2], records[1]]
