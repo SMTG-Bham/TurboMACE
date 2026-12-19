@@ -851,6 +851,8 @@ class MD(_SimulationConfig):
             dof, com = degrees_of_freedom(n, bound[i], masses, fix_com)
             if at.has("momenta"):
                 vel = np.array(at.get_velocities(), dtype=np.float64)
+                if first_step and hasattr(native, "initial_velocity"):
+                    vel = native.initial_velocity(i, at, vel)
                 if com and n and not first_step:  # (a continued run takes them as they are)
                     vel -= (masses[:, None] * vel).sum(0) / masses.sum()
             else:
@@ -1784,6 +1786,7 @@ class _BatchedMDRun:
                          isinstance(bath, AdaptiveQTB), self.cfg.get("force_dev", False),
                          self.cfg["has_bias"], native.fields if native else ())
         if not failed and hasattr(native, "write"):
+            native.velocities[it.index] = it.velocities.copy()
             native.write(it.index)
         if native is not None and native.paths is not None:
             names = [*native.fields, "bias"]

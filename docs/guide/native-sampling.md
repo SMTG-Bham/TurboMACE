@@ -12,3 +12,9 @@ Set capacity to at least floor(final_step / pace). Reuse the bias or transfer
 its state_dict with load_state_dict when continuing with first_step and the
 same structure order. History files are rewritten in full at completion.
 COLVAR contains the current run segment. Exchange and MC moves are unsupported.
+
+For bitwise continuation with Langevin dynamics use `noise="hash"` and
+`skin=0.0` throughout the run. Set `TM_DETERMINISTIC=1` before starting
+CUDA runs. Rebuilding a cached neighbour list at a restart can change
+floating-point summation order. Keep the returned ASE momenta unchanged
+to reuse the exact endpoint velocities saved with the bias.

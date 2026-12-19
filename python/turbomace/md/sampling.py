@@ -29,6 +29,7 @@ class SamplingBias(NativeBias):
         self.pace, self.capacity = pace, capacity
         self.paths, self.records = _paths(colvar), _paths(records)
         self.rows = {}
+        self.velocities = {}
         self.terms = ()
         self.extra = {}
 
@@ -40,13 +41,24 @@ class SamplingBias(NativeBias):
         return (type(self).__name__, self.kt, self.pace, self.capacity, self.parameters)
 
     def state_dict(self):
-        return deepcopy((self.signature(), self.rows))
+        return deepcopy((self.signature(), self.rows, self.velocities))
 
     def load_state_dict(self, state):
-        signature, rows = deepcopy(state)
+        signature, rows, velocities = deepcopy(state)
         if signature != self.signature():
             raise ValueError("incompatible sampling bias restart")
         self.rows = rows
+        self.velocities = velocities
+
+    def initial_velocity(self, index, atoms, velocity):
+        # Multiplying by the mass for ASE and then dividing can change the
+        # last bit. Use the exact endpoint only when the momenta still match.
+        old = self.velocities.get(index)
+        if old is not None and old.shape == velocity.shape and np.array_equal(
+            old * atoms.get_masses()[:, None], atoms.get_momenta()
+        ):
+            return old.copy()
+        return velocity
 
     def check_count(self, n):
         paths = (*self.paths,) if self.paths is not None else ()
@@ -65,6 +77,7 @@ class SamplingBias(NativeBias):
             raise ValueError("increase sampling capacity for this run")
         if not first:
             self.rows.clear()
+            self.velocities.clear()
         elif len(self.rows) != n or any(r[0] != first for r in self.rows.values()):
             raise ValueError("bias history does not match first_step")
         self.timestep = timestep
