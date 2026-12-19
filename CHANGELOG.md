@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `bench tune-cache` times CUDA calibration cache hits in fresh processes (#1023). On a B200 a first hit costs
+  151 ms on GPFS and on local NVMe alike. 93 ms of it is the SHA-256 of the 110.8 MB extension and 47 ms the model
+  fingerprint, which every `autotune` call recomputes (`bench/baselines/b200-tune-cache-1023.md`).
 - `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
   to issues:
   - the CUDA spline preparation entries to #970, #971 and #972;
