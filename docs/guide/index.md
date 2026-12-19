@@ -17,6 +17,7 @@ Choose the calculation you want to run. The examples assume an exported model th
 
 - [Relax structures](relax.md)
 - [Run molecular dynamics](md.md)
+- [Run native enhanced sampling](native-sampling.md) with [grid metadynamics](hill-grid.md)
 - [Apply constraints](constraints.md)
 - [Add dispersion](dispersion.md)
 - [Calculate vibrations and phonons](vibrations.md)
