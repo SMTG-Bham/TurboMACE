@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `bench/relax_subspace_convergence.py` relaxes variable cells (`--cell frechet`, `--strain`, `--steps`, #1026).
+  On one B200 with MACE-OMAT-0 fp64, 115–198 batched evaluations per run, compact RFO and trust storage give the
+  same steps and energies as dense storage and cut peak PyTorch memory from 1,012 to 142 MiB at 12 × 512 atoms
+  (`bench/baselines/relax-variable-cell-1026.md`).
 - `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
   to issues:
   - the CUDA spline preparation entries to #970, #971 and #972;
