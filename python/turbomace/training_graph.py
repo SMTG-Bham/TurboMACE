@@ -147,6 +147,10 @@ class GraphedStep:
 
     Notes
     -----
+    With a module that trains only some elements (``TrainableProgram(elements=...)``), the recorded step cannot
+    raise for a batch holding another element: those systems get NaN energies, so the loss is NaN (and with
+    ``skip_nonfinite`` the step is skipped). The example batch is checked when the step is made.
+
     A plain ``net.load_state_dict`` copies into the existing weights and keeps the recording valid.
     ``optimizer.load_state_dict`` replaces the optimiser's state tensors (the step count, the learning-rate tensor)
     and is refused at the next call: resume by loading both state dicts and making the ``GraphedStep`` afterwards,
@@ -419,5 +423,10 @@ _MISSING = object()
 def _same(a, b) -> bool:
     try:
         return bool(a == b)
-    except Exception:  # arrays and other values without one truth value: only the same object is the same
-        return False
+    except Exception:  # arrays and other values without one truth value
+        try:
+            import numpy as np
+
+            return type(a) is type(b) and bool(np.array_equal(a, b))
+        except Exception:
+            return False

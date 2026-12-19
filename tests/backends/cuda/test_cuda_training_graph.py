@@ -19,11 +19,11 @@ from turbomace.training_graph import GraphedStep, pad_edges
 pytestmark = [pytest.mark.cuda, pytest.mark.usefixtures("cuda_device")]
 
 
-def _batches(program, dtype, k=4, pick=slice(None)):
+def _batches(program, dtype, k=4, pick=slice(None), zs=(1, 6, 8)):
     tm = load(program, radial="exact")
     out = []
     for seed in range(k):
-        structures = sample_structures(seed=seed)[pick]
+        structures = sample_structures(zs=zs, seed=seed)[pick]
         g, _, _ = build_graph(structures, tm.r_max, tm.species_of)
         t = lambda a, dt=None: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device="cuda")  # noqa: E731
         rng = np.random.default_rng(seed)
@@ -354,6 +354,68 @@ def test_nonfinite_steps_are_skipped_on_the_device():
     plain = GraphedStep(net_e, opt_e, _loss, batches[0], n_systems=n, warmup=1, train_warmup=False)
     plain(bad)
     assert not all(bool(torch.isfinite(w).all()) for w in net_e.weights.values())
+
+
+def test_a_finite_loss_with_a_nonfinite_gradient_is_skipped_and_so_is_an_accumulated_step():
+    """skip_nonfinite also checks the gradients: sqrt(s E + c) with s = 0 and c = 0 is a finite loss with a NaN
+    gradient (0 x inf). With accumulate=2 one such batch skips the whole accumulated step."""
+    program = variant_export("residual")
+    batches, n = _batches(program, torch.float64)
+    zero, one = (torch.tensor(v, device="cuda", dtype=torch.float64) for v in (0.0, 1.0))
+
+    def kinked(e, f, b):
+        return _loss(e, f, b) + torch.sqrt(b["s"] * e.sum() + b["c"])
+    good = [{**b, "s": zero, "c": one} for b in batches]
+    bad = {**batches[2], "s": zero, "c": zero.clone()}
+    net_e, opt_e, net_g, opt_g = _pair(program)
+    step = GraphedStep(net_g, opt_g, kinked, good[0], n_systems=n, warmup=1, train_warmup=False,
+                       skip_nonfinite=True)
+    loss = step(bad)
+    assert bool(step.skipped) and bool(torch.isfinite(loss))
+    pair = GraphedStep(net_g, opt_g, kinked, good[:2], n_systems=n, warmup=1, train_warmup=False, accumulate=2,
+                       skip_nonfinite=True)
+    pair([good[1], bad])
+    assert bool(pair.skipped)
+    for w, v in zip(net_e.weights.values(), net_g.weights.values()):
+        assert torch.equal(w, v)
+    assert all(float(st["step"]) == 0 for st in opt_g.state.values())
+    for b in good[1:3]:
+        opt_e.zero_grad(set_to_none=True)
+        e, f = net_e.energy_forces(b["positions"], b["species"], b["system"], b["sender"], b["receiver"],
+                                   b["shifts"], n)
+        kinked(e, f, b).backward()
+        opt_e.step()
+        step(b)
+        assert not bool(step.skipped)
+    _same_training(net_e, opt_e, net_g, opt_g)
+
+
+def test_a_module_training_some_elements_records_and_poisons_other_elements():
+    """TrainableProgram(elements=...) records (its element check reads the host, which capture forbids) and trains as
+    the eager steps; a replayed batch holding another element gives NaN energies, so the loss is NaN and with
+    skip_nonfinite the step is skipped."""
+    program = variant_export("residual")
+    hc, n = _batches(program, torch.float64, zs=(1, 6))
+    hco, n2 = _batches(program, torch.float64, zs=(1, 6, 8))
+    assert n == n2 and hc[0]["positions"].shape == hco[0]["positions"].shape
+    e_max = max(b["sender"].shape[0] for b in hc + hco)
+    r_max = load(program, radial="exact").r_max
+    hc, hco = [pad_edges(b, e_max, r_max) for b in hc], [pad_edges(b, e_max, r_max) for b in hco]
+    net_e = TrainableProgram(program, elements=[1, 6]).to("cuda", torch.float64)
+    net_g = copy.deepcopy(net_e)
+    opt_e = torch.optim.Adam(net_e.parameters(), lr=1e-3, capturable=True)
+    opt_g = torch.optim.Adam(net_g.parameters(), lr=1e-3, capturable=True)
+    with pytest.raises(ValueError, match="trains only"):
+        GraphedStep(net_g, opt_g, _loss, hco[0], n_systems=n, warmup=1, train_warmup=False)
+    step = GraphedStep(net_g, opt_g, _loss, hc[0], n_systems=n, warmup=1, train_warmup=False, skip_nonfinite=True)
+    for b in hc[1:]:
+        le, _, fe = _eager(net_e, opt_e, b, n, None)
+        _close(step(b), le, 1e-10)
+        _close(step.forces, fe, 1e-10)
+    loss = step(hco[1])
+    assert bool(step.skipped) and not bool(torch.isfinite(loss))
+    assert not bool(torch.isfinite(step.energy).all())
+    _same_training(net_e, opt_e, net_g, opt_g)
 
 
 def test_batches_cannot_carry_stale_or_unread_entries():

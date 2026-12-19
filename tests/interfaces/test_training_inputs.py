@@ -113,12 +113,18 @@ def test_constants_follow_device_and_dtype_and_ignore_later_program_edits():
     fresh.load_state_dict(net.state_dict())  # the weights the float32 trip rounded
     _same_eval(again, _ef(fresh, b, n), 1e-12)
 
+    program = variant_export("embedding")  # with a joint embedding, whose fixed weights the inputs read
+    b, n, _ = _batch(program, sample_structures())
+    ref_net = TrainableProgram(program)
+    ref = _ef(ref_net, b, n)
     edited = copy.deepcopy(program)
     net = TrainableProgram(edited)
-    fixed = next(name for op in edited.ops if op.op == "conv" for role, name in op.params.items()
-                 if role.startswith("cg_val"))
-    edited.tensors[fixed] *= 2.0  # in place, after the module was made
-    e, f, _ = _ef(net, b, n)
-    _same_eval((e, f, ()), ref[:2] + ((),), 1e-12)
+    fixed = [k for k, v in edited.tensors.items() if k not in net.tensor_names.values() and v.dtype.kind == "f"]
+    assert any("cg_val" in k for k in fixed) and any(k.startswith("emb_") for k in fixed), fixed
+    for k in fixed:  # in place, after the module was made
+        edited.tensors[k] *= 2.0
+    _same_eval(_ef(net, b, n), ref, 1e-12)
+    for k, v in net.to_program().tensors.items():
+        np.testing.assert_array_equal(v, ref_net.to_program().tensors[k], err_msg=k)
     doubled = TrainableProgram(edited)  # made after the edit: it does see it
     assert not torch.allclose(_ef(doubled, b, n)[0], ref[0])
