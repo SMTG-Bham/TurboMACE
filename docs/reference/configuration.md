@@ -203,6 +203,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | Setting | Effect |
 | --- | --- |
 | `OMP_NUM_THREADS` | Use this many OpenMP threads unless a model sets its own count. |
+| `TM_CG_REUSE=1` | Experimental CUDA convolution shortcut for vector inputs. Reuse lower angular projections for L = 1 and 2 when the harmonic convention and all coefficients match. Off by default. |
 | `TM_CONV_BASIS_ZMAX=n` | Maximum number of active elements in the graph for the CUDA first-layer basis (default 8). The cache retains products for up to three previous element sets. |
 | `TM_CONV_BASIS=0` | Turn off the CUDA first-layer basis path (including checked rank reduction), which sums the radial MLP's hidden layer over each atom's edges and finishes with dense products. It is on at every size in fp64 and from 200 atoms in fp32 (`TM_CONV_BASIS_MIN`; 10-20% faster per call from 512 atoms); results differ at the level of rounding. |
 | `TM_CUDA_ALLOCATOR=torch` | Use the PyTorch caching allocator for CUDA engine buffers. Set before loading the first CUDA model. |
