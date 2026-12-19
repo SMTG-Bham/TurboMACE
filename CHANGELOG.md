@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
+  to issues:
+  - the CUDA spline preparation entries to #970, #971 and #972;
+  - the omitted-pair entry to #1019;
+  - the multiple-time-stepping entry to #1021;
+  - the rest, unchanged and under their old headings, to the checklists #1023 (spline schedules, A100 and SM86),
+    #1024 (B200 single calls, MPA-0, first calls), #1025 (resident crystals, startup, MD scheduling) and #1026
+    (shared OPES walkers, domains, relaxation, umbrella MD).
+
+  `CONTRIBUTING.md` now says that open work goes in issues.
 - The capability matrix (`docs/reference/capabilities.md`, #205):
   - It now names the release it describes: the generated block starts with the package version, so a version
     bump fails `test_page_embeds_the_rendered_tables` until the page is regenerated.
