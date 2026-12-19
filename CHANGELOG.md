@@ -19,6 +19,10 @@
   Each group stays on one device and adds deposits in walker order. Surviving walkers retain the shared history
   when a walker fails.
 
+- Add `NativeCentroidBias` to `turbomace.pimd` for restraints, walls, moving restraints, direct metadynamics
+  and OPES (#734). Bias updates can run inside speculative chunks and resume from checkpoints. Supported
+  umbrella windows use native restraints automatically.
+
 - MD with PLUMED (#991): the MD guide's "Bias a run with PLUMED" section now says why each remaining refusal
   stands (`METAD` or passthrough inputs with a `Ramp`, `domains=` and `MultiGPU`, HMA, other Monte Carlo moves, a
   managed run's continuation), and the errors give the same reasons. Nothing that ran before is refused, and

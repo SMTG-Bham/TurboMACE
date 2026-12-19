@@ -19,11 +19,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from abc import ABC
 from pathlib import Path
 
 import numpy as np
 
 from .analysis import free_energy_profile, harmonic_bias, read_colvar
+from .bias import CentroidBias, original_walkers
 from .plumed import PlumedBias, parse_input, validate_input
 
 __all__ = ["PROTON_TRANSFER_TEMPLATE", "UmbrellaWindows", "umbrella", "umbrella_pmf"]
@@ -105,7 +107,7 @@ def _proton_template(donor, hydrogen, acceptor):
             .replace("{ACCEPTOR}", str(acceptor)))
 
 
-class _PlumedWindowBias(PlumedBias):
+class _PlumedWindowBias(PlumedBias, ABC):
     """The generated stateless proton-transfer restraint, with analytic cross-window energies."""
 
     def __init__(self, windows, indices=None):
@@ -141,6 +143,143 @@ class _PlumedWindowBias(PlumedBias):
         keep = np.setdiff1d(np.arange(len(self._at)), walkers).tolist()
         self._at, self._kappa = self._at[keep], self._kappa[keep]
         super().drop(walkers)
+
+
+# The exchange planner checks _PlumedWindowBias for the generated window
+# interface (at and window_terms). Keep PLUMED lifecycle methods separate.
+@_PlumedWindowBias.register
+class _NativeWindowBias(CentroidBias):
+    """Harmonic distance windows with checkpoint-buffered PRINT output."""
+
+    on_device = True
+    chunk_safe = True
+
+    def __init__(self, windows, cv, fields):
+        self.cv, self.fields = cv, fields
+        self.at, self.kappa = windows.centres, windows.kappa
+        self.paths = [windows.colvar(i) for i in range(len(windows))]
+        self.stride = windows.stride
+
+    def describe(self):
+        return dict(type="NativeWindowBias", cv=self.cv.to_dict(), fields=self.fields,
+                    at=self.at.tolist(), kappa=self.kappa.tolist(), stride=self.stride,
+                    outputs=list(map(str, self.paths)))
+
+    def setup(self, state, timestep_fs, restart=False, alive=None):
+        import torch
+
+        _, idx = original_walkers(len(self.paths), state, alive, "windows")
+        if state.W and min(state.counts()) <= max(self.cv.atoms()):
+            raise ValueError("a walker has fewer atoms than the umbrella restraint requires")
+        self._at = torch.as_tensor(self.at[idx], device=state.device)
+        self._kappa = torch.as_tensor(self.kappa[idx], device=state.device)
+        self._counts = torch.as_tensor(state.counts(), device=state.device)
+        self._base = torch.as_tensor(state.offsets[:-1], device=state.device)
+        self._active = [self.paths[i] for i in idx]
+        self._dt = timestep_fs
+        self._pending = []
+        self._written = -1
+        if not restart:
+            from .plumed import _rotate_continuation
+
+            for path in self.paths:
+                _rotate_continuation(path)
+                if path.exists():
+                    n = 0
+                    while path.with_name(f"bck.{n}.{path.name}").exists():
+                        n += 1
+                    path.rename(path.with_name(f"bck.{n}.{path.name}"))
+                path.write_text(f"#! FIELDS time {self.fields}\n")
+
+    def window_terms(self, state):
+        value, _ = self.cv.torch_terms(state.centroid(), self._base)
+        return value, self._at, self._kappa
+
+    def evaluate(self, step, state, checkpoint=False, centroids=None):
+        q = state.centroid()
+        value, grad = self.cv.torch_terms(q, self._base)
+        delta = value - self._at
+        slope = self._kappa * delta
+        energy = 0.5 * slope * delta
+        force = -slope[state.walker, None] * grad
+        strain = -state.walker_sum(q[:, :, None] * force[:, None, :])
+        # Rollback re-evaluates the chunk start, exchange re-evaluates the
+        # accepted geometry at the same step. Neither may duplicate a row.
+        while self._pending and self._pending[-1][0] >= step:
+            self._pending.pop()
+        if step > self._written and step % self.stride == 0:
+            self._pending.append((step, value, energy))
+        self._step = step
+        return energy, force, 0.5 * (strain + strain.transpose(1, 2))
+
+    def _flush(self):
+        import torch
+
+        if not self._pending:
+            return
+        data = torch.stack([item for _, *pair in self._pending for item in pair]).view(
+            len(self._pending), 2, -1).cpu().numpy()
+        for i, path in enumerate(self._active):
+            with path.open("a") as stream:
+                for (step, *_), (value, energy) in zip(self._pending, data[:, :, i]):
+                    stream.write(f" {step * self._dt:.6f} {value:.6f} {energy:.6f}\n")
+        self._written = self._pending[-1][0]
+        self._pending.clear()
+
+    def outputs(self):
+        self._flush()
+        return {str(path): path.stat().st_size for path in self.paths}
+
+    def restore(self, files, sizes, step, state, timestep_fs=None, alive=None):
+        from .checkpoint import truncate_outputs
+
+        truncate_outputs(sizes)
+        self.setup(state, timestep_fs, restart=True, alive=alive)
+        self._written = step
+
+    def drop(self, walkers):
+        keep = np.setdiff1d(np.arange(len(self._active)), walkers).tolist()
+        # Earlier samples still belong to every walker. Omit the failed
+        # step for dropped walkers and retain it for any exchange retry.
+        last = self._pending.pop() if self._pending and self._pending[-1][0] == self._step else None
+        self._flush()
+        if last and keep:
+            self._pending.append((last[0], last[1][keep], last[2][keep]))
+        self._active = [self._active[i] for i in keep]
+        self._at, self._kappa = self._at[keep], self._kappa[keep]
+        self._counts = self._counts[keep]
+        self._base = self._counts.cumsum(0) - self._counts
+
+
+def _window_bias(windows, checkpoint_dir, exchange, model):
+    from ..multi_gpu import MultiGPU
+    from .checkpoint import latest, read_meta
+    from .cv import DistanceCV
+
+    # Keep the backend in existing checkpoint identities. Parallel dispatch
+    # currently splits only the PLUMED window class across devices.
+    path = latest(checkpoint_dir)
+    legacy = path and (read_meta(path)["config"].get("bias") or {}).get("type") == "PlumedBias"
+    if not legacy and not isinstance(model, MultiGPU):
+        try:
+            cv = windows._proton_transfer_cv()
+        except ValueError:
+            cv = None
+        if cv is not None:
+            return _NativeWindowBias(windows, cv, "pt umbrella.bias")
+
+        # Match the entire template: any other units, flags, actions or
+        # output format must retain PLUMED semantics.
+        match = re.fullmatch(
+            r"UNITS LENGTH=A ENERGY=eV TIME=fs\n"
+            r"(?P<cv>\w+): DISTANCE ATOMS=([1-9]\d*),([1-9]\d*) NOPBC\n"
+            r"(?P<b>\w+): RESTRAINT ARG=(?P=cv) AT={AT} KAPPA={KAPPA}\n"
+            r"PRINT ARG=(?P=cv),(?P=b)\.bias STRIDE={STRIDE} FILE={DIR}/COLVAR\n?",
+            windows.template)
+        if match and match["cv"] == windows.cv and match["b"] != windows.cv:
+            cv = DistanceCV([(int(match[2]) - 1, int(match[3]) - 1)])
+            return _NativeWindowBias(windows, cv, f"{windows.cv} {match['b']}.bias")
+    return _PlumedWindowBias(windows) if exchange is not None else PlumedBias(windows.inputs)
 
 
 class UmbrellaWindows:
@@ -287,6 +426,9 @@ def umbrella(structures, model, windows: UmbrellaWindows, beads: int, temperatur
     records the temperature, beads, timestep and checkpoint directory in ``windows.json``, and a later call with
     other values raises. Returns the per-window results.
 
+    Generated proton-transfer and standard NOPBC distance windows run on the device and flush COLVAR at
+    checkpoints. Other templates, MultiGPU runs and existing PLUMED checkpoints retain PLUMED.
+
     With ``isotope_masses`` (target masses as for ``isotope_fep``), retain full bead frames and save the
     scaled-coordinate mass perturbations and centroid flux metrics for ``umbrella_isotope_effect``.
     The frame interval defaults to the COLVAR stride. For a custom template pass the corresponding
@@ -315,12 +457,14 @@ def umbrella(structures, model, windows: UmbrellaWindows, beads: int, temperatur
         raise ValueError("isotope_cv requires isotope_masses")
     ck = windows.run_dir / "checkpoint" if checkpoint_dir is None else checkpoint_dir
     timestep = kwargs.get("timestep", inspect.signature(pimd).parameters["timestep"].default)
-    bias = _PlumedWindowBias(windows) if kwargs.get("exchange") is not None else PlumedBias(windows.inputs)
+    bias = _window_bias(windows, ck, kwargs.get("exchange"), model)
     windows._record_run({"temperature": float(temperature), "beads": int(beads), "timestep": float(timestep),
                          "checkpoint_dir": str(Path(ck).absolute())})
     _begin_update(windows, steps, isotope)
     out = pimd(list(structures), model, beads=beads, temperature=temperature, steps=steps,
                bias=bias, checkpoint_dir=ck, checkpoint_interval=checkpoint_interval, **kwargs)
+    if steps == 0 and isinstance(bias, _NativeWindowBias):
+        bias.outputs()  # step zero alone does not trigger a driver checkpoint
     if isotope_masses is not None:
         from .umbrella_isotopes import _save_isotopes
 
