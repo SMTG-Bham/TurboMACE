@@ -871,6 +871,10 @@ reuse policies with Symmetrix and includes zero-skin controls.
 The [table refit trial](baselines/cuda-auto-refit.md) shows why material
 transitions have to be included when measuring warm-up costs.
 
+The [repeated native profile](baselines/cuda-native-reprofile.md)
+separates public wall time from CUDA activity and tests the effect
+of wider neighbour lists on identical frames.
+
 The [combined public comparison](baselines/cuda-portable-results.md)
 reports default Symmetrix timings alongside explicit skin controls.
 Keep the paired engine gates separate from these ratios.
