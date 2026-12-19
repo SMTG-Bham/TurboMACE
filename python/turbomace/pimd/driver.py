@@ -1066,7 +1066,7 @@ class _Run:
         self.graphs = _StepGraphs(state.device)
         self.kmax = _sync_interval(state.device.type)
         self.chunks_ok = (self.kmax > 1 and skin > 0
-                          and (bias is None or getattr(bias, "on_device", False)))
+                          and (bias is None or (bias.on_device and bias.chunk_safe)))
         self.plan = {"s": 0, "b": 0.0, "reb": 0, "iv": 0, "g": 0.0}
         self.syncs = self.n_chunks = self.replays = self.replayed = 0
         self.snap = None
@@ -1657,6 +1657,8 @@ class _Run:
             files = {f.name: f for f in (path / "files").iterdir()} if (path / "files").is_dir() else {}
             again = self.bias.restore(files, meta.get("bias_outputs", {}), st.step, st, self.config.timestep,
                                       alive=np.array([i not in failed and i not in stopped for i in self.all_ids]))
+            for key, tensor in self.bias.checkpoint_tensors().items():
+                tensor.copy_(torch.as_tensor(arrays["centroid_" + key], device=dev))
             self.B = torch.as_tensor(arrays["bias_energy"], device=dev)  # the bootstrap's forces are discarded
             if again is not None:
                 _check_restored_bias(again.to(self.B), self.B, st.step, [int(w) for w in st.walker_ids])
@@ -1830,6 +1832,8 @@ class _Run:
             arrays["strain"] = self.Wv  # the barostat's next step needs the last configuration's
         if self.Sb is not None:
             arrays["bias_strain"] = self.Sb
+        if self.bias is not None:
+            arrays.update({"centroid_" + k: v for k, v in self.bias.checkpoint_tensors().items()})
         arrays = {k: v.detach().cpu().numpy() for k, v in arrays.items()}
         if self.exchange is not None:
             counts = self.ex_counts.cpu().numpy()
@@ -2131,7 +2135,12 @@ class _Run:
     def _snapshot_tensors(self):
         """What a chunk undoes: positions, momenta, heat and, with a barostat, the cells."""
         st = self.state
-        return ((st.q, st.p, self.heat_atom) + ((st.cells,) if self.baro is not None else ())
+        # A deposition changes the potential. Keep the pre-deposition kick and strain
+        # alongside the post-commit state instead of re-evaluating at the boundary.
+        bias = () if self.bias is None else (self.Fb,) + self.bias.rollback_tensors()
+        if self.Sb is not None:
+            bias += (self.Sb,)
+        return ((st.q, st.p, self.heat_atom) + bias + ((st.cells,) if self.baro is not None else ())
                 + ((self.gle.aux,) if self.gle is not None else ()))
 
     def _chunk(self, k):
@@ -2156,6 +2165,7 @@ class _Run:
             self._bias_eval(n, False)
             probes.append(self._probe())
             self._post()
+            self._bias_commit(n)
             st.step = n
             records.extend(self._record(n))
         vals = torch.stack(bounds + probes).tolist()
@@ -2174,12 +2184,12 @@ class _Run:
         st.step = s0
         self.n_t.fill_(s0)
         self._evaluate(False)  # the forces at the start: the same list, so the same bits as before the chunk
-        self._bias_eval(s0, False)
         for j in range(bad):
             self._pre()
             self._evaluate(False)
             self._bias_eval(s0 + j + 1, False)
             self._post()
+            self._bias_commit(s0 + j + 1)
             st.step = s0 + j + 1
         self.replays += 1
         self.replayed += bad
