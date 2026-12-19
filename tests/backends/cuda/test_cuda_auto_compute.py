@@ -44,19 +44,19 @@ def _atoms(repeat=4):
     return atoms
 
 
-@pytest.fixture(scope="module")
-def mp0_fp32():
-    path = os.getenv("TM_REPEATED_MP0")
+@pytest.fixture(scope="module", params=["TM_REPEATED_MP0", "TM_REPEATED_MPA0", "TM_OMAT_TMACE"])
+def portable_fp32(request):
+    path = os.getenv(request.param)
     if not path:
-        pytest.skip("set TM_REPEATED_MP0 to an exported MP-0 model")
+        pytest.skip(f"set {request.param} to an exported model")
     return load(path, device="cuda", precision="fp32")
 
 
-def test_portable_auto_compute(mp0_fp32, monkeypatch):
+def test_portable_auto_compute(portable_fp32, monkeypatch):
     """The same checked list serves bare, sequence and generator calls."""
     from turbomace._testing import bulk_structures
 
-    m = mp0_fp32
+    m = portable_fp32
     monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
     monkeypatch.setattr(type(m), "_sm100_repeated", lambda self: False)
     monkeypatch.setattr(m, "_auto_skin_supported", None, raising=False)
@@ -86,6 +86,9 @@ def test_portable_auto_compute(mp0_fp32, monkeypatch):
     assert m._auto_nl is nl and m._auto_hits == 2
     for k in saved:
         np.testing.assert_array_equal(first[k], saved[k])
+    a.set_cell(a.cell.array * 1.0001, scale_atoms=True)
+    check([a])
+    assert m._auto_nl is nl
     # The last atom is outside the admission sample.
     a.positions[-1, 1] += .35
     check([a])
@@ -104,10 +107,10 @@ def test_portable_auto_compute(mp0_fp32, monkeypatch):
         assert m._auto_nl is not nl
 
 
-def test_portable_auto_bypass_and_oom(mp0_fp32, monkeypatch):
+def test_portable_auto_bypass_and_oom(portable_fp32, monkeypatch):
     import torch
 
-    m = mp0_fp32
+    m = portable_fp32
     monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
     m._auto_nl = m._auto_probe = None
     a = _atoms(3)
@@ -130,11 +133,11 @@ def test_portable_auto_bypass_and_oom(mp0_fp32, monkeypatch):
         np.testing.assert_allclose(out[k], fresh[k], rtol=0, atol=1e-5)
 
 
-def test_portable_auto_size_limits(mp0_fp32, monkeypatch):
+def test_portable_auto_size_limits(portable_fp32, monkeypatch):
     """A cached layout decision must never admit an out-of-range sequence."""
     from turbomace import _auto_skin
 
-    m = mp0_fp32
+    m = portable_fp32
     monkeypatch.setattr(_auto_skin, "_run", lambda *args: True)
     a = _atoms(13)
     for n, expected in [(216, True), (215, None), (13824, True), (13825, None)]:

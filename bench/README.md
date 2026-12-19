@@ -797,6 +797,11 @@ on the two reports. The matrix measures warm `compute([atoms])` calls.
 Also check displaced frames against `skin=0` and time ASE separately.
 See the [three-GPU measurements](baselines/cuda-mp0-auto.md).
 
+For MPA-0 and OMAT-0 medium use the [density model matrix](configs/cuda_density_auto.json)
+with `--model` set to the same export for each pair of runs. Compare each
+model separately. Check moving cells, rebuilds and unrelated structures
+as well as warm calls. See [the measurements](baselines/cuda-density-auto.md).
+
 The [B200 automatic reuse tests](baselines/b200-promotion-877.md)
 compare static, uniformly deformed, periodically moving and independently
 moving structures after an initial repeat. Check the output on a newly

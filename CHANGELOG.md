@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Extend automatic neighbour-list reuse to CUDA fp32 spline force calls
+  with 6 Å MPA-0 and OMAT-0 medium layouts at 216–13,824 atoms.
+  Existing exports work with both `compute(atoms)` and `compute([atoms])`.
+
 - Reuse validated CUDA neighbour lists and packed transfers across nearby
   MP-0 fp32 spline force calls with 216–13,824 atoms. A sequence of one
   structure retains its batch axis. Use `skin=0` to request a fresh search.

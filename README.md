@@ -113,7 +113,7 @@ directly from the spherical harmonics.
 On A100, eligible fp32 ASE calls with 1,280–2,048 atoms can replay a
 CUDA graph after four calls with the same prepared neighbour list.
 
-CUDA fp32 spline calls with an eligible MP-0 model can
+CUDA fp32 spline calls with eligible MP-0, MPA-0 and OMAT-0 models can
 [reuse a checked neighbour list](docs/guide/compute.md#automatic-neighbour-list-reuse)
 for 216–13,824 atoms. Both `compute(atoms)` and `compute([atoms])` keep
 their usual output shapes. Use `skin=0` for unrelated inputs.

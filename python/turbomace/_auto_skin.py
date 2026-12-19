@@ -262,7 +262,7 @@ def evaluate(model, atoms, stress, single):
     if supported is None:
         ops = " ".join(op.op for op in model.program.ops)
         supported = (model._sm100_repeated() and ops in (_MP, _MPA),
-                     ops == _MP and model.precision == "fp32" and model.radial == "spline")
+                     ops in (_MP, _MPA) and model.precision == "fp32" and model.radial == "spline")
         model._auto_skin_supported = supported
     # Only model properties are stable. Recheck the call shape and size even on a hit.
     sm100, portable = supported

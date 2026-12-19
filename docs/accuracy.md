@@ -371,11 +371,12 @@ from the earlier per-term projection.
 A padded list can include extra edges beyond the physical cutoff and
 change the order of fp32 reductions. Compare current energy, forces
 and stress against a fresh search with `skin=0`. The
-[fixed-cell proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/Verlet.lean)
-shows why an omitted pair stays outside the cutoff given a bound on
-both endpoint motions. The runtime also checks species, periodicity
-and changes to the cell. The proof covers exact distance inequalities
-and makes no claim of bitwise agreement.
+[Verlet proofs](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/Verlet.lean)
+cover fixed cells and a bound on contraction under strain. For MP-0,
+MPA-0 and OMAT-0, reuse requires a check of the full geometry,
+species and periodicity. The proofs use exact distance inequalities.
+Test the floating-point guard
+and the effects of extra edges on the reductions separately.
 
 ## Shorter ASE neighbour lists
 

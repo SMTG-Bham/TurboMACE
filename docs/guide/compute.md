@@ -539,9 +539,10 @@ from the current coordinates. The list takes extra memory and may add work
 when inputs change rapidly. Use `skin=0` for unrelated structures or a
 positive skin to manage the width explicitly.
 
-For 6 Å MP-0 layouts with CUDA fp32 splines and 216–13,824 atoms,
+For 6 Å MP-0 and MPA-0 layouts with CUDA fp32 splines and 216–13,824 atoms,
 both `compute(atoms)` and `compute([atoms])` can reuse the list across
-calls on the same model. The latter returns energy of shape `(1,)`
+calls on the same model. OMAT-0 medium uses the MPA-0 layout. Existing
+exports need no conversion. The sequence form returns energy of shape `(1,)`
 and stress of shape `(1, 3, 3)`. Forces have shape `(N, 3)` in both cases.
 On SM100 the bare `compute(atoms)` form also admits 6 Å MP-0 and
 MPA-0 layouts from 64 to 131,072 atoms, including other precisions

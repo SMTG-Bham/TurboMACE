@@ -11,4 +11,17 @@ theorem omitted (cutoff skin old now left right : Rat)
     cutoff < now := by
   grind
 
+-- For a moving cell, eps bounds the fractional contraction of an
+-- arbitrary image vector. The residual endpoint motions are measured
+-- after deforming the reference coordinates with the current cell.
+theorem strained (cutoff skin old now eps left right : Rat)
+    (outside : cutoff + skin ≤ old)
+    (strain : eps ≤ 1)
+    (motion : (1 - eps) * old ≤ now + left + right)
+    (budget : left + right + eps * (cutoff + skin) < skin) :
+    cutoff < now := by
+  have h : 0 ≤ (1 - eps) * (old - (cutoff + skin)) :=
+    Rat.mul_nonneg (by grind) (by grind)
+  grind
+
 end Verlet

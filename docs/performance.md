@@ -629,11 +629,12 @@ changing-cell comparison, distinguish automatic verification of all
 coordinates from passing a known deformation to a prepared scan.
 For small independent movements, compare both default ASE calculators
 with the same requested properties. Benchmark direct `compute(atoms)` separately.
-For CUDA fp32 spline MP-0 with 216–13,824 atoms, measure both
+For CUDA fp32 spline MP-0, MPA-0 and OMAT-0 with 216–13,824 atoms, measure both
 `compute([atoms])` and `compute(atoms)` with the same outputs. Compare
 [automatic reuse](guide/compute.md#automatic-neighbour-list-reuse) with `skin=0` on
 identical frames. Report the first call, list build, warm hits and
-unrelated inputs separately. See the [MP-0 results on three GPUs](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-mp0-auto.md)
+unrelated inputs separately. See the [MPA-0 and OMAT-0 results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-density-auto.md),
+the [MP-0 results on three GPUs](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-mp0-auto.md)
 and [B200 moving-frame measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-auto-skin-880.md).
 See the [B200 comparisons](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-promotion-877.md).
 

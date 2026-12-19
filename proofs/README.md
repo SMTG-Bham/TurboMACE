@@ -198,11 +198,14 @@ dispatch, synchronization and the lookup key checks to implementation
 tests. See the [measurements](../bench/baselines/cuda-convolution-trials.md)
 for the timing and accuracy limits of these experiments.
 
-## Reusing a fixed-cell list
+## Reusing a neighbour list
 
 Run `lean proofs/Verlet.lean`. For each omitted image pair the reverse
 triangle inequality bounds contraction by the sum of both endpoint
 motions. Given that bound, `Verlet.omitted` proves the pair remains
-outside the cutoff when each motion is below half the skin. The proof
-uses exact rational distances. The implementation checks all atoms
-and handles strain and floating-point margins separately.
+outside the cutoff when each motion is below half the skin.
+`Verlet.strained` allows a cell deformation whose fractional contraction
+is bounded by ε ≤ 1. The sum of the two residual motions plus ε times
+the list radius must be less than the skin. Both proofs use exact
+rational distances. The implementation checks all atoms and applies
+floating-point margins separately.
