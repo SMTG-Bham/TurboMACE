@@ -78,6 +78,7 @@ def test_small_joint_receiver(tmp_path, material, checkpoint):
     for name, opts in (("auto", {}), ("reference", {"TM_CONV_ATOMIC": "1"}), ("det", {"TM_DETERMINISTIC": "1"})):
         env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **opts}, remove=controls)
         child = run_python(_RUN, tmp_path / f"{name}.npz", os.environ[checkpoint], material, cwd=ROOT, env=env)
+        assert ("SM80 float4 joint receiver" in child.stderr) == (sm80 and name == "auto"), child.stderr
         selected = ["small joint receiver" in c for c in child.stderr.split("JOINT CASE ")[1:]]
         assert selected == (expected if name == "auto" else [False] * len(expected)), child.stderr
     with np.load(tmp_path / "auto.npz") as got, np.load(tmp_path / "reference.npz") as ref:

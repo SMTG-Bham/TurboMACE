@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Load the 16 edge harmonics in four groups and specialise the sender
+  stride in the A100 fp32 joint spline receiver. Existing exports and
+  deterministic evaluation retain their usual interfaces.
+
 - Tune CUDA fp32 spline convolution for dense two-species graphs. A100
   groups channels from 896 atoms and B200 can pair channels and reduce
   the number of backward splits. Existing exports need no changes.

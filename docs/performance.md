@@ -328,6 +328,10 @@ On SM100 check `SM100 medium paired` and `SM100 dense receiver` separately.
 Turn debugging off before timing. The [dense MgO comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-dense-schedule.md)
 includes both static calls and replay of identical moving frames.
 
+For [SM80 harmonic loads](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-receiver-loads.md)
+check `conv recv pass` within `bwd conv` separately from full wall time.
+Use a long warm-up on A100 to avoid timing clock changes during sampling.
+
 For the CUDA fp32 joint angular receiver, compare the same dense system
 on both builds with automatic settings. Check `TM_DEBUG=1` for
 `small joint receiver` outside the timed loop. Measure both the backward

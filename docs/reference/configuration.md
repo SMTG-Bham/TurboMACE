@@ -448,6 +448,12 @@ It excludes halos, alchemical and repeated weights, checkpointing and determinis
 calls. An ordered receiver takes precedence. Explicit `TM_CONV_ATOMIC=1` disables
 this small joint schedule.
 
+The SM80 joint fp32 spline receiver can load each 16-harmonic row as
+four aligned vectors. It uses 128 channels, 128 threads, a 32-edge
+stage and eight reduction slots. The sender stride is fixed inside
+the edge loop. Explicit receiver tuning and deterministic execution
+keep their existing paths. The usual spill check still applies.
+
 The dense binary schedule uses the mean number of stored edges per atom,
 including skin edges, from 80 through 128. It requires two prepared
 species, one complete untiled system, a 128-channel ten-path fp32 spline

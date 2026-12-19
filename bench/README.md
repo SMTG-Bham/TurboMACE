@@ -815,6 +815,10 @@ On BlueBEAR A100, set `defaults.warmup` to 640 in a copy of the matrix
 for both builds. The 512-atom OMAT-0 samples changed speed after the
 default 40 warm-up calls on two nodes.
 
+For [SM80 joint receiver loads](baselines/cuda-receiver-loads.md)
+measure the receiver and the complete backward convolution in a separate
+profile. Use the same list and frame sequence in both timed builds.
+
 The [B200 automatic reuse tests](baselines/b200-promotion-877.md)
 compare static, uniformly deformed, periodically moving and independently
 moving structures after an initial repeat. Check the output on a newly

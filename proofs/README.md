@@ -131,6 +131,11 @@ floating-point accuracy and graph replay separately.
 
 ## Checking dense CUDA scheduling
 
+Run `lean proofs/ReceiverLoads.lean` to check how four-wide loads cover
+each 16-component row of the SM80 joint receiver, including partial
+stages. The offset alignment assumes aligned base pointers. Check
+dispatch and numerical parity with `tests/backends/cuda/test_cuda_sm80_joint.py`.
+
 Run `lean proofs/DenseSchedule.lean` to check the 128-channel paired
 indexing, the four-warp slab mapping and the interleaving of eight edge
 walks into four. The sum identity assumes exact ring arithmetic. Use

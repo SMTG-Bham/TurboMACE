@@ -342,6 +342,10 @@ and three to four atoms per streaming multiprocessor in fp64. The fp32 and
 mixed paths can share the convolution lookup cache. The engine selects this
 schedule only for full graphs with automatic fusion settings.
 
+On A100, the 128-channel joint fp32 spline receiver can load four
+harmonics per thread in the backward pass. It uses the existing graph
+and spline tables. No export or option change is needed.
+
 On A100, eligible forward convolutions can process a group of 32 channels
 across 128 receivers from 1,024 atoms in fp32 and 2,048 in fp64.
 For dense two-species fp32 spline graphs the lower limit drops to 896 atoms.

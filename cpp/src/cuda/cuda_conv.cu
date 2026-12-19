@@ -3796,6 +3796,9 @@ struct CConv : COp {
       return count == sizeof(terms) / sizeof(*terms);
     }();
     const bool joint32 = canonical && sizeof(fp) == 4 && gname == "_adjoint";
+    const bool wide_sm80 = joint32 && ampere;
+    if (wide_sm80 && env_flag("TM_DEBUG"))
+      fprintf(stderr, "conv: generating SM80 float4 joint receiver\n");
     const bool cartesian = canonical && (sizeof(fp) == 8 || joint32);
     if (kmode == 1) {  // K per receiver and channel, in registers
       for (int ii : sel) {
@@ -3944,6 +3947,9 @@ struct CConv : COp {
         std::string pos = std::string("eb + (long long)(i0 + ") + index + ") * J";
         return ordered ? "perm[" + pos + "]" : pos;
       };
+      // Fold the sender stride inside the edge loop. Keep the row gradient
+      // loads above on the usual schedule to limit register pressure.
+      if (wide_sm80) o << "  C = 128;\n";
       // Contiguous halves coalesce the staged records. Only the atomic
       // receiver can change edge order without changing a fixed reduction.
       if (ga && !gx && !wm && host.C == 128)
@@ -4001,15 +4007,18 @@ struct CConv : COp {
         su[4 * k + 3] = ir;
       }
 )SRC";
-      if (packed)
-        o << R"SRC(#if __CUDA_ARCH__ == 1000
-    for (int k = u; k < nb * (NY / 4); k += blockDim.x) {
+      if (packed) {
+        // Four aligned float4 per 16-harmonic row. Even the last partial
+        // stage contains only whole rows. The ordered pass uses perm below.
+        o << (wide_sm80 ? "#if __CUDA_ARCH__ == 800\n" : "#if __CUDA_ARCH__ == 1000\n");
+        o << R"SRC(    for (int k = u; k < nb * (NY / 4); k += blockDim.x) {
       const int i = k / (NY / 4);
       const long long e = eb + (long long)(i0 + i) * J;
       reinterpret_cast<float4*>(sy)[k] = reinterpret_cast<const float4*>(Y)[e * (NY / 4) + k % (NY / 4)];
     }
 #else
 )SRC";
+      }
       o << R"SRC(    for (int k = u; k < nb * NY; k += blockDim.x) {
       const int i = k / NY;
       sy[k] = Y[()SRC" << edge("i") << R"SRC() * NY + (k - i * NY)];

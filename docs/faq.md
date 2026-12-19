@@ -395,6 +395,11 @@ two channels. With 148 SMs, this message can appear from 889 through
 3,551 atoms. Set `TM_FWD_CPT=1` in a fresh process to compare the single-channel
 kernel on the same graph.
 
+On A100, `generating SM80 float4 joint receiver` means the engine
+generated a four-wide backward kernel. A separate `small joint receiver`
+message confirms selection on a small graph. Compilation alone does
+not confirm which kernel ran.
+
 On A100, `SM80 slab grid` shows the forward tile size. It can appear
 from 1,024 atoms in fp32 (896 for eligible dense two-species graphs)
 or 2,048 in fp64. Eligible large

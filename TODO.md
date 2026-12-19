@@ -1,5 +1,8 @@
 ## CUDA inference
 
+- Measure four-wide harmonic loads on other receiver shapes before
+  extending the SM80 joint kernel. Check register use and short rows.
+
 - Measure dense binary fp32 spline graphs beyond 128 edges per atom and
   across more lattice types before extending the A100 and B200 thresholds.
 

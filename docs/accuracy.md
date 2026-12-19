@@ -607,6 +607,11 @@ keeps both previous A100 schedules. The spline tolerance is unchanged.
 A100 forward warp counts and receiver block counts can change the reduction order in fp32 and fp64. Eligible fp32
 and mixed atomic receivers reuse intermediate values when evaluating a cubic and its
 derivative. Both changes can affect rounding. With no explicit atomic override, deterministic mode keeps the original order.
+On SM80, four-wide staging in the fp32 joint receiver copies the same
+16 harmonics in the same order. The [Lean check](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/ReceiverLoads.lean)
+covers indices and offsets. It assumes aligned bases. The atomic
+additions can still round differently between runs.
+
 On B200, the packed density specialisation fixes both column indices
 and the default ZBL arithmetic. For a cutoff exponent of five and a
 prepared pair table, the forward kernel can use a fixed loop count. It
