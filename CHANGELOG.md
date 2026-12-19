@@ -8,6 +8,16 @@
   is measured (3.5-5.0x that peak in fp64; baseline `readout-sweeps-memory-2026-12-19-rtx4080`), and `--cases` loads
   only the molecules it selects.
 
+- Add `OPESExpanded` with `MultiThermal` and `MultiThermalMultiBaric` to `turbomace.md` (#733). Sample a range
+  of temperatures or pressures in one run and use `bias.weights` to reweight logged samples to a target state.
+
+- Add native well-tempered metadynamics to `turbomace.md` (#730). Use `Metadynamics` for a direct sum of hills
+  or `GridMetadynamics` for interpolation on a one-, two- or three-dimensional grid. Both support HILLS output
+  and continuation from saved bias state.
+
+- Add `OPES` and its Explore mode to `turbomace.md` (#731). Both support adaptive kernel widths, compression,
+  KERNELS output and restarts. An optional Triton implementation accelerates compression on supported NVIDIA GPUs.
+
 - MD with PLUMED (#991): the MD guide's "Bias a run with PLUMED" section now says why each remaining refusal
   stands (`METAD` or passthrough inputs with a `Ramp`, `domains=` and `MultiGPU`, HMA, other Monte Carlo moves, a
   managed run's continuation), and the errors give the same reasons. Nothing that ran before is refused, and
