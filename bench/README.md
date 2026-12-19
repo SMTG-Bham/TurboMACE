@@ -871,6 +871,11 @@ reuse policies with Symmetrix and includes zero-skin controls.
 The [table refit trial](baselines/cuda-auto-refit.md) shows why material
 transitions have to be included when measuring warm-up costs.
 
+The [follow-up public comparison](baselines/cuda-fixed-public.md)
+repeats the 128-atom smooth and 1,000-atom jump cases on all three
+GPUs. See the [small convolution trials](baselines/cuda-small-splits.md)
+for the rejected scheduling changes.
+
 The [repeated native profile](baselines/cuda-native-reprofile.md)
 separates public wall time from CUDA activity and tests the effect
 of wider neighbour lists on identical frames.
