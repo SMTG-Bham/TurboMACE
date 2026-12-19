@@ -44,6 +44,103 @@ def _atoms(repeat=4):
     return atoms
 
 
+@pytest.fixture(scope="module")
+def mp0_fp32():
+    path = os.getenv("TM_REPEATED_MP0")
+    if not path:
+        pytest.skip("set TM_REPEATED_MP0 to an exported MP-0 model")
+    return load(path, device="cuda", precision="fp32")
+
+
+def test_portable_auto_compute(mp0_fp32, monkeypatch):
+    """The same checked list serves bare, sequence and generator calls."""
+    from turbomace._testing import bulk_structures
+
+    m = mp0_fp32
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    monkeypatch.setattr(type(m), "_sm100_repeated", lambda self: False)
+    monkeypatch.setattr(m, "_auto_skin_supported", None, raising=False)
+    m._auto_nl = m._auto_probe = None
+    a, = bulk_structures(216, 1, [1, 6, 8], seed=13)
+
+    def check(arg, single=False, stress=True):
+        out = m.compute(arg, stress=stress)
+        tight = m.compute(a if single else [a], skin=0, stress=stress)
+        assert out.keys() == tight.keys()
+        for k in out:
+            assert np.shape(out[k]) == np.shape(tight[k])
+            tol = {"energy": len(a) * 1e-6, "forces": 1e-5, "stress": 1e-7}[k]
+            np.testing.assert_allclose(out[k], tight[k], rtol=0, atol=tol)
+        return out
+
+    check([a])
+    assert m._auto_nl is None
+    first = check((a,))
+    assert first["energy"].shape == (1,) and first["stress"].shape == (1, 3, 3)
+    nl = m._auto_nl
+    assert nl is not None
+    saved = {k: v.copy() for k, v in first.items()}
+    a.positions[-1, 1] += .002
+    check(a, single=True, stress=False)
+    check(iter([a]))
+    assert m._auto_nl is nl and m._auto_hits == 2
+    for k in saved:
+        np.testing.assert_array_equal(first[k], saved[k])
+    # The last atom is outside the admission sample.
+    a.positions[-1, 1] += .35
+    check([a])
+    assert m._auto_nl is not nl
+    for change in ("species", "cell", "pbc"):
+        check([a])
+        nl = m._auto_nl
+        assert nl is not None
+        if change == "species":
+            a.numbers[-1] = 8 if a.numbers[-1] != 8 else 1
+        elif change == "cell":
+            a.set_cell(a.cell.array * .94, scale_atoms=True)
+        else:
+            a.pbc[0] = False
+        check([a])
+        assert m._auto_nl is not nl
+
+
+def test_portable_auto_bypass_and_oom(mp0_fp32, monkeypatch):
+    import torch
+
+    m = mp0_fp32
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    m._auto_nl = m._auto_probe = None
+    a = _atoms(3)
+    for _ in range(2):
+        m.compute([a[:-1]])
+        m.compute([a, a])
+        m.compute([a], node_energy=True)
+        m.compute([a], max_atoms=len(a))
+        m.compute([a], skin=0)
+    assert m._auto_nl is None and m._auto_probe is None
+    fresh = m.compute([a])
+
+    def fail(*args):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(type(m), "_compute_skin_cuda", fail)
+    out = m.compute([a])
+    assert m._auto_nl is None and m._auto_probe is None
+    for k in fresh:
+        np.testing.assert_allclose(out[k], fresh[k], rtol=0, atol=1e-5)
+
+
+def test_portable_auto_size_limits(mp0_fp32, monkeypatch):
+    """A cached layout decision must never admit an out-of-range sequence."""
+    from turbomace import _auto_skin
+
+    m = mp0_fp32
+    monkeypatch.setattr(_auto_skin, "_run", lambda *args: True)
+    a = _atoms(13)
+    for n, expected in [(216, True), (215, None), (13824, True), (13825, None)]:
+        assert _auto_skin.evaluate(m, a[:n], stress=True, single=False) is expected
+
+
 def _compare(model, a, **kw):
     got = model.compute(a, **kw)
     fresh = model.compute(a, skin=0., **kw)

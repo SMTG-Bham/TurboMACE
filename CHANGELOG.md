@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reuse validated CUDA neighbour lists and packed transfers across nearby
+  MP-0 fp32 spline force calls with 216–13,824 atoms. A sequence of one
+  structure retains its batch axis. Use `skin=0` to request a fresh search.
+
 - Combine radial and angular gradients before converting them to Cartesian
   coordinates in eligible three-species CUDA fp32 spline calls with 216–1,000
   atoms. Existing MP-0 medium exports can use this automatically.

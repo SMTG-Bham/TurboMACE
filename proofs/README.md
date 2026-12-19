@@ -197,3 +197,12 @@ The exact polynomial results leave floating-point rounding, CUDA
 dispatch, synchronization and the lookup key checks to implementation
 tests. See the [measurements](../bench/baselines/cuda-convolution-trials.md)
 for the timing and accuracy limits of these experiments.
+
+## Reusing a fixed-cell list
+
+Run `lean proofs/Verlet.lean`. For each omitted image pair the reverse
+triangle inequality bounds contraction by the sum of both endpoint
+motions. Given that bound, `Verlet.omitted` proves the pair remains
+outside the cutoff when each motion is below half the skin. The proof
+uses exact rational distances. The implementation checks all atoms
+and handles strain and floating-point margins separately.

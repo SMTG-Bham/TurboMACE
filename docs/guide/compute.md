@@ -539,10 +539,17 @@ from the current coordinates. The list takes extra memory and may add work
 when inputs change rapidly. Use `skin=0` for unrelated structures or a
 positive skin to manage the width explicitly.
 
-This policy targets SM100 CUDA with packed transfers, one ASE structure of
-64 to 131,072 atoms, 6 Å MP-0 or MPA-0 operation layouts and forces with
-optional stress. Batches, explicit atom budgets, per-atom outputs, deterministic
-mode, counts-only execution, dispersion and extra model inputs bypass it.
+For 6 Å MP-0 layouts with CUDA fp32 splines and 216–13,824 atoms,
+both `compute(atoms)` and `compute([atoms])` can reuse the list across
+calls on the same model. The latter returns energy of shape `(1,)`
+and stress of shape `(1, 3, 3)`. Forces have shape `(N, 3)` in both cases.
+On SM100 the bare `compute(atoms)` form also admits 6 Å MP-0 and
+MPA-0 layouts from 64 to 131,072 atoms, including other precisions
+and radial modes.
+
+The policy requires packed transfers and forces with optional stress.
+Multi-structure batches, explicit atom budgets, per-atom outputs, deterministic
+mode, forced edge regeneration, dispersion and extra model inputs bypass it.
 Automatic cell recognition has priority and its switch is independent.
 The ASE calculator and simulation drivers keep their own list policies.
 

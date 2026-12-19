@@ -171,8 +171,8 @@ variable-cell trajectories before expanding its eligibility (#960).
 - Separate cold process startup from the first evaluation at a new size on
   other GPU architectures before widening the B200 dispatch (#882).
 
-- Measure the automatic list policy on additional GPUs and larger
-  displacements before expanding the SM100 dispatch (#880).
+- Check MPA-0 and mixed precision on additional GPUs before expanding
+  automatic reuse beyond the measured fp32 MP-0 spline calls (#880).
 
 - Measure verification overhead on longer sequences of combined internal
   and homogeneous motion, including transitions between motifs (#877).

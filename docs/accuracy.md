@@ -366,6 +366,17 @@ in the original order. Compare force components and strain derivatives
 at fixed precision and reduction mode. Expect some rounding differences
 from the earlier per-term projection.
 
+## Automatic CUDA neighbour lists
+
+A padded list can include extra edges beyond the physical cutoff and
+change the order of fp32 reductions. Compare current energy, forces
+and stress against a fresh search with `skin=0`. The
+[fixed-cell proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/Verlet.lean)
+shows why an omitted pair stays outside the cutoff given a bound on
+both endpoint motions. The runtime also checks species, periodicity
+and changes to the cell. The proof covers exact distance inequalities
+and makes no claim of bitwise agreement.
+
 ## Shorter ASE neighbour lists
 
 The CUDA calculator's optional 0.1 Å inner skin limits each Cartesian

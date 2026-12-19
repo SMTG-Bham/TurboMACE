@@ -790,6 +790,13 @@ measuring one call per composition and report warm graph replay separately.
 
 ## CUDA crystal motion
 
+For automatic CUDA fp32 MP-0 spline reuse, run the
+[one-structure matrix](configs/cuda_mp0_auto.json) with the same
+MP-0 medium export on both revisions. Use `python -m bench.suite compare`
+on the two reports. The matrix measures warm `compute([atoms])` calls.
+Also check displaced frames against `skin=0` and time ASE separately.
+See the [three-GPU measurements](baselines/cuda-mp0-auto.md).
+
 The [B200 automatic reuse tests](baselines/b200-promotion-877.md)
 compare static, uniformly deformed, periodically moving and independently
 moving structures after an initial repeat. Check the output on a newly

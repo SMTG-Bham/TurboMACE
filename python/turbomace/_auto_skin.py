@@ -252,7 +252,7 @@ def _run(model, atoms, stress):
     return result
 
 
-def evaluate(model, atoms, stress):
+def evaluate(model, atoms, stress, single):
     """Return None for a fresh evaluation on ineligible inputs or a cache miss."""
     if (not isinstance(atoms, _Atoms) or atoms.numbers.dtype.kind not in "iu"
             or atoms.numbers.shape != (len(atoms),) or atoms.positions.dtype != np.float64
@@ -260,9 +260,13 @@ def evaluate(model, atoms, stress):
         return None
     supported = getattr(model, "_auto_skin_supported", None)
     if supported is None:
-        supported = model._sm100_repeated() and " ".join(op.op for op in model.program.ops) in (_MP, _MPA)
+        ops = " ".join(op.op for op in model.program.ops)
+        supported = (model._sm100_repeated() and ops in (_MP, _MPA),
+                     ops == _MP and model.precision == "fp32" and model.radial == "spline")
         model._auto_skin_supported = supported
-    if not supported:
+    # Only model properties are stable. Recheck the call shape and size even on a hit.
+    sm100, portable = supported
+    if not ((single and sm100) or (portable and 216 <= len(atoms) <= 13824)):
         return None
     try:
         return _run(model, atoms, stress)

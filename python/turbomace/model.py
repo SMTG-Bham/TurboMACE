@@ -2332,7 +2332,9 @@ class TurboMACE:
         skin : float, optional
             Verlet skin in Angstrom. The default (``None``) can automatically reuse a checked list
             for repeated single-structure force calls on SM100 with a 6 Angstrom MP-0 or MPA-0
-            layout and 64 to 131072 atoms. Zero disables list reuse. With
+            layout and 64 to 131072 atoms. CUDA fp32 spline MP-0 layouts with 216 to 13824
+            atoms also accept a single structure or a sequence of one on any GPU.
+            Zero disables list reuse. With
             ``skin > 0`` (one structure on CPU or CUDA) the model keeps the list of the last call, built out to
             ``r_max + skin``, and reuses it while no pair can have entered the cutoff
             (:class:`~turbomace.neighbors.SkinGraphBuilder`, the rule of the ASE calculator): the same atomic numbers
@@ -2433,10 +2435,11 @@ class TurboMACE:
         if self.is_hip:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
         if self.is_cuda:
-            if single and max_atoms is None and not atom_virial and env_get("TM_DETERMINISTIC") in (None, "", "0"):
+            if (len(atoms_list) == 1 and max_atoms is None and not atom_virial
+                    and env_get("TM_DETERMINISTIC") in (None, "", "0")):
                 atoms = atoms_list[0]
                 n = len(atoms)
-                if 4096 <= n <= 131072 and env_get("TM_CRYSTAL_AUTO") != "0" and self._sm100_repeated():
+                if single and 4096 <= n <= 131072 and env_get("TM_CRYSTAL_AUTO") != "0" and self._sm100_repeated():
                     from ._crystal import try_crystal
 
                     result = try_crystal(self, atoms, forces, stress, node_energy)
@@ -2454,9 +2457,9 @@ class TurboMACE:
                         from ._auto_skin import evaluate
 
                         self._auto_compute = evaluate
-                    result = self._auto_compute(self, atoms, stress)
+                    result = self._auto_compute(self, atoms, stress, single)
                     if result is not None:
-                        return result
+                        return _skin_result(result, single)
             if _cuda_gpu_list(atoms_list):
                 return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms,
                                           atom_virial=atom_virial)
@@ -2500,11 +2503,7 @@ class TurboMACE:
                 if forces and not node_energy and not atom_virial:
                     out = self._compute_skin_cuda(atoms, *nl.topology(atoms), stress, False)
                     if out is not None:
-                        if not single:
-                            out["energy"] = np.asarray([out["energy"]])
-                            if stress:
-                                out["stress"] = out["stress"][None]
-                        return out
+                        return _skin_result(out, single)
                 g, cells, pbcs = nl(atoms)
                 return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single,
                                            atom_virial=atom_virial)
@@ -2831,6 +2830,15 @@ def _system_sums(x, system, S):
     """Per-system sums ``(S, k)`` of the rows of ``x`` ``(N, k)``, in atom order (deterministic)."""
     system = np.asarray(system, dtype=np.int64)
     return np.stack([np.bincount(system, weights=x[:, k], minlength=S) for k in range(x.shape[1])], axis=1)
+
+
+def _skin_result(out, single):
+    """Restore the batch axis for a one-structure sequence on the CUDA skin path."""
+    if not single:
+        out["energy"] = np.asarray([out["energy"]])
+        if "stress" in out:
+            out["stress"] = out["stress"][None]
+    return out
 
 
 def _atoms_sequence(atoms_list):
