@@ -50,3 +50,49 @@ def test_grid_derivative_and_rollback(d):
         / (1 - np.exp(-6.25)),
         abs=1e-4,
     )
+
+
+def test_overlap_and_skipped_grid_deposits(monkeypatch):
+    monkeypatch.setenv("TM_MD_SYNC", "6")
+    bias = GridMetadynamics(
+        Distance(0, 1, mic=False),
+        0.1,
+        0.01,
+        300.0,
+        4.0,
+        2,
+        axes=[np.linspace(0, 3, 101)],
+        capacity=16,
+    )
+    bias.start(2, 0, 20, 1.0)
+    b = SimpleNamespace(
+        pos=torch.zeros(4, 3, dtype=torch.float64),
+        S=2,
+        offsets=[0, 2, 4],
+        items=[SimpleNamespace(index=i, pbc=[False] * 3) for i in range(2)],
+        cell=torch.eye(3, dtype=torch.float64)[None].repeat(2, 1, 1),
+    )
+    state = bias.init_state(b)
+    b.comp_state = [state]
+    bound = bias.bind(b)
+    assert bound.undo_index.shape[1] == 3
+
+    def apply(k):
+        row = b.pos.new_tensor(
+            [
+                [2 * k, 1 + 0.01 * k, 0.1, 0.01, 4.0],
+                [2 * k, 1.1 if k % 2 else 4.0, 0.1, 0.01, 4.0],
+            ]
+        )
+        bound.append(state, row, torch.ones(2, dtype=torch.bool))
+
+    for k in range(1, 7):
+        apply(k)
+    saved = bound.table.clone()
+    count = state["count"].clone()
+    for k in range(7, 10):
+        apply(k)
+    state["count"].copy_(count)
+    bound.restore_grid()
+    assert torch.equal(bound.table, saved)
+    assert torch.equal(bound.cursor, count)

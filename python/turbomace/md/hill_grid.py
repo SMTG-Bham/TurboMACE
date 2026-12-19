@@ -31,22 +31,57 @@ class GridHills(Hills):
         self.box = indices(size)
         self.offsets = indices(list(product(*(range(n) for n in size))))
         self.table = b.pos.new_zeros((b.S, math.prod(shape), 1 + len(axes)))
-        self.restore_grid(
+        from .driver import _sync_interval
+
+        # A graph snapshot contains only a cursor. Keep one old cutoff box
+        # per possible deposit in a speculative chunk, including shared hills.
+        walkers = max(map(len, getattr(spec, "groups", ())), default=1)
+        depth = min(
+            spec.capacity,
+            walkers * math.ceil(_sync_interval(b.pos.device.type) / spec.pace),
+        )
+        self.undo_index = self.shape.new_zeros((b.S, depth, len(self.offsets)))
+        self.undo_values = self.table.new_zeros(
+            (*self.undo_index.shape, self.table.shape[-1])
+        )
+        self.cursor = self.shape.new_zeros(b.S)
+        self._rebuild(
             [
                 len(spec.rows[it.index][2]) if it.index in spec.rows else 0
                 for it in b.items
             ]
         )
 
-    def restore_grid(self, counts=None):
-        # Rare rollback/rebind path. Replay in deposition order, never subtract a
-        # rounded increment. The grid stays out of the per-step snapshot ring.
-        if counts is None:
-            counts = self.batch.comp_state[-1]["count"].long().tolist()
+    def _rebuild(self, counts):
         self.table.zero_()
+        self.cursor.zero_()
         n = self.slots.new_tensor(counts)
         for k in range(max(counts, default=0)):
             self.update(self.data[:, k], n > k)
+
+    def restore_grid(self):
+        """Pop rejected boxes in reverse order, including overlapping hills."""
+        target = self.batch.comp_state[-1]["count"].long()
+        depth = self.undo_values.size(1)
+        # Only rollback (or graph warmup) reaches this path, after synchronization.
+        pending = (self.cursor - target).tolist()
+        if max(pending) > depth or min(pending) < 0:
+            self._rebuild(target.tolist())
+            return
+        for _ in range(max(pending)):
+            pop = self.cursor > target
+            self.cursor.sub_(pop.long())
+            slot = (self.cursor % depth)[:, None, None].expand(-1, 1, len(self.offsets))
+            nodes = self.undo_index.gather(1, slot).squeeze(1)
+            values = self.undo_values.gather(
+                1, slot[..., None].expand(-1, -1, -1, self.table.size(2))
+            ).squeeze(1)
+            idx = nodes[..., None].expand_as(values)
+            self.table.scatter_(
+                1,
+                idx,
+                torch.where(pop[:, None, None], values, self.table.gather(1, idx)),
+            )
 
     def lookup(self, indices):
         flat = (indices.remainder(self.shape) * self.strides).sum(-1)
@@ -74,6 +109,19 @@ class GridHills(Hills):
         )
         idx = self.lookup(nodes)
         old = self.table.gather(1, idx)
+        slot = (self.cursor % self.undo_index.size(1))[:, None, None].expand(
+            -1, 1, len(self.offsets)
+        )
+        previous = self.undo_index.gather(1, slot)
+        self.undo_index.scatter_(
+            1, slot, torch.where(due[:, None, None], idx[:, None, :, 0], previous)
+        )
+        slot = slot[..., None].expand(-1, -1, -1, self.table.size(2))
+        previous = self.undo_values.gather(1, slot)
+        self.undo_values.scatter_(
+            1, slot, torch.where(due[:, None, None, None], old[:, None], previous)
+        )
+        self.cursor.add_(due.long())
         self.table.scatter_(
             1,
             idx,

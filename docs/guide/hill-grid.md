@@ -9,4 +9,5 @@ Choose a range comfortably wider than the sampled region.
 Each hill updates a cutoff box of nodal values and gradients. Interpolation uses
 tensor-product cubic Hermite polynomials with zero mixed derivatives. Refining
 the spacing improves accuracy. The normalization uses equal weights at grid
-nodes. On rollback the grid is reconstructed from accepted records in order.
+nodes. Rollback restores each affected cutoff box in reverse deposition order.
+The undo buffer holds only the boxes that can change in one speculative chunk.
