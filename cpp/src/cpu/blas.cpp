@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 
 #include "turbomace/env.hpp"
@@ -231,6 +232,27 @@ inline void worker_serial() {
 }
 
 }  // namespace
+
+void check_provider() {
+#if defined(__linux__) && defined(__aarch64__)
+  // On Grace, threaded LibSci can crash even with a single caller inside OpenMP,
+  // and serial LibSci can silently corrupt concurrent results (#822). Check the
+  // actual bindings independently: lmp or LD_PRELOAD can interpose either one.
+  auto check = [](const char* symbol, const void* address) {
+    Dl_info info{};
+    if (!dladdr(address, &info) || !info.dli_fname) return;
+    const char* slash = std::strrchr(info.dli_fname, '/');
+    const char* name = slash ? slash + 1 : info.dli_fname;
+    if (std::strncmp(name, "libsci", 6) == 0 && (name[6] == '_' || name[6] == '.'))
+      throw std::runtime_error(std::string(symbol) + " resolves to " + info.dli_fname +
+                               ". Cray LibSci can crash or return incorrect results on Grace. "
+                               "Use OpenBLAS on Linux AArch64, for example by setting "
+                               "LD_PRELOAD=/path/to/libopenblas.so.0 before starting Python or LAMMPS.");
+  };
+  check("cblas_dgemm", reinterpret_cast<const void*>(&cblas_dgemm));
+  check("cblas_sgemm", reinterpret_cast<const void*>(&cblas_sgemm));
+#endif
+}
 
 ThreadScope::ThreadScope(int engine_threads) {
 #ifdef TURBOMACE_OPENMP

@@ -18,6 +18,12 @@ cmake --build build/lammps
 
 Replace the example tag with your release. For a CPU-only build, use `TURBOMACE_CUDA=OFF`. On macOS use `libturbomace_lammps.dylib`. Keep the x86 CPU variant libraries beside the base library when deploying.
 
+On Linux AArch64, the BLAS linked into `lmp` can override the plugin's BLAS. If either CPU GEMM resolves to [Cray LibSci](../getting-started/installation.md#cray-libsci-on-linux-aarch64), TurboMACE stops at CPU engine creation to avoid crashes or incorrect energies on Grace. Link `lmp` and the plugin against OpenBLAS, or preload OpenBLAS on every rank. For example, with Slurm, use an absolute path visible on all nodes.
+
+```bash
+srun env LD_PRELOAD="/path/to/libopenblas.so.0${LD_PRELOAD:+:$LD_PRELOAD}" lmp -in in.mace
+```
+
 ## Set up an input file
 
 After `read_data`, load the plugin and map each LAMMPS atom type to its element in atom-type index order.
