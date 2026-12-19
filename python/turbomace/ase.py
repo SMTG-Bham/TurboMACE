@@ -5,6 +5,7 @@ Energies are in eV, forces in eV/Angstrom and stresses in eV/Angstrom^3 (ASE uni
 
 from __future__ import annotations
 
+import copy
 import os
 from typing import Optional
 
@@ -250,6 +251,24 @@ class TurboMACECalculator(Calculator):
         from ._cuda_tune import autotune
 
         return autotune(self, atoms, cache_dir=cache_dir, refresh=refresh)
+
+    def __copy__(self):
+        """A calculator sharing the model, with its own copy of the cached atoms and results, its own snapshot and
+        its own neighbour list (#980).
+
+        A plain shallow copy shared ``_last_snapshot``, which :meth:`_snapshot` refreshes in place, so evaluating one
+        copy rewrote the geometry the others had last seen. Their cached results then looked stale, and
+        ``ase.io.write`` stored none for such images (for example ASE NEB endpoints, each image with
+        ``copy.copy(calc)``). The copy keeps the results it was made with, which stay valid for the cached atoms.
+        """
+        new = type(self).__new__(type(self))
+        new.__dict__.update(self.__dict__)
+        new.results = dict(self.results)
+        new.parameters = type(self.parameters)(self.parameters)
+        new.atoms = None if self.atoms is None else self.atoms.copy()
+        new._last_snapshot = None
+        new.neighbors = copy.copy(self.neighbors)
+        return new
 
     def _snapshot(self, atoms):
         """ASE's ``self.atoms = atoms.copy()`` of :meth:`Calculator.calculate`, without a new object when the copy
@@ -499,6 +518,16 @@ class FieldContributionCalculator(Calculator):
         # available for a field sweep at fixed geometry.
         self._field = TurboMACECalculator(self.model, skin=skin, neighbor_backend=neighbor_backend)
         self._zero = TurboMACECalculator(self.model, skin=skin, neighbor_backend=neighbor_backend)
+
+    def __copy__(self):
+        """A calculator sharing the model, with its own inner calculators, cached atoms and results (#980)."""
+        new = type(self).__new__(type(self))
+        new.__dict__.update(self.__dict__)
+        new.results = dict(self.results)
+        new.parameters = type(self.parameters)(self.parameters)
+        new.atoms = None if self.atoms is None else self.atoms.copy()
+        new._field, new._zero = copy.copy(self._field), copy.copy(self._zero)
+        return new
 
     def _at_field(self, atoms):
         if self.electric_field is None:

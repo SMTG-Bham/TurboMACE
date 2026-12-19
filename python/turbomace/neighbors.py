@@ -1537,6 +1537,15 @@ class SkinGraphBuilder:
         self.device_lists = 0
         self._ref = None
 
+    def __copy__(self):
+        """The same settings without the list: a copy builds its own on its first call (#980). Graph versions come
+        from a process-wide counter, so lists of two copies never share one."""
+        new = type(self).__new__(type(self))
+        new.__dict__.update(self.__dict__)
+        new.n_builds, new.version, new._ref = 0, -1, None
+        new.__dict__.pop("_small_motion", None)
+        return new
+
     def _size_skin(self, atoms):
         """``skin="auto"``: the skin for this structure's size; a different one drops the stored list."""
         if self._auto:
