@@ -146,6 +146,9 @@ class MDResult:
         ``exp(D)`` of the attempts with ``D < 0``, equal to ``downhill`` within error at equilibrium) and
         ``balance_z`` (their difference over its standard error from block sums; ``nan`` before two whole blocks).
         The same dict for every member of the group.
+    stopped : bool
+        Its PLUMED input asked to stop (a ``COMMITTOR`` reaching its basin) at step ``steps``, which ended this
+        structure there, not failed: ``atoms``, ``energy``, ``bias`` and the log are its state at that step (#850).
     """
 
     atoms: object
@@ -161,6 +164,7 @@ class MDResult:
     space_group_end: Optional[tuple] = None
     exchange: Optional[dict] = None  # replica exchange: the structure's group, ladder and acceptances
     bias: Optional[float] = None  # run(..., bias=PlumedBias(...)): the bias energy (eV) at the last step
+    stopped: bool = False  # its PLUMED input asked to stop (COMMITTOR) at step `steps`, which ended it there (#850)
 
 
 @dataclass
@@ -1181,6 +1185,9 @@ class _BatchedMDRun:
             b.items[0].eval_state = None
         if b.step == 0 and not any(it.log for it in b.items):  # a fresh start (not a requeued batch)
             self.record(b)
+        if plumed is not None and plumed.stops():  # a structure that starts in its COMMITTOR basin (#850)
+            self.harvest(b, plumed.stops())
+            return False
         outcome = "done"
         # Host syncs (TM_MD_SYNC, _sync_interval): a step needs the host only for the skin rule's rebuild decision and
         # the non-finite check. A *speculative chunk* of k steps runs without a sync: it keeps each step's skin bound
@@ -1335,6 +1342,9 @@ class _BatchedMDRun:
                     break
                 eval_before_step = None
                 self.finish_step(b, nxt, log_now)
+                if plumed is not None and plumed.stops():  # PLUMED asked structures to stop at this step (#850)
+                    outcome = "stopped"
+                    break
                 if speculate:
                     last_sync, plan_k = _plan_chunk(last_sync, nxt, 0.0 if status[0] else float(status[2]),
                                                     float(status[3]), self.cfg)
@@ -1466,6 +1476,8 @@ class _BatchedMDRun:
             last_sync, plan_k = _plan_chunk(last_sync, b.step, float(status[2 * k - 2]), float(status[2 * k]), self.cfg)
         if outcome == "done":
             self.harvest(b)
+        elif outcome == "stopped":
+            self.harvest(b, plumed.stops())
         elif outcome == "bad":
             self.drop_bad(b)
         else:  # out of memory in the middle of the run: smaller batches from the last completed step
@@ -1740,7 +1752,7 @@ class _BatchedMDRun:
             out.append(it)
         return out
 
-    def finish(self, it, failed, energy=None, forces=None, stress=None, bias=None):
+    def finish(self, it, failed, energy=None, forces=None, stress=None, bias=None, stopped=False):
         from ase.calculators.singlepoint import SinglePointCalculator
 
         at = self.structures[it.index].copy()
@@ -1776,9 +1788,15 @@ class _BatchedMDRun:
             traj,
             np.asarray(it.frame_steps, dtype=np.int64) if it.frames else None,
             bias=None if failed or bias is None else float(bias),
+            stopped=bool(stopped),
         )
 
-    def harvest(self, b):
+    def harvest(self, b, stopped=()):
+        """Finish the batch's structures at its current step. ``stopped`` (#850): rows whose PLUMED asked to stop at
+        this step. They finish as stopped; before the last step the others go back to the front of the queue at this
+        step, and a new batch continues them (their PLUMED is not updated twice at it)."""
+        stopped = set(stopped)
+        cont = bool(stopped) and b.step < self.cfg["steps"]
         # Include the last half kick and complete queued host copies at this sync.
         if b.md_core is not None and b.bad is None:
             flags = _nve_flags(b, final=True).cpu().numpy()
@@ -1788,10 +1806,13 @@ class _BatchedMDRun:
             flags = torch.stack([b.bad, _fast_of(b, self.cfg["dt"])]).cpu().numpy()
         self.stats.host_syncs += 1
         bad = flags[0] | flags[1]
-        if flags[1].any():
+        # the structures finishing here (the others are checked again in their new batch)
+        ending = np.array([not cont or j in stopped for j in range(b.S)])
+        if (flags[1] & ending).any():
             import warnings
 
-            warnings.warn(f"MD: structure(s) {[it.index for j, it in enumerate(b.items) if flags[1][j]]} blew up "
+            fast = [it.index for j, it in enumerate(b.items) if flags[1][j] and ending[j]]
+            warnings.warn(f"MD: structure(s) {fast} blew up "
                           f"(an atom moves more than {_RUNAWAY_STEP:g} A per step at the last step, with finite "
                           "energies and forces: the time step is too large for this system) and finish as failed")
         items_now = self.to_items(b, b.pos, b.vel)
@@ -1805,12 +1826,19 @@ class _BatchedMDRun:
             e = _system_sums(b, b.node_energy)
         W = b.W.cpu().numpy().astype(np.float64) if b.W is not None else None
         vol = b.volume.cpu().numpy().astype(np.float64)
+        keep = []
         for j, it in enumerate(items_now):
+            if not ending[j]:
+                keep.append(it)
+                continue
             stress = None
             if W is not None and np.isfinite(vol[j]):
                 s = W[j] / vol[j]
                 stress = voigt6(s)
-            self.finish(it, bool(bad[j]), float(e[j]), f[b.offsets[j] : b.offsets[j + 1]], stress, bias_e[j])
+            self.finish(it, bool(bad[j]), float(e[j]), f[b.offsets[j] : b.offsets[j + 1]], stress, bias_e[j],
+                        stopped=j in stopped and not bad[j])
+        for it in reversed(keep):
+            self.queue.appendleft(it)
 
     def requeue(self, b, budget_now):
         """Return the batch's structures to the front of the queue at their last completed step."""

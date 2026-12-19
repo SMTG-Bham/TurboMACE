@@ -71,7 +71,7 @@ reads it after each walker's ``update``. A walker whose input asks to stop (``CO
 ``NOSTOP``) ends at that step as a finished walker (``PIMDResult.stopped``); the others go on, and the run ends when
 none is left. PLUMED decides at its calculation and latches the request, so a calculation that is discarded
 (:meth:`PlumedBias.discard_evaluation`) or at a trial geometry still counts. Shared OPES groups and replica exchange
-cannot lose a walker and raise. ``turbomace.md`` raises on a stop request for now.
+cannot lose a walker and raise. ``turbomace.md`` ends a stopped structure the same way (``MDResult.stopped``).
 
 The potential energy (``ENERGY``, #854): when PLUMED asks for it at a step (``isEnergyNeeded``), a one-bead run passes
 the model's energy and gives PLUMED the model's forces and, when the run computes it (a barostat), its dE/dstrain

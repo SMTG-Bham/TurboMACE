@@ -275,14 +275,13 @@ class Session:
             self._commit(i, step)
 
     def _commit(self, i, step):
-        """PLUMED's update of structure ``i`` at ``step``. MD does not follow PLUMED's stop requests (COMMITTOR) yet,
-        so one raises here instead of the structure running on past it."""
-        bias = self.biases[i]
-        bias.commit(step)
-        if bias.stopped():
-            raise NotImplementedError(f"PLUMED asked structure {i} ({bias.inputs[0]}) to stop at step {step}: "
-                                      "turbomace.md does not follow stop requests yet (turbomace.pimd does); add "
-                                      "NOSTOP to the COMMITTOR or use pimd(..., beads=1)")
+        """PLUMED's update of structure ``i`` at ``step`` (a stop request it raises is read by :meth:`stops`)."""
+        self.biases[i].commit(step)
+
+    def stops(self):
+        """Rows of the batch whose PLUMED asked to stop at its last update (``COMMITTOR``, #850): the driver finishes
+        them at this step and continues the others in a new batch."""
+        return [j for j, i in enumerate(self.batch) if self.biases[i].stopped()]
 
     def close(self):
         for i, bias in enumerate(self.biases):

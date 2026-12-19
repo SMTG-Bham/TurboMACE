@@ -2,11 +2,11 @@
 
 ## Unreleased
 
-- Follow PLUMED stop requests in `turbomace.pimd` (#850): a `COMMITTOR` that reaches its basin ends that walker
-  (`PIMDResult.stopped`, not `failed`) and the others go on; checkpoints keep the stopped walkers, and a run whose
-  walkers have all stopped writes a last checkpoint. Before, PLUMED raised at the stop ("your md code cannot handle
-  plumed stop events"). Both backends register the stop flag. `MD.run(..., bias=)` still raises on a stop request,
-  now with a message.
+- Follow PLUMED stop requests in `turbomace.pimd` and `turbomace.md` (#850): a `COMMITTOR` that reaches its basin
+  ends that walker or structure (`PIMDResult.stopped`, `MDResult.stopped`, not `failed`) and the others go on (MD:
+  in a new batch from the same step). PIMD checkpoints keep the stopped walkers, and a run whose walkers have all
+  stopped writes a last checkpoint. Before, PLUMED raised at the stop ("your md code cannot handle plumed stop
+  events"). Both backends register the stop flag.
 
 - Add `PlumedReplicas.run` for fixed-cell walkers sharing a PLUMED OPES bias
   over MPI, with one or more beads per rank, a cross-rank model check and
