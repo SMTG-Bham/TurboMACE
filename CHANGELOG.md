@@ -988,7 +988,9 @@
 - Gaudi2 after the 19 December merge of `main` (#151): `load(device="hpu")` runs inside main's `_preload_cuda`
   context (a no-op for `hpu`); `SkinGraphBuilder` keeps the host search's int32 lists in main's `_SkinRecord`
   (`engine_edges` copies nothing for them); `domains=` resolves a Gaudi model, or a simulation configuration
-  holding one, to host tensors before main's CPU-rank checks; Gaudi cells for main's new capability rows.
+  holding one, to host tensors before main's CPU-rank checks; Gaudi cells for main's new capability rows;
+  `GaudiModel.compute_torch` takes the `host_cells` main's batched evaluator passes with a dispersion correction
+  (the D3/D4 MD and relaxation tests raised `TypeError` without it).
 - Gaudi2 device-resident loops above `DGEO_MAX_EDGES` (#168): `md_nve`, `md_nvt` and `relax_fire` no longer refuse
   skin lists too large for the device geometry (or `device_geometry` off). On this host-geometry path u and v stay on
   the card, each force step forms the live edges on the host from x0 + u, and the asynchronous rebuild groups the next
