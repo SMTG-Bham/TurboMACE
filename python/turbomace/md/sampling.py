@@ -87,12 +87,18 @@ class SamplingBias(NativeBias):
             return
         data = self.rows[index][2].copy()
         data[:, 0] *= self.timestep
-        self.format_records(data)
+        metadata = self.format_records(data)
+        for name, cv in zip(self.names, self.cvs):
+            if cv.periodic:
+                metadata["min_" + name] = "-pi"
+                metadata["max_" + name] = "pi"
+        header = ["FIELDS " + " ".join(self.columns)]
+        header.extend(f"SET {key} {value}" for key, value in metadata.items())
         np.savetxt(
             self.records[index],
             data,
-            comments="#! FIELDS ",
-            header=" ".join(self.columns),
+            comments="#! ",
+            header="\n".join(header),
         )
 
 
@@ -292,6 +298,7 @@ class Metadynamics(SamplingBias):
     def format_records(self, data):
         # PLUMED stores the negative free-energy increment, not the applied height.
         data[:, -2] *= self.gamma / (self.gamma - 1)
+        return dict(multivariate="false", kerneltype="stretched-gaussian")
 
     def free_energy(self, bias):
         return -self.gamma / (self.gamma - 1) * bias
