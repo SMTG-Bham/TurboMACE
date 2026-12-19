@@ -13,6 +13,10 @@
   managed run's continuation), and the errors give the same reasons. Nothing that ran before is refused, and
   nothing refused now runs; the refusal test also covers HMA and `domains=`.
 
+- Check the BLAS libraries used by the CPU engine on Linux AArch64 (#822). If either single- or double-precision
+  GEMM resolves to Cray LibSci, engine creation stops with instructions for switching to OpenBLAS. This prevents
+  crashes and incorrect results observed on NVIDIA Grace.
+
 - Fix the training path's projected contraction and convolution (`TrainableProgram`, #799, #798) when blocks or
   instructions share a coupling index table but not its values: their plans were cached by the index table's name
   alone, so the second used the first's plan. The plans are now keyed by every tensor and size they read. The
