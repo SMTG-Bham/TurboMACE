@@ -224,3 +224,42 @@ def test_cross_structure_edges_are_refused(monkeypatch):
     monkeypatch.setattr(nb, "build_graph", joined)
     with pytest.raises(ValueError, match="joins two structures"):
         readout_features(program, sample_structures()[:2], forces=False)
+
+
+@pytest.mark.parametrize("variant", ["residual", "nonlinear_mixed", "agnesi_zbl"])
+def test_coordinate_sweep_agrees_with_forward_mode_ad(variant):
+    """A third, independent cross-check of the force design (#804): forward-mode AD of phi along a random position
+    direction v (dual numbers through the reference executor, over the reverse pass that gives phi) equals
+    -sum_k J[k] v_k over each structure's coordinates, on structures of different sizes (16, 2 and 16 atoms); the
+    energy's tangent equals -F . v."""
+    import torch.autograd.forward_ad as fwAD
+
+    from turbomace.readout_fit import _inputs, _ReadoutExecutor, _species_of
+
+    program = variant_export(variant)
+    structures = sample_structures()[:2] + [sample_structures(seed=4)[0]]
+    f = readout_features(program, structures, orientation="coordinates")
+    names = readout_weights(program)
+    g, _, _ = build_graph(structures, float(program.meta["r_max"]), _species_of(program))
+    S, sysn = len(structures), np.asarray(g.system)
+    t = lambda a, dt=torch.float64: torch.as_tensor(np.asarray(a), dtype=dt)  # noqa: E731
+    system = t(g.system, torch.long)
+    copies = {n: torch.zeros((S,) + np.asarray(program.tensors[n]).shape, dtype=torch.float64, requires_grad=True)
+              for n in names}
+    ex = _ReadoutExecutor(program, copies, system, dtype=torch.float64, device=torch.device("cpu"),
+                          inputs=_inputs(program, sysn, S, None))
+    v = np.random.default_rng(1).normal(size=np.asarray(g.positions).shape)
+    edge_index = torch.stack([t(g.sender, torch.long), t(g.receiver, torch.long)])
+    with fwAD.dual_level():
+        pos = fwAD.make_dual(t(g.positions), t(v))
+        energy = ex.energy(pos, t(g.species, torch.long), edge_index, t(g.shifts), system, S)
+        grads = torch.autograd.grad(energy.sum(), [copies[n] for n in names], create_graph=True)
+        phi = torch.cat([gr.reshape(S, -1) for gr in grads], 1)
+        tangent = fwAD.unpack_dual(phi).tangent.detach().numpy()
+        e_tangent = fwAD.unpack_dual(energy).tangent.detach().numpy()
+    np.testing.assert_allclose(fwAD.unpack_dual(phi).primal.detach().numpy(), f.phi, rtol=0, atol=1e-12)
+    jv = -f.jac * v.reshape(-1, 1)  # rows 3 a + i
+    want = np.stack([jv[np.repeat(sysn, 3) == s].sum(0) for s in range(S)])
+    np.testing.assert_allclose(tangent, want, rtol=0, atol=1e-12 * max(1.0, np.abs(want).max()))
+    fv = np.array([-(f.forces * v)[sysn == s].sum() for s in range(S)])
+    np.testing.assert_allclose(e_tangent, fv, rtol=0, atol=1e-12 * max(1.0, np.abs(fv).max()))

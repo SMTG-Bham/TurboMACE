@@ -1026,7 +1026,10 @@ ridge path of `turbomace.readout_fit`, and checks the exported program on the en
 (`orientation="weights"`) against one pass per atom coordinate, seeded in every structure of a batch at once
 (`"coordinates"`, #804). It runs on the rMD17 molecules of `readout-ridge` and on 135-atom SrTiO3 cells with stress,
 where the weight sweep has fewer passes. It reports time, CUDA peak memory, the difference between the two designs
-and the choice `"auto"` makes. See the [15 December baseline](baselines/readout-sweeps-2026-12-15.md).
+and the choice `"auto"` makes. On CUDA it also reports the peak of `forces=False` (energies and φ, no derivative graph
+kept), so the difference is what keeping the graph costs. `--cases` loads only the molecules it selects. See the
+[15 December baseline](baselines/readout-sweeps-2026-12-15.md) and the
+[19 December memory baseline](baselines/readout-sweeps-memory-2026-12-19-rtx4080.md).
 
 `turbomace bench readout-stability MODEL.tmace DATA_DIR` takes `readout-ridge`'s fits away from their data: the
 penalty sweep, the fitted correction on test frames stretched ×1.5 and ×2, and Langevin NVT at 500 and 1000 K (bonds
