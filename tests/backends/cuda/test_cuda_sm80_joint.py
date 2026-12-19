@@ -23,13 +23,13 @@ sto = sys.argv[3] == "sto"
 unit = (Atoms("SrTiO3", scaled_positions=[[0,0,0],[.5,.5,.5],[.5,.5,0],[.5,0,.5],[0,.5,.5]],
               cell=[3.905]*3, pbc=True) if sto else bulk("Si", "diamond", a=5.43, cubic=True))
 out = {}
-for i, (repeat, scale) in enumerate([(2, 1.), (5, 1.), (5, 1.8), (5, 1.), (2, 1.)]):
+for i, (repeat, scale) in enumerate([(2, 1.), (5, 1.), (5, 1.8), (5, 1.), (7, 1.), (8, 1.), (8, 1.8), (2, 1.)]):
     a = unit * repeat
     del a[-1]
     a.set_cell(a.cell * scale, scale_atoms=True)
     a.rattle(.03, seed=7)
     graph, *_ = build_graph([a], model.r_max + .1, model.species_of)
-    if repeat == 5:
+    if repeat >= 5:
         assert (len(graph.sender) >= 32 * len(a)) == (scale == 1.)
     print("JOINT CASE", i, file=sys.stderr, flush=True)
     dg = model.device_graph(graph, repeated=False)
@@ -58,8 +58,15 @@ def test_sm80_small_joint_receiver(tmp_path, material, checkpoint):
     for name, opts in (("auto", {}), ("reference", {"TM_CONV_ATOMIC": "1"}), ("det", {"TM_DETERMINISTIC": "1"})):
         env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **opts}, remove=controls)
         child = run_python(_RUN, tmp_path / f"{name}.npz", os.environ[checkpoint], material, cwd=ROOT, env=env)
-        selected = ["SM80 small joint receiver" in c for c in child.stderr.split("JOINT CASE ")[1:]]
-        assert selected == ([False, True, False, True, False] if name == "auto" else [False] * 5), child.stderr
+        # The joint kernel covers partial tiles and rows past the small
+        # graph cutoff. Explicit schedules retain the per-warp path.
+        cases = child.stderr.split("JOINT CASE ")[1:]
+        small = ["SM80 small joint receiver" in c for c in cases]
+        sums = ["SM80 joint block sums" in c for c in cases]
+        assert len(cases) == 8
+        expected = [1, 3, 4] if material == "sto" else [1, 3]
+        assert [i for i, yes in enumerate(small) if yes] == (expected if name == "auto" else []), child.stderr
+        assert [i for i, yes in enumerate(sums) if yes] == ([4, 5] if name == "auto" else []), child.stderr
     with np.load(tmp_path / "auto.npz") as got, np.load(tmp_path / "reference.npz") as ref:
         assert got.files == ref.files and got.files
         for k in got.files:

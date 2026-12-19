@@ -217,6 +217,40 @@ class TurboMACECalculator(Calculator):
         self._dispersion_charge_state = None
         self._polar_state = None
 
+    def autotune(self, atoms, *, cache_dir=None, refresh=False):
+        """Choose a CUDA fp32 forward schedule for a representative ASE structure.
+
+        Time repeated evaluations on an idle GPU before starting a long run. The
+        choice belongs to the loaded model, including other calculators sharing it.
+        Only matching, untiled graphs use it. A new call replaces the last choice.
+
+        Parameters
+        ----------
+        atoms : ase.Atoms
+            Nonempty structure to evaluate with the current skin and neighbour backend.
+        cache_dir : path-like, optional
+            Directory for validated choices. Defaults to ``turbomace/forward`` under
+            ``XDG_CACHE_HOME`` or ``~/.cache``.
+        refresh : bool, optional
+            Repeat the search even if a matching choice exists.
+
+        Returns
+        -------
+        dict
+            ``schedule`` (``"auto"`` keeps the default), ``cached`` (a cache hit),
+            ``timings_ms`` (screening medians), ``screen_calls`` (16 or 32
+            samples per completed screen), ``pruned_calls``
+            (sample counts for eliminated schedules), ``confirmation_ms`` (up to two
+            fresh comparisons with the default, empty on a cache hit)
+            and ``seconds`` (total elapsed time including preparation). The top-level
+            choice applies to the original list. When ASE can build a shorter
+            one, ``inner`` reports its choice and ``first_call`` gives its
+            earliest possible use. A hit then requires both entries.
+        """
+        from ._cuda_tune import autotune
+
+        return autotune(self, atoms, cache_dir=cache_dir, refresh=refresh)
+
     def _snapshot(self, atoms):
         """ASE's ``self.atoms = atoms.copy()`` of :meth:`Calculator.calculate`, without a new object when the copy
         this calculator made last has the same layout. ASE drops ``self.atoms`` whenever the structure has

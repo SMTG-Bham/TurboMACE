@@ -5,6 +5,20 @@
 - Add `PlumedReplicas.run` for fixed-cell walkers sharing a PLUMED OPES bias
   over MPI, with one or more beads per rank and checks for coordinated restart (#974).
 
+- Combine four warps’ edge derivatives before the atomic updates in eligible dense SM80 fp32 joint angular receivers above 12 atoms per streaming multiprocessor.
+
+- Fix an FP64 CUDA launch failure on GPUs with less than 120 KiB of shared memory per block for 96-channel convolutions with 40 outputs per channel.
+
+- Add optional `TurboMACECalculator.autotune(atoms)` for repeated CUDA fp32 spline evaluations. It compares forward kernels that vary the work per warp and reuse of radial weights. It screens challengers in 16 calls, extending races within 3% to at most 32 calls. It reports the sample counts in `screen_calls` and confirms wins with full measurements. It skips the last timing pair when the median saving cannot reach 2%. It caches separate choices for the original and shorter neighbour lists. Both lists share one model fingerprint per call and repeat lookups reuse the library digest.
+
+- Start the SM86 fp32 forward and backward spline schedules at 512 atoms on eligible graphs.
+
+- Use fixed-width FP32 linear kernels on eligible A100 graphs of 1,024–2,048 atoms.
+
+- Start the A100 fp32 forward convolution tile schedule at 1,024 atoms.
+
+- Enable CUDA graph replay for stable SM80 fp32 image lists at 1,280–2,048 atoms.
+
 - Combine angular derivatives in eligible small, dense A100 fp32 backward passes.
 
 - Try the checked 1,792-interval fp32 grid on SM80 for eligible single-pair Agnesi tables.

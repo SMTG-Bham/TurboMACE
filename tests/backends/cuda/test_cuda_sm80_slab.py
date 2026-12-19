@@ -20,7 +20,7 @@ from turbomace.neighbors import build_graph
 
 m = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=sys.argv[2])
 out = {}
-for n in (2047, 2048, 2049, 4091, 2047):
+for n in (1023, 1024, 1080, 2047, 2048, 2049, 4091, 1023):
     print("SLAB CASE", n, file=sys.stderr, flush=True)
     a = bulk("Si", "diamond", a=5.43, cubic=True) * (8, 8, (n + 511) // 512)
     if len(a) > n:
@@ -52,7 +52,9 @@ def test_sm80_forward_slab_tiles(tmp_path, precision):
         env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **opts}, remove=controls)
         child = run_python(_RUN, tmp_path / f"{name}.npz", precision, cwd=ROOT, env=env)
         taken = ["SM80 slab grid" in case for case in child.stderr.split("SLAB CASE ")[1:]]
-        assert taken == ([False, True, True, True, False] if name == "auto" else [False] * 5)
+        first = 1024 if precision == "fp32" else 2048
+        sizes = (1023, 1024, 1080, 2047, 2048, 2049, 4091, 1023)
+        assert taken == [name == "auto" and n >= first for n in sizes]
     with np.load(tmp_path / "auto.npz") as auto, np.load(tmp_path / "original.npz") as old:
         assert auto.files == old.files and auto.files
         for key in auto.files:

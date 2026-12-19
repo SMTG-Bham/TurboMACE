@@ -36,8 +36,13 @@ outputs = {}
 # A partial receiver tile, then a lower density and wider skin lists. Reuse
 # the model so a shape-only dispatch or stale graph capture is visible.
 large = 12 if sto else 11
-for index, repeat in enumerate((4, large, large, large, large, 4)):
+for index, repeat in enumerate((4, large, large, large, large, 5 if sto else 4, 6, 5 if sto else 4)):
     atoms = unit * repeat
+    # The isolated atom brings Si to 511, then 512 on the return from large graphs.
+    if index == 0 and not sto:
+        del atoms[-2:]
+    if index in (5, 6):
+        del atoms[-1]
     if index == 2:
         atoms.set_cell(atoms.cell * 1.3, scale_atoms=True)
         del atoms[-1]  # distinct size for checking the sparse dispatch
@@ -48,7 +53,7 @@ for index, repeat in enumerate((4, large, large, large, large, 4)):
     if thermal_si:
         atoms.set_cell(atoms.cell * (0.98 if index == 3 else 0.96), scale_atoms=True)
     atoms.rattle(0.08 if thermal_si else 0.0001 if index == 1 else 0.03, seed=9)
-    skin = 0.02
+    skin = {5: 1.0, 6: 0.5, 7: 1.5}.get(index, 0.02)
     if index in (3, 4):
         # Thermal lists just inside and outside the per-species density limit.
         del atoms[-(index - 1):]
@@ -76,6 +81,13 @@ for index, repeat in enumerate((4, large, large, large, large, 4)):
         degree = len(graph.sender) / len(graph.positions)
         lower, upper = (96, 100) if sto else (52, 64)
         assert lower < degree <= upper if index == 3 else degree > upper
+    if index in (5, 6, 7):
+        degree = len(graph.sender) / len(graph.positions)
+        limit = 116 if sto else 74
+        if index == 5:
+            assert (100 if sto else 64) < degree <= limit
+        elif index == 7:
+            assert degree > limit
     dg = model.device_graph(graph)
     for step in range(3):
         x = graph.positions.copy()
@@ -90,7 +102,7 @@ np.savez(sys.argv[1], **outputs)
 """
 
 
-@pytest.mark.parametrize("material,large,small", [("si", 10649, 513), ("sto", 8641, 321)])
+@pytest.mark.parametrize("material,large,small", [("si", 10649, 511), ("sto", 8641, 321)])
 @pytest.mark.parametrize("precision", ["fp32", "mixed"])
 def test_sm86_large_replay(tmp_path, material, large, small, precision):
     import torch
@@ -116,7 +128,12 @@ def test_sm86_large_replay(tmp_path, material, large, small, precision):
         for schedule in ("SM86 slab grid", "SM86 split receiver", "SM86 spline row reuse", slabs, ordered):
             for n in (large, large - 2):
                 assert (f"{schedule}, N={n}" in log) == (name == "auto"), log
-            for n in (small, large - 1, large - 3):
+            medium = (625, 1080) if material == "sto" else (512, 1728)
+            for n in medium:
+                assert (f"{schedule}, N={n}," in log or f"{schedule}, N={n}\n" in log) == (
+                    name == "auto" and precision == "fp32"
+                ), log
+            for n in (small, large - 1, large - 3, medium[0] + 1):
                 assert f"{schedule}, N={n}" not in log
         if name == "auto":
             assert f"SM86 spline row reuse, N={large}, channels=16" in log

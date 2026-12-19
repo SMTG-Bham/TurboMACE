@@ -1,5 +1,30 @@
 # Reproducible benchmarks
 
+For CUDA forward calibration, compare a fresh default model with a separate
+`TurboMACECalculator` after `autotune(atoms, refresh=True)`. Record the returned
+schedule and calibration time separately. Measure repeated and moving frames
+with identical skin settings. Include an untuned build control, odd atom counts,
+changed graph densities and a return to the original graph. Profile outside
+timing and verify the schedule in the `TM_DEBUG=1` log. Check which list is
+active in each timing window. On a stationary structure, the switch may be
+as early as call 16 or as late as call 256.
+Check the fallback to the longer list after a displacement. Include incomplete
+512-row tiles for `reuse` and rattled structures to test the factored kernels.
+Record first and subsequent cache hits separately with the same saved schedule.
+Retain `screen_calls` (16 or 32), `confirmation_ms` and `pruned_calls`.
+Count how many pairs were needed and use fresh frames for the independent
+comparison. Only complete samples have screening medians.
+The calibration thresholds do not change the 3% regression gate.
+See the [adaptive screening comparisons](baselines/cuda-adaptive-2026-12-18/README.md)
+for fresh searches, cache hits and repeat runs.
+The [CUDA calibration results](baselines/cuda-autotune-2026-12-18/README.md)
+include a trajectory replay script, time to recover the search cost and
+controlled comparisons on the RTX 3060, A100 and B200.
+
+For a CUDA forward split that exceeds the shared memory limit, use
+`TM_FWD_J=1` as the working control. Record the per-block limit, precision,
+channels per lane and output width. Check the switch in a separate debug run.
+
 For CUDA resident inputs, time host and device positions separately. Include a stream change and replace the pinned input while leaving the device storage in place. Compare energy, forces and virial with `TM_STATIC_IO=0`.
 
 Compare short CUDA force and virial calls with the default, `TM_TAIL_FUSE=1` and `TM_TAIL_FUSE=0` in separate processes. Include a graph with a row longer than 64 edges and a graph above 4,096 edges.
@@ -449,8 +474,14 @@ table preparation and the hot and quenched trajectory replays separately.
 
 For [A100 fp64 convolution](baselines/sm80-fp64-2026-12-17.md), check
 `SM80 slab grid` and its row count with `TM_DEBUG=1` before timing.
+For fp32 use 1,023, 1,024 and 1,080 atoms to check the lower boundary.
 Report the mean edge count including the skin. Use the previous revision
 for the 128-row control because `TM_FWD_CPT=1` disables both tile sizes.
+
+For SM86 fp32, also time 512–8,191 atoms. Include the ASE skin change at
+1,024 and the inner list at 4,096. Compare the default with each override
+separately and with both together. Use `TM_DEBUG=1` outside the timed loop
+to verify dispatch after each size change.
 
 For the [SM86 large-cell schedules](baselines/sm86-large-conv-2026-12-17.md),
 compare automatic dispatch with
@@ -490,7 +521,11 @@ for the trajectory recipe, instruction counts and paired resident checks.
 
 On A100, include 216, 512 and 1,000 Si atoms and 625 and 1,080 SrTiO₃ atoms
 in small fp32 tests. Compare joint angular receiver timings against the previous
-build with automatic settings and repeat after sustained use.
+build with automatic settings and repeat after sustained use. Include partial
+32-edge tiles, neighbours outside the radial cutoff, graphs above and below
+12 atoms per SM and a cell above 2,048 atoms.
+See the [SM80 receiver measurements](baselines/cuda-joint-sm80-2026-12-18/README.md) for
+separate receiver and end-to-end timings.
 
 On A100, compare single-element MPA-0 medium fp32 with `TM_GRID_STEPS` unset and
 with `TM_GRID_STEPS=1`. Use `TM_DEBUG=1` for an untimed call to verify the
@@ -854,6 +889,13 @@ MASTER_ADDR=$(hostname) MASTER_PORT=29500 srun -n 3 --gres=gpu:3 turbomace bench
 
 **Device memory (CUDA).** `python -m bench.memory_breakdown model.tmace --sizes 6 12 20 --precision fp32 fp64
 --output mem.json` prints the engine's device memory per atom by category for rattled SrTiO3 cells.
+
+For the fixed-width SM80 fp32 linear kernels compare automatic selection
+with `TM_LIN_BIG_BN=64` at 1,024–2,048 atoms. Use the same channel widths
+and atom order for both runs.
+
+For SM80 fp32 prepared image lists, compare automatic replay with `TM_GRAPH_MAX=1280`
+at 1,280–2,048 atoms. Include a change of neighbour-list version.
 
 **CUDA graph replay.** Record each case's replay eligibility when comparing schedules. `TM_PROFILE=1` disables
 replay, so keep profiles separate from wall timings.

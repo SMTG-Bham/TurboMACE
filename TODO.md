@@ -5,6 +5,24 @@ Measure the cost of shared state checks on longer runs and across nodes.
 
 ## CUDA spline measurements
 
+- Check how often 16-call screens change the selected schedule on noisy GPUs, count repeat confirmations and compare the resulting trajectory times.
+
+- Measure two channels per lane on wide fp64 layers where three would exceed the shared memory limit. Compare with the one-warp fallback.
+
+- Check the factored forward kernels on additional CUDA architectures and non-crystalline workloads before changing any default schedules.
+- Quantify how often each calibrated neighbour list runs during diffusion and variable-cell relaxation.
+- Check the cost of the first calibration cache lookup on shared filesystems.
+- Track how often small confirmed savings survive full trajectories on shared GPUs.
+- Compare cold and warm search costs separately when checking early exits on new GPU families.
+
+- Test the four-warp reduction on other architectures, disordered graphs and smaller cells with stable clocks before widening the SM80 selection.
+
+- Measure the SM80 fp32 linear schedule on more model widths before extending the 1,024–2,048 atom window.
+
+- Test the 1,024-atom SM80 fp32 forward crossover on other channel counts before extending it.
+
+- Include the first four eager calls and capture cost when timing short A100 ASE trajectories.
+
 - Check sustained fp32 timings near 1,024 atoms when tuning the small SM80 angular receiver.
 
 - Keep the SM80 single-pair fp32 grid paired with `TM_GRID_STEPS=1` in A100 checks.
@@ -18,7 +36,7 @@ Measure the cost of shared state checks on longer runs and across nodes.
 
 - Measure the crossover between compact and fp32 forward rows on other SM86 GPUs.
 - Profile the ordered SM86 receiver in fp32 and mixed precision on other three-species models and cards.
-- Check the SM86 three-species limit on compressed thermal cells above 100 edges per atom.
+- Check compressed SM86 thermal cells near the three-species limits of 116, 104 and 100 edges per atom.
 - Check the SM86 half-warp forward schedule and 32- and 64-channel
   backward groups on other cards and additional single-element melts.
 

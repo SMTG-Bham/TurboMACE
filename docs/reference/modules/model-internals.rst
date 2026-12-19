@@ -98,6 +98,11 @@ turbomace.neighbors
 
 .. currentmodule:: turbomace.neighbors
 
+.. py:data:: ASE_INNER_DELAY
+
+   Number of calls on the original ASE neighbour list before the usual
+   shorter-list trial. A delayed trial can override this value for its list.
+
 .. py:data:: ASE_INNER_LIMIT
 
    Exclusive upper atom count for the small SM80 ASE neighbour-list trial.

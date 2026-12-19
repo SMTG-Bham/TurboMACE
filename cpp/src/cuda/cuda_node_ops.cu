@@ -9,6 +9,9 @@
 
 namespace turbomace {
 namespace TM_NS {
+
+static bool auto_mx_basis();
+
 namespace {
 
 // ============================================================================ kernels
@@ -1443,9 +1446,14 @@ static auto simt_scale(int sc) {
 
 // One kernel covers a whole launch. Every participating species range and
 // every path into its output must agree on the channel dimensions.
-static auto simt_kernel(const lsm::Args& a, int sc, bool sm100, bool basis = false) {
+static auto simt_kernel(const lsm::Args& a, int sc, const CudaEngineImpl& E, bool basis = false) {
   static const bool tune = !std::getenv("TM_LIN_BIG_BN");
-  if (!sm100 || !tune || (a.trans && !a.wt)) return simt_scale(sc);
+  // The fixed channel dimensions also help medium SM80 graphs. Preserve
+  // explicit tuning and use the same masked row tails as on SM100.
+  const bool ampere = E.sm80 && E.g.N >= 1024 && E.g.N <= 2048 && !E.active_tile_rows &&
+                      !E.halo.on && !E.alch && !E.repeated_weights && !E.checkpoint &&
+                      !E.tf32 && auto_mx_basis();
+  if (E.mixed || (!E.sm100 && !ampere) || !tune || (a.trans && !a.wt)) return simt_scale(sc);
   const int k = a.t[0].K, n = a.s[0].cols;
   bool full = true, single = true;
   for (int i = 0; i < a.nseg; ++i) {
@@ -1940,7 +1948,7 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
       CK(cudaFuncSetAttribute(k_lin_tc2<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::T2_SMEM));
       k_lin_tc2<true><<<unsigned(ncta), lsm::T2THREADS, lsm::T2_SMEM, E.stream>>>(a);
     } else {
-      auto kf = simt_kernel(a, sc ? sc->mode : 0, !E.mixed && E.sm100, true);
+      auto kf = simt_kernel(a, sc ? sc->mode : 0, E, true);
       if (trim40 && E.sm100 && !E.mixed && !sc && a.nseg == 4) {
         const int k = a.t[0].K, n = a.s[0].cols;
         bool fixed = true;
@@ -2705,7 +2713,7 @@ struct CLinear : COp {
           kf<<<unsigned(ncta), unsigned(2 * bbn), size_t(smem), E.stream>>>(A);
         } else {
           auto kf = bbn == 128 ? (sc == 2 ? k_lin_simt<128, 2> : sc ? k_lin_simt<128, 1> : k_lin_simt<128, 0>)
-                               : simt_kernel(A, sc, linear_sm100);
+                               : simt_kernel(A, sc, E);
           kf<<<unsigned(ncta), unsigned(2 * bbn), 0, E.stream>>>(A);
         }
       } else if (A.nseg && ncta && tc && tc2) {

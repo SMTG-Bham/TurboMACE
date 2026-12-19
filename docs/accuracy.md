@@ -3,19 +3,28 @@
 Use the original mace-torch checkpoint in float64 as the reference. Compare the same structures, head, charge, spin, dispersion and boundary conditions. For a worked comparison on
 your own structures, see [Export a model](guide/export.md).
 
-## Shared OPES walkers
+On CUDA, a forward convolution that exceeds the shared memory limit for a
+split reduction uses the single-warp summation order. Comparisons across
+GPUs with different limits can differ by rounding. The 96-channel fp64
+test checks both staged and unstaged kernels against `TM_FWD_J=1`.
 
-With `TM_PLUMED_MPI_KERNEL` set to the MPI and OPES enabled kernel, run
-`python -m pytest -q tests/pimd/test_plumed_replicas.py`. The integration test
-uses four CPU ranks in two groups. For one and eight beads, each group replays
-the measured centroids directly through PLUMED. It checks the bias within
-1e-11 eV, the bias forces within 1e-10 eV/Å, and the times and centres of
-the shared kernels. Each walker's bias must also differ from an independent
-replay. Resuming after step four must reproduce the bias, beads and kernel
-records through step eight. The test also rejects a missing rank checkpoint,
-an altered state and a kernel list with extra records.
-This tests the interface on a harmonic model. It does not establish
-free-energy convergence.
+## CUDA forward calibration
+
+During [calibration](guide/interfaces.md#tune-a-cuda-calculator), the calculator
+checks each candidate against the same model's ordinary fp32 result
+before timing it. The same checks apply to 16-call screens, extended
+screens and candidates eliminated early. The search can skip a redundant
+timing pair only after checking the candidate.
+Limits on absolute differences are 10⁻⁵ eV per atom in total energy,
+10⁻⁵ eV/Å in any force component and 10⁻⁶ eV/Å³ in any available
+stress component. A nonfinite reference stops calibration. A failed
+candidate is excluded. If two neighbour lists are timed, each has its own
+reference. Factoring the radial weight into the input before the angular
+contraction changes fp32 rounding. The check covers the supplied frame. Each timing comparison repeats the
+check, and cached alternatives also need to pass. Include frames on both
+sides of a list switch and after a displacement restores the original list
+when checking your own trajectories. Validate
+other configurations against the original checkpoint before production.
 
 ## Short CUDA force reductions
 
@@ -259,16 +268,25 @@ check. A different batch shape can change cuBLAS rounding. The first
 convolution can copy a subset of columns to the host for fitting, with
 the original coefficient precision and reconstruction checks.
 
-On smaller SM80 fp32 graphs the joint angular derivative and the two-block
-receiver can change rounding in forces and stress. Deterministic mode excludes
-this atomic path. Check replay across changes of size and neighbour count.
+On SM80 fp32 graphs the joint angular derivative, the two-block receiver
+and the four-warp reduction within each 32-edge tile can change rounding
+in forces and stress. Exercise both sides of the 12-atoms-per-SM and
+32-edges-per-atom thresholds. Deterministic mode excludes this atomic path. Check replay across changes of size and neighbour count.
 
-Larger SM80 fp64 forward tiles change the order in which blocks are
-scheduled. Each channel retains its spline coefficients, arithmetic and
+On SM80 the fp32 image-list replay test changes the positions, cell and stream
+and rebuilds the list. It compares forces, energies and stresses with automatic
+replay limited to graphs below 1,280 atoms.
+
+The fixed-width SM80 linear kernels keep the fp32 multiply-adds and reduction
+order of the generic 64-column kernels. Compare with `TM_LIN_BIG_BN=64` in
+deterministic mode for full and partial species tiles.
+
+SM80 forward tiles, including fp32 tiles from 1,024 atoms and the larger
+fp64 tiles, change the order in which blocks are scheduled. Each channel retains its spline coefficients, arithmetic and
 neighbour order. The backward pass retains its usual atomic rounding.
 
-Grouping receivers by channel in the large SM86 fp32 forward convolution
-preserves each receiver’s edge order. The two halves of a warp share
+Grouping receivers by channel in SM86 fp32 forward convolution preserves
+each receiver’s edge order, including on partial tiles from 512 atoms. The two halves of a warp share
 no edge data, even with unequal neighbour counts or only one active
 receiver in the final warp. Reusing the last spline row also
 preserves the local coordinate and polynomial evaluation for each edge.
@@ -650,6 +668,20 @@ difference below 2% and relative RMS displacement difference below 5%. These
 offline checks are independent of the runtime guards. Verify new observables and
 longer trajectories against full-force controls. Passing endpoint energy checks alone
 cannot establish agreement of dynamical observables.
+
+## Shared OPES walkers
+
+With `TM_PLUMED_MPI_KERNEL` set to the MPI and OPES enabled kernel, run
+`python -m pytest -q tests/pimd/test_plumed_replicas.py`. The integration test
+uses four CPU ranks in two groups. For one and eight beads, each group replays
+the measured centroids directly through PLUMED. It checks the bias within
+1e-11 eV, the bias forces within 1e-10 eV/Å, and the times and centres of
+the shared kernels. Each walker's bias must also differ from an independent
+replay. Resuming after step four must reproduce the bias, beads and kernel
+records through step eight. The test also rejects a missing rank checkpoint,
+an altered state and a kernel list with extra records.
+This tests the interface on a harmonic model. It does not establish
+free-energy convergence.
 
 ## Classical umbrella sampling
 

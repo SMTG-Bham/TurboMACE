@@ -68,7 +68,7 @@ The [user guide](https://turbomace.readthedocs.io/en/latest/guide/) covers inter
 | Feature | What TurboMACE supports |
 | --- | --- |
 | Supported models | Export MACE and ScaleShiftMACE checkpoints such as MACE-MP-0, MACE-OMAT-0 and MACE-OFF23, including models with multiple heads, charge and spin inputs, attention or ZBL repulsion. The exporter also converts supported metatrain MACE checkpoints and archives. [Model export](https://turbomace.readthedocs.io/en/latest/guide/export.html) |
-| Hardware and precision | CPU, NVIDIA CUDA and experimental AMD HIP (tested on MI210) support fp32 and fp64. Apple Metal uses fp32. CUDA also offers TF32 and [mixed precision](https://turbomace.readthedocs.io/en/latest/accuracy.html#mixed-precision-cuda). All four engines support spline or exact radial evaluation. CUDA normally builds spline tables on the GPU, reuses unchanged pair grids and tries quintic tables when cubic tables exceed the budget. On A100, eligible small fp32 graphs can combine angular derivatives in the backward pass. On A100, large single-element and dense three-element cells can use larger fp64 forward tiles for spline convolution. On SM80 and SM86, eligible single-pair fp32 models first try a checked 1,792-interval grid. On large cells, SM86 can process two receivers per warp in fp32 and default mixed forward convolution, reuse coefficients on consecutive spline lookups and split backward work across two edge groups for single-element and dense three-element cells. The fp32 and default mixed-precision backward passes can reuse the forward spline order in groups of 32 channels for single-element cells and 64 for dense three-element cells. |
+| Hardware and precision | CPU, NVIDIA CUDA and experimental AMD HIP (tested on MI210) support fp32 and fp64. Apple Metal uses fp32. CUDA also offers TF32 and [mixed precision](https://turbomace.readthedocs.io/en/latest/accuracy.html#mixed-precision-cuda). All four engines support spline or exact radial evaluation. CUDA normally builds spline tables on the GPU, reuses unchanged pair grids and tries quintic tables when cubic tables exceed the budget. On A100, eligible small fp32 graphs can combine angular derivatives in the backward pass. At 1,024–2,048 atoms on A100, eligible fp32 linear layers can specialise for fixed channel counts. On A100, eligible fp32 spline convolutions group forward work by channel from 1,024 atoms. Large single-element and dense three-element cells can use larger fp64 forward tiles for spline convolution. On SM80 and SM86, eligible single-pair fp32 models first try a checked 1,792-interval grid. On eligible SM86 cells, starting at 512 atoms in fp32 or 8,192 in default mixed precision, forward convolution can process two receivers per warp, reuse coefficients on consecutive spline lookups and split backward work across two edge groups for single-element and dense three-element cells. The fp32 and default mixed-precision backward passes can reuse the forward spline order in groups of 32 channels for single-element cells and 64 for dense three-element cells. |
 | Predictions and model committees | Compute energies, forces and stress for one structure or a batch. Request per-atom energies and, for supported short-range models, per-atom virials. CPU and CUDA model committees report means, variances and per-atom force disagreement. [Calculations](https://turbomace.readthedocs.io/en/latest/guide/compute.html) |
 | Charges and electric fields | PolarMACE predicts atomic charges and dipoles. MACELES predicts latent charges and their long-range energy. PolarMACE and MACEField support applied fields, Born effective charges and polarizability. [PolarMACE](https://turbomace.readthedocs.io/en/latest/guide/polar.html) · [MACELES](https://turbomace.readthedocs.io/en/latest/guide/maceles.html) · [MACEField](https://turbomace.readthedocs.io/en/latest/guide/macefield.html) |
 | Dispersion and electrostatics | DFT-D2 (H through Xe), D3 with standard or modified damping, charge-dependent D4, and FourierD3 for fully periodic cells. D3 and D4 support a three-body term. CPU and CUDA can sum potentials or add fixed-charge Ewald, particle-mesh Ewald or damped shifted-force electrostatics. [Dispersion](https://turbomace.readthedocs.io/en/latest/guide/dispersion.html) |
@@ -84,6 +84,9 @@ The [user guide](https://turbomace.readthedocs.io/en/latest/guide/) covers inter
 
 For support by device, model and workflow, see the [backend capability matrix](https://turbomace.readthedocs.io/en/latest/reference/capabilities.html).
 
+On A100, eligible fp32 ASE calls with 1,280–2,048 atoms can replay a
+CUDA graph after four calls with the same prepared neighbour list.
+
 For dense, nearly stationary ASE cells on A100, the calculator can try
 a [shorter neighbour list](docs/guide/compute.md#ase-calculator-lists)
 from call 16 at 384–2,047 atoms. An explicit skin keeps the original list.
@@ -98,8 +101,14 @@ with Langevin or Bussi, including the default thermostat and logging interval.
 
 ## Performance
 
+For repeated ASE evaluations on one NVIDIA GPU, try [`atoms.calc.autotune(atoms)`](docs/guide/interfaces.md#tune-a-cuda-calculator) with an fp32 spline model. It times the original neighbour list used during motion and any shorter list ASE can build for nearly stationary atoms. It screens alternatives in 16 calls, extends close races to as many as 32 calls and confirms a new choice against the default. It skips repeat timings that cannot change the outcome. Ordinary calculations skip the search.
+
+CUDA checks the shared memory available per block before splitting a forward convolution across warps. This also lets wide fp64 layers run on GPUs with smaller shared memory limits.
+
 Repeated loads of MPA-0 fp64 on B200 can reuse checked interval counts
 for three-element systems such as BaTiO₃. See [timing guidance](docs/performance.md).
+
+On A100, eligible dense fp32 spline convolutions above 12 atoms per streaming multiprocessor combine four warps’ distance and angular derivatives before updating each edge. This runs independently of ASE calibration.
 
 On one A100-80GB, fp32 MACE-OMAT-0 medium evaluated energy, forces and stress for 40,000 SrTiO₃ atoms at 547,000 atom-steps/s on a prepared graph and 508,000 including neighbour construction. The full call was 2.03× the rate of Symmetrix-XL 0.2.0 through ASE. In a 100-step LAMMPS run, TurboMACE reached 507,000 atom-steps/s, 1.94× the same comparator. See the [benchmark protocols](https://turbomace.readthedocs.io/en/latest/performance.html#typical-speed).
 
