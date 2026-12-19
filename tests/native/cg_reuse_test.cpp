@@ -62,14 +62,14 @@ template <class Real>
 void check() {
   const Conv model;
   const std::vector<int> paths{0, 1, 2, 3, 4};
-  auto full = [&](const Conv& c) { return plan<Real>(c, 16, paths); };
+  auto full = [&](const Conv& c) { return make_plan<Real>(c, 16, paths); };
   const auto p = full(model);
   assert(p.high.size() == 2 && p.high.at(2).lower == 1 && p.high.at(4).lower == 3);
   assert(p.high.at(2).dot == 0 && p.high.at(4).dot == 0);
-  assert(plan<Real>(model, 9, paths).high.size() == 1);
-  assert(plan<Real>(model, 16, {1, 2, 3, 4}).high.empty());
-  assert(plan<Real>(model, 16, {0, 2, 4}).high.empty());
-  assert(plan<Real>(model, 16, {2, 0, 1}).high.empty());
+  assert(make_plan<Real>(model, 9, paths).high.size() == 1);
+  assert(make_plan<Real>(model, 16, {1, 2, 3, 4}).high.empty());
+  assert(make_plan<Real>(model, 16, {0, 2, 4}).high.empty());
+  assert(make_plan<Real>(model, 16, {2, 0, 1}).high.empty());
   for (int i : paths) {
     const size_t remaining = i == 0 ? 0 : 1;
     Conv c = model;

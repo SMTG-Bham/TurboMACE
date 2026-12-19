@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fix the two CPU-tier failures on main:
+  - The bench registry now lists `cg-reuse` (`--sass`; #773), `expanded-water` (`--long`, `--long-analysis`,
+    `--paired`, `--diagnose`; #733), `native-sampling` (`--deposition`; #731), `sampling-statistics` (#731) and
+    `shared-walkers` (#732). These modules were added without registry entries, which
+    `test_every_bench_module_is_a_benchmark_or_shared_code` refuses.
+  - `cg_reuse::plan` (#773) is now `cg_reuse::make_plan`. `test_hip_transpile`'s check for missing definitions
+    matches functions by bare name, so this namespaced template looked like a definition of
+    `CudaEngineImpl::plan` that the HIP build lacks. It is a rename only.
+
 - Fix `GraphedStep` with fixed `features` on a program with several heads or a per-system joint embedding (#802):
   the per-atom inputs were built once from the example batch's atoms, so a later batch whose atoms were split
   between the systems differently trained its atoms with another system's head or embedding. The step now keeps

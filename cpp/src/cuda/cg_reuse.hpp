@@ -61,7 +61,7 @@ struct Plan {
 // Component-normalised real e3nn maps in sph_harm_gen.hpp order. Check
 // every sparse coordinate, including signs, independently of storage order.
 template <class Real, class Conv>
-Plan plan(const Conv& conv, int ny, const std::vector<int>& selected) {
+Plan make_plan(const Conv& conv, int ny, const std::vector<int>& selected) {
   static constexpr Term dot[] = {{0,0,0,1}, {1,1,0,1}, {2,2,0,1}};
   static constexpr Term low1[] = {{0,0,0,1}, {1,0,1,1}, {2,0,2,1}};
   static constexpr Term high1[] = {
