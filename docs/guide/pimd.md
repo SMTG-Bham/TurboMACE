@@ -124,7 +124,11 @@ result = group.run(atoms, model, beads=8, bias=bias, temperature=300,
 - Supply a single trusted input containing one `OPES_METAD` with `WALKERS_MPI` and an
   absolute `FILE` path. Keep the file contents, model, atom order, masses, cell,
   temperature, timestep, bead count, steps and seed the same across ranks.
-  Starting positions can differ. The group rank separates the random streams.
+  Starting positions and GPU indices can differ. The group rank separates the random streams.
+  Before the first force call, ranks compare the checkpoint identities of the model,
+  model inputs, dispersion and any contraction correction. For TurboMACE this includes
+  the program and weights. For a stand-in without a program, only its class name
+  and cutoff identify the model. Check any other stand-in parameters yourself.
 - In the example PLUMED writes one `KERNELS` file and separate `COLVAR.0` and
   `COLVAR.1` files. TurboMACE appends `.rank0`, `.rank1`, etc. to the logs.
   For independent groups use `MPI.COMM_WORLD.Split` and a separate directory

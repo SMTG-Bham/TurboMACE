@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Add `PlumedReplicas.run` for fixed-cell walkers sharing a PLUMED OPES bias
-  over MPI, with one or more beads per rank and checks for coordinated restart (#974).
+  over MPI, with one or more beads per rank, a cross-rank model check and
+  coordinated restart checks (#974).
 
 - Combine four warps’ edge derivatives before the atomic updates in eligible dense SM80 fp32 joint angular receivers above 12 atoms per streaming multiprocessor.
 

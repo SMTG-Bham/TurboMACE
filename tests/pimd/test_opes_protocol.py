@@ -128,6 +128,28 @@ def test_bad_bias_and_walker_count(group, dat):
         bias.drop([0])
 
 
+def test_model_agreement_allows_different_gpus_but_checks_both_programs(group, dat):
+    bias = _SharedBias(dat, policy="passthrough")
+    bias._replicas = group
+
+    def config(device):
+        return SimpleNamespace(model=dict(device=device, program_sha256="base"), dispersion=None,
+                               walker_inputs=None, contraction=dict(full=dict(device=device, program_sha256="full")))
+
+    records = []
+    group.comm.allgather = lambda record: records.append(record) or [records[0], record]
+    bias.check_model(config("cuda:0"))
+    local = config("cuda:1")
+    bias.check_model(local)
+    assert local.model["device"] == local.contraction["full"]["device"] == "cuda:1"
+    for model in (local.model, local.contraction["full"]):
+        original = model["program_sha256"]
+        model["program_sha256"] = "other"
+        with pytest.raises(ReplicaError, match="model and inputs"):
+            bias.check_model(local)
+        model["program_sha256"] = original
+
+
 def test_rank_local_bias_and_collective_order(group, dat, monkeypatch):
     events = []
     gather = group.comm.allgather

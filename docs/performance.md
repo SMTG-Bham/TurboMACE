@@ -131,7 +131,8 @@ for a comparison without extended replay.
 ## Timing shared OPES walkers
 
 Measure elapsed time across the slowest MPI rank. Report both the trajectory
-length per walker and the sum across walkers. The group coordinates before each
+length per walker and the sum across walkers. Ranks compare model identities once
+at startup using the existing checkpoint digests. The group coordinates before each
 bias evaluation and update. This path skips speculative PLUMED evaluation on CUDA.
 The independent walker benchmark excludes these communication costs.
 Include the checkpoint interval when reporting throughput. Each rank reads

@@ -434,6 +434,7 @@ The calculator can rebuild neighbours to avoid holding a large explicit edge lis
 Each ordinary `PlumedBias` input has its own context. To share a history, use
 [`PlumedReplicas`](guide/pimd.md#share-an-opes-bias-across-mpi-walkers) with
 `OPES_METAD WALKERS_MPI`. Use one bead for classical dynamics through this interface.
+Use the same model and model inputs on every rank. Each rank can use its own GPU.
 Pointing independent walkers at the same output file risks corrupting it.
 To continue a group, keep its [OPES state and rank checkpoints](guide/pimd.md#resume-a-shared-opes-run)
 together.

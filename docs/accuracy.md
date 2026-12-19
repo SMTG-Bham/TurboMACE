@@ -678,7 +678,8 @@ the measured centroids directly through PLUMED. It checks the bias within
 1e-11 eV, the bias forces within 1e-10 eV/Å, and the times and centres of
 the shared kernels. Each walker's bias must also differ from an independent
 replay. Resuming after step four must reproduce the bias, beads and kernel
-records through step eight. The test also rejects a missing rank checkpoint,
+records through step eight. The test also rejects a model cutoff mismatch before
+the first force call, a missing rank checkpoint,
 an altered state and a kernel list with extra records.
 This tests the interface on a harmonic model. It does not establish
 free-energy convergence.

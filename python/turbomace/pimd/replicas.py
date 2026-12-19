@@ -186,6 +186,18 @@ class PlumedReplicas:
 class _SharedBias(PlumedBias):
     # A distinct type keeps the driver's speculative CUDA PLUMED evaluation
     # (which can repeat a step on just one rank) off this collective path.
+    def check_model(self, config):
+        """Compare checkpoint identities once, allowing rank-local GPU placement."""
+        def identity(record):
+            return {key: value for key, value in record.items() if key != "device"}
+
+        correction = config.contraction
+        if correction is not None:
+            correction = dict(correction, full=identity(correction["full"]))
+        self._replicas._agree("model and inputs", (
+            identity(config.model), config.dispersion, config.walker_inputs, correction,
+        ))
+
     def setup(self, state, timestep_fs, restart=False, alive=None):
         if state.W != 1 or (alive is not None and not np.array_equal(alive, [True])):
             raise ValueError("shared OPES requires one live walker per rank")

@@ -216,6 +216,11 @@ def _worker(root):
         group.run(atoms, HarmonicTrap(.01), beads=1, bias=bias, checkpoint_dir=root if comm.rank else None, **opts)
     with pytest.raises(ReplicaError, match="inputs and ensemble"):
         group.run(atoms, HarmonicTrap(.01), beads=1 + comm.rank, bias=bias, **opts)
+    model = HarmonicTrap(.01)
+    model.r_max += comm.rank
+    with pytest.raises(ReplicaError, match="model and inputs"):
+        group.run(atoms, model, beads=1, bias=bias, **opts)
+    assert model.calls == 0
     dat = _input(root / "mismatch", comm)
     if comm.rank:
         dat.write_text(dat.read_text().replace("PACE=2", "PACE=3"))

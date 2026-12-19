@@ -967,7 +967,8 @@ host syncs and CUDA graph chunks for 1, 8 and 32 windows.
 These measurements cover independent contexts. For shared OPES, time
 [`opes_walkers.py`](../examples/pimd/opes_walkers.py) across all ranks and
 report the rank count, beads per walker, MPI implementation and deposition interval.
-Record any OPES state writes and checkpoint intervals separately.
+Record any OPES state writes and checkpoint intervals separately. State whether
+the timing includes startup and the collective model check.
 
 `turbomace bench plumed-walkers` times what `pimd` does per batch step with a PLUMED bias, without the model:
 centroids, every walker's evaluation and `update`, and the force on the device. It sweeps walkers, beads and devices

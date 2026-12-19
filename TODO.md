@@ -1,6 +1,6 @@
 ## Shared OPES walkers
 
-For #974, repeat GPU scaling and restart tests on the integrated implementation.
+For #974, repeat GPU scaling and restart tests with the cross-rank model check enabled.
 Measure the cost of shared state checks on longer runs and across nodes.
 
 ## CUDA spline measurements
