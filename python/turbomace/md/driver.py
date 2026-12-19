@@ -817,6 +817,8 @@ class MD(_SimulationConfig):
             if isinstance(native, SamplingBias):
                 if exchange is not None or any(hasattr(c, "moves_at") for c in ensemble.components):
                     raise ValueError("history biases do not support exchange or Monte Carlo moves")
+                if hasattr(native, "check_ensemble"):
+                    native.check_ensemble(ensemble, sched, ramps)
                 native.start(len(structures), first_step, first_step + int(steps), timestep)
             reserved = set(LOG_STRESS_DTYPE.names) | {"bias", "force_dev", "qtb_fdt", "time"}
             if self.hma is not None:
@@ -1222,7 +1224,13 @@ class _BatchedMDRun:
         # as with one sync per step.
         dt = self.cfg["dt"]
         replay_to = 0
+        # An automatically sized expansion needs the accepted observation window
+        # before capturing its production graph.
+        boundary = getattr(b.native_bias, "observation_end", None)
         while b.step < steps:
+            if boundary is not None and b.step == boundary:
+                b.native_bias.initialize(b)
+                boundary = sg = None
             k = 1
             # a step with a Monte-Carlo move is taken alone and eagerly (it evaluates trial geometries)
             move = self.movers is not None and any(c.moves_at(b.step + 1) for c in self.movers)
@@ -1233,6 +1241,8 @@ class _BatchedMDRun:
                     k = min(k, log_every - b.step % log_every)
                 if self.movers is not None:  # end the chunk before the next move
                     k = min(k, min(c.next_move(b.step + 1) for c in self.movers) - b.step - 1)
+            if boundary is not None:
+                k = min(k, boundary - b.step)
             single = False
             if k == 1 and sg_on and graph_single and not move:
                 # one step on the captured graphs, the sync before its evaluation as in the eager single step below,
