@@ -86,7 +86,7 @@ jobs:
       - name: metatrain checkpoint export
         run: |
           pip install "metatrain[mace]==2026.4.1"
-          python -m pytest -q -W ignore tests/export/test_metatrain.py --durations=20 --cov=turbomace --cov-append --cov-report=
+          python -m pytest -q -W ignore tests/export/test_checkpoint.py --durations=20 --cov=turbomace --cov-append --cov-report=
       # The earlier CPU suite exercises torch 2.8; newer macOS wheels use a different libomp install name.
       - name: Two-thread CPU inference with PyTorch 2.15
         if: runner.os == 'macOS'
