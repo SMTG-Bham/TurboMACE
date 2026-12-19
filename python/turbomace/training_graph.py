@@ -127,6 +127,11 @@ class GraphedStep:
         Leave the weights and the optimiser state (moments and step count) unchanged when the loss or a gradient
         is not finite, decided on the device without a host synchronisation (:attr:`skipped`, :attr:`skips`).
         It keeps a copy of the weights and the optimiser state.
+    pool : optional
+        A memory pool shared with other recordings (``torch.cuda.graph_pool_handle()``, or another recording's
+        ``graph.pool()``). The recordings then reuse one another's working memory, so **their outputs** (``loss``,
+        ``energy``, ``forces``, ``de_dstrain``) **are valid only until any of them is replayed again**, not only
+        this one; read or copy them first. :class:`GraphedSteps` uses this with ``share_pool=True``.
     strain : bool
         Also pass the loss each system's strain derivative ``de_dstrain`` ``(n_systems, 3, 3)`` in eV, from
         :meth:`~turbomace.training.TrainableProgram.energy_forces_strain`, for stress or virial losses: stress in
@@ -173,7 +178,7 @@ class GraphedStep:
     def __init__(self, net, optimizer, loss_fn: Callable, example, *, n_systems: Optional[int] = None,
                  features: Optional[dict] = None, warmup: int = 3, train_warmup: bool = True,
                  backward_inputs: bool = True, accumulate: int = 1, skip_nonfinite: bool = False,
-                 strain: bool = False):
+                 strain: bool = False, pool=None):
         import time
 
         weight = next(iter(net.weights.values()))
@@ -246,7 +251,7 @@ class GraphedStep:
         torch.cuda.synchronize(weight.device)
         self.graph = torch.cuda.CUDAGraph()
         t0 = time.perf_counter()
-        with torch.cuda.graph(self.graph):
+        with torch.cuda.graph(self.graph, pool=pool):
             self.loss, self.energy, self.forces, self.de_dstrain = self._step()
         torch.cuda.synchronize(weight.device)
         self.record_seconds = time.perf_counter() - t0
@@ -487,6 +492,13 @@ class GraphedSteps:
         Recordings held at once (default 8).
     n_systems : callable, optional
         ``n_systems(batch) -> int``, part of the shape (see above).
+    share_pool : bool
+        Record every shape into one shared memory pool (default) instead of a pool each: the recordings then keep
+        about one recording's working memory in all, not one each (44 recordings of about 150 atoms: 1.8 GiB
+        against 50 GiB). **A call's returned loss (and** ``last``'s **outputs) are valid only until the next call,
+        whatever its shape**: read or copy them before calling again (work queued on the stream before the call,
+        such as ``total += loss``, is safe). ``False``: each recording keeps its own outputs until it is replayed
+        again.
     **kwargs
         Passed to every :class:`GraphedStep`: ``warmup``, ``features``, ``backward_inputs``, ``skip_nonfinite``,
         ``strain``.
@@ -504,8 +516,8 @@ class GraphedSteps:
 
     def __init__(self, net, optimizer, loss_fn: Callable, *, r_max: Optional[float] = None,
                  edge_bucket: Optional[int] = 256, max_graphs: int = 8, n_systems: Optional[Callable] = None,
-                 **kwargs):
-        for key in ("example", "train_warmup", "accumulate"):
+                 share_pool: bool = True, **kwargs):
+        for key in ("example", "train_warmup", "accumulate", "pool"):
             if key in kwargs:
                 raise TypeError(f"GraphedSteps makes each recording from the first batch of its shape, with "
                                 f"train_warmup=False and accumulate=1: {key}= is not an option")
@@ -520,6 +532,8 @@ class GraphedSteps:
             raise TypeError("n_systems must be a function of the batch")
         self.net, self.optimizer, self.loss_fn = net, optimizer, loss_fn
         self.r_max, self.edge_bucket, self.max_graphs, self.n_systems = r_max, edge_bucket, max_graphs, n_systems
+        self.share_pool = bool(share_pool)
+        self._pool_handle = None
         self.kwargs = kwargs
         self._held = OrderedDict()
         self._pool = {}
@@ -578,18 +592,22 @@ class GraphedSteps:
                                      "systems: add one (the reference energies) or pass n_systems=")
             while len(self._held) >= self.max_graphs:
                 old, _ = self._held.popitem(last=False)
-                self._pool.pop(old, None)
+                if not self.share_pool:  # a shared pool keeps what it has grown to while any recording uses it
+                    self._pool.pop(old, None)
                 self.stats["evictions"] += 1
             device = batch["positions"].device
             torch.cuda.synchronize(device)
             torch.cuda.empty_cache()
             reserved = torch.cuda.memory_reserved(device)
             t0 = time.perf_counter()
+            if self.share_pool and self._pool_handle is None:
+                self._pool_handle = torch.cuda.graph_pool_handle()
             step = GraphedStep(self.net, self.optimizer, self.loss_fn, batch, n_systems=n, train_warmup=False,
-                               **self.kwargs)
+                               pool=self._pool_handle, **self.kwargs)
             self.stats["record_seconds"] += time.perf_counter() - t0
             torch.cuda.empty_cache()
-            self._pool[key] = max(0, torch.cuda.memory_reserved(device) - reserved)
+            self._pool[key if not self.share_pool else len(self._pool)] = max(
+                0, torch.cuda.memory_reserved(device) - reserved)
             self._held[key] = step
             self.stats["recordings"] += 1
         else:

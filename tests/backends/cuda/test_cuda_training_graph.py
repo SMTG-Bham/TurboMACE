@@ -484,11 +484,12 @@ def _raw_batches(program, dtype, seeds, pick):
     return out, tm.r_max
 
 
-@pytest.mark.parametrize("max_graphs", [8, 1])
-def test_bucketed_steps_train_as_eager_steps_across_shapes(max_graphs):
+@pytest.mark.parametrize("max_graphs,share_pool", [(8, False), (1, False), (8, True), (2, True)])
+def test_bucketed_steps_train_as_eager_steps_across_shapes(max_graphs, share_pool):
     """GraphedSteps over batches of two atom counts and changing edge counts trains as the eager steps on the
     unpadded batches, step for step: one recording per (atom count, edge bucket), replayed on hits; with
-    max_graphs=1 every change of shape evicts and records again, and training is unchanged."""
+    max_graphs=1 every change of shape evicts and records again, and training is unchanged; so it is with one memory
+    pool shared by all recordings (share_pool), with or without evictions."""
     program = variant_export("residual")
     big, r_max = _raw_batches(program, torch.float64, range(4), slice(None))
     small, _ = _raw_batches(program, torch.float64, range(4), slice(0, 2))
@@ -496,7 +497,8 @@ def test_bucketed_steps_train_as_eager_steps_across_shapes(max_graphs):
     edges = {int(b["sender"].shape[0]) for b, _ in batches}
     assert len(edges) > 2 and len({b["positions"].shape for b, _ in batches}) == 2
     net_e, opt_e, net_g, opt_g = _pair(program)
-    steps = GraphedSteps(net_g, opt_g, _loss, r_max=r_max, edge_bucket=64, max_graphs=max_graphs, warmup=1)
+    steps = GraphedSteps(net_g, opt_g, _loss, r_max=r_max, edge_bucket=64, max_graphs=max_graphs, warmup=1,
+                         share_pool=share_pool)
     for b, n in batches:
         _eager(net_e, opt_e, b, n, None)
         loss = steps(b)
@@ -505,14 +507,19 @@ def test_bucketed_steps_train_as_eager_steps_across_shapes(max_graphs):
     _same_training(net_e, opt_e, net_g, opt_g)
     st = steps.stats
     keys = {(int(b["positions"].shape[0]), -(-int(b["sender"].shape[0]) // 64)) for b, _ in batches}
+    if share_pool:  # one pool for all: the second shape's recording reuses the first's working memory
+        pools = {s.graph.pool() for s in steps._held.values()}
+        assert len(pools) == 1
     assert st["calls"] == len(batches) and st["hits"] + st["recordings"] == st["calls"]
     assert st["graphs"] == min(max_graphs, len(keys)) and st["evictions"] == st["recordings"] - st["graphs"]
     assert st["padded_edges"] > 0 and st["edges"] == sum(int(b["sender"].shape[0]) for b, _ in batches)
     assert st["record_seconds"] > 0 and st["pool_bytes"] > 0
     if max_graphs == 1:
         assert st["recordings"] == len(batches) and steps.hit_rate == 0.0  # the shape changes every call
-    else:
+    elif max_graphs >= len(keys):
         assert st["recordings"] == len(keys) < len(batches) and steps.hit_rate > 0
+    else:  # too few slots: shapes are recorded again after their eviction
+        assert len(keys) < st["recordings"] < len(batches) and st["evictions"] > 0
 
 
 def test_bucketed_steps_refusals_and_system_counts():
@@ -521,7 +528,7 @@ def test_bucketed_steps_refusals_and_system_counts():
     program = variant_export("residual")
     (b, n), = _raw_batches(program, torch.float64, [0], slice(None))[0]
     net_e, opt_e, net_g, opt_g = _pair(program)
-    for bad in (dict(example=b), dict(train_warmup=True), dict(accumulate=2)):
+    for bad in (dict(example=b), dict(train_warmup=True), dict(accumulate=2), dict(pool=None)):
         with pytest.raises(TypeError, match="not an option"):
             GraphedSteps(net_g, opt_g, _loss, r_max=5.0, **bad)
     with pytest.raises(ValueError, match="r_max"):
