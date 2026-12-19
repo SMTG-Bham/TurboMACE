@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Combine radial and angular gradients before converting them to Cartesian
+  coordinates in eligible three-species CUDA fp32 spline calls with 216–1,000
+  atoms. Existing MP-0 medium exports can use this automatically.
+
 - Pack eligible CUDA fp32 cubic spline tables after grid validation when
   MP-0 medium's active angular coefficients exceed L2 cache capacity.
 

@@ -229,6 +229,11 @@ check `TM_DEBUG=1` in a separate run for `packed 768 columns at stride 776`.
 Compare steady-state latency separately from table preparation, which
 temporarily holds both layouts.
 
+For the [three-element MP-0 comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-edge-pullback.md),
+the first convolution takes over part of the final force calculation.
+Compare the sum of `bwd conv` and `bwd final` in separate profiles.
+Use unprofiled wall time for the overall speedup.
+
 ## Single-call timing on B200
 
 In the [B200 projection measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-projection-929.md),

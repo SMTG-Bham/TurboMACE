@@ -225,6 +225,60 @@ def test_mp0_spline_prefix(monkeypatch, capfd):
 
 @pytest.mark.cuda
 @requires_cuda
+def test_mp0_shared_angular_projection(tmp_path):
+    """Compare a shared pullback with separate projections, including skin and graph replay."""
+    from support.process_helpers import ROOT, python_env, run_python
+
+    path = os.getenv("TM_REPEATED_MP0")
+    if not path:
+        pytest.skip("requires TM_REPEATED_MP0 medium")
+    script = """
+import sys
+import numpy as np
+from ase.build import bulk
+from turbomace import load
+from turbomace.neighbors import build_graph
+
+m = load(sys.argv[1], device="cuda", precision="fp32")
+out = {}
+for n, repeat in ((215, (3, 3, 3)), (216, (3, 3, 3)), (511, (4, 4, 4)),
+                  (1000, (5, 5, 5)), (1001, (5, 5, 6))):
+    a = bulk("Si", "diamond", a=5.43, cubic=True).repeat(repeat)[:n]
+    a.numbers[:] = np.random.default_rng(13).choice([1, 6, 8], n)
+    a.rattle(.05, seed=13)
+    graph, *_ = build_graph([a], m.r_max + .5, m.species_of)
+    g = m.device_graph(graph, repeated=False)
+    for i in range(6):
+        a.positions[0, 0] += .003
+        g.positions = a.positions.copy()
+        result = m.compute_graph(g, forces=i != 4, virial=i != 3)
+        for key, value in result.items():
+            scale = n if key == "energy" else a.get_volume() if key == "dE_dstrain" else 1
+            out[f"{n}/{i}/{key}"] = np.array(value) / scale
+np.savez(sys.argv[2], **out)
+"""
+    runs = []
+    for tag, knobs in (("separate", {"TM_CONV_BASIS_J": "1"}), ("shared", {})):
+        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **knobs},
+                         remove=("TM_CONV_BASIS_J", "TM_CONV_BASIS", "TM_CONV_BASIS_SEG", "TM_CONV_BWD_FUSE",
+                                 "TM_CONV_ATOMIC", "TM_TAIL_FOLD", "TM_DVEC_VIR", "TM_FORCES_WARP",
+                                 "TM_TAIL_FUSE", "TM_TAIL_SMALL", "TM_PLAN", "TM_JIT"))
+        dest = tmp_path / f"{tag}.npz"
+        proc = run_python(script, os.path.abspath(path), dest, cwd=ROOT, env=env)
+        marker = "conv basis: shared angular projection, N="
+        sizes = {int(line.split(marker)[1]) for line in proc.stderr.splitlines() if marker in line}
+        assert sizes == ({216, 511, 1000} if tag == "shared" else set()), proc.stderr
+        with np.load(dest) as data:
+            runs.append(dict(data))
+    ref, got = runs
+    assert ref and ref.keys() == got.keys()
+    for key, value in ref.items():
+        tol = {"energy": 1e-6, "forces": 1e-5, "dE_dstrain": 1e-7}[key.split("/")[-1]]
+        np.testing.assert_allclose(got[key], value, atol=tol, rtol=0, equal_nan=False, err_msg=key)
+
+
+@pytest.mark.cuda
+@requires_cuda
 def test_mp0_fp64_unmodified(monkeypatch):
     path = os.getenv("TM_REPEATED_MP0")
     if not path:

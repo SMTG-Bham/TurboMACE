@@ -169,6 +169,16 @@ inside the copied region and maps back to the same coefficient in a
 
 ## CUDA convolution algebra
 
+Run `lean proofs/EdgePullback.lean` with Lean 4.24.0. For a fixed edge,
+`foldLow` proves that the radial and first-harmonic gradients of a
+second interaction can be added before the first interaction's projection.
+The other harmonics contribute an arbitrary direction gradient.
+`owner` recovers the sender species, split and edge offset from the
+warp and scan indices. It assumes a single species label per sender.
+The CUDA guards check for a shared radial input and exclude other gradient
+writers. See the [measurements](../bench/baselines/cuda-edge-pullback.md)
+for rounding and timing.
+
 Run `lean proofs/Convolution.lean` with Lean 4.24.0. The file checks
 the following identities used in the CUDA experiments.
 

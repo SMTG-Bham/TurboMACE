@@ -54,6 +54,8 @@ On compatible MP-0 exports the Python CUDA loader also [skips unused radial
 columns](bench/baselines/cuda-radial-prefix.md) in fp32 exact mode.
 Default CUDA fp32 spline inference can [pack the retained coefficients](bench/baselines/cuda-spline-prefix.md)
 when the angular table exceeds L2 cache capacity.
+Eligible three-element MP-0 calculations also [combine the two interactions'
+gradients](bench/baselines/cuda-edge-pullback.md) before computing forces and stress.
 Existing MPA-0 exports can use [aligned spline rows and shared angular
 gradients](docs/guide/compute.md#choose-an-engine) in CUDA fp32 without
 re-exporting. The [Lean proofs and checkers](proofs/README.md) are optional developer tools.

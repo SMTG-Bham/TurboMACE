@@ -37,6 +37,11 @@ For the [spline layout comparison](baselines/cuda-spline-prefix.md), use
 on the same MP-0 medium file. Check the grid and stored bytes separately
 with `TM_DEBUG=1`. Larger L2 caches can keep the full layout.
 
+Use the same matrix for the [shared angular projection](baselines/cuda-edge-pullback.md).
+The 64-atom case is a control. In a separate debug run check for
+`shared angular projection` at 216, 512 and 1,000 atoms. Profile the
+backward convolutions and final force and stress pass together.
+
 For `--elements 1 8`, run [the exact CUDA matrix](configs/single_element_exact_cuda.json)
 with `--model ho.tmace` on both loaders. The bulk fixture samples H and O
 from that file. See the [two-element comparison](baselines/binary-exact-cuda.md).

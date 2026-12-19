@@ -121,6 +121,8 @@
   covers MP-0 medium. The [spline layout](bench/baselines/cuda-spline-prefix.md)
   retains full grid selection. Measure direct compact construction to
   avoid holding a second table during preparation.
+  Measure the [shared angular projection](bench/baselines/cuda-edge-pullback.md)
+  on two-species graphs and larger cells before widening its selection.
   MPA-0 has live angular paths and still needs
   faster forward and reverse convolutions.
 

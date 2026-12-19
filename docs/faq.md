@@ -12,6 +12,11 @@ all columns until it has selected and validated the interpolation grid.
 CUDA can then discard unused columns on devices where the active angular
 coefficients exceed L2 cache capacity.
 
+The reduced second convolution can also share a step in the force
+calculation on three-element structures. Look for `shared angular
+projection` with `TM_DEBUG=1`. This can save time even when the GPU
+keeps the full spline table.
+
 The optional `TM_PACK_ANGULAR=1` optimisation targets the first projection
 on B200 in fp32 and mixed precision. Only 38 of 128 channels were active across its angular
 blocks in MP-0 medium. All 128 were active in MPA-0 and OMAT-0.

@@ -122,6 +122,13 @@ fp32 cubic spline table. This applies when the second convolution's
 coefficients exceed L2 cache capacity. The original table remains in use
 if both copies would exceed the spline budget during preparation.
 
+For a single structure with three elements and 216–1,000 atoms, CUDA
+fp32 spline inference can also combine gradients from two interactions.
+When the second interaction uses only scalar and vector harmonics, the
+first interaction can convert both gradients to Cartesian coordinates
+in one pass. This works with either spline table layout. It requires
+a common radial table and an untiled 64-column first-layer basis.
+
 For a single species and 24–128 atoms, CUDA can also apply the first
 linear projection once to a table of spline coefficients. It still
 interpolates at each edge's current distance. This requires a compatible

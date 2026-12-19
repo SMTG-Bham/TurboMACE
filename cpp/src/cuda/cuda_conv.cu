@@ -1082,6 +1082,9 @@ struct BasisReduce<0, OFF> {
   }
   static __device__ __forceinline__ int idx(int) { return 0; }
 };
+// Where the scalar/vector interaction joins the basis derivative.
+enum class BasisFold { None, Cartesian, Harmonics };
+
 // The reverse, with D = dE/dP (same layout): per edge dE/dY_l += sum_k col_k D[l][k] and dE/dr += sum_k col_k'(r)
 // sum_l Y_l D[l][k]. Lane owns columns lane + 32 j with their D[.][k] in registers; per staged edge it forms its
 // columns' share of the nY sums and of dE/dr, and one transposed warp reduction (BasisReduce) gives each lane
@@ -1090,7 +1093,7 @@ struct BasisReduce<0, OFF> {
 // DV (TM_CONV_BWD_FUSE, #746): an edge's sums go to its staged harmonics row instead (dE/dr in slot 0: Y_00 is
 // constant), and at the end of each run lane i adds edge i's dE/dvec to gvec (sph_dvec_g): no dE/dY, dE/dr rows
 template <int nY, int KPL, bool SEG, bool DV = false, class R = double, bool Stripe = false, int Split = 0,
-          bool Single = false, bool Tensor = false, bool Pair = false>
+          bool Single = false, bool Tensor = false, BasisFold Fold = BasisFold::None>
 #ifdef TM_BASIS_SM100_F32
 __global__ void __launch_bounds__(128, (nY == 16 && KPL == 2 && (Stripe || Single) && std::is_same_v<R, float> ? 7 : 1))
 #else
@@ -1111,7 +1114,10 @@ k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row
   static_assert(!Stripe || (SEG && DV && nY == 16 && (KPL == 1 || KPL == 2)));
   static_assert(!Split || (!SEG && DV && nY == 16 && (KPL == 1 || KPL == 2)));
   static_assert(!Single || Split == 1);
+  constexpr bool Pair = Fold == BasisFold::Cartesian;
+  constexpr bool FoldLow = Fold == BasisFold::Harmonics;
   static_assert(!Pair || (Split == 4 && !Tensor && !Single));
+  static_assert(!FoldLow || (DV && !Pair && !SEG && !Single && nY == 16 && std::is_same_v<R, float>));
   constexpr bool packed = Stripe || Split != 0;
   if constexpr (Split) J = Split;
   __shared__ __align__(16) BasisStage<nY, packed> stage[4];
@@ -1297,9 +1303,18 @@ k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row
         if (rr > 0) {
           const double ir = 1.0 / rr;
           R o[3];
+          if constexpr (FoldLow) {
+            // The other interaction reads only Y00 and the three first harmonics.
+            // Add its four adjoints before the common projection (EdgePullback.lean).
+            S.Y[lane][0] += gr[e];
+#pragma unroll
+            for (int k = 1; k < 4; ++k) S.Y[lane][k] += gY[e * nY + k];
+          }
           cuda_detail::sph_dvec_g<L, R>(R(vec[3 * e] * ir), R(vec[3 * e + 1] * ir), R(vec[3 * e + 2] * ir), R(ir),
                                         &S.Y[lane][0], R(S.Y[lane][0]), o);
-          if constexpr (Pair) {
+          if constexpr (FoldLow) {
+            for (int k = 0; k < 3; ++k) gvec[3 * e + k] = o[k];
+          } else if constexpr (Pair) {
             // Only Y[1:4] and r contribute from the other interaction. Keep its
             // Cartesian derivative in double and add after the basis calculation.
             double v[3];
@@ -2700,8 +2715,10 @@ struct CConv : COp {
 #endif  // TM_BASIS_LOC_CUDA
 #ifdef TM_BASIS_LOC_CUDA
     if constexpr (NYT == 16 && KPL == 2) {
-      if (grad && dv && E.dv_first && E.dv_pend_y && E.dv_pend_r && bs.Z == 1 && !perm && !dv_f64() &&
-          E.gv.N == E.g.N && E.gv.n0 == 0 && E.g.N >= 256 && E.g.N <= 768 && E.g.S == 1 &&
+      const bool pair = bs.Z == 1 && E.g.N >= 256 && E.g.N <= 768;
+      const bool fold = bs.Z == 3 && E.g.N >= 216 && E.g.N <= 1000 && !E.mixed;
+      if (grad && dv && E.dv_first && E.dv_pend_y && E.dv_pend_r && (pair || fold) && !perm && !dv_f64() &&
+          E.gv.N == E.g.N && E.gv.n0 == 0 && E.g.S == 1 &&
           E.g.E <= INT32_MAX && E.sh_lmax == 3 && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint &&
           !E.lr && !E.alch && !E.halo.on && E.tsegs.empty() && !E.geo_tiled && !E.y_tiled &&
           !jenv && conv_atomic_env() && !env_flag("TM_DETERMINISTIC") && Yv.grad.p && E.val(E.r_id).grad.p &&
@@ -2722,12 +2739,20 @@ struct CConv : COp {
           }
         }
         if (compatible && pairs == 1) {
-          J = 4;
-          grid = dim3(unsigned(E.gv.N));
-          bwd = k_basis_bwd<NYT, KPL, false, true, float, false, 4, false, false, true>;
+          if (fold) {
+            // Keep the ordinary species scan and J. Each live edge has one
+            // writer, and skipped skin edges retain the zero from backward init.
+            bwd = k_basis_bwd<NYT, KPL, false, true, float, false, 0, false, false, BasisFold::Harmonics>;
+            if (env_flag("TM_DEBUG"))
+              fprintf(stderr, "conv basis: shared angular projection, N=%lld\n", static_cast<long long>(E.g.N));
+          } else {
+            J = 4;
+            grid = dim3(unsigned(E.gv.N));
+            bwd = k_basis_bwd<NYT, KPL, false, true, float, false, 4, false, false, BasisFold::Cartesian>;
+            if (env_flag("TM_DEBUG")) fprintf(stderr, "conv basis: scalar and vector derivative folded into reverse\n");
+          }
           E.dv_pend_y = E.dv_pend_r = false;
           E.dv_pair = true;
-          if (env_flag("TM_DEBUG")) fprintf(stderr, "conv basis: scalar and vector derivative folded into reverse\n");
         }
       }
     }

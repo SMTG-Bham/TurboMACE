@@ -122,6 +122,14 @@ retained column without rounding. It leaves the interval indices and
 column offsets unchanged. The same deterministic test compares packed
 and full rows for exact equality of energy, forces and stress.
 
+On eligible three-species graphs the CUDA fp32 backward pass adds
+two radial derivatives and three pairs of angular derivatives before
+projecting them onto Cartesian coordinates. The projection is linear
+in these inputs for a fixed edge. The [Lean proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/EdgePullback.lean)
+uses exact arithmetic. Adding in fp32 before projection and changing
+the virial reduction order can affect rounding. Deterministic mode
+keeps the separate projections.
+
 With `TM_PACK_ANGULAR=1`, the eligibility test uses exact zeros after casting
 to float32. Reordering channels can change rounding. A 192-frame B200
 check including strain found a peak force-component difference of

@@ -46,6 +46,12 @@ their original layout.
 There is no magnitude threshold or additional setting. CUDA fp64 and
 the other backends keep all paths.
 
+The CUDA fp32 spline backward pass automatically shares the angular
+projection on eligible three-species graphs with 216–1,000 atoms.
+`TM_DEBUG=1` reports `shared angular projection` when selected.
+`TM_DETERMINISTIC=1`, an explicit nonzero `TM_CONV_BASIS_J` or
+`TM_TAIL_FOLD=0` keeps the separate projections.
+
 Set `TM_PACK_ANGULAR=1` before model loading to enable CUDA angular
 packing on SM100 for fp32 and mixed precision. It is off by default. For eligible 128-channel
 convolution and symmetric contraction chains, up to 40 live angular channels
