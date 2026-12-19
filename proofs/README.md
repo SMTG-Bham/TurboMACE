@@ -249,3 +249,12 @@ checks that identical per-atom labels give identical endpoint labels
 on a newly built list. The implementation must still verify the
 labels, device, graph version and buffer identities. Compare forces
 and stress on sheared and wrapped frames against a fresh search.
+
+## Portable CUDA spline trials
+
+Run `lean proofs/PortableSpline.lean`. The four checks cover reuse of
+coefficients across edges, scalar input sharing, preserving the order of
+fixed-width linear terms and a conservative strain budget. The first
+check assumes a single table and channel with cutoff filtering already
+complete. See the [measured trials](../bench/baselines/cuda-portable-screen.md)
+for the limits of each simplification.
