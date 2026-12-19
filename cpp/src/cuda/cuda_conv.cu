@@ -7,6 +7,7 @@
 #endif
 
 #include "cuda_engine_impl.cuh"
+#include "cg_reuse.hpp"
 #include "turbomace/cuda_preload.hpp"
 
 #include <cfenv>
@@ -3501,7 +3502,7 @@ struct CConv : COp {
   bool dv_will(CudaEngineImpl& E) const override { return E.gv.N > 0 && ((bs.fwd && !projected_live) || bwd_fuse_env() >= 2); }
   // this call's receivers are the alchemical variant: K-form receivers (of the default module) and alchemical weights
   bool alch_variant(CudaEngineImpl& E) const {
-    if (!E.alch || recv_y00_env()) return false;
+    if (!E.alch || recv_y00_env() || cg_fallback(E)) return false;
     const bool s = gen_y00;
     gen_y00 = false;
     const int k = recv_kmode(!spline_w(E));
@@ -3516,6 +3517,106 @@ struct CConv : COp {
     return false;
 #endif
   }
+  const bool cg_requested = cg_reuse::requested();
+  bool cg_enabled = false;
+  cg_reuse::Plan cg_plan(int ny, const std::vector<int>& sel) const {
+    if (!cg_enabled || gen_y00) return {};
+    return cg_reuse::plan<fp>(host, ny, sel);
+  }
+  // A module is cached across calls, including changes to alchemical
+  // weights and the harmonic frame. Use the generic kernels on those calls.
+  bool cg_fallback(const CudaEngineImpl& E) const {
+    return cg_enabled && !cg_reuse::standard(in[1] == E.Y_id, E.sh_yzx, E.alch);
+  }
+
+  static std::string projection(int i, int m, int cc) {
+    return "proj" + std::to_string(i) + "_" + std::to_string(m) + "_" + std::to_string(cc);
+  }
+
+  // Keep the two unweighted projections live over the path scopes.
+  // The staged version supplies the same couplings from its shared row.
+  template <class Coupling>
+  void gen_projection(std::ostringstream& o, const cg_reuse::Plan& plan, int i, int cc, int base,
+                      const std::string& weight, const std::string& suffix, Coupling coupling) const {
+    const auto& p = host.ins[i];
+    for (int m = 0; m < p.d2; ++m) {
+      const auto value = projection(i, m, cc);
+      o << "      const fp " << value << " = ";
+      if (plan.high.count(i)) {
+        const auto& id = plan.high.at(i);
+        o << "fp(" << id.a() << ") * " << projection(id.dot, 0, cc) << " * " << coupling(m, -1)
+          << " + fp(" << id.b() << ") * " << projection(id.lower, m, cc);
+      } else {
+        bool first = true;
+        for (int h = 0; h < 3; ++h) {
+          const auto c = coupling(m, h);
+          if (c.empty()) continue;
+          o << (first ? "" : " + ") << c << " * hv" << p.in_block << "_" << h << "_" << cc << suffix;
+          first = false;
+        }
+      }
+      o << ";\n      acc[" << cc << "][" << base + m << "] += " << weight << " * " << value << ";\n";
+    }
+  }
+
+  // Differentiate g.T_high = a D (g.Y_l) + b (g.T_lower), D = T(0,1).
+  // The receiver needs dY and dw as well as optional dH. The standalone
+  // sender only needs dH. Y00 is constant on the unit sphere.
+  void gen_pullback(std::ostringstream& o, const cg_reuse::Identity& id, int base, bool receiver,
+                    bool feature, const std::string& suffix = "", const std::string& channel = "") const {
+    const auto& lower = host.ins[id.lower];
+    const auto& dot = host.ins[id.dot];
+    o << "        { const fp gy = fp(" << id.a() << ") * (";
+    for (int m = 0; m < lower.d2; ++m)
+      o << (m ? " + " : "") << "g" << m << suffix << " * y" << id.l * id.l + m;
+    o << ");\n";
+    if (receiver) {
+      o << "        const fp direct = w * fp(" << id.a() << ") * dot" << id.dot << ";\n";
+      for (int m = 0; m < lower.d2; ++m)
+        o << "        gyl[" << id.l * id.l + m << "] += direct * g" << m << ";\n";
+    }
+    for (int h = 0; h < 3; ++h) {
+      o << "        const fp u" << h << " = fp(" << dot.cg[h] << ") * gy;\n";
+      if (receiver) o << "        gyl[" << h + 1 << "] += w * h" << h << " * u" << h << ";\n";
+      for (size_t q = 0; q < lower.cg.size(); ++q) {
+        if (lower.m1[q] != h) continue;
+        o << "        const fp v" << q << " = fp(" << id.b() * lower.cg[q] << ") * g" << lower.M[q] << suffix << ";\n";
+        if (receiver && lower.sh_off)
+          o << "        gyl[" << lower.sh_off + lower.m2[q] << "] += w * h" << h << " * v" << q << ";\n";
+      }
+      o << "        const fp dh" << h << " = u" << h << " * y" << h + 1;
+      for (size_t q = 0; q < lower.cg.size(); ++q)
+        if (lower.m1[q] == h)
+          o << " + v" << q << " * y" << lower.sh_off + lower.m2[q];
+      o << ";\n";
+      if (feature) o << "        acc" << channel << "[" << base + h << "] += w" << suffix << " * dh" << h << ";\n";
+    }
+    if (receiver) o << "        gw = h0 * dh0 + h1 * dh1 + h2 * dh2;\n";
+    o << "        }\n";
+  }
+
+  // Both receiver layouts expose h0..2 and g0..M inside a path scope.
+  void gen_cg_receiver(std::ostringstream& o, const cg_reuse::Plan& plan, int i, bool wm, bool feature) const {
+    const auto& p = host.ins[i];
+    const int base = int(host.ir_in.b[p.in_block].off / host.C);
+    o << "        fp gw;\n";
+    if (plan.dots.count(i)) {
+      o << "        dot" << i << " = ";
+      for (int h = 0; h < 3; ++h)
+        o << (h ? " + " : "") << "fp(" << p.cg[h] << ") * h" << h << " * y" << h + 1;
+      o << ";\n        gw = g0 * dot" << i << ";\n";
+      for (int h = 0; h < 3; ++h) {
+        o << "        gyl[" << h + 1 << "] += w * fp(" << p.cg[h] << ") * g0 * h" << h << ";\n";
+        if (feature) o << "        acc[" << base + h << "] += w * fp(" << p.cg[h] << ") * g0 * y" << h + 1 << ";\n";
+      }
+    } else {
+      gen_pullback(o, plan.high.at(i), base, true, feature);
+    }
+    if (wm)
+      o << "        if (wm.gWm) { fp* q = wm.gWm + e * wm.wstride + col; if (wm.ovw) *q = gw; else *q += gw; }\n";
+    o << "        grp += gw * dw;\n      }\n";
+  }
+
   // After path elimination an lmax=3 program can have a scalar and vector as
   // its only active harmonics. Check each instruction and harmonic offset.
   bool low_angular_pair(int NY) const {
@@ -3658,7 +3759,9 @@ struct CConv : COp {
     // Pull it back to p directly, leaving only three angular components to
     // reduce. A radial component added to dE/dp vanishes in the Jacobian of
     // r_hat. Require the original CG maps and unscaled, normalised harmonics.
+    const auto cg = cg_plan(NY, sel);
     const bool canonical = [&] {
+      if (cg_enabled) return false;
       if (sizeof(fp) == 4 && hm) return false;
       if (!wa || gh || wm || dv || NY != 16 || kmode != 1 || Cc != 128 ||
           host.ins.size() != 10 || sel.size() != 10 || host.ir_in.b.size() != 2 ||
@@ -3776,6 +3879,13 @@ struct CConv : COp {
       for (int ii : sel) {
         const auto& I = host.ins[size_t(ii)];
         const auto& B = host.ir_out.b[size_t(I.out_block)];
+        if (cg.high.count(ii) || cg.dots.count(ii)) {
+          for (int m = 0; m < I.d2; ++m)
+            o << "  fp cg" << ii << "_" << m << "[CPT];\n#pragma unroll\n  for (int cc = 0; cc < CPT; ++cc) cg"
+              << ii << "_" << m << "[cc] = u < UC ? GO[N * " << B.off << "LL + n * " << I.d2 << "LL * C + "
+              << m << "LL * C + channel + cc * UC] : (fp)0;\n";
+          continue;
+        }
         const auto pp = pairs_of(cartesian && ii == 8 ? 9 : ii);
         if (joint32 && ii == 8) o << "  fp p8[7][CPT];\n";
         if (cartesian && ii == 4) o << R"SRC(  fp P0[CPT], P1[CPT], P2[CPT];
@@ -4052,6 +4162,7 @@ struct CConv : COp {
       o << "      const fp* hb" << b << " = H + NH * " << B.off << "LL + s * " << d << "LL * C + uc;\n";
       for (int m = 0; m < d; ++m) o << "      const fp h" << b << "_" << m << " = hb" << b << "[" << m << "LL * C];\n";
     }
+    for (int i : cg.dots) o << "      fp dot" << i << ";\n";
     // Rank-one pullbacks from paths 1, 4 and 7 share the projection p.h.
     // Keep path 8's original scalar dot in fp32 to limit roundoff.
     if (joint32) o << "      const fp hp=h1_0*y1+h1_1*y2+h1_2*y3;\n      fp U, w6, dw6, w7, dw7;\n";
@@ -4111,6 +4222,14 @@ struct CConv : COp {
       else
         o << "        fp a_, b_, c_, d_;\n        sp.coef(row, col, a_, b_, c_, d_);\n"
              "        const fp w = a_ + t * b_ + t2 * c_ + t3 * d_, dw = b_ + d2 * c_ + d3 * d_;\n";
+      if (cg.high.count(ii) || cg.dots.count(ii)) {
+        for (int h = 0; h < 3; ++h) o << "        const fp h" << h << " = h" << ib << "_" << h << ";\n";
+        for (int m = 0; m < I.d2; ++m)
+          o << "        const fp g" << m << " = " << (kmode == 1 ? "cg" : "go")
+            << (kmode == 1 ? ii : I.out_block) << "_" << m << "[cc];\n";
+        gen_cg_receiver(o, cg, ii, wm, gh || ga);
+        continue;
+      }
       if (joint32 && ii == 1) {
         o << R"SRC(        U=w*k1_0_1[cc];
         grp+=(hp*k1_0_1[cc])*dw;
@@ -4702,6 +4821,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       o << "      fp acc[" << nci_gh << "];\n";
       for (int k = 0; k < nci_gh; ++k) o << "      acc[" << k << "] = 0;\n";
     }
+    const auto cg = fused ? cg_reuse::Plan{} : cg_plan(NY, sel);
+    for (int i : cg.dots) o << "      fp dot" << i << ";\n";
     for (int ii : sel) {
       const auto& I = host.ins[size_t(ii)];
       const int in_off = int(host.ir_in.b[I.in_block].off), d1 = 2 * host.ir_in.b[I.in_block].l + 1;
@@ -4722,6 +4843,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       o << "        const fp* hb = H + NH * " << in_off << "LL + s * " << d1 << "LL * C + uc;\n";
       for (int m : m1s) o << "        const fp h" << m << " = hb[" << m << "LL * C];\n";
       for (int m : Ms) o << "        const fp g" << m << " = go" << I.out_block << "_" << m << "[cc];\n";
+      if (cg.high.count(ii) || cg.dots.count(ii)) {
+        gen_cg_receiver(o, cg, ii, wm, gh || ga);
+        continue;
+      }
       for (const auto& [a, b] : hgs) o << "        const fp hg" << a << "_" << b << " = h" << a << " * g" << b << ";\n";
       o << "        fp gw = 0;\n";
       for (const auto& [m2, qs] : by_m2) {
@@ -4982,8 +5107,16 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       std::vector<std::pair<double, int>> e;
     };
     std::vector<TV> tv;
+    const auto cg = cg_plan(NY, sel);
     for (int ii : sel) {
       const auto& I = host.ins[size_t(ii)];
+      if (cg.high.count(ii)) {
+        // One Y_l per output instead of the full (M, m1) matrix.
+        // The existing shared-memory allocation remains an upper bound.
+        const int l = cg.high.at(ii).l;
+        for (int m = 0; m < I.d2; ++m) tv.push_back({ii, m, -1, {{1., l * l + m}}});
+        continue;
+      }
       std::map<std::pair<int, int>, size_t> at;
       std::vector<TV> mine;
       for (size_t q = 0; q < I.cg.size(); ++q) {
@@ -5152,17 +5285,31 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           else
             o << ind << "const fp w" << nm << " = cfa" << nm << sfx << ".x + " << tvar << " * (cfa" << nm << sfx << ".y + " << tvar
               << " * (cfb" << nm << sfx << ".x + " << tvar << " * cfb" << nm << sfx << ".y));\n";
+          if (cg.uses(ii)) continue;
           for (int m : m1s)
             o << ind << "const fp wh" << ii << "_" << m << c << " = w" << nm << " * hv" << I.in_block << "_" << m << c << sfx << ";\n";
         }
       }
     };
+    auto staged_projection = [&](int ii, int cc, const std::string& weight) {
+      auto coupling = [&](int m, int h) {
+        for (int t = 0; t < nt; ++t)
+          if (tv[t].ii == ii && tv[t].M == m && tv[t].m1 == h)
+            return "tg" + std::to_string(t / vw) + "." + "xyzw"[t % vw];
+        return std::string();
+      };
+      gen_projection(o, cg, ii, cc, lbase.at(host.ins[ii].out_block), weight, "_c", coupling);
+    };
     auto contract = [&](const std::string& ind) {
       o << ind << "const " << fv << "* trow = reinterpret_cast<const " << fv << "*>(Ts + i * FNTP);\n";
       const char* comp[] = {"x", "y", "z", "w"};
       for (int g = 0; g < ng; ++g) o << ind << "const " << fv << " tg" << g << " = trow[" << g << "];\n";
+      for (int ii : sel)
+        if (cg.uses(ii))
+          for (int cc = 0; cc < cpt; ++cc) staged_projection(ii, cc, "w" + std::to_string(ii) + "_" + std::to_string(cc));
       for (int t = 0; t < nt; ++t) {
         const int ii = tv[size_t(t)].ii, cbase = lbase.at(host.ins[size_t(ii)].out_block);
+        if (cg.uses(ii)) continue;
         for (int cc = 0; cc < cpt; ++cc)
           o << ind << "acc[" << cc << "][" << cbase + tv[size_t(t)].M << "] += tg" << t / vw << "." << comp[t % vw] << " * wh" << ii
             << "_" << tv[size_t(t)].m1 << "_" << cc << ";\n";
@@ -5206,6 +5353,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           const auto& I = host.ins[size_t(ii)];
           std::set<int> m1s(I.m1.begin(), I.m1.end());
           for (int cc = 0; cc < cpt; ++cc) {
+            const std::string weight = "cw" + std::to_string(ii) + "_" + std::to_string(cc);
+            if (cg.uses(ii)) o << "      fp " << weight << ";\n";
             // The launch checks the actual spline pitch. Each plane supplies
             // a contiguous pair of coefficients for every lane.
             if (paired_planes())
@@ -5216,6 +5365,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
             else
               o << "      { fp a, b, c, d; sp.coef(row_c, " << I.w_off << "LL + u + " << 32 * cc << ", a, b, c, d);\n"
                 << "        const fp w = a + t_c * (b + t_c * (c + t_c * d));\n";
+            if (cg.uses(ii)) {
+              o << "        " << weight << " = w;\n      }\n";
+              staged_projection(ii, cc, weight);
+              continue;
+            }
             for (int m : m1s) o << "        const fp wh" << m << " = w * hv" << I.in_block << "_" << m << "_" << cc << "_c;\n";
             for (int t = first; t < nt && tv[size_t(t)].ii == ii; ++t)
               o << "        acc[" << cc << "][" << lbase.at(I.out_block) + tv[size_t(t)].M << "] += tg" << t / 2
@@ -5378,8 +5532,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // The calibration module can also test this factorisation with
     // scalar FMAs and with a four-way reduction. Each lane forms w*h
     // once for all outputs that use the same input component.
-    const bool scale_input = factor || (paired && !four && !wm && NY == 16 && ordered_pair() && pair_channels() &&
-                             mixed_full_rows() && host.ins.size() == 10 && !std::getenv("TM_CONV_SPLIT"));
+    const auto cg = cg_plan(NY, sel);
+    const bool scale_input = cg.high.empty() && (factor || (paired && !four && !wm && NY == 16 && ordered_pair() && pair_channels() &&
+                             mixed_full_rows() && host.ins.size() == 10 && !std::getenv("TM_CONV_SPLIT")));
     // Leave room for the saved coefficient row and per-lane edge records.
     const int min_blocks = reuse ? 3 : fwd_min_blocks();
     const int lb = paired ? (h16_jit && ordered_pair() && !scale_input ? 3 : 0)
@@ -5606,6 +5761,20 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     for (int ii : sel) {
       const auto& I = host.ins[size_t(ii)];
       const int cbase = lbase.at(I.out_block);
+      if (cg.uses(ii)) {
+        auto coupling = [&](int m, int h) {
+          if (h < 0) return "y" + std::to_string(cg.high.at(ii).l * cg.high.at(ii).l + m);
+          std::ostringstream c;
+          c.precision(17);
+          for (size_t q = 0; q < I.cg.size(); ++q)
+            if (I.M[q] == m && I.m1[q] == h)
+              c << (c.tellp() > 0 ? " + " : "") << "fp(" << I.cg[q] << ") * y" << I.sh_off + I.m2[q];
+          return c.str().empty() ? std::string() : "(" + c.str() + ")";
+        };
+        for (int cc = 0; cc < cpt; ++cc)
+          gen_projection(o, cg, ii, cc, cbase, "pw" + std::to_string(ii) + "_" + std::to_string(cc), "", coupling);
+        continue;
+      }
       std::set<int> m1s;
       for (size_t q = 0; q < I.cg.size(); ++q) m1s.insert(I.m1[q]);
       o << "    {\n";
@@ -5663,6 +5832,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const int64_t Cc = host.C;
     const int nci = int(host.ir_in.dim / Cc);
     const int cpt = send_cpt();  // channels per thread: u and u + 32 of a 64-channel slab (E22)
+    const auto cg = cg_plan(NY, sel);
     std::vector<char> in_used(host.ir_in.b.size(), 0);  // input blocks this group adds into
     for (int ii : sel) in_used[size_t(host.ins[size_t(ii)].in_block)] = 1;
     if (!full) o << "#undef NCI\n#undef SCPT\n";
@@ -5712,7 +5882,12 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           o << "      const fp w_" << cc << " = sp.val(row, t, " << I.w_off << "LL + u + " << 32 * cc << ");\n";
         for (int m : Ms) o << "      const fp g" << m << "_" << cc << " = gb[" << m << "LL * C + " << 32 * cc << "];\n";
       }
-      gen_contract(o, I, true, ibase, cpt);
+      if (cg.high.count(ii)) {
+        for (int cc = 0; cc < cpt; ++cc)
+          gen_pullback(o, cg.high.at(ii), ibase, false, true, "_" + std::to_string(cc), "[" + std::to_string(cc) + "]");
+      } else {
+        gen_contract(o, I, true, ibase, cpt);
+      }
       o << "    }\n";
     }
     o << "  }\n";
@@ -6095,6 +6270,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   }
   // the NVRTC program of the conv passes for materialised (wm) or spline weights (sets `grp`, the path groups)
   std::string jit_src(CudaEngineImpl& E, bool wm) {
+    cg_enabled = cg_requested && in[1] == E.Y_id &&
+                 !cg_reuse::plan<fp>(host, int(E.values[E.Y_id].cols), all_paths()).high.empty();
+    if (cg_enabled && env_flag("TM_DEBUG")) fprintf(stderr, "conv: generating guarded CG reuse\n");
     // Prefetch builds the NVRTC source before prepare(). Select the same
     // receiver for prefetch, synchronous compilation and the launch.
     const bool receiver_auto = conv_atomic_env() && !std::getenv("TM_CONV_ATOMIC") &&
@@ -6822,17 +7000,23 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     static const bool on = env_on("TM_JIT_WM");
     return on;
   }
-  CUfunction k_fwd(CudaEngineImpl& E) const { return spline_w(E) ? jit_fwd : jit_fwd_wm; }
+  CUfunction k_fwd(CudaEngineImpl& E) const {
+    if (cg_fallback(E)) return nullptr;
+    return spline_w(E) ? jit_fwd : jit_fwd_wm;
+  }
   // the receiver kernels: plain, with per-edge dE/dH rows, atomic (the alchemical variant's in its context, gen_y00)
   CUfunction k_recv(CudaEngineImpl& E) const {
+    if (cg_fallback(E)) return nullptr;
     const bool wm = !spline_w(E);
     return gen_y00 ? alch_recv[wm ? 1 : 0] : wm ? jit_recv_wm : jit_recv;
   }
   CUfunction k_recv_gh(CudaEngineImpl& E) const {
+    if (cg_fallback(E)) return nullptr;
     const bool wm = !spline_w(E);
     return gen_y00 ? alch_gh[wm ? 1 : 0] : wm ? jit_recv_gh_wm : jit_recv_gh;
   }
   CUfunction k_recv_ga(CudaEngineImpl& E) const {
+    if (cg_fallback(E)) return nullptr;
     const bool wm = !spline_w(E);
     return gen_y00 ? alch_ga[wm ? 1 : 0] : wm ? jit_recv_ga_wm : jit_recv_ga;
   }
@@ -6867,7 +7051,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       ne = E.row_ptr_h[size_t(E.g.N)] - E.row_ptr_h[0];
     return E.gh_edge.n >= size_t(ne) * size_t(c.in_dim);
   }
-  CUfunction k_send(CudaEngineImpl& E) const { return spline_w(E) ? jit_send : jit_send_wm; }
+  CUfunction k_send(CudaEngineImpl& E) const {
+    if (cg_fallback(E)) return nullptr;
+    return spline_w(E) ? jit_send : jit_send_wm;
+  }
   // the kernels of a pass for this call: the split group kernels (TM_CONV_SPLIT) or the one kernel f
   std::vector<CUfunction> pass_kernels(CudaEngineImpl& E, char pass, CUfunction f) const {
     if (f && split_on(E, pass)) {
@@ -6954,7 +7141,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
 
   bool launch_calibrated(CudaEngineImpl& E, void** args, int& J) const {
     auto& s = E.fwd_schedule;
-    if (!alternatives || !can_tune || E.mixed || E.tf32 || E.halo.on || E.alch ||
+    if (!alternatives || !can_tune || cg_fallback(E) || E.mixed || E.tf32 || E.halo.on || E.alch ||
         E.active_tile_rows || E.geo_tiled || E.checkpoint || E.repeated_weights || E.gv.n0 != 0 ||
         E.gv.N != E.g.N || !spline_w(E) || split_on(E, 'f')) return false;
     const int mode = s.select(E);
@@ -7146,7 +7333,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   bool fused_ok(CudaEngineImpl& E, const DValue& Hv) {
     // opt-in (TM_CONV_FUSE=1): with two channels per receiver thread (C = 128) the extra registers make the
     // receiver pass slower than the two passes it replaces, and with three (C = 96) it is not faster.
-    if (conv_fuse_env() != 1) return false;
+    if (conv_fuse_env() != 1 || cg_fallback(E)) return false;
     if (E.alch) return false;  // alchemical edge weights scale Y per edge: an edge and its reverse can differ
     if (!jit_recv_fused || !Hv.needs_grad || !spline_w(E)) return false;
     if (E.gv.n0 != 0 || E.gv.N != E.g.N || E.gv.NH != E.g.N || E.geo_tiled || !E.g.receiver.p || !E.g.vec.p) return false;
