@@ -859,6 +859,11 @@ For large cells, run the [17,576-atom matrix](configs/cuda_auto_large.json) with
 medium export and compare the same model on both revisions.
 See the [results for large cells](baselines/cuda-auto-large.md).
 
+The [three-GPU recheck](baselines/cuda-auto-public.md) compares both
+reuse policies with Symmetrix and includes zero-skin controls.
+The [table refit trial](baselines/cuda-auto-refit.md) shows why material
+transitions have to be included when measuring warm-up costs.
+
 Use the [moving gate](baselines/cuda-auto-motion.md) for changes to
 automatic width selection. Include large independent displacements,
 strain and the fixed-cell cycles. Record the skin for both engines
