@@ -231,7 +231,7 @@ class Session:
             if self.biases[i].last_update == step:
                 self._discard(i)
             else:
-                self.biases[i].commit(step)
+                self._commit(i, step)
 
     def cross(self, b, pairs, step):
         """Parallel-tempering metadynamics (Bussi et al., JACS 128, 13435 (2006)): for each pair ``(i, j)`` of batch
@@ -240,7 +240,7 @@ class Session:
         PLUMED is first updated at the step's evaluated geometries (as an MD code updates it in its force call,
         before the exchange), so the trial calculations that follow change nothing and the step's commit is done."""
         for k in self.batch:
-            self.biases[k].commit(step)
+            self._commit(k, step)
         self.early = int(step)
         pos = b.pos.detach().cpu().numpy()
         cells = b.cell.detach().cpu().numpy() if b.any_periodic else None
@@ -272,7 +272,17 @@ class Session:
             self._calc(b, b.pos, b.cell, step)
             self.stale = False
         for i in self.batch:
-            self.biases[i].commit(step)
+            self._commit(i, step)
+
+    def _commit(self, i, step):
+        """PLUMED's update of structure ``i`` at ``step``. MD does not follow PLUMED's stop requests (COMMITTOR) yet,
+        so one raises here instead of the structure running on past it."""
+        bias = self.biases[i]
+        bias.commit(step)
+        if bias.stopped():
+            raise NotImplementedError(f"PLUMED asked structure {i} ({bias.inputs[0]}) to stop at step {step}: "
+                                      "turbomace.md does not follow stop requests yet (turbomace.pimd does); add "
+                                      "NOSTOP to the COMMITTOR or use pimd(..., beads=1)")
 
     def close(self):
         for i, bias in enumerate(self.biases):
