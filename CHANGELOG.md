@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- `GraphedStep` through a training run (#802):
+  - It now refuses changes the recording cannot follow: the weights' storage, dtype or device, the trainable set,
+    the optimiser's state tensors (`optimizer.load_state_dict`), and its parameter groups and options. Each would
+    otherwise go on training the old ones. The check costs about 25 µs per call.
+  - Batches with unread, missing or changed non-tensor entries are refused.
+  - New options:
+    - `train_warmup=False` puts the weights and the optimiser state back after the warm-up, for resuming and for
+      a second shape.
+    - `accumulate=k` gives gradient accumulation in one graph.
+    - `skip_nonfinite=True` skips a step with a non-finite loss or gradient on the device.
+  - The defaults are unchanged.
+  - New tests cover the refusals, and compare validation and per-step schedules, two shapes sharing the weights,
+    checkpoint resume, accumulation and skipped steps with eager runs, weights and Adam moments included.
+  - `TrainableProgram` now drops the executor's constants of the old device or dtype on `.to()`, and keeps its own
+    copy of the fixed tensors. Before, an in-place edit of `program.tensors` reached the float64 CPU constants
+    only.
+
 - Fix `copy.copy` of `TurboMACECalculator` and `FieldContributionCalculator` (#980): copies shared the
   calculator's in-place refreshed snapshot of the atoms, its results dict and its neighbour list, so evaluating one
   copy made the others' cached results look stale and `ase.io.write` stored none for them (NEB endpoints with one
