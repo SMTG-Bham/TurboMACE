@@ -108,6 +108,35 @@ run). The first call includes it. VRAM includes the CUDA context and the model.
   - The device and host grids also differ, so this isn't a clean comparison. A `TM_` switch for the padding would
     make one possible.
 
+### Cold interval searches (`--no-grid-cache`)
+
+The table above shows second runs, which read the `.grid` interval hints that the first run left in the kernel
+cache. A model or element set the machine has never seen has no hints. `select --no-grid-cache` sets
+`TM_TABLE_CACHE=0`, so that both runs of every case search from scratch (`b200-spline-tables-970-select-cold.json`).
+The steady times match the table above to within 0.01 ms.
+
+| Precision | Elements | Case | Search, ms: with hints → cold | First call, s: with hints → cold |
+|---|---:|---|---:|---:|
+| fp32 | 8 | cubic | 21 → 67 | 0.10 → 0.15 |
+| fp32 | 12 | cubic | 41 → 152 | 0.15 → 0.26 |
+| fp32 | 30 | cubic | 148 → 594 | 0.39 → 0.84 |
+| fp64 | 8 | cubic | 30 → 111 | 0.12 → 0.20 |
+| fp64 | 12 | cubic | 66 → 261 | 0.19 → 0.39 |
+| fp64 | 12 | auto (cubic) | 41 → 152 | 0.41 → 0.51 |
+| fp64 | 30 | cubic | 256 → 1,079 | 0.77 → 1.43 |
+| fp32/fp64 | 30 | auto, quintic | 46 → 46 | 0.80 → 0.80, 1.91 → 1.91 |
+
+- **Cold cubic searches.** Without hints a cubic search takes 3.2–4.2× longer. On the first call that costs
+  0.05–0.66 s, which is most at 30 elements (fp64 forced cubic: 0.77 → 1.43 s).
+- **Quintic searches** are short and the same either way.
+- **Automatic quintic at 30 elements** costs the same with or without hints, because its over-budget cubic search
+  is never hinted (above). That confirms the 0.80 and 1.91 s are paid in every process.
+- **The fill** is unchanged.
+- **Correction to the table above.** The fp32 8-element `auto` first call of 0.85 s is an outlier. The first run of
+  that case took 0.14 s, and both cold runs took 0.14 s, against 0.15 s for forced cubic. The first run of fp64
+  12-element `auto` (2.02 s, not shown) was also an outlier: both cold runs took 0.51 s. Both are first calls in
+  fresh processes, and the cause was not found.
+
 ## Incremental device tables when an element is added (#971)
 
 `grow`: load with the first n − 1 elements (`elements=`), then call the n-element cell. `incr=1` is the default
@@ -235,11 +264,11 @@ python -m bench.cuda_spline_tables select $TM_REPEATED_MPA0 --sets 2 8 12 30 --p
 python -m bench.cuda_spline_tables grow $TM_REPEATED_MPA0 --sets 8 12 30 --precision fp32 fp64 --output grow.json
 python -m bench.cuda_spline_tables grow $TM_OMAT_TMACE --sets 8 12 --add 3 --precision fp32 fp64 --output grow-li.json
 python -m bench.cuda_spline_tables host $TM_REPEATED_MPA0 --sets 8 12 30 --precision fp32 fp64 --output host.json
-python -m bench.cuda_spline_tables select $TM_REPEATED_MPA0 --sets 8 12 30 --no-grid-cache --output cold.json
+python -m bench.cuda_spline_tables select $TM_REPEATED_MPA0 --sets 8 12 30 --precision fp32 fp64 --no-grid-cache --output cold.json
 ```
 
 The JSON files next to this report hold every case and both runs: [select](b200-spline-tables-970-select.json),
-[grow](b200-spline-tables-971-grow.json), [grow with lithium](b200-spline-tables-971-grow-omat-li.json) and
+[select, cold searches](b200-spline-tables-970-select-cold.json), [grow](b200-spline-tables-971-grow.json), [grow with lithium](b200-spline-tables-971-grow-omat-li.json) and
 [host](b200-spline-tables-972-host.json).
 
 **Not covered here:** A100, which this cluster doesn't have, and the same-hardware 3% gate. The gate is for engine
