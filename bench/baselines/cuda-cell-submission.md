@@ -15,10 +15,20 @@ took 1.70–1.71% less time. We report both. No per-model rule was
 introduced. All runs had matching list hit counts and skin widths
 between builds.
 
-BlueBEAR job 65130377 is a separate 4,096-atom follow-up. It was
-waiting for GPU quota at the time of this report. It reverses worker
-startup order and uses 24 timed blocks per build. The original eight
-blocks per build supply the results here.
+The [A100 follow-up](cuda-cell-recheck.csv) in BlueBEAR job 65130377
+reversed worker startup and used 24 timed blocks per build at 4,096
+atoms. All four wall-time changes reversed sign. For NVE and NPT
+respectively MPA-0 saved 0.36% and 0.77%, while OMAT-0 took 1.07%
+and 0.98% longer. Treat the 4,096-atom result as inconclusive. Each
+pair shared frames, but regenerated frame hashes differ between jobs.
+The comparison cannot isolate the effect of worker startup order.
+
+Both jobs used the same extensions, exports and Python sources from
+`616ff757eafff8385164417afc508d6612a46c21` and the change committed as
+`0af132ecb8d9d13212236b693b9a78e444e456bf`. The repeat used
+`repeat4096.py` and `largerframes.py` on `bear-pg0102u31a`. See the
+hashes below and the [manifest](cuda-cell-runs.csv). The original
+eight-block measurements supply the tables and aggregates below.
 
 At 8,000 atoms all four RTX 3060 medians also fell, by 0.06–0.43%.
 Across all 16 cases on each GPU, the median of the wall-time changes
