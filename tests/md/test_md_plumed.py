@@ -438,3 +438,74 @@ def test_a_ramp_with_a_restraint_matches_hookean(tmp_path):
         np.testing.assert_array_equal(a.log["target_temperature"], b.log["target_temperature"])
         np.testing.assert_allclose(a.trajectory, b.trajectory, rtol=0, atol=1e-10)
         np.testing.assert_allclose(a.log["energy"] + a.log["bias"], b.log["energy"], rtol=0, atol=1e-10)
+
+
+def _stop_inputs(d, basins):
+    """One passthrough input per structure printing the distance 1-2, with a COMMITTOR on it where ``basins`` has
+    one (``(lower, upper)`` in A)."""
+    out = []
+    for i, basin in enumerate(basins):
+        line = ("" if basin is None else
+                f"COMMITTOR ARG=d1 STRIDE=1 BASIN_LL1={basin[0]} BASIN_UL1={basin[1]} FILE={d}/committor{i}\n")
+        out.append(write(d / f"s{i}", f"d1: DISTANCE ATOMS=1,2\n{line}PRINT ARG=d1 STRIDE=1 FILE={d}/COLVAR{i} "
+                                      "FMT=%.17g\n"))
+    return out
+
+
+@pytest.mark.parametrize("backend", ["python", "native"])
+def test_a_committor_stops_only_its_structure(tmp_path, backend):
+    """PLUMED stop requests (#850). Without one, the distance 1-2 of structure 0 first falls to 3.705 A at step 12
+    and that of structure 1 first rises to 3.80 A at step 8. A COMMITTOR on each ends that structure at that step
+    (``stopped``, not failed) with the state of a run of that many steps; the other goes on, bit for bit as without
+    the stop (hash noise), in a new batch. A structure that starts in its basin ends at step 0; a stop at the last
+    step ends the batch as usual."""
+    if backend == "native":
+        from turbomace.pimd.plumed import _native_context
+
+        try:
+            _native_context("native")
+        except Exception:  # noqa: BLE001
+            pytest.skip("the native PLUMED module is not built")
+    ats = [thermal_argon((2, 2, 2), 40.0, s, 5.26) for s in (1, 2)]
+    md = MD(LJModel(), ensemble=NVT(Langevin(0.02)), timestep=DT, log_interval=1, seed=3, noise="hash")
+    run = dict(temperature=40.0, structure_ids=[0, 1])
+
+    def bias(d, basins):
+        return PlumedBias(_stop_inputs(tmp_path / d, basins), policy="passthrough", backend=backend)
+
+    ref = md.run(ats, steps=20, bias=bias("ref", (None, None)), **run)
+    d0, d1 = (table(tmp_path / "ref" / f"COLVAR{i}")[:, 1] for i in (0, 1))
+    assert np.flatnonzero(d0 <= 3.705)[0] == 12 and np.flatnonzero(d1 >= 3.80)[0] == 8
+    short = {n: md.run(ats, steps=n, bias=bias(f"short{n}", (None, None)), **run) for n in (8, 12)}
+
+    one, stats = md.run(ats, steps=20, bias=bias("one", ((0, 3.705), None)), return_stats=True, **run)
+    assert [(r.stopped, r.failed, r.steps) for r in one] == [(True, False, 12), (False, False, 20)]
+    assert stats.batches == 2
+    got, want = one[0], short[12][0]  # ended in the batch both started in: the same bits
+    np.testing.assert_array_equal(got.atoms.positions, want.atoms.positions)
+    np.testing.assert_array_equal(got.atoms.get_velocities(), want.atoms.get_velocities())
+    np.testing.assert_array_equal(got.log, want.log)
+    assert (got.energy, got.bias) == (want.energy, want.bias)
+    # continued in a new batch: the positions to the bit; the velocities pass through the queue's host copy, which
+    # can move their last bit (as after a dropped structure)
+    got, want = one[1], ref[1]
+    np.testing.assert_array_equal(got.atoms.positions, want.atoms.positions)
+    np.testing.assert_allclose(got.atoms.get_velocities(), want.atoms.get_velocities(), rtol=1e-12, atol=1e-16)
+    for name in ("energy", "kinetic", "conserved", "bias"):
+        np.testing.assert_allclose(got.log[name], want.log[name], rtol=1e-12, atol=1e-14)
+    assert [ln for ln in (tmp_path / "one" / "committor0").read_text().splitlines() if "COMMITTED" in ln]
+    np.testing.assert_array_equal(table(tmp_path / "one" / "COLVAR1"), table(tmp_path / "ref" / "COLVAR1"))
+
+    both = md.run(ats, steps=20, bias=bias("both", ((0, 3.705), (3.80, 9))), **run)
+    assert [(r.stopped, r.steps) for r in both] == [(True, 12), (True, 8)]
+    np.testing.assert_array_equal(both[1].atoms.positions, short[8][1].atoms.positions)
+    np.testing.assert_array_equal(both[0].atoms.positions, short[12][0].atoms.positions)
+
+    start = md.run(ats, steps=20, bias=bias("start", (None, (3.71, 3.73))), **run)  # d1 = 3.7194 A at step 0
+    assert [(r.stopped, r.steps) for r in start] == [(False, 20), (True, 0)]
+    np.testing.assert_array_equal(start[1].atoms.positions, ats[1].positions)
+    np.testing.assert_array_equal(start[0].atoms.positions, ref[0].atoms.positions)
+
+    last = md.run(ats, steps=12, bias=bias("last", ((0, 3.705), None)), **run)
+    assert [(r.stopped, r.steps) for r in last] == [(True, 12), (False, 12)]
+    np.testing.assert_array_equal(last[1].atoms.positions, short[12][1].atoms.positions)
