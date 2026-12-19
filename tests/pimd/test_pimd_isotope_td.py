@@ -15,6 +15,7 @@ import torch
 from ase import Atoms
 from ase.constraints import FixAtoms
 
+from support.exact_refs import substitution_free_energy
 from support.pimd_helpers import HarmonicTrap
 from turbomace import units
 from turbomace.pimd import PILE, isotope_fep
@@ -30,9 +31,7 @@ M1 = 1.25 * MH  # a small mass change, where the thermodynamic estimator's expon
 
 def delta_f(k, P, T, m0, m1, ratios=None):
     """Exact finite-P substitution free energy of one trapped Cartesian component (eV)."""
-    beta = 1.0 / (units.kB * T)
-    wk2 = ((frequencies(P) if ratios is None else ratios) * P / (beta * units.hbar)) ** 2
-    return 0.5 * units.kB * T * np.sum(np.log((k / m1 + wk2) / (k / m0 + wk2)))
+    return substitution_free_energy(P, T, m0, m1, k, ratios)
 
 
 def two_sites():

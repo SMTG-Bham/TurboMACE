@@ -19,11 +19,12 @@ import torch
 from ase import Atoms
 from ase.constraints import FixAtoms
 
+from support.exact_refs import gamma_gas, gamma_law, replicate_mean, walker_mean
 from support.pimd_helpers import Crash, HarmonicTrap, crash_after
 from support.relax_helpers import LJCalculator, LJModel, thermal_argon
 from turbomace import units
 from turbomace.pimd import (PILE, CentroidBarostat, DistanceCV, DistanceRestraint, isotope_fep, isotope_free_energy,
-                            mean_and_error, pimd, read_trajectory, rpmd, rpmd_rate)
+                            pimd, read_trajectory, rpmd, rpmd_rate)
 from turbomace.pimd.config import PIMDConfig
 from turbomace.pimd.driver import LOG_NPT_DTYPE
 from turbomace.pimd.forces import Contraction
@@ -34,34 +35,8 @@ torch.set_default_dtype(torch.float64)
 T_AR = 60.0
 
 
-def walker_mean(series, skip):
-    stats = [mean_and_error(s, skip=skip) for s in series]
-    return np.mean([s[0] for s in stats]), np.sqrt(np.sum([s[1] ** 2 for s in stats])) / len(stats)
-
-
 def argon(n=8):
     return [thermal_argon((2, 2, 2), T_AR, seed=i) for i in range(n)]
-
-
-def gamma_gas(n_atoms, n_walkers, shape, scale, seed, pair=False):
-    """Ideal-gas walkers whose volumes are drawn from their exact Gamma law, so the runs need no equilibration and
-    the walkers are independent replicates (#741); with ``pair`` atom 1 starts 1 A from atom 0."""
-    rng = np.random.default_rng(seed)
-    out = []
-    for _ in range(n_walkers):
-        edge = rng.gamma(shape, scale) ** (1 / 3)
-        pos = rng.random((n_atoms, 3)) * edge
-        if pair:
-            u = rng.normal(size=3)
-            pos[1] = pos[0] + u / np.linalg.norm(u)
-        out.append(Atoms("H" * n_atoms, positions=pos, cell=np.eye(3) * edge, pbc=True))
-    return out
-
-
-def replicate_mean(series):
-    """Mean over walkers of each walker's mean, with the standard error from the spread of the walkers' means."""
-    means = np.array([np.mean(s) for s in series])
-    return means.mean(), means.std(ddof=1) / np.sqrt(len(means))
 
 
 def test_ideal_gas_volume_is_gamma_distributed():
@@ -75,14 +50,14 @@ def test_ideal_gas_volume_is_gamma_distributed():
     kt = units.kB * T
     v0 = 500.0
     p0 = (N + 1) * kt / v0  # eV/A^3: the mean volume is v0
-    gas = gamma_gas(N, W, N + 1, kt / p0, seed=102)
+    gas = gamma_gas(N, [kt / p0] * W, N + 1, rng=102)
     res = pimd(gas, HarmonicTrap(0.0), beads=P, temperature=T, timestep=0.5, steps=3000, seed=2, init="free",
                thermostat=PILE(tau=50.0), log_interval=10, trajectory_interval=50,
                barostat=CentroidBarostat(pressure=p0 / units.GPa, compressibility=units.GPa / p0, tau=150.0))
     mean, err = replicate_mean([r.log["volume"] for r in res])
     assert abs(mean - v0) < 4 * err and err < 0.025 * v0, (mean, err)
     var, verr = replicate_mean([(r.log["volume"] - v0) ** 2 for r in res])
-    assert abs(var - (N + 1) * (kt / p0) ** 2) < 4 * verr, (var, verr)
+    assert abs(var - gamma_law(N + 1, kt, p0)[1]) < 4 * verr, (var, verr)
     beta = 1.0 / kt
     wk = frequencies(P)[1:] * P / (beta * units.hbar)
     internal = np.sum(1.0 / (beta * 1.008 * wk ** 2))  # <u^2> per Cartesian component
@@ -104,7 +79,7 @@ def test_restrained_pair_adds_its_virial_once():
     kt = units.kB * T
     v0 = 500.0
     p0 = N * kt / v0
-    gas = gamma_gas(N, W, N, kt / p0, seed=103, pair=True)
+    gas = gamma_gas(N, [kt / p0] * W, N, rng=103, pair=True)
     res = pimd(gas, HarmonicTrap(0.0), beads=P, temperature=T, timestep=0.5, steps=3000,
                seed=3, init="free", thermostat=PILE(tau=50.0), log_interval=10,
                bias=DistanceRestraint(0, 1, 1.0, 20.0, pbc=True),
@@ -112,7 +87,7 @@ def test_restrained_pair_adds_its_virial_once():
     mean, err = replicate_mean([r.log["volume"] for r in res])
     assert abs(mean - v0) < 4 * err and 4 * err < v0 / N, (mean, err)
     var, verr = replicate_mean([(r.log["volume"] - v0) ** 2 for r in res])
-    assert abs(var - N * (kt / p0) ** 2) < 4 * verr, (var, verr)
+    assert abs(var - gamma_law(N, kt, p0)[1]) < 4 * verr, (var, verr)
     bias = np.concatenate([r.log["bias"] for r in res])
     assert np.mean(bias) == pytest.approx(0.5 * kt, rel=0.1)  # one restrained degree of freedom
 

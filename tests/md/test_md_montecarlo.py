@@ -14,7 +14,8 @@ import numpy as np
 import pytest
 from ase import Atoms, units
 
-from support.md_helpers import IdealGasModel
+from support.exact_refs import gamma_law
+from support.md_helpers import ARGON_NPT, IdealGasModel, argon_crescale
 from support.relax_helpers import LJModel, thermal_argon
 from support.devices import cuda_available, skip_unless_cuda
 from turbomace.md import MD, NPT, CRescale, Langevin, MonteCarloBarostat, ensemble_from_dict
@@ -51,7 +52,7 @@ def test_ideal_gas_volume_follows_the_exact_distribution():
     res = md([_gas(n, seed=s) for s in range(systems)], IdealGasModel(), ensemble=NPT(Langevin(0.05), baro),
              temperature=temp, timestep=1.0, steps=1500, log_interval=5, seed=3, noise="hash")
     vols = np.concatenate([r.log["volume"][50:] for r in res])  # after 250 steps
-    mean, var = (n + 1) * kt / p_ev, (n + 1) * (kt / p_ev) ** 2
+    mean, var = gamma_law(n + 1, kt, p_ev)
     assert not any(r.failed for r in res)
     assert abs(vols.mean() / mean - 1) < 0.02, (vols.mean(), mean)
     assert abs(vols.var() / var - 1) < 0.08, (vols.var(), var)
@@ -78,9 +79,10 @@ def test_ideal_gas_with_position_constraints_follows_the_constrained_distributio
              noise="hash", constraints=cons)
     res = sim.run([_gas(n, seed=s) for s in range(systems)], steps=1500, temperature=temp)
     vols = np.concatenate([r.log["volume"][50:] for r in res])
+    mean, var = gamma_law(shape, kt, p_ev)  # mean 1000 A^3
     assert not any(r.failed for r in res)
-    assert abs(vols.mean() / 1000.0 - 1) < 0.02, (vols.mean(), 1000.0)
-    assert abs(vols.var() / (shape * (kt / p_ev) ** 2) - 1) < 0.08, (vols.var(), shape * (kt / p_ev) ** 2)
+    assert abs(vols.mean() / mean - 1) < 0.02, (vols.mean(), mean)
+    assert abs(vols.var() / var - 1) < 0.08, (vols.var(), var)
     # the constrained coordinates keep their fractional values (the cell stays cubic): fixed atoms all three, a plane
     # normal to z its z, a line along z its x and y, fixed components x and z
     held = {"fixed_atoms": (slice(0, 3), [0, 1, 2]), "fixed_plane": (slice(0, 1), [2]),
@@ -124,9 +126,10 @@ def test_ideal_gas_of_rigid_molecules_scales_the_centres_of_mass(n_dimers, n_fre
     gases = [_dimer_gas(n_dimers, n_free, seed=s) for s in range(systems)]
     res = sim.run([a.copy() for a in gases], steps=1500, temperature=temp)
     vols = np.concatenate([r.log["volume"][50:] for r in res])
+    mean, var = gamma_law(shape, kt, p_ev)  # mean 1000 A^3
     assert not any(r.failed for r in res)
-    assert abs(vols.mean() / 1000.0 - 1) < 0.02, (vols.mean(), 1000.0)
-    assert abs(vols.var() / (shape * (kt / p_ev) ** 2) - 1) < 0.08, (vols.var(), shape * (kt / p_ev) ** 2)
+    assert abs(vols.mean() / mean - 1) < 0.02, (vols.mean(), mean)
+    assert abs(vols.var() / var - 1) < 0.08, (vols.var(), var)
     for r in res:
         for k in range(n_dimers):
             assert abs(r.atoms.get_distance(2 * k, 2 * k + 1, mic=True) - 1.2) < 1e-8
@@ -157,13 +160,14 @@ def test_lennard_jones_volume_matches_crescale():
     liquid is CRescale's within 1%. Margin, measured over eight system and noise seed sets: at 6000 steps the
     difference was +0.07% to +0.51%, with the energy change halved in the rule -1.3% to -2.0% (at 3000 steps). Shorter
     runs do not keep the 1% bound: at 3000 steps (burn-in 1000) the difference reached +0.88% and at 2000 steps +1.44%."""
-    temp, p_gpa, steps, burn = 60.0, 0.05, 6000, 1000
+    temp, p_gpa, dt = (ARGON_NPT[k] for k in ("temperature", "pressure", "timestep"))
+    steps, burn = 6000, 1000
     systems = [thermal_argon(seed=s, temperature=temp) for s in range(6)]
-    mc = md([a.copy() for a in systems], LJModel(), ensemble=NPT(Langevin(0.02), MonteCarloBarostat(p_gpa, interval=5)),
-            temperature=temp, timestep=4.0, steps=steps, log_interval=10, seed=1, noise="hash")
-    cr = md([a.copy() for a in systems], LJModel(),
-            ensemble=NPT(Langevin(0.02), CRescale(p_gpa, compressibility=0.3, tau=400.0)),
-            temperature=temp, timestep=4.0, steps=steps, log_interval=10, seed=1, noise="hash")
+    mc = md([a.copy() for a in systems], LJModel(),
+            ensemble=NPT(Langevin(ARGON_NPT["friction"]), MonteCarloBarostat(p_gpa, interval=5)),
+            temperature=temp, timestep=dt, steps=steps, log_interval=10, seed=1, noise="hash")
+    cr = md([a.copy() for a in systems], LJModel(), ensemble=NPT(Langevin(ARGON_NPT["friction"]), argon_crescale()),
+            temperature=temp, timestep=dt, steps=steps, log_interval=10, seed=1, noise="hash")
     v_mc = np.concatenate([r.log["volume"][burn // 10:] for r in mc]).mean()
     v_cr = np.concatenate([r.log["volume"][burn // 10:] for r in cr]).mean()
     assert not any(r.failed for r in mc + cr)

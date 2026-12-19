@@ -13,11 +13,12 @@ import torch
 from ase import Atoms
 from ase.constraints import FixAtoms
 
+from support.exact_refs import (quantum_excess, quantum_substitution_free_energy, substitution_free_energy,
+                                trap_potential)
 from support.pimd_helpers import Crash, HarmonicTrap, crash_after
 from turbomace import units
 from turbomace.pimd import PILE, isotope_fep, isotope_free_energy, quantum_excess_free_energy
 from turbomace.pimd.isotopes import gauss_legendre, mass_path
-from turbomace.pimd.normal_modes import frequencies
 
 torch.set_default_dtype(torch.float64)
 
@@ -25,27 +26,20 @@ K_TRAP, T, MH, MD = 1.0, 300.0, 1.008, 2.01410178
 BETA = 1.0 / (units.kB * T)
 
 
-def _wk(P):
-    wP = P / (BETA * units.hbar)
-    return 2 * wP * np.sin(np.pi * np.arange(P) / P)
-
-
 def exact_delta_f(P, m0, m1):
     """Substitution free energy per Cartesian component (eV)."""
-    wk2 = _wk(P) ** 2
-    return 0.5 / BETA * np.sum(np.log((K_TRAP / m1 + wk2) / (K_TRAP / m0 + wk2)))
+    return substitution_free_energy(P, T, m0, m1, K_TRAP)
 
 
 def exact_integrand(P, m0, m1, lam):
-    """``dF/dlambda`` per Cartesian component on the m^(-1/2) path (eV)."""
+    """``dF/dlambda`` per Cartesian component on the m^(-1/2) path (eV): twice the centroid-virial kinetic energy,
+    which equals the potential."""
     m = mass_path(m0, m1, lam)
-    kin = 0.5 * K_TRAP * np.sum(1.0 / (BETA * m * (K_TRAP / m + _wk(P) ** 2)))
-    return 2 * kin * np.sqrt(m) * (m1 ** -0.5 - m0 ** -0.5)
+    return 2 * trap_potential(P, m, K_TRAP, T) * np.sqrt(m) * (m1 ** -0.5 - m0 ** -0.5)
 
 
 def quantum_delta_f(m0, m1):
-    hw = lambda m: BETA * units.hbar * np.sqrt(K_TRAP / m) / 2  # noqa: E731
-    return np.log(np.sinh(hw(m1)) / np.sinh(hw(m0))) / BETA
+    return quantum_substitution_free_energy(m0, m1, K_TRAP, T)
 
 
 def test_exact_values_path_and_quadrature():
@@ -57,7 +51,7 @@ def test_exact_values_path_and_quadrature():
     assert vals[-1] == pytest.approx(quantum_delta_f(MH, MD), rel=1e-5)
     h = 1e-6  # dF/dm by central difference against -<K>/m
     m, P = 1.5, 8
-    kin = 0.5 * K_TRAP * np.sum(1.0 / (BETA * m * (K_TRAP / m + _wk(P) ** 2)))
+    kin = trap_potential(P, m, K_TRAP, T)
     fd = (exact_delta_f(P, 1.0, m + h) - exact_delta_f(P, 1.0, m - h)) / (2 * h)
     assert fd == pytest.approx(-kin / m, rel=1e-7)
     np.testing.assert_allclose(mass_path(MH, MD, np.array([0.0, 1.0])), [MH, MD], rtol=1e-14)
@@ -180,10 +174,7 @@ K = 1.0  # MH and MD as above
 
 def exact_excess(P, T, m, k=K):
     """``F_q - F_cl`` of one trapped Cartesian component at ``P`` beads (eV)."""
-    beta = 1.0 / (units.kB * T)
-    w2 = k / m
-    wk2 = (frequencies(P)[1:] * P / (beta * units.hbar)) ** 2
-    return -units.kB * T * np.log(P) + 0.5 * units.kB * T * np.sum(np.log((w2 + wk2) * (beta * units.hbar / P) ** 2))
+    return quantum_excess(P, T, m, k)
 
 
 def hydrogens(n):

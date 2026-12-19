@@ -16,7 +16,8 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import Crash, HarmonicTrap, crash_after, state_from
+from support.exact_refs import quantum_q2, ring_frequencies, substitution_free_energy, trap_potential, trap_q2
+from support.pimd_helpers import Crash, HarmonicTrap, crash_after, hydrogens, state_from
 from turbomace import units
 from turbomace.pimd import (DistanceCV, DistanceRestraint, PILE, isotope_fep, isotope_free_energy, mean_and_error,
                             pimd, rpmd, rpmd_rate)
@@ -34,32 +35,16 @@ W_MAX = 4000.0  # cm^-1
 MH, MD = 1.008, 2.01410178
 
 
+def eco_ratios(P, T, omega_max=W_MAX):
+    return eco_fit(P, reduced_cutoff(omega_max, T)).ratios
+
+
 def eco_wk(P, T, omega_max=W_MAX):
-    beta = 1.0 / (units.kB * T)
-    return eco_fit(P, reduced_cutoff(omega_max, T)).ratios * P / (beta * units.hbar)
+    return ring_frequencies(P, T, eco_ratios(P, T, omega_max))
 
 
 def trotter_wk(P, T):
-    beta = 1.0 / (units.kB * T)
-    return frequencies(P) * P / (beta * units.hbar)
-
-
-def exact_q2(wk, m, k, T):
-    """Exact ``<q^2>`` per Cartesian component of a bead, its centroid part and its internal part (A^2)."""
-    beta = 1.0 / (units.kB * T)
-    terms = 1.0 / (beta * m * (k / m + wk ** 2))
-    return terms.sum(), terms[0], terms[1:].sum()
-
-
-def quantum_q2(m, k, T):
-    w = math.sqrt(k / m)
-    beta = 1.0 / (units.kB * T)
-    return units.hbar / (2 * m * w) / math.tanh(beta * units.hbar * w / 2)
-
-
-def hydrogens(n_walkers, n_atoms, spacing=0.3):
-    return [Atoms("H" * n_atoms, positions=np.zeros((n_atoms, 3)) + spacing * np.arange(n_atoms)[:, None])
-            for _ in range(n_walkers)]
+    return ring_frequencies(P, T)
 
 
 def kappa(ratios):
@@ -257,9 +242,8 @@ def test_harmonic_trap_matches_exact_eco_values():
     assert [e["temperature"] for e in tables] == [200.0, 300.0]
     d, f = discard // 5, discard // 20
     for T, group in ((300.0, res[:W]), (200.0, res[W:])):
-        q2, c2, i2 = exact_q2(eco_wk(P, T), m, K_TRAP, T)
-        assert abs(q2 - quantum_q2(m, K_TRAP, T)) < abs(exact_q2(trotter_wk(P, T), m, K_TRAP, T)[0]
-                                                         - quantum_q2(m, K_TRAP, T))
+        q2, c2, i2 = trap_q2(P, m, K_TRAP, T, eco_ratios(P, T))
+        assert abs(q2 - quantum_q2(m, K_TRAP, T)) < abs(trap_q2(P, m, K_TRAP, T)[0] - quantum_q2(m, K_TRAP, T))
         per_atom_v = 3 * 0.5 * K_TRAP * q2
         for name, rel in (("potential", 0.03), ("kinetic_cv", 0.03), ("kinetic_prim", 0.05)):
             assert np.mean([r.log[name][d:] for r in group]) / n == pytest.approx(per_atom_v, rel=rel), name
@@ -283,7 +267,7 @@ def test_integrator_variants_sample_the_eco_ensemble(free_ring, splitting, dt):
     res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=dt, steps=int(3000 / dt),
                seed=3, init="free", thermostat=PILE(tau=20.0), log_interval=5, free_ring=free_ring,
                splitting=splitting, path_integral="eco", omega_max=W_MAX)
-    per_atom_v = 3 * 0.5 * K_TRAP * exact_q2(eco_wk(P, T), m, K_TRAP, T)[0]
+    per_atom_v = 3 * trap_potential(P, m, K_TRAP, T, eco_ratios(P, T))
     d = int(250 / dt) // 5
     assert np.mean([r.log["kinetic_cv"][d:] for r in res]) / n == pytest.approx(per_atom_v, rel=0.03)
     assert np.mean([r.log["potential"][d:] for r in res]) / n == pytest.approx(per_atom_v, rel=0.03)
@@ -402,8 +386,7 @@ def test_dynamics_drivers_refuse_eco():
 # ---------------------------------------------------------------------------------------------------- combinations
 def _eco_delta_f(P, T, m0, m1):
     """Substitution free energy per Cartesian component (eV) with Eco springs."""
-    wk2 = eco_wk(P, T) ** 2
-    return 0.5 * units.kB * T * np.sum(np.log((K_TRAP / m1 + wk2) / (K_TRAP / m0 + wk2)))
+    return substitution_free_energy(P, T, m0, m1, K_TRAP, eco_ratios(P, T))
 
 
 @pytest.mark.slow  # the only check of mass TI with Eco springs: kept in the slow tier
@@ -505,8 +488,7 @@ def test_timestep_series_of_every_integrator(free_ring, splitting):
     the centroid-virial kinetic energy stays within 0.3% of its exact finite-P value and the potential within its
     errors; the primitive estimator's timestep error stays below 5% at 1 fs."""
     T, P, n, W = 300.0, 16, 8, 8
-    beta = 1.0 / (units.kB * T)
-    exact = 3 * n * 0.5 * K_TRAP * np.sum(1.0 / (beta * MH * (K_TRAP / MH + eco_wk(P, T) ** 2)))
+    exact = 3 * n * trap_potential(P, MH, K_TRAP, T, eco_ratios(P, T))
     for dt in (0.25, 0.5, 1.0):
         res = pimd(hydrogens(W, n), HarmonicTrap(K_TRAP), beads=P, temperature=T, timestep=dt, steps=int(6000 / dt),
                    seed=3, init="free", thermostat=PILE(tau=20.0), log_interval=max(1, int(2.5 / dt)),
