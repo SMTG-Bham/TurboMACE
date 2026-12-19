@@ -34,7 +34,7 @@ class Context {
     std::array<double, 9> box_{}, virial_{};
     bool periodic_;
     double bias_ = 0.0, energy_ = 0.0;
-    int need_ = 0;
+    int need_ = 0, stop_ = 0;
     PLMD::Plumed kernel_;
     bool closed_ = false;
 
@@ -66,6 +66,7 @@ class Context {
         kernel_.cmd("setLogFile", log.c_str());
         kernel_.cmd("setPlumedDat", input.c_str());
         kernel_.cmd("init");
+        kernel_.cmd("setStopFlag", &stop_);  // raised by update when an action asks to stop (COMMITTOR, #850)
     }
 
     // The bias at ``positions`` with the box in ``cell``; true when PLUMED needs the model's energy first (then
@@ -108,7 +109,11 @@ class Context {
             for (int j = 0; j < 9; ++j) virial_[j] -= virial->data()[j];
     }
 
-    void update() { kernel_.cmd("update"); }
+    // PLUMED's update; true when an action asked the MD code to stop (latched, as PLUMED sets the flag only).
+    bool update() {
+        kernel_.cmd("update");
+        return stop_ != 0;
+    }
     void read_input_line(const std::string &line) { kernel_.cmd("readInputLine", line.c_str()); }
 
     void close() {

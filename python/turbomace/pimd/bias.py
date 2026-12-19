@@ -15,7 +15,8 @@ The driver calls a bias at fixed points of each step (:func:`turbomace.pimd.pimd
    ``[A, 3]`` (device tensors), plus ``dB/dstrain`` ``[W, 3, 3]`` or ``None``; ``checkpoint`` asks
    history-keeping biases to flush;
 3. ``commit(step)`` exactly once per step, after the momenta and the thermostat are final: the bias may now change
-   its state (deposit a hill); the force already used is never recomputed;
+   its state (deposit a hill); the force already used is never recomputed; then ``stopped()`` lists the walkers
+   that asked to stop there (a PLUMED ``COMMITTOR``), which the driver ends at this step as finished and drops;
 4. at checkpoints, ``outputs()`` (files whose size must be restored on restart) and ``snapshots()`` (files copied
    into the checkpoint); on restart ``restore(files, sizes, step, state, timestep_fs)`` instead of ``setup``;
 5. ``drop(walkers)`` when walkers stop, ``close()`` at the end (also on errors).
@@ -72,6 +73,11 @@ class CentroidBias:
 
     def commit(self, step: int) -> None:
         pass
+
+    def stopped(self) -> list:
+        """Positions of the walkers that asked to stop at the last :meth:`commit` (a PLUMED ``COMMITTOR``): the
+        driver ends them at that step as finished, not failed, and drops them (:meth:`drop`)."""
+        return []
 
     def outputs(self) -> dict:
         return {}

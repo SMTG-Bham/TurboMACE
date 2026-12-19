@@ -64,7 +64,14 @@ state files and its restart behaviour: TurboMACE takes no snapshot, cuts no file
 checkpointed run therefore resumes only with ``continuation=True``, which starts PLUMED with ``setRestart`` (its
 ``RESTART`` behaviour) and takes the forces of the checkpoint step from the checkpoint. Before resuming, make
 PLUMED's files match the checkpoint step: files written after it are not cut back, so a METAD history or PRINT rows
-from steps past the checkpoint would be read or kept. PLUMED's stop requests are not followed yet.
+from steps past the checkpoint would be read or kept.
+
+Stop requests (#850): every context registers PLUMED's stop flag (``setStopFlag``), and :meth:`PlumedBias.commit`
+reads it after each walker's ``update``. A walker whose input asks to stop (``COMMITTOR`` reaching a basin, without
+``NOSTOP``) ends at that step as a finished walker (``PIMDResult.stopped``); the others go on, and the run ends when
+none is left. PLUMED decides at its calculation and latches the request, so a calculation that is discarded
+(:meth:`PlumedBias.discard_evaluation`) or at a trial geometry still counts. Shared OPES groups and replica exchange
+cannot lose a walker and raise. ``turbomace.md`` raises on a stop request for now.
 
 The potential energy (``ENERGY``, #854): when PLUMED asks for it at a step (``isEnergyNeeded``), a one-bead run passes
 the model's energy and gives PLUMED the model's forces and, when the run computes it (a barostat), its dE/dstrain
@@ -315,6 +322,8 @@ class _Context:
             self.kernel.cmd("setLogFile", str(log_path))
             self.kernel.cmd("setPlumedDat", str(input_path))
             self.kernel.cmd("init")
+            self.stop = np.zeros(1, dtype=np.intc)  # raised by update when an action asks to stop (COMMITTOR)
+            self.kernel.cmd("setStopFlag", self.stop)  # (only after init)
         except Exception:
             self.kernel.finalize()
             raise
@@ -400,10 +409,13 @@ class _Context:
             self.flush_strides.append(step)
 
     def update(self):
+        """PLUMED's update of the last calculation; True when an action asked the MD code to stop (#850). The request
+        is latched: an action that met its condition at any calculation since the last update (a trial or discarded
+        evaluation too) raises it here, and it stays raised."""
         if self._native is not None:
-            self._native.update()
-        else:
-            self.kernel.cmd("update")
+            return bool(self._native.update())
+        self.kernel.cmd("update")
+        return bool(self.stop[0])
 
     def close(self):
         if not self.closed:
@@ -686,7 +698,7 @@ class PlumedBias(CentroidBias):
             n = state.offsets[w + 1] - state.offsets[w]
             if c is not None and len(c) != n:
                 raise ValueError(f"the charges of walker {self._ids[w]} have {len(c)} values for its {n} atoms")
-        self.pending, self.bad, self.bad_strain = None, [], []
+        self.pending, self.bad, self.bad_strain, self._stopped = None, [], [], []
         if not restart:
             for d in self.files:
                 for f in d["prints"]:
@@ -789,10 +801,14 @@ class PlumedBias(CentroidBias):
     def commit(self, step):
         if self.pending != int(step):
             raise RuntimeError(f"PLUMED commit for step {step}, but step {self.pending} is pending")
-        for ctx in self.contexts:
-            ctx.update()
+        self._stopped = [w for w, ctx in enumerate(self.contexts) if ctx.update()]
         self.pending = None
         self.last_update = int(step)
+
+    def stopped(self):
+        """Positions in the current run of the walkers whose PLUMED asked to stop at the last :meth:`commit`
+        (``COMMITTOR``, #850). The driver ends them there, as finished rather than failed, and drops them."""
+        return list(getattr(self, "_stopped", ()))
 
     def outputs(self):
         out = {}
@@ -869,6 +885,7 @@ class PlumedBias(CentroidBias):
         if hasattr(self, "_ids"):
             self._ids = [i for w, i in enumerate(self._ids) if w not in drop]
         self.files = [d for w, d in enumerate(self.files) if w not in drop]
+        self._stopped = []
 
     def close(self):
         for ctx in self.contexts:
