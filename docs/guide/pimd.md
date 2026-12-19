@@ -64,6 +64,55 @@ Drivers with several stages (`rpmd`, `rpmd_rate`, `isotope_free_energy`, `isotop
 
 The [PIMD API](../reference/modules/pimd.rst) describes constraints, constant-pressure sampling, estimators, biases and restart compatibility. The [worked PIMD examples](https://github.com/SMTG-Bham/TurboMACE/tree/main/examples/pimd) cover classical versus quantum water, isotope substitution and kinetic isotope effects, spectra, and umbrella sampling with restarts; run each script with `--help`.
 
+## Use a native centroid bias
+
+Pass a molecular dynamics bias to `NativeCentroidBias`. The example deposits a hill every
+20 steps on the distance between the first two atoms' centroids, in angstroms.
+
+```python
+from turbomace.cv import Distance
+from turbomace.md import Metadynamics
+from turbomace.pimd import NativeCentroidBias, pimd
+
+metad = Metadynamics(Distance(0, 1, mic=False), sigma=0.05, height=0.02,
+                     temperature=300, biasfactor=8, pace=20, capacity=500)
+results = pimd([atoms], model, beads=8, temperature=300, timestep=0.5,
+               steps=10000, bias=NativeCentroidBias(metad),
+               checkpoint_dir="centroid-run", checkpoint_interval=1000)
+```
+
+The same wrapper accepts `OPES` and `NativeBias` sums of restraints, walls and moving
+restraints. Atom indices start at zero within each walker. The Hamiltonian includes
+`P B`, so every bead gets the full centroid force. The barostat uses the derivative of
+`B` with respect to strain. The PIMD log records `bias` and `bias_ext` (respectively
+`B` and `P B`). Omit the MD `colvar` argument. Optional `hills` or `kernels` files are
+written at close. The kernels use the PLUMED stretched Gaussian convention.
+Pass `walkers=[0, 0]` to the sampling bias for two walkers sharing a history and
+allow capacity for both walkers.
+
+Allow enough capacity for every deposition through the final step, including steps
+before a restart. History updates run on the device after the second kick. If the
+driver retries a chunk, it restores the previous counters and forces before replay.
+To resume, use the same bias parameters and checkpoint directory. The checkpoint
+contains the full history and moving-restraint state, so no text files are needed.
+
+On CUDA, direct metadynamics and OPES replay evaluation and history updates as
+separate CUDA graphs. The step counter advances outside capture so that a retry
+uses the original deposition schedule. For a reference run, set `TM_PIMD_GRAPH=0`
+and `TM_PIMD_SYNC=1` to disable graph replay and check each step individually.
+
+To run the optional comparisons in `tests/pimd/test_native_centroid.py`, set
+`TM_PIMD_OFF23_SMALL` to a converted MACE-OFF23 small model and export
+`TM_DETERMINISTIC=1` before starting Python for bitwise CUDA comparisons.
+The graph tests use the default neighbour skin. Restarting rebuilds the
+neighbour list, which can change the last bits of the model sums even in
+unbiased runs. The exact restart checks use `skin=0` for both trajectories so
+their lists rebuild at every step. This adds cost.
+
+The CPU OPES comparison uses the OPES module in the PLUMED kernel or a trusted
+plugin specified by `PLUMED_OPES_PLUGIN`. It checks the centroid trajectory,
+bias energies and deposited kernels for fixed input sigma and no compression.
+
 ## Use a PLUMED centroid bias
 
 Install the PLUMED Python bindings and a matching kernel library. If the kernel is not found, pass its path as `kernel=` or set `PLUMED_KERNEL`. Supply one PLUMED input file per walker. A single path is valid for a single walker.
@@ -213,3 +262,19 @@ For a vector of `d` CVs, call `cv.bind_many(variables, offsets, cells, pbc)`
 once. The resulting callable takes the current positions and cells and returns
 values of shape `(systems, d)`, gradients of shape `(atoms, d, 3)` and strain
 derivatives of shape `(systems, d, 3, 3)`. Columns follow the input order.
+
+## Centroid sampling timings
+
+On an A100 with MACE-OFF23 small and 64 water molecules, the CUDA test above
+measured the following times over 100 steps in ms per step (job 65132651).
+The 32-bead run used classical initialization.
+
+| Beads | Unbiased | PLUMED | Native graphs | Native direct |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 2.97 | 3.52 | 3.24 | 5.76 |
+| 32 | 6.34 | 6.89 | 6.60 | 9.11 |
+
+Native graphs and unbiased dynamics each recorded 59 host synchronizations
+at 8 beads and 82 at 32 beads. PLUMED recorded 117 and 128 respectively.
+These are short timings. In a separate run (job 65132587) native graphs
+took 3.76 ms versus 3.65 ms with PLUMED at 8 beads.
