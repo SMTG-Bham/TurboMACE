@@ -339,6 +339,9 @@ measurement. Compare a second trajectory whose list stays unfiltered.
 When measuring [native host overhead](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-host.md),
 alternate both implementations on a warmed graph as well as running
 the two independent processes. Record the cost of copying results.
+For [checked CUDA submission](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-fixed-call.md)
+time the complete public call. Kernel timings alone omit the host
+checks, argument conversion and selection of the current stream.
 
 For the [first convolution](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-early.md),
 compare the default with `TM_CONV_BASIS_MIN=200` in separate processes.

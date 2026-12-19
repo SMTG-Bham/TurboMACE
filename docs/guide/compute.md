@@ -582,6 +582,13 @@ the model submit and collect a force call synchronously. The cached
 arguments are specific to those buffers and that topology. Positions,
 cell, current stream and static I/O settings are read on every call.
 
+For eligible fp32 fixed-cell repeats the native binding checks the
+half-skin displacement bound, fills the pinned positions and cell and
+submits the calculation together. A failed bound returns to the full
+reuse decision before submission. Lists with per-atom radii and the
+0.8 Å trial retain their separate checks. A changed cell, species,
+device, buffer or stress request requires rechecking the call layout.
+
 For up to 1,024 atoms with an unchanged, fully periodic cell and unchanged
 species, a rebuild can reuse the CUDA search table and system indices on
 the same device. A new search still generates fresh edges and image

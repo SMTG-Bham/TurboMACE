@@ -122,8 +122,9 @@ cell. In small, fixed cells the automatic policy can try 0.8 Å of
 padding to avoid frequent searches. After 32 hits a dense list can use
 the centre of the observed motion to cut padding to 0.48 Å. On eligible fixed cells it can then discard
 pairs using separate displacement bounds for each atom.
-Eligible repeat calls reuse the CUDA submission arguments and still
-return independent arrays. Use `skin=0` for unrelated inputs.
+On eligible fixed-cell repeats the CUDA binding checks every atom's
+motion and submits the force calculation in one call. Results have
+independent storage. Use `skin=0` for unrelated inputs.
 
 On dense two-species graphs the CUDA fp32 spline receiver can share
 angular work from 64 atoms. The first convolution can also sum radial

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <vector>
 
@@ -539,7 +540,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   }, nb::arg("positions").noconvert(), nb::arg("reference").noconvert(), nb::arg("skin"));
   // Test the actual Verlet bound for fixed cells before falling back to
   // SkinGraphBuilder.reusable. Leave near-boundary cases to that test.
-  m.def("_skin_fixed_motion", [](SkinPositions pos, SkinPositions ref, double skin) {
+  auto fixed_motion = [](const SkinPositions& pos, const SkinPositions& ref, double skin) {
     if (pos.shape(0) != ref.shape(0) || !(skin > 0.0 && skin < 1e150)) return false;
     const double *p = pos.data(), *q = ref.data();
     if ((reinterpret_cast<uintptr_t>(p) | reinterpret_cast<uintptr_t>(q)) % alignof(double)) return false;
@@ -550,7 +551,35 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
       ok &= x * x + y * y + z * z < limit;
     }
     return ok != 0;
-  }, nb::arg("positions").noconvert(), nb::arg("reference").noconvert(), nb::arg("skin"));
+  };
+  m.def("_skin_fixed_motion", fixed_motion, nb::arg("positions").noconvert(),
+        nb::arg("reference").noconvert(), nb::arg("skin"));
+#ifdef TURBOMACE_CUDA
+  // Capture the invariant arguments of a synchronous skin submission. Keep the
+  // pinned views alive and take the current engine, positions and stream on each hit.
+  using SkinBuffer = nb::ndarray<double, nb::shape<-1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  m.def("_bind_fixed_io", [fixed_motion](int64_t n, int64_t edges, int64_t systems, uintptr_t pos, uintptr_t species,
+                             uintptr_t system, uintptr_t snd, uintptr_t rcv, uintptr_t shifts, int64_t version,
+                             bool forces, bool stress, uintptr_t energy, uintptr_t force, uintptr_t virial,
+                             uintptr_t in, uintptr_t dev, int64_t bytes, uintptr_t out, uintptr_t target,
+                             int64_t size, uintptr_t cells, SkinBuffer xyz, SkinBuffer box,
+                             SkinPositions reference, SkinPositions cell) {
+    if (n < 1 || size_t(n) != xyz.shape(0) || size_t(n) != reference.shape(0) ||
+        cell.shape(0) != 3 || box.shape(0) != 3)
+      throw nb::value_error("invalid fixed submission shape");
+    return nb::cpp_function([=](CudaEngineF32& engine, SkinPositions current, double skin,
+                                uintptr_t stream, bool static_io) {
+      if (!fixed_motion(current, reference, skin)) return false;
+      std::memcpy(xyz.data(), current.data(), 3 * n * sizeof(double));
+      std::memcpy(box.data(), cell.data(), 9 * sizeof(double));
+      nb::gil_scoped_release release;
+      engine.compute_io(n, edges, systems, pos, species, system, snd, rcv, shifts, version,
+                        forces, stress, energy, force, virial, stream, in, dev, bytes, out,
+                        target, size, static_io, cells, true);
+      return true;
+    });
+  });
+#endif
   // The automatic CUDA list is compacted once at a fixed-cell rebuild.
   // Take only writable, contiguous host copies of the integer edge rows.
   using SkinRadii = nb::ndarray<const double, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;

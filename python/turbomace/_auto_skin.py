@@ -159,11 +159,21 @@ def _prepared(model, ref, pos, cell, stress, volume, index):
                   snd, rcv, sh, ver, True, stress, *rec["outs"])
         copies = (rec["in_ptr"], rec["d_pos"], rec["in_bytes"], rec["out_ptr"], device, rec["out_bytes"])
         rec["auto"] = plan = (td, direct, before, copies)
+        rec.pop("fixed", None)
+        if (model.precision == "fp32" and "radii2" not in ref
+                and ref["pos"].flags.c_contiguous and ref["cell"].flags.c_contiguous):
+            submit = _core._bind_fixed_io(*before, *copies, rec["d_cell"], rec["h_pos"], rec["h_cell"],
+                                          ref["pos"], ref["cell"])
+            rec["fixed"] = (ref["version"], model._prepared, ref["numbers"].tobytes(), ref["pbc"].tobytes(), submit)
     try:
         model.engine.compute_io(*plan[2], _raw_stream(torch, index), *plan[3], static, rec["d_cell"], True)
     except RuntimeError:
         model._skin_rec = None
         raise
+    return _result(model, rec, stress, volume)
+
+
+def _result(model, rec, stress, volume):
     model._flush_notices()
     hv = rec["h_out"]
     out = {"energy": hv["e"][0], "forces": hv["f"].copy()}
@@ -286,6 +296,26 @@ def _run(model, atoms, stress, portable):
     if nl is not None:
         ref = nl._ref
         fixed = cell.tobytes() == ref["cell"].tobytes()
+        # Fast hits keep the checks, including a fresh stream query. Fall
+        # through on strain, expiry or any change to the prepared buffers.
+        rec = getattr(model, "_skin_rec", None)
+        hit = rec.get("fixed") if rec is not None and fixed and nl.skin != .8 else None
+        if (hit is not None and hit[0] == ref["version"] and hit[1] == model._prepared
+                and rec["auto"][0] is model._topo_dev and rec["key"] == (len(pos), stress)
+                and rec["auto"][1] == (ref.get("direct") if model._prepared is None else None)
+                and rec["index"] == model._cuda_index() == torch.cuda.current_device()
+                and rec["in_host"] is model._cuda_io._in_host and rec["out_host"] is model._cuda_io._out_host
+                and pos.flags.c_contiguous and atoms.numbers.dtype == ref["numbers"].dtype
+                and atoms.numbers.tobytes() == hit[2] and pbc.tobytes() == hit[3]
+                and (env_get("TM_CG_LEAN") or "").strip() != "0"):
+            try:
+                if hit[4](model.engine, pos, nl.skin, _raw_stream(torch, rec["index"]),
+                          (env_get("TM_STATIC_IO") or "").strip() != "0"):
+                    model._auto_hits += 1
+                    return _result(model, rec, stress, model._auto_volume)
+            except RuntimeError:
+                model._skin_rec = None
+                raise
         # The same sufficient fixed-cell test as SkinGraphBuilder. It
         # checks every coordinate. Use the complete strain test otherwise.
         small = (fixed and pos.flags.c_contiguous and _same_flags(atoms.numbers, ref["numbers"])

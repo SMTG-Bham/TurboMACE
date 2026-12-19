@@ -133,8 +133,8 @@ shrink to 0.48 Å after a new search centred on the observed positions.
 In eligible fixed cells the centred list can also omit pairs based on
 how far each endpoint moves. An atom can then trigger a rebuild before
 it reaches half the global skin.
-Reusing the CUDA call arguments still gives each result its own force
-and stress arrays. Set `skin=0` to disable list reuse or choose a positive width.
+A fixed-cell CUDA call can reuse its submission arguments. It checks
+motion again and returns independent force and stress arrays. Set `skin=0` to disable list reuse or choose a positive width.
 See [automatic neighbour-list reuse](guide/compute.md#automatic-neighbour-list-reuse).
 
 ## Does quartic NVE speed up individual force evaluations?

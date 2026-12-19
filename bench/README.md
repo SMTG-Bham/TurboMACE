@@ -879,6 +879,11 @@ The [combined public comparison](baselines/cuda-portable-results.md)
 reports default Symmetrix timings alongside explicit skin controls.
 Keep the paired engine gates separate from these ratios.
 
+For [checked fixed-cell submission](baselines/cuda-fixed-call.md),
+verify the current stream on a hit and compare both call orders.
+Include [the cost of axis pruning](baselines/cuda-axis-trial.md)
+when assessing savings on short trajectories.
+
 For [native host timing](baselines/cuda-host.md), include the Python
 call and result copies. Repeat close comparisons in both orders.
 

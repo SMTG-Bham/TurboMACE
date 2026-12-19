@@ -481,7 +481,10 @@ after filtering, a later change within half the skin but outside one
 atom's bound and a change of cell. Each omitted pair has an additional
 1e-6 Å allowance when comparing reference distances in fp64.
 
-Reusing CUDA submission arguments leaves the arithmetic unchanged.
+The native CUDA submission uses the same float64 displacement test as
+the ordinary fixed-cell path, including the margin at half the skin.
+With fp32 features, positions and the cell still use float64. The
+binding copies the current positions only after the bound passes.
 Check that changing the stream or output layout preserves results and
 that later calls leave previously returned arrays intact.
 

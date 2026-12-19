@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Reuse stable CUDA submission arguments on automatic neighbour-list hits.
+- Combine the fixed-cell displacement check, pinned input copies and
+  CUDA submission on eligible automatic fp32 list hits.
 
 - Reduce padded work on dense centred CUDA lists using per-atom
   displacement bounds in fixed orthorhombic cells.
