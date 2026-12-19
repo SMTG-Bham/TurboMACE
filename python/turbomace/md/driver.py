@@ -817,6 +817,8 @@ class MD(_SimulationConfig):
             if isinstance(native, SamplingBias):
                 if exchange is not None or any(hasattr(c, "moves_at") for c in ensemble.components):
                     raise ValueError("history biases do not support exchange or Monte Carlo moves")
+                if hasattr(native, "check_ensemble"):
+                    native.check_ensemble(ensemble, sched, ramps)
                 native.start(len(structures), first_step, first_step + int(steps), timestep)
             reserved = set(LOG_STRESS_DTYPE.names) | {"bias", "force_dev", "qtb_fdt", "time"}
             if self.hma is not None:
@@ -886,6 +888,10 @@ class MD(_SimulationConfig):
             )
             if first_step and isinstance(ensemble.thermostat, RestartableBath):
                 ensemble.thermostat.restore(items[-1], at, timestep, seed, fix_com)
+        walker_units = None
+        if getattr(native, "walkers", None) is not None:
+            walker_units = native.group_of
+            items = [items[i] for group in native.groups for i in group]
         rex = None
         if exchange is not None:  # replica exchange: groups in one batch, the exchanger in the ensemble
             from . import exchange as rex_mod
@@ -913,7 +919,7 @@ class MD(_SimulationConfig):
             plumed=session,
             real=real,
             exchange_index=None if rex is None else rex[1],
-            units=None if rex is None else rex[3],
+            units=walker_units if rex is None else rex[3],
             ensemble=ensemble,
             dt=float(timestep) * units.fs,
             timestep=float(timestep),
@@ -935,7 +941,10 @@ class MD(_SimulationConfig):
         results: list = [None] * len(items)
         t0 = time.perf_counter()
         try:
-            for elements, part in _element_groups(tm, dev, items):
+            parts = _element_groups(tm, dev, items)
+            if walker_units and len(parts) > 1:
+                raise ValueError("shared bias walkers require one element partition")
+            for elements, part in parts:
                 _set_present_elements(tm, elements)  # spline tables for the group's elements, built once
                 _BatchedMDRun(part, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats).run()
         finally:
@@ -1222,7 +1231,13 @@ class _BatchedMDRun:
         # as with one sync per step.
         dt = self.cfg["dt"]
         replay_to = 0
+        # An automatically sized expansion needs the accepted observation window
+        # before capturing its production graph.
+        boundary = getattr(b.native_bias, "observation_end", None)
         while b.step < steps:
+            if boundary is not None and b.step == boundary:
+                b.native_bias.initialize(b)
+                boundary = sg = None
             k = 1
             # a step with a Monte-Carlo move is taken alone and eagerly (it evaluates trial geometries)
             move = self.movers is not None and any(c.moves_at(b.step + 1) for c in self.movers)
@@ -1233,6 +1248,8 @@ class _BatchedMDRun:
                     k = min(k, log_every - b.step % log_every)
                 if self.movers is not None:  # end the chunk before the next move
                     k = min(k, min(c.next_move(b.step + 1) for c in self.movers) - b.step - 1)
+            if boundary is not None:
+                k = min(k, boundary - b.step)
             single = False
             if k == 1 and sg_on and graph_single and not move:
                 # one step on the captured graphs, the sync before its evaluation as in the eager single step below,
