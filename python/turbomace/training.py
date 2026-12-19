@@ -168,6 +168,10 @@ class TrainableProgram(torch.nn.Module):
             self.tensor_names[key] = name
             self.weights[key] = torch.nn.Parameter(torch.tensor(np.asarray(program.tensors[name]),
                                                                 dtype=torch.float64))
+        # the fixed tensors are the module's own: an edit of program.tensors afterwards reaches no device or dtype
+        trained = set(self.tensor_names.values())
+        program = Program(program.meta, program.ops, {k: (v if k in trained else np.array(v, copy=True))
+                                                      for k, v in program.tensors.items()})
         self._compact(program, elements)
         self.attr_names: Dict[str, tuple] = {}
         nonlinear = _nonlinear_node_divs(program)
@@ -261,6 +265,17 @@ class TrainableProgram(torch.nn.Module):
             numbers = self.program.meta["atomic_numbers"]
             raise ValueError(f"the state was trained on the elements {[numbers[i] for i in stored.tolist()]}, "
                              f"this module selects {self.active_numbers}")
+
+    def _apply(self, fn, *args, **kwargs):
+        """``Module.to`` and the like: also drop the executor's constants of any other device or dtype, which would
+        otherwise stay allocated. Those of the weights' device and dtype stay (a recorded
+        :class:`~turbomace.training_graph.GraphedStep` reads them)."""
+        out = super()._apply(fn, *args, **kwargs)
+        weight = next(iter(self.weights.values()), None)
+        if weight is not None:
+            for key in [k for k in self._consts if k != (weight.device, weight.dtype)]:
+                del self._consts[key]
+        return out
 
     # ------------------------------------------------------------------
     def _tensors(self) -> Dict[str, torch.Tensor]:
