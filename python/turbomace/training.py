@@ -332,6 +332,25 @@ class TrainableProgram(torch.nn.Module):
                                     dtype=weight.dtype if np.issubdtype(np.asarray(v).dtype, np.floating) else None))
                 for k, v in inputs.items()}
 
+    def _system_inputs(self, n_systems: int, features: Optional[dict] = None) -> Optional[dict]:
+        """The executor's inputs as one row per system (heads; a joint embedding whose features are all per
+        system), on the weights' device and dtype, or ``None`` when an input is per atom. Gathering a batch's rows by
+        its ``system`` gives :meth:`prepare_inputs` of that batch, whatever its atoms' order (#802)."""
+        from .embedding import graph_embedding, head_rows, per_system, program_heads
+
+        if self.program.meta.get("embedding") and not per_system(self.program):
+            return None
+        weight = next(iter(self.weights.values()))
+        feats = {k: (v.detach().cpu().numpy() if torch.is_tensor(v) else v)
+                 for k, v in (features or {}).items() if k != "head"}
+        rows = {"joint_embedding": graph_embedding(self.program, int(n_systems), feats)}
+        if program_heads(self.program):
+            rows["head"] = head_rows(self.program, int(n_systems), (features or {}).get("head"))
+        return {k: (None if v is None else
+                    torch.as_tensor(np.ascontiguousarray(v), device=weight.device,
+                                    dtype=weight.dtype if np.issubdtype(np.asarray(v).dtype, np.floating) else None))
+                for k, v in rows.items()}
+
     def forward(self, positions, species, system, sender, receiver, shifts, n_systems: int, *,
                 features: Optional[dict] = None, inputs: Optional[dict] = None) -> torch.Tensor:
         """Per-system energies, differentiable to any order with respect to positions, shifts and weights.
