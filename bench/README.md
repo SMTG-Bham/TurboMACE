@@ -859,6 +859,9 @@ For large cells, run the [17,576-atom matrix](configs/cuda_auto_large.json) with
 medium export and compare the same model on both revisions.
 See the [results for large cells](baselines/cuda-auto-large.md).
 
+For the latest [native dense comparisons](baselines/cuda-dense-public.md),
+use 14 alternating cycles per engine and report the hit counts separately.
+
 The [three-GPU recheck](baselines/cuda-auto-public.md) compares both
 reuse policies with Symmetrix and includes zero-skin controls.
 The [table refit trial](baselines/cuda-auto-refit.md) shows why material
