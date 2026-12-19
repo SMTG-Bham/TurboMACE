@@ -48,6 +48,21 @@ def _conv_plan(program, op, k):
     return B
 
 
+def _symcon_key(op, b, K, dtype):
+    """Cache key of block ``b``'s plan: every tensor and size :func:`_plan` reads, so blocks that share some of their
+    tensors (one coupling index table with other values, say) never share a plan unless they share all of them."""
+    pr = op.params
+    return (f"__projected_symcon/{pr[f'mono{b}']}/{pr[f'uidx{b}']}/{pr[f'uval{b}']}/"
+            f"{K}/{op.attrs['blocks'][b]['L']}/{dtype}")
+
+
+def _conv_key(op, k, dtype):
+    """Cache key of instruction ``k``'s packed table: every tensor and size :func:`_conv_plan` reads."""
+    ins = op.attrs["instructions"][k]
+    return (f"__projected_conv/{op.params[f'cg_idx{k}']}/{op.params[f'cg_val{k}']}/{ins['sh_l']}/"
+            f"{op.attrs['irreps_in'][ins['in_block']][1]}/{op.attrs['irreps_out'][ins['out_block']][1]}/{dtype}")
+
+
 def conv_plan_bytes(program, dtype=torch.float32) -> int:
     """Bytes of the packed coupling tables of every convolution instruction."""
     size = torch.tensor([], dtype=dtype).element_size()
@@ -84,8 +99,7 @@ class ProjectedExecutor(ReferenceExecutor):
         gathered = {}
         E = Y.shape[0]
         for k, ins in enumerate(op.attrs["instructions"]):
-            B = self._cached(f"__projected_conv/{op.params[f'cg_idx{k}']}/{self.dtype}",
-                             lambda k=k: _conv_plan(self.p, op, k))  # [m2, mo, m1]
+            B = self._cached(_conv_key(op, k, self.dtype), lambda k=k: _conv_plan(self.p, op, k))  # [m2, mo, m1]
             if ins["in_block"] not in gathered:  # each input block gathered once per convolution
                 gathered[ins["in_block"]] = self._sender(H[ins["in_block"]], snd)  # [E, d1, C]
             hb = gathered[ins["in_block"]]
@@ -107,8 +121,7 @@ class ProjectedExecutor(ReferenceExecutor):
             mono = self.T[op.params[f"mono{b}"]].long()
             W = self.t(op.params[f"w{b}"])  # [n_el, K, C]
             K, O = W.shape[1], 2 * blk["L"] + 1
-            U = self._cached(f"__projected_symcon/{op.params[f'uidx{b}']}/{self.dtype}",
-                             lambda b=b: _plan(self.p, op, b))
+            U = self._cached(_symcon_key(op, b, K, self.dtype), lambda b=b: _plan(self.p, op, b))
             mv = torch.ones(N, mono.shape[0], C, dtype=x.dtype, device=self.dev)
             for d in range(mono.shape[1]):
                 comp = mono[:, d]
