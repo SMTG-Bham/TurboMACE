@@ -486,8 +486,9 @@ def test_a_committor_stops_only_its_structure(tmp_path, backend):
     np.testing.assert_array_equal(got.atoms.get_velocities(), want.atoms.get_velocities())
     np.testing.assert_array_equal(got.log, want.log)
     assert (got.energy, got.bias) == (want.energy, want.bias)
-    # continued in a new batch: the positions to the bit; the velocities pass through the queue's host copy, which
-    # can move their last bit (as after a dropped structure)
+    # continued in a new batch, which evaluates its forces again at the same positions (a new neighbour list and
+    # batch): they can differ in the last bit (1e-17 eV/A here), and so can the velocities that follow; the
+    # positions stay bit-equal at this length (as after a dropped structure)
     got, want = one[1], ref[1]
     np.testing.assert_array_equal(got.atoms.positions, want.atoms.positions)
     np.testing.assert_allclose(got.atoms.get_velocities(), want.atoms.get_velocities(), rtol=1e-12, atol=1e-16)

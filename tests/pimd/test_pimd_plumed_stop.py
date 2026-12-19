@@ -148,6 +148,23 @@ def test_the_run_ends_when_every_walker_has_stopped(tmp_path, backend):
     assert len(committed_lines(tmp_path / "run" / "committor1")) == 1
 
 
+@pytest.mark.parametrize("backend", _backends())
+def test_a_walker_that_starts_in_its_basin_stops_at_step_zero(tmp_path, backend):
+    """Walker 1's centroid distance is 2.6038 A at step 0, inside a basin of [2.60, 2.61] A: it stops at its first
+    update, with its starting centroid and no step taken; walker 0 runs its 20 steps as without it."""
+    ref = pimd(chains(), HarmonicTrap(0.2), steps=STEPS, bias=bias(inputs(tmp_path / "ref", (False, False)),
+                                                                     backend), **KW)
+    d = tmp_path / "run"
+    paths = inputs(d, (False, True))
+    paths[1].write_text(paths[1].read_text().replace(BASINS[1], "BASIN_LL1=2.60 BASIN_UL1=2.61"))
+    res = pimd(chains(), HarmonicTrap(0.2), steps=STEPS, bias=bias(paths, backend), **KW)
+    assert [(r.stopped, r.failed, r.steps) for r in res] == [(False, False, STEPS), (True, False, 0)]
+    np.testing.assert_allclose(res[1].atoms.positions, chains()[1].positions, rtol=0, atol=1e-12)
+    assert res[1].log["step"].tolist() == [0]
+    np.testing.assert_array_equal(res[0].beads, ref[0].beads)
+    np.testing.assert_array_equal(res[0].log, ref[0].log)
+
+
 def test_nostop_keeps_the_walker_running(tmp_path):
     """``COMMITTOR ... NOSTOP`` records the basin without a stop request: both walkers run every step."""
     res = pimd(chains(), HarmonicTrap(0.2), steps=STEPS, bias=bias(inputs(tmp_path, nostop=True), "python"), **KW)
