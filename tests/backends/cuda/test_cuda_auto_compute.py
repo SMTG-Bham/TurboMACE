@@ -628,3 +628,38 @@ def test_fixed_cell_rebuild_invalid_geometry(model, monkeypatch):
     with pytest.raises(RuntimeError, match="nonfinite"):
         model.compute(a)
     assert model._auto_nl is None
+
+
+@pytest.mark.parametrize("dense", [False, True])
+def test_portable_centre(portable_fp32, monkeypatch, dense):
+    """The search centre must never replace the frame used to evaluate E/F/stress."""
+    m = portable_fp32
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    m._auto_nl = m._auto_probe = None
+    a = bulk("MgO", "rocksalt", a=4.21, cubic=True) * 3 if dense else _atoms(3)
+    x = a.positions.copy()
+    m.compute([a])
+    a.positions[::2, 0] += .2
+    m.compute([a])
+    wide = m._auto_nl
+    assert wide.skin == .8
+    for i in range(32):
+        a.positions[::2, 0] = x[::2, 0] + .2 * (i % 2)
+        out = m.compute([a])
+    tight = m._auto_nl
+    if not dense:
+        assert tight is wide and "bounds" not in wide._ref
+        m._auto_probe = m._auto_nl = None
+        return
+    assert tight is not wide and tight.skin == .48
+    np.testing.assert_allclose(tight._ref["pos"][::2, 0], x[::2, 0] + .1)
+    assert tight._ref.n_edges() < wide._ref.n_edges()
+    for move in (0., .01, .9):
+        if move:
+            a.positions[-1, 1] += move
+            out = m.compute([a])
+        assert (m._auto_nl is tight) == (move < .48)
+        fresh = m.compute([a], skin=0)
+        for key, tol in (("energy", len(a) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+            np.testing.assert_allclose(out[key], fresh[key], atol=tol, rtol=0)
+    m._auto_probe = m._auto_nl = None

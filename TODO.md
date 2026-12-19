@@ -3,7 +3,8 @@
 - Profile the remaining 64–128 atom native gap on dense CUDA graphs.
   Check end-to-end time with graph replay and keep sparse cases separate.
 
-- Check the 0.8 Å width on longer diffusive trajectories. Record the
+- Measure how often a centred 0.48 Å list expires early in long
+  diffusive trajectories after an initially bounded interval. Record the
   extra edges, list lifetime and time spent fitting or rebuilding
   before extending the fixed-cell rule to other sizes.
 

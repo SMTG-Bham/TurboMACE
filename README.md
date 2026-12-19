@@ -119,7 +119,9 @@ for 8–32,768 atoms. Both `compute(atoms)` and `compute([atoms])` keep
 their usual output shapes. When the cell changes, CUDA can keep the
 atom labels on the device and compute shifts and stress with the new
 cell. In small, fixed cells the automatic policy can try 0.8 Å of
-padding to avoid frequent searches. Use `skin=0` for unrelated inputs.
+padding to avoid frequent searches. After 32 hits a dense list can use
+the centre of the observed motion to cut padding to 0.48 Å.
+Use `skin=0` for unrelated inputs.
 
 On dense two-species graphs the CUDA fp32 spline receiver can share
 angular work from 64 atoms. See the [small graph measurements](bench/baselines/cuda-small-joint.md).

@@ -167,7 +167,7 @@ def _prepared(model, ref, pos, cell, stress, volume, index):
     return out
 
 
-def _rebuild(model, nl, old, atoms, stress):
+def _rebuild(model, nl, old, atoms, stress, *, anchor=None):
     """Keep device metadata across a full search on an unchanged periodic cell."""
     from .neighbors import _SkinRecord, _cuda_nl_core, _device_lists_on, next_graph_version
 
@@ -185,7 +185,7 @@ def _rebuild(model, nl, old, atoms, stress):
     # Only the search table and the all-zero system vector survive. The
     # search key also includes the cutoff, so changing skin rebuilds bins.
     prep = old.get("search_prep", {}).copy()
-    pos = atoms.positions.copy(order="C")
+    pos = atoms.positions.copy(order="C") if anchor is None else anchor
     dev = td[1].device
     xyz = torch.from_numpy(pos).to(dev, non_blocking=True)
     if "system" not in prep:
@@ -204,7 +204,7 @@ def _rebuild(model, nl, old, atoms, stress):
     nl._ref = ref
     nl.n_builds = 1
     nl.version = next_graph_version()
-    return _direct(model, td, ref, atoms, pos, stress, model._auto_volume, index)
+    return _direct(model, td, ref, atoms, atoms.positions, stress, model._auto_volume, index)
 
 
 def _direct(model, td, ref, atoms, pos, stress, volume, index):
@@ -224,6 +224,41 @@ def _direct(model, td, ref, atoms, pos, stress, volume, index):
     return result
 
 
+def _recentre(model, nl, atoms, stress):
+    """Try one tighter search around the observed range of a long-lived wide list."""
+    ref, pos = nl._ref, atoms.positions
+    if model._auto_hits == 1:
+        # A shorter list can lose a faster sparse convolution schedule.
+        if ref.n_edges() < 128 * len(atoms) or not atoms.pbc.all():
+            return None
+        ref["bounds"] = ref["pos"].copy(), ref["pos"].copy()
+    bounds = ref.get("bounds")
+    if bounds is None:
+        return None
+    lo, hi = bounds
+    np.minimum(lo, pos, out=lo)
+    np.maximum(hi, pos, out=hi)
+    if model._auto_hits < 32:
+        return None
+    del ref["bounds"]
+    # The box diagonal predicts a useful width. Only the ordinary all-atom
+    # check admits the current frame, and every later call checks again.
+    width = .48
+    span = hi - lo
+    if np.max(np.einsum("ij,ij->i", span, span)) >= width * width:
+        return None
+    anchor = lo + .5 * span
+    if not _core._skin_fixed_motion(pos, anchor, width):
+        return None
+    tight = SkinGraphBuilder(model.r_max, model.species_of, skin=width, backend="cuda")
+    tight.device_lists = len(atoms)
+    result = _rebuild(model, tight, ref, atoms, stress, anchor=anchor)
+    if result is not None:
+        model._auto_nl = tight
+        model._auto_hits = 0
+    return result
+
+
 def _run(model, atoms, stress, portable):
     nl = getattr(model, "_auto_nl", None)
     pos, cell, pbc = atoms.positions, atoms.cell.array, atoms.pbc
@@ -236,6 +271,13 @@ def _run(model, atoms, stress, portable):
                  and _same_flags(pbc, ref["pbc"]) and _core._skin_fixed_motion(pos, ref["pos"], nl.skin))
         if small or nl.reusable(atoms):
             model._auto_hits += 1
+            if portable and nl.skin == .8 and model._auto_hits <= 32:
+                if small:
+                    result = _recentre(model, nl, atoms, stress)
+                    if result is not None:
+                        return result
+                else:
+                    ref.pop("bounds", None)
             volume = model._auto_volume if fixed else None
             if not fixed and stress:
                 volume = stress_volume(cell, pbc, model.is_polar)

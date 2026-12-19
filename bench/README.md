@@ -868,6 +868,10 @@ For the [small joint receiver](baselines/cuda-small-joint.md), check
 64 and 128 atoms with both medium exports and compare the receiver
 profile separately from end-to-end timings with graph replay.
 
+For [centred searches](baselines/cuda-auto-centre.md), report the
+transition cost as well as steady state. Check the number of edges,
+the observed skin and parity against fresh evaluations on all frames.
+
 Use the [moving gate](baselines/cuda-auto-motion.md) for changes to
 automatic width selection. Include large independent displacements,
 strain and the fixed-cell cycles. Record the skin for both engines

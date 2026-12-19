@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reduce padded neighbours on long-lived dense automatic CUDA fp32 spline
+  lists by centring a tighter search on the observed coordinate range.
+
 - Use the joint angular contraction for eligible dense two-species
   CUDA fp32 spline graphs from 64 atoms, even below two atoms per SM.
 

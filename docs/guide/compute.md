@@ -552,6 +552,16 @@ The portable CUDA fp32 spline policy can also try 0.8 Å in two cases.
 - For 128–1,024 atoms an eligible fixed-cell list with at least 0.64 Å
   and less than 0.8 Å padding expires after 12–19 hits.
 
+On a portable 0.8 Å list, the first 32 hits can also establish a
+smaller search region. This requires a fixed fully periodic cell,
+at least 128 stored edges per atom on average and 32 consecutive hits
+within half the skin. The model tracks each atom's coordinate range. If every
+range box has diagonal below 0.48 Å, it can build a new list around
+each box's midpoint with 0.48 Å padding. This costs one extra search
+and two temporary position arrays. It helps when motion stays bounded
+long enough to amortise the search. A larger excursion can expire the
+list immediately.
+
 These choices affect the next search. Each reuse still checks every
 atom. The separate SM100 bare-structure policy keeps its existing widths.
 A matching graph, device, output layout and staging buffers let

@@ -243,6 +243,12 @@ the list radius must be less than the skin. Both proofs use exact
 rational distances. The implementation checks all atoms and applies
 floating-point margins separately.
 
+`Verlet.midpoint` checks the minimum covering radius in one coordinate
+of a box. `Verlet.relative` recovers the current separation from an
+arbitrary reference and the two endpoint movements. These exact
+identities make no prediction about later frames. The runtime checks
+the current positions against the rounded centre before use.
+
 `Verlet.centered` checks that removal of a common translation
 preserves relative motion. `Verlet.twoLargest` takes the bounds on two
 distinct endpoints as hypotheses. Their sum can fit inside the skin

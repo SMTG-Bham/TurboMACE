@@ -57,4 +57,17 @@ theorem twoLargest (cutoff skin old now left right first second : Rat)
     (budget : first + second < skin) : cutoff < now := by
   grind
 
+-- A reference need not be an observed frame. The centre of an interval
+-- minimises its largest endpoint displacement in each coordinate.
+theorem midpoint (lo hi x other radius : Rat)
+    (hx : lo ≤ x ∧ x ≤ hi) (covers : other - radius ≤ lo ∧ hi ≤ other + radius)
+    (c r : Rat) (centre : 2 * c = lo + hi) (span : 2 * r = hi - lo) :
+    c - r ≤ x ∧ x ≤ c + r ∧ r ≤ radius := by
+  grind
+
+-- Build with the synthetic reference, evaluate the actual frame.
+theorem relative (x y a b : Rat) :
+    (a - b) + ((x - a) - (y - b)) = x - y := by
+  grind
+
 end Verlet

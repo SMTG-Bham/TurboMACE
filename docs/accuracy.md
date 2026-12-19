@@ -470,6 +470,13 @@ bound can remove a common translation and use the sum of the two
 largest residual lengths. For a fixed cell that sum must fit strictly
 inside the skin with a rounding margin. A single atom moving more than
 half the padding need not trigger a rebuild.
+
+A centred list uses a synthetic search reference. Even on the first
+call with that list, all current positions must pass the half-skin
+check against the computed midpoints. Distances, forces and stress
+use the actual coordinates. Check the transition and a later excursion
+against `skin=0`. The changed edge order can affect fp32 rounding.
+
 Rebuilt lists receive new graph versions, including when device tensors
 are passed directly. For a changing cell, check integer image offsets
 against the current cell and normalise stress by its volume. Include
