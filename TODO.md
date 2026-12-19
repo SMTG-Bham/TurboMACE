@@ -1,5 +1,8 @@
 ## CUDA inference
 
+- Measure how often the initial motion probe misses short trajectories
+  with light atoms at high temperature. Report unrelated frames separately.
+
 - Extend the joint radial sum checks to short contacts and irregular
   cells on both medium models. Repeat the 4,096-atom moving-frame
   comparison in both worker orders when measuring sub-percent changes.

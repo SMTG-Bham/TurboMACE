@@ -151,7 +151,7 @@ def test_portable_auto_bypass_and_oom(portable_fp32, monkeypatch):
     m._auto_nl = m._auto_probe = None
     a = _atoms(3)
     for _ in range(2):
-        m.compute([a[:-1]])
+        m.compute([a[:63]])
         m.compute([a, a])
         m.compute([a], node_energy=True)
         m.compute([a], max_atoms=len(a))
@@ -176,8 +176,49 @@ def test_portable_auto_size_limits(portable_fp32, monkeypatch):
     m = portable_fp32
     monkeypatch.setattr(_auto_skin, "_run", lambda *args: True)
     a = _atoms(13)
-    for n, expected in [(216, True), (215, None), (13824, True), (13825, None)]:
+    for n, expected in [(63, None), (64, True), (215, True), (216, True), (13824, True), (13825, None)]:
         assert _auto_skin.evaluate(m, a[:n], stress=True, single=False) is expected
+
+
+@pytest.mark.parametrize("n", [64, 127, 128, 192, 215])
+def test_portable_small_reuse(portable_fp32, monkeypatch, n):
+    m = portable_fp32
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    m._auto_nl = m._auto_probe = None
+    a = _atoms(3)[:n]
+    m.compute([a])
+    assert m._auto_nl is None
+    # A large independent displacement should not seed a padded list.
+    a.positions[0, 0] += .09
+    m.compute([a])
+    assert m._auto_nl is None
+    a.positions[-1, 0] += .001
+    m.compute(a)
+    nl = m._auto_nl
+    assert nl is not None
+    for step in (.001, .35):
+        a.positions[-1, 2] += step
+        out = m.compute([a])
+        assert (m._auto_nl is nl) == (step == .001)
+        fresh = m.compute([a], skin=0)
+        for key, tol in (("energy", n * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+            np.testing.assert_allclose(out[key], fresh[key], atol=tol, rtol=0)
+
+
+def test_portable_admission_preserves_bare_policy(portable_fp32, monkeypatch):
+    from turbomace import _auto_skin
+
+    m = portable_fp32
+    monkeypatch.setattr(m, "_auto_skin_supported", (True, True))
+    monkeypatch.setattr(_auto_skin, "_run", lambda m, a, stress, portable: portable)
+    a = _atoms(2)
+    assert _auto_skin.evaluate(m, a, stress=True, single=True) is False
+    assert _auto_skin.evaluate(m, a, stress=True, single=False) is True
+    for portable, expected in [(False, .32), (True, None)]:
+        m._auto_probe = len(a), a.cell.array.copy(), a.positions[::4].copy()
+        a.positions[0, 0] += .09
+        assert _auto_skin._build_width(m, a, None, portable) == expected
+    m._auto_probe = None
 
 
 def _compare(model, a, **kw):

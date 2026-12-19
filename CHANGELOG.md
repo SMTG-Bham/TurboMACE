@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Extend automatic neighbour-list reuse to 64–215 atoms for eligible
+  CUDA fp32 spline calls with MP-0 and MPA-0 layouts, including OMAT-0.
+  Keep the existing bare SM100 admission rule.
+
 - Combine radial terms that use the same sender features in the CUDA
   fp32 joint spline receiver. Existing exports work unchanged.
   `TM_RECV_RADIAL=0` restores the previous accumulation for comparison.

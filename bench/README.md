@@ -802,6 +802,10 @@ on the two reports. The matrix measures warm `compute([atoms])` calls.
 Also check displaced frames against `skin=0` and time ASE separately.
 See the [three-GPU measurements](baselines/cuda-mp0-auto.md).
 
+For small cells, run the [64-atom matrix](configs/cuda_auto_small.json) with each
+medium export and compare the same model on both revisions.
+See the [results for small cells](baselines/cuda-auto-small.md).
+
 For MPA-0 and OMAT-0 medium use the [density model matrix](configs/cuda_density_auto.json)
 with `--model` set to the same export for each pair of runs. Compare each
 model separately. Check moving cells, rebuilds and unrelated structures

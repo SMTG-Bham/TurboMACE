@@ -17,7 +17,7 @@ except ImportError:  # ASE is optional
     _Atoms = ()
 
 
-def _build_width(model, atoms, nl):
+def _build_width(model, atoms, nl, portable=False):
     """Sampling selects a padding width only. It never authorises reuse."""
     n = len(atoms)
     step = max(1, n // 16)
@@ -44,7 +44,10 @@ def _build_width(model, atoms, nl):
         _, old_cell, old = previous
     else:
         return None
-    if not _core._skin_small_motion(sample, old, .48):
+    # Require closer initial frames in the extended range. An expired
+    # list can still grow using the hits recorded before expiry.
+    limit = .16 if portable and nl is None and n < 216 else .48
+    if not _core._skin_small_motion(sample, old, limit):
         return None
     if cell.tobytes() != old_cell.tobytes() and not np.max(np.abs(cell - old_cell)) <= .25:
         return None
@@ -211,7 +214,7 @@ def _direct(model, td, ref, atoms, pos, stress, volume, index):
     return result
 
 
-def _run(model, atoms, stress):
+def _run(model, atoms, stress, portable):
     nl = getattr(model, "_auto_nl", None)
     pos, cell, pbc = atoms.positions, atoms.cell.array, atoms.pbc
     if nl is not None:
@@ -237,7 +240,7 @@ def _run(model, atoms, stress):
                 return model._compute_skin_cuda(atoms, ref, cell, pbc, pos, stress, False, {}, volume)
         model._auto_nl = None
 
-    width = _build_width(model, atoms, nl)
+    width = _build_width(model, atoms, nl, portable)
     if width is None:
         return _fresh_small(model, atoms, stress) if len(atoms) < 128 else None
     old = ref if nl is not None else None
@@ -285,10 +288,11 @@ def evaluate(model, atoms, stress, single):
         model._auto_skin_supported = supported
     # Only model properties are stable. Recheck the call shape and size even on a hit.
     sm100, portable = supported
-    if not ((single and sm100) or (portable and 216 <= len(atoms) <= 13824)):
+    bare = single and sm100
+    if not bare and not (portable and 64 <= len(atoms) <= 13824):
         return None
     try:
-        return _run(model, atoms, stress)
+        return _run(model, atoms, stress, not bare)
     except RuntimeError as exc:
         if not _is_device_oom("cuda", exc):
             raise
