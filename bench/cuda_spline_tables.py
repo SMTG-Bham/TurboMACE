@@ -10,11 +10,12 @@ Three studies on a random-alloy cell (MACE-MPA-0 or MACE-OMAT-0 medium, fixed el
   for one added element. Host RSS is reported separately from device memory.
 
 Each case runs in a child process with the kernel cache warm (one throw-away case runs first). The child reports
-load, first-call and steady-state times; the parent samples device memory with ``nvidia-smi`` (the job's GPU must not
-be shared) and parses the table choice, coefficient bytes and build timings from the child's ``TM_PROFILE`` output.
+load, first-call and steady-state times; the parent samples device memory through NVML (or ``nvidia-smi``; the job's
+GPU must not be shared) and parses the table choice, coefficient bytes and build timings from the child's ``TM_PROFILE`` output.
 
     python -m bench.cuda_spline_tables select MODEL.tmace --sets 2 8 12 30 --precision fp32 fp64 --output OUT.json
     python -m bench.cuda_spline_tables grow MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json
+    python -m bench.cuda_spline_tables grow OMAT.tmace --sets 8 --add 3 --output OUT.json   # 7 elements, then Li
     python -m bench.cuda_spline_tables host MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json
 """
 
@@ -142,16 +143,48 @@ def child(spec: dict) -> dict:
 
 
 class Sampler:
-    """Device memory from ``nvidia-smi`` every ``ms`` milliseconds (``memory.used``, MiB, with timestamps)."""
+    """Device memory used (MiB, with timestamps) every ``ms`` milliseconds: NVML through ctypes when the library
+    loads (about 1 ms), else ``nvidia-smi -lms`` (20 ms, which misses short transients)."""
 
-    def __init__(self, ms=20):
-        gpu = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
-        self.p = subprocess.Popen(["nvidia-smi", "-i", gpu, "--query-gpu=timestamp,memory.used",
-                                   "--format=csv,noheader,nounits", f"-lms={ms}"],
-                                  stdout=subprocess.PIPE, text=True)
+    def __init__(self, ms=1):
         self.samples = []
-        self.t = threading.Thread(target=self._read, daemon=True)
+        self._stop = threading.Event()
+        try:
+            self._nvml_init()
+            self.method = f"nvml-{ms}ms"
+            self.t = threading.Thread(target=self._poll, args=(ms / 1000.0,), daemon=True)
+            self.p = None
+        except OSError:
+            gpu = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
+            self.method = "nvidia-smi-20ms"
+            self.p = subprocess.Popen(["nvidia-smi", "-i", gpu, "--query-gpu=timestamp,memory.used",
+                                       "--format=csv,noheader,nounits", "-lms=20"],
+                                      stdout=subprocess.PIPE, text=True)
+            self.t = threading.Thread(target=self._read, daemon=True)
         self.t.start()
+
+    def _nvml_init(self):
+        import ctypes
+
+        class Memory(ctypes.Structure):
+            _fields_ = [("total", ctypes.c_ulonglong), ("free", ctypes.c_ulonglong), ("used", ctypes.c_ulonglong)]
+
+        lib = ctypes.CDLL("libnvidia-ml.so.1")
+        if lib.nvmlInit_v2() != 0:
+            raise OSError("nvmlInit failed")
+        handle = ctypes.c_void_p()
+        # CUDA_VISIBLE_DEVICES is a cgroup-filtered index here; the job sees one device
+        if lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(handle)) != 0:
+            raise OSError("no NVML device")
+        self._lib, self._handle, self._mem = lib, handle, Memory()
+
+    def _poll(self, dt):
+        import ctypes
+
+        while not self._stop.is_set():
+            if self._lib.nvmlDeviceGetMemoryInfo(self._handle, ctypes.byref(self._mem)) == 0:
+                self.samples.append((time.time(), self._mem.used / 2**20))
+            time.sleep(dt)
 
     def _read(self):
         for line in self.p.stdout:
@@ -163,8 +196,10 @@ class Sampler:
                 pass
 
     def stop(self):
-        self.p.terminate()
-        self.p.wait()
+        self._stop.set()
+        if self.p is not None:
+            self.p.terminate()
+            self.p.wait()
         self.t.join(timeout=2)
 
     def peak(self, t0, t1):
@@ -174,7 +209,7 @@ class Sampler:
 
 def run_case(spec: dict, env: dict, sampler: Sampler, base_mib: float) -> dict:
     e = dict(os.environ)
-    for k in ("TM_CUDA_QUINTIC", "TM_TABLE_INCR", "TM_TABLE_DEVICE", "TM_DEBUG"):
+    for k in ("TM_CUDA_QUINTIC", "TM_TABLE_INCR", "TM_TABLE_DEVICE", "TM_TABLE_CACHE", "TM_DEBUG"):
         e.pop(k, None)
     e.update({k: str(v) for k, v in env.items()})
     e["TM_PROFILE"] = "1"
@@ -206,6 +241,8 @@ def cases(study, sets, precisions, args):
     for p in precisions:
         for n in sets:
             nums = SETS[n]
+            if study != "select" and args.add:  # the first n-1 elements of the set, then args.add as the last
+                nums = tuple(z for z in nums[:-1] if z != args.add) + (args.add,)
             if study == "select":
                 yield (f"{p} {n} auto", {**common, "precision": p, "numbers": nums}, {})
                 yield (f"{p} {n} cubic", {**common, "precision": p, "numbers": nums, "budget": BIG},
@@ -240,8 +277,12 @@ def main(argv=None):
     ap.add_argument("--calls", type=int, default=20)
     ap.add_argument("--budget", type=int, default=None,
                     help="spline_mem_budget in bytes for grow and host (default: the device default)")
+    ap.add_argument("--add", type=int, default=None,
+                    help="grow and host: the element added to the first n-1 of each set (default: the set's last)")
     ap.add_argument("--repeats", type=int, default=2,
                     help="processes per case, back to back (the first can compile kernels; report the last)")
+    ap.add_argument("--no-grid-cache", action="store_true",
+                    help="TM_TABLE_CACHE=0 in every case: cold interval searches (kernels stay cached)")
     ap.add_argument("--output", required=False)
     args = ap.parse_args(argv)
     if args.child:
@@ -257,12 +298,16 @@ def main(argv=None):
             "numbers": SETS[2]}
     for p in args.precision:
         run_case({**warm, "precision": p}, {}, sampler, base)
-    out = {"study": args.study, "model": os.path.basename(args.model), "base_vram_mib": base, "cases": []}
+    out = {"study": args.study, "model": os.path.basename(args.model), "base_vram_mib": base, "cases": [],
+           "vram_sampler": sampler.method}
     import torch
     out["device"] = torch.cuda.get_device_name(0)
     out["revision"] = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
                                      cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))).stdout.strip()
+    out["grid_cache"] = not args.no_grid_cache
     for label, spec, env in cases(args.study, args.sets, args.precision, args):
+        if args.no_grid_cache:
+            env = {**env, "TM_TABLE_CACHE": 0}
         for rep in range(args.repeats):
             r = run_case(spec, env, sampler, base)
             r["label"], r["repeat"] = label, rep

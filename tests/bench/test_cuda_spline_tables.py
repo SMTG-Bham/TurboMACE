@@ -44,7 +44,8 @@ def test_every_element_of_the_set_is_in_the_cell():
 
 
 def _args(**kw):
-    return argparse.Namespace(model="m.tmace", atoms=1536, warmup=3, calls=20, budget=None, **kw)
+    return argparse.Namespace(**{"model": "m.tmace", "atoms": 1536, "warmup": 3, "calls": 20, "budget": None,
+                                 "add": None, **kw})
 
 
 def test_select_forces_each_table_with_a_budget_both_fit():
@@ -63,3 +64,10 @@ def test_grow_and_host_prepare_all_but_the_last_element():
                 assert tuple(spec["prepare"]) == SETS[12][:-1] and key in env
             else:
                 assert "prepare" not in spec
+
+
+def test_an_added_element_replaces_the_last_of_the_set():
+    got = {label: spec for label, spec, _ in cases("grow", [8], ["fp32"], _args(add=3))}
+    assert got["fp32 7->8 incr=1"]["numbers"] == SETS[8][:-1] + (3,)
+    assert tuple(got["fp32 7->8 incr=1"]["prepare"]) == SETS[8][:-1]
+    assert got["fp32 8 fresh"]["numbers"] == SETS[8][:-1] + (3,)
