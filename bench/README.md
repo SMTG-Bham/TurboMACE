@@ -154,7 +154,7 @@ the selector flags below.
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | [`quartic-mts`](baselines/b200-quartic-transfer-780.md) | `quartic_mts.py` | `--experimental --model PATH --seed N --element Si`, also Ge and C. For C use `--sample-fs 8`. Use `--controls` for matched harmonic comparisons and `--mode cost` for force timings. See the [initial Si study](baselines/b200-quartic-mts-780.md) and [long Ge and fine C controls](baselines/b200-quartic-controls-780.md). |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `training-changing`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon`, `expanded-water` (`--long`: `expanded_long.py`, `--long-analysis`: `expanded_long_analysis.py`, `--paired`: `expanded_paired.py`, `--diagnose`: `expanded_diagnose.py`), `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-symcon-factor`, `training-capacity`, `training-changing`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon`, `expanded-water` (`--long`: `expanded_long.py`, `--long-analysis`: `expanded_long_analysis.py`, `--paired`: `expanded_paired.py`, `--diagnose`: `expanded_diagnose.py`), `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -1056,6 +1056,10 @@ the same peak reduction at every channel count (2.0–3.4× at ν = 2–3).
 new rattled SrTiO₃ structure every step, from 40 to 8,640 atoms; see the
 [19 December baseline](baselines/training-changing-2026-12-19-b200.md): the projected path is 1.1–1.7× faster at every
 size and peaks 2.3–2.4× lower.
+`turbomace bench training-symcon-factor MODEL.tmace` factorises each fixed map exactly (rank about half of
+`min(n_mono, O K)`) and times the step with it dense, factorised and sparse, phase by phase; see the
+[19 December baseline](baselines/training-symcon-factor-2026-12-19-b200.md): the factorised step is within 2% of
+the dense one, so the dense map stays.
 
 ## Centred energy and other fine-tuning objectives
 
