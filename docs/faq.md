@@ -390,6 +390,11 @@ On CUDA, `small joint receiver` in `TM_DEBUG=1` output means that the fp32
 backward pass combines angular derivatives for a single dense graph below 2,048 atoms.
 An ordered receiver can take precedence. The message appears only when
 the joint kernel is selected for launch.
+The message `factored joint radial derivative` also appears for larger
+graphs when the joint kernel shares radial sums. `TM_RECV_RADIAL=0`
+restores per-path accumulation without forcing a receiver schedule.
+Ordinary and ordered receivers, mixed precision and deterministic
+evaluation keep their previous sums.
 
 On B200, `SM100 medium paired fp32 forward` means that each lane processes
 two channels. With 148 SMs, this message can appear from 889 through

@@ -129,6 +129,14 @@ These are exact algebraic identities. The proof assumes the input
 couplings and Cartesian tensors. CUDA tests check path selection,
 floating-point accuracy and graph replay separately.
 
+Run `lean proofs/ReceiverRadial.lean` for the radial sum. `channel`
+allows arbitrary other terms between scalar paths. `vectorStep`
+accumulates a vector coefficient before taking its dot product with
+the sender. `jointStep` separately accumulates the coefficient of the
+shared projection in paths 1, 4 and 7. These identities hold over
+rationals. See the [measurements](../bench/baselines/cuda-receiver-radial.md)
+for fp32 effects.
+
 ## Checking dense CUDA scheduling
 
 Run `lean proofs/ReceiverLoads.lean` to check how four-wide loads cover

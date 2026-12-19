@@ -102,6 +102,10 @@ combine angular gradients in the second convolution before multiplying
 by the sender features. This works with existing medium models whose
 couplings match the supported ten paths. With `TM_DEBUG=1`, look for
 `small joint receiver` on eligible graphs below 2,048 atoms.
+The joint kernel also combines radial contributions that share a sender
+feature. Existing fp32 spline exports need no changes. Fitting and validation
+still cover the full table. The message `factored joint radial derivative`
+identifies a launch that uses this sum.
 
 With CUDA and `precision="fp32"` or `"mixed"`, the Python loader checks for
 a convolution followed by a linear projection and a scalar symmetric

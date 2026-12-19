@@ -1,5 +1,9 @@
 ## CUDA inference
 
+- Extend the joint radial sum checks to short contacts and irregular
+  cells on both medium models. Repeat the 4,096-atom moving-frame
+  comparison in both worker orders when measuring sub-percent changes.
+
 - Profile the strain check on variable-cell trajectories above 1,728
   atoms. Keep the full motion check and measure list expiry separately.
 

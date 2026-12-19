@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Combine radial terms that use the same sender features in the CUDA
+  fp32 joint spline receiver. Existing exports work unchanged.
+  `TM_RECV_RADIAL=0` restores the previous accumulation for comparison.
+
 - Reuse CUDA transfer buffers for validated neighbour lists in changing
   cells. Automatic single-structure calls can submit replacement edges
   with unchanged device labels after a fresh search.

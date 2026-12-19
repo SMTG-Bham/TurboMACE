@@ -338,6 +338,12 @@ on both builds with automatic settings. Check `TM_DEBUG=1` for
 convolution and the full energy, force and virial call. Alternate builds
 after warm-up to check for clock drift. See the [two-GPU comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-joint-receiver.md).
 
+For [radial accumulation](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-receiver-radial.md),
+check for `factored joint radial derivative` before timing. The joint
+kernel can also run above 2,048 atoms. Compare against the previous
+build or use `TM_RECV_RADIAL=0` in a separate process. Profile
+`conv recv pass` separately from warmed wall time.
+
 On SM80 and SM86, compare the default fp32 single-pair grid against
 `TM_GRID_STEPS=1`. Use `TM_DEBUG=1` separately to verify whether the
 1,792-interval trial passed. Measure preparation separately from warm

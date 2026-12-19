@@ -24,6 +24,9 @@ unit = (Atoms("SrTiO3", scaled_positions=[[0,0,0],[.5,.5,.5],[.5,.5,0],[.5,0,.5]
               cell=[3.905]*3, pbc=True) if sto else bulk("Si", "diamond", a=5.43, cubic=True))
 out = {}
 cases = [(2, 1.), (5, 1.), (5, 1.8), (5, 1.), (2, 1.)]
+if sys.argv[3] == "radial":
+    unit = bulk("MgO", "rocksalt", a=4.21, cubic=True)
+    cases = [(1, 1.), (7, 1.), (1, 1.)]
 if sys.argv[3] == "binary":
     cases = [(1, 1.), (3, 1.), (3, 1.8), (5, 1.), (5, 1.8), (3, 1.), (1, 1.)]
 for i, (repeat, scale) in enumerate(cases):
@@ -89,3 +92,21 @@ def test_small_joint_receiver(tmp_path, material, checkpoint):
         for k in det.files:
             if "/0/" in k:
                 np.testing.assert_array_equal(det[k], det[k.replace("/0/", "/2/")], err_msg=k)
+
+
+@pytest.mark.parametrize("checkpoint", ["TM_REPEATED_MPA0", "TM_OMAT_TMACE"])
+def test_joint_radial_derivative(tmp_path, checkpoint):
+    """Compare both sums on a joint graph and a small fallback before and after it."""
+    if not os.getenv(checkpoint):
+        pytest.skip(f"requires {checkpoint} pointing to the medium model")
+    controls = [k for k in os.environ if k.startswith(("TM_FWD_", "TM_RECV_", "TM_CONV_", "TM_JIT"))]
+    for name, opts in (("auto", {}), ("original", {"TM_RECV_RADIAL": "0"})):
+        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **opts}, remove=controls)
+        child = run_python(_RUN, tmp_path / f"{name}.npz", os.environ[checkpoint], "radial", cwd=ROOT, env=env)
+        selected = ["factored joint radial derivative" in log for log in child.stderr.split("JOINT CASE ")[1:]]
+        assert selected == [False, name == "auto", False], child.stderr
+    with np.load(tmp_path / "auto.npz") as got, np.load(tmp_path / "original.npz") as ref:
+        assert got.files == ref.files and got.files
+        for key in got.files:
+            tol = 1e-5 if key.endswith("/forces") else 1e-7 if key.endswith("/dE_dstrain") else 1e-6
+            np.testing.assert_allclose(got[key], ref[key], rtol=0, atol=tol, err_msg=key)

@@ -72,6 +72,10 @@ form exactly, the receiver can evaluate its adjoint directly. This works
 on single systems from 2,048 atoms in fp32 and mixed precision. The
 automatic fp32 path also covers eligible smaller dense systems.
 Both read the original fp32 spline coefficients for the reverse pass.
+In the fp32 joint kernel, summing radial terms before applying a common
+sender feature changes rounding within a channel. Warp reduction order,
+spline fitting and table validation stay the same. Compare forces and
+stress on the same frames with `TM_RECV_RADIAL=0` in a fresh process.
 Mixed precision with compact receiver coefficients keeps the full reduction.
 Floating-point accumulation order can affect components close to the
 tolerance. Test distorted and hot structures as well as crystals.

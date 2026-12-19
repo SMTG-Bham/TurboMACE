@@ -3796,6 +3796,10 @@ struct CConv : COp {
       return count == sizeof(terms) / sizeof(*terms);
     }();
     const bool joint32 = canonical && sizeof(fp) == 4 && gname == "_adjoint";
+    // For each sender component h, accumulate sum(v * dw) across paths.
+    // Multiply by h once, before the unchanged per-edge warp reduction.
+    // The joint kernel also shares hp = dot(h1, p) across paths 1, 4, 7.
+    const bool factor = joint32 && !mixed_receiver && env_on("TM_RECV_RADIAL");
     const bool wide_sm80 = joint32 && ampere;
     if (wide_sm80 && env_flag("TM_DEBUG"))
       fprintf(stderr, "conv: generating SM80 float4 joint receiver\n");
@@ -4078,6 +4082,7 @@ struct CConv : COp {
       o << "      const fp* hb" << b << " = H + NH * " << B.off << "LL + s * " << d << "LL * C + uc;\n";
       for (int m = 0; m < d; ++m) o << "      const fp h" << b << "_" << m << " = hb" << b << "[" << m << "LL * C];\n";
     }
+    if (factor) o << "      fp dr0 = 0, dr1 = 0, dr2 = 0, dr3 = 0, drp = 0;\n";
     // Rank-one pullbacks from paths 1, 4 and 7 share the projection p.h.
     // Keep path 8's original scalar dot in fp32 to limit roundoff.
     if (joint32) o << "      const fp hp=h1_0*y1+h1_1*y2+h1_2*y3;\n      fp U, w6, dw6, w7, dw7;\n";
@@ -4139,7 +4144,7 @@ struct CConv : COp {
              "        const fp w = a_ + t * b_ + t2 * c_ + t3 * d_, dw = b_ + d2 * c_ + d3 * d_;\n";
       if (joint32 && ii == 1) {
         o << R"SRC(        U=w*k1_0_1[cc];
-        grp+=(hp*k1_0_1[cc])*dw;
+        )SRC" << (factor ? "drp += k1_0_1[cc] * dw;" : "grp+=(hp*k1_0_1[cc])*dw;") << R"SRC(
       }
 )SRC";
         continue;
@@ -4147,9 +4152,16 @@ struct CConv : COp {
       if (joint32 && ii == 4) {
         o << R"SRC(        const fp ax=P0[cc], ay=P1[cc], az=P2[cc];
         const fp ap=ax*y1+ay*y2+az*y3;
-        const fp ah=ax*h1_0+ay*h1_1+az*h1_2;
+)SRC";
+        if (factor)
+          o << R"SRC(        drp += ap * dw;
+        dr1 -= ax * dw; dr2 -= ay * dw; dr3 -= az * dw;
+)SRC";
+        else
+          o << R"SRC(        const fp ah=ax*h1_0+ay*h1_1+az*h1_2;
         grp+=(ap*hp-ah)*dw;
-        U+=w*ap;
+)SRC";
+        o << R"SRC(        U+=w*ap;
         acc[1]-=w*ax; acc[2]-=w*ay; acc[3]-=w*az;
         const fp z=w*hp;
         gyl[1]+=z*ax;gyl[2]+=z*ay;gyl[3]+=z*az;
@@ -4200,10 +4212,20 @@ struct CConv : COp {
         const fp z0=T00*y1+T01*y2+T02*y3;
         const fp z1=T01*y1+T11*y2+T12*y3;
         const fp z2=T02*y1+T12*y2+T22*y3;
-        grp+=dw6*(b0*h1_0+b1*h1_1+b2*h1_2);
+)SRC";
+        // Paths 6, 7 and 9 contribute Bp, qp*p - Qp and T(p)p.
+        if (factor)
+          o << R"SRC(        drp+=qp*dw7;
+        dr1+=dw6*b0; dr2+=dw6*b1; dr3+=dw6*b2;
+        dr1-=dw7*q0; dr2-=dw7*q1; dr3-=dw7*q2;
+        dr1+=dw9*z0; dr2+=dw9*z1; dr3+=dw9*z2;
+)SRC";
+        else
+          o << R"SRC(        grp+=dw6*(b0*h1_0+b1*h1_1+b2*h1_2);
         grp+=dw7*(qp*hp-(q0*h1_0+q1*h1_1+q2*h1_2));
         grp+=dw9*(z0*h1_0+z1*h1_1+z2*h1_2);
-        acc[1]+=w6*b0-w7*q0+w9*z0;
+)SRC";
+        o << R"SRC(        acc[1]+=w6*b0-w7*q0+w9*z0;
         acc[2]+=w6*b1-w7*q1+w9*z1;
         acc[3]+=w6*b2-w7*q2+w9*z2;
         const fp tw=w9+w9;
@@ -4263,7 +4285,7 @@ struct CConv : COp {
         const fp b=A01*y1+A11*y2+A12*y3;
         const fp c=A02*y1+A12*y2+A22*y3;
         const fp p=a*y1+b*y2+c*y3;
-        grp+=dw*(h0_0*p);
+        )SRC" << (factor ? "dr0 += p * dw;" : "grp+=dw*(h0_0*p);") << R"SRC(
         acc[0]+=w*p;
         const fp z=(w+w)*h0_0;
         gyl[1]+=z*a; gyl[2]+=z*b; gyl[3]+=z*c;
@@ -4309,8 +4331,7 @@ struct CConv : COp {
         else
           o << "        const fp v0=fp(0.8819171036881969)*(y1*t0+y2*v1+y3*v2);\n";
         o << R"SRC(
-        const fp gw = h0_0 * v0;
-        grp += gw * dw;
+        )SRC" << (factor ? "dr0 += v0 * dw;" : "const fp gw = h0_0 * v0;\n        grp += gw * dw;") << R"SRC(
         acc[0] += w * v0;
         const fp q=w*h0_0*fp(2.6457513110645906);
         gyl[1]+=q*t0; gyl[2]+=q*v1; gyl[3]+=q*v2;
@@ -4362,18 +4383,22 @@ struct CConv : COp {
           }
         o << ";\n";
       }
-      o << "        const fp gw = ";
-      {
-        bool first = true;
-        for (int m1 : m1s) {
-          o << (first ? "" : " + ") << "h" << ib << "_" << m1 << " * v" << m1;
-          first = false;
+      if (factor) {
+        for (int m1 : m1s) o << "        dr" << ibase + m1 << " += v" << m1 << " * dw;\n";
+      } else {
+        o << "        const fp gw = ";
+        {
+          bool first = true;
+          for (int m1 : m1s) {
+            o << (first ? "" : " + ") << "h" << ib << "_" << m1 << " * v" << m1;
+            first = false;
+          }
         }
+        o << ";\n";
+        if (wm)
+          o << "        if (wm.gWm) { fp* q = wm.gWm + e * wm.wstride + col; if (wm.ovw) *q = gw; else *q += gw; }\n";
+        o << "        grp += gw * dw;\n";
       }
-      o << ";\n";
-      if (wm)
-        o << "        if (wm.gWm) { fp* q = wm.gWm + e * wm.wstride + col; if (wm.ovw) *q = gw; else *q += gw; }\n";
-      o << "        grp += gw * dw;\n";
       if (gh || ga)
         for (int m1 : m1s) o << "        acc[" << ibase + m1 << "] += w * v" << m1 << ";\n";
       for (int m1 : m1s) o << "        const fp wh" << m1 << " = w * h" << ib << "_" << m1 << ";\n";
@@ -4438,6 +4463,13 @@ struct CConv : COp {
             << "        atomicAdd(q_ + 1, (unsigned long long)l_);\n      }\n";
         }
       }
+    if (factor) {
+      o << "      grp += hp * drp;\n"
+           "      grp += h0_0 * dr0;\n"
+           "      grp += h1_0 * dr1;\n"
+           "      grp += h1_1 * dr2;\n"
+           "      grp += h1_2 * dr3;\n";
+    }
     o << "      }\n";  // channels
     if (!wm) o << "      grp *= ih;\n";
     o << "    }\n    fp* pp = part + (par * RB + cnt) * ((NY + 1) * nw);\n";
@@ -7430,6 +7462,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         } else if (joint_ga && env_flag("TM_DEBUG")) {
           fprintf(stderr, "conv: small joint receiver, N=%lld\n", Nn);
         }
+        if (kga == jit_recv_adjoint && !mixed_receiver && env_flag("TM_DEBUG") && env_on("TM_RECV_RADIAL"))
+          fprintf(stderr, "conv: factored joint radial derivative, N=%lld\n", Nn);
         void* args_ga[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
                            &a_gr, &a_lq, &a_lt, &a_GH, &edge_arg, &a_gvec, &a_dvset};
         launch(kga, unsigned(E.gv.N * J), args_ga);

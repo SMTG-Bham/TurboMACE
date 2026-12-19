@@ -563,6 +563,11 @@ For the CUDA fp32 [joint angular receiver](baselines/cuda-joint-receiver.md),
 use `configs/cuda_spline_alignment.json` on the same trained export and check
 the automatic selection separately with `TM_DEBUG=1`. Compare against the
 previous build because explicit tuning can affect other schedules too.
+For [factored radial derivatives](baselines/cuda-receiver-radial.md),
+check both MPA-0 and OMAT-0 on `configs/cuda_mgo.json`. Also test
+4,096 atoms with [the larger case](configs/cuda_mgo_joint.json).
+Verify the actual launch in a separate debug run. Small graphs can
+use the ordinary receiver on the same host.
 
 On A100, include 216, 512 and 1,000 Si atoms and 625 and 1,080 SrTiO₃ atoms
 in small fp32 tests. Compare joint angular receiver timings against the previous
