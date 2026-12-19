@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- MD with PLUMED (#991): the MD guide's "Bias a run with PLUMED" section now says why each remaining refusal
+  stands (`METAD` or passthrough inputs with a `Ramp`, `domains=` and `MultiGPU`, HMA, other Monte Carlo moves, a
+  managed run's continuation), and the errors give the same reasons. Nothing that ran before is refused, and
+  nothing refused now runs; the refusal test also covers HMA and `domains=`.
+
 - Fix the training path's projected contraction and convolution (`TrainableProgram`, #799, #798) when blocks or
   instructions share a coupling index table but not its values: their plans were cached by the index table's name
   alone, so the second used the first's plan. The plans are now keyed by every tensor and size they read. The
