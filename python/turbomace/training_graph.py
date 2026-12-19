@@ -99,9 +99,12 @@ class GraphedStep:
         Systems per batch; default the number of distinct ``system`` indices in ``example``.
     features : dict, optional
         Joint-embedding features and heads, as for :meth:`~turbomace.training.TrainableProgram.forward`, fixed for
-        every replay. To vary them per batch (each structure's head, charge or spin), give every batch an
-        ``"inputs"`` entry instead, ``net.prepare_inputs(system, n_systems, features)`` of that batch. Its tensors
-        are copied into the recorded ones like the rest of the batch, and every later batch must then carry one.
+        every replay. Per-system values (heads, per-system features) belong to the system index: each batch's atoms
+        take the rows of their own ``system``, however the atoms are ordered. Per-atom features stay with the
+        example's atoms, row for row. To vary them per batch (each structure's head, charge or spin), give every
+        batch an ``"inputs"`` entry instead, ``net.prepare_inputs(system, n_systems, features)`` of that batch. Its
+        tensors are copied into the recorded ones like the rest of the batch, and every later batch must then carry
+        one.
     warmup : int
         Eager steps on ``example`` on a side stream before recording, as PyTorch's capture needs.
     train_warmup : bool
@@ -188,6 +191,7 @@ class GraphedStep:
         for b, s in zip(examples, self._static):
             self._check(b, s)
         self._batch_inputs = "inputs" in examples[0]
+        self._rows = None
         if any(("inputs" in b) != self._batch_inputs for b in examples):
             raise ValueError("give every batch its \"inputs\", or none")
         if self._batch_inputs:
@@ -195,8 +199,10 @@ class GraphedStep:
                 raise ValueError("give features or the batches' inputs, not both")
             self._inputs = [{k: (None if v is None else v.detach().clone()) for k, v in b["inputs"].items()}
                             for b in examples]
-        else:
-            self._inputs = [net.prepare_inputs(b["system"], self.n_systems, features) for b in examples]
+        else:  # per-system rows, gathered by each batch's system inside the step (#802)
+            self._rows = net._system_inputs(self.n_systems, features)
+            self._inputs = [net.prepare_inputs(b["system"], self.n_systems, features) if self._rows is None else None
+                            for b in examples]
         self._params = [p for p in net.parameters() if p.requires_grad]
         self._backward_inputs = bool(backward_inputs)
         owned = [p for g in optimizer.param_groups for p in g["params"]]
@@ -244,7 +250,10 @@ class GraphedStep:
 
     @property
     def inputs(self):
-        """The recorded prepared inputs: a dict, or a list of dicts with ``accumulate > 1``."""
+        """The recorded prepared inputs: a dict, or a list of dicts with ``accumulate > 1``; with ``features`` whose
+        inputs are all per system, the per-system rows (one dict) every batch's atoms take by their ``system``."""
+        if self._rows is not None:
+            return self._rows
         return self._inputs[0] if self.accumulate == 1 else self._inputs
 
     def _batches(self, batch):
@@ -334,6 +343,9 @@ class GraphedStep:
         self.optimizer.zero_grad(set_to_none=True)
         losses, energies, forces_ = [], [], []
         for s, inputs in zip(self._static, self._inputs):
+            if self._rows is not None:  # this batch's atoms take their systems' rows
+                system = s["system"].long()
+                inputs = {k: (None if v is None else v[system]) for k, v in self._rows.items()}
             energy, forces = self.net.energy_forces(s["positions"], s["species"], s["system"], s["sender"],
                                                     s["receiver"], s["shifts"], self.n_systems, inputs=inputs)
             loss = self.loss_fn(energy, forces, s)
@@ -395,6 +407,9 @@ class GraphedStep:
                              "nothing while recording)")
         for b, recorded in zip(batches, self._inputs):
             new_inputs = b.get("inputs")
+            if new_inputs is not None and not self._batch_inputs:
+                raise ValueError("the step was recorded with features, not per-batch inputs: a batch's \"inputs\" "
+                                 "would not be read (record with an example that carries them)")
             if self._batch_inputs and new_inputs is None:
                 raise ValueError("the step was recorded with per-batch inputs: give every batch its \"inputs\" "
                                  "(prepare_inputs), or the last batch's heads and features would be reused")
@@ -409,7 +424,7 @@ class GraphedStep:
                 if torch.is_tensor(v):
                     v.copy_(b[k], non_blocking=True)
             new_inputs = b.get("inputs")
-            if new_inputs is not None:
+            if new_inputs is not None and self._batch_inputs:
                 for k, v in recorded.items():
                     if v is not None:
                         v.copy_(new_inputs[k], non_blocking=True)

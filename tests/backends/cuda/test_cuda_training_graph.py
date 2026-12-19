@@ -438,3 +438,31 @@ def test_batches_cannot_carry_stale_or_unread_entries():
         step({**batches[1], "w": 2.0, "stress": torch.zeros(n, 3, 3, device="cuda", dtype=torch.float64)})
     with pytest.raises(ValueError, match="forces"):
         step({k: v for k, v in batches[1].items() if k != "forces"} | {"w": 2.0})
+
+
+@pytest.mark.parametrize("variant,features", [
+    ("bias_readout_multihead", {"head": ["b", "a", "c"]}),
+    ("embedding", {"total_charge": [1, -1, 0], "total_spin": [2.0, 1.0, 3.0]})])
+def test_fixed_features_follow_each_batchs_systems(variant, features):
+    """Fixed per-system features (heads, total charge and spin) belong to the system index. Batches whose atoms
+    split between the systems differently (the same structures in another order) take their own systems' rows, and
+    the replay matches eager steps given the same features. Before, every batch reused the example's per-atom rows,
+    so atoms trained with another system's head or embedding."""
+    program = variant_export(variant, heads="all" if variant == "bias_readout_multihead" else None)
+    fwd, n = _batches(program, torch.float64, k=2)
+    rev, n2 = _batches(program, torch.float64, k=2, pick=slice(None, None, -1))
+    assert n == n2 and fwd[0]["positions"].shape == rev[0]["positions"].shape
+    assert not torch.equal(fwd[0]["system"], rev[0]["system"])
+    e_max = max(b["sender"].shape[0] for b in fwd + rev)
+    r_max = load(program, radial="exact").r_max
+    fwd, rev = [pad_edges(b, e_max, r_max) for b in fwd], [pad_edges(b, e_max, r_max) for b in rev]
+    net_e, opt_e, net_g, opt_g = _pair(program)
+    step = GraphedStep(net_g, opt_g, _loss, fwd[0], n_systems=n, features=features, warmup=1, train_warmup=False)
+    for b in (rev[0], fwd[1], rev[1], fwd[0]):
+        le, ee, fe = _eager(net_e, opt_e, b, n, features)
+        _close(step(b), le, 1e-10)
+        _close(step.energy, ee, 1e-10)
+        _close(step.forces, fe, 1e-10)
+    _same_training(net_e, opt_e, net_g, opt_g)
+    with pytest.raises(ValueError, match="recorded with features"):
+        step({**fwd[1], "inputs": net_g.prepare_inputs(fwd[1]["system"], n, features)})

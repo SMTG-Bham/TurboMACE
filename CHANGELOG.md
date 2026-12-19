@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Fix `GraphedStep` with fixed `features` on a program with several heads or a per-system joint embedding (#802):
+  the per-atom inputs were built once from the example batch's atoms, so a later batch whose atoms were split
+  between the systems differently trained its atoms with another system's head or embedding. The step now keeps
+  one row per system and gathers it by each batch's `system` inside the recorded graph. Per-atom features keep
+  the example's rows, as before. A batch carrying `"inputs"` when the step was recorded with `features` is now
+  refused instead of being copied over the recorded inputs.
+
 - `GraphedStep` through a training run (#802):
   - It now refuses changes the recording cannot follow: the weights' storage, dtype or device, the trainable set,
     the optimiser's state tensors (`optimizer.load_state_dict`), and its parameter groups and options. Each would
