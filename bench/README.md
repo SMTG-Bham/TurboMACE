@@ -1036,7 +1036,9 @@ kept), so the difference is what keeping the graph costs. `--cases` loads only t
 penalty sweep, the fitted correction on test frames stretched ×1.5 and ×2, and Langevin NVT at 500 and 1000 K (bonds
 checked with hysteresis) and NVE for the base model, the selected fit and two stronger penalties. See the
 [16 December baseline](baselines/readout-stability-2026-12-16-b200.md): the validation-selected fits lose bonds at
-1000 K in 3/16 ethanol and uracil replicas, where the base model and λ ≥ 1e-4 stay intact.
+1000 K in 3/16 ethanol and uracil replicas, where the base model and λ ≥ 1e-4 stay intact. The
+[19 December baseline](baselines/readout-stability-2026-12-19-b200.md) covers the other seven molecules: azobenzene's
+selected fit fails the same way, and λ = 1e-4 stays as intact as the base model in all ten.
 
 ## Projected symmetric contraction in training
 
