@@ -900,6 +900,14 @@
   field-response tests into `tests/parity/test_polar_response.py`, on its dipole model and cases; and the
   GPU-checkpoint export tests into `tests/export/test_checkpoint.py` (formerly `test_metatrain.py`, now every test of
   `turbomace.export.checkpoint`). The same 11 tests pass.
+- The MD and PIMD statistical tests take the exact references they share from one home (#741):
+  `tests/support/exact_refs.py` holds the ideal gas's Gamma volume law (`gamma_law`, and `gamma_gas` for the PIMD
+  starts drawn from it, with the same random numbers as before), the walker averages (`replicate_mean`,
+  `walker_mean`), the harmonic trap's exact finite-P `<q^2>` and potential for Trotter or Eco springs (`trap_q2`,
+  `trap_potential`, `quantum_q2`), and the H -> D substitution free energy and quantum excess. Eleven test files had
+  their own copies. `support/md_helpers.py` holds the LJ argon state point and its CRescale (`ARGON_NPT`,
+  `argon_crescale`) used by the Monte-Carlo and molecular barostat checks, and `support/pimd_helpers.hydrogens` holds the
+  trapped-hydrogen walkers. Every test keeps its own runs, statistic and tolerance; the same tests pass.
 - `PlumedBias` is checked against `plumed driver` on identical frames (#854): two walkers in a triclinic periodic
   cell, each with its own fixed charges, under the managed and the passthrough policy. The CVs, the bias energy,
   every atom's force and the virial agree to 1e-12 at every step; a dipole restraint reads the charges.

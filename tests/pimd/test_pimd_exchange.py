@@ -12,6 +12,7 @@ import pytest
 import torch
 from ase import Atoms
 
+from support.exact_refs import gamma_gas, gamma_law, replicate_mean, trap_potential, walker_mean
 from support.pimd_helpers import Crash, HarmonicTrap, PairDoubleWell, crash_after
 from turbomace import units
 from turbomace.pimd import (PILE, CentroidBarostat, DistanceRestraint, ReplicaExchange, mean_and_error, pimd,
@@ -32,16 +33,13 @@ def hydrogens(count, n=N):
 
 
 def exact_potential(P, T, ratios=None):
-    beta = 1.0 / (units.kB * T)
-    wk = (frequencies(P) if ratios is None else ratios) * P / (beta * units.hbar)
-    return 3 * N * 0.5 * K * np.sum(1.0 / (beta * MH * (K / MH + wk ** 2)))
+    return 3 * N * trap_potential(P, MH, K, T, ratios)
 
 
 def by_temperature(res, temps, name, skip):
     out = {}
     for T in sorted(set(temps)):
-        stats = [mean_and_error(r.log[name], skip=skip) for r, t in zip(res, temps) if t == T]
-        out[T] = (np.mean([s[0] for s in stats]), np.sqrt(np.sum([s[1] ** 2 for s in stats])) / len(stats))
+        out[T] = walker_mean([r.log[name] for r, t in zip(res, temps) if t == T], skip=skip)
     return out
 
 
@@ -368,25 +366,20 @@ def test_npt_umbrella_carries_the_cell_for_minimum_images(skew):
 
 def test_npt_ladder_ideal_gas_volumes():
     """At each temperature a finite ideal gas has V ~ Gamma(N+1, kBT/p0); groups are independent replicates."""
-    rng = np.random.default_rng(52)
     n, pairs, p0 = 3, 16, 0.1
     temps = [240, 360] * pairs
-    atoms = []
-    for t in temps:
-        edge = rng.gamma(n + 1, units.kB * t / (p0 * units.GPa)) ** (1 / 3)
-        atoms.append(Atoms("H" * n, positions=rng.random((n, 3)) * edge, cell=np.eye(3) * edge, pbc=True))
+    atoms = gamma_gas(n, [units.kB * t / (p0 * units.GPa) for t in temps], n + 1, rng=52)
     groups = [[i, i + 1] for i in range(0, len(atoms), 2)]
     run = pimd(atoms, HarmonicTrap(0), beads=2, temperature=temps, steps=600, timestep=0.4, log_interval=2,
                exchange=ReplicaExchange(2, groups), barostat=CentroidBarostat(p0, compressibility=1 / p0, tau=10),
                init="free", seed=64)
     assert 0 < sum(r.exchanges[1] for r in run) < sum(r.exchanges[0] for r in run)
     for i, t in enumerate(temps[:2]):
-        scale = units.kB * t / (p0 * units.GPa)
-        vol = np.stack([r.log["volume"] for r in run[i::2]])
-        for samples, exact in [(vol, (n + 1) * scale), ((vol - (n + 1) * scale) ** 2, (n + 1) * scale ** 2)]:
-            means = samples.mean(axis=1)
-            se = np.std(means, ddof=1) / np.sqrt(pairs)
-            assert abs(means.mean() - exact) < 4 * se, (t, means.mean(), exact, se)
+        mean, var = gamma_law(n + 1, units.kB * t, p0 * units.GPa)
+        vol = [r.log["volume"] for r in run[i::2]]
+        for samples, exact in [(vol, mean), ([(v - mean) ** 2 for v in vol], var)]:
+            got, se = replicate_mean(samples)
+            assert abs(got - exact) < 4 * se, (t, got, exact, se)
 
 
 def test_failed_ladder_keeps_exchange_counts_after_restart(tmp_path):
