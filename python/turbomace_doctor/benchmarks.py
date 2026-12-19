@@ -138,7 +138,8 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "plumed-md": Benchmark("bench.plumed_md", STUDY, "what a PLUMED bias costs classical MD end to end, against unbiased, one-sync and device-restraint runs", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
     # ---- tools
     "omitted-pairs": Benchmark("bench.omitted_pairs.replay", STUDY, "replay fixed-cell trajectories with sparse pair checks",
-                               (("--validate", "bench.omitted_pairs.validate", "compare against complete image tuples"),),
+                               (("--validate", "bench.omitted_pairs.validate", "compare against complete image tuples"),
+                                ("--liquids", "bench.omitted_pairs.liquids", "write fixed-cell liquid trajectories to replay (#1019)")),
                                needs="standalone _omitted extension on PYTHONPATH"),
     "spline-shells": Benchmark("bench.spline_shells", TOOL, "count Si spline rows by neighbour shell for MP-0 and MPA-0"),
     "approximate-angular": Benchmark("bench.approximate_angular_projection", TOOL,
