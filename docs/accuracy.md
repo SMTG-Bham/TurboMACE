@@ -74,6 +74,11 @@ automatic fp32 path also covers eligible smaller dense systems.
 At 64 atoms, compare dense two-species inputs against the separate
 receiver with `TM_CONV_ATOMIC=1`, including replay and a sparse control.
 Both read the original fp32 spline coefficients for the reverse pass.
+For dense two-species CUDA fp32 graphs, grouping the first layer by
+sender species changes the order of the sums. Check both sides of
+64 and 200 atoms against the same model with `TM_CONV_BASIS_MIN=200`.
+The full spline fit and validation are unchanged.
+
 In the fp32 joint kernel, summing radial terms before applying a common
 sender feature changes rounding within a channel. Warp reduction order,
 spline fitting and table validation stay the same. Compare forces and

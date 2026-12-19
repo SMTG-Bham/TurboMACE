@@ -124,7 +124,8 @@ the centre of the observed motion to cut padding to 0.48 Å.
 Use `skin=0` for unrelated inputs.
 
 On dense two-species graphs the CUDA fp32 spline receiver can share
-angular work from 64 atoms. See the [small graph measurements](bench/baselines/cuda-small-joint.md).
+angular work from 64 atoms. The first convolution can also sum radial
+basis values by species from 64 atoms at 80–128 stored edges per atom. See the [small graph measurements](bench/baselines/cuda-small-joint.md).
 
 For dense, nearly stationary ASE cells, the CUDA calculator can try a
 [shorter neighbour list](docs/guide/compute.md#ase-calculator-lists)

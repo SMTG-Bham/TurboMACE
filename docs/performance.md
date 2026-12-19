@@ -332,6 +332,10 @@ For [SM80 harmonic loads](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench
 check `conv recv pass` within `bwd conv` separately from full wall time.
 Use a long warm-up on A100 to avoid timing clock changes during sampling.
 
+For the [first convolution](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-early.md),
+compare the default with `TM_CONV_BASIS_MIN=200` in separate processes.
+Time warm calls separately from the cost of constructing the products.
+
 For [small binary graphs](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-small-joint.md),
 check whether the default already used the joint kernel. At two or more
 atoms per SM the lower bound is unchanged.

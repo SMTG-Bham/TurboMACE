@@ -2542,7 +2542,22 @@ struct CConv : COp {
       }
     }
 #endif
-    if (E.gv.N < (E.mixed ? mx_nmin : nmin) || !basis_select(E, zmax)) return false;
+    const bool below_floor = E.gv.N < (E.mixed ? mx_nmin : nmin);
+    if (below_floor) {
+#if defined(__HIPCC__)
+      return false;
+#else
+      // Dense binary graphs amortise the species projection earlier.
+      // Count stored edges, including padding, just as in dense_binary.
+      if (sizeof(fp) != 4 || E.mixed || !auto_joint || host.C != 128 || E.g.S != 1 ||
+          E.gv.N < 64 || E.g.E < 80 * E.g.N || E.g.E > 128 * E.g.N || E.present.size() != 2 ||
+          E.repeated_weights || E.checkpoint || !conv_order_env() || !conv_loc_env() ||
+          env_flag("TM_DETERMINISTIC") || std::getenv("TM_CONV_BASIS_MIN") ||
+          std::getenv("TM_FWD_CPT") || std::getenv("TM_FWD_J") || std::getenv("TM_FWD_JW") ||
+          std::getenv("TM_FWD_STAGE")) return false;
+#endif
+    }
+    if (!basis_select(E, zmax) || (below_floor && bs.Z != 2)) return false;
     const size_t nP = size_t(E.gv.N) * size_t(bs.nY) * size_t(bs.Z) * size_t(bs.Kp);
     if (int64_t(nP * sizeof(fp)) > budget) return false;
     bs.seg_now = basis_seg_now(E);

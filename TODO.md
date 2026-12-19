@@ -1,7 +1,7 @@
 ## CUDA inference
 
-- Profile the remaining 64–128 atom native gap on dense CUDA graphs.
-  Check end-to-end time with graph replay and keep sparse cases separate.
+- Measure first-layer basis setup on short sequences with changing species
+  before extending the dense binary window beyond 80–128 edges per atom.
 
 - Measure how often a centred 0.48 Å list expires early in long
   diffusive trajectories after an initially bounded interval. Record the

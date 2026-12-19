@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Use first-layer radial basis sums earlier on dense binary CUDA fp32
+  spline graphs from 64 atoms with existing exports.
+
 - Reduce padded neighbours on long-lived dense automatic CUDA fp32 spline
   lists by centring a tighter search on the observed coordinate range.
 

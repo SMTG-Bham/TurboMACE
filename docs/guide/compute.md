@@ -97,6 +97,11 @@ weights in a standard 1,794-column MPA-0 table when the memory budget
 permits. Existing exports benefit without conversion. See
 [table configuration](../reference/configuration.md) for the fallback.
 
+At 64–199 atoms the first CUDA fp32 spline convolution can group edges by
+sender species before the dense projection. This applies to eligible
+128-channel models with two species in one graph and 80–128 stored edges
+per atom, counting padding. Deterministic mode retains the usual floor.
+
 For a dense single system, the CUDA fp32 spline backward pass can
 combine angular gradients in the second convolution before multiplying
 by the sender features. This works with existing medium models whose

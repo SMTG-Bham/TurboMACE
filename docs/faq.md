@@ -389,6 +389,10 @@ Adding a new element can change the radial spline grid. For reproducible
 comparisons, [prepare the full set of elements](accuracy.md#changing-composition-on-cuda)
 before the first call. CUDA still uses only active elements for the first-layer basis.
 
+The CUDA diagnostic `conv basis: in use` appears on the first use of
+the radial basis in a layer. A dense two-species system can trigger
+it below 200 atoms. Subsequent graphs need no new message.
+
 On CUDA, `small joint receiver` in `TM_DEBUG=1` output means that the fp32
 backward pass combines angular derivatives for a single dense graph below 2,048 atoms.
 A dense two-species graph can qualify at 64 atoms even below two
