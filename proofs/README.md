@@ -212,6 +212,17 @@ dispatch, synchronization and the lookup key checks to implementation
 tests. See the [measurements](../bench/baselines/cuda-convolution-trials.md)
 for the timing and accuracy limits of these experiments.
 
+## Compact basis spline records
+
+Run `lean proofs/BasisLocation.lean`. This extends the lookup check in
+`Convolution.lean` to an integer sentinel for excluded edges and a
+compact fp32 coefficient table. `gather` uses the original edge index,
+`stage` preserves species filtering in edge order and `address` checks
+the four-coefficient row offset using the compact pitch. `derivative`
+checks the cubic slope scaled by inverse spacing over the rationals.
+Current geometry, provider identity and device rounding still need
+separate checks. See the [CUDA trials](../bench/baselines/cuda-basis-location.md).
+
 ## Reusing a neighbour list
 
 Run `lean proofs/Verlet.lean`. For each omitted image pair the reverse

@@ -811,6 +811,10 @@ Pass an export supporting both Mg and O with `--model`. Structure kind
 `mgo` repeats the eight-atom cubic rocksalt cell (4.21 Å) along all
 three axes and adds a seeded 0.01 Å rattle. Compare these static calls
 separately from moving frames, where padding and rebuild costs can differ.
+For [compact basis lookup trials](baselines/cuda-basis-location.md),
+count both reuse in the basis and combined writes in the density pass.
+Check the forward cost separately if an earlier lookup replaces a
+combined launch. Keep profiles separate from wall timings.
 For [dense CUDA scheduling](baselines/cuda-dense-schedule.md), run both
 MPA-0 and OMAT-0 medium exports. Check the 1,000-atom graph and end-to-end
 times separately and count list hits on identical trajectory frames.
