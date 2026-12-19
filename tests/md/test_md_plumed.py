@@ -14,7 +14,7 @@ from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 from support.devices import requires_cuda
 from support.relax_helpers import LJModel, thermal_argon
 from turbomace.constraints import Hookean
-from turbomace.md import MD, NPT, NVE, NVT, CRescale, Langevin, MonteCarloBarostat, Ramp, ReplicaExchange
+from turbomace.md import HMA, MD, NPT, NVE, NVT, CRescale, Langevin, MonteCarloBarostat, Ramp, ReplicaExchange
 from turbomace.pimd import PlumedBias
 from turbomace.pimd.plumed import plumed_kernel
 
@@ -108,18 +108,20 @@ def test_metad_deposits_once_per_pace_through_a_dropped_structure(tmp_path):
     assert len(table(tmp_path / "wild" / "COLVAR")) == 1  # its step 0, and nothing from the abandoned step
 
 
-@pytest.mark.parametrize("case", ["ramp", "first_step", "exchange", "inputs", "type"])
+@pytest.mark.parametrize("case", ["ramp", "first_step", "exchange", "hma", "inputs", "type"])
 def test_refusals_before_any_plumed_file(tmp_path, case):
     ats = [thermal_argon((2, 2, 2), 40.0, s, 5.26) for s in (1, 2)]
     inputs = [restraint(tmp_path / "a"), restraint(tmp_path / "b")]
     md_kw, run_kw = dict(ensemble=NVT(Langevin(0.02)), timestep=DT), dict(steps=3, temperature=40.0)
     bias = PlumedBias(inputs)
-    err = NotImplementedError
+    err, match = NotImplementedError, None  # the reasons the MD guide states (#991)
     if case == "ramp":  # (with METAD: its well-tempering kBT is set once)
         run_kw["temperature"] = Ramp(40.0, 60.0)
-        bias = PlumedBias([metad(tmp_path / "a"), metad(tmp_path / "b")])
+        bias, match = PlumedBias([metad(tmp_path / "a"), metad(tmp_path / "b")]), "takes kBT once"
     elif case == "first_step":  # (a managed bias: only passthrough inputs with continuation=True continue)
-        run_kw["first_step"], err = 5, ValueError
+        run_kw["first_step"], err, match = 5, ValueError, "no PLUMED state"
+    elif case == "hma":  # (biased forces or reweighting: not settled)
+        md_kw["hma"], match = HMA(), "not settled"
     elif case == "exchange":  # (passthrough: TurboMACE cannot tell where its biases belong)
         run_kw["exchange"] = ReplicaExchange(interval=2)
         bias = PlumedBias([metad(tmp_path / "a"), metad(tmp_path / "b")], policy="passthrough")
@@ -127,7 +129,7 @@ def test_refusals_before_any_plumed_file(tmp_path, case):
         bias, err = PlumedBias(inputs[:1]), ValueError
     else:
         bias, err = object(), TypeError
-    with pytest.raises(err):
+    with pytest.raises(err, match=match):
         MD(LJModel(), **md_kw).run(ats, bias=bias, **run_kw)
     assert not (tmp_path / "a" / "COLVAR").exists()
 
