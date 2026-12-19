@@ -337,6 +337,8 @@ class StepGraph:
         for kn, t in others.items():
             self.state_v[kn].copy_(t)
         b.pos.copy_(pos)
+        if hasattr(b.native_bias, "restore_grid"):
+            b.native_bias.restore_grid()
         b.vel.copy_(vel)
         if gst is not None:
             b.gen.set_state(gst)

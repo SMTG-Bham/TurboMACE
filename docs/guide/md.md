@@ -268,6 +268,10 @@ Check neighbouring window overlap and convergence before interpreting the
 profile. The harmonic analysis above uses a nonperiodic distance. A torsion
 needs an analysis bias with the angular displacement wrapped as in the run.
 
+## Bias a run on the device
+
+See [native sampling](native-sampling.md) for bias setup, deposition schedules and restarts. [Grid metadynamics](hill-grid.md) keeps evaluation cost independent of the hill count.
+
 ## Bias a run with PLUMED
 
 Pass a [`PlumedBias`](pimd.md) with one PLUMED input per structure. The inputs are those of PIMD: the tested subset (`DISTANCE`, `RESTRAINT`, `METAD`, `PRINT`, ...) or `policy="passthrough"`. `ENERGY` inputs (passthrough) get the model's energy, forces and virial, as in one-bead PIMD, so a bias on the potential energy scales the model's forces and virial by `1 + dB/dE`. OPES (`OPES_METAD`, ...) runs through passthrough inputs with a kernel built with PLUMED's OPES module (`PLUMED_OPES=1 bash build_tools/install_plumed.sh`). `PlumedBias(..., backend="native")` makes each step's PLUMED calls from C++ (see `build_tools/README.md`).

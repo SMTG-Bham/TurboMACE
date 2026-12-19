@@ -813,6 +813,11 @@ class MD(_SimulationConfig):
         warn_unfollowed(ramps, ensemble)
         if native is not None:
             native.check_count(len(structures))
+            from .sampling import SamplingBias
+            if isinstance(native, SamplingBias):
+                if exchange is not None or any(hasattr(c, "moves_at") for c in ensemble.components):
+                    raise ValueError("history biases do not support exchange or Monte Carlo moves")
+                native.start(len(structures), first_step, first_step + int(steps), timestep)
             reserved = set(LOG_STRESS_DTYPE.names) | {"bias", "force_dev", "qtb_fdt", "time"}
             if self.hma is not None:
                 from .hma import HMA_FIELDS
@@ -846,6 +851,8 @@ class MD(_SimulationConfig):
             dof, com = degrees_of_freedom(n, bound[i], masses, fix_com)
             if at.has("momenta"):
                 vel = np.array(at.get_velocities(), dtype=np.float64)
+                if first_step and hasattr(native, "initial_velocity"):
+                    vel = native.initial_velocity(i, at, vel)
                 if com and n and not first_step:  # (a continued run takes them as they are)
                     vel -= (masses[:, None] * vel).sum(0) / masses.sum()
             else:
@@ -1405,6 +1412,8 @@ class _BatchedMDRun:
                     self.stats.steps -= b.step - (step0 + fail)
                     self.stats.atom_steps -= (b.step - (step0 + fail)) * b.n_atoms
                     sg.restore(b, fail)
+                    if hasattr(b.native_bias, "restore_grid"):
+                        b.native_bias.restore_grid()
                     b.x0.copy_(b.pos)
                     b.v0.copy_(b.vel)
                     b.c0.copy_(b.cell)
@@ -1742,6 +1751,8 @@ class _BatchedMDRun:
         cells = np.asarray((b.cell if cell is None else cell).cpu().numpy(), dtype=np.float64)
         if comp_state is not None:
             b.comp_state = comp_state
+        if hasattr(b.native_bias, "save"):
+            b.native_bias.save(b)
         out = []
         for j, it in enumerate(b.items):
             sl = slice(b.offsets[j], b.offsets[j + 1])
@@ -1774,6 +1785,9 @@ class _BatchedMDRun:
         log = _log_array(it.log, self.cfg["log_stress"], self.cfg.get("hma") is not None,
                          isinstance(bath, AdaptiveQTB), self.cfg.get("force_dev", False),
                          self.cfg["has_bias"], native.fields if native else ())
+        if not failed and hasattr(native, "write"):
+            native.velocities[it.index] = it.velocities.copy()
+            native.write(it.index)
         if native is not None and native.paths is not None:
             names = [*native.fields, "bias"]
             data = np.column_stack([log["step"] * self.cfg["timestep"], *[log[f] for f in names]])
@@ -1929,6 +1943,8 @@ class _BatchedMDRun:
         b.volume = volume
         if self.stateful:
             b.comp_state, b.cs0 = cs, _clone_state(cs)
+            if hasattr(b.native_bias, "restore_grid"):
+                b.native_bias.restore_grid()
         b.energy, b.forces, b.W, b.bad = energy, forces, W, bad
         b.node_energy = None
         if gen_state is not None:
