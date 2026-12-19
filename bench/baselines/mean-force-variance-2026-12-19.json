@@ -1,0 +1,418 @@
+{
+ "rows": [
+  {
+   "quartic": 0.0,
+   "beads": 8,
+   "k": 5.0,
+   "curvature": 5.0,
+   "temperature": 300.0,
+   "walkers": 64,
+   "steps": 20000,
+   "seconds": 84.38252196577378,
+   "samples": 307392,
+   "centroid": {
+    "noise": 1.8743019662736222e-32,
+    "noise_error": 2.941829750101419e-33,
+    "signal": 0.12905908920928,
+    "correction_signal": 3.38429555949826e-37,
+    "coordinate_std": 0.07204128091602562
+   },
+   "replica, bead": {
+    "noise": 0.03434266013303808,
+    "noise_error": 7.746633839671045e-05,
+    "signal": 0.04862572854401692,
+    "correction_signal": 0.1326223803028624,
+    "coordinate_std": 0.11723323092056137
+   },
+   "replica, average": {
+    "noise": 0.08070227514878774,
+    "noise_error": 0.0002774583674063127,
+    "signal": 0.04879293934916335,
+    "correction_signal": 0.13236809499766783,
+    "coordinate_std": 0.11723323092056137
+   },
+   "replica, harmonic optimum": {
+    "noise": 7.445629392133767e-33,
+    "noise_error": 8.348804762874454e-34,
+    "signal": 0.04858203641528319,
+    "correction_signal": 0.13267981644188265,
+    "coordinate_std": 0.11723323092056137
+   },
+   "replica, run curvature": {
+    "noise": 7.445629392133767e-33,
+    "noise_error": 8.348804762874454e-34,
+    "signal": 0.04858203641528319,
+    "correction_signal": 0.13267981644188265,
+    "coordinate_std": 0.11723323092056137
+   }
+  },
+  {
+   "quartic": 0.0,
+   "beads": 16,
+   "k": 5.0,
+   "curvature": 5.0,
+   "temperature": 300.0,
+   "walkers": 64,
+   "steps": 20000,
+   "seconds": 89.48203230905347,
+   "samples": 307392,
+   "centroid": {
+    "noise": 2.0718149595100946e-32,
+    "noise_error": 5.120915957711954e-33,
+    "signal": 0.12905908920929868,
+    "correction_signal": 3.131058008557493e-37,
+    "coordinate_std": 0.07204128091603083
+   },
+   "replica, bead": {
+    "noise": 0.09540476126146548,
+    "noise_error": 0.00018872139284920375,
+    "signal": 0.04697920846315838,
+    "correction_signal": 0.1448902907954267,
+    "coordinate_std": 0.1197741740133712
+   },
+   "replica, average": {
+    "noise": 0.0828558217179278,
+    "noise_error": 0.0002625468840312857,
+    "signal": 0.046655502071869595,
+    "correction_signal": 0.14544593602543024,
+    "coordinate_std": 0.1197741740133712
+   },
+   "replica, harmonic optimum": {
+    "noise": 3.330694223719183e-32,
+    "noise_error": 1.1638464420416443e-33,
+    "signal": 0.0466610910680875,
+    "correction_signal": 0.14541579811774272,
+    "coordinate_std": 0.1197741740133712
+   },
+   "replica, run curvature": {
+    "noise": 3.330694223719183e-32,
+    "noise_error": 1.1638464420416443e-33,
+    "signal": 0.0466610910680875,
+    "correction_signal": 0.14541579811774272,
+    "coordinate_std": 0.1197741740133712
+   }
+  },
+  {
+   "quartic": 0.0,
+   "beads": 32,
+   "k": 5.0,
+   "curvature": 5.0,
+   "temperature": 300.0,
+   "walkers": 64,
+   "steps": 20000,
+   "seconds": 105.83034872380085,
+   "samples": 307392,
+   "centroid": {
+    "noise": 2.691584541514743e-32,
+    "noise_error": 3.5278911842475976e-33,
+    "signal": 0.12905908920928005,
+    "correction_signal": 9.371478802578453e-37,
+    "coordinate_std": 0.07204128091602564
+   },
+   "replica, bead": {
+    "noise": 0.2254091053261641,
+    "noise_error": 0.0007233905815648323,
+    "signal": 0.046294122266886846,
+    "correction_signal": 0.14864878568095555,
+    "coordinate_std": 0.12043150015395415
+   },
+   "replica, average": {
+    "noise": 0.08334516281035918,
+    "noise_error": 0.0002719577512452377,
+    "signal": 0.04615617073903069,
+    "correction_signal": 0.1488374464028821,
+    "coordinate_std": 0.12043150015395415
+   },
+   "replica, harmonic optimum": {
+    "noise": 2.708654768639772e-31,
+    "noise_error": 1.2146693822899183e-33,
+    "signal": 0.046143444432866595,
+    "correction_signal": 0.14882433869631886,
+    "coordinate_std": 0.12043150015395415
+   },
+   "replica, run curvature": {
+    "noise": 2.708654768639772e-31,
+    "noise_error": 1.2146693822899183e-33,
+    "signal": 0.046143444432866595,
+    "correction_signal": 0.14882433869631886,
+    "coordinate_std": 0.12043150015395415
+   }
+  },
+  {
+   "quartic": 50.0,
+   "beads": 8,
+   "k": 5.0,
+   "curvature": 9.981447394209615,
+   "temperature": 300.0,
+   "walkers": 64,
+   "steps": 20000,
+   "seconds": 84.23266023001634,
+   "samples": 307392,
+   "centroid": {
+    "noise": 0.014521473604123392,
+    "noise_error": 7.698511038753919e-05,
+    "signal": 0.2625283411267736,
+    "correction_signal": 0.031856966423858206,
+    "coordinate_std": 0.05156535182304523
+   },
+   "replica, bead": {
+    "noise": 0.026277149112835976,
+    "noise_error": 7.752772302288563e-05,
+    "signal": 0.07426379749607892,
+    "correction_signal": 0.5375473566709025,
+    "coordinate_std": 0.096205265315717
+   },
+   "replica, average": {
+    "noise": 0.20188403010614395,
+    "noise_error": 0.001351793663123501,
+    "signal": 0.07668668530522399,
+    "correction_signal": 0.5315662810352717,
+    "coordinate_std": 0.096205265315717
+   },
+   "replica, harmonic optimum": {
+    "noise": 0.005231115873767899,
+    "noise_error": 3.653317774640955e-05,
+    "signal": 0.07472543916122185,
+    "correction_signal": 0.5365048729174782,
+    "coordinate_std": 0.096205265315717
+   },
+   "replica, run curvature": {
+    "noise": 0.0007169239485848174,
+    "noise_error": 3.8496183667551446e-06,
+    "signal": 0.07448606549706999,
+    "correction_signal": 0.5370986782378845,
+    "coordinate_std": 0.096205265315717
+   }
+  },
+  {
+   "quartic": 50.0,
+   "beads": 16,
+   "k": 5.0,
+   "curvature": 10.418947347600849,
+   "temperature": 300.0,
+   "walkers": 64,
+   "steps": 20000,
+   "seconds": 89.5225791670382,
+   "samples": 307392,
+   "centroid": {
+    "noise": 0.012692336243941452,
+    "noise_error": 2.9132313682920406e-05,
+    "signal": 0.2701202625616338,
+    "correction_signal": 0.03875123042779585,
+    "coordinate_std": 0.050348690479075406
+   },
+   "replica, bead": {
+    "noise": 0.08190413464370086,
+    "noise_error": 0.00016744557515882455,
+    "signal": 0.07027004583724536,
+    "correction_signal": 0.6807616066623623,
+    "coordinate_std": 0.09899317389437187
+   },
+   "replica, average": {
+    "noise": 0.21461189569924527,
+    "noise_error": 0.0006707574142777572,
+    "signal": 0.07001890626342709,
+    "correction_signal": 0.6815298213480897,
+    "coordinate_std": 0.09899317389437187
+   },
+   "replica, harmonic optimum": {
+    "noise": 0.006567353039998614,
+    "noise_error": 3.603993519777477e-05,
+    "signal": 0.06958556901860294,
+    "correction_signal": 0.683060036225341,
+    "coordinate_std": 0.09899317389437187
+   },
+   "replica, run curvature": {
+    "noise": 0.0009154015947194813,
+    "noise_error": 6.855960584896868e-06,
+    "signal": 0.06961124542749991,
+    "correction_signal": 0.6829558331895829,
+    "coordinate_std": 0.09899317389437187
+   }
+  },
+  {
+   "quartic": 50.0,
+   "beads": 32,
+   "k": 5.0,
+   "curvature": 10.579905038860964,
+   "temperature": 300.0,
+   "walkers": 64,
+   "steps": 20000,
+   "seconds": 105.76678446517326,
+   "samples": 307392,
+   "centroid": {
+    "noise": 0.011642984703086789,
+    "noise_error": 2.025575581762244e-05,
+    "signal": 0.27247741662102276,
+    "correction_signal": 0.04130485425826564,
+    "coordinate_std": 0.04988666213520645
+   },
+   "replica, bead": {
+    "noise": 0.20876607604323633,
+    "noise_error": 0.0006316763287654905,
+    "signal": 0.06882525050423889,
+    "correction_signal": 0.7344579332890279,
+    "coordinate_std": 0.0997876384089936
+   },
+   "replica, average": {
+    "noise": 0.2175448192984044,
+    "noise_error": 0.0009822024488695394,
+    "signal": 0.06867754856224473,
+    "correction_signal": 0.7347392489516805,
+    "coordinate_std": 0.0997876384089936
+   },
+   "replica, harmonic optimum": {
+    "noise": 0.006959159471609009,
+    "noise_error": 4.0709644086783446e-05,
+    "signal": 0.0683204826053112,
+    "correction_signal": 0.7358394226936894,
+    "coordinate_std": 0.0997876384089936
+   },
+   "replica, run curvature": {
+    "noise": 0.0009581051792792672,
+    "noise_error": 3.9042916911715475e-06,
+    "signal": 0.06835155659304835,
+    "correction_signal": 0.7357240538829788,
+    "coordinate_std": 0.0997876384089936
+   }
+  },
+  {
+   "quartic": 200.0,
+   "beads": 8,
+   "k": 5.0,
+   "curvature": 18.075267565003575,
+   "temperature": 300.0,
+   "walkers": 64,
+   "steps": 20000,
+   "seconds": 82.91052449005656,
+   "samples": 307392,
+   "centroid": {
+    "noise": 0.06369621438654813,
+    "noise_error": 0.00040461327340651874,
+    "signal": 0.47345140129109653,
+    "correction_signal": 0.13956078909562816,
+    "coordinate_std": 0.03829202603979284
+   },
+   "replica, bead": {
+    "noise": 0.01969677445923934,
+    "noise_error": 8.696936072535776e-05,
+    "signal": 0.11286665515676116,
+    "correction_signal": 1.5586036398660559,
+    "coordinate_std": 0.08014078103794402
+   },
+   "replica, average": {
+    "noise": 0.4254219755722772,
+    "noise_error": 0.0032505639581260283,
+    "signal": 0.1141255278280642,
+    "correction_signal": 1.5556870626559234,
+    "coordinate_std": 0.08014078103794402
+   },
+   "replica, harmonic optimum": {
+    "noise": 0.022943435529952132,
+    "noise_error": 0.00014574245746193677,
+    "signal": 0.11309594783055629,
+    "correction_signal": 1.5584828606690933,
+    "coordinate_std": 0.08014078103794402
+   },
+   "replica, run curvature": {
+    "noise": 0.001563265902070162,
+    "noise_error": 3.1285606644718325e-06,
+    "signal": 0.11292065231568553,
+    "correction_signal": 1.558789261418308,
+    "coordinate_std": 0.08014078103794402
+   }
+  },
+  {
+   "quartic": 200.0,
+   "beads": 16,
+   "k": 5.0,
+   "curvature": 19.85745516012936,
+   "temperature": 300.0,
+   "walkers": 64,
+   "steps": 20000,
+   "seconds": 88.99403752293438,
+   "samples": 307392,
+   "centroid": {
+    "noise": 0.056805961201421354,
+    "noise_error": 0.0003968789914228983,
+    "signal": 0.5163461460111132,
+    "correction_signal": 0.18124696060693363,
+    "coordinate_std": 0.03669670365052391
+   },
+   "replica, bead": {
+    "noise": 0.06870023240590642,
+    "noise_error": 0.00015547611482004772,
+    "signal": 0.10205622745299012,
+    "correction_signal": 2.312787539514906,
+    "coordinate_std": 0.08353506729831656
+   },
+   "replica, average": {
+    "noise": 0.47551685849118147,
+    "noise_error": 0.0022309542930779476,
+    "signal": 0.10125256252660145,
+    "correction_signal": 2.319949612651758,
+    "coordinate_std": 0.08353506729831656
+   },
+   "replica, harmonic optimum": {
+    "noise": 0.031004224635328283,
+    "noise_error": 9.96386359606185e-05,
+    "signal": 0.10100140360726176,
+    "correction_signal": 2.3194495519790594,
+    "coordinate_std": 0.08353506729831656
+   },
+   "replica, run curvature": {
+    "noise": 0.0023812484728005273,
+    "noise_error": 1.3827866493609738e-05,
+    "signal": 0.10124031715885927,
+    "correction_signal": 2.317759868207383,
+    "coordinate_std": 0.08353506729831656
+   }
+  },
+  {
+   "quartic": 200.0,
+   "beads": 32,
+   "k": 5.0,
+   "curvature": 20.696318732095882,
+   "temperature": 300.0,
+   "walkers": 64,
+   "steps": 20000,
+   "seconds": 105.59665736812167,
+   "samples": 307392,
+   "centroid": {
+    "noise": 0.05038465840618443,
+    "noise_error": 0.00015631520766027954,
+    "signal": 0.5408039085395128,
+    "correction_signal": 0.20098210667086108,
+    "coordinate_std": 0.03626461955331203
+   },
+   "replica, bead": {
+    "noise": 0.19106142369546733,
+    "noise_error": 0.0005316045116989734,
+    "signal": 0.09794871258470834,
+    "correction_signal": 2.7140885365009795,
+    "coordinate_std": 0.0846340252443646
+   },
+   "replica, average": {
+    "noise": 0.4947479787489143,
+    "noise_error": 0.0016814601269856612,
+    "signal": 0.10037427310011444,
+    "correction_signal": 2.7084498005013335,
+    "coordinate_std": 0.0846340252443646
+   },
+   "replica, harmonic optimum": {
+    "noise": 0.034202171903014854,
+    "noise_error": 4.386441725309578e-05,
+    "signal": 0.09837611501805345,
+    "correction_signal": 2.714635250880411,
+    "coordinate_std": 0.0846340252443646
+   },
+   "replica, run curvature": {
+    "noise": 0.0026659580170636213,
+    "noise_error": 1.6649343149336833e-05,
+    "signal": 0.0980602698750512,
+    "correction_signal": 2.7150380539551056,
+    "coordinate_std": 0.0846340252443646
+   }
+  }
+ ]
+}
