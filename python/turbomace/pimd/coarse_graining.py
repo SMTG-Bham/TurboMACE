@@ -44,7 +44,6 @@ def replica_mean_force(positions, forces, masses, temperature, weights, replica=
     return (physical + spring) / P
 
 
-
 def fit_replica_weights(positions, forces, masses, temperature, replica=0):
     """Fit the weights of :func:`replica_mean_force` that minimise the label's noise.
 
@@ -62,11 +61,14 @@ def fit_replica_weights(positions, forces, masses, temperature, replica=0):
     P = q.shape[-3]
     eye = np.eye(P)
     base = replica_mean_force(q, forces, masses, temperature, eye[0], replica=replica).ravel()
+    if P == 1:
+        return np.ones(1)
     terms = np.stack([replica_mean_force(q, forces, masses, temperature, eye[0] + eye[p], replica=replica).ravel()
                       - base for p in range(1, P)], axis=1)
     if terms.shape[0] < P - 1:
         raise ValueError("need at least P - 1 label components to fit P - 1 weights")
     return np.concatenate([[1.0], np.linalg.lstsq(terms, -base, rcond=None)[0]])
+
 
 def export_centroid_forces(path, results, model, *, discard=0.0, chunk=32):
     """Write a force-only MACE training set in extended XYZ and return the number of frames.

@@ -164,3 +164,4 @@ def test_force_variance_conditional_on_one_bead():
                                                    replica=2), optimal, atol=1e-9)
     with pytest.raises(ValueError, match="P - 1"):
         fit_replica_weights(q[:1], -k * q[:1], [mass], T)  # 3 components for 7 weights
+    np.testing.assert_array_equal(fit_replica_weights(q[:, :1], -k * q[:, :1], [mass], T), [1.0])
