@@ -78,3 +78,53 @@ def test_graphed_step_refuses_cpu_weights():
     net = TrainableProgram(program)
     with pytest.raises(ValueError, match="CUDA"):
         GraphedStep(net, torch.optim.Adam(net.parameters(), capturable=True), lambda e, f, s: e.sum(), b)
+
+
+def _same_eval(a, b, tol):
+    for x, y in zip(a[:2] + tuple(a[2]), b[:2] + tuple(b[2])):
+        assert (x is None) == (y is None)
+        if x is not None:
+            torch.testing.assert_close(x, y, rtol=tol, atol=tol * max(1.0, float(y.abs().max())))
+
+
+def test_constants_follow_device_and_dtype_and_ignore_later_program_edits():
+    """The executor's constants are kept for the weights' device and dtype only: after ``.to()`` the old ones are
+    dropped, and each dtype gives the energies, forces and gradients of a module made fresh in it with the same
+    weights. The fixed tensors are the module's own copy: editing ``program.tensors`` in place afterwards changes
+    nothing (before, the float64 CPU constants aliased the program's arrays and saw the edit, float32 and CUDA did
+    not) (#802)."""
+    import copy
+
+    program = variant_export("residual")
+    b, n, _ = _batch(program, sample_structures())
+    b32 = {k: (v.float() if v.is_floating_point() else v) for k, v in b.items()}
+    net = TrainableProgram(program)
+    ref = _ef(net, b, n)
+    assert list(net._consts) == [(torch.device("cpu"), torch.float64)]
+    net.to(torch.float32)
+    assert net._consts == {}
+    got32 = _ef(net, b32, n)
+    fresh32 = _ef(TrainableProgram(program).to(torch.float32), b32, n)
+    _same_eval(got32, fresh32, 1e-5)  # torch's float32 CPU gradients vary at 5e-7 between identical calls
+    net.to(torch.float64)
+    assert net._consts == {}
+    again = _ef(net, b, n)
+    fresh = TrainableProgram(program)
+    fresh.load_state_dict(net.state_dict())  # the weights the float32 trip rounded
+    _same_eval(again, _ef(fresh, b, n), 1e-12)
+
+    program = variant_export("embedding")  # with a joint embedding, whose fixed weights the inputs read
+    b, n, _ = _batch(program, sample_structures())
+    ref_net = TrainableProgram(program)
+    ref = _ef(ref_net, b, n)
+    edited = copy.deepcopy(program)
+    net = TrainableProgram(edited)
+    fixed = [k for k, v in edited.tensors.items() if k not in net.tensor_names.values() and v.dtype.kind == "f"]
+    assert any("cg_val" in k for k in fixed) and any(k.startswith("emb_") for k in fixed), fixed
+    for k in fixed:  # in place, after the module was made
+        edited.tensors[k] *= 2.0
+    _same_eval(_ef(net, b, n), ref, 1e-12)
+    for k, v in net.to_program().tensors.items():
+        np.testing.assert_array_equal(v, ref_net.to_program().tensors[k], err_msg=k)
+    doubled = TrainableProgram(edited)  # made after the edit: it does see it
+    assert not torch.allclose(_ef(doubled, b, n)[0], ref[0])

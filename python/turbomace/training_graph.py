@@ -92,8 +92,9 @@ class GraphedStep:
     loss_fn : callable
         ``loss_fn(energy, forces, batch)`` to a scalar tensor; it must not synchronise with the host (no ``.item()``,
         no boolean indexing).
-    example : dict
-        A batch of the shape every later batch will have, used for the warm-up and the recording.
+    example : dict or sequence of dict
+        A batch of the shape every later batch will have, used for the warm-up and the recording; with
+        ``accumulate=k``, a sequence of ``k`` such batches.
     n_systems : int, optional
         Systems per batch; default the number of distinct ``system`` indices in ``example``.
     features : dict, optional
@@ -102,31 +103,63 @@ class GraphedStep:
         ``"inputs"`` entry instead, ``net.prepare_inputs(system, n_systems, features)`` of that batch. Its tensors
         are copied into the recorded ones like the rest of the batch, and every later batch must then carry one.
     warmup : int
-        Eager steps on ``example`` on a side stream before recording, as PyTorch's capture needs. **They are
-        training steps:** the weights and optimiser state move as in ``warmup`` ordinary steps on ``example``.
+        Eager steps on ``example`` on a side stream before recording, as PyTorch's capture needs.
+    train_warmup : bool
+        ``True`` (default): **the warm-up steps are training steps**, and the weights and optimiser state move as in
+        ``warmup`` ordinary steps on ``example``. ``False``: the weights and the optimiser state are put back after
+        the warm-up, so making the step trains nothing (resuming from a checkpoint, a second shape sharing the
+        weights). State the optimiser creates during the warm-up is put back to zeros, its initial value for
+        ``Adam`` and ``AdamW``; for another optimiser without state yet, take one ordinary step first.
     backward_inputs : bool
         Back-propagate only to the parameters (``loss.backward(inputs=...)``), skipping the leaf positions.
+    accumulate : int
+        Batches per optimiser step. With ``k > 1`` each call takes a sequence of ``k`` batches, back-propagates
+        ``loss / k`` of each into the same gradients and steps once (the gradient of the mean loss), all in one
+        recorded graph.
+    skip_nonfinite : bool
+        Leave the weights and the optimiser state (moments and step count) unchanged when the loss or a gradient
+        is not finite, decided on the device without a host synchronisation (:attr:`skipped`, :attr:`skips`).
+        It keeps a copy of the weights and the optimiser state.
 
     Attributes
     ----------
     loss : torch.Tensor
-        The recorded loss; each call overwrites it.
-    energy : torch.Tensor
-        Detached energies from the recorded step, overwritten by each call.
-    forces : torch.Tensor
-        Detached forces from the recorded step, overwritten by each call.
+        The recorded loss (the mean over the batches with ``accumulate > 1``); each call overwrites it.
+    energy : torch.Tensor or tuple of torch.Tensor
+        Detached energies from the recorded step, overwritten by each call (one per batch with ``accumulate > 1``).
+    forces : torch.Tensor or tuple of torch.Tensor
+        Detached forces from the recorded step, likewise.
+    skipped : torch.Tensor or None
+        With ``skip_nonfinite``: a device boolean, whether the last call left the weights unchanged.
+    skips : torch.Tensor or None
+        With ``skip_nonfinite``: a device integer, the calls skipped so far.
     record_seconds : float
         Seconds spent recording (warm-up excluded).
 
     Raises
     ------
     ValueError
-        If ``net`` is not on a CUDA device, the optimiser is not capturable, a batch has the wrong shape, or a
-        float learning rate has changed since recording.
+        If ``net`` is not on a CUDA device, the optimiser is not capturable, a batch has the wrong shape, keys or
+        constant entries, or since the recording a float learning rate has changed, or the weights' storage, dtype
+        or device, the trainable set, the optimiser's state tensors, parameter groups or other options have
+        changed (the recorded step would go on training the old ones: make a new ``GraphedStep``, with
+        ``train_warmup=False`` to train nothing while recording).
+
+    Notes
+    -----
+    With a module that trains only some elements (``TrainableProgram(elements=...)``), the recorded step cannot
+    raise for a batch holding another element: those systems get NaN energies, so the loss is NaN (and with
+    ``skip_nonfinite`` the step is skipped). The example batch is checked when the step is made.
+
+    A plain ``net.load_state_dict`` copies into the existing weights and keeps the recording valid.
+    ``optimizer.load_state_dict`` replaces the optimiser's state tensors (the step count, the learning-rate tensor)
+    and is refused at the next call: resume by loading both state dicts and making the ``GraphedStep`` afterwards,
+    with ``train_warmup=False``. Eager evaluations (validation) between calls do not disturb the recording.
     """
 
-    def __init__(self, net, optimizer, loss_fn: Callable, example: dict, *, n_systems: Optional[int] = None,
-                 features: Optional[dict] = None, warmup: int = 3, backward_inputs: bool = True):
+    def __init__(self, net, optimizer, loss_fn: Callable, example, *, n_systems: Optional[int] = None,
+                 features: Optional[dict] = None, warmup: int = 3, train_warmup: bool = True,
+                 backward_inputs: bool = True, accumulate: int = 1, skip_nonfinite: bool = False):
         import time
 
         weight = next(iter(net.weights.values()))
@@ -138,32 +171,60 @@ class GraphedStep:
                                  "capturable=True (torch.optim.Adam, AdamW and others)")
         if warmup < 1:
             raise ValueError("warmup must be at least 1")
-        missing = [k for k in _GRAPH if k not in example]
-        if missing:
-            raise ValueError(f"the batch lacks {missing}")
+        if isinstance(accumulate, bool) or not isinstance(accumulate, int) or accumulate < 1:
+            raise ValueError("accumulate must be a positive integer")
+        self.accumulate = accumulate
+        examples = self._batches(example)
+        for b in examples:
+            missing = [k for k in _GRAPH if k not in b]
+            if missing:
+                raise ValueError(f"the batch lacks {missing}")
         self.net, self.optimizer, self.loss_fn = net, optimizer, loss_fn
         if n_systems is None:
-            n_systems = int(torch.unique(example["system"]).numel())
+            n_systems = int(torch.unique(examples[0]["system"]).numel())
         self.n_systems = int(n_systems)
-        self.static = {k: (v.detach().clone() if torch.is_tensor(v) else v) for k, v in example.items()
-                       if k != "inputs"}
-        self._check(example)
-        self._batch_inputs = "inputs" in example
+        self._static = [{k: (v.detach().clone() if torch.is_tensor(v) else v) for k, v in b.items() if k != "inputs"}
+                        for b in examples]
+        for b, s in zip(examples, self._static):
+            self._check(b, s)
+        self._batch_inputs = "inputs" in examples[0]
+        if any(("inputs" in b) != self._batch_inputs for b in examples):
+            raise ValueError("give every batch its \"inputs\", or none")
         if self._batch_inputs:
             if features is not None:
                 raise ValueError("give features or the batches' inputs, not both")
-            self.inputs = {k: (None if v is None else v.detach().clone()) for k, v in example["inputs"].items()}
+            self._inputs = [{k: (None if v is None else v.detach().clone()) for k, v in b["inputs"].items()}
+                            for b in examples]
         else:
-            self.inputs = net.prepare_inputs(example["system"], self.n_systems, features)
+            self._inputs = [net.prepare_inputs(b["system"], self.n_systems, features) for b in examples]
         self._params = [p for p in net.parameters() if p.requires_grad]
         self._backward_inputs = bool(backward_inputs)
+        owned = [p for g in optimizer.param_groups for p in g["params"]]
+        if not train_warmup:
+            fresh = [p for p in owned if not optimizer.state.get(p)]
+            if fresh and type(optimizer) not in (torch.optim.Adam, torch.optim.AdamW):
+                raise ValueError(f"train_warmup=False puts state the warm-up creates back to zeros, the initial "
+                                 f"state of Adam and AdamW only: take one ordinary step with this "
+                                 f"{type(optimizer).__name__} first")
+            kept = self._snapshot(owned)
 
         stream = torch.cuda.Stream(device=weight.device)
         stream.wait_stream(torch.cuda.current_stream(weight.device))
         with torch.cuda.stream(stream):
             for _ in range(warmup):
-                self._step()
+                self._eager_step()
         torch.cuda.current_stream(weight.device).wait_stream(stream)
+        torch.cuda.synchronize(weight.device)
+        if not train_warmup:
+            self._restore(owned, kept)
+        self.skip_nonfinite = bool(skip_nonfinite)
+        self.skipped = self.skips = None
+        if self.skip_nonfinite:  # every tensor the optimiser step writes, and a copy to put back
+            self._live = [p for p in owned] + [v for p in owned for v in optimizer.state[p].values()
+                                               if torch.is_tensor(v)]
+            self._kept = [t.detach().clone() for t in self._live]
+            self.skipped = torch.zeros((), dtype=torch.bool, device=weight.device)
+            self.skips = torch.zeros((), dtype=torch.int64, device=weight.device)
         torch.cuda.synchronize(weight.device)
         self.graph = torch.cuda.CUDAGraph()
         t0 = time.perf_counter()
@@ -172,52 +233,200 @@ class GraphedStep:
         torch.cuda.synchronize(weight.device)
         self.record_seconds = time.perf_counter() - t0
         self._float_lr = [(i, g["lr"]) for i, g in enumerate(optimizer.param_groups) if not torch.is_tensor(g["lr"])]
+        self._recorded = self._fingerprint()
+        self._watch_state()
+        self._consts = dict(getattr(net, "_consts", {}))  # the constants the graph reads stay allocated
 
-    def _check(self, batch):
-        for k, v in self.static.items():
+    @property
+    def static(self):
+        """The recorded input buffers: a dict, or a list of dicts with ``accumulate > 1``."""
+        return self._static[0] if self.accumulate == 1 else self._static
+
+    @property
+    def inputs(self):
+        """The recorded prepared inputs: a dict, or a list of dicts with ``accumulate > 1``."""
+        return self._inputs[0] if self.accumulate == 1 else self._inputs
+
+    def _batches(self, batch):
+        if self.accumulate == 1:
+            if not isinstance(batch, dict):
+                raise ValueError("a batch is a dict of tensors (a sequence of batches only with accumulate > 1)")
+            return [batch]
+        if isinstance(batch, dict) or len(batch) != self.accumulate:
+            raise ValueError(f"accumulate={self.accumulate}: give a sequence of {self.accumulate} batches")
+        return list(batch)
+
+    def _check(self, batch, static):
+        for k, v in static.items():
             if not torch.is_tensor(v):
+                if k not in batch or not (batch[k] is v or _same(batch[k], v)):
+                    raise ValueError(f"batch[{k!r}] is not a tensor, so it is a constant of the recorded step: every "
+                                     f"batch must carry the recorded value {v!r} (make it a tensor to vary it)")
                 continue
             b = batch.get(k)
             if not torch.is_tensor(b) or b.shape != v.shape or b.dtype != v.dtype or b.device != v.device:
                 got = None if b is None else (tuple(b.shape), b.dtype, getattr(b, "device", None))
                 raise ValueError(f"batch[{k!r}] must be a tensor of shape {tuple(v.shape)}, {v.dtype} on "
                                  f"{v.device} as at recording (got {got}); pad edges with pad_edges")
+        extra = sorted(set(batch) - set(static) - {"inputs"})
+        if extra:
+            raise ValueError(f"the batch has entries the recorded step does not read: {extra} (the loss reads the "
+                             "recorded batch's entries; record with an example that has them)")
 
-    def _step(self):
-        s = self.static
+    def _snapshot(self, owned):
+        """Copies of the weights and the optimiser state, for :meth:`_restore`."""
+        import copy
+
+        state = {p: {k: (v.detach().clone() if torch.is_tensor(v) else copy.deepcopy(v))
+                     for k, v in self.optimizer.state[p].items()} for p in owned if self.optimizer.state.get(p)}
+        return [p.detach().clone() for p in owned], state
+
+    def _restore(self, owned, kept):
+        """Put the weights and the optimiser state back in place (their storage stays), state created since to
+        zeros."""
+        weights, state = kept
+        with torch.no_grad():
+            for p, w in zip(owned, weights):
+                p.copy_(w)
+            for p in owned:
+                st = self.optimizer.state[p]
+                old = state.get(p, {})
+                for k, v in list(st.items()):
+                    if k in old:
+                        if torch.is_tensor(v):
+                            v.copy_(old[k])
+                        else:
+                            st[k] = old[k]
+                    elif torch.is_tensor(v):
+                        v.zero_()
+                    else:
+                        raise ValueError(f"cannot put back the optimiser state {k!r} the warm-up created")
         self.optimizer.zero_grad(set_to_none=True)
-        energy, forces = self.net.energy_forces(s["positions"], s["species"], s["system"], s["sender"],
-                                                s["receiver"], s["shifts"], self.n_systems, inputs=self.inputs)
-        loss = self.loss_fn(energy, forces, s)
-        loss.backward(inputs=self._params if self._backward_inputs else None)
-        self.optimizer.step()
-        return loss.detach(), energy.detach(), forces.detach()
 
-    def __call__(self, batch: dict) -> torch.Tensor:
-        """Copy ``batch`` into the recorded buffers and replay the step; returns :attr:`loss` (on the device)."""
-        self._check(batch)
+    def _fingerprint(self):
+        """What the recorded graph holds by address or as a constant: the weights' storage, dtype and device, the
+        trainable set and the optimiser's groups and options (the float learning rate apart). The optimiser's state
+        tensors are checked by :meth:`_state_changed` against those recorded."""
+        params = tuple(self.net.parameters())
+        groups = [(tuple(map(id, g["params"])),
+                   {k: (("tensor", v.data_ptr()) if torch.is_tensor(v) else v) for k, v in g.items()
+                    if k != "params" and not (k == "lr" and not torch.is_tensor(v))})
+                  for g in self.optimizer.param_groups]
+        return dict(weights=tuple((id(p), p.data_ptr()) for p in params),
+                    dtype=tuple((p.dtype, p.device) for p in params),
+                    trainable=tuple(p.requires_grad for p in params), groups=groups)
+
+    def _watch_state(self):
+        """Record the optimiser's state tensors (each parameter's dict, key, tensor and address)."""
+        self._state = self.optimizer.state
+        self._state_tensors = [(st, k, v, v.data_ptr()) for g in self.optimizer.param_groups for p in g["params"]
+                               for st in [self.optimizer.state[p]] for k, v in st.items() if torch.is_tensor(v)]
+
+    def _state_changed(self) -> bool:
+        return self.optimizer.state is not self._state or any(
+            st.get(k) is not v or v.data_ptr() != ptr for st, k, v, ptr in self._state_tensors)
+
+    def _eager_step(self):
+        return self._step(record=False)
+
+    def _step(self, record=True):
+        k = len(self._static)
+        self.optimizer.zero_grad(set_to_none=True)
+        losses, energies, forces_ = [], [], []
+        for s, inputs in zip(self._static, self._inputs):
+            energy, forces = self.net.energy_forces(s["positions"], s["species"], s["system"], s["sender"],
+                                                    s["receiver"], s["shifts"], self.n_systems, inputs=inputs)
+            loss = self.loss_fn(energy, forces, s)
+            (loss / k if k > 1 else loss).backward(inputs=self._params if self._backward_inputs else None)
+            losses.append(loss.detach())
+            energies.append(energy.detach())
+            forces_.append(forces.detach())
+        loss = losses[0] if k == 1 else torch.stack(losses).mean()
+        if record and self.skip_nonfinite:
+            with torch.no_grad():
+                grads = [p.grad for p in self._params if p.grad is not None]
+                ok = torch.isfinite(loss)
+                if grads:  # the largest magnitude of each gradient: NaN or inf when any element is
+                    ok = ok & torch.isfinite(torch.stack(torch._foreach_norm(grads, float("inf")))).all()
+                torch._foreach_copy_(self._kept, [t.detach() for t in self._live])
+            self.optimizer.step()
+            with torch.no_grad():
+                for t, kept in zip(self._live, self._kept):
+                    t = t.detach()
+                    torch.where(ok, t, kept, out=t)
+                self.skipped.copy_(~ok)
+                self.skips.add_((~ok).long())
+        else:
+            self.optimizer.step()
+        if k == 1:
+            return loss, energies[0], forces_[0]
+        return loss, tuple(energies), tuple(forces_)
+
+    def _changes(self):
+        now, rec = self._fingerprint(), self._recorded
+        why = {"dtype": "the weights' dtype or device (net.to())",
+               "weights": "the weights' storage (net.to(), a replaced Parameter or .data)",
+               "trainable": "the trainable set (requires_grad)",
+               "groups": "the optimiser's parameter groups or options (add_param_group, betas, weight decay, ...)"}
+        # the options present at recording: keys added since (a scheduler's initial_lr) are not read by the step
+        now["groups"] = [(ids, {k: opts.get(k, _MISSING) for k in old}) for (ids, opts), (_, old)
+                         in zip(now["groups"], rec["groups"])] + now["groups"][len(rec["groups"]):]
+        out = [text for key, text in why.items() if not _same(now[key], rec[key])]
+        if self._state_changed():
+            out.append("the optimiser's state tensors (optimizer.load_state_dict)")
+        return out
+
+    def __call__(self, batch) -> torch.Tensor:
+        """Copy ``batch`` (with ``accumulate > 1``, a sequence of batches) into the recorded buffers and replay the
+        step; returns :attr:`loss` (on the device)."""
+        batches = self._batches(batch)
+        for b, s in zip(batches, self._static):
+            self._check(b, s)
         for i, lr in self._float_lr:
             if self.optimizer.param_groups[i]["lr"] != lr:
                 raise ValueError(f"the learning rate of group {i} changed from {lr} to "
                                  f"{self.optimizer.param_groups[i]['lr']}, but a float rate is a constant of the "
                                  "recorded step: create the optimiser with lr=torch.tensor(..., device=...) and "
                                  "change it in place")
-        new_inputs = batch.get("inputs")
-        if self._batch_inputs and new_inputs is None:
-            raise ValueError("the step was recorded with per-batch inputs: give every batch its \"inputs\" "
-                             "(prepare_inputs), or the last batch's heads and features would be reused")
-        if new_inputs is not None:
-            if set(new_inputs) != set(self.inputs) or any(
-                    (a is None) != (b is None) or (a is not None and (a.shape != b.shape or a.dtype != b.dtype))
-                    for k in self.inputs for a, b in [(self.inputs[k], new_inputs[k])]):
-                raise ValueError("batch['inputs'] must have the recorded inputs' names, shapes and dtypes "
-                                 "(prepare_inputs of a batch of the same systems)")
-        for k, v in self.static.items():
-            if torch.is_tensor(v):
-                v.copy_(batch[k], non_blocking=True)
-        if new_inputs is not None:
-            for k, v in self.inputs.items():
-                if v is not None:
-                    v.copy_(new_inputs[k], non_blocking=True)
+        changed = self._changes()
+        if changed:
+            raise ValueError(f"{'; '.join(changed)} changed since the step was recorded, and the recorded step would "
+                             "go on training the old ones: make a new GraphedStep (train_warmup=False trains "
+                             "nothing while recording)")
+        for b, recorded in zip(batches, self._inputs):
+            new_inputs = b.get("inputs")
+            if self._batch_inputs and new_inputs is None:
+                raise ValueError("the step was recorded with per-batch inputs: give every batch its \"inputs\" "
+                                 "(prepare_inputs), or the last batch's heads and features would be reused")
+            if new_inputs is not None:
+                if set(new_inputs) != set(recorded) or any(
+                        (a is None) != (c is None) or (a is not None and (a.shape != c.shape or a.dtype != c.dtype))
+                        for k in recorded for a, c in [(recorded[k], new_inputs[k])]):
+                    raise ValueError("batch['inputs'] must have the recorded inputs' names, shapes and dtypes "
+                                     "(prepare_inputs of a batch of the same systems)")
+        for b, s, recorded in zip(batches, self._static, self._inputs):
+            for k, v in s.items():
+                if torch.is_tensor(v):
+                    v.copy_(b[k], non_blocking=True)
+            new_inputs = b.get("inputs")
+            if new_inputs is not None:
+                for k, v in recorded.items():
+                    if v is not None:
+                        v.copy_(new_inputs[k], non_blocking=True)
         self.graph.replay()
         return self.loss
+
+
+_MISSING = object()
+
+
+def _same(a, b) -> bool:
+    try:
+        return bool(a == b)
+    except Exception:  # arrays and other values without one truth value
+        try:
+            import numpy as np
+
+            return type(a) is type(b) and bool(np.array_equal(a, b))
+        except Exception:
+            return False

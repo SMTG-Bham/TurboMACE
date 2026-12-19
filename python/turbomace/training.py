@@ -13,6 +13,7 @@ MLP exactly (no splines) and is much slower than the engine: it is for training 
 
 from __future__ import annotations
 
+import dataclasses
 import operator
 import re
 from copy import deepcopy
@@ -89,7 +90,9 @@ class TrainableProgram(torch.nn.Module):
     Attributes
     ----------
     program : Program
-        The program the module was built from (its weights are not changed by training; see :meth:`to_program`).
+        The program the module was built from, with its own copy of the fixed tensors: an in-place edit of the
+        given program's tensors afterwards does not reach the module (its weights are not changed by training; see
+        :meth:`to_program`).
     weights : torch.nn.ParameterDict
         The trainable weights, keyed by a name derived from the program tensor's name (``"linear_w#12"`` is
         ``"linear_w_12"``); :attr:`tensor_names` maps them back.
@@ -168,6 +171,12 @@ class TrainableProgram(torch.nn.Module):
             self.tensor_names[key] = name
             self.weights[key] = torch.nn.Parameter(torch.tensor(np.asarray(program.tensors[name]),
                                                                 dtype=torch.float64))
+        # the fixed tensors are the module's own: an edit of the given program's tensors afterwards reaches no
+        # device, dtype, prepared input or to_program() (the trained ones are only read for their initial values)
+        trained = set(self.tensor_names.values())
+        program = dataclasses.replace(program, tensors={k: (v if k in trained else np.array(v, copy=True))
+                                                        for k, v in program.tensors.items()})
+        self.program = program
         self._compact(program, elements)
         self.attr_names: Dict[str, tuple] = {}
         nonlinear = _nonlinear_node_divs(program)
@@ -261,6 +270,17 @@ class TrainableProgram(torch.nn.Module):
             numbers = self.program.meta["atomic_numbers"]
             raise ValueError(f"the state was trained on the elements {[numbers[i] for i in stored.tolist()]}, "
                              f"this module selects {self.active_numbers}")
+
+    def _apply(self, fn, *args, **kwargs):
+        """``Module.to`` and the like: also drop the executor's constants of any other device or dtype, which would
+        otherwise stay allocated. Those of the weights' device and dtype stay (a recorded
+        :class:`~turbomace.training_graph.GraphedStep` reads them)."""
+        out = super()._apply(fn, *args, **kwargs)
+        weight = next(iter(self.weights.values()), None)
+        if weight is not None:
+            for key in [k for k in self._consts if k != (weight.device, weight.dtype)]:
+                del self._consts[key]
+        return out
 
     # ------------------------------------------------------------------
     def _tensors(self) -> Dict[str, torch.Tensor]:
@@ -372,7 +392,14 @@ class TrainableProgram(torch.nn.Module):
             raise ValueError("expected positions (N, 3), species and system (N,), sender and receiver (E,) and "
                              "shifts (E, 3)")
         species = species.long()
-        if self.active_numbers is not None:  # renumber to the compact rows
+        poison = None
+        if self.active_numbers is not None and device.type == "cuda" and torch.cuda.is_current_stream_capturing():
+            # a recorded step (GraphedStep) cannot raise or read the host: a system with an element outside
+            # elements= gets a NaN energy instead (and no wrong row: the index is clamped)
+            compact = self.element_index[species]
+            poison = compact < 0
+            species = compact.clamp(min=0)
+        elif self.active_numbers is not None:  # renumber to the compact rows
             compact = self.element_index[species]
             if bool((compact < 0).any()):
                 numbers = self.program.meta["atomic_numbers"]
@@ -398,7 +425,11 @@ class TrainableProgram(torch.nn.Module):
                                consts=self._consts.get(key))
         self._consts[key] = ex.consts
         edge_index = torch.stack([sender.long(), receiver.long()])
-        return ex.energy(positions, species, edge_index, shifts, batch, n_systems)
+        energy = ex.energy(positions, species, edge_index, shifts, batch, n_systems)
+        if poison is not None:
+            bad = torch.zeros(n_systems, dtype=torch.int32, device=device).index_add_(0, batch, poison.int()) > 0
+            energy = torch.where(bad, torch.full_like(energy, float("nan")), energy)
+        return energy
 
     def energy_forces(self, positions, species, system, sender, receiver, shifts, n_systems: int, *,
                       features: Optional[dict] = None, create_graph: bool = True, inputs: Optional[dict] = None):
