@@ -498,6 +498,24 @@ def test_structure_fixtures_are_seeded_and_respect_model_elements(benchmark_conf
     assert not np.array_equal(first[0].positions, changed[0].positions)
 
 
+def test_mgo_trajectory_start(tmp_path, benchmark_config):
+    np = pytest.importorskip("numpy")
+    bulk = pytest.importorskip("ase.build").bulk
+    benchmark_config["cases"][0].update(batch=2, structure={"kind": "mgo", "repeat": 5, "seed": 13})
+    case = suite.load_config(write_config(tmp_path, benchmark_config))["cases"][0]
+    with pytest.raises(suite.UnsupportedCase, match="Mg and O"):
+        suite._structures(case, [8, 14])
+    frames = suite._structures(case, [8, 12])
+    assert len(frames) == 2
+    for i, atoms in enumerate(frames):
+        reference = bulk("MgO", "rocksalt", a=4.21, cubic=True) * 5
+        reference.rattle(.01, seed=13 + i)
+        assert atoms.pbc.all() and len(atoms) == 1000
+        np.testing.assert_array_equal(atoms.numbers, reference.numbers)
+        np.testing.assert_array_equal(atoms.positions, reference.positions)
+        np.testing.assert_array_equal(atoms.cell.array, reference.cell.array)
+
+
 @pytest.mark.parametrize("error", [1e-3, math.nan])
 def test_accuracy_gate_rejects_large_and_nonfinite_errors(benchmark_config, error):
     np = pytest.importorskip("numpy")

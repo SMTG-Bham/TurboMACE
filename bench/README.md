@@ -802,6 +802,13 @@ with `--model` set to the same export for each pair of runs. Compare each
 model separately. Check moving cells, rebuilds and unrelated structures
 as well as warm calls. See [the measurements](baselines/cuda-density-auto.md).
 
+The [CUDA MgO matrix](configs/cuda_mgo.json) uses the starting geometry
+of the fixed-cell [trajectory comparison](baselines/cuda-mgo-dynamics.md).
+Pass an export supporting both Mg and O with `--model`. Structure kind
+`mgo` repeats the eight-atom cubic rocksalt cell (4.21 Å) along all
+three axes and adds a seeded 0.01 Å rattle. Compare these static calls
+separately from moving frames, where padding and rebuild costs can differ.
+
 The [B200 automatic reuse tests](baselines/b200-promotion-877.md)
 compare static, uniformly deformed, periodically moving and independently
 moving structures after an initial repeat. Check the output on a newly
