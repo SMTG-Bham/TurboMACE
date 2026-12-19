@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Readout features (#804): `test_coordinate_sweep_agrees_with_forward_mode_ad` checks the force design against
+  forward-mode AD (dual positions through the reference executor), beside the weight sweep and finite differences.
+  `bench.readout_sweeps` also reports the CUDA peak of `forces=False`, so the memory of keeping the derivative graph
+  is measured (3.5-5.0x that peak in fp64; baseline `readout-sweeps-memory-2026-12-19-rtx4080`), and `--cases` loads
+  only the molecules it selects.
+
 - MD with PLUMED (#991): the MD guide's "Bias a run with PLUMED" section now says why each remaining refusal
   stands (`METAD` or passthrough inputs with a `Ramp`, `domains=` and `MultiGPU`, HMA, other Monte Carlo moves, a
   managed run's continuation), and the errors give the same reasons. Nothing that ran before is refused, and

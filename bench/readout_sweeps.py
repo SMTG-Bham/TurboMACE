@@ -8,7 +8,9 @@ once: 3 n). Cases: the first 192 frames of rMD17 split 01 ethanol (9 atoms), mal
 batches of 32 and 8 (``DATA_DIR`` as for ``bench.readout_ridge``), and 16 rattled 135-atom SrTiO3 supercells with
 stress (411 coordinate sweeps against 144: the weight orientation's case). Reports the median wall time of
 ``--repeats`` runs after a warm-up, the CUDA peak, the largest difference between the two orientations' designs, and
-which one ``"auto"`` takes.
+which one ``"auto"`` takes. On CUDA it also reports the peak of ``forces=False`` (energies and ``phi`` from one
+backward pass, no derivative graph kept), so the difference is what keeping the graph for ``J`` costs. ``--cases``
+loads only the molecules it selects.
 """
 
 from __future__ import annotations
@@ -21,11 +23,13 @@ import time
 import numpy as np
 
 
-def _cases(data, batch_sizes):
+def _cases(data, batch_sizes, wanted=lambda name: True):
     from ase import Atoms
 
     out = []
     for mol in ("ethanol", "malonaldehyde", "uracil"):
+        if not any(wanted(f"{mol}, batch {b}") for b in batch_sizes):
+            continue
         d = np.load(os.path.join(data, f"rmd17_{mol}_train_01.npz"))
         frames = [Atoms(numbers=d["nuclear_charges"], positions=d["coords"][i]) for i in range(192)]
         for b in batch_sizes:
@@ -63,10 +67,21 @@ def main(argv=None):
     rows = []
     for dt in a.dtype:
         dtype = getattr(torch, dt)
-        for name, structures, kw in _cases(a.data, a.batch_sizes):
-            if a.cases and not any(s in name for s in a.cases):
+        wanted = (lambda name: not a.cases or any(s in name for s in a.cases))  # noqa: E731
+        for name, structures, kw in _cases(a.data, a.batch_sizes, wanted):
+            if not wanted(name):
                 continue
             res = {}
+            phi_peak = None
+            if cuda:  # energies and phi only: no derivative graph is kept
+                readout_features(program, structures[:kw["batch_size"]], dtype=dtype, device=a.device,
+                                 forces=False, batch_size=kw["batch_size"])  # warm-up
+                torch.cuda.synchronize()
+                torch.cuda.reset_peak_memory_stats()
+                readout_features(program, structures, dtype=dtype, device=a.device, forces=False,
+                                 batch_size=kw["batch_size"])
+                torch.cuda.synchronize()
+                phi_peak = torch.cuda.max_memory_allocated() / 2 ** 20
             for way in ("weights", "coordinates"):
                 readout_features(program, structures[:kw["batch_size"]], dtype=dtype, device=a.device,
                                  orientation=way, **kw)  # warm-up
@@ -90,11 +105,13 @@ def main(argv=None):
             n_max = max(len(s) for s in structures)
             row = dict(case=name, dtype=dt, frames=len(structures), atoms=n_max, weights_s=res["weights"][0],
                        coordinates_s=res["coordinates"][0], weights_peak_mib=res["weights"][1],
-                       coordinates_peak_mib=res["coordinates"][1], sweeps_weights=fw.phi.shape[1],
+                       coordinates_peak_mib=res["coordinates"][1], phi_peak_mib=phi_peak,
+                       sweeps_weights=fw.phi.shape[1],
                        sweeps_coordinates=3 * n_max + (6 if kw.get("stress") else 0), max_abs_diff=diff,
                        rel_frobenius_diff=rel, auto=max(auto, key=auto.get))
             rows.append(row)
-            pk = (f", peak {row['weights_peak_mib']:.0f} / {row['coordinates_peak_mib']:.0f} MiB" if cuda else "")
+            pk = (f", peak {row['weights_peak_mib']:.0f} / {row['coordinates_peak_mib']:.0f} MiB (phi only "
+                  f"{phi_peak:.0f})" if cuda else "")
             print(f"{dt} {name}: weights {row['weights_s']:.2f} s ({row['sweeps_weights']} sweeps), coordinates "
                   f"{row['coordinates_s']:.2f} s ({row['sweeps_coordinates']}), x{row['weights_s'] / row['coordinates_s']:.2f}"
                   f"{pk}, max diff {diff:.1e} (rel {rel:.1e}), auto {row['auto']}", flush=True)
