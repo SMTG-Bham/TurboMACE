@@ -18,6 +18,8 @@ at the last build. Larger moves and cell changes use the full displacement and s
 
 A path accepts the loading options in [Options and environment variables](../reference/configuration.md). You can also pass an already loaded model. The calculator reuses the neighbour list across small displacements and cell changes. Use `skin=0` for unrelated single points. Stress requires a cell with positive volume, and polar models require full periodicity. Call `atoms.get_stresses()` for per-atom stresses on compatible CPU, CUDA or Metal models with a positive cell volume. Request `becs` or `polarizability` through the ASE calculator for supported field models. MACELES exposes latent charges through `get_charges()`. Use ASE's optimisers or dynamics with this calculator, or use the batched [Structure relaxation](relax.md) and [Molecular dynamics](md.md) drivers.
 
+`copy.copy(calc)` gives a calculator that shares the loaded model but has its own cached atoms, results and neighbour list, as ASE's NEB expects when each image gets its own copy. Evaluating one copy leaves the others' cached results valid, so `ase.io.write` still stores them.
+
 ## Tune a CUDA calculator
 
 For a long run, calibrate once on a representative structure with the GPU idle.

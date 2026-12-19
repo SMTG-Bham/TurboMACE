@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix `copy.copy` of `TurboMACECalculator` and `FieldContributionCalculator` (#980): copies shared the
+  calculator's in-place refreshed snapshot of the atoms, its results dict and its neighbour list, so evaluating one
+  copy made the others' cached results look stale and `ase.io.write` stored none for them (NEB endpoints with one
+  copy per image). Each copy now has its own snapshot, results, neighbour list and, for the field calculator, inner
+  calculators; the model stays shared.
+
 - Readout features (#804): `test_coordinate_sweep_agrees_with_forward_mode_ad` checks the force design against
   forward-mode AD (dual positions through the reference executor), beside the weight sweep and finite differences.
   `bench.readout_sweeps` also reports the CUDA peak of `forces=False`, so the memory of keeping the derivative graph

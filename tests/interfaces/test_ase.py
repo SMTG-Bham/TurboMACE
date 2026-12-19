@@ -429,3 +429,58 @@ def test_check_state_equal_infinities_are_equal_as_in_ase(plain_tm):
         with np.errstate(all="ignore"):
             edit(atoms)
             assert sorted(calc.check_state(atoms)) == sorted(_ase_changes(calc, atoms, 1e-15))
+
+
+def test_copied_calculators_keep_their_own_snapshot_and_results(tmp_path):
+    """``copy.copy`` of a calculator (#980): each copy keeps its own snapshot, results and neighbour list, so
+    evaluating one leaves the others' cached results valid, and ``ase.io.write`` stores them (it stored none for an
+    unconstrained structure, e.g. NEB endpoints with ``copy.copy(calc)`` per image). The copy shares the model and
+    keeps the results it was made with; ``FieldContributionCalculator`` copies get their own inner calculators."""
+    import copy
+
+    from ase.io import read, write
+
+    tm = load(export_model(make_model()), radial="exact")
+    a = sample_structures()[0].copy()
+    assert not a.constraints
+    b = a.copy()
+    b.positions[:, 0] += 0.3
+    calc = TurboMACECalculator(tm)
+    calc.get_potential_energy(a.copy())  # the parent holds a snapshot
+    held = copy.copy(calc)
+    assert held.model is calc.model and held.check_state(a) == [] and "energy" in held.results
+    assert held.results is not calc.results and held.atoms is not calc.atoms
+    assert held.neighbors is not calc.neighbors and held.neighbors._ref is None
+    a.calc, b.calc = copy.copy(calc), copy.copy(calc)
+    ea, eb = a.get_potential_energy(), b.get_potential_energy()
+    assert a.calc._last_snapshot is not b.calc._last_snapshot
+    assert a.calc.check_state(a) == [] and b.calc.check_state(b) == []
+    write(tmp_path / "a.traj", a)
+    assert read(tmp_path / "a.traj").calc.results["energy"] == ea
+    assert ea == pytest.approx(tm.compute(a)["energy"], abs=1e-12)
+    assert eb == pytest.approx(tm.compute(b)["energy"], abs=1e-12)
+    calc.get_potential_energy(b)  # the parent moves on; the copies are unaffected
+    assert a.calc.check_state(a) == [] and held.check_state(a) == []
+
+
+def test_copied_field_contribution_calculators_keep_their_own_inner_calculators():
+    """``copy.copy`` of a ``FieldContributionCalculator`` (#980): the copy has its own field and zero-field
+    calculators, so evaluating it leaves the original's cached results valid."""
+    import copy
+
+    from support.synthetic_polar import make_synthetic_polar_program, synthetic_polar_structures
+    from turbomace.ase import FieldContributionCalculator
+
+    tm = load(make_synthetic_polar_program(), radial="exact")
+    a = synthetic_polar_structures()[0].copy()
+    a.info["external_field"] = [0.02, -0.01, 0.03]
+    b = a.copy()
+    b.positions[0, 0] += 0.2
+    a.calc = FieldContributionCalculator(tm)
+    ea = a.get_potential_energy()
+    b.calc = copy.copy(a.calc)
+    assert b.calc._field is not a.calc._field and b.calc._zero is not a.calc._zero
+    assert b.calc._field._last_snapshot is None and b.calc.results is not a.calc.results
+    b.get_potential_energy()
+    assert a.calc.check_state(a) == [] and a.calc._field.check_state(a) == []
+    assert a.get_potential_energy() == ea
