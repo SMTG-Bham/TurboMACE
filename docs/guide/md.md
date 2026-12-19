@@ -271,6 +271,7 @@ needs an analysis bias with the angular displacement wrapped as in the run.
 ## Bias a run on the device
 
 See [native sampling](native-sampling.md) for bias setup, deposition schedules and restarts. [Grid metadynamics](hill-grid.md) keeps evaluation cost independent of the hill count.
+For temperature and pressure ladders, see [expanded ensembles](expanded.md).
 
 ## Bias a run with PLUMED
 

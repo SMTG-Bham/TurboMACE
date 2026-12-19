@@ -8,6 +8,9 @@
   is measured (3.5-5.0x that peak in fp64; baseline `readout-sweeps-memory-2026-12-19-rtx4080`), and `--cases` loads
   only the molecules it selects.
 
+- Add `OPESExpanded` with `MultiThermal` and `MultiThermalMultiBaric` to `turbomace.md` (#733). Sample a range
+  of temperatures or pressures in one run and use `bias.weights` to reweight logged samples to a target state.
+
 - Add native well-tempered metadynamics to `turbomace.md` (#730). Use `Metadynamics` for a direct sum of hills
   or `GridMetadynamics` for interpolation on a one-, two- or three-dimensional grid. Both support HILLS output
   and continuation from saved bias state.

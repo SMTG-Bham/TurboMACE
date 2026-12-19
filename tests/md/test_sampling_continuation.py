@@ -5,13 +5,24 @@ import pytest
 
 from support.relax_helpers import LJModel, thermal_argon
 from turbomace.cv import Distance
-from turbomace.md import MD, NVT, OPES, GridMetadynamics, Langevin, Metadynamics
+from turbomace.md import (
+    MD,
+    NVT,
+    OPES,
+    GridMetadynamics,
+    Langevin,
+    Metadynamics,
+    MultiThermal,
+    OPESExpanded,
+)
 
 
-@pytest.mark.parametrize("method", ["metad", "grid", "opes", "explore"])
+@pytest.mark.parametrize("method", ["metad", "grid", "opes", "explore", "expanded"])
 @pytest.mark.parametrize("boundary", [8, 9])
 def test_continuation(boundary, method):
     def make():
+        if method == "expanded":
+            return OPESExpanded(MultiThermal(40.0, [38.0, 40.0, 42.0]), 2, 3)
         if method in ("opes", "explore"):
             return OPES(
                 Distance(0, 1),
@@ -56,4 +67,6 @@ def test_continuation(boundary, method):
     np.testing.assert_array_equal(
         expected.atoms.get_momenta(), actual.atoms.get_momenta()
     )
+    if method == "expanded":
+        np.testing.assert_array_equal(whole.rows[0][1]["df"], resumed.rows[0][1]["df"])
     np.testing.assert_array_equal(whole.rows[0][2], resumed.rows[0][2])
