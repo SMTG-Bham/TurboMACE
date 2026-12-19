@@ -458,8 +458,10 @@ force or stress is returned for a new geometry.
 Automatic neighbour-list reuse uses the same cutoff and displacement
 and strain checks as explicit list reuse. A position sample can inform the
 padding width. At 64–215 atoms, include an unsampled atom moving
-beyond half the skin in the next frame. Only a check covering every position, the cell, periodicity
-and atomic numbers can authorise reuse. At a fixed cell, the fast check tests each
+beyond half the skin in the next frame. At 13,825–17,576 atoms, check
+that an out-of-memory retry discards the failed padded list. Only a check
+covering every position, the cell, periodicity and atomic numbers can
+authorise reuse. At a fixed cell, the fast check tests each
 squared displacement against one quarter of the squared padding, with
 a margin for rounding. Borderline cases go through the ordinary bound.
 Rebuilt lists receive new graph versions, including when device tensors

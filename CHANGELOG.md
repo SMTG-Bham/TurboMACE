@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Allow checked reuse through 17,576 atoms for eligible CUDA fp32
+  spline force calls with a single structure, including a one-item list.
+
 - Extend automatic neighbour-list reuse to 64–215 atoms for eligible
   CUDA fp32 spline calls with MP-0 and MPA-0 layouts, including OMAT-0.
   Keep the existing bare SM100 admission rule.

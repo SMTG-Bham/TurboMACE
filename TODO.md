@@ -1,5 +1,8 @@
 ## CUDA inference
 
+- Before increasing the 17,576-atom bound, measure device memory on
+  dense and irregular systems and check recovery from a failed list build.
+
 - Measure how often the initial motion probe misses short trajectories
   with light atoms at high temperature. Report unrelated frames separately.
 

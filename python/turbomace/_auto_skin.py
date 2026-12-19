@@ -46,7 +46,7 @@ def _build_width(model, atoms, nl, portable=False):
         return None
     # Require closer initial frames in the extended range. An expired
     # list can still grow using the hits recorded before expiry.
-    limit = .16 if portable and nl is None and n < 216 else .48
+    limit = .16 if portable and nl is None and not 216 <= n <= 13824 else .48
     if not _core._skin_small_motion(sample, old, limit):
         return None
     if cell.tobytes() != old_cell.tobytes() and not np.max(np.abs(cell - old_cell)) <= .25:
@@ -289,7 +289,7 @@ def evaluate(model, atoms, stress, single):
     # Only model properties are stable. Recheck the call shape and size even on a hit.
     sm100, portable = supported
     bare = single and sm100
-    if not bare and not (portable and 64 <= len(atoms) <= 13824):
+    if not bare and not (portable and 64 <= len(atoms) <= 17576):
         return None
     try:
         return _run(model, atoms, stress, not bare)

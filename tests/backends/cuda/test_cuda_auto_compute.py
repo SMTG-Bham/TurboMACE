@@ -175,8 +175,9 @@ def test_portable_auto_size_limits(portable_fp32, monkeypatch):
 
     m = portable_fp32
     monkeypatch.setattr(_auto_skin, "_run", lambda *args: True)
-    a = _atoms(13)
-    for n, expected in [(63, None), (64, True), (215, True), (216, True), (13824, True), (13825, None)]:
+    a = _atoms(14)
+    for n, expected in [(63, None), (64, True), (215, True), (216, True),
+                        (13824, True), (13825, True), (17576, True), (17577, None)]:
         assert _auto_skin.evaluate(m, a[:n], stress=True, single=False) is expected
 
 
@@ -203,6 +204,27 @@ def test_portable_small_reuse(portable_fp32, monkeypatch, n):
         fresh = m.compute([a], skin=0)
         for key, tol in (("energy", n * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
             np.testing.assert_allclose(out[key], fresh[key], atol=tol, rtol=0)
+
+
+def test_portable_large_oom(portable_fp32, monkeypatch):
+    """A failed padded search must fall back without a cached topology."""
+    import torch
+    from turbomace import _auto_skin
+
+    m = portable_fp32
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    m._auto_nl = m._auto_probe = None
+    a = _atoms(13)[:13825]
+    m._auto_probe = len(a), a.cell.array.copy(), a.positions[::len(a) // 16].copy()
+    attempted = []
+
+    def fail(*args, **kw):
+        attempted.append(True)
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(_auto_skin.SkinGraphBuilder, "topology", fail)
+    assert _auto_skin.evaluate(m, a, stress=True, single=False) is None
+    assert attempted and m._auto_nl is None and m._auto_probe is None
 
 
 def test_portable_admission_preserves_bare_policy(portable_fp32, monkeypatch):

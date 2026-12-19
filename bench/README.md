@@ -806,6 +806,10 @@ For small cells, run the [64-atom matrix](configs/cuda_auto_small.json) with eac
 medium export and compare the same model on both revisions.
 See the [results for small cells](baselines/cuda-auto-small.md).
 
+For large cells, run the [17,576-atom matrix](configs/cuda_auto_large.json) with each
+medium export and compare the same model on both revisions.
+See the [results for large cells](baselines/cuda-auto-large.md).
+
 For MPA-0 and OMAT-0 medium use the [density model matrix](configs/cuda_density_auto.json)
 with `--model` set to the same export for each pair of runs. Compare each
 model separately. Check moving cells, rebuilds and unrelated structures
