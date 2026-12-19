@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The capability matrix (`docs/reference/capabilities.md`, #205):
+  - It now names the release it describes: the generated block starts with the package version, so a version
+    bump fails `test_page_embeds_the_rendered_tables` until the page is regenerated.
+  - Two new engine rows:
+    - **Order against the caller's torch stream.** CUDA and HIP enqueue on the current stream, asynchronously on a
+      cached graph, naming steps that synchronise. Metal synchronises. CPU calls are synchronous.
+    - **Memory controls.** `memory_report()`, `release_workspace()`, the `spline_mem_budget` defaults and
+      `max_atoms` per backend. CUDA alone adds `host_offload` and `TM_CUDA_ALLOCATOR=torch`.
+  - The HIP cells of both rows rest on the source, not on runs on AMD hardware. New tests check the CPU (and,
+    on a Mac, Metal) engines for these controls, and check what the CUDA and HIP bindings expose.
+
 - Fix the two CPU-tier failures on main:
   - The bench registry now lists `cg-reuse` (`--sass`; #773), `expanded-water` (`--long`, `--long-analysis`,
     `--paired`, `--diagnose`; #733), `native-sampling` (`--deposition`; #731), `sampling-statistics` (#731) and
