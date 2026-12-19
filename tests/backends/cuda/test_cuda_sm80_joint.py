@@ -27,11 +27,15 @@ cases = [(2, 1.), (5, 1.), (5, 1.8), (5, 1.), (2, 1.)]
 if sys.argv[3] == "radial":
     unit = bulk("MgO", "rocksalt", a=4.21, cubic=True)
     cases = [(1, 1.), (7, 1.), (1, 1.)]
+if sys.argv[3] == "dense":
+    unit = bulk("MgO", "rocksalt", a=4.21, cubic=True)
+    cases = [(2, 1.), (2, 1.8), (2, 1.)]
 if sys.argv[3] == "binary":
     cases = [(1, 1.), (3, 1.), (3, 1.8), (5, 1.), (5, 1.8), (3, 1.), (1, 1.)]
 for i, (repeat, scale) in enumerate(cases):
     a = unit * repeat
-    del a[-1]
+    if sys.argv[3] != "dense":
+        del a[-1]
     if sys.argv[3] == "binary":
         # Two species keep the separate ordered receiver out of this comparison.
         a.numbers[::2] = 8
@@ -57,6 +61,7 @@ np.savez(sys.argv[1], **out)
 
 
 @pytest.mark.parametrize("material,checkpoint", [
+    ("dense", "TM_REPEATED_MPA0"), ("dense", "TM_OMAT_TMACE"),
     ("binary", "TM_REPEATED_MPA0"), ("si", "TM_REPEATED_MPA0"), ("sto", "TM_OMAT_TMACE"),
 ])
 def test_small_joint_receiver(tmp_path, material, checkpoint):
@@ -64,11 +69,13 @@ def test_small_joint_receiver(tmp_path, material, checkpoint):
     import torch
 
     sm80 = torch.cuda.get_device_capability() == (8, 0)
-    if material != "binary" and not sm80:
+    if material not in ("binary", "dense") and not sm80:
         pytest.skip("SM80 two-block schedule")
     if not os.getenv(checkpoint):
         pytest.skip(f"requires {checkpoint} pointing to the medium model")
     expected = [False, True, False, True, False]
+    if material == "dense":
+        expected = [True, False, True]
     if material == "binary":
         # 215 atoms fit the 3060 and 999 fit the B200. Exercise both
         # bounds on the same device, with a sparse control at each size.

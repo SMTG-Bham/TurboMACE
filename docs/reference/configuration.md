@@ -443,6 +443,11 @@ receiver on an untiled single system below 2,048 atoms with 2–12 atoms per
 streaming multiprocessor and at least 32 edges per atom on average. SM80
 keeps its previous range starting at two atoms per streaming multiprocessor
 without the upper limit of 12.
+Below two atoms per streaming multiprocessor, the same kernel can run
+from 64 atoms on complete two-species graphs with 128 channels, 40 output
+components per channel and 80–128 stored edges per atom on average.
+That extension requires the default forward tuning with spline locations
+and ordering enabled.
 This requires the supported ten-path coupling and a spill-free compiled kernel.
 It excludes halos, alchemical and repeated weights, checkpointing and deterministic
 calls. An ordered receiver takes precedence. Explicit `TM_CONV_ATOMIC=1` disables

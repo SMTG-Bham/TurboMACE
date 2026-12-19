@@ -121,6 +121,9 @@ atom labels on the device and compute shifts and stress with the new
 cell. In small, fixed cells the automatic policy can try 0.8 Å of
 padding to avoid frequent searches. Use `skin=0` for unrelated inputs.
 
+On dense two-species graphs the CUDA fp32 spline receiver can share
+angular work from 64 atoms. See the [small graph measurements](bench/baselines/cuda-small-joint.md).
+
 For dense, nearly stationary ASE cells, the CUDA calculator can try a
 [shorter neighbour list](docs/guide/compute.md#ase-calculator-lists)
 after repeated calls. An explicit numeric skin keeps the original list.

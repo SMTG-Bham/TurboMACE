@@ -389,7 +389,9 @@ before the first call. CUDA still uses only active elements for the first-layer 
 
 On CUDA, `small joint receiver` in `TM_DEBUG=1` output means that the fp32
 backward pass combines angular derivatives for a single dense graph below 2,048 atoms.
-An ordered receiver can take precedence. The message appears only when
+A dense two-species graph can qualify at 64 atoms even below two
+atoms per streaming multiprocessor. An ordered receiver can take
+precedence. The message appears only when
 the joint kernel is selected for launch.
 The message `factored joint radial derivative` also appears for larger
 graphs when the joint kernel shares radial sums. `TM_RECV_RADIAL=0`

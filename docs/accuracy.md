@@ -71,6 +71,8 @@ When the angular coupling coefficients match the supported Cartesian
 form exactly, the receiver can evaluate its adjoint directly. This works
 on single systems from 2,048 atoms in fp32 and mixed precision. The
 automatic fp32 path also covers eligible smaller dense systems.
+At 64 atoms, compare dense two-species inputs against the separate
+receiver with `TM_CONV_ATOMIC=1`, including replay and a sparse control.
 Both read the original fp32 spline coefficients for the reverse pass.
 In the fp32 joint kernel, summing radial terms before applying a common
 sender feature changes rounding within a channel. Warp reduction order,

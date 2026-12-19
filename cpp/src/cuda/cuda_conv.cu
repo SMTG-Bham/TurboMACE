@@ -7178,7 +7178,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       kga = jit_recv_full;
     // The joint contraction saves work at moderate load, but can lose
     // throughput with many resident rows. Preserve the existing SM80 range.
-    const bool small_joint = auto_joint && E.g.N >= 2LL * E.n_sm && E.g.N < 2048 &&
+    // On short dense binary graphs the paths share enough angular work
+    // to use the joint contraction even below two receivers per SM.
+    const bool small_joint = auto_joint && E.g.N < 2048 &&
+                             (E.g.N >= 2LL * E.n_sm || (E.g.N >= 64 && dense_binary(E))) &&
                              (E.g.N <= 12LL * E.n_sm || sm80_receiver) &&
                              E.g.E >= 32 * E.g.N && !E.active_tile_rows && !E.checkpoint;
     if (kga && jit_recv_adjoint && E.g.S == 1 && (E.g.N >= 2048 || small_joint) &&

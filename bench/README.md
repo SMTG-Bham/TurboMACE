@@ -864,6 +864,10 @@ reuse policies with Symmetrix and includes zero-skin controls.
 The [table refit trial](baselines/cuda-auto-refit.md) shows why material
 transitions have to be included when measuring warm-up costs.
 
+For the [small joint receiver](baselines/cuda-small-joint.md), check
+64 and 128 atoms with both medium exports and compare the receiver
+profile separately from end-to-end timings with graph replay.
+
 Use the [moving gate](baselines/cuda-auto-motion.md) for changes to
 automatic width selection. Include large independent displacements,
 strain and the fixed-cell cycles. Record the skin for both engines

@@ -332,6 +332,10 @@ For [SM80 harmonic loads](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench
 check `conv recv pass` within `bwd conv` separately from full wall time.
 Use a long warm-up on A100 to avoid timing clock changes during sampling.
 
+For [small binary graphs](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-small-joint.md),
+check whether the default already used the joint kernel. At two or more
+atoms per SM the lower bound is unchanged.
+
 For the CUDA fp32 joint angular receiver, compare the same dense system
 on both builds with automatic settings. Check `TM_DEBUG=1` for
 `small joint receiver` outside the timed loop. Measure both the backward
