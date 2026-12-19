@@ -1011,7 +1011,11 @@ cache) and a marginal cost per attempt, and checks that every decision matches t
 `turbomace bench surrogate-swap MODEL.tmace` compares `SurrogateSwapMonteCarlo` (#794) with serial, prefetched and
 local swap MC on disordered CuNi. It reports the integrated autocorrelation times of the energy and of the
 first-shell unlike-pair count over independent chains, with their errors, and effective samples per second. See the
-[15 December baseline](baselines/surrogate-swap-2026-12-15.md).
+[15 December baseline](baselines/surrogate-swap-2026-12-15.md). `--equilibrate N` starts every chain from one
+configuration equilibrated by `N` serial attempts, for sizes where chains from random starts do not relax, and each
+row reports the unlike count's means over both halves of its chains. `--retime OUT.json` measures the speeds again,
+keeping a previous run's chains. The [19 December baseline](baselines/surrogate-swap-2048-2026-12-19-b200.md) has
+the equilibrium measurement at 2,048 atoms.
 
 ## Readout ridge fits
 
