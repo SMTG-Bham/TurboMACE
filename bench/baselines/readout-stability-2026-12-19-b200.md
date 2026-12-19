@@ -80,10 +80,11 @@ plus force-component MSE.
 - **In three of the ten molecules, the validation-selected fits break bonds that the base model keeps:** ethanol,
   uracil and azobenzene, each in 3 of 16 replicas. Azobenzene's selected fit (λ = 1e-10, ‖d‖ = 661) loses the N–phenyl
   bond N0–C8, sometimes together with N1–C2. The base model and λ = 1e-4 keep all 16.
-- **λ = 1e-4 was as intact as the base model, or more, in every molecule.**
+- **λ = 1e-4 broke no bond that the base model keeps, in any molecule.**
   - In eight molecules both are fully intact.
   - In aspirin, λ = 1e-4 keeps all 16 replicas where the base model loses the ester bond once.
-  - In salicylic acid every program shows the proton hop: base 14/16, λ = 1e-4 13/16.
+  - In salicylic acid every program shows the proton hop, which the base model also makes: base 14/16, λ = 1e-4
+    13/16.
   - The λ = 1e-2 fits match the base model's chemistry, though aspirin's loses the ester bond twice.
 - **What λ = 1e-4 costs:**
   - test energy MAE rises by 1.0 (aspirin) to 14.7 meV (azobenzene) over the selected fits here, against 4–16 meV for
@@ -93,5 +94,6 @@ plus force-component MSE.
   - Among the failing fits: azobenzene's grows 38× and ethanol's 33×, but uracil's only 2.5×.
   - Among the intact ones: malonaldehyde's grows 16× and paracetamol's 11×.
 - **NVE drift is at most 0.023 meV/atom/ps** in every program, so the fits stay conservative.
-- **For the recipe:** validation picks penalties of 1e-10 to 1e-7 here, essentially unpenalised. A floor of λ = 1e-4,
-  or a short hot-dynamics check, kept every fit as intact as the base model across all ten molecules.
+- **For the recipe:** validation picks penalties of 1e-10 to 1e-7 here, essentially unpenalised. With a floor of
+  λ = 1e-4, no fit broke a bond that the base model keeps, across all ten molecules. A short hot-dynamics check is
+  the alternative.
