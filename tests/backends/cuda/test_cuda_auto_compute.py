@@ -207,6 +207,57 @@ def test_portable_small_reuse(portable_fp32, monkeypatch, n):
             np.testing.assert_allclose(out[key], fresh[key], atol=tol, rtol=0)
 
 
+def test_portable_bounded_motion(portable_fp32, monkeypatch):
+    from turbomace import _auto_skin
+
+    m = portable_fp32
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    m._auto_nl = m._auto_probe = None
+    a = _atoms(3)
+    x = a.positions.copy()
+    m.compute([a])
+    a.positions[::2, 0] += .2
+    m.compute([a])
+    wide = m._auto_nl
+    assert wide is not None and wide.skin == .8
+    a.positions[:] = x
+    # The two largest centred residuals still sum to less than .8
+    # at .6. A larger excursion outside the sample must expire the list.
+    for move in (0., .6, .9):
+        a.positions[-1, 1] = x[-1, 1] + move
+        out = m.compute([a])
+        assert (m._auto_nl is wide) == (move < .8)
+        fresh = m.compute([a], skin=0)
+        for key, tol in (("energy", len(a) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+            np.testing.assert_allclose(out[key], fresh[key], atol=tol, rtol=0)
+
+    for change in ("cell", "pbc", "large"):
+        a = _atoms(3)
+        m._auto_probe = None
+        assert _auto_skin._build_width(m, a, None, True) is None
+        a.positions[0, 0] += .5 if change == "large" else .2
+        if change == "cell":
+            a.cell[0, 0] += .001
+        elif change == "pbc":
+            a.pbc[1] = False
+        assert _auto_skin._build_width(m, a, None, True) is None
+    m._auto_nl = m._auto_probe = None
+
+
+def test_portable_width_after_expiry(portable_fp32, monkeypatch):
+    from turbomace import _auto_skin
+
+    m = portable_fp32
+    a = _atoms(3)
+    nl = _auto_skin.SkinGraphBuilder(m.r_max, m.species_of, skin=.64, backend="cuda")
+    nl.topology(a)
+    a.positions[0, 0] += .35
+    for hits, width in [(11, 1.), (12, .8), (19, .8), (20, .64)]:
+        monkeypatch.setattr(m, "_auto_hits", hits, raising=False)
+        assert _auto_skin._build_width(m, a, nl, True) == width
+    m._auto_probe = None
+
+
 def test_portable_large_oom(portable_fp32, monkeypatch):
     """A failed padded search must fall back without a cached topology."""
     import torch

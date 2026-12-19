@@ -39,6 +39,10 @@ def _build_width(model, atoms, nl, portable=False):
                 and _core._skin_small_motion(sample, old, min(2., 4 * nl.skin))):
             if model._auto_hits < 12:
                 return min(1.0, 2 * nl.skin)
+            # Moderate lifetimes can still leave a wide list expiring
+            # repeatedly during bounded motion. Try one smaller increase.
+            if portable and model._auto_hits < 20 and .64 <= nl.skin < .8:
+                return .8
             return nl.skin
     elif previous is not None and previous[0] == n:
         _, old_cell, old = previous
@@ -48,6 +52,12 @@ def _build_width(model, atoms, nl, portable=False):
     # list can still grow using the hits recorded before expiry.
     limit = .16 if portable and nl is None and not 216 <= n <= 13824 else .48
     if not _core._skin_small_motion(sample, old, limit):
+        # A bounded excursion in a fixed cell can outlive a narrow list.
+        # Try a wider search once. Every later hit still checks all atoms.
+        if (portable and nl is None and 216 <= n <= 1024
+                and old_cell.tobytes() == cell.tobytes() and atoms.pbc.all()
+                and _core._skin_fixed_motion(sample, old, .8)):
+            return .8
         return None
     if cell.tobytes() != old_cell.tobytes() and not np.max(np.abs(cell - old_cell)) <= .25:
         return None

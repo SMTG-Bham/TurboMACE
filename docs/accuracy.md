@@ -463,7 +463,11 @@ that an out-of-memory retry discards the failed padded list. Only a check
 covering every position, the cell, periodicity and atomic numbers can
 authorise reuse. At a fixed cell, the fast check tests each
 squared displacement against one quarter of the squared padding, with
-a margin for rounding. Borderline cases go through the ordinary bound.
+a margin for rounding. If that fails, the ordinary
+bound can remove a common translation and use the sum of the two
+largest residual lengths. For a fixed cell that sum must fit strictly
+inside the skin with a rounding margin. A single atom moving more than
+half the padding need not trigger a rebuild.
 Rebuilt lists receive new graph versions, including when device tensors
 are passed directly. For a changing cell, check integer image offsets
 against the current cell and normalise stress by its volume. Include

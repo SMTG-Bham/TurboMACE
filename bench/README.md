@@ -859,6 +859,11 @@ For large cells, run the [17,576-atom matrix](configs/cuda_auto_large.json) with
 medium export and compare the same model on both revisions.
 See the [results for large cells](baselines/cuda-auto-large.md).
 
+Use the [moving gate](baselines/cuda-auto-motion.md) for changes to
+automatic width selection. Include large independent displacements,
+strain and the fixed-cell cycles. Record the skin for both engines
+when making a public comparison.
+
 For MPA-0 and OMAT-0 medium use the [density model matrix](configs/cuda_density_auto.json)
 with `--model` set to the same export for each pair of runs. Compare each
 model separately. Check moving cells, rebuilds and unrelated structures

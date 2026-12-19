@@ -538,10 +538,21 @@ optimisation depends on translational symmetry.
 For a sequence of nearby structures, keep the model and call
 `model.compute(atoms)` at each step. With the default `skin=None`, the
 first eligible call uses a fresh search. A subsequent nearby input can
-build a list padded by 0.04 to 0.32 Å. For 128–1,024 atoms in a fixed
-cell, an expired list that served 1–11 reuse calls can double its padding
-up to 1 Å when the next input is related. Each reuse still checks every
-atom. A matching graph, device, output layout and staging buffers let
+build a list normally padded by 0.04 to 0.32 Å. For 128–1,024 atoms in a
+fixed cell, an expired list that served 1–11 reuse calls can double its
+padding up to 1 Å when the next input is related.
+
+The portable CUDA fp32 spline policy can also try 0.8 Å in two cases.
+
+- In an unchanged, fully periodic cell with 216–1,024 atoms, the initial
+  sample exceeds the ordinary probe but each sampled site has moved
+  less than 0.4 Å.
+- For 128–1,024 atoms an eligible fixed-cell list with at least 0.64 Å
+  and less than 0.8 Å padding expires after 12–19 hits.
+
+These choices affect the next search. Each reuse still checks every
+atom. The separate SM100 bare-structure policy keeps its existing widths.
+A matching graph, device, output layout and staging buffers let
 the model submit and collect a force call synchronously.
 
 For up to 1,024 atoms with an unchanged, fully periodic cell and unchanged

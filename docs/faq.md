@@ -127,7 +127,8 @@ geometry. A fixed-cell rebuild can keep the bin table on the GPU while
 replacing neighbour indices and periodic images. With a changed cell,
 CUDA can still keep the species and system arrays. For eligible CUDA fp32 spline
 calls with MP-0, MPA-0 or OMAT-0 and 8–32,768 atoms, a one-item list
-keeps the batch axis and still allows reuse. Set `skin=0` to disable list reuse or choose a positive width.
+keeps the batch axis and still allows reuse. Even independent offsets
+from one reference can fit within a 0.8 Å list. Set `skin=0` to disable list reuse or choose a positive width.
 See [automatic neighbour-list reuse](guide/compute.md#automatic-neighbour-list-reuse).
 
 ## Does quartic NVE speed up individual force evaluations?

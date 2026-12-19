@@ -43,4 +43,18 @@ theorem endpoints {α : Type} (old fresh : Nat → α) (same : ∀ a, old a = fr
     (old (sender e), old (receiver e)) = (fresh (sender e), fresh (receiver e)) := by
   rw [same, same]
 
+-- Removing a common displacement from every atom leaves each
+-- Cartesian component of the relative motion unchanged.
+theorem centered (sender receiver shift : Rat) :
+    (sender - shift) - (receiver - shift) = sender - receiver := by
+  grind
+
+-- Once the two largest centred residual norms bound the movement of
+-- distinct endpoints, their sum suffices even if one exceeds half the skin.
+theorem twoLargest (cutoff skin old now left right first second : Rat)
+    (outside : cutoff + skin ≤ old) (motion : old ≤ now + left + right)
+    (bounds : (left ≤ first ∧ right ≤ second) ∨ (right ≤ first ∧ left ≤ second))
+    (budget : first + second < skin) : cutoff < now := by
+  grind
+
 end Verlet

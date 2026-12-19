@@ -1,5 +1,9 @@
 ## CUDA inference
 
+- Check the 0.8 Å width on longer diffusive trajectories. Record the
+  extra edges, list lifetime and time spent fitting or rebuilding
+  before extending the fixed-cell rule to other sizes.
+
 - Before extending automatic reuse beyond 32,768 atoms, measure native
   device allocation peaks on dense, strained systems as well as the
   process RSS and device snapshots in the boundary benchmarks.
