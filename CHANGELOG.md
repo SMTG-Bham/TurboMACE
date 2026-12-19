@@ -890,6 +890,12 @@
 - The three CPU domain-decomposition test files (`test_domain_cpu.py`, `test_longrange_domains_cpu.py`,
   `test_md_relax_domains_cpu.py`) are one file, `tests/domain_decomposition/test_domains_cpu.py`, with the same tests
   and port ranges (#744).
+- Four more small test files fold into their feature's file (#744): `test_composition.py` (`SumModel` in the drivers)
+  into `tests/interfaces/test_frontend_potentials.py`; the A/B child runner's own tests into
+  `tests/backends/cpu/test_cpu_conv_numa.py`, whose two-share child they now start for the schedule test; the CUDA
+  field-response tests into `tests/parity/test_polar_response.py`, on its dipole model and cases; and the
+  GPU-checkpoint export tests into `tests/export/test_checkpoint.py` (formerly `test_metatrain.py`, now every test of
+  `turbomace.export.checkpoint`). The same 11 tests pass.
 - `PlumedBias` is checked against `plumed driver` on identical frames (#854): two walkers in a triclinic periodic
   cell, each with its own fixed charges, under the managed and the passthrough policy. The CVs, the bias energy,
   every atom's force and the virial agree to 1e-12 at every step; a dipole restraint reads the charges.
