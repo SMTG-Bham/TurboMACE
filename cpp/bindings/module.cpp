@@ -551,6 +551,50 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     }
     return ok != 0;
   }, nb::arg("positions").noconvert(), nb::arg("reference").noconvert(), nb::arg("skin"));
+  // The automatic CUDA list is compacted once at a fixed-cell rebuild.
+  // Take only writable, contiguous host copies of the integer edge rows.
+  using SkinRadii = nb::ndarray<const double, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using SkinRows = nb::ndarray<int32_t, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  using SkinImages = nb::ndarray<int32_t, nb::shape<-1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  m.def("_skin_compact", [](SkinPositions pos, SkinPositions cell, SkinRadii radii, double cutoff,
+                            SkinRows snd, SkinRows rcv, SkinImages images) {
+    const size_t n = pos.shape(0), count = snd.shape(0);
+    if (n != radii.shape(0) || cell.shape(0) != 3 || count != rcv.shape(0) || count != images.shape(0) ||
+        (reinterpret_cast<uintptr_t>(pos.data()) | reinterpret_cast<uintptr_t>(cell.data()) |
+         reinterpret_cast<uintptr_t>(radii.data())) % alignof(double) ||
+        (reinterpret_cast<uintptr_t>(snd.data()) | reinterpret_cast<uintptr_t>(rcv.data()) |
+         reinterpret_cast<uintptr_t>(images.data())) % alignof(int32_t))
+      throw nb::value_error("invalid skin list arrays");
+    size_t kept = 0;
+    for (size_t e = 0; e < count; ++e) {
+      const size_t s = snd(e), r = rcv(e);
+      if (s >= n || r >= n) throw nb::value_error("invalid skin list endpoint");
+      double d2 = 0;
+      for (int j = 0; j < 3; ++j) {
+        const double v = pos(r, j) - pos(s, j) + images(e, j) * cell(j, j);
+        d2 += v * v;
+      }
+      // Bounded, orthorhombic cells only. Leave slack for fp64 rounding.
+      const double limit = cutoff + radii(s) + radii(r) + 1e-6;
+      if (d2 > limit * limit) continue;
+      snd(kept) = int32_t(s);
+      rcv(kept) = int32_t(r);
+      for (int j = 0; j < 3; ++j) images(kept, j) = images(e, j);
+      ++kept;
+    }
+    return kept;
+  }, nb::arg("pos").noconvert(), nb::arg("cell").noconvert(), nb::arg("radii").noconvert(), nb::arg("cutoff"),
+     nb::arg("snd").noconvert(), nb::arg("rcv").noconvert(), nb::arg("images").noconvert());
+  m.def("_skin_radii_motion", [](SkinPositions pos, SkinPositions ref, SkinRadii limits) {
+    if (pos.shape(0) != ref.shape(0) || pos.shape(0) != limits.shape(0) ||
+        (reinterpret_cast<uintptr_t>(pos.data()) | reinterpret_cast<uintptr_t>(ref.data()) |
+         reinterpret_cast<uintptr_t>(limits.data())) % alignof(double)) return false;
+    for (size_t i = 0; i < pos.shape(0); ++i) {
+      const double x = pos(i, 0) - ref(i, 0), y = pos(i, 1) - ref(i, 1), z = pos(i, 2) - ref(i, 2);
+      if (!(x * x + y * y + z * z <= limits(i))) return false;
+    }
+    return true;
+  }, nb::arg("positions").noconvert(), nb::arg("reference").noconvert(), nb::arg("limits").noconvert());
   m.def("neighbor_list", [](F64 pos, F64 cell, std::vector<bool> pbc, double cutoff) {
     if (pos.ndim() != 2 || pos.shape(1) != 3)
       throw nb::value_error("neighbour list: positions must have shape [N, 3]");

@@ -476,6 +476,11 @@ largest residual lengths. For a fixed cell that sum must fit strictly
 inside the skin with a rounding margin. A single atom moving more than
 half the padding need not trigger a rebuild.
 
+For a centred list filtered by endpoint bounds, check the first frame
+after filtering, a later change within half the skin but outside one
+atom's bound and a change of cell. Each omitted pair has an additional
+1e-6 Å allowance when comparing reference distances in fp64.
+
 A centred list uses a synthetic search reference. Even on the first
 call with that list, all current positions must pass the half-skin
 check against the computed midpoints. Distances, forces and stress

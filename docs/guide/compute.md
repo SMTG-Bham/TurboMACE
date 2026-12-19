@@ -567,6 +567,14 @@ and two temporary position arrays. It helps when motion stays bounded
 long enough to amortise the search. A larger excursion can expire the
 list immediately.
 
+For an orthorhombic cell of 512–1,024 atoms the centred search can
+use a separate radius per atom, half the box diagonal plus 0.006 Å.
+If their mean is below 0.15 Å, a host pass can drop edges longer than
+the cutoff plus both radii and a rounding allowance. It copies the
+temporary edge rows from the GPU and returns the retained rows once.
+Every subsequent reuse checks the original half-skin bound and each
+individual radius. A change in cell or an exceeded radius ends reuse.
+
 These choices affect the next search. Each reuse still checks every
 atom. The separate SM100 bare-structure policy keeps its existing widths.
 A matching graph, device, output layout and staging buffers let

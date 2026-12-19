@@ -879,6 +879,9 @@ For the [small joint receiver](baselines/cuda-small-joint.md), check
 64 and 128 atoms with both medium exports and compare the receiver
 profile separately from end-to-end timings with graph replay.
 
+For [pruning centred lists](baselines/cuda-compact.md), measure 224
+calls including setup. Include the 512-atom Si and sheared controls.
+
 For [centred searches](baselines/cuda-auto-centre.md), report the
 transition cost as well as steady state. Check the number of edges,
 the observed skin and parity against fresh evaluations on all frames.

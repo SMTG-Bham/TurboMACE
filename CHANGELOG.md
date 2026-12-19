@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reduce padded work on dense centred CUDA lists using per-atom
+  displacement bounds in fixed orthorhombic cells.
+
 - Use first-layer radial basis sums earlier on dense binary CUDA fp32
   spline graphs from 64 atoms with existing exports.
 

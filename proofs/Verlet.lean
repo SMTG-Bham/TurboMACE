@@ -70,4 +70,11 @@ theorem relative (x y a b : Rat) :
     (a - b) + ((x - a) - (y - b)) = x - y := by
   grind
 
+-- A pruned fixed-cell list may use different displacement bounds at
+-- the two endpoints. Each later frame checks both radii.
+theorem prunePair (old now cutoff left right a b : Rat)
+    (omitted : cutoff + a + b < old) (motion : old ≤ now + left + right)
+    (sender : left ≤ a) (receiver : right ≤ b) : cutoff < now := by
+  grind
+
 end Verlet

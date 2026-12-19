@@ -243,6 +243,10 @@ the list radius must be less than the skin. Both proofs use exact
 rational distances. The implementation checks all atoms and applies
 floating-point margins separately.
 
+For a fixed cell, `Verlet.prunePair` shows that an omitted pair stays
+outside the cutoff when each endpoint obeys its individual bound.
+The runtime also checks the original list's half-skin criterion.
+
 `Verlet.midpoint` checks the minimum covering radius in one coordinate
 of a box. `Verlet.relative` recovers the current separation from an
 arbitrary reference and the two endpoint movements. These exact

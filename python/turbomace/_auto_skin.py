@@ -167,7 +167,7 @@ def _prepared(model, ref, pos, cell, stress, volume, index):
     return out
 
 
-def _rebuild(model, nl, old, atoms, stress, *, anchor=None):
+def _rebuild(model, nl, old, atoms, stress, *, anchor=None, radii=None):
     """Keep device metadata across a full search on an unchanged periodic cell."""
     from .neighbors import _SkinRecord, _cuda_nl_core, _device_lists_on, next_graph_version
 
@@ -192,6 +192,12 @@ def _rebuild(model, nl, old, atoms, stress, *, anchor=None):
         prep["system"] = torch.zeros(n, dtype=torch.int64, device=dev)
     edges = _cuda_nl_core(xyz, old["cell"][None], old["pbc"][None], nl.cutoff + nl.skin,
                           prep["system"], trusted_system=True, prep=prep)
+    if radii is not None:
+        # Preserve edge order and integer images. Compact the temporary
+        # copies once without initialising additional torch CUDA kernels.
+        host = [x.cpu().numpy() for x in edges]
+        kept = _core._skin_compact(pos, old["cell"], radii, nl.cutoff, *host)
+        edges = tuple(torch.from_numpy(x[:kept]).to(dev) for x in host)
     if not len(edges[0]):
         return None
     version = next_graph_version()
@@ -201,6 +207,8 @@ def _rebuild(model, nl, old, atoms, stress, *, anchor=None):
                       version=version, search_prep=prep,
                       condition=old["condition"], roundoff=old["roundoff"],
                       position_scale=np.max(np.abs(pos), initial=0.0))
+    if radii is not None:
+        ref["radii2"] = radii * radii
     nl._ref = ref
     nl.n_builds = 1
     nl.version = next_graph_version()
@@ -252,7 +260,15 @@ def _recentre(model, nl, atoms, stress):
         return None
     tight = SkinGraphBuilder(model.r_max, model.species_of, skin=width, backend="cuda")
     tight.device_lists = len(atoms)
-    result = _rebuild(model, tight, ref, atoms, stress, anchor=anchor)
+    radii = None
+    if (512 <= len(pos) <= 1024 and np.max(np.abs(anchor)) < 1e4
+            and anchor.flags.c_contiguous and ref["cell"].flags.c_contiguous):
+        cell = ref["cell"]
+        trial = .5 * np.linalg.norm(span, axis=1) + .006
+        if (trial.mean() < .15 and (np.diag(cell) > 1.).all() and (np.diag(cell) < 1e4).all()
+                and np.array_equal(cell, np.diag(np.diag(cell)))):
+            radii = trial
+    result = _rebuild(model, tight, ref, atoms, stress, anchor=anchor, radii=radii)
     if result is not None:
         model._auto_nl = tight
         model._auto_hits = 0
@@ -269,7 +285,11 @@ def _run(model, atoms, stress, portable):
         # checks every coordinate. Use the complete strain test otherwise.
         small = (fixed and pos.flags.c_contiguous and _same_flags(atoms.numbers, ref["numbers"])
                  and _same_flags(pbc, ref["pbc"]) and _core._skin_fixed_motion(pos, ref["pos"], nl.skin))
-        if small or nl.reusable(atoms):
+        if "radii2" in ref:
+            reuse = small and _core._skin_radii_motion(pos, ref["pos"], ref["radii2"])
+        else:
+            reuse = small or nl.reusable(atoms)
+        if reuse:
             model._auto_hits += 1
             if portable and nl.skin == .8 and model._auto_hits <= 32:
                 if small:

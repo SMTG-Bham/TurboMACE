@@ -663,3 +663,74 @@ def test_portable_centre(portable_fp32, monkeypatch, dense):
         for key, tol in (("energy", len(a) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
             np.testing.assert_allclose(out[key], fresh[key], atol=tol, rtol=0)
     m._auto_probe = m._auto_nl = None
+
+
+def test_portable_prune(portable_fp32):
+    m = portable_fp32
+    m._auto_nl = m._auto_probe = None
+    a = bulk("MgO", "rocksalt", a=4.21, cubic=True) * 5
+    pos = a.positions.copy()
+    m.compute([a])
+    a.positions[::2, 0] += .2
+    m.compute([a])
+    for i in range(32):
+        a.positions[::2, 0] = pos[::2, 0] + .2 * (i % 2)
+        y = m.compute([a])
+    tight = m._auto_nl
+    assert "radii2" in tight._ref and tight._ref.n_edges() < 122000
+    for step in (0., .015):
+        if step:
+            a.positions[-1, 0] += step
+            y = m.compute([a])
+            assert m._auto_nl is not tight
+        fresh = m.compute([a], skin=0.)
+        for k, tol in (("energy", len(a) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+            np.testing.assert_allclose(y[k], fresh[k], atol=tol, rtol=0)
+
+
+def test_portable_prune_images():
+    from turbomace import _core
+
+    x = np.array([[0., 0., 0.], [9., 0., 0.]])
+    lengths = np.eye(3) * 10
+    radii = np.full(2, .12)
+    snd = np.array([0, 1, 0], dtype=np.int32)
+    rcv = 1 - snd
+    images = np.zeros((3, 3), dtype=np.int32)
+    images[1:, 0] = [1, -1]
+    assert _core._skin_compact(x, lengths, radii, 6., snd, rcv, images) == 2
+    np.testing.assert_array_equal(snd[:2], [1, 0])
+    np.testing.assert_array_equal(rcv[:2], [0, 1])
+    np.testing.assert_array_equal(images[:2, 0], [1, -1])
+    assert _core._skin_radii_motion(x, x + .05, radii**2)
+    assert not _core._skin_radii_motion(x, x + .1, radii**2)
+
+
+@pytest.mark.parametrize("reason", ["label", "cell", "move", "wrap"])
+def test_portable_pruned_expiry(portable_fp32, reason):
+    m = portable_fp32
+    m._auto_nl = m._auto_probe = None
+    a = bulk("MgO", "rocksalt", a=4.21, cubic=True) * 4
+    pos = a.positions.copy()
+    m.compute([a])
+    a.positions[::2, 0] += .2
+    m.compute([a])
+    for i in range(32):
+        a.positions[::2, 0] = pos[::2, 0] + .2 * (i % 2)
+        m.compute([a])
+    tight = m._auto_nl
+    assert "radii2" in tight._ref
+    if reason == "label":
+        j = np.flatnonzero(a.numbers != a.numbers[1])[-1]
+        a.numbers[[1, j]] = a.numbers[[j, 1]]
+    elif reason == "cell":
+        a.cell[0, 1] += .001
+    elif reason == "wrap":
+        a.positions[-1] += a.cell[0]
+    else:
+        a.positions[-1, 0] += .015
+    out = m.compute([a])
+    assert m._auto_nl is not tight
+    fresh = m.compute([a], skin=0.)
+    for k, tol in (("energy", len(a) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+        np.testing.assert_allclose(out[k], fresh[k], atol=tol, rtol=0)

@@ -1,5 +1,8 @@
 ## CUDA inference
 
+- Measure the break-even length of per-atom pruning when fixed-cell
+  trajectories switch between confined and diffusive motion.
+
 - Measure first-layer basis setup on short sequences with changing species
   before extending the dense binary window beyond 80–128 edges per atom.
 
