@@ -123,8 +123,9 @@ control and add `skin=0` for a fresh neighbour search.
 
 No. On eligible CUDA calls TurboMACE can keep a neighbour list and verify
 it against the new structure. It recomputes the forces using the new
-geometry. A rebuild can keep the bin table on the GPU while replacing
-the neighbour indices and periodic images. For eligible CUDA fp32 spline
+geometry. A fixed-cell rebuild can keep the bin table on the GPU while
+replacing neighbour indices and periodic images. With a changed cell,
+CUDA can still keep the species and system arrays. For eligible CUDA fp32 spline
 calls with MP-0, MPA-0 or OMAT-0 and 216–13,824 atoms, a one-item list
 keeps the batch axis and still allows reuse. Set `skin=0` to disable list reuse or choose a positive width.
 See [automatic neighbour-list reuse](guide/compute.md#automatic-neighbour-list-reuse).

@@ -24,4 +24,23 @@ theorem strained (cutoff skin old now eps left right : Rat)
     Rat.mul_nonneg (by grind) (by grind)
   grind
 
+-- One Cartesian component of an edge with integer image (i,j,k).
+-- Reordering the images once and applying the current cell commutes
+-- with forming all Cartesian shifts first and gathering the edges.
+def shift (image : Nat → Int × Int × Int) (x y z : Rat) (e : Nat) : Rat :=
+  let (i,j,k) := image e
+  i * x + j * y + k * z
+
+theorem currentCell (image : Nat → Int × Int × Int) (order : Nat → Nat)
+    (x y z : Rat) (e : Nat) :
+    shift (image ∘ order) x y z e = (shift image x y z ∘ order) e := by
+  rfl
+
+-- Species and system indices are per atom. New edges need only the
+-- current endpoint indices, even when the old edge list has expired.
+theorem endpoints {α : Type} (old fresh : Nat → α) (same : ∀ a, old a = fresh a)
+    (sender receiver : Nat → Nat) (e : Nat) :
+    (old (sender e), old (receiver e)) = (fresh (sender e), fresh (receiver e)) := by
+  rw [same, same]
+
 end Verlet

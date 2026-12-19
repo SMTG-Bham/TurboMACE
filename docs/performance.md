@@ -643,6 +643,9 @@ identical frames. Report the first call, list build, warm hits and
 unrelated inputs separately. See the [MPA-0 and OMAT-0 results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-density-auto.md),
 the [MP-0 results on three GPUs](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-mp0-auto.md)
 and [B200 moving-frame measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-auto-skin-880.md).
+For [direct submission after a rebuild](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-cell-submission.md),
+compare fixed and changing cells at the same list hit count. Time the
+native sequence call separately from the integrator.
 See the [B200 comparisons](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-promotion-877.md).
 
 For a fixed repeated crystal, time ordinary cell recognition against a

@@ -458,7 +458,9 @@ and atomic numbers can authorise reuse. At a fixed cell, the fast check tests ea
 squared displacement against one quarter of the squared padding, with
 a margin for rounding. Borderline cases go through the ordinary bound.
 Rebuilt lists receive new graph versions, including when device tensors
-are passed directly. Summation order can
+are passed directly. For a changing cell, check integer image offsets
+against the current cell and normalise stress by its volume. Include
+a wrapped atom that forces a new search. Summation order can
 differ from `skin=0`, so compare within the precision tolerance.
 
 [Automatic cell recognition](guide/compute.md#automatic-cell-recognition)

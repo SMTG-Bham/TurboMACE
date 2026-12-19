@@ -544,8 +544,8 @@ For up to 1,024 atoms with an unchanged, fully periodic cell and unchanged
 species, a rebuild can reuse the CUDA search table and system indices on
 the same device. A new search still generates fresh edges and image
 offsets. A change in padding invalidates the table. The rebuilt list
-can supply device tensors directly to the engine. Other calls retain
-the ordinary list preparation path. Energies, forces and requested stresses are recalculated
+can supply device tensors directly to the engine. Energies, forces
+and requested stresses are recalculated
 from the current coordinates. The list takes extra memory and may add work
 when inputs change rapidly. Use `skin=0` for unrelated structures or a
 positive skin to manage the width explicitly.
@@ -558,6 +558,12 @@ and stress of shape `(1, 3, 3)`. Forces have shape `(N, 3)` in both cases.
 On SM100 the bare `compute(atoms)` form also admits 6 Å MP-0 and
 MPA-0 layouts from 64 to 131,072 atoms, including other precisions
 and radial modes.
+
+When the cell changes, a valid list still supplies integer image
+offsets. Each call uploads the current cell and positions. CUDA can
+reuse the transfer buffers and per-atom labels even when a new
+search replaces the edges. A change in species or periodicity
+requires fresh staging. Stress uses the current volume.
 
 The policy requires packed transfers and forces with optional stress.
 Multi-structure batches, explicit atom budgets, per-atom outputs, deterministic

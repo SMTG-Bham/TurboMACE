@@ -191,14 +191,20 @@ def _rebuild(model, nl, old, atoms, stress):
     nl._ref = ref
     nl.n_builds = 1
     nl.version = next_graph_version()
+    return _direct(model, td, ref, atoms, pos, stress, model._auto_volume, index)
+
+
+def _direct(model, td, ref, atoms, pos, stress, volume, index):
+    """Submit fresh edges with the unchanged device species and system rows."""
+    from .neighbors import next_graph_version
+
     # A later change of layout can promote this same list to an engine-
     # owned graph. Its preparation must never alias the direct version.
     ref["direct"] = next_graph_version()
     model._prepared = None
     model._prepared_counts = False
     model._graph_cache.clear()
-    model._topo_dev = (version, td[1], td[2])
-    volume = model._auto_volume
+    model._topo_dev = (ref["version"], td[1], td[2])
     result = _prepared(model, ref, pos, ref["cell"], stress, volume, index)
     if result is None:
         result = model._compute_skin_cuda(atoms, ref, ref["cell"], ref["pbc"], pos, stress, False, {}, volume)
@@ -218,9 +224,11 @@ def _run(model, atoms, stress):
         if small or nl.reusable(atoms):
             model._auto_hits += 1
             volume = model._auto_volume if fixed else None
+            if not fixed and stress:
+                volume = stress_volume(cell, pbc, model.is_polar)
             index = model._cuda_index()
             if torch.cuda.current_device() == index:
-                if fixed and getattr(model, "_skin_rec", None) is not None:
+                if getattr(model, "_skin_rec", None) is not None:
                     out = _prepared(model, ref, pos, cell, stress, volume, index)
                     if out is not None:
                         return out
@@ -232,19 +240,30 @@ def _run(model, atoms, stress):
     width = _build_width(model, atoms, nl)
     if width is None:
         return _fresh_small(model, atoms, stress) if len(atoms) < 128 else None
-    old = ref if nl is not None and fixed else None
+    old = ref if nl is not None else None
     nl = SkinGraphBuilder(model.r_max, model.species_of, skin=width, backend="cuda")
     nl.device_lists = len(atoms)
-    if old is not None:
+    if old is not None and fixed:
         result = _rebuild(model, nl, old, atoms, stress)
         if result is not None:
             model._auto_hits = 0
             model._auto_nl = nl
             return result
-    with torch.cuda.device(model._cuda_index()):
+    index = model._cuda_index()
+    with torch.cuda.device(index):
         topology = nl.topology(atoms)
         volume = stress_volume(cell, pbc)
-        result = model._compute_skin_cuda(atoms, *topology, stress, False, {}, volume)
+        # A changed cell needs fresh search metadata and image offsets.
+        # Only per-atom labels survive, after checking every row.
+        td = getattr(model, "_topo_dev", None)
+        fresh = topology[0]
+        result = None
+        if (old is not None and td is not None and td[0] == old["version"] and td[1].device.index == index
+                and "dev" in fresh and fresh.n_edges() and getattr(model, "_skin_rec", None) is not None
+                and _same_flags(fresh["numbers"], old["numbers"]) and _same_flags(pbc, old["pbc"])):
+            result = _direct(model, td, fresh, atoms, pos, stress, volume, index)
+        else:
+            result = model._compute_skin_cuda(atoms, *topology, stress, False, {}, volume)
     if result is not None:
         model._auto_hits = 0
         model._auto_volume = volume

@@ -801,6 +801,9 @@ For MPA-0 and OMAT-0 medium use the [density model matrix](configs/cuda_density_
 with `--model` set to the same export for each pair of runs. Compare each
 model separately. Check moving cells, rebuilds and unrelated structures
 as well as warm calls. See [the measurements](baselines/cuda-density-auto.md).
+When measuring [submission after list expiry](baselines/cuda-cell-submission.md),
+record identical positions and cells, replay both builds in separate
+processes and compare each timed frame against a fresh search.
 
 The [CUDA MgO matrix](configs/cuda_mgo.json) uses the starting geometry
 of the fixed-cell [trajectory comparison](baselines/cuda-mgo-dynamics.md).

@@ -116,7 +116,9 @@ CUDA graph after four calls with the same prepared neighbour list.
 CUDA fp32 spline calls with eligible MP-0, MPA-0 and OMAT-0 models can
 [reuse a checked neighbour list](docs/guide/compute.md#automatic-neighbour-list-reuse)
 for 216–13,824 atoms. Both `compute(atoms)` and `compute([atoms])` keep
-their usual output shapes. Use `skin=0` for unrelated inputs.
+their usual output shapes. When the cell changes, CUDA can keep the
+atom labels on the device and compute shifts and stress with the new
+cell. Use `skin=0` for unrelated inputs.
 
 For dense, nearly stationary ASE cells, the CUDA calculator can try a
 [shorter neighbour list](docs/guide/compute.md#ase-calculator-lists)

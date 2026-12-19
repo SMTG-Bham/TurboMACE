@@ -107,6 +107,42 @@ def test_portable_auto_compute(portable_fp32, monkeypatch):
         assert m._auto_nl is not nl
 
 
+@pytest.mark.parametrize("repeat", [3, 6])
+def test_portable_current_cell(portable_fp32, monkeypatch, repeat):
+    """An expired list can keep labels, but never stale images, shifts or volume."""
+    from turbomace import _auto_skin
+
+    m = portable_fp32
+    for name in ("TM_DETERMINISTIC", "TM_CG_LEAN", "TM_ASE_DEVICE_LIST"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(_auto_skin, "_build_width", lambda *args: .12)
+    m._auto_nl = m._auto_probe = None
+    a = _atoms(repeat)
+    m.compute([a])
+    first = m._auto_nl._ref
+    species = m._topo_dev[1]
+    a.cell[1, 0] += .017
+    a.positions[-1] += a.cell[1]  # wrapped site forces a new image search
+    rebuilt = m.compute([a])
+    ref = m._auto_nl._ref
+    assert ref is not first and ref["dev"][2] is not first["dev"][2]
+    assert ref["direct"] != ref["version"] and m._topo_dev[1] is species
+    assert "search_prep" not in ref
+    frames = [(a.copy(), rebuilt)]
+    for factor in (1.001, .9995, 1.):
+        a.set_cell(ref["cell"] * factor, scale_atoms=True)
+        frames.append((a.copy(), m.compute([a])))
+        assert m._auto_nl._ref is ref and m._prepared is None
+    # A new label outside the sample must invalidate the device rows.
+    a.numbers[-1] = 8
+    frames.append((a.copy(), m.compute([a])))
+    assert m._topo_dev[1] is not species
+    for atoms, out in frames:
+        tight = m.compute([atoms], skin=0)
+        for key, tol in (("energy", len(a) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+            np.testing.assert_allclose(out[key], tight[key], rtol=0, atol=tol)
+
+
 def test_portable_auto_bypass_and_oom(portable_fp32, monkeypatch):
     import torch
 

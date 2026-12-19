@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reuse CUDA transfer buffers for validated neighbour lists in changing
+  cells. Automatic single-structure calls can submit replacement edges
+  with unchanged device labels after a fresh search.
+
 - Load the 16 edge harmonics in four groups and specialise the sender
   stride in the A100 fp32 joint spline receiver. Existing exports and
   deterministic evaluation retain their usual interfaces.

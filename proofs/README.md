@@ -223,3 +223,10 @@ is bounded by ε ≤ 1. The sum of the two residual motions plus ε times
 the list radius must be less than the skin. Both proofs use exact
 rational distances. The implementation checks all atoms and applies
 floating-point margins separately.
+
+`Verlet.currentCell` checks one Cartesian component of a periodic
+shift for any edge ordering and current cell. `Verlet.endpoints`
+checks that identical per-atom labels give identical endpoint labels
+on a newly built list. The implementation must still verify the
+labels, device, graph version and buffer identities. Compare forces
+and stress on sheared and wrapped frames against a fresh search.

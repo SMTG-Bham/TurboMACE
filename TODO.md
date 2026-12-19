@@ -1,5 +1,8 @@
 ## CUDA inference
 
+- Profile the strain check on variable-cell trajectories above 1,728
+  atoms. Keep the full motion check and measure list expiry separately.
+
 - Measure four-wide harmonic loads on other receiver shapes before
   extending the SM80 joint kernel. Check register use and short rows.
 
