@@ -813,6 +813,11 @@ class MD(_SimulationConfig):
         warn_unfollowed(ramps, ensemble)
         if native is not None:
             native.check_count(len(structures))
+            from .sampling import SamplingBias
+            if isinstance(native, SamplingBias):
+                if exchange is not None or any(hasattr(c, "moves_at") for c in ensemble.components):
+                    raise ValueError("history biases do not support exchange or Monte Carlo moves")
+                native.start(len(structures), first_step, first_step + int(steps), timestep)
             reserved = set(LOG_STRESS_DTYPE.names) | {"bias", "force_dev", "qtb_fdt", "time"}
             if self.hma is not None:
                 from .hma import HMA_FIELDS
@@ -1742,6 +1747,8 @@ class _BatchedMDRun:
         cells = np.asarray((b.cell if cell is None else cell).cpu().numpy(), dtype=np.float64)
         if comp_state is not None:
             b.comp_state = comp_state
+        if hasattr(b.native_bias, "save"):
+            b.native_bias.save(b)
         out = []
         for j, it in enumerate(b.items):
             sl = slice(b.offsets[j], b.offsets[j + 1])
@@ -1774,6 +1781,8 @@ class _BatchedMDRun:
         log = _log_array(it.log, self.cfg["log_stress"], self.cfg.get("hma") is not None,
                          isinstance(bath, AdaptiveQTB), self.cfg.get("force_dev", False),
                          self.cfg["has_bias"], native.fields if native else ())
+        if not failed and hasattr(native, "write"):
+            native.write(it.index)
         if native is not None and native.paths is not None:
             names = [*native.fields, "bias"]
             data = np.column_stack([log["step"] * self.cfg["timestep"], *[log[f] for f in names]])
