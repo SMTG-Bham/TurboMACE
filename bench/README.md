@@ -808,6 +808,12 @@ Pass an export supporting both Mg and O with `--model`. Structure kind
 `mgo` repeats the eight-atom cubic rocksalt cell (4.21 Å) along all
 three axes and adds a seeded 0.01 Å rattle. Compare these static calls
 separately from moving frames, where padding and rebuild costs can differ.
+For [dense CUDA scheduling](baselines/cuda-dense-schedule.md), run both
+MPA-0 and OMAT-0 medium exports. Check the 1,000-atom graph and end-to-end
+times separately and count list hits on identical trajectory frames.
+On BlueBEAR A100, set `defaults.warmup` to 640 in a copy of the matrix
+for both builds. The 512-atom OMAT-0 samples changed speed after the
+default 40 warm-up calls on two nodes.
 
 The [B200 automatic reuse tests](baselines/b200-promotion-877.md)
 compare static, uniformly deformed, periodically moving and independently

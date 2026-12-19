@@ -396,7 +396,8 @@ two channels. With 148 SMs, this message can appear from 889 through
 kernel on the same graph.
 
 On A100, `SM80 slab grid` shows the forward tile size. It can appear
-from 1,024 atoms in fp32 or 2,048 in fp64. Eligible large
+from 1,024 atoms in fp32 (896 for eligible dense two-species graphs)
+or 2,048 in fp64. Eligible large
 fp64 graphs use `rows=2048`. Changing the neighbour skin can move the mean
 edge count outside the eligible range and restore `rows=128`.
 

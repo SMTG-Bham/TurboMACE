@@ -1,5 +1,8 @@
 ## CUDA inference
 
+- Measure dense binary fp32 spline graphs beyond 128 edges per atom and
+  across more lattice types before extending the A100 and B200 thresholds.
+
 - Check the joint angular receiver on additional trained exports and
   moving cells as the neighbour count crosses 32 edges per atom.
 

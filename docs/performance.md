@@ -323,7 +323,10 @@ automatic fp32 linear kernels with their generic counterparts. Include
 partial species tiles as well as multiples of 128 rows.
 
 On SM80, check `SM80 slab grid` with `TM_DEBUG=1` around the fp32
-forward threshold of 1,024 atoms. Turn debugging off before timing.
+forward threshold of 1,024 atoms, or 896 for eligible dense binary graphs.
+On SM100 check `SM100 medium paired` and `SM100 dense receiver` separately.
+Turn debugging off before timing. The [dense MgO comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-dense-schedule.md)
+includes both static calls and replay of identical moving frames.
 
 For the CUDA fp32 joint angular receiver, compare the same dense system
 on both builds with automatic settings. Check `TM_DEBUG=1` for

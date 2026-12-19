@@ -303,7 +303,8 @@ The fixed-width SM80 linear kernels keep the fp32 multiply-adds and reduction
 order of the generic 64-column kernels. Compare with `TM_LIN_BIG_BN=64` in
 deterministic mode for full and partial species tiles.
 
-SM80 forward tiles, including fp32 tiles from 1,024 atoms and the larger
+SM80 forward tiles, including fp32 tiles from 1,024 atoms (896 on eligible
+dense two-species graphs) and the larger
 fp64 tiles, change the order in which blocks are scheduled. Each channel retains its spline coefficients, arithmetic and
 neighbour order. The backward pass retains its usual atomic rounding.
 
@@ -686,6 +687,12 @@ Reusing launch arguments never reuses coordinates or results across calls.
 An invalid geometry still raises an error, and a later valid frame can reuse the graph.
 
 The B200 small fp32 matrix kernel pairs independent output columns and keeps each column's accumulation order. The fp64 grouped kernel checks the channel dimensions of every term before specialising, and masks incomplete row tiles. Direct fp64 spline reads preserve the order of the polynomial evaluation. For bitwise comparisons, enable deterministic mode on both builds.
+
+The [dense scheduling proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/DenseSchedule.lean)
+checks channel indexing and shows how four receiver walks interleave
+eight walks with the same exact sum. Floating-point atomic additions can
+round differently. Compare energy per atom, force components and stress
+on identical frames. Spline fitting, validation and cutoffs are unchanged.
 
 The medium and large fp32 schedules on SM100 change which channels a warp processes.
 Above six and up to ten atoms per SM, the paired fp32 kernel still sums

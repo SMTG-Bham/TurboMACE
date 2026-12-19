@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Tune CUDA fp32 spline convolution for dense two-species graphs. A100
+  groups channels from 896 atoms and B200 can pair channels and reduce
+  the number of backward splits. Existing exports need no changes.
+
 - Extend automatic neighbour-list reuse to CUDA fp32 spline force calls
   with 6 Å MPA-0 and OMAT-0 medium layouts at 216–13,824 atoms.
   Existing exports work with both `compute(atoms)` and `compute([atoms])`.

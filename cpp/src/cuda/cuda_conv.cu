@@ -6618,6 +6618,16 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   // #808: on SM100 a few hundred 128-channel rows already supply
   // enough parallelism. Extra splits repeat the per-row gradient loads.
   bool sm100 = false;
+  // Count the padded edges the kernel actually scans. The measured dense
+  // window covers complete binary fp32 spline graphs with automatic tuning.
+  bool dense_binary(const CudaEngineImpl& E) const {
+    return sizeof(fp) == 4 && auto_joint && !E.mixed && host.C == 128 && host.ins.size() == 10 &&
+           host.ir_out.dim == 40 * host.C && E.g.S == 1 && E.present.size() == 2 &&
+           E.g.E >= 80 * E.g.N && E.g.E <= 128 * E.g.N && E.gv.N == E.g.N &&
+           !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.geo_tiled &&
+           !E.checkpoint && conv_order_env() && conv_loc_env() && !std::getenv("TM_FWD_CPT") &&
+           !std::getenv("TM_FWD_J") && !std::getenv("TM_FWD_JW") && !std::getenv("TM_FWD_STAGE");
+  }
   bool small_reverse(const CudaEngineImpl& E) const {
     return sm100 && c.C == 128 && !E.halo.on && !E.alch &&
            E.g.N >= 3LL * E.n_sm && E.g.N <= 8LL * E.n_sm &&
@@ -6954,7 +6964,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // This also avoids a two-way neighbour reduction at 8–10 rows per SM.
       const bool medium_pair = wide && auto_split && !E.mixed && ordered_pair() && a_lp &&
                                E.g.N > 6LL * E.n_sm && E.g.N < 24LL * E.n_sm &&
-                               E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N &&
+                               ((E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N) ||
+                                (sm100 && E.g.N <= 12LL * E.n_sm && dense_binary(E))) &&
                                !E.active_tile_rows && !E.repeated_weights && conv_atomic_env();
       // A missing order buffer (workspace, indexing limit) needs the generic kernel.
       const bool plane_layout = sizeof(fp) != 8 || !paired_planes() || sp.paired_layout();
@@ -7007,8 +7018,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         dim3 grid(unsigned((warps + 3) / 4));
         // Four warps per block cover four receivers in the same channel slab.
         // The J=1 kernel drops spare warps in the last tile.
-        // On A100, 1,024 rows already fill eight fp32 tiles per channel slab.
-        const int slab_min = sizeof(fp) == 4 && !E.mixed ? 1024 : 2048;
+        // Seven 128-row tiles already pay for slab ordering on dense A100 graphs.
+        const int slab_min = sizeof(fp) != 4 || E.mixed ? 2048 :
+                             E.sm80 && r1 < 1024 && dense_binary(E) ? 896 : 1024;
         const bool slab_size = E.sm80 ? r1 >= slab_min && r1 <= 32768
             : ampere_slab_graph(E);
         const bool reuse = jit_fwd_reuse && a_lq && kfs.size() == 1;
@@ -7143,6 +7155,14 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
     const bool joint_ga = ga && !gx && small_joint && kga == jit_recv_adjoint;
     if (ga && !gx && mid_size(E) && spline_w(E) && recv_stage(false)) J = 2;
+    // On dense SM100 rows four strided walks hide latency with half
+    // the repeated gradient loads of eight. Each edge still has one owner.
+    if (sm100 && ga && !gx && J == 8 && E.g.N > 6LL * E.n_sm && E.g.N <= 8LL * E.n_sm &&
+        dense_binary(E) && spline_w(E) && recv_stage(false) == 32 && recv_threads(false) == 128) {
+      J = 4;
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "conv: SM100 dense receiver, J=4, N=%lld\n", static_cast<long long>(E.g.N));
+    }
     // Two interleaved chunks share the receiver work across blocks on SM86.
     bool receiver_slabs = false;
     if (sm86_receiver && ga && !gx && ampere_slab_graph(E) && !E.halo.on && !E.alch &&

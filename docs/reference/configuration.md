@@ -448,6 +448,20 @@ It excludes halos, alchemical and repeated weights, checkpointing and determinis
 calls. An ordered receiver takes precedence. Explicit `TM_CONV_ATOMIC=1` disables
 this small joint schedule.
 
+The dense binary schedule uses the mean number of stored edges per atom,
+including skin edges, from 80 through 128. It requires two prepared
+species, one complete untiled system, a 128-channel ten-path fp32 spline
+convolution with 40 output components per channel, automatic receiver
+settings, floating atomics and ordered local spline records. Halos,
+alchemy, checkpointing and repeated weights exclude it.
+
+- SM80 can use the 128-row forward slab grid from 896 atoms. The ordinary
+  fp32 threshold remains 1,024.
+- SM100 can use ordered forward pairs above six through twelve atoms per
+  SM. Above six and below eight atoms per SM, eligible 128-thread atomic
+  receivers with 32 staged entries use four edge groups instead of eight.
+  At eight the ordinary schedule already uses four.
+
 With automatic receiver settings, fp32 and mixed spline convolutions on SM80 can use two blocks
 per receiver at 4–12 atoms per streaming multiprocessor and 32–64 edges per atom on average.
 The upper bound rises to 96 for the small fp32 joint angular receiver.

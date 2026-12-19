@@ -344,6 +344,7 @@ schedule only for full graphs with automatic fusion settings.
 
 On A100, eligible forward convolutions can process a group of 32 channels
 across 128 receivers from 1,024 atoms in fp32 and 2,048 in fp64.
+For dense two-species fp32 spline graphs the lower limit drops to 896 atoms.
 The upper limit is 32,768 atoms in both precisions. This works with
 moving atoms. It requires neither repeated geometry nor a change to the neighbour skin.
 You can update positions on every call. See [A100 timing](../performance.md#single-call-timing-on-a100).
@@ -355,6 +356,12 @@ On B200 with CUDA 13, the grouped fp32 basis kernels can update two spherical ha
 Mixed precision uses the same fp32 accumulators here. The engine chooses this path automatically.
 
 With 128 channels, three to four atoms per SM and 32 to 64 edges per atom on average, the B200 fp32 forward pass can pair channels when ordered spline records and the atomic backward path are available. Explicit split settings retain the general path.
+
+Dense two-species graphs with 80 to 128 edges per atom on average can
+also pair channels above six through twelve atoms per SM. Below eight
+atoms per SM in that range, eligible backward passes split each row
+four ways. The count includes neighbours in the skin. Both schedules
+work with existing exports and moving atoms.
 Above four and through six atoms per SM, eligible fp32 and mixed forward convolutions divide the neighbours among four warps. This can change the rounding of the sum. For comparisons using a single warp, set `TM_FWD_J=1` before loading the model.
 For fp64 on B200, eligible 128-channel convolutions stage 24 edges per warp when the spline rows use the expected two-plane layout and the block fits in 64 KiB of shared memory. Other layouts retain the general lookup.
 On B200, automatic tuning can compile the second mixed convolution of MP-0 and MPA-0 medium in one pass. This reduces the initial wait when no compiled kernel is cached.

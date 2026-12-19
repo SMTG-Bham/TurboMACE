@@ -129,6 +129,15 @@ These are exact algebraic identities. The proof assumes the input
 couplings and Cartesian tensors. CUDA tests check path selection,
 floating-point accuracy and graph replay separately.
 
+## Checking dense CUDA scheduling
+
+Run `lean proofs/DenseSchedule.lean` to check the 128-channel paired
+indexing, the four-warp slab mapping and the interleaving of eight edge
+walks into four. The sum identity assumes exact ring arithmetic. Use
+`tests/backends/cuda/test_cuda_dense_schedule.py` for dispatch and
+replay checks and the [MgO measurements](../bench/baselines/cuda-dense-schedule.md)
+for floating-point differences.
+
 ## Checking factored moment products
 
 Use two trusted programs from the same export, differing only in
