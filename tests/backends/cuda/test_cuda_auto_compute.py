@@ -706,6 +706,34 @@ def test_portable_prune_images():
     assert not _core._skin_radii_motion(x, x + .1, radii**2)
 
 
+def test_portable_submit(portable_fp32, monkeypatch):
+    """Keep the current stream and independent outputs across repeated calls."""
+    import torch
+
+    m = portable_fp32
+    m._auto_nl = m._auto_probe = None
+    a = _atoms(3)
+    for _ in range(4):
+        previous = m.compute([a])
+    saved = {k: v.copy() for k, v in previous.items()}
+    plan = m._skin_rec["auto"]
+    stream = torch.cuda.Stream()
+    with torch.cuda.stream(stream):
+        monkeypatch.setenv("TM_STATIC_IO", "0")
+        a.positions[0, 1] += .003
+        got = m.compute([a])
+        assert m._skin_rec["auto"] is plan
+        assert not np.array_equal(got["forces"], previous["forces"])
+        m.compute([a], stress=False)
+        m.compute([a])
+        assert m._skin_rec.get("auto") is not plan
+    tight = m.compute([a], skin=0.)
+    for k in saved:
+        np.testing.assert_array_equal(previous[k], saved[k])
+        tol = {"energy": len(a) * 1e-6, "forces": 1e-5, "stress": 1e-7}[k]
+        np.testing.assert_allclose(got[k], tight[k], atol=tol, rtol=0)
+
+
 @pytest.mark.parametrize("reason", ["label", "cell", "move", "wrap"])
 def test_portable_pruned_expiry(portable_fp32, reason):
     m = portable_fp32

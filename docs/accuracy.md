@@ -481,6 +481,10 @@ after filtering, a later change within half the skin but outside one
 atom's bound and a change of cell. Each omitted pair has an additional
 1e-6 Å allowance when comparing reference distances in fp64.
 
+Reusing CUDA submission arguments leaves the arithmetic unchanged.
+Check that changing the stream or output layout preserves results and
+that later calls leave previously returned arrays intact.
+
 A centred list uses a synthetic search reference. Even on the first
 call with that list, all current positions must pass the half-skin
 check against the computed midpoints. Distances, forces and stress

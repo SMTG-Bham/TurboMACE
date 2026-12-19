@@ -578,7 +578,9 @@ individual radius. A change in cell or an exceeded radius ends reuse.
 These choices affect the next search. Each reuse still checks every
 atom. The separate SM100 bare-structure policy keeps its existing widths.
 A matching graph, device, output layout and staging buffers let
-the model submit and collect a force call synchronously.
+the model submit and collect a force call synchronously. The cached
+arguments are specific to those buffers and that topology. Positions,
+cell, current stream and static I/O settings are read on every call.
 
 For up to 1,024 atoms with an unchanged, fully periodic cell and unchanged
 species, a rebuild can reuse the CUDA search table and system indices on

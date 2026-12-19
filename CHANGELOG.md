@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse stable CUDA submission arguments on automatic neighbour-list hits.
+
 - Reduce padded work on dense centred CUDA lists using per-atom
   displacement bounds in fixed orthorhombic cells.
 

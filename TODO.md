@@ -1,5 +1,8 @@
 ## CUDA inference
 
+- Profile the remaining native host time for 128 atoms on independent
+  streams, including buffer replacement and stress layout changes.
+
 - Measure the break-even length of per-atom pruning when fixed-cell
   trajectories switch between confined and diffusive motion.
 

@@ -336,6 +336,10 @@ For [compact centred lists](https://github.com/SMTG-Bham/TurboMACE/blob/main/ben
 include the one-time host copies and filtering in a short trajectory
 measurement. Compare a second trajectory whose list stays unfiltered.
 
+When measuring [native host overhead](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-host.md),
+alternate both implementations on a warmed graph as well as running
+the two independent processes. Record the cost of copying results.
+
 For the [first convolution](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-early.md),
 compare the default with `TM_CONV_BASIS_MIN=200` in separate processes.
 Time warm calls separately from the cost of constructing the products.

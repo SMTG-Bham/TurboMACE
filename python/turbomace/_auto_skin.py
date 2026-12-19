@@ -143,19 +143,24 @@ def _prepared(model, ref, pos, cell, stress, volume, index):
     np.copyto(rec["h_pos"], pos)
     np.copyto(rec["h_cell"], cell)
     static = (env_get("TM_STATIC_IO") or "").strip() != "0"
-    device = rec["d_out"]
-    if rec["outs"][0] == device and getattr(_core, "_packed_host_output", False):
-        device = 0  # The engine can write directly into the pinned output slots.
-    if direct is None:
-        snd = rcv = sh = 0
-    else:
-        snd, rcv, sh = (a.data_ptr() for a in ref["dev"])
-        ver = direct
+    # Topology tensors are immutable for one version. Cache scalar arguments
+    # in the pinned record, never the stream, geometry or returned arrays.
+    plan = rec.get("auto")
+    if plan is None or plan[0] is not td or plan[1] != direct:
+        device = rec["d_out"]
+        if rec["outs"][0] == device and getattr(_core, "_packed_host_output", False):
+            device = 0
+        if direct is None:
+            snd = rcv = sh = 0
+        else:
+            snd, rcv, sh = (a.data_ptr() for a in ref["dev"])
+            ver = direct
+        before = (n, e, 1, rec["d_pos"], td[1].data_ptr(), td[2].data_ptr(),
+                  snd, rcv, sh, ver, True, stress, *rec["outs"])
+        copies = (rec["in_ptr"], rec["d_pos"], rec["in_bytes"], rec["out_ptr"], device, rec["out_bytes"])
+        rec["auto"] = plan = (td, direct, before, copies)
     try:
-        model.engine.compute_io(n, e, 1, rec["d_pos"], td[1].data_ptr(), td[2].data_ptr(),
-                                snd, rcv, sh, ver, True, stress, *rec["outs"], _raw_stream(torch, index),
-                                rec["in_ptr"], rec["d_pos"], rec["in_bytes"], rec["out_ptr"], device,
-                                rec["out_bytes"], static, rec["d_cell"], True)
+        model.engine.compute_io(*plan[2], _raw_stream(torch, index), *plan[3], static, rec["d_cell"], True)
     except RuntimeError:
         model._skin_rec = None
         raise

@@ -2416,9 +2416,7 @@ class TurboMACE:
             On HIP, ``turbomace._hip.OutOfMemoryError`` if a single structure cannot fit after
             workspace cleanup. Other native runtime errors propagate without retry.
         """
-        from .neighbors import build_graph
-
-        atoms_list, single = _atoms_sequence(atoms_list)
+        atoms_list, single = (atoms_list.copy(), False) if type(atoms_list) is list else _atoms_sequence(atoms_list)
         if response:
             from .response import compute_with_response
 
@@ -2464,6 +2462,8 @@ class TurboMACE:
             if _cuda_gpu_list(atoms_list):
                 return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms,
                                           atom_virial=atom_virial)
+        from .neighbors import build_graph
+
         # CPU: keep the list's int32 indices and image indices, the engine forms the shifts (TM_NL_IMAGES=0: old path)
         images = not (self.is_cuda or self.is_metal) and os.environ.get("TM_NL_IMAGES", "") != "0"
         with omp_threads(self):  # the model's num_threads

@@ -871,6 +871,9 @@ reuse policies with Symmetrix and includes zero-skin controls.
 The [table refit trial](baselines/cuda-auto-refit.md) shows why material
 transitions have to be included when measuring warm-up costs.
 
+For [native host timing](baselines/cuda-host.md), include the Python
+call and result copies. Repeat close comparisons in both orders.
+
 For the [dense first-layer basis](baselines/cuda-early.md), use both
 medium models, 64 and 128 atoms, and separate build records. Record the
 first call and steady-state time separately.
