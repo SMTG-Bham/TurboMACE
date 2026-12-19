@@ -106,6 +106,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "training-symcon-orders": Benchmark("bench.training_symcon_orders", STUDY, "projected symmetric contraction at correlation orders 1-4 and hidden irreps up to 2e: plan storage, per-atom intermediates, step time and peak memory (#799)"),
     "centred-energy": Benchmark("bench.centred_energy", STUDY, "force fine-tuning objectives on rMD17: total, centred, per-atom energy and forces only (#805)"),
     "training-graph": Benchmark("bench.training_graph", STUDY, "force-training step replayed as a CUDA graph against the eager step (#802)"),
+    "training-graph-buckets": Benchmark("bench.training_graph_buckets", STUDY, "replayed training steps over batches of changing atom and edge counts (GraphedSteps' bounded cache) against eager steps: hit rate, recordings, pools, pass time (#802)"),
     "training-graph-curve": Benchmark("bench.training_graph_curve", STUDY, "2,000-update fine-tuning curves, replayed CUDA-graph steps against eager steps (#802)"),
     "phonon-bloch": Benchmark("bench.phonon_bloch", STUDY, "exact force constants at any wave vector from the primitive cell (turbomace.bloch) against supercell phonons: time, memory, band error"),
     "hybrid-muon": Benchmark("bench.hybrid_muon", STUDY, "force fine-tuning on rMD17 with Adam everywhere against Muon on the channel matrices plus Adam (turbomace.optim)"),

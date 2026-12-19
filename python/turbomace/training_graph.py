@@ -22,15 +22,19 @@ A batch is a dict of tensors on the weights' device: ``positions``, ``species``,
 ``receiver`` and ``shifts`` as for :meth:`~turbomace.training.TrainableProgram.forward`, plus whatever ``loss_fn``
 reads (labels, weights). Every batch must match the first in shapes and dtypes (pad edges with
 :func:`pad_edges`), and in ``n_systems``, features and heads, which are fixed at recording.
+
+For batches of several shapes, :class:`GraphedSteps` keeps one recording per shape in a bounded cache, padding edge
+counts up to a bucket so that batches of one atom count share a recording.
 """
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from typing import Callable, Optional
 
 import torch
 
-__all__ = ["GraphedStep", "pad_edges"]
+__all__ = ["GraphedStep", "GraphedSteps", "pad_edges"]
 
 _GRAPH = ("positions", "species", "system", "sender", "receiver", "shifts")
 
@@ -430,6 +434,155 @@ class GraphedStep:
                         v.copy_(new_inputs[k], non_blocking=True)
         self.graph.replay()
         return self.loss
+
+
+class GraphedSteps:
+    """Recorded training steps for batches of several shapes: one :class:`GraphedStep` per shape, recorded when the
+    shape first appears and kept in a bounded least-recently-used cache.
+
+    ::
+
+        steps = GraphedSteps(net, opt, loss_fn, r_max=model.r_max, edge_bucket=256, max_graphs=8)
+        for batch in batches:        # any atom counts and edge counts
+            loss = steps(batch)
+        print(steps.stats)           # calls, hits, recordings, evictions, record_seconds, pool_bytes, ...
+
+    Each call trains exactly one step on its batch. A batch's edges are first padded with :func:`pad_edges` up to the
+    next multiple of ``edge_bucket``, so batches whose edge counts differ by less than a bucket share a recording;
+    atom counts and every other entry's shape stay exact, so a batch of another atom count is another shape. A shape
+    seen for the first time is recorded with ``train_warmup=False`` (recording trains nothing) and then replayed.
+    When ``max_graphs`` recordings are held, the least recently used one is dropped: its graph and memory pool are
+    released once nothing refers to its outputs any more (the ``loss`` tensors its calls returned).
+
+    Batches of one shape must have one number of systems. By default each batch is required to carry a per-system
+    tensor (the reference energies, say: leading dimension the number of systems at recording), which then tells
+    shapes with different system counts apart; otherwise pass ``n_systems``, a function of the batch (it may read
+    the device, a host synchronisation per call).
+
+    Parameters
+    ----------
+    net, optimizer, loss_fn
+        As for :class:`GraphedStep`.
+    r_max : float, optional
+        The model's cutoff (:attr:`turbomace.model.TurboMACE.r_max`), for the padding edges; needed with
+        ``edge_bucket``.
+    edge_bucket : int or None
+        Pad edges up to a multiple of this (default 256); ``None`` keeps edge counts exact.
+    max_graphs : int
+        Recordings held at once (default 8).
+    n_systems : callable, optional
+        ``n_systems(batch) -> int``, part of the shape (see above).
+    **kwargs
+        Passed to every :class:`GraphedStep`: ``warmup``, ``features``, ``backward_inputs``, ``skip_nonfinite``.
+
+    Attributes
+    ----------
+    stats : dict
+        ``calls``; ``hits`` (calls replaying a held recording); ``recordings`` (misses); ``evictions``;
+        ``record_seconds`` (making the recordings: warm-up and recording); ``graphs`` (held now); ``pool_bytes``
+        (device memory the held recordings keep, each measured as the growth of the allocator's reserved memory
+        while it was made); ``edges`` and ``padded_edges`` (summed over calls).
+    last : GraphedStep or None
+        The recording the last call replayed (its ``energy``, ``forces``, ``skipped``).
+    """
+
+    def __init__(self, net, optimizer, loss_fn: Callable, *, r_max: Optional[float] = None,
+                 edge_bucket: Optional[int] = 256, max_graphs: int = 8, n_systems: Optional[Callable] = None,
+                 **kwargs):
+        for key in ("example", "train_warmup", "accumulate"):
+            if key in kwargs:
+                raise TypeError(f"GraphedSteps makes each recording from the first batch of its shape, with "
+                                f"train_warmup=False and accumulate=1: {key}= is not an option")
+        if isinstance(max_graphs, bool) or not isinstance(max_graphs, int) or max_graphs < 1:
+            raise ValueError("max_graphs must be a positive integer")
+        if edge_bucket is not None:
+            if isinstance(edge_bucket, bool) or not isinstance(edge_bucket, int) or edge_bucket < 1:
+                raise ValueError("edge_bucket must be a positive integer or None")
+            if r_max is None:
+                raise ValueError("padding edges to a bucket needs the model's r_max")
+        if n_systems is not None and not callable(n_systems):
+            raise TypeError("n_systems must be a function of the batch")
+        self.net, self.optimizer, self.loss_fn = net, optimizer, loss_fn
+        self.r_max, self.edge_bucket, self.max_graphs, self.n_systems = r_max, edge_bucket, max_graphs, n_systems
+        self.kwargs = kwargs
+        self._held = OrderedDict()
+        self._pool = {}
+        self.last = None
+        self.stats = dict(calls=0, hits=0, recordings=0, evictions=0, record_seconds=0.0, graphs=0, pool_bytes=0,
+                          edges=0, padded_edges=0)
+
+    @property
+    def hit_rate(self) -> float:
+        """Hits over calls (0 before the first call)."""
+        return self.stats["hits"] / self.stats["calls"] if self.stats["calls"] else 0.0
+
+    def pad(self, batch: dict) -> dict:
+        """``batch`` with its edges padded up to the next multiple of ``edge_bucket`` (itself without a bucket)."""
+        if self.edge_bucket is None:
+            return batch
+        e = int(batch["sender"].shape[0])
+        target = max(1, -(-e // self.edge_bucket)) * self.edge_bucket
+        return batch if target == e else pad_edges(batch, target, self.r_max)
+
+    @staticmethod
+    def _signature(value):
+        if torch.is_tensor(value):
+            return ("tensor", tuple(value.shape), value.dtype, value.device)
+        if isinstance(value, dict):
+            return ("dict", tuple(sorted((k, GraphedSteps._signature(v)) for k, v in value.items())))
+        if value is None or isinstance(value, (bool, int, float, str)):
+            return ("value", value)
+        return ("object", id(value))
+
+    def __call__(self, batch: dict) -> torch.Tensor:
+        """Pad ``batch``'s edges, then replay the recording of its shape (recording it first if it is new); returns
+        that recording's :attr:`GraphedStep.loss`."""
+        import time
+
+        if not isinstance(batch, dict):
+            raise ValueError("a batch is a dict of tensors")
+        e = int(batch["sender"].shape[0])
+        batch = self.pad(batch)
+        key = tuple(sorted((k, self._signature(v)) for k, v in batch.items()))
+        n = None
+        if self.n_systems is not None:
+            n = int(self.n_systems(batch))
+            key = key + (("n_systems", n),)
+        step = self._held.get(key)
+        self.stats["calls"] += 1
+        self.stats["edges"] += e
+        self.stats["padded_edges"] += int(batch["sender"].shape[0]) - e
+        if step is None:
+            if n is None:
+                count = int(torch.unique(batch["system"]).numel())
+                if not any(torch.is_tensor(v) and v.dim() >= 1 and v.shape[0] == count
+                           for k, v in batch.items() if k not in _GRAPH):
+                    raise ValueError(f"the batch has {count} systems but no per-system tensor (leading dimension "
+                                     f"{count}) to tell it from a batch of the same shapes with another number of "
+                                     "systems: add one (the reference energies) or pass n_systems=")
+            while len(self._held) >= self.max_graphs:
+                old, _ = self._held.popitem(last=False)
+                self._pool.pop(old, None)
+                self.stats["evictions"] += 1
+            device = batch["positions"].device
+            torch.cuda.synchronize(device)
+            torch.cuda.empty_cache()
+            reserved = torch.cuda.memory_reserved(device)
+            t0 = time.perf_counter()
+            step = GraphedStep(self.net, self.optimizer, self.loss_fn, batch, n_systems=n, train_warmup=False,
+                               **self.kwargs)
+            self.stats["record_seconds"] += time.perf_counter() - t0
+            torch.cuda.empty_cache()
+            self._pool[key] = max(0, torch.cuda.memory_reserved(device) - reserved)
+            self._held[key] = step
+            self.stats["recordings"] += 1
+        else:
+            self._held.move_to_end(key)
+            self.stats["hits"] += 1
+        self.stats["graphs"] = len(self._held)
+        self.stats["pool_bytes"] = sum(self._pool.values())
+        self.last = step
+        return step(batch)
 
 
 _MISSING = object()

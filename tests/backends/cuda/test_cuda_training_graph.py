@@ -14,7 +14,7 @@ from support.model_cases import variant_export
 from turbomace import load
 from turbomace.neighbors import build_graph
 from turbomace.training import TrainableProgram
-from turbomace.training_graph import GraphedStep, pad_edges
+from turbomace.training_graph import GraphedStep, GraphedSteps, pad_edges
 
 pytestmark = [pytest.mark.cuda, pytest.mark.usefixtures("cuda_device")]
 
@@ -466,3 +466,75 @@ def test_fixed_features_follow_each_batchs_systems(variant, features):
     _same_training(net_e, opt_e, net_g, opt_g)
     with pytest.raises(ValueError, match="recorded with features"):
         step({**fwd[1], "inputs": net_g.prepare_inputs(fwd[1]["system"], n, features)})
+
+
+def _raw_batches(program, dtype, seeds, pick):
+    """Unpadded batches (each its own edge count), for GraphedSteps to pad."""
+    tm = load(program, radial="exact")
+    out = []
+    for seed in seeds:
+        structures = sample_structures(seed=seed)[pick]
+        g, _, _ = build_graph(structures, tm.r_max, tm.species_of)
+        t = lambda a, dt=None: torch.as_tensor(np.ascontiguousarray(a), dtype=dt, device="cuda")  # noqa: E731
+        rng = np.random.default_rng(seed)
+        out.append((dict(positions=t(g.positions, dtype), species=t(g.species), system=t(g.system),
+                         sender=t(g.sender), receiver=t(g.receiver), shifts=t(g.shifts, dtype),
+                         energy=t(rng.normal(size=g.n_systems), dtype),
+                         forces=t(rng.normal(size=(len(g.positions), 3)), dtype)), g.n_systems))
+    return out, tm.r_max
+
+
+@pytest.mark.parametrize("max_graphs", [8, 1])
+def test_bucketed_steps_train_as_eager_steps_across_shapes(max_graphs):
+    """GraphedSteps over batches of two atom counts and changing edge counts trains as the eager steps on the
+    unpadded batches, step for step: one recording per (atom count, edge bucket), replayed on hits; with
+    max_graphs=1 every change of shape evicts and records again, and training is unchanged."""
+    program = variant_export("residual")
+    big, r_max = _raw_batches(program, torch.float64, range(4), slice(None))
+    small, _ = _raw_batches(program, torch.float64, range(4), slice(0, 2))
+    batches = [x for pair in zip(big, small) for x in pair] + big[:2]
+    edges = {int(b["sender"].shape[0]) for b, _ in batches}
+    assert len(edges) > 2 and len({b["positions"].shape for b, _ in batches}) == 2
+    net_e, opt_e, net_g, opt_g = _pair(program)
+    steps = GraphedSteps(net_g, opt_g, _loss, r_max=r_max, edge_bucket=64, max_graphs=max_graphs, warmup=1)
+    for b, n in batches:
+        _eager(net_e, opt_e, b, n, None)
+        loss = steps(b)
+        torch.testing.assert_close(loss, steps.last.loss)
+        assert int(steps.last.static["sender"].shape[0]) % 64 == 0
+    _same_training(net_e, opt_e, net_g, opt_g)
+    st = steps.stats
+    keys = {(int(b["positions"].shape[0]), -(-int(b["sender"].shape[0]) // 64)) for b, _ in batches}
+    assert st["calls"] == len(batches) and st["hits"] + st["recordings"] == st["calls"]
+    assert st["graphs"] == min(max_graphs, len(keys)) and st["evictions"] == st["recordings"] - st["graphs"]
+    assert st["padded_edges"] > 0 and st["edges"] == sum(int(b["sender"].shape[0]) for b, _ in batches)
+    assert st["record_seconds"] > 0 and st["pool_bytes"] > 0
+    if max_graphs == 1:
+        assert st["recordings"] == len(batches) and steps.hit_rate == 0.0  # the shape changes every call
+    else:
+        assert st["recordings"] == len(keys) < len(batches) and steps.hit_rate > 0
+
+
+def test_bucketed_steps_refusals_and_system_counts():
+    """Options GraphedSteps sets itself are refused, a bucket needs r_max, and a batch without a per-system entry
+    needs n_systems= (else two batches of one shape and another system count could share a recording)."""
+    program = variant_export("residual")
+    (b, n), = _raw_batches(program, torch.float64, [0], slice(None))[0]
+    net_e, opt_e, net_g, opt_g = _pair(program)
+    for bad in (dict(example=b), dict(train_warmup=True), dict(accumulate=2)):
+        with pytest.raises(TypeError, match="not an option"):
+            GraphedSteps(net_g, opt_g, _loss, r_max=5.0, **bad)
+    with pytest.raises(ValueError, match="r_max"):
+        GraphedSteps(net_g, opt_g, _loss)
+    with pytest.raises(ValueError, match="max_graphs"):
+        GraphedSteps(net_g, opt_g, _loss, edge_bucket=None, max_graphs=0)
+
+    def forces_only(e, f, batch):
+        return ((f - batch["forces"]) ** 2).mean()
+
+    no_energy = {k: v for k, v in b.items() if k != "energy"}
+    with pytest.raises(ValueError, match="per-system tensor"):
+        GraphedSteps(net_g, opt_g, forces_only, edge_bucket=None)(no_energy)
+    steps = GraphedSteps(net_g, opt_g, forces_only, edge_bucket=None, n_systems=lambda batch: n, warmup=1)
+    steps(no_energy)
+    assert steps.stats["recordings"] == 1 and steps.last.n_systems == n

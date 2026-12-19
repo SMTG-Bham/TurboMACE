@@ -154,7 +154,7 @@ the selector flags below.
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | [`quartic-mts`](baselines/b200-quartic-transfer-780.md) | `quartic_mts.py` | `--experimental --model PATH --seed N --element Si`, also Ge and C. For C use `--sample-fs 8`. Use `--controls` for matched harmonic comparisons and `--mode cost` for force timings. See the [initial Si study](baselines/b200-quartic-mts-780.md) and [long Ge and fine C controls](baselines/b200-quartic-controls-780.md). |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon`, `expanded-water` (`--long`: `expanded_long.py`, `--long-analysis`: `expanded_long_analysis.py`, `--paired`: `expanded_paired.py`, `--diagnose`: `expanded_diagnose.py`), `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-graph-buckets`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon`, `expanded-water` (`--long`: `expanded_long.py`, `--long-analysis`: `expanded_long_analysis.py`, `--paired`: `expanded_paired.py`, `--diagnose`: `expanded_diagnose.py`), `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -1068,9 +1068,11 @@ loss curves, the weights and the test errors. See the [16 December baseline](bas
 `--contraction reference` runs the steps with the reference contraction instead of the default projected one; the
 [combined baseline](baselines/training-graph-projected-2026-12-16-b200.md) shows replay and the projections
 composing: 3.5–6.3× over the reference eager step in fp32.
-`--contraction reference` runs the steps with the reference contraction instead of the default projected one; the
-[combined baseline](baselines/training-graph-projected-2026-12-16-b200.md) shows replay and the projections
-composing: 3.5–6.3× over the reference eager step in fp32.
+`turbomace bench training-graph-buckets MODEL.tmace DATA_DIR` trains a pass over batches of eight rMD17 molecules
+drawn at random from ethanol, malonaldehyde and uracil, so atom and edge counts change from batch to batch, eagerly and
+with `GraphedSteps` for several edge buckets and cache sizes. It reports the pass time with recordings included,
+the median step, the hit rate, recordings, evictions, recording time, the memory the recordings keep and the
+padding fraction.
 
 ## Restricted training backward
 
