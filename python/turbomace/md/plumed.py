@@ -31,7 +31,7 @@ accepted step.
   temperature.
 - **Refused** before any PLUMED file is opened (the MD guide gives each reason, #991): other Monte Carlo moves (their
   trial geometries would need PLUMED calculations without updates), ``domains=`` and ``MultiGPU`` (no gather and
-  scatter of a structure for PLUMED), HMA (biased forces or reweighting is not settled), and a managed run's
+  scatter of a structure for PLUMED), HMA (the biased or the unbiased potential: not settled), and a managed run's
   continuation (MD carries no PLUMED state to restore).
 """
 
@@ -68,8 +68,8 @@ def check_run(md, bias, first_step, exchange):
                                   "split over ranks is not gathered for PLUMED, nor its bias forces scattered back")
     if md.hma is not None:
         raise NotImplementedError("HMA with a PLUMED bias is not implemented: its estimators assume the canonical "
-                                  "distribution of the forces they use, and whether a biased run should use the "
-                                  "biased forces or reweight by the bias is not settled")
+                                  "distribution of the potential whose forces they use, and whether they should "
+                                  "apply to the biased or the unbiased potential (reweighted) is not settled")
     from .montecarlo import MonteCarloBarostat
 
     if any(getattr(c, "evaluates", False) and not isinstance(c, MonteCarloBarostat) for c in md.ensemble.components):

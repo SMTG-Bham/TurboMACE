@@ -108,7 +108,7 @@ def test_metad_deposits_once_per_pace_through_a_dropped_structure(tmp_path):
     assert len(table(tmp_path / "wild" / "COLVAR")) == 1  # its step 0, and nothing from the abandoned step
 
 
-@pytest.mark.parametrize("case", ["ramp", "first_step", "exchange", "hma", "inputs", "type"])
+@pytest.mark.parametrize("case", ["ramp", "first_step", "exchange", "hma", "domains", "inputs", "type"])
 def test_refusals_before_any_plumed_file(tmp_path, case):
     ats = [thermal_argon((2, 2, 2), 40.0, s, 5.26) for s in (1, 2)]
     inputs = [restraint(tmp_path / "a"), restraint(tmp_path / "b")]
@@ -122,6 +122,8 @@ def test_refusals_before_any_plumed_file(tmp_path, case):
         run_kw["first_step"], err, match = 5, ValueError, "no PLUMED state"
     elif case == "hma":  # (biased forces or reweighting: not settled)
         md_kw["hma"], match = HMA(), "not settled"
+    elif case == "domains":  # (a split structure is not gathered for PLUMED)
+        md_kw["domains"], match = (1, 1, 2), "not gathered"
     elif case == "exchange":  # (passthrough: TurboMACE cannot tell where its biases belong)
         run_kw["exchange"] = ReplicaExchange(interval=2)
         bias = PlumedBias([metad(tmp_path / "a"), metad(tmp_path / "b")], policy="passthrough")
