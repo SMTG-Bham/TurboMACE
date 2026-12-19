@@ -1,0 +1,286 @@
+"""CUDA spline-table choices, growth and host builds, one fresh process per case (#970, #971, #972).
+
+Three studies on a random-alloy cell (MACE-MPA-0 or MACE-OMAT-0 medium, fixed element sets):
+
+* ``select`` (#970): the automatic choice against forced cubic (``TM_CUDA_QUINTIC=0`` with a budget that fits),
+  forced quintic (``TM_CUDA_QUINTIC=1``) and ``radial="exact"``. The default budget is kept for ``auto``.
+* ``grow`` (#971): prepare the first ``n-1`` elements of a set, then call a cell that adds the last one. Incremental
+  device reuse (default) against ``TM_TABLE_INCR=0``, with the reused and rebuilt pair counts from ``TM_PROFILE``.
+* ``host`` (#972): the host builder (``TM_TABLE_DEVICE=0``) against the default device builder, for fresh builds and
+  for one added element. Host RSS is reported separately from device memory.
+
+Each case runs in a child process with the kernel cache warm (one throw-away case runs first). The child reports
+load, first-call and steady-state times; the parent samples device memory with ``nvidia-smi`` (the job's GPU must not
+be shared) and parses the table choice, coefficient bytes and build timings from the child's ``TM_PROFILE`` output.
+
+    python -m bench.cuda_spline_tables select MODEL.tmace --sets 2 8 12 30 --precision fp32 fp64 --output OUT.json
+    python -m bench.cuda_spline_tables grow MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json
+    python -m bench.cuda_spline_tables host MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import statistics
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime
+
+# Fixed element sets. 8 is the perovskite set of default_spline_budget's docstring; the rest extend it.
+SETS = {
+    2: (14, 8),                                                   # Si, O: a small cubic case
+    8: (38, 56, 20, 22, 40, 72, 41, 8),                           # (Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3
+    12: (38, 56, 20, 22, 40, 72, 41, 8, 12, 13, 14, 26),          # + Mg, Al, Si, Fe
+    30: (38, 56, 20, 22, 40, 72, 41, 8, 12, 13, 14, 26,
+         1, 3, 5, 6, 7, 9, 11, 15, 16, 17, 19, 24, 25, 27, 28, 29, 30, 50),
+}
+BIG = 64 << 30  # a budget both tables fit in (forced cubic and quintic)
+HOLD = 0.3      # seconds the child waits after each phase, longer than the sampling interval
+
+_RADIAL = re.compile(r"CUDA radial: (\w+), (\d+) coefficient bytes")
+_PAIRS = re.compile(r"spline tables \(device\): (\d+) pairs \((\d+) reused, (\d+) built\)")
+_SEARCH = re.compile(r"spline tables \(device\): (\d+) pair\(s\), (\d+) intervals, (\d+) columns: colmax ([\d.]+) ms, "
+                     r"search ([\d.]+) ms, fill ([\d.]+) ms")
+_UPLOAD = re.compile(r"spline tables: (direct fp32 upload|device layout \+ upload) ([\d.]+) ms \((\d+) MB\)")
+
+
+def cell(numbers, atoms=1536, a=4.1, seed=0):
+    """A rattled fcc cell (8 x 8 x 6 conventional cells) with the elements assigned at random, every one present."""
+    import numpy as np
+    from ase.build import bulk
+
+    reps = {1536: (8, 8, 6), 864: (6, 6, 6), 256: (4, 4, 4)}[atoms]
+    at = bulk("Cu", "fcc", a=a, cubic=True) * reps
+    rng = np.random.default_rng(seed)
+    z = np.array(list(numbers) * (len(at) // len(numbers) + 1))[: len(at)]
+    rng.shuffle(z)
+    at.set_atomic_numbers(z)
+    at.rattle(0.05, seed=seed + 1)
+    return at
+
+
+def parse_profile(err: str) -> dict:
+    """Table facts from a child's stderr (the last preparation wins; ``tables`` lists every one)."""
+    tables = [{"radial": m[1], "bytes": int(m[2])} for m in _RADIAL.finditer(err)]
+    out = {"tables": tables}
+    if tables:
+        out.update(tables[-1])
+    pairs = [tuple(int(x) for x in m.groups()) for m in _PAIRS.finditer(err)]
+    if pairs:
+        out["pairs"], out["reused"], out["built"] = pairs[-1]
+    searches = [m.groups() for m in _SEARCH.finditer(err)]
+    if searches:
+        out["search_ms"] = [float(s[4]) for s in searches]
+        out["fill_ms"] = [float(s[5]) for s in searches]
+        out["colmax_ms"] = [float(s[3]) for s in searches]
+        out["intervals"] = int(searches[-1][1])
+    ups = [m.groups() for m in _UPLOAD.finditer(err)]
+    if ups:
+        out["upload"] = [{"kind": u[0], "ms": float(u[1]), "MB": int(u[2])} for u in ups]
+    out["device_build"] = "spline tables (device)" in err
+    return out
+
+
+def _rss_mb() -> float:
+    with open("/proc/self/statm") as f:
+        return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 2**20
+
+
+def _peak_rss_mb() -> float:
+    import resource
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+
+
+def child(spec: dict) -> dict:
+    """Run one case in this process (``--child JSON``): times and RSS, phase stamps for the memory sampler."""
+    import numpy as np
+    import torch  # noqa: F401  (import order under CUDA, build_tools/README.md)
+    from turbomace import load
+
+    stamps = {"start": time.time()}
+    kw = {"device": "cuda", "precision": spec["precision"]}
+    if spec.get("exact"):
+        kw["radial"] = "exact"
+    if spec.get("budget") is not None:
+        kw["spline_mem_budget"] = int(spec["budget"])
+    if spec.get("prepare"):
+        kw["elements"] = list(spec["prepare"])
+    t0 = time.perf_counter()
+    tm = load(spec["model"], **kw)
+    t_load = time.perf_counter() - t0
+    rss_load = _rss_mb()
+    stamps["loaded"] = time.time()
+    time.sleep(HOLD)  # the sampler sees the retained memory of each phase
+    at = cell(spec["numbers"], spec["atoms"])
+    t0 = time.perf_counter()
+    first = tm.compute(at, forces=True, stress=True)
+    t_first = time.perf_counter() - t0
+    stamps["first"] = time.time()
+    rss_first, peak_first = _rss_mb(), _peak_rss_mb()
+    time.sleep(HOLD)
+    times = []
+    for i in range(spec["warmup"] + spec["calls"]):
+        t0 = time.perf_counter()
+        r = tm.compute(at, forces=True, stress=True)
+        np.asarray(r["forces"])
+        if i >= spec["warmup"]:
+            times.append(time.perf_counter() - t0)
+    stamps["steady"] = time.time()
+    time.sleep(HOLD)
+    stamps["end"] = time.time()
+    med = statistics.median(times)
+    return {"load_s": t_load, "first_s": t_first, "median_ms": 1e3 * med,
+            "min_ms": 1e3 * min(times), "max_ms": 1e3 * max(times), "atom_steps_per_s": len(at) / med,
+            "energy": float(first["energy"]), "forces": np.asarray(first["forces"]).tolist() if spec.get("keep") else None,
+            "rss_load_mb": rss_load, "rss_after_first_mb": rss_first, "peak_rss_mb": peak_first,
+            "atoms": len(at), "stamps": stamps}
+
+
+class Sampler:
+    """Device memory from ``nvidia-smi`` every ``ms`` milliseconds (``memory.used``, MiB, with timestamps)."""
+
+    def __init__(self, ms=20):
+        gpu = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
+        self.p = subprocess.Popen(["nvidia-smi", "-i", gpu, "--query-gpu=timestamp,memory.used",
+                                   "--format=csv,noheader,nounits", f"-lms={ms}"],
+                                  stdout=subprocess.PIPE, text=True)
+        self.samples = []
+        self.t = threading.Thread(target=self._read, daemon=True)
+        self.t.start()
+
+    def _read(self):
+        for line in self.p.stdout:
+            try:
+                ts, mib = line.split(",")
+                t = datetime.strptime(ts.strip(), "%Y/%m/%d %H:%M:%S.%f").timestamp()
+                self.samples.append((t, float(mib)))
+            except ValueError:
+                pass
+
+    def stop(self):
+        self.p.terminate()
+        self.p.wait()
+        self.t.join(timeout=2)
+
+    def peak(self, t0, t1):
+        vals = [m for t, m in self.samples if t0 <= t <= t1]
+        return max(vals) if vals else None
+
+
+def run_case(spec: dict, env: dict, sampler: Sampler, base_mib: float) -> dict:
+    e = dict(os.environ)
+    for k in ("TM_CUDA_QUINTIC", "TM_TABLE_INCR", "TM_TABLE_DEVICE", "TM_DEBUG"):
+        e.pop(k, None)
+    e.update({k: str(v) for k, v in env.items()})
+    e["TM_PROFILE"] = "1"
+    p = subprocess.run([sys.executable, "-m", "bench.cuda_spline_tables", "--child", json.dumps(spec)],
+                       env=e, capture_output=True, text=True)
+    if p.returncode:
+        return {"error": p.stderr[-2000:], **spec, "env": env}
+    res = json.loads(p.stdout.strip().splitlines()[-1])
+    time.sleep(0.1)  # let the sampler catch up
+    st = res.pop("stamps")
+    # phases: start | load | loaded + HOLD | first call | first + HOLD | steady calls | steady + HOLD = end
+    edges = {"load": (st["start"], st["loaded"] + HOLD), "first": (st["loaded"] + HOLD, st["first"] + HOLD),
+             "steady": (st["first"] + HOLD, st["end"]), "total": (st["start"], st["end"])}
+    for name, (t0, t1) in edges.items():
+        pk = sampler.peak(t0, t1)
+        res[f"peak_vram_{name}_mib"] = None if pk is None else pk - base_mib
+    for name in ("loaded", "first", "steady"):  # the last sample of each hold: what the phase kept
+        vals = [m for t, m in sampler.samples if st[name] <= t <= st[name] + HOLD]
+        res[f"retained_vram_{name}_mib"] = vals[-1] - base_mib if vals else None
+    res.update(parse_profile(p.stderr))
+    res["spec"] = {k: v for k, v in spec.items() if k != "model"}
+    res["env"] = env
+    return res
+
+
+def cases(study, sets, precisions, args):
+    """(label, spec, env) for each case of a study."""
+    common = {"model": args.model, "atoms": args.atoms, "warmup": args.warmup, "calls": args.calls}
+    for p in precisions:
+        for n in sets:
+            nums = SETS[n]
+            if study == "select":
+                yield (f"{p} {n} auto", {**common, "precision": p, "numbers": nums}, {})
+                yield (f"{p} {n} cubic", {**common, "precision": p, "numbers": nums, "budget": BIG},
+                       {"TM_CUDA_QUINTIC": 0})
+                yield (f"{p} {n} quintic", {**common, "precision": p, "numbers": nums, "budget": BIG},
+                       {"TM_CUDA_QUINTIC": 1})
+                yield (f"{p} {n} exact", {**common, "precision": p, "numbers": nums, "exact": True}, {})
+            elif study == "grow":
+                for incr in (1, 0):
+                    yield (f"{p} {n - 1}->{n} incr={incr}",
+                           {**common, "precision": p, "numbers": nums, "prepare": nums[:-1], "budget": args.budget},
+                           {"TM_TABLE_INCR": incr})
+                yield (f"{p} {n} fresh", {**common, "precision": p, "numbers": nums, "budget": args.budget}, {})
+            elif study == "host":
+                for dev in (1, 0):
+                    yield (f"{p} {n} fresh device={dev}",
+                           {**common, "precision": p, "numbers": nums, "budget": args.budget}, {"TM_TABLE_DEVICE": dev})
+                    yield (f"{p} {n - 1}->{n} device={dev}",
+                           {**common, "precision": p, "numbers": nums, "prepare": nums[:-1], "budget": args.budget},
+                           {"TM_TABLE_DEVICE": dev})
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--child", help=argparse.SUPPRESS)
+    ap.add_argument("study", nargs="?", choices=("select", "grow", "host"))
+    ap.add_argument("model", nargs="?")
+    ap.add_argument("--sets", type=int, nargs="+", default=[8, 12, 30], choices=sorted(SETS))
+    ap.add_argument("--precision", nargs="+", default=["fp32", "fp64"], choices=("fp32", "fp64", "mixed"))
+    ap.add_argument("--atoms", type=int, default=1536, choices=(256, 864, 1536))
+    ap.add_argument("--warmup", type=int, default=3)
+    ap.add_argument("--calls", type=int, default=20)
+    ap.add_argument("--budget", type=int, default=None,
+                    help="spline_mem_budget in bytes for grow and host (default: the device default)")
+    ap.add_argument("--repeats", type=int, default=2,
+                    help="processes per case, back to back (the first can compile kernels; report the last)")
+    ap.add_argument("--output", required=False)
+    args = ap.parse_args(argv)
+    if args.child:
+        print(json.dumps(child(json.loads(args.child))))
+        return 0
+    if not args.study or not args.model:
+        ap.error("study and model are required")
+    sampler = Sampler()
+    time.sleep(0.5)
+    base = min(m for _, m in sampler.samples) if sampler.samples else 0.0
+    # warm the kernel cache once so first calls measure the tables, not NVRTC
+    warm = {"model": args.model, "atoms": args.atoms, "warmup": 0, "calls": 1, "precision": args.precision[0],
+            "numbers": SETS[2]}
+    for p in args.precision:
+        run_case({**warm, "precision": p}, {}, sampler, base)
+    out = {"study": args.study, "model": os.path.basename(args.model), "base_vram_mib": base, "cases": []}
+    import torch
+    out["device"] = torch.cuda.get_device_name(0)
+    out["revision"] = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
+                                     cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))).stdout.strip()
+    for label, spec, env in cases(args.study, args.sets, args.precision, args):
+        for rep in range(args.repeats):
+            r = run_case(spec, env, sampler, base)
+            r["label"], r["repeat"] = label, rep
+            out["cases"].append(r)
+            if "error" in r:
+                print(f"{label:28s} ERROR {r['error'][-300:]}", flush=True)
+                continue
+            print(f"{label:28s} {r.get('radial', '?'):8s} {r.get('bytes', 0) / 2**20:8.1f} MiB  "
+                  f"first {r['first_s']:6.2f} s  median {r['median_ms']:8.2f} ms  "
+                  f"VRAM peak {r['peak_vram_total_mib'] or 0:7.0f} kept {r['retained_vram_steady_mib'] or 0:7.0f} MiB  "
+                  f"RSS {r['peak_rss_mb']:6.0f} MB  pairs {r.get('reused', '-')}/{r.get('pairs', '-')} reused",
+                  flush=True)
+            if args.output:
+                with open(args.output, "w") as f:
+                    json.dump(out, f, indent=1)
+    sampler.stop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
