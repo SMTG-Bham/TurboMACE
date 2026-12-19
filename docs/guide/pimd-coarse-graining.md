@@ -21,9 +21,9 @@ Every weight vector that starts with 1 gives the same mean, and the weights set 
 
 `turbomace bench mean-force-variance` compares the labels with `centroid_forces` on one hydrogen atom in a quartic trap, at 8–32 beads. See the [19 December baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/mean-force-variance-2026-12-19.md).
 
-- **Run curvature:** take `k` as the run's mean curvature, `<-F . q> / <q . q>` over the saved beads. The noise is then 2–8% of the centroid label's.
+- **Fitted weights:** `fit_replica_weights(positions, forces, masses, temperature)` returns the weights with the smallest mean square of the label, which are the least noisy. It is a least-squares fit over the beads, needing no bins of the coordinate. Fit on other frames than you label, for example on one half of the walkers for the other. In the trap these gave 2–8% of the centroid label's noise, as did the harmonic weights for the run's mean curvature, `<-F . q> / <q . q>`.
 - **Fixed weights:** the trap's harmonic part, bead 0 alone or all ones are noisier, and lose more as `P` grows.
-- **Not measured:** these weights take one curvature for every atom and direction. Check the label noise on the system itself before relying on the gain.
+- **Not measured:** the weights are shared by every atom and direction. Compare the weightings on the system itself: their differences in noise are the differences in the label's mean square.
 
 ## Fit and compare the spectrum
 

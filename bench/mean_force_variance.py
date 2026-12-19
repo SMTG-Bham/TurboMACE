@@ -15,7 +15,10 @@ three are independent and identical, so they are pooled):
   springs), all ones, and the weights that cancel the noise exactly for the harmonic trap of curvature ``k`` (as in
   ``tests/pimd/test_pimd_coarse_graining.py``); their coordinate is bead 0;
 * ``replica, run curvature``: the same weights for the run's mean curvature ``<-F . q> / <q . q>`` over every saved
-  bead, one number measured from the run itself.
+  bead, one number measured from the run itself;
+* ``replica, fitted``: :func:`~turbomace.pimd.coarse_graining.fit_replica_weights`, the weights that minimise the
+  label's mean square (a least-squares fit needing no coordinate bins), cross-fitted: fitted on the even walkers for
+  the odd ones and the reverse.
 
 A label ``y`` estimates a mean force ``E[y | x]`` at its coordinate ``x``: the centroid's potential of mean force for
 ``centroid``, the quantum density's for the replica labels, so the targets differ. What force matching pays for is
@@ -81,7 +84,8 @@ def optimal_weights(beads, temperature, mass, k):
 def noise_and_signal(x, y, bins=50):
     """``E[Var(y | x)]`` and ``Var(E[y | x])`` over equal-count bins of ``x``: the noise is the mean variance about a
     straight line fitted in each bin (so the target's slope across a bin does not count as noise), the signal the
-    variance of the bin means."""
+    variance of the bin means. Small samples get fewer bins, at least ten values each."""
+    bins = max(1, min(bins, len(x) // 10))
     order = np.argsort(x)
     xs, ys = np.array_split(x[order], bins), np.array_split(y[order], bins)
     means = np.array([g.mean() for g in ys])
@@ -105,7 +109,7 @@ def main(argv=None):
     from ase import Atoms
 
     from turbomace.pimd import pimd
-    from turbomace.pimd.coarse_graining import replica_mean_force
+    from turbomace.pimd.coarse_graining import fit_replica_weights, replica_mean_force
 
     rows = []
     for quartic in a.quartic:
@@ -125,18 +129,21 @@ def main(argv=None):
             weights = {"replica, bead": np.eye(beads)[0], "replica, average": np.ones(beads),
                        "replica, harmonic optimum": optimal_weights(beads, a.temperature, mass[0], K),
                        "replica, run curvature": optimal_weights(beads, a.temperature, mass[0], curvature)}
-            samples = {name: [] for name in ["centroid", *weights]}
-            for r in runs:
+            halves = [np.concatenate(kept[h::2]) for h in (0, 1)]
+            fitted = [fit_replica_weights(q, model.force(q), mass, a.temperature) for q in halves]
+            samples = {name: [] for name in ["centroid", *weights, "replica, fitted"]}
+            for i, r in enumerate(runs):
                 keep = r.trajectory_steps >= a.steps // 5
                 q = r.trajectory[keep]  # [frames, beads, 1, 3]
                 fc = np.asarray(r.centroid_forces)[keep]  # [frames, 1, 3]
                 samples["centroid"].append((q.mean(1)[:, 0].ravel(), fc[:, 0].ravel()))
                 f = model.force(q)
-                for name, w in weights.items():
+                for name, w in [*weights.items(), ("replica, fitted", fitted[1 - i % 2])]:
                     y = replica_mean_force(q, f, mass, a.temperature, w, replica=0)
                     samples[name].append((q[:, 0, 0].ravel(), y[:, 0].ravel()))
             row = dict(quartic=quartic, beads=beads, k=K, curvature=curvature, temperature=a.temperature,
-                       walkers=a.walkers,
+                       walkers=a.walkers, fitted_weights=[w.tolist() for w in fitted],
+                       run_curvature_weights=weights["replica, run curvature"].tolist(),
                        steps=a.steps, seconds=seconds, samples=int(sum(len(x) for x, _ in samples["centroid"])))
             for name, parts in samples.items():
                 x = np.concatenate([u for u, _ in parts])

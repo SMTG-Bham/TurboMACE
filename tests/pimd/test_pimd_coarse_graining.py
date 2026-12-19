@@ -8,7 +8,8 @@ from ase.io import read
 from support.pimd_helpers import HarmonicTrap
 from turbomace import units
 from turbomace.pimd import pimd
-from turbomace.pimd.coarse_graining import export_centroid_forces, replica_force_series, replica_mean_force
+from turbomace.pimd.coarse_graining import (export_centroid_forces, fit_replica_weights, replica_force_series,
+                                             replica_mean_force)
 
 
 class Trap(HarmonicTrap):
@@ -156,3 +157,10 @@ def test_force_variance_conditional_on_one_bead():
                  for w in (eye[0], np.ones(P), optimal)]
     np.testing.assert_allclose(variances, [0.02744555, 0.05420418, 0.], atol=1e-8)
     assert variances[-1] < 1e-27
+
+    # Bead 0 sits at the force's zero, so the conditional mean is zero and the least-squares fit is exact.
+    np.testing.assert_allclose(fit_replica_weights(q, -k * q, [mass], T), optimal, atol=1e-9)
+    np.testing.assert_allclose(fit_replica_weights(np.roll(q, 2, axis=1), np.roll(-k * q, 2, axis=1), [mass], T,
+                                                   replica=2), optimal, atol=1e-9)
+    with pytest.raises(ValueError, match="P - 1"):
+        fit_replica_weights(q[:1], -k * q[:1], [mass], T)  # 3 components for 7 weights
