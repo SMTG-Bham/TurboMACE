@@ -396,6 +396,66 @@ class RMSD(CollectiveVariable):
         return rmsd, g, _strain(centered, g)
 
 
+def _check_rational(r0, d0, n, m):
+    if not np.isfinite([r0, d0]).all() or r0 <= 0 or d0 < 0:
+        raise ValueError("r0 must be positive and d0 nonnegative")
+    if not all(isinstance(v, Integral) for v in (n, m)) or not 1 < n < m:
+        raise ValueError("rational switch needs integer powers 1 < n < m")
+
+
+def _rational_range(r0, d0, n, m, cutoff):
+    """The finite range and the unshifted value there, as PLUMED's R_0/D_0/NN/MM form with its default D_MAX."""
+    if cutoff is None:
+        cutoff = d0 + r0 * (1.0e-5 ** (1.0 / (n - m)))
+    if not np.isfinite(cutoff) or cutoff <= d0:
+        raise ValueError("cutoff must be finite and greater than d0")
+    z = (cutoff - d0) / r0
+    if z == 1:
+        last = n / m
+    elif z > 1:
+        last = z ** (n - m) * (1 - z ** (-n)) / (1 - z ** (-m))
+    else:
+        last = (1 - z**n) / (1 - z**m)
+    if last >= 1:
+        raise ValueError("switch at the cutoff is indistinguishable from one at this precision")
+    return cutoff, last
+
+
+def _rational(r, r0, d0, n, m, data):
+    """Value and z derivative of the shifted rational switch (1 - z^n)/(1 - z^m), z = (r - d0)/r0, zero from the cutoff."""
+    z = ((r - d0) / r0).clamp_min(0)
+    # Evaluate powers on [0,1]. Reciprocal powers avoid overflow far outside the switch.
+    big = z > 1
+    v = torch.where(big, 1 / z.clamp_min(1), z)
+    if m == 2 * n:
+        inv = 1 / (1 + v.pow(n))
+        val = torch.where(big, v.pow(n) * inv, inv)
+        slope = -n * v.pow(n - 1) * inv.square() * torch.where(big, v.square(), 1)
+    else:
+        an, am = v.pow(n), v.pow(m)
+        near = (v - 1).abs() < 1e-4
+        den = torch.where(near, 1, 1 - am)
+        f = (1 - an) / den
+        df = (m * v.pow(m - 1) * f - n * v.pow(n - 1)) / den
+        val = torch.where(big, v.pow(m - n) * f, f)
+        slope = torch.where(big, -v.pow(m - n + 1) * ((m - n) * f + v * df), df)
+        # Taylor expansion at the removable singularity z=1.
+        t = z - 1
+        a = (n - m) / 2
+        b = (n - 1) * (n - 2) / 6 - (m - 1) * (m - 2) / 6 - a * (m - 1) / 2
+        c = (
+            ((n - 1) * (n - 2) * (n - 3) - (m - 1) * (m - 2) * (m - 3)) / 24
+            - a * (m - 1) * (m - 2) / 6
+            - b * (m - 1) / 2
+        )
+        val = torch.where(near, n / m * (1 + t * (a + t * (b + t * c))), val)
+        slope = torch.where(near, n / m * (a + t * (2 * b + 3 * t * c)), slope)
+    cutoff, last = data
+    val = torch.where(r < cutoff, (val - last) / (1 - last), 0.0)
+    slope = torch.where(r < cutoff, slope / (1 - last), 0.0)
+    return val, slope  # the slope is d/dz: divide by r0 for d/dr
+
+
 @dataclass
 class Coordination(CollectiveVariable):
     group_a: list
@@ -409,68 +469,182 @@ class Coordination(CollectiveVariable):
     mic: bool = True
 
     def indices(self):
-        if not np.isfinite([self.r0, self.d0]).all() or self.r0 <= 0 or self.d0 < 0:
-            raise ValueError("r0 must be positive and d0 nonnegative")
-        if not all(isinstance(v, Integral) for v in (self.n, self.m)) or not 1 < self.n < self.m:
-            raise ValueError("rational switch needs integer powers 1 < n < m")
+        _check_rational(self.r0, self.d0, self.n, self.m)
         excluded = {tuple(sorted(pair)) for pair in self.exclude}
         pairs = sorted({tuple(sorted((i, j))) for i in self.group_a for j in self.group_b if i != j} - excluded)
         return [atom for pair in pairs for atom in pair]
 
     def prepare(self, cells):
         # Match the finite range of PLUMED COORDINATION's R_0/NN/MM form.
-        cutoff = self.cutoff
-        if cutoff is None:
-            cutoff = self.d0 + self.r0 * (1.0e-5 ** (1.0 / (self.n - self.m)))
-        if not np.isfinite(cutoff) or cutoff <= self.d0:
-            raise ValueError("cutoff must be finite and greater than d0")
-        z = (cutoff - self.d0) / self.r0
-        if z == 1:
-            last = self.n / self.m
-        elif z > 1:
-            last = z ** (self.n - self.m) * (1 - z ** (-self.n)) / (1 - z ** (-self.m))
-        else:
-            last = (1 - z**self.n) / (1 - z**self.m)
-        if last >= 1:
-            raise ValueError("switch at the cutoff is indistinguishable from one at this precision")
-        return cutoff, last
+        return _rational_range(self.r0, self.d0, self.n, self.m, self.cutoff)
 
     def terms(self, x, cell, image, data):
         d = image(x[:, 1::2] - x[:, ::2])
         r, u = _unit(d)
-        z = ((r - self.d0) / self.r0).clamp_min(0)
-        # Evaluate powers on [0,1]. Reciprocal powers avoid overflow far outside the switch.
-        big = z > 1
-        v = torch.where(big, 1 / z.clamp_min(1), z)
-        n, m = self.n, self.m
-        if m == 2 * n:
-            inv = 1 / (1 + v.pow(n))
-            val = torch.where(big, v.pow(n) * inv, inv)
-            slope = -n * v.pow(n - 1) * inv.square() * torch.where(big, v.square(), 1)
-        else:
-            an, am = v.pow(n), v.pow(m)
-            near = (v - 1).abs() < 1e-4
-            den = torch.where(near, 1, 1 - am)
-            f = (1 - an) / den
-            df = (m * v.pow(m - 1) * f - n * v.pow(n - 1)) / den
-            val = torch.where(big, v.pow(m - n) * f, f)
-            slope = torch.where(big, -v.pow(m - n + 1) * ((m - n) * f + v * df), df)
-            # Taylor expansion at the removable singularity z=1.
-            t = z - 1
-            a = (n - m) / 2
-            b = (n - 1) * (n - 2) / 6 - (m - 1) * (m - 2) / 6 - a * (m - 1) / 2
-            c = (
-                ((n - 1) * (n - 2) * (n - 3) - (m - 1) * (m - 2) * (m - 3)) / 24
-                - a * (m - 1) * (m - 2) / 6
-                - b * (m - 1) / 2
-            )
-            val = torch.where(near, n / m * (1 + t * (a + t * (b + t * c))), val)
-            slope = torch.where(near, n / m * (a + t * (2 * b + 3 * t * c)), slope)
-        cutoff, last = data
-        val = torch.where(r < cutoff, (val - last) / (1 - last), 0.0)
-        slope = torch.where(r < cutoff, slope / (1 - last), 0.0)
+        val, slope = _rational(r, self.r0, self.d0, self.n, self.m, data)
         g = u * (slope / self.r0)[..., None]
         return val.sum(1), torch.stack((-g, g), 2).reshape_as(x), _strain(d, g)
+
+
+def _solid_harmonics(u, l):
+    """Real regular solid harmonics R_lm of degree l at u [..., 3] and their gradients, m = -l..l.
+
+    R_lm(u) = N_lm Q_l^|m|(z, r^2) {cos, sin}(m phi) r_xy^|m| is a homogeneous polynomial, so at a unit vector it equals
+    the orthonormal real spherical harmonic Y_lm (sum_m Y_lm^2 = (2l+1)/(4 pi)). Q follows the associated Legendre
+    recurrence in z and r^2 = x^2 + y^2 + z^2, and every term carries its derivatives. Returns values [..., 2l+1] and
+    gradients [..., 2l+1, 3] of the polynomial (not yet projected onto the sphere).
+    """
+    x, y, z = u.unbind(-1)
+    r2 = (u * u).sum(-1)
+    one, zero = torch.ones_like(z), torch.zeros_like(z)
+    # C_m + i S_m = (x + i y)^m with dC_m/dx = m C_{m-1}, dC_m/dy = -m S_{m-1}, dS_m/dx = m S_{m-1}, dS_m/dy = m C_{m-1}
+    cs = [(one, zero)]
+    for _ in range(l):
+        c, s = cs[-1]
+        cs.append((x * c - y * s, x * s + y * c))
+    values, grads = [None] * (2 * l + 1), [None] * (2 * l + 1)
+    for m in range(l + 1):
+        # Q_m^m = (2m-1)!!, Q_{m+1}^m = (2m+1) z Q_m^m, Q_k^m = ((2k-1) z Q_{k-1} - (k+m-1) r^2 Q_{k-2}) / (k-m)
+        q0 = float(np.prod(np.arange(2 * m - 1, 0, -2))) * one
+        dz0, dr0 = zero, zero
+        q, dz, dr = q0, dz0, dr0
+        if l > m:
+            q1 = (2 * m + 1) * z * q0
+            dz1, dr1 = (2 * m + 1) * q0, zero
+            q, dz, dr = q1, dz1, dr1
+            for k in range(m + 2, l + 1):
+                q = ((2 * k - 1) * z * q1 - (k + m - 1) * r2 * q0) / (k - m)
+                dz = ((2 * k - 1) * (q1 + z * dz1) - (k + m - 1) * r2 * dz0) / (k - m)
+                dr = ((2 * k - 1) * z * dr1 - (k + m - 1) * (q0 + r2 * dr0)) / (k - m)
+                q0, dz0, dr0, q1, dz1, dr1 = q1, dz1, dr1, q, dz, dr
+        gq = torch.stack((2 * x * dr, 2 * y * dr, dz + 2 * z * dr), -1)
+        norm = np.sqrt((2 * l + 1) / (4 * np.pi) * np.exp(_lgamma(l - m + 1) - _lgamma(l + m + 1)))
+        if m == 0:
+            values[l], grads[l] = norm * q, norm * gq
+            continue
+        norm *= np.sqrt(2.0)
+        c, s = cs[m]
+        cm, sm = cs[m - 1]
+        gc = torch.stack((m * cm, -m * sm, zero), -1)
+        gs = torch.stack((m * sm, m * cm, zero), -1)
+        values[l + m] = norm * q * c
+        grads[l + m] = norm * (gq * c[..., None] + q[..., None] * gc)
+        values[l - m] = norm * q * s
+        grads[l - m] = norm * (gq * s[..., None] + q[..., None] * gs)
+    return torch.stack(values, -1), torch.stack(grads, -2)
+
+
+def _lgamma(x):
+    from math import lgamma
+
+    return lgamma(x)
+
+
+def _magnitude(acc, total, c):
+    """sqrt(c sum_m (acc_m / total)^2) and the factor c / (value total^2) that its derivative needs; zero where empty."""
+    safe = torch.where(total > 0, total, 1)
+    q = acc / safe[..., None]
+    value = (c * q.square().sum(-1)).sqrt()
+    value = torch.where(total > 0, value, 0.0)
+    factor = torch.where(value > 0, c / torch.where(value > 0, value, 1), 0.0)
+    return value, q, factor / safe
+
+
+@dataclass
+class Steinhardt(CollectiveVariable):
+    """Steinhardt bond-orientational order Q_l of ``sites`` from their bonds to ``neighbours``.
+
+    Each ordered pair (i, j), i in ``sites`` and j in ``neighbours`` with i != j, has the weight s(r_ij) of the
+    rational switch used by :class:`Coordination` (r0, d0, n, m and the same finite cutoff) and the orthonormal real
+    spherical harmonics Y_lm of its direction, through the minimum image. ``mode="local"`` averages the per-site
+    magnitudes q_l(i) = sqrt(4 pi/(2l+1) sum_m q_lm(i)^2), with q_lm(i) = sum_j s_ij Y_lm(r_ij) / sum_j s_ij, over
+    ``sites``. ``mode="global"`` is the magnitude of the bond average sum_ij s_ij Y_lm / sum_ij s_ij. A perfect
+    crystal gives the same value in both modes; a polycrystal or a liquid gives a smaller global value.
+
+    A site with no bond inside the cutoff (or a system with none, globally) contributes zero with zero gradient. So
+    does an environment whose q_lm vanish (the magnitude has no derivative there). A site with one bond has q_l = 1
+    however small its weight, so its value jumps when that bond leaves the cutoff; use a cutoff that keeps several
+    neighbours. Each pair uses one image: periodic cell widths must be at least twice the cutoff. The cost and
+    memory grow as len(sites) x len(neighbours).
+    """
+
+    sites: list
+    r0: float
+    l: int = 6
+    neighbours: list | None = None
+    mode: str = "local"
+    d0: float = 0.0
+    n: int = 6
+    m: int = 12
+    cutoff: float | None = None
+    mic: bool = True
+
+    def _groups(self):
+        sites = [int(i) for i in self.sites]
+        neighbours = sites if self.neighbours is None else [int(j) for j in self.neighbours]
+        if not sites or not neighbours or len(set(sites)) != len(sites) or len(set(neighbours)) != len(neighbours):
+            raise ValueError("sites and neighbours must be nonempty lists of distinct atoms")
+        return sites, neighbours
+
+    def indices(self):
+        _check_rational(self.r0, self.d0, self.n, self.m)
+        if isinstance(self.l, bool) or not isinstance(self.l, Integral) or not 1 <= self.l <= 12:
+            raise ValueError("l must be an integer from 1 to 12")
+        if self.mode not in ("local", "global"):
+            raise ValueError('mode must be "local" or "global"')
+        sites, neighbours = self._groups()
+        # every (site, neighbour) slot, self pairs included and masked, so the shape is fixed
+        return [atom for i in sites for j in neighbours for atom in (i, j)]
+
+    def bind(self, offsets, cells, pbc):
+        self.indices()  # argument checks first
+        if self.mic:
+            cutoff = _rational_range(self.r0, self.d0, self.n, self.m, self.cutoff)[0]
+            axes = np.broadcast_to(np.asarray(pbc, dtype=bool), (len(cells), 3))
+            for cell, periodic in zip(cells.detach().cpu().double().numpy(), axes):
+                areas = np.linalg.norm(np.cross(cell[[1, 2, 0]], cell[[2, 0, 1]]), axis=1)
+                widths = np.divide(abs(np.linalg.det(cell)), areas, out=np.zeros(3), where=areas > 0)
+                if (periodic & (widths < 2 * cutoff)).any():
+                    raise ValueError(
+                        f"periodic cell width {widths[periodic].min():.4g} is under twice the Steinhardt cutoff "
+                        f"{cutoff:.4g}: each pair takes one image, so use a supercell"
+                    )
+        return super().bind(offsets, cells, pbc)
+
+    def prepare(self, cells):
+        cutoff, last = _rational_range(self.r0, self.d0, self.n, self.m, self.cutoff)
+        sites, neighbours = self._groups()
+        mask = torch.tensor([[i != j for j in neighbours] for i in sites], device=cells.device)
+        return cutoff, last, mask
+
+    def terms(self, x, cell, image, data):
+        cutoff, last, mask = data
+        sites, neighbours = mask.shape
+        d = image(x[:, 1::2] - x[:, ::2]).reshape(len(x), sites, neighbours, 3)
+        r, u = _unit(d)
+        s, ds = _rational(r, self.r0, self.d0, self.n, self.m, (cutoff, last))
+        s, ds = torch.where(mask, s, 0.0), torch.where(mask, ds / self.r0, 0.0)
+        y, dy = _solid_harmonics(u, self.l)
+        # gradient of Y_lm(d / r) with respect to d: (grad R(u) - l R(u) u) / r, orthogonal to u
+        dy = (dy - self.l * y[..., None] * u[..., None, :]) / torch.where(r > 0, r, 1)[..., None, None]
+        c = 4 * np.pi / (2 * self.l + 1)
+        sy = s[..., None] * y
+        if self.mode == "local":
+            value, q, factor = _magnitude(sy.sum(2), s.sum(2), c)
+            q, factor = q[:, :, None], factor[:, :, None]
+            weight = 1.0 / sites
+        else:
+            value, q, factor = _magnitude(sy.sum((1, 2)), s.sum((1, 2)), c)
+            q, factor = q[:, None, None], factor[:, None, None]
+            weight = 1.0
+        # d|q| / d d_ij = c / (|q| S) [s' u (Y.q - |q|^2 / c) + s dY^T q], with |q|^2 / c = sum_m q_m^2
+        along = (y * q).sum(-1) - q.square().sum(-1)
+        g = (ds * along)[..., None] * u + s[..., None] * (dy * q[..., None]).sum(-2)
+        g = (weight * factor)[..., None] * g
+        total = value.mean(1) if self.mode == "local" else value
+        g = g.reshape(len(x), sites * neighbours, 3)
+        d = d.reshape(len(x), sites * neighbours, 3)
+        return total, torch.stack((-g, g), 2).reshape_as(x), _strain(d, g)
 
 
 @dataclass
@@ -512,6 +686,7 @@ _TYPES = {
         GyrationRadius,
         RMSD,
         Coordination,
+        Steinhardt,
         CellVolume,
         CellLength,
         LinearCombination,
