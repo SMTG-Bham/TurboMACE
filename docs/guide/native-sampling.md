@@ -3,7 +3,7 @@
 Pass `bias=Metadynamics(Distance(0, 1), sigma=0.2, height=0.01, temperature=300,
 biasfactor=5, pace=100, hills="HILLS", colvar="COLVAR")` to MD.run. Import
 the bias from turbomace.md. Use eV, Å, fs and kelvin. For multiple dimensions
-pass lists of CVs and widths. The direct sum truncates at half the squared
+pass lists of CVs and widths. The [grid](hill-grid.md) and direct sum use stretched Gaussians truncated at half the squared
 standardised distance of 6.25. HILLS contains free energy scaled heights.
 Supply equally weighted quadrature points with grid to compute c(t) and rbias.
 This quadrature costs points times capacity per step. Omit it for direct dynamics.

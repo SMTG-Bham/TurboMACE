@@ -52,3 +52,6 @@ __all__ = ["Metadynamics", "MovingRestraint", "NativeBias", "Restraint", "Wall",
            "HMA", "Hookean", "IsotropicMTK", "LOG_DTYPE", "Langevin", "LangevinPiston", "MDFrame", "MDResult", "MDStats", "MTK",
            "MaskedMTK", "Melchionna", "MelchionnaThermostat", "MonteCarloBarostat", "NPT", "NVE", "NVT", "NoseHooverChain", "QTB", "QuarticNVE", "Ramp", "ReplicaExchange", "ShellSurrogate", "Stage", "SurrogateSwapMonteCarlo", "SurrogateSwapResult", "SwapMonteCarlo", "SwapResult", "Thermostat", "VECLangevin",
            "checkpoint_ensemble", "ensemble_from_dict", "MD", "repartition_masses"]
+
+from .hill_grid import GridMetadynamics
+__all__.append("GridMetadynamics")

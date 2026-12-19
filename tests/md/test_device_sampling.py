@@ -7,9 +7,9 @@ from turbomace.md import MD, NVE, Metadynamics
 def run(bias, steps=8, first=0, atoms=None):
     if atoms is None:
         atoms = thermal_argon((2, 2, 2), 40.0, 1, 5.26)
-    return MD(LJModel(), ensemble=NVE(), timestep=1.0, log_interval=1, noise="hash").run(
-        atoms, steps=steps, bias=bias, first_step=first
-    )
+    return MD(
+        LJModel(), ensemble=NVE(), timestep=1.0, log_interval=1, noise="hash"
+    ).run(atoms, steps=steps, bias=bias, first_step=first)
 
 
 def test_hills(tmp_path):
@@ -35,7 +35,9 @@ def test_hills(tmp_path):
     )
     np.testing.assert_allclose(
         out.log["bias"][3],
-        0.01 * np.exp(-0.5 * ((out.log["cv"][3] - hills[0, 1]) / 0.2) ** 2),
+        0.01
+        * (np.exp(-0.5 * ((out.log["cv"][3] - hills[0, 1]) / 0.2) ** 2) - np.exp(-6.25))
+        / (1 - np.exp(-6.25)),
     )
     part = run(bias, 4)
     again = create()

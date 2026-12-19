@@ -134,6 +134,10 @@ class History:
         )
 
 
+# PLUMED shifts truncated Gaussians to zero at cutoff and rescales the peak.
+TAIL = float(np.exp(-6.25))
+
+
 class Hills(History):
     def __init__(self, spec, b):
         super().__init__(spec, b)
@@ -159,12 +163,13 @@ class Hills(History):
         scaled = d / self.width
         half = 0.5 * scaled.square().sum(-1)
         active = (self.slots < state["count"][:, None]) & (self.data[:, :, 0] < step)
-        h = torch.where(
-            active[:, None] & (half < 6.25),
-            self.data[:, None, :, -2] * torch.exp(-half),
-            0.0,
+        amplitude = torch.where(
+            active[:, None] & (half < 6.25), self.data[:, None, :, -2] / (1 - TAIL), 0.0
         )
-        return h.sum(-1), -(h[..., None] * scaled / self.width).sum(-2)
+        h = amplitude * torch.exp(-half)
+        return (h - amplitude * TAIL).sum(-1), -(
+            h[..., None] * scaled / self.width
+        ).sum(-2)
 
     def energy(self, pos, cell, step):
         x = self.evaluate(pos, cell)[0]
@@ -175,6 +180,11 @@ class Hills(History):
         x, grad, tensor = self.evaluate(b.pos, b.cell)
         v, derivative = self.potential(x[:, None], state, step)
         v, derivative = v[:, 0], derivative[:, 0]
+        if "last_slope" in state:
+            if initial and b.step:
+                v, derivative = state["energy"].clone(), state["last_slope"].clone()
+            else:
+                state["last_slope"].copy_(derivative)
         for key, val in zip(self.spec.names, x.T):
             state[key].copy_(val)
         state["energy"].copy_(v)

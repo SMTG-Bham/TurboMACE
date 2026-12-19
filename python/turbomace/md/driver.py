@@ -1410,6 +1410,8 @@ class _BatchedMDRun:
                     self.stats.steps -= b.step - (step0 + fail)
                     self.stats.atom_steps -= (b.step - (step0 + fail)) * b.n_atoms
                     sg.restore(b, fail)
+                    if hasattr(b.native_bias, "restore_grid"):
+                        b.native_bias.restore_grid()
                     b.x0.copy_(b.pos)
                     b.v0.copy_(b.vel)
                     b.c0.copy_(b.cell)
@@ -1938,6 +1940,8 @@ class _BatchedMDRun:
         b.volume = volume
         if self.stateful:
             b.comp_state, b.cs0 = cs, _clone_state(cs)
+            if hasattr(b.native_bias, "restore_grid"):
+                b.native_bias.restore_grid()
         b.energy, b.forces, b.W, b.bad = energy, forces, W, bad
         b.node_energy = None
         if gen_state is not None:
