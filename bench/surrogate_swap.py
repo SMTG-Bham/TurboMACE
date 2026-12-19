@@ -21,7 +21,9 @@ Speed: the seconds per block (per attempt for serial) come from separate runs wi
 sampler's own run, and ``SwapMonteCarlo.run`` with ``prefetch=1``, ``prefetch="auto"`` and ``local=True`` for the serial
 chain (all three make the serial chain's decisions, so they share its ``tau``). Effective samples per second are
 ``1 / (tau x seconds per block)``. The surrogate's fit (pilot energies plus the least-squares solve) is reported
-apart, as a one-off cost.
+apart, as a one-off cost. Each speed run is ``--timing`` attempts or blocks (default 10,000) after a warm-up, so a
+run's fixed setup is a small part of it; the timings need an otherwise idle host. ``--retime OUT.json`` measures the
+speeds again for a previous output's rows and recomputes the effective samples per second, keeping its chains.
 
     python -m bench.surrogate_swap MODEL.tmace --device cuda:0 --repeats 4 8 --k 1 4 16 \\
         --output bench/results/surrogate-swap.json
@@ -137,6 +139,26 @@ def seconds_per_attempt(model, at, temperature, attempts, **kw):
     return (time.perf_counter() - t0) / attempts
 
 
+SERIAL = {"serial": dict(prefetch=1), "prefetch auto": dict(prefetch="auto"), "local": dict(local=True)}
+
+
+def _finish(group, n):
+    """Effective samples per second and the gains over the serial row of one system size; prints the rows."""
+    ref = next(r for r in group if r["method"] == "serial")
+    for row in group:
+        for obs in ("energy", "unlike"):
+            row[f"ess_per_second_{obs}"] = 1 / (row[f"tau_{obs}"] * row["seconds_per_block"])
+            row[f"gain_{obs}"] = row[f"ess_per_second_{obs}"] / ref[f"ess_per_second_{obs}"]
+        print(f"{n:5d} {row['method']:13s} k={row['k']:2d} {1e3 * row['seconds_per_block']:7.3f} ms/block "
+              f"calls/block {row['call_fraction']:.3f} acc {row['acceptance']:.3f} tau E {row['tau_energy']:8.1f}"
+              f"±{row['tau_energy_error']:.1f} unlike {row['tau_unlike']:8.1f}±{row['tau_unlike_error']:.1f} "
+              f"gain E {row['gain_energy']:5.2f} unlike {row['gain_unlike']:5.2f} | <E>/atom "
+              f"{row['mean_energy'] / n:.5f} <unlike> {row['mean_unlike']:.1f}"
+              f"±{row['mean_unlike_error']:.1f} halves {row['unlike_halves'][0]:.1f} / "
+              f"{row['unlike_halves'][1]:.1f}", flush=True)
+    return group
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("model", help="a .tmace file (#794 used MACE-OMAT-0 medium)")
@@ -153,6 +175,10 @@ def main(argv=None):
                         help="serial attempts from one random occupation; every chain then starts from the result "
                              "(default 0: each chain from its own random occupation)")
     parser.add_argument("--burn", type=float, default=0.25, help="fraction of each chain discarded")
+    parser.add_argument("--timing", type=int, default=10000,
+                        help="attempts (serial) or blocks (surrogate) of each speed measurement, after a warm-up")
+    parser.add_argument("--retime", help="a previous --output: measure the speeds again for its rows and recompute "
+                                         "effective samples per second, keeping its chain statistics")
     parser.add_argument("--output")
     args = parser.parse_args(argv)
 
@@ -162,6 +188,11 @@ def main(argv=None):
 
     model = turbomace.load(args.model, device=args.device, precision=args.precision)
     rows = []
+    if args.retime:
+        with open(args.retime) as f:
+            old = json.load(f)["rows"]
+        args.repeats = sorted({round((r["atoms"] / 4) ** (1 / 3)) for r in old})
+        args.k = sorted({r["k"] for r in old if r["method"] == "surrogate"})
     for repeat in args.repeats:
         at = structure(repeat)
         counter = unlike_counter(at)
@@ -169,6 +200,18 @@ def main(argv=None):
         fit = mc.fit(at, samples=args.samples)
         print(f"{len(at)} atoms: surrogate fit {fit.seconds:.2f} s on {fit.samples} pilot energies, rmse "
               f"{1e3 * fit.rmse / len(at):.3f} meV/atom", flush=True)
+        if args.retime:
+            group = [dict(r) for r in old if r["atoms"] == len(at)]
+            for row in group:
+                if row["method"] == "surrogate":
+                    row["seconds_per_block"] = seconds_per_block(mc, at, row["k"], fit.surrogate, row["temperature"],
+                                                                 args.timing)
+                else:
+                    row["seconds_per_block"] = seconds_per_attempt(model, at, row["temperature"], args.timing,
+                                                                   **SERIAL[row["method"]])
+                row["timing"] = args.timing
+            rows += _finish(group, len(at))
+            continue
         common, equilibrate_s = None, 0.0
         if args.equilibrate:
             start = at.copy()
@@ -189,28 +232,19 @@ def main(argv=None):
         base = dict(atoms=len(at), temperature=args.temperature, chains=args.chains,
                     start="equilibrated" if common is not None else "random", equilibrate_attempts=args.equilibrate,
                     equilibrate_seconds=equilibrate_s)
-        for name, kw in (("serial", dict(prefetch=1)), ("prefetch auto", dict(prefetch="auto")),
-                         ("local", dict(local=True))):
-            sec = seconds_per_attempt(model, at, args.temperature, min(args.attempts, 2000), **kw)
-            rows.append(dict(base, method=name, k=1, seconds_per_block=sec, **serial, fit_seconds=0.0))
+        group = []
+        for name, kw in SERIAL.items():
+            sec = seconds_per_attempt(model, at, args.temperature, args.timing, **kw)
+            group.append(dict(base, method=name, k=1, seconds_per_block=sec, **serial, fit_seconds=0.0,
+                              timing=args.timing))
         for k in args.k:
             stats = chains_of(mc, at, k, fit.surrogate, args.temperature, args.blocks, args.chains, counter, **chain_kw)
-            sec = seconds_per_block(mc, at, k, fit.surrogate, args.temperature, min(args.blocks, 1000))
-            rows.append(dict(base, method="surrogate", k=k, seconds_per_block=sec, **stats, fit_seconds=fit.seconds,
-                             fit_rmse=fit.rmse, fit_samples=fit.samples))
-        ref = rows[-len(args.k) - 3]
-        for row in rows[-len(args.k) - 3:]:
-            for obs in ("energy", "unlike"):
-                row[f"ess_per_second_{obs}"] = 1 / (row[f"tau_{obs}"] * row["seconds_per_block"])
-                row[f"gain_{obs}"] = row[f"ess_per_second_{obs}"] / ref[f"ess_per_second_{obs}"]
-            print(f"{len(at):5d} {row['method']:13s} k={row['k']:2d} {1e3 * row['seconds_per_block']:7.3f} ms/block "
-                  f"calls/block {row['call_fraction']:.3f} acc {row['acceptance']:.3f} tau E {row['tau_energy']:8.1f}"
-                  f"±{row['tau_energy_error']:.1f} unlike {row['tau_unlike']:8.1f}±{row['tau_unlike_error']:.1f} "
-                  f"gain E {row['gain_energy']:5.2f} unlike {row['gain_unlike']:5.2f} | <E>/atom "
-                  f"{row['mean_energy'] / len(at):.5f} <unlike> {row['mean_unlike']:.1f}"
-                  f"±{row['mean_unlike_error']:.1f} halves {row['unlike_halves'][0]:.1f} / "
-                  f"{row['unlike_halves'][1]:.1f}", flush=True)
+            sec = seconds_per_block(mc, at, k, fit.surrogate, args.temperature, args.timing)
+            group.append(dict(base, method="surrogate", k=k, seconds_per_block=sec, **stats, fit_seconds=fit.seconds,
+                              fit_rmse=fit.rmse, fit_samples=fit.samples, timing=args.timing))
+        rows += _finish(group, len(at))
     meta = dict(model=args.model, device=args.device, precision=args.precision, host=platform.node(),
+                timing=args.timing, retimed_from=args.retime,
                 torch=torch.__version__, gpu=torch.cuda.get_device_name() if args.device.startswith("cuda") else
                 platform.processor())
     if args.output:
