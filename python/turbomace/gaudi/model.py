@@ -3077,7 +3077,8 @@ class GaudiModel:
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
                       version: int = -1, forces: bool = True, virial: bool = True, features=None,
                       node_energy: bool = False, *, check_geometry: bool = False, cells=None, pbc=None,
-                      atomic_numbers=None, total_charges=None, total_spins=None, external_fields=None):
+                      atomic_numbers=None, total_charges=None, total_spins=None, external_fields=None,
+                      host_cells=None):
         """:meth:`turbomace.TurboMACE.compute_torch` for the card, on CPU tensors (host memory; the card is
         reached through the runtime, not a torch device). ``species`` are model element indices, edges
         give vectors ``pos[receiver] - pos[sender] + shift`` with Cartesian float64 ``shifts`` or, with
@@ -3085,7 +3086,9 @@ class GaudiModel:
         grouping until the version changes (a Verlet-skin list), and only the edges inside r_max are
         evaluated (``live_edges``). Returns float64 CPU tensors ``energy`` (S,), ``forces`` (N, 3),
         ``dE_dstrain`` (S, 3, 3) and ``node_energy`` (N,) as requested. Geometry is always checked
-        (``check_geometry`` is accepted for compatibility)."""
+        (``check_geometry`` is accepted for compatibility). ``host_cells``: a float64 host copy of ``cells`` with
+        the same values (main's MD and relaxation drivers pass it to the dispersion correction while the cell is
+        fixed); the dispersion reads it instead of ``cells``."""
         import torch
 
         if total_spins is not None or external_fields is not None:
@@ -3131,7 +3134,8 @@ class GaudiModel:
             self._shift_cache = (key, shifts, sh)
         disp = None
         if self.dispersion is not None:
-            disp = (None if cells is None else host(cells, np.float64), None if pbc is None else host(pbc, bool),
+            dcells = cells if host_cells is None else host_cells
+            disp = (None if dcells is None else host(dcells, np.float64), None if pbc is None else host(pbc, bool),
                     total_charges)
         res = self._compute_arrays(pos, sp, sys_, snd, rcv, sh, S, int(version), forces, virial, node_energy, features,
                                    disp)
