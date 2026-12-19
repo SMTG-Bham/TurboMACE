@@ -170,7 +170,7 @@ for batch in batches:
 
 - CPU and CUDA are tested in float64 and float32. Move `net` and every input to the same device. Floating inputs must match the model dtype.
 - For position Hessians from `torch_op.energy`, load a CPU or CUDA fp64 model with `radial="exact"` and request a derivative graph. Higher derivatives use the slower PyTorch implementation.
-- For a strain derivative, apply the same differentiable strain to positions and Cartesian edge shifts before calling `net`. The energy gradient with respect to strain is stress times volume.
+- For a strain derivative, apply the same differentiable strain to positions and Cartesian edge shifts before calling `net`. The energy gradient with respect to strain is stress times volume. `net.energy_forces_strain(...)` does this for you: it returns energies, forces and each system's strain derivative `de_dstrain` (`(n_systems, 3, 3)`, eV), all differentiable. Stress in ASE's sign is `de_dstrain / volume`.
 - This training path excludes polar electrostatics and external dispersion corrections. See the [training API](../reference/modules/training.rst) for parameter names and model restrictions.
 
 ## Replay a step as a CUDA graph
@@ -208,6 +208,7 @@ for batch in batches:
 - **Training some elements.** A module made with `elements=` records like any other. A recorded step cannot raise, so a batch holding another element gets NaN energies for those systems, and the loss is NaN; with `skip_nonfinite=True` the step is skipped. The example batch is checked when the step is made.
 - **Resume from a checkpoint.** Save `net.state_dict()` and `opt.state_dict()`. To resume, load both into a new module and optimiser, then make the `GraphedStep` with `train_warmup=False`. The resumed steps then train as an eager run resumed from the same file. They aren't bit for bit the unbroken run when torch's default dtype is float64, because PyTorch's `load_state_dict` stores a capturable Adam's step count as float32.
 - **Several shapes.** Make one `GraphedStep` per batch shape on the same module and optimiser, with `train_warmup=False` so that making each one trains nothing. They train the same weights and Adam state, and alternating them matches the eager run step for step. Each recording keeps its own memory pool.
+- **Stress losses.** With `GraphedStep(..., strain=True)` the loss is called as `loss_fn(energy, forces, batch, de_dstrain)`, with the strain derivatives of `energy_forces_strain`. Put the volumes in the batch to turn them into stresses. The replay matches eager steps on `energy_forces_strain`, with shifts and edges changing between batches.
 - **Many shapes: `GraphedSteps`.** It keeps one recording per shape for you, in a bounded cache:
 
   ```python

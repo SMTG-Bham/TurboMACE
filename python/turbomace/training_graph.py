@@ -95,7 +95,7 @@ class GraphedStep:
         been changed raises ``ValueError`` rather than training at the old rate.
     loss_fn : callable
         ``loss_fn(energy, forces, batch)`` to a scalar tensor; it must not synchronise with the host (no ``.item()``,
-        no boolean indexing).
+        no boolean indexing). With ``strain=True``, ``loss_fn(energy, forces, batch, de_dstrain)``.
     example : dict or sequence of dict
         A batch of the shape every later batch will have, used for the warm-up and the recording; with
         ``accumulate=k``, a sequence of ``k`` such batches.
@@ -127,6 +127,10 @@ class GraphedStep:
         Leave the weights and the optimiser state (moments and step count) unchanged when the loss or a gradient
         is not finite, decided on the device without a host synchronisation (:attr:`skipped`, :attr:`skips`).
         It keeps a copy of the weights and the optimiser state.
+    strain : bool
+        Also pass the loss each system's strain derivative ``de_dstrain`` ``(n_systems, 3, 3)`` in eV, from
+        :meth:`~turbomace.training.TrainableProgram.energy_forces_strain`, for stress or virial losses: stress in
+        ASE's sign is ``de_dstrain / volume`` (carry the volumes in the batch).
 
     Attributes
     ----------
@@ -136,6 +140,8 @@ class GraphedStep:
         Detached energies from the recorded step, overwritten by each call (one per batch with ``accumulate > 1``).
     forces : torch.Tensor or tuple of torch.Tensor
         Detached forces from the recorded step, likewise.
+    de_dstrain : torch.Tensor or tuple of torch.Tensor or None
+        With ``strain=True``, detached strain derivatives from the recorded step, likewise.
     skipped : torch.Tensor or None
         With ``skip_nonfinite``: a device boolean, whether the last call left the weights unchanged.
     skips : torch.Tensor or None
@@ -166,7 +172,8 @@ class GraphedStep:
 
     def __init__(self, net, optimizer, loss_fn: Callable, example, *, n_systems: Optional[int] = None,
                  features: Optional[dict] = None, warmup: int = 3, train_warmup: bool = True,
-                 backward_inputs: bool = True, accumulate: int = 1, skip_nonfinite: bool = False):
+                 backward_inputs: bool = True, accumulate: int = 1, skip_nonfinite: bool = False,
+                 strain: bool = False):
         import time
 
         weight = next(iter(net.weights.values()))
@@ -187,6 +194,7 @@ class GraphedStep:
             if missing:
                 raise ValueError(f"the batch lacks {missing}")
         self.net, self.optimizer, self.loss_fn = net, optimizer, loss_fn
+        self.strain = bool(strain)
         if n_systems is None:
             n_systems = int(torch.unique(examples[0]["system"]).numel())
         self.n_systems = int(n_systems)
@@ -239,7 +247,7 @@ class GraphedStep:
         self.graph = torch.cuda.CUDAGraph()
         t0 = time.perf_counter()
         with torch.cuda.graph(self.graph):
-            self.loss, self.energy, self.forces = self._step()
+            self.loss, self.energy, self.forces, self.de_dstrain = self._step()
         torch.cuda.synchronize(weight.device)
         self.record_seconds = time.perf_counter() - t0
         self._float_lr = [(i, g["lr"]) for i, g in enumerate(optimizer.param_groups) if not torch.is_tensor(g["lr"])]
@@ -345,14 +353,21 @@ class GraphedStep:
     def _step(self, record=True):
         k = len(self._static)
         self.optimizer.zero_grad(set_to_none=True)
-        losses, energies, forces_ = [], [], []
+        losses, energies, forces_, strains = [], [], [], []
         for s, inputs in zip(self._static, self._inputs):
             if self._rows is not None:  # this batch's atoms take their systems' rows
                 system = s["system"].long()
                 inputs = {k: (None if v is None else v[system]) for k, v in self._rows.items()}
-            energy, forces = self.net.energy_forces(s["positions"], s["species"], s["system"], s["sender"],
-                                                    s["receiver"], s["shifts"], self.n_systems, inputs=inputs)
-            loss = self.loss_fn(energy, forces, s)
+            args = (s["positions"], s["species"], s["system"], s["sender"], s["receiver"], s["shifts"],
+                    self.n_systems)
+            if self.strain:
+                energy, forces, de_dstrain = self.net.energy_forces_strain(*args, inputs=inputs)
+                loss = self.loss_fn(energy, forces, s, de_dstrain)
+                strains.append(de_dstrain.detach())
+            else:
+                energy, forces = self.net.energy_forces(*args, inputs=inputs)
+                loss = self.loss_fn(energy, forces, s)
+                strains.append(None)
             (loss / k if k > 1 else loss).backward(inputs=self._params if self._backward_inputs else None)
             losses.append(loss.detach())
             energies.append(energy.detach())
@@ -375,8 +390,8 @@ class GraphedStep:
         else:
             self.optimizer.step()
         if k == 1:
-            return loss, energies[0], forces_[0]
-        return loss, tuple(energies), tuple(forces_)
+            return loss, energies[0], forces_[0], strains[0]
+        return loss, tuple(energies), tuple(forces_), (tuple(strains) if self.strain else None)
 
     def _changes(self):
         now, rec = self._fingerprint(), self._recorded
@@ -473,7 +488,8 @@ class GraphedSteps:
     n_systems : callable, optional
         ``n_systems(batch) -> int``, part of the shape (see above).
     **kwargs
-        Passed to every :class:`GraphedStep`: ``warmup``, ``features``, ``backward_inputs``, ``skip_nonfinite``.
+        Passed to every :class:`GraphedStep`: ``warmup``, ``features``, ``backward_inputs``, ``skip_nonfinite``,
+        ``strain``.
 
     Attributes
     ----------

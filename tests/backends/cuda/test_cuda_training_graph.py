@@ -538,3 +538,47 @@ def test_bucketed_steps_refusals_and_system_counts():
     steps = GraphedSteps(net_g, opt_g, forces_only, edge_bucket=None, n_systems=lambda batch: n, warmup=1)
     steps(no_energy)
     assert steps.stats["recordings"] == 1 and steps.last.n_systems == n
+
+
+def _stress_loss(e, f, b, de_dstrain):
+    return _loss(e, f, b) + ((de_dstrain - b["virial"]) ** 2).mean()
+
+
+def test_stress_loss_replays_as_the_eager_step():
+    """With strain=True the loss also gets each system's strain derivative (the virial; stress times volume): the
+    replayed steps on batches of changing geometry, shifts and edges (padded) train as eager steps on
+    energy_forces_strain, alone and through GraphedSteps over two atom counts."""
+    program = variant_export("residual")
+    batches, n = _batches(program, torch.float64)
+    rng = np.random.default_rng(5)
+    for b in batches:
+        b["virial"] = torch.as_tensor(rng.normal(size=(n, 3, 3)), device="cuda")
+    assert len({b["shifts"].abs().sum().item() for b in batches}) == len(batches)  # the shifts change too
+    net_e, opt_e, net_g, opt_g = _pair(program)
+
+    def eager(b, n):
+        opt_e.zero_grad(set_to_none=True)
+        e, f, d = net_e.energy_forces_strain(b["positions"], b["species"], b["system"], b["sender"],
+                                             b["receiver"], b["shifts"], n)
+        loss = _stress_loss(e, f, b, d)
+        loss.backward()
+        opt_e.step()
+        return loss.detach(), d.detach()
+
+    step = GraphedStep(net_g, opt_g, _stress_loss, batches[0], n_systems=n, warmup=1, strain=True,
+                       train_warmup=False)
+    for b in batches:
+        le, de = eager(b, n)
+        _close(step(b), le, 1e-10)
+        _close(step.de_dstrain, de, 1e-10)
+    _same_training(net_e, opt_e, net_g, opt_g)
+
+    small, r_max = _raw_batches(program, torch.float64, range(2), slice(0, 2))
+    steps = GraphedSteps(net_g, opt_g, _stress_loss, r_max=r_max, edge_bucket=64, warmup=1, strain=True)
+    for (b, m), seed in zip(small + small, range(4)):
+        b = {**b, "virial": torch.as_tensor(np.random.default_rng(seed).normal(size=(m, 3, 3)), device="cuda")}
+        le, de = eager(b, m)
+        _close(steps(b), le, 1e-10)
+        _close(steps.last.de_dstrain, de, 1e-10)
+    _same_training(net_e, opt_e, net_g, opt_g)
+    assert steps.stats["recordings"] < steps.stats["calls"]
