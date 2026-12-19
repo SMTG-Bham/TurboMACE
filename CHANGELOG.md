@@ -28,6 +28,9 @@
   over MPI, with one or more beads per rank, a cross-rank model check and
   coordinated restart checks (#974).
 
+- Add an opt-in CUDA convolution shortcut that reuses lower angular projections for vector inputs (#773).
+  Set `TM_CG_REUSE=1` to try it. It remains off by default because timings depend on the model and precision.
+
 - Combine four warps’ edge derivatives before the atomic updates in eligible dense SM80 fp32 joint angular receivers above 12 atoms per streaming multiprocessor.
 
 - Fix an FP64 CUDA launch failure on GPUs with less than 120 KiB of shared memory per block for 96-channel convolutions with 40 outputs per channel.
