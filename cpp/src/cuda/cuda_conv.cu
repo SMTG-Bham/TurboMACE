@@ -3521,7 +3521,7 @@ struct CConv : COp {
   bool cg_enabled = false;
   cg_reuse::Plan cg_plan(int ny, const std::vector<int>& sel) const {
     if (!cg_enabled || gen_y00) return {};
-    return cg_reuse::plan<fp>(host, ny, sel);
+    return cg_reuse::make_plan<fp>(host, ny, sel);
   }
   // A module is cached across calls, including changes to alchemical
   // weights and the harmonic frame. Use the generic kernels on those calls.
@@ -6271,7 +6271,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   // the NVRTC program of the conv passes for materialised (wm) or spline weights (sets `grp`, the path groups)
   std::string jit_src(CudaEngineImpl& E, bool wm) {
     cg_enabled = cg_requested && in[1] == E.Y_id &&
-                 !cg_reuse::plan<fp>(host, int(E.values[E.Y_id].cols), all_paths()).high.empty();
+                 !cg_reuse::make_plan<fp>(host, int(E.values[E.Y_id].cols), all_paths()).high.empty();
     if (cg_enabled && env_flag("TM_DEBUG")) fprintf(stderr, "conv: generating guarded CG reuse\n");
     // Prefetch builds the NVRTC source before prepare(). Select the same
     // receiver for prefetch, synchronous compilation and the launch.
