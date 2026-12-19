@@ -1,5 +1,50 @@
 # Reproducible benchmarks
 
+## CUDA workload matrix
+
+Use `python -m bench.cuda_workloads` on Linux or WSL for the
+[single-GPU measurements](baselines/cuda-workloads.md). Use a clean checkout,
+CUDA build, one idle GPU and one CPU thread. Supply a full medium export with
+the elements in the requested cases. Set the model paths below before running.
+
+```bash
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+rev=$(git rev-parse HEAD)
+mkdir -p bench/results/workloads
+out=bench/results/workloads
+for section in scale systems motion interfaces; do
+  python -m bench.cuda_workloads --revision "$rev" --model "$MPA" --section "$section" > "$out/$section.jsonl"
+done
+for model in MP0 OMAT; do
+  python -m bench.cuda_workloads --revision "$rev" --model "${!model}" --section models > "$out/$model.jsonl"
+done
+for precision in fp32 fp64; do
+  for radial in spline exact; do
+    python -m bench.cuda_workloads --revision "$rev" --model "$MPA" --section precision \
+      --precision "$precision" --radial "$radial" > "$out/$precision-$radial.jsonl"
+  done
+done
+python -m bench.cuda_simulation --revision "$rev" --model "$MPA" > "$out/sim.jsonl"
+python -m bench.cuda_history --revision "$rev" --model "$MPA" > "$out/default.jsonl"
+for budget in 768 4096; do
+  python -m bench.cuda_history --revision "$rev" --model "$MPA" --budget-mib "$budget" > "$out/$budget.jsonl"
+done
+```
+
+For interleaved public comparisons, use a matching Symmetrix export and replace
+`--section scale` with `--section public --public-model "$SX"`. Run
+`public-large` and `public-materials` in fresh processes. The first two
+sections require Mg and O. For the last, include all requested elements or
+limit each invocation with, for example, `--systems Si sheet Cu slab cluster`.
+Use `--section smoke --blocks 1` only for setup checks.
+
+Keep stdout JSONL and stderr logs. The first record includes the supplied
+revision and hashes of the files actually loaded. Check them before comparing.
+Use a separate process per section to reproduce the element history and keep
+profiling separate from timing. Inspect every error record and the exit status.
+These workload measurements complement the matched-build `bench.suite compare`
+gate for engine changes.
+
 Use [the fp32 spline cases](configs/cuda_spline_alignment.json) with the
 same full r2SCAN export for both runs. Check the
 [alignment comparison](baselines/spline-row-alignment.md) for timings
