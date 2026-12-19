@@ -62,7 +62,9 @@ def replay(spec, device, *, interpret=False):
 
 @pytest.mark.cuda
 @pytest.mark.parametrize("method", ["direct", "grid", "opes", "explore", "adaptive"])
-def test_device_sampling(method):
+@pytest.mark.parametrize("walkers", [None, (0, 0)])
+def test_device_sampling(method, walkers):
+    capacity = 34 if walkers else 17
     interpret = os.getenv("TRITON_INTERPRET") == "1"
     if not torch.cuda.is_available() and not interpret:
         pytest.skip("CUDA unavailable")
@@ -70,7 +72,17 @@ def test_device_sampling(method):
     if method in ("direct", "grid"):
         cls = GridMetadynamics if method == "grid" else Metadynamics
         options = {"axes": [np.linspace(0, 2, 51)] * 2} if method == "grid" else {}
-        spec = cls(cv, [0.1, 0.15], 0.02, 300.0, 5.0, 2, capacity=17, **options)
+        spec = cls(
+            cv,
+            [0.1, 0.15],
+            0.02,
+            300.0,
+            5.0,
+            2,
+            capacity=capacity,
+            walkers=walkers,
+            **options,
+        )
     else:
         spec = OPES(
             cv,
@@ -79,7 +91,8 @@ def test_device_sampling(method):
             5.0,
             0.3,
             2,
-            capacity=17,
+            capacity=capacity,
+            walkers=walkers,
             compression=1.0,
             explore=method == "explore",
             adaptive=4 if method == "adaptive" else 0,

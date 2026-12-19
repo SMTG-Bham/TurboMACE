@@ -78,6 +78,44 @@ def test_opes(tmp_path, explore, compression, adaptive):
     np.testing.assert_allclose(np.loadtxt(tmp_path / "KERNELS"), records, atol=1e-10)
 
 
+@pytest.mark.parametrize("kind", ["metad", "opes"])
+def test_interleaved_walkers(kind, tmp_path):
+    def sample(labels, structures):
+        paths = [tmp_path / str(i) for i in dict.fromkeys(labels)]
+        kw = dict(walkers=labels, capacity=16)
+        if kind == "metad":
+            bias = Metadynamics(
+                Distance(0, 1), 0.2, 0.01, 300.0, 5.0, 2, hills=paths, **kw
+            )
+        else:
+            bias = OPES(
+                Distance(0, 1),
+                0.2,
+                300.0,
+                5.0,
+                0.3,
+                2,
+                kernels=paths,
+                compression=0.1,
+                **kw,
+            )
+        out = MD(
+            LJModel(), ensemble=NVE(), timestep=1.0, log_interval=1, max_systems=1
+        ).run(structures, steps=6, bias=bias)
+        return out, np.loadtxt(tmp_path / "a")
+
+    a, b, c = [thermal_argon((2, 2, 2), 40.0, i, 5.26) for i in range(3)]
+    ref, records = sample(["a", "a"], [a, b])
+    result, other = sample(["b", "a", "c", "a"], [c, a, c, b])
+    np.testing.assert_array_equal(records, other)
+    np.testing.assert_array_equal(records[:, 0], [2, 2, 4, 4, 6, 6])
+    for i, j in enumerate([1, 3]):
+        np.testing.assert_array_equal(result[j].log["bias"], ref[i].log["bias"])
+        np.testing.assert_array_equal(records[i::2, 1], ref[i].log["cv"][2::2])
+    if kind == "metad":
+        np.testing.assert_allclose(records[:2, 3], 0.0125)
+
+
 def test_high_barrier_incremental_pairs():
     from ase.units import kB
 
@@ -91,3 +129,23 @@ def test_high_barrier_incremental_pairs():
     np.testing.assert_allclose(
         state["opes.zed"], pairs / (np.exp(-50) + np.exp(logw).sum()) / len(x)
     )
+
+
+@pytest.mark.parametrize("kind", ["metad", "opes"])
+def test_failed_walker_removed_before_deposition(kind, tmp_path):
+    def spec(labels):
+        kw = dict(walkers=labels, capacity=16)
+        if kind == "metad":
+            return Metadynamics(Distance(0, 1), 0.2, 0.01, 300.0, 5.0, 1, **kw)
+        return OPES(Distance(0, 1), 0.2, 300.0, 5.0, 0.3, 1, **kw)
+
+    good, bad = [thermal_argon((2, 2, 2), 40.0, i, 5.26) for i in range(2)]
+    bad.set_velocities(bad.get_velocities() * 1.0e12)
+    md = MD(LJModel(), ensemble=NVE(), timestep=1.0, log_interval=1)
+    ref = spec([0])
+    md.run(good, steps=6, bias=ref)
+    shared = spec([0, 0])
+    with pytest.warns(UserWarning):
+        out = md.run([bad, good], steps=6, bias=shared)
+    assert out[0].failed and not out[1].failed
+    np.testing.assert_array_equal(shared.rows[1][2], ref.rows[0][2])

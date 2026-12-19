@@ -137,9 +137,11 @@ class Kernels(Hills):
         weight = logw.exp()
         total = state["weights"]
         squares = state["squares"]
-        total.add_(torch.where(due, weight, 0.0))
-        squares.add_(torch.where(due, weight.square(), 0.0))
-        counter = state["count"] + 1 + due
+        counter = state["count"] + 1
+        for take, (w,) in self.contributions(due, weight):
+            total.add_(torch.where(take, w, 0.0))
+            squares.add_(torch.where(take, w.square(), 0.0))
+            counter.add_(take)
         neff = (1 + total).square() / (1 + squares)
         size = counter if s.explore else neff
         d = x.shape[1]
@@ -149,22 +151,23 @@ class Kernels(Hills):
         height = (base / sigma).prod(1)
         if not s.explore:
             height = height * weight
-        centre, width, amp = self.compress(state, x, sigma, height, due)
-        row = torch.cat(
-            [
-                (torch.ones_like(v) * step)[:, None],
-                x,
-                sigma,
-                height[:, None],
-                logw[:, None],
-                centre,
-                width,
-                amp[:, None],
-                torch.zeros_like(v[:, None]),
-            ],
-            1,
-        )
-        self.append(state, row, due)
+        for take, (cx, sw, h, lw) in self.contributions(due, x, sigma, height, logw):
+            centre, width, amp = self.compress(state, cx, sw, h, take)
+            row = torch.cat(
+                [
+                    (torch.ones_like(v) * step)[:, None],
+                    cx,
+                    sw,
+                    h[:, None],
+                    lw[:, None],
+                    centre,
+                    width,
+                    amp[:, None],
+                    torch.zeros_like(v[:, None]),
+                ],
+                1,
+            )
+            self.append(state, row, take)
         active = self.active(state)
         count = active.sum(1)
         pairs = state["pair_sum"]
@@ -211,9 +214,10 @@ class OPES(SamplingBias):
         fixed=False,
         capacity=128,
         kernels=None,
+        walkers=None,
         colvar=None,
     ):
-        super().__init__(temperature, pace, capacity, colvar, kernels)
+        super().__init__(temperature, pace, capacity, colvar, kernels, walkers)
         self.cvs = tuple(cv) if isinstance(cv, (list, tuple)) else (cv,)
         d = len(self.cvs)
         self.sigma = tuple(
