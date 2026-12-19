@@ -393,7 +393,7 @@ class TrainableProgram(torch.nn.Module):
                              "shifts (E, 3)")
         species = species.long()
         poison = None
-        if self.active_numbers is not None and torch.cuda.is_current_stream_capturing():
+        if self.active_numbers is not None and device.type == "cuda" and torch.cuda.is_current_stream_capturing():
             # a recorded step (GraphedStep) cannot raise or read the host: a system with an element outside
             # elements= gets a NaN energy instead (and no wrong row: the index is clamped)
             compact = self.element_index[species]
