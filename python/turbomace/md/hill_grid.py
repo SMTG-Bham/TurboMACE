@@ -172,7 +172,9 @@ class GridHills(Hills):
 
     def commit(self):
         state, step, x, v, valid = self.pending
-        if not isinstance(step, int) or step % self.spec.pace == 0:
+        if not self.skip_deposit and (
+            not isinstance(step, int) or step % self.spec.pace == 0
+        ):
             super().commit()
             a = self.table[:, :, 0] / (self.spec.kt * (self.spec.gamma - 1))
             c = self.spec.kt * ((a * self.spec.gamma).logsumexp(1) - a.logsumexp(1))

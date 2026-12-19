@@ -44,9 +44,10 @@ def checkpoint_ensemble(checkpoint_dir):
 
 from .bias import MovingRestraint, NativeBias, Restraint, Wall
 
+from .opes import OPES
 from .sampling import Metadynamics
 
-__all__ = ["Metadynamics", "MovingRestraint", "NativeBias", "Restraint", "Wall", "AdaptiveQTB", "Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "CRescale", "Constraint", "Contour",
+__all__ = ["OPES", "Metadynamics", "MovingRestraint", "NativeBias", "Restraint", "Wall", "AdaptiveQTB", "Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "CRescale", "Constraint", "Contour",
            "ContourExploration", "Ensemble",
            "ExternalForce", "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixInternals", "FixedLine", "FixedPlane", "GJF", "GLE",
            "HMA", "Hookean", "IsotropicMTK", "LOG_DTYPE", "Langevin", "LangevinPiston", "MDFrame", "MDResult", "MDStats", "MTK",

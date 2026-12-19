@@ -98,7 +98,7 @@ class SamplingBias(NativeBias):
     def write(self, index):
         if self.records is None:
             return
-        data = self.rows[index][2].copy()
+        data = self.rows[index][2][:, : len(self.columns)].copy()
         data[:, 0] *= self.timestep
         metadata = self.format_records(data)
         for name, cv in zip(self.names, self.cvs):
@@ -118,7 +118,9 @@ class SamplingBias(NativeBias):
 class History:
     def __init__(self, spec, b):
         self.spec = spec
-        self.data = b.pos.new_zeros((b.S, spec.capacity, len(spec.columns)))
+        self.data = b.pos.new_zeros(
+            (b.S, spec.capacity, len(spec.columns) + getattr(spec, "hidden", 0))
+        )
         self.slots = torch.arange(spec.capacity, device=b.pos.device)
         for j, it in enumerate(b.items):
             if it.index in spec.rows:
@@ -158,6 +160,8 @@ TAIL = float(np.exp(-6.25))
 
 
 class Hills(History):
+    skip_deposit = False
+
     def __init__(self, spec, b):
         super().__init__(spec, b)
         self.evaluate = bind_many(
@@ -221,6 +225,10 @@ class Hills(History):
     def commit(self):
         state, step, x, v, valid = self.pending
         s = self.spec
+        if self.skip_deposit or (isinstance(step, int) and step % s.pace):
+            if self.grid is not None:
+                state["metad.rbias"].copy_(v - state["metad.rct"])
+            return
         h = s.height * torch.exp(-v / (s.kt * (s.gamma - 1)))
         row = torch.cat(
             (
