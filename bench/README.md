@@ -859,6 +859,10 @@ For large cells, run the [17,576-atom matrix](configs/cuda_auto_large.json) with
 medium export and compare the same model on both revisions.
 See the [results for large cells](baselines/cuda-auto-large.md).
 
+The [native timing diagnosis](baselines/cuda-native-gap.md) separates
+first-layer dispatch, wrapper time and list padding. Its prebound control
+assumes an already validated sequence of frames.
+
 For the latest [native dense comparisons](baselines/cuda-dense-public.md),
 use 14 alternating cycles per engine and report the hit counts separately.
 
