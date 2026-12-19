@@ -161,3 +161,102 @@ python -m bench.suite compare baseline.json candidate.json
 TM_REPEATED_MP0=mp0_medium.tmace python -m pytest -q tests/backends/cuda/test_zero_projection.py
 lean proofs/EdgePullback.lean
 ```
+
+## Native calls and larger systems
+
+The 19 December follow-up measured `TurboMACE.compute([atoms])` with
+default neighbour handling, host transfers, energy, forces and stress.
+The structure was fixed across calls. The cached graph used
+`compute_torch` with the same outputs, converting strain derivatives to
+stress for validation. Neither measurement used the ASE calculator.
+
+Through 1,000 atoms the comparison is the control above against
+`5204f79e396ecbc827c4d86504d2d52e0429c8eb`. Larger cases compare that
+commit against an isolated trial with convolution blob
+`2cc7ae925ed9c5f4ae75da3ace2fd09244a0fb9e`. The trial extended the
+three-species limit to 16,384, retained grouped reverse launches where
+selected and used the existing large force kernel above 1,280. Spline
+fitting and validation were unchanged. **The trial was rejected.**
+The RTX 3060 improved at all larger sizes. The A100 failed
+the 3% gate and the B200 showed mixed results on cached graphs.
+
+The suite used the same MP-0 file, fp32 spline settings and seed 13
+bulk fixture as above, one system and one host thread. Use cubic
+repeats 3, 4 and 5 for `e2e` and 6, 8 and 10 for both `graph` and
+`e2e`, with 40 warm-ups and seven samples of 30 calls. Each suite
+comparison ran on one GPU. Paired runs alternated the starting build
+over ten pairs in separate warm processes, with 45 initial warm-ups,
+four untimed calls per block and 30 calls between synchronizations.
+Paired changes are medians of the ten ratios. Negative is faster.
+
+### Native wall time
+
+Wall time, throughput, peak RSS before CPU validation and the first
+percentage come from the suite. The last column is the paired check.
+
+| GPU | Atoms | Wall ms | Atom-steps/s | Peak RSS MiB | Suite | Paired |
+|---|---:|---:|---:|---:|---:|---:|
+| RTX 3060 | 216 | 1.2709 → 1.2823 | 169,964 → 168,446 | 4377.32 → 4385.56 | +0.90% | -0.33% |
+| RTX 3060 | 512 | 2.0261 → 2.0040 | 252,706 → 255,483 | 4383.43 → 4381.48 | -1.09% | -2.12% |
+| RTX 3060 | 1000 | 3.0453 → 3.0046 | 328,372 → 332,818 | 4384.95 → 4382.59 | -1.34% | -2.02% |
+| RTX 3060 | 1728 | 4.8029 → 4.5498 | 359,786 → 379,793 | 4384.02 → 4389.50 | -5.27% | -3.34% |
+| RTX 3060 | 4096 | 9.7239 → 9.4534 | 421,229 → 433,285 | 4392.68 → 4398.57 | -2.78% | -3.24% |
+| RTX 3060 | 8000 | 18.4130 → 17.7976 | 434,475 → 449,498 | 4409.64 → 4400.22 | -3.34% | -2.69% |
+| A100 | 216 | 1.1055 → 1.0665 | 195,381 → 202,528 | 1075.19 → 1077.03 | -3.53% | +0.73% |
+| A100 | 512 | 1.2986 → 1.2448 | 394,277 → 411,301 | 1076.74 → 1072.75 | -4.14% | +3.02% |
+| A100 | 1000 | 1.5509 → 1.4782 | 644,799 → 676,520 | 1075.18 → 1074.72 | -4.69% | -4.36% |
+| A100 | 1728 | 1.7776 → 1.8941 | 972,097 → 912,325 | 1073.74 → 1074.49 | +6.55% | -2.58% |
+| A100 | 4096 | 2.9012 → 2.8859 | 1,411,823 → 1,419,301 | 1079.72 → 1077.79 | -0.53% | +0.36% |
+| A100 | 8000 | 4.4127 → 4.3901 | 1,812,954 → 1,822,283 | 1201.13 → 1212.09 | -0.51% | +0.61% |
+| B200 | 216 | 0.6294 → 0.6265 | 343,208 → 344,762 | 933.04 → 934.07 | -0.45% | -0.51% |
+| B200 | 512 | 0.7244 → 0.7207 | 706,807 → 710,424 | 934.57 → 932.72 | -0.51% | -0.71% |
+| B200 | 1000 | 0.8087 → 0.8020 | 1,236,617 → 1,246,951 | 932.98 → 935.72 | -0.83% | -0.21% |
+| B200 | 1728 | 0.9852 → 0.9951 | 1,754,012 → 1,736,512 | 934.61 → 934.80 | +1.01% | +0.08% |
+| B200 | 4096 | 1.4870 → 1.4898 | 2,754,493 → 2,749,414 | 937.86 → 938.55 | +0.18% | -0.47% |
+| B200 | 8000 | 1.9344 → 1.9332 | 4,135,667 → 4,138,143 | 944.77 → 944.69 | -0.06% | -0.59% |
+
+At 1,728 atoms on A100 the trial won only five pairs despite the
+negative paired median. The suite measured a 6.55% regression. On B200
+three earlier native suite comparisons (1022961 and 1022963) also
+varied in sign through 1,000 atoms.
+
+### Larger cached graphs and the 13,824-atom check
+
+Graph columns give suite and paired changes, respectively. At 13,824
+atoms only the paired check ran. Each build has its own median wall
+time. The ratio of those medians can differ from the paired change.
+RSS is the process high-water mark through that case.
+
+| GPU | Graph 1,728 | Graph 4,096 | Graph 8,000 | Graph 13,824 | Native 13,824 | Native ms | Atom-steps/s | Peak RSS MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| RTX 3060 | -4.23% / -5.05% | -4.02% / -4.87% | -3.77% / -4.24% | -4.00% | -2.39% | 36.2532 → 35.3886 | 381,319 → 390,634 | 1048 → 1059 |
+| A100 | -7.71% / -0.26% | -0.95% / -0.77% | -0.86% / -0.65% | -0.49% | -0.78% | 8.3036 → 8.4094 | 1,664,822 → 1,643,874 | 1109 → 1093 |
+| B200 | +1.73% / +1.16% | -0.28% / -0.40% | +0.02% / +0.13% | +0.34% | -0.81% | 4.5400 → 4.5067 | 3,044,916 → 3,067,446 | 1001 → 1004 |
+
+### Profiles, accuracy and provenance
+
+At 4,096 atoms the median final backward stage in `TM_PROFILE=1`
+fell from 406 to 119 µs on RTX 3060, 69 to 43 µs on A100 and 34 to
+30 µs on B200. At 1,728 atoms on B200 it rose from 21 to 28 µs.
+The last 30 of 41 calls contributed to each median. Debug logs
+confirmed trial selection at both profiled sizes on all three GPUs.
+
+All suite cases through 8,000 atoms passed CPU exact radial validation.
+Across the six larger suite cases per GPU the trial's maximum errors
+were 6.15e−8 eV/atom, 2.77e−6 eV/Å and 1.36e−9 eV/Å³. Through 13,824
+atoms the paired large cases had equal energies and maximum differences
+of 7.08e−7 eV/Å and 4.13e−10 eV/Å³ between builds. These are sampled
+fp32 results. The Lean identity describes exact arithmetic.
+
+Peak PyTorch allocation at 8,000 atoms was 11.49 MiB for cached graphs
+and at most 8.10 MiB for native calls, unchanged between builds. Native
+CUDA peak memory was unavailable. The RTX 3060 used the rebuild from
+the moving ASE check. The A100 and B200 reused the committed build
+binaries listed above. Baskerville 1022969 built the trial and stopped
+before timing with an unset `PYTHONPATH`. Job 1022970 reused that binary.
+
+| Environment | Large trial extension SHA-256 |
+|---|---|
+| RTX 3060 WSL2 | `d6bdebc6bb200583c9c4a40301fe08ed20fe8311ed37a7c3c59c380754d5a5af` |
+| A100 BlueBEAR 65106783 | `f635fe3cbb15df10635f4e71b2f143f878e71daaccede3efdf91d3453b54daf7` |
+| B200 Baskerville 1022970 | `2ee6240be2e17f534dc0c1288eda9c22660cf6bcbb96900c024a6dc691e18d81` |
