@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fix the training path's projected contraction and convolution (`TrainableProgram`, #799, #798) when blocks or
+  instructions share a coupling index table but not its values: their plans were cached by the index table's name
+  alone, so the second used the first's plan. The plans are now keyed by every tensor and size they read. The
+  exporter gives every block its own tensors, so exported models were not affected; a test of tied blocks covers it.
+
 - Follow PLUMED stop requests in `turbomace.pimd` and `turbomace.md` (#850): a `COMMITTOR` that reaches its basin
   ends that walker or structure (`PIMDResult.stopped`, `MDResult.stopped`, not `failed`) and the others go on (MD:
   in a new batch from the same step). PIMD checkpoints keep the stopped walkers, and a run whose walkers have all
