@@ -642,7 +642,7 @@ changing-cell comparison, distinguish automatic verification of all
 coordinates from passing a known deformation to a prepared scan.
 For small independent movements, compare both default ASE calculators
 with the same requested properties. Benchmark direct `compute(atoms)` separately.
-For CUDA fp32 spline MP-0, MPA-0 and OMAT-0 with 64–17,576 atoms, measure both
+For CUDA fp32 spline MP-0, MPA-0 and OMAT-0 with 8–32,768 atoms, measure both
 `compute([atoms])` and `compute(atoms)` with the same outputs. Compare
 [automatic reuse](guide/compute.md#automatic-neighbour-list-reuse) with `skin=0` on
 identical frames. Report the first call, list build, warm hits and
@@ -653,6 +653,8 @@ See the [native results for small cells](https://github.com/SMTG-Bham/TurboMACE/
 for moving frames and unrelated inputs.
 See the [native results for large cells](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-auto-large.md)
 for moving frames and unrelated inputs.
+The [8- and 32,768-atom measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-auto-limits.md)
+include a sheared cell and memory checks at the upper limit.
 For [direct submission after a rebuild](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-cell-submission.md),
 compare fixed and changing cells at the same list hit count. Time the
 native sequence call separately from the integrator.

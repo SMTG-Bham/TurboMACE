@@ -151,7 +151,7 @@ def test_portable_auto_bypass_and_oom(portable_fp32, monkeypatch):
     m._auto_nl = m._auto_probe = None
     a = _atoms(3)
     for _ in range(2):
-        m.compute([a[:63]])
+        m.compute([a[:7]])
         m.compute([a, a])
         m.compute([a], node_energy=True)
         m.compute([a], max_atoms=len(a))
@@ -175,13 +175,14 @@ def test_portable_auto_size_limits(portable_fp32, monkeypatch):
 
     m = portable_fp32
     monkeypatch.setattr(_auto_skin, "_run", lambda *args: True)
-    a = _atoms(14)
-    for n, expected in [(63, None), (64, True), (215, True), (216, True),
-                        (13824, True), (13825, True), (17576, True), (17577, None)]:
+    a = _atoms(17)
+    for n, expected in [(7, None), (8, True), (63, True), (64, True), (215, True), (216, True),
+                        (13824, True), (13825, True), (17576, True), (17577, True),
+                        (32768, True), (32769, None)]:
         assert _auto_skin.evaluate(m, a[:n], stress=True, single=False) is expected
 
 
-@pytest.mark.parametrize("n", [64, 127, 128, 192, 215])
+@pytest.mark.parametrize("n", [8, 32, 63, 64, 127, 128, 192, 215])
 def test_portable_small_reuse(portable_fp32, monkeypatch, n):
     m = portable_fp32
     monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
@@ -214,7 +215,7 @@ def test_portable_large_oom(portable_fp32, monkeypatch):
     m = portable_fp32
     monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
     m._auto_nl = m._auto_probe = None
-    a = _atoms(13)[:13825]
+    a = _atoms(16)
     m._auto_probe = len(a), a.cell.array.copy(), a.positions[::len(a) // 16].copy()
     attempted = []
 
@@ -234,6 +235,10 @@ def test_portable_admission_preserves_bare_policy(portable_fp32, monkeypatch):
     monkeypatch.setattr(m, "_auto_skin_supported", (True, True))
     monkeypatch.setattr(_auto_skin, "_run", lambda m, a, stress, portable: portable)
     a = _atoms(2)
+    assert _auto_skin.evaluate(m, a[:8], stress=True, single=True) is True
+    monkeypatch.setattr(m, "_auto_skin_supported", (True, False))
+    assert _auto_skin.evaluate(m, a[:8], stress=True, single=True) is None
+    monkeypatch.setattr(m, "_auto_skin_supported", (True, True))
     assert _auto_skin.evaluate(m, a, stress=True, single=True) is False
     assert _auto_skin.evaluate(m, a, stress=True, single=False) is True
     for portable, expected in [(False, .32), (True, None)]:

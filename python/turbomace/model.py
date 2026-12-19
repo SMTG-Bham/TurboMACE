@@ -2333,7 +2333,7 @@ class TurboMACE:
             Verlet skin in Angstrom. The default (``None``) can automatically reuse a checked list
             for repeated single-structure force calls on SM100 with a 6 Angstrom MP-0 or MPA-0
             layout and 64 to 131072 atoms. CUDA fp32 spline MP-0 and MPA-0 layouts
-            (including OMAT-0 medium) with 64 to 17576
+            (including OMAT-0 medium) with 8 to 32768
             atoms also accept a single structure or a sequence of one on any GPU.
             Zero disables list reuse. With
             ``skin > 0`` (one structure on CPU or CUDA) the model keeps the list of the last call, built out to
@@ -2450,7 +2450,7 @@ class TurboMACE:
                         result = try_subset(self, atoms, forces, stress, node_energy)
                     if result is not None:
                         return result
-                if (skin is None and 64 <= n <= 131072 and forces and not node_energy and self.r_max == 6.
+                if (skin is None and 8 <= n <= 131072 and forces and not node_energy and self.r_max == 6.
                         and self.dispersion is None and not self.takes_system_inputs
                         and self._hx_id is None and self._head_id is None and self.engine._repeated_allowed
                         and getattr(self.engine, "regen_edges", 0) != 1 and _cuda_io.enabled()):

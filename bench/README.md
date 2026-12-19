@@ -851,6 +851,10 @@ For small cells, run the [64-atom matrix](configs/cuda_auto_small.json) with eac
 medium export and compare the same model on both revisions.
 See the [results for small cells](baselines/cuda-auto-small.md).
 
+Run the [8- and 32,768-atom matrix](configs/cuda_auto_limits.json) on both medium
+exports. Include [moving-frame checks](baselines/cuda-auto-limits.md) on either
+side of the previous limits and a sheared cell at the new upper bound.
+
 For large cells, run the [17,576-atom matrix](configs/cuda_auto_large.json) with each
 medium export and compare the same model on both revisions.
 See the [results for large cells](baselines/cuda-auto-large.md).

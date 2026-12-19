@@ -288,8 +288,8 @@ def evaluate(model, atoms, stress, single):
         model._auto_skin_supported = supported
     # Only model properties are stable. Recheck the call shape and size even on a hit.
     sm100, portable = supported
-    bare = single and sm100
-    if not bare and not (portable and 64 <= len(atoms) <= 17576):
+    bare = single and sm100 and len(atoms) >= 64
+    if not bare and not (portable and 8 <= len(atoms) <= 32768):
         return None
     try:
         return _run(model, atoms, stress, not bare)

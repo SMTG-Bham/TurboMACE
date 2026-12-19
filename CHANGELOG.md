@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Extend automatic neighbour reuse to 8–63 and 17,577–32,768 atoms on
+  eligible CUDA fp32 spline calls. Keep the full displacement and cell
+  checks and retry with a tight list after a padded allocation fails.
+
 - Allow checked reuse through 17,576 atoms for eligible CUDA fp32
   spline force calls with a single structure, including a one-item list.
 
