@@ -559,7 +559,9 @@ class Steinhardt(CollectiveVariable):
     spherical harmonics Y_lm of its direction, through the minimum image. ``mode="local"`` averages the per-site
     magnitudes q_l(i) = sqrt(4 pi/(2l+1) sum_m q_lm(i)^2), with q_lm(i) = sum_j s_ij Y_lm(r_ij) / sum_j s_ij, over
     ``sites``. ``mode="global"`` is the magnitude of the bond average sum_ij s_ij Y_lm / sum_ij s_ij. A perfect
-    crystal gives the same value in both modes; a polycrystal or a liquid gives a smaller global value.
+    crystal gives the same value in both modes; a polycrystal or a liquid gives a smaller global value. PLUMED's
+    ``Q4``/``Q6 ... MEAN`` leaves out the 4 pi/(2l+1) factor: it equals the local value times sqrt((2l+1)/(4 pi))
+    when its ``D_MAX`` is this cutoff.
 
     A site with no bond inside the cutoff (or a system with none, globally) contributes zero with zero gradient. So
     does an environment whose q_lm vanish (the magnitude has no derivative there). A site with one bond has q_l = 1

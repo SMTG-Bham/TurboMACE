@@ -313,3 +313,48 @@ def test_cuda_matches_cpu_and_replays_with_new_positions_and_cells(mode):
         reference = variable.bind([0, 36], cell, axes)(x, cell)
         for output, expected in zip(outputs, reference):
             torch.testing.assert_close(output.cpu(), expected, rtol=1e-11, atol=1e-13)
+
+
+@pytest.mark.parametrize("l", [4, 6])
+def test_local_mode_matches_plumed_q_mean(tmp_path, l):
+    """PLUMED's Q4/Q6 MEAN (symfunc module) as a black box: its per-atom value omits the 4 pi/(2l+1) factor.
+
+    With D_MAX equal to our cutoff PLUMED stretches the rational switch as Coordination does, so values agree after
+    the factor sqrt((2l+1)/(4 pi)), and forces from a restraint on the mean agree with the gradient.
+    """
+    from turbomace.pimd.plumed import _Context, plumed_kernel
+
+    pytest.importorskip("plumed")
+    kernel = plumed_kernel()
+    if not kernel:
+        pytest.skip("set PLUMED_KERNEL (with the symfunc module) for the PLUMED oracle")
+    atoms = _disordered(51, 40)
+    xyz = atoms.positions.copy()
+    xyz[3] += atoms.cell[1]  # an image outside the cell
+    variable = cv.Steinhardt(list(range(40)), 1.2, l=l, d0=2.0, cutoff=CUT)
+    inp = tmp_path / "input"
+    out = tmp_path / "COLVAR"
+    inp.write_text(
+        f"UNITS LENGTH=A ENERGY=eV TIME=fs\n"
+        f"q: Q{l} SPECIES=1-40 SWITCH={{RATIONAL R_0=1.2 D_0=2.0 NN=6 MM=12 D_MAX={CUT}}} MEAN\n"
+        f"bias: RESTRAINT ARG=q.mean AT=0 KAPPA=1\nPRINT ARG=q.mean FILE={out} STRIDE=1 FMT=%.17g\n"
+    )
+    ctx = None
+    try:
+        ctx = _Context(40, np.ones(40), atoms.cell.array.copy(), 0.025, 1.0, inp, tmp_path / "log", False, kernel)
+        energy = ctx.calc(0, xyz, False)
+        forces = ctx.forces.copy()
+        ctx.kernel.cmd("update")
+    except Exception as exc:  # noqa: BLE001 - the binding raises a generic error for an unknown action
+        if "not known" in str(exc):
+            pytest.skip("this PLUMED kernel lacks the symfunc module (Q4, Q6)")
+        raise
+    finally:
+        if ctx is not None:
+            ctx.close()
+    cell = torch.tensor(atoms.cell.array[None])
+    v, g, _ = variable.bind([0, 40], cell, np.ones((1, 3), bool))(torch.tensor(xyz), cell)
+    scale = np.sqrt((2 * l + 1) / (4 * np.pi))
+    np.testing.assert_allclose(np.loadtxt(out, ndmin=2)[:, 1], scale * v.numpy(), rtol=1e-10)
+    np.testing.assert_allclose(energy, 0.5 * (scale * v.numpy()) ** 2, rtol=1e-10)
+    np.testing.assert_allclose(forces, -(scale**2) * v.numpy() * g.numpy(), rtol=1e-8, atol=1e-11)
