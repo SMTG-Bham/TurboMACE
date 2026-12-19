@@ -128,6 +128,16 @@ measure calls one through five separately from replay. Use `TM_GRAPH_MAX=1280`
 for a comparison without extended replay.
 [Benchmark suite](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md)
 
+## Timing shared OPES walkers
+
+Measure elapsed time across the slowest MPI rank. Report both the trajectory
+length per walker and the sum across walkers. Ranks compare model identities once
+at startup using the existing checkpoint digests. The group coordinates before each
+bias evaluation and update. This path skips speculative PLUMED evaluation on CUDA.
+The independent walker benchmark excludes these communication costs.
+Include the checkpoint interval when reporting throughput. Each rank reads
+the shared OPES state to verify its digest at every checkpoint.
+
 ## Choosing settings for speed and memory
 
 - **CPU.** Set `num_threads` to the cores available to the model. For several CPU jobs, bind each job to its own cores. On NUMA machines also bind its memory to the same socket.

@@ -1,3 +1,8 @@
+## Shared OPES walkers
+
+For #974, repeat GPU scaling and restart tests with the cross-rank model check enabled.
+Measure the cost of shared state checks on longer runs and across nodes.
+
 ## CUDA spline measurements
 
 - Check how often 16-call screens change the selected schedule on noisy GPUs, count repeat confirmations and compare the resulting trajectory times.

@@ -669,6 +669,21 @@ offline checks are independent of the runtime guards. Verify new observables and
 longer trajectories against full-force controls. Passing endpoint energy checks alone
 cannot establish agreement of dynamical observables.
 
+## Shared OPES walkers
+
+With `TM_PLUMED_MPI_KERNEL` set to the MPI and OPES enabled kernel, run
+`python -m pytest -q tests/pimd/test_plumed_replicas.py`. The integration test
+uses four CPU ranks in two groups. For one and eight beads, each group replays
+the measured centroids directly through PLUMED. It checks the bias within
+1e-11 eV, the bias forces within 1e-10 eV/Å, and the times and centres of
+the shared kernels. Each walker's bias must also differ from an independent
+replay. Resuming after step four must reproduce the bias, beads and kernel
+records through step eight. The test also rejects a model cutoff mismatch before
+the first force call, a missing rank checkpoint,
+an altered state and a kernel list with extra records.
+This tests the interface on a harmonic model. It does not establish
+free-energy convergence.
+
 ## Classical umbrella sampling
 
 For a matched comparison between separate and batched windows, keep the

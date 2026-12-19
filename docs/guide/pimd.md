@@ -90,6 +90,85 @@ The bias acts on the centroid. Inputs may use `UNITS`, `DISTANCE`, `COMBINE`, `R
 - **Atomic charges:** for actions that read charges, such as `DIPOLE`, pass fixed partial charges in elementary charges with `PlumedBias(..., charges=[q_walker0, q_walker1, ...])`: one array per input, one value per atom in the walker's atom order. TurboMACE refuses a net charge, non-finite values, the wrong length and charges that depend on the model (a tensor that requires gradients). A restart refuses different charges. Without them, such an input fails at its first step and the error points to `charges=`.
 - **Not supported:** PLUMED's stop requests are not followed. TurboMACE makes no exact-recovery claim, such as `umbrella_pmf`, for these inputs.
 
+## Share an OPES bias across MPI walkers
+
+`PlumedReplicas(comm).run` runs one walker per rank. Each walker contributes to the same
+PLUMED `OPES_METAD` history and feels its bias at its own collective variable. Each rank
+holds one model and a complete ring polymer. Use `beads=1` for classical sampling or
+more beads for a centroid bias. The walkers keep their own coordinates.
+
+Use the same MPI implementation for the launcher, `mpi4py` and PLUMED. With the MPI
+compilers on your path, run the [water angle example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/opes_walkers.py)
+from the checkout with a model for H and O and a new directory on a shared filesystem.
+
+```bash
+python -m pip install mpi4py
+PLUMED_MPI=1 PLUMED_OPES=1 bash build_tools/install_plumed.sh
+export PLUMED_KERNEL="$PWD/.conda/plumed/lib/libplumedKernel.so"
+mpiexec -n 2 python -m mpi4py examples/pimd/opes_walkers.py \
+    --model model.tmace --device cpu --beads 8 --run-dir water-opes
+```
+
+For your own system, call the following on the MPI main thread of every rank.
+
+```python
+from mpi4py import MPI
+from turbomace.pimd import PlumedBias, PlumedReplicas
+
+group = PlumedReplicas(MPI.COMM_WORLD)
+bias = PlumedBias("plumed.dat", policy="passthrough")
+result = group.run(atoms, model, beads=8, bias=bias, temperature=300,
+                   timestep=0.25, steps=1000, seed=23)
+```
+
+- Supply a single trusted input containing one `OPES_METAD` with `WALKERS_MPI` and an
+  absolute `FILE` path. Keep the file contents, model, atom order, masses, cell,
+  temperature, timestep, bead count, steps and seed the same across ranks.
+  Starting positions and GPU indices can differ. The group rank separates the random streams.
+  Before the first force call, ranks compare the checkpoint identities of the model,
+  model inputs, dispersion and any contraction correction. For TurboMACE this includes
+  the program and weights. For a stand-in without a program, only its class name
+  and cutoff identify the model. Check any other stand-in parameters yourself.
+- In the example PLUMED writes one `KERNELS` file and separate `COLVAR.0` and
+  `COLVAR.1` files. TurboMACE appends `.rank0`, `.rank1`, etc. to the logs.
+  For independent groups use `MPI.COMM_WORLD.Split` and a separate directory
+  and seed for each group. The caller owns the communicator.
+- Use fixed-cell runs with the Python PLUMED backend. Replica exchange, dropping
+  a walker and splitting a walker across GPUs are unsupported.
+  Do not use `INCLUDE`, `LOAD` or restart directives. A failed walker stops the group
+  at a coordination point with `ReplicaError`. A lost rank or failure inside a native
+  collective may still require the MPI launcher to terminate the job.
+
+### Resume a shared OPES run
+
+Give each rank its own checkpoint directory and all ranks the same two absolute
+paths for the kernel list and the OPES state. Start with unused paths. For example,
+after defining the collective variable `angle` in radians with energies in eV, use
+
+```text
+opes: OPES_METAD ARG=angle SIGMA=0.05 PACE=5 BARRIER=0.1 WALKERS_MPI FILE=/shared/run/KERNELS STATE_WFILE=/shared/run/STATE STATE_RFILE=/shared/run/STATE STATE_WSTRIDE=100
+```
+
+Use an explicit `SIGMA`, `PACE` of at least two and a positive `STATE_WSTRIDE`
+divisible by `PACE`. Make the final step and checkpoint interval multiples of
+`STATE_WSTRIDE`. PLUMED skips deposition on the first update after restart.
+These settings place that update between depositions.
+
+```python
+options = dict(beads=8, temperature=300, timestep=0.25, seed=23,
+               checkpoint_interval=100, checkpoint_dir=f"ck-{group.rank}")
+group.run(atoms, model, steps=500, bias=bias, **options)
+resume = PlumedBias("plumed.dat", policy="passthrough", continuation=True)
+result = group.run(atoms, model, steps=1000, bias=resume, **options)
+```
+
+The second call advances another 500 steps. Keep the original rank ordering,
+input files and model. The driver checks the common checkpoint step, group size,
+SHA-256 of `STATE` and byte count of `KERNELS`. A kernel list alone cannot
+restore OPES. PLUMED owns both files and any printed records. Save matching
+copies if you need to roll back. TurboMACE neither repairs those files nor
+guarantees an atomic checkpoint across ranks after a crash.
+
 ## Replica exchange
 
 Pass `exchange=ReplicaExchange(interval=100)` to `pimd` for a temperature ladder, with one temperature per walker. For window exchange, pass it to `pimd` with a `DistanceRestraint` that has one centre per walker, or to `umbrella` with `UmbrellaWindows.proton_transfer` windows. Import both classes from `turbomace.pimd`. Each exchange group needs the same atoms, masses and cell. Each walker keeps its temperature or window and logs the configurations it receives. `result.exchanges` gives the attempted and accepted swaps between each walker and the next one up its group. `result.exchange_balance` gives the exchange balance of the same pair, as for molecular dynamics (see [Check the exchange balance](md.md#check-the-exchange-balance)): `downhill`, `uphill_acceptance` and `balance_z`. At equilibrium the first two agree within error, and a `TurboMACEWarning` names a pair with `|z| > 6`. Check acceptance and the uncertainty of the target observable.

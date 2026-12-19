@@ -729,6 +729,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     import torch
 
     from ..model import resolve_potential
+    from .replicas import _SharedBias
 
     items, single = _structure_list(structures)
     if not items:
@@ -884,6 +885,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         barostat=None if barostat is None else barostat.to_dict(),
         exchange=ex_plan,
         fix_com=None if fix_com is None else [int(ids[i]) for i, c in enumerate(com_list) if c])
+    if isinstance(bias, _SharedBias):
+        bias.check_model(config)
     if hma is not None:
         hma._check_ensemble(config.to_dict())
         for at, m in zip(items, mlist):

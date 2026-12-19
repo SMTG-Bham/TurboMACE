@@ -65,6 +65,10 @@ Biases, umbrella sampling and free-energy profiles
 
 .. autoclass:: PlumedBias
 
+.. autoclass:: PlumedReplicas
+
+.. autoexception:: ReplicaError
+
 .. autofunction:: umbrella
 
 .. autoclass:: UmbrellaWindows

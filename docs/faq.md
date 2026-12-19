@@ -429,6 +429,16 @@ For second derivatives through the PyTorch op, use a CPU or CUDA float64 model w
 
 The calculator can rebuild neighbours to avoid holding a large explicit edge list. An explicit positive ASE skin retains the list if it fits. With `TM_H_STREAM_FWD=1`, sender rows also move back from host memory during the forward pass. Leave this option off when ordinary tiling fits. See [large systems](guide/large-systems.md).
 
+## Do several OPES walkers share their history automatically?
+
+Each ordinary `PlumedBias` input has its own context. To share a history, use
+[`PlumedReplicas`](guide/pimd.md#share-an-opes-bias-across-mpi-walkers) with
+`OPES_METAD WALKERS_MPI`. Use one bead for classical dynamics through this interface.
+Use the same model and model inputs on every rank. Each rank can use its own GPU.
+Pointing independent walkers at the same output file risks corrupting it.
+To continue a group, keep its [OPES state and rank checkpoints](guide/pimd.md#resume-a-shared-opes-run)
+together.
+
 ## Which window follows a structure when MD splits the batch?
 
 The input order determines the static centre, stiffness and COLVAR path.
