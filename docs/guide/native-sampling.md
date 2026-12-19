@@ -37,3 +37,13 @@ For bitwise continuation with Langevin dynamics use `noise="hash"` and
 CUDA runs. Rebuilding a cached neighbour list at a restart can change
 floating-point summation order. Keep the returned ASE momenta unchanged
 to reuse the exact endpoint velocities saved with the bias.
+
+## Sharing a bias
+
+Set `walkers=["a","b","a"]` to share deposits between structures 0 and 2.
+Supply one COLVAR path per structure and one HILLS or KERNELS path per group
+in first occurrence order. Reserve capacity for all walkers' deposits.
+Each group runs in one batch on one device, even above max_systems. Each
+member stores a copy, so losing a walker preserves prior deposits. A rejected
+step rolls back the group's counters before the survivors repeat it.
+The MD driver rejects runs requiring multiple element partitions.

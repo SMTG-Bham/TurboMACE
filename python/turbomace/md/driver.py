@@ -886,6 +886,10 @@ class MD(_SimulationConfig):
             )
             if first_step and isinstance(ensemble.thermostat, RestartableBath):
                 ensemble.thermostat.restore(items[-1], at, timestep, seed, fix_com)
+        walker_units = None
+        if getattr(native, "walkers", None) is not None:
+            walker_units = native.group_of
+            items = [items[i] for group in native.groups for i in group]
         rex = None
         if exchange is not None:  # replica exchange: groups in one batch, the exchanger in the ensemble
             from . import exchange as rex_mod
@@ -913,7 +917,7 @@ class MD(_SimulationConfig):
             plumed=session,
             real=real,
             exchange_index=None if rex is None else rex[1],
-            units=None if rex is None else rex[3],
+            units=walker_units if rex is None else rex[3],
             ensemble=ensemble,
             dt=float(timestep) * units.fs,
             timestep=float(timestep),
@@ -935,7 +939,10 @@ class MD(_SimulationConfig):
         results: list = [None] * len(items)
         t0 = time.perf_counter()
         try:
-            for elements, part in _element_groups(tm, dev, items):
+            parts = _element_groups(tm, dev, items)
+            if walker_units and len(parts) > 1:
+                raise ValueError("shared bias walkers require one element partition")
+            for elements, part in parts:
                 _set_present_elements(tm, elements)  # spline tables for the group's elements, built once
                 _BatchedMDRun(part, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats).run()
         finally:

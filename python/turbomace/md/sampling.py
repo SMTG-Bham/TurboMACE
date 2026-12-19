@@ -20,7 +20,8 @@ def _paths(paths):
 class SamplingBias(NativeBias):
     """One history per structure. Only small counters enter the MD snapshot ring."""
 
-    def __init__(self, temperature, pace, capacity, colvar, records):
+    def __init__(self, temperature, pace, capacity, colvar, records, walkers=None):
+        self.walkers = None if walkers is None else tuple(walkers)
         if not np.isfinite(temperature) or temperature <= 0:
             raise ValueError("temperature must be positive")
         if not all(isinstance(n, int) and n > 0 for n in (pace, capacity)):
@@ -38,7 +39,14 @@ class SamplingBias(NativeBias):
         return dict.fromkeys(["energy", "count", *self.fields, *self.extra], "sys")
 
     def signature(self):
-        return (type(self).__name__, self.kt, self.pace, self.capacity, self.parameters)
+        return (
+            type(self).__name__,
+            self.kt,
+            self.pace,
+            self.capacity,
+            self.parameters,
+            self.walkers,
+        )
 
     def state_dict(self):
         return deepcopy((self.signature(), self.rows, self.velocities))
@@ -61,19 +69,27 @@ class SamplingBias(NativeBias):
         return velocity
 
     def check_count(self, n):
+        labels = tuple(range(n)) if self.walkers is None else self.walkers
+        if len(labels) != n or any(not isinstance(i, (int, str)) for i in labels):
+            raise ValueError("provide one integer or string walker group per structure")
+        groups = {}
+        for i, label in enumerate(labels):
+            groups.setdefault(label, []).append(i)
+        self.groups = list(groups.values())
+        self.group_of = {i: g for g, group in enumerate(self.groups) for i in group}
         paths = (*self.paths,) if self.paths is not None else ()
         if self.paths is not None and len(paths) != n:
             raise ValueError("one COLVAR per structure required")
         if self.records is not None:
-            if len(self.records) != n:
-                raise ValueError("one history path per structure required")
+            if len(self.records) != len(self.groups):
+                raise ValueError("one history path per walker group required")
             paths += self.records
         if len({p.resolve() for p in paths}) != len(paths):
             raise ValueError("bias outputs need distinct paths")
 
     def start(self, n, first, last, timestep):
         self.check_count(n)
-        if last // self.pace > self.capacity:
+        if last // self.pace * max(map(len, self.groups)) > self.capacity:
             raise ValueError("increase sampling capacity for this run")
         if not first:
             self.rows.clear()
@@ -108,7 +124,7 @@ class SamplingBias(NativeBias):
         header = ["FIELDS " + " ".join(self.columns)]
         header.extend(f"SET {key} {value}" for key, value in metadata.items())
         np.savetxt(
-            self.records[index],
+            self.records[self.group_of[index]],
             data,
             comments="#! ",
             header="\n".join(header),
@@ -118,6 +134,23 @@ class SamplingBias(NativeBias):
 class History:
     def __init__(self, spec, b):
         self.spec = spec
+        # Each survivor owns a replica. Deposits always visit the group's original order.
+        indices = {it.index: j for j, it in enumerate(b.items)}
+        members = [
+            [indices[i] for i in spec.groups[spec.group_of[it.index]] if i in indices]
+            for it in b.items
+        ]
+        self.walker_slots = []
+        if max(map(len, members)) > 1:
+            for k in range(max(map(len, members))):
+                source = torch.tensor(
+                    [row[k] if k < len(row) else 0 for row in members],
+                    device=b.pos.device,
+                )
+                present = torch.tensor(
+                    [k < len(row) for row in members], device=b.pos.device
+                )
+                self.walker_slots.append((source, present))
         self.data = b.pos.new_zeros(
             (b.S, spec.capacity, len(spec.columns) + getattr(spec, "hidden", 0))
         )
@@ -128,6 +161,13 @@ class History:
                 self.data[j, : len(rows)].copy_(
                     torch.as_tensor(rows, device=b.pos.device)
                 )
+
+    def contributions(self, due, *values):
+        if not self.walker_slots:
+            yield due, values
+            return
+        for source, present in self.walker_slots:
+            yield present & due[source], tuple(v[source] for v in values)
 
     def save(self, b):
         state = b.comp_state[-1]
@@ -149,10 +189,8 @@ class History:
         count.add_(due)
 
     def due(self, step, state):
-        n = torch.as_tensor(step, device=self.data.device)
-        return (
-            (n > 0) & (n % self.spec.pace == 0) & (state["count"] < n // self.spec.pace)
-        )
+        n = step if torch.is_tensor(step) else state["count"].new_full((), step)
+        return (n > 0) & (n % self.spec.pace == 0)
 
 
 # PLUMED shifts truncated Gaussians to zero at cutoff and rescales the peak.
@@ -241,7 +279,8 @@ class Hills(History):
             1,
         )
         due = self.due(step, state) & valid
-        self.append(state, row, due)
+        for take, (record,) in self.contributions(due, row):
+            self.append(state, record, take)
         if self.grid is not None:
             values = self.potential(
                 self.grid[None].expand(len(x), -1, -1), state, step + 1
@@ -272,8 +311,9 @@ class Metadynamics(SamplingBias):
         hills=None,
         colvar=None,
         grid=None,
+        walkers=None,
     ):
-        super().__init__(temperature, pace, capacity, colvar, hills)
+        super().__init__(temperature, pace, capacity, colvar, hills, walkers)
         self.cvs = tuple(cv) if isinstance(cv, (list, tuple)) else (cv,)
         self.sigma = tuple(np.atleast_1d(sigma).astype(float))
         self.height, self.gamma = height, biasfactor
