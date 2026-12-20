@@ -31,6 +31,12 @@ to BlueBEAR A100 SXM4 80 GB and Baskerville B200.
 
 | GPU | Precision | Outputs | Time before → after | Rate before → after |
 | --- | --- | --- | ---: | ---: |
+| A100 | fp32 | E | 3,596.0 → 2,856.8 | 0.427 → 0.538 |
+| A100 | fp32 | EFS | 4,853.4 → 4,862.4 | 0.316 → 0.316 |
+| A100 | mixed | E | 3,616.4 → 2,836.5 | 0.425 → 0.542 |
+| A100 | mixed | EFS | 5,799.9 → 5,787.9 | 0.265 → 0.265 |
+| A100 | fp64 | E | 6,308.0 → 4,467.7 | 0.244 → 0.344 |
+| A100 | fp64 | EFS | 9,724.2 → 9,720.8 | 0.158 → 0.158 |
 | B200 | fp32 | E | 1,539.3 → 1,401.1 | 0.998 → 1.096 |
 | B200 | fp32 | EFS | 2,052.5 → 2,014.4 | 0.748 → 0.763 |
 | B200 | mixed | E | 1,429.5 → 1,286.7 | 1.075 → 1.194 |
@@ -38,16 +44,20 @@ to BlueBEAR A100 SXM4 80 GB and Baskerville B200.
 | B200 | fp64 | E | 2,134.6 → 1,908.2 | 0.720 → 0.805 |
 | B200 | fp64 | EFS | 3,255.6 → 3,255.9 | 0.472 → 0.472 |
 
+Combined A100 EFS timings on the 5,000-atom SrTiO₃ cell in µs were fp32 5,736.4 → 5,724.0, mixed 4,892.0 → 4,884.9, fp64 9,693.9 → 9,702.8.
+
 Separate profile runs sampled GPU memory with NVML every millisecond
 and recorded the process high-water mark, including loading and
 preparing both precisions. Values are MiB.
 
 | GPU | Build | Peak GPU | Peak RSS |
 | --- | --- | ---: | ---: |
+| A100 | Baseline | 7,384 | 1,177 |
+| A100 | Candidate | 7,384 | 1,177 |
 | B200 | Baseline | 7,561 | 1,141 |
 | B200 | Candidate | 7,561 | 1,154 |
 
-The fp64 energy-only radial kernel timings from the final three profiled calls were B200 baseline 875 µs, B200 candidate 647 µs.
+The fp64 energy-only radial kernel timings from the final three profiled calls were A100 baseline 4093 µs, A100 candidate 2311 µs, B200 baseline 875 µs, B200 candidate 647 µs.
 
 ## Method
 
