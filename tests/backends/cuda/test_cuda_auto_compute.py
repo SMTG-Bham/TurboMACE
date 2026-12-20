@@ -45,11 +45,20 @@ def _atoms(repeat=4):
 
 
 @pytest.fixture(scope="module", params=["TM_REPEATED_MP0", "TM_REPEATED_MPA0", "TM_OMAT_TMACE"])
-def portable_fp32(request):
+def portable_model(request):
     path = os.getenv(request.param)
     if not path:
         pytest.skip(f"set {request.param} to an exported model")
     return load(path, device="cuda", precision="fp32")
+
+
+@pytest.fixture
+def portable_fp32(portable_model, monkeypatch):
+    # The suite enables deterministic mode, which bypasses automatic lists.
+    # Restore the public default for each call-path test, including isolated runs.
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    portable_model._auto_nl = portable_model._auto_probe = None
+    return portable_model
 
 
 def test_portable_auto_compute(portable_fp32, monkeypatch):
