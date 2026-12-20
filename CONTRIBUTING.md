@@ -208,6 +208,9 @@ In the PR, explain the problem, the change and how you checked it. Identify the 
 and precisions you ran, any relevant skips, and any change in predicted values or public
 behaviour. For an engine change, include the before-and-after measurements from section 1.
 
+Keep open work in GitHub issues, not in files in the repository. A measurement left for later goes
+on the issue it follows up, or on a new issue if that one is closed. There is no `TODO.md`.
+
 ## Licence
 
 TurboMACE's implementation and the migrated Vanderfast source are MIT licensed. The

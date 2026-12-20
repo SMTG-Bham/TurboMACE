@@ -61,6 +61,9 @@ Biases, umbrella sampling and free-energy profiles
 
 .. autoclass:: CentroidBias
 
+.. autoclass:: NativeCentroidBias
+   :members:
+
 .. autoclass:: DistanceRestraint
 
 .. autoclass:: PlumedBias

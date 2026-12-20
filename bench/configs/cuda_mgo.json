@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "name": "cuda-mgo",
+  "defaults": {
+    "device": "cuda",
+    "threads": 1,
+    "scope": "e2e",
+    "outputs": "efs",
+    "radial": "spline",
+    "precision": "fp32",
+    "warmup": 40,
+    "samples": 9,
+    "iterations": 40,
+    "structure": {"kind": "mgo", "seed": 13}
+  },
+  "cases": [
+    {"name": "mgo-512", "structure": {"repeat": 4}},
+    {"name": "mgo-1000", "structure": {"repeat": 5}},
+    {"name": "mgo-1000-graph", "scope": "graph", "structure": {"repeat": 5}},
+    {"name": "mgo-1728", "structure": {"repeat": 6}}
+  ]
+}

@@ -51,10 +51,18 @@ For repeated `compute_graph` calls with a fixed CUDA device graph and host posit
 `TurboMACECalculator(model, skin="auto")` keeps a 1.0 Å outer skin below
 1,024 atoms on CUDA and 0.5 Å from 1,024 onwards. If the outer list has
 at least 64 neighbours per atom on average, the calculator may try a
-second list with a 0.1 Å skin. It tries once per outer list, on the 16th
-eligible call for 4,096 to 65,536 atoms and for 384 to 2,047 atoms on
-A100 (SM80). For 64 to 1,023 atoms on B200 (SM100), the trial starts
-on call 256. Other sizes keep the outer list.
+second list with a 0.1 Å skin. It tries once per outer list. The table
+shows the eligible call that triggers the trial. A dash means that the
+calculator keeps the outer list.
+
+| Atoms | SM80 (A100) | SM100 (B200) | Other CUDA devices |
+|---|---:|---:|---:|
+| 64–383 | — | 256 | — |
+| 384–1,023 | 16 | 256 | 128 |
+| 1,024–2,047 | 16 | 128 | 128 |
+| 4,096–65,536 | 16 | 16 | 16 |
+
+All other sizes keep the outer list.
 
 At that point the calculator checks that the cell still matches and every
 Cartesian position component differs by less than 0.025 Å from the outer
@@ -91,12 +99,53 @@ Structures and atoms keep their input order. For CUDA batches using the device n
 
 ## Choose an engine
 
+In fp32, CUDA automatically aligns the second convolution's spline
+weights in a standard 1,794-column MPA-0 table when the memory budget
+permits. Existing exports benefit without conversion. See
+[table configuration](../reference/configuration.md) for the fallback.
+
+At 64–199 atoms the first CUDA fp32 spline convolution can group edges by
+sender species before the dense projection. This applies to eligible
+128-channel models with two species in one graph and 80–128 stored edges
+per atom, counting padding. Deterministic mode retains the usual floor.
+
+For a dense single system, the CUDA fp32 spline backward pass can
+combine angular gradients in the second convolution before multiplying
+by the sender features. This works with existing medium models whose
+couplings match the supported ten paths. With `TM_DEBUG=1`, look for
+`small joint receiver` on eligible graphs below 2,048 atoms.
+For two species with 80–128 stored edges per atom, the joint path can
+start at 64 atoms even when there are fewer than two atoms per SM.
+The joint kernel also combines radial contributions that share a sender
+feature. Existing fp32 spline exports need no changes. Fitting and validation
+still cover the full table. The message `factored joint radial derivative`
+identifies a launch that uses this sum.
+
 With CUDA and `precision="fp32"` or `"mixed"`, the Python loader checks for
 a convolution followed by a linear projection and a scalar symmetric
 contraction. If all angular projection weights become zero in the engine
 precision and no other operation uses those intermediates, the loader
 can skip those angular channels. This also works for moving atoms.
 The original program is available through `model.program`.
+
+With `precision="fp32"` and `radial="exact"`, the loader also checks which
+radial columns the remaining convolutions read. If they all use a prefix
+of the radial output, the loader can shorten the last linear projection.
+This saves both a weight and its distance derivative per omitted column
+on each directed edge. Spline grid selection still sees every column.
+
+For compatible MP-0 medium models, CUDA can store only the 768 columns
+used by the two convolutions after it builds and validates the complete
+fp32 cubic spline table. This applies when the second convolution's
+coefficients exceed L2 cache capacity. The original table remains in use
+if both copies would exceed the spline budget during preparation.
+
+For a single structure with three elements and 216–1,000 atoms, CUDA
+fp32 spline inference can also combine gradients from two interactions.
+When the second interaction uses only scalar and vector harmonics, the
+first interaction can convert both gradients to Cartesian coordinates
+in one pass. This works with either spline table layout. It requires
+a common radial table and an untiled 64-column first-layer basis.
 
 For a single species and 24–128 atoms, CUDA can also apply the first
 linear projection once to a table of spline coefficients. It still
@@ -165,6 +214,14 @@ contacts. Leave the variable unset for the usual fp32 calculation.
 
 Set `num_threads` for CPU allocations, `head` for multihead checkpoints and `polar_open_cell` to override the exported open-cell convention.
 
+AVX-512 CPUs automatically use wider convolution kernels for forces and
+stress on eligible channel counts. Existing files benefit without re-export.
+For timing and comparison guidance see [CPU performance](../performance.md#cpu-engine).
+
+For paired edges the CPU can also read an angular block directly when
+its coupling selects each spherical harmonic once in component order.
+This works with both single-element and compound models.
+
 Charge- and spin-conditioned models take the values declared by their embedding, such as `atoms.info["charge"]` and `atoms.info["spin"]`. Per-atom features belong in `atoms.arrays`. [Run a MACE-POLAR model](polar.md), [Apply a uniform electric field with MACEField](macefield.md) and [Evaluate latent charges with MACELES](maceles.md) describe electrostatic inputs and outputs.
 
 For repeated CUDA calls on a fixed topology, compare `precision="mixed"` with fp32 and fp64
@@ -214,14 +271,23 @@ On A100, the fp64 forward pass can process one group of 32 channels across
 2,048 receivers at a time on large single-element and dense three-element
 cells. The engine checks the atom and edge counts when the graph changes.
 
-On SM86, forward convolution can process two atoms per warp from 512 atoms
-in fp32 and 8,192 in default mixed precision. The [neighbour density limits](../reference/configuration.md)
+On B200, a 128-channel fp32 model can reuse each ordered edge record for
+two channels in the forward pass. The medium-size schedule applies above
+six and below 24 atoms per streaming multiprocessor (SM) with 32–64
+edges per atom on average, including the skin. No re-export is needed.
+
+On SM86, forward convolution can process two atoms per warp in fp32 from
+216 atoms for one prepared species and 512 for three. Default mixed precision
+starts at 8,192 atoms. The [neighbour density limits](../reference/configuration.md)
 depend on graph size and the number of prepared species (one or three). Each half warp shares edge data across 16 channels. Consecutive neighbours in the same spline
 interval can share coefficients for a given species pair. The backward pass can
 also split a receiver’s neighbours into two groups and visit them in
 the spline order prepared for the forward pass. Each group can use
 four blocks of 32 channels for one species or two blocks of 64 channels
-for three species. In default mixed precision the half-warp forward
+for three species. For one species at 216–511 atoms and at most 48 edges
+per atom on average, the ordered fp32 receiver keeps all neighbours
+together to avoid reading the output gradient twice.
+In default mixed precision the half-warp forward
 pass reads the same fp32 spline rows as the backward pass.
 Automatic selection counts skin edges towards the
 mean edge limits of 32–64 and 64–100 per atom, respectively. See the [CUDA configuration](../reference/configuration.md)
@@ -294,6 +360,10 @@ and three to four atoms per streaming multiprocessor in fp64. The fp32 and
 mixed paths can share the convolution lookup cache. The engine selects this
 schedule only for full graphs with automatic fusion settings.
 
+On A100, the 128-channel joint fp32 spline receiver can load four
+harmonics per thread in the backward pass. It uses the existing graph
+and spline tables. No export or option change is needed.
+
 On SM80, the 128-channel fp32 joint angular receiver can stage 32 edges
 per block. The four warps share the spline row address and the harmonics.
 Each warp writes its distance derivative and three angular derivatives to
@@ -306,6 +376,7 @@ the per-warp reduction. Deterministic runs use separate passes.
 
 On A100, eligible forward convolutions can process a group of 32 channels
 across 128 receivers from 1,024 atoms in fp32 and 2,048 in fp64.
+For dense two-species fp32 spline graphs the lower limit drops to 896 atoms.
 The upper limit is 32,768 atoms in both precisions. This works with
 moving atoms. It requires neither repeated geometry nor a change to the neighbour skin.
 You can update positions on every call. See [A100 timing](../performance.md#single-call-timing-on-a100).
@@ -317,6 +388,12 @@ On B200 with CUDA 13, the grouped fp32 basis kernels can update two spherical ha
 Mixed precision uses the same fp32 accumulators here. The engine chooses this path automatically.
 
 With 128 channels, three to four atoms per SM and 32 to 64 edges per atom on average, the B200 fp32 forward pass can pair channels when ordered spline records and the atomic backward path are available. Explicit split settings retain the general path.
+
+Dense two-species graphs with 80 to 128 edges per atom on average can
+also pair channels above six through twelve atoms per SM. Below eight
+atoms per SM in that range, eligible backward passes split each row
+four ways. The count includes neighbours in the skin. Both schedules
+work with existing exports and moving atoms.
 Above four and through six atoms per SM, eligible fp32 and mixed forward convolutions divide the neighbours among four warps. This can change the rounding of the sum. For comparisons using a single warp, set `TM_FWD_J=1` before loading the model.
 For fp64 on B200, eligible 128-channel convolutions stage 24 edges per warp when the spline rows use the expected two-plane layout and the block fits in 64 KiB of shared memory. Other layouts retain the general lookup.
 On B200, automatic tuning can compile the second mixed convolution of MP-0 and MPA-0 medium in one pass. This reduces the initial wait when no compiled kernel is cached.
@@ -485,26 +562,84 @@ optimisation depends on translational symmetry.
 For a sequence of nearby structures, keep the model and call
 `model.compute(atoms)` at each step. With the default `skin=None`, the
 first eligible call uses a fresh search. A subsequent nearby input can
-build a list padded by 0.04 to 0.32 Å. For 128–1,024 atoms in a fixed
-cell, an expired list that served 1–11 reuse calls can double its padding
-up to 1 Å when the next input is related. Each reuse still checks every
-atom. A matching graph, device, output layout and staging buffers let
-the model submit and collect a force call synchronously.
+build a list normally padded by 0.04 to 0.32 Å. For 128–1,024 atoms in a
+fixed cell, an expired list that served 1–11 reuse calls can double its
+padding up to 1 Å when the next input is related.
+
+The portable CUDA fp32 spline policy can also try 0.8 Å in two cases.
+
+- In an unchanged, fully periodic cell with 216–1,024 atoms, the initial
+  sample exceeds the ordinary probe but each sampled site has moved
+  less than 0.4 Å.
+- For 128–1,024 atoms an eligible fixed-cell list with at least 0.64 Å
+  and less than 0.8 Å padding expires after 12–19 hits.
+
+On a portable 0.8 Å list, the first 32 hits can also establish a
+smaller search region. This requires a fixed fully periodic cell,
+at least 128 stored edges per atom on average and 32 consecutive hits
+within half the skin. The model tracks each atom's coordinate range. If every
+range box has diagonal below 0.48 Å, it can build a new list around
+each box's midpoint with 0.48 Å padding. This costs one extra search
+and two temporary position arrays. It helps when motion stays bounded
+long enough to amortise the search. A larger excursion can expire the
+list immediately.
+
+For an orthorhombic cell of 512–1,024 atoms the centred search can
+use a separate radius per atom, half the box diagonal plus 0.006 Å.
+If their mean is below 0.15 Å, a host pass can drop edges longer than
+the cutoff plus both radii and a rounding allowance. It copies the
+temporary edge rows from the GPU and returns the retained rows once.
+Every subsequent reuse checks the original half-skin bound and each
+individual radius. A change in cell or an exceeded radius ends reuse.
+
+These choices affect the next search. Each reuse still checks every
+atom. The separate SM100 bare-structure policy keeps its existing widths.
+A matching graph, device, output layout and staging buffers let
+the model submit and collect a force call synchronously. The cached
+arguments are specific to those buffers and that topology. Positions,
+cell, current stream and static I/O settings are read on every call.
+
+For eligible fp32 fixed-cell repeats the native binding checks the
+half-skin displacement bound, fills the pinned positions and cell and
+submits the calculation together. A failed bound returns to the full
+reuse decision before submission. Lists with per-atom radii and the
+0.8 Å trial retain their separate checks. A changed cell, species,
+device, buffer or stress request requires rechecking the call layout.
 
 For up to 1,024 atoms with an unchanged, fully periodic cell and unchanged
 species, a rebuild can reuse the CUDA search table and system indices on
 the same device. A new search still generates fresh edges and image
 offsets. A change in padding invalidates the table. The rebuilt list
-can supply device tensors directly to the engine. Other calls retain
-the ordinary list preparation path. Energies, forces and requested stresses are recalculated
+can supply device tensors directly to the engine. Energies, forces
+and requested stresses are recalculated
 from the current coordinates. The list takes extra memory and may add work
 when inputs change rapidly. Use `skin=0` for unrelated structures or a
 positive skin to manage the width explicitly.
 
-This policy targets SM100 CUDA with packed transfers, one ASE structure of
-64 to 131,072 atoms, 6 Å MP-0 or MPA-0 operation layouts and forces with
-optional stress. Batches, explicit atom budgets, per-atom outputs, deterministic
-mode, counts-only execution, dispersion and extra model inputs bypass it.
+For 6 Å MP-0 and MPA-0 layouts with CUDA fp32 splines and 8–32,768 atoms,
+both `compute(atoms)` and `compute([atoms])` can reuse the list across
+calls on the same model. OMAT-0 medium uses the MPA-0 layout. Existing
+exports need no conversion. The sequence form returns energy of shape `(1,)`
+and stress of shape `(1, 3, 3)`. Forces have shape `(N, 3)` in both cases.
+On SM100 the bare `compute(atoms)` form also admits 6 Å MP-0 and
+MPA-0 layouts from 64 to 131,072 atoms, including other precisions
+and radial modes.
+
+At 8–215 and 13,825–32,768 atoms, the initial probe requires
+each sampled Cartesian displacement to be below 0.04 Å. Larger changes
+take the fresh path. This sample only decides whether to build a padded
+list. Reusing it requires checking every atom. For bare structures on SM100, the separate
+admission rule still starts at 64 atoms.
+
+When the cell changes, a valid list still supplies integer image
+offsets. Each call uploads the current cell and positions. CUDA can
+reuse the transfer buffers and per-atom labels even when a new
+search replaces the edges. A change in species or periodicity
+requires fresh staging. Stress uses the current volume.
+
+The policy requires packed transfers and forces with optional stress.
+Multi-structure batches, explicit atom budgets, per-atom outputs, deterministic
+mode, forced edge regeneration, dispersion and extra model inputs bypass it.
 Automatic cell recognition has priority and its switch is independent.
 The ASE calculator and simulation drivers keep their own list policies.
 

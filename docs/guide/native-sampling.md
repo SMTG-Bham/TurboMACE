@@ -27,7 +27,7 @@ On NVIDIA Ampere or newer with Triton installed, compressed OPES uses
 device-side recursive merging and a parallel pair sum for up to four
 CVs and 16,384 records. Other configurations use the PyTorch implementation.
 Larger capacities reserve more storage and increase per-step work. See
-the [A100 measurements](../../bench/baselines/native-sampling.md) for
+the [A100 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/native-sampling.md) for
 timings and replay conditions.
 
 ## Reproducible restarts
