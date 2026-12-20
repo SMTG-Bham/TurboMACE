@@ -1238,6 +1238,46 @@ struct CRadial : COp {
     }
     uploaded = true;  // only after every upload that can throw: a failed upload leaves the next call to retry
   }
+  // After projection pruning the second convolution needs only 256 of
+  // its 1280 columns. Keep grid selection and error checks on the complete
+  // table. Only the physical row stride changes for inference.
+  int64_t pack_pruned_rows(CudaEngineImpl& E, int64_t pitch) {
+    if (sizeof(fp) != 4 || E.mixed || E.alch || R.host.per_pair || pitch != 1792 ||
+        R.table.n % (4 * pitch) != 0) return pitch;
+    int scalar = 0, angular = 0;
+    for (const auto& op : E.ops) {
+      if (std::find(op->in.begin(), op->in.end(), out) == op->in.end()) continue;
+      int64_t lo = 0, hi = 0;
+      bool high = false;
+      if (op->in.size() != 3 || op->in[2] != out || op->in[0] == out || op->in[1] == out ||
+          !op->conv_columns(lo, hi, high)) return pitch;
+      if (high && lo == 512 && hi == 768) ++angular;
+      else if (!high && lo == 0 && hi == 512) ++scalar;
+      else return pitch;
+    }
+    if (scalar != 1 || angular != 1) return pitch;
+
+    const size_t rows = R.table.n / (4 * pitch);
+    int l2 = 0;
+    CK(cudaDeviceGetAttribute(&l2, cudaDevAttrL2CacheSize, E.device));
+    if (l2 <= 0 || rows * 256 * 4 * sizeof(fp) <= size_t(l2)) return pitch;
+    // One extra 128-byte line breaks the 4 KiB stride multiple while
+    // retaining aligned loads. Both tables must fit during the copy.
+    constexpr size_t width = 768, stride = width + 8;
+    const size_t count = rows * 4 * stride;
+    if (int64_t((R.table.n + count) * sizeof(fp)) > E.opt.spline_mem_budget) return pitch;
+    DBuf<fp> packed;
+    try {
+      packed.ensure_exact(count);
+    } catch (const cuda_detail::OutOfMemory&) {
+      return pitch;
+    }
+    CK(cudaMemcpy2DAsync(packed.p, 4 * stride * sizeof(fp), R.table.p, 4 * pitch * sizeof(fp),
+                         4 * width * sizeof(fp), rows, cudaMemcpyDeviceToDevice, E.stream));
+    R.table = std::move(packed);
+    if (env_flag("TM_DEBUG")) fprintf(stderr, "spline (device): packed 768 columns at stride 776\n");
+    return stride;
+  }
   void prepare(CudaEngineImpl& E) override {
     // fp64 planes (TM_SPLINE_PLANES, default on; W3): row q holds [n_out] (a, b) pairs, then [n_out] (c, d) pairs
     static const bool planes_env = env_on("TM_SPLINE_PLANES");
@@ -1267,7 +1307,7 @@ struct CRadial : COp {
         // to 128 bytes in every row (and in both fp64 planes). Only the stored
         // stride changes. The builder still fits and tests 1794 logical columns.
         if (R.host.n_out == 1794 && (planes || sizeof(fp) == 4) &&
-            (E.sm80 || E.sm100)) {
+            (E.sm80 || E.sm100 || (sizeof(fp) == 4 && !E.mixed))) {
           pitch = 1800;
           prefix = int(112 / sizeof(fp));
         }
@@ -1319,6 +1359,7 @@ struct CRadial : COp {
       }
     }
     quintic = use_five && R.host.use_spline;
+    if (dev && R.host.use_spline && !quintic && !prefix) pitch = pack_pruned_rows(E, pitch);
     if (env_flag("TM_DEBUG") || env_flag("TM_PROFILE"))
       fprintf(stderr, "CUDA radial: %s, %lld coefficient bytes\n",
               quintic ? "quintic" : R.host.use_spline ? "cubic" : "exact",

@@ -44,6 +44,270 @@ def _atoms(repeat=4):
     return atoms
 
 
+@pytest.fixture(scope="module", params=["TM_REPEATED_MP0", "TM_REPEATED_MPA0", "TM_OMAT_TMACE"])
+def portable_model(request):
+    path = os.getenv(request.param)
+    if not path:
+        pytest.skip(f"set {request.param} to an exported model")
+    return load(path, device="cuda", precision="fp32")
+
+
+@pytest.fixture
+def portable_fp32(portable_model, monkeypatch):
+    # The suite enables deterministic mode, which bypasses automatic lists.
+    # Restore the public default for each call-path test, including isolated runs.
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    portable_model._auto_nl = portable_model._auto_probe = None
+    return portable_model
+
+
+def test_portable_auto_compute(portable_fp32, monkeypatch):
+    """The same checked list serves bare, sequence and generator calls."""
+    from turbomace._testing import bulk_structures
+
+    m = portable_fp32
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    monkeypatch.setattr(type(m), "_sm100_repeated", lambda self: False)
+    monkeypatch.setattr(m, "_auto_skin_supported", None, raising=False)
+    m._auto_nl = m._auto_probe = None
+    a, = bulk_structures(216, 1, [1, 6, 8], seed=13)
+
+    def check(arg, single=False, stress=True):
+        out = m.compute(arg, stress=stress)
+        tight = m.compute(a if single else [a], skin=0, stress=stress)
+        assert out.keys() == tight.keys()
+        for k in out:
+            assert np.shape(out[k]) == np.shape(tight[k])
+            tol = {"energy": len(a) * 1e-6, "forces": 1e-5, "stress": 1e-7}[k]
+            np.testing.assert_allclose(out[k], tight[k], rtol=0, atol=tol)
+        return out
+
+    check([a])
+    assert m._auto_nl is None
+    first = check((a,))
+    assert first["energy"].shape == (1,) and first["stress"].shape == (1, 3, 3)
+    nl = m._auto_nl
+    assert nl is not None
+    saved = {k: v.copy() for k, v in first.items()}
+    a.positions[-1, 1] += .002
+    check(a, single=True, stress=False)
+    check(iter([a]))
+    assert m._auto_nl is nl and m._auto_hits == 2
+    for k in saved:
+        np.testing.assert_array_equal(first[k], saved[k])
+    a.set_cell(a.cell.array * 1.0001, scale_atoms=True)
+    check([a])
+    assert m._auto_nl is nl
+    # The last atom is outside the admission sample.
+    a.positions[-1, 1] += .35
+    check([a])
+    assert m._auto_nl is not nl
+    for change in ("species", "cell", "pbc"):
+        check([a])
+        nl = m._auto_nl
+        assert nl is not None
+        if change == "species":
+            a.numbers[-1] = 8 if a.numbers[-1] != 8 else 1
+        elif change == "cell":
+            a.set_cell(a.cell.array * .94, scale_atoms=True)
+        else:
+            a.pbc[0] = False
+        check([a])
+        assert m._auto_nl is not nl
+
+
+@pytest.mark.parametrize("repeat", [3, 6])
+def test_portable_current_cell(portable_fp32, monkeypatch, repeat):
+    """An expired list can keep labels, but never stale images, shifts or volume."""
+    from turbomace import _auto_skin
+
+    m = portable_fp32
+    for name in ("TM_DETERMINISTIC", "TM_CG_LEAN", "TM_ASE_DEVICE_LIST"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(_auto_skin, "_build_width", lambda *args: .12)
+    m._auto_nl = m._auto_probe = None
+    a = _atoms(repeat)
+    m.compute([a])
+    first = m._auto_nl._ref
+    species = m._topo_dev[1]
+    a.cell[1, 0] += .017
+    a.positions[-1] += a.cell[1]  # wrapped site forces a new image search
+    rebuilt = m.compute([a])
+    ref = m._auto_nl._ref
+    assert ref is not first and ref["dev"][2] is not first["dev"][2]
+    assert ref["direct"] != ref["version"] and m._topo_dev[1] is species
+    assert "search_prep" not in ref
+    frames = [(a.copy(), rebuilt)]
+    for factor in (1.001, .9995, 1.):
+        a.set_cell(ref["cell"] * factor, scale_atoms=True)
+        frames.append((a.copy(), m.compute([a])))
+        assert m._auto_nl._ref is ref and m._prepared is None
+    # A new label outside the sample must invalidate the device rows.
+    a.numbers[-1] = 8
+    frames.append((a.copy(), m.compute([a])))
+    assert m._topo_dev[1] is not species
+    for atoms, out in frames:
+        tight = m.compute([atoms], skin=0)
+        for key, tol in (("energy", len(a) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+            np.testing.assert_allclose(out[key], tight[key], rtol=0, atol=tol)
+
+
+def test_portable_auto_bypass_and_oom(portable_fp32, monkeypatch):
+    import torch
+
+    m = portable_fp32
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    m._auto_nl = m._auto_probe = None
+    a = _atoms(3)
+    for _ in range(2):
+        m.compute([a[:7]])
+        m.compute([a, a])
+        m.compute([a], node_energy=True)
+        m.compute([a], max_atoms=len(a))
+        m.compute([a], skin=0)
+    assert m._auto_nl is None and m._auto_probe is None
+    fresh = m.compute([a])
+
+    def fail(*args):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(type(m), "_compute_skin_cuda", fail)
+    out = m.compute([a])
+    assert m._auto_nl is None and m._auto_probe is None
+    for k in fresh:
+        np.testing.assert_allclose(out[k], fresh[k], rtol=0, atol=1e-5)
+
+
+def test_portable_auto_size_limits(portable_fp32, monkeypatch):
+    """A cached layout decision must never admit an out-of-range sequence."""
+    from turbomace import _auto_skin
+
+    m = portable_fp32
+    monkeypatch.setattr(_auto_skin, "_run", lambda *args: True)
+    a = _atoms(17)
+    for n, expected in [(7, None), (8, True), (63, True), (64, True), (215, True), (216, True),
+                        (13824, True), (13825, True), (17576, True), (17577, True),
+                        (32768, True), (32769, None)]:
+        assert _auto_skin.evaluate(m, a[:n], stress=True, single=False) is expected
+
+
+@pytest.mark.parametrize("n", [8, 32, 63, 64, 127, 128, 192, 215])
+def test_portable_small_reuse(portable_fp32, monkeypatch, n):
+    m = portable_fp32
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    m._auto_nl = m._auto_probe = None
+    a = _atoms(3)[:n]
+    m.compute([a])
+    assert m._auto_nl is None
+    # A large independent displacement should not seed a padded list.
+    a.positions[0, 0] += .09
+    m.compute([a])
+    assert m._auto_nl is None
+    a.positions[-1, 0] += .001
+    m.compute(a)
+    nl = m._auto_nl
+    assert nl is not None
+    for step in (.001, .35):
+        a.positions[-1, 2] += step
+        out = m.compute([a])
+        assert (m._auto_nl is nl) == (step == .001)
+        fresh = m.compute([a], skin=0)
+        for key, tol in (("energy", n * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+            np.testing.assert_allclose(out[key], fresh[key], atol=tol, rtol=0)
+
+
+def test_portable_bounded_motion(portable_fp32, monkeypatch):
+    from turbomace import _auto_skin
+
+    m = portable_fp32
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    m._auto_nl = m._auto_probe = None
+    a = _atoms(3)
+    x = a.positions.copy()
+    m.compute([a])
+    a.positions[::2, 0] += .2
+    m.compute([a])
+    wide = m._auto_nl
+    assert wide is not None and wide.skin == .8
+    a.positions[:] = x
+    # The two largest centred residuals still sum to less than .8
+    # at .6. A larger excursion outside the sample must expire the list.
+    for move in (0., .6, .9):
+        a.positions[-1, 1] = x[-1, 1] + move
+        out = m.compute([a])
+        assert (m._auto_nl is wide) == (move < .8)
+        fresh = m.compute([a], skin=0)
+        for key, tol in (("energy", len(a) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+            np.testing.assert_allclose(out[key], fresh[key], atol=tol, rtol=0)
+
+    for change in ("cell", "pbc", "large"):
+        a = _atoms(3)
+        m._auto_probe = None
+        assert _auto_skin._build_width(m, a, None, True) is None
+        a.positions[0, 0] += .5 if change == "large" else .2
+        if change == "cell":
+            a.cell[0, 0] += .001
+        elif change == "pbc":
+            a.pbc[1] = False
+        assert _auto_skin._build_width(m, a, None, True) is None
+    m._auto_nl = m._auto_probe = None
+
+
+def test_portable_width_after_expiry(portable_fp32, monkeypatch):
+    from turbomace import _auto_skin
+
+    m = portable_fp32
+    a = _atoms(3)
+    nl = _auto_skin.SkinGraphBuilder(m.r_max, m.species_of, skin=.64, backend="cuda")
+    nl.topology(a)
+    a.positions[0, 0] += .35
+    for hits, width in [(11, 1.), (12, .8), (19, .8), (20, .64)]:
+        monkeypatch.setattr(m, "_auto_hits", hits, raising=False)
+        assert _auto_skin._build_width(m, a, nl, True) == width
+    m._auto_probe = None
+
+
+def test_portable_large_oom(portable_fp32, monkeypatch):
+    """A failed padded search must fall back without a cached topology."""
+    import torch
+    from turbomace import _auto_skin
+
+    m = portable_fp32
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    m._auto_nl = m._auto_probe = None
+    a = _atoms(16)
+    m._auto_probe = len(a), a.cell.array.copy(), a.positions[::len(a) // 16].copy()
+    attempted = []
+
+    def fail(*args, **kw):
+        attempted.append(True)
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(_auto_skin.SkinGraphBuilder, "topology", fail)
+    assert _auto_skin.evaluate(m, a, stress=True, single=False) is None
+    assert attempted and m._auto_nl is None and m._auto_probe is None
+
+
+def test_portable_admission_preserves_bare_policy(portable_fp32, monkeypatch):
+    from turbomace import _auto_skin
+
+    m = portable_fp32
+    monkeypatch.setattr(m, "_auto_skin_supported", (True, True))
+    monkeypatch.setattr(_auto_skin, "_run", lambda m, a, stress, portable: portable)
+    a = _atoms(2)
+    assert _auto_skin.evaluate(m, a[:8], stress=True, single=True) is True
+    monkeypatch.setattr(m, "_auto_skin_supported", (True, False))
+    assert _auto_skin.evaluate(m, a[:8], stress=True, single=True) is None
+    monkeypatch.setattr(m, "_auto_skin_supported", (True, True))
+    assert _auto_skin.evaluate(m, a, stress=True, single=True) is False
+    assert _auto_skin.evaluate(m, a, stress=True, single=False) is True
+    for portable, expected in [(False, .32), (True, None)]:
+        m._auto_probe = len(a), a.cell.array.copy(), a.positions[::4].copy()
+        a.positions[0, 0] += .09
+        assert _auto_skin._build_width(m, a, None, portable) == expected
+    m._auto_probe = None
+
+
 def _compare(model, a, **kw):
     got = model.compute(a, **kw)
     fresh = model.compute(a, skin=0., **kw)
@@ -373,3 +637,177 @@ def test_fixed_cell_rebuild_invalid_geometry(model, monkeypatch):
     with pytest.raises(RuntimeError, match="nonfinite"):
         model.compute(a)
     assert model._auto_nl is None
+
+
+@pytest.mark.parametrize("dense", [False, True])
+def test_portable_centre(portable_fp32, monkeypatch, dense):
+    """The search centre must never replace the frame used to evaluate E/F/stress."""
+    m = portable_fp32
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    m._auto_nl = m._auto_probe = None
+    a = bulk("MgO", "rocksalt", a=4.21, cubic=True) * 3 if dense else _atoms(3)
+    x = a.positions.copy()
+    m.compute([a])
+    a.positions[::2, 0] += .2
+    m.compute([a])
+    wide = m._auto_nl
+    assert wide.skin == .8
+    for i in range(32):
+        a.positions[::2, 0] = x[::2, 0] + .2 * (i % 2)
+        out = m.compute([a])
+    tight = m._auto_nl
+    if not dense:
+        assert tight is wide and "bounds" not in wide._ref
+        m._auto_probe = m._auto_nl = None
+        return
+    assert tight is not wide and tight.skin == .48
+    np.testing.assert_allclose(tight._ref["pos"][::2, 0], x[::2, 0] + .1)
+    assert tight._ref.n_edges() < wide._ref.n_edges()
+    for move in (0., .01, .9):
+        if move:
+            a.positions[-1, 1] += move
+            out = m.compute([a])
+        assert (m._auto_nl is tight) == (move < .48)
+        fresh = m.compute([a], skin=0)
+        for key, tol in (("energy", len(a) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+            np.testing.assert_allclose(out[key], fresh[key], atol=tol, rtol=0)
+    m._auto_probe = m._auto_nl = None
+
+
+def test_portable_prune(portable_fp32):
+    m = portable_fp32
+    m._auto_nl = m._auto_probe = None
+    a = bulk("MgO", "rocksalt", a=4.21, cubic=True) * 5
+    pos = a.positions.copy()
+    m.compute([a])
+    a.positions[::2, 0] += .2
+    m.compute([a])
+    for i in range(32):
+        a.positions[::2, 0] = pos[::2, 0] + .2 * (i % 2)
+        y = m.compute([a])
+    tight = m._auto_nl
+    assert "radii2" in tight._ref and tight._ref.n_edges() < 122000
+    for step in (0., .015):
+        if step:
+            a.positions[-1, 0] += step
+            y = m.compute([a])
+            assert m._auto_nl is not tight
+        fresh = m.compute([a], skin=0.)
+        for k, tol in (("energy", len(a) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+            np.testing.assert_allclose(y[k], fresh[k], atol=tol, rtol=0)
+
+
+def test_portable_prune_images():
+    from turbomace import _core
+
+    x = np.array([[0., 0., 0.], [9., 0., 0.]])
+    lengths = np.eye(3) * 10
+    radii = np.full(2, .12)
+    snd = np.array([0, 1, 0], dtype=np.int32)
+    rcv = 1 - snd
+    images = np.zeros((3, 3), dtype=np.int32)
+    images[1:, 0] = [1, -1]
+    assert _core._skin_compact(x, lengths, radii, 6., snd, rcv, images) == 2
+    np.testing.assert_array_equal(snd[:2], [1, 0])
+    np.testing.assert_array_equal(rcv[:2], [0, 1])
+    np.testing.assert_array_equal(images[:2, 0], [1, -1])
+    assert _core._skin_radii_motion(x, x + .05, radii**2)
+    assert not _core._skin_radii_motion(x, x + .1, radii**2)
+
+
+def test_portable_submit(portable_fp32, monkeypatch):
+    """Keep the current stream and independent outputs across repeated calls."""
+    import torch
+
+    m = portable_fp32
+    m._auto_nl = m._auto_probe = None
+    a = _atoms(3)
+    for _ in range(4):
+        previous = m.compute([a])
+    saved = {k: v.copy() for k, v in previous.items()}
+    plan = m._skin_rec["auto"]
+    bound = m._skin_rec["fixed"]
+    stream = torch.cuda.Stream()
+    with torch.cuda.stream(stream):
+        monkeypatch.setenv("TM_STATIC_IO", "0")
+        a.positions[0, 1] += .003
+        # A fixed hit checks displacement in the native submission itself.
+        from turbomace import _core
+        with monkeypatch.context() as ctx:
+            ctx.setattr(_core, "_skin_fixed_motion", lambda *_: pytest.fail("missed native hit"))
+            got = m.compute([a])
+        assert m._skin_rec["auto"] is plan
+        assert m._skin_rec["fixed"] is bound
+        assert not np.array_equal(got["forces"], previous["forces"])
+        m.compute([a], stress=False)
+        m.compute([a])
+        assert m._skin_rec.get("auto") is not plan
+    tight = m.compute([a], skin=0.)
+    for k in saved:
+        np.testing.assert_array_equal(previous[k], saved[k])
+        tol = {"energy": len(a) * 1e-6, "forces": 1e-5, "stress": 1e-7}[k]
+        np.testing.assert_allclose(got[k], tight[k], atol=tol, rtol=0)
+
+
+@pytest.mark.parametrize("reason", ["label", "cell", "move", "wrap"])
+def test_portable_pruned_expiry(portable_fp32, reason):
+    m = portable_fp32
+    m._auto_nl = m._auto_probe = None
+    a = bulk("MgO", "rocksalt", a=4.21, cubic=True) * 4
+    pos = a.positions.copy()
+    m.compute([a])
+    a.positions[::2, 0] += .2
+    m.compute([a])
+    for i in range(32):
+        a.positions[::2, 0] = pos[::2, 0] + .2 * (i % 2)
+        m.compute([a])
+    tight = m._auto_nl
+    assert "radii2" in tight._ref
+    if reason == "label":
+        j = np.flatnonzero(a.numbers != a.numbers[1])[-1]
+        a.numbers[[1, j]] = a.numbers[[j, 1]]
+    elif reason == "cell":
+        a.cell[0, 1] += .001
+    elif reason == "wrap":
+        a.positions[-1] += a.cell[0]
+    else:
+        a.positions[-1, 0] += .015
+    out = m.compute([a])
+    assert m._auto_nl is not tight
+    fresh = m.compute([a], skin=0.)
+    for k, tol in (("energy", len(a) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+        np.testing.assert_allclose(out[k], fresh[k], atol=tol, rtol=0)
+
+
+@pytest.mark.parametrize("change", ["buffer", "staged", "label", "motion"])
+def test_portable_fixed_invalidation(portable_fp32, monkeypatch, change):
+    m = portable_fp32
+    monkeypatch.delenv("TM_CG_LEAN", raising=False)
+    m._auto_nl = m._auto_probe = None
+    a = _atoms(3)
+    for _ in range(4):
+        m.compute([a])
+    rec = m._skin_rec
+    submit = rec["fixed"][-1]
+    calls = []
+
+    def checked(*args):
+        # Never invoke a stale pointer, even if the guard regresses.
+        assert change == "motion"
+        calls.append(submit(*args))
+        return calls[-1]
+
+    monkeypatch.setitem(rec, "fixed", (*rec["fixed"][:-1], checked))
+    if change == "buffer":
+        m._io()._grow_in(m._io()._in_dev.numel() + 1)
+    elif change == "staged":
+        monkeypatch.setenv("TM_CG_LEAN", "0")
+    elif change == "label":
+        a.numbers[-1] = 8
+    else:
+        a.positions[-1, 0] += .35
+    got = m.compute([a])
+    assert calls == ([False] if change == "motion" else [])
+    fresh = m.compute([a], skin=0.)
+    for k, tol in (("energy", len(a) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+        np.testing.assert_allclose(got[k], fresh[k], atol=tol, rtol=0)

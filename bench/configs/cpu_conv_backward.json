@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "name": "avx512-conv-backward",
+  "defaults": {
+    "threads": 1, "scope": "e2e", "warmup": 5, "samples": 11, "iterations": 3,
+    "structure": {"kind": "perovskite", "repeat": 3, "seed": 1}
+  },
+  "cases": [
+    {"name": "fp64-exact-1", "radial": "exact", "precision": "fp64"},
+    {"name": "fp64-spline-1", "radial": "spline", "precision": "fp64"},
+    {"name": "fp32-exact-1", "radial": "exact", "precision": "fp32"},
+    {"name": "fp32-spline-1", "radial": "spline", "precision": "fp32"},
+    {"name": "fp64-spline-8", "threads": 8, "radial": "spline", "precision": "fp64",
+     "structure": {"repeat": 5}, "iterations": 5},
+    {"name": "fp32-spline-8", "threads": 8, "radial": "spline", "precision": "fp32",
+     "structure": {"repeat": 5}, "iterations": 5}
+  ]
+}

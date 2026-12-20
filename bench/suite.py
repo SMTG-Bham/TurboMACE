@@ -134,7 +134,7 @@ def load_config(path, model_override=None):
         structure = case["structure"]
         if not isinstance(structure, dict):
             raise ValueError(f"{name}: structure must be a JSON object")
-        if structure.get("kind") not in {"bulk", "triclinic", "molecule", "perovskite"}:
+        if structure.get("kind") not in {"bulk", "triclinic", "molecule", "perovskite", "mgo"}:
             raise ValueError(f"{name}: unknown structure kind")
         if set(structure) - {"kind", "repeat", "seed"}:
             raise ValueError(f"{name}: unknown structure fields")
@@ -338,6 +338,16 @@ def _structures(case, atomic_numbers):
         from turbomace._testing import bulk_structures
 
         return bulk_structures(8 * spec["repeat"] ** 3, case["batch"], atomic_numbers, seed=spec["seed"])
+    if spec["kind"] == "mgo":
+        from ase.build import bulk
+
+        if not {8, 12} <= set(atomic_numbers):
+            raise UnsupportedCase("the MgO structure needs a model with Mg and O (pass --model)")
+        cell = bulk("MgO", "rocksalt", a=4.21, cubic=True)
+        frames = [cell.repeat(spec["repeat"]) for _ in range(case["batch"])]
+        for system, atoms in enumerate(frames):
+            atoms.rattle(0.01, seed=spec["seed"] + system)
+        return frames
     if spec["kind"] == "perovskite":
         # The workload of the CPU roadmap's baseline table: cubic SrTiO3 (a = 3.905 A) repeat^3 cells, 5 repeat^3 atoms,
         # rattled by 0.02 A. It needs a checkpoint that covers Sr, Ti and O (use --model); synthetic models do not.
@@ -626,8 +636,8 @@ def _worker(case):
         raise UnsupportedCase("CUDA build and usable CUDA device are required")
     if metal and (not getattr(core, "has_metal", False) or not core.metal_devices()):
         raise UnsupportedCase("Metal build and a Metal device are required")
-    if (cuda or metal) and case["radial"] != "spline":
-        raise UnsupportedCase("GPU backends support spline radial evaluation only")
+    if metal and case["radial"] != "spline":
+        raise UnsupportedCase("The benchmark suite requires spline radial evaluation on Metal")
     if metal and case["precision"] != "fp32":
         raise UnsupportedCase("Metal computes in fp32 (Apple GPUs have no float64)")
     if case["scope"] == "neighbors" and (cuda or metal):

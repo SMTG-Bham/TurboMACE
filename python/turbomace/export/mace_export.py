@@ -20,6 +20,7 @@ import torch
 from .._warn import TurboMACEWarning
 from ..embedding import _act as _np_act  # as the joint embedding evaluates them; KeyError if unknown
 from ..program import Irreps, Program, block_offsets, irreps_dim
+from ._symcon import compact_symcon
 
 log = logging.getLogger(__name__)
 
@@ -674,11 +675,12 @@ class Exporter:
             ent = np.array([[M, remap[mo], k] for (M, mo, k), _ in keep], dtype=np.int32)
             val = np.array([v for _, v in keep])
             order = np.lexsort((ent[:, 2], ent[:, 0], ent[:, 1]))
+            mono_arr, index, W_all, _, _ = compact_symcon(mono_arr, ent[order], W_all)
             params[f"mono{b}"] = self.prog.add_tensor("sc_mono", mono_arr, np.int32)
-            params[f"uidx{b}"] = self.prog.add_tensor("sc_uidx", ent[order], np.int32)
+            params[f"uidx{b}"] = self.prog.add_tensor("sc_uidx", index, np.int32)
             params[f"uval{b}"] = self.prog.add_tensor("sc_uval", val[order])
             params[f"w{b}"] = self.prog.add_tensor("sc_w", W_all)
-            blocks.append({"L": L, "correlation": corr, "n_mono": len(monos)})
+            blocks.append({"L": L, "correlation": corr, "n_mono": len(mono_arr)})
         attrs = {"irreps_in": irreps_in, "irreps_out": irreps_out, "blocks": blocks,
                  "n_comp": n_comp, "agnostic": agnostic}
         return self.prog.add_op("symcon", [x], out, attrs, params)

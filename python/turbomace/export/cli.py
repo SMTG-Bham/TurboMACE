@@ -23,7 +23,13 @@ def main(argv=None):
         (:func:`turbomace.embedding.fix_features`; the default of a feature left out), and
         ``--polar-pair-repulsion {omit,include}`` for a ``PolarMACE`` trained with pair repulsion
         (``polar_pair_repulsion`` of :func:`~turbomace.export.mace_export.export_model`; default ``omit``, as
-        in mace-torch through 0.3.17).
+        in mace-torch through 0.3.17). Optional ``--merge-symcon {exact,fp64}`` folds duplicate
+        contraction columns for inference (see :func:`turbomace.export.merge_symcon`).
+        Optional ``--factor-symcon`` shares quadratic products across cubic moment
+        terms (see :func:`turbomace.export.factor_symcon`).
+        Optional ``--elements Z [Z ...]`` restricts the export to the specified
+        atomic numbers (see :func:`turbomace.export.restrict_elements`).
+        ``--single-element Z`` is equivalent to ``--elements Z``.
 
     Raises
     ------
@@ -52,6 +58,16 @@ def main(argv=None):
     ap.add_argument("--polar-pair-repulsion", choices=("omit", "include"), default=None,
                     help="ZBL convention for PolarMACE models trained with pair repulsion. Use omit (default) "
                          "for mace-torch through 0.3.17, or include for training with ACEsuit/mace#1799.")
+    ap.add_argument("--merge-symcon", choices=("exact", "fp64"),
+                    help="Merge identical or opposite contraction columns for inference. "
+                         "exact requires representable sums, fp64 allows rounding. Both can change last bits.")
+    ap.add_argument("--factor-symcon", action="store_true",
+                    help="Share quadratic moment products across cubic contractions. Can change rounding.")
+    elements = ap.add_mutually_exclusive_group()
+    elements.add_argument("--single-element", type=int, metavar="Z",
+                          help="Restrict a standard single-head MACE model to one atomic number for inference.")
+    elements.add_argument("--elements", type=int, nargs="+", metavar="Z",
+                          help="Keep only these atomic numbers in a standard single-head MACE model.")
     a = ap.parse_args(argv)
 
     from .checkpoint import export_model_file
@@ -64,6 +80,24 @@ def main(argv=None):
         from ..embedding import fix_features
 
         prog = fix_features(prog, **fixed)
+    if a.merge_symcon:
+        from ._symcon import merge_symcon
+
+        merged = merge_symcon(prog, mode=a.merge_symcon)
+        saved = sum(t.nbytes - merged.tensors[k].nbytes for k, t in prog.tensors.items())
+        print(f"symcon merge ({a.merge_symcon}): saved {saved} tensor bytes")
+        prog = merged
+    if a.factor_symcon:
+        from ._moments import factor_symcon
+
+        factored = factor_symcon(prog)
+        changed = sum(a is not b for a, b in zip(prog.ops, factored.ops))
+        print(f"factored {changed} symmetric contractions")
+        prog = factored
+    if a.single_element is not None or a.elements is not None:
+        from ._single_element import restrict_elements
+
+        prog = restrict_elements(prog, a.elements or [a.single_element])
     prog.save(a.output)
     print(f"wrote {a.output}: {len(prog.ops)} ops, {len(prog.tensors)} tensors, "
           f"elements {prog.meta['atomic_numbers']}")

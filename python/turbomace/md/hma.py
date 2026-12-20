@@ -78,8 +78,9 @@ class HMA:
 
     Parameters
     ----------
-    reference : None, ase.Atoms, array (n, 3) or a sequence of them, optional
-        The lattice sites: the relaxed structure. ``None`` (default) uses each structure's starting positions (pass
+    reference : None, ase.Atoms, array or a sequence of them, optional
+        Lattice sites of the relaxed structure. A position array has shape ``(n_atoms, 3)``.
+        ``None`` (default) uses each structure's starting positions (pass
         the relaxed crystal as the structure, not a thermalised one); one ``Atoms`` or array is used for every
         structure (replicas); a sequence gives one per structure (single device; not with ``MultiGPU``). Positions
         are Cartesian, in the same frame and atom order as the structure, not wrapped (the driver's positions are

@@ -238,14 +238,18 @@ def test_cuda_mpa_table_pitch(tmp_path, precision):
     import torch
 
     skip_unless_cuda()
-    if torch.cuda.get_device_capability() not in ((8, 0), (10, 0)) or not os.getenv("TM_REPEATED_MPA0"):
-        pytest.skip("requires SM80 or SM100 and TM_REPEATED_MPA0 pointing to the exported MPA-0 model")
+    if not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("set TM_REPEATED_MPA0 to the exported MPA-0 model")
+    if precision != "fp32" and torch.cuda.get_device_capability() not in ((8, 0), (10, 0)):
+        pytest.skip("mixed and planar fp64 alignment require SM80 or SM100")
     env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_SPLINE_PLANES": "1", "TM_TABLE_DEVICE": "1",
                       "TM_DETERMINISTIC": "1"}, remove=("TM_MX_H16",))
     padded = run_python(_MPA_DENSITY, tmp_path / "padded.npz", precision, cwd=ROOT, env=env)
     marker = "padded MPA-0 row to 1800 columns"
     assert "zbl: packed density columns on SM100" not in padded.stderr
     assert marker in padded.stderr
+    prefix = 14 if precision == "fp64" else 28
+    assert f"{prefix} leading scalars for aligned channel loads" in padded.stderr
     if precision == "mixed":
         assert "compact fp16 spline rows" in padded.stderr
     match = re.search(r"1 pair tables x (\d+) intervals x 1794 cols", padded.stderr)
@@ -253,6 +257,7 @@ def test_cuda_mpa_table_pitch(tmp_path, precision):
     budget = int(match[1]) * 1794 * 4 * (8 if precision == "fp64" else 4)
     tight = run_python(_MPA_DENSITY, tmp_path / "tight.npz", precision, str(budget), cwd=ROOT, env=env)
     assert marker not in tight.stderr and match[0] in tight.stderr
+    assert "leading scalars for aligned channel loads" not in tight.stderr
     with np.load(tmp_path / "padded.npz") as full, np.load(tmp_path / "tight.npz") as limited:
         assert full.files == limited.files
         for key in full.files:

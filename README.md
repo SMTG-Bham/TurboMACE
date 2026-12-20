@@ -39,6 +39,27 @@ Convert a mace-torch model once, then load the `.tmace` file:
 turbomace-export mace.model -o model.tmace
 ```
 
+New exports omit unused symmetric contraction products and weight slices.
+For inference, [`--merge-symcon exact`](docs/guide/export.md#merge-duplicate-contraction-paths)
+can also combine duplicate paths whose weight sums are exactly representable.
+[`--factor-symcon`](docs/guide/export.md#factor-cubic-moment-products) shares
+quadratic products across cubic terms without changing the learned weights.
+For a pure element such as silicon, [`--single-element 14`](docs/guide/export.md#export-for-one-element)
+can narrow the first convolution on CPU and in CUDA fp32 or fp64
+with `radial="exact"`. CUDA spline inference keeps its existing layout.
+For a compound, [`--elements 1 8`](docs/guide/export.md#export-for-a-subset-of-elements)
+keeps only H and O. Compatible two-element exports can share radial
+activations across angular paths in CUDA exact mode.
+On compatible MP-0 exports the Python CUDA loader also [skips unused radial
+columns](bench/baselines/cuda-radial-prefix.md) in fp32 exact mode.
+Default CUDA fp32 spline inference can [pack the retained coefficients](bench/baselines/cuda-spline-prefix.md)
+when the angular table exceeds L2 cache capacity.
+Eligible three-element MP-0 calculations also [combine the two interactions'
+gradients](bench/baselines/cuda-edge-pullback.md) before computing forces and stress.
+Existing MPA-0 exports can use [aligned spline rows and shared angular
+gradients](docs/guide/compute.md#choose-an-engine) in CUDA fp32 without
+re-exporting. The [Lean proofs and checkers](proofs/README.md) are optional developer tools.
+
 ```python
 from ase.build import bulk
 
@@ -68,7 +89,7 @@ The [user guide](https://turbomace.readthedocs.io/en/latest/guide/) covers inter
 | Feature | What TurboMACE supports |
 | --- | --- |
 | Supported models | Export MACE and ScaleShiftMACE checkpoints such as MACE-MP-0, MACE-OMAT-0 and MACE-OFF23, including models with multiple heads, charge and spin inputs, attention or ZBL repulsion. The exporter also converts supported metatrain MACE checkpoints and archives. [Model export](https://turbomace.readthedocs.io/en/latest/guide/export.html) |
-| Hardware and precision | CPU, NVIDIA CUDA and experimental AMD HIP (tested on MI210) support fp32 and fp64. Apple Metal uses fp32. CUDA also offers TF32 and [mixed precision](https://turbomace.readthedocs.io/en/latest/accuracy.html#mixed-precision-cuda). All four engines support spline or exact radial evaluation. CUDA normally builds spline tables on the GPU, reuses unchanged pair grids and tries quintic tables when cubic tables exceed the budget. On A100, eligible small fp32 graphs can combine angular derivatives in the backward pass. At 1,024–2,048 atoms on A100, eligible fp32 linear layers can specialise for fixed channel counts. On A100, eligible fp32 spline convolutions group forward work by channel from 1,024 atoms. Large single-element and dense three-element cells can use larger fp64 forward tiles for spline convolution. On SM80 and SM86, eligible single-pair fp32 models first try a checked 1,792-interval grid. On eligible SM86 cells, starting at 512 atoms in fp32 or 8,192 in default mixed precision, forward convolution can process two receivers per warp, reuse coefficients on consecutive spline lookups and split backward work across two edge groups for single-element and dense three-element cells. The fp32 and default mixed-precision backward passes can reuse the forward spline order in groups of 32 channels for single-element cells and 64 for dense three-element cells. |
+| Hardware and precision | CPU, NVIDIA CUDA and experimental AMD HIP (tested on MI210) support fp32 and fp64. Apple Metal uses fp32. CUDA also offers TF32 and [mixed precision](https://turbomace.readthedocs.io/en/latest/accuracy.html#mixed-precision-cuda). All four engines support spline or exact radial evaluation. CUDA normally builds spline tables on the GPU, reuses unchanged pair grids and tries quintic tables when cubic tables exceed the budget. The CUDA fp32 [joint receiver](bench/baselines/cuda-receiver-radial.md) can combine radial derivatives before multiplying by sender features. On B200, eligible fp32 convolutions process two channels per lane on medium and large graphs, including cells just above six atoms per SM. On A100, eligible fp32 spline convolutions combine angular derivatives and [load four harmonics at a time](bench/baselines/cuda-receiver-loads.md) in the backward pass. At 1,024–2,048 atoms on A100, eligible fp32 linear layers can specialise for fixed channel counts. On A100, eligible fp32 spline convolutions group forward work by channel from 1,024 atoms, or 896 for dense two-species graphs. [Dense graphs](bench/baselines/cuda-dense-schedule.md) can also use paired channels and fewer backward splits on B200. Large single-element and dense three-element cells can use larger fp64 forward tiles for spline convolution. On SM80 and SM86, eligible single-pair fp32 models first try a checked 1,792-interval grid. On eligible SM86 cells, starting at 216 atoms for one species or 512 for three in fp32 and 8,192 in default mixed precision, forward convolution can process two receivers per warp, reuse coefficients on consecutive spline lookups and split backward work across two edge groups. Small single-element fp32 cells with short neighbour lists can use one ordered group. The fp32 and default mixed-precision backward passes can reuse the forward spline order in groups of 32 channels for single-element cells and 64 for dense three-element cells. |
 | Predictions and model committees | Compute energies, forces and stress for one structure or a batch. Request per-atom energies and, for supported short-range models, per-atom virials. CPU and CUDA model committees report means, variances and per-atom force disagreement. [Calculations](https://turbomace.readthedocs.io/en/latest/guide/compute.html) |
 | Charges and electric fields | PolarMACE predicts atomic charges and dipoles. MACELES predicts latent charges and their long-range energy. PolarMACE and MACEField support applied fields, Born effective charges and polarizability. [PolarMACE](https://turbomace.readthedocs.io/en/latest/guide/polar.html) · [MACELES](https://turbomace.readthedocs.io/en/latest/guide/maceles.html) · [MACEField](https://turbomace.readthedocs.io/en/latest/guide/macefield.html) |
 | Dispersion and electrostatics | DFT-D2 (H through Xe), D3 with standard or modified damping, charge-dependent D4, and FourierD3 for fully periodic cells. D3 and D4 support a three-body term. CPU and CUDA can sum potentials or add fixed-charge Ewald, particle-mesh Ewald or damped shifted-force electrostatics. [Dispersion](https://turbomace.readthedocs.io/en/latest/guide/dispersion.html) |
@@ -84,12 +105,34 @@ The [user guide](https://turbomace.readthedocs.io/en/latest/guide/) covers inter
 
 For support by device, model and workflow, see the [backend capability matrix](https://turbomace.readthedocs.io/en/latest/reference/capabilities.html).
 
+On AVX-512 CPUs, eligible models use [wider convolution kernels](bench/baselines/cpu-conv-backward-avx512.md)
+for forces and stress automatically. Existing `.tmace` files work unchanged.
+The CPU backward pass also reads [identity angular paths](bench/baselines/cpu-direct-harmonics.md)
+directly from the spherical harmonics.
+
 On A100, eligible fp32 ASE calls with 1,280–2,048 atoms can replay a
 CUDA graph after four calls with the same prepared neighbour list.
 
-For dense, nearly stationary ASE cells on A100, the calculator can try
-a [shorter neighbour list](docs/guide/compute.md#ase-calculator-lists)
-from call 16 at 384–2,047 atoms. An explicit skin keeps the original list.
+CUDA fp32 spline calls with eligible MP-0, MPA-0 and OMAT-0 models can
+[reuse a checked neighbour list](docs/guide/compute.md#automatic-neighbour-list-reuse)
+for 8–32,768 atoms. Both `compute(atoms)` and `compute([atoms])` keep
+their usual output shapes. When the cell changes, CUDA can keep the
+atom labels on the device and compute shifts and stress with the new
+cell. In small, fixed cells the automatic policy can try 0.8 Å of
+padding to avoid frequent searches. After 32 hits a dense list can use
+the centre of the observed motion to cut padding to 0.48 Å. On eligible fixed cells it can then discard
+pairs using separate displacement bounds for each atom.
+On eligible fixed-cell repeats the CUDA binding checks every atom's
+motion and submits the force calculation in one call. Results have
+independent storage. Use `skin=0` for unrelated inputs.
+
+On dense two-species graphs the CUDA fp32 spline receiver can share
+angular work from 64 atoms. The first convolution can also sum radial
+basis values by species from 64 atoms at 80–128 stored edges per atom. See the [small graph measurements](bench/baselines/cuda-small-joint.md).
+
+For dense, nearly stationary ASE cells, the CUDA calculator can try a
+[shorter neighbour list](docs/guide/compute.md#ase-calculator-lists)
+after repeated calls. An explicit numeric skin keeps the original list.
 
 Small periodic CUDA MD batches can [reuse neighbour lists](docs/guide/md.md#collective-motion)
 through collective drift or cell rotation without changing the cutoff.
