@@ -2029,7 +2029,7 @@ struct CConv : COp {
           std::vector<double> weights, inverse;
         };
         static thread_local Projection last;
-        const bool reuse = E.sm100 && K == 64 && ncol == 512 && env_on("TM_BASIS_CHECK_DEVICE") &&
+        const bool reuse = (E.sm80 || E.sm100) && K == 64 && ncol == 512 && env_on("TM_BASIS_CHECK_DEVICE") &&
                            !env_flag("TM_DEBUG") && std::fegetround() == FE_TONEAREST;
         if (reuse && last.weights.size() == U.size() &&
             std::memcmp(last.weights.data(), U.data(), U.size() * sizeof(double)) == 0) {
@@ -2086,7 +2086,7 @@ struct CConv : COp {
       // The hidden basis depends on model weights alone. Its acceptance
       // needs the held-out reconstruction, but row scales only serve the
       // Gram-Schmidt fit and TM_DEBUG diagnostics.
-      const bool device_check = E.sm100 && hidden && K == 64 && ncol == 512 &&
+      const bool device_check = (E.sm80 || E.sm100) && hidden && K == 64 && ncol == 512 &&
                                 lo >= 0 && hi <= n_out && hi <= INT_MAX && stride <= INT_MAX &&
                                 !chk.empty() && chk.size() <= 2048 && !env_flag("TM_DEBUG") &&
                                 env_on("TM_BASIS_CHECK_DEVICE");
