@@ -88,6 +88,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "skin-ase-timing": Benchmark("bench.skin_ase_timing", SPEED, "ASE time and fresh-list parity on rotated NPT frames"),
     "skin-crossover": Benchmark("bench.skin_crossover", SPEED, "host neighbour reuse under translation and rotation"),
     "skin-stretch": Benchmark("bench.skin_stretch", SPEED, "translation and minimum-stretch skin bounds", needs="CUDA and nvcc"),
+    "local-update-breakeven": Benchmark("bench.local_update_breakeven", STUDY, "preparation break-even of CUDA local updates against a resident full graph for different mobile-site distributions (#1025)", needs="CUDA, MPA-0 or MP-0 medium"),
     "skin-stretch-driver": Benchmark("bench.skin_stretch_driver", SPEED, "CUDA MD with and without automatic stretch checks", needs="CUDA"),
     "skin-trajectories": Benchmark("bench.skin_trajectories", SPEED, "host neighbour reuse on NPT and cell-relaxation frames"),
     "umbrella-md": Benchmark("bench.umbrella_md", SPEED, "independent against batched umbrella windows"),
