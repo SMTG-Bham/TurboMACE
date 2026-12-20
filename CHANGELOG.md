@@ -14,6 +14,15 @@
   - `grid` rechecks `TM_GRID_STEPS=3` on single-element Si, Al and C from 64 to 512 atoms (#1024). It cuts
     coefficient memory by 16–25% but leaves call times within the scatter between processes (−4.0% to +2.0%; small
     mixed calls −1.5% to +0.7%), so there's no speed case for making it the default.
+- Add `turbomace.cv.Steinhardt`, the Steinhardt bond-orientational order Q_l (l = 1 to 12, typically 4 and 6) as a
+  device collective variable for MD and PIMD restraints and native sampling (#963). `mode="local"` averages the
+  per-site magnitudes; PLUMED's `Q4`/`Q6 ... MEAN` matches it to 1e-10 after the factor ((2l+1)/(4π))^½ that PLUMED
+  leaves out (a test, with a kernel from the new `PLUMED_SYMFUNC=1` switch of `build_tools/install_plumed.sh`);
+  `mode="global"` takes the magnitude of the bond-averaged
+  harmonics. Pairs are weighted by `Coordination`'s rational switch. Values, Cartesian gradients and strain
+  derivatives are analytic (real solid harmonics with their gradients by recurrence) with fixed shapes for CUDA graph
+  replay. Empty neighbourhoods and vanishing order contribute zero with zero gradient. `Coordination` now shares its
+  switch with it (unchanged arithmetic).
 
 - `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
   to issues:
@@ -675,6 +684,13 @@
 
 ### Performance
 
+- **The Metal convolution backward is fused by default**: the receiver pass also stores the gradient for each edge,
+  so the sender pass sums those instead of reading the receivers' gradients again for every edge. The per-edge
+  gradients are computed in a second pass over the paths; computing them in the first pass made the receiver pass four
+  times slower on an M1 Pro. MACE-MPA-0 medium at 1,536 atoms is 11-13% faster on an M1 Pro and 21-24% faster on an
+  M4 Pro; from about 100 atoms down it is level, except a 52-atom cell on the M4 Pro, which is 0.1 ms (9%) slower.
+  The per-edge gradients take 242 MB at 1,536 atoms; above 1 GiB the sender pass gathers as before. `TM_FUSE=0`
+  keeps the unfused backward.
 - **Metal keeps one copy of the radial spline tables**: the builder writes the float32 rows straight into the Metal
   buffer, instead of a float64 host table that was converted and then kept. The results are bit-identical.
 - **Metal uses quintic radial spline tables when the cubic ones exceed `spline_mem_budget`**, instead of falling back
