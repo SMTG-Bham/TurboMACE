@@ -15,7 +15,9 @@ of the reference. This script measures two things on one GPU:
   rattled cell) at 4,096 and 32,768 atoms;
 * ``sequence`` (#1025, from #877): 200-frame sequences of exact repeats of a moving unit (internal motion, homogeneous
   strain, both) and alternations between two motifs, with the host time spent in ``_PreparedCell.match``,
-  ``_motif`` and ``_basis_graph`` per frame.
+  ``_motif`` and ``_basis_graph`` per frame;
+* ``defect`` (#1025, from #877): a vacancy in 32,768-site Si hopping every 1, 4, 16 or 64 calls (the static-defect
+  path, ``try_subset``) and two Si slabs alternating every 1 or 8 frames.
 
 For every accepted call the result is compared with ``TM_CRYSTAL_AUTO=0`` on the same structure, and both are timed
 (first call on a fresh model, then the median of ``--calls`` repeats).
@@ -136,6 +138,15 @@ def _count_crystal():
 
     counted._counted = True
     _crystal.try_crystal = counted
+    subset = _crystal.try_subset
+
+    def counted_subset(*args, **kwargs):
+        out = subset(*args, **kwargs)
+        HITS["subset"] = HITS.get("subset", 0) + (out is not None)
+        HITS["last"] = HITS["last"] or out is not None
+        return out
+
+    _crystal.try_subset = counted_subset
 
 
 def call(model, atoms, auto: bool):
@@ -320,6 +331,37 @@ def _time_crystal():
     wrap(_crystal._PreparedCell, "match")
 
 
+def defect_sequences(calls=64):
+    """A vacancy in 32,768-site Si that hops every k calls, and two Si slabs that alternate (#877)."""
+    base = _ase_repeat("Si", "diamond", 5.431, (16, 16, 16))
+    rng = np.random.default_rng(877)
+    sites = rng.choice(len(base), size=calls, replace=False)
+
+    def vacancy(j):
+        at = base.copy()
+        del at[int(j)]
+        return at
+
+    out = []
+    for k in (1, 4, 16, 64):
+        cache = {}
+        frames = []
+        for t in range(calls):
+            j = sites[t // k]
+            if j not in cache:
+                cache[j] = vacancy(j)
+            frames.append(cache[j])
+        out.append((f"vacancy hopping every {k} calls ({calls} calls)", frames))
+    slab_a = _ase_repeat("Si", "diamond", 5.431, (12, 8, 8))
+    slab_a.pbc = (True, True, False)
+    slab_b = _ase_repeat("Si", "diamond", 5.431, (12, 8, 6))
+    slab_b.pbc = (True, True, False)
+    for k in (1, 8):
+        out.append((f"alternate two slabs every {k} ({calls * 2} frames)",
+                    [slab_a if (t // k) % 2 == 0 else slab_b for t in range(calls * 2)]))
+    return out
+
+
 def run_sequence(path, precision, name, frames):
     from turbomace import load
 
@@ -338,6 +380,7 @@ def run_sequence(path, precision, name, frames):
     (t_off, _, _), (t_on, hits, timers) = res["off"], res["auto"]
     n = len(frames)
     return {"study": "sequence", "label": name, "atoms": len(frames[0]), "precision": precision, "frames": n,
+            "auto_ms": t_on, "off_ms": t_off, "pattern": "".join("x" if h else "." for h in hits),
             "accepted": int(sum(hits)), "off_median_ms": statistics.median(t_off),
             "auto_median_ms": statistics.median(t_on), "off_total_ms": sum(t_off), "auto_total_ms": sum(t_on),
             "match_ms": 1e3 * timers.get("match", 0.0) / n, "motif_ms": 1e3 * timers.get("_motif", 0.0) / n,
@@ -349,7 +392,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("model", help="MPA-0 or MP-0 medium .tmace (r_max 6)")
     ap.add_argument("--precision", nargs="+", default=["fp64"], choices=("fp32", "mixed", "fp64"))
-    ap.add_argument("--study", nargs="+", default=["build", "workflow"], choices=("build", "workflow", "reject", "sequence"))
+    ap.add_argument("--study", nargs="+", default=["build", "workflow"], choices=("build", "workflow", "reject", "sequence", "defect"))
     ap.add_argument("--only", nargs="+", help="workflow: run only the workflows whose names start with these")
     ap.add_argument("--calls", type=int, default=5, help="build: repeat calls after the first (reject: 40)")
     ap.add_argument("--output")
@@ -367,6 +410,8 @@ def main(argv=None):
                      if not args.only or name.startswith(tuple(args.only))]
         if "sequence" in args.study:
             todo += [(run_sequence, name, frames) for name, frames in sequences()]
+        if "defect" in args.study:
+            todo += [(run_sequence, name, frames) for name, frames in defect_sequences()]
         if "reject" in args.study:
             todo += [(run_reject, label, at, max(args.calls, 40)) for label, at in rejects()]
         for fn, *rest in todo:
