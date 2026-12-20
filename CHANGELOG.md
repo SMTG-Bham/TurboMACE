@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `bench/relax_subspace_convergence.py` relaxes variable cells (`--cell frechet`, `--strain`, `--steps`, #1026).
+  On one B200 with MACE-OMAT-0 fp64, 115–198 batched evaluations per run, compact RFO and trust storage give the
+  same steps and energies as dense storage and cut peak PyTorch memory from 1,012 to 142 MiB at 12 × 512 atoms
+  (`bench/baselines/relax-variable-cell-1026.md`).
 - `turbomace bench cuda-spline-tables` (`bench/cuda_spline_tables.py`) measures CUDA spline tables one fresh process
   per case: the automatic choice against forced cubic, quintic and exact tables (#970), incremental growth of the
   element set (#971) and host builds (#972). It records table bytes, build and first-call times, steady-state time,
