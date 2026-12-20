@@ -49,6 +49,14 @@ def test_generated_engine_has_no_nvidia_execution_paths(tmp_path, translator):
     assert all(len(value) == 64 for value in manifest.values())
 
 
+def test_hip_host_tables_do_not_depend_on_cuda_grid_pruning(tmp_path, translator):
+    translator.generate(ROOT, tmp_path)
+    radial = (tmp_path / "hip_radial.hip").read_text()
+    assert "prepare_host(E, use_five);" in radial
+    assert "prune && !use_five" not in radial
+    assert "TM_CUDA_GRID_PRUNE" not in radial
+
+
 def test_generic_port_preserves_all_operator_factories(tmp_path, translator):
     translator.generate(ROOT, tmp_path)
     source = "\n".join((ROOT / f"cpp/src/cuda/cuda_{stage}.cu").read_text() for stage in translator.STAGES)

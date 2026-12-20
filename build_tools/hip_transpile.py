@@ -245,6 +245,9 @@ def adapt(name: str, source: str) -> str:
         source = once(source, '#include "cuda_table_device.cuh"\n\n', "")
         source = region(source, "    // The tables are built on the GPU by default",
                         "    // incremental", "    const bool dev = false;  // the GPU table build is CUDA only\n")
+        # HIP retains its host-only search. CUDA's automatic quintic fallback
+        # and the local pruning decision are both removed by the region above.
+        source = once(source, "prepare_host(E, use_five, prune && !use_five);", "prepare_host(E, use_five);")
     if name == "cuda_engine_impl.cuh":
         # No HIP definition exists; without the declaration a remaining call fails to compile.
         source = once(source,
