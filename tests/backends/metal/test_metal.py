@@ -128,6 +128,35 @@ def test_metal_conv_receiver_in_channel_slices_matches_one_dispatch(block, monke
         assert np.array_equal(again[key], sliced[key]), key
 
 
+def test_metal_fused_conv_backward_matches_the_gather(monkeypatch, capfd):
+    """The fused convolution backward (default) stores dE/dh per edge in the receiver pass and sums it by sender; it
+    gives the gradients of the sender pass that gathers dE/dout (TM_FUSE=0, and the fallback above the per-edge
+    budget) to fp32 rounding. A second layer with l = 1 features, so the sender pass runs."""
+    from support.helpers import mace_oracle
+
+    model = make_model(hidden="32x0e+32x1o", seed=3)
+    prog = export_model(model)
+    o = mace_oracle(model.double(), sample_structures(seed=6)[:2])
+    monkeypatch.setenv("TM_DEBUG", "1")
+    capfd.readouterr()
+    results = {}
+    for name, env in (("fused", {}), ("unfused", {"TM_FUSE": "0"}), ("over budget", {"TM_TEST_METAL_HE_BUDGET": "1"})):
+        for key in ("TM_FUSE", "TM_TEST_METAL_HE_BUDGET"):
+            monkeypatch.delenv(key, raising=False)
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        tm = load(prog, device="metal", precision="fp32")
+        results[name] = engine_on_oracle_graph(tm, o)
+        err = capfd.readouterr().err
+        assert ("sender pass sums the per-edge dE/dh" in err) == (name == "fused"), (name, err)
+        assert ("sender pass gathers dE/dout" in err) == (name != "fused"), (name, err)
+        check(o, results[name], *FP32_CONTRACT)
+    for name in ("unfused", "over budget"):
+        for key in ("energy", "forces", "stress"):
+            scale = max(1.0, float(np.abs(results[name][key]).max()))
+            assert np.abs(results["fused"][key] - results[name][key]).max() <= 1e-5 * scale, (name, key)
+
+
 @pytest.fixture(scope="module")
 def wide_model():
     """1024 channels in the first interaction, as MACE-OMOL-0 extra-large: the generic receiver kernel's per-channel

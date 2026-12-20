@@ -261,7 +261,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | Setting | Effect |
 | --- | --- |
 | `PLUMED_KERNEL=path` | PLUMED kernel library for MD and PIMD biases. An explicit `PlumedBias(..., kernel=)` takes precedence. |
-| `PLUMED_OPES=1`, `PLUMED_MPI=1` | Build switches of `build_tools/install_plumed.sh`: add PLUMED's OPES module, or build with the MPI compilers. Both off by default. |
+| `PLUMED_OPES=1`, `PLUMED_SYMFUNC=1`, `PLUMED_MPI=1` | Build switches of `build_tools/install_plumed.sh`: add PLUMED's OPES module, add its symmetry functions (`Q4`, `Q6`, ... with the `adjmat`, `volumes` and `clusters` modules; the `Steinhardt` CV oracle), or build with the MPI compilers. All off by default. |
 | `TM_DET_SUM=0` | Use CUDA atomic per-system reductions for MD, relaxation and constraints. This changes repeatability. |
 | `TM_PLUMED_MPI_KERNEL=path` | Enable the shared OPES integration test with an MPI and OPES enabled PLUMED kernel. `MPIEXEC` selects the launcher (default `mpiexec`). |
 | `TM_IPI=path`, `TM_PIMD_MODEL=path` | Choose the reference i-PI executable and model for path-integral comparison tests. |
@@ -634,6 +634,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_METAL_LIN_FUSED=0` / `=1` | Force separate (0) or fused (1) Metal linear kernels. By default eligible layers fuse up to 512 atoms. `TM_METAL_LIN_TILE` selects a tile height of 32 or 64. |
 | `TM_METAL_MLP_LEAN=0` | Use separate passes for the cutoff and activation gradients in the Metal attention MLP. |
 | `TM_METAL_POLAR_GROUP=0` | Run polar operations in program order on Metal. The default groups ready host operations to reduce GPU synchronisation. |
+| `TM_FUSE=0` (Metal) | Keep the Metal convolution backward unfused. By default the receiver pass also stores the gradient with respect to each edge's sender features, and the sender pass sums those; this uses 4 bytes per edge, channel and input component (242 MB for MACE-MPA-0 medium at 1,536 atoms), and above 1 GiB the sender pass gathers the receivers' gradients instead, as with `TM_FUSE=0`. |
 | `TM_METAL_QUINTIC=0` / `=1` | Never (0) or always (1) use quintic radial spline tables on Metal. By default they replace the cubic tables only when those exceed `spline_mem_budget`. They meet the same `spline_tol` in less memory, but each read costs more. |
 | `TM_METAL_REPLAY=0` | Rebuild Metal matrix descriptors each call and submit the step in one command buffer. |
 | `TM_TIMING=1` | Print Metal host, encoding and GPU timings. |

@@ -140,8 +140,10 @@ def _current_unit(reference, cell):
     return reference[4] if np.array_equal(cell, reference[3]) else cell / _scale(reference[0])
 
 
-def _motif(atoms, reference, model=None):
-    """Return (repeats per axis, basis size, reference), or None on any mismatch."""
+def _motif(atoms, reference, model=None, tested=None):
+    """Return (repeats per axis, basis size, reference), or None on any mismatch.
+
+    ``tested`` (a list) records whether a full affine or translation test ran, the expensive part of a rejection."""
     x, cell, z = atoms.positions, atoms.cell.array, atoms.numbers
     if z.dtype.kind not in "iu" or x.dtype != np.float64 or cell.dtype != np.float64:
         return None
@@ -164,10 +166,15 @@ def _motif(atoms, reference, model=None):
         # Test a certified reference before building the full translation array.
         if reference is not None and reference[:2] == (r, b):
             x0, cell0 = reference[2:4]
-            if not np.array_equal(cell0, cell) and _affine(x0, cell0, x, cell):
-                return r, b, reference
+            if not np.array_equal(cell0, cell):
+                if tested is not None:
+                    tested.append(True)
+                if _affine(x0, cell0, x, cell):
+                    return r, b, reference
         # Generate the translations in ASE repeat order. Test each
         # element exactly, including the last basis site of the last cell.
+        if tested is not None:
+            tested.append(True)
         unit = _verified_unit(x, cell, unit, r, b, model)
         if unit is not None:
             return r, b, (r, b, x.copy(), cell.copy(), unit)
@@ -321,6 +328,18 @@ class _PreparedCell:
         return topology, motion + 1.e-9 < self.gap
 
 
+def _rejected_before(model, atoms, reference):
+    """These exact inputs already failed a full test against the same reference, so they would fail again."""
+    seen = getattr(model, "_crystal_rejected", None)
+    if seen is None or seen[0] is not reference:
+        return False
+    _, x, cell, z, pbc = seen
+    p = atoms.positions
+    return (p.shape == x.shape and p.dtype == x.dtype and p[0, 0] == x[0, 0]
+            and np.array_equal(atoms.cell.array, cell) and np.array_equal(atoms.pbc, pbc)
+            and np.array_equal(atoms.numbers, z) and np.array_equal(p, x))
+
+
 def try_crystal(model, atoms, forces, stress, node_energy):
     """Use the verified basis with current image shifts and site positions."""
     if not _supported(model, atoms):
@@ -331,8 +350,18 @@ def try_crystal(model, atoms, forces, stress, node_energy):
     if plan is not None and plan.reference is reference and plan.basis is model._crystal_basis:
         prepared = plan.match(atoms, model.r_max, getattr(model, "_crystal_mismatch", None))
     if prepared is None:
-        matched = _motif(atoms, reference, model)
+        # A static structure within the mismatch probe's tolerance of a repeat
+        # (a file round trip, a rescaled cell) passes the cheap checks and
+        # fails only the full test. Remember such a rejection so repeated
+        # calls on the same inputs skip it. Any edit or new reference clears it.
+        if _rejected_before(model, atoms, reference):
+            return None
+        tested = []
+        matched = _motif(atoms, reference, model, tested)
         if matched is None:
+            if tested:
+                model._crystal_rejected = (reference, atoms.positions.copy(), atoms.cell.array.copy(),
+                                           atoms.numbers.copy(), atoms.pbc.copy())
             return None
         r, b, reference = matched
         unit = _current_unit(reference, atoms.cell.array)
