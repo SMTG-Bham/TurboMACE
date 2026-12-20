@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- CUDA can stop an automatic cubic grid search as soon as the smallest
+  possible coefficient table exceeds the budget. Quintic evaluation reads
+  coefficients in aligned pairs. Eligible A100 and B200 tables can reuse
+  checked interval counts across loads, including for quintic splines.
+  See the [CUDA spline measurements](bench/baselines/cuda-quintic-search.md).
+
 - `turbomace bench auto-list-displacement` (`bench/auto_list_displacement.py`) measures the automatic
   `compute(atoms)` neighbour list under larger displacements (#1025,
   `bench/baselines/b200-auto-list-displacement-1025.md`). On a B200 it saves 29–76% up to 0.05 Å steps at 64 and

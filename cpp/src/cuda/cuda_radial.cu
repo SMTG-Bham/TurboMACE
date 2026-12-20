@@ -1111,6 +1111,7 @@ __global__ void k_pack_density(DSpline s, int rows, fp* dst) {
 
 // Six coefficients per column. Feed the existing materialised-weight consumers,
 // including per-view replay. No cubic kernel ever receives a quintic row.
+template <bool Paired>
 __global__ void k_quintic_weights(DSpline sp, int64_t ne, int64_t e0, int64_t width, int64_t col,
                                   const int32_t* sender, const int32_t* receiver, const int32_t* species,
                                   const int64_t* ptr, int64_t nrow, const int32_t* local, const double* r,
@@ -1125,7 +1126,23 @@ __global__ void k_quintic_weights(DSpline sp, int64_t ne, int64_t e0, int64_t wi
   for (int64_t j = threadIdx.x % 32; j < width; j += 32) {
     fp v = 0, d = 0;
     if (active) {
-      const fp* a = sp.table + (q * sp.n_out + col + j) * 6;
+      const fp* src = sp.table + (q * sp.n_out + col + j) * 6;
+      fp a[6];
+      if constexpr (Paired) {
+        // Quintic tables have no prefix. Each column is three naturally
+        // aligned pairs even when a view starts on an odd column.
+        using Pair = std::conditional_t<std::is_same_v<fp, float>, float2, double2>;
+        const auto* pairs = reinterpret_cast<const Pair*>(src);
+#pragma unroll
+        for (int k = 0; k < 3; ++k) {
+          const Pair p = pairs[k];
+          a[2 * k] = p.x;
+          a[2 * k + 1] = p.y;
+        }
+      } else {
+#pragma unroll
+        for (int k = 0; k < 6; ++k) a[k] = src[k];
+      }
       v = a[0] + u * (a[1] + u * (a[2] + u * (a[3] + u * (a[4] + u * a[5]))));
       if (derivatives)
         d = ih * (a[1] + u * (2 * a[2] + u * (3 * a[3] + u * (4 * a[4] + u * 5 * a[5]))));
@@ -1137,6 +1154,7 @@ __global__ void k_quintic_weights(DSpline sp, int64_t ne, int64_t e0, int64_t wi
 
 struct CRadial : COp {
   bool quintic = false;
+  const bool paired_quintic = env_on("TM_CUDA_QUINTIC_PAIRS");
   DBuf<fp> density;
   bool dv_self() const override { return true; }  // (no backward: the convs take the distances' gradient)
   CudaRadial R;
@@ -1146,7 +1164,7 @@ struct CRadial : COp {
   // Host builds only. Keep reusable fp32 rows in upload order, as on Metal.
   std::unique_ptr<float[]> host_rows;
   size_t host_count = 0;
-  void prepare_host(CudaEngineImpl& E, bool use_five) {
+  void prepare_host(CudaEngineImpl& E, bool use_five, bool prune = false) {
     const bool direct = std::is_same_v<fp, float> && env_on("TM_TABLE_PAR");
     std::unique_ptr<float[]> next;
     size_t count = 0;
@@ -1159,7 +1177,7 @@ struct CRadial : COp {
     }
     try {
       R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>,
-                            RadialOp::pair_grid_enabled(), true, false, false, nullptr, use_five);
+                            RadialOp::pair_grid_enabled(), true, false, false, nullptr, use_five, prune);
     } catch (...) {
       R.host.float_buffer = nullptr;
       R.host.table_cache.valid = false;
@@ -1293,6 +1311,7 @@ struct CRadial : COp {
     const char* force = std::getenv("TM_CUDA_QUINTIC");
     automatic = E.opt.spline && !(force && *force);
     use_five = E.opt.spline && !automatic && env_on("TM_CUDA_QUINTIC");
+    const bool prune = automatic && E.opt.spline_mem_budget > 0 && env_on("TM_CUDA_GRID_PRUNE");
     bool dev = false;
     TbPrevious reuse = std::exchange(previous, TbPrevious{});
     if (env_on("TM_TABLE_DEVICE") && E.opt.spline) {
@@ -1320,7 +1339,8 @@ struct CRadial : COp {
         const int64_t initial_pitch = pitch;
         auto build = [&] {
           auto attempt = [&] {
-            return build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes, prefix, pitch, reuse, old, use_five, short_lo, short_hi);
+            return build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes, prefix, pitch, reuse, old,
+                                           use_five, short_lo, short_hi, prune);
           };
           if (!attempt()) return false;
           if (automatic && !use_five && !R.host.use_spline && E.opt.spline_mem_budget) {
@@ -1352,7 +1372,7 @@ struct CRadial : COp {
     }
     // incremental: preserve the previous host rows through the fill, then upload the new table once.
     if (!dev) {
-      prepare_host(E, use_five);
+      prepare_host(E, use_five, prune && !use_five);
       if (automatic && !use_five && !R.host.use_spline && E.opt.spline_mem_budget) {
         use_five = true;
         prepare_host(E, true);
@@ -1602,7 +1622,8 @@ struct CRadial : COp {
   void run(CudaEngineImpl& E, int64_t ebase, int64_t Ne, fp* Wm, fp* dWm, int64_t ld, int64_t coff, size_t g0,
            size_t g1, bool der) {
     if (quintic) {
-      k_quintic_weights<<<nblocks(Ne * 32, 128), 128, 0, E.stream>>>(
+      const auto kernel = paired_quintic ? k_quintic_weights<true> : k_quintic_weights<false>;
+      kernel<<<nblocks(Ne * 32, 128), 128, 0, E.stream>>>(
           R.sp, Ne, ebase, ld, coff, E.gv.sender.p, E.gv.receiver.p, E.gv.species_all.p,
           E.gv.row_ptr.p, E.gv.N, E.gv.species.p, E.gv.r.p, Wm, der ? dWm : nullptr);
       CK(cudaGetLastError());

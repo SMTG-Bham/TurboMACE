@@ -125,6 +125,7 @@ def test_quintic_budget_transitions(device_tables, precision, monkeypatch, capfd
 
     prog = export_model(make_model(**VARIANTS["agnesi_zbl"]))
     at = _atoms([1, 6, 8])
+    monkeypatch.setenv("TM_CUDA_GRID_PRUNE", "0")
     monkeypatch.setenv("TM_TABLE_DEVICE", str(int(device_tables)))
     monkeypatch.setenv("TM_DEBUG", "1")
     monkeypatch.delenv("TM_CUDA_QUINTIC", raising=False)
@@ -147,6 +148,8 @@ def test_quintic_budget_transitions(device_tables, precision, monkeypatch, capfd
     quintic, nq = run(nc - 1, "quintic")
     assert 0 < nq < nc
     assert 0 < tm.spline_error < 2 * tm.spline_tol
+    # Reuse the control model to compare both builds at inclusive thresholds.
+    monkeypatch.delenv("TM_CUDA_GRID_PRUNE")
     again, _ = run(nq, "quintic")
     with pytest.warns(TurboMACEWarning, match="exact radial MLP"):
         exact, _ = run(nq - 1, "exact")
@@ -157,6 +160,28 @@ def test_quintic_budget_transitions(device_tables, precision, monkeypatch, capfd
         np.testing.assert_array_equal(restored[key], cubic[key])
         for result in (quintic, exact):
             assert rel(np.asarray(result[key]), np.asarray(ref[key])) < (1e-5 if precision == "fp32" else 1e-6)
+
+
+def test_cubic_prune_only_for_automatic_selection(monkeypatch, capfd, variant_cases):
+    """A tiny budget cannot fit even the initial grid. Forced cubic still reports its full size."""
+    prog, oracle = variant_cases("agnesi_zbl")[0]
+    monkeypatch.setenv("TM_DEBUG", "1")
+    monkeypatch.delenv("TM_CUDA_QUINTIC", raising=False)
+    for setting, forced, expect_prune in (("0", False, False), ("1", False, True), ("1", True, False)):
+        monkeypatch.setenv("TM_CUDA_GRID_PRUNE", setting)
+        if forced:
+            monkeypatch.setenv("TM_CUDA_QUINTIC", "0")
+        capfd.readouterr()
+        with pytest.warns(TurboMACEWarning, match="spline memory budget.*exact radial MLP"):
+            model, result = _run(prog, oracle, "fp64", True, monkeypatch, spline_mem_budget=1)
+        assert ("cubic minimum exceeds budget" in capfd.readouterr().err) == expect_prune
+        if setting == "0":
+            reference, notices = result, model.notices
+        else:
+            if not forced:
+                assert model.notices == notices
+            for key in ("energy", "forces", "stress"):
+                np.testing.assert_array_equal(result[key], reference[key])
 
 
 @pytest.mark.parametrize("name", ["density", "nonlinear", "residual"])
@@ -174,3 +199,25 @@ def test_quintic_consumers(name, jit, variant_cases, monkeypatch):
         for key in ("energy", "forces", "stress"):
             if key in ref:
                 assert rel(result[key], ref[key]) < 1e-5, key
+
+
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+@pytest.mark.parametrize("device_tables", [True, False])
+def test_quintic_paired_loads(precision, device_tables, variant_cases, monkeypatch):
+    """Check scalar and paired loads on replay, partial tiles and the last column."""
+    prog, oracle = variant_cases("density")[0]
+    monkeypatch.setenv("TM_CUDA_QUINTIC", "1")
+    monkeypatch.setenv("TM_TABLE_DEVICE", str(int(device_tables)))
+    monkeypatch.setenv("TM_DETERMINISTIC", "1")
+    results = {}
+    for paired in ("0", "1"):
+        monkeypatch.setenv("TM_CUDA_QUINTIC_PAIRS", paired)
+        model = load(prog, device="cuda", precision=precision)
+        for tile in (0, 4, 0):
+            model.engine.tile_rows = tile
+            for _ in range(2):
+                actual = engine_on_oracle_graph(model, oracle)
+                assert model.spline_error > 0
+                for key in ("energy", "forces", "stress"):
+                    reference = results.setdefault((tile, key), np.copy(actual[key]))
+                    np.testing.assert_array_equal(actual[key], reference, err_msg=key)
