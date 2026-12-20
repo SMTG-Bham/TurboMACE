@@ -1307,7 +1307,9 @@ kept), so the difference is what keeping the graph costs. `--cases` loads only t
 penalty sweep, the fitted correction on test frames stretched ×1.5 and ×2, and Langevin NVT at 500 and 1000 K (bonds
 checked with hysteresis) and NVE for the base model, the selected fit and two stronger penalties. See the
 [16 December baseline](baselines/readout-stability-2026-12-16-b200.md): the validation-selected fits lose bonds at
-1000 K in 3/16 ethanol and uracil replicas, where the base model and λ ≥ 1e-4 stay intact.
+1000 K in 3/16 ethanol and uracil replicas, where the base model and λ ≥ 1e-4 stay intact. The
+[19 December baseline](baselines/readout-stability-2026-12-19-b200.md) covers the other seven molecules: azobenzene's
+selected fit fails the same way, and λ = 1e-4 breaks no bond the base model keeps in any of the ten.
 
 `turbomace bench readout-stream MODEL.tmace DATA_DIR` adds rMD17 train frames [0, 950) in blocks of 50 to a
 `RidgeAccumulator` (#804) and solves and scores the path after each block from the accumulators alone. It reports the
