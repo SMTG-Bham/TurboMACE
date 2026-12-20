@@ -85,13 +85,16 @@ def test_density_conv_locations(tmp_path, precision):
         for case in cases:
             n, cutoff = case.splitlines()[0].split()
             n, cutoff = int(n), float(cutoff)
+            # The fixture verifies that both 6.80 and 8.1 exceed the SM80
+            # limit of 64 neighbours per receiver on average, also at 2,048.
+            extended = 1536 <= n <= 4096 and cutoff < 6.80
             if precision == "fp64" and arch == (8, 0):
                 paired = 384 <= n <= 768 and cutoff < 6.80
                 if tag == "auto":
-                    paired = paired or 1536 <= n <= 4096
+                    paired = paired or extended
                 assert ("two warps per density pair on SM80" in case) == paired, (n, cutoff)
             active = (tag == "auto" and precision != "fp64" and (
-                (64 <= n <= 768 and cutoff < 6.80) or 1536 <= n <= 4096
+                (64 <= n <= 768 and cutoff < 6.80) or extended
             ))
             if arch == (10, 0):
                 sms = torch.cuda.get_device_properties(0).multi_processor_count

@@ -20,8 +20,8 @@ def test_hidden_basis_check(checkpoint, precision, monkeypatch, capfd):
 
     skip_unless_cuda()
     path = os.getenv(checkpoint)
-    if not path or not os.path.isfile(path) or torch.cuda.get_device_capability() != (10, 0):
-        pytest.skip(f"requires an SM100 GPU and {checkpoint}")
+    if not path or not os.path.isfile(path) or torch.cuda.get_device_capability() not in ((8, 0), (10, 0)):
+        pytest.skip(f"requires SM80 or SM100 and {checkpoint}")
     monkeypatch.setenv("TM_PROFILE", "1")
     monkeypatch.setenv("TM_DETERMINISTIC", "1")
     monkeypatch.delenv("TM_DEBUG", raising=False)
@@ -54,8 +54,8 @@ def test_projection_key_and_table_recheck(monkeypatch, capfd):
 
     skip_unless_cuda()
     a, b = os.getenv("TM_REPEATED_MP0"), os.getenv("TM_REPEATED_MPA0")
-    if not all(p and os.path.isfile(p) for p in (a, b)) or torch.cuda.get_device_capability() != (10, 0):
-        pytest.skip("requires SM100 and the MP-0 and MPA-0 checkpoints")
+    if not all(p and os.path.isfile(p) for p in (a, b)) or torch.cuda.get_device_capability() not in ((8, 0), (10, 0)):
+        pytest.skip("requires SM80 or SM100 and the MP-0 and MPA-0 checkpoints")
     monkeypatch.setenv("TM_PROFILE", "1")
     monkeypatch.setenv("TM_BASIS_CHECK_DEVICE", "1")
     monkeypatch.delenv("TM_DEBUG", raising=False)
