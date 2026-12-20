@@ -7,6 +7,7 @@ spline tolerance, not bit for bit; the device build is the default and ``TM_TABL
 then the same exact MLP if neither table fits.
 """
 
+import os
 import re
 
 import numpy as np
@@ -199,6 +200,36 @@ def test_quintic_consumers(name, jit, variant_cases, monkeypatch):
         for key in ("energy", "forces", "stress"):
             if key in ref:
                 assert rel(result[key], ref[key]) < 1e-5, key
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_quintic_energy_replay_and_width(precision, monkeypatch):
+    """Alternate energy and gradient requests on the full 1,794-column table."""
+    from ase.build import bulk
+
+    path = os.getenv("TM_REPEATED_MPA0")
+    if not path:
+        pytest.skip("requires TM_REPEATED_MPA0 pointing to MPA-0 medium")
+    monkeypatch.setenv("TM_CUDA_QUINTIC", "1")
+    monkeypatch.setenv("TM_CUDA_QUINTIC_PAIRS", "1")
+    monkeypatch.setenv("TM_DETERMINISTIC", "1")
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 2
+    atoms.rattle(0.03, seed=2)
+    start = atoms.positions.copy()
+    reference = {}
+    for wide in ("0", "1"):
+        monkeypatch.setenv("TM_CUDA_QUINTIC_WIDE", wide)
+        model = load(path, device="cuda", precision=precision, radial="spline")
+        for offset in (0.0, 0.001, 0.0):
+            atoms.positions[0, 0] = start[0, 0] + offset
+            energy = np.copy(model.compute(atoms, forces=False, stress=False)["energy"])
+            result = model.compute(atoms, forces=True, stress=True)
+            assert model.spline_error > 0
+            np.testing.assert_array_equal(energy, result["energy"])
+            for key in ("energy", "forces", "stress"):
+                ref = reference.setdefault((offset, key), np.copy(result[key]))
+                np.testing.assert_array_equal(result[key], ref, err_msg=key)
+    assert not np.array_equal(reference[0.0, "forces"], reference[0.001, "forces"])
 
 
 @pytest.mark.parametrize("precision", ["fp32", "fp64"])

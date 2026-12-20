@@ -1111,19 +1111,19 @@ __global__ void k_pack_density(DSpline s, int rows, fp* dst) {
 
 // Six coefficients per column. Feed the existing materialised-weight consumers,
 // including per-view replay. No cubic kernel ever receives a quintic row.
-template <bool Paired>
+template <bool Paired, int Width = 32>
 __global__ void k_quintic_weights(DSpline sp, int64_t ne, int64_t e0, int64_t width, int64_t col,
                                   const int32_t* sender, const int32_t* receiver, const int32_t* species,
                                   const int64_t* ptr, int64_t nrow, const int32_t* local, const double* r,
                                   fp* weights, fp* derivatives) {
-  const int64_t e = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) / 32;
+  const int64_t e = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) / Width;
   if (e >= ne) return;
   const int s = species[sender[e0 + e]];
   const int t = receiver ? species[receiver[e0 + e]] : local[csr_row(ptr, nrow, e0 + e)];
   long long q;
   fp u, ih;
   const bool active = sp.locate_q(s, t, r[e0 + e], q, u, ih);
-  for (int64_t j = threadIdx.x % 32; j < width; j += 32) {
+  for (int64_t j = threadIdx.x % Width; j < width; j += Width) {
     fp v = 0, d = 0;
     if (active) {
       const fp* src = sp.table + (q * sp.n_out + col + j) * 6;
@@ -1155,6 +1155,7 @@ __global__ void k_quintic_weights(DSpline sp, int64_t ne, int64_t e0, int64_t wi
 struct CRadial : COp {
   bool quintic = false;
   const bool paired_quintic = env_on("TM_CUDA_QUINTIC_PAIRS");
+  const bool wide_quintic = env_on("TM_CUDA_QUINTIC_WIDE");
   DBuf<fp> density;
   bool dv_self() const override { return true; }  // (no backward: the convs take the distances' gradient)
   CudaRadial R;
@@ -1558,7 +1559,10 @@ struct CRadial : COp {
       throw std::runtime_error("exact radial MLP: graph-sized edge geometry is not available");
     R.Wm.ensure(size_t(Ne * no));
     R.dWm.ensure(size_t(Ne * no));
-    run(E, 0, Ne, R.Wm.p, R.dWm.p, no, 0, 0, dg.size(), true);
+    // Only backward consumers read the derivatives. Keep their workspace
+    // stable when alternating energy-only and gradient graph replays.
+    const bool der = !quintic || E.grads_now || !values_on();
+    run(E, 0, Ne, R.Wm.p, R.dWm.p, no, 0, 0, dg.size(), der);
   }
   // groups covering columns [c0, c1): the first and one past the last, and the column range they span
   void groups_of(int64_t c0, int64_t c1, size_t& g0, size_t& g1, int64_t& lo, int64_t& hi) const {
@@ -1622,8 +1626,12 @@ struct CRadial : COp {
   void run(CudaEngineImpl& E, int64_t ebase, int64_t Ne, fp* Wm, fp* dWm, int64_t ld, int64_t coff, size_t g0,
            size_t g1, bool der) {
     if (quintic) {
-      const auto kernel = paired_quintic ? k_quintic_weights<true> : k_quintic_weights<false>;
-      kernel<<<nblocks(Ne * 32, 128), 128, 0, E.stream>>>(
+      // A whole block can work on one interval of the wide fp32 table.
+      // Smaller views and fp64 keep the single-warp schedule.
+      const bool wide = E.sm100 && sizeof(fp) == 4 && paired_quintic && wide_quintic && ld == 1794;
+      const auto kernel = wide ? k_quintic_weights<true, 128>
+                          : paired_quintic ? k_quintic_weights<true> : k_quintic_weights<false>;
+      kernel<<<nblocks(Ne * (wide ? 128 : 32), 128), 128, 0, E.stream>>>(
           R.sp, Ne, ebase, ld, coff, E.gv.sender.p, E.gv.receiver.p, E.gv.species_all.p,
           E.gv.row_ptr.p, E.gv.N, E.gv.species.p, E.gv.r.p, Wm, der ? dWm : nullptr);
       CK(cudaGetLastError());

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- CUDA skips unused quintic derivatives in energy-only calls. B200 uses
+  a full block per edge for wide fp32 quintic tables. A100 groups
+  first-layer basis work by sender species on smaller three-element cells.
+  See [CUDA inference measurements](bench/baselines/cuda-quintic-evaluation.md).
+
 - CUDA can stop an automatic cubic grid search as soon as the smallest
   possible coefficient table exceeds the budget. Quintic evaluation reads
   coefficients in aligned pairs. Eligible A100 and B200 tables can reuse

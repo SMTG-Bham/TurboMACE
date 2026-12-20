@@ -574,6 +574,13 @@ CUDA checks the grid against the current tolerance and builds fresh coefficients
 Set `TM_TABLE_CACHE=0` to repeat the search. See the
 [configuration reference](reference/configuration.md) for the other controls.
 
+## Can I alternate energy-only and force calls with CUDA splines?
+
+Yes. Pass `forces=False, stress=False` to `model.compute` for energy alone.
+On a full graph, CUDA skips quintic derivative evaluation for that call
+and computes the derivatives again for forces or stress. It keeps the
+workspace allocated for later calls.
+
 ## Why does one rank still dominate after balancing the slabs?
 
 Dense regions can lie on opposite sides of a cut in adjacent slabs. Try

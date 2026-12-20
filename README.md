@@ -56,6 +56,8 @@ Default CUDA fp32 spline inference can [pack the retained coefficients](bench/ba
 when the angular table exceeds L2 cache capacity.
 For large element sets, CUDA can [stop an over-budget cubic search
 early](bench/baselines/cuda-quintic-search.md) and try a smaller quintic table.
+[Energy-only calls](bench/baselines/cuda-quintic-evaluation.md) can skip the
+quintic derivatives by passing `forces=False, stress=False`.
 Eligible three-element MP-0 calculations also [combine the two interactions'
 gradients](bench/baselines/cuda-edge-pullback.md) before computing forces and stress.
 Existing MPA-0 exports can use [aligned spline rows and shared angular
