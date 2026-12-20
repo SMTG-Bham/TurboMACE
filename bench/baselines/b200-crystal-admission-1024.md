@@ -140,6 +140,11 @@ A remembered rejection would remove it. It would hold a copy of positions, cell,
 current reference, taken only when full verification ran. A bitwise match would then return at once.
 `TM_CRYSTAL_AUTO=0` is the workaround today.
 
+PR #1037 implements that remembered rejection. With it, the same study gives:
+- +0.9% to +2.0% in fp64 and +1.6% to +3.2% in mixed;
+- unchanged rattled rows;
+- identical acceptance in every build and workflow case.
+
 ## What would raise the hit rate
 
 - **Making the crystal path reachable from `TurboMACECalculator`** for 4,096–131,072 atoms. This is the largest
