@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `turbomace bench crystal-admission` (`bench/crystal_admission.py`) measures which crystals the exact CUDA crystal
+  path accepts (#1024, `bench/baselines/b200-crystal-admission-1024.md`). On a B200, every direct ASE repeat is
+  accepted, decimal and unequal edges included. File round trips, `scale_atoms` rescaling, `make_supercell` and fcc
+  primitive cells are rejected. The ASE calculator never reaches the path, which stops at 131,072 atoms. A static
+  near-exact structure that is rejected costs 0.73–2.6 ms per warm call (16–64%).
 - `turbomace bench grid-hint-store` (`bench/grid_hint_store.py`) measures the six-pair CUDA spline grid hints per
   kernel cache directory (#1024, `bench/baselines/b200-grid-hint-store-1024.md`). On a B200, storing a hint on GPFS
   takes 0.23 ms against 0.03 ms on local NVMe. A first write adds 4.6–5.2 ms, mostly the weight hash in the key
