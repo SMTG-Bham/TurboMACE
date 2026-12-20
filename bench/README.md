@@ -100,6 +100,9 @@ all rebuilds in the timed sequence.
 For [SM100 NVT timings](baselines/b200-nvt-893.md), compare the default
 with `TM_MD_NVT_TUNE=0` using identical seeded initial states. Record
 the thermostat, temperature, log interval, skin, rebuilds and replays.
+`bench md-schedule` forces the schedule for
+[other thermostats and timesteps](baselines/b200-md-schedule-1025.md),
+NVE included, with one warmed driver per arm.
 
 For [SM100 NVE timings](baselines/b200-auto-893.md), compare
 `TM_MD_NVE_TUNE=0` against the unset default using the same initial

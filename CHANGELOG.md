@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `bench md-schedule` measures the SM100 fixed-cell schedule forced for other NVT baths and timesteps and for NVE
+  (#1025, `bench/baselines/b200-md-schedule-1025.md`). With MPA-0 on one B200, forcing it helps fp64 and the
+  CrMnFeCoNi alloy at 0.5 fs (NVE: 2.9–9.8%) and loses at 2 fs. On current main, the shipped Si 512 NVT case
+  saves 2.9–3.7% in fp64 but costs 6–12% in fp32 (16% with MP-0 mixed). In fp32 a 0.64 Å skin no longer makes a
+  call cheaper, so only its extra rebuilds remain.
 - Omitted-pair reuse on liquids (#1019, `bench/baselines/b200-liquid-omitted-1019.md`): a documented no-go. On one
   B200 with MPA-0, the #796 sparse check beats the best fixed width by at most 1.4% (Al 864, Al 500 fp64; water and
   Cu fp64 0.3–0.4%) and loses up to 9.3% elsewhere (Al 256, molten NaCl, Al 500 fp32). Positions wrapped every

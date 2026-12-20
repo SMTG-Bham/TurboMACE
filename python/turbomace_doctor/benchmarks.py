@@ -81,6 +81,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "committee-mean-folding": Benchmark("bench.committee_mean_folding", SPEED, "compiled OMAT committee mean with and without CPU linear folding"),
     "committee-trained-mean": Benchmark("bench.committee_trained_mean", SPEED, "trained committee means and fitted readout inference"),
     "domain-staggered": Benchmark("bench.domain_staggered", SPEED, "shared against staggered domain load balancing", needs="4 CUDA ranks"),
+    "md-schedule": Benchmark("bench.md_schedule", STUDY, "SM100 fixed-cell NVT and NVE scheduling forced for other thermostats and timesteps, against tuning off (#1025)", needs="CUDA"),
     "md-skin-pilot": Benchmark("bench.md_skin_pilot", SPEED, "MD skin selection including discarded pilot runs", needs="CUDA"),
     "pimd-compact": Benchmark("bench.pimd_compact", SPEED, "compact against independent and replicated bead neighbour lists", needs="CUDA and Triton"),
     "relax-subspace": Benchmark("bench.relax_subspace", SPEED, "batched RFO and trust-region step time and optimiser state"),
