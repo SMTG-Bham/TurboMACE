@@ -37,6 +37,14 @@ of 48 calls. The table shows medians across the two processes per build.
 
 | Device | Precision | Elements | First call, ms | Repeated, µs | Atom-steps/s, millions |
 | --- | --- | ---: | ---: | ---: | ---: |
+| A100 | fp32 | 2 | 737.6 → 963.9 | 1,621.7 → 1,668.2 | 0.947 → 0.921 |
+| A100 | fp32 | 8 | 1,089.9 → 1,043.8 | 2,204.6 → 2,203.4 | 0.697 → 0.697 |
+| A100 | fp32 | 12 | 1,631.3 → 1,675.6 | 2,339.9 → 2,340.8 | 0.656 → 0.656 |
+| A100 | fp32 | 30 | 1,453.8 → 889.1 | 4,968.4 → 4,852.3 | 0.309 → 0.317 |
+| A100 | fp64 | 2 | 703.2 → 669.2 | 3,394.7 → 3,387.0 | 0.452 → 0.453 |
+| A100 | fp64 | 8 | 1,363.2 → 1,337.8 | 4,092.7 → 4,091.1 | 0.375 → 0.375 |
+| A100 | fp64 | 12 | 3,221.6 → 2,257.4 | 5,376.3 → 5,378.9 | 0.286 → 0.286 |
+| A100 | fp64 | 30 | 3,254.6 → 699.6 | 9,947.0 → 9,749.6 | 0.154 → 0.158 |
 | B200 | fp32 | 2 | 58.8 → 60.9 | 671.6 → 671.0 | 2.287 → 2.289 |
 | B200 | fp32 | 8 | 123.9 → 124.0 | 953.4 → 952.4 | 1.611 → 1.613 |
 | B200 | fp32 | 12 | 237.1 → 235.2 | 883.0 → 882.2 | 1.740 → 1.741 |
@@ -49,6 +57,17 @@ of 48 calls. The table shows medians across the two processes per build.
 A 3.7% first-call increase on B200 fp32 with two elements was 0.4% in a
 separate check over 20 fresh models per build (44.29 → 44.49 ms).
 The matching eight-element check gave 120.10 → 120.68 ms.
+On A100 the same check showed a startup cost at two elements (563 → 612 ms)
+and eight elements (958 → 1,009 ms). This is a tradeoff for short runs.
+The two-element case retains its cubic table and is ineligible for grid reuse.
+
+In the first automatic A100 small-cell comparison, 512-atom fp32 took
+636 → 697 µs (+9.6%) and fp64 took 1,030 → 947 µs (−8.1%).
+To check whether the changes persisted, we ran both orders after 600 warm-up
+calls with 41 samples of 32 iterations. All eight comparisons were between
+−0.27% and +0.15%, including the original fp32 case (634 → 633 µs and
+633 → 633 µs). The forced quintic A100 suite and both B200 suites passed
+the 3% threshold in the original configuration.
 
 ## Memory and validation
 
@@ -59,6 +78,8 @@ columns are in MiB. Shorter allocation spikes can escape sampling.
 
 | Device | Precision | Peak GPU | Peak RSS |
 | --- | --- | ---: | ---: |
+| A100 | fp32 | 4,342 → 4,342 | 2,987 → 2,843 |
+| A100 | fp64 | 7,384 → 7,384 | 8,505 → 8,356 |
 | B200 | fp32 | 4,517 → 4,517 | 1,191 → 1,076 |
 | B200 | fp64 | 7,561 → 7,561 | 1,449 → 1,339 |
 
