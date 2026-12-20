@@ -1560,6 +1560,7 @@ __global__ void k_project_bwd(int N, const int64_t* __restrict__ row, const int3
 struct CConv : COp {
   ConvOp host;
   ConvDev c{};
+  const bool sm80_basis_stripe = env_on("TM_SM80_BASIS_STRIPE");
   // the receiver pass reads the node input H; Y and edge weights (in[1], in[2]) are edge values
   void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }
   DBuf<int64_t> in_off, out_off, wcol, ob_off, ib_off;
@@ -2655,10 +2656,12 @@ struct CConv : COp {
       }
     }
     if constexpr (NYT == 16 && KPL == 2) {
-      // Keep warps in each block on the same element even for uneven stoichiometries.
-      // On A100 grouping by sender species paid off on large, three-element views.
-      const bool large_three = E.sm80 && bs.Z == 3 && E.gv.N >= 16384;
-      if ((sm100 || large_three) && perm && (!grad || dv) && J == 1 && bs.Z > 1 && E.gv.N >= 2000) {
+      // Consecutive warps share one sender species. The A100 forward
+      // benefits as soon as the edge groups exist. Keep the original
+      // backward schedule below 16,384 receivers.
+      const bool stripe_three = E.sm80 && bs.Z == 3 &&
+                                (E.gv.N >= 16384 || (!grad && sm80_basis_stripe));
+      if ((sm100 || stripe_three) && perm && (!grad || dv) && J == 1 && bs.Z > 1 && E.gv.N >= 2000) {
         grid = dim3(unsigned((E.gv.N + 3) / 4), unsigned(bs.Z));
         if (grad && dmma)
           bwd = k_basis_bwd<NYT, KPL, true, true, RD, true, 0, false, true>;
