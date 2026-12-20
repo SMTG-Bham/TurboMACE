@@ -72,8 +72,51 @@ bound, since the columns are means.
 - Both are library changes that this study only motivates. Neither affects results, because every path
   re-certifies geometry exactly.
 
+## Moving defects and alternating surfaces
+
+This is the companion entry: "Measure symmetry overhead when the defect moves from site to site and when a
+trajectory alternates between different surface structures (#877)."
+
+- **Vacancy:** a vacancy in Si 16³ (32,767 atoms) hops to a new random site every k calls, over 64 calls. This
+  exercises the static-defect path (`try_subset`, 24,576–131,072 atoms).
+- **Slabs:** two Si slabs, (12, 8, 8) and (12, 8, 6) conventional cells with z non-periodic, alternate every 1 or 8
+  frames, over 128 frames. These go through the exact crystal path.
+- **Timing:** one warmed model per arm, with `TM_CRYSTAL_AUTO=0` as the control. `--study defect`.
+
+| Sequence | Atoms | Precision | Calls accepted | Median call ms, check off → on | Total ms, off → on | Change in total |
+|---|---:|---|---:|---:|---:|---:|
+| vacancy hopping every 1 calls (64 calls) | 32,767 | fp64 | 0 / 64 | 19.81 → 19.54 | 1290 → 1274 | -1.3% |
+| vacancy hopping every 4 calls (64 calls) | 32,767 | fp64 | 5 / 64 | 16.08 → 16.17 | 1153 → 1127 | -2.3% |
+| vacancy hopping every 16 calls (64 calls) | 32,767 | fp64 | 50 / 64 | 15.93 → 3.96 | 1047 → 469 | -55.2% |
+| vacancy hopping every 64 calls (64 calls) | 32,767 | fp64 | 61 / 64 | 15.96 → 3.94 | 1026 → 298 | -71.0% |
+| alternate two slabs every 1 (128 frames) | 6,144 / 4,608 | fp64 | 64 / 128 | 4.60 → 3.49 | 632 → 360 | -43.0% |
+| alternate two slabs every 8 (128 frames) | 6,144 / 4,608 | fp64 | 64 / 128 | 3.08 → 3.35 | 401 → 312 | -22.3% |
+| vacancy hopping every 1 calls (64 calls) | 32,767 | mixed | 0 / 64 | 11.12 → 11.13 | 736 → 735 | -0.1% |
+| vacancy hopping every 4 calls (64 calls) | 32,767 | mixed | 5 / 64 | 7.70 → 7.87 | 613 → 626 | +2.1% |
+| vacancy hopping every 16 calls (64 calls) | 32,767 | mixed | 50 / 64 | 7.67 → 2.35 | 517 → 277 | -46.5% |
+| vacancy hopping every 64 calls (64 calls) | 32,767 | mixed | 61 / 64 | 7.66 → 2.32 | 494 → 175 | -64.6% |
+| alternate two slabs every 1 (128 frames) | 6,144 / 4,608 | mixed | 64 / 128 | 3.41 → 2.62 | 462 → 261 | -43.5% |
+| alternate two slabs every 8 (128 frames) | 6,144 / 4,608 | mixed | 64 / 128 | 1.57 → 1.84 | 233 → 158 | -32.4% |
+
+- **A moving vacancy costs nothing extra and gains only when it stays put.**
+  - After each hop the automatic list is rebuilt and the path waits for repeated identical calls. Four calls run
+    at the ordinary cost (21.7, 19.6, 16.2 and 16.1 ms in fp64).
+  - The fifth call classifies, at 8.4–8.8 ms, already cheaper than an ordinary call. Later calls take 3.9–4.0 ms.
+  - So hopping every call, or every 4 calls, is neutral (±2%). Every 16 calls saves 55% (fp64) or 46% (mixed). A
+    vacancy that stays 64 calls saves 71% / 65%.
+- **The deeper slab is never accepted.** Its 64-site basis spans 42.1 Å in z, over the `|x[:b]| < 32 Å` guard in
+  `_motif`. The 6-layer slab's basis reaches 31.2 Å and is accepted on every frame, including in strict
+  alternation.
+  - Rejecting the deep slab costs about 0.28 ms per call in `_motif`.
+  - The accepted slab's basis stays cached, because the rejected slab never builds one.
+  - Totals still fall by 22–44%, depending on precision and alternation period. The median rises when the
+    rejected frames dominate it.
+- **No surface structure pays a classification cost.** Only the exact repeat test runs, and switching costs one
+  `_motif` call per frame.
+
 ## Reproduction
 
 ```sh
 python -m bench.crystal_admission $TM_REPEATED_MPA0 --precision fp64 mixed --study sequence --output sequence.json
+python -m bench.crystal_admission $TM_REPEATED_MPA0 --precision fp64 mixed --study defect --output defect.json
 ```
