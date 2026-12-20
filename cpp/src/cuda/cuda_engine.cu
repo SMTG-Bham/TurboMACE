@@ -446,7 +446,7 @@ __device__ void block_reduce(double (&v)[NV], double* sh) {
 // Both virial grids launch 128 threads and only thread zero uses the result.
 // Assign components to warps and keep the original stride-64 to stride-1 tree.
 __device__ __forceinline__ void reduce_virial(double (&v)[9], double* sh) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 1000)
   const int t = threadIdx.x, lane = t & 31;
 #pragma unroll
   for (int k = 0; k < 9; ++k) sh[k * 128 + t] = v[k];
