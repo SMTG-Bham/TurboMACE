@@ -1558,7 +1558,10 @@ struct CRadial : COp {
       throw std::runtime_error("exact radial MLP: graph-sized edge geometry is not available");
     R.Wm.ensure(size_t(Ne * no));
     R.dWm.ensure(size_t(Ne * no));
-    run(E, 0, Ne, R.Wm.p, R.dWm.p, no, 0, 0, dg.size(), true);
+    // Only backward consumers read the derivatives. Keep their workspace
+    // stable when alternating energy-only and gradient graph replays.
+    const bool der = !quintic || E.grads_now || !values_on();
+    run(E, 0, Ne, R.Wm.p, R.dWm.p, no, 0, 0, dg.size(), der);
   }
   // groups covering columns [c0, c1): the first and one past the last, and the column range they span
   void groups_of(int64_t c0, int64_t c1, size_t& g0, size_t& g1, int64_t& lo, int64_t& hi) const {
