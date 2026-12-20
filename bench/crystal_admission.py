@@ -1,0 +1,292 @@
+"""Which decimal-lattice crystals and workflow frames the exact CUDA crystal path accepts (#1024, from #788).
+
+``model.compute`` on SM100 recognises a cell that is an exact ASE repeat of a small unit (``_crystal.try_crystal``,
+4,096 to 131,072 atoms) and evaluates only the unit. Acceptance is bitwise: every position must equal the unit
+translated, with at most one ulp of slack per axis on diagonal cells, and later frames must be exact affine images
+of the reference. This script measures two things on one GPU:
+
+* ``build``: how often decimal lattice constants survive common ways of building a crystal: ASE repeats with
+  cubic and unequal repeat counts, orthorhombic cells with unequal edge vectors, skew primitive cells,
+  ``make_supercell``, file round trips (extxyz, VASP POSCAR, CIF) and scaling by ``set_cell(scale_atoms=True)``;
+* ``workflow``: the fraction of calls accepted in an equation-of-state scan, homogeneous strains for elastic
+  constants, a cell relaxation of the perfect crystal, finite-displacement phonon frames and a rattled MD frame,
+  and whether the same frames reach the check at all through the ASE calculator;
+* ``reject``: the warm-call cost of the check on static structures it rejects (a file round trip, a scaled cell, a
+  rattled cell) at 4,096 and 32,768 atoms.
+
+For every accepted call the result is compared with ``TM_CRYSTAL_AUTO=0`` on the same structure, and both are timed
+(first call on a fresh model, then the median of ``--calls`` repeats).
+
+    python -m bench.crystal_admission $TM_REPEATED_MPA0 --precision fp64 --output crystal.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import os
+import statistics
+import sys
+import time
+
+import numpy as np
+
+SI = (5.43, 5.431, 5.4307, 5.43095, 5.468728)
+AL = (4.05, 4.0496, 4.04958)
+
+
+def _ase_repeat(sym, lattice, a, reps):
+    from ase.build import bulk
+
+    return bulk(sym, lattice, a=a, cubic=True) * reps
+
+
+def builds():
+    """(label, atoms) for each construction route."""
+    from ase.build import bulk, make_supercell
+    from ase.io import read, write
+
+    out = []
+    for a in SI:
+        out.append((f"Si a={a} cubic*8", _ase_repeat("Si", "diamond", a, (8, 8, 8))))
+    for a in AL:
+        out.append((f"Al a={a} cubic*11", _ase_repeat("Al", "fcc", a, (11, 11, 11))))
+    out.append(("Si a=5.431 cubic*(8,8,10)", _ase_repeat("Si", "diamond", 5.431, (8, 8, 10))))
+    out.append(("Si a=5.431 cubic*(8,10,12)", _ase_repeat("Si", "diamond", 5.431, (8, 10, 12))))
+    ortho = bulk("Si", "diamond", a=5.431, cubic=True)
+    ortho.set_cell(np.diag([5.431, 5.4311, 5.4313]), scale_atoms=True)
+    out.append(("Si orthorhombic 5.431/5.4311/5.4313 *8", ortho * (8, 8, 8)))
+    out.append(("Si primitive a=5.431 *16", bulk("Si", "diamond", a=5.431) * (16, 16, 16)))
+    out.append(("Al primitive a=4.0496 *16", bulk("Al", "fcc", a=4.0496) * (16, 16, 16)))
+    prim = bulk("Si", "diamond", a=5.431)
+    p = np.array([[-1, 1, 1], [1, -1, 1], [1, 1, -1]]) * 8
+    out.append(("Si make_supercell(conventional*8)", make_supercell(prim, p)))
+    base = _ase_repeat("Si", "diamond", 5.431, (8, 8, 8))
+    for fmt, ext in (("extxyz", "xyz"), ("vasp", "vasp"), ("cif", "cif")):
+        buf = io.BytesIO() if fmt == "cif" else io.StringIO()  # ASE's CIF writer wants a binary file
+        kw = {"direct": True} if fmt == "vasp" else {}
+        write(buf, base, format=fmt, **kw)
+        buf.seek(0)
+        out.append((f"Si a=5.431 cubic*8 via {fmt}", read(io.StringIO(buf.getvalue().decode()) if fmt == "cif"
+                                                         else buf, format=fmt)))
+    unit_file = io.StringIO()
+    write(unit_file, bulk("Si", "diamond", a=5.431, cubic=True), format="vasp", direct=True)
+    unit_file.seek(0)
+    out.append(("Si unit via vasp, then *8", read(unit_file, format="vasp") * (8, 8, 8)))
+    scaled = base.copy()
+    scaled.set_cell(base.cell * 1.01, scale_atoms=True)
+    out.append(("Si a=5.431 cubic*8, set_cell(x1.01, scale_atoms)", scaled))
+    return out
+
+
+def workflows():
+    """(workflow, [atoms per call]) for each workflow."""
+    from ase.build import bulk
+
+    base = _ase_repeat("Si", "diamond", 5.431, (8, 8, 8))
+    eos = []
+    for s in np.linspace(0.97, 1.03, 7):
+        at = base.copy()
+        at.set_cell(base.cell * s, scale_atoms=True)
+        eos.append(at)
+    strain = []
+    for i, j in ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)):
+        for e in (-0.01, 0.01):
+            eps = np.zeros((3, 3))
+            eps[i, j] = eps[j, i] = e / (1 if i == j else 2)
+            at = base.copy()
+            at.set_cell(base.cell @ (np.eye(3) + eps), scale_atoms=True)
+            strain.append(at)
+    phonon = []
+    for k in range(6):
+        at = base.copy()
+        at.positions[0, k // 2] += 0.01 * (1 if k % 2 == 0 else -1)
+        phonon.append(at)
+    rattled = base.copy()
+    rattled.rattle(0.01, seed=7)
+    prim = bulk("Si", "diamond", a=5.431, cubic=True)
+    return [("eos (7 volumes)", eos), ("strain (12 frames)", strain), ("relax", "relax"),
+            ("phonon (6 displacements)", phonon), ("rattled frame", [rattled] * 3),
+            ("static repeat (8 calls)", [base] * 8), ("unit-cell relax then *8", prim)]
+
+
+HITS = {"tried": 0, "accepted": 0, "last": False}
+
+
+def _count_crystal():
+    """Wrap ``_crystal.try_crystal`` (``model.compute`` imports it per call) to count attempts and acceptances."""
+    from turbomace import _crystal
+
+    if getattr(_crystal.try_crystal, "_counted", False):
+        return
+    original = _crystal.try_crystal
+
+    def counted(*args, **kwargs):
+        out = original(*args, **kwargs)
+        HITS["tried"] += 1
+        HITS["accepted"] += out is not None
+        HITS["last"] = out is not None
+        return out
+
+    counted._counted = True
+    _crystal.try_crystal = counted
+
+
+def call(model, atoms, auto: bool):
+    import torch
+
+    os.environ["TM_CRYSTAL_AUTO"] = "1" if auto else "0"
+    HITS["last"] = False
+    t0 = time.perf_counter()
+    out = model.compute(atoms, forces=True, stress=True)
+    torch.cuda.synchronize()
+    return out, time.perf_counter() - t0, HITS["last"]
+
+
+def compare(a, b, n):
+    return {"de_per_atom": abs(float(a["energy"]) - float(b["energy"])) / n,
+            "df": float(np.max(np.abs(np.asarray(a["forces"]) - np.asarray(b["forces"])))),
+            "ds": float(np.max(np.abs(np.asarray(a["stress"]) - np.asarray(b["stress"]))))}
+
+
+def run_build(path, precision, label, atoms, calls):
+    from turbomace import load
+
+    row = {"study": "build", "label": label, "atoms": len(atoms), "precision": precision}
+    outs = {}
+    for key in ("auto", "off"):
+        model = load(path, device="cuda", precision=precision)
+        out, first, ok = call(model, atoms, key == "auto")
+        rest = [call(model, atoms, key == "auto") for _ in range(calls)]
+        row[f"{key}_first_ms"] = 1e3 * first
+        row[f"{key}_median_ms"] = 1e3 * statistics.median(r[1] for r in rest)
+        if key == "auto":
+            row["accepted_first"], row["accepted_repeats"] = ok, sum(r[2] for r in rest)
+        outs[key] = out
+    row.update(compare(outs["auto"], outs["off"], len(atoms)))
+    return row
+
+
+def _relax(path, precision, atoms, fmax, steps, pressure=0.0):
+    from ase.filters import FrechetCellFilter
+    from ase.optimize import FIRE
+
+    from turbomace import load
+    from turbomace.ase import TurboMACECalculator
+
+    atoms.calc = TurboMACECalculator(load(path, device="cuda", precision=precision))
+    frames = []
+    opt = FIRE(FrechetCellFilter(atoms, scalar_pressure=pressure), logfile=None)  # BFGS: a dense 3N+9 Hessian
+    opt.attach(lambda: frames.append(atoms.copy()))
+    before = dict(HITS)
+    opt.run(fmax=fmax, steps=steps)
+    through_ase = HITS["tried"] - before["tried"]
+    for f in frames:
+        f.calc = None
+    atoms.calc = None
+    return frames, through_ase
+
+
+def run_workflow(path, precision, name, frames):
+    from turbomace import load
+
+    ase_tries = None
+    if name.startswith("relax"):  # the frames of an ASE FIRE cell relaxation of the perfect crystal under 1.6 GPa
+        frames, ase_tries = _relax(path, precision, _ase_repeat("Si", "diamond", 5.431, (8, 8, 8)), 1e-3, 12, 0.01)
+    elif name.startswith("unit"):  # relax the 8-atom cell through ASE, then repeat the result
+        unit, _ = _relax(path, precision, frames.copy(), 1e-4, 50)
+        frames = [unit[-1] * (8, 8, 8)] * 3
+    auto_model = load(path, device="cuda", precision=precision)
+    off_model = load(path, device="cuda", precision=precision)
+    hits, auto_ms, off_ms, worst = [], [], [], {"de_per_atom": 0.0, "df": 0.0, "ds": 0.0}
+    for at in frames:
+        out_a, ta, ok = call(auto_model, at, True)
+        out_o, to, _ = call(off_model, at, False)
+        hits.append(bool(ok))
+        auto_ms.append(1e3 * ta)
+        off_ms.append(1e3 * to)
+        err = compare(out_a, out_o, len(at))
+        worst = {k: max(worst[k], err[k]) for k in worst}
+    if ase_tries is None:  # the same frames through the ASE calculator: does it reach the crystal path at all?
+        from turbomace.ase import TurboMACECalculator
+
+        calc = TurboMACECalculator(auto_model)
+        before = HITS["tried"]
+        for at in frames:
+            at = at.copy()
+            at.calc = calc
+            at.get_forces()
+            at.get_stress()
+        ase_tries = HITS["tried"] - before
+    return {"study": "workflow", "label": name, "atoms": len(frames[0]), "precision": precision,
+            "calls": len(frames), "accepted": int(sum(hits)), "pattern": "".join("x" if h else "." for h in hits),
+            "auto_total_ms": sum(auto_ms), "off_total_ms": sum(off_ms), "ase_crystal_tries": ase_tries, **worst}
+
+
+def run_reject(path, precision, label, atoms, calls):
+    """Warm calls on a static structure the crystal check rejects: TM_CRYSTAL_AUTO on against off, in AB/BA order."""
+    from turbomace import load
+
+    times = {"auto": [], "off": []}
+    for order in (("auto", "off"), ("off", "auto")):
+        for key in order:
+            model = load(path, device="cuda", precision=precision)
+            for _ in range(6):
+                call(model, atoms, key == "auto")
+            times[key].append(1e3 * statistics.median(call(model, atoms, key == "auto")[1] for _ in range(calls)))
+    auto, off = statistics.mean(times["auto"]), statistics.mean(times["off"])
+    return {"study": "reject", "label": label, "atoms": len(atoms), "precision": precision, "auto_ms": auto,
+            "off_ms": off, "extra_ms": auto - off, "extra_pct": 100 * (auto - off) / off}
+
+
+def rejects():
+    from ase.io import read, write
+
+    out = []
+    for reps in (8, 16):
+        base = _ase_repeat("Si", "diamond", 5.431, (reps,) * 3)
+        buf = io.StringIO()
+        write(buf, base, format="extxyz")
+        buf.seek(0)
+        scaled = base.copy()
+        scaled.set_cell(base.cell * 1.01, scale_atoms=True)
+        rattled = base.copy()
+        rattled.rattle(0.01, seed=7)
+        out += [("extxyz round trip", read(buf, format="extxyz")), ("set_cell(x1.01, scale_atoms)", scaled),
+                ("rattled 0.01", rattled)]
+    return out
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("model", help="MPA-0 or MP-0 medium .tmace (r_max 6)")
+    ap.add_argument("--precision", nargs="+", default=["fp64"], choices=("fp32", "mixed", "fp64"))
+    ap.add_argument("--study", nargs="+", default=["build", "workflow"], choices=("build", "workflow", "reject"))
+    ap.add_argument("--calls", type=int, default=5, help="build: repeat calls after the first (reject: 40)")
+    ap.add_argument("--output")
+    args = ap.parse_args(argv)
+    import torch  # noqa: F401  (import order under CUDA)
+
+    _count_crystal()
+    rows = []
+    for precision in args.precision:
+        todo = []
+        if "build" in args.study:
+            todo += [(run_build, label, at, args.calls) for label, at in builds()]
+        if "workflow" in args.study:
+            todo += [(run_workflow, name, frames) for name, frames in workflows()]
+        if "reject" in args.study:
+            todo += [(run_reject, label, at, max(args.calls, 40)) for label, at in rejects()]
+        for fn, *rest in todo:
+            row = fn(args.model, precision, *rest)
+            rows.append(row)
+            print(json.dumps(row), flush=True)
+            if args.output:
+                with open(args.output, "w") as f:
+                    json.dump(rows, f, indent=1)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
