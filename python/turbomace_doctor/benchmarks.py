@@ -98,6 +98,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "skin-trajectories": Benchmark("bench.skin_trajectories", SPEED, "host neighbour reuse on NPT and cell-relaxation frames"),
     "umbrella-md": Benchmark("bench.umbrella_md", SPEED, "independent against batched umbrella windows"),
     # ---- physics studies (accuracy, not speed)
+    "metal-splines": Benchmark("bench.metal_splines", STUDY, "Metal spline growth, peak memory and MD against the 512 MiB policy", needs="Apple GPU and MACE-MPA-0 medium .tmace"),
     "committee-trained-readouts": Benchmark("bench.committee_trained_readouts", STUDY, "fit and validate bootstrap OMAT readouts on DFT phonon forces", needs="PyYAML"),
     "quartic-validation": Benchmark("bench.quartic_validation", STUDY,
                                     "validate opt-in quartic NVE on diamond Si or Ge", needs="CUDA and fp64 MPA-0"),
