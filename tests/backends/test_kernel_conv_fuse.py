@@ -349,7 +349,7 @@ XPART_NAMES = [c[0] for c in XPART_CASES]
 XPART_SWITCHES = ("TM_REX_BLOCK", "TM_REX_KERNEL", "TM_REX_ROWS", "TM_CONV_INPLACE", "TM_CONV_CC", "TM_CONV_SENDN")
 TILE_SWITCHES = ("TM_CONV_TILE", "TM_CONV_TILE_EDGES", "TM_CONV_FWD", "TM_CONV_SIMD", "TM_SPLINE_PACK", "TM_REX_BLOCK",
                  "TM_CONV_SKIP", "TM_DEBUG", "TM_CONV_TILE_ZMM")
-PART_SWITCHES = ("TM_CONV_REVT", "TM_CONV_FUSE", "TM_CONV_FUSE_PART", "TM_CONV_ONEPASS", "TM_SKIP_GHOSTS",
+PART_SWITCHES = ("TM_CONV_REVT", "TM_CONV_FUSE", "TM_CONV_FUSE_PART", "TM_CONV_ONEPASS", "TM_CONV_BWD_ZMM", "TM_SKIP_GHOSTS",
                  "TM_OVERWRITE") + \
     XPART_SWITCHES + TILE_SWITCHES  # unset in every PART_SCRIPT run, then the run's own settings
 
@@ -455,6 +455,34 @@ def test_cpu_conv_partial_fusion(tmp_path, part_programs, isa):
     for k in part:  # att and nonlinear are never fused: the two passes, bit for bit
         if k.split("/")[1] in ("att", "nonlinear"):
             assert same(part[k], two_pass[k]), k
+
+
+def test_cpu_conv_backward_vector_width(tmp_path):
+    """Check the receiver and paired-edge kernels on complete and partial lists.
+
+    Only dE/dT reduces across channels. Forward results and the fallback
+    widths must stay byte-identical, as must results across thread counts.
+    """
+    cases = _export_cases(tmp_path, [
+        ("wide", dict(hidden="128x0e+128x1o"), {}),
+        ("exact", dict(hidden="96x0e+96x1o"), dict(radial="exact")),
+        ("att", dict(VARIANTS["att"], hidden="64x0e+64x1o"), {}),
+        ("tail", dict(hidden="68x0e+68x1o"), {}),
+        ("small", dict(hidden="32x0e+32x1o"), {}),
+    ])
+    ref, _ = _run_part(tmp_path, cases, dict(OMP_NUM_THREADS="1", TM_CONV_BWD_ZMM="0"))
+    got, _ = _run_part(tmp_path, cases, dict(OMP_NUM_THREADS="1"))
+    threaded, _ = _run_part(tmp_path, cases, dict(OMP_NUM_THREADS="4", TM_CONV_BWD_ZMM="1"))
+    _close(got, ref)
+    for k in got:
+        assert got[k].tobytes() == threaded[k].tobytes(), k
+        if k.endswith("energy") or k.split("/")[1] in ("tail", "small"):
+            assert got[k].tobytes() == ref[k].tobytes(), k
+    if default_module() == "v4":
+        for p in BOTH:
+            for name in ("wide", "exact", "att"):
+                key = f"{p}/{name}/sym/forces"
+                assert not np.array_equal(got[key], ref[key]), key
 
 
 def test_cpu_conv_onepass(tmp_path, part_programs):

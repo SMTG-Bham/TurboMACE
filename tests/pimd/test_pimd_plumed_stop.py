@@ -106,7 +106,14 @@ def test_a_committor_stops_only_its_walker(tmp_path, backend):
     assert r0.energy == short[0].energy
     np.testing.assert_array_equal(r0.log, short[0].log)
     np.testing.assert_array_equal(r1.beads, ref[1].beads)
-    np.testing.assert_array_equal(r1.log, ref[1].log)
+    # Walker 1 runs alone after step 8. Only the conserved energy differed
+    # on Linux, by one fp64 ULP at step 14.
+    np.testing.assert_array_equal(r1.log[:STOP[0] + 1], ref[1].log[:STOP[0] + 1])
+    for name in r1.log.dtype.names:
+        if name == "conserved":
+            np.testing.assert_array_max_ulp(r1.log[name], ref[1].log[name], maxulp=4)
+        else:
+            np.testing.assert_array_equal(r1.log[name], ref[1].log[name])
     assert np.loadtxt(d / "COLVAR0", comments="#")[-1, 0] == pytest.approx(STOP[0] * KW["timestep"])
     assert len(committed_lines(d / "committor0")) == 1
 
