@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Omitted-pair reuse on liquids (#1019, `bench/baselines/b200-liquid-omitted-1019.md`): a documented no-go. On one
+  B200 with MPA-0, the #796 sparse check beats the best fixed width by at most 1.4% (Al 864, Al 500 fp64; water and
+  Cu fp64 0.3–0.4%) and loses up to 9.3% elsewhere (Al 256, molten NaCl, Al 500 fp32). Positions wrapped every
+  frame defeat it. `bench omitted-pairs --liquids` writes the trajectories.
 - `bench tune-cache` times CUDA calibration cache hits in fresh processes (#1023). On a B200 a first hit costs
   151 ms on GPFS and on local NVMe alike. 93 ms of it is the SHA-256 of the 110.8 MB extension and 47 ms the model
   fingerprint, which every `autotune` call recomputes (`bench/baselines/b200-tune-cache-1023.md`).
