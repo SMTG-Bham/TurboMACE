@@ -37,6 +37,18 @@ def plumed_binary():
     return shutil.which("plumed")
 
 
+def driver_env():
+    """The environment for ``plumed driver``: ``PLUMED_KERNEL`` set, and the kernel's directory on the library path
+    (the executable from ``install_plumed.sh`` links ``libplumedKernel.so`` without a run path)."""
+    env = dict(os.environ)
+    kernel = plumed_kernel()
+    if kernel:
+        env["PLUMED_KERNEL"] = kernel
+        lib = str(Path(kernel).resolve().parent)
+        env["LD_LIBRARY_PATH"] = lib + (os.pathsep + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
+    return env
+
+
 def read_hills(path):
     """Rows of a HILLS file (``#!`` header and comment lines skipped) as a float array."""
     rows = [line.split() for line in Path(path).read_text().splitlines() if line.strip() and not line.startswith("#")]
@@ -91,9 +103,7 @@ def replay_metad(input_path, kt_ev: float, timestep_fs: float, workdir):
         lines.append(f"{label}: METAD {opts} FILE={work}/HILLS.{label} FMT={FULL}")
     lines.append(f"PRINT ARG={','.join(f'{label}.bias' for label, _ in metads)} FILE={work}/COLVAR FMT={FULL}")
     (work / "plumed.dat").write_text("\n".join(lines) + "\n")
-    env = dict(os.environ)
-    if plumed_kernel():
-        env["PLUMED_KERNEL"] = plumed_kernel()
+    env = driver_env()
     cmd = [exe, "driver", "--noatoms", "--plumed", str(work / "plumed.dat"), "--timestep", repr(timestep_fs / 1000),
            "--trajectory-stride", str(stride), "--kt", repr(float(kt_ev) * PLUMED_EV_KJMOL)]
     out = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True)
@@ -142,9 +152,7 @@ def drive_frames(input_path, frames, cell, masses, charges, workdir, timestep_fs
     q = np.zeros(natoms) if charges is None else np.asarray(charges, dtype=np.float64)
     (work / "mc.dat").write_text("#! FIELDS index mass charge\n" + "".join(
         f"{i} {float(m)!r} {float(c)!r}\n" for i, (m, c) in enumerate(zip(masses, q))))
-    env = dict(os.environ)
-    if plumed_kernel():
-        env["PLUMED_KERNEL"] = plumed_kernel()
+    env = driver_env()
     cmd = [exe, "driver", "--plumed", str(input_path), "--ixyz", str(work / "frames.xyz"), "--length-units", "A",
            "--box", ",".join(repr(float(v)) for v in np.asarray(cell, dtype=np.float64).ravel()),
            "--mc", str(work / "mc.dat"), "--timestep", repr(timestep_fs / 1000), "--dump-forces",

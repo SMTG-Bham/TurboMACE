@@ -133,13 +133,22 @@ def test_generated_exchange_windows_keep_their_plumed_files(exchange_pool, tmp_p
     def windows(folder):
         return UmbrellaWindows.proton_transfer(0, 1, 2, [-.4, -.2, .1, .5], [2, 3, 4, 5], folder, stride=1)
     ref = umbrella(atoms, HarmonicTrap(0.5), windows(tmp_path / "single"), steps=8, **opts)
+    whole = umbrella(atoms, exchange_pool, windows(tmp_path / "whole"), steps=8, **opts)
     win = windows(tmp_path / "distributed")
     umbrella(atoms, exchange_pool, win, steps=3, **opts)
     res = umbrella(atoms, exchange_pool, UmbrellaWindows.load(win.run_dir), steps=8, **opts)
     for i, (a, b) in enumerate(zip(ref, res)):
-        np.testing.assert_array_equal(a.beads, b.beads)
-        np.testing.assert_array_equal(a.log, b.log)
-        assert a.exchanges == b.exchanges
+        # Restart must reproduce the uninterrupted run with the same groups exactly.
+        np.testing.assert_array_equal(whole[i].beads, b.beads)
+        np.testing.assert_array_equal(whole[i].log, b.log)
+        np.testing.assert_array_equal(whole[i].trajectory, b.trajectory)
+        assert a.exchanges == b.exchanges == whole[i].exchanges
+        # Four walkers together vs two per batch. Over eight steps we measured
+        # 5.6e-17 A in the beads and 4.5e-16 eV in the conserved energy.
+        tol = 16 * np.finfo(np.float64).eps
+        assert_batch_equal(a.beads, b.beads, precision=(tol, tol), bits=False)
+        assert_batch_equal(a.log, b.log, precision=(tol, tol), bits=False)
+        np.testing.assert_array_equal(a.log["step"], b.log["step"])
         col = read_colvar(win.colvar(i))
         cv = np.linalg.norm(b.trajectory[:, 0] - b.trajectory[:, 1], axis=1)
         cv -= np.linalg.norm(b.trajectory[:, 2] - b.trajectory[:, 1], axis=1)
