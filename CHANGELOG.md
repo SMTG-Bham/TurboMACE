@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `bench tune-cache` times CUDA calibration cache hits in fresh processes (#1023). On a B200 a first hit costs
+  151 ms on GPFS and on local NVMe alike. 93 ms of it is the SHA-256 of the 110.8 MB extension and 47 ms the model
+  fingerprint, which every `autotune` call recomputes (`bench/baselines/b200-tune-cache-1023.md`).
 - `bench/relax_subspace_convergence.py` relaxes variable cells (`--cell frechet`, `--strain`, `--steps`, #1026).
   On one B200 with MACE-OMAT-0 fp64, 115–198 batched evaluations per run, compact RFO and trust storage give the
   same steps and energies as dense storage and cut peak PyTorch memory from 1,012 to 142 MiB at 12 × 512 atoms

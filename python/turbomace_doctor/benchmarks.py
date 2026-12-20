@@ -97,6 +97,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
                                     "validate opt-in quartic NVE on diamond Si or Ge", needs="CUDA and fp64 MPA-0"),
     "quartic-mts": Benchmark("bench.quartic_mts", STUDY,
                              "experimental multiple time stepping on diamond Si, Ge or C", needs="CUDA and fp64"),
+    "tune-cache": Benchmark("bench.tune_cache", STUDY, "CUDA calibration cache hits in fresh processes by cache directory: extension digest, model fingerprint and lookup (#1023)", needs="CUDA"),
     "training-compact": Benchmark("bench.training_compact", STUDY, "force-training memory and step time with only the data's element rows trainable (elements=) against the dense module"),
     "readout-sweeps": Benchmark("bench.readout_sweeps", STUDY, "readout force features by weight sweeps against coordinate sweeps seeded across a batch (#804)"),
     "readout-ridge": Benchmark("bench.readout_ridge", STUDY, "ridge fits of the final readouts (turbomace.readout_fit) against Adam on the same weights, rMD17 molecules"),
