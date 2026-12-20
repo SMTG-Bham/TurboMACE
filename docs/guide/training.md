@@ -185,7 +185,7 @@ for batch in batches:
 
 - CPU and CUDA are tested in float64 and float32. Move `net` and every input to the same device. Floating inputs must match the model dtype.
 - For position Hessians from `torch_op.energy`, load a CPU or CUDA fp64 model with `radial="exact"` and request a derivative graph. Higher derivatives use the slower PyTorch implementation.
-- For a strain derivative, apply the same differentiable strain to positions and Cartesian edge shifts before calling `net`. The energy gradient with respect to strain is stress times volume.
+- For a strain derivative, apply the same differentiable strain to positions and Cartesian edge shifts before calling `net`. The energy gradient with respect to strain is stress times volume. `net.energy_forces_strain(...)` does this for you: it returns energies, forces and each system's strain derivative `de_dstrain` (`(n_systems, 3, 3)`, eV), all differentiable. Stress in ASE's sign is `de_dstrain / volume`.
 - This training path excludes polar electrostatics and external dispersion corrections. See the [training API](../reference/modules/training.rst) for parameter names and model restrictions.
 
 ## Replay a step as a CUDA graph
@@ -223,6 +223,24 @@ for batch in batches:
 - **Training some elements.** A module made with `elements=` records like any other. A recorded step cannot raise, so a batch holding another element gets NaN energies for those systems, and the loss is NaN; with `skip_nonfinite=True` the step is skipped. The example batch is checked when the step is made.
 - **Resume from a checkpoint.** Save `net.state_dict()` and `opt.state_dict()`. To resume, load both into a new module and optimiser, then make the `GraphedStep` with `train_warmup=False`. The resumed steps then train as an eager run resumed from the same file. They aren't bit for bit the unbroken run when torch's default dtype is float64, because PyTorch's `load_state_dict` stores a capturable Adam's step count as float32.
 - **Several shapes.** Make one `GraphedStep` per batch shape on the same module and optimiser, with `train_warmup=False` so that making each one trains nothing. They train the same weights and Adam state, and alternating them matches the eager run step for step. Each recording keeps its own memory pool.
+- **Stress losses.** With `GraphedStep(..., strain=True)` the loss is called as `loss_fn(energy, forces, batch, de_dstrain)`, with the strain derivatives of `energy_forces_strain`. Put the volumes in the batch to turn them into stresses. The replay matches eager steps on `energy_forces_strain`, with shifts and edges changing between batches.
+- **Many shapes: `GraphedSteps`.** It keeps one recording per shape for you, in a bounded cache:
+
+  ```python
+  from turbomace.training_graph import GraphedSteps
+
+  steps = GraphedSteps(net, opt, loss_fn, r_max=model.r_max, edge_bucket=256, max_graphs=16)
+  for batch in batches:         # any atom and edge counts
+      loss = steps(batch)
+  steps.stats                   # calls, hits, recordings, evictions, record_seconds, pool_bytes, padded_edges
+  ```
+
+  - Each batch's edges are padded with `pad_edges` up to the next multiple of `edge_bucket`, so batches of one atom count whose edge counts differ by less than a bucket share a recording. Atom counts stay exact.
+  - A new shape is recorded with `train_warmup=False`, then replayed, so every call is exactly one training step on its batch. When `max_graphs` recordings are held, the least recently used one is dropped.
+  - **Memory.** By default all recordings share one memory pool (`share_pool=True`), so they hold about one recording's working memory between them. Each recording's own pool is about 1.2 GB for eight molecules of about 150 atoms on MACE-OMAT-0 medium. The returned loss, and the outputs of `steps.last`, are then valid only until the next call, whatever its shape. Read or copy them first; device work queued before the next call, such as `total += loss`, is safe.
+  - **Cache size.** Give `max_graphs` room for every shape that recurs. If shapes keep getting evicted and recorded again, training runs slower than eager steps: up to 3× slower in the benchmark below.
+  - Batches of one shape must have one number of systems. Each batch must therefore carry a per-system tensor, such as the reference energies, or you pass `n_systems=lambda batch: ...`.
+  - A recording costs about as much as a few eager steps (the warm-up plus the capture). It pays off when shapes repeat: a hit rate well above 50%. `turbomace bench training-graph-buckets` measures whole epochs; see the [19 December baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/training-graph-buckets-2026-12-19-b200.md).
 - **Validation between replays.** Eager evaluations of `net` between calls, with or without gradients of the positions or under `torch.inference_mode()`, leave the recording alone.
 - **Gradient accumulation.** With `accumulate=k`, `example` and each call take a sequence of `k` batches. Each batch's `loss / k` is back-propagated into the same gradients, and the optimiser steps once, all in one graph. The returned loss is the mean. `step.energy` and `step.forces` are then tuples, one entry per batch.
 - **Skip non-finite steps.** With `skip_nonfinite=True`, a step whose loss or any gradient is not finite leaves the weights and the optimiser state as they were, step count included. The decision is made on the device, without a host synchronisation. `step.skipped` says whether the last call was skipped, and `step.skips` counts the skips. This keeps a second copy of the weights and the optimiser state, and adds a copy and a select per tensor to each step.

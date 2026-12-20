@@ -1,0 +1,155 @@
+{
+ "torch": "2.9.1+cu130",
+ "device": "NVIDIA B200",
+ "dtype": "float32",
+ "epochs": 3,
+ "batches": 200,
+ "size": 8,
+ "lr": 1e-05,
+ "molecules": [
+  "ethanol",
+  "malonaldehyde",
+  "uracil"
+ ],
+ "atom_counts": {
+  "72": 22,
+  "75": 91,
+  "78": 169,
+  "81": 176,
+  "84": 94,
+  "87": 37,
+  "90": 7,
+  "93": 4
+ },
+ "edges": [
+  576,
+  996
+ ],
+ "packing_seconds": [
+  1.2067647730000317,
+  0.9484725650399923,
+  0.9906059680506587
+ ],
+ "rows": [
+  {
+   "way": "untrained",
+   "val_energy_mae_mev_atom": 6.076807156205177,
+   "val_force_mae_mev_a": 284.3599736690521
+  },
+  {
+   "way": "eager",
+   "epoch_seconds": [
+    7.362646942026913,
+    6.538056784076616,
+    6.538674192968756
+   ],
+   "median_step_ms": 32.72652602754533,
+   "val_energy_mae_mev_atom": 2.355189761146903,
+   "val_force_mae_mev_a": 53.014982119202614
+  },
+  {
+   "way": "replay",
+   "pool": "own",
+   "edge_bucket": 64,
+   "max_graphs": 4,
+   "epoch_seconds": [
+    7.519882685039192,
+    7.282060814090073,
+    7.307576888939366
+   ],
+   "median_step_ms": 8.495558518916368,
+   "hit_rate": 0.76,
+   "padding_fraction": 0.014202919290211792,
+   "weight_diff_vs_eager": 1.9005034118890762e-05,
+   "val_energy_mae_mev_atom": 2.3557902313768864,
+   "val_force_mae_mev_a": 53.01528871059418,
+   "calls": 600,
+   "hits": 456,
+   "recordings": 144,
+   "evictions": 140,
+   "record_seconds": 16.227705389028415,
+   "graphs": 4,
+   "pool_bytes": 2225078272,
+   "edges": 440880,
+   "padded_edges": 6352
+  },
+  {
+   "way": "replay",
+   "pool": "own",
+   "edge_bucket": 64,
+   "max_graphs": 16,
+   "epoch_seconds": [
+    2.5889042620547116,
+    1.6677745711058378,
+    1.6682087159715593
+   ],
+   "median_step_ms": 8.396291988901794,
+   "hit_rate": 0.9866666666666667,
+   "padding_fraction": 0.014202919290211792,
+   "weight_diff_vs_eager": 1.905485987663269e-05,
+   "val_energy_mae_mev_atom": 2.3551415652036667,
+   "val_force_mae_mev_a": 53.01508009433746,
+   "calls": 600,
+   "hits": 592,
+   "recordings": 8,
+   "evictions": 0,
+   "record_seconds": 0.9081568408291787,
+   "graphs": 8,
+   "pool_bytes": 4930404352,
+   "edges": 440880,
+   "padded_edges": 6352
+  },
+  {
+   "way": "replay",
+   "pool": "shared",
+   "edge_bucket": 64,
+   "max_graphs": 4,
+   "epoch_seconds": [
+    6.912290321197361,
+    6.744689163984731,
+    6.86090629408136
+   ],
+   "median_step_ms": 8.509508450515568,
+   "hit_rate": 0.76,
+   "padding_fraction": 0.014202919290211792,
+   "weight_diff_vs_eager": 1.8881168216466904e-05,
+   "val_energy_mae_mev_atom": 2.354831201955676,
+   "val_force_mae_mev_a": 53.015112318098545,
+   "calls": 600,
+   "hits": 456,
+   "recordings": 144,
+   "evictions": 140,
+   "record_seconds": 15.253961696755141,
+   "graphs": 4,
+   "pool_bytes": 861929472,
+   "edges": 440880,
+   "padded_edges": 6352
+  },
+  {
+   "way": "replay",
+   "pool": "shared",
+   "edge_bucket": 64,
+   "max_graphs": 16,
+   "epoch_seconds": [
+    2.5377506089862436,
+    1.6704640709795058,
+    1.6711198000703007
+   ],
+   "median_step_ms": 8.410309557802975,
+   "hit_rate": 0.9866666666666667,
+   "padding_fraction": 0.014202919290211792,
+   "weight_diff_vs_eager": 1.9227154552936554e-05,
+   "val_energy_mae_mev_atom": 2.355838194489479,
+   "val_force_mae_mev_a": 53.01521643996239,
+   "calls": 600,
+   "hits": 592,
+   "recordings": 8,
+   "evictions": 0,
+   "record_seconds": 0.8525883057154715,
+   "graphs": 8,
+   "pool_bytes": 838860800,
+   "edges": 440880,
+   "padded_edges": 6352
+  }
+ ]
+}
