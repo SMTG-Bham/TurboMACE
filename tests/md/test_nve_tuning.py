@@ -50,6 +50,16 @@ def test_tuning_scope(monkeypatch, ops):
             assert _fixed_cell_tuning(nvt, [item], dev, model) is None
             assert _fixed_cell_tuning(cfg, [item], dev, model) == .64
 
+    # The narrow NVT skin is fp64 only (#1025). NVE and large NVT cells keep their schedule in every precision.
+    nvt = dict(cfg, ensemble=NVT(Langevin()), log_interval=10)
+    large = SimpleNamespace(**{**vars(item), "n": 4096})
+    for precision, narrow in [("fp64", .64), ("fp32", None), ("mixed", None)]:
+        with monkeypatch.context() as patch:
+            patch.setattr(model, "precision", precision, raising=False)
+            assert _fixed_cell_tuning(nvt, [item], dev, model) == narrow
+            assert _fixed_cell_tuning(nvt, [large], dev, model) == .5
+            assert _fixed_cell_tuning(cfg, [item], dev, model) == .64
+
     for attr, value in [("r_max", 5.), ("radial", "exact"), ("dispersion", object()),
                         ("program", SimpleNamespace(ops=[]))]:
         with monkeypatch.context() as patch:
