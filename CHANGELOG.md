@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `turbomace bench auto-list-displacement` (`bench/auto_list_displacement.py`) measures the automatic
+  `compute(atoms)` neighbour list under larger displacements (#1025,
+  `bench/baselines/b200-auto-list-displacement-1025.md`). On a B200 it saves 29–76% up to 0.05 Å steps at 64 and
+  512 atoms and costs at most 3.4% at 0.1–0.5 Å. At 4,096 atoms, 0.05 Å jitter rebuilds a never-reused 0.32 Å list
+  29 times and runs 13–14% slower than `skin=0`.
 - `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
   to issues:
   - the CUDA spline preparation entries to #970, #971 and #972;
