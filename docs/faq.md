@@ -574,6 +574,14 @@ CUDA checks the grid against the current tolerance and builds fresh coefficients
 Set `TM_TABLE_CACHE=0` to repeat the search. See the
 [configuration reference](reference/configuration.md) for the other controls.
 
+## Does reusing a hidden projection skip validation?
+
+No. A100 and B200 can reuse the last hidden projection in the same thread
+when the weights match byte for byte. CUDA still checks reconstruction
+on the current held-out rows before accepting the basis. Set
+`TM_BASIS_CHECK_DEVICE=0` before loading to disable reuse and check on
+the CPU. This is independent of the spline interval cache.
+
 ## Can I alternate energy-only and force calls with CUDA splines?
 
 Yes. Pass `forces=False, stress=False` to `model.compute` for energy alone.

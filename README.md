@@ -58,6 +58,8 @@ For large element sets, CUDA can [stop an over-budget cubic search
 early](bench/baselines/cuda-quintic-search.md) and try a smaller quintic table.
 [Energy-only calls](bench/baselines/cuda-quintic-evaluation.md) can skip the
 quintic derivatives by passing `forces=False, stress=False`.
+A100 and B200 can [validate the hidden basis on the GPU](bench/baselines/cuda-sm80-splines.md)
+when preparing spline tables.
 Eligible three-element MP-0 calculations also [combine the two interactions'
 gradients](bench/baselines/cuda-edge-pullback.md) before computing forces and stress.
 Existing MPA-0 exports can use [aligned spline rows and shared angular

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On A100, CUDA checks eligible hidden spline bases on the GPU and can
+  reuse a projection for identical weights. Wide quintic tables use one
+  block per edge when evaluating derivatives. See the
+  [A100 measurements](bench/baselines/cuda-sm80-splines.md).
+
 - CUDA skips unused quintic derivatives in energy-only calls. B200 uses
   a full block per edge for wide fp32 quintic tables. A100 groups
   first-layer basis work by sender species on smaller three-element cells.
