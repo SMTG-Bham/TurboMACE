@@ -13,8 +13,12 @@ Two #1025 entries:
 - **NVE.** Forcing the schedule at 0.5 fs gains 2.9–9.8%, except fp32 Si (−0.4%). At 2 fs it loses 3.2–5.0% on the alloy, because rebuilds
   go from 1 to 14.
 - **The shipped 1 fs NVT case.** It is now **6.1–8.6% slower in fp32 on Si 512** than with `TM_MD_NVT_TUNE=0`
-  (9.8–10.6% over 1,024 steps). #893 measured +1.4% and +3.0% for the same model, precision and size. In fp64 the
-  same cases save 3.2–3.3%.
+  (9.8–10.6% over 1,024 steps). With MP-0 it is 12% slower in fp32 and 16% slower in mixed precision. #893 measured
+  +1.4% and +3.0% for MPA-0 fp32. In fp64 the same cases save 2.9–3.7% with both models.
+- **Why.** In fp32 a 0.64 Å skin no longer makes a single call cheaper than 1.0 Å, so its extra rebuilds are pure
+  cost. Since #893, fp32 steps have become faster, and wide fp32 MPA-0 graphs gained a fused path (#807). In fp64
+  the narrower skin still saves 7–8% per call. Restricting the schedule to fp64 would fit these data; it isn't
+  changed here.
 - **Correctness.** Every forced run matched its control: final positions to 8.8e-8 Å (fp32) and 4.3e-14 Å (fp64),
   and logged stress to 1.8e-6 and 5.7e-14 GPa.
 
@@ -128,8 +132,40 @@ Positive values mean the schedule is faster. "(shipped)" marks the cases where t
 
   The narrower skin accounts for the loss; the sparse virial adds little. Neither `TM_MD_STRETCH=0` (#960) nor
   `TM_MD_PLAN_SAFETY` changed the result.
-- **Cause.** Not established. Candidates are the changes to CUDA MD lists and stepping since #893 (#929, #960). A
-  bisection needs native rebuilds at the #893 commit `876ed97d`.
+
+### Across models and precisions (1 fs, 256 steps, rebuilds off → tuned)
+
+| Model | Precision | Si 512 Langevin | Si 512 Bussi | CrMnFeCoNi 500 Langevin | CrMnFeCoNi 500 Bussi |
+|---|---|---:|---:|---:|---:|
+| MPA-0 | fp32 | -8.6% (1→3) | -6.1% (1→3) | -0.6% (1→9) | +3.1% (6→9) |
+| MPA-0 | mixed | +1.4% (1→3) | -0.4% (1→3) | — | — |
+| MPA-0 | fp64 | +3.1% (1→3) | +2.9% (1→3) | -0.1% (1→9) | +2.4% (6→9) |
+| MP-0 | fp32 | -12.3% (1→7) | -12.3% (1→6) | +0.4% (6→9) | -1.0% (6→9) |
+| MP-0 | mixed | -16.5% (1→7) | -16.2% (1→6) | — | — |
+| MP-0 | fp64 | +3.7% (1→7) | +3.1% (1→6) | +1.6% (6→9) | +1.4% (6→9) |
+
+MPA-0 mixed and fp64 come from a separate run; its fp64 Si 512 figures (+3.1%, +2.9%) agree with the matrix
+(+3.2%, +3.3%).
+
+### Why fp32 loses: the narrower skin no longer makes a call cheaper
+
+Single `compute` calls on rattled Si 512 with fixed lists (200 calls, median):
+
+| Model | Precision | Skin 0.64 Å, ms | Skin 1.0 Å, ms | 0.64 against 1.0 |
+|---|---|---:|---:|---:|
+| MPA-0 | fp32 | 0.3826 | 0.3756 | 1.9% slower |
+| MPA-0 | fp64 | 0.5122 | 0.5491 | 6.7% faster |
+| MP-0 | fp32 | 0.2130 | 0.2141 | 0.5% faster |
+| MP-0 | fp64 | 0.4585 | 0.5006 | 8.4% faster |
+
+- **fp64.** The 0.64 Å skin still saves 7–8% per call, which pays for its extra rebuilds.
+- **fp32.** The saving has gone, so the extra rebuilds and replays are pure cost. MP-0 fp32 Si 512 now takes
+  0.20 ms/step with tuning off, against 0.35 ms in #893. A rebuild therefore weighs relatively more.
+- **MPA-0 fp32 at 1 Å** also gets the density and repulsion fusion for wider graphs, 32558ef6 (#807,
+  `b200-wide-807.md`). That landed 35 minutes after the commit #893 measured (`876ed97d`).
+- **Possible fix.** Restricting the schedule to fp64 matches these data: `_fixed_cell_tuning` would return `None` for
+  fp32 and mixed models. It isn't made here. It needs the 3% gate on idle hardware and the #893 owner's view on
+  mixed MPA-0, which is within ±1.4%.
 
 ## NVE: time saved by forcing the schedule (rebuilds off → forced)
 
@@ -146,7 +182,8 @@ Positive values mean the schedule is faster. "(shipped)" marks the cases where t
 
 ## Recommendation
 
-- Keep the NVT schedule to Langevin and Bussi at 1 fs. Recheck fp32 small cells on main before relying on it there.
+- Keep the NVT schedule to Langevin and Bussi at 1 fs, and consider limiting it (and NVE's 0.64 Å choice) to fp64.
+  Under it on current main, fp32 Si 512 loses 6–12% with either model, and MP-0 mixed loses 16%.
 - Extending NVE to 0.5 fs is supported by these runs. Extending it to 2 fs isn't, without a width that depends on
   the timestep.
 - Other SM architectures are not covered: this cluster has only B200s.
