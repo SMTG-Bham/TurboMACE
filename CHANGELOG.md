@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The SM100 crystal path (`TM_CRYSTAL_AUTO`) remembers a structure that failed its full repeat test, keyed on the
+  certified reference. A bitwise-identical structure is rejected at once on later calls (#1024). Static structures
+  within the mismatch probe's tolerance of a repeat, such as file round trips or `scale_atoms` rebuilds, used to pay
+  the full test on every call. On a B200 a warm call on such a structure falls from +34% to +2% over
+  `TM_CRYSTAL_AUTO=0` at 4,096 atoms in fp64 (mixed: +64% to +3%; 32,768 atoms: +16% to +1%). Acceptance is
+  unchanged in every build and workflow case of `bench/baselines/b200-crystal-admission-1024.md`.
 - `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
   to issues:
   - the CUDA spline preparation entries to #970, #971 and #972;
