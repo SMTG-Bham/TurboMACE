@@ -204,6 +204,20 @@ The [fresh-process NVE study](baselines/b200-fresh-896.md) compares
 SM100 spline preparation with cuBLAS. Alternate independent processes
 and record model loading, the first trajectory and warm trajectories.
 
+`bench/crystal_admission.py` records which crystals and workflow frames
+the exact SM100 crystal path (`TM_CRYSTAL_AUTO`) accepts, whether the
+ASE calculator reaches it, and the warm-call cost of a rejection. See
+[crystal admission](baselines/b200-crystal-admission-1024.md). Its
+`--study sequence` times verification over long sequences of internal
+and homogeneous motion and motif changes; see
+[crystal sequences](baselines/b200-crystal-sequences-1025.md).
+
+`bench/grid_hint_store.py` times the six-pair spline grid hints
+(`.grid` files in the kernel cache) per cache directory: no cache, a
+first write and a hit, in fresh processes. Pass `--micro N` to time the
+store and lookup system calls alone. See
+[storing hints on GPFS](baselines/b200-grid-hint-store-1024.md).
+
 For load and first-call comparisons, alternate builds in fresh processes
 on one GPU with the same disk-cache state. Time model construction, first
 evaluation and steady state separately. For MD include the entire first

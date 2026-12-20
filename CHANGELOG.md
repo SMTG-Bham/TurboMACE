@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- `turbomace bench crystal-admission` (`bench/crystal_admission.py`) measures which crystals the exact CUDA crystal
+  path accepts (#1024, `bench/baselines/b200-crystal-admission-1024.md`). On a B200, every direct ASE repeat is
+  accepted, decimal and unequal edges included. File round trips, `scale_atoms` rescaling, `make_supercell` and fcc
+  primitive cells are rejected. The ASE calculator never reaches the path, which stops at 131,072 atoms. A static
+  near-exact structure that is rejected costs 0.73–2.6 ms per warm call (16–64%).
+  Its `sequence` study (#1025, `bench/baselines/b200-crystal-sequences-1025.md`) accepts every frame of 200-frame
+  internal-motion, strain and motif-alternation sequences. Internal motion costs 0.10 ms of verification per frame.
+  Strained frames lose the prepared plan and pay about 0.40 ms, half of each accepted frame. Alternating motifs
+  rebuild the one-entry basis graph on every switch. Its `defect` study adds two cases. A vacancy hopping in
+  32,767-atom Si costs nothing extra, and saves 46–71% only once it stays 16 or more calls. A 64-site slab basis
+  deeper than 32 Å is never accepted (`|x[:b]| < 32` guard).
+  Its `strain` study qualifies `prepare_crystal_strain`'s direct periodic-basis path on uneven, orthorhombic, skew
+  primitive, fcc and three-species cells from 4,096 to 20,480 atoms: 8–38× faster than `compute`, and within
+  4e-14 eV/atom in fp64. The fcc primitive Al supercell is refused by both the basis path and the classifier.
+- `turbomace bench grid-hint-store` (`bench/grid_hint_store.py`) measures the six-pair CUDA spline grid hints per
+  kernel cache directory (#1024, `bench/baselines/b200-grid-hint-store-1024.md`). On a B200, storing a hint on GPFS
+  takes 0.23 ms against 0.03 ms on local NVMe. A first write adds 4.6–5.2 ms, mostly the weight hash in the key
+  that hits also pay, and a hit saves 17–22 ms on either filesystem.
 - `bench/skin_stretch_driver.py` gains `--batch`, `--reps`, `--widen` and two variable-cell cases without imposed
   motion, `compress` and `anneal` (#1025, `bench/baselines/b200-stretch-batches-1025.md`). On a B200 the stretch
   check saves 54–57% under imposed motion at 8 structures. It stays dormant, within ±1.2%, in physical NPT. Batches
