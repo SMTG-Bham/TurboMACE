@@ -564,7 +564,15 @@ A new pair can change the column maxima used to scale interpolation errors. A pa
 
 ## Why does CUDA use a spline after the cubic table exceeds the budget?
 
-Quintic tables use six coefficients per column but may need far fewer intervals. Set `TM_CUDA_QUINTIC=0` before loading to go directly from over-budget cubic tables to the exact network.
+Quintic tables use six coefficients per column but may need far fewer intervals.
+CUDA tries them when even the smallest remaining cubic grid would exceed the
+budget. If neither fits, CUDA uses the exact network. Set `TM_CUDA_QUINTIC=0`
+before loading to skip the quintic attempt.
+
+Eligible A100 and B200 runs can reuse interval counts from the kernel cache.
+CUDA checks the grid against the current tolerance and builds fresh coefficients.
+Set `TM_TABLE_CACHE=0` to repeat the search. See the
+[configuration reference](reference/configuration.md) for the other controls.
 
 ## Why does one rank still dominate after balancing the slabs?
 

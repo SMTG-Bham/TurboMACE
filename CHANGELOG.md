@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- CUDA can stop an automatic cubic grid search as soon as the smallest
+  possible coefficient table exceeds the budget. Quintic evaluation reads
+  coefficients in aligned pairs. Eligible A100 and B200 tables can reuse
+  checked interval counts across loads, including for quintic splines.
+  See the [CUDA spline measurements](bench/baselines/cuda-quintic-search.md).
+
 - `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
   to issues:
   - the CUDA spline preparation entries to #970, #971 and #972;
