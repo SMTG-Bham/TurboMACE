@@ -1111,6 +1111,7 @@ __global__ void k_pack_density(DSpline s, int rows, fp* dst) {
 
 // Six coefficients per column. Feed the existing materialised-weight consumers,
 // including per-view replay. No cubic kernel ever receives a quintic row.
+template <bool Paired>
 __global__ void k_quintic_weights(DSpline sp, int64_t ne, int64_t e0, int64_t width, int64_t col,
                                   const int32_t* sender, const int32_t* receiver, const int32_t* species,
                                   const int64_t* ptr, int64_t nrow, const int32_t* local, const double* r,
@@ -1125,7 +1126,23 @@ __global__ void k_quintic_weights(DSpline sp, int64_t ne, int64_t e0, int64_t wi
   for (int64_t j = threadIdx.x % 32; j < width; j += 32) {
     fp v = 0, d = 0;
     if (active) {
-      const fp* a = sp.table + (q * sp.n_out + col + j) * 6;
+      const fp* src = sp.table + (q * sp.n_out + col + j) * 6;
+      fp a[6];
+      if constexpr (Paired) {
+        // Quintic tables have no prefix. Each column is three naturally
+        // aligned pairs even when a view starts on an odd column.
+        using Pair = std::conditional_t<std::is_same_v<fp, float>, float2, double2>;
+        const auto* pairs = reinterpret_cast<const Pair*>(src);
+#pragma unroll
+        for (int k = 0; k < 3; ++k) {
+          const Pair p = pairs[k];
+          a[2 * k] = p.x;
+          a[2 * k + 1] = p.y;
+        }
+      } else {
+#pragma unroll
+        for (int k = 0; k < 6; ++k) a[k] = src[k];
+      }
       v = a[0] + u * (a[1] + u * (a[2] + u * (a[3] + u * (a[4] + u * a[5]))));
       if (derivatives)
         d = ih * (a[1] + u * (2 * a[2] + u * (3 * a[3] + u * (4 * a[4] + u * 5 * a[5]))));
@@ -1137,6 +1154,7 @@ __global__ void k_quintic_weights(DSpline sp, int64_t ne, int64_t e0, int64_t wi
 
 struct CRadial : COp {
   bool quintic = false;
+  const bool paired_quintic = env_on("TM_CUDA_QUINTIC_PAIRS");
   DBuf<fp> density;
   bool dv_self() const override { return true; }  // (no backward: the convs take the distances' gradient)
   CudaRadial R;
@@ -1604,7 +1622,8 @@ struct CRadial : COp {
   void run(CudaEngineImpl& E, int64_t ebase, int64_t Ne, fp* Wm, fp* dWm, int64_t ld, int64_t coff, size_t g0,
            size_t g1, bool der) {
     if (quintic) {
-      k_quintic_weights<<<nblocks(Ne * 32, 128), 128, 0, E.stream>>>(
+      const auto kernel = paired_quintic ? k_quintic_weights<true> : k_quintic_weights<false>;
+      kernel<<<nblocks(Ne * 32, 128), 128, 0, E.stream>>>(
           R.sp, Ne, ebase, ld, coff, E.gv.sender.p, E.gv.receiver.p, E.gv.species_all.p,
           E.gv.row_ptr.p, E.gv.N, E.gv.species.p, E.gv.r.p, Wm, der ? dWm : nullptr);
       CK(cudaGetLastError());

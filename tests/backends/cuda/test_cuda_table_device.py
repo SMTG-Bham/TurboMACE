@@ -199,3 +199,25 @@ def test_quintic_consumers(name, jit, variant_cases, monkeypatch):
         for key in ("energy", "forces", "stress"):
             if key in ref:
                 assert rel(result[key], ref[key]) < 1e-5, key
+
+
+@pytest.mark.parametrize("precision", ["fp32", "fp64"])
+@pytest.mark.parametrize("device_tables", [True, False])
+def test_quintic_paired_loads(precision, device_tables, variant_cases, monkeypatch):
+    """Check scalar and paired loads on replay, partial tiles and the last column."""
+    prog, oracle = variant_cases("density")[0]
+    monkeypatch.setenv("TM_CUDA_QUINTIC", "1")
+    monkeypatch.setenv("TM_TABLE_DEVICE", str(int(device_tables)))
+    monkeypatch.setenv("TM_DETERMINISTIC", "1")
+    results = {}
+    for paired in ("0", "1"):
+        monkeypatch.setenv("TM_CUDA_QUINTIC_PAIRS", paired)
+        model = load(prog, device="cuda", precision=precision)
+        for tile in (0, 4, 0):
+            model.engine.tile_rows = tile
+            for _ in range(2):
+                actual = engine_on_oracle_graph(model, oracle)
+                assert model.spline_error > 0
+                for key in ("energy", "forces", "stress"):
+                    reference = results.setdefault((tile, key), np.copy(actual[key]))
+                    np.testing.assert_array_equal(actual[key], reference, err_msg=key)
