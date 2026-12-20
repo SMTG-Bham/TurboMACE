@@ -116,6 +116,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "training-changing": Benchmark("bench.training_changing", STUDY, "optimiser-inclusive force-training step on a new SrTiO3 structure every step, reference against projected contraction, 40-8,640 atoms (#798)"),
     "training-symcon": Benchmark("bench.training_symcon", STUDY, "force-training step time and peak memory with the projected symmetric contraction against the reference one (#799)"),
     "training-symcon-orders": Benchmark("bench.training_symcon_orders", STUDY, "projected symmetric contraction at correlation orders 1-4 and hidden irreps up to 2e: plan storage, per-atom intermediates, step time and peak memory (#799)"),
+    "training-symcon-factor": Benchmark("bench.training_symcon_factor", STUDY, "the symmetric contraction's fixed map: ranks, and training steps with it dense, factorised exactly and as sparse couplings, with forward, backward and optimiser times (#799)"),
     "centred-energy": Benchmark("bench.centred_energy", STUDY, "force fine-tuning objectives on rMD17: total, centred, per-atom energy and forces only (#805)"),
     "training-graph": Benchmark("bench.training_graph", STUDY, "force-training step replayed as a CUDA graph against the eager step (#802)"),
     "training-graph-curve": Benchmark("bench.training_graph_curve", STUDY, "2,000-update fine-tuning curves, replayed CUDA-graph steps against eager steps (#802)"),
