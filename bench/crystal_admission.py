@@ -12,7 +12,10 @@ of the reference. This script measures two things on one GPU:
   constants, a cell relaxation of the perfect crystal, finite-displacement phonon frames and a rattled MD frame,
   and whether the same frames reach the check at all through the ASE calculator;
 * ``reject``: the warm-call cost of the check on static structures it rejects (a file round trip, a scaled cell, a
-  rattled cell) at 4,096 and 32,768 atoms.
+  rattled cell) at 4,096 and 32,768 atoms;
+* ``sequence`` (#1025, from #877): 200-frame sequences of exact repeats of a moving unit (internal motion, homogeneous
+  strain, both) and alternations between two motifs, with the host time spent in ``_PreparedCell.match``,
+  ``_motif`` and ``_basis_graph`` per frame.
 
 For every accepted call the result is compared with ``TM_CRYSTAL_AUTO=0`` on the same structure, and both are timed
 (first call on a fresh model, then the median of ``--calls`` repeats).
@@ -260,11 +263,93 @@ def rejects():
     return out
 
 
+def sequences(frames=200):
+    """(name, [atoms]) sequences of exact ASE repeats of a moving unit, and alternations between two motifs."""
+    from ase.build import bulk
+
+    unit0 = bulk("Si", "diamond", a=5.431, cubic=True)
+    rng = np.random.default_rng(877)
+    direction = rng.normal(size=(len(unit0), 3))
+    direction /= np.linalg.norm(direction, axis=1)[:, None]
+
+    def frame(t, internal, strain):
+        u = unit0.copy()
+        if strain:
+            e = 0.005 * np.sin(2 * np.pi * t / 70)
+            u.set_cell(unit0.cell.array @ np.diag([1 + e, 1 - e / 2, 1 + e / 3]), scale_atoms=True)
+        if internal:
+            u.positions += 0.05 * np.sin(2 * np.pi * t / 50 + np.arange(len(u)))[:, None] * direction
+        return u * (8, 8, 8)
+
+    out = [(f"{name} ({frames} frames)", [frame(t, i, h) for t in range(frames)])
+           for name, i, h in (("internal motion", True, False), ("homogeneous strain", False, True),
+                              ("internal + strain", True, True))]
+    a = unit0 * (8, 8, 8)
+    b = bulk("Si", "diamond", a=5.431) * (16, 16, 16)
+    for k in (1, 8):
+        out.append((f"alternate two motifs every {k} ({frames} frames)", [a if (t // k) % 2 == 0 else b
+                                                                         for t in range(frames)]))
+    return out
+
+
+TIMERS = {}
+
+
+def _time_crystal():
+    """Accumulate host time in the crystal path's verification and topology steps."""
+    from turbomace import _crystal
+
+    def wrap(owner, name):
+        original = getattr(owner, name)
+        if getattr(original, "_timed", False):
+            return
+
+        def timed(*args, **kwargs):
+            t0 = time.perf_counter()
+            try:
+                return original(*args, **kwargs)
+            finally:
+                TIMERS[name] = TIMERS.get(name, 0.0) + time.perf_counter() - t0
+                TIMERS[name + "_n"] = TIMERS.get(name + "_n", 0) + 1
+
+        timed._timed = True
+        setattr(owner, name, timed)
+
+    wrap(_crystal, "_motif")
+    wrap(_crystal, "_basis_graph")
+    wrap(_crystal._PreparedCell, "match")
+
+
+def run_sequence(path, precision, name, frames):
+    from turbomace import load
+
+    _time_crystal()
+    res = {}
+    for key in ("off", "auto"):
+        model = load(path, device="cuda", precision=precision)
+        call(model, frames[0], key == "auto")  # tables and kernels; the sequence starts warm
+        TIMERS.clear()
+        hits, times = [], []
+        for at in frames:
+            _, dt, ok = call(model, at, key == "auto")
+            hits.append(bool(ok))
+            times.append(1e3 * dt)
+        res[key] = (times, hits, dict(TIMERS))
+    (t_off, _, _), (t_on, hits, timers) = res["off"], res["auto"]
+    n = len(frames)
+    return {"study": "sequence", "label": name, "atoms": len(frames[0]), "precision": precision, "frames": n,
+            "accepted": int(sum(hits)), "off_median_ms": statistics.median(t_off),
+            "auto_median_ms": statistics.median(t_on), "off_total_ms": sum(t_off), "auto_total_ms": sum(t_on),
+            "match_ms": 1e3 * timers.get("match", 0.0) / n, "motif_ms": 1e3 * timers.get("_motif", 0.0) / n,
+            "motif_calls": timers.get("_motif_n", 0), "basis_ms": 1e3 * timers.get("_basis_graph", 0.0) / n,
+            "basis_calls": timers.get("_basis_graph_n", 0)}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("model", help="MPA-0 or MP-0 medium .tmace (r_max 6)")
     ap.add_argument("--precision", nargs="+", default=["fp64"], choices=("fp32", "mixed", "fp64"))
-    ap.add_argument("--study", nargs="+", default=["build", "workflow"], choices=("build", "workflow", "reject"))
+    ap.add_argument("--study", nargs="+", default=["build", "workflow"], choices=("build", "workflow", "reject", "sequence"))
     ap.add_argument("--only", nargs="+", help="workflow: run only the workflows whose names start with these")
     ap.add_argument("--calls", type=int, default=5, help="build: repeat calls after the first (reject: 40)")
     ap.add_argument("--output")
@@ -280,6 +365,8 @@ def main(argv=None):
         if "workflow" in args.study:
             todo += [(run_workflow, name, frames) for name, frames in workflows()
                      if not args.only or name.startswith(tuple(args.only))]
+        if "sequence" in args.study:
+            todo += [(run_sequence, name, frames) for name, frames in sequences()]
         if "reject" in args.study:
             todo += [(run_reject, label, at, max(args.calls, 40)) for label, at in rejects()]
         for fn, *rest in todo:
