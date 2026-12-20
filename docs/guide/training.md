@@ -127,6 +127,21 @@ apply_fit(program, best, train).save("refit.tmace")
 ```
 
 - **Stress.** `readout_features(..., stress=True)` also caches stresses and their derivatives, for `ridge_path(..., stresses=...)`.
+- **Datasets that don't fit in memory.** `ridge_path` holds every structure's features at once, and the force derivatives alone take 3 × atoms × weights numbers. `RidgeAccumulator` folds them in block by block instead: each `add` keeps a QR factor of the rows so far, about (elements + weights)² numbers whatever the dataset size, so a block's features can be dropped once added. `path` then gives the same fits as `ridge_path` on all the rows, with the energy, force and stress weights chosen when solving. An accumulator of validation structures scores any fit exactly with `errors(fit)`, also without keeping their features:
+
+  ```python
+  from turbomace.readout_fit import RidgeAccumulator
+
+  train, valid = RidgeAccumulator(), RidgeAccumulator()
+  for chunk, energies, forces in train_chunks:  # forces: the chunk's atoms, concatenated
+      train.add(readout_features(program, chunk, device="cuda"), energies, forces)
+  for chunk, energies, forces in valid_chunks:
+      valid.add(readout_features(program, chunk, device="cuda"), energies, forces)
+  fits = train.path(lambdas=[10.0 ** k for k in range(-10, 2)])
+  best = min(fits, key=lambda fit: sum(v ** 2 for v in valid.errors(fit).values()))  # energy and force MSE
+  ```
+
+  `apply_fit(program, best, features)` needs the features of any one block, for the readouts' names and shapes.
 - **Readouts are found from the data flow.** `readout_weights(program)` lists the weights of the `linear` maps whose output only the energy sum reads; it excludes any map feeding an activation, another layer or a shared path. A multi-head program takes `head=`, and the fit changes only that head's readouts and offsets.
 - **Objective.** The fit minimises energy and force-component mean-squared errors, each divided by its own count, plus `lambda |d|^2`. It also fits one unpenalised energy offset per element. Only the combinations of offsets that the training compositions determine are fitted: a single stoichiometry fixes only their composition-weighted sum. `fit.null_directions` lists the undetermined directions. `apply_fit` writes the minimum-norm offsets into `e0`.
 - **Exactness.** Predictions from the cached features equal the exported program on the engine to rounding (2e-12 eV in fp64).

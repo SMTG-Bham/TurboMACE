@@ -289,7 +289,7 @@ the selector flags below.
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | [`quartic-mts`](baselines/b200-quartic-transfer-780.md) | `quartic_mts.py` | `--experimental --model PATH --seed N --element Si`, also Ge and C. For C use `--sample-fs 8`. Use `--controls` for matched harmonic comparisons and `--mode cost` for force timings. See the [initial Si study](baselines/b200-quartic-mts-780.md) and [long Ge and fine C controls](baselines/b200-quartic-controls-780.md). |
 | [`cuda-spline-tables`](baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow` or `host`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU: device memory comes from `nvidia-smi`. |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon`, `expanded-water` (`--long`: `expanded_long.py`, `--long-analysis`: `expanded_long_analysis.py`, `--paired`: `expanded_paired.py`, `--diagnose`: `expanded_diagnose.py`), `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon`, `expanded-water` (`--long`: `expanded_long.py`, `--long-analysis`: `expanded_long_analysis.py`, `--paired`: `expanded_paired.py`, `--diagnose`: `expanded_diagnose.py`), `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -1307,6 +1307,13 @@ penalty sweep, the fitted correction on test frames stretched ×1.5 and ×2, and
 checked with hysteresis) and NVE for the base model, the selected fit and two stronger penalties. See the
 [16 December baseline](baselines/readout-stability-2026-12-16-b200.md): the validation-selected fits lose bonds at
 1000 K in 3/16 ethanol and uracil replicas, where the base model and λ ≥ 1e-4 stay intact.
+
+`turbomace bench readout-stream MODEL.tmace DATA_DIR` adds rMD17 train frames [0, 950) in blocks of 50 to a
+`RidgeAccumulator` (#804) and solves and scores the path after each block from the accumulators alone. It reports the
+learning curve, the time to come within 10% of the final validation score, and against `ridge_path` on the same rows
+in memory: the bytes kept, the solve times and the largest difference between the fits. See the
+[19 December baseline](baselines/readout-stream-2026-12-19-b200.md): the fits agree to 5e-11, and the accumulator keeps
+0.34 MB against 31–40 MB of features.
 
 ## Projected symmetric contraction in training
 
