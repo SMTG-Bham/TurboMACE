@@ -2,8 +2,13 @@
 
 ## CUDA workload matrix
 
-Use `python -m bench.cuda_workloads` on Linux or WSL for the
-[single-GPU measurements](baselines/cuda-workloads.md). Use a clean checkout,
+Run `turbomace bench cuda-workloads` on Linux or WSL for the
+[single-GPU measurements](baselines/cuda-workloads.md). Use
+`turbomace bench cuda-simulation` for full NVE and FIRE runs and
+`turbomace bench cuda-history` to test how changes in the element set
+affect subsequent MgO calls. The module commands below run the same drivers.
+
+Use a clean checkout,
 CUDA build, one idle GPU and one CPU thread. Supply a full medium export with
 the elements in the requested cases. Set the model paths below before running.
 
