@@ -157,8 +157,9 @@ export PLUMED_KERNEL=$PWD/.conda/plumed/lib/libplumedKernel.so
 The script downloads `plumed-src-2.10.2.tgz` from the PLUMED GitHub release and checks its SHA-256. It builds
 without MPI and installs the 2.10 Python binding (`plumed==2.10.0` on PyPI), which loads the kernel named by
 `PLUMED_KERNEL` at run time. Without a kernel the PLUMED tests skip. `PLUMED_OPES=1` adds PLUMED's OPES module
-(`OPES_METAD`, `OPES_EXPANDED`, ..., usable through passthrough inputs), and `PLUMED_MPI=1` builds with the MPI
-compilers (`MPICXX`, `MPICC`).
+(`OPES_METAD`, `OPES_EXPANDED`, ..., usable through passthrough inputs), `PLUMED_SYMFUNC=1` adds its symmetry
+functions (`Q4`, `Q6`, ..., for the `Steinhardt` CV oracle in `tests/md/test_cv_steinhardt.py`), and `PLUMED_MPI=1`
+builds with the MPI compilers (`MPICXX`, `MPICC`).
 
 ### Optional native PLUMED context (#852)
 
