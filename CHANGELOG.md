@@ -7,6 +7,10 @@
   accepted, decimal and unequal edges included. File round trips, `scale_atoms` rescaling, `make_supercell` and fcc
   primitive cells are rejected. The ASE calculator never reaches the path, which stops at 131,072 atoms. A static
   near-exact structure that is rejected costs 0.73–2.6 ms per warm call (16–64%).
+  Its `sequence` study (#1025, `bench/baselines/b200-crystal-sequences-1025.md`) accepts every frame of 200-frame
+  internal-motion, strain and motif-alternation sequences. Internal motion costs 0.10 ms of verification per frame.
+  Strained frames lose the prepared plan and pay about 0.40 ms, half of each accepted frame. Alternating motifs
+  rebuild the one-entry basis graph on every switch.
 - `turbomace bench grid-hint-store` (`bench/grid_hint_store.py`) measures the six-pair CUDA spline grid hints per
   kernel cache directory (#1024, `bench/baselines/b200-grid-hint-store-1024.md`). On a B200, storing a hint on GPFS
   takes 0.23 ms against 0.03 ms on local NVMe. A first write adds 4.6–5.2 ms, mostly the weight hash in the key
