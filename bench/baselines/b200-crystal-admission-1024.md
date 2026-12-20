@@ -20,6 +20,7 @@ Check how often real workflows satisfy the unchanged-geometry rule." The path is
 - **Workflows rarely reach it.**
   - Through `model.compute`, an EOS scan, homogeneous strains, finite-displacement phonons and rattled frames
     are never accepted. A cell relaxation is accepted only on its first, perfect frame.
+  - EOS and strain frames are accepted (7/8 and 13/13) only when the exact unscaled repeat is evaluated first.
   - **Through the ASE calculator the check never runs.** The calculator calls `compute` only above 262,144
     atoms, and the crystal path stops at 131,072.
 - **Rejections are not free.**
@@ -85,16 +86,23 @@ Check how often real workflows satisfy the unchanged-geometry rule." The path is
 | Workflow (Si 4,096 atoms) | Calls | Accepted (fp64 and mixed) | Total ms, check on → off (fp64) | Total ms, on → off (mixed) | Checks reached through the ASE calculator |
 |---|---:|---|---:|---:|---:|
 | eos (7 volumes) | 7 | 0 (`.......`) | 61.6 → 54.8 | 63.6 → 55.8 | 0 |
+| eos after the unscaled repeat (1 + 7) | 8 | 7 (`xxxx.xxx`) | 51.8 → 60.0 | 51.7 → 56.3 | 0 |
 | strain (12 frames) | 12 | 0 (`............`) | 82.4 → 72.6 | 76.2 → 65.7 | 0 |
+| strain after the unstrained repeat (1 + 12) | 13 | 13 (`xxxxxxxxxxxxx`) | 39.8 → 75.6 | 46.6 → 68.1 | 0 |
 | relax | 13 | 1 (`x............`) | 77.0 → 64.5 | 58.7 → 57.1 | 0 |
 | phonon (6 displacements) | 6 | 0 (`......`) | 49.1 → 48.5 | 50.7 → 49.5 | 0 |
 | rattled frame | 3 | 0 (`...`) | 42.2 → 42.4 | 45.9 → 45.6 | 0 |
 | static repeat (8 calls) | 8 | 8 (`xxxxxxxx`) | 35.9 → 51.9 | 42.2 → 51.8 | 0 |
 | unit-cell relax then ×8 | 3 | 3 (`xxx`) | 34.1 → 40.9 | 40.6 → 46.0 | 0 |
 
-- **EOS and strain frames** come from `set_cell(..., scale_atoms=True)`. They are never accepted, even though each
-  is an exact repeat up to rounding. No frame is bitwise exact, not even the scale-1.00 one, so no reference is
-  certified and the affine rescue (`_affine`) has nothing to map from.
+- **EOS and strain frames on their own.** They come from `set_cell(..., scale_atoms=True)` and are never accepted,
+  even though each is an exact repeat up to rounding. No frame is bitwise exact, not even the scale-1.00 one, so
+  no reference is certified and the affine rescue (`_affine`) has nothing to map from.
+- **After the exact repeat.** Once the unscaled repeat has been evaluated, the affine rescue accepts 7 of 8 EOS
+  frames and all 13 strain frames, saving 14% and 47% of the fp64 total. The miss is the scale-1.00 frame. Its
+  cell equals the reference, so `_motif` skips `_affine` and the rebuilt positions fail the exact repeat test.
+- **A one-off.** In one fp64 run the first EOS-after-base pass took 196.5 ms against 60.3, a one-off (likely a
+  first-use compile). Two reruns and the recorded one give 51.3–51.8 ms.
 - **Relaxation.** A FIRE `FrechetCellFilter` relaxation of the perfect crystal under 1.6 GPa is accepted on the
   first frame only.
 - **Phonon displacements and rattled frames** are rejected, as designed.
@@ -139,8 +147,8 @@ current reference, taken only when full verification ran. A bitwise match would 
 - **Accepting fractional-coordinate rebuilds** (file I/O, `scale_atoms`). This would need a tolerance on positions,
   which the path deliberately refuses ("Never round or apply a tolerance to a position"). Rebuilding the reference
   from a certified unit is the exact alternative.
-- **EOS and strain scans** would hit if the unstrained repeat were evaluated first and the frames were built as
-  `x0 @ F`. ASE's `scale_atoms` builds them differently.
+- **Evaluating the exact, unstrained repeat first.** EOS and strain scans then hit. Treating an unchanged cell
+  like any other affine image (identity F) would also catch the scale-1.00 frame.
 
 ## Reproduction
 
