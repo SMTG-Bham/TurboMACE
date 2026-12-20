@@ -13,6 +13,9 @@
   rebuild the one-entry basis graph on every switch. Its `defect` study adds two cases. A vacancy hopping in
   32,767-atom Si costs nothing extra, and saves 46–71% only once it stays 16 or more calls. A 64-site slab basis
   deeper than 32 Å is never accepted (`|x[:b]| < 32` guard).
+  Its `strain` study qualifies `prepare_crystal_strain`'s direct periodic-basis path on uneven, orthorhombic, skew
+  primitive, fcc and three-species cells from 4,096 to 20,480 atoms: 8–38× faster than `compute`, and within
+  4e-14 eV/atom in fp64. The fcc primitive Al supercell is refused by both the basis path and the classifier.
 - `turbomace bench grid-hint-store` (`bench/grid_hint_store.py`) measures the six-pair CUDA spline grid hints per
   kernel cache directory (#1024, `bench/baselines/b200-grid-hint-store-1024.md`). On a B200, storing a hint on GPFS
   takes 0.23 ms against 0.03 ms on local NVMe. A first write adds 4.6–5.2 ms, mostly the weight hash in the key

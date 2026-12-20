@@ -114,9 +114,51 @@ trajectory alternates between different surface structures (#877)."
 - **No surface structure pays a classification cost.** Only the exact repeat test runs, and switching costs one
   `_motif` call per frame.
 
+## Direct periodic-basis strain preparation on more cell layouts
+
+This is the companion entry: "Qualify direct periodic basis strain preparation on additional cell layouts and GPU
+models before broadening the SM100 check (#877)." Only a B200 was available, so other GPU models stay open.
+
+- **Calls:** `model.prepare_crystal_strain(atoms, max_strain=0.02)` on each layout, after one ordinary `compute`
+  of the cell. Then 12 random deformations with ‖F − I‖₂ = 0.019. The median call is over the last 10.
+- **Reference:** `compute` on the deformed cell (positions @ F, cell @ F) with `TM_CRYSTAL_AUTO=0`. The first four
+  deformations are compared, with stress taken as `dE_dstrain` / volume.
+- **Path:** "basis" means `_crystal.prepare_basis_strain` succeeded. "classifier" means the resident-classifier
+  fallback in `_repeated.prepare_strain`. `--study strain`.
+
+| Layout | Atoms | Path | Prepare ms (fp64) | Call ms, scan / `compute` (fp64) | Call ms, scan / `compute` (mixed) | Max error fp64: E eV/atom, F eV/Å, σ eV/Å³ |
+|---|---:|---|---:|---:|---:|---|
+| Si cubic ×8 | 4,096 | basis | 0.6 | 0.402 / 3.40 | 0.367 / 2.40 | 1.8e-15, 1.8e-13, 3.9e-16 |
+| Si cubic ×(8,10,12) | 7,680 | basis | 0.7 | 0.404 / 5.28 | 0.384 / 3.28 | 3.8e-15, 1.8e-13, 4.2e-16 |
+| Si orthorhombic ×8 | 4,096 | basis | 0.6 | 0.395 / 3.41 | 0.369 / 2.41 | 1.8e-15, 1.7e-13, 3.0e-16 |
+| Si primitive (skew) ×16 | 8,192 | basis | 0.8 | 0.414 / 5.57 | 0.384 / 3.47 | 2.7e-15, 3.3e-13, 3.9e-16 |
+| Al fcc cubic ×11 | 5,324 | basis | 0.6 | 0.405 / 4.35 | 0.378 / 2.73 | 1.4e-15, 4.6e-14, 2.3e-16 |
+| BaTiO₃ ×16 | 20,480 | basis | 0.9 | 0.486 / 18.54 | 0.458 / 10.83 | 4.1e-14, 1.7e-13, 1.3e-13 |
+| Al primitive ×16 (unit vector 2.02 Å) | 4,096 | error: "a groupable CUDA crystal and a supported MP-0 or MPA-0 program are required" | – | – | – | – |
+| Si cubic ×4 (512 atoms) | 512 | classifier | 5.8 | 0.433 / 1.30 | 0.381 / 1.15 | 8.9e-16, 7.5e-14, 1.4e-16 |
+| Si slab (z non-periodic) | 4,608 | error: "expected one periodic crystal with 512 to 1048576 atoms" | – | – | – | – |
+| Si cubic ×8 rattled | 4,096 | error: "a groupable CUDA crystal and a supported MP-0 or MPA-0 program are required" | – | – | – | – |
+
+- **Qualified layouts.** The direct-basis path qualifies on every fully periodic exact repeat tried, from 4,096 to
+  20,480 atoms:
+  - uneven repeat counts, an orthorhombic cell with three different decimal edges, and the skew Si primitive cell;
+  - fcc Al, and three-species BaTiO₃.
+- **Speed.** Preparation takes under 1 ms on a model that has already evaluated the cell. Calls take 0.40–0.49 ms,
+  8–38× faster than `compute` in fp64.
+- **Accuracy.** Errors are at most 4.1e-14 eV/atom, 3.3e-13 eV/Å and 1.3e-13 eV/Å³ in fp64. Mixed is within
+  2.3e-06 eV/Å.
+- **Below 4,096 atoms** (Si ×4, 512 atoms) the classifier fallback is used, as documented: 5.4–5.8 ms to prepare
+  and 0.38–0.43 ms per call.
+- **The fcc Al primitive supercell is refused by both paths.** The basis path rejects its 2.02 Å unit vector (the
+  2.5 Å floor). The resident classifier then doesn't group it either, so `prepare_crystal_strain` raises. The
+  cubic Al cell qualifies, so a user can rebuild the supercell from the conventional cell.
+- **Slabs are refused** by the periodicity check ("expected one periodic crystal"), and rattled cells by the
+  classifier. Both are as documented.
+
 ## Reproduction
 
 ```sh
 python -m bench.crystal_admission $TM_REPEATED_MPA0 --precision fp64 mixed --study sequence --output sequence.json
 python -m bench.crystal_admission $TM_REPEATED_MPA0 --precision fp64 mixed --study defect --output defect.json
+python -m bench.crystal_admission $TM_REPEATED_MPA0 --precision fp64 mixed --study strain --output strain.json
 ```
