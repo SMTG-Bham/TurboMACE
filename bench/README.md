@@ -72,6 +72,11 @@ with a resident full graph of the same reach for different mobile-site
 distributions, and reports the break-even call count; see
 [local-update break-even](baselines/b200-local-breakeven-1025.md).
 
+`bench/first_md.py` times the first native NVE trajectory in fresh
+processes for two model instances in turn, with the kernel cache warm on
+the home filesystem, warm on local disk, empty, or empty with the CUDA
+driver cache disabled; see [first MD](baselines/b200-first-md-1025.md).
+
 For [portable CUDA changes](baselines/b200-portable-929.md), compare
 automatic and explicit ASE skins on moving coordinates. Include a stream
 switch, a cell change and a return to Si after BaTiO₃. Keep the native

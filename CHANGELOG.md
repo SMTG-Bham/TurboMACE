@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `turbomace bench first-md` (`bench/first_md.py`) times the first native MD trajectory in fresh processes
+  (#1025, `bench/baselines/b200-first-md-1025.md`). On a B200 with warm caches, the first 500-step MPA-0 trajectory
+  costs 49 ms (fp32) and 51 ms (mixed) more than a warm one. A second model instance in the same process still pays
+  37–39 ms, so most of the cost is per instance. A kernel cache on GPFS and on local NVMe gives identical times.
+  Fully cold compilation adds 3.2–3.7 s for MPA-0, mostly the CUDA driver's JIT.
 - `turbomace bench local-update-breakeven` (`bench/local_update_breakeven.py`) measures when `prepare_local_updates`
   repays its preparation for different mobile-site distributions (#1025,
   `bench/baselines/b200-local-breakeven-1025.md`). On a B200 with MPA-0, compact sets (one site, clusters up to 128,
