@@ -140,6 +140,9 @@ class PIMDResult:
     failed : bool
         A non-finite energy or force stopped this walker; ``steps`` are the steps completed before. A restart
         from a checkpoint returns the same result for it.
+    stopped : bool
+        Its PLUMED input asked the run to stop (``COMMITTOR``) at step ``steps``, which ended this walker there, not
+        failed: ``atoms``, ``energy``, ``beads`` and the log are its state at that step. The other walkers went on.
     config : dict
         The run's configuration record.
     structure_id : int or None
@@ -167,6 +170,7 @@ class PIMDResult:
     centroid_dipole: Optional[np.ndarray] = None
     hma: Optional[HarmonicEstimates] = None
     exchange_balance: Optional[dict] = None
+    stopped: bool = False
 
     def mean(self, name: str, discard: float = 0.0, reweight: Optional[str] = None,
              temperature: Optional[float] = None):
@@ -729,6 +733,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     import torch
 
     from ..model import resolve_potential
+    from .replicas import _SharedBias
 
     items, single = _structure_list(structures)
     if not items:
@@ -884,6 +889,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         barostat=None if barostat is None else barostat.to_dict(),
         exchange=ex_plan,
         fix_com=None if fix_com is None else [int(ids[i]) for i, c in enumerate(com_list) if c])
+    if isinstance(bias, _SharedBias):
+        bias.check_model(config)
     if hma is not None:
         hma._check_ensemble(config.to_dict())
         for at, m in zip(items, mlist):
@@ -1044,6 +1051,7 @@ class _Run:
         self.C = torch.as_tensor(transform(self.P), device=state.device)
         self.all_ids = [int(i) for i in state.walker_ids]
         self.failed = {}  # walker id -> (steps completed, q [P, n, 3], p)
+        self.stopped = {}  # walker id -> (step, q, p, potential, cell): PLUMED asked it to stop there (#850)
         self.logs = {i: [] for i in self.all_ids}
         self.frames = {i: [] for i in self.all_ids}
         self.rg_frames = {i: [] for i in self.all_ids}
@@ -1058,7 +1066,7 @@ class _Run:
         self.graphs = _StepGraphs(state.device)
         self.kmax = _sync_interval(state.device.type)
         self.chunks_ok = (self.kmax > 1 and skin > 0
-                          and (bias is None or getattr(bias, "on_device", False)))
+                          and (bias is None or (bias.on_device and bias.chunk_safe)))
         self.plan = {"s": 0, "b": 0.0, "reb": 0, "iv": 0, "g": 0.0}
         self.syncs = self.n_chunks = self.replays = self.replayed = 0
         self.snap = None
@@ -1173,14 +1181,48 @@ class _Run:
 
     def _drop(self, bad_walkers):
         """Stop the walkers ``bad_walkers`` (indices) where the model failed and continue with the others."""
-        import torch
-
         st = self.state
         q, p = st.q.cpu().numpy(), st.p.cpu().numpy()
         for w in bad_walkers:
             a0, a1 = st.offsets[w], st.offsets[w + 1]
             self.failed[int(st.walker_ids[w])] = (st.step - 1, q[:, a0:a1], p[:, a0:a1])
-        keep = [w for w in range(st.W) if w not in set(bad_walkers)]
+        self._remove(bad_walkers)
+
+    def _stop_requests_after(self, n, records):
+        """:meth:`_stop_requests` at step ``n``, writing step ``n``'s ``records`` first if a walker stops (they hold
+        rows of the walkers before the stop). Returns whether it wrote them."""
+        if self.bias is None or not self.bias.stopped():
+            return False
+        self._emit(records)
+        return self._stop_requests(n)
+
+    def _stop_requests(self, n):
+        """End the walkers whose bias asked to stop at step ``n``'s commit (PLUMED's ``COMMITTOR``, #850) as finished
+        walkers, after their last rows and frames are written; the others go on. Returns whether any stopped."""
+        stops = [] if self.bias is None else self.bias.stopped()
+        if not stops:
+            return False
+        st = self.state
+        ids = [int(st.walker_ids[w]) for w in stops]
+        if self.exchange is not None:
+            raise NotImplementedError(f"PLUMED asked walker(s) {ids} to stop at step {n}, which replica exchange does "
+                                      "not support (its groups would lose a member): remove the stop request "
+                                      "(COMMITTOR ... NOSTOP) or run the walkers without exchange")
+        q, p = st.q.cpu().numpy(), st.p.cpu().numpy()
+        potential = (self.E.mean(0) if self.sc is None else self.sc.potential(self.E)).detach().cpu().numpy()
+        cells = st.cells.detach().cpu().numpy()
+        for w, wid in zip(stops, ids):
+            a0, a1 = st.offsets[w], st.offsets[w + 1]
+            self.stopped[wid] = (n, q[:, a0:a1].copy(), p[:, a0:a1].copy(), float(potential[w]), cells[w].copy())
+        self._remove(stops)
+        return True
+
+    def _remove(self, walkers):
+        """Take the walkers ``walkers`` (indices) out of the run, closing their bias; the others continue."""
+        import torch
+
+        st = self.state
+        keep = [w for w in range(st.W) if w not in set(walkers)]
         widx = torch.as_tensor(keep, dtype=torch.int64, device=st.device)
         aidx = torch.as_tensor(np.concatenate([np.arange(st.offsets[w], st.offsets[w + 1]) for w in keep])
                                if keep else np.zeros(0, dtype=np.int64), dtype=torch.int64, device=st.device)
@@ -1190,7 +1232,7 @@ class _Run:
         sc_odd = None if self.sc is None else self.sc.odd_force[:, aidx]
         aux = None if self.gle is None else self.gle.aux[:, aidx]
         if self.bias is not None:
-            self.bias.drop(bad_walkers)
+            self.bias.drop(walkers)
         self.state = st.select(keep)
         self.heat = heat
         if not keep and self.gle is not None:
@@ -1546,7 +1588,8 @@ class _Run:
             raise ValueError(f"the checkpoint in {path.parent} was written with a different {', '.join(bad)}; "
                              "use a new checkpoint_dir for a different run")
         failed = {int(k): int(v) for k, v in meta.get("failed", {}).items()}
-        alive = [w for w, i in enumerate(self.all_ids) if i not in failed]
+        stopped = {int(k): v for k, v in meta.get("stopped", {}).items()}  # (none before #850)
+        alive = [w for w, i in enumerate(self.all_ids) if i not in failed and i not in stopped]
         st = self.state.select(alive)
         dev = st.device
         if not np.array_equal(arrays["walker_ids"], st.walker_ids):
@@ -1564,6 +1607,12 @@ class _Run:
         self.n_t.fill_(st.step)
         for wid, step in failed.items():  # their last paths, if the checkpoint has them
             self.failed[wid] = (step, arrays.get(f"failed_q_{wid}"), arrays.get(f"failed_p_{wid}"))
+        for wid, (step, energy) in stopped.items():
+            self.stopped[wid] = (int(step), arrays[f"stopped_q_{wid}"], arrays[f"stopped_p_{wid}"], float(energy),
+                                 arrays[f"stopped_cell_{wid}"])
+        if not st.W:  # every walker had ended (the run's last checkpoint): only the results are left
+            ckpt.truncate_outputs({str(self.dir / k): v for k, v in meta.get("outputs", {}).items()})
+            return
         self._setup()
         if saved.version < 2 and saved.contraction is None:
             self.forces.rebuild(st, wrap=False)
@@ -1607,7 +1656,9 @@ class _Run:
         if self.bias is not None:
             files = {f.name: f for f in (path / "files").iterdir()} if (path / "files").is_dir() else {}
             again = self.bias.restore(files, meta.get("bias_outputs", {}), st.step, st, self.config.timestep,
-                                      alive=np.array([i not in failed for i in self.all_ids]))
+                                      alive=np.array([i not in failed and i not in stopped for i in self.all_ids]))
+            for key, tensor in self.bias.checkpoint_tensors().items():
+                tensor.copy_(torch.as_tensor(arrays["centroid_" + key], device=dev))
             self.B = torch.as_tensor(arrays["bias_energy"], device=dev)  # the bootstrap's forces are discarded
             if again is not None:
                 _check_restored_bias(again.to(self.B), self.B, st.step, [int(w) for w in st.walker_ids])
@@ -1781,6 +1832,8 @@ class _Run:
             arrays["strain"] = self.Wv  # the barostat's next step needs the last configuration's
         if self.Sb is not None:
             arrays["bias_strain"] = self.Sb
+        if self.bias is not None:
+            arrays.update({"centroid_" + k: v for k, v in self.bias.checkpoint_tensors().items()})
         arrays = {k: v.detach().cpu().numpy() for k, v in arrays.items()}
         if self.exchange is not None:
             counts = self.ex_counts.cpu().numpy()
@@ -1795,8 +1848,11 @@ class _Run:
         for wid, (_, qf, pf) in self.failed.items():  # a failed walker's last paths survive a restart
             if qf is not None:
                 arrays[f"failed_q_{wid}"], arrays[f"failed_p_{wid}"] = qf, pf
+        for wid, (_, qs, ps, _, cs) in self.stopped.items():  # and a stopped walker's final state
+            arrays[f"stopped_q_{wid}"], arrays[f"stopped_p_{wid}"], arrays[f"stopped_cell_{wid}"] = qs, ps, cs
         meta = {"config": self.config.to_dict(), "outputs": outputs,
-                "failed": {str(k): int(v[0]) for k, v in self.failed.items()}}
+                "failed": {str(k): int(v[0]) for k, v in self.failed.items()},
+                "stopped": {str(k): [int(v[0]), v[3]] for k, v in self.stopped.items()}}
         files = None
         if self.bias is not None:
             meta["bias_outputs"] = self.bias.outputs()
@@ -1866,7 +1922,12 @@ class _Run:
         if self.exchange is not None and n % self.exchange[0] == 0:
             self._exchange(n)
         self._bias_commit(n)
-        self._end_of_step(n, self._record(n))
+        records = self._record(n)
+        if self._stop_requests_after(n, records):
+            records = []
+        self._end_of_step(n, records)
+        if not self.state.W and self.dir is not None and not self._checkpoint_due(n):
+            self._checkpoint()  # every walker has ended: the run's last checkpoint
 
     # ------------------------------------------------------------------ replica exchange
     def _exchange_balance(self):
@@ -2074,7 +2135,12 @@ class _Run:
     def _snapshot_tensors(self):
         """What a chunk undoes: positions, momenta, heat and, with a barostat, the cells."""
         st = self.state
-        return ((st.q, st.p, self.heat_atom) + ((st.cells,) if self.baro is not None else ())
+        # A deposition changes the potential. Keep the pre-deposition kick and strain
+        # alongside the post-commit state instead of re-evaluating at the boundary.
+        bias = () if self.bias is None else (self.Fb,) + self.bias.rollback_tensors()
+        if self.Sb is not None:
+            bias += (self.Sb,)
+        return ((st.q, st.p, self.heat_atom) + bias + ((st.cells,) if self.baro is not None else ())
                 + ((self.gle.aux,) if self.gle is not None else ()))
 
     def _chunk(self, k):
@@ -2099,6 +2165,7 @@ class _Run:
             self._bias_eval(n, False)
             probes.append(self._probe())
             self._post()
+            self._bias_commit(n)
             st.step = n
             records.extend(self._record(n))
         vals = torch.stack(bounds + probes).tolist()
@@ -2117,12 +2184,12 @@ class _Run:
         st.step = s0
         self.n_t.fill_(s0)
         self._evaluate(False)  # the forces at the start: the same list, so the same bits as before the chunk
-        self._bias_eval(s0, False)
         for j in range(bad):
             self._pre()
             self._evaluate(False)
             self._bias_eval(s0 + j + 1, False)
             self._post()
+            self._bias_commit(s0 + j + 1)
             st.step = s0 + j + 1
         self.replays += 1
         self.replayed += bad
@@ -2142,6 +2209,8 @@ class _Run:
                     p.unlink(missing_ok=True)
             self._fresh_start()
             self._emit(self._record(0))
+            if self._stop_requests(0) and not self.state.W and self.dir is not None:
+                self._checkpoint()  # every walker stopped at its first update: the run ends here
         while self.state.step < cfg.steps and self.state.W:
             k = self._plan_k() if self.chunks_ok else 1
             before = self.state.step
@@ -2176,11 +2245,17 @@ class _Run:
             wid = self.all_ids[i]
             a = at.copy()
             a.calc = None
-            failed = wid in self.failed
+            failed, stopped = wid in self.failed, wid in self.stopped
             energy = float("nan")
             a.set_masses(self.masses[i])
             if failed:  # MDResult convention: the input geometry; the beads keep the failure positions
                 step, qb, pb = self.failed[wid]
+            elif stopped:  # PLUMED asked it to stop: its state at that step
+                step, qb, pb, energy, cell = self.stopped[wid]
+                if self.baro is not None:
+                    a.set_cell(cell)
+                a.positions = qb.mean(0)
+                a.set_momenta(pb.mean(0))
             else:
                 w = int(np.nonzero(st.walker_ids == wid)[0][0])
                 a0, a1 = st.offsets[w], st.offsets[w + 1]
@@ -2216,7 +2291,7 @@ class _Run:
                 centroid_forces=fr["centroid_forces"], kinetic_cv_tensors=fr.get("kinetic_cv_tensors"),
                 trajectory_cells=fr.get("cells"), centroid_dipole=fr.get("centroid_dipole"),
                 exchanges=None if counts is None else tuple(counts[i]), exchange_balance=balance.get(wid),
-                steps=int(step), failed=failed, config=self.config.to_dict(), structure_id=wid))
+                steps=int(step), failed=failed, config=self.config.to_dict(), structure_id=wid, stopped=stopped))
         return out
 
 

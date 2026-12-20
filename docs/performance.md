@@ -19,6 +19,47 @@ time resident graphs on both sides of six and 24 atoms per SM. Include
 [single cells and batches around the lower boundary](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-pair-crossover.md).
 Warm up until GPU clocks stabilise. Short runs after idle periods can include frequency changes.
 
+When comparing wide fp64 layers across GPUs, check `TM_DEBUG=1` in a
+separate run. A message about the shared bytes required by a forward split
+means the timed layer uses one warp per channel group on that device.
+
+## Timing a calibrated calculator
+
+[Calibration](guide/interfaces.md#tune-a-cuda-calculator) measures wall time
+through synchronous ASE calls on one fixed structure. The `timings_ms` field
+gives medians for completed screens after warm-up. `screen_calls` gives
+the number of calls behind each median. The default always runs 32 calls.
+A challenger finishes after 16 calls if its median differs by more than
+3% from the fastest completed median in either direction. This is a
+heuristic. Timing noise can change which challenger reaches confirmation.
+
+Closer races reuse the first 16 calls and continue up to 32. If 17 calls
+are slower than the leader, both middle values must be slower too.
+The search skips any remaining calls and records the count in
+`pruned_calls`. Each confirmation still uses 32 fresh calls per schedule.
+
+The fastest alternative must save at least 1.5% to qualify for a fresh
+comparison. This time the candidate runs first. A saving of at least 2%
+in screening and 3% in confirmation is sufficient.
+
+A smaller win can require another comparison with the default running first.
+If both savings are below 2%, the median can no longer reach 2%, so
+the search stops and keeps the default.
+Both confirmations must save at least 1%, and the median percentage saved
+over all three comparisons must reach 2%. The `confirmation_ms` list holds
+the completed comparisons. A cache hit has no timing samples.
+
+The `seconds` field includes setup and cache access. Measure the first
+cache hit in a new process separately from
+subsequent hits, which can reuse the native library digest.
+When a shorter list is available, `inner` has its own timings and
+`cached` flag. The top-level `cached` flag requires a hit for every list.
+
+Compare the selected schedule against a separately loaded model on the same
+moving frames. Include list rebuilds. Divide calibration time by the observed
+time saved per step to estimate the number of steps needed to break even.
+For short runs or frequent changes in size, the default can be cheaper overall.
+
 ## Measuring CUDA host preparation
 
 Set `TM_TABLE_DEVICE=0` and time the first call and each extension of the element set. The fp32 host builder retains one upload-ready coefficient array for reuse. Measure host RSS and peak VRAM separately.
@@ -123,6 +164,16 @@ For SM80 fp32 ASE systems of 1,280–2,048 atoms with prepared image shifts,
 measure calls one through five separately from replay. Use `TM_GRAPH_MAX=1280`
 for a comparison without extended replay.
 [Benchmark suite](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md)
+
+## Timing shared OPES walkers
+
+Measure elapsed time across the slowest MPI rank. Report both the trajectory
+length per walker and the sum across walkers. Ranks compare model identities once
+at startup using the existing checkpoint digests. The group coordinates before each
+bias evaluation and update. This path skips speculative PLUMED evaluation on CUDA.
+The independent walker benchmark excludes these communication costs.
+Include the checkpoint interval when reporting throughput. Each rank reads
+the shared OPES state to verify its digest at every checkpoint.
 
 ## Choosing settings for speed and memory
 
@@ -362,6 +413,10 @@ check for `factored joint radial derivative` before timing. The joint
 kernel can also run above 2,048 atoms. Compare against the previous
 build or use `TM_RECV_RADIAL=0` in a separate process. Profile
 `conv recv pass` separately from warmed wall time.
+
+On SM80, include 216–2,047 atom fp32 cells and graphs above 2,048
+atoms. Bracket 12 atoms per SM and check for `SM80 joint block sums`
+to identify the four-warp reduction in a separate debug run.
 
 On SM80 and SM86, compare the default fp32 single-pair grid against
 `TM_GRID_STEPS=1`. Use `TM_DEBUG=1` separately to verify whether the

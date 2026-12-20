@@ -10,13 +10,12 @@ are PILE-L's, while each atom's centroid velocity is disturbed far less than by 
 import numpy as np
 import pytest
 import torch
-from ase import Atoms
 from ase.constraints import FixAtoms
 
-from support.pimd_helpers import Crash, HarmonicTrap, crash_after
+from support.exact_refs import trap_potential, walker_mean
+from support.pimd_helpers import Crash, HarmonicTrap, crash_after, hydrogens
 from turbomace import units
-from turbomace.pimd import PILE, DistanceCV, mean_and_error, pimd
-from turbomace.pimd.normal_modes import frequencies
+from turbomace.pimd import PILE, DistanceCV, pimd
 from turbomace.pimd.thermostats import thermostat_from_dict
 
 torch.set_default_dtype(torch.float64)
@@ -24,26 +23,10 @@ torch.set_default_dtype(torch.float64)
 K, MH = 1.0, 1.008
 
 
-def hydrogens(n_walkers, n_atoms, spacing=0.3):
-    return [Atoms("H" * n_atoms, positions=np.zeros((n_atoms, 3)) + spacing * np.arange(n_atoms)[:, None])
-            for _ in range(n_walkers)]
-
-
 def centroid_kinetic(r):
     """Kinetic energy of the centroid momenta at every frame (eV)."""
     m = r.atoms.get_masses()
     return (r.centroid_momenta ** 2 / (2 * m[None, :, None])).sum((1, 2))
-
-
-def component(P, T, m=MH, k=K):
-    beta = 1.0 / (units.kB * T)
-    wk = frequencies(P) * P / (beta * units.hbar)
-    return 0.5 * k * np.sum(1.0 / (beta * m * (k / m + wk ** 2)))
-
-
-def walker_mean(series, skip=0):
-    stats = [mean_and_error(s, skip=skip) for s in series]
-    return np.mean([s[0] for s in stats]), np.sqrt(np.sum([s[1] ** 2 for s in stats])) / len(stats)
 
 
 def test_centroid_kinetic_energy_is_canonical_and_statics_are_pile_l():
@@ -59,7 +42,7 @@ def test_centroid_kinetic_energy_is_canonical_and_statics_are_pile_l():
     assert abs(mean - 0.5 * nf * kt) < 4 * err and err < 0.02 * 0.5 * nf * kt
     var, verr = walker_mean([(x - 0.5 * nf * kt) ** 2 for x in kc], skip=200)
     assert abs(var - 0.5 * nf * kt * kt) < 4 * verr and verr < 0.1 * 0.5 * nf * kt * kt
-    e1 = component(P, T)
+    e1 = trap_potential(P, MH, K, T)
     for name in ("kinetic_cv", "potential"):
         m, e = walker_mean([r.log[name] for r in res], skip=100)
         assert abs(m - 3 * n * e1) < 4 * e and e < 0.02 * 3 * n * e1, name

@@ -146,6 +146,9 @@ class MDResult:
         ``exp(D)`` of the attempts with ``D < 0``, equal to ``downhill`` within error at equilibrium) and
         ``balance_z`` (their difference over its standard error from block sums; ``nan`` before two whole blocks).
         The same dict for every member of the group.
+    stopped : bool
+        Its PLUMED input asked to stop (a ``COMMITTOR`` reaching its basin) at step ``steps``, which ended this
+        structure there, not failed: ``atoms``, ``energy``, ``bias`` and the log are its state at that step (#850).
     """
 
     atoms: object
@@ -161,6 +164,7 @@ class MDResult:
     space_group_end: Optional[tuple] = None
     exchange: Optional[dict] = None  # replica exchange: the structure's group, ladder and acceptances
     bias: Optional[float] = None  # run(..., bias=PlumedBias(...)): the bias energy (eV) at the last step
+    stopped: bool = False  # its PLUMED input asked to stop (COMMITTOR) at step `steps`, which ended it there (#850)
 
 
 @dataclass
@@ -809,6 +813,13 @@ class MD(_SimulationConfig):
         warn_unfollowed(ramps, ensemble)
         if native is not None:
             native.check_count(len(structures))
+            from .sampling import SamplingBias
+            if isinstance(native, SamplingBias):
+                if exchange is not None or any(hasattr(c, "moves_at") for c in ensemble.components):
+                    raise ValueError("history biases do not support exchange or Monte Carlo moves")
+                if hasattr(native, "check_ensemble"):
+                    native.check_ensemble(ensemble, sched, ramps)
+                native.start(len(structures), first_step, first_step + int(steps), timestep)
             reserved = set(LOG_STRESS_DTYPE.names) | {"bias", "force_dev", "qtb_fdt", "time"}
             if self.hma is not None:
                 from .hma import HMA_FIELDS
@@ -842,6 +853,8 @@ class MD(_SimulationConfig):
             dof, com = degrees_of_freedom(n, bound[i], masses, fix_com)
             if at.has("momenta"):
                 vel = np.array(at.get_velocities(), dtype=np.float64)
+                if first_step and hasattr(native, "initial_velocity"):
+                    vel = native.initial_velocity(i, at, vel)
                 if com and n and not first_step:  # (a continued run takes them as they are)
                     vel -= (masses[:, None] * vel).sum(0) / masses.sum()
             else:
@@ -875,6 +888,10 @@ class MD(_SimulationConfig):
             )
             if first_step and isinstance(ensemble.thermostat, RestartableBath):
                 ensemble.thermostat.restore(items[-1], at, timestep, seed, fix_com)
+        walker_units = None
+        if getattr(native, "walkers", None) is not None:
+            walker_units = native.group_of
+            items = [items[i] for group in native.groups for i in group]
         rex = None
         if exchange is not None:  # replica exchange: groups in one batch, the exchanger in the ensemble
             from . import exchange as rex_mod
@@ -902,7 +919,7 @@ class MD(_SimulationConfig):
             plumed=session,
             real=real,
             exchange_index=None if rex is None else rex[1],
-            units=None if rex is None else rex[3],
+            units=walker_units if rex is None else rex[3],
             ensemble=ensemble,
             dt=float(timestep) * units.fs,
             timestep=float(timestep),
@@ -924,7 +941,10 @@ class MD(_SimulationConfig):
         results: list = [None] * len(items)
         t0 = time.perf_counter()
         try:
-            for elements, part in _element_groups(tm, dev, items):
+            parts = _element_groups(tm, dev, items)
+            if walker_units and len(parts) > 1:
+                raise ValueError("shared bias walkers require one element partition")
+            for elements, part in parts:
                 _set_present_elements(tm, elements)  # spline tables for the group's elements, built once
                 _BatchedMDRun(part, tm, dev, kind, cfg, max_atoms, max_systems, structures, results, stats).run()
         finally:
@@ -1181,6 +1201,9 @@ class _BatchedMDRun:
             b.items[0].eval_state = None
         if b.step == 0 and not any(it.log for it in b.items):  # a fresh start (not a requeued batch)
             self.record(b)
+        if plumed is not None and plumed.stops():  # a structure that starts in its COMMITTOR basin (#850)
+            self.harvest(b, plumed.stops())
+            return False
         outcome = "done"
         # Host syncs (TM_MD_SYNC, _sync_interval): a step needs the host only for the skin rule's rebuild decision and
         # the non-finite check. A *speculative chunk* of k steps runs without a sync: it keeps each step's skin bound
@@ -1208,7 +1231,13 @@ class _BatchedMDRun:
         # as with one sync per step.
         dt = self.cfg["dt"]
         replay_to = 0
+        # An automatically sized expansion needs the accepted observation window
+        # before capturing its production graph.
+        boundary = getattr(b.native_bias, "observation_end", None)
         while b.step < steps:
+            if boundary is not None and b.step == boundary:
+                b.native_bias.initialize(b)
+                boundary = sg = None
             k = 1
             # a step with a Monte-Carlo move is taken alone and eagerly (it evaluates trial geometries)
             move = self.movers is not None and any(c.moves_at(b.step + 1) for c in self.movers)
@@ -1219,6 +1248,8 @@ class _BatchedMDRun:
                     k = min(k, log_every - b.step % log_every)
                 if self.movers is not None:  # end the chunk before the next move
                     k = min(k, min(c.next_move(b.step + 1) for c in self.movers) - b.step - 1)
+            if boundary is not None:
+                k = min(k, boundary - b.step)
             single = False
             if k == 1 and sg_on and graph_single and not move:
                 # one step on the captured graphs, the sync before its evaluation as in the eager single step below,
@@ -1335,6 +1366,9 @@ class _BatchedMDRun:
                     break
                 eval_before_step = None
                 self.finish_step(b, nxt, log_now)
+                if plumed is not None and plumed.stops():  # PLUMED asked structures to stop at this step (#850)
+                    outcome = "stopped"
+                    break
                 if speculate:
                     last_sync, plan_k = _plan_chunk(last_sync, nxt, 0.0 if status[0] else float(status[2]),
                                                     float(status[3]), self.cfg)
@@ -1395,6 +1429,8 @@ class _BatchedMDRun:
                     self.stats.steps -= b.step - (step0 + fail)
                     self.stats.atom_steps -= (b.step - (step0 + fail)) * b.n_atoms
                     sg.restore(b, fail)
+                    if hasattr(b.native_bias, "restore_grid"):
+                        b.native_bias.restore_grid()
                     b.x0.copy_(b.pos)
                     b.v0.copy_(b.vel)
                     b.c0.copy_(b.cell)
@@ -1466,6 +1502,8 @@ class _BatchedMDRun:
             last_sync, plan_k = _plan_chunk(last_sync, b.step, float(status[2 * k - 2]), float(status[2 * k]), self.cfg)
         if outcome == "done":
             self.harvest(b)
+        elif outcome == "stopped":
+            self.harvest(b, plumed.stops())
         elif outcome == "bad":
             self.drop_bad(b)
         else:  # out of memory in the middle of the run: smaller batches from the last completed step
@@ -1730,6 +1768,8 @@ class _BatchedMDRun:
         cells = np.asarray((b.cell if cell is None else cell).cpu().numpy(), dtype=np.float64)
         if comp_state is not None:
             b.comp_state = comp_state
+        if hasattr(b.native_bias, "save"):
+            b.native_bias.save(b)
         out = []
         for j, it in enumerate(b.items):
             sl = slice(b.offsets[j], b.offsets[j + 1])
@@ -1740,7 +1780,7 @@ class _BatchedMDRun:
             out.append(it)
         return out
 
-    def finish(self, it, failed, energy=None, forces=None, stress=None, bias=None):
+    def finish(self, it, failed, energy=None, forces=None, stress=None, bias=None, stopped=False):
         from ase.calculators.singlepoint import SinglePointCalculator
 
         at = self.structures[it.index].copy()
@@ -1762,6 +1802,9 @@ class _BatchedMDRun:
         log = _log_array(it.log, self.cfg["log_stress"], self.cfg.get("hma") is not None,
                          isinstance(bath, AdaptiveQTB), self.cfg.get("force_dev", False),
                          self.cfg["has_bias"], native.fields if native else ())
+        if not failed and hasattr(native, "write"):
+            native.velocities[it.index] = it.velocities.copy()
+            native.write(it.index)
         if native is not None and native.paths is not None:
             names = [*native.fields, "bias"]
             data = np.column_stack([log["step"] * self.cfg["timestep"], *[log[f] for f in names]])
@@ -1776,9 +1819,15 @@ class _BatchedMDRun:
             traj,
             np.asarray(it.frame_steps, dtype=np.int64) if it.frames else None,
             bias=None if failed or bias is None else float(bias),
+            stopped=bool(stopped),
         )
 
-    def harvest(self, b):
+    def harvest(self, b, stopped=()):
+        """Finish the batch's structures at its current step. ``stopped`` (#850): rows whose PLUMED asked to stop at
+        this step. They finish as stopped; before the last step the others go back to the front of the queue at this
+        step, and a new batch continues them (their PLUMED is not updated twice at it)."""
+        stopped = set(stopped)
+        cont = bool(stopped) and b.step < self.cfg["steps"]
         # Include the last half kick and complete queued host copies at this sync.
         if b.md_core is not None and b.bad is None:
             flags = _nve_flags(b, final=True).cpu().numpy()
@@ -1788,10 +1837,13 @@ class _BatchedMDRun:
             flags = torch.stack([b.bad, _fast_of(b, self.cfg["dt"])]).cpu().numpy()
         self.stats.host_syncs += 1
         bad = flags[0] | flags[1]
-        if flags[1].any():
+        # the structures finishing here (the others are checked again in their new batch)
+        ending = np.array([not cont or j in stopped for j in range(b.S)])
+        if (flags[1] & ending).any():
             import warnings
 
-            warnings.warn(f"MD: structure(s) {[it.index for j, it in enumerate(b.items) if flags[1][j]]} blew up "
+            fast = [it.index for j, it in enumerate(b.items) if flags[1][j] and ending[j]]
+            warnings.warn(f"MD: structure(s) {fast} blew up "
                           f"(an atom moves more than {_RUNAWAY_STEP:g} A per step at the last step, with finite "
                           "energies and forces: the time step is too large for this system) and finish as failed")
         items_now = self.to_items(b, b.pos, b.vel)
@@ -1805,12 +1857,19 @@ class _BatchedMDRun:
             e = _system_sums(b, b.node_energy)
         W = b.W.cpu().numpy().astype(np.float64) if b.W is not None else None
         vol = b.volume.cpu().numpy().astype(np.float64)
+        keep = []
         for j, it in enumerate(items_now):
+            if not ending[j]:
+                keep.append(it)
+                continue
             stress = None
             if W is not None and np.isfinite(vol[j]):
                 s = W[j] / vol[j]
                 stress = voigt6(s)
-            self.finish(it, bool(bad[j]), float(e[j]), f[b.offsets[j] : b.offsets[j + 1]], stress, bias_e[j])
+            self.finish(it, bool(bad[j]), float(e[j]), f[b.offsets[j] : b.offsets[j + 1]], stress, bias_e[j],
+                        stopped=j in stopped and not bad[j])
+        for it in reversed(keep):
+            self.queue.appendleft(it)
 
     def requeue(self, b, budget_now):
         """Return the batch's structures to the front of the queue at their last completed step."""
@@ -1901,6 +1960,8 @@ class _BatchedMDRun:
         b.volume = volume
         if self.stateful:
             b.comp_state, b.cs0 = cs, _clone_state(cs)
+            if hasattr(b.native_bias, "restore_grid"):
+                b.native_bias.restore_grid()
         b.energy, b.forces, b.W, b.bad = energy, forces, W, bad
         b.node_energy = None
         if gen_state is not None:

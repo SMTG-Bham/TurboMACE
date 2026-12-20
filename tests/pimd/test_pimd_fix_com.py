@@ -13,14 +13,14 @@ import torch
 from ase import Atoms
 from ase.constraints import FixCom
 
+from support.exact_refs import trap_potential, walker_mean
 from support.pimd_helpers import Crash, HarmonicTrap, crash_after
 from support.tolerances import assert_batch_equal
 from turbomace import units
 from turbomace.pimd import (PILE, CentroidBarostat, DistanceCV, DistanceRestraint, ReplicaExchange, isotope_fep,
-                            isotope_free_energy, mean_and_error, pimd, quantum_excess_free_energy, rpmd, rpmd_rate)
+                            isotope_free_energy, pimd, quantum_excess_free_energy, rpmd, rpmd_rate)
 from turbomace.pimd.eco import eco_fit, reduced_cutoff
 from turbomace.pimd.forces import Contraction
-from turbomace.pimd.normal_modes import frequencies
 
 torch.set_default_dtype(torch.float64)
 
@@ -69,10 +69,7 @@ def pairs(count, fix=True, cell=None):
 def relative_potential(P, ratios=None):
     """The relative oscillator's exact finite-P potential, equal to its centroid-virial kinetic energy: Trotter
     springs, or the frequency ratios of Eco springs."""
-    beta = 1.0 / (units.kB * T)
-    mu = MH * MD / (MH + MD)
-    wk = (frequencies(P) if ratios is None else ratios) * P / (beta * units.hbar)
-    return 3 * 0.5 * K * np.sum(1.0 / (beta * mu * (K / mu + wk ** 2)))
+    return 3 * trap_potential(P, MH * MD / (MH + MD), K, T, ratios)
 
 
 def centroid_com(r):
@@ -80,8 +77,7 @@ def centroid_com(r):
 
 
 def pooled(res, name, skip):
-    stats = [mean_and_error(r.log[name], skip=skip) for r in res]
-    return np.mean([s[0] for s in stats]), np.sqrt(np.sum([s[1] ** 2 for s in stats])) / len(stats)
+    return walker_mean([r.log[name] for r in res], skip=skip)
 
 
 # slow with Eco springs (#741): the FixCom projection does not depend on the springs, and the Eco averages are

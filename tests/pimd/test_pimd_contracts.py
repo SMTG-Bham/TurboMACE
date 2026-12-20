@@ -306,7 +306,8 @@ def test_top_level_namespace_is_the_user_api():
 
     assert set(tp.__all__) == {
         "pimd", "PIMDResult", "PIMDStats", "LOG_DTYPE", "read_log", "PILE", "CentroidBias", "DistanceRestraint",
-        "PlumedBias", "UmbrellaWindows", "umbrella", "umbrella_pmf", "PMF", "free_energy_profile", "read_colvar",
+        "PlumedBias", "PlumedReplicas", "ReplicaError",
+        "UmbrellaWindows", "umbrella", "umbrella_pmf", "PMF", "free_energy_profile", "read_colvar",
         "mean_and_error", "statistical_inefficiency", "subsample", "isotope_free_energy", "IsotopeTI", "isotope_fep",
         "IsotopeFEP", "IsotopeFEPComparison", "rpmd", "RPMDCorrelation", "rpmd_rate", "RPMDRate", "PIMDFrame", "read_trajectory",
         "replica_mean", "CartesianCV", "DistanceCV", "spectrum", "kinetic_isotope_effect", "KineticIsotopeEffect",

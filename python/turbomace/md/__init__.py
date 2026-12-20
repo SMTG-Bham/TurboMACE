@@ -44,9 +44,16 @@ def checkpoint_ensemble(checkpoint_dir):
 
 from .bias import MovingRestraint, NativeBias, Restraint, Wall
 
-__all__ = ["MovingRestraint", "NativeBias", "Restraint", "Wall", "AdaptiveQTB", "Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "CRescale", "Constraint", "Contour",
+from .opes import OPES
+from .expanded import MultiThermal, MultiThermalMultiBaric, OPESExpanded
+from .sampling import Metadynamics
+
+__all__ = ["MultiThermal", "MultiThermalMultiBaric", "OPESExpanded", "OPES", "Metadynamics", "MovingRestraint", "NativeBias", "Restraint", "Wall", "AdaptiveQTB", "Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "CRescale", "Constraint", "Contour",
            "ContourExploration", "Ensemble",
            "ExternalForce", "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixInternals", "FixedLine", "FixedPlane", "GJF", "GLE",
            "HMA", "Hookean", "IsotropicMTK", "LOG_DTYPE", "Langevin", "LangevinPiston", "MDFrame", "MDResult", "MDStats", "MTK",
            "MaskedMTK", "Melchionna", "MelchionnaThermostat", "MonteCarloBarostat", "NPT", "NVE", "NVT", "NoseHooverChain", "QTB", "QuarticNVE", "Ramp", "ReplicaExchange", "ShellSurrogate", "Stage", "SurrogateSwapMonteCarlo", "SurrogateSwapResult", "SwapMonteCarlo", "SwapResult", "Thermostat", "VECLangevin",
            "checkpoint_ensemble", "ensemble_from_dict", "MD", "repartition_masses"]
+
+from .hill_grid import GridMetadynamics
+__all__.append("GridMetadynamics")

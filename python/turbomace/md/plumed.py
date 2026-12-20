@@ -29,7 +29,10 @@ accepted step.
   there without a second update, so no PRINT row or hill is repeated.
 - **Ramps** (``Ramp`` target temperatures) only with managed inputs without METAD, whose bias does not depend on the
   temperature.
-- **Refused** before any PLUMED file is opened: other Monte Carlo moves, ``domains=``, ``MultiGPU`` and HMA.
+- **Refused** before any PLUMED file is opened (the MD guide gives each reason, #991): other Monte Carlo moves (their
+  trial geometries would need PLUMED calculations without updates), ``domains=`` and ``MultiGPU`` (no gather and
+  scatter of a structure for PLUMED), HMA (the biased or the unbiased potential: not settled), and a managed run's
+  continuation (MD carries no PLUMED state to restore).
 """
 
 import numpy as np
@@ -44,7 +47,8 @@ def check_run(md, bias, first_step, exchange):
         raise TypeError(f"MD bias must be a turbomace.pimd.PlumedBias, got {type(bias).__name__}")
     if first_step and not (bias.policy == "passthrough" and bias.continuation):
         raise ValueError("first_step with a PLUMED bias needs PlumedBias(..., policy='passthrough', continuation=True): "
-                         "PLUMED then restarts from its own files (RESTART), which must match step first_step")
+                         "PLUMED then restarts from its own files (RESTART), which must match step first_step; MD "
+                         "keeps no PLUMED state to restore a managed input")
     if exchange is not None:
         # Without METAD each structure keeps its own bias as temperatures swap, and the acceptance (Sugita and
         # Okamoto) reads each structure's biased energy: exact for a bias of the positions only. With METAD each
@@ -60,9 +64,12 @@ def check_run(md, bias, first_step, exchange):
             raise NotImplementedError("parallel-tempering metadynamics with MonteCarloBarostat is not implemented "
                                       "(PLUMED is updated at the exchange, before the barostat's trial volumes)")
     if md.domains is not None or type(md.model).__name__ == "MultiGPU":
-        raise NotImplementedError("a PLUMED bias needs a single-device run (not domains= or MultiGPU)")
+        raise NotImplementedError("a PLUMED bias needs a single-device run (not domains= or MultiGPU): a structure "
+                                  "split over ranks is not gathered for PLUMED, nor its bias forces scattered back")
     if md.hma is not None:
-        raise NotImplementedError("HMA with a PLUMED bias is not implemented")
+        raise NotImplementedError("HMA with a PLUMED bias is not implemented: its estimators assume the canonical "
+                                  "distribution of the potential whose forces they use, and whether they should "
+                                  "apply to the biased or the unbiased potential (reweighted) is not settled")
     from .montecarlo import MonteCarloBarostat
 
     if any(getattr(c, "evaluates", False) and not isinstance(c, MonteCarloBarostat) for c in md.ensemble.components):
@@ -78,7 +85,8 @@ def check_structures(bias, structures, ramps):
         # A static bias does not depend on the temperature; METAD's well-tempering kBT is set once, at setup, and a
         # passthrough input may read kBT (OPES, well-tempered METAD), so neither would follow a ramp.
         raise NotImplementedError("a PLUMED bias with a moving target temperature (Ramp) needs managed inputs "
-                                  "without METAD (static biases such as RESTRAINT)")
+                                  "without METAD (static biases such as RESTRAINT): PLUMED takes kBT once, at "
+                                  "setup, so METAD and OPES would keep the starting temperature")
     for i, at in enumerate(structures):
         if at.pbc.any() and not at.pbc.all():
             raise ValueError(f"structure {i} is periodic in some directions only, which PLUMED's box cannot describe")
@@ -231,7 +239,7 @@ class Session:
             if self.biases[i].last_update == step:
                 self._discard(i)
             else:
-                self.biases[i].commit(step)
+                self._commit(i, step)
 
     def cross(self, b, pairs, step):
         """Parallel-tempering metadynamics (Bussi et al., JACS 128, 13435 (2006)): for each pair ``(i, j)`` of batch
@@ -240,7 +248,7 @@ class Session:
         PLUMED is first updated at the step's evaluated geometries (as an MD code updates it in its force call,
         before the exchange), so the trial calculations that follow change nothing and the step's commit is done."""
         for k in self.batch:
-            self.biases[k].commit(step)
+            self._commit(k, step)
         self.early = int(step)
         pos = b.pos.detach().cpu().numpy()
         cells = b.cell.detach().cpu().numpy() if b.any_periodic else None
@@ -272,7 +280,16 @@ class Session:
             self._calc(b, b.pos, b.cell, step)
             self.stale = False
         for i in self.batch:
-            self.biases[i].commit(step)
+            self._commit(i, step)
+
+    def _commit(self, i, step):
+        """PLUMED's update of structure ``i`` at ``step`` (a stop request it raises is read by :meth:`stops`)."""
+        self.biases[i].commit(step)
+
+    def stops(self):
+        """Rows of the batch whose PLUMED asked to stop at its last update (``COMMITTOR``, #850): the driver finishes
+        them at this step and continues the others in a new batch."""
+        return [j for j, i in enumerate(self.batch) if self.biases[i].stopped()]
 
     def close(self):
         for i, bias in enumerate(self.biases):

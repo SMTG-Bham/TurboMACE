@@ -1398,6 +1398,7 @@ def _build_graph_images(atoms_list, cutoff, species_of, backend, Graph):
 # medium on an A100, 1.0 A against 0.5 A is faster per MD step up to about 1000 atoms and slower beyond.
 # Other devices keep 0.5 A: their evaluation time follows the pairs.
 AUTO_SKIN_ATOMS = 1024
+ASE_INNER_DELAY = 15  # number of ordinary calls before trying a shorter list
 ASE_INNER_LIMIT = 2048  # exclusive upper bound for the smaller ASE trial
 AUTO_SKIN_SMALL, AUTO_SKIN_LARGE = 1.0, 0.5
 
@@ -1535,6 +1536,15 @@ class SkinGraphBuilder:
         self.version = -1
         self.device_lists = 0
         self._ref = None
+
+    def __copy__(self):
+        """The same settings without the list: a copy builds its own on its first call (#980). Graph versions come
+        from a process-wide counter, so lists of two copies never share one."""
+        new = type(self).__new__(type(self))
+        new.__dict__.update(self.__dict__)
+        new.n_builds, new.version, new._ref = 0, -1, None
+        new.__dict__.pop("_small_motion", None)
+        return new
 
     def _size_skin(self, atoms):
         """``skin="auto"``: the skin for this structure's size; a different one drops the stored list."""
@@ -1708,7 +1718,7 @@ class SkinGraphBuilder:
                         return ref
                     elif cap != (8, 0):
                         ref["inner_delay"] = 127
-            if state < ref.get("inner_delay", 15):
+            if state < ref.get("inner_delay", ASE_INNER_DELAY):
                 ref["inner"] = state + 1
                 return ref
         from . import _core

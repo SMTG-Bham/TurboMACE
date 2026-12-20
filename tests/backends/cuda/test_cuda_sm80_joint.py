@@ -23,7 +23,7 @@ sto = sys.argv[3] == "sto"
 unit = (Atoms("SrTiO3", scaled_positions=[[0,0,0],[.5,.5,.5],[.5,.5,0],[.5,0,.5],[0,.5,.5]],
               cell=[3.905]*3, pbc=True) if sto else bulk("Si", "diamond", a=5.43, cubic=True))
 out = {}
-cases = [(2, 1.), (5, 1.), (5, 1.8), (5, 1.), (2, 1.)]
+cases = [(2, 1.), (5, 1.), (5, 1.8), (5, 1.), (7, 1.), (8, 1.), (8, 1.8), (2, 1.)]
 if sys.argv[3] == "radial":
     unit = bulk("MgO", "rocksalt", a=4.21, cubic=True)
     cases = [(1, 1.), (7, 1.), (1, 1.)]
@@ -73,7 +73,7 @@ def test_small_joint_receiver(tmp_path, material, checkpoint):
         pytest.skip("SM80 two-block schedule")
     if not os.getenv(checkpoint):
         pytest.skip(f"requires {checkpoint} pointing to the medium model")
-    expected = [False, True, False, True, False]
+    expected = [False, True, False, True, material == "sto", False, False, False]
     if material == "dense":
         expected = [True, False, True]
     if material == "binary":
@@ -89,8 +89,13 @@ def test_small_joint_receiver(tmp_path, material, checkpoint):
         env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **opts}, remove=controls)
         child = run_python(_RUN, tmp_path / f"{name}.npz", os.environ[checkpoint], material, cwd=ROOT, env=env)
         assert ("SM80 float4 joint receiver" in child.stderr) == (sm80 and name == "auto"), child.stderr
-        selected = ["small joint receiver" in c for c in child.stderr.split("JOINT CASE ")[1:]]
+        cases = child.stderr.split("JOINT CASE ")[1:]
+        selected = ["small joint receiver" in c for c in cases]
         assert selected == (expected if name == "auto" else [False] * len(expected)), child.stderr
+        # The SM80 block reduction also covers rows above the small-graph cutoff.
+        sums = [i for i, c in enumerate(cases) if "SM80 joint block sums" in c]
+        block_cases = [4, 5] if name == "auto" and material in ("si", "sto") else []
+        assert sums == block_cases, child.stderr
     with np.load(tmp_path / "auto.npz") as got, np.load(tmp_path / "reference.npz") as ref:
         assert got.files == ref.files and got.files
         for k in got.files:

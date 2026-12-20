@@ -73,6 +73,7 @@ class _HarmonicMix(CentroidBias):
     """Add (1-lambda)(V_ref - V_model) and its force to a one-bead walker."""
 
     on_device = True
+    chunk_safe = True
 
     def __init__(self, reference, lambdas):
         self.ref = reference

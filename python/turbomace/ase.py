@@ -5,6 +5,7 @@ Energies are in eV, forces in eV/Angstrom and stresses in eV/Angstrom^3 (ASE uni
 
 from __future__ import annotations
 
+import copy
 import os
 from typing import Optional
 
@@ -216,6 +217,58 @@ class TurboMACECalculator(Calculator):
         self._feature_state = None
         self._dispersion_charge_state = None
         self._polar_state = None
+
+    def autotune(self, atoms, *, cache_dir=None, refresh=False):
+        """Choose a CUDA fp32 forward schedule for a representative ASE structure.
+
+        Time repeated evaluations on an idle GPU before starting a long run. The
+        choice belongs to the loaded model, including other calculators sharing it.
+        Only matching, untiled graphs use it. A new call replaces the last choice.
+
+        Parameters
+        ----------
+        atoms : ase.Atoms
+            Nonempty structure to evaluate with the current skin and neighbour backend.
+        cache_dir : path-like, optional
+            Directory for validated choices. Defaults to ``turbomace/forward`` under
+            ``XDG_CACHE_HOME`` or ``~/.cache``.
+        refresh : bool, optional
+            Repeat the search even if a matching choice exists.
+
+        Returns
+        -------
+        dict
+            ``schedule`` (``"auto"`` keeps the default), ``cached`` (a cache hit),
+            ``timings_ms`` (screening medians), ``screen_calls`` (16 or 32
+            samples per completed screen), ``pruned_calls``
+            (sample counts for eliminated schedules), ``confirmation_ms`` (up to two
+            fresh comparisons with the default, empty on a cache hit)
+            and ``seconds`` (total elapsed time including preparation). The top-level
+            choice applies to the original list. When ASE can build a shorter
+            one, ``inner`` reports its choice and ``first_call`` gives its
+            earliest possible use. A hit then requires both entries.
+        """
+        from ._cuda_tune import autotune
+
+        return autotune(self, atoms, cache_dir=cache_dir, refresh=refresh)
+
+    def __copy__(self):
+        """A calculator sharing the model, with its own copy of the cached atoms and results, its own snapshot and
+        its own neighbour list (#980).
+
+        A plain shallow copy shared ``_last_snapshot``, which :meth:`_snapshot` refreshes in place, so evaluating one
+        copy rewrote the geometry the others had last seen. Their cached results then looked stale, and
+        ``ase.io.write`` stored none for such images (for example ASE NEB endpoints, each image with
+        ``copy.copy(calc)``). The copy keeps the results it was made with, which stay valid for the cached atoms.
+        """
+        new = type(self).__new__(type(self))
+        new.__dict__.update(self.__dict__)
+        new.results = dict(self.results)
+        new.parameters = type(self.parameters)(self.parameters)
+        new.atoms = None if self.atoms is None else self.atoms.copy()
+        new._last_snapshot = None
+        new.neighbors = copy.copy(self.neighbors)
+        return new
 
     def _snapshot(self, atoms):
         """ASE's ``self.atoms = atoms.copy()`` of :meth:`Calculator.calculate`, without a new object when the copy
@@ -465,6 +518,16 @@ class FieldContributionCalculator(Calculator):
         # available for a field sweep at fixed geometry.
         self._field = TurboMACECalculator(self.model, skin=skin, neighbor_backend=neighbor_backend)
         self._zero = TurboMACECalculator(self.model, skin=skin, neighbor_backend=neighbor_backend)
+
+    def __copy__(self):
+        """A calculator sharing the model, with its own inner calculators, cached atoms and results (#980)."""
+        new = type(self).__new__(type(self))
+        new.__dict__.update(self.__dict__)
+        new.results = dict(self.results)
+        new.parameters = type(self.parameters)(self.parameters)
+        new.atoms = None if self.atoms is None else self.atoms.copy()
+        new._field, new._zero = copy.copy(self._field), copy.copy(self._zero)
+        return new
 
     def _at_field(self, atoms):
         if self.electric_field is None:

@@ -2,6 +2,127 @@
 
 ## Unreleased
 
+- `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
+  to issues:
+  - the CUDA spline preparation entries to #970, #971 and #972;
+  - the omitted-pair entry to #1019;
+  - the multiple-time-stepping entry to #1021;
+  - the rest, unchanged and under their old headings, to the checklists #1023 (spline schedules, A100 and SM86),
+    #1024 (B200 single calls, MPA-0, first calls), #1025 (resident crystals, startup, MD scheduling) and #1026
+    (shared OPES walkers, domains, relaxation, umbrella MD).
+
+  `CONTRIBUTING.md` now says that open work goes in issues.
+- The capability matrix (`docs/reference/capabilities.md`, #205):
+  - It now names the release it describes: the generated block starts with the package version, so a version
+    bump fails `test_page_embeds_the_rendered_tables` until the page is regenerated.
+  - Two new engine rows:
+    - **Order against the caller's torch stream.** CUDA and HIP enqueue on the current stream, asynchronously on a
+      cached graph, naming steps that synchronise. Metal synchronises. CPU calls are synchronous.
+    - **Memory controls.** `memory_report()`, `release_workspace()`, the `spline_mem_budget` defaults and
+      `max_atoms` per backend. CUDA alone adds `host_offload` and `TM_CUDA_ALLOCATOR=torch`.
+  - The HIP cells of both rows rest on the source, not on runs on AMD hardware. New tests check the CPU (and,
+    on a Mac, Metal) engines for these controls, and check what the CUDA and HIP bindings expose.
+
+- Fix the two CPU-tier failures on main:
+  - The bench registry now lists `cg-reuse` (`--sass`; #773), `expanded-water` (`--long`, `--long-analysis`,
+    `--paired`, `--diagnose`; #733), `native-sampling` (`--deposition`; #731), `sampling-statistics` (#731) and
+    `shared-walkers` (#732). These modules were added without registry entries, which
+    `test_every_bench_module_is_a_benchmark_or_shared_code` refuses.
+  - `cg_reuse::plan` (#773) is now `cg_reuse::make_plan`. `test_hip_transpile`'s check for missing definitions
+    matches functions by bare name, so this namespaced template looked like a definition of
+    `CudaEngineImpl::plan` that the HIP build lacks. It is a rename only.
+
+- Fix `GraphedStep` with fixed `features` on a program with several heads or a per-system joint embedding (#802):
+  the per-atom inputs were built once from the example batch's atoms, so a later batch whose atoms were split
+  between the systems differently trained its atoms with another system's head or embedding. The step now keeps
+  one row per system and gathers it by each batch's `system` inside the recorded graph. Per-atom features keep
+  the example's rows, as before. A batch carrying `"inputs"` when the step was recorded with `features` is now
+  refused instead of being copied over the recorded inputs.
+
+- `GraphedStep` through a training run (#802):
+  - It now refuses changes the recording cannot follow: the weights' storage, dtype or device, the trainable set,
+    the optimiser's state tensors (`optimizer.load_state_dict`), and its parameter groups and options. Each would
+    otherwise go on training the old ones.
+  - Batches with unread, missing or changed non-tensor entries are refused.
+  - These checks add about 30 µs of host time per call (27 to 60 µs on MACE-OFF23 small, RTX 4080 SUPER). Wall
+    time per step is unchanged within noise.
+  - New options, all off by default:
+    - `train_warmup=False` puts the weights and the optimiser state back after the warm-up, for resuming and for
+      a second shape.
+    - `accumulate=k` gives gradient accumulation in one graph.
+    - `skip_nonfinite=True` skips a step with a non-finite loss or gradient on the device.
+  - A module that trains only some elements (`elements=`) now records. Before, its element check read the host
+    and broke the capture. A replayed batch holding another element gets NaN energies.
+  - New tests cover the refusals, and compare validation and per-step schedules, two shapes sharing the weights,
+    checkpoint resume, accumulation and skipped steps with eager runs, weights and Adam moments included.
+  - `TrainableProgram` now drops the executor's constants of the old device or dtype on `.to()`. It also keeps its
+    own copy of the program's fixed tensors, used for every evaluation, the prepared inputs and `to_program()`.
+    Before, an in-place edit of the given program's tensors reached the float64 CPU constants, the joint
+    embedding and `to_program()`, but not float32 or CUDA.
+
+- Fix `copy.copy` of `TurboMACECalculator` and `FieldContributionCalculator` (#980): copies shared the
+  calculator's in-place refreshed snapshot of the atoms, its results dict and its neighbour list, so evaluating one
+  copy made the others' cached results look stale and `ase.io.write` stored none for them (NEB endpoints with one
+  copy per image). Each copy now has its own snapshot, results, neighbour list and, for the field calculator, inner
+  calculators; the model stays shared.
+
+- Readout features (#804): `test_coordinate_sweep_agrees_with_forward_mode_ad` checks the force design against
+  forward-mode AD (dual positions through the reference executor), beside the weight sweep and finite differences.
+  `bench.readout_sweeps` also reports the CUDA peak of `forces=False`, so the memory of keeping the derivative graph
+  is measured (3.5-5.0x that peak in fp64; baseline `readout-sweeps-memory-2026-12-19-rtx4080`), and `--cases` loads
+  only the molecules it selects.
+
+- Add `OPESExpanded` with `MultiThermal` and `MultiThermalMultiBaric` to `turbomace.md` (#733). Sample a range
+  of temperatures or pressures in one run and use `bias.weights` to reweight logged samples to a target state.
+
+- Add native well-tempered metadynamics to `turbomace.md` (#730). Use `Metadynamics` for a direct sum of hills
+  or `GridMetadynamics` for interpolation on a one-, two- or three-dimensional grid. Both support HILLS output
+  and continuation from saved bias state.
+
+- Add `OPES` and its Explore mode to `turbomace.md` (#731). Both support adaptive kernel widths, compression,
+  KERNELS output and restarts. An optional Triton implementation accelerates compression on supported NVIDIA GPUs.
+
+- Share a native metadynamics or OPES history across structures in one MD run with `walkers=` (#732).
+  Each group stays on one device and adds deposits in walker order. Surviving walkers retain the shared history
+  when a walker fails.
+
+- Add `NativeCentroidBias` to `turbomace.pimd` for restraints, walls, moving restraints, direct metadynamics
+  and OPES (#734). Bias updates can run inside speculative chunks and resume from checkpoints. Supported
+  umbrella windows use native restraints automatically.
+
+- MD with PLUMED (#991): the MD guide's "Bias a run with PLUMED" section now says why each remaining refusal
+  stands (`METAD` or passthrough inputs with a `Ramp`, `domains=` and `MultiGPU`, HMA, other Monte Carlo moves, a
+  managed run's continuation), and the errors give the same reasons. Nothing that ran before is refused, and
+  nothing refused now runs; the refusal test also covers HMA and `domains=`.
+
+- Check the BLAS libraries used by the CPU engine on Linux AArch64 (#822). If either single- or double-precision
+  GEMM resolves to Cray LibSci, engine creation stops with instructions for switching to OpenBLAS. This prevents
+  crashes and incorrect results observed on NVIDIA Grace.
+
+- Fix the training path's projected contraction and convolution (`TrainableProgram`, #799, #798) when blocks or
+  instructions share a coupling index table but not its values: their plans were cached by the index table's name
+  alone, so the second used the first's plan. The plans are now keyed by every tensor and size they read. The
+  exporter gives every block its own tensors, so exported models were not affected; a test of tied blocks covers it.
+
+- Follow PLUMED stop requests in `turbomace.pimd` and `turbomace.md` (#850): a `COMMITTOR` that reaches its basin
+  ends that walker or structure (`PIMDResult.stopped`, `MDResult.stopped`, not `failed`) and the others go on (MD:
+  in a new batch from the same step). PIMD checkpoints keep the stopped walkers, and a run whose walkers have all
+  stopped writes a last checkpoint. Before, PLUMED raised at the stop ("your md code cannot handle plumed stop
+  events"). Both backends register the stop flag.
+
+- Add `PlumedReplicas.run` for fixed-cell walkers sharing a PLUMED OPES bias
+  over MPI, with one or more beads per rank, a cross-rank model check and
+  coordinated restart checks (#974).
+
+- Add an opt-in CUDA convolution shortcut that reuses lower angular projections for vector inputs (#773).
+  Set `TM_CG_REUSE=1` to try it. It remains off by default because timings depend on the model and precision.
+
+- Combine four warps’ edge derivatives before the atomic updates in eligible dense SM80 fp32 joint angular receivers above 12 atoms per streaming multiprocessor.
+
+- Fix an FP64 CUDA launch failure on GPUs with less than 120 KiB of shared memory per block for 96-channel convolutions with 40 outputs per channel.
+
+- Add optional `TurboMACECalculator.autotune(atoms)` for repeated CUDA fp32 spline evaluations. It compares forward kernels that vary the work per warp and reuse of radial weights. It screens challengers in 16 calls, extending races within 3% to at most 32 calls. It reports the sample counts in `screen_calls` and confirms wins with full measurements. It skips the last timing pair when the median saving cannot reach 2%. It caches separate choices for the original and shorter neighbour lists. Both lists share one model fingerprint per call and repeat lookups reuse the library digest.
+
 - Combine the fixed-cell displacement check, pinned input copies and
   CUDA submission on eligible automatic fp32 list hits.
 
@@ -991,6 +1112,20 @@
 - The three CPU domain-decomposition test files (`test_domain_cpu.py`, `test_longrange_domains_cpu.py`,
   `test_md_relax_domains_cpu.py`) are one file, `tests/domain_decomposition/test_domains_cpu.py`, with the same tests
   and port ranges (#744).
+- Four more small test files fold into their feature's file (#744): `test_composition.py` (`SumModel` in the drivers)
+  into `tests/interfaces/test_frontend_potentials.py`; the A/B child runner's own tests into
+  `tests/backends/cpu/test_cpu_conv_numa.py`, whose two-share child they now start for the schedule test; the CUDA
+  field-response tests into `tests/parity/test_polar_response.py`, on its dipole model and cases; and the
+  GPU-checkpoint export tests into `tests/export/test_checkpoint.py` (formerly `test_metatrain.py`, now every test of
+  `turbomace.export.checkpoint`). The same 11 tests pass.
+- The MD and PIMD statistical tests take the exact references they share from one home (#741):
+  `tests/support/exact_refs.py` holds the ideal gas's Gamma volume law (`gamma_law`, and `gamma_gas` for the PIMD
+  starts drawn from it, with the same random numbers as before), the walker averages (`replicate_mean`,
+  `walker_mean`), the harmonic trap's exact finite-P `<q^2>` and potential for Trotter or Eco springs (`trap_q2`,
+  `trap_potential`, `quantum_q2`), and the H -> D substitution free energy and quantum excess. Eleven test files had
+  their own copies. `support/md_helpers.py` holds the LJ argon state point and its CRescale (`ARGON_NPT`,
+  `argon_crescale`) used by the Monte-Carlo and molecular barostat checks, and `support/pimd_helpers.hydrogens` holds the
+  trapped-hydrogen walkers. Every test keeps its own runs, statistic and tolerance; the same tests pass.
 - `PlumedBias` is checked against `plumed driver` on identical frames (#854): two walkers in a triclinic periodic
   cell, each with its own fixed charges, under the managed and the passthrough policy. The CVs, the bias energy,
   every atom's force and the virial agree to 1e-12 at every step; a dipole restraint reads the charges.

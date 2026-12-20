@@ -146,6 +146,15 @@ def state_from(structures, P, temperature=300.0, masses=None, walker_ids=None, d
         else temperature, P, torch.device(device))
 
 
+def hydrogens(n_walkers, n_atoms, spacing=0.3):
+    """``n_walkers`` copies of ``n_atoms`` hydrogens on the diagonal, ``spacing`` A apart per axis (the trap tests'
+    start)."""
+    from ase import Atoms
+
+    return [Atoms("H" * n_atoms, positions=np.zeros((n_atoms, 3)) + spacing * np.arange(n_atoms)[:, None])
+            for _ in range(n_walkers)]
+
+
 def trap_calculator(k, centre=(0.0, 0.0, 0.0)):
     """An ASE calculator of :class:`HarmonicTrap` (one force constant for every atom)."""
     from ase.calculators.calculator import Calculator, all_changes

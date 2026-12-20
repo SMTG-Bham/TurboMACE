@@ -261,3 +261,40 @@ def test_projected_derivatives_match_finite_differences(variant):
         for w, d in zip(weights, direction):
             w.add_(h * d)
     assert analytic == pytest.approx((up - down) / (2 * h), rel=1e-6)
+
+
+def test_tied_blocks_share_weights_and_never_a_stale_plan():
+    """Tied blocks (#799): two contraction blocks of different layers reading one weight tensor train it as one
+    parameter, and blocks or convolution instructions that share their coupling index table but not its values
+    get their own plans (a plan cached by the index table alone gave wrong energies), against the reference
+    contraction."""
+    base = variant_export("three_layers")
+    args = _args(base, sample_structures())
+    sym = [i for i, op in enumerate(base.ops) if op.op == "symcon"]
+    conv = [i for i, op in enumerate(base.ops) if op.op == "conv"]
+
+    tied = copy.deepcopy(base)
+    a, b = tied.ops[sym[1]], tied.ops[sym[2]]
+    assert tied.tensors[a.params["w0"]].shape == tied.tensors[b.params["w0"]].shape
+    b.params["w0"] = a.params["w0"]
+
+    shared = copy.deepcopy(base)
+    a, b = shared.ops[sym[1]], shared.ops[sym[2]]
+    assert np.array_equal(shared.tensors[a.params["uidx0"]], shared.tensors[b.params["uidx0"]])
+    b.params["uidx0"], b.params["mono0"] = a.params["uidx0"], a.params["mono0"]
+    shared.tensors[b.params["uval0"]] = 1.7 * shared.tensors[b.params["uval0"]]
+    a, b = shared.ops[conv[1]], shared.ops[conv[2]]
+    assert np.array_equal(shared.tensors[a.params["cg_idx0"]], shared.tensors[b.params["cg_idx0"]])
+    b.params["cg_idx0"] = a.params["cg_idx0"]
+    shared.tensors[b.params["cg_val0"]] = 0.6 * shared.tensors[b.params["cg_val0"]]
+
+    for program, n_weights in ((tied, len(TrainableProgram(base).weights) - 1), (shared, None)):
+        ref = TrainableProgram(program, contraction="reference")
+        new = TrainableProgram(program)
+        assert n_weights is None or len(new.weights) == len(ref.weights) == n_weights
+        e0, f0, g0 = _step(ref, args)
+        e1, f1, g1 = _step(new, args)
+        np.testing.assert_allclose(e1, e0, rtol=0, atol=1e-11 * max(1.0, float(e0.abs().max())))
+        np.testing.assert_allclose(f1, f0, rtol=0, atol=1e-11 * max(1.0, float(f0.abs().max())))
+        for x, y in zip(g0, g1):
+            np.testing.assert_allclose(y, x, rtol=0, atol=1e-10 * max(1.0, float(x.abs().max())))

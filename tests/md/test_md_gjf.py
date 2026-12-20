@@ -21,6 +21,7 @@ import torch
 from ase import Atoms, units
 from ase.md.velocitydistribution import MaxwellBoltzmannDistribution, Stationary
 
+from support.exact_refs import gamma_law
 from support.md_helpers import HarmonicModel, IdealGasModel, argon
 from support.relax_helpers import RC, LJModel, pair_energy
 from turbomace.md import GJF, NPT, NVT, Bussi, Ensemble, Langevin, LangevinPiston, ensemble_from_dict, MD
@@ -176,7 +177,7 @@ def test_langevin_piston_samples_the_ideal_gas_volume():
     temp, p_gpa, n_at, dt = 300.0, 0.01, 16, 40.0
     kt, p = units.kB * temp, p_gpa * units.GPa
     n_eff = (3 * n_at - 3) / 3
-    mean = (n_eff + 1) * kt / p
+    mean, var = gamma_law(n_eff + 1, kt, p)
     rng = np.random.default_rng(0)
     gases = []
     for s in range(16):
@@ -189,9 +190,9 @@ def test_langevin_piston_samples_the_ideal_gas_volume():
     steps = int(48000 / dt)
     res = MD(IdealGasModel(), ensemble=ens, timestep=dt, log_interval=max(1, int(40 / dt)), seed=2, skin=0.0).run(gases, temperature=temp, steps=steps)
     v = np.concatenate([r.log["volume"][r.log["step"] >= steps // 6] for r in res])
-    print(f"ideal gas dt={dt}: <V>/exact {v.mean() / mean:.4f}, var/exact {v.var() / (mean * kt / p):.4f}")
+    print(f"ideal gas dt={dt}: <V>/exact {v.mean() / mean:.4f}, var/exact {v.var() / var:.4f}")
     assert abs(v.mean() / mean - 1) < 0.01
-    assert abs(v.var() / (mean * kt / p) - 1) < 0.08
+    assert abs(v.var() / var - 1) < 0.08
 
 
 def _npt_volumes(ens, dt, steps, n=6, seed=3, temperature=60.0, **kw):

@@ -29,6 +29,9 @@ static inline int64_t tm_dyn_grain(int64_t n, int64_t cap) {
 }
 
 namespace turbomace::blas {
+// Check both resolved GEMMs before CPU workers can enter BLAS.
+void check_provider();
+
 // Row-major C[m,n] (+)= alpha * op(A)[m,k] * op(B)[k,n]
 void gemm(bool transA, bool transB, int64_t m, int64_t n, int64_t k, double alpha,
           const double* A, int64_t lda, const double* B, int64_t ldb, double beta, double* C,

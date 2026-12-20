@@ -105,6 +105,31 @@ For `--factor-symcon`, keep the merge setting identical. Compare
 The two programs have distinct hashes, so the same-input engine regression
 gate cannot compare the two exports directly.
 
+For CUDA forward calibration, compare a fresh default model with a separate
+`TurboMACECalculator` after `autotune(atoms, refresh=True)`. Record the returned
+schedule and calibration time separately. Measure repeated and moving frames
+with identical skin settings. Include an untuned build control, odd atom counts,
+changed graph densities and a return to the original graph. Profile outside
+timing and verify the schedule in the `TM_DEBUG=1` log. Check which list is
+active in each timing window. On a stationary structure, the switch may be
+as early as call 16 or as late as call 256.
+Check the fallback to the longer list after a displacement. Include incomplete
+512-row tiles for `reuse` and rattled structures to test the factored kernels.
+Record first and subsequent cache hits separately with the same saved schedule.
+Retain `screen_calls` (16 or 32), `confirmation_ms` and `pruned_calls`.
+Count how many pairs were needed and use fresh frames for the independent
+comparison. Only complete samples have screening medians.
+The calibration thresholds do not change the 3% regression gate.
+See the [adaptive screening comparisons](baselines/cuda-adaptive-2026-12-18/README.md)
+for fresh searches, cache hits and repeat runs.
+The [CUDA calibration results](baselines/cuda-autotune-2026-12-18/README.md)
+include a trajectory replay script, time to recover the search cost and
+controlled comparisons on the RTX 3060, A100 and B200.
+
+For a CUDA forward split that exceeds the shared memory limit, use
+`TM_FWD_J=1` as the working control. Record the per-block limit, precision,
+channels per lane and output width. Check the switch in a separate debug run.
+
 For CUDA resident inputs, time host and device positions separately. Include a stream change and replace the pinned input while leaving the device storage in place. Compare energy, forces and virial with `TM_STATIC_IO=0`.
 
 Compare short CUDA force and virial calls with the default, `TM_TAIL_FUSE=1` and `TM_TAIL_FUSE=0` in separate processes. Include a graph with a row longer than 64 edges and a graph above 4,096 edges.
@@ -227,13 +252,14 @@ the selector flags below.
 | `committee-force-variance`, `committee-mean-folding` | `committee_force_variance.py`, `committee_mean_folding.py` | Variance takes no arguments. Folding takes `MODEL.tmace`. |
 | `committee-trained-mean`, `committee-trained-readouts` | `committee_trained_mean.py`, `committee_trained_readouts.py` | Readouts take `MODEL.tmace DATA_DIR` and optionally `--all-readouts` and `--md`. |
 | `dispersion` | `bench_dispersion.py` | `--host`: `dispersion_cpu.py` |
+| `cg-reuse` | `cg_reuse.py` | `--sass`: `cg_reuse_sass.py` (two `TM_KERNEL_CACHE` directories, cuobjdump) |
 | `polar` | `polar.py` | `--outputs`: `polar_outputs.py`; `--cpu`: `polar_cpu.py` |
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | [`quartic-mts`](baselines/b200-quartic-transfer-780.md) | `quartic_mts.py` | `--experimental --model PATH --seed N --element Si`, also Ge and C. For C use `--sample-fs 8`. Use `--controls` for matched harmonic comparisons and `--mode cost` for force timings. See the [initial Si study](baselines/b200-quartic-mts-780.md) and [long Ge and fine C controls](baselines/b200-quartic-controls-780.md). |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon` | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon`, `expanded-water` (`--long`: `expanded_long.py`, `--long-analysis`: `expanded_long_analysis.py`, `--paired`: `expanded_paired.py`, `--diagnose`: `expanded_diagnose.py`), `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -616,7 +642,11 @@ use the ordinary receiver on the same host.
 
 On A100, include 216, 512 and 1,000 Si atoms and 625 and 1,080 SrTiO₃ atoms
 in small fp32 tests. Compare joint angular receiver timings against the previous
-build with automatic settings and repeat after sustained use.
+build with automatic settings and repeat after sustained use. Include partial
+32-edge tiles, neighbours outside the radial cutoff, graphs above and below
+12 atoms per SM and a cell above 2,048 atoms.
+See the [SM80 receiver measurements](baselines/cuda-joint-sm80-2026-12-18/README.md) for
+separate receiver and end-to-end timings.
 
 On A100, compare single-element MPA-0 medium fp32 with `TM_GRID_STEPS` unset and
 with `TM_GRID_STEPS=1`. Use `TM_DEBUG=1` for an untimed call to verify the
@@ -1156,6 +1186,12 @@ host syncs and CUDA graph chunks for 1, 8 and 32 windows.
 
 ## PLUMED per step across walkers
 
+These measurements cover independent contexts. For shared OPES, time
+[`opes_walkers.py`](../examples/pimd/opes_walkers.py) across all ranks and
+report the rank count, beads per walker, MPI implementation and deposition interval.
+Record any OPES state writes and checkpoint intervals separately. State whether
+the timing includes startup and the collective model check.
+
 `turbomace bench plumed-walkers` times what `pimd` does per batch step with a PLUMED bias, without the model:
 centroids, every walker's evaluation and `update`, and the force on the device. It sweeps walkers, beads and devices
 against the device `DistanceRestraint`, with passthrough inputs (where `PlumedBias` has them), PRINT at every step and
@@ -1212,7 +1248,10 @@ ridge path of `turbomace.readout_fit`, and checks the exported program on the en
 (`orientation="weights"`) against one pass per atom coordinate, seeded in every structure of a batch at once
 (`"coordinates"`, #804). It runs on the rMD17 molecules of `readout-ridge` and on 135-atom SrTiO3 cells with stress,
 where the weight sweep has fewer passes. It reports time, CUDA peak memory, the difference between the two designs
-and the choice `"auto"` makes. See the [15 December baseline](baselines/readout-sweeps-2026-12-15.md).
+and the choice `"auto"` makes. On CUDA it also reports the peak of `forces=False` (energies and φ, no derivative graph
+kept), so the difference is what keeping the graph costs. `--cases` loads only the molecules it selects. See the
+[15 December baseline](baselines/readout-sweeps-2026-12-15.md) and the
+[19 December memory baseline](baselines/readout-sweeps-memory-2026-12-19-rtx4080.md).
 
 `turbomace bench readout-stability MODEL.tmace DATA_DIR` takes `readout-ridge`'s fits away from their data: the
 penalty sweep, the fitted correction on test frames stretched ×1.5 and ×2, and Langevin NVT at 500 and 1000 K (bonds

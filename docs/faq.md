@@ -1,5 +1,25 @@
 # Troubleshooting
 
+## Why did autotune return auto?
+
+The usual kernel can already be fastest. Calibration also keeps it when
+no eligible alternative passes the accuracy check or the timing improvement
+does not repeat. Inspect `report["timings_ms"]` on a fresh search.
+Use `screen_calls` to distinguish short screens from full ones. A lower
+screening time alone is insufficient. Check `confirmation_ms` for
+repeat timings. If neither the screen nor the first confirmation saves 2%,
+a further comparison cannot change the result. A candidate in `pruned_calls` passed the numerical check
+but could no longer beat the fastest complete screen. The report omits
+schedules that cannot run or fail the numerical check.
+
+An `inner` entry reports the shorter list separately. A moving trajectory
+may use only the original list, even when calibration finds a faster kernel
+for the shorter one. A cached list has no timing samples.
+The first lookup in a process reads the native library to identify the build.
+To repeat the measurement on an idle GPU, call
+`atoms.calc.autotune(atoms, refresh=True)`. See the
+[eligibility rules](reference/configuration.md#cuda-forward-calibration).
+
 ## Why does MP-0 speed up more than MPA-0 on CUDA?
 
 In the tested MP-0 medium checkpoint, eight projections after the second
@@ -240,6 +260,13 @@ Try `radial="exact"` for a one-off calculation. For several evaluations per mode
 before loading the model. The initial saving depends on how much of the distance
 range the current graph covers. See [short CPU jobs](guide/compute.md#short-cpu-jobs).
 
+## Why does CUDA use one warp even with `TM_FWD_J=4`?
+
+A split needs extra shared memory for the partial sums. Both two and four
+warps use a buffer sized for the whole block. If it would exceed the device
+limit, CUDA uses one warp per channel group. Set `TM_DEBUG=1` to see the
+requested byte count.
+
 ## Why does the fastest CUDA setting depend on system size?
 
 On A100 and B200, eligible mixed layers can switch matrix kernels at 256 and 512 atoms,
@@ -419,6 +446,10 @@ generated a four-wide backward kernel. A separate `small joint receiver`
 message confirms selection on a small graph. Compilation alone does
 not confirm which kernel ran.
 
+`SM80 joint block sums` indicates that the launch uses four-warp reduction.
+It requires more than 12 atoms per streaming multiprocessor and at least
+32 edges per atom on average.
+
 On A100, `SM80 slab grid` shows the forward tile size. It can appear
 from 1,024 atoms in fp32 (896 for eligible dense two-species graphs)
 or 2,048 in fp64. Eligible large
@@ -500,6 +531,16 @@ For second derivatives through the PyTorch op, use a CPU or CUDA float64 model w
 ## Why did a large CUDA calculation slow down after offloading?
 
 The calculator can rebuild neighbours to avoid holding a large explicit edge list. An explicit positive ASE skin retains the list if it fits. With `TM_H_STREAM_FWD=1`, sender rows also move back from host memory during the forward pass. Leave this option off when ordinary tiling fits. See [large systems](guide/large-systems.md).
+
+## Do several OPES walkers share their history automatically?
+
+Each ordinary `PlumedBias` input has its own context. To share a history, use
+[`PlumedReplicas`](guide/pimd.md#share-an-opes-bias-across-mpi-walkers) with
+`OPES_METAD WALKERS_MPI`. Use one bead for classical dynamics through this interface.
+Use the same model and model inputs on every rank. Each rank can use its own GPU.
+Pointing independent walkers at the same output file risks corrupting it.
+To continue a group, keep its [OPES state and rank checkpoints](guide/pimd.md#resume-a-shared-opes-run)
+together.
 
 ## Which window follows a structure when MD splits the batch?
 

@@ -64,6 +64,55 @@ Drivers with several stages (`rpmd`, `rpmd_rate`, `isotope_free_energy`, `isotop
 
 The [PIMD API](../reference/modules/pimd.rst) describes constraints, constant-pressure sampling, estimators, biases and restart compatibility. The [worked PIMD examples](https://github.com/SMTG-Bham/TurboMACE/tree/main/examples/pimd) cover classical versus quantum water, isotope substitution and kinetic isotope effects, spectra, and umbrella sampling with restarts; run each script with `--help`.
 
+## Use a native centroid bias
+
+Pass a molecular dynamics bias to `NativeCentroidBias`. The example deposits a hill every
+20 steps on the distance between the first two atoms' centroids, in angstroms.
+
+```python
+from turbomace.cv import Distance
+from turbomace.md import Metadynamics
+from turbomace.pimd import NativeCentroidBias, pimd
+
+metad = Metadynamics(Distance(0, 1, mic=False), sigma=0.05, height=0.02,
+                     temperature=300, biasfactor=8, pace=20, capacity=500)
+results = pimd([atoms], model, beads=8, temperature=300, timestep=0.5,
+               steps=10000, bias=NativeCentroidBias(metad),
+               checkpoint_dir="centroid-run", checkpoint_interval=1000)
+```
+
+The same wrapper accepts `OPES` and `NativeBias` sums of restraints, walls and moving
+restraints. Atom indices start at zero within each walker. The Hamiltonian includes
+`P B`, so every bead gets the full centroid force. The barostat uses the derivative of
+`B` with respect to strain. The PIMD log records `bias` and `bias_ext` (respectively
+`B` and `P B`). Omit the MD `colvar` argument. Optional `hills` or `kernels` files are
+written at close. The kernels use the PLUMED stretched Gaussian convention.
+Pass `walkers=[0, 0]` to the sampling bias for two walkers sharing a history and
+allow capacity for both walkers.
+
+Allow enough capacity for every deposition through the final step, including steps
+before a restart. History updates run on the device after the second kick. If the
+driver retries a chunk, it restores the previous counters and forces before replay.
+To resume, use the same bias parameters and checkpoint directory. The checkpoint
+contains the full history and moving-restraint state, so no text files are needed.
+
+On CUDA, direct metadynamics and OPES replay evaluation and history updates as
+separate CUDA graphs. The step counter advances outside capture so that a retry
+uses the original deposition schedule. For a reference run, set `TM_PIMD_GRAPH=0`
+and `TM_PIMD_SYNC=1` to disable graph replay and check each step individually.
+
+To run the optional comparisons in `tests/pimd/test_native_centroid.py`, set
+`TM_PIMD_OFF23_SMALL` to a converted MACE-OFF23 small model and export
+`TM_DETERMINISTIC=1` before starting Python for bitwise CUDA comparisons.
+The graph tests use the default neighbour skin. Restarting rebuilds the
+neighbour list, which can change the last bits of the model sums even in
+unbiased runs. The exact restart checks use `skin=0` for both trajectories so
+their lists rebuild at every step. This adds cost.
+
+The CPU OPES comparison uses the OPES module in the PLUMED kernel or a trusted
+plugin specified by `PLUMED_OPES_PLUGIN`. It checks the centroid trajectory,
+bias energies and deposited kernels for fixed input sigma and no compression.
+
 ## Use a PLUMED centroid bias
 
 Install the PLUMED Python bindings and a matching kernel library. If the kernel is not found, pass its path as `kernel=` or set `PLUMED_KERNEL`. Supply one PLUMED input file per walker. A single path is valid for a single walker.
@@ -88,7 +137,87 @@ The bias acts on the centroid. Inputs may use `UNITS`, `DISTANCE`, `COMBINE`, `R
   - keep the same inputs.
 - **The potential energy:** an `ENERGY` action works in one-bead runs (classical sampling with `beads=1`). TurboMACE passes the model's energy, forces and, under a barostat, its strain derivative, so a bias `B(U)` adds `dB/dU` times the model force. With several beads it raises: a bias on the bead-averaged potential is not defined here.
 - **Atomic charges:** for actions that read charges, such as `DIPOLE`, pass fixed partial charges in elementary charges with `PlumedBias(..., charges=[q_walker0, q_walker1, ...])`: one array per input, one value per atom in the walker's atom order. TurboMACE refuses a net charge, non-finite values, the wrong length and charges that depend on the model (a tensor that requires gradients). A restart refuses different charges. Without them, such an input fails at its first step and the error points to `charges=`.
-- **Not supported:** PLUMED's stop requests are not followed. TurboMACE makes no exact-recovery claim, such as `umbrella_pmf`, for these inputs.
+- **Stop requests:** a `COMMITTOR` that reaches a basin (without `NOSTOP`) ends that walker at that step. Its result has `stopped=True` (not `failed`): its `steps`, `beads`, `energy` and log are its state at the stop. The other walkers go on, and the run ends when none is left. A checkpoint keeps the stopped walkers, so a resumed run returns them as they were. PLUMED latches the request at its calculation, so a calculation that is later discarded or retaken still counts. Replica exchange and shared OPES groups cannot lose a walker, so a stop request there raises. Classical MD follows stop requests the same way ([MD guide](md.md#bias-a-run-with-plumed)).
+- **Not supported:** TurboMACE makes no exact-recovery claim, such as `umbrella_pmf`, for these inputs.
+
+## Share an OPES bias across MPI walkers
+
+`PlumedReplicas(comm).run` runs one walker per rank. Each walker contributes to the same
+PLUMED `OPES_METAD` history and feels its bias at its own collective variable. Each rank
+holds one model and a complete ring polymer. Use `beads=1` for classical sampling or
+more beads for a centroid bias. The walkers keep their own coordinates.
+
+Use the same MPI implementation for the launcher, `mpi4py` and PLUMED. With the MPI
+compilers on your path, run the [water angle example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/opes_walkers.py)
+from the checkout with a model for H and O and a new directory on a shared filesystem.
+
+```bash
+python -m pip install mpi4py
+PLUMED_MPI=1 PLUMED_OPES=1 bash build_tools/install_plumed.sh
+export PLUMED_KERNEL="$PWD/.conda/plumed/lib/libplumedKernel.so"
+mpiexec -n 2 python -m mpi4py examples/pimd/opes_walkers.py \
+    --model model.tmace --device cpu --beads 8 --run-dir water-opes
+```
+
+For your own system, call the following on the MPI main thread of every rank.
+
+```python
+from mpi4py import MPI
+from turbomace.pimd import PlumedBias, PlumedReplicas
+
+group = PlumedReplicas(MPI.COMM_WORLD)
+bias = PlumedBias("plumed.dat", policy="passthrough")
+result = group.run(atoms, model, beads=8, bias=bias, temperature=300,
+                   timestep=0.25, steps=1000, seed=23)
+```
+
+- Supply a single trusted input containing one `OPES_METAD` with `WALKERS_MPI` and an
+  absolute `FILE` path. Keep the file contents, model, atom order, masses, cell,
+  temperature, timestep, bead count, steps and seed the same across ranks.
+  Starting positions and GPU indices can differ. The group rank separates the random streams.
+  Before the first force call, ranks compare the checkpoint identities of the model,
+  model inputs, dispersion and any contraction correction. For TurboMACE this includes
+  the program and weights. For a stand-in without a program, only its class name
+  and cutoff identify the model. Check any other stand-in parameters yourself.
+- In the example PLUMED writes one `KERNELS` file and separate `COLVAR.0` and
+  `COLVAR.1` files. TurboMACE appends `.rank0`, `.rank1`, etc. to the logs.
+  For independent groups use `MPI.COMM_WORLD.Split` and a separate directory
+  and seed for each group. The caller owns the communicator.
+- Use fixed-cell runs with the Python PLUMED backend. Replica exchange, dropping
+  a walker and splitting a walker across GPUs are unsupported.
+  Do not use `INCLUDE`, `LOAD` or restart directives. A failed walker stops the group
+  at a coordination point with `ReplicaError`. A lost rank or failure inside a native
+  collective may still require the MPI launcher to terminate the job.
+
+### Resume a shared OPES run
+
+Give each rank its own checkpoint directory and all ranks the same two absolute
+paths for the kernel list and the OPES state. Start with unused paths. For example,
+after defining the collective variable `angle` in radians with energies in eV, use
+
+```text
+opes: OPES_METAD ARG=angle SIGMA=0.05 PACE=5 BARRIER=0.1 WALKERS_MPI FILE=/shared/run/KERNELS STATE_WFILE=/shared/run/STATE STATE_RFILE=/shared/run/STATE STATE_WSTRIDE=100
+```
+
+Use an explicit `SIGMA`, `PACE` of at least two and a positive `STATE_WSTRIDE`
+divisible by `PACE`. Make the final step and checkpoint interval multiples of
+`STATE_WSTRIDE`. PLUMED skips deposition on the first update after restart.
+These settings place that update between depositions.
+
+```python
+options = dict(beads=8, temperature=300, timestep=0.25, seed=23,
+               checkpoint_interval=100, checkpoint_dir=f"ck-{group.rank}")
+group.run(atoms, model, steps=500, bias=bias, **options)
+resume = PlumedBias("plumed.dat", policy="passthrough", continuation=True)
+result = group.run(atoms, model, steps=1000, bias=resume, **options)
+```
+
+The second call advances another 500 steps. Keep the original rank ordering,
+input files and model. The driver checks the common checkpoint step, group size,
+SHA-256 of `STATE` and byte count of `KERNELS`. A kernel list alone cannot
+restore OPES. PLUMED owns both files and any printed records. Save matching
+copies if you need to roll back. TurboMACE neither repairs those files nor
+guarantees an atomic checkpoint across ranks after a crash.
 
 ## Replica exchange
 
@@ -133,3 +262,19 @@ For a vector of `d` CVs, call `cv.bind_many(variables, offsets, cells, pbc)`
 once. The resulting callable takes the current positions and cells and returns
 values of shape `(systems, d)`, gradients of shape `(atoms, d, 3)` and strain
 derivatives of shape `(systems, d, 3, 3)`. Columns follow the input order.
+
+## Centroid sampling timings
+
+On an A100 with MACE-OFF23 small and 64 water molecules, the CUDA test above
+measured the following times over 100 steps in ms per step (job 65132651).
+The 32-bead run used classical initialization.
+
+| Beads | Unbiased | PLUMED | Native graphs | Native direct |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 2.97 | 3.52 | 3.24 | 5.76 |
+| 32 | 6.34 | 6.89 | 6.60 | 9.11 |
+
+Native graphs and unbiased dynamics each recorded 59 host synchronizations
+at 8 beads and 82 at 32 beads. PLUMED recorded 117 and 128 respectively.
+These are short timings. In a separate run (job 65132587) native graphs
+took 3.76 ms versus 3.65 ms with PLUMED at 8 beads.
