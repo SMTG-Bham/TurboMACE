@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `bench/skin_stretch_driver.py` gains `--batch`, `--reps`, `--widen` and two variable-cell cases without imposed
+  motion, `compress` and `anneal` (#1025, `bench/baselines/b200-stretch-batches-1025.md`). On a B200 the stretch
+  check saves 54–57% under imposed motion at 8 structures. It stays dormant, within ±1.2%, in physical NPT. Batches
+  above 8 systems or 2,048 atoms would need a multi-block native `cuda_md_stretch`.
 - `bench md-schedule` measures the SM100 fixed-cell schedule forced for other NVT baths and timesteps and for NVE
   (#1025, `bench/baselines/b200-md-schedule-1025.md`). With MPA-0 on one B200, forcing it helps fp64 and the
   CrMnFeCoNi alloy at 0.5 fs (NVE: 2.9–9.8%) and loses at 2 fs. On current main, the shipped Si 512 NVT case
