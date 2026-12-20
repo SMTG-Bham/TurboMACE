@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `turbomace bench cuda-spline-tables` (`bench/cuda_spline_tables.py`) measures CUDA spline tables one fresh process
+  per case: the automatic choice against forced cubic, quintic and exact tables (#970), incremental growth of the
+  element set (#971) and host builds (#972). It records table bytes, build and first-call times, steady-state time,
+  device memory sampled through NVML and host RSS. The B200 results are in
+  [`bench/baselines/b200-spline-tables-970.md`](bench/baselines/b200-spline-tables-970.md):
+  - quintic is 23–27% faster than the exact MLP at 30 elements but 1.5–2.2× slower than cubic;
+  - an automatic fallback to quintic first pays for an uncached over-budget cubic search (0.6 s fp32, 1.7 s fp64);
+  - adding an element reuses 48–50 of about 60 pair tables at 12 elements but none at 8, and holds the old and new
+    tables at once.
+  - `grid` rechecks `TM_GRID_STEPS=3` on single-element Si, Al and C from 64 to 512 atoms (#1024). It cuts
+    coefficient memory by 16–25% but leaves call times within the scatter between processes (−4.0% to +2.0%; small
+    mixed calls −1.5% to +0.7%), so there's no speed case for making it the default.
 - Add `turbomace.cv.Steinhardt`, the Steinhardt bond-orientational order Q_l (l = 1 to 12, typically 4 and 6) as a
   device collective variable for MD and PIMD restraints and native sampling (#963). `mode="local"` averages the
   per-site magnitudes; PLUMED's `Q4`/`Q6 ... MEAN` matches it to 1e-10 after the factor ((2l+1)/(4π))^½ that PLUMED
