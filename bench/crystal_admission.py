@@ -106,7 +106,9 @@ def workflows():
     rattled = base.copy()
     rattled.rattle(0.01, seed=7)
     prim = bulk("Si", "diamond", a=5.431, cubic=True)
-    return [("eos (7 volumes)", eos), ("strain (12 frames)", strain), ("relax", "relax"),
+    return [("eos (7 volumes)", eos), ("eos after the unscaled repeat (1 + 7)", [base] + eos),
+            ("strain (12 frames)", strain), ("strain after the unstrained repeat (1 + 12)", [base] + strain),
+            ("relax", "relax"),
             ("phonon (6 displacements)", phonon), ("rattled frame", [rattled] * 3),
             ("static repeat (8 calls)", [base] * 8), ("unit-cell relax then *8", prim)]
 
@@ -263,6 +265,7 @@ def main(argv=None):
     ap.add_argument("model", help="MPA-0 or MP-0 medium .tmace (r_max 6)")
     ap.add_argument("--precision", nargs="+", default=["fp64"], choices=("fp32", "mixed", "fp64"))
     ap.add_argument("--study", nargs="+", default=["build", "workflow"], choices=("build", "workflow", "reject"))
+    ap.add_argument("--only", nargs="+", help="workflow: run only the workflows whose names start with these")
     ap.add_argument("--calls", type=int, default=5, help="build: repeat calls after the first (reject: 40)")
     ap.add_argument("--output")
     args = ap.parse_args(argv)
@@ -275,7 +278,8 @@ def main(argv=None):
         if "build" in args.study:
             todo += [(run_build, label, at, args.calls) for label, at in builds()]
         if "workflow" in args.study:
-            todo += [(run_workflow, name, frames) for name, frames in workflows()]
+            todo += [(run_workflow, name, frames) for name, frames in workflows()
+                     if not args.only or name.startswith(tuple(args.only))]
         if "reject" in args.study:
             todo += [(run_reject, label, at, max(args.calls, 40)) for label, at in rejects()]
         for fn, *rest in todo:
