@@ -36,11 +36,16 @@ outputs = {}
 # A partial receiver tile, then a lower density and wider skin lists. Reuse
 # the model so a shape-only dispatch or stale graph capture is visible.
 large = 12 if sto else 11
-for index, repeat in enumerate((4, large, large, large, large, 5 if sto else 4, 6, 5 if sto else 4)):
+repeats = (4, large, large, large, large, 5 if sto else 4, 6, 5 if sto else 4)
+if not sto:
+    repeats += (4,)
+for index, repeat in enumerate(repeats):
     atoms = unit * repeat
     # The isolated atom brings Si to 511, then 512 on the return from large graphs.
     if index == 0 and not sto:
         del atoms[-2:]
+    if index == 8:
+        del atoms[-3:]  # 510 rows including the isolated atom, denser shell
     if index in (5, 6):
         del atoms[-1]
     if index == 2:
@@ -53,7 +58,7 @@ for index, repeat in enumerate((4, large, large, large, large, 5 if sto else 4, 
     if thermal_si:
         atoms.set_cell(atoms.cell * (0.98 if index == 3 else 0.96), scale_atoms=True)
     atoms.rattle(0.08 if thermal_si else 0.0001 if index == 1 else 0.03, seed=9)
-    skin = {5: 1.0, 6: 0.5, 7: 1.5}.get(index, 0.02)
+    skin = {5: 1.0, 6: 0.5, 7: 1.5, 8: 1.0}.get(index, 0.02)
     if index in (3, 4):
         # Thermal lists just inside and outside the per-species density limit.
         del atoms[-(index - 1):]
@@ -71,6 +76,8 @@ for index, repeat in enumerate((4, large, large, large, large, 5 if sto else 4, 
             clusters.append(cluster)
             del atoms[-len(cluster):]
     graph, _, _ = build_graph([atoms, *clusters, isolated], model.r_max + skin, model.species_of)
+    if index == 8:
+        assert 48 < len(graph.sender) / len(graph.positions) <= 74
     if clusters:
         counts = np.bincount(graph.receiver, minlength=len(graph.positions))
         start = len(atoms)
@@ -125,16 +132,24 @@ def test_sm86_large_replay(tmp_path, material, large, small, precision):
     linear = {"TM_MX_H16": "2"} if precision == "mixed" else {"TM_FWD_CPT": "1", "TM_RECV_STAGE": "32"}
     for name, override in [("auto", {}), ("linear", linear)]:
         log = evaluate(name, override)
+        medium = (625, 1080) if material == "sto" else (512, 1728)
+        small_auto = material == "si" and precision == "fp32" and name == "auto"
         for schedule in ("SM86 slab grid", "SM86 split receiver", "SM86 spline row reuse", slabs, ordered):
             for n in (large, large - 2):
                 assert (f"{schedule}, N={n}" in log) == (name == "auto"), log
-            medium = (625, 1080) if material == "sto" else (512, 1728)
             for n in medium:
                 assert (f"{schedule}, N={n}," in log or f"{schedule}, N={n}\n" in log) == (
                     name == "auto" and precision == "fp32"
                 ), log
-            for n in (small, large - 1, large - 3, medium[0] + 1):
+            # The 511-row Si graph uses a single edge group in fp32.
+            # The 321-row oxide and both mixed cases keep the fallback.
+            assert (f"{schedule}, N={small}" in log) == (small_auto and schedule != "SM86 split receiver"), log
+            for n in (large - 1, large - 3, medium[0] + 1):
                 assert f"{schedule}, N={n}" not in log
+        assert (f"SM86 unsplit receiver, N={small}" in log) == small_auto, log
+        assert ("SM86 split receiver, N=510" in log) == small_auto, log
+        assert "SM86 unsplit receiver, N=510" not in log
+        assert f"SM86 unsplit receiver, N={medium[0]}" not in log
         if name == "auto":
             assert f"SM86 spline row reuse, N={large}, channels=16" in log
             assert f"{slabs}, N={large - 2}, channels={channels}" in log
@@ -149,6 +164,7 @@ def test_sm86_large_replay(tmp_path, material, large, small, precision):
     fallback = evaluate("fallback", {"TM_CONV_ORDER": "0"})
     assert (f"{slabs}, N={large - 2}" in fallback) == (material == "sto")
     assert f"SM86 split receiver, N={large - 2}" in fallback
+    assert "SM86 unsplit receiver" not in fallback
     assert ordered not in fallback
     assert "SM86 spline row reuse" not in fallback
 

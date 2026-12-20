@@ -1,5 +1,115 @@
 # Reproducible benchmarks
 
+## CUDA workload matrix
+
+Run `turbomace bench cuda-workloads` on Linux or WSL for the
+[single-GPU measurements](baselines/cuda-workloads.md). Use
+`turbomace bench cuda-simulation` for full NVE and FIRE runs and
+`turbomace bench cuda-history` to test how changes in the element set
+affect subsequent MgO calls. The module commands below run the same drivers.
+
+Use a clean checkout,
+CUDA build, one idle GPU and one CPU thread. Supply a full medium export with
+the elements in the requested cases. Set the model paths below before running.
+
+```bash
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+rev=$(git rev-parse HEAD)
+mkdir -p bench/results/workloads
+out=bench/results/workloads
+for section in scale systems motion interfaces; do
+  python -m bench.cuda_workloads --revision "$rev" --model "$MPA" --section "$section" > "$out/$section.jsonl"
+done
+for model in MP0 OMAT; do
+  python -m bench.cuda_workloads --revision "$rev" --model "${!model}" --section models > "$out/$model.jsonl"
+done
+for precision in fp32 fp64; do
+  for radial in spline exact; do
+    python -m bench.cuda_workloads --revision "$rev" --model "$MPA" --section precision \
+      --precision "$precision" --radial "$radial" > "$out/$precision-$radial.jsonl"
+  done
+done
+python -m bench.cuda_simulation --revision "$rev" --model "$MPA" > "$out/sim.jsonl"
+python -m bench.cuda_history --revision "$rev" --model "$MPA" > "$out/default.jsonl"
+for budget in 768 4096; do
+  python -m bench.cuda_history --revision "$rev" --model "$MPA" --budget-mib "$budget" > "$out/$budget.jsonl"
+done
+```
+
+For interleaved public comparisons, use a matching Symmetrix export and replace
+`--section scale` with `--section public --public-model "$SX"`. Run
+`public-large` and `public-materials` in fresh processes. The first two
+sections require Mg and O. For the last, include all requested elements or
+limit each invocation with, for example, `--systems Si sheet Cu slab cluster`.
+Use `--section smoke --blocks 1` only for setup checks.
+
+Keep stdout JSONL and stderr logs. The first record includes the supplied
+revision and hashes of the files actually loaded. Check them before comparing.
+Use a separate process per section to reproduce the element history and keep
+profiling separate from timing. Inspect every error record and the exit status.
+These workload measurements complement the matched-build `bench.suite compare`
+gate for engine changes.
+
+Use [the fp32 spline cases](configs/cuda_spline_alignment.json) with the
+same full r2SCAN export for both runs. Check the
+[alignment comparison](baselines/spline-row-alignment.md) for timings
+and the memory budget test.
+
+Use [the B200 fp32 cases](configs/cuda_medium_pair.json) with a 128-channel
+MPA-0 style `.tmace` program. The [paired convolution comparison](baselines/b200-medium-pair.md)
+includes the two control sizes and describes the additional single-element test.
+Use [the crossover cases](configs/cuda_pair_crossover.json) to check the
+[lower B200 boundary](baselines/b200-pair-crossover.md) on single cells
+and batches of 216-atom cells.
+
+Use the [CPU convolution backward cases](configs/cpu_conv_backward.json)
+with `--model` and a Sr/Ti/O checkpoint. The [AVX-512 comparison](baselines/cpu-conv-backward-avx512.md)
+records the build flags, elapsed times, peak memory and the 3% gate.
+The [angular gradient reduction](baselines/cpu-angular-sums.md) uses both
+this workload and the single-element silicon cases.
+Use the same two suites for [direct harmonic reads](baselines/cpu-direct-harmonics.md).
+
+For exporter compaction, use the same checkpoint and head at both revisions.
+Record file sizes and [verify the index remapping](../proofs/README.md) on
+the original export. Compare both files on one engine build and report
+steady-state timing separately from storage savings.
+For `--merge-symcon`, use the normally compacted program as the control.
+Report the mode, stored weight and coupling counts, and maximum differences
+in energy per atom, force components and stress components.
+
+For the [MP-0 radial comparison](baselines/cuda-radial-prefix.md), run
+[`cuda_zero_projection_exact.json`](configs/cuda_zero_projection_exact.json)
+with `--model mp0_medium.tmace --require-all` on both loaders. Keep the
+full export and the same native build on each GPU.
+
+For the [spline layout comparison](baselines/cuda-spline-prefix.md), use
+[`cuda_zero_projection_spline.json`](configs/cuda_zero_projection_spline.json)
+on the same MP-0 medium file. Check the grid and stored bytes separately
+with `TM_DEBUG=1`. Larger L2 caches can keep the full layout.
+
+Use the same matrix for the [shared angular projection](baselines/cuda-edge-pullback.md).
+The 64-atom case is a control. In a separate debug run check for
+`shared angular projection` at 216, 512 and 1,000 atoms. Profile the
+backward convolutions and final force and stress pass together.
+
+For `--elements 1 8`, run [the exact CUDA matrix](configs/single_element_exact_cuda.json)
+with `--model ho.tmace` on both loaders. The bulk fixture samples H and O
+from that file. See the [two-element comparison](baselines/binary-exact-cuda.md).
+
+For `--single-element 14`, compare loaders on the same restricted file using
+[`single_element_cpu.json`](configs/single_element_cpu.json) or
+[`single_element_exact_cuda.json`](configs/single_element_exact_cuda.json).
+The CUDA cases use exact radial evaluation on cached graphs with 64,
+216 and 512 atoms in fp32 and fp64. Pass `--model silicon.tmace` and
+`--require-all` to both runs. See the
+[pinned CPU measurements and paired GPU checks](baselines/single-element-cpu.md)
+and the [exact CUDA comparison](baselines/single-element-exact-cuda.md).
+
+For `--factor-symcon`, keep the merge setting identical. Compare
+[shared product counts, contraction profiles and full-call times](baselines/moment-factoring.md).
+The two programs have distinct hashes, so the same-input engine regression
+gate cannot compare the two exports directly.
+
 For CUDA forward calibration, compare a fresh default model with a separate
 `TurboMACECalculator` after `autotune(atoms, refresh=True)`. Record the returned
 schedule and calibration time separately. Measure repeated and moving frames
@@ -298,10 +408,12 @@ which needs a unique `name`. Useful fields: `model.variant`/`model.seed`, `struc
 `structure.seed`, `scope`, `batch`, `threads`, `outputs`, `radial`, `precision`, `cache`, `warmup`, `samples`,
 `iterations`. Local model paths are relative to the configuration file. `--timeout` limits each isolated worker.
 
-For 384 to 2,047 atoms on A100, compare automatic skin with a numeric skin
+For 384 to 2,047 atoms on CUDA, compare automatic skin with a numeric skin
 of 1.0 below 1,024 atoms or 0.5 from 1,024 atoms.
-Include the cost of the 16th eligible call and time a sequence that
-leaves the shorter list after a few calls. Report warm times separately.
+Include the cost of call 16 on SM80 and call 128 on other GPUs except
+for the SM100 range below. For the [call 128 measurements](baselines/ase-inner-reuse.md)
+use 310 calls, then repeat with motion that leaves the shorter list on
+call 131. Report warm times separately.
 
 For [64 to 1,023 atoms on B200](baselines/b200-929.md)
 compare auto with `skin=1.0` after 330 warm-ups. Time the 256th eligible
@@ -523,7 +635,10 @@ For fp32 use 1,023, 1,024 and 1,080 atoms to check the lower boundary.
 Report the mean edge count including the skin. Use the previous revision
 for the 128-row control because `TM_FWD_CPT=1` disables both tile sizes.
 
-For SM86 fp32, also time 512–8,191 atoms. Include the ASE skin change at
+For SM86 fp32, also time 512–8,191 atoms and
+[216–511 atoms with one species](baselines/sm86-small-si.md). Check
+[one edge group](baselines/sm86-short-shell.md) with short neighbour lists.
+Include the ASE skin change at
 1,024 and the inner list at 4,096. Compare the default with each override
 separately and with both together. Use `TM_DEBUG=1` outside the timed loop
 to verify dispatch after each size change.
@@ -563,6 +678,16 @@ Check for `SM86 ordered receiver` on those lists. Time the backward kernel
 separately and include a run with the permutation disabled to test fallback.
 See the [thermal frame measurements](baselines/sm86-thermal-2026-12-17.md)
 for the trajectory recipe, instruction counts and paired resident checks.
+
+For the CUDA fp32 [joint angular receiver](baselines/cuda-joint-receiver.md),
+use `configs/cuda_spline_alignment.json` on the same trained export and check
+the automatic selection separately with `TM_DEBUG=1`. Compare against the
+previous build because explicit tuning can affect other schedules too.
+For [factored radial derivatives](baselines/cuda-receiver-radial.md),
+check both MPA-0 and OMAT-0 on `configs/cuda_mgo.json`. Also test
+4,096 atoms with [the larger case](configs/cuda_mgo_joint.json).
+Verify the actual launch in a separate debug run. Small graphs can
+use the ordinary receiver on the same host.
 
 On A100, include 216, 512 and 1,000 Si atoms and 625 and 1,080 SrTiO₃ atoms
 in small fp32 tests. Compare joint angular receiver timings against the previous
@@ -793,6 +918,107 @@ prepared at load and the species in each graph. Include graph upload when
 measuring one call per composition and report warm graph replay separately.
 
 ## CUDA crystal motion
+
+For automatic CUDA fp32 MP-0 spline reuse, run the
+[one-structure matrix](configs/cuda_mp0_auto.json) with the same
+MP-0 medium export on both revisions. Use `python -m bench.suite compare`
+on the two reports. The matrix measures warm `compute([atoms])` calls.
+Also check displaced frames against `skin=0` and time ASE separately.
+See the [three-GPU measurements](baselines/cuda-mp0-auto.md).
+
+For small cells, run the [64-atom matrix](configs/cuda_auto_small.json) with each
+medium export and compare the same model on both revisions.
+See the [results for small cells](baselines/cuda-auto-small.md).
+
+Run the [8- and 32,768-atom matrix](configs/cuda_auto_limits.json) on both medium
+exports. Include [moving-frame checks](baselines/cuda-auto-limits.md) on either
+side of the previous limits and a sheared cell at the new upper bound.
+
+For large cells, run the [17,576-atom matrix](configs/cuda_auto_large.json) with each
+medium export and compare the same model on both revisions.
+See the [results for large cells](baselines/cuda-auto-large.md).
+
+The [native timing diagnosis](baselines/cuda-native-gap.md) separates
+first-layer dispatch, wrapper time and list padding. Its prebound control
+assumes an already validated sequence of frames.
+
+For the latest [native dense comparisons](baselines/cuda-dense-public.md),
+use 14 alternating cycles per engine and report the hit counts separately.
+
+The [three-GPU recheck](baselines/cuda-auto-public.md) compares both
+reuse policies with Symmetrix and includes zero-skin controls.
+The [table refit trial](baselines/cuda-auto-refit.md) shows why material
+transitions have to be included when measuring warm-up costs.
+
+The [follow-up public comparison](baselines/cuda-fixed-public.md)
+repeats the 128-atom smooth and 1,000-atom jump cases on all three
+GPUs. See the [small convolution trials](baselines/cuda-small-splits.md)
+for the rejected scheduling changes.
+
+The [repeated native profile](baselines/cuda-native-reprofile.md)
+separates public wall time from CUDA activity and tests the effect
+of wider neighbour lists on identical frames.
+
+The [combined public comparison](baselines/cuda-portable-results.md)
+reports default Symmetrix timings alongside explicit skin controls.
+Keep the paired engine gates separate from these ratios.
+
+For [checked fixed-cell submission](baselines/cuda-fixed-call.md),
+verify the current stream on a hit and compare both call orders.
+Include [the cost of axis pruning](baselines/cuda-axis-trial.md)
+when assessing savings on short trajectories.
+
+For [native host timing](baselines/cuda-host.md), include the Python
+call and result copies. Repeat close comparisons in both orders.
+
+For the [dense first-layer basis](baselines/cuda-early.md), use both
+medium models, 64 and 128 atoms, and separate build records. Record the
+first call and steady-state time separately.
+
+For the [small joint receiver](baselines/cuda-small-joint.md), check
+64 and 128 atoms with both medium exports and compare the receiver
+profile separately from end-to-end timings with graph replay.
+
+For [pruning centred lists](baselines/cuda-compact.md), measure 224
+calls including setup. Include the 512-atom Si and sheared controls.
+
+For [centred searches](baselines/cuda-auto-centre.md), report the
+transition cost as well as steady state. Check the number of edges,
+the observed skin and parity against fresh evaluations on all frames.
+
+Use the [moving gate](baselines/cuda-auto-motion.md) for changes to
+automatic width selection. Include large independent displacements,
+strain and the fixed-cell cycles. Record the skin for both engines
+when making a public comparison.
+
+For MPA-0 and OMAT-0 medium use the [density model matrix](configs/cuda_density_auto.json)
+with `--model` set to the same export for each pair of runs. Compare each
+model separately. Check moving cells, rebuilds and unrelated structures
+as well as warm calls. See [the measurements](baselines/cuda-density-auto.md).
+When measuring [submission after list expiry](baselines/cuda-cell-submission.md),
+record identical positions and cells, replay both builds in separate
+processes and compare each timed frame against a fresh search.
+
+The [CUDA MgO matrix](configs/cuda_mgo.json) uses the starting geometry
+of the fixed-cell [trajectory comparison](baselines/cuda-mgo-dynamics.md).
+Pass an export supporting both Mg and O with `--model`. Structure kind
+`mgo` repeats the eight-atom cubic rocksalt cell (4.21 Å) along all
+three axes and adds a seeded 0.01 Å rattle. Compare these static calls
+separately from moving frames, where padding and rebuild costs can differ.
+For [compact basis lookup trials](baselines/cuda-basis-location.md),
+count both reuse in the basis and combined writes in the density pass.
+Check the forward cost separately if an earlier lookup replaces a
+combined launch. Keep profiles separate from wall timings.
+For [dense CUDA scheduling](baselines/cuda-dense-schedule.md), run both
+MPA-0 and OMAT-0 medium exports. Check the 1,000-atom graph and end-to-end
+times separately and count list hits on identical trajectory frames.
+On BlueBEAR A100, set `defaults.warmup` to 640 in a copy of the matrix
+for both builds. The 512-atom OMAT-0 samples changed speed after the
+default 40 warm-up calls on two nodes.
+
+For [SM80 joint receiver loads](baselines/cuda-receiver-loads.md)
+measure the receiver and the complete backward convolution in a separate
+profile. Use the same list and frame sequence in both timed builds.
 
 The [B200 automatic reuse tests](baselines/b200-promotion-877.md)
 compare static, uniformly deformed, periodically moving and independently
