@@ -89,9 +89,6 @@ kernel void conv_recv_jit(constant long& N [[buffer(0)]], constant int& C [[buff
     fp gyl[NYP];
     for (int k = 0; k < NYP; ++k) gyl[k] = 0;
 )MSL";
-  if (fuse) o << R"MSL(    fp ghl[NCI];  // dE/dh of this edge (sender features), written per edge when write_he
-    for (int k = 0; k < NCI; ++k) ghl[k] = 0;
-)MSL";
   o << R"MSL(
     fp grp = 0;
     if (u < C) {
@@ -120,8 +117,6 @@ kernel void conv_recv_jit(constant long& N [[buffer(0)]], constant int& C [[buff
       const int m2 = I.sh_off + I.m2[q];
       o << "        { const fp hg = h" << I.m1[q] << " * g" << I.M[q] << "; gw += " << flt(I.cg[q]) << " * y" << m2
         << " * hg; gyl[" << m2 << "] += " << flt(I.cg[q]) << " * hg * w;";
-    if (fuse)
-      o << " ghl[" << ibase + I.m1[q] << "] += w * (" << flt(I.cg[q]) << " * y" << m2 << " * g" << I.M[q] << ");";
     o << " }\n";
     }
     if (wm)
@@ -129,7 +124,6 @@ kernel void conv_recv_jit(constant long& N [[buffer(0)]], constant int& C [[buff
     else
       o << "        grp += gw * dw;\n      }\n";
   }
-  if (fuse) o << "      if (write_he)\n        for (int k = 0; k < NCI; ++k) gHe[long(e) * NCI * C + long(k) * C + u] = ghl[k];\n";
   o << "    }\n    threadgroup fp* pp = part + par * ((NY + 1) * nw);\n";
   if (nyp) {
     // butterfly transpose-reduce: after log2(NYP) exchange stages lane l holds the lane-sum of component l
@@ -153,6 +147,24 @@ kernel void conv_recv_jit(constant long& N [[buffer(0)]], constant int& C [[buff
       if (lane == 0) pp[NY * nw + wid] = v;
     }
 )MSL";
+  if (fuse) {
+    // dE/dh of this edge (the sender's features) for the sender pass to sum, in a second pass over the paths once
+    // the dE/dY partials are stored: computed in the first pass, with the 16 dE/dY accumulators still live, it made
+    // this kernel four times slower on an M1 Pro (no change on an M4 Pro). The weights are read again (cached).
+    o << "    if (u < C && write_he) {\n      device const fp* Ye = Y + long(e) * NY;\n";
+    for (int k = 0; k < NY; ++k) o << "      const fp y" << k << " = Ye[" << k << "];\n";
+    o << "      fp ghl[NCI];\n      for (int k = 0; k < NCI; ++k) ghl[k] = 0;\n";
+    for (const auto& I : host.ins) {
+      const int out_off = int(host.ir_out.b[size_t(I.out_block)].off);
+      const int ibase = int(host.ir_in.b[size_t(I.in_block)].off / Cc);
+      o << "      {\n        const fp w = sp_val(row, t, " << I.w_off << "L + u, n_out);\n";
+      for (size_t q = 0; q < I.cg.size(); ++q)
+        o << "        ghl[" << ibase + I.m1[q] << "] += w * (" << flt(I.cg[q]) << " * y" << I.sh_off + I.m2[q] << " * G"
+          << out_off / Cc + I.M[q] << ");\n";
+      o << "      }\n";
+    }
+    o << "      for (int k = 0; k < NCI; ++k) gHe[long(e) * NCI * C + long(k) * C + u] = ghl[k];\n    }\n";
+  }
   o << "    threadgroup_barrier(mem_flags::mem_threadgroup);\n";
   o << "    for (int k = ul; k " << (wm ? "<" : "<=") << " NY; k += int(Bu)) {\n";
   o << R"MSL(      fp v = 0;

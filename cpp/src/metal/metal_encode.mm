@@ -606,6 +606,14 @@ struct MEnergy : MOp {
 };
 
 constexpr size_t kHeBudget = size_t(1) << 30;  // bytes of per-edge dE/dh the fused backward may keep
+// The fused convolution backward (default; TM_FUSE=0: off, read when a layer's kernels are built): the receiver
+// pass also stores dE/dh per edge, so the sender pass sums those instead of gathering dE/dout of every receiver (40
+// values per edge and channel in the second layer of MACE-MPA-0, against 4 stored). Above kHeBudget bytes of
+// per-edge values the sender pass gathers. TM_TEST_METAL_HE_BUDGET (bytes) lowers the budget, for tests.
+inline size_t conv_he_budget() {
+  const char* v = std::getenv("TM_TEST_METAL_HE_BUDGET");
+  return v && *v ? size_t(std::strtoull(v, nullptr, 10)) : kHeBudget;
+}
 
 struct MConv : MOp {
   ConvOp host;
@@ -709,9 +717,10 @@ struct MConv : MOp {
       jit_tried = true;
       // materialised weights (no radial provider) get their own variant; TM_METAL_CONV_WM=0: generic kernels (A/B)
       const bool wm = !E.val(in[2]).provider;
+      fuse = env_on("TM_FUSE") && !wm;
       if (env_on("TM_JIT") && (!wm || env_on("TM_METAL_CONV_WM"))) {
         try {
-          auto src = metal_src::gen_conv_src(host, int(E.val(E.Y_id).cols), env_flag("TM_FUSE"), wm);
+          auto src = metal_src::gen_conv_src(host, int(E.val(E.Y_id).cols), fuse, wm);
           jit_wm = wm;
           // Exercise the real compiler error and generic fallback once at model preparation.
           if (env_flag("TM_TEST_METAL_CONV_COMPILE_FAILURE")) src += "\n#error forced convolution compile failure\n";
@@ -738,6 +747,8 @@ struct MConv : MOp {
            " bytes of threadgroup memory (limit " + std::to_string(E.max_tg_mem) + ")" + why);
   }
   bool recv_slices_reported = false;
+  bool fuse = false;  // the specialised receiver pass can store dE/dh per edge (see kHeBudget)
+  int send_reported = -1;  // TM_DEBUG: the sender pass last reported (0 gathers, 1 sums per-edge dE/dh)
   int64_t sh_recv_jit(int nY, int tg) const { return int64_t(sizeof(float)) * 2 * (nY + 1) * (tg / 32); }
   // The specialised receiver pass over channel slices of at most the pipeline's thread limit (a power of two),
   // in order: a single dispatch whenever the limit admits every channel.
@@ -802,10 +813,18 @@ struct MConv : MOp {
     // write the input gradient of every sender, cover all N rows (ghosts are senders, their rows go back to their
     // owners through the halo)
     if (jit && R) {
-      // The receiver pass also stores dE/dh per edge, so the sender pass is a plain sum and does not read the
-      // spline table again (unless the per-edge buffer would exceed the budget).
+      // The receiver pass also stores dE/dh per edge, so the sender pass is a plain sum that reads neither the
+      // spline table nor dE/dout again (unless the per-edge buffer would exceed the budget).
       const int64_t he_elems = E.g.E * c.nci * int64_t(c.C);
-      const bool use_he = Hv.needs_grad && size_t(he_elems) * sizeof(float) <= kHeBudget && env_flag("TM_FUSE");  // fused is opt-in: the sender pass got cheap with float4 rows
+      const bool use_he = Hv.needs_grad && fuse && size_t(he_elems) * sizeof(float) <= conv_he_budget();
+      if (Hv.needs_grad && env_flag("TM_DEBUG") && send_reported != int(use_he)) {
+        send_reported = int(use_he);
+        if (use_he)
+          fprintf(stderr, "metal conv: sender pass sums the per-edge dE/dh (%lld MB)\n",
+                  (long long)(size_t(he_elems) * sizeof(float) >> 20));
+        else
+          fprintf(stderr, "metal conv: sender pass gathers dE/dout\n");
+      }
       if (use_he) E.he.ensure(size_t(he_elems));
       run_recv_jit(E, R->quintic, E.NA * cc.J, nY, L(E.g.N), I(c.C), I(cc.J), L(n_out), tbl, E.g.row_ptr, E.g.sender, R->loc_idx,
                    R->loc_t, R->loc_ih, Yv.data, Hv.data, E.val(out).grad, Yv.grad, E.val(E.r_id).grad,
