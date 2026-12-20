@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `turbomace bench grid-hint-store` (`bench/grid_hint_store.py`) measures the six-pair CUDA spline grid hints per
+  kernel cache directory (#1024, `bench/baselines/b200-grid-hint-store-1024.md`). On a B200, storing a hint on GPFS
+  takes 0.23 ms against 0.03 ms on local NVMe. A first write adds 4.6–5.2 ms, mostly the weight hash in the key
+  that hits also pay, and a hit saves 17–22 ms on either filesystem.
 - `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
   to issues:
   - the CUDA spline preparation entries to #970, #971 and #972;

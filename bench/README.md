@@ -193,6 +193,12 @@ The [fresh-process NVE study](baselines/b200-fresh-896.md) compares
 SM100 spline preparation with cuBLAS. Alternate independent processes
 and record model loading, the first trajectory and warm trajectories.
 
+`bench/grid_hint_store.py` times the six-pair spline grid hints
+(`.grid` files in the kernel cache) per cache directory: no cache, a
+first write and a hit, in fresh processes. Pass `--micro N` to time the
+store and lookup system calls alone. See
+[storing hints on GPFS](baselines/b200-grid-hint-store-1024.md).
+
 For load and first-call comparisons, alternate builds in fresh processes
 on one GPU with the same disk-cache state. Time model construction, first
 evaluation and steady state separately. For MD include the entire first
