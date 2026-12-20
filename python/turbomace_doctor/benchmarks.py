@@ -97,6 +97,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
                                     "validate opt-in quartic NVE on diamond Si or Ge", needs="CUDA and fp64 MPA-0"),
     "quartic-mts": Benchmark("bench.quartic_mts", STUDY,
                              "experimental multiple time stepping on diamond Si, Ge or C", needs="CUDA and fp64"),
+    "tune-cache": Benchmark("bench.tune_cache", STUDY, "CUDA calibration cache hits in fresh processes by cache directory: extension digest, model fingerprint and lookup (#1023)", needs="CUDA"),
     "training-compact": Benchmark("bench.training_compact", STUDY, "force-training memory and step time with only the data's element rows trainable (elements=) against the dense module"),
     "readout-sweeps": Benchmark("bench.readout_sweeps", STUDY, "readout force features by weight sweeps against coordinate sweeps seeded across a batch (#804)"),
     "readout-ridge": Benchmark("bench.readout_ridge", STUDY, "ridge fits of the final readouts (turbomace.readout_fit) against Adam on the same weights, rMD17 molecules"),
@@ -135,6 +136,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
                                  needs="CUDA"),
     "sampling-statistics": Benchmark("bench.sampling_statistics", STUDY, "seeded local Metropolis tests of native sampling updates on finite CV grids (#731)"),
     "shared-walkers": Benchmark("bench.shared_walkers", STUDY, "shared OPES walker histories: time to a water hydrogen-exchange symmetry error (#732)", needs="CUDA"),
+    "cuda-spline-tables": Benchmark("bench.cuda_spline_tables", STUDY, "CUDA spline tables: automatic against forced cubic, quintic and exact (select), incremental growth (grow), host builds (host) and fixed single-pair grids (grid), one process per case (#970-#972, #1024)", needs="CUDA, nvidia-smi"),
     "plumed-md": Benchmark("bench.plumed_md", STUDY, "what a PLUMED bias costs classical MD end to end, against unbiased, one-sync and device-restraint runs", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
     # ---- tools
     "omitted-pairs": Benchmark("bench.omitted_pairs.replay", STUDY, "replay fixed-cell trajectories with sparse pair checks",
