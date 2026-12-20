@@ -685,10 +685,14 @@ struct TbMlp {
 // stale or damaged hint must never supply coefficients or skip validation.
 static cuda_detail::kernel_cache::Key tb_grid_key(const RadialOp& h, const CudaEngineImpl& E,
                                                   bool store_float, bool planes, int64_t pitch,
-                                                  int prefix, const std::vector<double>& colmax, int record_bytes) {
+                                                  int prefix, const std::vector<double>& colmax, int record_bytes, bool quintic) {
   using namespace cuda_detail::kernel_cache;
   Sha256 hash;
   hash.field("turbomace.cuda.spline-grid.v1");
+  // Keep existing SM100 cubic hints. The two polynomial orders test different
+  // points and the two devices may use different knot evaluation schedules.
+  if (quintic) hash.field("turbomace.cuda.quintic.v1");
+  if (E.sm80) hash.field("turbomace.cuda.sm80.v1");
   // Packed angular coefficients can require a finer grid. Keep the
   // compressed and ordinary interval hints separate across processes.
   if (record_bytes == 16) hash.field("turbomace.cuda.angular16.v2-4-1.5");
@@ -1005,14 +1009,14 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
   // For many distinct pairs the adaptive search costs several full table
   // evaluations. Single-pair searches are cheaper than hashing the weights.
   namespace cache = cuda_detail::kernel_cache;
-  const bool cacheable = !Quintic && E.sm100 && per_pair && fine_steps && no == 1794 &&
+  const bool cacheable = (E.sm80 || E.sm100) && per_pair && fine_steps && no == 1794 &&
                          (P >= 8 || (P == 6 && DSpline::record_bytes(lo) == 16)) &&
                          h.transform == TRANSFORM_AGNESI && env_on("TM_TABLE_CACHE") &&
                          !cache::directory().empty();
   cache::Key grid_key{};
   auto cached_grid = [&] {
     if (!cacheable) return false;
-    grid_key = tb_grid_key(h, E, store_float, planes, pitch, prefix, colmax, DSpline::record_bytes(lo));
+    grid_key = tb_grid_key(h, E, store_float, planes, pitch, prefix, colmax, DSpline::record_bytes(lo), Quintic);
     std::vector<char> bytes;
     if (!cache::load(grid_key, bytes, ".grid", nseg.size() * sizeof(int32_t))) return false;
     std::vector<int32_t> trial(nseg.size());
@@ -1026,7 +1030,7 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
       if ((gs % NS) * SL + SL > rmin) tasks.push_back({int(gs % NS), n, gs / NS});
       else if (n != n_start) return false;
     }
-    if (rows > opt.spline_mem_budget / (no * 4 * int64_t(sizeof(T)))) return false;
+    if (rows > opt.spline_mem_budget / (no * nk * int64_t(sizeof(T)))) return false;
     // Repeat every retained segment's interpolation test. The normal
     // storage-error test, memory budget and fallback below still apply.
     std::vector<double> err;
