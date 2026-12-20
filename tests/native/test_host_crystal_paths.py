@@ -160,3 +160,43 @@ def test_padding_policy_does_not_authorise_sampled_motion():
     atoms.positions[0, 0] += 2.
     assert _auto_skin._build_width(model, atoms, nl) is None
     assert _auto_skin._build_width(model, atoms[:-1], nl) is None
+
+
+def test_a_full_rejection_is_remembered_for_identical_inputs(monkeypatch):
+    """A rebuilt repeat within the probe tolerance is tested in full once, and again only after an edit."""
+    model = PairModel()
+    exact = bulk("Si", "diamond", a=5.431, cubic=True) * 8
+    rebuilt = exact.copy()
+    rebuilt.set_cell(exact.cell, scale_atoms=True)  # fractional coordinates times the cell: ulps off the repeat
+    assert not np.array_equal(rebuilt.positions, exact.positions)
+    assert np.abs(rebuilt.positions - exact.positions).max() < 1e-12
+    full = []
+    original = _crystal._verified_unit
+    monkeypatch.setattr(_crystal, "_verified_unit", lambda *a: full.append(1) or original(*a))
+
+    assert _crystal.try_crystal(model, rebuilt, True, True, True) is None
+    tests = len(full)
+    assert tests and model._crystal_rejected is not None
+    assert _crystal.try_crystal(model, rebuilt.copy(), True, True, True) is None
+    assert len(full) == tests  # identical inputs: no second full test
+
+    # Any edit clears the match. Restoring the exact repeat is accepted.
+    rebuilt.positions[:] = exact.positions
+    check_fields(_crystal.try_crystal(model, rebuilt, True, True, True), model.full(rebuilt))
+    assert len(full) > tests
+
+    # A new reference clears it too: the stored rejection was against no reference.
+    again = exact.copy()
+    again.set_cell(exact.cell, scale_atoms=True)
+    before = len(full)
+    assert _crystal.try_crystal(model, again, True, True, True) is None
+    assert len(full) > before
+
+
+def test_cheap_rejections_are_not_stored():
+    """Rattled frames fail before any full test and leave nothing behind."""
+    model = PairModel()
+    atoms = bulk("Si", "diamond", a=5.431, cubic=True) * 8
+    atoms.rattle(.01, seed=3)
+    assert _crystal.try_crystal(model, atoms, True, True, True) is None
+    assert getattr(model, "_crystal_rejected", None) is None

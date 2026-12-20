@@ -57,7 +57,7 @@ By default the training path evaluates two operations in a projected order:
 - **The symmetric contraction:** the monomials are multiplied by a dense constant map onto the weight basis, then by each atom's weights (#799).
 - **The convolution:** each instruction's couplings are packed into a dense table, and the messages are formed by one batched product with the sender's features (#798).
 
-It is the same function as the reference executor's order, which expands every sparse coupling across the channels. On a B200 a MACE-OMAT-0 force-training step is 9–21% faster and peaks 54–57% lower, and on the CPU it is 1.3–2.1× faster. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/training-conv-2026-12-16.md). `TrainableProgram(program, contraction="reference")` keeps the old order.
+It is the same function as the reference executor's order, which expands every sparse coupling across the channels. On a B200 a MACE-OMAT-0 force-training step is 9–21% faster and peaks 54–57% lower, and on the CPU it is 1.3–2.1× faster. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/training-conv-2026-12-16.md). With the optimiser step included and a new structure every step, it is 1.1–1.7× faster from 40 to 5,000 atoms of SrTiO₃, and it still fits 8,640 atoms in fp32 where the reference order runs out of memory on a 178 GiB card. See the [changing-structures baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/training-changing-2026-12-19-b200.md). `TrainableProgram(program, contraction="reference")` keeps the old order.
 
 The example weights the two mean-squared losses equally. Choose weights appropriate to the units and scales of your targets. Reference atomic energies are fixed by default. Enable `train_e0=True` to fit them. Weights can be frozen individually with `requires_grad_(False)`.
 
@@ -127,6 +127,21 @@ apply_fit(program, best, train).save("refit.tmace")
 ```
 
 - **Stress.** `readout_features(..., stress=True)` also caches stresses and their derivatives, for `ridge_path(..., stresses=...)`.
+- **Datasets that don't fit in memory.** `ridge_path` holds every structure's features at once, and the force derivatives alone take 3 × atoms × weights numbers. `RidgeAccumulator` folds them in block by block instead: each `add` keeps a QR factor of the rows so far, about (elements + weights)² numbers whatever the dataset size, so a block's features can be dropped once added. `path` then gives the same fits as `ridge_path` on all the rows, with the energy, force and stress weights chosen when solving. An accumulator of validation structures scores any fit exactly with `errors(fit)`, also without keeping their features:
+
+  ```python
+  from turbomace.readout_fit import RidgeAccumulator
+
+  train, valid = RidgeAccumulator(), RidgeAccumulator()
+  for chunk, energies, forces in train_chunks:  # forces: the chunk's atoms, concatenated
+      train.add(readout_features(program, chunk, device="cuda"), energies, forces)
+  for chunk, energies, forces in valid_chunks:
+      valid.add(readout_features(program, chunk, device="cuda"), energies, forces)
+  fits = train.path(lambdas=[10.0 ** k for k in range(-10, 2)])
+  best = min(fits, key=lambda fit: sum(v ** 2 for v in valid.errors(fit).values()))  # energy and force MSE
+  ```
+
+  `apply_fit(program, best, features)` needs the features of any one block, for the readouts' names and shapes.
 - **Readouts are found from the data flow.** `readout_weights(program)` lists the weights of the `linear` maps whose output only the energy sum reads; it excludes any map feeding an activation, another layer or a shared path. A multi-head program takes `head=`, and the fit changes only that head's readouts and offsets.
 - **Objective.** The fit minimises energy and force-component mean-squared errors, each divided by its own count, plus `lambda |d|^2`. It also fits one unpenalised energy offset per element. Only the combinations of offsets that the training compositions determine are fitted: a single stoichiometry fixes only their composition-weighted sum. `fit.null_directions` lists the undetermined directions. `apply_fit` writes the minimum-norm offsets into `e0`.
 - **Exactness.** Predictions from the cached features equal the exported program on the engine to rounding (2e-12 eV in fp64).

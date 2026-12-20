@@ -286,6 +286,13 @@ def test_hip_case_supports_both_precisions_and_radial_modes(tmp_path, benchmark_
     assert (case["device"], case["precision"], case["radial"]) == ("hip:0", "fp32", "exact")
 
 
+def test_cuda_exact_matrix():
+    cases = suite.load_config(suite.ROOT / "bench/configs/single_element_exact_cuda.json")["cases"]
+    assert {(c["device"], c["radial"], c["precision"], c["structure"]["repeat"]) for c in cases} == {
+        ("cuda", "exact", precision, repeat) for precision in ("fp32", "fp64") for repeat in (2, 3, 4)
+    }
+
+
 def test_hip_matrix_lists_without_site_packages():
     result = subprocess.run([sys.executable, "-S", "-m", "bench.hip", "--list"],
                             cwd=suite.ROOT, text=True, capture_output=True, timeout=10)
@@ -489,6 +496,24 @@ def test_structure_fixtures_are_seeded_and_respect_model_elements(benchmark_conf
     case["structure"]["seed"] += 1
     changed = suite._structures(case, [6, 14])
     assert not np.array_equal(first[0].positions, changed[0].positions)
+
+
+def test_mgo_trajectory_start(tmp_path, benchmark_config):
+    np = pytest.importorskip("numpy")
+    bulk = pytest.importorskip("ase.build").bulk
+    benchmark_config["cases"][0].update(batch=2, structure={"kind": "mgo", "repeat": 5, "seed": 13})
+    case = suite.load_config(write_config(tmp_path, benchmark_config))["cases"][0]
+    with pytest.raises(suite.UnsupportedCase, match="Mg and O"):
+        suite._structures(case, [8, 14])
+    frames = suite._structures(case, [8, 12])
+    assert len(frames) == 2
+    for i, atoms in enumerate(frames):
+        reference = bulk("MgO", "rocksalt", a=4.21, cubic=True) * 5
+        reference.rattle(.01, seed=13 + i)
+        assert atoms.pbc.all() and len(atoms) == 1000
+        np.testing.assert_array_equal(atoms.numbers, reference.numbers)
+        np.testing.assert_array_equal(atoms.positions, reference.positions)
+        np.testing.assert_array_equal(atoms.cell.array, reference.cell.array)
 
 
 @pytest.mark.parametrize("error", [1e-3, math.nan])
