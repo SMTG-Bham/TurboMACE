@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `bench/skin_stretch_driver.py` gains `--batch`, `--reps`, `--widen` and two variable-cell cases without imposed
+  motion, `compress` and `anneal` (#1025, `bench/baselines/b200-stretch-batches-1025.md`). On a B200 the stretch
+  check saves 54–57% under imposed motion at 8 structures. It stays dormant, within ±1.2%, in physical NPT. Batches
+  above 8 systems or 2,048 atoms would need a multi-block native `cuda_md_stretch`.
 - `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
   to issues:
   - the CUDA spline preparation entries to #970, #971 and #972;

@@ -62,6 +62,10 @@ replays, including those inside the relaxation optimiser.
 
 Review [the A100 and B200 measurements](baselines/skin-stretch-960.md)
 before enabling a new rule. Ordinary NPT saw no reliable gain.
+`--batch N --reps 3,3,3` runs larger batches, `compress` and `anneal`
+are variable-cell runs without imposed motion, and `--widen` lifts the
+8-system and 2,048-atom watch limits for measurement only; see
+[larger batches](baselines/b200-stretch-batches-1025.md).
 
 For [portable CUDA changes](baselines/b200-portable-929.md), compare
 automatic and explicit ASE skins on moving coordinates. Include a stream
