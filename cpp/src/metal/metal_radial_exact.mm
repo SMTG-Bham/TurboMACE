@@ -98,7 +98,8 @@ void exact_radial_prepare(MetalEngineImpl& E, MRadial& R) {
     R.ex->lib = g_rex_lib;
   }
   R.table = MBuf<float>();  // the spline rows; the forward pass sizes it per graph
-  R.pair_table = MBuf<int32_t>();
+  R.pair_table.release();
+  R.pseg.release();
   if (std::string n = R.host.fallback_notice; !n.empty()) {  // the CPU's slowdown figure does not apply here
     if (const size_t at = n.find(RadialOp::kExactCostCpu), close = n.find(')', at);
         at != std::string::npos && close != std::string::npos) {
