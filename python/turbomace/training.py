@@ -469,6 +469,34 @@ class TrainableProgram(torch.nn.Module):
         grad, = torch.autograd.grad(energy.sum(), positions, create_graph=create_graph)
         return energy, -grad
 
+    def energy_forces_strain(self, positions, species, system, sender, receiver, shifts, n_systems: int, *,
+                             features: Optional[dict] = None, create_graph: bool = True,
+                             inputs: Optional[dict] = None):
+        """Energies, forces and strain derivatives, all differentiable in turn (for stress or virial losses).
+
+        Takes the arguments of :meth:`energy_forces`. A homogeneous strain per system, at zero, is applied to the
+        positions and the Cartesian edge shifts; the derivative of each system's energy with respect to it is the
+        virial. **Stress** in ASE's sign convention is ``de_dstrain / volume`` (eV/Angstrom^3), for a periodic
+        system of cell volume ``volume``.
+
+        Returns
+        -------
+        tuple of torch.Tensor
+            Energies ``(n_systems,)`` in eV, forces ``(N, 3)`` in eV/Angstrom and ``de_dstrain``
+            ``(n_systems, 3, 3)`` in eV.
+        """
+        if not positions.requires_grad:
+            positions = positions.detach().requires_grad_(True)
+        strain = torch.zeros(int(n_systems), 3, 3, dtype=positions.dtype, device=positions.device,
+                             requires_grad=True)
+        atom_strain = strain[system.long()]
+        strained = positions + torch.einsum("ni,nij->nj", positions, atom_strain)
+        shifts = shifts + torch.einsum("ei,eij->ej", shifts, atom_strain[sender.long()])
+        energy = self(strained, species, system, sender, receiver, shifts, n_systems, features=features,
+                      inputs=inputs)
+        grad, de_dstrain = torch.autograd.grad(energy.sum(), (positions, strain), create_graph=create_graph)
+        return energy, -grad, de_dstrain
+
     def to_program(self) -> Program:
         """A copy of the program with the current weights, for :func:`turbomace.load` or :meth:`Program.save`.
 

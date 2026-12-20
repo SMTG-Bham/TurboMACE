@@ -93,6 +93,38 @@ def test_matches_exact_engine_and_trained_weights_round_trip(name):
         assert trained.ops[index].attrs[attr] == float(tp.weights[key]) != program.ops[index].attrs[attr]
 
 
+@pytest.mark.parametrize("name", ["residual", "mixed_heads"])
+def test_energy_forces_strain_is_the_engines_and_trains(name):
+    """energy_forces_strain gives the exact engine's energies, forces and strain derivatives (stress times volume
+    for the periodic systems, ASE's sign); the strain derivative reaches the weights, so a stress loss trains."""
+    variant, export_kw, features = PARITY[name]
+    program = variant_export(variant, **export_kw)
+    structures = sample_structures()
+    tm, g, args = _graph(program, structures)
+    ref = tm.compute_graph(g, features=features)
+    tp = TrainableProgram(program)
+    e, f, de_deps = tp.energy_forces_strain(*args, features=features)
+    _close(ref["energy"], ref["forces"], e, f, np.bincount(g.system))
+    scale = max(1.0, np.abs(ref["dE_dstrain"]).max())
+    assert np.abs(de_deps.detach().numpy() - ref["dE_dstrain"]).max() < 1e-9 * scale
+    e0, f0 = tp.energy_forces(*args, features=features)
+    assert torch.equal(e0, e) and torch.allclose(f0, f, rtol=1e-12, atol=1e-12 * float(f.abs().max()))
+    periodic = [i for i, a in enumerate(structures) if a.pbc.all()]
+    assert periodic
+    if features is None:  # stress in ASE's sign: the calculator's
+        from turbomace.ase import TurboMACECalculator
+
+        calc = TurboMACECalculator(tm)
+    for i in periodic if features is None else []:
+        a = structures[i].copy()
+        a.calc = calc
+        stress = (de_deps[i] / a.get_volume()).detach().numpy()
+        voigt = stress[[0, 1, 2, 1, 0, 0], [0, 1, 2, 2, 2, 1]]
+        np.testing.assert_allclose(voigt, a.get_stress(), rtol=1e-9, atol=1e-9 * max(1.0, np.abs(voigt).max()))
+    (de_deps ** 2).sum().backward()
+    assert sum(float(p.grad.abs().max()) for p in tp.parameters() if p.grad is not None) > 0
+
+
 def test_training_after_first_forward_in_inference_mode():
     program = export_model(make_model(hidden="3x0e+3x1o", max_ell=1, correlation=2, radial_MLP=(4,)))
     _, _, args = _graph(program, sample_structures()[2:])

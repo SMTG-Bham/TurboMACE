@@ -460,8 +460,8 @@ def _stop_inputs(d, basins):
 def test_a_committor_stops_only_its_structure(tmp_path, backend):
     """PLUMED stop requests (#850). Without one, the distance 1-2 of structure 0 first falls to 3.705 A at step 12
     and that of structure 1 first rises to 3.80 A at step 8. A COMMITTOR on each ends that structure at that step
-    (``stopped``, not failed) with the state of a run of that many steps; the other goes on, bit for bit as without
-    the stop (hash noise), in a new batch. A structure that starts in its basin ends at step 0; a stop at the last
+    (``stopped``, not failed) with the state of a run of that many steps. The other continues with the same hash
+    noise in a new batch. A structure that starts in its basin ends at step 0; a stop at the last
     step ends the batch as usual."""
     if backend == "native":
         from turbomace.pimd.plumed import _native_context
@@ -491,10 +491,10 @@ def test_a_committor_stops_only_its_structure(tmp_path, backend):
     np.testing.assert_array_equal(got.log, want.log)
     assert (got.energy, got.bias) == (want.energy, want.bias)
     # continued in a new batch, which evaluates its forces again at the same positions (a new neighbour list and
-    # batch): they can differ in the last bit (1e-17 eV/A here), and so can the velocities that follow; the
-    # positions stay bit-equal at this length (as after a dropped structure)
+    # batch). Last-bit force differences (1e-17 eV/A here) changed one
+    # position by 3.5e-18 A over the remaining eight steps on Linux.
     got, want = one[1], ref[1]
-    np.testing.assert_array_equal(got.atoms.positions, want.atoms.positions)
+    np.testing.assert_allclose(got.atoms.positions, want.atoms.positions, rtol=0, atol=1e-16)
     np.testing.assert_allclose(got.atoms.get_velocities(), want.atoms.get_velocities(), rtol=1e-12, atol=1e-16)
     for name in ("energy", "kinetic", "conserved", "bias"):
         np.testing.assert_allclose(got.log[name], want.log[name], rtol=1e-12, atol=1e-14)
@@ -504,7 +504,13 @@ def test_a_committor_stops_only_its_structure(tmp_path, backend):
     both = md.run(ats, steps=20, bias=bias("both", ((0, 3.705), (3.80, 9))), **run)
     assert [(r.stopped, r.steps) for r in both] == [(True, 12), (True, 8)]
     np.testing.assert_array_equal(both[1].atoms.positions, short[8][1].atoms.positions)
-    np.testing.assert_array_equal(both[0].atoms.positions, short[12][0].atoms.positions)
+    # Repeat the split at step 8 with no COMMITTOR on structure 0.
+    split = md.run(ats, steps=12, bias=bias("split", (None, (3.80, 9))), **run)
+    np.testing.assert_array_equal(both[0].atoms.positions, split[0].atoms.positions)
+    np.testing.assert_array_equal(both[0].log, split[0].log)
+    # Structure 0 advances four steps in a different batch after the stop at 8.
+    # Two coordinates differed by at most 1.1e-18 A on Linux.
+    np.testing.assert_allclose(both[0].atoms.positions, short[12][0].atoms.positions, rtol=0, atol=1e-16)
 
     start = md.run(ats, steps=20, bias=bias("start", (None, (3.71, 3.73))), **run)  # d1 = 3.7194 A at step 0
     assert [(r.stopped, r.steps) for r in start] == [(False, 20), (True, 0)]

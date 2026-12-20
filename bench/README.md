@@ -172,6 +172,24 @@ replays, including those inside the relaxation optimiser.
 
 Review [the A100 and B200 measurements](baselines/skin-stretch-960.md)
 before enabling a new rule. Ordinary NPT saw no reliable gain.
+`--batch N --reps 3,3,3` runs larger batches, `compress` and `anneal`
+are variable-cell runs without imposed motion, and `--widen` lifts the
+8-system and 2,048-atom watch limits for measurement only; see
+[larger batches](baselines/b200-stretch-batches-1025.md).
+
+`bench/local_update_breakeven.py` compares `prepare_local_updates`
+with a resident full graph of the same reach for different mobile-site
+distributions, and reports the break-even call count; see
+[local-update break-even](baselines/b200-local-breakeven-1025.md).
+
+`bench/first_md.py` times the first native NVE trajectory in fresh
+processes for two model instances in turn, with the kernel cache warm on
+the home filesystem, warm on local disk, empty, or empty with the CUDA
+driver cache disabled; see [first MD](baselines/b200-first-md-1025.md).
+
+`bench/auto_list_displacement.py` compares the automatic `compute(atoms)`
+neighbour list with `skin=0` under larger random-walk and jitter steps; see
+[larger displacements](baselines/b200-auto-list-displacement-1025.md).
 
 For [portable CUDA changes](baselines/b200-portable-929.md), compare
 automatic and explicit ASE skins on moving coordinates. Include a stream
@@ -210,6 +228,9 @@ all rebuilds in the timed sequence.
 For [SM100 NVT timings](baselines/b200-nvt-893.md), compare the default
 with `TM_MD_NVT_TUNE=0` using identical seeded initial states. Record
 the thermostat, temperature, log interval, skin, rebuilds and replays.
+`bench md-schedule` forces the schedule for
+[other thermostats and timesteps](baselines/b200-md-schedule-1025.md),
+NVE included, with one warmed driver per arm.
 
 For [SM100 NVE timings](baselines/b200-auto-893.md), compare
 `TM_MD_NVE_TUNE=0` against the unset default using the same initial
@@ -232,6 +253,9 @@ With the standalone extension on `PYTHONPATH`, run
 `turbomace bench omitted-pairs mpa0.tmace mixed silicon.npz`.
 For [sparse omitted-pair checks](baselines/b200-sparse-796.md), compare
 against both automatic scheduling and a sweep of ordinary fixed widths.
+`turbomace bench omitted-pairs --liquids MODEL.tmace DIR` writes the
+[liquid trajectories](baselines/b200-liquid-omitted-1019.md) (Al, Cu, molten
+NaCl and water; `--wrap` folds every frame into the cell).
 
 ## `turbomace bench <name>`
 
@@ -264,7 +288,8 @@ the selector flags below.
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | [`quartic-mts`](baselines/b200-quartic-transfer-780.md) | `quartic_mts.py` | `--experimental --model PATH --seed N --element Si`, also Ge and C. For C use `--sample-fs 8`. Use `--controls` for matched harmonic comparisons and `--mode cost` for force timings. See the [initial Si study](baselines/b200-quartic-mts-780.md) and [long Ge and fine C controls](baselines/b200-quartic-controls-780.md). |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `training-symcon`, `training-symcon-orders`, `training-capacity`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon`, `expanded-water` (`--long`: `expanded_long.py`, `--long-analysis`: `expanded_long_analysis.py`, `--paired`: `expanded_paired.py`, `--diagnose`: `expanded_diagnose.py`), `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
+| [`cuda-spline-tables`](baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow` or `host`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU: device memory comes from `nvidia-smi`. |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`, `mean-force-variance`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-symcon`, `training-symcon-orders`, `training-symcon-factor`, `training-capacity`, `training-changing`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-graph-buckets`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon`, `expanded-water` (`--long`: `expanded_long.py`, `--long-analysis`: `expanded_long_analysis.py`, `--paired`: `expanded_paired.py`, `--diagnose`: `expanded_diagnose.py`), `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -303,11 +328,30 @@ The [fresh-process NVE study](baselines/b200-fresh-896.md) compares
 SM100 spline preparation with cuBLAS. Alternate independent processes
 and record model loading, the first trajectory and warm trajectories.
 
+`bench/crystal_admission.py` records which crystals and workflow frames
+the exact SM100 crystal path (`TM_CRYSTAL_AUTO`) accepts, whether the
+ASE calculator reaches it, and the warm-call cost of a rejection. See
+[crystal admission](baselines/b200-crystal-admission-1024.md). Its
+`--study sequence` times verification over long sequences of internal
+and homogeneous motion and motif changes; see
+[crystal sequences](baselines/b200-crystal-sequences-1025.md).
+
+`bench/grid_hint_store.py` times the six-pair spline grid hints
+(`.grid` files in the kernel cache) per cache directory: no cache, a
+first write and a hit, in fresh processes. Pass `--micro N` to time the
+store and lookup system calls alone. See
+[storing hints on GPFS](baselines/b200-grid-hint-store-1024.md).
+
 For load and first-call comparisons, alternate builds in fresh processes
 on one GPU with the same disk-cache state. Time model construction, first
 evaluation and steady state separately. For MD include the entire first
 trajectory and compare it with a repeat from identical initial conditions.
 See [B200 startup](baselines/b200-startup-896.md) for measurements.
+
+For the [first calibration cache lookup](baselines/b200-tune-cache-1023.md), run
+`bench tune-cache` with one cache directory on the shared filesystem and one on
+node-local storage. Fresh processes separate the extension digest, the model
+fingerprint and the lookup.
 
 The [B200 NVE comparison](baselines/b200-nve-896.md) separates first
 use in a process from the first integration of each model. Verify
@@ -826,7 +870,7 @@ python -m bench.compare_batched --device gpu --sizes 64 --batches 1,8,64,256 --m
 TurboMACE's batched `compute([atoms, ...])` and serial loops, and records the largest energy, force and stress
 differences.
 
-**Relaxation Hessian storage.** Run `python bench/relax_subspace_convergence.py cuda rfo auto MODEL.tmace --trace --size 4 --count 12`. Repeat for `compact` (request compact storage), modes `1` (projected steps with dense storage) and `0` (dense steps), method `trust` and `lbfgs 1`. Set `--size` for cubic Si repeats and `--count` for batch size. The separate trace records allocated optimiser bytes including spare basis columns.
+**Relaxation Hessian storage.** Run `python bench/relax_subspace_convergence.py cuda rfo auto MODEL.tmace --trace --size 4 --count 12`. Repeat for `compact` (request compact storage), modes `1` (projected steps with dense storage) and `0` (dense steps), method `trust` and `lbfgs 1`. Set `--size` for cubic Si repeats and `--count` for batch size. The separate trace records allocated optimiser bytes including spare basis columns. For variable cells add `--cell frechet --strain 0.03 --steps 600`; see [the B200 variable-cell runs](baselines/relax-variable-cell-1026.md).
 
 **MD and relaxation.** `compare_md` and `sweep_md` time `turbomace.md` against torch-sim's `integrate` and ASE
 integrators driving TurboMACE, with the same model, ensemble, temperature, time step and steps. `compare_md` also
@@ -1072,7 +1116,8 @@ python -m bench.pimd_dispersion --model ~/.cache/mace/MACE-OFF23_small.tmace --b
 `pimd_multi_gpu` compares one device with a `MultiGPU` pool and checks that the walkers' kinetic energies agree.
 `pimd_ipi` compares i-PI with `turbomace-ipi` clients against native `turbomace.pimd`; `--target-sem-mev 1` projects
 the wall time to a 1 meV/atom standard error. `pimd_dispersion` gives the share of a step spent in D3 or D4. The
-studies (`pimd-exchange`, `qtb-anharmonic`, `pimd-adiabatic`, `qt-gle-water`, `gle-harmonic`) are described in the
+studies (`pimd-exchange`, `qtb-anharmonic`, `pimd-adiabatic`, `mean-force-variance`, `qt-gle-water`,
+`gle-harmonic`) are described in the
 [PIMD](https://turbomace.readthedocs.io/en/latest/guide/pimd.html),
 [quantum thermal bath](https://turbomace.readthedocs.io/en/latest/guide/quantum-thermal-bath.html) and
 [centroid potential](https://turbomace.readthedocs.io/en/latest/guide/pimd-coarse-graining.html) guides.
@@ -1237,7 +1282,11 @@ cache) and a marginal cost per attempt, and checks that every decision matches t
 `turbomace bench surrogate-swap MODEL.tmace` compares `SurrogateSwapMonteCarlo` (#794) with serial, prefetched and
 local swap MC on disordered CuNi. It reports the integrated autocorrelation times of the energy and of the
 first-shell unlike-pair count over independent chains, with their errors, and effective samples per second. See the
-[15 December baseline](baselines/surrogate-swap-2026-12-15.md).
+[15 December baseline](baselines/surrogate-swap-2026-12-15.md). `--equilibrate N` starts every chain from one
+configuration equilibrated by `N` serial attempts, for sizes where chains from random starts do not relax, and each
+row reports the unlike count's means over both halves of its chains. `--retime OUT.json` measures the speeds again,
+keeping a previous run's chains. The [19 December baseline](baselines/surrogate-swap-2048-2026-12-19-b200.md) has
+the equilibrium measurement at 2,048 atoms.
 
 ## Readout ridge fits
 
@@ -1262,7 +1311,16 @@ kept), so the difference is what keeping the graph costs. `--cases` loads only t
 penalty sweep, the fitted correction on test frames stretched ×1.5 and ×2, and Langevin NVT at 500 and 1000 K (bonds
 checked with hysteresis) and NVE for the base model, the selected fit and two stronger penalties. See the
 [16 December baseline](baselines/readout-stability-2026-12-16-b200.md): the validation-selected fits lose bonds at
-1000 K in 3/16 ethanol and uracil replicas, where the base model and λ ≥ 1e-4 stay intact.
+1000 K in 3/16 ethanol and uracil replicas, where the base model and λ ≥ 1e-4 stay intact. The
+[19 December baseline](baselines/readout-stability-2026-12-19-b200.md) covers the other seven molecules: azobenzene's
+selected fit fails the same way, and λ = 1e-4 breaks no bond the base model keeps in any of the ten.
+
+`turbomace bench readout-stream MODEL.tmace DATA_DIR` adds rMD17 train frames [0, 950) in blocks of 50 to a
+`RidgeAccumulator` (#804) and solves and scores the path after each block from the accumulators alone. It reports the
+learning curve, the time to come within 10% of the final validation score, and against `ridge_path` on the same rows
+in memory: the bytes kept, the solve times and the largest difference between the fits. See the
+[19 December baseline](baselines/readout-stream-2026-12-19-b200.md): the fits agree to 5e-11, and the accumulator keeps
+0.34 MB against 31–40 MB of features.
 
 ## Projected symmetric contraction in training
 
@@ -1278,6 +1336,14 @@ contraction.
 [16 December baseline](baselines/training-symcon-orders-2026-12-16-b200.md).
 With `--channels 32`, `64` or `256`, the [channel baseline](baselines/training-symcon-channels-2026-12-16-b200.md) shows
 the same peak reduction at every channel count (2.0–3.4× at ν = 2–3).
+`turbomace bench training-changing MODEL.tmace` times the whole update (forward, force loss, backward and Adam) on a
+new rattled SrTiO₃ structure every step, from 40 to 8,640 atoms; see the
+[19 December baseline](baselines/training-changing-2026-12-19-b200.md): the projected path is 1.1–1.7× faster at every
+size and peaks 2.3–2.4× lower.
+`turbomace bench training-symcon-factor MODEL.tmace` factorises each fixed map exactly (rank about half of
+`min(n_mono, O K)`) and times the step with it dense, factorised and sparse, phase by phase; see the
+[19 December baseline](baselines/training-symcon-factor-2026-12-19-b200.md): the factorised step is within 2% of
+the dense one, so the dense map stays.
 
 ## Centred energy and other fine-tuning objectives
 
@@ -1294,9 +1360,11 @@ loss curves, the weights and the test errors. See the [16 December baseline](bas
 `--contraction reference` runs the steps with the reference contraction instead of the default projected one; the
 [combined baseline](baselines/training-graph-projected-2026-12-16-b200.md) shows replay and the projections
 composing: 3.5–6.3× over the reference eager step in fp32.
-`--contraction reference` runs the steps with the reference contraction instead of the default projected one; the
-[combined baseline](baselines/training-graph-projected-2026-12-16-b200.md) shows replay and the projections
-composing: 3.5–6.3× over the reference eager step in fp32.
+`turbomace bench training-graph-buckets MODEL.tmace DATA_DIR` trains a pass over batches of eight rMD17 molecules
+drawn at random from ethanol, malonaldehyde and uracil, so atom and edge counts change from batch to batch, eagerly and
+with `GraphedSteps` for several edge buckets and cache sizes. It reports the pass time with recordings included,
+the median step, the hit rate, recordings, evictions, recording time, the memory the recordings keep and the
+padding fraction.
 
 ## Restricted training backward
 
