@@ -17,7 +17,10 @@ of the reference. This script measures two things on one GPU:
   strain, both) and alternations between two motifs, with the host time spent in ``_PreparedCell.match``,
   ``_motif`` and ``_basis_graph`` per frame;
 * ``defect`` (#1025, from #877): a vacancy in 32,768-site Si hopping every 1, 4, 16 or 64 calls (the static-defect
-  path, ``try_subset``) and two Si slabs alternating every 1 or 8 frames.
+  path, ``try_subset``) and two Si slabs alternating every 1 or 8 frames;
+* ``strain`` (#1025, from #877): which path ``prepare_crystal_strain`` takes (direct periodic basis, resident
+  classifier or an error) on several cell layouts, its preparation and call times, and its error against ``compute``
+  on the deformed cell for random deformations with ``|F - I|_2 = 0.019``.
 
 For every accepted call the result is compared with ``TM_CRYSTAL_AUTO=0`` on the same structure, and both are timed
 (first call on a fresh model, then the median of ``--calls`` repeats).
@@ -388,11 +391,102 @@ def run_sequence(path, precision, name, frames):
             "basis_calls": timers.get("_basis_graph_n", 0)}
 
 
+def strain_layouts():
+    """(label, atoms) cell layouts for prepare_crystal_strain (#877)."""
+    from ase import Atoms
+    from ase.build import bulk
+
+    ortho = bulk("Si", "diamond", a=5.431, cubic=True)
+    ortho.set_cell(np.diag([5.431, 5.4311, 5.4313]), scale_atoms=True)
+    bto = Atoms("BaTiO3", cell=np.eye(3) * 4.0, pbc=True,
+                scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]]) * (16, 16, 16)
+    slab = _ase_repeat("Si", "diamond", 5.431, (12, 8, 6))
+    slab.pbc = (True, True, False)
+    rattled = _ase_repeat("Si", "diamond", 5.431, (8, 8, 8))
+    rattled.rattle(0.01, seed=7)
+    small = _ase_repeat("Si", "diamond", 5.431, (4, 4, 4))
+    return [("Si cubic ×8", _ase_repeat("Si", "diamond", 5.431, (8, 8, 8))),
+            ("Si cubic ×(8,10,12)", _ase_repeat("Si", "diamond", 5.431, (8, 10, 12))),
+            ("Si orthorhombic ×8", ortho * (8, 8, 8)),
+            ("Si primitive (skew) ×16", bulk("Si", "diamond", a=5.431) * (16, 16, 16)),
+            ("Al fcc cubic ×11", _ase_repeat("Al", "fcc", 4.0496, (11, 11, 11))),
+            ("BaTiO₃ ×16", bto),
+            ("Al primitive ×16 (unit vector 2.02 Å)", bulk("Al", "fcc", a=4.0496) * (16, 16, 16)),
+            ("Si cubic ×4 (512 atoms)", small),
+            ("Si slab (z non-periodic)", slab),
+            ("Si cubic ×8 rattled", rattled)]
+
+
+def run_strain(path, precision, label, atoms, calls):
+    """Path taken by prepare_crystal_strain, its cost, and its error against compute on the deformed cell."""
+    import torch
+
+    from turbomace import _crystal, load
+
+    used = []
+    original = _crystal.prepare_basis_strain
+
+    def spy(*args, **kwargs):
+        out = original(*args, **kwargs)
+        used.append(out is not None)
+        return out
+
+    _crystal.prepare_basis_strain = spy
+    row = {"study": "strain", "label": label, "atoms": len(atoms), "precision": precision}
+    try:
+        model = load(path, device="cuda", precision=precision)
+        model.compute(atoms, forces=True, stress=True) if atoms.pbc.all() else None
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        try:
+            scan = model.prepare_crystal_strain(atoms, max_strain=0.02)
+        except ValueError as exc:
+            row.update(path="error", error=str(exc)[:120])
+            return row
+        torch.cuda.synchronize()
+        row["prepare_ms"] = 1e3 * (time.perf_counter() - t0)
+        row["path"] = "basis" if used and used[-1] else "classifier"
+        rng = np.random.default_rng(11)
+        mats = []
+        for _ in range(calls):
+            a = rng.normal(size=(3, 3))
+            m = np.eye(3) + 0.019 * a / np.linalg.norm(a, ord=2)
+            mats.append(m)
+        times, worst = [], {"de_per_atom": 0.0, "df": 0.0, "ds": 0.0}
+        os.environ["TM_CRYSTAL_AUTO"] = "0"
+        ref_model = load(path, device="cuda", precision=precision)
+        ref_times = []
+        for k, m in enumerate(mats):
+            torch.cuda.synchronize()
+            t0 = time.perf_counter()
+            out = scan(m)
+            torch.cuda.synchronize()
+            times.append(time.perf_counter() - t0)
+            deformed = atoms.copy()
+            deformed.set_cell(atoms.cell.array @ m, scale_atoms=False)
+            deformed.positions = atoms.positions @ m
+            t0 = time.perf_counter()
+            ref = ref_model.compute(deformed, forces=True, stress=True)
+            torch.cuda.synchronize()
+            ref_times.append(time.perf_counter() - t0)
+            if k < 4:
+                vol = abs(np.linalg.det(deformed.cell.array))
+                worst["de_per_atom"] = max(worst["de_per_atom"], abs(float(np.asarray(out["energy"]).sum()) - float(ref["energy"])) / len(atoms))
+                worst["df"] = max(worst["df"], float(np.max(np.abs(np.asarray(out["forces"]) - np.asarray(ref["forces"])))))
+                worst["ds"] = max(worst["ds"], float(np.max(np.abs(np.asarray(out["dE_dstrain"]).reshape(-1)[:9].reshape(3, 3) / vol
+                                                                    - np.asarray(ref["stress"]).reshape(3, 3)))))
+        row.update(call_ms=1e3 * statistics.median(times[2:]), compute_ms=1e3 * statistics.median(ref_times[2:]), **worst)
+        return row
+    finally:
+        _crystal.prepare_basis_strain = original
+        os.environ.pop("TM_CRYSTAL_AUTO", None)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("model", help="MPA-0 or MP-0 medium .tmace (r_max 6)")
     ap.add_argument("--precision", nargs="+", default=["fp64"], choices=("fp32", "mixed", "fp64"))
-    ap.add_argument("--study", nargs="+", default=["build", "workflow"], choices=("build", "workflow", "reject", "sequence", "defect"))
+    ap.add_argument("--study", nargs="+", default=["build", "workflow"], choices=("build", "workflow", "reject", "sequence", "defect", "strain"))
     ap.add_argument("--only", nargs="+", help="workflow: run only the workflows whose names start with these")
     ap.add_argument("--calls", type=int, default=5, help="build: repeat calls after the first (reject: 40)")
     ap.add_argument("--output")
@@ -410,6 +504,8 @@ def main(argv=None):
                      if not args.only or name.startswith(tuple(args.only))]
         if "sequence" in args.study:
             todo += [(run_sequence, name, frames) for name, frames in sequences()]
+        if "strain" in args.study:
+            todo += [(run_strain, label, at, max(args.calls, 12)) for label, at in strain_layouts()]
         if "defect" in args.study:
             todo += [(run_sequence, name, frames) for name, frames in defect_sequences()]
         if "reject" in args.study:
