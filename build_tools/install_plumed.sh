@@ -6,7 +6,8 @@
 #
 # The kernel is built from the official release tarball with the system C++ compiler and its OpenMP runtime
 # (libgomp, the one TurboMACE links), without MPI by default. PLUMED_OPES=1 adds the OPES module (OPES_METAD,
-# OPES_EXPANDED, ...); PLUMED_MPI=1 builds with the MPI compilers (MPICXX, MPICC; default mpicxx, mpicc).
+# OPES_EXPANDED, ...); PLUMED_SYMFUNC=1 adds the symmetry functions (Q4, Q6, ...) with the modules they build on,
+# for the Steinhardt CV oracle; PLUMED_MPI=1 builds with the MPI compilers (MPICXX, MPICC; default mpicxx, mpicc).
 # conda-forge's plumed package is not used in .conda/dev
 # because it switches OpenBLAS and the OpenMP runtime of that environment to LLVM's. The binding is installed
 # with pip --no-deps into the active Python (PYTHON, default python3), so no other package changes.
@@ -38,8 +39,15 @@ if [[ ${PLUMED_MPI:-0} == 1 ]]; then
     CXX=${MPICXX:-mpicxx}
     CC=${MPICC:-mpicc}
 fi
+modules=""
 if [[ ${PLUMED_OPES:-0} == 1 ]]; then
-    flags+=(--enable-modules=+opes)
+    modules+="+opes"
+fi
+if [[ ${PLUMED_SYMFUNC:-0} == 1 ]]; then
+    modules+="+symfunc+adjmat+volumes+clusters"
+fi
+if [[ -n $modules ]]; then
+    flags+=(--enable-modules="$modules")
 fi
 ./configure --prefix="$PREFIX" "${flags[@]}" --disable-python CXX="${CXX:-g++}" CC="${CC:-gcc}" > configure.log
 make -j"$JOBS" > make.log
