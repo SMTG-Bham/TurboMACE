@@ -122,6 +122,9 @@ With the standalone extension on `PYTHONPATH`, run
 `turbomace bench omitted-pairs mpa0.tmace mixed silicon.npz`.
 For [sparse omitted-pair checks](baselines/b200-sparse-796.md), compare
 against both automatic scheduling and a sweep of ordinary fixed widths.
+`turbomace bench omitted-pairs --liquids MODEL.tmace DIR` writes the
+[liquid trajectories](baselines/b200-liquid-omitted-1019.md) (Al, Cu, molten
+NaCl and water; `--wrap` folds every frame into the cell).
 
 ## `turbomace bench <name>`
 

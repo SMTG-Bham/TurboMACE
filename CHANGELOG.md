@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Omitted-pair reuse on liquids (#1019, `bench/baselines/b200-liquid-omitted-1019.md`): a documented no-go. On one
+  B200 with MPA-0, the #796 sparse check beats the best fixed width by at most 1.4% (Al 864, Al 500 fp64; water and
+  Cu fp64 0.3–0.4%) and loses up to 9.3% elsewhere (Al 256, molten NaCl, Al 500 fp32). Positions wrapped every
+  frame defeat it. `bench omitted-pairs --liquids` writes the trajectories.
 - `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
   to issues:
   - the CUDA spline preparation entries to #970, #971 and #972;
