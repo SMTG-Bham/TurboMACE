@@ -10,6 +10,8 @@ turbomace.pimd.coarse_graining
 
 .. autofunction:: replica_mean_force
 
+.. autofunction:: fit_replica_weights
+
 .. autofunction:: export_centroid_forces
 
 .. autofunction:: replica_force_series

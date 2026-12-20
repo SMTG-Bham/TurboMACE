@@ -13,6 +13,18 @@ python examples/pimd/tepigs_water.py --model water.tmace --seed 81 --labels vali
 
 For an existing run, use `export_centroid_forces(path, results, model, discard=...)` from `turbomace.pimd.coarse_graining`. See {py:func}`turbomace.pimd.coarse_graining.export_centroid_forces` for the accepted results and output fields. Set `trajectory_interval` when sampling and give `discard` in fs. The extended XYZ file stores the residual in `REF_forces` in eV/Å. Use unconstrained bead coordinates and full forces for this export. A centroid bias changes the distribution of sampled geometries.
 
+## Labels at one bead
+
+`replica_force_series(result, model, weights)` labels each saved frame at bead 0 instead of the centroid. It returns `replica_mean_force`, the scaled-gradient estimator of [Kapil](https://arxiv.org/abs/2610.32652): a weighted sum of the physical and spring forces on the beads. It needs `beads_in_trajectory=True` and unconstrained, unbiased Trotter sampling. Its conditional mean is the mean force of one bead's distribution, the quantum position density, not the centroid potential of mean force, so it fits a different correction from the Te-PIGS one above.
+
+Every weight vector that starts with 1 gives the same mean, and the weights set the noise. For a harmonic potential of curvature `k`, with `omega_P = P kB T / hbar` and `alpha = arccosh(1 + k / (2 m omega_P**2))`, the weights `cosh((P/2 - p) alpha) / cosh(P alpha / 2)` for `p = 0, ..., P-1` cancel the noise exactly.
+
+`turbomace bench mean-force-variance` compares the labels with `centroid_forces` on one hydrogen atom in a quartic trap, at 8–32 beads. See the [19 December baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/mean-force-variance-2026-12-19.md).
+
+- **Fitted weights:** `fit_replica_weights(positions, forces, masses, temperature)` returns the weights with the smallest mean square of the label, which are the least noisy. It is a least-squares fit over the beads, needing no bins of the coordinate. Fit on other frames than you label, for example on one half of the walkers for the other. In the trap these gave 2–8% of the centroid label's noise, as did the harmonic weights for the run's mean curvature, `<-F . q> / <q . q>`.
+- **Fixed weights:** the trap's harmonic part, bead 0 alone or all ones are noisier, and lose more as `P` grows.
+- **Not measured:** the weights are shared by every atom and direction. Compare the weightings on the system itself: their differences in noise are the differences in the label's mean square.
+
 ## Fit and compare the spectrum
 
 Fit the force residual with mace-torch, export the resulting checkpoint and evaluate it with the original potential. This example uses a small model for elemental water.
