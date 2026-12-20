@@ -662,6 +662,13 @@
 
 ### Performance
 
+- **The Metal convolution backward is fused by default**: the receiver pass also stores the gradient for each edge,
+  so the sender pass sums those instead of reading the receivers' gradients again for every edge. The per-edge
+  gradients are computed in a second pass over the paths; computing them in the first pass made the receiver pass four
+  times slower on an M1 Pro. MACE-MPA-0 medium at 1,536 atoms is 11-13% faster on an M1 Pro and 21-24% faster on an
+  M4 Pro; from about 100 atoms down it is level, except a 52-atom cell on the M4 Pro, which is 0.1 ms (9%) slower.
+  The per-edge gradients take 242 MB at 1,536 atoms; above 1 GiB the sender pass gathers as before. `TM_FUSE=0`
+  keeps the unfused backward.
 - **Metal keeps one copy of the radial spline tables**: the builder writes the float32 rows straight into the Metal
   buffer, instead of a float64 host table that was converted and then kept. The results are bit-identical.
 - **Metal uses quintic radial spline tables when the cubic ones exceed `spline_mem_budget`**, instead of falling back
