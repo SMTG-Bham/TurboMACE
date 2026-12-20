@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A100 now uses warp reductions to sum the virial and to finish summing
+  energies during gradient clearing. Both preserve the order of additions.
+  See the [CUDA reduction measurements](bench/baselines/cuda-sm80-reductions.md).
+
 - On A100, CUDA checks eligible hidden spline bases on the GPU and can
   reuse a projection for identical weights. Wide quintic tables use one
   block per edge when evaluating derivatives. See the
