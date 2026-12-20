@@ -88,6 +88,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "skin-ase-timing": Benchmark("bench.skin_ase_timing", SPEED, "ASE time and fresh-list parity on rotated NPT frames"),
     "skin-crossover": Benchmark("bench.skin_crossover", SPEED, "host neighbour reuse under translation and rotation"),
     "skin-stretch": Benchmark("bench.skin_stretch", SPEED, "translation and minimum-stretch skin bounds", needs="CUDA and nvcc"),
+    "grid-hint-store": Benchmark("bench.grid_hint_store", STUDY, "cost of storing six-pair CUDA spline grid hints in a kernel cache directory against the search a hit saves (#1024)", needs="CUDA (SM100), MPA-0 medium"),
     "skin-stretch-driver": Benchmark("bench.skin_stretch_driver", SPEED, "CUDA MD with and without automatic stretch checks", needs="CUDA"),
     "skin-trajectories": Benchmark("bench.skin_trajectories", SPEED, "host neighbour reuse on NPT and cell-relaxation frames"),
     "umbrella-md": Benchmark("bench.umbrella_md", SPEED, "independent against batched umbrella windows"),
