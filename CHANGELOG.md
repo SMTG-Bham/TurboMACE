@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `turbomace bench local-update-breakeven` (`bench/local_update_breakeven.py`) measures when `prepare_local_updates`
+  repays its preparation for different mobile-site distributions (#1025,
+  `bench/baselines/b200-local-breakeven-1025.md`). On a B200 with MPA-0, compact sets (one site, clusters up to 128,
+  two separated clusters) break even after 2–7 calls in fp64 and 4–16 in mixed, at 3.0–15.6× faster calls. Scattered
+  sets that reach the 75% region fallback never break even.
 - The SM100 crystal path (`TM_CRYSTAL_AUTO`) remembers a structure that failed its full repeat test, keyed on the
   certified reference. A bitwise-identical structure is rejected at once on later calls (#1024). Static structures
   within the mismatch probe's tolerance of a repeat, such as file round trips or `scale_atoms` rebuilds, used to pay
