@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Add `turbomace.cv.Steinhardt`, the Steinhardt bond-orientational order Q_l (l = 1 to 12, typically 4 and 6) as a
+  device collective variable for MD and PIMD restraints and native sampling (#963). `mode="local"` averages the
+  per-site magnitudes; PLUMED's `Q4`/`Q6 ... MEAN` matches it to 1e-10 after the factor ((2l+1)/(4π))^½ that PLUMED
+  leaves out (a test, with a kernel from the new `PLUMED_SYMFUNC=1` switch of `build_tools/install_plumed.sh`);
+  `mode="global"` takes the magnitude of the bond-averaged
+  harmonics. Pairs are weighted by `Coordination`'s rational switch. Values, Cartesian gradients and strain
+  derivatives are analytic (real solid harmonics with their gradients by recurrence) with fixed shapes for CUDA graph
+  replay. Empty neighbourhoods and vanishing order contribute zero with zero gradient. `Coordination` now shares its
+  switch with it (unchanged arithmetic).
+
 - `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
   to issues:
   - the CUDA spline preparation entries to #970, #971 and #972;
