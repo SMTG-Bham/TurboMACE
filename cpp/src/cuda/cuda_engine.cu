@@ -446,7 +446,7 @@ __device__ void block_reduce(double (&v)[NV], double* sh) {
 // Both virial grids launch 128 threads and only thread zero uses the result.
 // Assign components to warps and keep the original stride-64 to stride-1 tree.
 __device__ __forceinline__ void reduce_virial(double (&v)[9], double* sh) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 1000)
   const int t = threadIdx.x, lane = t & 31;
 #pragma unroll
   for (int k = 0; k < 9; ++k) sh[k * 128 + t] = v[k];
@@ -1040,7 +1040,22 @@ __global__ void k_zero_multi(ZeroArgs a) {
         }
       }
       for (; q < q1; q += st) v[0] += a.se.node_e[a.se.nodes[q]];
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 800
+      // Keep the same reduction tree. After the first barrier one warp
+      // can gather the eight contributions for each lane in a 256-thread CTA.
+      const unsigned t = threadIdx.x;
+      sh[t] = v[0];
+      __syncthreads();
+      if (t < 32) {
+        const double x = (sh[t] + sh[t + 128]) + (sh[t + 64] + sh[t + 192]);
+        const double y = (sh[t + 32] + sh[t + 160]) + (sh[t + 96] + sh[t + 224]);
+        v[0] = x + y;
+#pragma unroll
+        for (int d = 16; d; d >>= 1) v[0] += __shfl_down_sync(0xffffffffu, v[0], d);
+      }
+#else
       block_reduce<1>(v, sh);
+#endif
       if (threadIdx.x == 0) {
         a.se.energy[s] = v[0];
         if (a.se.mirror) *a.se.mirror = *a.se.error;
