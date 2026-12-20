@@ -66,6 +66,25 @@ whose SHA-256 is `3a099c99…`, as in [#961](relax-compact-961.md).
 
 Per-run data: [relax-variable-cell-1026.csv](relax-variable-cell-1026.csv) (all three wall times, RSS, steps and energies per structure).
 
+## Optimiser state (compact, `--trace`)
+
+A separate traced run of each compact case records the optimiser tensors after every step (CSV columns `rank`,
+`slots` and `peak_state_bytes`).
+
+| Batch | Method | Largest rank | Basis columns | Peak compact state | Dense `B` alone (n·d²·8) |
+|---|---|---:|---:|---:|---:|
+| 4 × 512 | RFO | 177 | 256 | 14.2 MiB | 72.8 MiB |
+| 4 × 512 | trust | 197 | 256 | 14.3 MiB | 72.8 MiB |
+| 12 × 512 | RFO | 181 | 256 | 42.5 MiB | 218.5 MiB |
+| 12 × 512 | trust | 197 | 256 | 42.8 MiB | 218.5 MiB |
+
+- **Rank.** It grows by about one per step, to 177–197, against 33 in the fixed-cell runs of #961.
+- **Capacity.** The basis doubles as the rank grows (16, 32, … 256 columns here), up to d/2 = 772 columns. Past
+  that the state falls back to dense storage. At about one direction per step, compact storage keeps saving memory
+  for about 770 steps.
+- **Footprint.** Even at this rank the compact state is a fifth of the dense matrix. The state shrinks as
+  structures converge and leave the batch.
+
 ## Reproduction
 
 ```sh
