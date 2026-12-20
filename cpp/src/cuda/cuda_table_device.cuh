@@ -21,6 +21,16 @@
 // SM80 and SM86 try the same checked map by default for an unsplit fp32 Agnesi table.
 // tests/backends/cuda/test_cuda_table_device.py compares the two builds.
 
+// Each adaptive segment can only grow from its current trial. The smallest
+// subsequent refinement tests 5/8 of an accepted count of at least eight.
+// A shared grid is stored once per pair. Equality still fits the budget.
+inline bool tb_cubic_over_budget(const std::vector<int32_t>& counts, bool fine_steps,
+                                 int64_t copies, int64_t row_bytes, int64_t budget) {
+  int64_t minimum = 0;
+  for (int32_t n : counts) minimum += fine_steps && n >= 8 ? 5 * n / 8 : n;
+  return copies > 0 && minimum > budget / row_bytes / copies;
+}
+
 struct TbBasis {
   int basis, n_basis, cut_p, transform, apply_cutoff;
   double prefactor, gcoeff, cut_rmax, tq, tp, ta, talpha;
@@ -731,7 +741,7 @@ struct TbPrevious {
 // [a, b | c, d] planes of TM_SPLINE_PLANES). Returns false, with nothing changed, when it does not apply (splines off).
 template <class T, bool Quintic>
 bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes, int& prefix, int64_t& pitch,
-                             bool allow_fixed, TbPrevious& previous, DBuf<T>& old, int lo = 0, int hi = 0) {
+                             bool allow_fixed, TbPrevious& previous, DBuf<T>& old, int lo = 0, int hi = 0, bool prune = false) {
   const Options& opt = E.opt;
   if (!opt.spline) return false;
   constexpr int nk = Quintic ? 6 : 4;
@@ -1053,6 +1063,7 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
         for (int64_t q = task_off[ia]; q < task_off[ia + 1]; ++q) err = std::max(err, terr[size_t(q)]);
         if (err <= tol || !std::isfinite(err) || cur[size_t(gs)] >= 4096) {
           nseg[size_t(gs)] = cur[size_t(gs)];
+          if (!std::isfinite(err)) prune = false;  // retain the normal failure path
           capped[size_t(gs)] = err > tol;
           gerr[size_t(gs)] = err;
         } else {
@@ -1075,6 +1086,15 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
         }
       }
       active.swap(next);
+      // Only automatic cubic selection has another table to try. A compact
+      // fp64 attempt must retry the original tolerance before trying quintic.
+      if (prune && !Quintic &&
+          tb_cubic_over_budget(cur, fine_steps, per_pair ? 1 : P, 4 * no * int64_t(sizeof(T)), opt.spline_mem_budget)) {
+        if (prof || env_flag("TM_DEBUG")) fprintf(stderr, "spline tables: cubic minimum exceeds budget\n");
+        if (hi > lo) return false;
+        h.use_spline = false;
+        return true;
+      }
     }
   }
   if (fine_steps && !cached) {  // 5/8, 3/4, 7/8 of the power of two that met the tolerance, in that order (one round each)
@@ -1410,7 +1430,7 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
 
 template <class T>
 bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes,
-                         int& prefix, int64_t& pitch, TbPrevious& previous, DBuf<T>& old, bool quintic, int& lo, int& hi) {
+                         int& prefix, int64_t& pitch, TbPrevious& previous, DBuf<T>& old, bool quintic, int& lo, int& hi, bool prune) {
   if (quintic) {
     lo = hi = 0;
     pitch = h.n_out;
@@ -1423,17 +1443,17 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
   // Always retry the original table and tolerance if compact storage
   // fails any size, grid or stored-value check. Keep only one allocation.
   if (hi > lo) {
-    if (try_build_tables_device<T, false>(E, h, last_err, table, planes, prefix, pitch, true, previous, old, lo, hi)) return true;
+    if (try_build_tables_device<T, false>(E, h, last_err, table, planes, prefix, pitch, true, previous, old, lo, hi, prune)) return true;
     lo = hi = 0;
     table = DBuf<T>();
     prefix = original_prefix;
     pitch = original_pitch;
   }
-  if (try_build_tables_device<T, false>(E, h, last_err, table, planes, prefix, pitch, true, previous, old)) return true;
+  if (try_build_tables_device<T, false>(E, h, last_err, table, planes, prefix, pitch, true, previous, old, 0, 0, prune)) return true;
   // Rounding the proposed coefficients exceeded the tolerance. Release all
   // temporary storage before repeating the standard search and budget check.
   table = DBuf<T>();
   prefix = original_prefix;
   pitch = original_pitch;
-  return try_build_tables_device<T, false>(E, h, last_err, table, planes, prefix, pitch, false, previous, old);
+  return try_build_tables_device<T, false>(E, h, last_err, table, planes, prefix, pitch, false, previous, old, 0, 0, prune);
 }
