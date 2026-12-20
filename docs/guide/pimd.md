@@ -252,11 +252,36 @@ value, gradient, strain = evaluate(state.centroid(), state.cells)
 For ordinary MD positions use `distance.bind(offsets, cells, pbc)`, with the
 final atom count included in the offsets and one three-axis periodicity mask
 per structure. Distances, angles, torsions (radians), weighted group distances,
-gyration radii, optimally aligned RMSDs, rational coordination sums, Cartesian
-components, cell lengths and volumes can also be combined with
-`LinearCombination`. Supply contiguous molecular order within a periodic group
+gyration radii, optimally aligned RMSDs, rational coordination sums,
+Steinhardt bond-orientational order, Cartesian components, cell lengths and
+volumes can also be combined with `LinearCombination`. Supply contiguous molecular order within a periodic group
 so consecutive atoms identify the intended images. `mic=False` uses continuous
 coordinates. `cv.from_dict(variable.to_dict())` restores a variable.
+
+`Steinhardt(sites, r0, l=6)` measures crystalline order, for example to drive
+nucleation. Each ordered pair of a site and a neighbour (by default the other
+sites) is weighted by the same rational switch as `Coordination` (`r0`, `d0`,
+`n`, `m` and a finite `cutoff`) and contributes the orthonormal spherical
+harmonics of its minimum-image direction. The two modes differ for disordered
+or polycrystalline structures:
+
+- `mode="local"` (the default) averages the per-site magnitudes
+  q_l(i) = (4π/(2l+1) Σ_m |q_lm(i)|²)^½ with q_lm(i) = Σ_j s_ij Y_lm(r̂_ij) / Σ_j s_ij.
+  PLUMED's `Q6 ... MEAN` (symfunc module) is the same mean without the
+  4π/(2l+1) factor: it equals this value times ((2l+1)/(4π))^½ when its
+  `SWITCH={RATIONAL ... D_MAX=}` uses the same cutoff.
+- `mode="global"` is the magnitude of the bond average Σ_ij s_ij Y_lm / Σ_ij s_ij
+  (Steinhardt, Nelson and Ronchetti, 1983).
+
+A perfect crystal gives the same value in both modes: for first-shell weights,
+Q4 and Q6 are 0.191 and 0.575 for fcc, 0.097 and 0.485 for hcp, 0.509 and 0.629
+for bcc (8 neighbours) and 0.764 and 0.354 for simple cubic. A site with no
+bond inside the cutoff contributes zero with a zero gradient, as does a site
+whose q_lm all vanish (an icosahedron for l = 4), where the magnitude has no
+derivative. One bond gives q_l = 1 whatever its weight, so choose a cutoff
+that keeps several neighbours. Each pair takes one periodic image, so `bind`
+refuses periodic cells narrower than twice the cutoff. Cost and memory grow as
+the number of sites times the number of neighbours.
 
 For a vector of `d` CVs, call `cv.bind_many(variables, offsets, cells, pbc)`
 once. The resulting callable takes the current positions and cells and returns
