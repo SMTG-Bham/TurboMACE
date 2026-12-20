@@ -101,6 +101,14 @@ Tile, offload, halo and long-range paths keep their existing checks.
 
 RFO and trust-region relaxation select compact storage automatically for [large CUDA batches](guide/relax.md). Use `TM_RELAX_SUBSPACE=1` as the dense storage control while keeping the same projected steps. For D padded coordinates and K allocated directions, the basis and matrix use D × K + K² values per system. Compare time to the same force threshold against the default and L-BFGS. Include spare columns, dense fallback and model workspace when measuring peak memory.
 
+## Measuring Metal spline memory
+
+Time the first call, the first call after adding elements and repeated calls
+separately. The [Metal memory report](reference/configuration.md#metal-spline-memory)
+tracks coefficient storage. Sample the process footprint separately to include
+workspaces and driver allocations. The [Metal spline benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md#metal-spline-memory-and-throughput)
+compares the automatic limits with a fixed 512 MiB budget on the same Mac.
+
 ## Measuring CPU spline preparation
 
 Time the first evaluation after loading a fresh engine separately from warm calls.
