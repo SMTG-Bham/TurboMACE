@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "name": "single-element-exact-cuda",
+  "defaults": {
+    "device": "cuda", "threads": 1, "scope": "graph", "outputs": "efs", "radial": "exact",
+    "warmup": 100, "samples": 9, "iterations": 35,
+    "structure": {"kind": "bulk", "seed": 13}
+  },
+  "cases": [
+    {"name": "fp32-64", "precision": "fp32", "structure": {"repeat": 2}},
+    {"name": "fp32-216", "precision": "fp32", "structure": {"repeat": 3}},
+    {"name": "fp32-512", "precision": "fp32", "structure": {"repeat": 4}},
+    {"name": "fp64-64", "precision": "fp64", "structure": {"repeat": 2}},
+    {"name": "fp64-216", "precision": "fp64", "structure": {"repeat": 3}},
+    {"name": "fp64-512", "precision": "fp64", "structure": {"repeat": 4}}
+  ]
+}

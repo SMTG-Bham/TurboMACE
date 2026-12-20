@@ -13,8 +13,9 @@
 namespace turbomace {
 TM_PREC_BEGIN
 
+template <class V>
 static int check_shape(int nh, int np, bool st, int64_t C, std::mt19937& rng) {
-  const RecvFn fn = st ? recv_block_fn<true>(nh, np) : recv_block_fn<false>(nh, np);
+  const RecvFn fn = st ? recv_block_fn<true, V>(nh, np) : recv_block_fn<false, V>(nh, np);
   if (!fn) {
     std::printf("no kernel for %d hubs x %d partners\n", nh, np);
     return 1;
@@ -71,18 +72,46 @@ static int check_shape(int nh, int np, bool st, int64_t C, std::mt19937& rng) {
   return bad;
 }
 
+#if defined(TM_CONV_TILE_ZMM_BUILD) && defined(TM_CPU_F32)
+// Cancellation makes a different reduction tree visible even when the
+// long-double accuracy test above would allow either answer.
+static int check_lane_order() {
+  std::mt19937 rng(431);
+  for (int trial = 0; trial < 1024; ++trial) {
+    TileZ::v x;
+    float ref[16];
+    for (int i = 0; i < 16; ++i) {
+      const int exponent = int(rng() % 61) - 30;
+      x[i] = ref[i] = std::ldexp(float(int(rng() % 1025) - 512), exponent);
+    }
+    for (int stride : {8, 4, 2, 1})
+      for (int i = 0; i < stride; ++i) ref[i] += ref[i + stride];
+    const float sum = simd::hsum_inl<float>(x);
+    if (std::memcmp(&sum, ref, sizeof(float)) != 0) return 1;
+  }
+  return 0;
+}
+#endif
+
 static int run() {
   std::mt19937 rng(287);
   int bad = 0, shapes = 0;
+#if defined(TM_CONV_TILE_ZMM_BUILD) && defined(TM_CPU_F32)
+  bad += check_lane_order();
+#endif
   for (int np = 1; np <= kRecvMaxPartners; ++np)
     for (int nh = 1; nh * np <= kRecvMaxPairs; ++nh) {
       ++shapes;
-      for (int st = 0; st < 2; ++st)
-        for (int64_t C : {1, 3, 4, 7, 8, 12, 16, 20, 33, 128}) bad += check_shape(nh, np, st != 0, C, rng);
+      for (int st = 0; st < 2; ++st) {
+        for (int64_t C : {1, 3, 4, 7, 8, 12, 16, 20, 33, 128}) bad += check_shape<TileY>(nh, np, st != 0, C, rng);
+#ifdef TM_CONV_TILE_ZMM_BUILD
+        for (int64_t C : {64, 96, 128}) bad += check_shape<TileZ>(nh, np, st != 0, C, rng);
+#endif
+      }
     }
   // the schedule only forms blocks of these shapes; anything else has no kernel
-  if (recv_block_fn<true>(kRecvMaxPairs + 1, 1) || recv_block_fn<false>(1, kRecvMaxPartners + 1) ||
-      recv_block_fn<false>(2, 6)) {
+  if (recv_block_fn<true, TileY>(kRecvMaxPairs + 1, 1) || recv_block_fn<false, TileY>(1, kRecvMaxPartners + 1) ||
+      recv_block_fn<false, TileY>(2, 6)) {
     std::printf("a kernel exists outside the block limits\n");
     ++bad;
   }

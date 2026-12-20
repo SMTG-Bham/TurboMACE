@@ -8,10 +8,49 @@ from turbomace import load
 model = load("model.tmace", device="cpu", precision="fp64")
 ```
 
+[Symmetric contraction compaction](../guide/export.md#compact-symmetric-contractions)
+runs automatically at export and has no loader setting.
+The additional [`--merge-symcon`](../guide/export.md#merge-duplicate-contraction-paths)
+flag is off by default. Choose `exact` for representable weight sums or
+`fp64` to allow rounded sums. The Python helper `merge_symcon(program)`
+uses `mode="exact"` when called without a mode.
+[`--factor-symcon`](../guide/export.md#factor-cubic-moment-products) is also
+off by default. It runs after any column merge and shares quadratic
+products across cubic terms. Its Python equivalent is `factor_symcon(program)`.
+
+[`--elements Z [Z ...]`](../guide/export.md#export-for-a-subset-of-elements)
+keeps a nonempty subset in model order. The Python equivalent is
+`restrict_elements(program, atomic_numbers)`. Omit it to keep all
+elements. One number is equivalent to `--single-element Z`. The switches
+are mutually exclusive. With two numbers the Python CUDA loader can
+factor the first convolution in exact fp32 or fp64 mode.
+
+[`--single-element Z`](../guide/export.md#export-for-one-element) is off by
+default and runs after the contraction options. Its Python equivalent is
+`single_element(program, Z)`. This permanently restricts the resulting file
+to Z. The load-time `elements=` hint does not impose this restriction.
+On CUDA the Python loader factors the first convolution for compatible
+restricted files only with `radial="exact"` and fp32 or fp64 precision.
+This uses the same rule on every CUDA device.
+Setting `TM_LIN_FOLD=0` disables both the Python CPU radial rewrite and
+the usual CPU linear compositions. It cannot restore removed element rows.
+
 The CUDA loader automatically checks eligible fp32 and mixed models for
 [zero angular projections](../guide/compute.md#choose-an-engine).
+With `precision="fp32"` and `radial="exact"`, this check can also remove
+unused trailing columns of the final radial projection at load time.
+With `precision="fp32"` and `radial="spline"`, CUDA can pack eligible
+device-built cubic rows after grid selection. The temporary copy counts
+towards `spline_mem_budget`. Host-built tables and per-pair grids keep
+their original layout.
 There is no magnitude threshold or additional setting. CUDA fp64 and
 the other backends keep all paths.
+
+The CUDA fp32 spline backward pass automatically shares the angular
+projection on eligible three-species graphs with 216–1,000 atoms.
+`TM_DEBUG=1` reports `shared angular projection` when selected.
+`TM_DETERMINISTIC=1`, an explicit nonzero `TM_CONV_BASIS_J` or
+`TM_TAIL_FOLD=0` keeps the separate projections.
 
 Set `TM_PACK_ANGULAR=1` before model loading to enable CUDA angular
 packing on SM100 for fp32 and mixed precision. It is off by default. For eligible 128-channel
@@ -48,7 +87,7 @@ full signatures.
 | `node_energy=True` | Return per-atom energies in input order. |
 | `atom_virial=True` | Return per-atom strain derivatives in eV, shape `(N, 3, 3)`, on CPU, CUDA or Metal. Unavailable on polar or MACELES models, with dispersion, or with reusable `out=` buffers. |
 | `max_atoms` | Target atom count for CUDA GPU-neighbour batches and HIP host-input batches. Smaller CUDA host-neighbour calls do not use it. The automatic target depends on memory. A single larger structure runs alone. |
-| `skin` | Single-structure CPU and CUDA `compute` accepts a positive neighbour-list skin in Å. The default (`None`) enables [automatic reuse](../guide/compute.md#automatic-neighbour-list-reuse) on eligible SM100 force calls. For eligible 128–1,024 atom fixed cells automatic padding can grow to 1 Å. Rebuilds on fully periodic fixed cells of up to 1,024 atoms can reuse device metadata with unchanged species. Zero disables list reuse and the static defect classifier. Complete basis recognition is independent. |
+| `skin` | Single-structure CPU and CUDA `compute` accepts a positive neighbour-list skin in Å. The default (`None`) enables [automatic reuse](../guide/compute.md#automatic-neighbour-list-reuse) on eligible CUDA fp32 spline force calls with MP-0 or MPA-0 layouts (including OMAT-0 medium) and 8–32,768 atoms, including one-item sequences. SM100 also supports bare MP-0 and MPA-0 structures with 64–131,072 atoms. For eligible 128–1,024 atom fixed cells automatic padding can grow to 1 Å. The portable policy can try 0.8 Å for bounded motion in fully periodic 216–1,024 atom cells or after 12–19 hits on a wide list. On hit 32 a fixed periodic 0.8 Å list with at least 128 stored edges per atom on average can switch to a centred 0.48 Å search. On 512–1,024 atom orthorhombic cells this search can apply individual motion bounds and discard additional pairs. Rebuilds on fully periodic fixed cells of up to 1,024 atoms can reuse device metadata with unchanged species. Eligible fixed-cell fp32 calls combine the displacement check and CUDA submission while the pinned buffers, topology and output layout match. With a changed cell, automatic calls can keep the device labels while recomputing image shifts and volume. Zero disables list reuse and the static defect classifier. Complete basis recognition is independent. |
 | `response=True` | Request field-response properties for polar and MACEField models. This requires six additional field evaluations. |
 | `features` | Pass model-specific graph features explicitly. `compute` reads features from the structures. |
 | `check_geometry=True` | Synchronise the CUDA or resident HIP tensor call to check geometry. The default trusts the supplied geometry. |
@@ -56,9 +95,10 @@ full signatures.
 
 The CUDA ASE calculator uses `skin="auto"` by default. On a dense fixed cell it
 can try a [shorter list](../guide/compute.md#ase-calculator-lists) after repeated
-calls. The trial starts on eligible call 256 for 64 to 1,023 atoms on
-SM100 and on call 16 for 384 to 2,047 atoms on SM80 or 4,096 to
-65,536 atoms on CUDA. An explicit numeric skin disables this trial.
+calls. At 384 to 2,047 atoms the trial starts on eligible call 128,
+with two exceptions. SM80 starts on call 16 and SM100 uses call 256
+for 64 to 1,023 atoms. All CUDA devices use call 16 for 4,096 to 65,536
+atoms. An explicit numeric skin disables this trial.
 
 `device_graph(graph, repeated=None)` selects automatic
 [environment grouping](../guide/compute.md#repeated-crystals) on SM100.
@@ -205,7 +245,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `OMP_NUM_THREADS` | Use this many OpenMP threads unless a model sets its own count. |
 | `TM_CG_REUSE=1` | Experimental CUDA convolution shortcut for vector inputs. Reuse lower angular projections for L = 1 and 2 when the harmonic convention and all coefficients match. Off by default. |
 | `TM_CONV_BASIS_ZMAX=n` | Maximum number of active elements in the graph for the CUDA first-layer basis (default 8). The cache retains products for up to three previous element sets. |
-| `TM_CONV_BASIS=0` | Turn off the CUDA first-layer basis path (including checked rank reduction), which sums the radial MLP's hidden layer over each atom's edges and finishes with dense products. It is on at every size in fp64 and from 200 atoms in fp32 (`TM_CONV_BASIS_MIN`; 10-20% faster per call from 512 atoms); results differ at the level of rounding. |
+| `TM_CONV_BASIS=0` | Turn off the CUDA first-layer basis path (including checked rank reduction), which sums the radial MLP's hidden layer over each atom's edges and finishes with dense products. Eligible fp64 graphs have no size floor. The fp32 floor is 200 atoms, or 64 for automatically tuned dense binary 128-channel single systems with 80–128 stored edges per atom. An explicit `TM_CONV_BASIS_MIN` sets the floor and disables the exception. Results can differ by rounding. |
 | `TM_CUDA_ALLOCATOR=torch` | Use the PyTorch caching allocator for CUDA engine buffers. Set before loading the first CUDA model. |
 | `TM_DEBUG=1` | Print spline table sizes, kernel choices and memory plans. Unset the variable to disable all debug output. Even `TM_DEBUG=0` enables Python debug messages. |
 | `TM_DETERMINISTIC=1` | Make CUDA model evaluations identical bit for bit between runs. By default the backward adds some gradients with atomic operations, whose order varies, so forces and stress differ in the last bits between runs, in fp32 and fp64 (about 2 ms faster per call in fp32 and 3 ms in fp64 at 20,000 atoms). `TM_CONV_ATOMIC=0` or `1` overrides the choice. |
@@ -261,7 +301,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | Setting | Effect |
 | --- | --- |
 | `PLUMED_KERNEL=path` | PLUMED kernel library for MD and PIMD biases. An explicit `PlumedBias(..., kernel=)` takes precedence. |
-| `PLUMED_OPES=1`, `PLUMED_MPI=1` | Build switches of `build_tools/install_plumed.sh`: add PLUMED's OPES module, or build with the MPI compilers. Both off by default. |
+| `PLUMED_OPES=1`, `PLUMED_SYMFUNC=1`, `PLUMED_MPI=1` | Build switches of `build_tools/install_plumed.sh`: add PLUMED's OPES module, add its symmetry functions (`Q4`, `Q6`, ... with the `adjmat`, `volumes` and `clusters` modules; the `Steinhardt` CV oracle), or build with the MPI compilers. All off by default. |
 | `TM_DET_SUM=0` | Use CUDA atomic per-system reductions for MD, relaxation and constraints. This changes repeatability. |
 | `TM_PLUMED_MPI_KERNEL=path` | Enable the shared OPES integration test with an MPI and OPES enabled PLUMED kernel. `MPIEXEC` selects the launcher (default `mpiexec`). |
 | `TM_IPI=path`, `TM_PIMD_MODEL=path` | Choose the reference i-PI executable and model for path-integral comparison tests. |
@@ -364,6 +404,7 @@ counts keep the general schedule.
 
 | Precision | Atoms | One prepared species | Three prepared species |
 |---|---:|---:|---:|
+| fp32 | 216–511 | 32–74 | General schedule |
 | fp32 | 512–1,023 | 32–74 | 64–116 |
 | fp32 | 1,024–4,095 | 32–64 | 64–104 |
 | fp32 | 4,096–65,536 | 32–64 | 64–100 |
@@ -382,8 +423,10 @@ To retain the linear grid, set `TM_FWD_CPT=1` for fp32 or `TM_FWD_CPT=2`
 for mixed precision before starting the process.
 
 In the same SM86 size, density and species range, the atomic spline
-receiver can split alternating edges into two groups with 32-edge stages
-in fp32 and default mixed precision. Setting `TM_MX_H16` explicitly disables
+receiver can split edges into two groups with 32-edge stages in fp32
+and default mixed precision. For one prepared species at 216–511 atoms,
+the ordered fp32 receiver uses one group when the mean degree including
+skin is at most 48. Setting `TM_MX_H16` explicitly disables
 both SM86 mixed schedules. Use `TM_MX_H16=2` for the compact forward
 and original receiver, or `TM_FWD_CPT=2` alone for the compact forward
 with automatic receiver scheduling.
@@ -436,13 +479,44 @@ linear, mixed or basis tuning selects the general kernel. For comparison,
 `TM_MX_BASIS_MIN=300` keeps the usual basis threshold while disabling this
 specialisation. Set it before starting the process.
 
+With automatic settings, CUDA fp32 spline convolutions can use a joint angular
+receiver on an untiled single system below 2,048 atoms with 2–12 atoms per
+streaming multiprocessor and at least 32 edges per atom on average. SM80
+keeps its previous range starting at two atoms per streaming multiprocessor
+without the upper limit of 12.
+Below two atoms per streaming multiprocessor, the same kernel can run
+from 64 atoms on complete two-species graphs with 128 channels, 40 output
+components per channel and 80–128 stored edges per atom on average.
+That extension requires the default forward tuning with spline locations
+and ordering enabled.
+This requires the supported ten-path coupling and a spill-free compiled kernel.
+It excludes halos, alchemical and repeated weights, checkpointing and deterministic
+calls. An ordered receiver takes precedence. Explicit `TM_CONV_ATOMIC=1` disables
+this small joint schedule.
+
+The SM80 joint fp32 spline receiver can load each 16-harmonic row as
+four aligned vectors. It uses 128 channels, 128 threads, a 32-edge
+stage and eight reduction slots. The sender stride is fixed inside
+the edge loop. Explicit receiver tuning and deterministic execution
+keep their existing paths. The usual spill check still applies.
+
+The dense binary schedule uses the mean number of stored edges per atom,
+including skin edges, from 80 through 128. It requires two prepared
+species, one complete untiled system, a 128-channel ten-path fp32 spline
+convolution with 40 output components per channel, automatic receiver
+settings, floating atomics and ordered local spline records. Halos,
+alchemy, checkpointing and repeated weights exclude it.
+
+- SM80 can use the 128-row forward slab grid from 896 atoms. The ordinary
+  fp32 threshold remains 1,024.
+- SM100 can use ordered forward pairs above six through twelve atoms per
+  SM. Above six and below eight atoms per SM, eligible 128-thread atomic
+  receivers with 32 staged entries use four edge groups instead of eight.
+  At eight the ordinary schedule already uses four.
+
 With automatic receiver settings, fp32 and mixed spline convolutions on SM80 can use two blocks
 per receiver at 4–12 atoms per streaming multiprocessor and 32–64 edges per atom on average.
-The upper bound rises to 96 for the small fp32 joint angular receiver. With automatic
-settings this spill-free kernel can run on an untiled single system below 2,048 atoms
-with at least two atoms per streaming multiprocessor and at least 32 edges per atom.
-It excludes halos, alchemical and repeated weights, checkpointing and deterministic calls.
-An explicit `TM_CONV_ATOMIC=1` disables the small joint schedule.
+The upper bound rises to 96 for the small fp32 joint angular receiver.
 This requires 128 channels, 16 harmonics, floating-point atomics, 32 staged edges and eight
 edges per barrier. An explicit `TM_RECV_STAGE=32` keeps the same staging size and disables
 this split. In fp64, the two-block schedule applies to eligible ten-path convolutions with
@@ -471,7 +545,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_ADD_BWD2=0` | Write the two input gradients of a CUDA add in separate launches. |
 | `TM_ATT_ALIAS=1` | Reuse attention edge weights as their gradient buffer on CUDA, subject to compatible passes and `TM_ATT_OVW`. |
 | `TM_CONV_BWD_FUSE=0` | Default 1. In the CUDA convolution backward, the basis path's kernel (the first layer's convolution where it takes that path, `TM_CONV_BASIS`) turns each edge's harmonics and distance gradients into its dE/dvec itself, instead of writing them for the dE/dvec pass; `=2` does the same in the layer-2 receiver kernels too (slower on an A100: the per-edge gradient work in their inner loop costs more than the rows it saves; with the per-warp atomics each warp adds its 3 dE/dvec values from staged harmonic gradients). `=0` keeps the rows' path (the previous bits; the change is at rounding level), `=2` is opt-in and not recommended. `TM_DETERMINISTIC=1` stays reproducible. |
-| `TM_FWD_CPT=1/2/3` | Force forward channels per thread where the channel count permits. On SM100, the automatic unstaged fp32 spline path can use two channels per thread and schedule 2,048 receivers at a time. This requires 128 channels, non-scalar inputs, 40 output components per channel, at least 24 atoms per SM, one warp per slab, no path split, halo or alchemy and a spill-free kernel. Setting this variable or `TM_CONV_FWD_BOUNDS` disables this automatic variant. The small four-warp schedule below also uses two channels per lane and respects both overrides. |
+| `TM_FWD_CPT=1/2/3` | Force forward channels per thread where the channel count permits. On SM100, the automatic unstaged fp32 spline path can use two channels per thread and schedule 2,048 receivers at a time. This requires 128 channels, non-scalar inputs, 40 output components per channel, one of the size ranges below, one warp per slab, no path split, halo or alchemy and a spill-free kernel. From 24 atoms per SM the large-graph rule applies. Strictly between 6 and 24 atoms per SM, the engine can also pair ordered fp32 loads with 32–64 edges per atom on average, floating-point atomics and automatic warp selection. This excludes mixed precision, tiled calls and repeated weights. Setting this variable or `TM_CONV_FWD_BOUNDS` disables this automatic variant. The small four-warp schedule below also uses two channels per lane and respects both overrides. |
 | `TM_CONV_BASIS_SEG=0/1` | Disable or enable grouping first-layer basis edges by sender element. On SM80 with three active elements and at least 16,384 rows, or SM100 with multiple elements and at least 2,000 rows, the grouped 16-harmonic, 64-column fp32 and fp64 kernel puts receivers of the same sender element in each block. The backward path requires fused vector gradients and one warp per group. On SM100 with CUDA 13, the grouped fp32 kernels pair harmonic accumulations in fp32 and mixed runs. |
 | `TM_CONV_FWD_BOUNDS=n` | Set the occupancy launch bound for specialised CUDA forward convolutions (normally 4 blocks in fp32 and 2 in fp64). For eligible ten-path mixed layers on B200, automatic tuning omits the bound on the unpaired forward kernel to avoid a compilation retry. The paired kernel keeps its own bound. Use 0 to omit the configurable bound. |
 | `TM_CONV_GHBUF=0/1` | Disable (0) or request (1) buffering of per-edge input gradients on CUDA. Automatic selection depends on free memory and checkpointing. `TM_CONV_GHBUF_MIN` and `TM_CONV_GHBUF_SUB` tune eligibility and subdivision. |
@@ -501,6 +575,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_RECV_K=0/1/2`, `TM_RECV_RB=n`, `TM_RECV_STAGE=n` | Choose the CUDA receiver passes of convolutions on l > 0 input: 0 the CG form, 1 per-receiver K products in registers, 2 K products per edge. fp32 uses 1 where it fits and 2 otherwise. fp64 uses 1 for up to 96 pairs and 256 channels when the automatic schedule selects one or two channels per thread, and 0 otherwise. For eligible 128-channel, ten-path atomic convolutions on a single system with at least 2,048 atoms, mode 1 can reduce the angular gradient in Cartesian coordinates in fp32 and mixed. Compact mixed receiver rows (`TM_MX_H16=1`) keep the general reduction. Register pressure can trigger a fallback. RB sets edges per barrier (default 8 for the K form, 4 otherwise). STAGE sets how many edge records a block stages in shared memory (default 32, 128 in fp64; 0 disables staging). On SM100, the 128-thread fp32 atomic spline kernel with 128 channels and 16 harmonics can reuse reduction storage for 64 records when STAGE is 32 and RB is 8. The corresponding mixed schedule holds 74 records. For 32–96 edges per atom on average, eligible SM100 paired fp32 and mixed atomic kernels use two blocks per receiver at three to four rows per SM and four blocks above four through five rows per SM. It can use one block per receiver from 12 rows per SM at up to 64 edges per atom on average. The eligible fp64 atomic K schedule packs 128 records with STAGE 128 and RB 8. It can also use one block per receiver from 12 rows per SM for 32–64 edges per atom on average. |
 | `TM_LIN_BIG_BN=64/128` | Override the grouped linear output tile width where supported. Leave unset for automatic SM80 fp32 specialisation at 1,024–2,048 atoms, including eligible basis products and masked final tiles. This excludes mixed precision, TF32, tiling, halos, alchemical or repeated weights, checkpointing and explicit basis or linear tuning. Leave unset for SM100 fp32 specialisation on full 128-row segments with common 64, 128 or 192 channel dimensions. Set 64 to measure the generic kernel at the same width. On SM100 the 64-column fp64 path also specialises common shapes with partial rows and 128-by-128 products with multiple terms. Use 128 to compare with the wider fp64 kernel. Explicit width selection also bypasses the automatic SM100 partial-row fp32 basis specialisation. |
 | `TM_LIN_BIG_N=n` | Upper node threshold for automatic large grouped CUDA linears. The default is 32,768 for fp64 on SM100 and eligible fp32 SM100 linears with automatic tuning and floating atomic reductions. Other configurations default to 16,384. The mixed 20-channel readout can separately use the small-row fp32 kernel through 32,768 atoms. Explicit `TM_LIN_BIG_N` disables that shortcut. Complete 64-column fp64 tiles on SM100 skip bounds checks when all segments have complete rows and reduction tiles. Eligible single-term 128 by 128 products use four stages and 75,776 bytes of shared memory per block. |
+| `TM_RECV_RADIAL=0` | Restore the per-path radial sum in the CUDA fp32 joint spline receiver. By default it accumulates the terms for each sender component and the shared angular projection before multiplying by those features. Set before loading. Receiver selection is unchanged. |
 | `TM_RECV_WARP_ATOMIC=0` | Restore the CUDA K-form receivers' per-edge partial-sum ring: by default (atomics variant, not `TM_DETERMINISTIC=1`) each warp normally adds its sums of an edge's harmonics and distance gradients with atomics. With automatic receiver settings, the eligible 128-channel SM80 fp32 joint receiver first combines four warps in a 32-edge tile above 12 atoms per SM and from 32 edges per atom on average. Explicit `TM_RECV_WARP_ATOMIC=1` keeps the per-warp updates (MACE-MP-0 BaTiO3 20,480 atoms on an A100: receiver 19.35 -> 18.10 ms fp64, 8.18 -> 7.67 ms mixed; rounding-level change). |
 | `TM_RECV_Y00=1` | Keep dE/dY_00 in every CUDA K-form receiver pass (fp32, convolutions on l > 0 input). By default it is dropped at compile time and alchemical calls, whose edge weights scale Y_00, take a second receiver variant built at their first call. |
 | `TM_REX_TC=1` | Use the compensated TF32 tensor-core kernel for CUDA's exact radial products (instead of cuBLAS fp32) and the first-layer basis path's backward products (instead of the plain-FMA kernel). |
@@ -515,7 +590,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_SYMCON_TREE_MAX=n` | Set the largest coupling tree in product terms (default 4000). Larger trees use the depth-first walk. |
 | `TM_TABLE_PAR=0` | In the CUDA host builder, use the serial interleave. By default fp32 rows are filled directly in upload order. This switch has no effect on the GPU builder. |
 | `TM_CUDA_QUINTIC=0` / `=1` | Disable quintic tables (0) or try only quintic tables (1) for CUDA spline mode. Unset tries cubic first. All choices honour the coefficient budget and explicit exact mode. |
-| `TM_TABLE_DEVICE=0` | Build CUDA spline tables on the host. The default uses the GPU and falls back to the host if GPU scratch allocation fails. On SM80 and SM100, 1794-column device tables in fp32, mixed or planar fp64 can use a stride of 1800 and a 112-byte prefix for alignment. If the extra storage exceeds the spline budget, the builder first drops the padding. The interpolation grid and accuracy checks use the original columns. On SM100 the 1,794-column Agnesi search reuses identical adjacent knots within a task and batch. |
+| `TM_TABLE_DEVICE=0` | Build CUDA spline tables on the host. The default uses the GPU and falls back to the host if GPU scratch allocation fails. For 1,794-column cubic device tables, fp32 can use a stride of 1,800 and a 112-byte prefix on all CUDA devices. Mixed and planar fp64 use this alignment on SM80 and SM100. If the extra storage exceeds the spline budget, the builder first drops the padding. The interpolation grid and accuracy checks use the original columns. On SM100 the 1,794-column Agnesi search reuses identical adjacent knots within a task and batch. |
 | `TM_CUDA_PRELOAD=0` | Disable the Python file loader's background CUDA module query. With an explicit CUDA device string, the first file load per device and feature precision can preload SM100 code during host work. Mixed and fp32 share a module set. In-memory programs skip this step. |
 | `TM_TABLE_FIXED=0` | Select cuBLAS for the SM100 spline builder. By default, products with 10 inputs and 1 or 64 outputs, or 64 inputs and 64, 512 or 1,280 outputs use dedicated double-precision kernels for up to 32,768 rows and output strides up to 8,192. Other shapes keep cuBLAS. This switch leaves the adaptive grid search in place. |
 | `TM_ZERO_FLAT=0` | Use one CUDA grid row per gradient region. With flat zeroing and folded energy enabled, eligible untiled SM100 calls with one system and up to 8,192 atoms publish geometry status from the energy block when host mapping is available. On SM80 this also applies when a synchronous fp32 or mixed replay writes packed results directly to mapped host memory through 768 atoms. Turning either option off restores the separate status copy. |
@@ -544,6 +619,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_CONV_FUSE_PART=0` | Disable partial reverse-edge fusion on asymmetric neighbour lists. |
 | `TM_CONV_FUSE=0` | Use a separate CPU convolution sender pass. |
 | `TM_CONV_ONEPASS=0` | Run the fused CPU convolution backward per edge as a receiver kernel and a reverse-edge sender term instead of one pass over each paired edge. |
+| `TM_CONV_BWD_ZMM=0` | Disable 64-byte vectors in the CPU convolution receiver and one-pass backward kernels. AVX-512 builds use them by default from 64 channels, in multiples of 16 for fp64 or 32 for fp32. Set before loading a model. A value starting with `0` disables them. |
 | `TM_CONV_FWD=0` | Use the per-edge CPU convolution forward loops. |
 | `TM_CONV_INPLACE=0` | Copy materialised CPU radial weights into scratch before convolution. |
 | `TM_CONV_NUMA=0` | Disable NUMA-local work sharing in CPU convolutions. Value 2 forces two thread groups for testing. |
@@ -634,6 +710,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_METAL_LIN_FUSED=0` / `=1` | Force separate (0) or fused (1) Metal linear kernels. By default eligible layers fuse up to 512 atoms. `TM_METAL_LIN_TILE` selects a tile height of 32 or 64. |
 | `TM_METAL_MLP_LEAN=0` | Use separate passes for the cutoff and activation gradients in the Metal attention MLP. |
 | `TM_METAL_POLAR_GROUP=0` | Run polar operations in program order on Metal. The default groups ready host operations to reduce GPU synchronisation. |
+| `TM_FUSE=0` (Metal) | Keep the Metal convolution backward unfused. By default the receiver pass also stores the gradient with respect to each edge's sender features, and the sender pass sums those; this uses 4 bytes per edge, channel and input component (242 MB for MACE-MPA-0 medium at 1,536 atoms), and above 1 GiB the sender pass gathers the receivers' gradients instead, as with `TM_FUSE=0`. |
 | `TM_METAL_QUINTIC=0` / `=1` | Never (0) or always (1) use quintic radial spline tables on Metal. By default they replace the cubic tables only when those exceed `spline_mem_budget`. They meet the same `spline_tol` in less memory, but each read costs more. |
 | `TM_METAL_REPLAY=0` | Rebuild Metal matrix descriptors each call and submit the step in one command buffer. |
 | `TM_TIMING=1` | Print Metal host, encoding and GPU timings. |

@@ -27,7 +27,8 @@ import torch
 from .program import Program
 from .reference.executor import ReferenceExecutor
 
-__all__ = ["readout_weights", "ReadoutFeatures", "readout_features", "RidgeFit", "ridge_path", "apply_fit"]
+__all__ = ["readout_weights", "ReadoutFeatures", "readout_features", "RidgeFit", "ridge_path", "RidgeAccumulator",
+           "apply_fit"]
 
 _LINEAR = {"linear", "elem_linear"}
 
@@ -377,27 +378,32 @@ def ridge_path(features: ReadoutFeatures, energies, forces=None, lambdas=(1e-8, 
     list of RidgeFit
         One per penalty, in order.
     """
+    elements = sorted({int(z) for zs in features.numbers for z in zs})
+    t_e, t_f, t_s = _targets(features, energies, forces, stresses)
+    groups = []
+    if t_f is not None:
+        groups.append((force_weight, len(t_f), features.jac, t_f))
+    if t_s is not None:
+        groups.append((stress_weight, len(t_s), features.sjac, t_s))
+    return _solve(features.composition(elements), features.phi, t_e, len(t_e), energy_weight, groups, lambdas,
+                  elements, rcond)
+
+
+def _targets(features: ReadoutFeatures, energies, forces=None, stresses=None):
+    """The residuals of the original program against the references: energy ``(S,)``, force ``(3M,)`` and stress
+    ``(6S,)`` rows (``None`` when not given), checked against the features."""
     e = np.asarray(energies, dtype=np.float64).reshape(-1)
     S = len(e)
     if S != len(features.energy):
         raise ValueError(f"{S} energies for {len(features.energy)} structures")
-    elements = sorted({int(z) for zs in features.numbers for z in zs})
-    comp = features.composition(elements)
-    u, sv, vt = np.linalg.svd(comp)  # full: vt's last rows span the compositions' null space
-    rank = int(np.sum(sv > rcond * sv[0]))
-    q = u[:, :rank]
-    null = vt[rank:]
-    project = lambda x: x - q @ (q.T @ x)  # noqa: E731
-    blocks = [energy_weight * project(features.phi) / np.sqrt(S)]
-    targets = [energy_weight * project(e - features.energy) / np.sqrt(S)]
+    t_f = t_s = None
     if forces is not None:
         if features.jac is None:
             raise ValueError("force targets need features computed with forces=True")
         f = np.asarray(forces, dtype=np.float64).reshape(-1)
         if f.shape != (features.jac.shape[0],):
             raise ValueError(f"forces must have {features.jac.shape[0] // 3} rows of 3")
-        blocks.append(force_weight * features.jac / np.sqrt(len(f)))
-        targets.append(force_weight * (f - features.forces.reshape(-1)) / np.sqrt(len(f)))
+        t_f = f - features.forces.reshape(-1)
     if stresses is not None:
         if features.sjac is None:
             raise ValueError("stress targets need features computed with stress=True")
@@ -406,14 +412,30 @@ def ridge_path(features: ReadoutFeatures, energies, forces=None, lambdas=(1e-8, 
             sig = np.stack([sig[:, 0, 0], sig[:, 1, 1], sig[:, 2, 2], sig[:, 1, 2], sig[:, 0, 2], sig[:, 0, 1]], 1)
         if sig.shape != (S, 6):
             raise ValueError(f"stresses must be ({S}, 6) or ({S}, 3, 3)")
-        blocks.append(stress_weight * features.sjac / np.sqrt(6 * S))
-        targets.append(stress_weight * (sig - features.stress).reshape(-1) / np.sqrt(6 * S))
+        t_s = (sig - features.stress).reshape(-1)
+    return e - features.energy, t_f, t_s
+
+
+def _solve(comp, phi, t_e, n_energy, energy_weight, groups, lambdas, elements, rcond):
+    """The ridge path from the energy rows ``[comp | phi | t_e]`` (``n_energy`` structures) and the other row groups
+    ``(weight, rows, J, t)``. Any matrices with the same Gram matrix as the data give the same fits: the data's rows
+    themselves (:func:`ridge_path`) or a QR factor of them (:class:`RidgeAccumulator`)."""
+    u, sv, vt = np.linalg.svd(comp)  # full: vt's last rows span the compositions' null space
+    rank = int(np.sum(sv > rcond * sv[0]))
+    q = u[:, :rank]
+    null = vt[rank:]
+    project = lambda x: x - q @ (q.T @ x)  # noqa: E731
+    blocks = [energy_weight * project(phi) / np.sqrt(n_energy)]
+    targets = [energy_weight * project(t_e) / np.sqrt(n_energy)]
+    for weight, rows, jac, t in groups:
+        blocks.append(weight * jac / np.sqrt(rows))
+        targets.append(weight * t / np.sqrt(rows))
     A, b = np.vstack(blocks), np.concatenate(targets)
     unseen = ~np.any(A != 0, axis=0)  # weights the data do not reach (another head's): left exactly unchanged
     U, sig, Vt = np.linalg.svd(A, full_matrices=False)
     ub = U.T @ b
     keep = sig > sig[0] * 1e-15
-    condition = float(sig[0] / sig[keep][-1])
+    condition = float(sig[0] / sig[keep][-1]) if keep.any() else float("inf")  # nothing determined: d = 0
     fits = []
     for lam in lambdas:
         if lam < 0:
@@ -422,12 +444,121 @@ def ridge_path(features: ReadoutFeatures, energies, forces=None, lambdas=(1e-8, 
             scale = np.where(keep, sig / (sig ** 2 + lam), 0.0)
         d = Vt.T @ (scale * ub)
         d[unseen] = 0.0
-        resid = e - features.energy - features.phi @ d
-        offsets = np.linalg.lstsq(comp, resid, rcond=rcond)[0]
-        fit = RidgeFit(float(lam), d, elements, offsets, null, condition,
-                       dict(rank=rank, singular_values=sig))
-        fits.append(fit)
+        offsets = np.linalg.lstsq(comp, t_e - phi @ d, rcond=rcond)[0]
+        fits.append(RidgeFit(float(lam), d, list(elements), offsets, null, condition,
+                             dict(rank=rank, singular_values=sig)))
     return fits
+
+
+def _fold(m, block):
+    """A matrix with the Gram matrix of ``[m; block]`` and at most as many rows as columns (a QR factor)."""
+    stacked = block if m is None else np.vstack([m, block])
+    if stacked.shape[0] <= stacked.shape[1]:
+        return stacked
+    return np.linalg.qr(stacked, mode="r")
+
+
+class RidgeAccumulator:
+    """The least-squares problem of :func:`ridge_path`, accumulated block by block in ``O(P^2)`` memory (#804).
+
+    :func:`ridge_path` needs every structure's features at once, and ``J`` alone holds ``3M x P`` numbers. Each
+    :meth:`add` here folds a block of structures into small matrices with the same Gram matrix as all the rows so far
+    (a QR factor of ``[rows so far; block]``), kept apart for the energy, force and stress rows, so a block's
+    features can be dropped once added. :meth:`path` solves the problem of :func:`ridge_path` on every row added:
+    the same normal equations, hence the same fits to rounding, and the weights of the three terms are chosen at
+    solve time. An accumulator of held-out structures scores fits exactly from its compressed rows
+    (:meth:`errors`), again without keeping their features.
+
+    Memory is ``(k + P + 1)^2 + 2 (P + 1)^2`` numbers for ``P`` readout weights and ``k`` elements; a block costs one
+    QR of its rows.
+
+    Examples
+    --------
+    >>> train = RidgeAccumulator()
+    >>> for chunk, e, f in blocks:  # doctest: +SKIP
+    ...     train.add(readout_features(program, chunk), e, f)
+    >>> fits = train.path(lambdas=[1e-8, 1e-6, 1e-4])  # doctest: +SKIP
+    >>> scores = [held_out.errors(fit) for fit in fits]  # doctest: +SKIP
+    """
+
+    def __init__(self):
+        self.elements: list = []
+        self.names: Optional[list] = None
+        self.shapes: Optional[list] = None
+        self.structures = 0  #: structures added
+        self.force_rows = 0  #: force components added (three per atom of the blocks given forces)
+        self.stress_rows = 0  #: stress components added (six per structure of the blocks given stresses)
+        self._e = self._f = self._s = None
+
+    @property
+    def n_weights(self) -> int:
+        return sum(int(np.prod(s)) for s in self.shapes) if self.shapes is not None else 0
+
+    def add(self, features: ReadoutFeatures, energies, forces=None, stresses=None) -> "RidgeAccumulator":
+        """Fold a block of structures: their features (:func:`readout_features`) and references, as for
+        :func:`ridge_path`. Blocks may give forces or stresses or not; each term averages over the rows given."""
+        if self.names is None:
+            self.names, self.shapes = list(features.names), [tuple(s) for s in features.shapes]
+        elif list(features.names) != self.names or [tuple(s) for s in features.shapes] != self.shapes:
+            raise ValueError("the features are for other readout weights than the blocks before")
+        t_e, t_f, t_s = _targets(features, energies, forces, stresses)
+        new = sorted({int(z) for zs in features.numbers for z in zs} - set(self.elements))
+        if new:
+            elements = sorted(self.elements + new)
+            if self._e is not None:  # zero columns for the new elements: earlier blocks have none of them
+                cols = np.zeros((self._e.shape[0], len(elements) + self._e.shape[1] - len(self.elements)))
+                old = [elements.index(z) for z in self.elements]
+                cols[:, old] = self._e[:, :len(self.elements)]
+                cols[:, len(elements):] = self._e[:, len(self.elements):]
+                self._e = cols
+            self.elements = elements
+        self._e = _fold(self._e, np.hstack([features.composition(self.elements), features.phi, t_e[:, None]]))
+        self.structures += len(t_e)
+        if t_f is not None:
+            self._f = _fold(self._f, np.hstack([features.jac, t_f[:, None]]))
+            self.force_rows += len(t_f)
+        if t_s is not None:
+            self._s = _fold(self._s, np.hstack([features.sjac, t_s[:, None]]))
+            self.stress_rows += len(t_s)
+        return self
+
+    def path(self, lambdas=(1e-8, 1e-6, 1e-4, 1e-2, 1.0), *, energy_weight: float = 1.0, force_weight: float = 1.0,
+             stress_weight: float = 1.0, forces: bool = True, stress: bool = True, rcond: float = 1e-10) -> list:
+        """The fits of :func:`ridge_path` on every structure added: one :class:`RidgeFit` per penalty.
+
+        ``forces`` and ``stress`` (default ``True``) include the force and stress rows when any were added."""
+        if self._e is None:
+            raise ValueError("no structures added")
+        k, P = len(self.elements), self.n_weights
+        groups = []
+        if forces and self._f is not None:
+            groups.append((force_weight, self.force_rows, self._f[:, :P], self._f[:, P]))
+        if stress and self._s is not None:
+            groups.append((stress_weight, self.stress_rows, self._s[:, :P], self._s[:, P]))
+        return _solve(self._e[:, :k], self._e[:, k:k + P], self._e[:, k + P], self.structures, energy_weight, groups,
+                      lambdas, self.elements, rcond)
+
+    def errors(self, fit: RidgeFit) -> dict:
+        """Root-mean-square errors of a fit on the structures added: ``"energy"`` (eV per structure), ``"forces"``
+        (eV/Angstrom per component) and ``"stress"`` (eV/Angstrom^3 per Voigt component), the last two when added.
+        Exact: the compressed rows have the data's Gram matrix, so ``|A x|`` is the data's residual norm."""
+        if self._e is None:
+            raise ValueError("no structures added")
+        k, P = len(self.elements), self.n_weights
+        if fit.d.shape != (P,):
+            raise ValueError("the fit was made on other readout weights")
+        c = np.zeros(k)
+        for i, z in enumerate(self.elements):
+            if z not in fit.elements:
+                raise ValueError(f"the fit has no offset for element {z}")
+            c[i] = fit.offsets[fit.elements.index(z)]
+        rms = lambda m, x, rows: float(np.linalg.norm(m @ x) / np.sqrt(rows))  # noqa: E731
+        out = dict(energy=rms(self._e, np.concatenate([c, fit.d, [-1.0]]), self.structures))
+        if self._f is not None:
+            out["forces"] = rms(self._f, np.append(fit.d, -1.0), self.force_rows)
+        if self._s is not None:
+            out["stress"] = rms(self._s, np.append(fit.d, -1.0), self.stress_rows)
+        return out
 
 
 def apply_fit(program, fit: RidgeFit, features: ReadoutFeatures, *, head: Optional[str] = None) -> Program:

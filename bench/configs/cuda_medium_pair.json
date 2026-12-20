@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "name": "sm100-medium-pair",
+  "defaults": {
+    "device": "cuda", "precision": "fp32", "scope": "graph", "outputs": "efs",
+    "warmup": 1800, "samples": 15, "iterations": 60,
+    "structure": {"kind": "bulk", "seed": 13}
+  },
+  "cases": [
+    {"name": "bulk-1000", "structure": {"repeat": 5}},
+    {"name": "bulk-1728", "structure": {"repeat": 6}},
+    {"name": "bulk-2744", "structure": {"repeat": 7}},
+    {"name": "bulk-4096", "structure": {"repeat": 8}}
+  ]
+}
