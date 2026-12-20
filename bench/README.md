@@ -77,6 +77,10 @@ processes for two model instances in turn, with the kernel cache warm on
 the home filesystem, warm on local disk, empty, or empty with the CUDA
 driver cache disabled; see [first MD](baselines/b200-first-md-1025.md).
 
+`bench/auto_list_displacement.py` compares the automatic `compute(atoms)`
+neighbour list with `skin=0` under larger random-walk and jitter steps; see
+[larger displacements](baselines/b200-auto-list-displacement-1025.md).
+
 For [portable CUDA changes](baselines/b200-portable-929.md), compare
 automatic and explicit ASE skins on moving coordinates. Include a stream
 switch, a cell change and a return to Si after BaTiO₃. Keep the native

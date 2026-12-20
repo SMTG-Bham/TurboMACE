@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `turbomace bench auto-list-displacement` (`bench/auto_list_displacement.py`) measures the automatic
+  `compute(atoms)` neighbour list under larger displacements (#1025,
+  `bench/baselines/b200-auto-list-displacement-1025.md`). On a B200 it saves 29–76% up to 0.05 Å steps at 64 and
+  512 atoms and costs at most 3.4% at 0.1–0.5 Å. At 4,096 atoms, 0.05 Å jitter rebuilds a never-reused 0.32 Å list
+  29 times and runs 13–14% slower than `skin=0`.
 - `turbomace bench first-md` (`bench/first_md.py`) times the first native MD trajectory in fresh processes
   (#1025, `bench/baselines/b200-first-md-1025.md`). On a B200 with warm caches, the first 500-step MPA-0 trajectory
   costs 49 ms (fp32) and 51 ms (mixed) more than a warm one. A second model instance in the same process still pays

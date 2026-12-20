@@ -89,6 +89,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "skin-ase-timing": Benchmark("bench.skin_ase_timing", SPEED, "ASE time and fresh-list parity on rotated NPT frames"),
     "skin-crossover": Benchmark("bench.skin_crossover", SPEED, "host neighbour reuse under translation and rotation"),
     "skin-stretch": Benchmark("bench.skin_stretch", SPEED, "translation and minimum-stretch skin bounds", needs="CUDA and nvcc"),
+    "auto-list-displacement": Benchmark("bench.auto_list_displacement", STUDY, "the automatic compute(atoms) neighbour list against skin=0 under larger random-walk and jitter displacements (#1025)", needs="CUDA, MPA-0 or MP-0 medium"),
     "first-md": Benchmark("bench.first_md", STUDY, "first native NVE trajectory in fresh processes: per-process and per-instance costs, cold compilation and kernel-cache filesystem (#1025)", needs="CUDA"),
     "local-update-breakeven": Benchmark("bench.local_update_breakeven", STUDY, "preparation break-even of CUDA local updates against a resident full graph for different mobile-site distributions (#1025)", needs="CUDA, MPA-0 or MP-0 medium"),
     "crystal-admission": Benchmark("bench.crystal_admission", STUDY, "which decimal-lattice crystals, file round trips and workflow frames the exact CUDA crystal path accepts, and the cost of a rejection (#1024)", needs="CUDA (SM100), MPA-0 or MP-0 medium"),
