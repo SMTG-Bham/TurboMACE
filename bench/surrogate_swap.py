@@ -9,14 +9,25 @@ Statistics: ``--chains`` independent chains, each from its own random occupation
 quarter discarded. The serial chain is the same sampler with ``H = 0`` and one step per block, which is the serial
 Metropolis kernel of ``SwapMonteCarlo`` (one model energy per attempt). For each method the integrated
 autocorrelation time ``tau`` (Sokal's automatic window, c = 5, on the autocorrelation averaged over chains) of the
-model energy and of the first-shell unlike-pair count is given in blocks (attempts for serial), with ``tau``'s
-statistical error, and so are both means with their standard errors (every method samples the same distribution).
+model energy, of the first-shell unlike-pair count and of the long-wave amplitude (:func:`long_wave`, the box's
+longest concentration wave, through which clustering coarsens) is given in blocks (attempts for serial), with
+``tau``'s statistical error, and so are the means with their standard errors (every method samples the same
+distribution). ``tau`` is NaN where no window fits in the chains: they are too short for that observable.
+
+With ``--equilibrate N``, one serial chain of ``N`` attempts from a random occupation is run first, and every chain
+then starts from its final configuration with its own seed (``--burn`` sets the discarded fraction): at 2,048 atoms
+and above, chains from random starts do not relax within a practical run. ``--independent`` equilibrates one start per
+chain, each from its own random occupation, and every method's chain ``c`` starts from start ``c``. Each row reports
+the means of the unlike count and of the long wave over the first and second halves of the kept blocks, as a
+stationarity check.
 
 Speed: the seconds per block (per attempt for serial) come from separate runs without observations: the surrogate
 sampler's own run, and ``SwapMonteCarlo.run`` with ``prefetch=1``, ``prefetch="auto"`` and ``local=True`` for the serial
 chain (all three make the serial chain's decisions, so they share its ``tau``). Effective samples per second are
 ``1 / (tau x seconds per block)``. The surrogate's fit (pilot energies plus the least-squares solve) is reported
-apart, as a one-off cost.
+apart, as a one-off cost. Each speed run is ``--timing`` attempts or blocks (default 10,000) after a warm-up, so a
+run's fixed setup is a small part of it; the timings need an otherwise idle host. ``--retime OUT.json`` measures the
+speeds again for a previous output's rows and recomputes the effective samples per second, keeping its chains.
 
     python -m bench.surrogate_swap MODEL.tmace --device cuda:0 --repeats 4 8 --k 1 4 16 \\
         --output bench/results/surrogate-swap.json
@@ -61,6 +72,26 @@ def unlike_counter(at):
     return lambda numbers: int(np.count_nonzero(numbers[src] != numbers[dst])) // 2
 
 
+def long_wave(at):
+    """The box's longest concentration wave: ``|sum_i s_i exp(i k . r_i)|^2 / N`` with ``s = +-1`` by species, averaged
+    over the three smallest nonzero wave vectors of the cell (one per axis). Clustering coarsens through it, so it is
+    the slowest mode a chain of this cell can show."""
+    phases = np.exp(2j * np.pi * at.get_scaled_positions(wrap=True))  # [N, 3]
+    first = at.numbers.max()
+
+    def value(numbers):
+        s = np.where(numbers == first, 1.0, -1.0)
+        return float(np.mean(np.abs(s @ phases) ** 2) / len(s))
+
+    return value
+
+
+def observer(at):
+    """Per block: the first-shell unlike-pair count and the long-wave amplitude :func:`long_wave`."""
+    unlike, wave = unlike_counter(at), long_wave(at)
+    return lambda numbers: (unlike(numbers), wave(numbers))
+
+
 def tau(chains, c=5.0):
     """Integrated autocorrelation time of the chains (rows, equal length) and its error, Sokal's window."""
     x = np.asarray(chains, dtype=float)
@@ -76,35 +107,51 @@ def tau(chains, c=5.0):
         t = 1 + 2 * rho[1:w + 1].sum()
         if w >= c * t:
             break
+    else:  # no window: the chains are too short for this observable
+        return float("nan"), float("nan")
     error = t * np.sqrt(2 * (2 * w + 1) / (n * len(x)))
     return float(t), float(error)
 
 
-def chains_of(mc, at, k, surrogate, temperature, blocks, chains, counter):
-    energies, counts, info = [], [], dict(calls=0, accepted=0, returns=0, blocks=0)
+def chains_of(mc, at, k, surrogate, temperature, blocks, chains, counter, common=None, burn_fraction=0.25):
+    """``chains`` chains, each from its own random occupation, or with ``common`` (an equilibrated configuration, or a
+    list of one per chain) from that with their own seeds; the first ``burn_fraction`` of each is discarded."""
+    energies, counts, waves, info = [], [], [], dict(calls=0, accepted=0, returns=0, blocks=0)
+    halves = []
     for c in range(chains):
         start = at.copy()
-        start.numbers = np.random.default_rng([c, 99]).permutation(at.numbers)
+        if common is None:
+            start.numbers = np.random.default_rng([c, 99]).permutation(at.numbers)
+        else:
+            start.numbers = (common[c] if isinstance(common, list) else common).numbers.copy()
         mc.seed = 1000 + c
         out = mc.run(start, temperature=temperature, blocks=blocks, steps=k, surrogate=surrogate, observe=counter)
-        burn = blocks // 4
+        burn = int(blocks * burn_fraction)
         energies.append(out.energies[burn:])
-        counts.append(np.array(out.observations[burn:]))
+        observed = np.asarray(out.observations[burn:], dtype=float)
+        counts.append(observed[:, 0])
+        waves.append(observed[:, 1])
         for key in ("accepted", "returns"):
             info[key] += getattr(out, key)
         info["calls"] += out.model_calls - 1
         info["blocks"] += blocks
     te, te_err = tau(energies)
     tc, tc_err = tau(counts)
+    tw, tw_err = tau(waves)
+    half = len(counts[0]) // 2  # stationarity check: the two halves' means of the unlike count
+    halves = [float(np.mean([x[:half] for x in counts])), float(np.mean([x[half:] for x in counts]))]
 
     def error(series, t):  # standard error of the mean: the spread within chains over the effective sample count
         x = np.asarray(series, dtype=float)
         return float(np.sqrt(np.mean(x.var(axis=1, ddof=1)) * t / x.size))
 
     return dict(tau_energy=te, tau_energy_error=te_err, tau_unlike=tc, tau_unlike_error=tc_err,
+                tau_wave=tw, tau_wave_error=tw_err,
                 call_fraction=info["calls"] / info["blocks"], acceptance=info["accepted"] / max(info["calls"], 1),
                 mean_energy=float(np.mean(energies)), mean_energy_error=error(energies, te),
-                mean_unlike=float(np.mean(counts)), mean_unlike_error=error(counts, tc))
+                mean_unlike=float(np.mean(counts)), mean_unlike_error=error(counts, tc), unlike_halves=halves,
+                mean_wave=float(np.mean(waves)), mean_wave_error=error(waves, tw),
+                wave_halves=[float(np.mean([x[:half] for x in waves])), float(np.mean([x[half:] for x in waves]))])
 
 
 def seconds_per_block(mc, at, k, surrogate, temperature, blocks):
@@ -124,6 +171,31 @@ def seconds_per_attempt(model, at, temperature, attempts, **kw):
     return (time.perf_counter() - t0) / attempts
 
 
+SERIAL = {"serial": dict(prefetch=1), "prefetch auto": dict(prefetch="auto"), "local": dict(local=True)}
+
+
+def _finish(group, n):
+    """Effective samples per second and the gains over the serial row of one system size; prints the rows."""
+    ref = next(r for r in group if r["method"] == "serial")
+    for row in group:
+        for obs in ("energy", "unlike", "wave"):
+            if f"tau_{obs}" not in row:  # outputs from before the long-wave observable
+                continue
+            row[f"ess_per_second_{obs}"] = 1 / (row[f"tau_{obs}"] * row["seconds_per_block"])
+            row[f"gain_{obs}"] = row[f"ess_per_second_{obs}"] / ref[f"ess_per_second_{obs}"]
+        print(f"{n:5d} {row['method']:13s} k={row['k']:2d} {1e3 * row['seconds_per_block']:7.3f} ms/block "
+              f"calls/block {row['call_fraction']:.3f} acc {row['acceptance']:.3f} tau E {row['tau_energy']:8.1f}"
+              f"±{row['tau_energy_error']:.1f} unlike {row['tau_unlike']:8.1f}±{row['tau_unlike_error']:.1f} "
+              f"gain E {row['gain_energy']:5.2f} unlike {row['gain_unlike']:5.2f} | <E>/atom "
+              f"{row['mean_energy'] / n:.5f} <unlike> {row['mean_unlike']:.1f}"
+              f"±{row['mean_unlike_error']:.1f} halves {row['unlike_halves'][0]:.1f} / "
+              f"{row['unlike_halves'][1]:.1f}" + (
+                  f" | wave tau {row['tau_wave']:.1f}±{row['tau_wave_error']:.1f} gain {row['gain_wave']:.2f} "
+                  f"<wave> {row['mean_wave']:.2f}±{row['mean_wave_error']:.2f}" if "tau_wave" in row else ""),
+              flush=True)
+    return group
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("model", help="a .tmace file (#794 used MACE-OMAT-0 medium)")
@@ -136,6 +208,17 @@ def main(argv=None):
     parser.add_argument("--attempts", type=int, default=16000, help="serial attempts per chain")
     parser.add_argument("--blocks", type=int, default=4000, help="surrogate blocks per chain")
     parser.add_argument("--samples", type=int, default=64, help="pilot energies for the surrogate fit")
+    parser.add_argument("--equilibrate", type=int, default=0,
+                        help="serial attempts from one random occupation; every chain then starts from the result "
+                             "(default 0: each chain from its own random occupation)")
+    parser.add_argument("--independent", action="store_true",
+                        help="with --equilibrate: equilibrate every chain from its own random occupation, and start "
+                             "each method's chain c from configuration c")
+    parser.add_argument("--burn", type=float, default=0.25, help="fraction of each chain discarded")
+    parser.add_argument("--timing", type=int, default=10000,
+                        help="attempts (serial) or blocks (surrogate) of each speed measurement, after a warm-up")
+    parser.add_argument("--retime", help="a previous --output: measure the speeds again for its rows and recompute "
+                                         "effective samples per second, keeping its chain statistics")
     parser.add_argument("--output")
     args = parser.parse_args(argv)
 
@@ -145,36 +228,68 @@ def main(argv=None):
 
     model = turbomace.load(args.model, device=args.device, precision=args.precision)
     rows = []
+    if args.retime:
+        with open(args.retime) as f:
+            old = json.load(f)["rows"]
+        args.repeats = sorted({round((r["atoms"] / 4) ** (1 / 3)) for r in old})
+        args.k = sorted({r["k"] for r in old if r["method"] == "surrogate"})
     for repeat in args.repeats:
         at = structure(repeat)
-        counter = unlike_counter(at)
+        counter = observer(at)
         mc = SurrogateSwapMonteCarlo(model)
         fit = mc.fit(at, samples=args.samples)
         print(f"{len(at)} atoms: surrogate fit {fit.seconds:.2f} s on {fit.samples} pilot energies, rmse "
               f"{1e3 * fit.rmse / len(at):.3f} meV/atom", flush=True)
-        serial = chains_of(mc, at, 1, Zero(), args.temperature, args.attempts, args.chains, counter)
-        base = dict(atoms=len(at), temperature=args.temperature, chains=args.chains)
-        for name, kw in (("serial", dict(prefetch=1)), ("prefetch auto", dict(prefetch="auto")),
-                         ("local", dict(local=True))):
-            sec = seconds_per_attempt(model, at, args.temperature, min(args.attempts, 2000), **kw)
-            rows.append(dict(base, method=name, k=1, seconds_per_block=sec, **serial, fit_seconds=0.0))
+        if args.retime:
+            group = [dict(r) for r in old if r["atoms"] == len(at)]
+            for row in group:
+                if row["method"] == "surrogate":
+                    row["seconds_per_block"] = seconds_per_block(mc, at, row["k"], fit.surrogate, row["temperature"],
+                                                                 args.timing)
+                else:
+                    row["seconds_per_block"] = seconds_per_attempt(model, at, row["temperature"], args.timing,
+                                                                   **SERIAL[row["method"]])
+                row["timing"] = args.timing
+            rows += _finish(group, len(at))
+            continue
+        common, equilibrate_s = None, 0.0
+        if args.equilibrate:
+            common = []
+            for c in range(args.chains if args.independent else 1):
+                start = at.copy()
+                start.numbers = np.random.default_rng([c, 99]).permutation(at.numbers)
+                mc.seed = 99 + c
+                t0 = time.perf_counter()
+                eq = mc.run(start, temperature=args.temperature, blocks=args.equilibrate, steps=1, surrogate=Zero(),
+                            observe=counter)
+                equilibrate_s += time.perf_counter() - t0
+                common.append(eq.atoms)
+                obs = np.asarray(eq.observations, dtype=float)
+                tenth = max(1, len(obs) // 10)
+                print(f"{len(at)} atoms: start {c} equilibrated by {args.equilibrate} serial attempts; unlike count "
+                      f"{obs[0, 0]:.0f} -> mean of last tenth {obs[-tenth:, 0].mean():.1f} (second-last tenth "
+                      f"{obs[-2 * tenth:-tenth, 0].mean():.1f}); long wave {obs[0, 1]:.2f} -> "
+                      f"{obs[-tenth:, 1].mean():.2f} ({obs[-2 * tenth:-tenth, 1].mean():.2f})", flush=True)
+            common = common if args.independent else common[0]
+        chain_kw = dict(common=common, burn_fraction=args.burn)
+        serial = chains_of(mc, at, 1, Zero(), args.temperature, args.attempts, args.chains, counter, **chain_kw)
+        base = dict(atoms=len(at), temperature=args.temperature, chains=args.chains,
+                    start=("random" if common is None else "equilibrated, independent" if args.independent
+                           else "equilibrated"), equilibrate_attempts=args.equilibrate,
+                    equilibrate_seconds=equilibrate_s)
+        group = []
+        for name, kw in SERIAL.items():
+            sec = seconds_per_attempt(model, at, args.temperature, args.timing, **kw)
+            group.append(dict(base, method=name, k=1, seconds_per_block=sec, **serial, fit_seconds=0.0,
+                              timing=args.timing))
         for k in args.k:
-            stats = chains_of(mc, at, k, fit.surrogate, args.temperature, args.blocks, args.chains, counter)
-            sec = seconds_per_block(mc, at, k, fit.surrogate, args.temperature, min(args.blocks, 1000))
-            rows.append(dict(base, method="surrogate", k=k, seconds_per_block=sec, **stats, fit_seconds=fit.seconds,
-                             fit_rmse=fit.rmse, fit_samples=fit.samples))
-        ref = rows[-len(args.k) - 3]
-        for row in rows[-len(args.k) - 3:]:
-            for obs in ("energy", "unlike"):
-                row[f"ess_per_second_{obs}"] = 1 / (row[f"tau_{obs}"] * row["seconds_per_block"])
-                row[f"gain_{obs}"] = row[f"ess_per_second_{obs}"] / ref[f"ess_per_second_{obs}"]
-            print(f"{len(at):5d} {row['method']:13s} k={row['k']:2d} {1e3 * row['seconds_per_block']:7.3f} ms/block "
-                  f"calls/block {row['call_fraction']:.3f} acc {row['acceptance']:.3f} tau E {row['tau_energy']:8.1f}"
-                  f"±{row['tau_energy_error']:.1f} unlike {row['tau_unlike']:8.1f}±{row['tau_unlike_error']:.1f} "
-                  f"gain E {row['gain_energy']:5.2f} unlike {row['gain_unlike']:5.2f} | <E>/atom "
-                  f"{row['mean_energy'] / len(at):.5f} <unlike> {row['mean_unlike']:.1f}"
-                  f"±{row['mean_unlike_error']:.1f}", flush=True)
+            stats = chains_of(mc, at, k, fit.surrogate, args.temperature, args.blocks, args.chains, counter, **chain_kw)
+            sec = seconds_per_block(mc, at, k, fit.surrogate, args.temperature, args.timing)
+            group.append(dict(base, method="surrogate", k=k, seconds_per_block=sec, **stats, fit_seconds=fit.seconds,
+                              fit_rmse=fit.rmse, fit_samples=fit.samples, timing=args.timing))
+        rows += _finish(group, len(at))
     meta = dict(model=args.model, device=args.device, precision=args.precision, host=platform.node(),
+                timing=args.timing, retimed_from=args.retime,
                 torch=torch.__version__, gpu=torch.cuda.get_device_name() if args.device.startswith("cuda") else
                 platform.processor())
     if args.output:

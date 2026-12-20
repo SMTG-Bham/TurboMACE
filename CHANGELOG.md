@@ -18,6 +18,87 @@
   checked interval counts across loads, including for quintic splines.
   See the [CUDA spline measurements](bench/baselines/cuda-quintic-search.md).
 
+- `turbomace bench auto-list-displacement` (`bench/auto_list_displacement.py`) measures the automatic
+  `compute(atoms)` neighbour list under larger displacements (#1025,
+  `bench/baselines/b200-auto-list-displacement-1025.md`). On a B200 it saves 29–76% up to 0.05 Å steps at 64 and
+  512 atoms and costs at most 3.4% at 0.1–0.5 Å. At 4,096 atoms, 0.05 Å jitter rebuilds a never-reused 0.32 Å list
+  29 times and runs 13–14% slower than `skin=0`.
+- `turbomace bench first-md` (`bench/first_md.py`) times the first native MD trajectory in fresh processes
+  (#1025, `bench/baselines/b200-first-md-1025.md`). On a B200 with warm caches, the first 500-step MPA-0 trajectory
+  costs 49 ms (fp32) and 51 ms (mixed) more than a warm one. A second model instance in the same process still pays
+  37–39 ms, so most of the cost is per instance. A kernel cache on GPFS and on local NVMe gives identical times.
+  Fully cold compilation adds 3.2–3.7 s for MPA-0, mostly the CUDA driver's JIT.
+- `turbomace bench local-update-breakeven` (`bench/local_update_breakeven.py`) measures when `prepare_local_updates`
+  repays its preparation for different mobile-site distributions (#1025,
+  `bench/baselines/b200-local-breakeven-1025.md`). On a B200 with MPA-0, compact sets (one site, clusters up to 128,
+  two separated clusters) break even after 2–7 calls in fp64 and 4–16 in mixed, at 3.0–15.6× faster calls. Scattered
+  sets that reach the 75% region fallback never break even.
+- The SM100 crystal path (`TM_CRYSTAL_AUTO`) remembers a structure that failed its full repeat test, keyed on the
+  certified reference. A bitwise-identical structure is rejected at once on later calls (#1024). Static structures
+  within the mismatch probe's tolerance of a repeat, such as file round trips or `scale_atoms` rebuilds, used to pay
+  the full test on every call. On a B200 a warm call on such a structure falls from +34% to +2% over
+  `TM_CRYSTAL_AUTO=0` at 4,096 atoms in fp64 (mixed: +64% to +3%; 32,768 atoms: +16% to +1%). Acceptance is
+  unchanged in every build and workflow case of `bench/baselines/b200-crystal-admission-1024.md`.
+- `turbomace bench crystal-admission` (`bench/crystal_admission.py`) measures which crystals the exact CUDA crystal
+  path accepts (#1024, `bench/baselines/b200-crystal-admission-1024.md`). On a B200, every direct ASE repeat is
+  accepted, decimal and unequal edges included. File round trips, `scale_atoms` rescaling, `make_supercell` and fcc
+  primitive cells are rejected. The ASE calculator never reaches the path, which stops at 131,072 atoms. A static
+  near-exact structure that is rejected costs 0.73–2.6 ms per warm call (16–64%).
+  Its `sequence` study (#1025, `bench/baselines/b200-crystal-sequences-1025.md`) accepts every frame of 200-frame
+  internal-motion, strain and motif-alternation sequences. Internal motion costs 0.10 ms of verification per frame.
+  Strained frames lose the prepared plan and pay about 0.40 ms, half of each accepted frame. Alternating motifs
+  rebuild the one-entry basis graph on every switch. Its `defect` study adds two cases. A vacancy hopping in
+  32,767-atom Si costs nothing extra, and saves 46–71% only once it stays 16 or more calls. A 64-site slab basis
+  deeper than 32 Å is never accepted (`|x[:b]| < 32` guard).
+  Its `strain` study qualifies `prepare_crystal_strain`'s direct periodic-basis path on uneven, orthorhombic, skew
+  primitive, fcc and three-species cells from 4,096 to 20,480 atoms: 8–38× faster than `compute`, and within
+  4e-14 eV/atom in fp64. The fcc primitive Al supercell is refused by both the basis path and the classifier.
+- `turbomace bench grid-hint-store` (`bench/grid_hint_store.py`) measures the six-pair CUDA spline grid hints per
+  kernel cache directory (#1024, `bench/baselines/b200-grid-hint-store-1024.md`). On a B200, storing a hint on GPFS
+  takes 0.23 ms against 0.03 ms on local NVMe. A first write adds 4.6–5.2 ms, mostly the weight hash in the key
+  that hits also pay, and a hit saves 17–22 ms on either filesystem.
+- `bench/skin_stretch_driver.py` gains `--batch`, `--reps`, `--widen` and two variable-cell cases without imposed
+  motion, `compress` and `anneal` (#1025, `bench/baselines/b200-stretch-batches-1025.md`). On a B200 the stretch
+  check saves 54–57% under imposed motion at 8 structures. It stays dormant, within ±1.2%, in physical NPT. Batches
+  above 8 systems or 2,048 atoms would need a multi-block native `cuda_md_stretch`.
+- `bench md-schedule` measures the SM100 fixed-cell schedule forced for other NVT baths and timesteps and for NVE
+  (#1025, `bench/baselines/b200-md-schedule-1025.md`). With MPA-0 on one B200, forcing it helps fp64 and the
+  CrMnFeCoNi alloy at 0.5 fs (NVE: 2.9–9.8%) and loses at 2 fs. On current main, the shipped Si 512 NVT case
+  saves 2.9–3.7% in fp64 but costs 6–12% in fp32 (16% with MP-0 mixed). In fp32 a 0.64 Å skin no longer makes a
+  call cheaper, so only its extra rebuilds remain.
+- Omitted-pair reuse on liquids (#1019, `bench/baselines/b200-liquid-omitted-1019.md`): a documented no-go. On one
+  B200 with MPA-0, the #796 sparse check beats the best fixed width by at most 1.4% (Al 864, Al 500 fp64; water and
+  Cu fp64 0.3–0.4%) and loses up to 9.3% elsewhere (Al 256, molten NaCl, Al 500 fp32). Positions wrapped every
+  frame defeat it. `bench omitted-pairs --liquids` writes the trajectories.
+- `bench tune-cache` times CUDA calibration cache hits in fresh processes (#1023). On a B200 a first hit costs
+  151 ms on GPFS and on local NVMe alike. 93 ms of it is the SHA-256 of the 110.8 MB extension and 47 ms the model
+  fingerprint, which every `autotune` call recomputes (`bench/baselines/b200-tune-cache-1023.md`).
+- `bench/relax_subspace_convergence.py` relaxes variable cells (`--cell frechet`, `--strain`, `--steps`, #1026).
+  On one B200 with MACE-OMAT-0 fp64, 115–198 batched evaluations per run, compact RFO and trust storage give the
+  same steps and energies as dense storage and cut peak PyTorch memory from 1,012 to 142 MiB at 12 × 512 atoms
+  (`bench/baselines/relax-variable-cell-1026.md`).
+- `turbomace bench cuda-spline-tables` (`bench/cuda_spline_tables.py`) measures CUDA spline tables one fresh process
+  per case: the automatic choice against forced cubic, quintic and exact tables (#970), incremental growth of the
+  element set (#971) and host builds (#972). It records table bytes, build and first-call times, steady-state time,
+  device memory sampled through NVML and host RSS. The B200 results are in
+  [`bench/baselines/b200-spline-tables-970.md`](bench/baselines/b200-spline-tables-970.md):
+  - quintic is 23–27% faster than the exact MLP at 30 elements but 1.5–2.2× slower than cubic;
+  - an automatic fallback to quintic first pays for an uncached over-budget cubic search (0.6 s fp32, 1.7 s fp64);
+  - adding an element reuses 48–50 of about 60 pair tables at 12 elements but none at 8, and holds the old and new
+    tables at once.
+  - `grid` rechecks `TM_GRID_STEPS=3` on single-element Si, Al and C from 64 to 512 atoms (#1024). It cuts
+    coefficient memory by 16–25% but leaves call times within the scatter between processes (−4.0% to +2.0%; small
+    mixed calls −1.5% to +0.7%), so there's no speed case for making it the default.
+- Add `turbomace.cv.Steinhardt`, the Steinhardt bond-orientational order Q_l (l = 1 to 12, typically 4 and 6) as a
+  device collective variable for MD and PIMD restraints and native sampling (#963). `mode="local"` averages the
+  per-site magnitudes; PLUMED's `Q4`/`Q6 ... MEAN` matches it to 1e-10 after the factor ((2l+1)/(4π))^½ that PLUMED
+  leaves out (a test, with a kernel from the new `PLUMED_SYMFUNC=1` switch of `build_tools/install_plumed.sh`);
+  `mode="global"` takes the magnitude of the bond-averaged
+  harmonics. Pairs are weighted by `Coordination`'s rational switch. Values, Cartesian gradients and strain
+  derivatives are analytic (real solid harmonics with their gradients by recurrence) with fixed shapes for CUDA graph
+  replay. Empty neighbourhoods and vanishing order contribute zero with zero gradient. `Coordination` now shares its
+  switch with it (unchanged arithmetic).
+
 - `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
   to issues:
   - the CUDA spline preparation entries to #970, #971 and #972;
@@ -785,6 +866,13 @@
 
 ### Performance
 
+- **The Metal convolution backward is fused by default**: the receiver pass also stores the gradient for each edge,
+  so the sender pass sums those instead of reading the receivers' gradients again for every edge. The per-edge
+  gradients are computed in a second pass over the paths; computing them in the first pass made the receiver pass four
+  times slower on an M1 Pro. MACE-MPA-0 medium at 1,536 atoms is 11-13% faster on an M1 Pro and 21-24% faster on an
+  M4 Pro; from about 100 atoms down it is level, except a 52-atom cell on the M4 Pro, which is 0.1 ms (9%) slower.
+  The per-edge gradients take 242 MB at 1,536 atoms; above 1 GiB the sender pass gathers as before. `TM_FUSE=0`
+  keeps the unfused backward.
 - **Metal keeps one copy of the radial spline tables**: the builder writes the float32 rows straight into the Metal
   buffer, instead of a float64 host table that was converted and then kept. The results are bit-identical.
 - **Metal uses quintic radial spline tables when the cubic ones exceed `spline_mem_budget`**, instead of falling back

@@ -44,6 +44,32 @@ def replica_mean_force(positions, forces, masses, temperature, weights, replica=
     return (physical + spring) / P
 
 
+def fit_replica_weights(positions, forces, masses, temperature, replica=0):
+    """Fit the weights of :func:`replica_mean_force` that minimise the label's noise.
+
+    Every weight vector starting with one gives the same conditional mean, so the
+    one with the smallest mean square over the samples has the least noise. The
+    label is linear in the weights, so this is a least-squares fit over the beads
+    alone, with no binning of the training coordinate. Arguments are as for
+    :func:`replica_mean_force`. Fit on frames other than those you label, or
+    cross-fit between independent walkers. For a harmonic potential the fit tends
+    to the weights that cancel the noise exactly.
+    """
+    q = np.asarray(positions, dtype=float)
+    if q.ndim < 3:
+        raise ValueError("positions and forces must have matching shape [..., P, atoms, 3]")
+    P = q.shape[-3]
+    eye = np.eye(P)
+    base = replica_mean_force(q, forces, masses, temperature, eye[0], replica=replica).ravel()
+    if P == 1:
+        return np.ones(1)
+    terms = np.stack([replica_mean_force(q, forces, masses, temperature, eye[0] + eye[p], replica=replica).ravel()
+                      - base for p in range(1, P)], axis=1)
+    if terms.shape[0] < P - 1:
+        raise ValueError("need at least P - 1 label components to fit P - 1 weights")
+    return np.concatenate([[1.0], np.linalg.lstsq(terms, -base, rcond=None)[0]])
+
+
 def export_centroid_forces(path, results, model, *, discard=0.0, chunk=32):
     """Write a force-only MACE training set in extended XYZ and return the number of frames.
 
