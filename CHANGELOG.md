@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `bench md-schedule` measures the SM100 fixed-cell schedule forced for other NVT baths and timesteps and for NVE
+  (#1025, `bench/baselines/b200-md-schedule-1025.md`). With MPA-0 on one B200, forcing it helps fp64 and the
+  CrMnFeCoNi alloy at 0.5 fs (NVE: 2.9–9.8%) and loses at 2 fs. The shipped fp32 Si 512 NVT case measured 6–11%
+  slower than `TM_MD_NVT_TUNE=0`, against #893's +1.4–3.0%; the cause is open.
 - `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
   to issues:
   - the CUDA spline preparation entries to #970, #971 and #972;
