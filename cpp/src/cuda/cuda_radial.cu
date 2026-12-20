@@ -1626,9 +1626,10 @@ struct CRadial : COp {
   void run(CudaEngineImpl& E, int64_t ebase, int64_t Ne, fp* Wm, fp* dWm, int64_t ld, int64_t coff, size_t g0,
            size_t g1, bool der) {
     if (quintic) {
-      // A whole block can work on one interval of the wide fp32 table.
-      // Smaller views and fp64 keep the single-warp schedule.
-      const bool wide = E.sm100 && sizeof(fp) == 4 && paired_quintic && wide_quintic && ld == 1794;
+      // SM80 benefits only when also evaluating derivatives. On SM100,
+      // use the wider launch for fp32 storage in either output mode.
+      const bool wide_device = (E.sm80 && der) || (E.sm100 && sizeof(fp) == 4);
+      const bool wide = wide_device && paired_quintic && wide_quintic && ld == 1794;
       const auto kernel = wide ? k_quintic_weights<true, 128>
                           : paired_quintic ? k_quintic_weights<true> : k_quintic_weights<false>;
       kernel<<<nblocks(Ne * (wide ? 128 : 32), 128), 128, 0, E.stream>>>(
