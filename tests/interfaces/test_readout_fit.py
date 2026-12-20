@@ -9,7 +9,8 @@ from support.helpers import sample_structures
 from support.model_cases import variant_export
 from turbomace import TurboMACE
 from turbomace.neighbors import build_graph
-from turbomace.readout_fit import RidgeFit, apply_fit, readout_features, readout_weights, ridge_path
+from turbomace.readout_fit import (RidgeAccumulator, RidgeFit, apply_fit, readout_features, readout_weights,
+                                  ridge_path)
 
 
 def _engine(program, structures, head=None, precision="fp64"):
@@ -263,3 +264,149 @@ def test_coordinate_sweep_agrees_with_forward_mode_ad(variant):
     np.testing.assert_allclose(tangent, want, rtol=0, atol=1e-12 * max(1.0, np.abs(want).max()))
     fv = np.array([-(f.forces * v)[sysn == s].sum() for s in range(S)])
     np.testing.assert_allclose(e_tangent, fv, rtol=0, atol=1e-12 * max(1.0, np.abs(fv).max()))
+
+
+def _molecules(seed=0):
+    """Rattled CH4, H2O and CH3OH (three stoichiometries over three elements), in that order."""
+    rng = np.random.default_rng(seed)
+    bases = [Atoms("CH4", positions=[[0, 0, 0], [0.6, 0.6, 0.6], [-0.6, -0.6, 0.6], [0.6, -0.6, -0.6],
+                                     [-0.6, 0.6, -0.6]]),
+             Atoms("H2O", positions=[[0, 0, 0], [0.96, 0, 0], [-0.24, 0.93, 0]]),
+             Atoms("CH3OH", positions=[[0, 0, 0], [1.0, 0.2, 0], [-0.4, 0.9, 0.1], [-0.3, -0.5, 0.8],
+                                       [0.2, 0.1, -1.4], [0.9, 0.3, -1.8]])]
+    out = []
+    for base in bases:
+        for _ in range(4):
+            a = base.copy()
+            a.positions += 0.08 * rng.normal(size=a.positions.shape)
+            out.append(a)
+    return out
+
+
+def _same_fits(streamed, direct, tol=1e-9):
+    for s, d in zip(streamed, direct, strict=True):
+        assert s.lam == d.lam and s.elements == d.elements
+        np.testing.assert_allclose(s.d, d.d, rtol=0, atol=tol * max(1.0, np.abs(d.d).max()))
+        np.testing.assert_allclose(s.offsets, d.offsets, rtol=0, atol=tol * max(1.0, np.abs(d.offsets).max()))
+        sv, dv = s.info["singular_values"], d.info["singular_values"]  # the same up to rounding of the largest
+        np.testing.assert_allclose(sv, dv, rtol=0, atol=1e-11 * dv[0])
+        if d.condition < 1e8:
+            np.testing.assert_allclose(s.condition, d.condition, rtol=1e-6)
+        assert s.null_directions.shape == d.null_directions.shape
+        np.testing.assert_allclose(s.null_directions.T @ s.null_directions, d.null_directions.T @ d.null_directions,
+                                   atol=1e-10)
+
+
+def test_streamed_blocks_give_the_ridge_path():
+    """Blocks folded one at a time (sizes 1, 2 and 9; oxygen first appears in the second block; a block with energies
+    only) give the fits of ridge_path on all the rows, at the weights chosen when solving, and keep only
+    (k + P + 1) x (k + P + 1) and (P + 1) x (P + 1) numbers."""
+    program = variant_export("residual")
+    structures = _molecules()
+    f = readout_features(program, structures)
+    true = _random_fit(f, seed=5, scale=0.02)
+    e_ref, f_ref = true.predict(f)
+    rng = np.random.default_rng(1)
+    e_ref = e_ref + 1e-3 * rng.normal(size=e_ref.shape)  # not exactly fittable: the penalty matters
+    f_ref = f_ref + 1e-3 * rng.normal(size=f_ref.shape)
+    order = [0, 4, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11]  # CH4, H2O | CH4 CH4 CH4 H2O ... | CH3OH x4
+    blocks = [order[:1], order[1:3], order[3:]]
+    acc = RidgeAccumulator()
+    lambdas = [1e-12, 1e-6, 1e-3, 1.0]
+    starts = np.concatenate([[0], np.cumsum([len(a) for a in structures])])
+    for block in blocks:
+        fb = readout_features(program, [structures[i] for i in block])
+        rows = np.concatenate([np.arange(starts[i], starts[i + 1]) for i in block])
+        acc.add(fb, e_ref[block], f_ref[rows])
+    assert acc.elements == [1, 6, 8] and acc.structures == 12 and acc.force_rows == f_ref.size
+    P = f.phi.shape[1]
+    assert acc._e.shape[0] <= 3 + P + 1 and acc._e.shape[1] == 3 + P + 1 and acc._f.shape == (P + 1, P + 1)
+    # the same structures in another order: ridge_path's rows
+    fo = readout_features(program, [structures[i] for i in order])
+    rows = np.concatenate([np.arange(starts[i], starts[i + 1]) for i in order])
+    _same_fits(acc.path(lambdas), ridge_path(fo, e_ref[order], f_ref[rows], lambdas=lambdas))
+    _same_fits(acc.path(lambdas, energy_weight=3.0, force_weight=0.5),
+               ridge_path(fo, e_ref[order], f_ref[rows], lambdas=lambdas, energy_weight=3.0, force_weight=0.5))
+    _same_fits(acc.path(lambdas, forces=False), ridge_path(fo, e_ref[order], lambdas=lambdas))
+    # a block without forces adds energy rows only
+    extra = _molecules(seed=2)[8:10]
+    fe = readout_features(program, extra, forces=False)
+    acc.add(fe, true.predict(readout_features(program, extra))[0])
+    assert acc.structures == 14 and acc.force_rows == f_ref.size
+    assert acc.path([1e-6])[0].d.shape == (P,)
+
+
+def test_held_out_errors_are_exact_and_refusals():
+    """errors() on an accumulator of held-out structures equals the RMSE of the fit's predictions on their features
+    (energies with offsets, forces); mismatched readouts, unknown elements and empty accumulators are refused."""
+    program = variant_export("nonlinear_mixed")
+    structures = _molecules(seed=4)
+    train = [structures[i] for i in (0, 1, 2, 4, 5, 6, 8, 9, 10)]
+    held = [structures[i] for i in (3, 7, 11)]
+    ft, fh = readout_features(program, train), readout_features(program, held)
+    true = _random_fit(ft, seed=7, scale=0.02)
+    rng = np.random.default_rng(9)
+    acc = RidgeAccumulator()
+    e_t, f_t = true.predict(ft)
+    acc.add(ft, e_t + 1e-3 * rng.normal(size=e_t.shape), f_t)
+    e_h, f_h = true.predict(fh)
+    e_h = e_h + 0.01 * rng.normal(size=e_h.shape)
+    val = RidgeAccumulator()
+    starts = np.cumsum([0] + [len(a) for a in held])
+    for i in range(3):
+        val.add(readout_features(program, held[i:i + 1]), e_h[i:i + 1], f_h[starts[i]:starts[i + 1]])
+    for fit in acc.path([1e-10, 1e-4, 1.0]):
+        pe, pf = fit.predict(fh)
+        got = val.errors(fit)
+        np.testing.assert_allclose(got["energy"], np.sqrt(np.mean((pe - e_h) ** 2)), rtol=1e-8)
+        np.testing.assert_allclose(got["forces"], np.sqrt(np.mean((pf - f_h) ** 2)), rtol=1e-8)
+        assert "stress" not in got
+    with pytest.raises(ValueError, match="no structures"):
+        RidgeAccumulator().path()
+    with pytest.raises(ValueError, match="no structures"):
+        RidgeAccumulator().errors(fit)
+    ch = readout_features(program, structures[:2])
+    only_ch = RidgeAccumulator().add(ch, ch.energy + 0.1, ch.forces)
+    with pytest.raises(ValueError, match="no offset for element 8"):
+        val.errors(only_ch.path([1e-3])[0])
+    other = readout_features(program, held, names=readout_weights(program)[:1])
+    with pytest.raises(ValueError, match="other readout weights"):
+        val.add(other, other.energy)
+    with pytest.raises(ValueError, match="other readout weights"):
+        RidgeAccumulator().add(other, other.energy).errors(fit)
+    with pytest.raises(ValueError, match="forces=True"):
+        RidgeAccumulator().add(readout_features(program, held, forces=False), e_h, f_h)
+
+
+def test_streamed_stress_and_other_heads_weights():
+    """Stress rows stream like the others (ridge_path's fit, and errors() equal to the predictions' RMSE); on a
+    multi-head program the other head's readouts stay exactly zero through the QR folds."""
+    program = variant_export("residual")
+    structures = sample_structures()[:2] + [sample_structures(seed=4)[0]]
+    f = readout_features(program, structures, stress=True)
+    true = _random_fit(f)
+    e, frc = true.predict(f)
+    sig = true.predict_stress(f)
+    acc = RidgeAccumulator()
+    n0 = len(structures[0])
+    acc.add(readout_features(program, structures[:1], stress=True), e[:1], frc[:n0], sig[:1])
+    acc.add(readout_features(program, structures[1:], stress=True), e[1:], frc[n0:], sig[1:])
+    assert acc.stress_rows == 18
+    lambdas = [1e-10, 1e-3]
+    _same_fits(acc.path(lambdas), ridge_path(f, e, frc, stresses=sig, lambdas=lambdas))
+    _same_fits(acc.path(lambdas, stress=False), ridge_path(f, e, frc, lambdas=lambdas))
+    fit = acc.path([1e-6])[0]
+    got = acc.errors(fit)
+    np.testing.assert_allclose(got["stress"], np.sqrt(np.mean((fit.predict_stress(f) - sig) ** 2)), rtol=1e-8,
+                               atol=1e-14)
+    multi = variant_export("bias_readout_multihead", heads="all")
+    from turbomace.embedding import program_heads
+
+    head = program_heads(multi)[1]
+    fm = readout_features(multi, structures[:2], head=head)
+    used = (np.abs(fm.phi).sum(0) + np.abs(fm.jac).sum(0)) > 0
+    acc = RidgeAccumulator()
+    n0 = len(structures[0])
+    acc.add(readout_features(multi, structures[:1], head=head), fm.energy[:1] + 1.0, fm.forces[:n0] + 0.1)
+    acc.add(readout_features(multi, structures[1:2], head=head), fm.energy[1:] + 1.0, fm.forces[n0:] + 0.1)
+    assert 0 < used.sum() < used.size and np.all(acc.path([1e-6])[0].d[~used] == 0)

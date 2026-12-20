@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "name": "cuda-auto-large",
+  "defaults": {
+    "device": "cuda",
+    "threads": 1,
+    "scope": "e2e",
+    "outputs": "efs",
+    "radial": "spline",
+    "precision": "fp32",
+    "warmup": 32,
+    "samples": 5,
+    "iterations": 32,
+    "structure": {
+      "kind": "mgo",
+      "seed": 13
+    }
+  },
+  "cases": [
+    {
+      "name": "mgo-17576",
+      "structure": {
+        "repeat": 13
+      }
+    }
+  ]
+}

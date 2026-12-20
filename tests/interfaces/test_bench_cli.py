@@ -29,7 +29,8 @@ def test_every_bench_module_is_a_benchmark_or_shared_code():
 
 @pytest.mark.parametrize("name", [
     "collective-variables", "committee-force-variance", "committee-mean-folding",
-    "committee-trained-mean", "committee-trained-readouts", "domain-staggered",
+    "committee-trained-mean", "committee-trained-readouts",
+    "cuda-history", "cuda-simulation", "cuda-workloads", "domain-staggered",
     "md-skin-pilot", "pimd-compact", "relax-subspace", "relax-subspace-convergence",
     "skin-ase-timing", "skin-crossover", "skin-stretch", "skin-stretch-driver",
     "skin-trajectories", "umbrella-md",

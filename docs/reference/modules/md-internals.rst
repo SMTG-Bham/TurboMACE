@@ -226,3 +226,31 @@ turbomace.md.surrogate_swap
 ---------------------------
 
 .. autoclass:: turbomace.md.surrogate_swap.SurrogateFit
+
+Sampling history and kernels
+----------------------------
+
+.. currentmodule:: turbomace.md.sampling
+
+.. autoclass:: SamplingBias
+   :members:
+
+.. autoclass:: History
+   :members:
+
+.. autoclass:: Hills
+   :members:
+
+.. py:data:: TAIL
+
+   Gaussian value at the truncation boundary used for stretched hills.
+
+.. currentmodule:: turbomace.md.hill_grid
+
+.. autoclass:: GridHills
+   :members:
+
+.. currentmodule:: turbomace.md.opes
+
+.. autoclass:: Kernels
+   :members:

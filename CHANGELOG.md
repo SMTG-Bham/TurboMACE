@@ -209,6 +209,113 @@
 
 - Add optional `TurboMACECalculator.autotune(atoms)` for repeated CUDA fp32 spline evaluations. It compares forward kernels that vary the work per warp and reuse of radial weights. It screens challengers in 16 calls, extending races within 3% to at most 32 calls. It reports the sample counts in `screen_calls` and confirms wins with full measurements. It skips the last timing pair when the median saving cannot reach 2%. It caches separate choices for the original and shorter neighbour lists. Both lists share one model fingerprint per call and repeat lookups reuse the library digest.
 
+- Combine the fixed-cell displacement check, pinned input copies and
+  CUDA submission on eligible automatic fp32 list hits.
+
+- Reduce padded work on dense centred CUDA lists using per-atom
+  displacement bounds in fixed orthorhombic cells.
+
+- Use first-layer radial basis sums earlier on dense binary CUDA fp32
+  spline graphs from 64 atoms with existing exports.
+
+- Reduce padded neighbours on long-lived dense automatic CUDA fp32 spline
+  lists by centring a tighter search on the observed coordinate range.
+
+- Use the joint angular contraction for eligible dense two-species
+  CUDA fp32 spline graphs from 64 atoms, even below two atoms per SM.
+
+- Reduce repeated searches on eligible fixed-cell CUDA fp32 spline
+  calls with bounded motion. A wider list still checks every position.
+
+- Extend automatic neighbour reuse to 8–63 and 17,577–32,768 atoms on
+  eligible CUDA fp32 spline calls. Keep the full displacement and cell
+  checks and retry with a tight list after a padded allocation fails.
+
+- Allow checked reuse through 17,576 atoms for eligible CUDA fp32
+  spline force calls with a single structure, including a one-item list.
+
+- Extend automatic neighbour-list reuse to 64–215 atoms for eligible
+  CUDA fp32 spline calls with MP-0 and MPA-0 layouts, including OMAT-0.
+  Keep the existing bare SM100 admission rule.
+
+- Combine radial terms that use the same sender features in the CUDA
+  fp32 joint spline receiver. Existing exports work unchanged.
+  `TM_RECV_RADIAL=0` restores the previous accumulation for comparison.
+
+- Reuse CUDA transfer buffers for validated neighbour lists in changing
+  cells. Automatic single-structure calls can submit replacement edges
+  with unchanged device labels after a fresh search.
+
+- Load the 16 edge harmonics in four groups and specialise the sender
+  stride in the A100 fp32 joint spline receiver. Existing exports and
+  deterministic evaluation retain their usual interfaces.
+
+- Tune CUDA fp32 spline convolution for dense two-species graphs. A100
+  groups channels from 896 atoms and B200 can pair channels and reduce
+  the number of backward splits. Existing exports need no changes.
+
+- Extend automatic neighbour-list reuse to CUDA fp32 spline force calls
+  with 6 Å MPA-0 and OMAT-0 medium layouts at 216–13,824 atoms.
+  Existing exports work with both `compute(atoms)` and `compute([atoms])`.
+
+- Reuse validated CUDA neighbour lists and packed transfers across nearby
+  MP-0 fp32 spline force calls with 216–13,824 atoms. A sequence of one
+  structure retains its batch axis. Use `skin=0` to request a fresh search.
+
+- Combine radial and angular gradients before converting them to Cartesian
+  coordinates in eligible three-species CUDA fp32 spline calls with 216–1,000
+  atoms. Existing MP-0 medium exports can use this automatically.
+
+- Pack eligible CUDA fp32 cubic spline tables after grid validation when
+  MP-0 medium's active angular coefficients exceed L2 cache capacity.
+
+- Skip unused trailing radial columns and their distance derivatives in
+  CUDA fp32 exact mode after zero angular projections are removed. Existing
+  MP-0 medium exports benefit without changing the file.
+
+- Try a shorter CUDA ASE neighbour list after 128 eligible calls for
+  dense cells of 384–2,047 atoms. Preserve the existing SM80 and small
+  SM100 schedules and explicit numeric skins.
+
+- Reuse the joint angular derivative in the CUDA fp32 spline backward
+  pass for eligible dense graphs below 2,048 atoms across GPU architectures.
+
+- Align the second convolution's weights in 1,794-column fp32 cubic
+  spline tables across CUDA devices when the table budget permits.
+
+- Add `--elements` and `turbomace.export.restrict_elements` for standard
+  single-head MACE exports. In CUDA exact fp32 and fp64, compatible
+  two-element files share the first radial projection across angular paths.
+
+- Allow CUDA benchmarks with `radial="exact"` in `bench.suite` and add
+  a single-element comparison matrix for fp32 and fp64.
+
+- Skip identity angular contractions and their transpose in the CPU
+  paired-edge backward pass. Existing exports benefit automatically.
+
+- Keep fp32 angular gradient reductions in vector registers on AVX-512DQ
+  CPUs while preserving the pairwise order of additions.
+
+- Add `--single-element Z` and `turbomace.export.single_element` for
+  pure-element inference. The Python loader factors compatible 128-channel
+  first convolutions through a shared 64-channel radial basis on CPU
+  and in CUDA exact radial mode with fp32 or fp64 precision.
+
+- Add optional `--factor-symcon` and `turbomace.export.factor_symcon` to share
+  quadratic moment products in existing cubic models. Include a Lean checker.
+
+- Extend SM86 fp32 spline convolution scheduling to eligible single-species graphs with 216–511 atoms.
+  Use a single edge group for the ordered receiver up to 48 edges per atom on average.
+
+- Reuse ordered edge records across two fp32 channels on eligible B200 graphs,
+  including those above six through ten atoms per SM.
+
+- Speed up CPU forces and stress with AVX-512 convolution backward kernels for eligible models with 64 or more channels.
+
+- Add optional `--merge-symcon exact|fp64` and `turbomace.export.merge_symcon` for identical or sign-reversed contraction columns, with a Lean proof of the merge identity.
+
+- Compact unused symmetric contraction rows and weight slices on export. Add a Lean proof and optional checker for the index remapping.
+
 - Start the SM86 fp32 forward and backward spline schedules at 512 atoms on eligible graphs.
 
 - Use fixed-width FP32 linear kernels on eligible A100 graphs of 1,024–2,048 atoms.
