@@ -11,6 +11,9 @@
   - an automatic fallback to quintic first pays for an uncached over-budget cubic search (0.6 s fp32, 1.7 s fp64);
   - adding an element reuses 48–50 of about 60 pair tables at 12 elements but none at 8, and holds the old and new
     tables at once.
+  - `grid` rechecks `TM_GRID_STEPS=3` on single-element Si, Al and C from 64 to 512 atoms (#1024). It cuts
+    coefficient memory by 16–25% but leaves call times within the scatter between processes (−4.0% to +2.0%; small
+    mixed calls −1.5% to +0.7%), so there's no speed case for making it the default.
 
 - `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
   to issues:

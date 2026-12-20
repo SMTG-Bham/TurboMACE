@@ -256,6 +256,59 @@ element has two lines (load, then the addition).
 - **Not done:** the old-against-new comparison across 9f8dbf9e. It needs a second build of the parent commit. These
   rows give the new build's numbers for that comparison.
 
+## Fixed single-pair grids on small calls (`TM_GRID_STEPS=3`, #1024)
+
+#1024 asks to "Recheck fixed grids on isolated devices, particularly small mixed calls, before considering a default
+(#807)" ([b200-fixed-grid-2026-12-15](b200-fixed-grid-2026-12-15.md)).
+
+- **Method:** `grid` alternates the default search and `TM_GRID_STEPS=3` in ABBA order, in fresh processes.
+- **Systems:** single-element MPA-0 medium tables on rattled (0.02 Å) diamond Si, fcc Al and diamond C, with 64 to
+  512 atoms.
+- **Calls:** `compute(forces, stress)` on fixed positions, 300 timed calls after 20 warm-up calls.
+- **Device:** this job's own B200. Other jobs shared the node's CPUs.
+- **Reading the table:** "Saved" compares medians of the two processes per arm. "Spread" is the larger relative range
+  between the two processes of one arm. Data: `b200-spline-tables-1024-grid.json`.
+
+| Precision | Crystal | Coefficients MiB default → steps=3 | First call ms default → steps=3 | Median call ms default → steps=3 | Saved | Spread within arm | Max \|ΔE\| eV/atom |
+|---|---|---:|---:|---:|---:|---:|---:|
+| fp32 | si64 | 61.7 → 49.2 | 46 → 43 | 0.426 → 0.426 | +0.04% | 2.3% | 2.3e-08 |
+| fp32 | si216 | 61.7 → 49.2 | 47 → 46 | 0.482 → 0.477 | +0.98% | 1.6% | 1.7e-09 |
+| fp32 | si512 | 61.7 → 49.2 | 47 → 46 | 0.607 → 0.598 | +1.47% | 0.9% | 2.2e-08 |
+| fp32 | al108 | 65.7 → 49.2 | 45 → 44 | 0.450 → 0.467 | -3.95% | 8.9% | 2.4e-08 |
+| fp32 | al256 | 65.7 → 49.2 | 47 → 46 | 0.502 → 0.499 | +0.58% | 1.5% | 5.8e-09 |
+| fp32 | al500 | 65.7 → 49.2 | 48 → 46 | 0.643 → 0.630 | +2.04% | 1.9% | 1.3e-08 |
+| fp32 | c64 | 58.7 → 49.2 | 45 → 43 | 0.528 → 0.522 | +1.15% | 1.5% | 1.2e-08 |
+| fp32 | c216 | 58.7 → 49.2 | 47 → 48 | 0.657 → 0.657 | +0.13% | 0.1% | 4.1e-08 |
+| fp32 | c512 | 58.7 → 49.2 | 49 → 46 | 0.929 → 0.921 | +0.85% | 1.1% | 8.6e-09 |
+| mixed | si64 | 61.7 → 49.2 | 46 → 45 | 0.431 → 0.437 | -1.45% | 2.0% | 1.4e-08 |
+| mixed | si216 | 61.7 → 49.2 | 50 → 47 | 0.489 → 0.496 | -1.38% | 0.6% | 2.6e-08 |
+| mixed | si512 | 61.7 → 49.2 | 50 → 48 | 0.595 → 0.591 | +0.71% | 1.4% | 9.7e-09 |
+| mixed | al108 | 65.7 → 49.2 | 47 → 45 | 0.456 → 0.456 | -0.01% | 2.1% | 2.0e-08 |
+| mixed | al256 | 65.7 → 49.2 | 49 → 48 | 0.538 → 0.542 | -0.66% | 1.6% | 2.0e-08 |
+| mixed | al500 | 65.7 → 49.2 | 50 → 49 | 0.641 → 0.640 | +0.20% | 0.5% | 4.2e-09 |
+| mixed | c64 | 58.7 → 49.2 | 47 → 45 | 0.539 → 0.539 | +0.10% | 1.8% | 5.4e-08 |
+| mixed | c216 | 58.7 → 49.2 | 49 → 48 | 0.675 → 0.671 | +0.65% | 1.4% | 8.6e-09 |
+| mixed | c512 | 58.7 → 49.2 | 50 → 49 | 0.953 → 0.948 | +0.56% | 1.8% | 1.1e-08 |
+| fp64 | si64 | 79.6 → 63.4 | 279 → 37 | 0.468 → 0.466 | +0.34% | 2.2% | 5.2e-11 |
+| fp64 | si216 | 79.6 → 63.4 | 41 → 39 | 0.561 → 0.561 | +0.10% | 1.7% | 5.3e-11 |
+| fp64 | si512 | 79.6 → 63.4 | 41 → 39 | 0.738 → 0.738 | +0.02% | 0.4% | 4.7e-11 |
+| fp64 | al108 | 84.7 → 63.4 | 38 → 37 | 0.505 → 0.505 | -0.13% | 2.1% | 6.6e-11 |
+| fp64 | al256 | 84.7 → 63.4 | 41 → 39 | 0.623 → 0.611 | +1.94% | 1.3% | 6.3e-11 |
+| fp64 | al500 | 84.7 → 63.4 | 41 → 40 | 0.780 → 0.779 | +0.14% | 1.3% | 6.5e-11 |
+| fp64 | c64 | 75.6 → 63.4 | 39 → 37 | 0.603 → 0.597 | +1.00% | 1.2% | 2.3e-10 |
+| fp64 | c216 | 75.6 → 63.4 | 41 → 40 | 0.834 → 0.835 | -0.13% | 0.3% | 1.9e-10 |
+| fp64 | c512 | 75.6 → 63.4 | 42 → 41 | 1.366 → 1.361 | +0.37% | 0.7% | 2.2e-10 |
+
+- **Memory.** The fixed grid cuts coefficient memory by 16–25% (fp32 Si 61.7 → 49.2 MiB, Al 65.7 → 49.2, C 58.7 →
+  49.2) in every precision.
+- **Speed.** It doesn't change the steady call time beyond the spread between processes. Differences range from −4.0%
+  (fp32 Al 108, where the spread is 8.9%) to +2.0%. Small mixed calls are within −1.5% to +0.7%, and fp64 within
+  −0.1% to +1.9%.
+- **First calls** are the same, apart from a one-off 279 ms first fp64 process in the default arm.
+- **Energies** move by up to 5.4e-8 eV/atom in fp32 and mixed, and 2.3e-10 eV/atom in fp64, because the grid changes.
+- **Verdict.** On this device there is no speed case for making fixed grids the default for single-element tables.
+  The memory saving is real but small next to the CUDA context.
+
 ## Reproduction
 
 ```sh
@@ -265,6 +318,7 @@ python -m bench.cuda_spline_tables grow $TM_REPEATED_MPA0 --sets 8 12 30 --preci
 python -m bench.cuda_spline_tables grow $TM_OMAT_TMACE --sets 8 12 --add 3 --precision fp32 fp64 --output grow-li.json
 python -m bench.cuda_spline_tables host $TM_REPEATED_MPA0 --sets 8 12 30 --precision fp32 fp64 --output host.json
 python -m bench.cuda_spline_tables select $TM_REPEATED_MPA0 --sets 8 12 30 --precision fp32 fp64 --no-grid-cache --output cold.json
+python -m bench.cuda_spline_tables grid $TM_REPEATED_MPA0 --precision fp32 mixed fp64 --warmup 20 --calls 300 --output grid.json
 ```
 
 The JSON files next to this report hold every case and both runs: [select](b200-spline-tables-970-select.json),
