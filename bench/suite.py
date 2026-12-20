@@ -8,6 +8,7 @@ extension are imported. No checkpoints are downloaded automatically.
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
 import hashlib
 import importlib.metadata
 import json
@@ -422,11 +423,9 @@ def _peak_rss_bytes():
         return None
 
 
-def _peak_footprint_bytes():
-    """This process's lifetime peak physical footprint in bytes on macOS, else None. Metal buffers count towards the
-    footprint but barely towards ``ru_maxrss`` (unified memory), so Metal memory peaks need this figure."""
-    if sys.platform != "darwin":
-        return None
+@lru_cache(maxsize=1)
+def _mac_footprint_reader():
+    """Resolve the macOS ABI once so interval sampling doesn't construct a ctypes class per tick."""
     import ctypes
 
     fields = ["user_time", "system_time", "pkg_idle_wkups", "interrupt_wkups", "pageins", "wired_size",
@@ -441,12 +440,28 @@ def _peak_footprint_bytes():
         _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [(name, ctypes.c_uint64) for name in fields] + [
             ("tail", ctypes.c_uint64 * 64)]
 
-    info = RusageInfoV4()
     try:
-        status = ctypes.CDLL("/usr/lib/libSystem.B.dylib").proc_pid_rusage(os.getpid(), 4, ctypes.byref(info))
+        read = ctypes.CDLL("/usr/lib/libSystem.B.dylib").proc_pid_rusage
     except OSError:
         return None
-    return int(info.lifetime_max_phys_footprint) if status == 0 else None
+
+    def footprint(peak):
+        info = RusageInfoV4()
+        if read(os.getpid(), 4, ctypes.byref(info)) != 0:
+            return None
+        return int(info.lifetime_max_phys_footprint if peak else info.phys_footprint)
+
+    return footprint
+
+
+def _footprint_bytes(*, peak=False):
+    """Current or lifetime peak macOS physical footprint, including Metal buffers missed by ru_maxrss."""
+    read = _mac_footprint_reader() if sys.platform == "darwin" else None
+    return read(peak) if read else None
+
+
+def _peak_footprint_bytes():
+    return _footprint_bytes(peak=True)
 
 
 FOREIGN_CORES_LIMIT = 0.5  # CPU time of other processes (in cores) above which a CPU run is flagged as on a busy node

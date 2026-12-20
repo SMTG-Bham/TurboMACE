@@ -1180,3 +1180,38 @@ coordinates fixed, so it measures a cache hit. The trajectories include misses.
 
 See the [Baskerville results and qualification limits](baselines/cuda-pimd-797.md)
 before interpreting a narrow-skin gain as a change to the best trajectory time.
+
+
+## Metal spline memory and throughput
+
+Run on an otherwise idle Mac with a Metal build and a local, single-radial
+MACE-MPA-0 medium export. For a manual CMake build, first record the loaded
+extension with `python build_tools/record_build.py --build-dir <build-dir>`.
+
+```sh
+python -m bench.metal_splines /path/to/mpa-medium.tmace --threads 6 --samples 30 --md-steps 1000
+```
+
+The benchmark alternates the previous 512 MiB limit and the automatic policy on
+the same binary. Each worker starts a new process and model. The fixed 1,536-atom
+periodic cells use the first 3, 8, 12 or 30 atomic numbers in
+`bench/metal_splines.py`, with shuffled species and displaced sites (seed 968).
+The cells exercise the engine and have no intended chemical interpretation.
+Each final set has a fresh run and a run grown from the preceding set.
+
+The JSON files under `bench/results/metal-splines/` record model and build
+hashes, revision, device, capacity, thresholds, paths, first-call and extension
+times, and coefficient and workspace bytes. For each transition a sampler reads
+the process physical footprint with macOS `proc_pid_rusage` every 2 ms and at
+the endpoints. Short spikes can escape sampling. The lifetime peak can include
+earlier transitions. Keep both separate from the live coefficient allocation.
+
+After releasing scratch and warming up three times, the worker times synchronous
+fp32 energy, force and stress calls. Fresh workers also run NVE at a 0.05 fs
+step from 300 K. MD timing includes driver startup, with the model already warm.
+`timing.atoms_per_second` is atom-steps/s for both the median call and the mean
+MD step. The initial evaluation of the final cell is checked against its forced
+Metal path and CPU fp64 exact evaluation outside the timing windows. Inspect
+`512.json`, `auto.json` and `comparison.json`. The command fails on an incomplete
+comparison, failed accuracy check or a slowdown above 3% in steady calls or MD.
+Inspect first-call and growth costs separately when choosing a budget for short runs.
