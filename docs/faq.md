@@ -172,6 +172,14 @@ Run `turbomace version` to see which backends were compiled, then `turbomace doc
 - **Apple GPUs** use `device="metal", precision="fp32"` when loading a model. PyTorch uses `mps` for its tensors.
 - **AMD GPUs** use a separate Linux HIP build. Check the compiled architecture and the [HIP workflow guide](guide/hip.md).
 
+## Why does Metal use more memory when I add elements?
+
+New element pairs can require a larger spline table. During a rebuild the
+previous table may still be live while the engine fills its replacement.
+Compare `spline_tables_peak` with `spline_tables` in `model.engine.memory_report()`.
+An explicit [coefficient budget](reference/configuration.md#metal-spline-memory)
+limits each table. Allow extra memory for the overlap and scratch buffers.
+
 ## Why did my exported file get smaller?
 
 The [exporter](guide/export.md#compact-symmetric-contractions) can remove

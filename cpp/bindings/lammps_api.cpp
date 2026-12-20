@@ -534,13 +534,12 @@ void* tm_load_program(const char* path, const char* head, int fp32, int device, 
       if (!fp32)
         throw std::invalid_argument("the Metal engine computes in float32 (Apple GPUs have no float64): use "
                                     "precision fp32");
-      if (budget <= 0) budget = 512 * MiB;  // turbomace.model.default_spline_budget for Metal
       auto e = std::make_unique<turbomace::MetalEngine>(L.n_values, L.n_elements, L.sh_lmax, L.r_max, 0);
       turbomace::Options o;
       o.spline = true;
       o.spline_tol = tol;
-      o.spline_mem_budget = budget;
-      e->set_options(o);
+      if (budget > 0) o.spline_mem_budget = budget;
+      e->set_options(o, budget <= 0);  // the LAMMPS API uses nonpositive values for automatic selection
       turbomace::tmace::add_ops(*e, L);
       s->kind = kMetal;
       s->engine = e.release();

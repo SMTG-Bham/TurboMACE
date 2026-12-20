@@ -1,4 +1,7 @@
 #include "radial_host.hpp"
+#ifndef TM_CPU_F32
+#include "../../cpp/src/metal/metal_spline.hpp"
+#endif
 
 #include <cassert>
 #include <fstream>
@@ -170,6 +173,68 @@ void check_pair_grids(bool rounded_float) {
 }
 
 #ifndef TM_CPU_F32
+// Exercise the production Metal selection and incremental float-row builder even without a GPU.
+void check_metal_budgets() {
+  using namespace metal_impl;
+  constexpr int64_t GiB = int64_t(1) << 30;
+  static_assert(quintic_limit(0) == GiB / 2 && quintic_limit(4 * GiB) == GiB / 2);
+  static_assert(quintic_limit(8 * GiB) == GiB / 2 && quintic_limit(32 * GiB) == 2 * GiB);
+  static_assert(quintic_limit(64 * GiB) == 4 * GiB && quintic_limit(128 * GiB) == 4 * GiB);
+  auto p = parameters();
+  p.I["transform"] = {TRANSFORM_AGNESI};
+  p.F["t_q"] = {4};
+  p.F["t_p"] = p.F["t_a"] = {1};
+  p.F["radii"] = {1, 1.5, 2};
+  Radial host(p);
+  SplineChoice choice;
+  Options opt;
+  opt.spline_tol = 1e-10;  // make the tiny Gaussian need more than the minimum cubic grid
+  std::vector<float> rows;
+  auto build = [&](int64_t cubic, int64_t quintic, const char* force, bool want_five, int count = 3) {
+    if (force) setenv("TM_METAL_QUINTIC", force, 1);
+    else unsetenv("TM_METAL_QUINTIC");
+    std::vector<float> next;
+    host.float_buffer = [&](int64_t n) { next.resize(size_t(n)); return next.data(); };
+    opt.spline_mem_budget = cubic;
+    double err = 0;
+    const std::vector<int32_t> present = count == 3 ? std::vector<int32_t>{0, 1, 2} : std::vector<int32_t>{0, 1};
+    const bool five = choice.prepare(host, 3, present, opt, quintic, err);
+    host.float_buffer = nullptr;
+    assert(five == want_five);
+    assert(host.table.capacity() == 0 && host.packed.capacity() == 0);
+    assert(host.use_spline == !next.empty());
+    if (host.use_spline) {
+      assert(host.float_rows == next.data() && int64_t(next.size()) == host.n_int * (five ? 6 : 4));
+    } else {
+      assert(!host.float_rows && !host.table_cache.valid && host.table_cache.entries.empty());
+    }
+    rows.swap(next);
+    return int64_t(rows.size() * sizeof(float));
+  };
+  const int64_t c = build(GiB, GiB, "0", false);
+  const auto cubic = rows;
+  const int64_t q = build(GiB, GiB, "1", true);
+  const auto quintic = rows;
+  assert(c > q && q > 0);
+  build(c, c, nullptr, false);
+  assert(rows == cubic);
+  build(c - 1, c, nullptr, true);
+  assert(rows == quintic);
+  build(0, q, nullptr, true, 2);
+  build(0, q, nullptr, true);
+  assert(rows == quintic);
+  assert(build(0, q - 1, nullptr, false) == 0);
+  assert(build(0, 0, nullptr, false) == 0);
+  assert(build(0, c, "0", false) == 0);
+  build(0, c, "1", true);
+  assert(rows == quintic);
+  opt.spline = false;
+  assert(build(c, c, "1", false) == 0);
+  opt.spline = true;
+  build(c, c, nullptr, false);
+  assert(rows == cubic);
+}
+
 // The quintic tables (Metal): 200 points in every interval against the exact radial function, continuity at the
 // interval ends, and fewer intervals than the cubic for the same tolerance.
 void check_quintic_table(bool pairs) {
@@ -331,6 +396,7 @@ int main(int argc, char** argv) {
   check_packed_table();
   check_quintic_table(false);
   check_quintic_table(true);
+  check_metal_budgets();
 #endif
   check_storage_and_continuity(true);
   check_pair_grids(true);

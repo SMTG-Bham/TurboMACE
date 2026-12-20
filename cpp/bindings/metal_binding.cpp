@@ -1,6 +1,7 @@
 // Python binding of the Metal engine (turbomace::MetalEngine). Same call signature as the CPU Engine:
 // NumPy float64 / int32 arrays in, float64 arrays written in place.
 #include "engine_binding.hpp"
+#include <nanobind/stl/optional.h>
 
 #include "turbomace/metal_engine.hpp"
 
@@ -18,6 +19,7 @@ static MetalBufferRef buffer_ref(nb::handle h) {
 
 void bind_metal_engine(nb::module_& m) {
   m.def("metal_devices", [] { return MetalEngine::list_devices(); });
+  m.def("metal_quintic_budget", &MetalEngine::default_quintic_budget);
   nb::class_<MetalEngine>(m, "MetalEngine")
       .def(nb::init<int, int, int, double, int>(), nb::arg("n_values"), nb::arg("n_elements"),
            nb::arg("sh_lmax"), nb::arg("r_max"), nb::arg("device") = 0)
@@ -27,10 +29,10 @@ void bind_metal_engine(nb::module_& m) {
              e.add_op(kind, std::move(in), out, to_params(ints, reals));
            })
       .def("set_options",
-           [](MetalEngine& e, bool spline, double tol, int64_t budget, double rmin) {
-             e.set_options(make_options(spline, tol, budget, rmin));
+           [](MetalEngine& e, bool spline, double tol, std::optional<int64_t> budget, double rmin) {
+             e.set_options(make_options(spline, tol, budget.value_or(0), rmin), !budget.has_value());
            },
-           nb::arg("spline"), nb::arg("tol"), nb::arg("budget"), nb::arg("rmin") = 0.4)
+           nb::arg("spline"), nb::arg("tol"), nb::arg("budget").none(), nb::arg("rmin") = 0.4)
       .def("set_present_elements", &MetalEngine::set_present_elements)
       .def("set_input",
            [](MetalEngine& e, int id, F64 a, bool per_system) {

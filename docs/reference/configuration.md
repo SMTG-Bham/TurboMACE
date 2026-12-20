@@ -68,7 +68,7 @@ taking their shorter path. Packing can change reduction order.
 | `precision` | `"fp64"` | `"fp32"` or `"fp64"` network values. Metal requires fp32. `"mixed"` (CUDA only) is fp32 with faster, compensated half-precision linears and a float64 energy sum; see [Accuracy and validation](../accuracy.md#mixed-precision-cuda). |
 | `radial` | `"spline"` | Use `"exact"` to evaluate the radial network directly. |
 | `spline_tol` | `1e-7` | Relative interpolation target for each spline column. On eligible CUDA fp64 Bessel tables, the default also permits up to 1% more intervals within the table budget. See [CUDA Bessel tables](../accuracy.md#cuda-bessel-tables). |
-| `spline_mem_budget` | Device dependent | Table budget in bytes. CPU uses 4 GiB and Metal 512 MiB. CUDA and HIP use 1/16 of device memory, bounded to 512 MiB–4 GiB. The optional B200 density copy must fit with the padded table and is capped at 1 MiB. Each interval takes 32 bytes in fp32 and mixed precision or 64 bytes in fp64. |
+| `spline_mem_budget` | Device dependent | Table budget in bytes. CPU uses 4 GiB. [Metal](#metal-spline-memory) tries cubic tables up to 512 MiB, then quintic up to 1/16 of unified memory, bounded to 512 MiB–4 GiB. CUDA and HIP use 1/16 of device memory, bounded to 512 MiB–4 GiB. The optional B200 density copy must fit with the padded table and is capped at 1 MiB. Each interval takes 32 bytes in fp32 and mixed precision or 64 bytes in fp64. |
 | `elements` | `None` | Atomic numbers to prepare in advance. Otherwise the model prepares tables as elements appear. |
 | `head` | `None` | Select a head by name or index. With multiple heads, CPU can read each structure's `atoms.info["head"]`. Other engines use the file's default head and warn unless you select one. |
 | `num_threads` | `None` | Set a positive CPU thread count. `0` or `None` uses the OpenMP default. |
@@ -211,6 +211,42 @@ Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) 
 | `set_options(spline, tol, budget, rmin=0.4)` | — | Change radial mode and table options after loading. |
 
 For ROCm tensor requirements, HIP build options and MI210-tested workflows, see [Run on AMD GPUs with HIP](../guide/hip.md).
+
+## Metal spline memory
+
+With `spline_mem_budget=None`, each radial operator tries cubic tables up to
+512 MiB. If they exceed that limit, it tries quintic tables up to 1/16 of the
+Mac's total physical memory, with a 512 MiB minimum and a 4 GiB maximum.
+The capacity comes from `NSProcessInfo.physicalMemory` and stays independent of
+current memory pressure. If capacity is unknown, both limits are 512 MiB.
+If neither table fits, the engine warns and evaluates the exact radial MLP.
+
+`default_spline_budget("metal")` and an automatically configured model's
+`spline_mem_budget` give the **quintic** limit in bytes. For example, on a
+32 GiB Mac this is 2 GiB. Passing that integer explicitly also permits a 2 GiB
+cubic table. Any explicit byte limit applies to both types, including zero
+(which prevents either table) and values above 4 GiB. To restore the automatic
+limits on an existing Metal engine, call
+`model.engine.set_options(True, model.spline_tol, None)`.
+`radial="exact"` bypasses both tables regardless of the budget or environment.
+
+After a call, read `model.engine.memory_report()` in bytes.
+
+- `spline_tables` counts live coefficient storage. It includes each Metal buffer's
+  length and any retained host coefficient capacity once. The shared float32
+  rows have no separate host copy. Keys such as `radial 7 quintic` split this
+  total by output and path. An exact radial contributes zero.
+- `spline_tables_peak` counts the largest combined coefficient allocation during
+  the last preparation, including the previous table while its replacement is
+  filled. Providers rebuild in sequence. This diagnostic overlaps `spline_tables`.
+- `op_workspaces` includes exact-mode per-edge rows, activations and lookup
+  scratch. `release_workspace()` releases these buffers and preserves live
+  spline tables.
+
+The coefficient limit applies to one finished table. Process memory also
+includes temporary build storage, graph and model data, allocator overhead and
+the rest of the runtime. Measure process peaks separately with the
+`metal-splines` benchmark.
 
 ## Threads
 
@@ -715,7 +751,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_METAL_MLP_LEAN=0` | Use separate passes for the cutoff and activation gradients in the Metal attention MLP. |
 | `TM_METAL_POLAR_GROUP=0` | Run polar operations in program order on Metal. The default groups ready host operations to reduce GPU synchronisation. |
 | `TM_FUSE=0` (Metal) | Keep the Metal convolution backward unfused. By default the receiver pass also stores the gradient with respect to each edge's sender features, and the sender pass sums those; this uses 4 bytes per edge, channel and input component (242 MB for MACE-MPA-0 medium at 1,536 atoms), and above 1 GiB the sender pass gathers the receivers' gradients instead, as with `TM_FUSE=0`. |
-| `TM_METAL_QUINTIC=0` / `=1` | Never (0) or always (1) use quintic radial spline tables on Metal. By default they replace the cubic tables only when those exceed `spline_mem_budget`. They meet the same `spline_tol` in less memory, but each read costs more. |
+| `TM_METAL_QUINTIC=0` / `=1` | Try only cubic (0) or only quintic (1) tables in spline mode. Unset tries cubic first. Both settings respect the [Metal limits](#metal-spline-memory) and exact mode. |
 | `TM_METAL_REPLAY=0` | Rebuild Metal matrix descriptors each call and submit the step in one command buffer. |
 | `TM_TIMING=1` | Print Metal host, encoding and GPU timings. |
 

@@ -577,6 +577,12 @@ Synthetic exact-radial CPU qualification uses absolute limits of 10⁻¹⁰ eV/a
 - **Default calculation.** `radial="spline"` approximates the radial network. The default `spline_tol=1e-7` targets interpolation error relative to each column's maximum. A warning reports the achieved error if a table misses its target.
 - **Lower precision.** `precision="fp32"` changes network arithmetic and spline storage. Host geometry and outputs use float64. Resident Metal tensors use float32. On CUDA, `model.engine.tf32 = True` also lowers the precision of dense matrix products; `precision="mixed"` is the faster compensated variant described below.
 
+On Metal, the [automatic spline limits](reference/configuration.md#metal-spline-memory)
+depend on the Mac's memory capacity. Two Macs can select different radial
+paths at the same tolerance. Record the `radial` entries in
+`model.engine.memory_report()` after the call. Compare energy, forces and
+stress against CPU fp64 with `radial="exact"` on the same structure.
+
 ## Symmetric contraction compaction
 
 The [Lean theorem](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/Symcon.lean)

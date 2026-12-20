@@ -37,7 +37,7 @@ def _f64(x) -> np.ndarray:
 
 
 def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: float = 1e-7,
-          spline_mem_budget: int = 512 << 20, fuse: Optional[bool] = None, fold: bool = False):
+          spline_mem_budget: Optional[int] = 512 << 20, fuse: Optional[bool] = None, fold: bool = False):
     """Build a C++ engine from a program.
 
     Parameters
@@ -55,8 +55,8 @@ def lower(program: Program, engine_cls=None, spline: bool = True, spline_tol: fl
         must be finite and positive.
     spline_mem_budget : int, optional
         Maximum size in bytes of the spline tables (default 512 MiB here; :class:`~turbomace.model.TurboMACE`
-        passes the per-device :func:`~turbomace.model.default_spline_budget`). If the tables would be
-        larger the engines fall back to the exact MLP with a warning.
+        passes the per-device limit, or ``None`` for automatic Metal cubic and quintic limits).
+        If the tables would be larger the engines fall back to the exact MLP with a warning.
     fuse : bool, optional
         Fuse the ``node_div -> add -> gate`` chain of the NonLinear interaction block into one
         ``nl_gate`` op (:func:`fuse_nl_gate`). The default fuses unless ``TM_NL_FUSE=0``.

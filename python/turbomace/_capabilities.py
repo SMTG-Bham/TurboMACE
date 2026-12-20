@@ -205,8 +205,8 @@ FEATURES = (
              hip=_c("partial", "the four controls, with CUDA's spline default; `max_atoms` bounds batches of "
                                "independent structures, smaller after a typed allocation failure; no `host_offload` "
                                "or torch allocator; from the source, not measured on AMD hardware"),
-             metal=_c("yes", "spline tables up to 512 MiB by default; `max_atoms` per MD or relaxation batch; unified "
-                             "memory, so no host offload"))),
+             metal=_c("yes", "cubic up to 512 MiB, then quintic up to 1/16 of unified memory (512 MiB to 4 GiB) "
+                             "by default. `max_atoms` per MD or relaxation batch. No host offload"))),
     # ---- frontends and workflows
     dict(id="ase", group="frontends", label="ASE calculator, `compute(atoms)`", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes", "host neighbour lists"), metal=_c("yes"))),

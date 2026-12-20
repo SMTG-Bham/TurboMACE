@@ -113,6 +113,11 @@
     (shared OPES walkers, domains, relaxation, umbrella MD).
 
   `CONTRIBUTING.md` now says that open work goes in issues.
+- Metal reports retained spline coefficients, the peak during the last rebuild and the selected radial path.
+  Switching back to splines releases exact-mode scratch buffers (#968).
+- Metal now tries cubic tables up to 512 MiB, then quintic tables up to 1/16 of unified memory
+  (512 MiB to 4 GiB), before falling back to the exact radial network. An explicit byte budget
+  still applies to both types (#969).
 - The capability matrix (`docs/reference/capabilities.md`, #205):
   - It now names the release it describes: the generated block starts with the package version, so a version
     bump fails `test_page_embeds_the_rendered_tables` until the page is regenerated.

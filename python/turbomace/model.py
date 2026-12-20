@@ -240,7 +240,12 @@ def default_spline_budget(device: str = "cpu") -> int:
     MACE-OMAT-0 medium needs 232 MiB (fp32) and 464 MiB (fp64) for three elements with per-pair grids
     (TM_PAIR_GRID=0, the shared grid: 871 / 1742 MiB) and 1979 MiB in fp64 for eight
     ((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3, pairs with equal radii sums sharing tables). CPU: 4 GiB (host memory is rarely the limit, and over budget the CPU
-    falls back to the exact MLP, which is 1.8-2.3x slower). Metal: 512 MiB."""
+    falls back to the exact MLP, which is 1.8-2.3x slower).
+
+    For Metal this returns the automatic **quintic** limit, 1/16 of total unified memory clamped
+    to 512 MiB–4 GiB (512 MiB if unknown). Automatic cubic selection stops at 512 MiB.
+    Passing the returned integer explicitly applies it to both table types.
+    """
     if device.startswith("cuda"):
         try:
             import torch
@@ -257,7 +262,7 @@ def default_spline_budget(device: str = "cpu") -> int:
         total = int(load_backend().device_info(idx)["total_memory"])
         return int(min(4096 * _MiB, max(512 * _MiB, total // 16)))
     if device == "metal":
-        return 512 * _MiB
+        return _core.metal_quintic_budget() if _core.has_metal else 512 * _MiB
     return 4096 * _MiB
 
 
@@ -327,9 +332,10 @@ class TurboMACE:
         Spline accuracy relative to the column maximum (default ``1e-7``). Ignored for
         ``radial="exact"``.
     spline_mem_budget : int, optional
-        Largest size in bytes of the spline tables. Default (``None``): :func:`default_spline_budget`
-        for the device (CUDA/HIP: 1/16 of GPU memory between 512 MiB and 4 GiB; CPU: 4 GiB; Metal: 512 MiB).
-        Above it every backend falls back to the exact MLP (with a warning).
+        Coefficient limit in bytes per radial operator. With ``None``, :func:`default_spline_budget`
+        gives the upper limit. Metal tries cubic up to 512 MiB and then quintic up to that upper
+        limit. An explicit integer sets both limits. If neither table fits the engine warns and
+        evaluates the exact MLP.
     elements : sequence of int, optional
         Atomic numbers of the elements to prepare the engine for in advance. Elements that
         appear in a graph are always added automatically, so this only avoids re-preparing the
@@ -399,6 +405,7 @@ class TurboMACE:
     """
 
     is_metal = False  # set per instance; a class default keeps partially built test doubles valid
+    _metal_auto_budget = False
     is_polar = False  # long-range electrostatics (PolarMACE); set per instance
     is_les = False  # latent Ewald summation (MACELES); set per instance
     is_field = False  # a MACEField model: reads the system's external field; set per instance
@@ -496,6 +503,7 @@ class TurboMACE:
             engine_cls = _core.MetalEngine
         elif precision == "fp32":
             engine_cls = _isa.cpu.EngineF32
+        self._metal_auto_budget = self.is_metal and spline_mem_budget is None
         if spline_mem_budget is None:
             spline_mem_budget = default_spline_budget(self.device)
         if isinstance(spline_mem_budget, bool) or not isinstance(spline_mem_budget, (int, np.integer)) or \
@@ -544,7 +552,7 @@ class TurboMACE:
                 lowered_program = pack_angular_channels(lowered_program)
         self.engine, self.value_ids = lower(lowered_program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
-                                            spline_mem_budget=self.spline_mem_budget, fold=fold)
+                                            spline_mem_budget=self._spline_budget_option, fold=fold)
         if precision == "mixed":  # before the first preparation, which chooses its kernels and tables
             self.engine.mixed = True
         self._hx_id = self.value_ids.get("hx")
@@ -612,6 +620,11 @@ class TurboMACE:
             self._auto_compute = evaluate
         if num_threads is not None:
             self.num_threads = num_threads
+
+    @property
+    def _spline_budget_option(self) -> Optional[int]:
+        # Keep the numeric upper limit public, but replay the original two-limit policy on copies.
+        return None if self._metal_auto_budget else self.spline_mem_budget
 
     @property
     def num_threads(self) -> int:
@@ -3016,7 +3029,7 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
                                   ("spline_tol", spline_tol, model.spline_tol),
                                   ("dispersion", dispersion, model.dispersion),
                                   ("precision", precision, model.precision),
-                                  ("spline_mem_budget", spline_mem_budget, model.spline_mem_budget),
+                                  ("spline_mem_budget", spline_mem_budget, model._spline_budget_option),
                                   ("num_threads", num_threads, model.num_threads)):
             if value is not None and value != have:
                 raise ValueError(

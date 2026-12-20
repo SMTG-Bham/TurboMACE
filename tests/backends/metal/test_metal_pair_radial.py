@@ -121,7 +121,12 @@ def test_metal_quintic_tables_replace_cubic_over_budget(name, monkeypatch):
         return hi
 
     need_cubic, need_quintic = smallest("0", cubic_size), smallest("1", quintic_size)
-    assert need_quintic < need_cubic
+    # The first budget that works is the live float32 allocation, with no spare capacity or host copy.
+    assert 0 < need_quintic == quintic_size < need_cubic == cubic_size
+    assert same(run(0)[0], exact)
+    assert same(run(need_cubic - 1, "0")[0], exact)
+    assert same(run(need_quintic - 1, "1")[0], exact)
+    assert same(run(big, "1", radial="exact")[0], exact)
     for budget, want in ((need_cubic, cubic), (need_cubic - 1, quintic), (need_quintic, quintic),
                          (need_quintic - 1, exact)):
         assert same(run(budget)[0], want), (budget, need_cubic, need_quintic)
@@ -160,6 +165,12 @@ def test_metal_quintic_tables_new_element(monkeypatch):
     assert not same(want, cubic)
     for _ in range(2):
         assert same(tm.compute_graph(g), want)
+        rep = tm.engine.memory_report()
+        assert rep["spline_tables"] == ref.engine.memory_report()["spline_tables"]
+        assert rep["spline_tables_peak"] == size["sub"] + rep["spline_tables"]
+        assert any(k.endswith(" quintic") for k in rep)
+    tm.engine.release_workspace()
+    assert tm.engine.memory_report()["spline_tables"] == rep["spline_tables"]
     _close(tm.compute_graph(gs), fresh(sub, big)[0].compute_graph(gs), 5e-6)  # the larger set stays prepared
     tm.engine.set_options(True, tm.spline_tol, big)
     assert same(tm.compute_graph(g), cubic)
@@ -181,9 +192,15 @@ def test_metal_per_pair_grids_new_element():
         s.numbers = z
     gs, _, _ = build_graph(sub, tm.r_max, tm.species_of)
     tm.compute_graph(gs)  # tables for a subset of the elements first
+    old = tm.engine.memory_report()
+    assert 0 < old["spline_tables"] == old["spline_tables_peak"]
     a = tm.compute_graph(g)
-    b = load(prog, device="metal", precision="fp32").compute_graph(g)
+    fresh = load(prog, device="metal", precision="fp32")
+    b = fresh.compute_graph(g)
     _close(a, b, 1e-6)
+    new = tm.engine.memory_report()
+    assert new["spline_tables"] == fresh.engine.memory_report()["spline_tables"] > old["spline_tables"]
+    assert new["spline_tables_peak"] == old["spline_tables"] + new["spline_tables"]
 
 
 @pytest.mark.parametrize("name", ["att", "att_mixed"])

@@ -9,8 +9,9 @@ from ase.build import bulk
 
 from support.devices import requires_metal
 from support.helpers import make_model
-from support.model_cases import VARIANTS, engine_on_oracle_graph
-from turbomace import load, next_graph_version
+from support.model_cases import VARIANTS, check, engine_on_oracle_graph
+from support.tolerances import FP32_CONTRACT
+from turbomace import TurboMACEWarning, load, next_graph_version
 from turbomace.export.mace_export import export_model
 
 torch = pytest.importorskip("torch")
@@ -103,3 +104,44 @@ def test_metal_release_workspace_resident_tensors(variant_cases):
     for k, v in a.items():
         assert np.array_equal(v, b[k].cpu().numpy()), k
     assert torch.isfinite(g["positions"]).all()
+
+
+def test_metal_exact_fallback_and_restore(variant_cases, monkeypatch):
+    """A single radial switches modes on a cached graph. Only exact rows are workspace."""
+    monkeypatch.delenv("TM_METAL_QUINTIC", raising=False)
+    prog, oracle = variant_cases("residual")[0]
+    tm = load(prog, device="metal", precision="fp32")
+    version = next_graph_version()
+
+    def call():
+        return engine_on_oracle_graph(tm, oracle, version=version)
+
+    ref = engine_on_oracle_graph(load(prog, device="cpu", precision="fp64", radial="exact"), oracle)
+    ref["batch"] = oracle["batch"]
+    spline = call()
+    check(ref, spline, *FP32_CONTRACT)
+    initial = tm.engine.memory_report()
+    tables = initial["spline_tables"]
+    assert 0 < tables == initial["spline_tables_peak"]
+    tm.engine.set_options(True, tm.spline_tol, 0)
+    with pytest.warns(TurboMACEWarning, match="spline memory budget"):
+        exact = call()
+    check(ref, exact, *FP32_CONTRACT)
+    forced = load(prog, device="metal", precision="fp32", radial="exact")
+    _same(exact, engine_on_oracle_graph(forced, oracle))
+    fallback = tm.engine.memory_report()
+    assert fallback["spline_tables"] == 0 and fallback["spline_tables_peak"] == tables
+    assert any(k.endswith(" exact") for k in fallback)
+    width = sum(op.attrs["n_out"] for op in prog.ops if op.op == "radial")
+    assert width and fallback["op_workspaces"] >= 16 * width * fallback["n_edges"]
+    tm.engine.release_workspace()
+    _released(tm.engine.memory_report())
+    _same(call(), exact)
+    tm.engine.set_options(True, tm.spline_tol, None)
+    _same(call(), spline)
+    restored = tm.engine.memory_report()
+    assert restored["spline_tables"] == restored["spline_tables_peak"] == tables
+    assert restored["op_workspaces"] == initial["op_workspaces"]
+    tm.engine.release_workspace()
+    _released(tm.engine.memory_report())
+    assert tm.engine.memory_report()["spline_tables"] == tables
