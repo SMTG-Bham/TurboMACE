@@ -8,6 +8,8 @@ Three studies on a random-alloy cell (MACE-MPA-0 or MACE-OMAT-0 medium, fixed el
   device reuse (default) against ``TM_TABLE_INCR=0``, with the reused and rebuilt pair counts from ``TM_PROFILE``.
 * ``host`` (#972): the host builder (``TM_TABLE_DEVICE=0``) against the default device builder, for fresh builds and
   for one added element. Host RSS is reported separately from device memory.
+* ``grid`` (#1024, following #807): ``TM_GRID_STEPS=3`` against the default interval search on single-element
+  crystals (``--structures si64 al256 c512 ...``), in ABBA order with one fresh process per arm.
 
 Each case runs in a child process with the kernel cache warm (one throw-away case runs first). The child reports
 load, first-call and steady-state times; the parent samples device memory through NVML (or ``nvidia-smi``; the job's
@@ -65,6 +67,25 @@ def cell(numbers, atoms=1536, a=4.1, seed=0):
     return at
 
 
+SINGLE = {"si": ("Si", "diamond", 5.43), "al": ("Al", "fcc", 4.05), "c": ("C", "diamond", 3.567)}
+
+
+def single(name, seed=0):
+    """A rattled single-element crystal named like ``si216`` (diamond Si, fcc Al or diamond C, by atom count)."""
+    from ase.build import bulk
+
+    key = name.rstrip("0123456789")
+    n = int(name[len(key):])
+    symbol, lattice, a = SINGLE[key]
+    per = 8 if lattice == "diamond" else 4
+    reps = round((n / per) ** (1 / 3))
+    if per * reps ** 3 != n:
+        raise ValueError(f"{name}: {n} atoms is not a cubic supercell of {lattice} {symbol}")
+    at = bulk(symbol, lattice, a=a, cubic=True) * (reps, reps, reps)
+    at.rattle(0.02, seed=seed + 1)
+    return at
+
+
 def parse_profile(err: str) -> dict:
     """Table facts from a child's stderr (the last preparation wins; ``tables`` lists every one)."""
     tables = [{"radial": m[1], "bytes": int(m[2])} for m in _RADIAL.finditer(err)]
@@ -117,7 +138,7 @@ def child(spec: dict) -> dict:
     rss_load = _rss_mb()
     stamps["loaded"] = time.time()
     time.sleep(HOLD)  # the sampler sees the retained memory of each phase
-    at = cell(spec["numbers"], spec["atoms"])
+    at = single(spec["structure"]) if spec.get("structure") else cell(spec["numbers"], spec["atoms"])
     t0 = time.perf_counter()
     first = tm.compute(at, forces=True, stress=True)
     t_first = time.perf_counter() - t0
@@ -238,6 +259,14 @@ def run_case(spec: dict, env: dict, sampler: Sampler, base_mib: float) -> dict:
 def cases(study, sets, precisions, args):
     """(label, spec, env) for each case of a study."""
     common = {"model": args.model, "atoms": args.atoms, "warmup": args.warmup, "calls": args.calls}
+    if study == "grid":  # TM_GRID_STEPS=3 against the default search, ABBA in fresh processes (#807, #1024)
+        for p in precisions:
+            for name in args.structures:
+                spec = {**common, "precision": p, "structure": name, "numbers": ()}
+                for steps in (None, 3, 3, None):
+                    yield (f"{p} {name} {'steps=3' if steps else 'default'}", spec,
+                           {"TM_GRID_STEPS": steps} if steps else {})
+        return
     for p in precisions:
         for n in sets:
             nums = SETS[n]
@@ -268,7 +297,7 @@ def cases(study, sets, precisions, args):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--child", help=argparse.SUPPRESS)
-    ap.add_argument("study", nargs="?", choices=("select", "grow", "host"))
+    ap.add_argument("study", nargs="?", choices=("select", "grow", "host", "grid"))
     ap.add_argument("model", nargs="?")
     ap.add_argument("--sets", type=int, nargs="+", default=[8, 12, 30], choices=sorted(SETS))
     ap.add_argument("--precision", nargs="+", default=["fp32", "fp64"], choices=("fp32", "fp64", "mixed"))
@@ -283,6 +312,8 @@ def main(argv=None):
                     help="processes per case, back to back (the first can compile kernels; report the last)")
     ap.add_argument("--no-grid-cache", action="store_true",
                     help="TM_TABLE_CACHE=0 in every case: cold interval searches (kernels stay cached)")
+    ap.add_argument("--structures", nargs="+", default=["si64", "si216", "si512", "al108", "al256", "al500", "c64", "c216", "c512"],
+                    help="grid: single-element crystals (si/al/c and an atom count)")
     ap.add_argument("--output", required=False)
     args = ap.parse_args(argv)
     if args.child:
@@ -308,7 +339,7 @@ def main(argv=None):
     for label, spec, env in cases(args.study, args.sets, args.precision, args):
         if args.no_grid_cache:
             env = {**env, "TM_TABLE_CACHE": 0}
-        for rep in range(args.repeats):
+        for rep in range(1 if args.study == "grid" else args.repeats):  # grid cases are already in ABBA order
             r = run_case(spec, env, sampler, base)
             r["label"], r["repeat"] = label, rep
             out["cases"].append(r)

@@ -1,9 +1,11 @@
-"""The CUDA spline-table study's parsing, element sets and case lists (no GPU needed; #970-#972)."""
+"""The CUDA spline-table study's parsing, element sets and case lists (no GPU needed; #970-#972, #1024)."""
 
 import argparse
 from collections import Counter
 
-from bench.cuda_spline_tables import BIG, SETS, cases, cell, parse_profile
+import pytest
+
+from bench.cuda_spline_tables import BIG, SETS, cases, cell, parse_profile, single
 
 # Lines as cuda_radial.cu and cuda_table_device.cuh print them under TM_PROFILE.
 PROFILE = """\
@@ -71,3 +73,19 @@ def test_an_added_element_replaces_the_last_of_the_set():
     assert got["fp32 7->8 incr=1"]["numbers"] == SETS[8][:-1] + (3,)
     assert tuple(got["fp32 7->8 incr=1"]["prepare"]) == SETS[8][:-1]
     assert got["fp32 8 fresh"]["numbers"] == SETS[8][:-1] + (3,)
+
+
+def test_single_element_crystals_have_the_named_size():
+    for name, symbol in (("si216", "Si"), ("al108", "Al"), ("c512", "C")):
+        at = single(name)
+        assert len(at) == int(name.lstrip("acils")) and set(at.get_chemical_symbols()) == {symbol}
+    with pytest.raises(ValueError):
+        single("si100")
+
+
+def test_grid_cases_alternate_the_fixed_grid_in_abba_order():
+    got = list(cases("grid", [], ["mixed"], _args(structures=["si64"])))
+    assert [label for label, _, _ in got] == ["mixed si64 default", "mixed si64 steps=3", "mixed si64 steps=3",
+                                              "mixed si64 default"]
+    assert [env for _, _, env in got] == [{}, {"TM_GRID_STEPS": 3}, {"TM_GRID_STEPS": 3}, {}]
+    assert all(spec["structure"] == "si64" for _, spec, _ in got)
