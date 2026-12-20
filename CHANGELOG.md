@@ -5,6 +5,32 @@
 - `bench tune-cache` times CUDA calibration cache hits in fresh processes (#1023). On a B200 a first hit costs
   151 ms on GPFS and on local NVMe alike. 93 ms of it is the SHA-256 of the 110.8 MB extension and 47 ms the model
   fingerprint, which every `autotune` call recomputes (`bench/baselines/b200-tune-cache-1023.md`).
+- `bench/relax_subspace_convergence.py` relaxes variable cells (`--cell frechet`, `--strain`, `--steps`, #1026).
+  On one B200 with MACE-OMAT-0 fp64, 115–198 batched evaluations per run, compact RFO and trust storage give the
+  same steps and energies as dense storage and cut peak PyTorch memory from 1,012 to 142 MiB at 12 × 512 atoms
+  (`bench/baselines/relax-variable-cell-1026.md`).
+- `turbomace bench cuda-spline-tables` (`bench/cuda_spline_tables.py`) measures CUDA spline tables one fresh process
+  per case: the automatic choice against forced cubic, quintic and exact tables (#970), incremental growth of the
+  element set (#971) and host builds (#972). It records table bytes, build and first-call times, steady-state time,
+  device memory sampled through NVML and host RSS. The B200 results are in
+  [`bench/baselines/b200-spline-tables-970.md`](bench/baselines/b200-spline-tables-970.md):
+  - quintic is 23–27% faster than the exact MLP at 30 elements but 1.5–2.2× slower than cubic;
+  - an automatic fallback to quintic first pays for an uncached over-budget cubic search (0.6 s fp32, 1.7 s fp64);
+  - adding an element reuses 48–50 of about 60 pair tables at 12 elements but none at 8, and holds the old and new
+    tables at once.
+  - `grid` rechecks `TM_GRID_STEPS=3` on single-element Si, Al and C from 64 to 512 atoms (#1024). It cuts
+    coefficient memory by 16–25% but leaves call times within the scatter between processes (−4.0% to +2.0%; small
+    mixed calls −1.5% to +0.7%), so there's no speed case for making it the default.
+- Add `turbomace.cv.Steinhardt`, the Steinhardt bond-orientational order Q_l (l = 1 to 12, typically 4 and 6) as a
+  device collective variable for MD and PIMD restraints and native sampling (#963). `mode="local"` averages the
+  per-site magnitudes; PLUMED's `Q4`/`Q6 ... MEAN` matches it to 1e-10 after the factor ((2l+1)/(4π))^½ that PLUMED
+  leaves out (a test, with a kernel from the new `PLUMED_SYMFUNC=1` switch of `build_tools/install_plumed.sh`);
+  `mode="global"` takes the magnitude of the bond-averaged
+  harmonics. Pairs are weighted by `Coordination`'s rational switch. Values, Cartesian gradients and strain
+  derivatives are analytic (real solid harmonics with their gradients by recurrence) with fixed shapes for CUDA graph
+  replay. Empty neighbourhoods and vanishing order contribute zero with zero gradient. `Coordination` now shares its
+  switch with it (unchanged arithmetic).
+
 - `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
   to issues:
   - the CUDA spline preparation entries to #970, #971 and #972;
@@ -665,6 +691,13 @@
 
 ### Performance
 
+- **The Metal convolution backward is fused by default**: the receiver pass also stores the gradient for each edge,
+  so the sender pass sums those instead of reading the receivers' gradients again for every edge. The per-edge
+  gradients are computed in a second pass over the paths; computing them in the first pass made the receiver pass four
+  times slower on an M1 Pro. MACE-MPA-0 medium at 1,536 atoms is 11-13% faster on an M1 Pro and 21-24% faster on an
+  M4 Pro; from about 100 atoms down it is level, except a 52-atom cell on the M4 Pro, which is 0.1 ms (9%) slower.
+  The per-edge gradients take 242 MB at 1,536 atoms; above 1 GiB the sender pass gathers as before. `TM_FUSE=0`
+  keeps the unfused backward.
 - **Metal keeps one copy of the radial spline tables**: the builder writes the float32 rows straight into the Metal
   buffer, instead of a float64 host table that was converted and then kept. The results are bit-identical.
 - **Metal uses quintic radial spline tables when the cubic ones exceed `spline_mem_budget`**, instead of falling back
