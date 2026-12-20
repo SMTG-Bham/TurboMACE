@@ -63,6 +63,11 @@ replays, including those inside the relaxation optimiser.
 Review [the A100 and B200 measurements](baselines/skin-stretch-960.md)
 before enabling a new rule. Ordinary NPT saw no reliable gain.
 
+`bench/local_update_breakeven.py` compares `prepare_local_updates`
+with a resident full graph of the same reach for different mobile-site
+distributions, and reports the break-even call count; see
+[local-update break-even](baselines/b200-local-breakeven-1025.md).
+
 For [portable CUDA changes](baselines/b200-portable-929.md), compare
 automatic and explicit ASE skins on moving coordinates. Include a stream
 switch, a cell change and a return to Si after BaTiO₃. Keep the native

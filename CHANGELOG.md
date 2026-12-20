@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `turbomace bench local-update-breakeven` (`bench/local_update_breakeven.py`) measures when `prepare_local_updates`
+  repays its preparation for different mobile-site distributions (#1025,
+  `bench/baselines/b200-local-breakeven-1025.md`). On a B200 with MPA-0, compact sets (one site, clusters up to 128,
+  two separated clusters) break even after 2–7 calls in fp64 and 4–16 in mixed, at 3.0–15.6× faster calls. Scattered
+  sets that reach the 75% region fallback never break even.
 - `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
   to issues:
   - the CUDA spline preparation entries to #970, #971 and #972;
