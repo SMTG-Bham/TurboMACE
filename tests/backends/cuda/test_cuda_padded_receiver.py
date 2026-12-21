@@ -64,9 +64,8 @@ def test_padded_receiver(tmp_path, precision):
                     assert "padded receiver, J=4" in cases[i], cases[i]
                 for i in (0, 2, 3):
                     assert "padded receiver, J=4" not in cases[i], cases[i]
-                # The existing full-precision path can contract denser rows.
-                if precision == "mixed":
-                    assert "compact joint gradient" not in cases[2], cases[2]
+                # The very dense graph falls back, then padded replay must work again.
+                assert "compact joint gradient" not in cases[2], cases[2]
             elif precision == "mixed":
                 assert "small joint receiver" in cases[0], cases[0]
     with np.load(tmp_path / "auto.npz") as got, np.load(tmp_path / "original.npz") as ref:

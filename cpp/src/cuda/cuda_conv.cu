@@ -3618,6 +3618,9 @@ struct CConv : COp {
                         (sizeof(fp) == 4 || E.g.N <= 48LL * E.n_sm) &&
                         E.g.E >= 32 * E.g.N && E.g.E <= 128 * E.g.N;
     if (E.sm80 && automatic && !ampere) return false;
+    // On small, very dense SM100 graphs the compact fp32 reduction
+    // can shift stress by 1e-7 eV/A^3. Keep the full gradient there.
+    if (automatic && E.sm100 && sizeof(fp) == 4 && E.g.N < 2048 && E.g.E > 128 * E.g.N) return false;
     if (!E.dv_on || E.dv_y_zeroed || !E.dv_first || E.sh_lmax != 3 || E.dv_y_stride != 16 ||
         !(E.sm80 || E.sm100) || E.checkpoint || E.active_tile_rows || E.lr ||
         (E.g.N < 2048 && !ampere && !(E.sm100 && auto_joint && (E.g.N >= 3LL * E.n_sm || short_ternary(E)))) ||

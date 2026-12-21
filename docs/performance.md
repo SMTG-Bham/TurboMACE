@@ -534,7 +534,10 @@ For large mixed layers, compare the automatic 128-column kernel with `TM_MX_BN=1
 
 ### Compact edge gradients
 
-Eligible SM100 calls use compact gradients by default. SM80 also enables them in fp32 and mixed precision from four
+Eligible SM100 calls use compact gradients by default. Below 2,048 atoms,
+fp32 and mixed graphs with more than 128 edges per atom on average retain
+the full gradient to limit stress roundoff on compressed cells.
+SM80 also enables compact gradients in fp32 and mixed precision from four
 atoms per SM with an average of 32–128 edges per atom. Set `TM_RECV_COMPACT_GY=0` to disable them.
 On SM80, `TM_RECV_COMPACT_GY=1` requests the original override with
 a minimum of 2,048 atoms. The joint receiver stores its radial derivative and three
