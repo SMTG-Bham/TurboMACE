@@ -352,7 +352,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_MD_MC_CHUNKS=0` | Synchronise Monte Carlo barostat runs on every step. |
 | `TM_MD_PLAN_SAFETY=f` | Set the growth safety factor used to predict a speculative MD chunk (default 1.0 up to 256 atoms, then 1.5, with 1.15 for automatically tuned NVE below 1,024 atoms). |
 | `TM_MD_REBUILD_CACHE=0` | Rebuild host neighbour-search and skin data on fixed-cell MD rebuilds. The default NVIDIA CUDA cache checks displacements directly in Cartesian coordinates. |
-| `TM_MD_NVT_TUNE=0` | Disable automatic [fixed-cell NVT scheduling](../guide/md.md#fixed-cell-nvt) on SM100 with Langevin or Bussi. Enabled by default for eligible runs with automatic skin. |
+| `TM_MD_NVT_TUNE=0` | Disable automatic [fixed-cell NVT scheduling](../guide/md.md#fixed-cell-nvt) on SM100 with Langevin or Bussi. Enabled by default for eligible runs with automatic skin; below 1,024 atoms only for fp64 models. |
 | `TM_MD_NVE_TUNE=0` | Disable the automatic [sparse-output NVE schedule](../guide/md.md#sparse-output-nve) on eligible single-system SM100 runs. Explicit numeric skins bypass it. |
 | `TM_MD_SYNC=n` | Maximum MD steps between host skin and finite-value checks (default 16 on CUDA and Metal, 1 on CPU). |
 | `TM_PIMD_CENTROID=1` | Enable centroid-based candidate-pair lists for path-integral MD on CPU or CUDA. |

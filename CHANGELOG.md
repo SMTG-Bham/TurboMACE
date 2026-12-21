@@ -110,6 +110,11 @@
   derivatives are analytic (real solid harmonics with their gradients by recurrence) with fixed shapes for CUDA graph
   replay. Empty neighbourhoods and vanishing order contribute zero with zero gradient. `Coordination` now shares its
   switch with it (unchanged arithmetic).
+- Fixed-cell SM100 NVT runs with Langevin or Bussi now use the narrow 0.64 Å skin only for fp64 models (#1025).
+  Timed alone on one B200 at 8c1f3bb1, that skin made fp32 Si 512 6–12% slower (MPA-0 and MP-0) and MP-0 mixed
+  13–17% slower than `TM_MD_NVT_TUNE=0`. fp64 still gains about 3%. In fp32 and mixed, a 0.64 Å list is no cheaper per call than the
+  usual skin, so its extra rebuilds and replays are pure cost. NVE scheduling and NVT systems of 1,024 atoms or more
+  are unchanged.
 
 - `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
   to issues:
