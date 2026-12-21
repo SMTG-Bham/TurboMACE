@@ -25,6 +25,10 @@ def _build_width(model, atoms, nl, portable=False):
     cell = atoms.cell.array
     previous = getattr(model, "_auto_probe", None)
     model._auto_probe = n, cell.copy(), sample
+    skip = getattr(model, "_auto_skip", 0)
+    if skip:
+        model._auto_skip = skip - 1
+        return None
     if nl is not None:
         ref = nl._ref
         if ref["n"] != n:
@@ -345,6 +349,14 @@ def _run(model, atoms, stress, portable):
                 return model._compute_skin_cuda(atoms, ref, cell, pbc, pos, stress, False, {}, volume)
             with torch.cuda.device(index):
                 return model._compute_skin_cuda(atoms, ref, cell, pbc, pos, stress, False, {}, volume)
+        # A small sample sets the width, but reuse checks all atoms. After two consecutive lists expire
+        # without a hit, skip padded builds for 1, 2, 4, ... 32 calls. A reused list resets the count.
+        if model._auto_hits:
+            model._auto_backoff = 0
+        else:
+            misses = model._auto_backoff = getattr(model, "_auto_backoff", 0) + 1
+            if misses > 1:
+                model._auto_skip = min(32, 1 << (misses - 2))
         model._auto_nl = None
 
     width = _build_width(model, atoms, nl, portable)
@@ -409,5 +421,6 @@ def evaluate(model, atoms, stress, single):
             raise
     # Drop the padded list before retrying the ordinary tight cutoff.
     model._auto_nl = model._auto_probe = None
+    model._auto_skip = model._auto_backoff = 0
     torch.cuda.empty_cache()
     return None

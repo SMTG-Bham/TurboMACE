@@ -30,11 +30,15 @@
   checked interval counts across loads, including for quintic splines.
   See the [CUDA spline measurements](bench/baselines/cuda-quintic-search.md).
 
+- The automatic `compute(atoms)` neighbour list backs off after padded lists that are never reused (#1025). From the
+  second such list in a row it takes the fresh path for the next 1, 2, 4 … 32 calls; a reused list resets the count.
+  On a B200 with MPA-0, 4,096-atom 0.05 Å jitter builds 7 lists instead of 29 and goes from 13–14% to 4% slower than
+  `skin=0`. The other 52 cases of `bench auto-list-displacement` are unchanged.
 - `turbomace bench auto-list-displacement` (`bench/auto_list_displacement.py`) measures the automatic
   `compute(atoms)` neighbour list under larger displacements (#1025,
   `bench/baselines/b200-auto-list-displacement-1025.md`). On a B200 it saves 29–76% up to 0.05 Å steps at 64 and
-  512 atoms and costs at most 3.4% at 0.1–0.5 Å. At 4,096 atoms, 0.05 Å jitter rebuilds a never-reused 0.32 Å list
-  29 times and runs 13–14% slower than `skin=0`.
+  512 atoms and costs at most 3.4% at 0.1–0.5 Å. Before backoff, 0.05 Å jitter at 4,096 atoms rebuilt a 0.32 Å list
+  29 times without reuse and ran 13–14% slower than `skin=0`.
 - `turbomace bench first-md` (`bench/first_md.py`) times the first native MD trajectory in fresh processes
   (#1025, `bench/baselines/b200-first-md-1025.md`). On a B200 with warm caches, the first 500-step MPA-0 trajectory
   costs 49 ms (fp32) and 51 ms (mixed) more than a warm one. A second model instance in the same process still pays

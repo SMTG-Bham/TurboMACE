@@ -35,6 +35,7 @@ def model(potential, monkeypatch):
     for name in ("TM_DETERMINISTIC", "TM_PACKED_IO", "TM_CRYSTAL_AUTO"):
         monkeypatch.delenv(name, raising=False)
     potential._auto_nl = potential._auto_probe = None
+    potential._auto_skip = potential._auto_backoff = 0
     return potential
 
 
@@ -62,6 +63,7 @@ def portable_fp32(portable_model, monkeypatch):
     # Restore the public default for each call-path test, including isolated runs.
     monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
     portable_model._auto_nl = portable_model._auto_probe = None
+    portable_model._auto_skip = portable_model._auto_backoff = 0
     return portable_model
 
 
@@ -853,3 +855,33 @@ def test_portable_fixed_invalidation(portable_fp32, monkeypatch, change):
     fresh = m.compute([a], skin=0.)
     for k, tol in (("energy", len(a) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
         np.testing.assert_allclose(got[k], fresh[k], atol=tol, rtol=0)
+
+
+def test_lists_that_never_hit_back_off(model):
+    # Independent 0.05 A jitter on 4,096 atoms: the sample admits a 0.32 A list, but some unsampled atom always
+    # moves further than half of it, so each padded list misses before its first reuse.
+    base = _atoms(8)
+    rng = np.random.default_rng(880)
+    frames = []
+    for _ in range(40):
+        a = base.copy()
+        a.positions = base.positions + rng.normal(scale=.05 / np.sqrt(3), size=base.positions.shape)
+        frames.append(a)
+    builds, prev = 0, None
+    for a in frames:
+        model.compute(a)
+        if model._auto_nl is not None and model._auto_nl is not prev:
+            builds += 1
+        prev = model._auto_nl
+    assert builds <= 8 and model._auto_backoff >= 4
+    _compare(model, frames[-1])
+    # A list that is reused resets the back-off.
+    model._auto_skip = 0
+    a = frames[-1].copy()
+    for _ in range(3):
+        model.compute(a)
+    nl = model._auto_nl
+    assert nl is not None
+    a.positions[0, 0] += 5.
+    model.compute(a)
+    assert model._auto_backoff == 0 and model._auto_nl is not nl
