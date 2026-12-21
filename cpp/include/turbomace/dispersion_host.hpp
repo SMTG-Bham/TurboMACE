@@ -66,4 +66,16 @@ void host_dispersion_testing_cbrt(const double* x, double* out, std::size_t n);
 // value that is not a whole nonnegative number.
 std::map<std::string, double> host_dispersion_options();
 
+// D3 reference tables of the given unique elements (bohr, hartree bohr^6), for device ports
+// that evaluate D3 themselves (the Gaudi backend). ``cnref`` is [S, max_ref] and ``c6`` is
+// [S, S, max_ref, max_ref] with c6[s][t][a][b] the C6 of reference a of element s with reference
+// b of element t; unused references are zero.
+struct D3Tables {
+  int max_ref = 0;
+  double k_cn = 0;  // steepness of the coordination-number counting function
+  std::vector<std::int32_t> nref;
+  std::vector<double> rcov, r4r2, cnref, c6;
+};
+D3Tables d3_reference_tables(const std::vector<std::int32_t>& numbers);
+
 }  // namespace turbomace

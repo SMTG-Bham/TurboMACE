@@ -57,8 +57,9 @@ jobs:
       # One worker per runner core: OMP_NUM_THREADS=1 above leaves the other cores idle in a serial run.
       - name: CPU test suite
         run: >-
-          python -m pytest -q -W ignore tests/ -m "not cuda and not slow and not metal" -n auto --dist worksteal
+          python -m pytest -q -W ignore tests/ -m "not cuda and not slow and not metal and not gaudi" -n auto --dist worksteal
           --durations=20 --cov=turbomace --cov-report=
+
       - name: Benchmark smoke and accuracy checks
         run: python -m bench.suite run --config bench/configs/smoke.json --output bench/results/ci-smoke.json
       # Keep the ordinary suite on its pinned MACE API; the polar and MACELES oracles need a newer one.

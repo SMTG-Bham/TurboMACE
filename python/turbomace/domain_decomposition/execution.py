@@ -28,9 +28,13 @@ def _require_dist():
 def _device(model=None):
     """This rank's device for ``domains=``: the CPU for a CPU model (or a configuration that loads one with
     ``device="cpu"``) and when the ranks run on the CPU (``init_from_slurm("gloo", device="cpu")``, or a gloo group
-    without a visible GPU: one process per domain, typically one per socket, #577); otherwise this process's GPU."""
+    without a visible GPU: one process per domain, typically one per socket, #577); otherwise this process's GPU.
+    A Gaudi model (``halo_host``, #178; also as a simulation configuration's model) keeps its tensors on the host
+    and reaches its card itself."""
     from .comm import cpu_ranks
 
+    if getattr(model, "halo_host", False) or getattr(getattr(model, "model", None), "halo_host", False):
+        return torch.device("cpu")
     if hasattr(model, "compute_torch"):
         asked = getattr(model, "device", None)
     else:
@@ -51,7 +55,9 @@ def _model(model, dev, precision="fp64", **load_options):
             model = as_model(model, **load_options)
         if getattr(model, "is_metal", False):
             raise ValueError("domains= does not run Metal models: CUDA, or the CPU (one gloo process per domain)")
-        if torch.device(dev).type == "cpu":
+        if getattr(model, "halo_host", False):  # Gaudi (#178): host tensors, the model reaches its card itself
+            pass
+        elif torch.device(dev).type == "cpu":
             if str(getattr(model, "device", "")).split(":")[0] != "cpu":
                 raise ValueError("CPU ranks need a CPU model (load(..., device='cpu'))")
         elif not getattr(model, "is_cuda", False):
@@ -184,14 +190,14 @@ def setup(
     from .._batching import _structure_list
 
     _require_dist()
-    dev = _device(model)
+    dev = _device(model)  # a simulation configuration: its options, or the Gaudi model it holds
     comm = Comm()
     from .._simulation import _SimulationConfig
 
     if isinstance(model, _SimulationConfig):
         model = model._resolve_model(dev)
     tm = _model(model, dev)
-    dev = torch.device(tm.device)
+    dev = torch.device("cpu") if getattr(tm, "halo_host", False) else torch.device(tm.device)
     at = None
     step0 = 0
     resumed = _resume(resume_dir, comm, tm, skin, dev) if resume_dir is not None else None

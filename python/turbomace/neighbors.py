@@ -1121,8 +1121,8 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
     cells : dict, optional
         CUDA with ``compact``: filled with the cell list of the search (for ``engine.regen_edges``).
     receiver_limit : int, optional
-        CUDA with ``compact``: keep only edges whose receiver index is below it (a domain's owned atoms
-        first, ghosts after them); default all.
+        Keep only edges whose receiver index is below it (a domain's owned atoms first, ghosts after them);
+        default all. CUDA applies it with ``compact``; the CPU list filters after the search (#178).
     counts_only : bool, optional
         CUDA with ``compact`` and ``cells``: only count each atom's neighbours (no edge arrays, no fill pass); returns
         four ``None`` and puts the degrees in ``cells["counts"]`` (see ``_cuda_nl_search``).
@@ -1213,9 +1213,13 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
             np.ascontiguousarray(pos[order]), np.ascontiguousarray(cells[:n_systems]),
             np.ascontiguousarray(pbcs[:n_systems] != 0, dtype=np.uint8), float(cutoff),
             np.ascontiguousarray(bounds, dtype=np.int64))
-        return (torch.from_numpy(order[i].astype(np.int32)), torch.from_numpy(order[j].astype(np.int32)),
-                torch.from_numpy(np.repeat(np.arange(n_systems, dtype=np.int64), np.diff(eoff))),
-                torch.from_numpy(S.astype(np.float64)))
+        snd_, rcv_ = order[i], order[j]
+        esys_ = np.repeat(np.arange(n_systems, dtype=np.int64), np.diff(eoff))
+        if receiver_limit >= 0:  # only edges into atoms 0 .. receiver_limit-1 (domain decomposition: no ghosts)
+            keep = rcv_ < receiver_limit
+            snd_, rcv_, esys_, S = snd_[keep], rcv_[keep], esys_[keep], S[keep]
+        return (torch.from_numpy(snd_.astype(np.int32)), torch.from_numpy(rcv_.astype(np.int32)),
+                torch.from_numpy(esys_), torch.from_numpy(S.astype(np.float64)))
     snd, rcv, esys, sh = [], [], [], []
     for s in range(n_systems):
         idx = order[bounds[s]:bounds[s + 1]]
@@ -1231,10 +1235,12 @@ def batched_neighbor_list(positions, cell, pbc, cutoff: float, system_idx, n_sys
     if not snd:
         e = np.zeros(0, dtype=np.int64)
         snd, rcv, esys, sh = [e], [e], [e], [np.zeros((0, 3))]
-    return (torch.from_numpy(np.concatenate(snd).astype(np.int32)),
-            torch.from_numpy(np.concatenate(rcv).astype(np.int32)),
-            torch.from_numpy(np.concatenate(esys)),
-            torch.from_numpy(np.concatenate(sh)))
+    snd, rcv, esys, sh = (np.concatenate(x) for x in (snd, rcv, esys, sh))
+    if receiver_limit >= 0:
+        keep = rcv < receiver_limit
+        snd, rcv, esys, sh = snd[keep], rcv[keep], esys[keep], sh[keep]
+    return (torch.from_numpy(snd.astype(np.int32)), torch.from_numpy(rcv.astype(np.int32)),
+            torch.from_numpy(esys), torch.from_numpy(sh))
 
 
 def build_graph(atoms_list: Sequence, cutoff: float, species_of: Callable, backend: str = "native",
@@ -1448,7 +1454,8 @@ class _SkinRecord(dict):
     """The record of :class:`SkinGraphBuilder`'s current list. A GPU search (``"cuda"`` backend) keeps its device arrays
     as ``dev`` (int32 ``snd``, ``rcv``, ``(E, 3)`` images), which the ASE fast path hands to the engine as they are;
     the host ``i``, ``j`` and ``S`` (int64, int64, float64, as :func:`_single_nl` returns them) are copied from them on
-    the first read only."""
+    the first read only. A host search stores its own int32 ``i``, ``j`` and integer images ``S``
+    (``_single_nl(..., images=True)``, #168)."""
 
     def __missing__(self, key):
         if key in ("i", "j", "S") and "dev" in self:
@@ -1466,8 +1473,10 @@ class _SkinRecord(dict):
         if dev is not None and dev[0].device.index == device_index:
             return dev
         if "S32" not in self:
-            self["i32"], self["j32"] = self["i"].astype(np.int32), self["j"].astype(np.int32)
-            self["S32"] = np.ascontiguousarray(np.rint(self["S"]).astype(np.int32).reshape(-1, 3))
+            # a host search keeps its own int32 arrays and integer images (#168): no copy then
+            self["i32"], self["j32"] = self["i"].astype(np.int32, copy=False), self["j"].astype(np.int32, copy=False)
+            S = self["S"] if self["S"].dtype.kind in "iu" else np.rint(self["S"])
+            self["S32"] = np.ascontiguousarray(S.astype(np.int32, copy=False).reshape(-1, 3))
         return self["i32"], self["j32"], self["S32"]
 
 
@@ -1643,7 +1652,9 @@ class SkinGraphBuilder:
         -------
         graph : Graph
             Single-system graph with the current positions and shifts. Its ``version`` is unchanged
-            while the list is reused, so the engine keeps its cached graph metadata.
+            while the list is reused, so the engine keeps its cached graph metadata. Its sender,
+            receiver and shift arrays are shared between the graphs of one list (and one cell):
+            treat them as read-only.
         cell : list of numpy.ndarray
             One float64 ``(3, 3)`` cell matrix, in a list for compatibility with :func:`build_graph`.
         pbc : list of numpy.ndarray
@@ -1653,9 +1664,16 @@ class SkinGraphBuilder:
 
         cell, pbc, pos = self._refresh(atoms)
         ref = self._ref
+        # The int32 index arrays and the Cartesian shifts are made once per list (the shifts again only
+        # when the cell changes) and shared by every graph of that list: per call they cost 60 ms at 8M
+        # edges. Callers must not modify them.
+        if "i32" not in ref:
+            ref["i32"], ref["j32"] = ref["i"].astype(np.int32, copy=False), ref["j"].astype(np.int32, copy=False)
+        if ref.get("shift_cell") is None or not np.array_equal(ref["shift_cell"], cell):
+            ref["shifts"], ref["shift_cell"] = ref["S"].astype(np.float64) @ cell, cell.copy()
         g = Graph(positions=pos, species=ref["species"], system=np.zeros(len(atoms), dtype=np.int32),
-                  sender=ref["i"].astype(np.int32), receiver=ref["j"].astype(np.int32),
-                  shifts=ref["S"] @ cell, n_systems=1, version=self.version)
+                  sender=ref["i32"], receiver=ref["j32"], shifts=ref["shifts"], n_systems=1,
+                  version=self.version)
         return g, [cell], [pbc]
 
     def topology(self, atoms):
@@ -1876,7 +1894,9 @@ class SkinGraphBuilder:
             if self.backend == "cuda" and len(atoms) <= self.device_lists and _device_lists_on():
                 lists = {"dev": _cuda_nl_device(atoms, self.cutoff + self.skin)}
             else:
-                i, j, S = _single_nl(atoms, self.cutoff + self.skin, self.backend)
+                # the search's own int32 arrays and integer image shifts, without the int64/float64 copies (#168:
+                # 0.1 s of a rebuild at 8M edges); __call__ forms the float64 shifts once per list
+                i, j, S = _single_nl(atoms, self.cutoff + self.skin, self.backend, images=self.backend != "cuda")
                 lists = {"i": i, "j": j, "S": S}
             if not pbc.any():
                 cinv = None

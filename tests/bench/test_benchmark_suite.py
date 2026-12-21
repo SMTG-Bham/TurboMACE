@@ -49,6 +49,13 @@ def test_config_inherits_defaults_and_honors_case_overrides(tmp_path, benchmark_
     assert case["device"] == "cpu"
 
 
+@pytest.mark.parametrize("device", ["cpu", "metal", "cuda", "cuda:1", "hip", "hip:1", "hpu", "hpu:1"])
+def test_config_accepts_each_backend(tmp_path, benchmark_config, device):
+    benchmark_config["cases"][0]["device"] = device
+    config = suite.load_config(write_config(tmp_path, benchmark_config))
+    assert config["cases"][0]["device"] == device
+
+
 @pytest.mark.parametrize("field,value", [("samples", 0), ("warmup", -1), ("scope", "unknown"), ("device", "unknown")])
 def test_invalid_case_is_rejected_before_work_starts(tmp_path, benchmark_config, field, value):
     benchmark_config["cases"][0][field] = value

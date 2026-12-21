@@ -1309,6 +1309,578 @@
   2Ã— faster (2.9Ã— and 1.25Ã— with `0e` alone); the dense plans stay below 34 MiB, and the shared monomials are the
   largest per-atom tensor at every order from 2.
 
+### Gaudi2 (in development, branch `gaudi_dev`, #150)
+
+- Gaudi2 after the 19 December merge of `main` (#151): `load(device="hpu")` runs inside main's `_preload_cuda`
+  context (a no-op for `hpu`); `SkinGraphBuilder` keeps the host search's int32 lists in main's `_SkinRecord`
+  (`engine_edges` copies nothing for them); `domains=` resolves a Gaudi model, or a simulation configuration
+  holding one, to host tensors before main's CPU-rank checks; Gaudi cells for main's new capability rows;
+  `GaudiModel.compute_torch` takes the `host_cells` main's batched evaluator passes with a dispersion correction
+  (the D3/D4 MD and relaxation tests raised `TypeError` without it).
+- Gaudi2 device-resident loops above `DGEO_MAX_EDGES` (#168): `md_nve`, `md_nvt` and `relax_fire` no longer refuse
+  skin lists too large for the device geometry (or `device_geometry` off). On this host-geometry path u and v stay on
+  the card, each force step forms the live edges on the host from x0 + u, and the asynchronous rebuild groups the next
+  list on a thread (`GaudiModel.group_skin_list`, no model state written) that is installed at the swap. Rebuild steps
+  on gaudi002 (one card, NVE 300 K, 0.5 Å skin): 2,916 atoms +57–62 ms in line against ≤ 2.4 ms swapped; 10,976
+  +214–242 ms against +0–3 ms (two at +17–19); 97,556 +583–717 ms against +1–54 ms (mean step 486 → 468 ms). One or
+  two steps per build run slower in their host preparation; the cause is open (not CPU contention or the GIL switch
+  interval). At 97k the swap step frees the previous list, about 28 ms: those arrays were allocated on the thread and
+  glibc maps them outside the heap. Host-geometry runs follow device-geometry runs to 1e-4 Å over 60
+  steps and repeat bit for bit; models with host terms (ZBL, density) now raise for this reason instead.
+- Gaudi2 runtime: the threaded host phases (neighbour list, graph preparation, live edges, sender sort) run on
+  persistent workers, one set per calling thread, instead of starting new threads on every call (#168;
+  `TM_GAUDI_POOL=0` or `Runtime.thread_pool(False)` for the old behaviour). Each start mapped a stack under the
+  address-space lock, so while a skin list was built on the rebuild thread the main thread's starts queued behind
+  its page faults. Per calling thread, so a step never waits for the rebuild thread's workers. A body's exception now
+  reaches the caller instead of ending the process. gaudi002, one process, alternating blocks: at 10,976 atoms the
+  slowest overlapped host preparation 83–91 → 32–38 ms and the idle one 5.2–5.4 → 3.5–3.8 ms; at 97,556 atoms the
+  host preparation of every step 42 → 26 ms (median step 415 → 400 ms). The overlapped excess at 97k stays (about
+  85 ms per build). About half of it is the build holding the GIL, 12–15 ms about three times per build with
+  `tune_host_malloc` on: NumPy work in the skin-list build, and frees of temporaries that glibc mapped outside the heap
+  at the end of the grouping. The rest is not identified. 3% gate in the same process: ASE skin path 864 atoms 1.000, 10,976 atoms 0.981,
+  `compute` 8 × 864 atoms 0.996. `bench/gaudi/build.sh` builds the runtime as C++20, as CMake does (it failed with
+  Sol's g++ 11 since #405).
+- Gaudi2 `md_nve` takes a batch of structures (#168, step 4): one block-diagonal skin list of each structure's own
+  list and cell, rebuilt together, with one log per structure. It follows each structure run alone to 1e-7 Å on both
+  geometry paths. Per step against the sum of separate runs: 8 × 108 atoms 7.0 against 10.4 ms, 32 × 108 atoms 16.9
+  against 41.1 ms, 8 × 864 atoms 33.3 against 39.4 ms. `md_nvt` takes a batch too, with Langevin and Bussi, and
+  follows `MD(..., noise="hash")` on the same list: noise keyed by structure index and atom, centre-of-mass removal per
+  structure, Bussi's factor per structure through a kick kernel that reads one factor per atom row (2e-7 Å over 40
+  steps).
+- Gaudi2 `relax_fire` takes a batch of structures (#168, step 4): FIRE state per structure and a live mask (each stops
+  on its own at `fmax`, at `steps` or on non-finite values; its u is then frozen), one result per structure. Each
+  takes the steps of its run alone (positions within 6e-6 Å). Rattled 108-atom cells to 0.05 eV/Å: 8 in 0.26 s
+  against 0.45 s one at a time, 32 in 0.84 against 1.76 s.
+- Gaudi2 after the 2 December merge of `main` (#151): `TurboMACECalculator` takes a loaded `GaudiModel` again
+  (`resolve_potential`, #475, now accepts it as `as_model` does; 17 Gaudi tests raised `TypeError`), and
+  `GaudiModel._compute_built` takes the `features` the calculator passes. Gaudi stresses follow #552: any cell with a
+  positive volume has one (a molecule in a box), as on the engines; `MultiHPU.compute` stresses of such structures
+  differed from the CPU engine by up to 1.3e-4.
+
+#### Gaudi2: device-resident loops rebuild their skin lists on a thread (#168, step 2)
+
+- **What.** `md_nve`, `md_nvt` and `relax_fire` start preparing the next skin list (neighbour list, grouping,
+  device-geometry arrays: about 11.6 ms at 864 atoms) on a background thread once an atom has moved 0.6 of half the
+  skin, keep stepping on the current list, and swap the new one in once an atom has moved 0.8 of it, waiting for
+  the thread if needed: u on the card becomes the positions minus the new reference (rebuilt at once if the atoms
+  have already moved half the skin from the new reference). The swap step depends on the trajectory alone, so runs
+  repeat bit for bit (swapping as soon as the thread finished gave run-to-run differences of 3e-7 Å). A build starts only after a resident replay, so the steps it
+  overlaps replay without the dry pass and read none of the model state it writes.
+  `model.resident_async_rebuild = False` turns it off; `model.last_resident_stats` counts rebuilds and swaps.
+- **Accuracy.** Against the synchronous rebuild over 200 steps (864 atoms, 300 K): 2e-7 Å
+  (`test_md_async_rebuild_follows_sync`); FIRE still takes the driver's steps (1.5e-7 Å).
+- **Speed** (gaudi005, MP-0 medium, 1 fs, in one process): `md_nve` 5.42 → 4.73 ms per step at 864 atoms
+  (1.33 → 1.25 at 108). With it, 864 atoms: NVE 4.81, Langevin 4.93, Bussi 5.09 ms per step against 7.18 ms
+  through `turbomace.md.MD`; `relax_fire` 4.90 against 8.15 ms through `Relaxation`. The card step alone is about
+  4.1 ms.
+
+#### Gaudi2: FIRE relaxation with the displacements on the card; MD replays without the dry pass (#168, step 4)
+
+- **`GaudiModel.relax_fire(atoms, fmax=0.01, steps=1500, optimizer=None, skin=0.5)`** (`gaudi/md_device.py`):
+  fixed-cell `turbomace.relax.FIRE` (its defaults, or a given instance) with u resident on the card and the force step
+  replayed from the device-geometry plan. Each step reads the forces back for the convergence test and FIRE's power
+  and norms, takes FIRE's step on the host in float64 as `Relaxation(model, FIRE(), NoCell())` does for one
+  structure, and uploads u. It follows that driver to 1e-14 Å with the same step counts, rebuilds included (108 and
+  864 rattled atoms, fmax 0.05 and 0.01). Warm, MP-0 medium on gaudi005: 1.80 against 3.21 ms per step (108 atoms),
+  5.33 against 7.54 ms (864). Other optimisers raise `TypeError`.
+- **Resident replays.** Between two skin-list rebuilds `md_nve`, `md_nvt` and `relax_fire` replay the previous
+  step's plan key without the dry host pass (`GaudiModel._replay_resident`; `resident_fast_replay = False` for
+  A/B): bitwise the same trajectories, 1.50 → 1.43 ms per step at 108 atoms and 5.85 → 5.72 ms at 864 in one
+  process.
+- `md_device._Resident` holds what the three loops share (skin list, u on the card, the force step).
+
+#### Gaudi2: Langevin and Bussi thermostats in the device-resident MD loop (#168, step 3)
+
+- **What.** `GaudiModel.md_nvt(atoms, steps, thermostat, temperature_K, timestep=1.0, skin=0.5, log_interval=0,
+  seed=0, fix_com=True, step0=0)` (`gaudi/md_device.py`) runs `turbomace.md.Langevin` (BAOAB: kick, half drift,
+  Ornstein-Uhlenbeck step and half drift in one kernel) or `turbomace.md.Bussi` (the rescaling folded into the next
+  step's kick kernel) with u and v resident on the card, as `md_nve`. Other thermostats raise `TypeError`.
+- **Noise.** `turbomace.md`'s counter-based noise (`noise="hash"`), drawn on the host in numpy int64 (the same
+  integers as the torch hash; the torch form cost 0.5-2 ms per step on the node's 18 threads) for 32 steps at a time,
+  the next block on a background thread. Langevin uploads 16 bytes per atom per step; Bussi reads v back for the
+  kinetic energy and uploads one factor. With `fix_com` the noise's centre-of-mass part is removed before the upload.
+- **Accuracy.** Against `MD(model, NVT(...), noise="hash")` with the same model and seed over 40 steps at 2 fs
+  across skin-list rebuilds (108 atoms, 1000 K start, 600 K target): positions within 1.3e-7 Å (Langevin) and
+  1.5e-7 Å (Bussi), velocities within 8e-8; another seed differs by 1e-2 Å and more. Both hold 300 K within 4% over
+  600 steps (`test_md_nvt_on_card_*`).
+- **Speed** (gaudi005, MP-0 medium, 1 fs, medians of 4 × 100 steps in one process): 108 atoms NVE 1.46, Langevin
+  1.53, Bussi 1.60 ms/step, against 2.61 ms for `turbomace.md.MD` with Langevin on the card; 864 atoms 5.40 / 5.54 /
+  5.67 against 6.72 ms.
+
+#### Gaudi2: launch plans keyed on the model's own allocations (#179)
+
+- Plan keys held the runtime-wide allocation generation, so another model's allocation or free (a second model for
+  multiple time stepping, `compute_pipelined`'s twin, a larger call elsewhere) dropped every plan of this one. Each
+  `Buffers` now counts its allocations and frees, and `GaudiModel._alloc_gen` sums them with the model's new pinned
+  arrays (`test_other_models_allocations_keep_plans`).
+
+#### Gaudi2: `MultiHPU.compute` caller time measured; split and reassembly vectorised (#406, step 3)
+
+- **Measured** (gaudi008, job 2094305, MP-0 medium, `build/gaudi/s1121/t_caller406.py`, medians of 20 calls). The
+  caller's serial work per `compute`: packing the shares 0.06–0.6 ms, sending 0.1–0.9 ms, unpickling the replies
+  ≤ 0.05 ms (0.1–0.7 MB), and the work estimate plus reassembly outside the send/receive loop 0.4–2.9 ms. That is
+  about 3% of a call on 2 cards (2 cards: 32 × 108 atoms 16.3 ms, 256 × 108 106 ms, 32 × 864 113 ms).
+- **Changed.** `work_estimate` computes the fully periodic structures' volumes in one stacked determinant (256 × 108
+  atoms: 1.5 → 0.7 ms, identical values), and the per-atom results go back through one index array instead of a
+  slice per structure.
+- **Step 2** (workers keep their structures and receive only positions) would save at most the packing, 0.06–0.6
+  ms per call, so it is not built.
+
+#### Gaudi2: `main` merged again; per-atom embedding features refused on the card (#151, #431)
+
+- **Merge.** `origin/main` (3709d177, 113 commits: PIMD, polar CUDA tiling and domains, LAMMPS per-atom virials,
+  per-atom features from `atoms.arrays` #431, `SumModel`, fixed-charge electrostatics) merged into `gaudi_dev`.
+  Conflicts: `domain_decomposition/driver.py` (the Gaudi host halo next to main's polar all-reduce and `features=`;
+  both kept), the README feature rows and the capability matrix.
+- **Capability matrix.** Gaudi2 cells for main's new rows: `SumModel` and fixed-charge Ewald/PME/DSF are refused
+  (`device="hpu"` is neither CPU nor CUDA), LAMMPS inputs are n/a, and joint embeddings are now **partial**.
+- **Per-atom features.** A program with per-atom embedding features is now refused by `check_program` (so
+  `GaudiModel` raises `NotImplementedError` at load). Before, such a model would have run with the feature rows in
+  input order against the card's element-sorted nodes. Test: `test_per_atom_features_rejected`.
+
+#### Gaudi2: `MultiHPU` workers can pipeline their share (#405, opt-in)
+
+- **What.** `pool.pipeline_atoms = n` makes each worker run its share of a `compute` in chunks of about n atoms
+  (`multi.chunk_by_atoms`, structures whole) through `GaudiModel.compute_pipelined`, so one chunk's host work
+  overlaps the card's work on the previous one. The default stays 0 (one call per share).
+- **Measured** (gaudi008, job 2094305, MP-0 medium, `build/gaudi/multi/multi_hpu_scale.py`): on one card with 9
+  cores, 64 × 864 atoms 437–466 → 280–284 ms and 24 mixed cells 288–317 → 171–176 ms (chunks of 1728 atoms). On 2
+  cards it pays only with enough CPUs per worker: with 4 CPUs each, 64 × 864 went 227 → 340–480 ms; with 8 each
+  (hyperthread siblings), 219 → 195–203 ms and the mixed cells 165–169 → 109–112 ms. Table in `docs/guide/gaudi.md`.
+- **Results** keep the batch layout and are bitwise those of one call per share, except chunks holding a single
+  structure (rounding level, 2.2e-6 eV).
+- **Tests.** `test_pipelined_compute_in_the_workers`, `test_chunk_by_atoms`. The 2-card hang of the first attempt
+  was the shared neighbour-list state fixed in bb31da9e.
+
+#### Gaudi2: `compute_pipelined` aborted on single-structure batches (fixed, #405)
+
+- **Bug.** The runtime kept the last native neighbour list (`tmg_neighbors`, read by `tmg_graph_prep_last`) in one
+  process-wide variable. `compute_pipelined` runs two models on two threads, and with single-structure batches
+  both take that path: one thread's search resized the other's buffers mid-read. 16 cells of 864 atoms in chunks of
+  one aborted with glibc `double free or corruption`. Batches of 2 or more build their graphs in Python and were
+  not affected.
+- **Fix** (`cpp/src/gaudi/runtime.cpp`). The list state is per thread (`thread_local`; the prep workers read it
+  through a reference taken on the calling thread). The same audit found other shared state that two threads could
+  corrupt: the pinned staging buffer of `tmg_h2d`/`tmg_h2d_const`/`tmg_d2h` (one thread could regrow and free it
+  under another's copy; now a mutex from the size check to the copy's sync), the error string and the last
+  recipe-cache path (now per thread), the recipe-cache statistics (atomic) and the cache key's version string
+  (initialised once, thread-safely).
+  A second pass found the list of pinned host buffers (`tmg_pinned`/`tmg_pinned_free`) unguarded too: both threads
+  grow their buffers. It is now under a mutex, and freed slots are reused.
+- **Test.** `test_compute_pipelined_single_structures` (8 cells of 864 atoms, equal sizes, 3 rounds, bitwise
+  against `compute`). The reproducer `build/gaudi/s1120/pipe_repro.py` now runs chunks of 1 cell at 66 ms per
+  round of 16 cells, bitwise equal to `compute`.
+
+#### Gaudi2: density models replayed launch plans with another call's host data (fixed, #167)
+
+- **Bug.** The host data of density normalisation (`node_div`: the node of every row, and recorded buffers) was one
+  dict, refreshed only when a step ran its forward pass. A replayed launch plan used whichever call had last run
+  its forward.
+- **Reproducer** (64-atom `density` variant): a padded batch of 2 (136 nodes), then a skin-list call of 64 atoms
+  that replays its plan. `_host_terms` raised `operands could not be broadcast together with shapes (136,) (64,)`.
+  With equal node counts and a different graph, density gradients would have been wrong without an error.
+- **Fix.** Each plan key keeps its recording's `node_div` data (`_plan_nd`), and a replay restores a copy of it.
+- **Test.** `test_density_host_data_follows_the_replayed_plan` fails without the fix. The extended audit has 0
+  mismatches on the density variant.
+- **Affects:** models with density normalisation (MP-0b3, MPA-0, OMAT-0, MH-1) when one model mixes call sizes.
+
+#### Gaudi2: the ASE calculator ignored charge and spin (fixed, #162)
+
+- **Bug.** `GaudiModel._compute_built`, the ASE calculator's path, did not read `total_charge` and `total_spin`
+  from `atoms.info`, as `compute()` does. A model with a joint embedding therefore used the features of its last
+  `compute()` call, or the defaults (charge 0, spin 1). On the 64-channel embedding variant this was off by up to
+  66 eV.
+- **How it was found.** An extended plan-key audit, interleaving call modes on one model.
+- **Fix.** `_compute_built` now sets the features from the structures.
+- **Test.** `test_ase_calculator_passes_charge_and_spin` (`test_gaudi_variants.py`) fails without the fix.
+- **Same audit, no mismatches:** card D3 (24 calls) and `md_nve` between calls (30 calls).
+
+#### Gaudi2: the host malloc setting applies from the first large step (#404 follow-up)
+
+- **Regression found.** A 3% gate run (`bench.suite`, `bench/configs/gaudi2.json`) compared HEAD with the start
+  of the day (b56ae662) on one node (gaudi003, job 2085836). `molecule-e2e` (32 atoms) went 0.60 → 1.26 ms
+  per call, reproducibly across reruns in both orders. With `TM_GAUDI_MALLOC=0` it passed (−1.3%). Every other
+  case was within ±2%.
+- **Fix.** `tune_host_malloc` now runs at a model's first step with at least `GaudiModel.MALLOC_MIN_EDGES` (2^18)
+  edges, not at construction.
+- **After the fix,** the gate passes on all 8 cases, within ±0.9% of b56ae662. The #404 gain stays: 16 × 864 atoms
+  102.0 ms against 129.6 ms with the setting off, and 64 × 864 436.8 ms against 533.4 ms.
+
+#### Gaudi2: `MultiHPU` relaxations from a shared queue, opt-in (#408, part 2)
+
+- **What it does.** With `pool.relax_chunks = c` (c > 1), `relax` splits the batch into c work-balanced chunks per
+  card and hands them out largest first. A worker that finishes takes the next chunk. `return_stats` merges each
+  card's `RelaxStats`. All of this lives in `MultiHPU`; the shared relaxation driver is unchanged.
+- **The default stays 1** (one fixed share per card) because of the measurement (gaudi003, job 2085836, 2 cards,
+  two warm rounds):
+
+  | Batch | Fixed split | 3 chunks per card |
+  |---|---|---|
+  | 8 × 864 Cu cells, 0.3 Å and 0.005 Å rattles alternating, so the fixed split gives one card every slow cell | 793–800 ms | 715–734 ms |
+  | 20-step relaxation of the 24 mixed Cu cells | 1103–1173 ms | 1404–1520 ms |
+
+  Each chunk is a smaller batch with more fixed cost per step. A per-structure queue inside the relaxation driver
+  would avoid that, but it would change the driver all backends share.
+- **Tests.** `test_relax_chunks_from_a_shared_queue`: same energies as the fixed split, in input order, with
+  merged stats. `test_merge_relax_stats`.
+
+#### Gaudi2: relaxations no longer re-permute the skin list's image shifts every step (#409)
+
+- **Measured** (#409; gaudi003, job 2085836, MP-0 medium, one card). One card relaxing one 8-card worker's share
+  of 4,284 atoms takes the same time per step as that worker in the 8-card run, so `MultiHPU` adds no per-step
+  cost. Each model evaluation was about 43 ms wall, against about 20 ms of card kernels (launch-synced, an upper
+  bound). The rest is host work:
+  - live-edge compaction, about 14 ms (cProfile);
+  - the L-BFGS step on CPU tensors, about 10 ms.
+- **Cause.** About 9.4 ms of the compaction was re-permuting the 334k image shifts into the stored order on every
+  evaluation. The relaxation driver forms a new shift tensor each step even with a fixed cell, and the cache
+  matched it by identity.
+- **Fix.** `compute_torch` now compares new shifts with the last call's by value (about 1 ms) and passes its
+  private copy on when they match, so the stored grouping keeps its permuted shifts.
+- **Effect.** Relaxations of the share 343–369 → 320–364 ms (−7 to −9%). Results are unchanged.
+- **Not changed.** Setting torch to 1 thread for the L-BFGS step was 20% slower. Moving the optimiser onto the
+  card is #168's open relaxation item.
+- **Test.** `test_skin_shifts_compared_by_value` (host and device geometry).
+
+#### Gaudi2: a device-geometry step could replay a host-geometry launch plan (fixed, #167)
+
+- **What went wrong.** The launch-plan key did not record which geometry path a step took. A skin-list step with
+  the geometry on the card and a step with host geometry could have the same sizes, and then shared one plan.
+  The device-geometry step then replayed the host plan, which re-uploaded the last host call's edge vectors from
+  its pinned buffer, and returned that call's energies and forces.
+- **Reproduced** on MP-0 medium with 864 atoms (67k edges, below `DGEO_MAX_EDGES`):
+  - `compute_torch` without a skin list, with strained image shifts;
+  - then a skin list with the original shifts.
+
+  The second call returned the strained energy (−4221.4287 against −4221.6719 eV). The full test suite showed it
+  only through test order: `test_skin_device_geometry[mp0_864]` running before a host-path call of the same size.
+- **Fix.** The path (`_dgeo_step`) is part of the plan key.
+- **Test.** `test_plan_key_separates_geometry_paths` fails without the fix and passes with it.
+
+#### Gaudi2: `MultiHPU` splits batches by estimated card work (#408, part 1)
+
+- **What changed.** `MultiHPU` now weights each structure by atoms + `EDGE_COST` (1/13) × expected edges within
+  r_max, where it used atoms alone (`work_estimate`). The edges come from the density: n²/V × (4/3)π r_max³, with
+  extents along non-periodic directions. `pool.balance = "atoms"` restores the old split.
+- **The estimate.** It gives bulk Cu fcc 76.9 edges per atom against the true 78, and a sparse periodic gas 12.2
+  against 12.1.
+- **The weight.** A least-squares fit of one card's time (MP-0 medium; bulk 4 and 8 cells, 26.6 and 50.9 ms; gas
+  16 and 24 cells, 28.9 and 41.8 ms; every point above 2^17 edges) gives about 1.04 µs per atom and 0.082 µs per
+  edge. A structure with a degenerate cell counts its atoms only.
+- **Measured** (gaudi003, job 2085836, 2 cards, 4 bulk and 4 gas cells interleaved): one-shot `compute` takes
+  21.5–22.6 ms against 27.1–28.1 ms, because the atom split gave one card every bulk cell. Results are bitwise
+  the same. A 20-step relaxation was within noise (405–490 against 418–441 ms).
+- **Not done.** The shared queue for relaxations (part 2 of the issue).
+
+#### Gaudi2: `MultiHPU.compute` sends shares as arrays (#406, step 1)
+
+- **What changed.** Each card's share goes to its worker as contiguous arrays (positions, numbers, cells, pbc,
+  atom counts, plus each structure's `info`) instead of a list of pickled `ase.Atoms`. The worker rebuilds the
+  structures (`turbomace.gaudi.multi.pack_structures` / `unpack_structures`).
+- **Caller's pickling plus unpickling of one share** (the caller pickles every card's share in turn):
+
+  | Share | Before | After |
+  |---|---|---|
+  | 16 × 108 atoms | 0.33 ms | 0.03 ms |
+  | 128 × 108 atoms | 2.8 ms | 0.19 ms |
+  | 32 × 864 atoms | 1.1 ms | 0.39 ms |
+
+- **Wall time on 2 cards** (gaudi003, job 2085836; 32 × 108, 256 × 108 and 16 × 864, alternating processes):
+  unchanged within the node's noise. Results are bitwise the same. The 8-card case, where the serial part is
+  largest, has not been rerun.
+- **Tests.** `test_pack_structures_round_trip`.
+
+#### Gaudi2: batches no longer slow down per atom as they grow (host malloc, #404)
+
+- **Cause.** One `compute` call grew faster than its batch: 864-atom cells cost 6.5 ms per cell up to about 13
+  cells and 8.0–8.4 ms from 16 cells on. The device time is linear; the step was in the host's neighbour-list and
+  graph work.
+  - glibc maps large arrays with a fresh `mmap` and returns freed heap memory to the system. Every call therefore
+    page-faulted its temporaries in again, in 4 KB pages, since transparent huge pages are off on Sol.
+  - Which size crossed over depended on the heap's history (glibc's dynamic mmap threshold), so 13 cells took 84 ms
+    in one process and 105 ms in another. That explains the reading in the issue that did not reproduce.
+- **Fix.** `GaudiModel` calls `turbomace.gaudi.runtime.tune_host_malloc()` once per process:
+  `mallopt(M_MMAP_MAX, 0)` and `mallopt(M_TRIM_THRESHOLD, INT_MAX)`, so the process keeps and reuses the memory
+  it frees. `model.host_malloc_tuned` says whether it applied.
+  - `TM_GAUDI_MALLOC=0` turns it off.
+  - It is skipped when the user sets a glibc malloc variable (`MALLOC_MMAP_MAX_`, `MALLOC_MMAP_THRESHOLD_`,
+    `MALLOC_TRIM_THRESHOLD_`, `MALLOC_TOP_PAD_`) or a `glibc.malloc` tunable, or when `mallopt` is missing.
+- **Measured** (job 2085836, gaudi003, MP-0 medium, one card, 18 CPUs, same process order, medians of 5 calls):
+
+  | Cells (atoms) | glibc default | heap kept |
+  |---|---|---|
+  | 8 (6,912) | 51.7 ms | 51.7 ms |
+  | 16 (13,824) | 128.4 ms | 101.3 ms |
+  | 32 (27,648) | 261.6 ms | 205.0 ms |
+  | 64 (55,296) | 536.1 ms | 414.8 ms |
+
+  - Host RSS after the 64-cell batch is 2.30 against 1.82 GiB.
+  - Unchanged: 108 atoms 1.64 ms, 864 atoms 5.20 ms, 32 × 108 atoms 15.0 ms and 97,556 atoms 0.42 s.
+  - The device's share was linear before too: launch-synced kernel times total 29.8 ms at 8 cells and 54.6 ms at
+    16.
+- **Effect on #157's figures.** The multi-card speed-ups measured before this change (64 × 864 8.04× on 8 cards,
+  16 × 864 2.30× on 2) were inflated by the slow one-card baseline.
+- **Tests.** `test_gaudi_malloc.py` runs in fresh processes and needs no card: tuned by default, applied once, and
+  user settings win.
+
+#### Gaudi2: `MultiHPU` keeps a core free for the caller (#407)
+
+- **What changed.** When the workers' CPU shares would cover every CPU the caller may use, `MultiHPU` now holds
+  the last physical core back for the caller: `reserve_caller=True` (the default), `caller_reserve`, and the held
+  CPUs in `caller_cpus`. This happens with no hyperthreading, or with a booking of one thread per core.
+- **Why.** On gaudi003, a caller confined to the CPUs of 8 workers made one-shot `compute` 1.5–3.6× slower.
+- **Sol is unchanged.** Its default shares take one CPU per core, so the siblings stay free and nothing is held
+  back.
+- **Measured** (job 2085836, gaudi003, 2 cards, the caller on 9 cores with one thread each, 12 mixed Cu cells,
+  two alternating rounds):
+  - one-shot `compute`: 213–238 ms with a core held back, 218–269 ms without;
+  - a 20-step relaxation: 814–864 ms with, 789–908 ms without;
+  - so no difference beyond the node's noise at 2 cards, and results are bitwise the same.
+- **Tests.** `test_gaudi_multi_cpus.py` covers fake topologies with and without hyperthreading.
+
+#### Gaudi2: a call that runs out of memory with kept workspace is repeated (#403)
+
+- **The problem.** `GaudiModel` buffers never shrink, and the first call of each launch-plan key keeps the buffers
+  that grew while it recorded. A call that fits on its own could therefore run out of device memory after
+  earlier calls, and `compute` freed the workspace but did not retry.
+- **Retry.** `compute`, `compute_graph`, `compute_torch` and the ASE calculator's path (`_compute_built`) now
+  release the workspace and repeat the call once, with a `TurboMACEWarning` once per model.
+  - **Only if the release freed memory held before the call:** a call too large for the card fails once, and
+    the drivers' back-off takes over.
+  - **Never** under a domain halo, or in `md_nve`.
+  - `oom_retry = False` turns it off.
+- **`MultiHPU`.** New `release_workspace()` and `memory_report()` for every worker.
+- **Testing.** `Runtime` counts the bytes it allocates (`held`), and `mem_limit` / `TM_GAUDI_MEM_LIMIT` (GiB) cap
+  them, so the out-of-memory paths can be tested on small systems (`test_gaudi.py`, `test_gaudi_multi.py`).
+- **The issue's reproducers** (gaudi004, MP-0 medium, one card):
+  - 48 mixed Cu cells (68k atoms) after 64 × 864 atoms now run in 3.3 s, ending at 57.2 GiB held, the
+    fresh-process figure;
+  - 64 × 864 after 16 and 32 × 864 (as one call and in calls of 8) now runs.
+  - Without the retry, both still fail, needing 25.62 GiB and 20.62 GiB more.
+
+#### Gaudi2: one structure over several cards, domain decomposition (#178)
+
+- **Halo hooks in `GaudiModel`.** `set_halo` / `clear_halo` (host buffers and an exchange callback),
+  `set_owned_rows` (energy seed on owned atoms only), `prepare_graph` (a graph kept for `compute_torch` without
+  edges), `halo_width` and `halo_dtype`.
+  - **Forward.** Before every conv whose input is not an element embedding, the input's owned rows go to the
+    neighbours, and the ghost rows come back into the device buffer.
+  - **Backward.** After that conv's backward, the ghost rows' gradients go to their owners, are added, and the
+    ghost rows are zeroed.
+  - **Plans.** Launch plans are bypassed while a halo is set.
+  - **Layout.** Node values are TPC `[C, N*(2l+1)]`, so each (node, m) row has its C channels contiguous.
+- **`DomainSystem` on Gaudi.** The model's host path takes host tensors instead of device pointers, the
+  `torch.cuda` calls only run for CUDA devices, and the buffers are float32. The CPU neighbour list now applies
+  `receiver_limit`; it used to be ignored there.
+- **Accuracy.** A rattled 2,048-atom Cu cell on 2, 4 and 8 cards (grids 1×1×2, 1×2×2, 2×2×2) matches one card:
+  |ΔE| ≤ 6e-9 eV/atom, |ΔF| ≤ 2.5e-6 eV/Å, stress 2e-9.
+- **Tests.** `tests/backends/gaudi/test_gaudi_domains.py` checks 2 domains on 2 cards against the fp64 CPU engine,
+  and `receiver_limit` on the CPU list.
+- **Speed.**
+  - **`pin_rank(rank, size)`** (`turbomace.gaudi.multi`) binds each rank to its own cores and sizes its thread
+    pools. Unpinned, 8 ranks spent 1.4 of 1.8 s per call in oversubscribed gloo copies.
+  - **Host staging** now uses pinned buffers, and owners add ghost gradients per direction instead of with
+    `np.add.at`. On 131k atoms on 8 cards, a call went from 1.78 to 0.27 s.
+  - **Measured** (Cu fcc, gaudi003): 131,072 atoms take 0.69 s on 1 card, then 1.31× / 1.97× / 2.49× on
+    2 / 4 / 8 cards. 442,368 atoms take 1.09 s on 4 cards and 0.75 s on 8. 1,048,576 atoms take 1.68 s on
+    8 cards (6.2e5 atoms/s), against a single-card limit of about 256k.
+- **Ghost-row uploads.** The forward exchange uploads only the ghost rows' contiguous runs, not the whole conv
+  input; results are bitwise unchanged. At 1.05M atoms on 8 cards a call went from 1.67 to 1.61 s. Host
+  staging is still about 0.55 s of that: row gathers 0.18 s, copies 0.28 s, gloo 0.12 s.
+- **MD and relaxation over several cards.** `domains=` (in `domain_decomposition/execution.py`) takes a
+  `GaudiModel`: tensors stay on the CPU device. `run_md` worked unchanged.
+  - 40 NVE steps on 2 and 8 cards follow the one-domain run to 1.1e-7 Å.
+  - `MD(domains="auto")` and `Relaxation(domains="auto")` on 2 cards agree with 1 card to 8e-8 (new test in
+    `test_gaudi_domains.py`).
+- **Seed fix.** The owned-only energy seed now applies only while a halo is set. Before, a later
+  `compute_graph` on the same model seeded only the last domain's owned atoms. `set_halo` refuses models
+  with dispersion.
+- **More cases** (gaudi004, 2 cards):
+  - a Cu/Ni alloy at 131,072 atoms: 3.2e-10 eV/atom and 6.0e-7 eV/Å against one card;
+  - the exchange in column chunks (`halo_buffer_mb=0.05`): 2.2e-9 eV/atom;
+  - 40 NVE steps with 3 list rebuilds: 2.4e-8 Å against one domain.
+  - New tests in `test_gaudi_domains.py`:
+    - density-normalised and Agnesi+ZBL models (host terms over edges) against one card;
+    - a variable-cell `ExpCell` relaxation on 2 cards against 1.
+- **HCCL evaluated (step 3).** Point-to-point `hcclSend`/`hcclRecv` work between two cards from TurboMACE's own
+  runtime, at 33.7 GB/s (`build/gaudi/dd/hccl_smoke.py`).
+  - On 2 cards at 131k atoms, host staging is about 0.26 s of a 0.50 s call; an exchange over HCCL would take
+    about 1 ms.
+  - The on-card exchange is not implemented yet. The guide lists what it needs.
+
+#### Gaudi2: device-resident NVE, first step (#168)
+
+- **What it does.** `GaudiModel.md_nve(atoms, steps, timestep, skin, log_interval)` (`gaudi/md_device.py`) runs
+  velocity Verlet with the atoms' displacements since the last skin-list rebuild and their velocities on the card.
+  - The kicks and drift are generated kernels.
+  - The skin check reads the displacements back (16 bytes per atom).
+  - The force step is the device-geometry launch plan of #167, reading the displacements where they lie (no
+    per-step upload; the plan key carries the resident flag).
+  - At a rebuild the state comes back to the host, which rebuilds the list from x0 + u in float64.
+- **Accuracy.** Follows ASE's `VelocityVerlet` with the same model to 1.7e-7 Å and 7e-8 in velocity after 100
+  steps (864 atoms, 300 K). `test_md_nve_on_card` runs 40 steps at 1,500 K with rebuilds.
+- **Speed** (same process, alternating blocks of 50 steps, against ASE with device geometry): 108 atoms 2.08 →
+  1.62 ms per step, 864 atoms 6.63 → 6.13 ms. The 864-atom step is the card's 4.1 ms plus the rebuilds and
+  Python. Thermostats, batches and on-card skin checks remain (#168).
+
+#### Gaudi2: NaN at random steps for models below lmax 3 (fixed, #167)
+
+- The geometry kernel wrote only the model's (l+1)² harmonic rows and left the rest of the 16 as stale device
+  memory. The conv kernels load an edge's 16 harmonics as one vector, and a NaN bit pattern times a zero
+  coefficient is NaN.
+- A `max_ell = 2` model gave NaN at a random MD step on the host skin path with launch plans.
+- The rows past lmax are now written as zeros. `test_skin_device_geometry_variants[corr2_lmax2-64]` covers it.
+
+#### Gaudi2: largest structure per card measured (#176)
+
+- MP-0 medium on rattled Cu fcc n³ cells (78 edges per atom), one 96 GB card, gaudi002. All chose R0
+  automatically:
+  - 219,488 atoms: 76.2 GiB, 1.19 s per step;
+  - 237,276 atoms: 82.8 GiB, 1.30 s;
+  - 256,000 atoms: 89.5 GiB, 1.41 s (182k atom-steps/s).
+- 275,684 and 292,668 atoms raise `GaudiOutOfMemory`, and the same model runs the next size.
+- The layer-2 conv's `P` takes 33 GiB at 256k atoms.
+
+#### Gaudi2: skin-list edge geometry on the card (#167)
+
+- **What it does.** A Verlet-skin list (ASE calculator, batched drivers, torch-sim) with fewer than 2^17 listed
+  edges keeps its topology on the card from one rebuild to the next. Each step uploads only the atoms'
+  displacements since the rebuild. The card forms vec = vec0 + u[rcv] − u[snd], the spline locations and the R1
+  backward's strided copy (`_upload_dgeo`; kernels `generate_dvec_rows`, `generate_spline_loc` and two exact
+  GEMMs). A replayed MD step has no host edge work left.
+- **Edges.** Every listed edge stays in the graph. Edges between r_max and r_max + skin contribute exactly zero:
+  the host path with and without live compaction is bitwise the same.
+- **Precision.** The reference vectors are stored as float32 plus their rounding error, so a vector is rounded
+  once. t comes from r − k h. Against the fp64 CPU engine the forces are within about 3e-6 eV/Å, against 9e-7
+  on the host path (r is formed in float32 on the card). Energies are within 3e-8 eV/atom on both.
+- **Speed** (ASE velocity Verlet, MP-0 medium, same process, alternating blocks): 108 atoms 2.24 → 2.08 ms per
+  step, 864 atoms 7.75 → 6.44 ms. The #167 target of 4.5 ms at 864 atoms is not met. The card's step grows
+  by the 27% more edges, and Python/ASE overhead remains.
+- **Size gate.** Above 2^17 listed edges the host's live compaction stays (10,976 atoms: 67.3 ms on the host
+  path, 76.7 ms with every skin edge on the card). On-card live compaction is the open part of #167.
+- **Switch.** `TM_GAUDI_DGEO=0` or `model.device_geometry = False`. It is off for models with host terms that
+  read the call's edge vectors (ZBL, density sums) and for element-pair radials.
+- **Tests.** `test_skin_device_geometry` covers R0 (108 atoms) and R1 with the Z path (864 atoms), across list
+  rebuilds and cell changes, against the host geometry. `test_skin_device_geometry_variants` covers seven synthetic
+  architectures. It is also off when the radial table does not vanish at r_max.
+
+#### Gaudi2: D3(BJ) dispersion on the card (#191)
+
+- **What it does.** With `dispersion=tm.Dispersion(model="d3", ...)` and no three-body term, `GaudiModel`
+  evaluates D3(BJ) on the card (`turbomace/gaudi/d3.py`) instead of on the host. D4 and ATM stay on the host;
+  `dispersion_on_card=False` or `TM_GAUDI_D3=host` keeps D3 there too.
+- **How.** Atoms are grouped into 64-atom clusters by recursive bisection, so the 64 lanes of a TPC vector are
+  one cluster's atoms. Each cluster lists the sites (atoms and periodic images) within the cutoff plus a skin
+  of its bounding box, per element. Three generated kernels do the coordination numbers, the pair term and the
+  CN-mediated gradient over those lists, each lane summing its own atom's directed pairs (no scatter). The host
+  forms the reference weights in float64 between the first two kernels. The lists are rebuilt when an atom has
+  moved by half the dispersion skin, or the cell or species change.
+- **Kernel lessons** (D3 alone at 6,912 atoms). Per listed site, one vector load of a 16-float site record with
+  lane broadcasts replaced a dozen scattered scalar loads (145 → 88 ms). Kernels using two special functions
+  (exp with rsqrt) overflowed the TPC's LUT cache and ran ~4x slower; rsqrt is now a bit-pattern seed and three
+  Newton steps (88 → 36 ms). Partial sums per block of 128 sites keep the float32 energy within 1e-7 eV/atom.
+- **No host round trip.** The reference weights, their C6 contractions and each site's weights are formed on
+  the card too (`generate_weights`, `generate_wgather`), so a call queues every D3 kernel before the network's
+  step. Each cluster's site lists are split into parts (partial outputs summed on the card or the host), so
+  small systems fill the 24 TPCs (D3 alone at 108 atoms 6.5 → 2.6 ms).
+- **Accuracy** against the float64 host engine: about 1e-7 eV/atom, 2e-7 eV/Å and 1e-8 eV/Å³ in stress (bulk
+  Cu, a Cu(111) slab with benzene, an open molecule).
+- **Timings** per `compute` call, MP-0 medium + D3(BJ), Cu fcc, gaudi002, host D3 → card D3: 108 atoms
+  10.5 → 5.2 ms (2.4 ms without D3); 864 atoms 42.6 → 14.6 ms (6.6 ms without); 6,912 atoms 274.2 → 67.3 ms
+  (34.0 ms without). The acceptance target of #191 (at most 10% over
+  the step) is not met: with the default 60 bohr pair cutoff each atom has about 11,000 pairs, so D3 is as
+  much work as the network.
+- **Cell changes.** Sites are stored as atoms plus integer image vectors, and the lists are kept under a
+  changing cell by the host engine's rule (rebuild unless 2u + ε R < skin, u from the affinely deformed
+  reference positions), so cell relaxations and NPT do not rebuild them every call.
+- **Tests.** `test_dispersion_matches_cpu_engine` runs D3 on the card (with a strained cell that keeps the
+  lists), D3 on the host and D4.
+- **Native.** `turbomace._core.d3_reference_tables(numbers)` exports the D3 reference tables for device ports.
+
+#### Gaudi2: `MultiHPU`, batches across a node's cards (#157)
+
+- **What it does.** `turbomace.gaudi.MultiHPU(program, cards=None, **model_kwargs)` gives `compute`, `relax` and
+  `md` over several cards. It starts one worker subprocess per card (`turbomace.gaudi._hpu_worker`), each talking
+  to the caller over a socket pair. Batches are split with `split_by_work`, and results come back in input order.
+- **MD and relaxation.** These go through the drivers' `MultiGPU` path (MultiHPU subclasses `MultiGPU`). MD keeps
+  each structure's global `structure_ids` stream.
+- **Constraints.** Options and results are pickled. A callback runs in the worker, and an unpicklable option raises
+  `TypeError`.
+- **Tests.** `tests/backends/gaudi/test_gaudi_multi.py` passes on one card (3 tests). It skips when the test
+  process already holds the only card, so run it in its own pytest process.
+- **Overhead on one card.** About 2 ms per batch of 16 × 108 atoms; nothing measurable at 4 × 864.
+- **Scaling, 2 cards against 1** (18 CPUs, MP-0 medium, gaudi002, after the per-worker CPU shares of 14cf438;
+  results bitwise the same): 16 × 864 atoms 141.6 → 82.6 ms (1.71×); a 20-step relaxation of 12 mixed Cu cells
+  1,523 → 878 ms (1.74×); 32 × 108 atoms 0.84× (IPC about 2 ms against an 18 ms step); a one-shot `compute` of the
+  12 mixed cells 1.09×, limited by the host neighbour list on each worker's half of the CPUs.
+- **CPU shares by physical core.** `turbomace.gaudi.multi.cpu_shares` gives each worker whole cores, one CPU per
+  core (sysfs `thread_siblings_list`; the contiguous cut of the CPU numbers stays as the fallback). The earlier cut
+  gave one worker the hyperthread siblings of another's cores whenever siblings are numbered apart, which on Sol is
+  every booking (whole cores; `i` and `i + 76`). gaudi003, job 1762763, against the earlier cut: 2 cards 11–27%
+  faster (relaxation of 24 mixed Cu cells 1,502 → 1,294 ms), 4 cards 4–12%, 8 cards 0–6%; with 18 CPUs per
+  card 2–13%. Giving each worker both hyperthreads of its cores was never faster (5–11% slower on
+  relaxations). The free siblings also leave the caller room: with the caller confined to the workers' CPUs,
+  one-shot `compute` of 24 mixed Cu cells on 8 cards took 145 instead of 43 ms (the caller's own thread counts at
+  1 did not help).
+  `tests/backends/gaudi/test_gaudi_multi_cpus.py` checks the split on fake topologies (no card needed).
+- **Scaling to 8 cards** (gaudi003, 152 CPUs, MP-0 medium; against one card with 19 cores): 64 × 864 atoms
+  2.03× / 3.79× / 8.04× on 2 / 4 / 8 cards; 16 × 864 2.30× / 4.23× / 6.26×; 256 × 108 2.28× / 3.93× / 5.68×;
+  32 × 108 1.74× / 2.37× / 3.10×; 20-step relaxations of 24 mixed Cu cells 1.96× / 3.46× / 6.09×. Above N× on N
+  cards where a share is 8 cells of 864 atoms: one card runs 8 of them in 46 ms but 16 in 113 ms (cause not yet
+  known). Results are
+  bitwise those of one card except where a share takes another path (a single structure, the R0 radial path below
+  `R1_MIN_EDGES`, device geometry in relaxations), at rounding level (≤5e-6 eV, ≤7e-7 eV/Å).
+
+#### Gaudi2: host dispersion overlapped with the card's step (#191)
+
+- **Change.** The host D3/D4 of a `compute`, `compute_graph` or `compute_torch` call on `device="hpu"` now runs
+  on a thread while the card runs the network (`GaudiModel._start_dispersion`; the native contexts release the
+  GIL). Its float64 terms are added afterwards, so results are bitwise those of the sequential path.
+- **Timings** (MP-0 medium + D3(BJ), Cu fcc, gaudi002, shared node):
+  - 6,912 atoms: 285 → 247 ms per call (34 ms without D3);
+  - 108 atoms: 12.9 → 10.5 ms;
+  - 864 atoms: unchanged within noise (40–55 against 54–59 ms).
+- **Still open.** The host D3 is already OpenMP-parallel (233 ms on 18 threads, 2.4 s on one), so the 10%
+  target needs the device version of the pair sums.
+
+#### Gaudi2: results bitwise reproducible across processes (#164)
+
+- **Cause.** About one process in four gave results that differed at float32 rounding level. The spline
+  tables are built on the host with the torch reference executor. The first multi-threaded float64 `torch.sin`
+  of a process sometimes returned values up to 7e-9 off in one thread's rows. That is a torch 2.8 CPU bug that
+  also affects `cos`, `exp` and `sqrt` with plain torch; loading other OpenMP/BLAS libraries makes it more
+  frequent. The tables built in that call then differed by up to 5e-4.
+- **Fix.** The host tables (`spline_table`, `hidden_table`, species tables, `spline_error`) are evaluated on
+  one torch thread. The table build costs no measurable extra time.
+- **Checks.** 16 of 16 cache-off processes now agree bitwise (108 and 864 atoms, eager and planned).
+  `test_host_tables_reproducible_across_processes` guards it.
+
+#### Gaudi2: first call records its launch plan, background fusion (#166)
+
+- **First call recorded.** A new shape's launch plan is now recorded in its first call, so the second call
+  already replays it.
+  - Constant buffers filled on first use (identity and selection matrices, element tables) are uploaded with
+    `tmg_h2d_const` (`Runtime.h2d_const`, used by `Buffers.put`). These uploads neither enter nor spoil a
+    recording.
+  - A buffer that grows while recording keeps its old allocation until the plan key is dropped
+    (`Runtime.defer_free`), because launches recorded before the growth hold its address.
+- **Frees while recording.** Any other free while recording (`tmg_free`) now spoils the plan. Before, a buffer
+  that grew mid-recording left recorded launches pointing at freed memory.
+- **Background fusion.** Fusing a key's segments into recipes runs on a thread (`GaudiModel.fuse_async`,
+  default on). The key keeps replaying its unfused segments, and the call after the thread finishes swaps the
+  fused plans in. Threads are joined before the runtime shuts down.
+  - A background fusion starts as soon as the key is reused; the thread waits for the recipe reads itself.
+    Fusing in place still waits for the prefetch to land.
+  - Effect: short runs fuse even when scratch is slow. Before, benchmark cases of about 40 calls sometimes never
+    fused and measured the unfused step, about 2× slower for tiny systems.
+  - 108 atoms: fusion starts at call 3 instead of 5–6, and the worst call after the first is 1.75–1.80× the
+    step.
+- **Timings** (fresh process, warm recipe cache, gaudi002):
+  - 108 atoms: call 2 takes 2.0–2.5 ms (was 4.2–4.7 ms), and every call after the first is within
+    1.92–1.95× the 1.28 ms step (was 3.3–3.7×).
+  - 864 atoms: within 1.10–1.18× (was 1.3–1.5×).
+  - Cold cache: no call after the first stalls on the 0.3 s fusion compile.
+
 ## 0.1.1 (2026-12-12)
 
 ### Fixes

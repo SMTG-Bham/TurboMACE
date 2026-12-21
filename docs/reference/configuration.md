@@ -64,7 +64,7 @@ taking their shorter path. Packing can change reduction order.
 
 | Option | Default | What to set |
 | --- | --- | --- |
-| `device` | `"cpu"` | Choose `"cpu"`, `"cuda"`, `"hip"` or `"metal"`. CUDA and HIP accept an index such as `"cuda:1"`, defaulting to 0. |
+| `device` | `"cpu"` | Choose `"cpu"`, `"cuda"`, `"hip"`, `"metal"` or `"hpu"`. CUDA, HIP and Gaudi2 accept an index such as `"cuda:1"`, defaulting to 0. `"hpu"` (Intel Gaudi2, in development) returns a `turbomace.gaudi.GaudiModel`; it needs `precision="fp32"`, the default spline options and no `spline_mem_budget`, and raises `NotImplementedError` at load for unsupported programs. See [Run on Intel Gaudi2](../guide/gaudi.md). |
 | `precision` | `"fp64"` | `"fp32"` or `"fp64"` network values. Metal requires fp32. `"mixed"` (CUDA only) is fp32 with faster, compensated half-precision linears and a float64 energy sum; see [Accuracy and validation](../accuracy.md#mixed-precision-cuda). |
 | `radial` | `"spline"` | Use `"exact"` to evaluate the radial network directly. |
 | `spline_tol` | `1e-7` | Relative interpolation target for each spline column. On eligible CUDA fp64 Bessel tables, the default also permits up to 1% more intervals within the table budget. See [CUDA Bessel tables](../accuracy.md#cuda-bessel-tables). |
@@ -72,7 +72,7 @@ taking their shorter path. Packing can change reduction order.
 | `elements` | `None` | Atomic numbers to prepare in advance. Otherwise the model prepares tables as elements appear. |
 | `head` | `None` | Select a head by name or index. With multiple heads, CPU can read each structure's `atoms.info["head"]`. Other engines use the file's default head and warn unless you select one. |
 | `num_threads` | `None` | Set a positive CPU thread count. `0` or `None` uses the OpenMP default. |
-| `dispersion` | `None` | Add a `Dispersion` or `FourierD3` correction. See [Dispersion corrections](../guide/dispersion.md). |
+| `dispersion` | `None` | Add a `Dispersion` or `FourierD3` correction. On Gaudi2, D3(BJ) runs on the card and D4 or the three-body term on the host. See [Dispersion corrections](../guide/dispersion.md). |
 | `polar_open_cell` | `None` | Override the exported open-cell convention with `"box"` (box around atoms) or `"given"` (supplied cell). See [Run a MACE-POLAR model](../guide/polar.md). |
 
 ## Per call
@@ -213,6 +213,8 @@ Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) 
 
 For ROCm tensor requirements, HIP build options and MI210-tested workflows, see [Run on AMD GPUs with HIP](../guide/hip.md).
 
+A Gaudi2 model (`turbomace.gaudi.GaudiModel`) also has `memory_report()` and `release_workspace()`; releasing the workspace also drops its launch plans, and `MultiHPU.release_workspace()` frees every worker's. See [Run on Intel Gaudi2](../guide/gaudi.md).
+
 ## Metal spline memory
 
 With `spline_mem_budget=None`, each radial operator tries cubic tables up to
@@ -272,6 +274,8 @@ CUDA and Metal try quintic tables if the cubic tables exceed the byte budget. If
 try a shared table in transformed distance. A table that misses its tolerance may still
 be used with its measured error reported. A failed CUDA or Metal kernel specialisation
 selects generic kernels. See [Performance](../performance.md) for measurement guidance.
+
+On Gaudi2, when a call runs out of device memory and releasing the workspace frees memory held before the call, the workspace and launch plans are released and the call is repeated once; later calls record their plans again. `oom_retry = False` turns this off (#403, [Run on Intel Gaudi2](../guide/gaudi.md)).
 
 ## Environment variables
 
@@ -808,6 +812,17 @@ Qualification and limitations are in [Test experimental HIP execution modes](../
 
 </details>
 
+<details>
+<summary>Intel Gaudi2 (in development)</summary>
+
+| Setting | Effect |
+| --- | --- |
+| `TM_GAUDI_MALLOC=0` | Leave glibc's malloc settings alone. By default a `GaudiModel`, from its first step of at least 2^18 edges, keeps freed host memory in the heap (`M_MMAP_MAX=0`, `M_TRIM_THRESHOLD=INT_MAX`), which makes batches of more than about 10k atoms up to 23% faster (#404). Also skipped when any `MALLOC_*_` variable or `glibc.malloc` tunable is set. |
+
+The other Gaudi2 variables are listed in [Run on Intel Gaudi2](../guide/gaudi.md).
+
+</details>
+
 ## Classical umbrella windows
 
 For `MD.run(..., bias=NativeBias(...))`, static `Restraint` and `Wall`
@@ -851,6 +866,7 @@ See [Installation](../getting-started/installation.md) for prerequisites.
 | `TURBOMACE_CUDA` | `AUTO` | Build CUDA when nvcc is available. Set `ON` to require CUDA or `OFF` for a build without it. |
 | `CMAKE_CUDA_ARCHITECTURES` | Toolchain dependent | CUDA architecture list such as `80;90` for A100 and H100. |
 | `TURBOMACE_METAL` | `AUTO` | Build Metal on macOS. Set `ON` or `OFF` to override detection. |
+| `TURBOMACE_GAUDI` | `OFF` | Build the Intel Gaudi2 runtime libraries (`ON`, `OFF` or `AUTO`, which builds them when the Habana SDK is found). `TURBOMACE_SYNAPSE_INCLUDE` and `TURBOMACE_SYNAPSE_LIB` locate the SDK. |
 | `TURBOMACE_HIP` | `OFF` | Build experimental Linux HIP support with ROCm, hipBLAS and hipCUB. Set `CMAKE_HIP_ARCHITECTURES` explicitly. |
 | `TURBOMACE_DISPERSION` | `ON` | Include D3/D4 dispersion. |
 | `TURBOMACE_OPENMP` | `ON` | Use OpenMP for CPU work and HIP host table preparation. |

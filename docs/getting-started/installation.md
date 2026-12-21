@@ -47,6 +47,7 @@ Run the device-specific commands below from the cloned repository.
 | NVIDIA CUDA | Use compute capability 8.0 or newer. Install a full CUDA 12 or 13 toolkit with `nvcc`, cuBLAS and NVRTC, and a compatible host compiler. Use `TURBOMACE_CUDA=ON pip install ".[export]"` to require CUDA. |
 | Apple Metal | The macOS build enables Metal when available. Homebrew’s `libomp` enables CPU OpenMP. |
 | AMD HIP (experimental) | On a Linux ROCm host with HIP-Clang, hipBLAS and hipCUB, select your GPU architecture explicitly. For MI210 use the command below. Check [AMD workflow support](../guide/hip.md) before choosing a simulation driver. |
+| Intel Gaudi2 (in development) | On a host with the Habana driver and SDK (`libSynapse.so`, the headers in `/usr/include/habanalabs/`) and `tpc-clang` (package `habanalabs-tools`), use `TURBOMACE_GAUDI=ON pip install ".[export]"` to build the Gaudi2 runtime libraries into `turbomace/gaudi/lib` (`TURBOMACE_SYNAPSE_INCLUDE`, `TURBOMACE_SYNAPSE_LIB` locate the SDK). The model's TPC kernels are compiled with `tpc-clang` when a model is loaded and cached (`~/.cache/turbomace/gaudi`, or `TM_GAUDI_KCACHE` / `TM_GAUDI_RCACHE`). See the [Gaudi2 guide](../guide/gaudi.md). |
 
 ```bash
 TURBOMACE_CUDA=OFF TURBOMACE_HIP=ON pip install ".[export]" \

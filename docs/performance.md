@@ -849,6 +849,17 @@ spline mode. Exact radial evaluation took 6.14 ms and 5.18 ms respectively. Thes
 graph-scope timings include transfers and outputs with the neighbour graph cached.
 The report records owned device memory and process RSS separately. The later controlled MI210 baseline covers 124 cases on an exclusive allocation. [MI210 baseline tracker](https://github.com/SMTG-Bham/TurboMACE/issues/203)
 
+## Initial Gaudi2 measurements
+
+Warm `compute()` calls in fp32 on one Intel Gaudi2 card (`device="hpu"`, in development), energy, forces and stress, on ASU Sol (gaudi001, November 2026). The first call at a new size compiles device recipes, which are cached on disk; see the [Gaudi2 guide](guide/gaudi.md).
+
+| Model | System | Time per call | Atom-steps/s |
+| --- | --- | ---: | ---: |
+| MACE-MP-0 medium | 97,556 atoms | 0.42 s | 233k |
+| MACE-MP-0 medium | 7,212 atoms | | 306k |
+| MACE-OFF23 small | water, 98,304 atoms | 150 ms | 655k |
+| MACE-MH-1 | 7,212 atoms | 110 ms | 66k |
+
 ## Single-GPU capacity and multi-GPU scaling
 
 When the work varies along two axes, compare ordinary and staggered cuts on

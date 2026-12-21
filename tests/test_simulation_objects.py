@@ -16,6 +16,30 @@ from turbomace.md import MD, NVE, NVT, Langevin
 from turbomace.relax import FIRE, NoCell, Relaxation
 
 
+@pytest.mark.parametrize("kind", [MD, Relaxation])
+def test_hpu_host_tensor_model_uses_its_batch_budget(kind):
+    """Gaudi dispatch stays on host tensors after the simulation-object API migration."""
+    atoms = argon_cluster()
+
+    class HostTensorModel(LJModel):
+        device = "hpu"
+        default_max_atoms = len(atoms)
+
+        def compute_torch(self, positions, *args, **kwargs):
+            assert positions.device.type == "cpu"
+            assert len(positions) <= self.default_max_atoms
+            return super().compute_torch(positions, *args, **kwargs)
+
+    host = HostTensorModel()
+    options = {"ensemble": NVE(), "seed": 37} if kind is MD else {"cell": NoCell()}
+    expected = kind(LJModel(), max_atoms=len(atoms), **options).run([atoms, atoms.copy()], steps=5)
+    actual = kind(host, **options).run([atoms, atoms.copy()], steps=5)
+    assert host.calls > 0
+    for reference, result in zip(expected, actual):
+        np.testing.assert_array_equal(result.atoms.positions, reference.atoms.positions)
+        assert result.energy == reference.energy and result.steps == reference.steps
+
+
 @pytest.mark.parametrize("device", ["cpu", pytest.param("metal", marks=[pytest.mark.metal, requires_metal])])
 @pytest.mark.parametrize("driver", [MD, Relaxation])
 def test_native_simulation_object_reuse(device, driver, record_property):

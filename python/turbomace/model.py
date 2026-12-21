@@ -2938,7 +2938,8 @@ def resolve_potential(model, frontend: str, needs=(), **load_options):
     ValueError
         If a load option conflicts with a loaded model (:func:`as_model`) or is given with another potential.
     """
-    if isinstance(model, (TurboMACE, Program, str, os.PathLike)):
+    # a loaded Gaudi2 model (turbomace.gaudi.GaudiModel, device "hpu") is checked by as_model as a TurboMACE model is
+    if isinstance(model, (TurboMACE, Program, str, os.PathLike)) or getattr(model, "device", None) == "hpu":
         return as_model(model, **load_options)
     if any(all(hasattr(model, name) for name in _all_of(need)) for need in needs):
         given = sorted(k for k, v in load_options.items() if v is not None)
@@ -3024,16 +3025,18 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
         If ``model`` is neither a TurboMACE model, a path nor a program (for example a ``SumModel``), instead of
         trying to open it as a file.
     """
-    if isinstance(model, TurboMACE):
+    if isinstance(model, TurboMACE) or getattr(model, "device", None) == "hpu":
         if device is not None and not _same_device(device, model.device):
             raise ValueError(f"device={device!r} was passed with an already loaded model on {model.device!r}; "
                              "set it when calling turbomace.load()")
         for name, value, have in (("radial", radial, model.radial),
-                                  ("spline_tol", spline_tol, model.spline_tol),
+                                  ("spline_tol", spline_tol, 1e-7 if model.spline_tol is None else model.spline_tol),
                                   ("dispersion", dispersion, model.dispersion),
                                   ("precision", precision, model.precision),
-                                  ("spline_mem_budget", spline_mem_budget, model._spline_budget_option),
-                                  ("num_threads", num_threads, model.num_threads)):
+                                  # a Gaudi2 model has neither option (load refuses spline_mem_budget for "hpu")
+                                  ("spline_mem_budget", spline_mem_budget,
+                                   getattr(model, "_spline_budget_option", None)),
+                                  ("num_threads", num_threads, getattr(model, "num_threads", None))):
             if value is not None and value != have:
                 raise ValueError(
                     f"{name}={value!r} was passed with an already loaded model that uses "
@@ -3047,9 +3050,13 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
             if open_cell_applies(model.program) and open_cell(model.program) != polar_open_cell:
                 raise ValueError(f"polar_open_cell={polar_open_cell!r} was passed with an already loaded model that "
                                  f"uses {open_cell(model.program)!r}; set it when calling turbomace.load()")
-        if head is not None and model.available_heads != [head]:
-            raise ValueError(f"head={head!r} was passed with an already loaded model that evaluates "
-                             f"{model.available_heads}; set it when calling turbomace.load()")
+        if head is not None:
+            from .embedding import available_heads
+
+            heads = model.available_heads if isinstance(model, TurboMACE) else available_heads(model.program)
+            if heads != [head]:
+                raise ValueError(f"head={head!r} was passed with an already loaded model that evaluates "
+                                 f"{heads}; set it when calling turbomace.load()")
         return model
     if not isinstance(model, (Program, str, os.PathLike)):
         raise _not_a_potential(model, "as_model")
@@ -3112,12 +3119,16 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
         ``"hip"`` / ``"hip:<index>"`` selects experimental AMD inference. Host arrays
         are supported directly. With ROCm PyTorch and a resident-capable HIP extension,
         :meth:`TurboMACE.compute_torch` also accepts tensors on the selected GPU.
+        ``"hpu"`` / ``"hpu:<index>"`` selects Intel Gaudi2 (in development) and returns a
+        :class:`turbomace.gaudi.GaudiModel` with the same ``compute`` results; it needs
+        ``precision="fp32"``, the default spline options, a supported program and the Gaudi
+        runtime (see docs/guide/gaudi.md).
     radial : str, optional
         ``"spline"`` (default) or ``"exact"``.
     spline_tol : float, optional
         Spline accuracy relative to the column maximum (default ``1e-7``).
     elements : sequence of int, optional
-        Atomic numbers to prepare the engine for in advance.
+        Atomic numbers to prepare the engine for in advance (ignored for ``"hpu"``).
     spline_mem_budget : int, optional
         Spline-table memory budget in bytes (default: per device, see :class:`TurboMACE`).
     precision : str, optional
@@ -3127,7 +3138,8 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
     dispersion : Dispersion, optional
         Add native D2, D3 or D4 energy, forces and strain derivatives. For example,
         ``Dispersion(model="d3", method="pbe", atm=False)``. On the GPU with CUDA; on the host (float64)
-        with CPU, Metal and HIP models.
+        with CPU, Metal and HIP models. With ``"hpu"``, D3(BJ) without ATM runs on the card and D4 or ATM on the
+        host (float64).
     num_threads : int, optional
         CPU models: OpenMP threads of this model's engine calls (default ``None``: ``OMP_NUM_THREADS``); see
         :attr:`TurboMACE.num_threads`.
@@ -3166,6 +3178,21 @@ def load(path_or_program, device: str = "cpu", radial: str = "spline",
             from .embedding import select_head
 
             prog = select_head(prog, head)
+        if isinstance(device, str) and re.fullmatch(r"hpu(?::[0-9]+)?", device):
+            if precision != "fp32":
+                raise ValueError("device='hpu' runs float32 on the Gaudi card; pass precision='fp32'")
+            if radial != "spline" or spline_tol != 1e-7:
+                raise ValueError("device='hpu' supports radial='spline' with the default spline_tol only")
+            if spline_mem_budget is not None:
+                raise ValueError("device='hpu' does not support spline_mem_budget")
+            if dispersion is not None:
+                from .dispersion import Dispersion
+                if not isinstance(dispersion, Dispersion):
+                    raise TypeError("dispersion must be a turbomace.Dispersion configuration or None")
+            from .gaudi import GaudiModel
+
+            # D3/D4 dispersion runs on the host in float64 and is added to the card's results (#191)
+            return GaudiModel(prog, card=int(device.split(":")[1]) if ":" in device else None, dispersion=dispersion)
         return TurboMACE(prog, device=device, radial=radial, spline_tol=spline_tol, precision=precision,
                          elements=elements, dispersion=dispersion, spline_mem_budget=spline_mem_budget,
                          num_threads=num_threads, polar_open_cell=polar_open_cell)

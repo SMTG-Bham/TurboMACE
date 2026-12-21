@@ -288,9 +288,11 @@ the selector flags below.
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | [`quartic-mts`](baselines/b200-quartic-transfer-780.md) | `quartic_mts.py` | `--experimental --model PATH --seed N --element Si`, also Ge and C. For C use `--sample-fs 8`. Use `--controls` for matched harmonic comparisons and `--mode cost` for force timings. See the [initial Si study](baselines/b200-quartic-mts-780.md) and [long Ge and fine C controls](baselines/b200-quartic-controls-780.md). |
+| `gaudi` | `gaudi/ef_steps.py` (Gaudi2 card) | `--ab`: `gaudi/ab.py`; `--kernels`: `gaudi/kernel_times.py`; `--timeline`: `gaudi/host_timeline.py`; `--bundles`: `gaudi/bundles.py` |
+| `gaudi-kernels` | `gaudi/e3_conv.py` (Gaudi2 card) | `--conv-bwd`: `gaudi/e3_conv_bwd.py`; `--radial`: `gaudi/e4_radial.py`; `--r1-radial`: `gaudi/e4_r1_radial.py`; `--python`: `gaudi/e1_python.py` |
 | [`cuda-spline-tables`](baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow` or `host`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU: device memory comes from `nvidia-smi`. |
-| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`, `mean-force-variance`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-symcon`, `training-symcon-orders`, `training-symcon-factor`, `training-capacity`, `training-changing`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-graph-buckets`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon`, `expanded-water` (`--long`: `expanded_long.py`, `--long-analysis`: `expanded_long_analysis.py`, `--paired`: `expanded_paired.py`, `--diagnose`: `expanded_diagnose.py`), `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
-| tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`) | |
+| studies | `qtb-anharmonic`, `qt-gle-water`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`, `mean-force-variance`), `pimd-exchange`, `suzuki-chin`, `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `training-compact`, `swap-prefetch`, `swap-local`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-symcon`, `training-symcon-orders`, `training-symcon-factor`, `training-capacity`, `training-changing`, `centred-energy`, `training-graph`, `training-graph-curve`, `training-graph-buckets`, `training-trace`, `phonon-commensurate`, `phonon-bloch`, `hybrid-muon`, `expanded-water` (`--long`: `expanded_long.py`, `--long-analysis`: `expanded_long_analysis.py`, `--paired`: `expanded_paired.py`, `--diagnose`: `expanded_diagnose.py`), `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers`, `gaudi-r16` (`gaudi/r16_accuracy.py`) | |
+| tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`), `gaudi-fixtures` (`gaudi_fixtures.py`), `op-inventory` (`op_inventory.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
 `turbomace` comes from (an editable install), or of `TURBOMACE_BENCH_ROOT`, and says which on stderr. `python -m
@@ -381,12 +383,29 @@ standard cases need no download.
 | `cpu.json` | 23 | 8–1000 atoms per bulk system, 1/4 threads, batches of 1/4/8, six architectures, outputs `e`/`ef`/`efs`, both neighbor backends and ASE |
 | `cuda.json` | 15 | 64–512 atoms, fp64/fp32, batches up to 8, graph reuse/rebuild, density/attention blocks, end-to-end and ASE |
 | `metal.json` | 20 | Apple GPU, fp32: 64–1000 atoms, batches of 8, outputs, graph reuse/rebuild, density/attention/three-layer blocks, 32- and 128-channel models, resident MPS tensors, end-to-end, ASE and torch-sim on `mps` |
+| `gaudi2.json` | 8 | Intel Gaudi2 (`device: hpu`, fp32) on MACE-MP-0 medium (`build/gaudi/fixtures/mp0_medium.tmace`, from `python -m bench.gaudi_fixtures`): bulk 216, 1728 and 10,648 atoms, end-to-end, ASE, a batch of 16, triclinic, molecule. Records the card's module id, driver, `tpc-clang` and named device buffers. On Sol: `GAUDI_STAGES=bench sbatch scripts/cluster/sol_gaudi.slurm` |
 | `torchsim.json` | 7 | Optional CPU/CUDA fixed-state calls, cached/rebuilt neighbors, batching and CUDA fp32 |
 | `scaling.json` | 9 | Larger CPU workloads: 1,000/4,096/10,648 atoms, batches of eight 216-atom systems, a 128-channel model |
 
 `scaling.json` needs more memory and time; raise the per-case limit with `--timeout 1800`. On a CPU-only machine,
 `torchsim.json` records its GPU cases as skipped, so keep only its three CPU cases for a `--require-all` run.
 Synthetic models exercise the supported architectures; their timings do not predict every trained model.
+
+Gaudi2 scripts in `bench/gaudi/` (fixtures from `python -m bench.gaudi_fixtures`):
+
+- `ef_steps.py`: accuracy against the CPU references and step times on the G0 fixtures.
+- `r16_accuracy.py`: CPU emulation of fp16/bf16 storage of the radial weights and their gradient (#177).
+- `ab.py`: in-process interleaved A/B of two `GaudiModel` configurations (`--a`/`--b` keyword arguments as JSON,
+  `--b-env NAME=VALUE`), alternating call by call so the shared node's drift cancels; prints B/A with a bootstrap
+  95% interval and a verdict against the 3% gate (exit 1 if B is slower). Host timings on the shared Gaudi nodes
+  vary by about 10% between processes, so use this rather than two separate `bench.suite` runs for small changes.
+- `kernel_times.py`: per-kernel device times, one sync around each launch (plans off).
+- `host_timeline.py`: when each host phase of a step starts and returns, and the number of launches.
+
+The Gaudi2 baseline `bench/baselines/gaudi2-hpu.json` (`gaudi2.json` on one Gaudi2 card, ASU Sol gaudi002, SDK
+1.24.2, shared node; re-recorded 16 November 2026 at `a0b0dae` on `gaudi_dev`, Slurm job 1651791) stays in this
+branch: it is not in the data store yet. Host-side timings vary by about 10% between processes on the shared node, so
+A/B in one allocation (`ab.py`) before acting on a 3% difference.
 
 Each case declares a scope, which decides what the timer includes:
 

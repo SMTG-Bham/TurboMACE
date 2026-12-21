@@ -162,8 +162,8 @@ class DomainSystem:
         pos = torch.cat([at.positions, ghost_pos]).contiguous()
         numbers = torch.cat([at.numbers, recv_num])
         N = n_own + n_gh
-        large = N >= _RELEASE_ATOMS and not self.cpu  # (CUDA memory)
-        if large and self._release_needed(dev):
+        large = N >= _RELEASE_ATOMS and not self.cpu  # (CUDA or Gaudi memory)
+        if large and (dev.type != "cuda" or self._release_needed(dev)):  # Gaudi: host tensors, always release
             tm.engine.release_workspace()
         cell_t = torch.as_tensor(self.grid.cell, dtype=torch.float64, device=dev)[None].contiguous()
         # ghosts carry the images across split axes; axes with one domain stay periodic
@@ -216,7 +216,7 @@ class DomainSystem:
             tm.engine.clear_halo()  # (the graph stays: compute installs the same halo again)
         del snd, rcv, sh
         del cells
-        if large:
+        if large and dev.type == "cuda":
             torch.cuda.empty_cache()
         self.pos, self.cell_t, self.n_own, self.n_gh = pos, cell_t, n_own, n_gh
         if not self.cpu:
@@ -292,7 +292,9 @@ class DomainSystem:
         tm, dev = self.tm, self.atoms.device
         width = int(tm.engine.halo_width)
         rows = int(max(self.send_off[-1], self.recv_off[-1], 1))
-        dtype = torch.float32 if type(tm.engine).__name__.endswith("F32") else torch.float64
+        hd = getattr(tm.engine, "halo_dtype", None)  # Gaudi (#178): float32 features in host buffers
+        dtype = (getattr(torch, hd) if isinstance(hd, str) else
+                 torch.float32 if type(tm.engine).__name__.endswith("F32") else torch.float64)
         cols = width
         if self.halo_buffer_mb > 0:  # column chunks that fit the budget (at least one column per row)
             # Every rank must exchange the same column chunks: a message round per chunk, and each segment's
@@ -322,26 +324,27 @@ class DomainSystem:
         def segments(buf, off, w):
             return [buf[off[d] * w:off[d + 1] * w] for d in range(nd)]
 
-        side = torch.cuda.Stream(device=dev) if comm.nccl else None
+        cuda = dev.type == "cuda"  # Gaudi (#178) stages its rows through host tensors: no device to synchronise
+        side = torch.cuda.Stream(device=dev) if cuda and comm.nccl else None
 
         def exchange(kind: int, w: int):
             # TM_HALO_OVERLAP: the engine has waited for its pack only and calls this on a thread of its own
             # while it queues the interior rows; the transfer goes on a stream of its own (on this rank's device: the
             # thread's current device may be another) and only that stream is waited for (a device synchronisation
             # would wait for the interior rows too)
-            overlap = _halo_overlap(tm)
-            if not overlap:
+            overlap = cuda and _halo_overlap(tm)
+            if cuda and not overlap:
                 torch.cuda.synchronize(dev)
             t0 = time.perf_counter()
             on_side = torch.cuda.stream(side) if overlap and side is not None else contextlib.nullcontext()
-            with torch.cuda.device(dev), on_side:
+            with torch.cuda.device(dev) if cuda else contextlib.nullcontext(), on_side:
                 if kind == 0:  # owned rows to the neighbours, ghost rows from them
                     comm.exchange(segments(sendbuf, so, w), self.send_rank, segments(recvbuf, ro, w), self.recv_rank)
                 else:  # ghost rows' gradients back to their owners
                     comm.exchange(segments(sendbuf, ro, w), self.recv_rank, segments(recvbuf, so, w), self.send_rank)
                 if overlap:
                     torch.cuda.current_stream(dev).synchronize()
-            if not overlap:
+            if cuda and not overlap:
                 torch.cuda.synchronize(dev)
             self._wait += time.perf_counter() - t0
 
@@ -512,9 +515,13 @@ class DomainSystem:
         tm = self.tm
         sendbuf, recvbuf = self._bufs
         # the halo lives only for this call: the model can be used elsewhere in between
-        tm.engine.set_halo(list(self.send_off), self._send_idx.data_ptr(), list(self.recv_off),
-                           self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(), int(self._halo_cap),
-                           self._exchange)
+        if getattr(tm.engine, "halo_host", False):  # Gaudi (#178): host tensors, the model moves the rows
+            tm.engine.set_halo(list(self.send_off), self._send_idx, list(self.recv_off), self._recv_idx, sendbuf,
+                               recvbuf, self._exchange, cap=int(self._halo_cap))
+        else:
+            tm.engine.set_halo(list(self.send_off), self._send_idx.data_ptr(), list(self.recv_off),
+                               self._recv_idx.data_ptr(), sendbuf.data_ptr(), recvbuf.data_ptr(), int(self._halo_cap),
+                               self._exchange)
         polar = {}
         if self.polar is not None:
             field_only = getattr(tm, "is_field", False) and not (getattr(tm, "is_polar", False)
@@ -525,13 +532,16 @@ class DomainSystem:
                          total_spins=[self.polar["total_spin"]],
                          external_fields=[list(self.polar.get("external_field", (0.0, 0.0, 0.0)))])
         dev = self.pos.device
-        torch.cuda.synchronize(dev)
+        cuda = dev.type == "cuda"
+        if cuda:
+            torch.cuda.synchronize(dev)
         self._wait, t0 = 0.0, time.perf_counter()
         try:
             res = tm.compute_torch(self.pos, self.species, self.system32, None, None, None, 1, self.version,
                                    forces=forces, virial=stress, features=self.features, node_energy=True,
                                    cells=self.cell_t, **polar)
-            torch.cuda.synchronize(dev)
+            if cuda:
+                torch.cuda.synchronize(dev)
         finally:
             tm.engine.clear_halo()
         elapsed = time.perf_counter() - t0

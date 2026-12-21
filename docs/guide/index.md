@@ -39,4 +39,5 @@ Choose the calculation you want to run. The examples assume an exported model th
 - [Simulate very large systems](large-systems.md)
 - [Run on a Slurm cluster](hpc.md)
 - [Run on AMD GPUs](hip.md)
+- [Run on Intel Gaudi2 cards (in development)](gaudi.md)
 - [Test experimental HIP execution modes](hip-runtime-preparation.md)
