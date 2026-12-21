@@ -75,3 +75,37 @@ def test_sm80_small_mixed_forward(tmp_path):
             else:  # Floating-point receiver atomics can change the last bits.
                 peak = np.abs(got[key] - ref[key]).max()
                 assert peak <= 2e-5 * max(1., np.abs(ref[key]).max()), (key, peak)
+
+
+@pytest.mark.parametrize("precision", ["mixed", "fp32"])
+def test_sm80_scaled_forward(tmp_path, precision):
+    """Cross the small-graph threshold and the previous upper bound, then reuse a graph."""
+    import torch
+
+    if torch.cuda.get_device_capability() != (8, 0) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM80 with the MPA-0 export")
+    sms = torch.cuda.get_device_properties(0).multi_processor_count
+    lo, hi = 4 * sms, 48 * sms
+    cases = [(n, 5.43) for n in (lo - 1, lo, lo + 1, hi, hi + 1, lo)]
+    inputs = [f"{n}/{a}" for n, a in cases]
+    marker = "conv: SM80 scaled forward"
+    script = _RUN.replace('precision="mixed"', f'precision="{precision}"')
+    remove = tuple(k for k in os.environ if k.startswith(("TM_CONV_", "TM_FWD_", "TM_RECV_", "TM_MX_")))
+    for name, opts in (("auto", {}), ("override", {"TM_FWD_CPT": "2" if precision == "mixed" else "1", "TM_RECV_COMPACT_GY": "0"}),
+                      ("fixed", {"TM_DETERMINISTIC": "1"})):
+        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **opts}, remove=remove)
+        child = run_python(script, tmp_path / f"{name}.npz", *inputs, cwd=ROOT, env=env)
+        logs = child.stderr.split("MIXED CASE ")[1:]
+        assert len(logs) == len(cases), child.stderr
+        assert "using the generic CUDA kernels" not in child.stderr, child.stderr
+        for (n, _), log in zip(cases, logs):
+            expected = name == "auto" and lo <= n
+            assert (marker in log) == expected, (name, n, log[-1500:])
+            assert ("compact joint gradient" in log) == expected, (name, n, log[-1500:])
+    with np.load(tmp_path / "auto.npz") as got, np.load(tmp_path / "override.npz") as ref:
+        assert got.files == ref.files and got.files
+        for key in got.files:
+            n, _ = cases[int(key.split("/")[0])]
+            limit = 1e-6 * n if key.endswith("/energy") else 2e-5 * max(1., np.abs(ref[key]).max())
+            error = np.abs(got[key] - ref[key]).max()
+            assert error <= limit, (key, error, limit)

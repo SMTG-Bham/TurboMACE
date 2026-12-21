@@ -356,8 +356,8 @@ slowed a 512-atom MPA-0 calculation. Compare [warmed calls](performance.md#singl
 at your target size before overriding the schedule.
 
 At 3–8 atoms per streaming multiprocessor and 32–64 edges per atom on average,
-B200 can stage mixed forward layers in shared memory. Above four and through
-six atoms per SM, eligible calls instead split each slab over four warps.
+B200 can stage mixed forward layers in shared memory. Eligible automatic
+calls above four through six atoms per SM use two channels per lane.
 Use `TM_FWD_J=1` in a fresh process to compare with one warp.
 For a comparison with one channel, start a new process with `TM_FWD_CPT=1`.
 This override leaves the receiver and first-layer basis schedules in place. It also disables paired channel arithmetic in the B200 fp32 forward pass.
@@ -441,12 +441,14 @@ the joint kernel is selected for launch.
 The message `factored joint radial derivative` also appears for larger
 graphs when the joint kernel shares radial sums. `TM_RECV_RADIAL=0`
 restores per-path accumulation without forcing a receiver schedule.
-Ordinary and ordered receivers, mixed precision and deterministic
-evaluation keep their previous sums.
+The compact SM100 receiver can use this sum in mixed precision too.
+Deterministic calls keep their previous sums.
 
 On B200, `SM100 medium paired fp32 forward` means that each lane processes
-two channels. With 148 SMs, this message can appear from 889 through
-3,551 atoms. Set `TM_FWD_CPT=1` in a fresh process to compare the single-channel
+two channels. With 148 SMs, this message can appear from 593 through
+3,551 atoms. The message `SM100 shared ordered forward` identifies the
+one-block-per-receiver schedule at 297–592 atoms and, for shorter shells,
+889–1,184 atoms. Set `TM_FWD_CPT=1` in a fresh process to compare the single-channel
 kernel on the same graph.
 
 On A100, `generating SM80 float4 joint receiver` means the engine

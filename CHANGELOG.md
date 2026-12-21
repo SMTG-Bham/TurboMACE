@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- CUDA can reuse checked neighbour lists on more fixed-cell ASE calls
+  and on one-system batches on B200. The automatic calculator can widen
+  a list after an immediate miss or shrink it when motion stays small.
+  An explicit skin keeps its requested width.
+- A100 and B200 use compact gradient storage and new convolution schedules
+  for eligible graphs. Some fp32 and mixed calculations round differently.
+  See the [CUDA performance guide](docs/performance.md#compact-edge-gradients).
+
 - A100 now uses warp reductions to sum the virial and to finish summing
   energies during gradient clearing. Both preserve the order of additions.
   See the [CUDA reduction measurements](bench/baselines/cuda-sm80-reductions.md).

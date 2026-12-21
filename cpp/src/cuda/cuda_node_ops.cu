@@ -2534,12 +2534,29 @@ struct CLinear : COp {
     return !E.tf32 && E.g.N > 1024 && !small_rows(E) && !E.halo.on && !E.alch &&
            !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
   }
+  // A moderate amount of padding can put ordinary graphs above the
+  // early crossover. Guard the two passes separately: a dense forward
+  // through 768 atoms stays on the original small-row kernel. Above
+  // 768 the linear already uses tensor cores, but the high and low
+  // products need separate sums on compressed systems.
+  bool medium_mixed_rows(const CudaEngineImpl& E) const {
+    return mid_linear && (E.g.N >= 512 ||
+           (E.g.N >= 2LL * E.n_sm && E.g.S == 1 && E.present.size() == 3 &&
+            E.g.E > 64 * E.g.N && E.g.E <= 80 * E.g.N));
+  }
+  bool padded_mixed(const CudaEngineImpl& E, bool bwd) const {
+    return mx_kind == 1 && E.mixed && (sm80_mixed || (medium_mixed_rows(E) && conv_atomic_on())) &&
+           E.g.N >= 256 && E.g.N <= 1024 && E.g.E > 64 * E.g.N &&
+           E.g.E <= (bwd || E.g.N > 768 ? 128 : 80) * E.g.N &&
+           !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
+  }
   bool use_tc(const CudaEngineImpl& E, const void* x, const void* y, bool bwd = false) const {
     if (!ls_ok || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
     if (mx_kind && !E.mixed && split_rows(E)) return true;
-    if (mx_kind && E.mixed)
-      return !fp32_exact && (mx_tc >= 1 || !small_rows(E) ||
+    if (mx_kind && E.mixed) {
+      return !fp32_exact && (mx_tc >= 1 || !small_rows(E) || padded_mixed(E, bwd) ||
                              (mid_linear && E.g.N >= 512 && early_mixed(E)));
+    }
     if (big())
       return big_mode != 0 && (big_mode == 1 || (E.g.N > ls_max_n && (E.g.N <= big_max_n ||
                                                                        (big_sum && (bwd ? sum_bwd : sum_fwd)))));
@@ -2653,7 +2670,8 @@ struct CLinear : COp {
                              : select(std::integral_constant<int, 1>{}, std::false_type{});
         // On SM80 a warp can consume all 64 output columns of a small tile.
         // The two half-width warps would scale and split the same input twice.
-        const bool ampere_mx = sm80_mixed && E.g.N >= 256 && E.g.N <= 768 && early_mixed(E) &&
+        const bool ampere_mx = sm80_mixed && E.g.N >= 256 && E.g.N <= 768 &&
+                               (early_mixed(E) || (bwd && E.g.E <= 128 * E.g.N)) &&
                                !E.halo.on &&
                                !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
         // When the graph already fills two CTAs per SM at 128 columns,
@@ -2666,13 +2684,26 @@ struct CLinear : COp {
         const bool rolled_mx = sm80_mixed && !mx_bn && mbn == 128 && E.g.N >= 1536 &&
                                !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows &&
                                !E.checkpoint && auto_mx_basis();
-        if ((wide_mx || small_mx || rolled_mx) && sc == 0 && mx_full(A, nterm)) {
-          bool fixed = true, single = true;
-          for (int i = 0; i < A.nseg; ++i) {
-            fixed &= A.s[i].cols == 128;
-            single &= A.s[i].nt == 1;
-          }
-          for (int i = 0; i < nterm; ++i) fixed &= A.t[i].K == 128;
+        const bool separate = !bwd && padded_mixed(E, false) && mx_full(A, nterm);
+        bool fixed = true, single = true;
+        for (int i = 0; i < A.nseg; ++i) {
+          fixed &= A.s[i].cols == 128;
+          single &= A.s[i].nt == 1;
+        }
+        for (int i = 0; i < nterm; ++i) fixed &= A.t[i].K == 128;
+        const bool short_tile = fixed && small_mx && sc == 0 && E.mixed && !mx_bn &&
+                                medium_mixed_rows(E) && E.g.N <= 768 && !E.halo.on && !E.alch &&
+                                !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
+        if (separate && !short_tile) {
+          // Sum the two cross terms separately from the leading product.
+          // Mixing all three in the K32 accumulator magnifies energy errors.
+          if (mbn == 64)
+            kf = sc ? k_lin_mx<64, 1, 2, true, 0, 0, false, true, false, true>
+                    : k_lin_mx<64, 0, 2, true, 0, 0, false, true, false, true>;
+          else
+            kf = sc ? k_lin_mx<128, 1, 2, true, 0, 0, false, false, false, true>
+                    : k_lin_mx<128, 0, 2, true, 0, 0, false, false, false, true>;
+        } else if ((wide_mx || small_mx || rolled_mx) && sc == 0 && mx_full(A, nterm)) {
           if (fixed && rolled_mx)
             kf = k_lin_mx<128, 0, 2, true, 128, 128, true, true>;
           else if (fixed && wide_mx && !E.mixed)
@@ -2680,8 +2711,7 @@ struct CLinear : COp {
                         : k_lin_mx<128, 0, 2, true, 128, 128, true, false, false, true>;
           else if (fixed && wide_mx)
             kf = single ? k_lin_mx<128, 0, 2, true, 128, 128> : k_lin_mx<128, 0, 2, true, 128, 128, true>;
-          else if (fixed && small_mx && mid_linear && E.mixed && !mx_bn && E.g.N >= 512 && E.g.N <= 768 &&
-                   !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint) {
+          else if (short_tile) {
             // On SM100, four warps per CTA expose more independent work in
             // the early mixed window. Keep two columns of CTAs per segment
             // and the same K32 arithmetic, including on partial row tiles.
@@ -2691,8 +2721,12 @@ struct CLinear : COp {
               A.s[i].cta0 = ncta;
               ncta += 2 * ((A.s[i].rows + 63) / 64);
             }
-            kf = single ? k_lin_mx<64, 0, 2, true, 128, 128, false, false, false, false, false, 64>
-                        : k_lin_mx<64, 0, 2, true, 128, 128, true, false, false, false, false, 64>;
+            if (separate)
+              kf = single ? k_lin_mx<64, 0, 2, true, 128, 128, false, false, false, true, false, 64>
+                          : k_lin_mx<64, 0, 2, true, 128, 128, true, false, false, true, false, 64>;
+            else
+              kf = single ? k_lin_mx<64, 0, 2, true, 128, 128, false, false, false, false, false, 64>
+                          : k_lin_mx<64, 0, 2, true, 128, 128, true, false, false, false, false, 64>;
           } else if (fixed && ampere_mx)
             kf = single ? k_lin_mx<64, 0, 2, true, 128, 128, false, true>
                         : k_lin_mx<64, 0, 2, true, 128, 128, true, true>;

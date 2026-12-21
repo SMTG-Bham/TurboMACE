@@ -49,7 +49,11 @@ def portable_model(request):
     path = os.getenv(request.param)
     if not path:
         pytest.skip(f"set {request.param} to an exported model")
-    return load(path, device="cuda", precision="fp32")
+    model = load(path, device="cuda", precision="fp32")
+    # As for fp64 above, initialise the process-wide CUDA reduction mode
+    # before individual tests toggle the Python dispatch setting.
+    model.compute(_atoms(), skin=0.)
+    return model
 
 
 @pytest.fixture
@@ -184,6 +188,7 @@ def test_portable_auto_size_limits(portable_fp32, monkeypatch):
 
     m = portable_fp32
     monkeypatch.setattr(_auto_skin, "_run", lambda *args: True)
+    monkeypatch.setattr(m, "_auto_skin_supported", (False, True), raising=False)
     a = _atoms(17)
     for n, expected in [(7, None), (8, True), (63, True), (64, True), (215, True), (216, True),
                         (13824, True), (13825, True), (17576, True), (17577, True),
@@ -366,10 +371,47 @@ def test_auto_revalidates_all_atoms_and_cell(model):
         assert model._auto_nl is not nl
 
 
+def test_sm100_singleton_limits(model, monkeypatch):
+    from turbomace import _auto_skin
+
+    monkeypatch.setattr(model, "_auto_skin_supported", (True, False), raising=False)
+    monkeypatch.setattr(_auto_skin, "_run", lambda m, a, stress, portable: not portable)
+    a = _atoms(26)
+    for n in (63, 64, 32768, 32769, 131072, 131073):
+        assert _auto_skin.evaluate(model, a[:n], True, False) is (True if 64 <= n <= 131072 else None)
+
+
+def test_sm100_singleton_reuses_checked_topology(model):
+    """Mix all three sequence forms, bare calls and changing output flags."""
+    a = _atoms()
+    model.compute([a])
+    a.positions += .001
+    previous = None
+    for i, arg in enumerate(((a,), [a], iter([a]), a, [a])):
+        stress = i != 2
+        a.positions[-1, 0] += .001
+        result = model.compute(arg, stress=stress)
+        nl = model._auto_nl
+        assert nl is not None and (previous is None or nl is previous)
+        previous = nl
+        expected = model.compute(a if arg is a else [a], skin=0., stress=stress)
+        assert result.keys() == expected.keys()
+        for key, value in expected.items():
+            assert np.shape(result[key]) == np.shape(value)
+            np.testing.assert_allclose(result[key], value, rtol=0, atol=1e-10 * (len(a) if key == "energy" else 1))
+        result["forces"].fill(np.nan)
+    a.positions[-1, 0] += .4
+    got = model.compute([a])
+    assert model._auto_nl is not previous
+    fresh = model.compute([a], skin=0.)
+    np.testing.assert_allclose(got["forces"], fresh["forces"], rtol=0, atol=1.e-10)
+
+
 def test_auto_ignores_ineligible_calls(model, monkeypatch):
     a = _atoms()
     for _ in range(2):
-        model.compute([a])
+        model.compute([a, a])
+        model.compute([a], skin=0.)
         model.compute(a, skin=0.)
         model.compute(a, max_atoms=len(a))
         model.compute(a, node_energy=True)

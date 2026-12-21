@@ -48,8 +48,21 @@ For repeated `compute_graph` calls with a fixed CUDA device graph and host posit
 
 ## ASE calculator lists
 
-`TurboMACECalculator(model, skin="auto")` keeps a 1.0 Å outer skin below
-1,024 atoms on CUDA and 0.5 Å from 1,024 onwards. If the outer list has
+`TurboMACECalculator(model, skin="auto")` starts with a 1.0 Å outer skin below
+1,024 atoms on CUDA and 0.5 Å from 1,024 onwards.
+
+When the very next configuration exceeds the 0.5 Å skin, a fixed-cell
+calculation with 1,024–65,536 atoms can try one wider
+search around the original positions. This helps with motion on both
+sides of those positions. The calculator chooses the first of 0.625, 0.75,
+1.0 and 1.25 Å that covers twice the largest displacement plus a rounding
+allowance. Subsequent calls check every atom against that same reference,
+along with the cell, species and periodic flags. The ordinary search
+remains available when the motion exceeds that allowance or device
+memory is tight. The extra search increments `n_builds` and assigns a
+fresh graph version. The nominal `skin` setting stays unchanged.
+
+For smaller displacements, if the outer list has
 at least 64 neighbours per atom on average, the calculator may try a
 second list with a 0.1 Å skin. It tries once per outer list. The table
 shows the eligible call that triggers the trial. A dash means that the
@@ -57,10 +70,10 @@ calculator keeps the outer list.
 
 | Atoms | SM80 (A100) | SM100 (B200) | Other CUDA devices |
 |---|---:|---:|---:|
-| 64–383 | — | 256 | — |
+| 64–383 | 16 | 256 | — |
 | 384–1,023 | 16 | 256 | 128 |
 | 1,024–2,047 | 16 | 128 | 128 |
-| 4,096–65,536 | 16 | 16 | 16 |
+| 2,048–65,536 | 16 | 16 | 16 |
 
 All other sizes keep the outer list.
 
@@ -70,14 +83,22 @@ reference. A new GPU search uses the current positions. The calculator
 keeps the shorter list only if it removes at least 15% of the edges and
 the list is nonempty.
 
+If that component check fails on a 1.0 Å outer list, the calculator can
+instead try a 0.625 Å list around the original positions. Twice the
+largest Euclidean displacement must fit within that skin after a
+rounding allowance. The shorter list must be nonempty and save at least
+5% of the edges. It uses the same reference as the outer list, so one
+motion check can cover both. If the check fails, the calculator
+validates the original list before reusing it.
+
 When the distance between the two reference structures leaves enough
 of the outer skin for all motion allowed by the shorter list, one scan
 can validate both lists. The calculator still checks species, atom
 count, periodic flags and the cell. If the bound fails, it checks the
 outer list independently and rebuilds it when necessary.
 
-Every subsequent use checks the fixed cell and the same component limit
-against the shorter list's own reference positions. A failed check returns
+Each reuse of the 0.1 Å list checks the fixed cell and the same component
+limit against that list's own reference positions. A failed check returns
 to the ordinary list for the remainder of its lifetime. The two lists have
 distinct versions. The shorter list requires device neighbour arrays and
 sufficient free memory. An explicit `skin=0.5` or `TM_DETERMINISTIC=1`
@@ -593,7 +614,7 @@ Every subsequent reuse checks the original half-skin bound and each
 individual radius. A change in cell or an exceeded radius ends reuse.
 
 These choices affect the next search. Each reuse still checks every
-atom. The separate SM100 bare-structure policy keeps its existing widths.
+atom. The separate SM100 policy keeps its existing widths.
 A matching graph, device, output layout and staging buffers let
 the model submit and collect a force call synchronously. The cached
 arguments are specific to those buffers and that topology. Positions,
@@ -621,15 +642,17 @@ both `compute(atoms)` and `compute([atoms])` can reuse the list across
 calls on the same model. OMAT-0 medium uses the MPA-0 layout. Existing
 exports need no conversion. The sequence form returns energy of shape `(1,)`
 and stress of shape `(1, 3, 3)`. Forces have shape `(N, 3)` in both cases.
-On SM100 the bare `compute(atoms)` form also admits 6 Å MP-0 and
-MPA-0 layouts from 64 to 131,072 atoms, including other precisions
-and radial modes.
+On SM100, 6 Å MP-0 and MPA-0 layouts with 64 to 131,072 atoms
+also support reuse in other precisions and radial modes. This applies to
+`compute(atoms)` and to one-element lists, tuples and generators. A call
+with a single structure in a sequence keeps its batch dimensions.
 
-At 8–215 and 13,825–32,768 atoms, the initial probe requires
+Under the portable fp32 policy, at 8–215 and 13,825–32,768 atoms the initial probe requires
 each sampled Cartesian displacement to be below 0.04 Å. Larger changes
 take the fresh path. This sample only decides whether to build a padded
-list. Reusing it requires checking every atom. For bare structures on SM100, the separate
-admission rule still starts at 64 atoms.
+list. Reusing it requires checking every atom. On SM100, eligible fp32
+sequences keep the portable policy through 32,768 atoms. Direct calls
+use the SM100 policy from 64 atoms.
 
 When the cell changes, a valid list still supplies integer image
 offsets. Each call uploads the current cell and positions. CUDA can
