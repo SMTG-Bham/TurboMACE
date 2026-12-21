@@ -78,7 +78,11 @@ def test_density_conv_locations(tmp_path, precision):
               "TM_CONV_LOC", "TM_CONV_ORDER", "TM_FUSE", "TM_CONV_BASIS", "TM_CONV_BASIS_MIN",
               "TM_MX_BASIS_MIN", "TM_PAIR_GRID", "TM_PAIR_DEDUP")
     for tag, switches in (("reference", {"TM_CONV_ORDER": "1"}), ("auto", {})):
-        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **switches}, remove=remove)
+        # TM_CONV_ORDER also opts out of automatic forward schedules.
+        # Pin prefetch on both sides so the energy comparison isolates
+        # location reuse and keeps the same forward reduction order.
+        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0",
+                          "TM_FWD_PF": "0", **switches}, remove=remove)
         child = run_python(_RUN, tmp_path / f"{tag}.npz", precision, cwd=ROOT, env=env)
         cases = child.stderr.split("LOC CASE ")[1:]
         assert len(cases) == 24
