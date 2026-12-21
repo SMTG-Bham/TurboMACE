@@ -104,10 +104,15 @@ void MetalEngine::add_op(const std::string& kind, std::vector<int> in, int out, 
   impl->ops.push_back(std::move(op));
   impl->prepared = false;
 }
-void MetalEngine::set_options(const Options& o) {
+int64_t MetalEngine::default_quintic_budget() {
+  return quintic_limit([[NSProcessInfo processInfo] physicalMemory]);
+}
+void MetalEngine::set_options(const Options& o, bool automatic_budget) {
   o.validate();
   if (o.spline_rmin >= impl->r_max) throw std::invalid_argument("spline_rmin must be below the model cutoff");
   impl->opt = o;
+  if (automatic_budget) impl->opt.spline_mem_budget = cubic_limit;
+  impl->quintic_budget = automatic_budget ? default_quintic_budget() : o.spline_mem_budget;
   impl->prepared = false;
 }
 void MetalEngine::set_present_elements(const std::vector<int32_t>& els) {
@@ -212,12 +217,28 @@ std::map<std::string, int64_t> MetalEngine::memory_report() const {
                        E.dunit.bytes() + E.dgvec.bytes();
   m["outputs"] = E.dforces.bytes() + E.dvirial.bytes();
   int64_t ws = E.he.bytes() + E.gemm_scratch.bytes(), tables = 0;
+  // Reconstruct the coefficient high-water mark of the last preparation. Operators replace their
+  // buffers sequentially, so only one provider at a time holds both generations.
+  int64_t live = 0;
+  for (const auto& op : E.ops)
+    if (const auto* r = dynamic_cast<const MRadialOp*>(op.get())) live += r->previous_table_bytes;
+  int64_t peak = live;
   for (const auto& op : E.ops) {
     ws += op->workspace_bytes();
-    if (const auto* r = dynamic_cast<const MRadialOp*>(op.get())) tables += r->table_bytes();
+    if (const auto* r = dynamic_cast<const MRadialOp*>(op.get())) {
+      const int64_t bytes = r->table_bytes();
+      tables += bytes;
+      peak = std::max(peak, live + bytes);
+      live += bytes - r->previous_table_bytes;
+      if (E.prepared) {
+        const char* mode = r->R.exact ? "exact" : r->R.quintic ? "quintic" : "cubic";
+        m["radial " + std::to_string(r->out) + " " + mode] = bytes;
+      }
+    }
   }
   m["op_workspaces"] = ws;
   m["spline_tables"] = tables;
+  m["spline_tables_peak"] = peak;
   int64_t inp = 0;
   for (const auto& kv : E.inputs) inp += vb(kv.second);
   m["inputs"] = inp;

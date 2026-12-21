@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "name": "cuda-mp0-auto",
+  "defaults": {
+    "device": "cuda",
+    "threads": 1,
+    "scope": "e2e",
+    "outputs": "efs",
+    "radial": "spline",
+    "precision": "fp32",
+    "warmup": 40,
+    "samples": 7,
+    "iterations": 30,
+    "structure": {
+      "kind": "bulk",
+      "seed": 13
+    }
+  },
+  "cases": [
+    {
+      "name": "mp0-e2e-216",
+      "structure": {
+        "repeat": 3
+      }
+    },
+    {
+      "name": "mp0-e2e-512",
+      "structure": {
+        "repeat": 4
+      }
+    },
+    {
+      "name": "mp0-e2e-1000",
+      "structure": {
+        "repeat": 5
+      }
+    },
+    {
+      "name": "mp0-e2e-1728",
+      "structure": {
+        "repeat": 6
+      }
+    },
+    {
+      "name": "mp0-e2e-4096",
+      "structure": {
+        "repeat": 8
+      }
+    },
+    {
+      "name": "mp0-e2e-8000",
+      "structure": {
+        "repeat": 10
+      }
+    },
+    {
+      "name": "mp0-e2e-13824",
+      "structure": {
+        "repeat": 12
+      }
+    }
+  ]
+}

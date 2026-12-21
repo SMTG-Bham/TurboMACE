@@ -1111,21 +1111,38 @@ __global__ void k_pack_density(DSpline s, int rows, fp* dst) {
 
 // Six coefficients per column. Feed the existing materialised-weight consumers,
 // including per-view replay. No cubic kernel ever receives a quintic row.
+template <bool Paired, int Width = 32>
 __global__ void k_quintic_weights(DSpline sp, int64_t ne, int64_t e0, int64_t width, int64_t col,
                                   const int32_t* sender, const int32_t* receiver, const int32_t* species,
                                   const int64_t* ptr, int64_t nrow, const int32_t* local, const double* r,
                                   fp* weights, fp* derivatives) {
-  const int64_t e = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) / 32;
+  const int64_t e = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) / Width;
   if (e >= ne) return;
   const int s = species[sender[e0 + e]];
   const int t = receiver ? species[receiver[e0 + e]] : local[csr_row(ptr, nrow, e0 + e)];
   long long q;
   fp u, ih;
   const bool active = sp.locate_q(s, t, r[e0 + e], q, u, ih);
-  for (int64_t j = threadIdx.x % 32; j < width; j += 32) {
+  for (int64_t j = threadIdx.x % Width; j < width; j += Width) {
     fp v = 0, d = 0;
     if (active) {
-      const fp* a = sp.table + (q * sp.n_out + col + j) * 6;
+      const fp* src = sp.table + (q * sp.n_out + col + j) * 6;
+      fp a[6];
+      if constexpr (Paired) {
+        // Quintic tables have no prefix. Each column is three naturally
+        // aligned pairs even when a view starts on an odd column.
+        using Pair = std::conditional_t<std::is_same_v<fp, float>, float2, double2>;
+        const auto* pairs = reinterpret_cast<const Pair*>(src);
+#pragma unroll
+        for (int k = 0; k < 3; ++k) {
+          const Pair p = pairs[k];
+          a[2 * k] = p.x;
+          a[2 * k + 1] = p.y;
+        }
+      } else {
+#pragma unroll
+        for (int k = 0; k < 6; ++k) a[k] = src[k];
+      }
       v = a[0] + u * (a[1] + u * (a[2] + u * (a[3] + u * (a[4] + u * a[5]))));
       if (derivatives)
         d = ih * (a[1] + u * (2 * a[2] + u * (3 * a[3] + u * (4 * a[4] + u * 5 * a[5]))));
@@ -1137,6 +1154,8 @@ __global__ void k_quintic_weights(DSpline sp, int64_t ne, int64_t e0, int64_t wi
 
 struct CRadial : COp {
   bool quintic = false;
+  const bool paired_quintic = env_on("TM_CUDA_QUINTIC_PAIRS");
+  const bool wide_quintic = env_on("TM_CUDA_QUINTIC_WIDE");
   DBuf<fp> density;
   bool dv_self() const override { return true; }  // (no backward: the convs take the distances' gradient)
   CudaRadial R;
@@ -1146,7 +1165,7 @@ struct CRadial : COp {
   // Host builds only. Keep reusable fp32 rows in upload order, as on Metal.
   std::unique_ptr<float[]> host_rows;
   size_t host_count = 0;
-  void prepare_host(CudaEngineImpl& E, bool use_five) {
+  void prepare_host(CudaEngineImpl& E, bool use_five, bool prune = false) {
     const bool direct = std::is_same_v<fp, float> && env_on("TM_TABLE_PAR");
     std::unique_ptr<float[]> next;
     size_t count = 0;
@@ -1159,7 +1178,7 @@ struct CRadial : COp {
     }
     try {
       R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, std::is_same_v<fp, float>,
-                            RadialOp::pair_grid_enabled(), true, false, false, nullptr, use_five);
+                            RadialOp::pair_grid_enabled(), true, false, false, nullptr, use_five, prune);
     } catch (...) {
       R.host.float_buffer = nullptr;
       R.host.table_cache.valid = false;
@@ -1238,6 +1257,46 @@ struct CRadial : COp {
     }
     uploaded = true;  // only after every upload that can throw: a failed upload leaves the next call to retry
   }
+  // After projection pruning the second convolution needs only 256 of
+  // its 1280 columns. Keep grid selection and error checks on the complete
+  // table. Only the physical row stride changes for inference.
+  int64_t pack_pruned_rows(CudaEngineImpl& E, int64_t pitch) {
+    if (sizeof(fp) != 4 || E.mixed || E.alch || R.host.per_pair || pitch != 1792 ||
+        R.table.n % (4 * pitch) != 0) return pitch;
+    int scalar = 0, angular = 0;
+    for (const auto& op : E.ops) {
+      if (std::find(op->in.begin(), op->in.end(), out) == op->in.end()) continue;
+      int64_t lo = 0, hi = 0;
+      bool high = false;
+      if (op->in.size() != 3 || op->in[2] != out || op->in[0] == out || op->in[1] == out ||
+          !op->conv_columns(lo, hi, high)) return pitch;
+      if (high && lo == 512 && hi == 768) ++angular;
+      else if (!high && lo == 0 && hi == 512) ++scalar;
+      else return pitch;
+    }
+    if (scalar != 1 || angular != 1) return pitch;
+
+    const size_t rows = R.table.n / (4 * pitch);
+    int l2 = 0;
+    CK(cudaDeviceGetAttribute(&l2, cudaDevAttrL2CacheSize, E.device));
+    if (l2 <= 0 || rows * 256 * 4 * sizeof(fp) <= size_t(l2)) return pitch;
+    // One extra 128-byte line breaks the 4 KiB stride multiple while
+    // retaining aligned loads. Both tables must fit during the copy.
+    constexpr size_t width = 768, stride = width + 8;
+    const size_t count = rows * 4 * stride;
+    if (int64_t((R.table.n + count) * sizeof(fp)) > E.opt.spline_mem_budget) return pitch;
+    DBuf<fp> packed;
+    try {
+      packed.ensure_exact(count);
+    } catch (const cuda_detail::OutOfMemory&) {
+      return pitch;
+    }
+    CK(cudaMemcpy2DAsync(packed.p, 4 * stride * sizeof(fp), R.table.p, 4 * pitch * sizeof(fp),
+                         4 * width * sizeof(fp), rows, cudaMemcpyDeviceToDevice, E.stream));
+    R.table = std::move(packed);
+    if (env_flag("TM_DEBUG")) fprintf(stderr, "spline (device): packed 768 columns at stride 776\n");
+    return stride;
+  }
   void prepare(CudaEngineImpl& E) override {
     // fp64 planes (TM_SPLINE_PLANES, default on; W3): row q holds [n_out] (a, b) pairs, then [n_out] (c, d) pairs
     static const bool planes_env = env_on("TM_SPLINE_PLANES");
@@ -1253,6 +1312,7 @@ struct CRadial : COp {
     const char* force = std::getenv("TM_CUDA_QUINTIC");
     automatic = E.opt.spline && !(force && *force);
     use_five = E.opt.spline && !automatic && env_on("TM_CUDA_QUINTIC");
+    const bool prune = automatic && E.opt.spline_mem_budget > 0 && env_on("TM_CUDA_GRID_PRUNE");
     bool dev = false;
     TbPrevious reuse = std::exchange(previous, TbPrevious{});
     if (env_on("TM_TABLE_DEVICE") && E.opt.spline) {
@@ -1267,7 +1327,7 @@ struct CRadial : COp {
         // to 128 bytes in every row (and in both fp64 planes). Only the stored
         // stride changes. The builder still fits and tests 1794 logical columns.
         if (R.host.n_out == 1794 && (planes || sizeof(fp) == 4) &&
-            (E.sm80 || E.sm100)) {
+            (E.sm80 || E.sm100 || (sizeof(fp) == 4 && !E.mixed))) {
           pitch = 1800;
           prefix = int(112 / sizeof(fp));
         }
@@ -1280,7 +1340,8 @@ struct CRadial : COp {
         const int64_t initial_pitch = pitch;
         auto build = [&] {
           auto attempt = [&] {
-            return build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes, prefix, pitch, reuse, old, use_five, short_lo, short_hi);
+            return build_tables_device<fp>(E, R.host, E.spline_err, R.table, planes, prefix, pitch, reuse, old,
+                                           use_five, short_lo, short_hi, prune);
           };
           if (!attempt()) return false;
           if (automatic && !use_five && !R.host.use_spline && E.opt.spline_mem_budget) {
@@ -1312,13 +1373,14 @@ struct CRadial : COp {
     }
     // incremental: preserve the previous host rows through the fill, then upload the new table once.
     if (!dev) {
-      prepare_host(E, use_five);
+      prepare_host(E, use_five, prune && !use_five);
       if (automatic && !use_five && !R.host.use_spline && E.opt.spline_mem_budget) {
         use_five = true;
         prepare_host(E, true);
       }
     }
     quintic = use_five && R.host.use_spline;
+    if (dev && R.host.use_spline && !quintic && !prefix) pitch = pack_pruned_rows(E, pitch);
     if (env_flag("TM_DEBUG") || env_flag("TM_PROFILE"))
       fprintf(stderr, "CUDA radial: %s, %lld coefficient bytes\n",
               quintic ? "quintic" : R.host.use_spline ? "cubic" : "exact",
@@ -1497,7 +1559,10 @@ struct CRadial : COp {
       throw std::runtime_error("exact radial MLP: graph-sized edge geometry is not available");
     R.Wm.ensure(size_t(Ne * no));
     R.dWm.ensure(size_t(Ne * no));
-    run(E, 0, Ne, R.Wm.p, R.dWm.p, no, 0, 0, dg.size(), true);
+    // Only backward consumers read the derivatives. Keep their workspace
+    // stable when alternating energy-only and gradient graph replays.
+    const bool der = !quintic || E.grads_now || !values_on();
+    run(E, 0, Ne, R.Wm.p, R.dWm.p, no, 0, 0, dg.size(), der);
   }
   // groups covering columns [c0, c1): the first and one past the last, and the column range they span
   void groups_of(int64_t c0, int64_t c1, size_t& g0, size_t& g1, int64_t& lo, int64_t& hi) const {
@@ -1561,7 +1626,13 @@ struct CRadial : COp {
   void run(CudaEngineImpl& E, int64_t ebase, int64_t Ne, fp* Wm, fp* dWm, int64_t ld, int64_t coff, size_t g0,
            size_t g1, bool der) {
     if (quintic) {
-      k_quintic_weights<<<nblocks(Ne * 32, 128), 128, 0, E.stream>>>(
+      // SM80 benefits only when also evaluating derivatives. On SM100,
+      // use the wider launch for fp32 storage in either output mode.
+      const bool wide_device = (E.sm80 && der) || (E.sm100 && sizeof(fp) == 4);
+      const bool wide = wide_device && paired_quintic && wide_quintic && ld == 1794;
+      const auto kernel = wide ? k_quintic_weights<true, 128>
+                          : paired_quintic ? k_quintic_weights<true> : k_quintic_weights<false>;
+      kernel<<<nblocks(Ne * (wide ? 128 : 32), 128), 128, 0, E.stream>>>(
           R.sp, Ne, ebase, ld, coff, E.gv.sender.p, E.gv.receiver.p, E.gv.species_all.p,
           E.gv.row_ptr.p, E.gv.N, E.gv.species.p, E.gv.r.p, Wm, der ? dWm : nullptr);
       CK(cudaGetLastError());
@@ -2255,7 +2326,9 @@ struct CZbl : COp {
     const bool compact = !medium && sm100_pair && !small_split && E.gv.N >= 64 &&
                          E.gv.N < 1024 && E.gv.N == E.g.N && !E.geo_tiled && !E.repeated_weights &&
                          !E.halo.on && !E.active_tile_rows && !E.checkpoint &&
-                         E.gv.E >= 32 * E.gv.N && E.gv.E <= 96 * E.gv.N;
+                         E.gv.E >= 32 * E.gv.N &&
+                         (E.gv.E <= 96 * E.gv.N ||
+                          (sizeof(fp) == 4 && E.gv.N > 4LL * E.n_sm && E.gv.E <= 128 * E.gv.N));
     // Complement the small packed pass for complete 1794-column MPA-0
     // graphs with longer fp32 or mixed neighbour lists.
     const bool wide_mpa = !medium && sm100_pair && sizeof(fp) == 4 &&

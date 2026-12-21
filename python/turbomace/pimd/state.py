@@ -108,6 +108,10 @@ class RingPolymerState:
         """Sum of per-atom values ``[A, ...]`` over the atoms of each walker: ``[W, ...]``."""
         import torch
 
+        # A single ring-polymer system needs no atomic scatter. CUDA index_add_
+        # can otherwise change the last bits of logged estimators between runs.
+        if self.W == 1 and values.is_cuda:
+            return values.sum(0, keepdim=True, dtype=values.dtype)
         out = torch.zeros((self.W,) + tuple(values.shape[1:]), dtype=values.dtype, device=values.device)
         return out.index_add_(0, self.walker, values)
 

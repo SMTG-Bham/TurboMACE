@@ -130,6 +130,31 @@ Use :doc:`cv` to define each coordinate. Pass a :class:`NativeBias` to :meth:`MD
 
 .. autoclass:: Wall
 
+Native enhanced sampling
+------------------------
+
+See :doc:`../../guide/native-sampling` for setup and restarts,
+:doc:`../../guide/hill-grid` for grid deposition and
+:doc:`../../guide/expanded` for temperature and pressure ladders.
+
+.. autoclass:: Metadynamics
+   :members:
+
+.. autoclass:: GridMetadynamics
+   :members:
+
+.. autoclass:: OPES
+   :members:
+
+.. autoclass:: MultiThermal
+   :members:
+
+.. autoclass:: MultiThermalMultiBaric
+   :members:
+
+.. autoclass:: OPESExpanded
+   :members:
+
 Biasing with PLUMED
 -------------------
 

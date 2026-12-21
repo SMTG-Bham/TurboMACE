@@ -14,6 +14,11 @@ The {download}`figure provenance record <_static/paper/PROVENANCE.txt>` identifi
 
 ![Prepared-graph throughput on one A100 by size and precision](_static/paper/throughput.svg)
 
+For the [B200 paired convolution comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-medium-pair.md),
+time resident graphs on both sides of six and 24 atoms per SM. Include
+[single cells and batches around the lower boundary](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-pair-crossover.md).
+Warm up until GPU clocks stabilise. Short runs after idle periods can include frequency changes.
+
 When comparing wide fp64 layers across GPUs, check `TM_DEBUG=1` in a
 separate run. A message about the shared bytes required by a forward split
 means the timed layer uses one warp per channel group on that device.
@@ -96,6 +101,14 @@ Tile, offload, halo and long-range paths keep their existing checks.
 
 RFO and trust-region relaxation select compact storage automatically for [large CUDA batches](guide/relax.md). Use `TM_RELAX_SUBSPACE=1` as the dense storage control while keeping the same projected steps. For D padded coordinates and K allocated directions, the basis and matrix use D × K + K² values per system. Compare time to the same force threshold against the default and L-BFGS. Include spare columns, dense fallback and model workspace when measuring peak memory.
 
+## Measuring Metal spline memory
+
+Time the first call, the first call after adding elements and repeated calls
+separately. The [Metal memory report](reference/configuration.md#metal-spline-memory)
+tracks coefficient storage. Sample the process footprint separately to include
+workspaces and driver allocations. The [Metal spline benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md#metal-spline-memory-and-throughput)
+compares the automatic limits with a fixed 512 MiB budget on the same Mac.
+
 ## Measuring CPU spline preparation
 
 Time the first evaluation after loading a fresh engine separately from warm calls.
@@ -106,6 +119,38 @@ Measure process peak memory separately from coefficient storage. During growth
 old and new buffers can coexist.
 
 ## Timing your own runs
+
+Record the exporter revision alongside the engine revision. Symmetric
+contraction compaction can reduce file size and the number of intermediate
+products. Measure warm inference separately because kernels can use
+different representations of the same contraction.
+For optional column merging, compare the number of stored weight slices
+and coefficient entries as well. The CPU engine combines the weights
+before the atom loop, so fewer columns need not reduce per-step work.
+For `--factor-symcon`, compare the number of distinct products across
+blocks of each operation. The [r2SCAN measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/moment-factoring.md)
+show faster CPU contractions with little effect on full calls. CUDA's
+coupling trees can reconstruct the same calculation from either file.
+
+For [single-element exports](guide/export.md#export-for-one-element),
+time the complete warm call with the same species, coordinates, precision
+and thread placement. In [r2SCAN silicon tests](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/single-element-cpu.md)
+the Python CPU loader reduced inference time by 6–15%. The first convolution
+used 64 channels. The second kept 128. Restricting the element tables
+alone gave no consistent GPU gain. In [CUDA exact-mode tests](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/single-element-exact-cuda.md),
+the loader also narrowed the first convolution. Compare the same restricted
+file across revisions and keep the exact and spline timings separate.
+
+For [two-element exports](guide/export.md#export-for-a-subset-of-elements),
+the first convolution can share 128 radial columns in place of 512 in
+CUDA exact fp32 and fp64. The [H/O comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/binary-exact-cuda.md)
+uses the same file in both loaders. Keep spline mode as a separate
+baseline when choosing the fastest mode for your workload.
+
+For default fp32 spline inference, the
+[CUDA row alignment comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/spline-row-alignment.md)
+measures a three-element graph with the original r2SCAN export.
+The B200 already used this layout and serves as a control.
 
 Run the same workload on an idle machine. Keep the model, precision, thread count,
 batch size, graph construction and requested outputs fixed. Warm up the model before
@@ -168,7 +213,9 @@ before comparing warm calls. For 384 to 2,047 atoms on A100, compare
 automatic skin with a fixed skin over at least 128 calls. Use `skin=1.0`
 below 1,024 atoms and `skin=0.5` from 1,024 atoms. If displacement
 invalidates the new list soon after call 16, the extra build can cost
-more than it saves. For 64 to 1,023 atoms on B200, compare
+more than it saves. For the [call 128 trial](guide/compute.md#ase-calculator-lists),
+time at least 310 calls and compare with a run that leaves the inner skin
+soon after call 128. For 64 to 1,023 atoms on B200, compare
 `skin="auto"` with `skin=1.0` after 330 warm-ups. See the
 [small-system measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-929.md).
 For 4,096 to 65,536 atoms on CUDA, use `skin=0.5` and at least 30 warm-ups. Also test moving frames that leave the
@@ -227,6 +274,25 @@ separate the effect of pinned host outputs from matrix tile selection.
 On A100 the changes together reduced the time for a 512-atom silicon cell by 4.2%
 with MP-0 and 3.7% with MPA-0. The neighbouring 511- and 513-atom cells benefited less.
 
+## Radial inference on MP-0
+
+In the [MP-0 medium comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-radial-prefix.md),
+the CUDA fp32 loader reduced radial output width from 1,792 to 768.
+At 1,000 atoms, cached-graph wall time for energy, forces and stress
+fell by 15% on RTX 3060, 25% on A100 and 23% on B200. Both runs already
+skipped zero angular projections. These measurements use `radial="exact"`.
+The default spline path keeps the original grid.
+
+For [fp32 spline measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-spline-prefix.md),
+check `TM_DEBUG=1` in a separate run for `packed 768 columns at stride 776`.
+Compare steady-state latency separately from table preparation, which
+temporarily holds both layouts.
+
+For the [three-element MP-0 comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-edge-pullback.md),
+the first convolution takes over part of the final force calculation.
+Compare the sum of `bwd conv` and `bwd final` in separate profiles.
+Use unprofiled wall time for the overall speedup.
+
 ## Single-call timing on B200
 
 In the [B200 projection measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-projection-929.md),
@@ -279,7 +345,10 @@ fixed. The [BlueBEAR measurements](https://github.com/SMTG-Bham/TurboMACE/blob/m
 show small gains on thermal frames and small slowdowns on some crystals.
 Setting `TM_FWD_CPT=1` bypasses both tile sizes.
 
-On SM86, include sizes on either side of 512 atoms in fp32 and 8,192 in
+On SM86, include sizes on either side of 216 atoms for one species and
+512 for three in fp32. At 216–511 atoms, compare the
+[ordered receiver timings](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/sm86-short-shell.md)
+on a single species with the same skin and mean degree. Check the 8,192-atom threshold in
 mixed precision. Record the active edge count, since changes to the
 neighbour skin can also change the schedule. Time the default against `TM_FWD_CPT=1` in fresh
 processes with the same prepared species and neighbour lists. Compare the
@@ -313,13 +382,49 @@ automatic fp32 linear kernels with their generic counterparts. Include
 partial species tiles as well as multiples of 128 rows.
 
 On SM80, check `SM80 slab grid` with `TM_DEBUG=1` around the fp32
-forward threshold of 1,024 atoms. Turn debugging off before timing.
+forward threshold of 1,024 atoms, or 896 for eligible dense binary graphs.
+On SM100 check `SM100 medium paired` and `SM100 dense receiver` separately.
+Turn debugging off before timing. The [dense MgO comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-dense-schedule.md)
+includes both static calls and replay of identical moving frames.
 
-On SM80, include 216–2,047 atom fp32 cells in backward timings. Check `TM_DEBUG=1`
-for the small joint receiver outside the timed loop. To measure the reduction
-across four warps, bracket 12 atoms per SM, include graphs above 2,048 atoms and compare the receiver
-pass in a separate `TM_PROFILE=1` run. Repeat after a long warm-up,
-since sub-millisecond timings can change with GPU clocks.
+For [SM80 harmonic loads](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-receiver-loads.md)
+check `conv recv pass` within `bwd conv` separately from full wall time.
+Use a long warm-up on A100 to avoid timing clock changes during sampling.
+
+For [compact centred lists](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-compact.md),
+include the one-time host copies and filtering in a short trajectory
+measurement. Compare a second trajectory whose list stays unfiltered.
+
+When measuring [native host overhead](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-host.md),
+alternate both implementations on a warmed graph as well as running
+the two independent processes. Record the cost of copying results.
+For [checked CUDA submission](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-fixed-call.md)
+time the complete public call. Kernel timings alone omit the host
+checks, argument conversion and selection of the current stream.
+
+For the [first convolution](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-early.md),
+compare the default with `TM_CONV_BASIS_MIN=200` in separate processes.
+Time warm calls separately from the cost of constructing the products.
+
+For [small binary graphs](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-small-joint.md),
+check whether the default already used the joint kernel. At two or more
+atoms per SM the lower bound is unchanged.
+
+For the CUDA fp32 joint angular receiver, compare the same dense system
+on both builds with automatic settings. Check `TM_DEBUG=1` for
+`small joint receiver` outside the timed loop. Measure both the backward
+convolution and the full energy, force and virial call. Alternate builds
+after warm-up to check for clock drift. See the [two-GPU comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-joint-receiver.md).
+
+For [radial accumulation](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-receiver-radial.md),
+check for `factored joint radial derivative` before timing. The joint
+kernel can also run above 2,048 atoms. Compare against the previous
+build or use `TM_RECV_RADIAL=0` in a separate process. Profile
+`conv recv pass` separately from warmed wall time.
+
+On SM80, include 216–2,047 atom fp32 cells and graphs above 2,048
+atoms. Bracket 12 atoms per SM and check for `SM80 joint block sums`
+to identify the four-warp reduction in a separate debug run.
 
 On SM80 and SM86, compare the default fp32 single-pair grid against
 `TM_GRID_STEPS=1`. Use `TM_DEBUG=1` separately to verify whether the
@@ -426,6 +531,86 @@ it saved 2.5–4.4% on these models at 4,096 and 32,768 silicon atoms but cost 2
 at 512 atoms. These figures apply to the tested hardware and workloads.
 
 For large mixed layers, compare the automatic 128-column kernel with `TM_MX_BN=128` only when every layer under test already selects this width. For a whole-model comparison, use the same default settings in both builds. See the [B200 mixed linear measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-mixed-linear-2026-12-15.md).
+
+### Compact edge gradients
+
+Eligible SM100 calls use compact gradients by default. Below 2,048 atoms,
+fp32 and mixed graphs with more than 128 edges per atom on average retain
+the full gradient to limit stress roundoff on compressed cells.
+SM80 also enables compact gradients in fp32 and mixed precision from four
+atoms per SM with an average of 32–128 edges per atom. Set `TM_RECV_COMPACT_GY=0` to disable them.
+On SM80, `TM_RECV_COMPACT_GY=1` requests the original override with
+a minimum of 2,048 atoms. The joint receiver stores its radial derivative and three
+angular components in one row. The first convolution contributes directly
+to the edge-vector gradient. The forward harmonics still use 16 columns.
+Check for `compact joint gradient` with `TM_DEBUG=1` outside the timed loop.
+The SM80 block kernel overwrites all four columns, including zeros on
+inactive edges. The warp kernel clears four floats per edge and uses atomics.
+The automatic mixed SM80 kernel collects live spline records in the
+original order within each tile. It skips inactive records before
+reading their angular data and retains the original edge index for writes.
+
+An eligible SM80 forward kernel reuses a weighted input across angular
+outputs, then restores the common coupling scale after reduction.
+This changes fp32 rounding. Look for `SM80 scaled forward` with
+`TM_DEBUG=1`. An explicit `TM_FWD_CPT` or deterministic mode keeps
+the original forward reduction.
+
+For three-element SM100 systems with at least two and fewer than three
+atoms per SM, benchmark the full force call with 32–96 edges per atom.
+A receiver in this range divides its edges over five blocks in fp32 or
+three in mixed precision. Each block works on a disjoint set of edges.
+The first layer can also group edges by sender element at these sizes.
+
+On SM100, the compact warp kernel uses four adjacent output lanes. It can
+pair each sender update with its radial derivative in one vector FMA.
+Use `TM_RECV_RADIAL=0` to compare per-path sums. For calls above 1,280 atoms
+with forces and a virial, `TM_DVEC_DEFER=0` isolates the cost of finishing
+the reduction in the original edge kernel. The new schedule reserves six
+blocks in the force launch and keeps the original order of FP64 sums.
+
+The figures below measure the earlier **layout-only experiment**. They
+predate the SM100 changes to forward scheduling, radial arithmetic and
+virial reduction. Measure the combined effect with the same coordinates,
+precision, requested outputs and warm-up on both builds.
+
+The table gives milliseconds per energy, force and strain-derivative call
+with the switch off → on. The percentage is the change in elapsed time.
+The 20 December 2026 measurements used MPA-0 for Si and OMAT-0 for
+SrTiO₃, spline radial evaluation and a resident graph with changing host
+coordinates. The graph included a 0.012 Å skin. Each frame displaced the
+initial coordinates by at most 0.003 Å per component.
+Each pair ran on one GPU in off, on, on, off order in separate processes.
+After at least 0.75 seconds of warm-up, each process took the median of
+four block medians with 64 frames per block through 5,000 atoms and 24
+above that. Each table entry averages two process medians. Compilation
+and graph construction are excluded. Small differences can reflect clock
+variation. That experiment kept the switch off by default.
+
+| System | Precision | A100 80 GB (ms) | B200 (ms) |
+| --- | --- | ---: | ---: |
+| Si 4,096 | fp32 | 3.174 → 3.158 (−0.48%) | 1.159 → 1.157 (−0.16%) |
+| Si 4,096 | mixed | 2.660 → 2.647 (−0.49%) | 1.035 → 1.023 (−1.16%) |
+| Si 32,768 | fp32 | 24.056 → 24.024 (−0.13%) | 7.891 → 7.881 (−0.12%) |
+| Si 32,768 | mixed | 20.063 → 19.961 (−0.50%) | 7.245 → 7.174 (−0.99%) |
+| SrTiO₃ 5,000 | fp32 | 5.743 → 5.694 (−0.85%) | 1.956 → 1.950 (−0.28%) |
+| SrTiO₃ 5,000 | mixed | 4.877 → 4.861 (−0.33%) | 1.786 → 1.768 (−1.00%) |
+| SrTiO₃ 40,000 | fp32 | 44.030 → 43.780 (−0.57%) | 14.782 → 14.775 (−0.05%) |
+| SrTiO₃ 40,000 | mixed | 36.446 → 36.369 (−0.21%) | 13.031 → 12.941 (−0.70%) |
+
+For 4,096-atom Si in mixed precision, throughput rose from 1.540 to 1.547
+million atom-steps/s on A100 and from 3.959 to 4.005 million on B200.
+Separate CUDA traces showed the edge-vector and virial kernel falling
+from 36.7 to 31.9 µs on A100 and 22.4 to 20.4 µs on B200. The receiver
+still accounted for most of the backward convolution time.
+
+The allocation stays full-sized so the same model can switch back to the
+general receiver. On 4,096-atom Si, sampled peak GPU memory was unchanged
+at 1,842 MiB (fp32) and 1,854 MiB (mixed) on A100 and
+2,105 MiB and 2,107 MiB respectively on B200.
+The initial and final frames had identical energies per atom across settings.
+Maximum absolute differences were below 1.2 × 10⁻⁶ eV/Å for force
+components and 10⁻⁹ eV/Å³ for strain derivatives divided by volume.
 
 ### Large fp32 graphs
 
@@ -619,9 +804,28 @@ changing-cell comparison, distinguish automatic verification of all
 coordinates from passing a known deformation to a prepared scan.
 For small independent movements, compare both default ASE calculators
 with the same requested properties. Benchmark direct `compute(atoms)` separately.
-On eligible SM100 inputs compare automatic reuse with `skin=0` on
+For CUDA fp32 spline MP-0, MPA-0 and OMAT-0 with 8–32,768 atoms, measure both
+`compute([atoms])` and `compute(atoms)` with the same outputs. Compare
+[automatic reuse](guide/compute.md#automatic-neighbour-list-reuse) with `skin=0` on
 identical frames. Report the first call, list build, warm hits and
-unrelated inputs separately. See the [B200 moving-frame measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-auto-skin-880.md).
+unrelated inputs separately. Independent perturbations around one geometry
+can still share a list. For [bounded motion](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-auto-motion.md),
+compare each default with its own zero-skin control before attributing
+a gap to neighbour search. For [centred lists](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-auto-centre.md),
+include the extra search on hit 32 when measuring short trajectories.
+Compare the number of stored edges before and after the search.
+See the [MPA-0 and OMAT-0 results](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-density-auto.md),
+the [MP-0 results on three GPUs](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-mp0-auto.md)
+and [B200 moving-frame measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-auto-skin-880.md).
+See the [native results for small cells](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-auto-small.md)
+for moving frames and unrelated inputs.
+See the [native results for large cells](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-auto-large.md)
+for moving frames and unrelated inputs.
+The [8- and 32,768-atom measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-auto-limits.md)
+include a sheared cell and memory checks at the upper limit.
+For [direct submission after a rebuild](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-cell-submission.md),
+compare fixed and changing cells at the same list hit count. Time the
+native sequence call separately from the integrator.
 See the [B200 comparisons](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-promotion-877.md).
 
 For a fixed repeated crystal, time ordinary cell recognition against a
@@ -685,6 +889,21 @@ The domain-scaling runs used one to thirty 40 GB A100 GPUs connected over PCIe a
 Strong scaling keeps the total system size fixed. Weak scaling keeps the work per GPU fixed.
 
 ## CPU engine
+
+On AVX-512, compare force and stress calls with the default and
+`TM_CONV_BWD_ZMM=0` in separate processes. The receiver and paired-edge
+backward kernels use 64-byte vectors from 64 channels when a row fits
+whole pairs of vectors. Energy-only calls skip that work. Keep the forward
+kernel setting fixed. See the [r2SCAN measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cpu-conv-backward-avx512.md).
+
+In fp32, AVX-512DQ builds reduce each 16-lane angular derivative in
+registers. The additions still pair the lower half with the upper half
+at every step. See the [reduction measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cpu-angular-sums.md).
+
+The CPU one-pass backward kernel skips the angular sum for identity
+couplings. The [paired-edge measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cpu-direct-harmonics.md)
+compare the same files with identical folding and precision settings.
+The shortcut does not apply to energy-only calls.
 
 The generated measurements below cover energy, forces and stress on a prebuilt graph
 on one Xeon socket. The controlled CPU runs use commit `30d33575` and GCC 13.3. These are historical measurements. Later CPU changes are outside their scope, and the CPU code comparison used Symmetrix-XL 0.1.2. Each comparison names its model, CPU and thread count.

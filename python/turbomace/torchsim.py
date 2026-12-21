@@ -40,7 +40,7 @@ def _with_open_cell(tm: TurboMACE, value: Optional[str]) -> TurboMACE:
     if value is None or not open_cell_applies(tm.program) or open_cell(tm.program) == value:
         return tm
     return TurboMACE(tm.program, device=tm.device, radial=tm.radial, spline_tol=tm.spline_tol,
-                     precision=tm.precision, dispersion=tm.dispersion, spline_mem_budget=tm.spline_mem_budget,
+                     precision=tm.precision, dispersion=tm.dispersion, spline_mem_budget=tm._spline_budget_option,
                      num_threads=tm.num_threads or None, polar_open_cell=value)
 
 

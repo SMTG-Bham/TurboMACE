@@ -241,7 +241,7 @@ class _CommitteeEvaluator(_SumEvaluator):
         return result
 
 
-_MODEL_OPTIONS = ("device", "precision", "radial", "spline_tol", "spline_mem_budget", "dispersion")
+_MODEL_OPTIONS = ("device", "precision", "radial", "spline_tol", "dispersion")
 
 
 def mean_model(models, weights=None, **load_options):
@@ -277,7 +277,8 @@ def mean_model(models, weights=None, **load_options):
     models = list(models) if not isinstance(models, (str, bytes)) and hasattr(models, "__iter__") else [models]
     loaded = [m for m in models if isinstance(m, TurboMACE)]
     if loaded and not load_options:
-        options = [{k: getattr(m, k) for k in _MODEL_OPTIONS} for m in loaded]
+        options = [dict({k: getattr(m, k) for k in _MODEL_OPTIONS}, spline_mem_budget=m._spline_budget_option)
+                   for m in loaded]
         if any(o != options[0] for o in options):
             raise CommitteeMergeError("the members were loaded with different options (device, precision, radial, "
                                       "spline_tol, spline_mem_budget, dispersion): pass the mean model's options")

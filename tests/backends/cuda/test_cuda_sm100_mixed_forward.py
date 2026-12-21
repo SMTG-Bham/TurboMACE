@@ -59,16 +59,22 @@ def test_ordered_mixed_forward(tmp_path, model):
         env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", **override}, remove=controls)
         child = run_python(_RUN, tmp_path / f"{tag}.npz", tag, model, *map(str, sizes), cwd=ROOT, env=env)
         assert "using the generic CUDA kernels" not in child.stderr, child.stderr[-2000:]
-        if tag == "auto" and marker not in child.stderr and "generating paired fp32 receiver FMAs" not in child.stderr:
-            pytest.skip("requires a CUDA 13 build with paired kernels")
         if tag == "auto":
+            # MP-0 exports with a two-path second layer cannot use the
+            # ten-path kernel. Check their fallback against exact fp64 too.
+            two_paths = model == "TM_REPEATED_MP0" and "conv: n_ins 2 " in child.stderr
+            if not two_paths and marker not in child.stderr and "generating paired fp32 receiver FMAs" not in child.stderr:
+                pytest.skip("requires a CUDA 13 build with paired kernels")
             # The automatic mixed program should compile once, including on a cold cache.
             assert "forward kernels spill under launch bounds" not in child.stderr, child.stderr[-4000:]
         cases = child.stderr.split("PAIR CASE ")[1:]
         assert len(cases) == len(sizes), child.stderr
         for n, case in zip(sizes, cases):
-            density = model == "TM_REPEATED_MPA0" and 3 * sms <= n <= 4 * sms
-            assert (marker in case) == (tag == "auto" and (density or n >= threshold)), (tag, n, case)
+            tile = model == "TM_REPEATED_MPA0" and 2 * sms < n <= 4 * sms
+            assert ("SM100 shared ordered forward" in case) == (tag == "auto" and tile), (tag, n, case)
+            density = model == "TM_REPEATED_MPA0" and 4 * sms < n < threshold
+            paired = tag == "auto" and not two_paths and (density or n >= threshold)
+            assert (marker in case) == paired, (tag, n, case)
     with np.load(tmp_path / "exact.npz") as ref:
         for tag in ("auto", "compact", "deterministic"):
             with np.load(tmp_path / f"{tag}.npz") as got:

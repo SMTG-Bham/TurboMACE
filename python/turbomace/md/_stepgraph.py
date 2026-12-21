@@ -88,7 +88,7 @@ class StepGraph:
             self.ref_sys = b.system
         self.nstep, self.slot = z(dt=torch.int64), z(1, dt=torch.int64)
         self.nl_version = None
-        self.pre_g = self.post_g = None
+        self.pre_g = self.post_g = self.idle_post_g = None
         self.pool = torch.cuda.graph_pool_handle()
         self._init_fused(b, stepper)
         self._previous_event = None
@@ -337,6 +337,8 @@ class StepGraph:
         for kn, t in others.items():
             self.state_v[kn].copy_(t)
         b.pos.copy_(pos)
+        if hasattr(b.native_bias, "restore_grid"):
+            b.native_bias.restore_grid()
         b.vel.copy_(vel)
         if gst is not None:
             b.gen.set_state(gst)
@@ -348,6 +350,15 @@ class StepGraph:
             self._warm()
             self.pre_g = self._capture(self._pre)
             self.post_g = self._capture(self._post)
+            # Pace is known from the host loop, even during speculation. Capture
+            # the ordinary step separately so it runs no kernel compression.
+            bias = b.native_bias
+            if hasattr(bias, "skip_deposit") and bias.spec.pace > 1:
+                bias.skip_deposit = True
+                try:
+                    self.idle_post_g = self._capture(self._post)
+                finally:
+                    bias.skip_deposit = False
             if gst is not None:
                 b.gen.set_state(gst)
 
@@ -398,7 +409,10 @@ class StepGraph:
         self.pre_g.replay()
 
     def post(self):
-        self.post_g.replay()
+        if self.idle_post_g is not None and (self.b.step + 1) % self.b.native_bias.spec.pace:
+            self.idle_post_g.replay()
+        else:
+            self.post_g.replay()
 
     def checks(self, k):
         """The chunk's ``(bound, probe)`` pairs of its first ``k`` steps, flattened (device)."""

@@ -236,6 +236,35 @@ def test_yes_cells_run_on_this_machine(backend, models, program, water):
     assert np.isfinite(exact.compute(water)["energy"])
 
 
+@pytest.mark.parametrize("backend", LOCAL_BACKENDS)
+def test_memory_row_holds_on_this_machine(backend, models):
+    """The memory row: the engine reports and releases its memory, and has no host offload (CUDA's alone)."""
+    tm = _model(models, backend)
+    assert isinstance(tm.engine.memory_report(), dict)
+    tm.engine.release_workspace()
+    _engine_lacks(models, backend, ("host_offload",))
+    assert cap.feature("memory")["cells"][backend]["status"] == "yes"
+
+
+def test_memory_and_stream_rows_match_the_gpu_bindings():
+    """CUDA and HIP cells of the memory and stream rows, at the source level: what each binding exposes."""
+    cuda = (ROOT / "cpp/bindings/module.cpp").read_text()
+    hip = (ROOT / "cpp/bindings/hip_engine_binding.cpp").read_text()
+    for name in ("memory_report", "release_workspace", "host_offload"):
+        assert f'"{name}"' in cuda, f"the CUDA binding no longer has {name}: update the capability matrix"
+    for name in ("memory_report", "release_workspace", "wait_stream", "record_stream"):
+        assert f'"{name}"' in hip, f"the HIP binding no longer has {name}: update the capability matrix"
+    assert '"host_offload"' not in hip, "the HIP binding now has host_offload: update the capability matrix"
+    assert "TM_CUDA_ALLOCATOR" in (ROOT / "python/turbomace/_cuda_alloc.py").read_text()
+
+
+def test_page_names_the_version():
+    import turbomace
+
+    assert turbomace.__version__ in cap.version_line()
+    assert cap.render_markdown().startswith(cap.version_line() + "\n")
+
+
 def test_page_embeds_the_rendered_tables():
     text = PAGE.read_text()
     assert text.count(BEGIN) == 1 and text.count(END) == 1

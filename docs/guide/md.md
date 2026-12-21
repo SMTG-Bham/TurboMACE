@@ -222,6 +222,10 @@ the centre and stiffness vary linearly between the listed steps, then stay
 constant. The `bond_work` log column gives the accumulated work in eV from
 changes in both parameters. Work starts at zero in each new run.
 
+Any `turbomace.cv` variable can be restrained. For example, a lower `Wall` on
+`Steinhardt(sites, r0, l=6)` keeps a superheated crystal ordered
+([example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/steinhardt_wall_md.py)).
+
 Each term adds its CV as a log column. The `bias` column holds their total
 energy, `energy` holds the underlying potential, and `conserved` includes both.
 Results report biased forces and stress. The optional COLVAR output writes these
@@ -267,6 +271,11 @@ for method in ("mbar", "wham"):
 Check neighbouring window overlap and convergence before interpreting the
 profile. The harmonic analysis above uses a nonperiodic distance. A torsion
 needs an analysis bias with the angular displacement wrapped as in the run.
+
+## Bias a run on the device
+
+See [native sampling](native-sampling.md) for bias setup, deposition schedules and restarts. [Grid metadynamics](hill-grid.md) keeps evaluation cost independent of the hill count.
+For temperature and pressure ladders, see [expanded ensembles](expanded.md).
 
 ## Bias a run with PLUMED
 

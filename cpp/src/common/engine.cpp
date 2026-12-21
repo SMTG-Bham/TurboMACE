@@ -22,6 +22,7 @@ TM_PREC_BEGIN
 Engine::Engine(int n_values, int n_elements_, int sh_lmax_, double r_max_)
     : sh_lmax(sh_lmax_), r_max(r_max_), n_elements(n_elements_), values(n_values) {
   if (sh_lmax > sph::kMaxL) throw std::runtime_error("sh_lmax above generated maximum");
+  blas::check_provider();
   reachable_tables = std::is_same_v<real, double> && env_flag("TM_TABLE_REACH");
   Y_id = 0;
   r_id = 1;

@@ -60,3 +60,35 @@ def test_sm80_mixed_basis_identical(tmp_path):
         assert got.files == ref.files
         for key in ref.files:
             np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed", "fp64"])
+def test_sm80_three_species_forward_replay(monkeypatch, precision):
+    """Three species with an incomplete last block must preserve every receiver sum."""
+    import torch
+
+    from bench.ase_overhead import srtio3
+    from turbomace import load
+    from turbomace.neighbors import build_graph
+
+    if torch.cuda.get_device_capability() != (8, 0) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM80 and TM_REPEATED_MPA0")
+    atoms = srtio3(8)
+    atoms.numbers[atoms.numbers == 38] = 56
+    del atoms[0]
+    monkeypatch.setenv("TM_DETERMINISTIC", "1")
+    monkeypatch.setenv("TM_CONV_BASIS_SEG", "1")
+    results = {}
+    for stripe in ("0", "1"):
+        monkeypatch.setenv("TM_SM80_BASIS_STRIPE", stripe)
+        model = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=precision)
+        graph, *_ = build_graph([atoms], model.r_max + 0.012, model.species_of)
+        resident = model.device_graph(graph, repeated=False)
+        for shift in (0.0, 0.001, 0.0):
+            positions = atoms.positions.copy()
+            positions[0, 0] += shift
+            resident.positions = positions
+            out = model.compute_graph(resident, forces=True, virial=True, node_energy=True)
+            for key in ("energy", "node_energy", "forces", "dE_dstrain"):
+                ref = results.setdefault((shift, key), np.copy(out[key]))
+                np.testing.assert_array_equal(out[key], ref, err_msg=key)

@@ -59,3 +59,16 @@ On a CUDA login node, pass the compute-node target explicitly, for example `-Ccm
 For other toolchains and build flags, see the [developer build recipes](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md) or the [Slurm guide](../guide/hpc.md). The [LAMMPS plugin](../guide/lammps.md) also needs a source build.
 
 To work on TurboMACE itself, follow the [development set-up](https://github.com/SMTG-Bham/TurboMACE/blob/main/CONTRIBUTING.md), which builds an editable extension with `make dev`. The `test` extra installs the dependencies of the test suite.
+
+### Cray LibSci on Linux AArch64
+
+On Isambard 3 (NVIDIA Grace), pip builds from source because there is no Linux AArch64 wheel. The Cray compiler wrapper can link LibSci by default. Threaded LibSci can crash inside an OpenMP region even with one BLAS caller, and serial LibSci can silently return incorrect results with concurrent callers ([#822](https://github.com/SMTG-Bham/TurboMACE/issues/822)).
+
+TurboMACE refuses to create a CPU engine on Linux AArch64 if either `cblas_dgemm` or `cblas_sgemm` resolves to a Cray LibSci shared library. This check leaves x86 systems such as ARCHER2 unchanged. Link against OpenBLAS or preload it before starting Python. Replace the example path with an absolute path on the compute node.
+
+```bash
+export LD_PRELOAD="/path/to/libopenblas.so.0${LD_PRELOAD:+:$LD_PRELOAD}"
+python run.py
+```
+
+On Isambard 3, the copy of OpenBLAS 0.3.34 shipped as `torch/lib/libopenblas.so.0` with PyTorch worked for both Python and [LAMMPS](../guide/lammps.md). Changing thread counts does not switch providers.

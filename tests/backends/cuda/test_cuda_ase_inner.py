@@ -18,6 +18,30 @@ def _cell(size=10):
     return unit * size
 
 
+@pytest.mark.parametrize("rep", [5, 6])
+def test_inner_list_waits_for_reuse(monkeypatch, rep):
+    """Exercise both outer skins, even when no checkpoint is available."""
+    import torch
+
+    monkeypatch.setenv("TM_DETERMINISTIC", "0")
+    monkeypatch.setenv("TM_ASE_DEVICE_LIST", "1")
+    a = _cell(rep)
+    nl = SkinGraphBuilder(6., lambda z: z, skin="auto", backend="cuda", cuda=True)
+    nl.device_lists = len(a)
+    cap = torch.cuda.get_device_capability()
+    calls = 16 if cap == (8, 0) else 128
+    if cap == (10, 0) and rep == 5:
+        calls = 256
+    outer = nl._ase_topology(a)[0]
+    for _ in range(calls - 2):
+        assert nl._ase_topology(a)[0] is outer
+    inner = nl._ase_topology(a)[0]
+    assert 0 < inner.n_edges() <= .85 * outer.n_edges()
+    a.positions[0, 0] += .1
+    assert nl._ase_topology(a)[0] is outer
+    assert outer["inner"] is None
+
+
 @pytest.mark.parametrize("change", ["motion", "strain", "determinism", "species", "pbc"])
 def test_inner_list_falls_back(monkeypatch, change):
     monkeypatch.setenv("TM_DETERMINISTIC", "0")
@@ -70,17 +94,15 @@ def test_inner_list_matches_explicit_skin(precision):
 
 def _compare(precision):
     import torch
+    from ase.build import bulk
 
     _compare_cell(precision, _cell(), .5, 16)
-    if torch.cuda.get_device_capability() == (8, 0):
-        from ase.build import bulk
-
-        _compare_cell(precision, bulk("Si", "diamond", a=5.43, cubic=True) * 4, 1., 16)
-        _compare_cell(precision, _cell(6), .5, 16)
-    if torch.cuda.get_device_capability() == (10, 0):
-        from ase.build import bulk
-
-        _compare_cell(precision, bulk("Si", "diamond", a=5.43, cubic=True) * 4, 1., 256)
+    _compare_cell(precision, _cell(8), .5, 16)
+    cap = torch.cuda.get_device_capability()
+    calls = 16 if cap == (8, 0) else 128
+    _compare_cell(precision, _cell(6), .5, calls)
+    _compare_cell(precision, bulk("Si", "diamond", a=5.43, cubic=True) * 4, 1., 256 if cap == (10, 0) else calls)
+    if cap == (10, 0):
         _compare_cell(precision, bulk("Si", "diamond", a=5.43, cubic=True) * 2, 1., 256)
 
 
@@ -102,7 +124,7 @@ def _compare_cell(precision, a, skin, calls):
 
     # The fixed launch can only reuse pointers for the currently owned graph.
     # Replacing either pinned allocation must send the next call through staging.
-    if (getattr(m, "_skin_rec", None) is not None and "fixed" in m._skin_rec
+    if (getattr(m, "_skin_rec", None) is not None and "ase_fixed" in m._skin_rec
             and os.environ.get("TM_PACKED_IO") != "0"):
         from unittest.mock import patch
 

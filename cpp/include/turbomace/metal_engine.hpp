@@ -68,7 +68,9 @@ class MetalEngine {
   MetalEngine& operator=(const MetalEngine&) = delete;
 
   void add_op(const std::string& kind, std::vector<int> in, int out, const Params& p);
-  void set_options(const Options& o);
+  // Explicit budgets apply to both table types. Automatic selection gives only quintic the larger limit.
+  static int64_t default_quintic_budget();
+  void set_options(const Options& o, bool automatic_budget = false);
   void set_present_elements(const std::vector<int32_t>& els);
   double spline_error() const;
   std::vector<std::string> notices() const;  // fallbacks taken (see TurboMACEWarning)
@@ -168,6 +170,8 @@ class MetalEngine {
   // graph (also an engine-owned one) are kept. Waits for submitted GPU work first. memory_report gives bytes by
   // category (node_values, edge_values, gradients, values_allocated, graph, edge_geometry, op_workspaces, halo,
   // inputs, spline_tables) plus one "value <id> <op>" entry per allocated value and n_nodes / n_edges.
+  // "radial <id> <mode>" breaks down spline_tables. spline_tables_peak includes overlapping buffers
+  // at the last preparation. Neither coefficient count includes scratch, grid metadata or allocator overhead.
   void release_workspace();
   std::map<std::string, int64_t> memory_report() const;
   // Test hook: a GEMM whose result covers a 2 GiB-aligned GPU address (see MetalEngineImpl::kMpsBoundary)

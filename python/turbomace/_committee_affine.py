@@ -75,7 +75,7 @@ def model_basis(models):
     if any(type(m) is not TurboMACE or m.takes_system_inputs or m.dispersion is not None
            or m.program.meta.get("program_heads") or m.atomic_numbers != reference.atomic_numbers
            or any(getattr(m, k) != getattr(reference, k)
-                  for k in ("precision", "device", "radial", "spline_tol", "spline_mem_budget"))
+                  for k in ("precision", "device", "radial", "spline_tol", "_spline_budget_option"))
            for m in models):
         return None
     programs = [m.program for m in models]

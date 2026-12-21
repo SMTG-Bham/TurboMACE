@@ -8,6 +8,7 @@ extension are imported. No checkpoints are downloaded automatically.
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
 import hashlib
 import importlib.metadata
 import json
@@ -135,7 +136,7 @@ def load_config(path, model_override=None):
         structure = case["structure"]
         if not isinstance(structure, dict):
             raise ValueError(f"{name}: structure must be a JSON object")
-        if structure.get("kind") not in {"bulk", "triclinic", "molecule", "perovskite"}:
+        if structure.get("kind") not in {"bulk", "triclinic", "molecule", "perovskite", "mgo"}:
             raise ValueError(f"{name}: unknown structure kind")
         if set(structure) - {"kind", "repeat", "seed"}:
             raise ValueError(f"{name}: unknown structure fields")
@@ -350,6 +351,16 @@ def _structures(case, atomic_numbers):
         from turbomace._testing import bulk_structures
 
         return bulk_structures(8 * spec["repeat"] ** 3, case["batch"], atomic_numbers, seed=spec["seed"])
+    if spec["kind"] == "mgo":
+        from ase.build import bulk
+
+        if not {8, 12} <= set(atomic_numbers):
+            raise UnsupportedCase("the MgO structure needs a model with Mg and O (pass --model)")
+        cell = bulk("MgO", "rocksalt", a=4.21, cubic=True)
+        frames = [cell.repeat(spec["repeat"]) for _ in range(case["batch"])]
+        for system, atoms in enumerate(frames):
+            atoms.rattle(0.01, seed=spec["seed"] + system)
+        return frames
     if spec["kind"] == "perovskite":
         # The workload of the CPU roadmap's baseline table: cubic SrTiO3 (a = 3.905 A) repeat^3 cells, 5 repeat^3 atoms,
         # rattled by 0.02 A. It needs a checkpoint that covers Sr, Ti and O (use --model); synthetic models do not.
@@ -434,11 +445,9 @@ def _peak_rss_bytes():
         return None
 
 
-def _peak_footprint_bytes():
-    """This process's lifetime peak physical footprint in bytes on macOS, else None. Metal buffers count towards the
-    footprint but barely towards ``ru_maxrss`` (unified memory), so Metal memory peaks need this figure."""
-    if sys.platform != "darwin":
-        return None
+@lru_cache(maxsize=1)
+def _mac_footprint_reader():
+    """Resolve the macOS ABI once so interval sampling doesn't construct a ctypes class per tick."""
     import ctypes
 
     fields = ["user_time", "system_time", "pkg_idle_wkups", "interrupt_wkups", "pageins", "wired_size",
@@ -453,12 +462,28 @@ def _peak_footprint_bytes():
         _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [(name, ctypes.c_uint64) for name in fields] + [
             ("tail", ctypes.c_uint64 * 64)]
 
-    info = RusageInfoV4()
     try:
-        status = ctypes.CDLL("/usr/lib/libSystem.B.dylib").proc_pid_rusage(os.getpid(), 4, ctypes.byref(info))
+        read = ctypes.CDLL("/usr/lib/libSystem.B.dylib").proc_pid_rusage
     except OSError:
         return None
-    return int(info.lifetime_max_phys_footprint) if status == 0 else None
+
+    def footprint(peak):
+        info = RusageInfoV4()
+        if read(os.getpid(), 4, ctypes.byref(info)) != 0:
+            return None
+        return int(info.lifetime_max_phys_footprint if peak else info.phys_footprint)
+
+    return footprint
+
+
+def _footprint_bytes(*, peak=False):
+    """Current or lifetime peak macOS physical footprint, including Metal buffers missed by ru_maxrss."""
+    read = _mac_footprint_reader() if sys.platform == "darwin" else None
+    return read(peak) if read else None
+
+
+def _peak_footprint_bytes():
+    return _footprint_bytes(peak=True)
 
 
 FOREIGN_CORES_LIMIT = 0.5  # CPU time of other processes (in cores) above which a CPU run is flagged as on a busy node
@@ -650,8 +675,8 @@ def _worker(case):
         raise UnsupportedCase("CUDA build and usable CUDA device are required")
     if metal and (not getattr(core, "has_metal", False) or not core.metal_devices()):
         raise UnsupportedCase("Metal build and a Metal device are required")
-    if (cuda or metal) and case["radial"] != "spline":
-        raise UnsupportedCase("GPU backends support spline radial evaluation only")
+    if metal and case["radial"] != "spline":
+        raise UnsupportedCase("The benchmark suite requires spline radial evaluation on Metal")
     if metal and case["precision"] != "fp32":
         raise UnsupportedCase("Metal computes in fp32 (Apple GPUs have no float64)")
     if case["scope"] == "neighbors" and (cuda or metal):

@@ -26,6 +26,16 @@ In the tested MP-0 medium checkpoint, eight projections after the second
 convolution round entirely to zero in float32. The Python loader can
 remove their inputs and dependent products. MPA-0 uses those projections.
 Eligibility depends on the actual weights and operations in your export.
+In CUDA fp32 exact mode this also saves 1,024 radial outputs per edge
+in MP-0 medium. Existing files benefit on load. Spline preparation keeps
+all columns until it has selected and validated the interpolation grid.
+CUDA can then discard unused columns on devices where the active angular
+coefficients exceed L2 cache capacity.
+
+The reduced second convolution can also share a step in the force
+calculation on three-element structures. Look for `shared angular
+projection` with `TM_DEBUG=1`. This can save time even when the GPU
+keeps the full spline table.
 
 The optional `TM_PACK_ANGULAR=1` optimisation targets the first projection
 on B200 in fp32 and mixed precision. Only 38 of 128 channels were active across its angular
@@ -131,10 +141,20 @@ control and add `skin=0` for a fresh neighbour search.
 
 ## Does calling compute again reuse the previous forces?
 
-No. On eligible B200 calls TurboMACE can keep a neighbour list and verify
+No. On eligible CUDA calls TurboMACE can keep a neighbour list and verify
 it against the new structure. It recomputes the forces using the new
-geometry. A rebuild can keep the bin table on the GPU while replacing
-the neighbour indices and periodic images. Set `skin=0` to disable list reuse or choose a positive width.
+geometry. A fixed-cell rebuild can keep the bin table on the GPU while
+replacing neighbour indices and periodic images. With a changed cell,
+CUDA can still keep the species and system arrays. For eligible CUDA fp32 spline
+calls with MP-0, MPA-0 or OMAT-0 and 8–32,768 atoms, a one-item list
+keeps the batch axis and still allows reuse. Even independent offsets
+from one reference can fit within a 0.8 Å list. A dense list may
+shrink to 0.48 Å after a new search centred on the observed positions.
+In eligible fixed cells the centred list can also omit pairs based on
+how far each endpoint moves. An atom can then trigger a rebuild before
+it reaches half the global skin.
+A fixed-cell CUDA call can reuse its submission arguments. It checks
+motion again and returns independent force and stress arrays. Set `skin=0` to disable list reuse or choose a positive width.
 See [automatic neighbour-list reuse](guide/compute.md#automatic-neighbour-list-reuse).
 
 ## Does quartic NVE speed up individual force evaluations?
@@ -152,6 +172,55 @@ Run `turbomace version` to see which backends were compiled, then `turbomace doc
 - **Apple GPUs** use `device="metal", precision="fp32"` when loading a model. PyTorch uses `mps` for its tensors.
 - **AMD GPUs** use a separate Linux HIP build. Check the compiled architecture and the [HIP workflow guide](guide/hip.md).
 - **Intel Gaudi2 cards** (in development) use `device="hpu", precision="fp32"`, which returns a `turbomace.gaudi.GaudiModel` that runs the whole network on one card and works with `compute`, the ASE calculator, `turbomace.md` and `turbomace.relax`. The runtime libraries need a source build with `TURBOMACE_GAUDI=ON`. `turbomace.gaudi.model.check_program(path)` lists anything a model needs that the backend does not run yet (attention blocks and polar models today). See the [Gaudi2 guide](guide/gaudi.md).
+
+## Why does Metal use more memory when I add elements?
+
+New element pairs can require a larger spline table. During a rebuild the
+previous table may still be live while the engine fills its replacement.
+Compare `spline_tables_peak` with `spline_tables` in `model.engine.memory_report()`.
+An explicit [coefficient budget](reference/configuration.md#metal-spline-memory)
+limits each table. Allow extra memory for the overlap and scratch buffers.
+
+## Why did my exported file get smaller?
+
+The [exporter](guide/export.md#compact-symmetric-contractions) can remove
+unreferenced symmetric contraction weights and products. The saving depends
+on the checkpoint. Loading an older file leaves its tables intact.
+
+## Why did merging save zero bytes?
+
+The optional [merge](guide/export.md#merge-duplicate-contraction-paths)
+requires a complete match up to sign. In `exact` mode one inexact sum in
+any element or channel rules out that merge. Try `fp64` only if you can
+accept rounding the combined weights and have checked the resulting model.
+
+## Can I use a silicon export for silicon dioxide?
+
+An export made with [`--single-element 14`](guide/export.md#export-for-one-element)
+contains only silicon. Use the original model for any structure containing
+oxygen. To prepare silicon first while retaining other elements, load the
+ordinary export with `elements=[14]`.
+
+## Does loading with `elements=[1, 8]` enable the two-element rewrite?
+
+No. The loader uses that list as a preparation hint. Export with
+[`--elements 1 8`](guide/export.md#export-for-a-subset-of-elements)
+to remove all other species permanently. Only compatible two-element
+exports in CUDA exact fp32 or fp64 use the shared radial projection.
+
+## Will a single-element export speed up CUDA inference?
+
+For compatible 128-channel models, `radial="exact"` in fp32 or fp64
+can avoid computing 448 first-layer radial values and their derivatives
+per edge. The default CUDA spline path already uses a separate optimisation.
+Keep the same radial mode when comparing files.
+
+## Why did factoring skip my model?
+
+[`--factor-symcon`](guide/export.md#factor-cubic-moment-products) needs
+cubic terms with reusable quadratic products. A model with only linear and
+quadratic terms has no eligible products. The exporter also keeps the
+original tables when regrouping fails to reduce the shared product count.
 
 ## My model rejects a structure
 
@@ -189,6 +258,14 @@ On a Gaudi2 card the first call at each new structure size compiles about 60 dev
 step's launches, so the second call replays them. A background thread then fuses the recorded launches into a
 few larger recipes, which later calls use. Both kinds of recipe are cached on disk (`TM_GAUDI_RCACHE`), so a
 later process mostly reads them back.
+
+## Does faster CPU convolution require a new model file?
+
+No. The AVX-512 engine selects the [backward kernels](performance.md#cpu-engine)
+from the channel count in the loaded model. They affect force and stress
+calls, so compare the same requested outputs when timing them.
+The direct harmonic shortcut is independent of vector width. It requires
+a paired edge and an identity coupling in the model.
 
 ## How can I shorten the first CPU call?
 
@@ -285,17 +362,17 @@ slowed a 512-atom MPA-0 calculation. Compare [warmed calls](performance.md#singl
 at your target size before overriding the schedule.
 
 At 3–8 atoms per streaming multiprocessor and 32–64 edges per atom on average,
-B200 can stage mixed forward layers in shared memory. Above four and through
-six atoms per SM, eligible calls instead split each slab over four warps.
+B200 can stage mixed forward layers in shared memory. Eligible automatic
+calls above four through six atoms per SM use two channels per lane.
 Use `TM_FWD_J=1` in a fresh process to compare with one warp.
 For a comparison with one channel, start a new process with `TM_FWD_CPT=1`.
 This override leaves the receiver and first-layer basis schedules in place. It also disables paired channel arithmetic in the B200 fp32 forward pass.
 
 ## Why can an ASE call take longer after several small displacements?
 
-The default CUDA calculator may build a second, shorter list on the 16th
-eligible call for 4,096 to 65,536 atoms and for 384 to 2,047 atoms on
-A100. For 64 to 1,023 atoms on B200 the trial runs on the 256th call.
+The default CUDA calculator may build a second, shorter list on call
+16, 128 or 256 of the same outer list. The [trial schedule](guide/compute.md#ase-calculator-lists)
+depends on the atom count and GPU.
 Further calls can recover that cost if the positions
 remain close and the cell stays fixed. For short sequences, set the outer
 skin explicitly to keep just the ordinary list. Use `skin=1.0` below
@@ -357,19 +434,47 @@ Adding a new element can change the radial spline grid. For reproducible
 comparisons, [prepare the full set of elements](accuracy.md#changing-composition-on-cuda)
 before the first call. CUDA still uses only active elements for the first-layer basis.
 
-On A100, `SM80 small joint receiver` in `TM_DEBUG=1` output means that the fp32
+The CUDA diagnostic `conv basis: in use` appears on the first use of
+the radial basis in a layer. A dense two-species system can trigger
+it below 200 atoms. Subsequent graphs need no new message.
+
+On CUDA, `small joint receiver` in `TM_DEBUG=1` output means that the fp32
 backward pass combines angular derivatives for a single dense graph below 2,048 atoms.
+A dense two-species graph can qualify at 64 atoms even below two
+atoms per streaming multiprocessor. An ordered receiver can take
+precedence. The message appears only when
+the joint kernel is selected for launch.
+The message `factored joint radial derivative` also appears for larger
+graphs when the joint kernel shares radial sums. `TM_RECV_RADIAL=0`
+restores per-path accumulation without forcing a receiver schedule.
+The compact SM100 receiver can use this sum in mixed precision too.
+Deterministic calls keep their previous sums.
+
+On B200, `SM100 medium paired fp32 forward` means that each lane processes
+two channels. With 148 SMs, this message can appear from 593 through
+3,551 atoms. The message `SM100 shared ordered forward` identifies the
+one-block-per-receiver schedule at 297–592 atoms and, for shorter shells,
+889–1,184 atoms. Set `TM_FWD_CPT=1` in a fresh process to compare the single-channel
+kernel on the same graph.
+
+On A100, `generating SM80 float4 joint receiver` means the engine
+generated a four-wide backward kernel. A separate `small joint receiver`
+message confirms selection on a small graph. Compilation alone does
+not confirm which kernel ran.
+
 `SM80 joint block sums` indicates that the launch uses four-warp reduction.
 It requires more than 12 atoms per streaming multiprocessor and at least
 32 edges per atom on average.
 
 On A100, `SM80 slab grid` shows the forward tile size. It can appear
-from 1,024 atoms in fp32 or 2,048 in fp64. Eligible large
+from 1,024 atoms in fp32 (896 for eligible dense two-species graphs)
+or 2,048 in fp64. Eligible large
 fp64 graphs use `rows=2048`. Changing the neighbour skin can move the mean
 edge count outside the eligible range and restore `rows=128`.
 
 On an RTX 3060, eligible fp32 graphs now use the same convolution schedule
-at 8,000 and 8,192 atoms. It starts at 512 atoms. The mean neighbour count
+at 8,000 and 8,192 atoms. It starts at 216 atoms for one prepared species
+and 512 atoms for three. The mean neighbour count
 including skin can still change which schedule runs.
 For eligible SM86 graphs, `SM86 slab grid` in the debug output describes
 how the GPU schedules forward convolution. `SM86 spline row reuse` means
@@ -377,9 +482,10 @@ the kernel can keep coefficients across consecutive lookups. The
 `channels=16` label counts the channels in each half warp. Each receiver
 uses its own edge list and each edge still uses its own distance. Set `TM_FWD_CPT=1` in a fresh
 process to compare schedules while keeping the same spline coefficients.
-To isolate the backward pass, set only `TM_RECV_STAGE=32` and check that
-both `SM86 split receiver` and `SM86 receiver slabs` disappear from the
-debug output. For SrTiO₃, check
+`SM86 unsplit receiver` means a small single-species cell uses one
+edge group per channel block. To isolate the backward pass, set only
+`TM_RECV_STAGE=32` and check that `SM86 receiver slabs` disappears
+from the debug output. For SrTiO₃, check
 that the model has three prepared species and the neighbour list averages
 64–100 directed edges per atom, including skin edges.
 `SM86 ordered receiver` means that the backward pass also uses the
@@ -414,6 +520,13 @@ sharing the density scale across output channels.
 ## My calculation runs out of GPU memory
 
 For a batch using CUDA’s device neighbour list or HIP host inputs, lower `max_atoms` to limit atoms per engine call. A single structure must still fit by itself. For a large structure, check [tiling and domain decomposition](guide/large-systems.md). Use the [capability matrix](reference/capabilities.md) to check device support.
+
+## Why does my fp32 spline table have 1,800 columns?
+
+The 1,794 weights in an MPA-0 row are followed by six unused slots.
+Together with a one-time 112-byte offset, this aligns the second
+convolution's first coefficient to 128 bytes in every row. CUDA drops
+the padding first if space is tight. The file and grid are unchanged.
 
 ## Why does a CUDA model keep spline data in host memory?
 
@@ -467,7 +580,30 @@ A new pair can change the column maxima used to scale interpolation errors. A pa
 
 ## Why does CUDA use a spline after the cubic table exceeds the budget?
 
-Quintic tables use six coefficients per column but may need far fewer intervals. Set `TM_CUDA_QUINTIC=0` before loading to go directly from over-budget cubic tables to the exact network.
+Quintic tables use six coefficients per column but may need far fewer intervals.
+CUDA tries them when even the smallest remaining cubic grid would exceed the
+budget. If neither fits, CUDA uses the exact network. Set `TM_CUDA_QUINTIC=0`
+before loading to skip the quintic attempt.
+
+Eligible A100 and B200 runs can reuse interval counts from the kernel cache.
+CUDA checks the grid against the current tolerance and builds fresh coefficients.
+Set `TM_TABLE_CACHE=0` to repeat the search. See the
+[configuration reference](reference/configuration.md) for the other controls.
+
+## Does reusing a hidden projection skip validation?
+
+No. A100 and B200 can reuse the last hidden projection in the same thread
+when the weights match byte for byte. CUDA still checks reconstruction
+on the current held-out rows before accepting the basis. Set
+`TM_BASIS_CHECK_DEVICE=0` before loading to disable reuse and check on
+the CPU. This is independent of the spline interval cache.
+
+## Can I alternate energy-only and force calls with CUDA splines?
+
+Yes. Pass `forces=False, stress=False` to `model.compute` for energy alone.
+On a full graph, CUDA skips quintic derivative evaluation for that call
+and computes the derivatives again for forces or stress. It keeps the
+workspace allocated for later calls.
 
 ## Why does one rank still dominate after balancing the slabs?
 

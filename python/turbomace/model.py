@@ -240,7 +240,12 @@ def default_spline_budget(device: str = "cpu") -> int:
     MACE-OMAT-0 medium needs 232 MiB (fp32) and 464 MiB (fp64) for three elements with per-pair grids
     (TM_PAIR_GRID=0, the shared grid: 871 / 1742 MiB) and 1979 MiB in fp64 for eight
     ((Sr,Ba,Ca)(Ti,Zr,Hf,Nb)O3, pairs with equal radii sums sharing tables). CPU: 4 GiB (host memory is rarely the limit, and over budget the CPU
-    falls back to the exact MLP, which is 1.8-2.3x slower). Metal: 512 MiB."""
+    falls back to the exact MLP, which is 1.8-2.3x slower).
+
+    For Metal this returns the automatic **quintic** limit, 1/16 of total unified memory clamped
+    to 512 MiB–4 GiB (512 MiB if unknown). Automatic cubic selection stops at 512 MiB.
+    Passing the returned integer explicitly applies it to both table types.
+    """
     if device.startswith("cuda"):
         try:
             import torch
@@ -257,7 +262,7 @@ def default_spline_budget(device: str = "cpu") -> int:
         total = int(load_backend().device_info(idx)["total_memory"])
         return int(min(4096 * _MiB, max(512 * _MiB, total // 16)))
     if device == "metal":
-        return 512 * _MiB
+        return _core.metal_quintic_budget() if _core.has_metal else 512 * _MiB
     return 4096 * _MiB
 
 
@@ -327,9 +332,10 @@ class TurboMACE:
         Spline accuracy relative to the column maximum (default ``1e-7``). Ignored for
         ``radial="exact"``.
     spline_mem_budget : int, optional
-        Largest size in bytes of the spline tables. Default (``None``): :func:`default_spline_budget`
-        for the device (CUDA/HIP: 1/16 of GPU memory between 512 MiB and 4 GiB; CPU: 4 GiB; Metal: 512 MiB).
-        Above it every backend falls back to the exact MLP (with a warning).
+        Coefficient limit in bytes per radial operator. With ``None``, :func:`default_spline_budget`
+        gives the upper limit. Metal tries cubic up to 512 MiB and then quintic up to that upper
+        limit. An explicit integer sets both limits. If neither table fits the engine warns and
+        evaluates the exact MLP.
     elements : sequence of int, optional
         Atomic numbers of the elements to prepare the engine for in advance. Elements that
         appear in a graph are always added automatically, so this only avoids re-preparing the
@@ -399,6 +405,7 @@ class TurboMACE:
     """
 
     is_metal = False  # set per instance; a class default keeps partially built test doubles valid
+    _metal_auto_budget = False
     is_polar = False  # long-range electrostatics (PolarMACE); set per instance
     is_les = False  # latent Ewald summation (MACELES); set per instance
     is_field = False  # a MACEField model: reads the system's external field; set per instance
@@ -496,6 +503,7 @@ class TurboMACE:
             engine_cls = _core.MetalEngine
         elif precision == "fp32":
             engine_cls = _isa.cpu.EngineF32
+        self._metal_auto_budget = self.is_metal and spline_mem_budget is None
         if spline_mem_budget is None:
             spline_mem_budget = default_spline_budget(self.device)
         if isinstance(spline_mem_budget, bool) or not isinstance(spline_mem_budget, (int, np.integer)) or \
@@ -522,17 +530,29 @@ class TurboMACE:
         # CPU engines take the linear compositions from the lowering (#771); CUDA composes its own
         fold = not (self.is_cuda or self.is_hip or self.is_metal) and _lin_fold_enabled()
         lowered_program = program
-        if self.is_cuda and engine_precision == "fp32" and not self.takes_system_inputs:
-            from ._zero_projection import prune_zero_projection
+        # Exact radial evaluation would materialise the final projection and
+        # its derivative per edge. CUDA splines already have their own basis.
+        exact_cuda = self.is_cuda and radial == "exact" and precision != "mixed"
+        single = self.meta.get("single_element") and (fold or exact_cuda)
+        binary = exact_cuda and self.meta.get("restricted_elements") and len(self.meta["atomic_numbers"]) == 2
+        if (single or binary) and not self.takes_system_inputs:
+            from .export._single_element import factor_radial_basis
 
-            lowered_program = prune_zero_projection(program)
+            lowered_program = factor_radial_basis(program)
+        if self.is_cuda and engine_precision == "fp32" and not self.takes_system_inputs:
+            from ._zero_projection import prune_zero_projection, trim_radial_suffix
+
+            pruned = prune_zero_projection(lowered_program)
+            if exact_cuda and pruned is not lowered_program:
+                pruned = trim_radial_suffix(pruned)
+            lowered_program = pruned
             if precision in ("fp32", "mixed") and env_is("TM_PACK_ANGULAR", "1") and self._sm100_repeated():
                 from ._zero_projection import pack_angular_channels
 
                 lowered_program = pack_angular_channels(lowered_program)
         self.engine, self.value_ids = lower(lowered_program, engine_cls=engine_cls,
                                             spline=(radial == "spline"), spline_tol=spline_tol,
-                                            spline_mem_budget=self.spline_mem_budget, fold=fold)
+                                            spline_mem_budget=self._spline_budget_option, fold=fold)
         if precision == "mixed":  # before the first preparation, which chooses its kernels and tables
             self.engine.mixed = True
         self._hx_id = self.value_ids.get("hx")
@@ -600,6 +620,11 @@ class TurboMACE:
             self._auto_compute = evaluate
         if num_threads is not None:
             self.num_threads = num_threads
+
+    @property
+    def _spline_budget_option(self) -> Optional[int]:
+        # Keep the numeric upper limit public, but replay the original two-limit policy on copies.
+        return None if self._metal_auto_budget else self.spline_mem_budget
 
     @property
     def num_threads(self) -> int:
@@ -2144,8 +2169,10 @@ class TurboMACE:
                       0 if (N <= 1280 and stress and rec["outs"][0] == rec["d_out"]
                             and getattr(_core, "_packed_host_output", False)) else rec["d_out"],
                       rec["out_bytes"])
-            if ref.get("contained") and stress and index == io.device.index:
-                rec["fixed"] = (self._prepared, td, before, copies)
+            # The native compute path binds a different callable to "fixed".
+            # Keep its plan independent even when both APIs share the same IO.
+            if stress and not features and index == io.device.index:
+                rec["ase_fixed"] = (self._prepared, td, before, copies)
             self._submit_skin_io(io, rec, before, copies, stream)
             return (stream, cached, cell, pbc, stress, volume, _keep, rec)
         if st is None:
@@ -2178,9 +2205,9 @@ class TurboMACE:
         return (st, cached, cell, pbc, stress, volume, _keep, None)
 
     def _launch_fixed_ase(self, ref, cell, pbc, pos, volume):
-        """Submit a previously staged narrow list after the calculator has checked its geometry."""
+        """Submit a previously staged list after the calculator has checked its geometry."""
         rec = getattr(self, "_skin_rec", None)
-        plan = rec.get("fixed") if rec is not None else None
+        plan = rec.get("ase_fixed") if rec is not None else None
         if plan is None:
             return None
         prepared, td, before, copies = plan
@@ -2320,7 +2347,11 @@ class TurboMACE:
         skin : float, optional
             Verlet skin in Angstrom. The default (``None``) can automatically reuse a checked list
             for repeated single-structure force calls on SM100 with a 6 Angstrom MP-0 or MPA-0
-            layout and 64 to 131072 atoms. Zero disables list reuse. With
+            layout and 64 to 131072 atoms, whether passed directly or in a sequence
+            of one. CUDA fp32 spline MP-0 and MPA-0 layouts
+            (including OMAT-0 medium) with 8 to 32768
+            atoms also accept a single structure or a sequence of one on any GPU.
+            Zero disables list reuse. With
             ``skin > 0`` (one structure on CPU or CUDA) the model keeps the list of the last call, built out to
             ``r_max + skin``, and reuses it while no pair can have entered the cutoff
             (:class:`~turbomace.neighbors.SkinGraphBuilder`, the rule of the ASE calculator): the same atomic numbers
@@ -2401,9 +2432,7 @@ class TurboMACE:
             On HIP, ``turbomace._hip.OutOfMemoryError`` if a single structure cannot fit after
             workspace cleanup. Other native runtime errors propagate without retry.
         """
-        from .neighbors import build_graph
-
-        atoms_list, single = _atoms_sequence(atoms_list)
+        atoms_list, single = (atoms_list.copy(), False) if type(atoms_list) is list else _atoms_sequence(atoms_list)
         if response:
             from .response import compute_with_response
 
@@ -2421,10 +2450,11 @@ class TurboMACE:
         if self.is_hip:
             return self._compute_hip(atoms_list, forces, stress, node_energy, single, max_atoms)
         if self.is_cuda:
-            if single and max_atoms is None and not atom_virial and env_get("TM_DETERMINISTIC") in (None, "", "0"):
+            if (len(atoms_list) == 1 and max_atoms is None and not atom_virial
+                    and env_get("TM_DETERMINISTIC") in (None, "", "0")):
                 atoms = atoms_list[0]
                 n = len(atoms)
-                if 4096 <= n <= 131072 and env_get("TM_CRYSTAL_AUTO") != "0" and self._sm100_repeated():
+                if single and 4096 <= n <= 131072 and env_get("TM_CRYSTAL_AUTO") != "0" and self._sm100_repeated():
                     from ._crystal import try_crystal
 
                     result = try_crystal(self, atoms, forces, stress, node_energy)
@@ -2434,7 +2464,7 @@ class TurboMACE:
                         result = try_subset(self, atoms, forces, stress, node_energy)
                     if result is not None:
                         return result
-                if (skin is None and 64 <= n <= 131072 and forces and not node_energy and self.r_max == 6.
+                if (skin is None and 8 <= n <= 131072 and forces and not node_energy and self.r_max == 6.
                         and self.dispersion is None and not self.takes_system_inputs
                         and self._hx_id is None and self._head_id is None and self.engine._repeated_allowed
                         and getattr(self.engine, "regen_edges", 0) != 1 and _cuda_io.enabled()):
@@ -2442,12 +2472,14 @@ class TurboMACE:
                         from ._auto_skin import evaluate
 
                         self._auto_compute = evaluate
-                    result = self._auto_compute(self, atoms, stress)
+                    result = self._auto_compute(self, atoms, stress, single)
                     if result is not None:
-                        return result
+                        return _skin_result(result, single)
             if _cuda_gpu_list(atoms_list):
                 return self._compute_cuda(atoms_list, forces, stress, node_energy, single, max_atoms,
                                           atom_virial=atom_virial)
+        from .neighbors import build_graph
+
         # CPU: keep the list's int32 indices and image indices, the engine forms the shifts (TM_NL_IMAGES=0: old path)
         images = not (self.is_cuda or self.is_metal) and os.environ.get("TM_NL_IMAGES", "") != "0"
         with omp_threads(self):  # the model's num_threads
@@ -2488,11 +2520,7 @@ class TurboMACE:
                 if forces and not node_energy and not atom_virial:
                     out = self._compute_skin_cuda(atoms, *nl.topology(atoms), stress, False)
                     if out is not None:
-                        if not single:
-                            out["energy"] = np.asarray([out["energy"]])
-                            if stress:
-                                out["stress"] = out["stress"][None]
-                        return out
+                        return _skin_result(out, single)
                 g, cells, pbcs = nl(atoms)
                 return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single,
                                            atom_virial=atom_virial)
@@ -2821,6 +2849,15 @@ def _system_sums(x, system, S):
     return np.stack([np.bincount(system, weights=x[:, k], minlength=S) for k in range(x.shape[1])], axis=1)
 
 
+def _skin_result(out, single):
+    """Restore the batch axis for a one-structure sequence on the CUDA skin path."""
+    if not single:
+        out["energy"] = np.asarray([out["energy"]])
+        if "stress" in out:
+            out["stress"] = out["stress"][None]
+    return out
+
+
 def _atoms_sequence(atoms_list):
     """``(structures as a list, single)`` for :meth:`TurboMACE.compute`: one ``ase.Atoms`` (or any
     object that is not iterable) is a single structure, any other iterable a batch."""
@@ -2996,7 +3033,9 @@ def as_model(model, radial: Optional[str] = None, spline_tol: Optional[float] = 
                                   ("spline_tol", spline_tol, 1e-7 if model.spline_tol is None else model.spline_tol),
                                   ("dispersion", dispersion, model.dispersion),
                                   ("precision", precision, model.precision),
-                                  ("spline_mem_budget", spline_mem_budget, getattr(model, "spline_mem_budget", None)),
+                                  # a Gaudi2 model has neither option (load refuses spline_mem_budget for "hpu")
+                                  ("spline_mem_budget", spline_mem_budget,
+                                   getattr(model, "_spline_budget_option", None)),
                                   ("num_threads", num_threads, getattr(model, "num_threads", None))):
             if value is not None and value != have:
                 raise ValueError(

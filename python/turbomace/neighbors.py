@@ -740,12 +740,14 @@ def _cuda_nl_args(positions, cell, pbc, system_idx):
     return pos, cell_np, pbc_arr, sysidx
 
 
-def _cuda_nl_device(atoms, cutoff: float):
+def _cuda_nl_device(atoms, cutoff: float, *, positions=None):
     """``(snd, rcv, shift)``: the GPU list of one ``ase.Atoms`` as the search leaves it (int32 CUDA tensors, ``shift``
     ``(E, 3)`` integer images), with ``vec = pos[rcv] - pos[snd] + shift @ cell``."""
     import torch
 
-    pos = torch.as_tensor(np.ascontiguousarray(atoms.positions, dtype=np.float64), device="cuda")
+    if positions is None:
+        positions = atoms.positions
+    pos = torch.as_tensor(np.ascontiguousarray(positions, dtype=np.float64), device="cuda")
     cell = np.asarray(atoms.cell.array, dtype=np.float64)[None]
     pbc = np.asarray(atoms.pbc, dtype=bool)[None]
     sysidx = torch.zeros(len(atoms), dtype=torch.int64, device="cuda")
@@ -1404,8 +1406,11 @@ def _build_graph_images(atoms_list, cutoff, species_of, backend, Graph):
 # medium on an A100, 1.0 A against 0.5 A is faster per MD step up to about 1000 atoms and slower beyond.
 # Other devices keep 0.5 A: their evaluation time follows the pairs.
 AUTO_SKIN_ATOMS = 1024
+# Try progressively larger margins after an immediate fixed-cell miss.
+# The upper bound caps the extra graph storage for an unrelated new frame.
+ASE_WIDER_SKINS = (0.625, 0.75, 1.0, 1.25)
 ASE_INNER_DELAY = 15  # number of ordinary calls before trying a shorter list
-ASE_INNER_LIMIT = 2048  # exclusive upper bound for the small SM80 ASE trial
+ASE_INNER_LIMIT = 2048  # exclusive upper bound for the smaller ASE trial
 AUTO_SKIN_SMALL, AUTO_SKIN_LARGE = 1.0, 0.5
 
 
@@ -1546,6 +1551,15 @@ class SkinGraphBuilder:
         self.device_lists = 0
         self._ref = None
 
+    def __copy__(self):
+        """The same settings without the list: a copy builds its own on its first call (#980). Graph versions come
+        from a process-wide counter, so lists of two copies never share one."""
+        new = type(self).__new__(type(self))
+        new.__dict__.update(self.__dict__)
+        new.n_builds, new.version, new._ref = 0, -1, None
+        new.__dict__.pop("_small_motion", None)
+        return new
+
     def _size_skin(self, atoms):
         """``skin="auto"``: the skin for this structure's size; a different one drops the stored list."""
         if self._auto:
@@ -1680,7 +1694,14 @@ class SkinGraphBuilder:
     def _ase_topology(self, atoms):
         """Check the narrow list first when its displacement budget fits inside the outer one."""
         ref = self._ref
+        # A widened list can use the same fixed-cell hit path as a contained
+        # list. Outside this fast path the nominal skin remains conservative.
         inner = ref.get("inner") if ref is not None else None
+        if ref is not None and "contained" in ref:
+            if env_get("TM_DETERMINISTIC") not in (None, "", "0"):
+                self._ref = ref = None
+            else:
+                inner = ref
         if isinstance(inner, dict) and inner.get("contained") and self._auto:
             pos = np.asarray(atoms.positions, dtype=np.float64)
             cell = np.asarray(atoms.cell.array, dtype=np.float64)
@@ -1692,16 +1713,87 @@ class SkinGraphBuilder:
                     and env_get("TM_DETERMINISTIC") in (None, "", "0")
                     and self._small_motion(pos, inner["pos"], inner["contained"])):
                 return inner, cell, pbc, pos
+        if ref is not None and ref.pop("try_wider", False):
+            expanded = self._ase_widen(atoms, ref)
+            if expanded is not None:
+                return expanded
+        previous = self._ref
         ref, cell, pbc, pos = self.topology(atoms)
-        return self._ase_inner(atoms, ref, cell, pos), cell, pbc, pos
+        if (ref is not previous and self._auto and self.skin == AUTO_SKIN_LARGE
+                and "dev" in ref and "roundoff" in ref):
+            ref["try_wider"] = True
+        current = self._ase_inner(atoms, ref, cell, pos)
+        # A stationary-list trial is over. The original device list can
+        # still use the fixed-cell test without another neighbour search.
+        if (ref.get("inner", 0) is None and "contained" not in ref and not ref.get("try_wider")
+                and self._auto and "dev" in ref and "roundoff" in ref and ref["pos"].flags.c_contiguous
+                and ref["condition"] * np.sqrt(np.finfo(float).eps) < 1
+                and env_get("TM_DETERMINISTIC") in (None, "", "0")):
+            from . import _core
+
+            limit = self._ase_limit(ref, self.skin)
+            if limit > 0:
+                ref["contained"] = limit
+                self._small_motion = _core._skin_fixed_motion
+        return current, cell, pbc, pos
+
+    def _ase_limit(self, ref, width):
+        """Conservative fixed-cell budget for twice the largest displacement."""
+        return width - ref["roundoff"] * (self.cutoff + 2 * width + ref["position_scale"])
+
+    def _ase_widen(self, atoms, ref):
+        """Try a wider list at the old anchor on an immediate fixed-cell miss.
+
+        Bounded oscillations can displace a pair twice as far between opposite
+        excursions as from the original structure. Search around that structure
+        once. Keep the normal refresh for drift and for any change in topology.
+        """
+        from . import _core
+
+        pos = np.asarray(atoms.positions, dtype=np.float64)
+        if (not self._auto or self.skin != AUTO_SKIN_LARGE or len(pos) != ref["n"]
+                or not pos.flags.c_contiguous or not ref["pos"].flags.c_contiguous
+                or atoms.cell.array.tobytes() != ref["cell"].tobytes()
+                or not _same_flags(atoms.pbc, ref["pbc"]) or not _same_flags(atoms.numbers, ref["numbers"])
+                or ref["condition"] * np.sqrt(np.finfo(float).eps) >= 1
+                or env_get("TM_DETERMINISTIC") not in (None, "", "0") or not _device_lists_on()
+                or _core._skin_fixed_motion(pos, ref["pos"], self.skin)):
+            return
+        for width in ASE_WIDER_SKINS:
+            limit = self._ase_limit(ref, width)
+            if _core._skin_fixed_motion(pos, ref["pos"], limit):
+                break
+        else:
+            return
+        if self.reusable(atoms):
+            return
+        import torch
+
+        device = ref["dev"][0].device
+        if (device.index != torch.cuda.current_device()
+                or torch.cuda.mem_get_info(device)[0] < (512 << 20) + 128 * ref.n_edges()):
+            return
+        try:
+            dev = _cuda_nl_device(atoms, self.cutoff + width, positions=ref["pos"])
+        except torch.cuda.OutOfMemoryError:
+            return
+        # Keep only anchor metadata. Cached host arrays and both graph versions
+        # belong to the old edge set and must never migrate to the new one.
+        keys = ("pos", "n", "numbers", "pbc", "cell", "cinv", "frac", "species", "system",
+                "roundoff", "position_scale", "condition")
+        self._ref = _SkinRecord({k: ref[k] for k in keys}, dev=dev, version=next_graph_version(),
+                                inner=None, contained=limit)
+        self._small_motion = _core._skin_fixed_motion
+        self.n_builds += 1
+        self.version = next_graph_version()
+        return self._ref, np.asarray(atoms.cell.array, dtype=np.float64), np.asarray(atoms.pbc, dtype=bool), pos
 
     def _ase_inner(self, atoms, ref, cell, pos):
         """An optional shorter CUDA list for dense, nearly stationary ASE workloads.
 
-        Keep the original list as fallback. Try once on call 16 of a large outer
-        list or 384–2,047 atoms on SM80, or call 256 on small SM100 lists.
-        A failed attempt or a move
-        beyond the inner skin ends the trial until the outer list is rebuilt.
+        Keep the original list as fallback. Try once per outer list. A
+        failed attempt or a move beyond the inner skin ends the trial
+        until the outer list is rebuilt.
         Each graph has a distinct engine version.
         """
         if not self._auto or "dev" not in ref or not pos.flags.c_contiguous:
@@ -1714,17 +1806,20 @@ class SkinGraphBuilder:
                 if ref.n_edges() < 64 * len(pos):
                     ref["inner"] = None
                     return ref
-                # Query the device only once per outer list. On A100 the
-                # shorter list pays off earlier for a few hundred atoms.
+                # A switch costs a search and can invalidate a captured
+                # graph. Wait for sustained reuse outside the existing
+                # early SM80 and delayed small SM100 trials.
                 if len(pos) < ASE_INNER_LIMIT:
                     import torch
 
                     cap = torch.cuda.get_device_capability(ref["dev"][0].device)
                     if cap == (10, 0) and len(pos) < AUTO_SKIN_ATOMS:
                         ref["inner_delay"] = 255
-                    elif cap != (8, 0) or len(pos) < 384:
+                    elif len(pos) < 384 and cap != (8, 0):
                         ref["inner"] = None
                         return ref
+                    elif cap != (8, 0):
+                        ref["inner_delay"] = 127
             if state < ref.get("inner_delay", ASE_INNER_DELAY):
                 ref["inner"] = state + 1
                 return ref
@@ -1734,13 +1829,26 @@ class SkinGraphBuilder:
         # the outer list. With a fixed cell, a component bound of skin/4
         # leaves twice the largest Euclidean displacement below skin.
         skin = 0.1
-        if (cell.tobytes() != ref["cell"].tobytes()
-                or not _core._skin_small_motion(pos, state["pos"] if isinstance(state, dict) else ref["pos"], skin)
-                or env_get("TM_DETERMINISTIC") not in (None, "", "0")):
+        if (cell.tobytes() != ref["cell"].tobytes() or env_get("TM_DETERMINISTIC") not in (None, "", "0")):
             ref["inner"] = None
             return ref
         if isinstance(state, dict):
-            return state
+            if _core._skin_small_motion(pos, state["pos"], skin):
+                return state
+            ref["inner"] = None
+            return ref
+
+        # Small cells start with a 1 Å skin. If the narrow list would
+        # expire immediately, try a smaller sphere about the *original*
+        # positions. Keep the outer list on any miss and never retry it.
+        anchored = not _core._skin_small_motion(pos, ref["pos"], skin)
+        if anchored:
+            skin = ASE_WIDER_SKINS[0]
+            if (self.skin != AUTO_SKIN_SMALL or "roundoff" not in ref or not _device_lists_on()
+                    or not ref["pos"].flags.c_contiguous or ref["condition"] * np.sqrt(np.finfo(float).eps) >= 1
+                    or not _core._skin_fixed_motion(pos, ref["pos"], self._ase_limit(ref, skin))):
+                ref["inner"] = None
+                return ref
 
         import torch
 
@@ -1750,13 +1858,18 @@ class SkinGraphBuilder:
                 or torch.cuda.mem_get_info(device)[0] < (512 << 20) + 96 * ref.n_edges()):
             return ref
         try:
-            dev = _cuda_nl_device(atoms, self.cutoff + skin)
+            dev = _cuda_nl_device(atoms, self.cutoff + skin, positions=ref["pos"] if anchored else pos)
         except torch.cuda.OutOfMemoryError:
             return ref
-        if not 0 < len(dev[0]) <= .85 * ref.n_edges():
+        if not 0 < len(dev[0]) <= (.95 if anchored else .85) * ref.n_edges():
             return ref
-        inner = _SkinRecord(dev=dev, pos=pos.copy(), version=next_graph_version(),
+        inner = _SkinRecord(dev=dev, pos=ref["pos"] if anchored else pos.copy(), version=next_graph_version(),
                             species=ref["species"], system=ref["system"])
+        if anchored:
+            self._small_motion = _core._skin_fixed_motion
+            inner["contained"] = self._ase_limit(ref, skin)
+            ref["inner"] = inner
+            return inner
         # Both tests bound each component by a quarter of their skin.
         # By the triangle inequality, a hit around the new anchor also
         # passes the outer test if the two displacement budgets fit.

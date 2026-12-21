@@ -17,7 +17,7 @@ except ImportError:  # ASE is optional
     _Atoms = ()
 
 
-def _build_width(model, atoms, nl):
+def _build_width(model, atoms, nl, portable=False):
     """Sampling selects a padding width only. It never authorises reuse."""
     n = len(atoms)
     step = max(1, n // 16)
@@ -39,12 +39,25 @@ def _build_width(model, atoms, nl):
                 and _core._skin_small_motion(sample, old, min(2., 4 * nl.skin))):
             if model._auto_hits < 12:
                 return min(1.0, 2 * nl.skin)
+            # Moderate lifetimes can still leave a wide list expiring
+            # repeatedly during bounded motion. Try one smaller increase.
+            if portable and model._auto_hits < 20 and .64 <= nl.skin < .8:
+                return .8
             return nl.skin
     elif previous is not None and previous[0] == n:
         _, old_cell, old = previous
     else:
         return None
-    if not _core._skin_small_motion(sample, old, .48):
+    # Require closer initial frames in the extended range. An expired
+    # list can still grow using the hits recorded before expiry.
+    limit = .16 if portable and nl is None and not 216 <= n <= 13824 else .48
+    if not _core._skin_small_motion(sample, old, limit):
+        # A bounded excursion in a fixed cell can outlive a narrow list.
+        # Try a wider search once. Every later hit still checks all atoms.
+        if (portable and nl is None and 216 <= n <= 1024
+                and old_cell.tobytes() == cell.tobytes() and atoms.pbc.all()
+                and _core._skin_fixed_motion(sample, old, .8)):
+            return .8
         return None
     if cell.tobytes() != old_cell.tobytes() and not np.max(np.abs(cell - old_cell)) <= .25:
         return None
@@ -130,22 +143,37 @@ def _prepared(model, ref, pos, cell, stress, volume, index):
     np.copyto(rec["h_pos"], pos)
     np.copyto(rec["h_cell"], cell)
     static = (env_get("TM_STATIC_IO") or "").strip() != "0"
-    device = rec["d_out"]
-    if rec["outs"][0] == device and getattr(_core, "_packed_host_output", False):
-        device = 0  # The engine can write directly into the pinned output slots.
-    if direct is None:
-        snd = rcv = sh = 0
-    else:
-        snd, rcv, sh = (a.data_ptr() for a in ref["dev"])
-        ver = direct
+    # Topology tensors are immutable for one version. Cache scalar arguments
+    # in the pinned record, never the stream, geometry or returned arrays.
+    plan = rec.get("auto")
+    if plan is None or plan[0] is not td or plan[1] != direct:
+        device = rec["d_out"]
+        if rec["outs"][0] == device and getattr(_core, "_packed_host_output", False):
+            device = 0
+        if direct is None:
+            snd = rcv = sh = 0
+        else:
+            snd, rcv, sh = (a.data_ptr() for a in ref["dev"])
+            ver = direct
+        before = (n, e, 1, rec["d_pos"], td[1].data_ptr(), td[2].data_ptr(),
+                  snd, rcv, sh, ver, True, stress, *rec["outs"])
+        copies = (rec["in_ptr"], rec["d_pos"], rec["in_bytes"], rec["out_ptr"], device, rec["out_bytes"])
+        rec["auto"] = plan = (td, direct, before, copies)
+        rec.pop("fixed", None)
+        if (model.precision == "fp32" and "radii2" not in ref
+                and ref["pos"].flags.c_contiguous and ref["cell"].flags.c_contiguous):
+            submit = _core._bind_fixed_io(*before, *copies, rec["d_cell"], rec["h_pos"], rec["h_cell"],
+                                          ref["pos"], ref["cell"])
+            rec["fixed"] = (ref["version"], model._prepared, ref["numbers"].tobytes(), ref["pbc"].tobytes(), submit)
     try:
-        model.engine.compute_io(n, e, 1, rec["d_pos"], td[1].data_ptr(), td[2].data_ptr(),
-                                snd, rcv, sh, ver, True, stress, *rec["outs"], _raw_stream(torch, index),
-                                rec["in_ptr"], rec["d_pos"], rec["in_bytes"], rec["out_ptr"], device,
-                                rec["out_bytes"], static, rec["d_cell"], True)
+        model.engine.compute_io(*plan[2], _raw_stream(torch, index), *plan[3], static, rec["d_cell"], True)
     except RuntimeError:
         model._skin_rec = None
         raise
+    return _result(model, rec, stress, volume)
+
+
+def _result(model, rec, stress, volume):
     model._flush_notices()
     hv = rec["h_out"]
     out = {"energy": hv["e"][0], "forces": hv["f"].copy()}
@@ -154,7 +182,7 @@ def _prepared(model, ref, pos, cell, stress, volume, index):
     return out
 
 
-def _rebuild(model, nl, old, atoms, stress):
+def _rebuild(model, nl, old, atoms, stress, *, anchor=None, radii=None):
     """Keep device metadata across a full search on an unchanged periodic cell."""
     from .neighbors import _SkinRecord, _cuda_nl_core, _device_lists_on, next_graph_version
 
@@ -172,13 +200,19 @@ def _rebuild(model, nl, old, atoms, stress):
     # Only the search table and the all-zero system vector survive. The
     # search key also includes the cutoff, so changing skin rebuilds bins.
     prep = old.get("search_prep", {}).copy()
-    pos = atoms.positions.copy(order="C")
+    pos = atoms.positions.copy(order="C") if anchor is None else anchor
     dev = td[1].device
     xyz = torch.from_numpy(pos).to(dev, non_blocking=True)
     if "system" not in prep:
         prep["system"] = torch.zeros(n, dtype=torch.int64, device=dev)
     edges = _cuda_nl_core(xyz, old["cell"][None], old["pbc"][None], nl.cutoff + nl.skin,
                           prep["system"], trusted_system=True, prep=prep)
+    if radii is not None:
+        # Preserve edge order and integer images. Compact the temporary
+        # copies once without initialising additional torch CUDA kernels.
+        host = [x.cpu().numpy() for x in edges]
+        kept = _core._skin_compact(pos, old["cell"], radii, nl.cutoff, *host)
+        edges = tuple(torch.from_numpy(x[:kept]).to(dev) for x in host)
     if not len(edges[0]):
         return None
     version = next_graph_version()
@@ -188,39 +222,123 @@ def _rebuild(model, nl, old, atoms, stress):
                       version=version, search_prep=prep,
                       condition=old["condition"], roundoff=old["roundoff"],
                       position_scale=np.max(np.abs(pos), initial=0.0))
+    if radii is not None:
+        ref["radii2"] = radii * radii
     nl._ref = ref
     nl.n_builds = 1
     nl.version = next_graph_version()
+    return _direct(model, td, ref, atoms, atoms.positions, stress, model._auto_volume, index)
+
+
+def _direct(model, td, ref, atoms, pos, stress, volume, index):
+    """Submit fresh edges with the unchanged device species and system rows."""
+    from .neighbors import next_graph_version
+
     # A later change of layout can promote this same list to an engine-
     # owned graph. Its preparation must never alias the direct version.
     ref["direct"] = next_graph_version()
     model._prepared = None
     model._prepared_counts = False
     model._graph_cache.clear()
-    model._topo_dev = (version, td[1], td[2])
-    volume = model._auto_volume
+    model._topo_dev = (ref["version"], td[1], td[2])
     result = _prepared(model, ref, pos, ref["cell"], stress, volume, index)
     if result is None:
         result = model._compute_skin_cuda(atoms, ref, ref["cell"], ref["pbc"], pos, stress, False, {}, volume)
     return result
 
 
-def _run(model, atoms, stress):
+def _recentre(model, nl, atoms, stress):
+    """Try one tighter search around the observed range of a long-lived wide list."""
+    ref, pos = nl._ref, atoms.positions
+    if model._auto_hits == 1:
+        # A shorter list can lose a faster sparse convolution schedule.
+        if ref.n_edges() < 128 * len(atoms) or not atoms.pbc.all():
+            return None
+        ref["bounds"] = ref["pos"].copy(), ref["pos"].copy()
+    bounds = ref.get("bounds")
+    if bounds is None:
+        return None
+    lo, hi = bounds
+    np.minimum(lo, pos, out=lo)
+    np.maximum(hi, pos, out=hi)
+    if model._auto_hits < 32:
+        return None
+    del ref["bounds"]
+    # The box diagonal predicts a useful width. Only the ordinary all-atom
+    # check admits the current frame, and every later call checks again.
+    width = .48
+    span = hi - lo
+    if np.max(np.einsum("ij,ij->i", span, span)) >= width * width:
+        return None
+    anchor = lo + .5 * span
+    if not _core._skin_fixed_motion(pos, anchor, width):
+        return None
+    tight = SkinGraphBuilder(model.r_max, model.species_of, skin=width, backend="cuda")
+    tight.device_lists = len(atoms)
+    radii = None
+    if (512 <= len(pos) <= 1024 and np.max(np.abs(anchor)) < 1e4
+            and anchor.flags.c_contiguous and ref["cell"].flags.c_contiguous):
+        cell = ref["cell"]
+        trial = .5 * np.linalg.norm(span, axis=1) + .006
+        if (trial.mean() < .15 and (np.diag(cell) > 1.).all() and (np.diag(cell) < 1e4).all()
+                and np.array_equal(cell, np.diag(np.diag(cell)))):
+            radii = trial
+    result = _rebuild(model, tight, ref, atoms, stress, anchor=anchor, radii=radii)
+    if result is not None:
+        model._auto_nl = tight
+        model._auto_hits = 0
+    return result
+
+
+def _run(model, atoms, stress, portable):
     nl = getattr(model, "_auto_nl", None)
     pos, cell, pbc = atoms.positions, atoms.cell.array, atoms.pbc
     if nl is not None:
         ref = nl._ref
         fixed = cell.tobytes() == ref["cell"].tobytes()
+        # Fast hits keep the checks, including a fresh stream query. Fall
+        # through on strain, expiry or any change to the prepared buffers.
+        rec = getattr(model, "_skin_rec", None)
+        hit = rec.get("fixed") if rec is not None and fixed and nl.skin != .8 else None
+        if (hit is not None and hit[0] == ref["version"] and hit[1] == model._prepared
+                and rec["auto"][0] is model._topo_dev and rec["key"] == (len(pos), stress)
+                and rec["auto"][1] == (ref.get("direct") if model._prepared is None else None)
+                and rec["index"] == model._cuda_index() == torch.cuda.current_device()
+                and rec["in_host"] is model._cuda_io._in_host and rec["out_host"] is model._cuda_io._out_host
+                and pos.flags.c_contiguous and atoms.numbers.dtype == ref["numbers"].dtype
+                and atoms.numbers.tobytes() == hit[2] and pbc.tobytes() == hit[3]
+                and (env_get("TM_CG_LEAN") or "").strip() != "0"):
+            try:
+                if hit[4](model.engine, pos, nl.skin, _raw_stream(torch, rec["index"]),
+                          (env_get("TM_STATIC_IO") or "").strip() != "0"):
+                    model._auto_hits += 1
+                    return _result(model, rec, stress, model._auto_volume)
+            except RuntimeError:
+                model._skin_rec = None
+                raise
         # The same sufficient fixed-cell test as SkinGraphBuilder. It
         # checks every coordinate. Use the complete strain test otherwise.
         small = (fixed and pos.flags.c_contiguous and _same_flags(atoms.numbers, ref["numbers"])
                  and _same_flags(pbc, ref["pbc"]) and _core._skin_fixed_motion(pos, ref["pos"], nl.skin))
-        if small or nl.reusable(atoms):
+        if "radii2" in ref:
+            reuse = small and _core._skin_radii_motion(pos, ref["pos"], ref["radii2"])
+        else:
+            reuse = small or nl.reusable(atoms)
+        if reuse:
             model._auto_hits += 1
+            if portable and nl.skin == .8 and model._auto_hits <= 32:
+                if small:
+                    result = _recentre(model, nl, atoms, stress)
+                    if result is not None:
+                        return result
+                else:
+                    ref.pop("bounds", None)
             volume = model._auto_volume if fixed else None
+            if not fixed and stress:
+                volume = stress_volume(cell, pbc, model.is_polar)
             index = model._cuda_index()
             if torch.cuda.current_device() == index:
-                if fixed and getattr(model, "_skin_rec", None) is not None:
+                if getattr(model, "_skin_rec", None) is not None:
                     out = _prepared(model, ref, pos, cell, stress, volume, index)
                     if out is not None:
                         return out
@@ -229,22 +347,33 @@ def _run(model, atoms, stress):
                 return model._compute_skin_cuda(atoms, ref, cell, pbc, pos, stress, False, {}, volume)
         model._auto_nl = None
 
-    width = _build_width(model, atoms, nl)
+    width = _build_width(model, atoms, nl, portable)
     if width is None:
         return _fresh_small(model, atoms, stress) if len(atoms) < 128 else None
-    old = ref if nl is not None and fixed else None
+    old = ref if nl is not None else None
     nl = SkinGraphBuilder(model.r_max, model.species_of, skin=width, backend="cuda")
     nl.device_lists = len(atoms)
-    if old is not None:
+    if old is not None and fixed:
         result = _rebuild(model, nl, old, atoms, stress)
         if result is not None:
             model._auto_hits = 0
             model._auto_nl = nl
             return result
-    with torch.cuda.device(model._cuda_index()):
+    index = model._cuda_index()
+    with torch.cuda.device(index):
         topology = nl.topology(atoms)
         volume = stress_volume(cell, pbc)
-        result = model._compute_skin_cuda(atoms, *topology, stress, False, {}, volume)
+        # A changed cell needs fresh search metadata and image offsets.
+        # Only per-atom labels survive, after checking every row.
+        td = getattr(model, "_topo_dev", None)
+        fresh = topology[0]
+        result = None
+        if (old is not None and td is not None and td[0] == old["version"] and td[1].device.index == index
+                and "dev" in fresh and fresh.n_edges() and getattr(model, "_skin_rec", None) is not None
+                and _same_flags(fresh["numbers"], old["numbers"]) and _same_flags(pbc, old["pbc"])):
+            result = _direct(model, td, fresh, atoms, pos, stress, volume, index)
+        else:
+            result = model._compute_skin_cuda(atoms, *topology, stress, False, {}, volume)
     if result is not None:
         model._auto_hits = 0
         model._auto_volume = volume
@@ -252,7 +381,7 @@ def _run(model, atoms, stress):
     return result
 
 
-def evaluate(model, atoms, stress):
+def evaluate(model, atoms, stress, single):
     """Return None for a fresh evaluation on ineligible inputs or a cache miss."""
     if (not isinstance(atoms, _Atoms) or atoms.numbers.dtype.kind not in "iu"
             or atoms.numbers.shape != (len(atoms),) or atoms.positions.dtype != np.float64
@@ -260,12 +389,21 @@ def evaluate(model, atoms, stress):
         return None
     supported = getattr(model, "_auto_skin_supported", None)
     if supported is None:
-        supported = model._sm100_repeated() and " ".join(op.op for op in model.program.ops) in (_MP, _MPA)
+        ops = " ".join(op.op for op in model.program.ops)
+        supported = (model._sm100_repeated() and ops in (_MP, _MPA),
+                     ops in (_MP, _MPA) and model.precision == "fp32" and model.radial == "spline")
         model._auto_skin_supported = supported
-    if not supported:
+    # Only model properties are stable. Recheck the call shape and size even on a hit.
+    sm100, portable = supported
+    # A batch of one has the same topology checks as a bare structure.
+    # Keep the existing fp32 sequence policy where it applies. The caller
+    # restores the batch dimensions after the checked single-system call.
+    n = len(atoms)
+    use_portable = portable and 8 <= n <= 32768 and (not single or not sm100 or n < 64)
+    if not use_portable and not (sm100 and 64 <= n <= 131072):
         return None
     try:
-        return _run(model, atoms, stress)
+        return _run(model, atoms, stress, use_portable)
     except RuntimeError as exc:
         if not _is_device_oom("cuda", exc):
             raise

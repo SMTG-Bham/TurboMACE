@@ -35,12 +35,19 @@ __all__ = ["CentroidBias", "DistanceRestraint"]
 class CentroidBias:
     """Base of centroid biases (see the module docstring for the call sequence).
 
-    ``on_device``: the bias is evaluated on the model's device without host synchronisation and keeps no state
-    across steps (``commit`` does nothing), so the driver may run it inside speculative chunks and take steps
-    again; host-side or history-keeping biases (PLUMED) leave it ``False`` and get exactly one evaluation and one
-    commit per step."""
+    Device evaluation and speculative execution are independent capabilities. A chunk-safe bias
+    commits on device and exposes mutable state for rollback. It cannot issue stop requests."""
 
     on_device = False
+    chunk_safe = False
+
+    def rollback_tensors(self):
+        """Persistent tensors to save at chunk entry and restore before replay."""
+        return ()
+
+    def checkpoint_tensors(self):
+        """Additional device state saved after commit and loaded after restore."""
+        return {}
 
     def describe(self) -> dict:
         """JSON record for the run configuration (a restart refuses a different one)."""
@@ -162,6 +169,7 @@ class DistanceRestraint(CentroidBias):
         self._at = None
 
     on_device = True
+    chunk_safe = True
 
     def describe(self) -> dict:
         return {"type": "DistanceRestraint", "i": self.i, "j": self.j, "at": self.at.tolist(), "kappa": self.kappa,

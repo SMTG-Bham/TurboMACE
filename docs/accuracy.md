@@ -26,6 +26,23 @@ sides of a list switch and after a displacement restores the original list
 when checking your own trajectories. Validate
 other configurations against the original checkpoint before production.
 
+## CPU convolution reductions
+
+The one-pass CPU backward kernel uses the harmonic row directly only
+when each component pair has one term, the indices are consecutive
+from zero and every coefficient equals one in feature precision.
+There is no tolerance for small terms. The [identity proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/DirectHarmonic.lean)
+covers exact arithmetic. Bypassing multiplication by one and addition
+to zero can change the sign of a zero intermediate.
+
+Within the 16-lane fp32 path the reduction pairs lanes at separations
+8, 4, 2 and 1. The AVX-512DQ implementation keeps this order in registers.
+
+AVX-512 backward kernels sum channel contributions to angular derivatives
+in wider groups. This can change force and stress rounding. The forward
+energy calculation is unchanged. Set `TM_CONV_BWD_ZMM=0` before starting
+the process to compare with the narrower reduction.
+
 ## Short CUDA force reductions
 
 Mapped host positions reach the same device buffer as the ordinary upload and retain float64 precision. The geometry checks run after the transfer.
@@ -74,10 +91,23 @@ Many small derivative errors there can add coherently to the stress.
 Deterministic mode retains the previous mixed grid.
 
 When the angular coupling coefficients match the supported Cartesian
-form exactly, the receiver can evaluate its adjoint directly. The fp32
-and mixed kernels require a single system with at least 2,048 atoms.
+form exactly, the receiver can evaluate its adjoint directly. This works
+on single systems from 2,048 atoms in fp32 and mixed precision. The
+automatic fp32 path also covers eligible smaller dense systems.
+At 64 atoms, compare dense two-species inputs against the separate
+receiver with `TM_CONV_ATOMIC=1`, including replay and a sparse control.
 Both read the original fp32 spline coefficients for the reverse pass.
-Mixed precision with compact receiver coefficients keeps the full reduction.
+For dense two-species CUDA fp32 graphs, grouping the first layer by
+sender species changes the order of the sums. Check both sides of
+64 and 200 atoms against the same model with `TM_CONV_BASIS_MIN=200`.
+The full spline fit and validation are unchanged.
+
+In the fp32 joint kernel and the compact SM100 mixed receiver, factoring
+the radial terms changes rounding within a channel. The SM100 compact
+path also uses adjacent warp lanes and can pair sender and radial updates.
+Compare forces and stress with `TM_RECV_RADIAL=0` and
+`TM_RECV_COMPACT_GY=0` in fresh processes. The six-block virial finish
+preserves the original FP64 reduction order.
 Floating-point accumulation order can affect components close to the
 tolerance. Test distorted and hot structures as well as crystals.
 
@@ -112,6 +142,28 @@ subnormal, keeps the full projection. The reduced convolution retains
 the original scalar paths and radial offsets. Different kernel choices
 can change the summation order, so compare forces, stress and energy per
 atom within tolerance. The fp64 loader uses the original weights.
+
+In CUDA fp32 exact mode, shortening the final radial matrix preserves
+the dot product for each retained weight and its distance derivative.
+The [Lean check](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/RadialPrefix.lean)
+assumes independent output columns and fixed dot product order. The
+loader excludes final layer normalization, which couples the columns.
+CUDA may choose a different matrix multiplication kernel for a narrower
+matrix. The usual fp32 tolerances still apply.
+
+For CUDA fp32 cubic splines the full projection still determines the
+grid and sampled error. Packing copies four stored coefficients per
+retained column without rounding. It leaves the interval indices and
+column offsets unchanged. The same deterministic test compares packed
+and full rows for exact equality of energy, forces and stress.
+
+On eligible three-species graphs the CUDA fp32 backward pass adds
+two radial derivatives and three pairs of angular derivatives before
+projecting them onto Cartesian coordinates. The projection is linear
+in these inputs for a fixed edge. The [Lean proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/EdgePullback.lean)
+uses exact arithmetic. Adding in fp32 before projection and changing
+the virial reduction order can affect rounding. Deterministic mode
+keeps the separate projections.
 
 With `TM_PACK_ANGULAR=1`, the eligibility test uses exact zeros after casting
 to float32. Reordering channels can change rounding. A 192-frame B200
@@ -256,6 +308,11 @@ The exact radial network still uses the selected feature precision.
 
 ## Changing composition on CUDA
 
+The fp32 device builder can pad each 1,794-column cubic spline row
+to 1,800 columns. It selects intervals and checks interpolation error
+using the same 1,794 columns in both layouts. Padding changes addresses
+only. Use deterministic mode to compare outputs bit for bit.
+
 For deterministic comparisons across different call orders, predeclare all
 species with `elements=` and set `TM_DETERMINISTIC=1`. A new species can
 change the spline grid for earlier species in MPA-0. Selecting only active
@@ -268,10 +325,12 @@ check. A different batch shape can change cuBLAS rounding. The first
 convolution can copy a subset of columns to the host for fitting, with
 the original coefficient precision and reconstruction checks.
 
-On SM80 fp32 graphs the joint angular derivative, the two-block receiver
-and the four-warp reduction within each 32-edge tile can change rounding
-in forces and stress. Exercise both sides of the 12-atoms-per-SM and
-32-edges-per-atom thresholds. Deterministic mode excludes this atomic path. Check replay across changes of size and neighbour count.
+On smaller CUDA fp32 graphs the joint angular derivative can change
+rounding in forces and stress. On SM80 the two-block schedule and
+four-warp reduction within a 32-edge tile can also change summation
+order. Exercise both sides of the 12-atoms-per-SM and 32-edges-per-atom
+thresholds. Deterministic mode excludes this atomic path. Check replay
+across changes of size and neighbour count.
 
 On SM80 the fp32 image-list replay test changes the positions, cell and stream
 and rebuilds the list. It compares forces, energies and stresses with automatic
@@ -281,12 +340,14 @@ The fixed-width SM80 linear kernels keep the fp32 multiply-adds and reduction
 order of the generic 64-column kernels. Compare with `TM_LIN_BIG_BN=64` in
 deterministic mode for full and partial species tiles.
 
-SM80 forward tiles, including fp32 tiles from 1,024 atoms and the larger
+SM80 forward tiles, including fp32 tiles from 1,024 atoms (896 on eligible
+dense two-species graphs) and the larger
 fp64 tiles, change the order in which blocks are scheduled. Each channel retains its spline coefficients, arithmetic and
 neighbour order. The backward pass retains its usual atomic rounding.
 
 Grouping receivers by channel in SM86 fp32 forward convolution preserves
-each receiver’s edge order, including on partial tiles from 512 atoms. The two halves of a warp share
+each receiver’s edge order, including partial single-species tiles from
+216 atoms. The two halves of a warp share
 no edge data, even with unequal neighbour counts or only one active
 receiver in the final warp. Reusing the last spline row also
 preserves the local coordinate and polynomial evaluation for each edge.
@@ -297,7 +358,9 @@ edges or groups of 32 or 64 channels can also change that order. The ordered rec
 index for each sender, harmonic and gradient. Only the order of atomic
 additions can change. Set `TM_RECV_STAGE=32` to compare against the
 single-block receiver. Include skin lists on either side of the mean
-limits of 64 edges for silicon and 100 for SrTiO₃.
+limits of 64 edges for large silicon cells and 100 for SrTiO₃.
+For single-species fp32 cells with 216–511 atoms, check both sides of
+48 edges per atom where the ordered receiver changes its grouping.
 
 On SM80 and SM86 the fp32 device builder first tries 1,792 intervals for a
 single 1,794-column Agnesi table at the default tolerance of 1e-7
@@ -341,14 +404,26 @@ in the original order. Compare force components and strain derivatives
 at fixed precision and reduction mode. Expect some rounding differences
 from the earlier per-term projection.
 
+## Automatic CUDA neighbour lists
+
+A padded list can include extra edges beyond the physical cutoff and
+change the order of fp32 reductions. Compare current energy, forces
+and stress against a fresh search with `skin=0`. The
+[Verlet proofs](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/Verlet.lean)
+cover fixed cells and a bound on contraction under strain. For MP-0,
+MPA-0 and OMAT-0, reuse requires a check of the full geometry,
+species and periodicity. The proofs use exact distance inequalities.
+Test the floating-point guard
+and the effects of extra edges on the reductions separately.
+
 ## Shorter ASE neighbour lists
 
 The CUDA calculator's optional 0.1 Å inner skin limits each Cartesian
 component of displacement to less than 0.025 Å at fixed cell. The change
 in pair distance is below 2 × √3 × 0.025 Å, which leaves every omitted
 pair beyond the cutoff. Different lists can change floating-point summation
-order. The same checks apply to small cells on SM80 (384 to 2,047 atoms)
-and SM100 (64 to 1,023 atoms).
+order. The same checks apply at every
+[trial size and delay](guide/compute.md#ase-calculator-lists).
 Deterministic mode disables this optimisation.
 
 ## Repeated environments
@@ -415,12 +490,40 @@ force or stress is returned for a new geometry.
 
 Automatic neighbour-list reuse uses the same cutoff and displacement
 and strain checks as explicit list reuse. A position sample can inform the
-padding width. Only a check covering every position, the cell, periodicity
-and atomic numbers can authorise reuse. At a fixed cell, the fast check tests each
+padding width. At 8–215 atoms, include a displacement beyond
+half the skin, using an unsampled atom where available. At 13,825–32,768 atoms, check
+that an out-of-memory retry discards the failed padded list. Only a check
+covering every position, the cell, periodicity and atomic numbers can
+authorise reuse. At a fixed cell, the fast check tests each
 squared displacement against one quarter of the squared padding, with
-a margin for rounding. Borderline cases go through the ordinary bound.
+a margin for rounding. If that fails, the ordinary
+bound can remove a common translation and use the sum of the two
+largest residual lengths. For a fixed cell that sum must fit strictly
+inside the skin with a rounding margin. A single atom moving more than
+half the padding need not trigger a rebuild.
+
+For a centred list filtered by endpoint bounds, check the first frame
+after filtering, a later change within half the skin but outside one
+atom's bound and a change of cell. Each omitted pair has an additional
+1e-6 Å allowance when comparing reference distances in fp64.
+
+The native CUDA submission uses the same float64 displacement test as
+the ordinary fixed-cell path, including the margin at half the skin.
+With fp32 features, positions and the cell still use float64. The
+binding copies the current positions only after the bound passes.
+Check that changing the stream or output layout preserves results and
+that later calls leave previously returned arrays intact.
+
+A centred list uses a synthetic search reference. Even on the first
+call with that list, all current positions must pass the half-skin
+check against the computed midpoints. Distances, forces and stress
+use the actual coordinates. Check the transition and a later excursion
+against `skin=0`. The changed edge order can affect fp32 rounding.
+
 Rebuilt lists receive new graph versions, including when device tensors
-are passed directly. Summation order can
+are passed directly. For a changing cell, check integer image offsets
+against the current cell and normalise stress by its volume. Include
+a wrapped atom that forces a new search. Summation order can
 differ from `skin=0`, so compare within the precision tolerance.
 
 [Automatic cell recognition](guide/compute.md#automatic-cell-recognition)
@@ -475,6 +578,69 @@ Synthetic exact-radial CPU qualification uses absolute limits of 10⁻¹⁰ eV/a
 - **Default calculation.** `radial="spline"` approximates the radial network. The default `spline_tol=1e-7` targets interpolation error relative to each column's maximum. A warning reports the achieved error if a table misses its target.
 - **Lower precision.** `precision="fp32"` changes network arithmetic and spline storage. Host geometry and outputs use float64. Resident Metal tensors use float32. On CUDA, `model.engine.tf32 = True` also lowers the precision of dense matrix products; `precision="mixed"` is the faster compensated variant described below.
 
+On Metal, the [automatic spline limits](reference/configuration.md#metal-spline-memory)
+depend on the Mac's memory capacity. Two Macs can select different radial
+paths at the same tolerance. Record the `radial` entries in
+`model.engine.memory_report()` after the call. Compare energy, forces and
+stress against CPU fp64 with `radial="exact"` on the same structure.
+
+## Symmetric contraction compaction
+
+The [Lean theorem](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/Symcon.lean)
+shows that an accepted remapping preserves every ordered lookup and the result
+of any common accumulation step on those lookups. It assumes the selected rows
+are copied unchanged and the coefficients stay in order. The pass runs after
+the existing relative cutoff of `1e-14` on symmetrised coupling coefficients.
+That cutoff, the Python implementation and native forward and backward kernels
+are outside the proof. Check energy, forces and stress on the intended backend.
+
+The optional [column merge](guide/export.md#merge-duplicate-contraction-paths)
+uses exact equality up to sign for every coupling coefficient, output index
+and monomial reference, with no tolerance on coefficient differences.
+The [merge proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/Merge.lean)
+establishes the identity for an exact signed addition and gives the contribution
+of a rounded weight's error before evaluation rounding. The `exact` setting
+checks every weight sum with TwoSum. The `fp64` setting allows rounding.
+Even representable sums can change last bits when a backend distributes
+multiplication differently. Neither proof bounds the error of a complete model.
+
+The [moment factorisation proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/Moments.lean)
+checks each output, weight index and multiset of factors in coefficient
+order. It assumes associative, commutative multiplication. The exact
+polynomial is unchanged, including repeated factors. Floating-point
+evaluation and the order of gradient accumulation can change. Compare
+energy per atom, forces and stress with the ordinary export.
+
+## Two-element exports
+
+For [two retained species](guide/export.md#export-for-a-subset-of-elements),
+the sender embedding is constant within each species. The
+[Lean proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/RadialBasis.lean)
+splits the edge sum by species and proves equality of the first message
+and its directional derivative for a fixed assignment. Floating-point
+rounding can change. Compare energy, forces and stress on mixed structures
+and on structures containing only one retained element. Remap species
+indices if supplying a prebuilt graph.
+
+## Single-element exports
+
+The [radial basis proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/RadialBasis.lean)
+shows that the first message is unchanged in exact arithmetic for a
+constant sender embedding. It covers the sums over edges, hidden units
+and channels. The directional derivative proof applies the product rule
+to the radial and angular inputs with fixed learned weights. It assumes
+the exporter has selected the correct element
+and weights. The proof does not bound rounding or spline interpolation.
+
+Compare the [restricted file](guide/export.md#export-for-one-element)
+with the original on the same pure-element structures. Check energy per
+atom, forces and stress with fp64 exact radials first. Repeat at the target
+precision and spline tolerance. The CPU loader now interpolates the hidden
+activations for eligible models, so the spline grid and rounding can differ.
+CUDA exact fp32 and fp64 evaluate those activations directly. Moving
+the projection changes rounding, including in the force and stress
+derivatives. The CUDA spline and mixed paths keep their existing widths.
+
 ## Mixed precision (CUDA)
 
 For lists with a positive skin and a fixed, nonsingular periodic cell, a sufficient
@@ -512,6 +678,11 @@ keeps both previous A100 schedules. The spline tolerance is unchanged.
 A100 forward warp counts and receiver block counts can change the reduction order in fp32 and fp64. Eligible fp32
 and mixed atomic receivers reuse intermediate values when evaluating a cubic and its
 derivative. Both changes can affect rounding. With no explicit atomic override, deterministic mode keeps the original order.
+On SM80, four-wide staging in the fp32 joint receiver copies the same
+16 harmonics in the same order. The [Lean check](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/ReceiverLoads.lean)
+covers indices and offsets. It assumes aligned bases. The atomic
+additions can still round differently between runs.
+
 On B200, the packed density specialisation fixes both column indices
 and the default ZBL arithmetic. For a cutoff exponent of five and a
 prepared pair table, the forward kernel can use a fixed loop count. It
@@ -593,15 +764,24 @@ An invalid geometry still raises an error, and a later valid frame can reuse the
 
 The B200 small fp32 matrix kernel pairs independent output columns and keeps each column's accumulation order. The fp64 grouped kernel checks the channel dimensions of every term before specialising, and masks incomplete row tiles. Direct fp64 spline reads preserve the order of the polynomial evaluation. For bitwise comparisons, enable deterministic mode on both builds.
 
-The large-graph fp32 schedule on SM100 changes which channels a warp processes.
-It keeps the order of edges within each channel. The grouped basis backward pass
+The [dense scheduling proof](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/DenseSchedule.lean)
+checks channel indexing and shows how four receiver walks interleave
+eight walks with the same exact sum. Floating-point atomic additions can
+round differently. Compare energy per atom, force components and stress
+on identical frames. Spline fitting, validation and cutoffs are unchanged.
+
+The medium and large fp32 schedules on SM100 change which channels a warp processes.
+Above six and up to ten atoms per SM, the paired fp32 kernel still sums
+each channel in one warp. Rounding can change, so check energy per atom,
+forces and stress against fp64 across the six-atom boundary. Deterministic
+runs retain the previous medium schedule. The grouped basis backward pass
 reduces the radial derivative in the slot for the constant spherical harmonic.
 The CUDA replay test compares deterministic results with one channel per thread
 and ungrouped basis edges, and checks floating-point atomics separately.
 
 On B200, skipping the initial compilation attempt leaves the mixed kernel arithmetic unchanged. The deterministic startup checks compare all outputs byte for byte.
 
-On SM86 and SM100 the large ordered mixed forward kernel can evaluate the original fp32 cubic
+On SM86 and SM100 the ordered mixed forward kernels can evaluate the original fp32 cubic
 in place of the compact midpoint polynomial. This changes rounding without changing
 the spline grid or tolerance. Deterministic calls keep compact coefficients.
 Compare against exact fp64 with the mixed error bounds.

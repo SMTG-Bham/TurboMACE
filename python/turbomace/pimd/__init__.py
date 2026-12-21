@@ -24,6 +24,7 @@ spring frequencies of ``pimd(path_integral="eco")``), :mod:`~turbomace.pimd.ther
 from .analysis import PMF, free_energy_profile, read_colvar
 from .barostat import CentroidBarostat
 from .bias import CentroidBias, DistanceRestraint
+from .native import NativeCentroidBias
 from .crystal import CrystalFreeEnergy, CrystalGibbsEnergy, HarmonicCrystal, crystal_free_energy, crystal_gibbs_free_energy
 from .cv import CartesianCV, DistanceCV
 from .exchange import ReplicaExchange
@@ -46,7 +47,7 @@ from .umbrella_isotopes import UmbrellaIsotopeEffect, umbrella_isotope_effect
 
 __all__ = [
     "CartesianCV", "CentroidBarostat", "CentroidBias", "CrystalFreeEnergy", "CrystalGibbsEnergy", "DistanceCV",
-    "DistanceRestraint", "HMA", "HarmonicCrystal", "HarmonicEstimates", "InstantonRate", "InstantonSplitting",
+    "DistanceRestraint", "NativeCentroidBias", "HMA", "HarmonicCrystal", "HarmonicEstimates", "InstantonRate", "InstantonSplitting",
     "IsotopeFEP", "IsotopeFEPComparison", "IsotopeTI", "IsotopeTransmission", "KineticIsotopeEffect", "LOG_DTYPE", "PIGLET", "PILE",
     "PIMDFrame", "PIMDResult", "PIMDStats", "PMF", "PlumedBias", "PlumedReplicas", "ReplicaError",
     "QuantumExcess", "RPMDCorrelation", "RPMDRate",

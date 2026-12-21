@@ -1,4 +1,4 @@
-"""Cached CUDA spline grids on B200. No coefficient storage or trust in the hint."""
+"""Cached CUDA spline grids on A100 and B200. No coefficient storage or trust in the hint."""
 
 import hashlib
 import os
@@ -13,14 +13,16 @@ pytestmark = pytest.mark.cuda
 
 
 @pytest.mark.parametrize("precision", ["fp32", "fp64", "mixed"])
-def test_spline_grid_cache(precision, monkeypatch, tmp_path, capfd):
+@pytest.mark.parametrize("quintic", [False, True])
+def test_spline_grid_cache(precision, quintic, monkeypatch, tmp_path, capfd):
     import torch
     from ase.build import bulk
 
     skip_unless_cuda()
     path = os.getenv("TM_REPEATED_MPA0")
-    if not path or torch.cuda.get_device_capability() != (10, 0):
-        pytest.skip("requires an SM100 GPU and TM_REPEATED_MPA0")
+    if not path or torch.cuda.get_device_capability() not in ((8, 0), (10, 0)):
+        pytest.skip("requires SM80 or SM100 and TM_REPEATED_MPA0")
+    monkeypatch.setenv("TM_CUDA_QUINTIC", str(int(quintic)))
 
     monkeypatch.setenv("TM_KERNEL_CACHE", str(tmp_path))
     monkeypatch.setenv("TM_DEBUG", "1")
@@ -69,6 +71,12 @@ def test_spline_grid_cache(precision, monkeypatch, tmp_path, capfd):
     evaluate(False, spline_tol=5e-7)
     evaluate(False, present=[*elements, 29])
     assert len(list(tmp_path.glob("*.grid"))) == 3
+    # The other order must build its own grid, even in the same cache.
+    monkeypatch.setenv("TM_CUDA_QUINTIC", str(int(not quintic)))
+    evaluate(False)
+    assert len(list(tmp_path.glob("*.grid"))) == 4
+    monkeypatch.setenv("TM_CUDA_QUINTIC", str(int(quintic)))
+    compare(True)
 
 
 def test_six_pair_angular_grid(monkeypatch, tmp_path, capfd):

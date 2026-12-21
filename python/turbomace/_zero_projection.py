@@ -76,6 +76,57 @@ def prune_zero_projection(program):
     return program
 
 
+def trim_radial_suffix(program):
+    """Drop unread final projection columns after pruning, for exact radial evaluation.
+
+    Inspect every reader of the shared radial output. Taking a prefix leaves
+    all instruction offsets unchanged, including overlapping channel ranges.
+    Splines must keep the full projection for adaptive grid selection.
+    """
+    radials = [(i, op) for i, op in enumerate(program.ops) if op.op == "radial"]
+    if len(radials) != 1:
+        return program
+    i, radial = radials[0]
+    groups = radial.attrs.get("groups")
+    if not groups:
+        return program
+    g = groups[-1]
+    last = len(g["acts"]) - 1
+    if (last < 1 or g["post"] != "none" or g.get("pair_inputs")
+            or g["acts"][last] is not None or ("bias" in g and g["bias"][last])
+            or ("ln_eps" in g and g["ln_eps"][last] is not None)
+            or g["col"] + g["ncol"] != radial.attrs["n_out"]
+            or any(h["col"] + h["ncol"] > g["col"] for h in groups[:-1])):
+        return program
+
+    end = 0
+    for op in program.ops:
+        if radial.output not in op.inputs:
+            continue
+        if (op.op != "conv" or len(op.inputs) != 3 or op.inputs[2] != radial.output
+                or radial.output in op.inputs[:2]):
+            return program
+        for t in op.attrs["instructions"]:
+            width = op.attrs["irreps_in"][t["in_block"]][0]
+            if width != op.attrs["irreps_out"][t["out_block"]][0]:
+                return program
+            end = max(end, t["w_off"] + width)
+
+    keep = end - g["col"]
+    if not 0 < keep < g["ncol"]:
+        return program
+    key = f"g{len(groups) - 1}_w{last}"
+    w = program.tensors[radial.params[key]]
+    if w.ndim != 2 or w.shape[1] != g["ncol"]:
+        return program
+    p = replace(program, tensors=program.tensors.copy(), ops=program.ops.copy())
+    params = radial.params.copy()
+    params[key] = p.add_tensor(key, w[:, :keep], dtype=w.dtype)
+    attrs = dict(radial.attrs, n_out=end, groups=[*groups[:-1], dict(g, ncol=keep)])
+    p.ops[i] = replace(radial, attrs=attrs, params=params)
+    return p
+
+
 def pack_angular_channels(program):
     """Permute a private conv→linear→symcon→linear chain to put live channels first.
 

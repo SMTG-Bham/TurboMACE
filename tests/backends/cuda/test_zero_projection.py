@@ -62,6 +62,92 @@ def test_zero_projection_guards(guard):
     assert zp.prune_zero_projection(p) is p
 
 
+def _shared_radial():
+    p = Program(meta={}, ops=[], tensors={})
+    group = dict(col=4, ncol=8, acts=[{"fn": "silu"}, None], post="none",
+                 bias=[False, False], ln_eps=[None, None])
+    w = p.add_tensor("projection", np.arange(24).reshape(3, 8))
+    p.add_op("radial", [], "R", {"n_out": 12, "groups": [dict(group, col=0, ncol=4), group]},
+             {"g1_w1": w})
+    for i, offset in enumerate((0, 7, 4)):
+        p.add_op("conv", ["h", "Y", "R"], f"c{i}",
+                 {"irreps_in": [[2, 0, 1]], "irreps_out": [[2, 0, 1]],
+                  "instructions": [dict(in_block=0, out_block=0, w_off=offset)]})
+    return p
+
+
+def test_radial_prefix_all_readers():
+    p = _shared_radial()
+    q = zp.trim_radial_suffix(p)
+    r = q.ops[0]
+    assert r.attrs["n_out"] == 9 and r.attrs["groups"][-1]["ncol"] == 5
+    assert q.ops[1:] == p.ops[1:]
+    w = p.tensors[p.ops[0].params["g1_w1"]]
+    np.testing.assert_array_equal(q.tensors[r.params["g1_w1"]], w[:, :5])
+    assert p.ops[0].attrs["n_out"] == 12 and p.ops[0].attrs["groups"][-1]["ncol"] == 8
+    assert w.shape == (3, 8)
+    assert zp.trim_radial_suffix(q) is q
+
+
+@pytest.mark.parametrize("guard", ["edge_sum", "normalization", "bias", "post", "full", "shape"])
+def test_radial_prefix_guards(guard):
+    p = _shared_radial()
+    group = p.ops[0].attrs["groups"][-1]
+    if guard == "edge_sum":
+        p.add_op("edge_sum", ["R"], "rho", {"col": 11})
+    elif guard == "normalization":
+        group["ln_eps"][-1] = 1e-5
+    elif guard == "bias":
+        group["bias"][-1] = True
+    elif guard == "post":
+        group["post"] = "tanh_sq"
+    elif guard == "full":
+        p.ops[1].attrs["instructions"][0]["w_off"] = 10
+    else:
+        p.tensors[p.ops[0].params["g1_w1"]] = np.zeros((3, 7))
+    assert zp.trim_radial_suffix(p) is p
+
+
+@pytest.mark.cuda
+@requires_cuda
+@pytest.mark.parametrize("elements", [None, [14], [8, 14]])
+def test_mp0_exact_radial_prefix(elements, monkeypatch):
+    from ase.build import bulk
+    from turbomace.export import restrict_elements
+
+    path = os.getenv("TM_REPEATED_MP0")
+    if not path:
+        pytest.skip("requires TM_REPEATED_MP0 medium")
+    p = Program.load(path)
+    if elements:
+        p = restrict_elements(p, elements)
+    widths = []
+    trim = zp.trim_radial_suffix
+
+    def record(program):
+        result = trim(program)
+        widths.append(tuple(next(op.attrs["n_out"] for op in p.ops if op.op == "radial")
+                            for p in (program, result)))
+        return result
+
+    monkeypatch.setattr(zp, "trim_radial_suffix", record)
+    model = load(p, device="cuda", precision="fp32", radial="exact")
+    # MP-0's residual reads the original embedding even for restricted files.
+    assert widths == [(1792, 768)]
+    assert model.program is p
+    monkeypatch.setattr(zp, "trim_radial_suffix", lambda program: program)
+    control = load(p, device="cuda", precision="fp32", radial="exact")
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 3
+    if elements != [14]:
+        atoms.numbers[::2] = 8
+    for seed in (17, 20):
+        atoms.rattle(.02, seed=seed)
+        got, ref = model.compute(atoms), control.compute(atoms)
+        assert abs(got["energy"] - ref["energy"]) / len(atoms) < 1e-6
+        for key, atol in (("forces", 1e-5), ("stress", 1e-7)):
+            np.testing.assert_allclose(got[key], ref[key], atol=atol, rtol=0)
+
+
 @pytest.mark.cuda
 @requires_cuda
 @pytest.mark.parametrize("precision", ["fp32", "mixed"])
@@ -74,6 +160,11 @@ def test_mp0_zero_projection(precision, monkeypatch, tmp_path):
     p = Program.load(path)
     if zp.prune_zero_projection(p) is p:
         pytest.skip("checkpoint has no dead angular projection")
+
+    def reject(_):
+        pytest.fail("spline selection needs all radial columns")
+
+    monkeypatch.setattr(zp, "trim_radial_suffix", reject)
     model = load(p, device="cuda", precision=precision)
     assert model.program is p
     saved = str(tmp_path / "model.tmace")
@@ -89,6 +180,123 @@ def test_mp0_zero_projection(precision, monkeypatch, tmp_path):
         assert abs(got["energy"] - ref["energy"]) / len(atoms) < 1e-6
         for key, atol in (("forces", 1e-5), ("stress", 1e-7)):
             np.testing.assert_allclose(got[key], ref[key], atol=atol, rtol=0)
+
+
+@pytest.mark.cuda
+@requires_cuda
+def test_mp0_spline_prefix(tmp_path):
+    """Compare packed and tight-budget rows with deterministic reductions."""
+    from support.process_helpers import ROOT, python_env, run_python
+
+    path = os.getenv("TM_REPEATED_MP0")
+    if not path:
+        pytest.skip("requires TM_REPEATED_MP0 medium")
+    # CUDA caches the reduction mode on first use. An earlier automatic-list
+    # test can have initialised the atomic path in the parent process.
+    script = r"""
+import os
+import re
+import sys
+import numpy as np
+import torch
+from ase.build import bulk
+from turbomace import load
+
+atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 3
+atoms.rattle(.03, seed=7)
+path = sys.argv[1]
+
+def evaluate(budget):
+    # Capture native table diagnostics independently for each load.
+    with open(sys.argv[2], "w+") as log:
+        saved = os.dup(2)
+        try:
+            os.dup2(log.fileno(), 2)
+            model = load(path, device="cuda", precision="fp32", spline_mem_budget=budget)
+            result = model.compute(atoms)
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
+        log.seek(0)
+        return model, result, log.read()
+
+model, first, debug = evaluate(1 << 30)
+grid = re.search(r"1 pair tables x (\d+) intervals x 1792 cols", debug)
+assert grid, debug
+rows = int(grid[1])
+marker = "packed 768 columns at stride 776"
+l2 = getattr(torch.cuda.get_device_properties(0), "L2_cache_size", None)
+if l2:
+    assert (marker in debug) == (rows * 256 * 16 > l2)
+control, ref, debug = evaluate(rows * 1792 * 16)
+assert marker not in debug and grid[0] in debug, debug
+assert model.spline_error == control.spline_error
+for step in range(3):
+    if step:
+        atoms.positions[0, 0] += .001
+        first, ref = model.compute(atoms), control.compute(atoms)
+    for key in ("energy", "forces", "stress"):
+        np.testing.assert_array_equal(first[key], ref[key])
+"""
+    env = python_env({"TM_DEBUG": "1", "TM_TABLE_DEVICE": "1", "TM_CUDA_QUINTIC": "0",
+                      "TM_DETERMINISTIC": "1"}, remove=("TM_CONV_ATOMIC",))
+    run_python(script, os.path.abspath(path), tmp_path / "spline.log", cwd=ROOT, env=env)
+
+
+@pytest.mark.cuda
+@requires_cuda
+def test_mp0_shared_angular_projection(tmp_path):
+    """Compare a shared pullback with separate projections, including skin and graph replay."""
+    from support.process_helpers import ROOT, python_env, run_python
+
+    path = os.getenv("TM_REPEATED_MP0")
+    if not path:
+        pytest.skip("requires TM_REPEATED_MP0 medium")
+    script = """
+import sys
+import numpy as np
+from ase.build import bulk
+from turbomace import load
+from turbomace.neighbors import build_graph
+
+m = load(sys.argv[1], device="cuda", precision="fp32")
+out = {}
+for n, repeat in ((215, (3, 3, 3)), (216, (3, 3, 3)), (511, (4, 4, 4)),
+                  (1000, (5, 5, 5)), (1001, (5, 5, 6))):
+    a = bulk("Si", "diamond", a=5.43, cubic=True).repeat(repeat)[:n]
+    a.numbers[:] = np.random.default_rng(13).choice([1, 6, 8], n)
+    a.rattle(.05, seed=13)
+    graph, *_ = build_graph([a], m.r_max + .5, m.species_of)
+    g = m.device_graph(graph, repeated=False)
+    for i in range(6):
+        a.positions[0, 0] += .003
+        g.positions = a.positions.copy()
+        result = m.compute_graph(g, forces=i != 4, virial=i != 3)
+        for key, value in result.items():
+            scale = n if key == "energy" else a.get_volume() if key == "dE_dstrain" else 1
+            out[f"{n}/{i}/{key}"] = np.array(value) / scale
+np.savez(sys.argv[2], **out)
+"""
+    runs = []
+    # Keep both sides on the same species scan. Otherwise the medium
+    # reverse kernel takes over before the shared projection on SM80/100.
+    for tag, knobs in (("separate", {"TM_CONV_BASIS_J": "1"}), ("shared", {"TM_CONV_BASIS_SEG": "0"})):
+        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **knobs},
+                         remove=("TM_CONV_BASIS_J", "TM_CONV_BASIS", "TM_CONV_BASIS_SEG", "TM_CONV_BWD_FUSE",
+                                 "TM_CONV_ATOMIC", "TM_TAIL_FOLD", "TM_DVEC_VIR", "TM_FORCES_WARP",
+                                 "TM_TAIL_FUSE", "TM_TAIL_SMALL", "TM_PLAN", "TM_JIT"))
+        dest = tmp_path / f"{tag}.npz"
+        proc = run_python(script, os.path.abspath(path), dest, cwd=ROOT, env=env)
+        marker = "conv basis: shared angular projection, N="
+        sizes = {int(line.split(marker)[1]) for line in proc.stderr.splitlines() if marker in line}
+        assert sizes == ({216, 511, 1000} if tag == "shared" else set()), proc.stderr
+        with np.load(dest) as data:
+            runs.append(dict(data))
+    ref, got = runs
+    assert ref and ref.keys() == got.keys()
+    for key, value in ref.items():
+        tol = {"energy": 1e-6, "forces": 1e-5, "dE_dstrain": 1e-7}[key.split("/")[-1]]
+        np.testing.assert_allclose(got[key], value, atol=tol, rtol=0, equal_nan=False, err_msg=key)
 
 
 @pytest.mark.cuda
