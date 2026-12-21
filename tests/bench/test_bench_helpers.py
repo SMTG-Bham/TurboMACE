@@ -254,3 +254,30 @@ def test_readout_stability_graph_test_has_hysteresis():
         close = start.copy()
         close.positions[2] = close.positions[1] + [0, factor * hh, 0]  # O-H(2) stays below 1.6x
         assert _graph_changes(close, bonds) == (set(), formed)
+
+
+def test_metal_spline_fixtures_and_cases():
+    from bench import metal_splines as metal
+
+    identities = []
+    for start, final in metal.GROWTH:
+        at = metal._fixture(final)
+        assert len(at) == 1536 and set(at.numbers) == set(metal.ELEMENTS[:final])
+        assert set(metal._fixture(start).numbers) < set(at.numbers)
+        assert at == metal._fixture(final)
+        for initial in (0, start):
+            cases = list(metal._cases(initial, final, 6, 30, 1000))
+            assert len(cases) == (1 if initial else 2)
+            identities.extend(map(suite.case_id, cases))
+    assert len(set(identities)) == len(identities) == 9
+
+
+def test_metal_transition_excludes_earlier_lifetime_peak(monkeypatch):
+    from bench import metal_splines as metal
+
+    current = [20]
+    monkeypatch.setattr(suite, "_footprint_bytes", lambda *, peak=False: 100 if peak else current[0])
+    _, sample = metal._measure(lambda: current.__setitem__(0, 30))
+    assert sample["before_bytes"] == 20
+    assert sample["sampled_peak_bytes"] == sample["after_bytes"] == 30
+    assert sample["lifetime_peak_bytes"] == 100

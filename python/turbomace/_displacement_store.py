@@ -82,6 +82,8 @@ def model_identity(model):
             settings={name: getattr(model, name) for name in (
                 "device", "precision", "radial", "spline_tol", "spline_mem_budget", "dispersion")},
         )
+        if getattr(model, "_metal_auto_budget", False):
+            identity["settings"]["metal_auto_budget"] = True
         # TF32 is a live engine option, not part of model.precision: changing it
         # must invalidate saved finite differences even on the same model object.
         # Include switches used to select arithmetic paths as well as the actual

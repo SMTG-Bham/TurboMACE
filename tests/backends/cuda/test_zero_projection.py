@@ -278,7 +278,9 @@ for n, repeat in ((215, (3, 3, 3)), (216, (3, 3, 3)), (511, (4, 4, 4)),
 np.savez(sys.argv[2], **out)
 """
     runs = []
-    for tag, knobs in (("separate", {"TM_CONV_BASIS_J": "1"}), ("shared", {})):
+    # Keep both sides on the same species scan. Otherwise the medium
+    # reverse kernel takes over before the shared projection on SM80/100.
+    for tag, knobs in (("separate", {"TM_CONV_BASIS_J": "1"}), ("shared", {"TM_CONV_BASIS_SEG": "0"})):
         env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **knobs},
                          remove=("TM_CONV_BASIS_J", "TM_CONV_BASIS", "TM_CONV_BASIS_SEG", "TM_CONV_BWD_FUSE",
                                  "TM_CONV_ATOMIC", "TM_TAIL_FOLD", "TM_DVEC_VIR", "TM_FORCES_WARP",

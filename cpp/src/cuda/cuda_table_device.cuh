@@ -21,6 +21,16 @@
 // SM80 and SM86 try the same checked map by default for an unsplit fp32 Agnesi table.
 // tests/backends/cuda/test_cuda_table_device.py compares the two builds.
 
+// Each adaptive segment can only grow from its current trial. The smallest
+// subsequent refinement tests 5/8 of an accepted count of at least eight.
+// A shared grid is stored once per pair. Equality still fits the budget.
+inline bool tb_cubic_over_budget(const std::vector<int32_t>& counts, bool fine_steps,
+                                 int64_t copies, int64_t row_bytes, int64_t budget) {
+  int64_t minimum = 0;
+  for (int32_t n : counts) minimum += fine_steps && n >= 8 ? 5 * n / 8 : n;
+  return copies > 0 && minimum > budget / row_bytes / copies;
+}
+
 struct TbBasis {
   int basis, n_basis, cut_p, transform, apply_cutoff;
   double prefactor, gcoeff, cut_rmax, tq, tp, ta, talpha;
@@ -675,10 +685,14 @@ struct TbMlp {
 // stale or damaged hint must never supply coefficients or skip validation.
 static cuda_detail::kernel_cache::Key tb_grid_key(const RadialOp& h, const CudaEngineImpl& E,
                                                   bool store_float, bool planes, int64_t pitch,
-                                                  int prefix, const std::vector<double>& colmax, int record_bytes) {
+                                                  int prefix, const std::vector<double>& colmax, int record_bytes, bool quintic) {
   using namespace cuda_detail::kernel_cache;
   Sha256 hash;
   hash.field("turbomace.cuda.spline-grid.v1");
+  // Keep existing SM100 cubic hints. The two polynomial orders test different
+  // points and the two devices may use different knot evaluation schedules.
+  if (quintic) hash.field("turbomace.cuda.quintic.v1");
+  if (E.sm80) hash.field("turbomace.cuda.sm80.v1");
   // Packed angular coefficients can require a finer grid. Keep the
   // compressed and ordinary interval hints separate across processes.
   if (record_bytes == 16) hash.field("turbomace.cuda.angular16.v2-4-1.5");
@@ -731,7 +745,7 @@ struct TbPrevious {
 // [a, b | c, d] planes of TM_SPLINE_PLANES). Returns false, with nothing changed, when it does not apply (splines off).
 template <class T, bool Quintic>
 bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes, int& prefix, int64_t& pitch,
-                             bool allow_fixed, TbPrevious& previous, DBuf<T>& old, int lo = 0, int hi = 0) {
+                             bool allow_fixed, TbPrevious& previous, DBuf<T>& old, int lo = 0, int hi = 0, bool prune = false) {
   const Options& opt = E.opt;
   if (!opt.spline) return false;
   constexpr int nk = Quintic ? 6 : 4;
@@ -995,14 +1009,14 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
   // For many distinct pairs the adaptive search costs several full table
   // evaluations. Single-pair searches are cheaper than hashing the weights.
   namespace cache = cuda_detail::kernel_cache;
-  const bool cacheable = !Quintic && E.sm100 && per_pair && fine_steps && no == 1794 &&
+  const bool cacheable = (E.sm80 || E.sm100) && per_pair && fine_steps && no == 1794 &&
                          (P >= 8 || (P == 6 && DSpline::record_bytes(lo) == 16)) &&
                          h.transform == TRANSFORM_AGNESI && env_on("TM_TABLE_CACHE") &&
                          !cache::directory().empty();
   cache::Key grid_key{};
   auto cached_grid = [&] {
     if (!cacheable) return false;
-    grid_key = tb_grid_key(h, E, store_float, planes, pitch, prefix, colmax, DSpline::record_bytes(lo));
+    grid_key = tb_grid_key(h, E, store_float, planes, pitch, prefix, colmax, DSpline::record_bytes(lo), Quintic);
     std::vector<char> bytes;
     if (!cache::load(grid_key, bytes, ".grid", nseg.size() * sizeof(int32_t))) return false;
     std::vector<int32_t> trial(nseg.size());
@@ -1016,7 +1030,7 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
       if ((gs % NS) * SL + SL > rmin) tasks.push_back({int(gs % NS), n, gs / NS});
       else if (n != n_start) return false;
     }
-    if (rows > opt.spline_mem_budget / (no * 4 * int64_t(sizeof(T)))) return false;
+    if (rows > opt.spline_mem_budget / (no * nk * int64_t(sizeof(T)))) return false;
     // Repeat every retained segment's interpolation test. The normal
     // storage-error test, memory budget and fallback below still apply.
     std::vector<double> err;
@@ -1053,6 +1067,7 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
         for (int64_t q = task_off[ia]; q < task_off[ia + 1]; ++q) err = std::max(err, terr[size_t(q)]);
         if (err <= tol || !std::isfinite(err) || cur[size_t(gs)] >= 4096) {
           nseg[size_t(gs)] = cur[size_t(gs)];
+          if (!std::isfinite(err)) prune = false;  // retain the normal failure path
           capped[size_t(gs)] = err > tol;
           gerr[size_t(gs)] = err;
         } else {
@@ -1075,6 +1090,15 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
         }
       }
       active.swap(next);
+      // Only automatic cubic selection has another table to try. A compact
+      // fp64 attempt must retry the original tolerance before trying quintic.
+      if (prune && !Quintic &&
+          tb_cubic_over_budget(cur, fine_steps, per_pair ? 1 : P, 4 * no * int64_t(sizeof(T)), opt.spline_mem_budget)) {
+        if (prof || env_flag("TM_DEBUG")) fprintf(stderr, "spline tables: cubic minimum exceeds budget\n");
+        if (hi > lo) return false;
+        h.use_spline = false;
+        return true;
+      }
     }
   }
   if (fine_steps && !cached) {  // 5/8, 3/4, 7/8 of the power of two that met the tolerance, in that order (one round each)
@@ -1410,7 +1434,7 @@ bool try_build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, D
 
 template <class T>
 bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<T>& table, bool planes,
-                         int& prefix, int64_t& pitch, TbPrevious& previous, DBuf<T>& old, bool quintic, int& lo, int& hi) {
+                         int& prefix, int64_t& pitch, TbPrevious& previous, DBuf<T>& old, bool quintic, int& lo, int& hi, bool prune) {
   if (quintic) {
     lo = hi = 0;
     pitch = h.n_out;
@@ -1423,17 +1447,17 @@ bool build_tables_device(CudaEngineImpl& E, RadialOp& h, double& last_err, DBuf<
   // Always retry the original table and tolerance if compact storage
   // fails any size, grid or stored-value check. Keep only one allocation.
   if (hi > lo) {
-    if (try_build_tables_device<T, false>(E, h, last_err, table, planes, prefix, pitch, true, previous, old, lo, hi)) return true;
+    if (try_build_tables_device<T, false>(E, h, last_err, table, planes, prefix, pitch, true, previous, old, lo, hi, prune)) return true;
     lo = hi = 0;
     table = DBuf<T>();
     prefix = original_prefix;
     pitch = original_pitch;
   }
-  if (try_build_tables_device<T, false>(E, h, last_err, table, planes, prefix, pitch, true, previous, old)) return true;
+  if (try_build_tables_device<T, false>(E, h, last_err, table, planes, prefix, pitch, true, previous, old, 0, 0, prune)) return true;
   // Rounding the proposed coefficients exceeded the tolerance. Release all
   // temporary storage before repeating the standard search and budget check.
   table = DBuf<T>();
   prefix = original_prefix;
   pitch = original_pitch;
-  return try_build_tables_device<T, false>(E, h, last_err, table, planes, prefix, pitch, false, previous, old);
+  return try_build_tables_device<T, false>(E, h, last_err, table, planes, prefix, pitch, false, previous, old, 0, 0, prune);
 }

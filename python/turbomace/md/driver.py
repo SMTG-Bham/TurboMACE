@@ -1047,6 +1047,10 @@ def _fixed_cell_tuning(cfg, items, dev, model):
         return None
     if item.n >= AUTO_SKIN_ATOMS:
         return resolve_skin("auto", item.n, True)
+    # The narrow NVT skin pays off only in fp64. In fp32 and mixed a 0.64 Å list is no cheaper per call than the
+    # usual one, so its extra rebuilds and replays cost 6-17% on B200 (#1025).
+    if type(ensemble) is NVT and getattr(model, "precision", "fp64") != "fp64":
+        return None
     # The initial displacement predicts cost only. Every step still checks the Verlet bound.
     step = np.linalg.norm(item.velocities, axis=1).max() * cfg["dt"]
     if step < .019:

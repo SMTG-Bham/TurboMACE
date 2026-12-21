@@ -172,6 +172,14 @@ Run `turbomace version` to see which backends were compiled, then `turbomace doc
 - **Apple GPUs** use `device="metal", precision="fp32"` when loading a model. PyTorch uses `mps` for its tensors.
 - **AMD GPUs** use a separate Linux HIP build. Check the compiled architecture and the [HIP workflow guide](guide/hip.md).
 
+## Why does Metal use more memory when I add elements?
+
+New element pairs can require a larger spline table. During a rebuild the
+previous table may still be live while the engine fills its replacement.
+Compare `spline_tables_peak` with `spline_tables` in `model.engine.memory_report()`.
+An explicit [coefficient budget](reference/configuration.md#metal-spline-memory)
+limits each table. Allow extra memory for the overlap and scratch buffers.
+
 ## Why did my exported file get smaller?
 
 The [exporter](guide/export.md#compact-symmetric-contractions) can remove
@@ -348,8 +356,8 @@ slowed a 512-atom MPA-0 calculation. Compare [warmed calls](performance.md#singl
 at your target size before overriding the schedule.
 
 At 3–8 atoms per streaming multiprocessor and 32–64 edges per atom on average,
-B200 can stage mixed forward layers in shared memory. Above four and through
-six atoms per SM, eligible calls instead split each slab over four warps.
+B200 can stage mixed forward layers in shared memory. Eligible automatic
+calls above four through six atoms per SM use two channels per lane.
 Use `TM_FWD_J=1` in a fresh process to compare with one warp.
 For a comparison with one channel, start a new process with `TM_FWD_CPT=1`.
 This override leaves the receiver and first-layer basis schedules in place. It also disables paired channel arithmetic in the B200 fp32 forward pass.
@@ -433,12 +441,14 @@ the joint kernel is selected for launch.
 The message `factored joint radial derivative` also appears for larger
 graphs when the joint kernel shares radial sums. `TM_RECV_RADIAL=0`
 restores per-path accumulation without forcing a receiver schedule.
-Ordinary and ordered receivers, mixed precision and deterministic
-evaluation keep their previous sums.
+The compact SM100 receiver can use this sum in mixed precision too.
+Deterministic calls keep their previous sums.
 
 On B200, `SM100 medium paired fp32 forward` means that each lane processes
-two channels. With 148 SMs, this message can appear from 889 through
-3,551 atoms. Set `TM_FWD_CPT=1` in a fresh process to compare the single-channel
+two channels. With 148 SMs, this message can appear from 593 through
+3,551 atoms. The message `SM100 shared ordered forward` identifies the
+one-block-per-receiver schedule at 297–592 atoms and, for shorter shells,
+889–1,184 atoms. Set `TM_FWD_CPT=1` in a fresh process to compare the single-channel
 kernel on the same graph.
 
 On A100, `generating SM80 float4 joint receiver` means the engine
@@ -564,7 +574,30 @@ A new pair can change the column maxima used to scale interpolation errors. A pa
 
 ## Why does CUDA use a spline after the cubic table exceeds the budget?
 
-Quintic tables use six coefficients per column but may need far fewer intervals. Set `TM_CUDA_QUINTIC=0` before loading to go directly from over-budget cubic tables to the exact network.
+Quintic tables use six coefficients per column but may need far fewer intervals.
+CUDA tries them when even the smallest remaining cubic grid would exceed the
+budget. If neither fits, CUDA uses the exact network. Set `TM_CUDA_QUINTIC=0`
+before loading to skip the quintic attempt.
+
+Eligible A100 and B200 runs can reuse interval counts from the kernel cache.
+CUDA checks the grid against the current tolerance and builds fresh coefficients.
+Set `TM_TABLE_CACHE=0` to repeat the search. See the
+[configuration reference](reference/configuration.md) for the other controls.
+
+## Does reusing a hidden projection skip validation?
+
+No. A100 and B200 can reuse the last hidden projection in the same thread
+when the weights match byte for byte. CUDA still checks reconstruction
+on the current held-out rows before accepting the basis. Set
+`TM_BASIS_CHECK_DEVICE=0` before loading to disable reuse and check on
+the CPU. This is independent of the spline interval cache.
+
+## Can I alternate energy-only and force calls with CUDA splines?
+
+Yes. Pass `forces=False, stress=False` to `model.compute` for energy alone.
+On a full graph, CUDA skips quintic derivative evaluation for that call
+and computes the derivatives again for forces or stress. It keeps the
+workspace allocated for later calls.
 
 ## Why does one rank still dominate after balancing the slabs?
 

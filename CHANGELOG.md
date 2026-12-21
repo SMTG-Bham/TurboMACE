@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- CUDA can reuse checked neighbour lists on more fixed-cell ASE calls
+  and on one-system batches on B200. The automatic calculator can widen
+  a list after an immediate miss or shrink it when motion stays small.
+  An explicit skin keeps its requested width.
+- A100 and B200 use compact gradient storage and new convolution schedules
+  for eligible graphs. Some fp32 and mixed calculations round differently.
+  See the [CUDA performance guide](docs/performance.md#compact-edge-gradients).
+
+- A100 now uses warp reductions to sum the virial and to finish summing
+  energies during gradient clearing. Both preserve the order of additions.
+  See the [CUDA reduction measurements](bench/baselines/cuda-sm80-reductions.md).
+
+- On A100, CUDA checks eligible hidden spline bases on the GPU and can
+  reuse a projection for identical weights. Wide quintic tables use one
+  block per edge when evaluating derivatives. See the
+  [A100 measurements](bench/baselines/cuda-sm80-splines.md).
+
+- CUDA skips unused quintic derivatives in energy-only calls. B200 uses
+  a full block per edge for wide fp32 quintic tables. A100 groups
+  first-layer basis work by sender species on smaller three-element cells.
+  See [CUDA inference measurements](bench/baselines/cuda-quintic-evaluation.md).
+
+- CUDA can stop an automatic cubic grid search as soon as the smallest
+  possible coefficient table exceeds the budget. Quintic evaluation reads
+  coefficients in aligned pairs. Eligible A100 and B200 tables can reuse
+  checked interval counts across loads, including for quintic splines.
+  See the [CUDA spline measurements](bench/baselines/cuda-quintic-search.md).
+
 - The automatic `compute(atoms)` neighbour list backs off after padded lists that are never reused (#1025). From the
   second such list in a row it takes the fresh path for the next 1, 2, 4 … 32 calls; a reused list resets the count.
   On a B200 with MPA-0, 4,096-atom 0.05 Å jitter builds 7 lists instead of 29 and goes from 13–14% to 4% slower than
@@ -9,8 +37,8 @@
 - `turbomace bench auto-list-displacement` (`bench/auto_list_displacement.py`) measures the automatic
   `compute(atoms)` neighbour list under larger displacements (#1025,
   `bench/baselines/b200-auto-list-displacement-1025.md`). On a B200 it saves 29–76% up to 0.05 Å steps at 64 and
-  512 atoms and costs at most 3.4% at 0.1–0.5 Å. At 4,096 atoms, 0.05 Å jitter rebuilds a never-reused 0.32 Å list
-  29 times and runs 13–14% slower than `skin=0`.
+  512 atoms and costs at most 3.4% at 0.1–0.5 Å. Before backoff, 0.05 Å jitter at 4,096 atoms rebuilt a 0.32 Å list
+  29 times without reuse and ran 13–14% slower than `skin=0`.
 - `turbomace bench first-md` (`bench/first_md.py`) times the first native MD trajectory in fresh processes
   (#1025, `bench/baselines/b200-first-md-1025.md`). On a B200 with warm caches, the first 500-step MPA-0 trajectory
   costs 49 ms (fp32) and 51 ms (mixed) more than a warm one. A second model instance in the same process still pays
@@ -86,6 +114,11 @@
   derivatives are analytic (real solid harmonics with their gradients by recurrence) with fixed shapes for CUDA graph
   replay. Empty neighbourhoods and vanishing order contribute zero with zero gradient. `Coordination` now shares its
   switch with it (unchanged arithmetic).
+- Fixed-cell SM100 NVT runs with Langevin or Bussi now use the narrow 0.64 Å skin only for fp64 models (#1025).
+  Timed alone on one B200 at 8c1f3bb1, that skin made fp32 Si 512 6–12% slower (MPA-0 and MP-0) and MP-0 mixed
+  13–17% slower than `TM_MD_NVT_TUNE=0`. fp64 still gains about 3%. In fp32 and mixed, a 0.64 Å list is no cheaper per call than the
+  usual skin, so its extra rebuilds and replays are pure cost. NVE scheduling and NVT systems of 1,024 atoms or more
+  are unchanged.
 
 - `TODO.md` is retired again (it was retired on 22 November and came back on 14 December). Its 97 entries moved
   to issues:
@@ -97,6 +130,11 @@
     (shared OPES walkers, domains, relaxation, umbrella MD).
 
   `CONTRIBUTING.md` now says that open work goes in issues.
+- Metal reports retained spline coefficients, the peak during the last rebuild and the selected radial path.
+  Switching back to splines releases exact-mode scratch buffers (#968).
+- Metal now tries cubic tables up to 512 MiB, then quintic tables up to 1/16 of unified memory
+  (512 MiB to 4 GiB), before falling back to the exact radial network. An explicit byte budget
+  still applies to both types (#969).
 - The capability matrix (`docs/reference/capabilities.md`, #205):
   - It now names the release it describes: the generated block starts with the package version, so a version
     bump fails `test_page_embeds_the_rendered_tables` until the page is regenerated.

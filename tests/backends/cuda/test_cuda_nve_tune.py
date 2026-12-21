@@ -89,3 +89,28 @@ def test_tuned_nvt_replay(model, monkeypatch, bath, noise, fix_com):
         np.testing.assert_allclose(tuned.log[field], control.log[field], rtol=0, atol=1.e-9)
     for key in ("get_positions", "get_velocities", "get_forces", "get_stress"):
         np.testing.assert_allclose(getattr(tuned.atoms, key)(), getattr(control.atoms, key)(), rtol=0, atol=1.e-9)
+
+
+@pytest.mark.parametrize("var", ["TM_REPEATED_MP0", "TM_REPEATED_MPA0"])
+@pytest.mark.parametrize("precision,skin", [("fp64", .64), ("fp32", 1.), ("mixed", 1.)])
+def test_narrow_nvt_skin_is_fp64_only(monkeypatch, var, precision, skin):
+    """In fp32 and mixed a 0.64 Å list is no cheaper per call, so small NVT cells keep the ordinary skin (#1025)."""
+    import torch
+    from turbomace import load
+    from turbomace.md import driver
+
+    if torch.version.hip is not None or torch.cuda.get_device_capability() != (10, 0):
+        pytest.skip("needs SM100")
+    path = os.getenv(var)
+    if not path:
+        pytest.skip(f"set {var} to an exported model")
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 4
+    atoms.rattle(.02, seed=17)
+    atoms.set_velocities(np.random.default_rng(4).normal(0., .036, (len(atoms), 3)))
+    env_set = driver.env_set
+    monkeypatch.setattr(driver, "env_set", lambda key: key != "TM_DETERMINISTIC" and env_set(key))
+    monkeypatch.delenv("TM_MD_NVT_TUNE", raising=False)
+    md = MD(load(path, device="cuda", precision=precision), ensemble=NVT(Langevin()), seed=54, skin="auto")
+    r, stats = md.run(atoms.copy(), temperature=600., steps=137, return_stats=True)
+    assert not r.failed and r.steps == 137
+    assert stats.skin == skin

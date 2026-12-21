@@ -102,11 +102,12 @@ sender species changes the order of the sums. Check both sides of
 64 and 200 atoms against the same model with `TM_CONV_BASIS_MIN=200`.
 The full spline fit and validation are unchanged.
 
-In the fp32 joint kernel, summing radial terms before applying a common
-sender feature changes rounding within a channel. Warp reduction order,
-spline fitting and table validation stay the same. Compare forces and
-stress on the same frames with `TM_RECV_RADIAL=0` in a fresh process.
-Mixed precision with compact receiver coefficients keeps the full reduction.
+In the fp32 joint kernel and the compact SM100 mixed receiver, factoring
+the radial terms changes rounding within a channel. The SM100 compact
+path also uses adjacent warp lanes and can pair sender and radial updates.
+Compare forces and stress with `TM_RECV_RADIAL=0` and
+`TM_RECV_COMPACT_GY=0` in fresh processes. The six-block virial finish
+preserves the original FP64 reduction order.
 Floating-point accumulation order can affect components close to the
 tolerance. Test distorted and hot structures as well as crystals.
 
@@ -577,6 +578,12 @@ Synthetic exact-radial CPU qualification uses absolute limits of 10⁻¹⁰ eV/a
 - **Default calculation.** `radial="spline"` approximates the radial network. The default `spline_tol=1e-7` targets interpolation error relative to each column's maximum. A warning reports the achieved error if a table misses its target.
 - **Lower precision.** `precision="fp32"` changes network arithmetic and spline storage. Host geometry and outputs use float64. Resident Metal tensors use float32. On CUDA, `model.engine.tf32 = True` also lowers the precision of dense matrix products; `precision="mixed"` is the faster compensated variant described below.
 
+On Metal, the [automatic spline limits](reference/configuration.md#metal-spline-memory)
+depend on the Mac's memory capacity. Two Macs can select different radial
+paths at the same tolerance. Record the `radial` entries in
+`model.engine.memory_report()` after the call. Compare energy, forces and
+stress against CPU fp64 with `radial="exact"` on the same structure.
+
 ## Symmetric contraction compaction
 
 The [Lean theorem](https://github.com/SMTG-Bham/TurboMACE/blob/main/proofs/Symcon.lean)
@@ -774,7 +781,7 @@ and ungrouped basis edges, and checks floating-point atomics separately.
 
 On B200, skipping the initial compilation attempt leaves the mixed kernel arithmetic unchanged. The deterministic startup checks compare all outputs byte for byte.
 
-On SM86 and SM100 the large ordered mixed forward kernel can evaluate the original fp32 cubic
+On SM86 and SM100 the ordered mixed forward kernels can evaluate the original fp32 cubic
 in place of the compact midpoint polynomial. This changes rounding without changing
 the spline grid or tolerance. Deterministic calls keep compact coefficients.
 Compare against exact fp64 with the mixed error bounds.

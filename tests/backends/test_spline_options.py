@@ -104,12 +104,14 @@ def test_cuda_reprepare_resets_error(program, precision):
 
 
 def test_spline_budget_defaults_per_device():
-    """The default spline budget follows the device: 2 GiB on CPU, 512 MiB on Metal, and on CUDA 1/16
-    of GPU memory between 512 MiB and 4 GiB (MACE-OMAT-0 medium needs 871 MB in fp32, 1742 MB in fp64)."""
+    """The helper gives the upper limit. Metal's automatic cubic limit stays at 512 MiB."""
     from turbomace.model import default_spline_budget
 
     assert default_spline_budget("cpu") == 4 << 30
-    assert default_spline_budget("metal") == 512 << 20
+    limit = default_spline_budget("metal")
+    assert 512 << 20 <= limit <= 4 << 30
+    if not _core.has_metal:
+        assert limit == BUDGET
     b = default_spline_budget("cuda:0")
     assert 512 << 20 <= b <= 4 << 30
 
@@ -121,3 +123,34 @@ def test_load_passes_spline_budget(program):
     for bad in (-1, 1.5, True, "1"):
         with pytest.raises(ValueError, match="spline_mem_budget"):
             load(program, spline_mem_budget=bad)
+
+
+def test_metal_auto_budget_survives_lowering_and_adapters(program, monkeypatch):
+    from turbomace import model
+
+    # Observe the third argument to the real lowering without requiring a Metal device.
+    class Recorder:
+        def __init__(self, *args):
+            pass
+
+        def set_options(self, spline, tol, budget):
+            self.budget = budget
+
+        def add_op(self, *args):
+            pass
+
+        def set_sh_frame(self, *args):
+            pass
+
+    monkeypatch.setattr(_core, "has_metal", True)
+    monkeypatch.setattr(_core, "MetalEngine", Recorder, raising=False)
+    monkeypatch.setattr(_core, "metal_quintic_budget", lambda: 2 << 30, raising=False)
+    assert model.default_spline_budget("metal") == 2 << 30
+    for limit in (None, 0, BUDGET, 2 << 30, 6 << 30):
+        tm = load(program, device="metal", precision="fp32", spline_mem_budget=limit)
+        assert tm.engine.budget == limit
+        assert tm.spline_mem_budget == (2 << 30 if limit is None else limit)
+        assert model.as_model(tm, spline_mem_budget=limit) is tm
+        if limit is None:
+            with pytest.raises(ValueError, match="spline_mem_budget"):
+                model.as_model(tm, spline_mem_budget=tm.spline_mem_budget)

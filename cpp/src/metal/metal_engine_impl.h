@@ -38,7 +38,7 @@
 #include <vector>
 
 #include "../cpu/conv_host.hpp"
-#include "../cpu/radial_host.hpp"
+#include "metal_spline.hpp"
 #include "../cpu/symcon_host.hpp"
 #include "../conv_schedule.hpp"
 #include "../graph_metadata.hpp"
@@ -308,6 +308,7 @@ struct MetalEngineImpl {
   int sh_lmax = 0, n_elements = 0;
   double r_max = 0;
   Options opt;
+  int64_t quintic_budget = MetalEngine::default_quintic_budget();
   std::vector<int32_t> present;
   double spline_err = 0;
   std::vector<std::string> notices;
@@ -561,11 +562,7 @@ struct MRadial {
   RadialOp host;
   bool exact = false;
   bool quintic = false;  // the table rows hold six coefficients per column (else four, as the exact mode's rows)
-  struct {                // the cubic tables of these elements exceeded the budget at this tolerance
-    std::vector<int32_t> present;
-    int64_t budget = -1;
-    double tol = 0, rmin = 0;
-  } cubic_over;
+  SplineChoice choice;
   std::shared_ptr<MRadialExact> ex;
   MBuf<float> table;
   MBuf<int32_t> loc_idx;
@@ -648,7 +645,12 @@ struct MRadialOp : MOp {
   // the edge locations (every call locates the edges again) and, in exact mode, the per-edge rows and activations
   int64_t workspace_bytes() const override;      // metal_radial_exact.mm
   void release_workspace() override;             // metal_radial_exact.mm
-  int64_t table_bytes() const { return R.exact ? 0 : R.table.bytes(); }
+  // Coefficient buffers are not arena views. float_rows aliases the shared buffer, never a second allocation.
+  int64_t table_bytes() const {
+    return (R.exact ? 0 : int64_t([R.table.buf length])) +
+           int64_t(R.host.table.capacity() * sizeof(double) + R.host.packed.capacity());
+  }
+  int64_t previous_table_bytes = 0;  // live until the replacement is filled, in prepare order
   void declare(Eng& E) override {
     auto& v = E.val(out);
     v.kind = Kind::Edge;
@@ -656,46 +658,27 @@ struct MRadialOp : MOp {
     v.provider = &R;
   }
   void prepare(Eng& E) override {
-    // per-pair grids as on the CPU and CUDA (TM_PAIR_GRID=0: one grid shared by every pair); a larger
-    // element set reuses the tables of the pairs it has (TM_TABLE_INCR)
-    // Cubic tables when they fit the memory budget, else quintic ones, which need fewer intervals for the same
-    // tolerance but cost more per read, else the exact radial. TM_METAL_QUINTIC=0: never quintic, =1: always.
-    const char* const force = std::getenv("TM_METAL_QUINTIC");
-    const bool choose = !(force && *force) && E.opt.spline;
-    bool quintic = force && *force && env_on("TM_METAL_QUINTIC");
     // The builder writes the float32 rows straight into a Metal buffer; the one in use stays until it has copied the
     // rows it keeps.
+    previous_table_bytes = table_bytes();
     MBuf<float> next;
     R.host.float_buffer = [&next](int64_t n) {
       next.allocate(size_t(std::max<int64_t>(n, 1)));
       return next.p();
     };
-    auto tables = [&] {
-      R.host.prepare_tables(E.n_elements, E.opt, E.present, E.spline_err, true, RadialOp::pair_grid_enabled(), true,
-                            false, false, nullptr, quintic, choose && !quintic);
-    };
-    if (choose) {
-      // more elements only add tables: do not try the cubic ones again (it would drop the quintic ones to extend)
-      auto& o = R.cubic_over;
-      quintic = o.budget == E.opt.spline_mem_budget && o.tol == E.opt.spline_tol && o.rmin == E.opt.spline_rmin &&
-                std::all_of(o.present.begin(), o.present.end(), [&](int32_t z) {
-                  return std::find(E.present.begin(), E.present.end(), z) != E.present.end();
-                });
-    }
-    tables();
-    if (choose && !quintic && !R.host.use_spline) {
-      R.cubic_over = {E.present, E.opt.spline_mem_budget, E.opt.spline_tol, E.opt.spline_rmin};
-      quintic = true;
-      tables();
-    }
+    R.quintic = R.choice.prepare(R.host, E.n_elements, E.present, E.opt, E.quintic_budget, E.spline_err);
     R.host.float_buffer = nullptr;
     if (!R.host.accuracy_notice.empty()) E.notify(R.host.accuracy_notice);
     if (!R.host.storage_notice.empty()) E.notify(R.host.storage_notice);
     R.exact = !R.host.use_spline;
-    R.quintic = quintic && !R.exact;
     if (R.exact) {
       exact_radial_prepare(E, R);
       return;
+    }
+    if (R.ex) {
+      // A cached MPSMatrix also owns its activation buffer, even on a graph with an unchanged epoch.
+      E.mps_matrices.clear();
+      R.ex.reset();
     }
     R.table = std::move(next);
     R.fill_sploc();

@@ -348,9 +348,14 @@ __device__ __forceinline__ bool dvec_edge(int64_t e, const double* __restrict__ 
   if (r[e] > 0) {
     double u[3];
     edge_unit(vec, r, e, u);
-    // Differentiate the degree-three polynomial sum before projecting onto
-    // the sphere. A complete row fits four float4 or eight double2 loads.
-    if (LF == 3 && nY == 16 && gY && !yzx && (reinterpret_cast<uintptr_t>(gY) & 15) == 0) {
+    if (L == 3 && nY == 4 && gY) {
+      // The joint receiver has already pulled back to Y[1:4]. Its radial
+      // part shares the compact row. Other radial terms still live in gr.
+      const fp* row = gY + 4 * e;
+      cuda_detail::sph_dvec_g<1, double>(u[0], u[1], u[2], 1.0 / r[e], row, double(gr[e]) + double(row[0]), out);
+    } else if (LF == 3 && nY == 16 && gY && !yzx && (reinterpret_cast<uintptr_t>(gY) & 15) == 0) {
+      // Differentiate the degree-three polynomial sum before projecting onto
+      // the sphere. A complete row fits four float4 or eight double2 loads.
       fp g[16];
       if constexpr (sizeof(fp) == 4) {
 #pragma unroll
@@ -446,7 +451,7 @@ __device__ void block_reduce(double (&v)[NV], double* sh) {
 // Both virial grids launch 128 threads and only thread zero uses the result.
 // Assign components to warps and keep the original stride-64 to stride-1 tree.
 __device__ __forceinline__ void reduce_virial(double (&v)[9], double* sh) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1000
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 1000)
   const int t = threadIdx.x, lane = t & 31;
 #pragma unroll
   for (int k = 0; k < 9; ++k) sh[k * 128 + t] = v[k];
@@ -474,7 +479,7 @@ __device__ __forceinline__ void reduce_virial(double (&v)[9], double* sh) {
 // is the same; dE/dvec (and so the forces) has the same bits.
 constexpr int kDvecVirBlocks = 2048;
 // k_dvec_vir's work as block b of nb (k_dvec_vir_forces hands the blocks out by ticket)
-template <int LF, bool Short = false>
+template <int LF, bool Short = false, bool Defer = false>
 __device__ __forceinline__ void dvec_vir_block(unsigned b, unsigned nb, int64_t E, const double* __restrict__ vec,
                                                const double* __restrict__ r, const fp* __restrict__ gY,
                                                const fp* __restrict__ gr, double* gvec, int L, int nY, int yzx,
@@ -493,6 +498,12 @@ __device__ __forceinline__ void dvec_vir_block(unsigned b, unsigned nb, int64_t 
     }
   }
   reduce_virial(W, sh);
+  if constexpr (Defer) {
+    // The following force launch consumes each component in block order.
+    if (threadIdx.x == 0)
+      for (int k = 0; k < 9; ++k) part[k * nb + b] = W[k];
+    return;
+  }
   if (threadIdx.x == 0)
     for (int k = 0; k < 9; ++k) part[9 * int64_t(b) + k] = W[k];
   __shared__ bool last;
@@ -535,14 +546,14 @@ __device__ __forceinline__ void dvec_vir_block(unsigned b, unsigned nb, int64_t 
     *fin = 0;
   }
 }
-template <int LF>
+template <int LF, bool Defer = false>
 __global__ void __launch_bounds__(128) k_dvec_vir(int64_t E, const double* __restrict__ vec,
                                                   const double* __restrict__ r, const fp* __restrict__ gY,
                                                   const fp* __restrict__ gr, double* gvec, int L, int nY, int yzx,
                                                   double r_dead, double* part, unsigned* fin, double* virial,
                                                   int acc) {
   extern __shared__ double sh[];
-  dvec_vir_block<LF>(blockIdx.x, gridDim.x, E, vec, r, gY, gr, gvec, L, nY, yzx, r_dead, part, fin, virial, acc, sh,
+  dvec_vir_block<LF, false, Defer>(blockIdx.x, gridDim.x, E, vec, r, gY, gr, gvec, L, nY, yzx, r_dead, part, fin, virial, acc, sh,
                      nullptr);
 }
 // TM_TAIL_FUSE (#746): k_dvec_vir and the forces (k_forces_virial_small's warp per node) in one launch. Blocks take
@@ -826,9 +837,9 @@ __device__ void sys_virial_fin_all(int64_t S, int chunks, const volatile double*
 }
 __device__ __forceinline__ void node_force_warp(
     int64_t N, const int64_t* row_ptr, const int64_t* send_ptr, const int32_t* send_edges,
-    const int64_t* node_perm, const double* gvec, double* forces) {
+    const int64_t* node_perm, const double* gvec, double* forces, int offset = 0) {
   const int lane = threadIdx.x & 31;
-  const int64_t j = int64_t(blockIdx.x) * (blockDim.x >> 5) + (threadIdx.x >> 5);
+  const int64_t j = (int64_t(blockIdx.x) - offset) * (blockDim.x >> 5) + (threadIdx.x >> 5);
   if (j >= N) return;
   double fr[3] = {0, 0, 0}, fs[3] = {0, 0, 0};
   for (int64_t e = row_ptr[j] + lane, e1 = row_ptr[j + 1]; e < e1; e += 32)
@@ -940,6 +951,51 @@ __global__ void k_forces_virial_small(int64_t N, int nfb, const int64_t* __restr
   node_force_warp(N, row_ptr, send_ptr, send_edges, node_perm, gvec, forces);
 }
 
+// Six blocks finish the single-system stress while the other blocks gather
+// forces. Each pair of transposed components follows the same arithmetic as
+// dvec_vir_block, including both stride-128 partial sums and the final tree.
+__global__ void k_forces_dvec_fin(int64_t N, const int64_t* __restrict__ row_ptr,
+                                 const int64_t* __restrict__ send_ptr, const int32_t* __restrict__ send_edges,
+                                 const int64_t* __restrict__ node_perm, const double* __restrict__ gvec,
+                                 double* forces, int nb, const double* __restrict__ part, double* virial) {
+  const int v = int(blockIdx.x);
+  if (v >= 6) {
+    node_force_warp(N, row_ptr, send_ptr, send_edges, node_perm, gvec, forces, 6);
+    return;
+  }
+  // Upper triangle in xx, yy, zz, xy, xz, yz order. Keep the two
+  // off-diagonal sums separate until the last addition.
+  constexpr int components[] = {0, 4, 8, 1, 2, 5};
+  const int k = components[v];
+  const int h = 3 * (k % 3) + k / 3;
+  const int t = threadIdx.x;
+  double x = 0, y = 0;
+#pragma unroll
+  for (int i = 0; i < kDvecVirBlocks; i += 128) {
+    if (i + t < nb) {
+      x += part[k * nb + i + t];
+      y += part[h * nb + i + t];
+    }
+  }
+  __shared__ double a[128], b[128];
+  a[t] = x;
+  b[t] = y;
+  __syncthreads();
+  if (t < 32) {
+    x = (a[t] + a[t + 64]) + (a[t + 32] + a[t + 96]);
+    y = (b[t] + b[t + 64]) + (b[t + 32] + b[t + 96]);
+#pragma unroll
+    for (int d = 16; d; d >>= 1) {
+      x += __shfl_down_sync(0xffffffffu, x, d);
+      y += __shfl_down_sync(0xffffffffu, y, d);
+    }
+    if (!t) {
+      virial[k] = 0.5 * (x + y);
+      if (h != k) virial[h] = 0.5 * (y + x);
+    }
+  }
+}
+
 __global__ void k_sys_virial_fin(int chunks, const double* __restrict__ part, double* virial,
                                  const double* __restrict__ gstrain) {
   const int64_t s = blockIdx.x;
@@ -1040,7 +1096,22 @@ __global__ void k_zero_multi(ZeroArgs a) {
         }
       }
       for (; q < q1; q += st) v[0] += a.se.node_e[a.se.nodes[q]];
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 800
+      // Keep the same reduction tree. After the first barrier one warp
+      // can gather the eight contributions for each lane in a 256-thread CTA.
+      const unsigned t = threadIdx.x;
+      sh[t] = v[0];
+      __syncthreads();
+      if (t < 32) {
+        const double x = (sh[t] + sh[t + 128]) + (sh[t + 64] + sh[t + 192]);
+        const double y = (sh[t + 32] + sh[t + 160]) + (sh[t + 96] + sh[t + 224]);
+        v[0] = x + y;
+#pragma unroll
+        for (int d = 16; d; d >>= 1) v[0] += __shfl_down_sync(0xffffffffu, v[0], d);
+      }
+#else
       block_reduce<1>(v, sh);
+#endif
       if (threadIdx.x == 0) {
         a.se.energy[s] = v[0];
         if (a.se.mirror) *a.se.mirror = *a.se.error;
@@ -2962,7 +3033,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     E.dv_pend_y = E.dv_pend_r = false;
     E.dv_y_zeroed = !E.dv_on;
     E.dv_first = E.dv_on;
-    E.dv_y_n = Ne * E.values[size_t(E.Y_id)].cols;
+    E.dv_y_stride = int(E.values[size_t(E.Y_id)].cols);
     if (E.dv_on) E.g_vec.ensure(3 * Ne);
   }
   {
@@ -3298,6 +3369,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   static const int tail_fuse_mode = int(env_int("TM_TAIL_FUSE", -1));
   const bool tail_fuse = tail_fuse_mode != 0 && (tail_fuse_mode == 1 || N <= 1280) && fwarp && need_forces && fo_p &&
                          N && !E.alch;
+  // The force launch already waits for all edge derivatives. On SM100
+  // finish the virial there too, avoiding a fence and a counter per block.
+  static const bool defer_on = env_on("TM_DVEC_DEFER");
+  const bool defer = E.sm100 && defer_on && dvec_vir && !tail_fuse && need_forces && fo_p && N > 1280 && fwarp;
+  const unsigned parts = unsigned(std::min<int64_t>((Ne + 127) / 128, kDvecVirBlocks));
   if (E.dv_on && env_flag("TM_DEBUG") && E.dv_calls++ == 0)
     fprintf(stderr, "conv bwd fuse: dE/dvec from the convs' kernels; rows added after: dE/dY %d, dE/dr %d\n",
             int(E.dv_pend_y), int(E.dv_pend_r));
@@ -3334,28 +3410,31 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       sph_launch_L(E.sh_lmax, [&](auto lf) {
         k_dvec_vir_forces<decltype(lf)::value><<<nb + nfb, 128, 9 * 128 * sizeof(double), E.stream>>>(
             Ne, g.vec.p, g.r.p, E.dv_on && !E.dv_pend_y ? nullptr : E.values[0].grad.p, E.values[1].grad.p, E.g_vec.p,
-            E.sh_lmax, nY, int(E.sh_yzx), E.r_dead, E.vir_part.p, E.dvec_fin.p, (double*)vi_p, int(E.dv_on), nb,
+            E.sh_lmax, E.dv_y_stride, int(E.sh_yzx), E.r_dead, E.vir_part.p, E.dvec_fin.p, (double*)vi_p, int(E.dv_on), nb,
             E.tail_cnt.p, N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p, g.node_perm.p, (double*)fo_p);
       });
     }
   } else if (dvec_vir) {
-    const unsigned nb = unsigned(std::min<int64_t>((Ne + 127) / 128, kDvecVirBlocks));
-    E.vir_part.ensure(size_t(nb) * 9);
-    if (!E.dvec_fin.p) {
+    E.vir_part.ensure(size_t(parts) * 9);
+    if (!defer && !E.dvec_fin.p) {
       E.dvec_fin.ensure(1);
       CK(cudaMemsetAsync(E.dvec_fin.p, 0, sizeof(unsigned), E.stream));
     }
     sph_launch_L(E.sh_lmax, [&](auto lf) {
-      k_dvec_vir<decltype(lf)::value><<<nb, 128, 9 * 128 * sizeof(double), E.stream>>>(
-          Ne, g.vec.p, g.r.p, E.dv_on && !E.dv_pend_y ? nullptr : E.values[0].grad.p, E.values[1].grad.p, E.g_vec.p,
-          E.sh_lmax, nY, int(E.sh_yzx), E.r_dead, E.vir_part.p, E.dvec_fin.p, (double*)vi_p, int(E.dv_on));
+      auto launch = [&](auto pending) {
+        k_dvec_vir<decltype(lf)::value, decltype(pending)::value><<<parts, 128, 9 * 128 * sizeof(double), E.stream>>>(
+            Ne, g.vec.p, g.r.p, E.dv_on && !E.dv_pend_y ? nullptr : E.values[0].grad.p, E.values[1].grad.p, E.g_vec.p,
+            E.sh_lmax, E.dv_y_stride, int(E.sh_yzx), E.r_dead, E.vir_part.p, E.dvec_fin.p, (double*)vi_p, int(E.dv_on));
+      };
+      if (defer) launch(std::true_type{});
+      else launch(std::false_type{});
     });
   } else if (Ne && E.dv_on) {  // (TM_CONV_BWD_FUSE) only the rows other ops wrote, added
     if (E.dv_pend_y || E.dv_pend_r)
       sph_launch_L(E.sh_lmax, [&](auto lf) {
         k_dvec<decltype(lf)::value><<<nblocks(Ne, 128), 128, 0, E.stream>>>(
             Ne, g.vec.p, g.r.p, E.dv_pend_y ? E.values[0].grad.p : nullptr, E.values[1].grad.p, E.g_vec.p, E.sh_lmax,
-            nY, int(E.sh_yzx), E.r_dead, 1);
+            E.dv_y_stride, int(E.sh_yzx), E.r_dead, 1);
       });
   } else if (Ne)
     sph_launch_L(E.sh_lmax, [&](auto lf) {
@@ -3399,6 +3478,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   } else {
   if (need_forces && fo_p && N && fwarp && dvec_vir && tail_fuse) {
     // (forces done by k_dvec_vir_forces above)
+  } else if (defer) {
+    if (env_flag("TM_DEBUG")) fprintf(stderr, "forces: finishing virial with six blocks, N=%lld\n", (long long)N);
+    k_forces_dvec_fin<<<unsigned((N + 3) / 4 + 6), 128, 0, E.stream>>>(
+        N, g.row_ptr.p, g.send_ptr.p, g.send_edges32.p, g.node_perm.p, E.g_vec.p, (double*)fo_p,
+        parts, E.vir_part.p, (double*)vi_p);
   } else if (need_forces && fo_p && N && fwarp)
     k_forces_virial_small<<<unsigned((N + 3) / 4), 128, 0, E.stream>>>(
         N, int((N + 3) / 4), g.row_ptr.p, g.send_ptr.p, g.send_edges32.p, g.node_perm.p, E.g_vec.p, (double*)fo_p,
@@ -3459,9 +3543,11 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
                       (E.sm80 && sizeof(fp) == 4 && N <= 4096);
   // Prepared ASE lists keep integer images on the device. The topology
   // version and the static IO key protect the images and cell on replay.
-  const bool medium_images = E.sm80 && sizeof(fp) == 4 && !E.mixed && E.image_cells && N <= 2048;
-  const bool extended_window = graph_mode < 0 && default_limit && medium && N >= graph_max &&
-                               Ne <= 96 * N && S == 1 && E.static_io && (!g.internal_shifts || medium_images) &&
+  const bool medium_images = E.sm80 && sizeof(fp) == 4 && E.image_cells && g.internal_shifts &&
+                             N <= (E.mixed ? 48LL * E.n_sm : 2048);
+  const bool extended_window = graph_mode < 0 && default_limit && N >= graph_max &&
+                               (g.internal_shifts ? medium_images : medium) &&
+                               Ne <= (medium_images && E.mixed ? 128 : 96) * N && S == 1 && E.static_io &&
                                !node_energy && E.inputs.empty() && !E.lr && !E.active_tile_rows && nl_version >= 0;
   const bool graphs_on = !E.halo.on && (graph_mode == 1 || (graph_mode < 0 && N < graph_max) || extended_window);
   // node inputs (the joint embedding) are staged like the positions, so their models replay graphs too (
