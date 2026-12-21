@@ -105,8 +105,15 @@ turbomace.neighbors
 
 .. py:data:: ASE_INNER_LIMIT
 
-   Exclusive upper atom count for the small SM80 ASE neighbour-list trial.
+   Exclusive upper atom count for the small-system ASE neighbour-list policy.
    The outer skin still depends on :data:`AUTO_SKIN_ATOMS`.
+
+.. py:data:: ASE_WIDER_SKINS
+
+   Candidate skin widths in Å for an automatic fixed-cell list that misses
+   on its first reuse. The calculator tests 0.625, 0.75, 1 and 1.25 Å at
+   the original reference positions. The first width also serves as a
+   shorter alternative to a 1 Å list on a small system.
 
 .. py:data:: AUTO_SKIN_ATOMS
 

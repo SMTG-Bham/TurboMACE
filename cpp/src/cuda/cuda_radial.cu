@@ -2326,7 +2326,9 @@ struct CZbl : COp {
     const bool compact = !medium && sm100_pair && !small_split && E.gv.N >= 64 &&
                          E.gv.N < 1024 && E.gv.N == E.g.N && !E.geo_tiled && !E.repeated_weights &&
                          !E.halo.on && !E.active_tile_rows && !E.checkpoint &&
-                         E.gv.E >= 32 * E.gv.N && E.gv.E <= 96 * E.gv.N;
+                         E.gv.E >= 32 * E.gv.N &&
+                         (E.gv.E <= 96 * E.gv.N ||
+                          (sizeof(fp) == 4 && E.gv.N > 4LL * E.n_sm && E.gv.E <= 128 * E.gv.N));
     // Complement the small packed pass for complete 1794-column MPA-0
     // graphs with longer fp32 or mixed neighbour lists.
     const bool wide_mpa = !medium && sm100_pair && sizeof(fp) == 4 &&

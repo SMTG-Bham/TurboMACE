@@ -251,6 +251,9 @@ def autotune(calculator, atoms, *, cache_dir, refresh):
             # Advance only this private probe. The production calculator
             # keeps its own neighbour lists, delay and motion checks.
             delay = ref.get("inner_delay", ASE_INNER_DELAY)
+            # Calibrating with the trial disabled can mark the outer list
+            # as a fixed-cell hit. Let the probe reach _ase_inner again.
+            ref.pop("contained", None)
             ref["inner"] = delay
             step()
             if isinstance(ref["inner"], dict):

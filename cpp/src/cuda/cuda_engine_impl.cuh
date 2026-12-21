@@ -653,12 +653,13 @@ struct CudaEngineImpl {
   bool dv_first = false;  // no fused writer has run yet this call (the first may set dE/dvec, zeroed, instead of adding)
   int64_t dv_calls = 0;
   bool dv_y_zeroed = false;
-  int64_t dv_y_n = 0;  // dv_on: dE/dY is zeroed at its first writer's backward (dv_zero_y), not at the start
+  int dv_y_stride = 0;  // Physical gradient row width, set before the first writer. Forward Y stays full width.
   void dv_zero_y() {  // (once per call, before the first backward that writes the rows)
     dv_pend_y = dv_pend_r = true;
     if (dv_y_zeroed) return;
     dv_y_zeroed = true;
-    if (fp* p = values[size_t(Y_id)].grad.p; p && dv_y_n) CK(cudaMemsetAsync(p, 0, sizeof(fp) * size_t(dv_y_n), stream));
+    if (fp* p = values[size_t(Y_id)].grad.p; p && g.E)
+      CK(cudaMemsetAsync(p, 0, sizeof(fp) * size_t(g.E) * dv_y_stride, stream));
   }
   bool hx_done = false;  // backward: the op did the reverse exchange
   cudaEvent_t hx_ev = nullptr;

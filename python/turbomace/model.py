@@ -2169,8 +2169,10 @@ class TurboMACE:
                       0 if (N <= 1280 and stress and rec["outs"][0] == rec["d_out"]
                             and getattr(_core, "_packed_host_output", False)) else rec["d_out"],
                       rec["out_bytes"])
-            if ref.get("contained") and stress and index == io.device.index:
-                rec["fixed"] = (self._prepared, td, before, copies)
+            # The native compute path binds a different callable to "fixed".
+            # Keep its plan independent even when both APIs share the same IO.
+            if stress and not features and index == io.device.index:
+                rec["ase_fixed"] = (self._prepared, td, before, copies)
             self._submit_skin_io(io, rec, before, copies, stream)
             return (stream, cached, cell, pbc, stress, volume, _keep, rec)
         if st is None:
@@ -2203,9 +2205,9 @@ class TurboMACE:
         return (st, cached, cell, pbc, stress, volume, _keep, None)
 
     def _launch_fixed_ase(self, ref, cell, pbc, pos, volume):
-        """Submit a previously staged narrow list after the calculator has checked its geometry."""
+        """Submit a previously staged list after the calculator has checked its geometry."""
         rec = getattr(self, "_skin_rec", None)
-        plan = rec.get("fixed") if rec is not None else None
+        plan = rec.get("ase_fixed") if rec is not None else None
         if plan is None:
             return None
         prepared, td, before, copies = plan
@@ -2345,7 +2347,8 @@ class TurboMACE:
         skin : float, optional
             Verlet skin in Angstrom. The default (``None``) can automatically reuse a checked list
             for repeated single-structure force calls on SM100 with a 6 Angstrom MP-0 or MPA-0
-            layout and 64 to 131072 atoms. CUDA fp32 spline MP-0 and MPA-0 layouts
+            layout and 64 to 131072 atoms, whether passed directly or in a sequence
+            of one. CUDA fp32 spline MP-0 and MPA-0 layouts
             (including OMAT-0 medium) with 8 to 32768
             atoms also accept a single structure or a sequence of one on any GPU.
             Zero disables list reuse. With

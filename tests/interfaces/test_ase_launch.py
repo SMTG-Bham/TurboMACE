@@ -101,3 +101,17 @@ def test_cached_launch_discards_failed_record(staged, error):
         calc.calculate(atoms)
     assert model._skin_rec is None
     assert model.engine.finish_io.call_count == 1
+
+
+def test_native_and_ase_plans_do_not_alias(staged):
+    calc, atoms, ref = staged
+    model = calc.model
+    rec = model._skin_rec
+    native = (42, None, b"species", b"pbc", Mock())
+    rec["fixed"] = native
+    calc.calculate(atoms)
+    assert rec["fixed"] is native
+    native[-1].assert_not_called()
+    assert "ase_fixed" in rec
+    del rec["ase_fixed"]
+    assert model._launch_fixed_ase(ref, atoms.cell.array, atoms.pbc, atoms.positions, atoms.get_volume()) is None

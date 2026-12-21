@@ -97,6 +97,7 @@ def _compare(precision):
     from ase.build import bulk
 
     _compare_cell(precision, _cell(), .5, 16)
+    _compare_cell(precision, _cell(8), .5, 16)
     cap = torch.cuda.get_device_capability()
     calls = 16 if cap == (8, 0) else 128
     _compare_cell(precision, _cell(6), .5, calls)
@@ -123,7 +124,7 @@ def _compare_cell(precision, a, skin, calls):
 
     # The fixed launch can only reuse pointers for the currently owned graph.
     # Replacing either pinned allocation must send the next call through staging.
-    if (getattr(m, "_skin_rec", None) is not None and "fixed" in m._skin_rec
+    if (getattr(m, "_skin_rec", None) is not None and "ase_fixed" in m._skin_rec
             and os.environ.get("TM_PACKED_IO") != "0"):
         from unittest.mock import patch
 

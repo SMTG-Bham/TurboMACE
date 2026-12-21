@@ -395,11 +395,15 @@ def evaluate(model, atoms, stress, single):
         model._auto_skin_supported = supported
     # Only model properties are stable. Recheck the call shape and size even on a hit.
     sm100, portable = supported
-    bare = single and sm100 and len(atoms) >= 64
-    if not bare and not (portable and 8 <= len(atoms) <= 32768):
+    # A batch of one has the same topology checks as a bare structure.
+    # Keep the existing fp32 sequence policy where it applies. The caller
+    # restores the batch dimensions after the checked single-system call.
+    n = len(atoms)
+    use_portable = portable and 8 <= n <= 32768 and (not single or not sm100 or n < 64)
+    if not use_portable and not (sm100 and 64 <= n <= 131072):
         return None
     try:
-        return _run(model, atoms, stress, not bare)
+        return _run(model, atoms, stress, use_portable)
     except RuntimeError as exc:
         if not _is_device_oom("cuda", exc):
             raise

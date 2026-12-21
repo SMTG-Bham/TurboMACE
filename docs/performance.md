@@ -532,6 +532,86 @@ at 512 atoms. These figures apply to the tested hardware and workloads.
 
 For large mixed layers, compare the automatic 128-column kernel with `TM_MX_BN=128` only when every layer under test already selects this width. For a whole-model comparison, use the same default settings in both builds. See the [B200 mixed linear measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/b200-mixed-linear-2026-12-15.md).
 
+### Compact edge gradients
+
+Eligible SM100 calls use compact gradients by default. Below 2,048 atoms,
+fp32 and mixed graphs with more than 128 edges per atom on average retain
+the full gradient to limit stress roundoff on compressed cells.
+SM80 also enables compact gradients in fp32 and mixed precision from four
+atoms per SM with an average of 32–128 edges per atom. Set `TM_RECV_COMPACT_GY=0` to disable them.
+On SM80, `TM_RECV_COMPACT_GY=1` requests the original override with
+a minimum of 2,048 atoms. The joint receiver stores its radial derivative and three
+angular components in one row. The first convolution contributes directly
+to the edge-vector gradient. The forward harmonics still use 16 columns.
+Check for `compact joint gradient` with `TM_DEBUG=1` outside the timed loop.
+The SM80 block kernel overwrites all four columns, including zeros on
+inactive edges. The warp kernel clears four floats per edge and uses atomics.
+The automatic mixed SM80 kernel collects live spline records in the
+original order within each tile. It skips inactive records before
+reading their angular data and retains the original edge index for writes.
+
+An eligible SM80 forward kernel reuses a weighted input across angular
+outputs, then restores the common coupling scale after reduction.
+This changes fp32 rounding. Look for `SM80 scaled forward` with
+`TM_DEBUG=1`. An explicit `TM_FWD_CPT` or deterministic mode keeps
+the original forward reduction.
+
+For three-element SM100 systems with at least two and fewer than three
+atoms per SM, benchmark the full force call with 32–96 edges per atom.
+A receiver in this range divides its edges over five blocks in fp32 or
+three in mixed precision. Each block works on a disjoint set of edges.
+The first layer can also group edges by sender element at these sizes.
+
+On SM100, the compact warp kernel uses four adjacent output lanes. It can
+pair each sender update with its radial derivative in one vector FMA.
+Use `TM_RECV_RADIAL=0` to compare per-path sums. For calls above 1,280 atoms
+with forces and a virial, `TM_DVEC_DEFER=0` isolates the cost of finishing
+the reduction in the original edge kernel. The new schedule reserves six
+blocks in the force launch and keeps the original order of FP64 sums.
+
+The figures below measure the earlier **layout-only experiment**. They
+predate the SM100 changes to forward scheduling, radial arithmetic and
+virial reduction. Measure the combined effect with the same coordinates,
+precision, requested outputs and warm-up on both builds.
+
+The table gives milliseconds per energy, force and strain-derivative call
+with the switch off → on. The percentage is the change in elapsed time.
+The 20 December 2026 measurements used MPA-0 for Si and OMAT-0 for
+SrTiO₃, spline radial evaluation and a resident graph with changing host
+coordinates. The graph included a 0.012 Å skin. Each frame displaced the
+initial coordinates by at most 0.003 Å per component.
+Each pair ran on one GPU in off, on, on, off order in separate processes.
+After at least 0.75 seconds of warm-up, each process took the median of
+four block medians with 64 frames per block through 5,000 atoms and 24
+above that. Each table entry averages two process medians. Compilation
+and graph construction are excluded. Small differences can reflect clock
+variation. That experiment kept the switch off by default.
+
+| System | Precision | A100 80 GB (ms) | B200 (ms) |
+| --- | --- | ---: | ---: |
+| Si 4,096 | fp32 | 3.174 → 3.158 (−0.48%) | 1.159 → 1.157 (−0.16%) |
+| Si 4,096 | mixed | 2.660 → 2.647 (−0.49%) | 1.035 → 1.023 (−1.16%) |
+| Si 32,768 | fp32 | 24.056 → 24.024 (−0.13%) | 7.891 → 7.881 (−0.12%) |
+| Si 32,768 | mixed | 20.063 → 19.961 (−0.50%) | 7.245 → 7.174 (−0.99%) |
+| SrTiO₃ 5,000 | fp32 | 5.743 → 5.694 (−0.85%) | 1.956 → 1.950 (−0.28%) |
+| SrTiO₃ 5,000 | mixed | 4.877 → 4.861 (−0.33%) | 1.786 → 1.768 (−1.00%) |
+| SrTiO₃ 40,000 | fp32 | 44.030 → 43.780 (−0.57%) | 14.782 → 14.775 (−0.05%) |
+| SrTiO₃ 40,000 | mixed | 36.446 → 36.369 (−0.21%) | 13.031 → 12.941 (−0.70%) |
+
+For 4,096-atom Si in mixed precision, throughput rose from 1.540 to 1.547
+million atom-steps/s on A100 and from 3.959 to 4.005 million on B200.
+Separate CUDA traces showed the edge-vector and virial kernel falling
+from 36.7 to 31.9 µs on A100 and 22.4 to 20.4 µs on B200. The receiver
+still accounted for most of the backward convolution time.
+
+The allocation stays full-sized so the same model can switch back to the
+general receiver. On 4,096-atom Si, sampled peak GPU memory was unchanged
+at 1,842 MiB (fp32) and 1,854 MiB (mixed) on A100 and
+2,105 MiB and 2,107 MiB respectively on B200.
+The initial and final frames had identical energies per atom across settings.
+Maximum absolute differences were below 1.2 × 10⁻⁶ eV/Å for force
+components and 10⁻⁹ eV/Å³ for strain derivatives divided by volume.
+
 ### Large fp32 graphs
 
 The following B200 results compare the earlier receiver and mixed-kernel build
