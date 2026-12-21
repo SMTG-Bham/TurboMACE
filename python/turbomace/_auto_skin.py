@@ -349,9 +349,8 @@ def _run(model, atoms, stress, portable):
                 return model._compute_skin_cuda(atoms, ref, cell, pbc, pos, stress, False, {}, volume)
             with torch.cuda.device(index):
                 return model._compute_skin_cuda(atoms, ref, cell, pbc, pos, stress, False, {}, volume)
-        # The sample admits a width from one atom in sixteen, but reuse checks them all. A list that misses
-        # before its first reuse cost a padded build for nothing. From the second such list in a row, use the
-        # fresh path for the next 1, 2, 4, ... 32 calls. A list that was reused resets the count.
+        # A small sample sets the width, but reuse checks all atoms. After two consecutive lists expire
+        # without a hit, skip padded builds for 1, 2, 4, ... 32 calls. A reused list resets the count.
         if model._auto_hits:
             model._auto_backoff = 0
         else:

@@ -162,6 +162,42 @@ def test_padding_policy_does_not_authorise_sampled_motion():
     assert _auto_skin._build_width(model, atoms[:-1], nl) is None
 
 
+def test_padding_backoff_after_unused_lists():
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 4
+    model = PairModel()
+    nl = _auto_skin.SkinGraphBuilder(model.r_max, model.species_of, skin=.32)
+    nl.topology(atoms)
+    atoms.positions[1, 0] += .5  # Outside the skin, invisible to the width sample.
+    model._auto_hits = 0
+    for delay in (0, 1, 2, 4, 8, 16, 32, 32):
+        model._auto_nl = nl
+        assert _auto_skin._run(model, atoms, False, False) is None
+        assert model._auto_nl is None
+        # The expiry call itself consumes the first skipped build.
+        for _ in range(delay - 1):
+            assert _auto_skin._build_width(model, atoms, None) is None
+        assert _auto_skin._build_width(model, atoms, None) == .04
+
+    model._auto_nl, model._auto_hits = nl, 1
+    atoms.positions[0, 0] += 2.
+    assert _auto_skin._run(model, atoms, False, False) is None
+    assert model._auto_backoff == 0
+
+
+def test_padding_retry_clears_backoff(monkeypatch):
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 4
+    model = PairModel()
+    model._auto_skin_supported = (True, False)
+    model._auto_skip, model._auto_backoff = 3, 4
+
+    def fail(*args):
+        raise RuntimeError("CUDA out of memory")
+
+    monkeypatch.setattr(_auto_skin, "_run", fail)
+    assert _auto_skin.evaluate(model, atoms, False, True) is None
+    assert model._auto_skip == model._auto_backoff == 0
+
+
 def test_a_full_rejection_is_remembered_for_identical_inputs(monkeypatch):
     """A rebuilt repeat within the probe tolerance is tested in full once, and again only after an edit."""
     model = PairModel()
