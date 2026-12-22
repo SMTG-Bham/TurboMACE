@@ -329,6 +329,18 @@ def _check_pending_result(model):
         raise RuntimeError("Cannot reuse this model while a result is pending")
 
 
+def _guarded_evaluator(model, evaluate):
+    """Prepared evaluators can submit directly, without going through compute_graph."""
+    from functools import wraps
+
+    @wraps(evaluate)
+    def run(*args, **kwargs):
+        _check_pending_result(model)
+        return evaluate(*args, **kwargs)
+
+    return run
+
+
 def _skin_species(model):
     """A model-owned list must not keep its own engine alive until cyclic GC."""
     convert = model.species_of
@@ -2011,11 +2023,12 @@ class TurboMACE:
         if the affected region is large. Reprepare after changing the model,
         cell, frozen sites, species or mobile set.
         """
+        _check_pending_result(self)
         if not self.is_cuda:
             raise ValueError("prepare_local_updates requires CUDA")
         from ._local_updates import prepare
 
-        return prepare(self, atoms, mobile, max_displacement)
+        return _guarded_evaluator(self, prepare(self, atoms, mobile, max_displacement))
 
     def prepare_crystal_strain(self, atoms, *, max_strain=0.02):
         """Prepare homogeneous deformations of one periodic CUDA crystal.
@@ -2034,11 +2047,12 @@ class TurboMACE:
         for unsupported crystals or deformations. Use :meth:`compute` for
         independent atomic motion.
         """
+        _check_pending_result(self)
         if not self.is_cuda:
             raise ValueError("prepare_crystal_strain requires CUDA")
         from ._repeated import prepare_strain
 
-        return prepare_strain(self, atoms, max_strain)
+        return _guarded_evaluator(self, prepare_strain(self, atoms, max_strain))
 
     def device_graph(self, g: Graph, *, repeated: bool | None = None) -> Graph:
         """A copy of ``g`` for repeated :meth:`compute_graph` calls on one topology (an MD loop without ASE).

@@ -164,6 +164,37 @@ def test_cached_launch_discards_failed_record(restaging, monkeypatch, error, sho
     model.prepare_graph.assert_called_once()
 
 
+def test_prepared_calculations_cannot_overwrite_pending_ase_output(staged, monkeypatch):
+    from turbomace import _local_updates, _repeated
+
+    calc, atoms, _ = staged
+    model = calc.model
+    evaluate = Mock()
+    monkeypatch.setattr(_repeated, "prepare_strain", lambda *args: evaluate)
+    monkeypatch.setattr(_local_updates, "prepare", lambda *args: evaluate)
+    strain = model.prepare_crystal_strain(atoms)
+    local = model.prepare_local_updates(atoms, [0])
+    snapshot = calc._snapshot
+
+    def nested(frame):
+        with pytest.raises(RuntimeError, match="pending"):
+            model.prepare_crystal_strain(atoms)
+        with pytest.raises(RuntimeError, match="pending"):
+            model.prepare_local_updates(atoms, [0])
+        with pytest.raises(RuntimeError, match="pending"):
+            strain(np.eye(3), forces=False)
+        with pytest.raises(RuntimeError, match="pending"):
+            local(atoms.positions[:1])
+        snapshot(frame)
+
+    monkeypatch.setattr(calc, "_snapshot", nested)
+    calc.calculate(atoms)
+    evaluate.assert_not_called()
+    strain(np.eye(3), forces=False)
+    local(atoms.positions[:1])
+    assert evaluate.call_count == 2
+
+
 @pytest.mark.parametrize("short", ["0", "1"])
 def test_snapshot_cannot_overwrite_pending_ase_output(staged, monkeypatch, short):
     calc, atoms, _ = staged
