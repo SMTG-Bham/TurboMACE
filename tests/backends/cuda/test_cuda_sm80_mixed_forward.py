@@ -155,7 +155,10 @@ def test_sm80_scaled_forward(tmp_path, precision):
             # Sparse rows can now use the compact layout from 128 atoms.
             early = short and sms == 108 and n <= 288 and edges <= 64 * n
             basis = early or n >= (300 if precision == "mixed" else 200)
-            compact = basis and ((ordinary and name in ("auto", "prior")) or (short and name == "auto"))
+            # The ordinary forward accepts denser inputs than the mixed
+            # joint receiver below 2,048 rows (ampere_mixed).
+            receiver = ordinary and (precision != "mixed" or n >= 2048 or edges <= 96 * n)
+            compact = basis and ((receiver and name in ("auto", "prior")) or (short and name == "auto"))
             compact |= (precision == "fp32" and sms == 108 and name == "auto" and 128 <= n <= 216
                         and 32 * n <= edges <= 64 * n)
             assert ("compact joint gradient" in log) == compact, (name, n, log[-1500:])
