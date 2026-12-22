@@ -504,3 +504,31 @@ def test_device_layout_rejects_same_pointer_changes():
     shifts.as_strided_(shifts.shape, (1, 7))
     assert shifts.data_ptr() == address
     assert not _device_layout(arrays, device, 4, 7)
+
+
+@pytest.mark.parametrize("short", ["0", "1"])
+def test_finish_cannot_overwrite_pending_ase_output(staged, monkeypatch, short):
+    calc, atoms, _ = staged
+    monkeypatch.setenv("TM_ASE_SHORT_IO", short)
+    model = calc.model
+    peer = TurboMACECalculator(model, neighbor_backend="native")
+    peer.neighbors = calc.neighbors
+    moved = atoms.copy()
+    moved.positions[0, 0] += .01
+
+    def compute(*args):
+        rec = model._skin_rec
+        rec["h_out"]["e"][0] = rec["h_pos"][0, 0]
+
+    def finish(*args):
+        # Another caller can run while finish_io releases the GIL.
+        model.engine.finish_io.side_effect = None
+        with pytest.raises(RuntimeError, match="pending"):
+            peer.calculate(moved)
+
+    model.engine.compute_io.side_effect = compute
+    model.engine.finish_io.side_effect = finish
+    calc.calculate(atoms)
+    assert calc.results["energy"] == atoms.positions[0, 0]
+    peer.calculate(moved)
+    assert peer.results["energy"] == moved.positions[0, 0]

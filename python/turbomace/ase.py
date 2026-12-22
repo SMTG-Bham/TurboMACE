@@ -438,19 +438,21 @@ class TurboMACECalculator(Calculator):
             return False
         model._result_pending = True
         try:
-            self._snapshot(atoms)
+            try:
+                self._snapshot(atoms)
+            finally:
+                model._finish_skin_io(pending[0])
+            hv = pending[-1]["h_out"]
+            out = self.results
+            out["energy"] = out["free_energy"] = float(hv["e"][0])
+            out["forces"] = hv["f"].copy()
+            # Divide each component before averaging, as in _collect_skin_cuda and _voigt.
+            (xx, xy, xz), (yx, yy, yz), (zx, zy, zz) = hv["w"][0].tolist()
+            out["stress"] = np.array([xx / volume, yy / volume, zz / volume,
+                                      (yz / volume + zy / volume) / 2, (xz / volume + zx / volume) / 2,
+                                      (xy / volume + yx / volume) / 2])
         finally:
             model._result_pending = False
-            model._finish_skin_io(pending[0])
-        hv = pending[-1]["h_out"]
-        out = self.results
-        out["energy"] = out["free_energy"] = float(hv["e"][0])
-        out["forces"] = hv["f"].copy()
-        # Divide each component before averaging, as in _collect_skin_cuda and _voigt.
-        (xx, xy, xz), (yx, yy, yz), (zx, zy, zz) = hv["w"][0].tolist()
-        out["stress"] = np.array([xx / volume, yy / volume, zz / volume,
-                                  (yz / volume + zy / volume) / 2, (xz / volume + zx / volume) / 2,
-                                  (xy / volume + yx / volume) / 2])
         self._feature_state = {}
         if age is not None:
             outer["inner"] = age + 1
@@ -542,12 +544,16 @@ class TurboMACECalculator(Calculator):
         if pending is not None:
             self.model._result_pending = True
             try:
-                if atoms is not None:
-                    self._snapshot(atoms)
+                try:
+                    if atoms is not None:
+                        self._snapshot(atoms)
+                finally:
+                    # Drain the transfer even if copying the atoms failed.
+                    res = self.model._collect_skin_cuda(pending)
             finally:
-                # Drain the pinned transfer even if copying the atoms failed.
+                # finish_io releases the GIL. These slots belong to this
+                # call until the host arrays have been copied out.
                 self.model._result_pending = False
-                res = self.model._collect_skin_cuda(pending)
         elif atoms is not None:
             self._snapshot(atoms)
         if large:
