@@ -44,6 +44,9 @@ def test_short_mixed_submission(monkeypatch, portable, change):
     monkeypatch.setattr(auto, "_raw_stream", lambda *args: 0)
     monkeypatch.setattr(auto, "_result", lambda *args: True)
     monkeypatch.setattr(auto, "_build_width", lambda *args: None)
+    # A miss must reach the fresh-list path even on hosts without a CUDA extension.
+    # The real integer-image submission is covered by test_cuda_auto_compute.
+    monkeypatch.setattr(auto, "_fresh_small", lambda *args: calls.append("fresh"))
     monkeypatch.setattr(auto, "_recentre", lambda *args: calls.append("bounds"))
 
     assert auto.evaluate(m, a, True, True)
@@ -63,7 +66,9 @@ def test_short_mixed_submission(monkeypatch, portable, change):
         a.positions[-1, 1] += .5
     else:
         a.pbc[-1] = False
+    previous = len(calls)
     assert auto.evaluate(m, a, True, True) is None
+    assert calls[previous:] == ["fresh"]
     assert m._auto_nl is None
 
 
