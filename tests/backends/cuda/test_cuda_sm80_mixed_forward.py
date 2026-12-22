@@ -133,9 +133,17 @@ def test_sm80_scaled_forward(tmp_path, precision):
             short = precision == "mixed" and 128 <= n < lo and 32 * n <= edges <= 96 * n
             ordinary = n >= lo and 32 * n <= edges <= 128 * n
             default = name in ("auto", "full")
-            scaled = (ordinary and not tiny and (default or name == "prior")) or (short and default)
+            full_warp = short and default and sms == 108 and n >= 192 and edges <= 64 * n
+            assert ("SM80 full-warp forward" in log) == full_warp, (name, n, log[-1500:])
+            split = (precision == "fp32" and sms == 108 and name == "auto" and
+                     128 <= n < lo and 32 * n <= edges <= 96 * n)
+            if "SM80 split forward" in log:
+                assert split, (name, n, log[-1500:])
+            if split and n == 216:
+                assert "SM80 split forward" in log, log[-1500:]
+            scaled = (ordinary and not tiny and (default or name == "prior")) or (short and default and not full_warp)
             assert (marker in log) == scaled, (name, n, log[-1500:])
-            assert ("SM80 short mixed forward" in log) == (short and default), (name, n, log[-1500:])
+            assert ("SM80 short mixed forward" in log) == (short and default and not full_warp), (name, n, log[-1500:])
             # Sparse rows can now use the compact layout from 128 atoms.
             early = short and sms == 108 and n <= 288 and edges <= 64 * n
             basis = early or n >= (300 if precision == "mixed" else 200)

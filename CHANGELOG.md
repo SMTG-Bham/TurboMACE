@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- On A100, eligible short fp32 calls can prefetch linear inputs and write
+  results directly to pinned host memory. MPA-0 can fuse density and
+  repulsion for up to 96 edges per atom in fp32 and mixed precision.
+  Eligible fp32 graphs also share spline lookup with geometry and
+  combine the readout with its density gradient.
+  Eligible joint receivers reuse the spline order, which can change
+  gradient rounding. Set `TM_SM80_SORTED_RECV=0` to opt out.
+- On a full A100, reuse spline coefficients across adjacent edges and
+  select shorter mixed-precision basis tiles and compensated message
+  products for eligible single-element graphs. See `TM_SM80_SHORT_CONV`
+  and `TM_SM80_MIXED_PRODUCT` for opt-outs.
+- Protect pending ASE results through host copy-out, including calls from
+  another calculator sharing the model. Restore the active CUDA device
+  after cross-device ASE calls and native calibration.
 - Eligible fixed-cell SM80 fp32 spline trajectories can adjust the skin
   and project the search centre to reduce rebuild frequency.
   Set `TM_SM80_MD_SKIN=0` to opt out. This can affect fp32 rounding.

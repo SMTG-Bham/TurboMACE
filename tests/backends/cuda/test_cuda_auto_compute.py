@@ -1118,7 +1118,8 @@ def test_motion_search_evaluates_actual_geometry(monkeypatch, mode, precision, s
             np.testing.assert_allclose(result[key], fresh[key], rtol=0., atol=tol)
 
 
-def test_sm80_mapped_output_rechecks_host_address():
+@pytest.mark.parametrize("precision", ["mixed", "fp32"])
+def test_sm80_mapped_output_rechecks_host_address(precision):
     """Moving pinned storage invalidates a replay even with the same device buffers."""
     import torch
     from support.process_helpers import ROOT, python_env, run_python
@@ -1128,14 +1129,14 @@ def test_sm80_mapped_output_rechecks_host_address():
     env = python_env({"TM_DETERMINISTIC": "0", "TM_ASE_DEVICE_LIST": "1"},
                      remove=("TM_CG_LEAN", "TM_GRAPH", "TM_STATIC_IO", "TM_PACKED_IO", "TM_GX_DEFER",
                              "TM_SM80_AUTO_SKIN", "TM_SM80_PACKED_REPLAY", "TM_DEBUG"))
-    run_python("import runpy, sys; runpy.run_path(sys.argv[1])['_check_mapped_output']()",
-               __file__, cwd=ROOT, env=env)
+    run_python("import runpy, sys; runpy.run_path(sys.argv[1])['_check_mapped_output'](sys.argv[2])",
+               __file__, precision, cwd=ROOT, env=env)
 
 
-def _check_mapped_output():
+def _check_mapped_output(precision):
     import torch
 
-    model = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision="mixed", radial="spline")
+    model = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=precision, radial="spline")
     a = _atoms(3)
     for _ in range(24):
         model.compute(a)

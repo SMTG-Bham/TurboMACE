@@ -2318,8 +2318,10 @@ struct CZbl : COp {
     const bool small = sm80_pair && E.gv.N >= (sizeof(fp) == 4 ? 64 : 384) && E.gv.N <= 768 &&
                        E.gv.N == E.g.N && !E.geo_tiled && !E.repeated_weights && !E.halo.on &&
                        !E.active_tile_rows && !E.checkpoint;
+    // A second warp can cover the next shell of dense 32-bit graphs.
+    const int max_degree = small && sizeof(fp) == 4 ? 96 : 64;
     const bool medium = ((fuse_medium && E.gv.N >= min_nodes) || small) &&
-                        E.gv.E >= 32 * E.gv.N && E.gv.E <= 64 * E.gv.N;
+                        E.gv.E >= 32 * E.gv.N && E.gv.E <= max_degree * E.gv.N;
     // A wide Verlet skin can put small systems over 64 neighbours per atom.
     // Use one warp per receiver for these rows and for small fp64 graphs
     // below the two-warp threshold. Keep the previous split-table policy.

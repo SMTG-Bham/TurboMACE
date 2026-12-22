@@ -1034,17 +1034,17 @@ __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_cons
   }
 }
 
-// Short mixed graphs have relatively few output tiles. Keep the ordinary
+// Short graphs have relatively few output tiles. Keep the ordinary
 // 64 x 32 tile and FP32 FMA order, staging 16 input channels at a time.
 // Consecutive lanes in a warp fetch four adjacent output columns each.
 // Each lane accumulates four rows spaced 16 apart so the shared reads
 // from a group of rows map to distinct banks.
-template <bool SC>
+template <bool SC, int IN = 128, int C = 128>
 __global__ void __launch_bounds__(lsm::NT) k_lin_short_staged(const __grid_constant__ lsm::Args a) {
   if constexpr (sizeof(fp) == 4) {
     using namespace lsm;
-    constexpr int C = 128, N = TN, M = 64, T = NT, K = 16, R = 4;
-    static_assert(T == 128 && N == 32);
+    constexpr int N = TN, M = 64, T = NT, K = 16, R = 4;
+    static_assert(T == 128 && N == 32 && C % N == 0 && IN % K == 0 && IN >= 3 * K);
     const int b = int(blockIdx.x);
     int si = 0;
     while (si + 1 < a.nseg && a.s[si + 1].cta0 <= b) ++si;
@@ -1068,13 +1068,13 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_short_staged(const __grid_const
       __shared__ __align__(16) float xs[4][M][A];
       __shared__ __align__(16) float ws[4][K][N];
       auto issue = [&](int chunk) {
-        const Term L = a.t[S.t0 + chunk / (C / K)];
-        const int k0 = chunk % (C / K) * K, stage = chunk & 3;
+        const Term L = a.t[S.t0 + chunk / (IN / K)];
+        const int k0 = chunk % (IN / K) * K, stage = chunk & 3;
 #pragma unroll
         for (int j = 0; j < AV; ++j) {
           const int idx = tid + T * j, r = idx / (K / 4), k = idx % (K / 4) * 4;
           const bool live = r0 + r < S.rows;
-          const auto* src = live ? L.x + int64_t(r0 + r) * C + k0 + k : L.x;
+          const auto* src = live ? L.x + int64_t(r0 + r) * IN + k0 + k : L.x;
           tc_cp16(&xs[stage][r][k], src, live);
         }
 #pragma unroll
@@ -1084,11 +1084,11 @@ __global__ void __launch_bounds__(lsm::NT) k_lin_short_staged(const __grid_const
         }
         asm volatile("cp.async.commit_group;" ::: "memory");
       };
-      // Each segment has at least one eight-chunk term. At loop entry, three
+      // Each term spans at least three chunks. At loop entry, three
       // chunks are in flight until the tail. The wait releases the
       // oldest. The barrier also retires readers of the preceding slot
       // before issue() wraps to it. Drain every copy in the last two.
-      const int chunks = S.nt * (C / K);
+      const int chunks = S.nt * (IN / K);
       issue(0);
       issue(1);
       issue(2);
@@ -1553,9 +1553,11 @@ static auto simt_scale(int sc) {
 // every path into its output must agree on the channel dimensions.
 static auto simt_kernel(const lsm::Args& a, int sc, const CudaEngineImpl& E, bool basis = false) {
   static const bool tune = !std::getenv("TM_LIN_BIG_BN");
-  // The fixed channel dimensions also help medium SM80 graphs. Preserve
-  // explicit tuning and use the same masked row tails as on SM100.
-  const bool ampere = E.sm80 && E.g.N >= 1024 && E.g.N <= 2048 && !E.active_tile_rows &&
+  // Use the existing fixed channels and row masks for large single-system
+  // SM80 launches too. Keep the crossover with cuBLAS and explicit tuning.
+  static const bool large = env_on("TM_SM80_LARGE_LINEAR");
+  const bool bulk = large && E.g.S == 1 && E.g.N >= 4096 && E.g.N <= 65536;
+  const bool ampere = E.sm80 && ((E.g.N >= 1024 && E.g.N <= 2048) || bulk) && !E.active_tile_rows &&
                       !E.halo.on && !E.alch && !E.repeated_weights && !E.checkpoint &&
                       !E.tf32 && auto_mx_basis();
   if (E.mixed || (!E.sm100 && !ampere) || !tune || (a.trans && !a.wt)) return simt_scale(sc);
@@ -2024,6 +2026,28 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
       }
       auto kf = sc ? (ks == 4 ? k_lin_small<4, 2, 4, true> : ks == 2 ? k_lin_small<2, 2, 4, true> : k_lin_small<1, 2, 4, true>)
                    : (ks == 4 ? k_lin_small<4, 2, 4, false> : ks == 2 ? k_lin_small<2, 2, 4, false> : k_lin_small<1, 2, 4, false>);
+      // The basis projection has the same 64 x 32 tile as the unsplit
+      // small-row linear, with 64 input columns per active element. Check
+      // every contributing term before specialising either direction.
+      static const bool staged = env_on("TM_SM80_SHORT_LINEAR") && !std::getenv("TM_BASIS_SMALL") &&
+                                 !env_flag("TM_DETERMINISTIC") && auto_mx_basis();
+      if (staged && E.sm80 && !E.mixed && !sc && ks == 1 && E.g.S == 1 && E.g.N >= 192 &&
+          !E.halo.on && !E.alch && !E.active_tile_rows && !E.geo_tiled && !E.checkpoint &&
+          !E.repeated_weights && !E.gv.n0 && E.g.N == E.gv.N) {
+        const int k = a.t[0].K, n = a.s[0].cols;
+        bool fixed = true;
+        for (int i = 0; i < a.nseg; ++i) {
+          const auto& seg = a.s[i];
+          fixed &= seg.cols == n && seg.nt > 0;
+          for (int j = 0; j < seg.nt; ++j) fixed &= a.t[seg.t0 + j].K == k;
+        }
+        if (fixed && k == 192 && n == 128) kf = k_lin_short_staged<false, 192, 128>;
+        if (fixed && k == 128 && n == 192) kf = k_lin_short_staged<false, 128, 192>;
+        if (fixed && E.g.N >= 384 && k == 64 && n == 128) kf = k_lin_short_staged<false, 64, 128>;
+        if (fixed && E.g.N >= 384 && k == 128 && n == 64) kf = k_lin_short_staged<false, 128, 64>;
+        if (env_flag("TM_DEBUG") && kf != k_lin_small<1, 2, 4, false>)
+          fprintf(stderr, "SM80 staged basis, N=%lld, K=%d, columns=%d\n", (long long)E.g.N, k, n);
+      }
 #if defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ >= 13
       if constexpr (!F64) {
         // Two 64-channel sender bases give 128 inputs. Use the same
@@ -2162,6 +2186,20 @@ static auto mx_basis_narrow(bool ampere) {
   return ampere ? k_lin_mx<64, 0, 2, true, K, N, false, true, true> : k_lin_mx<64, 0, 2, true, K, N>;
 }
 
+// Narrow mixed-precision crossover for single-element shells. Keep the
+// general mixed schedule for explicit tuning, views and padded dense lists.
+static bool sm80_short_products(const CudaEngineImpl& E) {
+  static const bool automatic = env_on("TM_SM80_MIXED_PRODUCT") && !std::getenv("TM_CONV_ATOMIC") &&
+                                !std::getenv("TM_SM80_SHORT_LINEAR") && !env_flag("TM_DETERMINISTIC") &&
+                                conv_atomic_on() && auto_mx_basis();
+  return automatic && sizeof(fp) == 4 && E.sm80 && E.n_sm == 108 && E.mixed && !E.tf32 && E.opt.spline &&
+         E.g.N >= 128 && E.g.N <= 288 && E.g.S == 1 && !E.gv.n0 && E.gv.N == E.g.N && E.present.size() == 1 &&
+         E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N && !E.halo.on && !E.repeated_weights && !E.active_tile_rows &&
+         !E.geo_tiled && !E.y_tiled && !E.energy_tiled && !E.checkpoint && !E.alch && !E.lr && !E.field_model &&
+         !E.g.counts_only && !E.regen_active && E.tsegs.empty() && E.inputs.empty() && E.out_values.empty() &&
+         E.grad_out_values.empty() && !rex_need(E, 1);
+}
+
 bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh, bool trim40) {
   if constexpr (sizeof(fp) != 4) {
     return false;
@@ -2185,11 +2223,15 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
     // Only one term per output permits constant K traversal. Validate every
     // species segment. Wide output tiles need enough rows for occupancy.
     const int k0 = g.empty() ? 0 : int(g.front().k), n0 = g.empty() ? 0 : int(g.front().n);
-    const bool ampere = E.sm80 && E.mixed && E.gv.N >= 512 && auto_mx_basis();
+    const bool short_basis = sm80_short_products(E) && cs.size() == 4 &&
+                             ((k0 == 64 && n0 == 128) || (k0 == 128 && n0 == 64));
+    const bool ampere = short_basis || (E.sm80 && E.mixed && E.gv.N >= 512 && auto_mx_basis());
     const bool fixed = (E.sm100 || ampere) && mx_k32() && (mx_fix() < 0 || mx_fix() == 4) &&
                        g.size() == cs.size() && std::all_of(g.begin(), g.end(), [&](const auto& e) {
                          return e.k == k0 && e.n == n0;
                        });
+    const bool half_rows = short_basis && fixed;
+    const int rows = half_rows ? 64 : lsm::MXM;
     const bool angular = trim40 && fixed && E.sm100 && E.mixed && cs.size() == 4;
     const bool wide = !angular && E.sm100 && fixed && E.gv.N >= 8192 && n0 == 128 && (k0 == 64 || k0 == 192);
     const int width = wide ? 128 : 64;
@@ -2217,9 +2259,14 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
         if (k0 == 128 && n0 == 64) kf = k_lin_mx<64, 0, 2, true, 128, 64, false, false, false, false, true>;
         if (k0 == 128 && n0 == 192) kf = k_lin_mx<64, 0, 2, true, 128, 192, false, false, false, false, true>;
       }
-      const int sm = wide ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
+      if (half_rows) {
+        kf = k0 == 64 ? k_lin_mx<64, 0, 2, true, 64, 128, false, true, true, false, false, 64>
+                      : k_lin_mx<64, 0, 2, true, 128, 64, false, true, true, false, false, 64>;
+        if (env_flag("TM_DEBUG")) fprintf(stderr, "SM80 short mixed basis product, N=%lld\n", (long long)E.g.N);
+      }
+      const int sm = half_rows ? lsm::mx_smem<64, 64>() : wide ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
       CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
-      kf<<<unsigned(ncta), 256, size_t(sm), E.stream>>>(a);
+      kf<<<unsigned(ncta), 2 * rows, size_t(sm), E.stream>>>(a);
       a.nseg = 0;
       ncta = 0;
     };
@@ -2227,7 +2274,7 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
       int nt = 0;
       for (const auto& e : g) nt += e.C == c;
       const auto& f = *std::find_if(g.begin(), g.end(), [&](const MxGemm& e) { return e.C == c; });
-      const int64_t nc = (f.m + lsm::MXM - 1) / lsm::MXM * ((f.n + width - 1) / width);
+      const int64_t nc = (f.m + rows - 1) / rows * ((f.n + width - 1) / width);
       int nterm = 0;
       for (int i = 0; i < a.nseg; ++i) nterm += a.s[i].nt;
       if (a.nseg == lsm::MAXSEG || nterm + nt > lsm::MAXTERM || ncta + nc > INT32_MAX) flush(), nterm = 0;
@@ -2668,11 +2715,23 @@ struct CLinear : COp {
            E.g.E <= (bwd || E.g.N > 768 ? 128 : 80) * E.g.N &&
            !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
   }
+  // The reverse pass has ten independent output blocks. Its grid fills
+  // earlier than the four sums in the forward pass.
+  bool short_message(const CudaEngineImpl& E, bool bwd) const {
+    if (!sm80_mixed || mx_kind != 1 || fp32_exact || per_elem || !ls_ok || !sum_fwd || sum_bwd ||
+        E.g.N < (bwd ? 192 : 2 * E.n_sm) || E.g.N >= 256 || paths.size() != 10 ||
+        ir_in.b.size() != 10 || ir_out.b.size() != 4 || ir_in.dim != 40 * 128 || ir_out.dim != 16 * 128 ||
+        !sm80_short_products(E)) return false;
+    for (const Irreps* ir : {&ir_in, &ir_out})
+      for (const auto& b : ir->b)
+        if (b.mul != 128) return false;
+    return true;
+  }
   bool use_tc(const CudaEngineImpl& E, const void* x, const void* y, bool bwd = false) const {
     if (!ls_ok || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
     if (mx_kind && !E.mixed && split_rows(E)) return true;
     if (mx_kind && E.mixed) {
-      return !fp32_exact && (mx_tc >= 1 || !small_rows(E) || padded_mixed(E, bwd) ||
+      return !fp32_exact && (mx_tc >= 1 || !small_rows(E) || short_message(E, bwd) || padded_mixed(E, bwd) ||
                              (mid_linear && E.g.N >= 512 && early_mixed(E)));
     }
     if (big())
@@ -2788,7 +2847,10 @@ struct CLinear : COp {
                              : select(std::integral_constant<int, 1>{}, std::false_type{});
         // On SM80 a warp can consume all 64 output columns of a small tile.
         // The two half-width warps would scale and split the same input twice.
-        const bool ampere_mx = sm80_mixed && E.g.N >= 256 && E.g.N <= 768 &&
+        const bool message = short_message(E, bwd);
+        if (message && env_flag("TM_DEBUG"))
+          fprintf(stderr, "SM80 short mixed message, N=%lld, bwd=%d\n", (long long)E.g.N, int(bwd));
+        const bool ampere_mx = sm80_mixed && (E.g.N >= 256 || message) && E.g.N <= 768 &&
                                (early_mixed(E) || (bwd && E.g.E <= 128 * E.g.N)) &&
                                !E.halo.on &&
                                !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
@@ -2802,7 +2864,7 @@ struct CLinear : COp {
         const bool rolled_mx = sm80_mixed && !mx_bn && mbn == 128 && E.g.N >= 1536 &&
                                !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows &&
                                !E.checkpoint && auto_mx_basis();
-        const bool separate = !bwd && padded_mixed(E, false) && mx_full(A, nterm);
+        const bool separate = !bwd && (message || padded_mixed(E, false)) && mx_full(A, nterm);
         bool fixed = true, single = true;
         for (int i = 0; i < A.nseg; ++i) {
           fixed &= A.s[i].cols == 128;
@@ -2895,7 +2957,13 @@ struct CLinear : COp {
           const bool fp32_tile = sizeof(fp) == 4 && linear_sm100 && rm == 4;
           const bool ampere = sm80_full && rm == 4 && E.g.N >= 256 && E.g.N <= 768 &&
                               !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
-          const bool masked = rm == 4 && !extra && short_linear(E);
+          // A masked final row tile is also profitable on short FP32 graphs.
+          // Keep the selected tile height and K partition on both passes.
+          static const bool short_rows = env_on("TM_SM80_SHORT_LINEAR");
+          const bool masked_fp32 = short_rows && sm80_full && E.g.N >= 64 && E.g.N <= 768 &&
+                                   E.g.S == 1 && !E.gv.n0 && E.gv.N == E.g.N && !E.halo.on && !E.alch &&
+                                   !E.repeated_weights && !E.active_tile_rows && !E.geo_tiled && !E.checkpoint;
+          const bool masked = rm == 4 && !extra && (masked_fp32 || short_linear(E));
           if ((masked || ampere || (mid_linear && (fp64_tile || fp32_tile))) && (!A.trans || A.wt)) {
             bool fixed = true, full = true;
             for (int u = 0; u < A.nseg; ++u) {
@@ -2911,7 +2979,7 @@ struct CLinear : COp {
                   fprintf(stderr, "SM80 masked linear, N=%lld, ks=%d, bwd=%d\n", (long long)N, ks, int(bwd));
                 if (ks == 4) return k_lin_small<4, 2, 4, SC, false, true, true>;
                 if (ks == 2) return k_lin_small<2, 2, 4, SC, false, true, true>;
-                if (ks == 1 && N >= 192 && E.g.E <= 96 * E.g.N) {
+                if (ks == 1 && (masked_fp32 || (N >= 192 && E.g.E <= 96 * E.g.N))) {
                   // The first three copies are issued before the loop.
                   // Empty terms still need the ordinary bias-only path.
                   bool populated = true;

@@ -1577,6 +1577,7 @@ struct CConv : COp {
   cuda_detail::DriverModule jit_mod;  // NVRTC-specialised receiver backward (paths and CG baked in)
   CUfunction jit_recv = nullptr, jit_fwd = nullptr, jit_send = nullptr;
   CUfunction jit_recv_fused = nullptr;  // receiver pass that also forms dE/dH through reverse edges
+  CUfunction jit_fwd_short = nullptr;  // contiguous 32-channel slices on SM80
   CUfunction jit_fwd_reuse = nullptr;  // previous spline row on large SM86 grids
   CUfunction jit_fwd_tile = nullptr;  // SM100, one 128-channel receiver per block
   CUfunction jit_fwd_scaled = nullptr;  // shared w*h and one output scale per component on SM80
@@ -1614,6 +1615,7 @@ struct CConv : COp {
   CUfunction jit_recv_full = nullptr;
   CUfunction jit_recv_adjoint = nullptr, jit_recv_block = nullptr;
   CUfunction jit_recv_adjoint4 = nullptr, jit_recv_block4 = nullptr;
+  CUfunction jit_recv_sorted = nullptr, jit_recv_sorted4 = nullptr, jit_recv_sorted_block4 = nullptr;
   int64_t ga_calls = 0;  // backward passes that took the atomic path (tests)
   // K-form receivers of alchemical calls (#748), [wm]: they keep dE/dY_00 (the edge weights scale Y_00), which the
   // default receivers drop at compile time. Their own module, built at the first alchemical backward; the same
@@ -3909,7 +3911,10 @@ struct CConv : COp {
     if (gh) o << ", fp* __restrict__ GE, long long gn0, int ghz";
     if (gx) o << ", unsigned long long* __restrict__ GX, int* __restrict__ gxf";
     else if (ga) o << ", fp* __restrict__ GH";
-    const bool ordered = gname == "_ordered";
+    const bool sorted_warp = gname == "_sorted" || gname == "_sorted4";
+    const bool sorted_block = gname == "_sorted_block4";
+    const bool sorted = sorted_warp || sorted_block;
+    const bool ordered = gname == "_ordered" || sorted;
     if (ordered) o << ", const int* __restrict__ perm";
     // (dv: gvec null keeps the dE/dY / dE/dr rows; else each slot's sums go to its edge's staged harmonics row, and
     // every chunk of SB edges ends with their dE/dvec added to gvec)
@@ -3934,7 +3939,13 @@ struct CConv : COp {
 )SRC";
     // The same kernel handles changing graph sizes. In a one-dimensional launch
     // both extra indices are zero. A padded slab must exit before reading row_ptr.
-    if (ga && sm86_receiver && !wm && kmode == 1)
+    if (sorted_warp)
+      o << R"SRC(  // Process corresponding parts of adjacent receivers together.
+  C = 128;
+  const long long n = blockIdx.x % unsigned(N);
+  const int channel = threadIdx.x;
+)SRC";
+    else if (ga && sm86_receiver && !wm && kmode == 1)
       o << R"SRC(  const long long n = ((long long)blockIdx.z * gridDim.x + blockIdx.x) / J;
   if (n >= N) return;
   const int channel = blockIdx.y * blockDim.x + threadIdx.x;
@@ -3943,8 +3954,8 @@ struct CConv : COp {
       o << R"SRC(  const long long n = GN0 + blockIdx.x / J;
   const int channel = threadIdx.x;
 )SRC";
-    o << R"SRC(  const int chunk = blockIdx.x % J;
-  const int u = threadIdx.x, lane = u & 31, wid = u >> 5, nw = blockDim.x >> 5;
+    o << "  const int chunk = " << (sorted_warp ? "blockIdx.x / unsigned(N)" : "blockIdx.x % J") << ";\n";
+    o << R"SRC(  const int u = threadIdx.x, lane = u & 31, wid = u >> 5, nw = blockDim.x >> 5;
   const int UC = C / CPT;
   int par = 0, cnt = 0;
   auto flush = [&]() {
@@ -4116,8 +4127,8 @@ struct CConv : COp {
       }
       return count == sizeof(terms) / sizeof(*terms);
     }();
-    const bool compact = gname == "_adjoint4" || gname == "_block4";
-    const bool joint = canonical && (gname == "_adjoint" || gname == "_block" || compact);
+    const bool compact = gname == "_adjoint4" || gname == "_block4" || gname == "_sorted4" || sorted_block;
+    const bool joint = canonical && (gname == "_adjoint" || gname == "_block" || compact || sorted_warp);
     // Projecting the path 8 angular gradient onto p recovers the cubic
     // without keeping seven extra gradients per channel live. The direct
     // dot product preserves the original fp32 rounding elsewhere.
@@ -4193,15 +4204,15 @@ struct CConv : COp {
     const int sb = recv_stage(wm);
     // With four warps and four live derivatives, a whole 32-edge tile
     // fits alongside the edge records in the existing 7168-byte allocation.
-    const bool block_sum = joint && (gname == "_block" || gname == "_block4");
+    const bool block_sum = joint && (gname == "_block" || gname == "_block4" || sorted_block);
     // The compact mixed SM80 warp pass has the same 7168-byte budget.
     // Stage up to 74 edge records once across the four channel warps.
     const bool ampere_tile = ampere && compact && mixed_receiver && !std::getenv("TM_RECV_COMPACT_GY");
-    if (block_sum || packed64 || ampere_tile || (packed && wa && sm100 && recv_threads(wm) == 128)) {
+    if (sorted_warp || block_sum || packed64 || ampere_tile || (packed && wa && sm100 && recv_threads(wm) == 128)) {
       // Reuse the unused partial-sum ring. The atomic pass takes 64 fp32, 74 paired fp32 or mixed, or 128 fp64 edges
       // (fp32 at most 7104 of 7168 bytes, fp64 22528 of 28800 at RB=8, four warps).
       // One thread resolves the row address before all channels use it.
-      o << "#define SB " << (block_sum ? 32 : packed64 ? 128 : (h16_jit || paired) ? 74 : 64) << "\n";
+      o << "#define SB " << (sorted || block_sum ? 32 : packed64 ? 128 : (h16_jit || paired) ? 74 : 64) << "\n";
       // Align the two spline parameters together at byte 16 and stage
       // each paired receiver record beside its sixteen harmonics. The
       // 74 records still occupy 7104 bytes in the existing allocation.
@@ -4228,7 +4239,15 @@ struct CConv : COp {
   static_assert(SB * (sizeof(Edge) + NY * sizeof(fp)) + 4 * plane * sizeof(fp) == 5120, "joint tile");
   fp* sums = reinterpret_cast<fp*>(edge + SB);
 )SRC";
-      o << R"SRC(  long long eb = row_ptr[n] + chunk, ee = row_ptr[n + 1];
+      // Each block owns a contiguous slice of a receiver in forward spline
+      // order. Keep the original edge id for Y and all gradient destinations.
+      if (sorted_warp)
+        o << R"SRC(  const long long first = row_ptr[n], count = row_ptr[n + 1] - first;
+  const long long eb = first + count * chunk / J;
+  const int ne = int(first + count * (chunk + 1) / J - eb);
+)SRC";
+      else
+        o << R"SRC(  long long eb = row_ptr[n] + chunk, ee = row_ptr[n + 1];
   if (J == 2 && N <= 1280) {
     const long long first = eb - chunk, mid = first + (ee - first + 1) / 2;
     if (chunk) eb = mid;
@@ -4236,11 +4255,32 @@ struct CConv : COp {
     J = 1;
   }
   const int ne = eb < ee ? (int)((ee - eb + J - 1) / J) : 0;
-  for (int i0 = 0; i0 < ne; i0 += SB) {
+)SRC";
+      o << R"SRC(  for (int i0 = 0; i0 < ne; i0 += SB) {
     const int nb = min(SB, ne - i0);
     if (i0) __syncthreads();
 )SRC";
-      if (ampere_tile && !paired && !block_sum) {
+      if (sorted) {
+        // Four vectors per edge and 32 edges per tile fill the 128 threads.
+        o << R"SRC(    const long long p = eb + i0;
+    if (u < nb) {
+      const int q = lq[p + u];
+      const fp2 v = lt[p + u];
+      edge[u] = {q < 0 ? nullptr : sp.table + (long long)q * 4 * sp.n_out,
+                 perm[p + u], snd[p + u], v.x, v.y, 0};
+    }
+    if (u < 4 * nb) {
+      const long long id = perm[p + (u >> 2)];
+      reinterpret_cast<float4*>(sy)[u] = reinterpret_cast<const float4*>(Y)[id * 4 + (u & 3)];
+    }
+    __syncthreads();
+#pragma unroll 1
+  for (int i = 0; i < nb; ++i) {
+    const Edge& entry = edge[i];
+    const fp* row = entry.row;
+    if (!row) continue;
+)SRC";
+      } else if (ampere_tile && !paired && !block_sum) {
         // Preserve the order of active edges within this tile. The four
         // warps share an offset table. The tile barrier before reuse also
         // protects the table. Inactive rows contribute to no atomics.
@@ -5006,6 +5046,13 @@ struct CConv : COp {
     // generate these variants for the full, atomic SM100 receiver.
     if (canonical && (sizeof(fp) == 4 || (grouped64 && auto_joint && !gx && !y00)) && gname.empty()) {
       o << gen_recv_k(NY, wm, sel, "_adjoint", gh, ga);
+      if (ampere && auto_joint && recv_cpt(wm) == 1 && !std::getenv("TM_RECV_COMPACT_GY") &&
+          !std::getenv("TM_RECV_RADIAL") && !std::getenv("TM_CONV_ORDER") && !std::getenv("TM_CONV_LOC") &&
+          !env_flag("TM_DETERMINISTIC") && env_on("TM_SM80_SORTED_RECV")) {
+        o << gen_recv_k(NY, wm, sel, "_sorted", gh, ga);
+        o << gen_recv_k(NY, wm, sel, "_sorted4", gh, ga);
+        if (!mixed_receiver) o << gen_recv_k(NY, wm, sel, "_sorted_block4", gh, ga);
+      }
       if (ampere && !mixed_receiver) o << gen_recv_k(NY, wm, sel, "_block", gh, ga);
       if (compact_gy_env() && (ampere || sm100)) {
         o << gen_recv_k(NY, wm, sel, "_adjoint4", gh, ga);
@@ -5887,7 +5934,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       nco = full ? int(host.ir_out.dim / Cc) : base + 2 * host.ir_out.b[size_t(b)].l + 1;
     }
     if (blocks.empty()) nco = full ? int(host.ir_out.dim / Cc) : 1;
-    const bool reuse = gname == "_reuse";
+    const bool slice = gname == "_short";
+    const bool single = slice && h16_jit;
+    const bool reuse = gname == "_reuse" || single;
+    const bool cache = reuse || slice;
     const bool tile = gname == "_tile";
     const bool trim = gname == "_trim";
     const bool tiny = gname == "_tiny" || tile;
@@ -5910,7 +5960,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool scale_input = cg.high.empty() && (factor || (paired && !four && !wm && NY == 16 && ordered_pair() && pair_channels() &&
                              mixed_full_rows() && host.ins.size() == 10 && !std::getenv("TM_CONV_SPLIT")));
     // Leave room for the saved coefficient row and per-lane edge records.
-    const int min_blocks = reuse ? 3 : fwd_min_blocks();
+    const int min_blocks = cache ? 3 : fwd_min_blocks();
     const int lb = tile ? 4 : paired ? (h16_jit && ordered_pair() && !scale_input ? 3 : 0)
                           : (fwd_bounds_off[wm ? 1 : 0] ? 0 : min_blocks);
     o << "extern \"C\" __global__ void ";
@@ -5923,7 +5973,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
 )SRC";
     if (four) o << "  C = 128; J = 4; n_beg = 0;\n";
     else if (paired) o << "  C = 128; J = 1;\n";
-    else if (trim) o << "  C = 128;\n";
+    else if (trim || slice) o << "  C = 128;\n";
     o << R"SRC(  // J warps share a (node, slab) on small graphs. For J = 1 no reduction is required.
 )SRC";
     if (!reuse && !tile) gen_fwd_warp(o, wm, full, gname == "_grid" || gname == "_slab");
@@ -5934,7 +5984,14 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   const int slot = int(wid - base);
   if (base + 2 * T <= 2 * N) wid = base + 2 * (slot % T) + slot / T;
 )SRC";
-    if (reuse) {
+    if (single) {
+      // Four receivers per block. Each warp reads its entire row.
+      o << R"SRC(  const long long n = (long long)blockIdx.x * 4 + threadIdx.x / 32;
+  if (n >= N) return;
+  const int lane = threadIdx.x & 31;
+  const int u = blockIdx.y * 32 + lane;
+)SRC";
+    } else if (reuse) {
       // Eight receivers per block. The launch is always a complete 128-channel
       // view with J=1. A partial tile may have just one live half of a warp.
       o << R"SRC(  C = 128;
@@ -5964,11 +6021,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
 #pragma unroll
     for (int k = 0; k < NCO; ++k) acc[cc][k] = 0;
 )SRC";
-    // Each half warp visits its own ordered edge list for 16 channels.
+    // Each warp or half warp visits its own ordered edge list.
     // Cache only the coefficients. Even neighbours in one interval use
     // different local coordinates, so always recompute the polynomial.
-    if (reuse) o << "  const fp* previous = nullptr; float4 coeff[" << sel.size() << "];\n";
-    const bool ordered = tile || reuse || trim || (paired && ordered_pair());
+    if (cache) o << "  const fp* previous = nullptr; float4 coeff[" << sel.size() << "];\n";
+    const bool ordered = tile || cache || trim || (paired && ordered_pair());
     // SM86 half-warps and ordered SM100 mixed kernels read the
     // receiver's float4 table. Other mixed kernels keep compact midpoint rows.
     const bool hm = !wm && h16_jit && !reuse && (trim || !(ordered && mixed_full_rows()));
@@ -5977,27 +6034,37 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // then visit live lanes from low to high, preserving the edge order.
     const bool gather = std::is_same_v<fp, float> && full && !wm && gname.empty() &&
                         cpt <= 2 && nco == 2 && low_angular_pair(NY);
-    if (reuse) {
-      // loc_run only supplies the permutation for 32-bit edge ids. Load
-      // consecutive records together, then broadcast them in original
-      // spline order. Each half warp can have a different edge count.
-      o << R"SRC(  const unsigned mask = 0xffffu << (threadIdx.x & 16);
-  const int begin = int(row_ptr[n]), end = int(row_ptr[n + 1]);
-  int sender = 0, edge = 0, interval = 0;
+    if (cache) {
+      // Keep identical spline intervals together even when several warps
+      // share a row. A padded warp must still reach the reduction barrier.
+      if (slice && !single)
+        o << R"SRC(  constexpr unsigned mask = 0xffffffffu;
+  constexpr int width = 32;
+  const int first = valid ? int(row_ptr[n]) : 0;
+  const int count = valid ? int(row_ptr[n + 1]) - first : 0;
+  const int begin = first + count * jj / J;
+  const int end = first + count * (jj + 1) / J;
+)SRC";
+      else {
+        if (single) o << "  constexpr unsigned mask = 0xffffffffu; constexpr int width = 32;\n";
+        else o << "  const unsigned mask = 0xffffu << (threadIdx.x & 16); constexpr int width = 16;\n";
+        o << "  const int begin = int(row_ptr[n]), end = int(row_ptr[n + 1]);\n";
+      }
+      o << R"SRC(  int sender = 0, edge = 0, interval = 0;
   fp local_t = 0;
   for (int p = begin; p < end; ++p) {
-    const int slot = (p - begin) & 15;
+    const int slot = (p - begin) & (width - 1);
     if (slot == 0 && lane < end - p) {
       sender = snd[p + lane];
       edge = lp[p + lane];
       interval = lq[p + lane];
       local_t = lt[p + lane].x;
     }
-    const int q = __shfl_sync(mask, interval, slot, 16);
+    const int q = __shfl_sync(mask, interval, slot, width);
     if (q < 0) continue;
-    const int s = __shfl_sync(mask, sender, slot, 16);
-    const long long e = __shfl_sync(mask, edge, slot, 16);
-    const fp t = __shfl_sync(mask, local_t, slot, 16);
+    const int s = __shfl_sync(mask, sender, slot, width);
+    const long long e = __shfl_sync(mask, edge, slot, width);
+    const fp t = __shfl_sync(mask, local_t, slot, width);
     const fp* row = sp.table + (long long)q * 4 * sp.n_out;
 )SRC";
     } else if (gather) {
@@ -6112,7 +6179,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       o << "    const fp* Ye = Y + e * NY;\n";
       for (int k = 0; k < NY; ++k) o << "    const fp y" << k << " = Ye[" << k << "];\n";
     }
-    if (reuse) {
+    if (cache) {
       o << "    if (row != previous) {\n      previous = row;\n";
       for (int ii : sel)
         o << "      coeff[" << ii << "] = reinterpret_cast<const float4*>(row)[" << host.ins[size_t(ii)].w_off
@@ -6130,7 +6197,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           o << "wm.Wm[e * wm.wstride + " << I.w_off << "LL + u + " << 32 * cc << "];\n";
         else if (hm)
           o << "mx_w(row, " << I.w_off << "LL + u + " << 32 * cc << ", sm_, su2_, su3_);\n";
-        else if (reuse) {
+        else if (cache) {
           const std::string v = "coeff[" + std::to_string(ii) + "]";
           o << v << ".x + t * (" << v << ".y + t * (" << v << ".z + t * " << v << ".w));\n";
         } else
@@ -6761,7 +6828,12 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (!wm && auto_ordered && pair_channels() && ordered_pair())
       src += gen_fwd_kernel(NY, false, {}, "_tile", true, false, true);
     if (!wm && sm80_tiny) src += gen_fwd_kernel(NY, false, {}, "_tiny");
-    if (!wm && sm80_scaled) src += gen_fwd_kernel(NY, false, {}, "_scaled", true, false, true);
+    if (!wm && sm80_scaled) {
+      src += gen_fwd_kernel(NY, false, {}, "_scaled", true, false, true);
+      if (E.n_sm == 108 && sm80_short && !std::getenv("TM_SM80_FWD_TRIM") &&
+          !std::getenv("TM_CONV_ORDER") && !std::getenv("TM_CONV_LOC"))
+        src += gen_fwd_kernel(NY, false, {}, "_short", true, false, true);
+    }
     if (!wm && sm80_scaled && sm80_trim)
       src += gen_fwd_kernel(NY, false, {}, "_trim", true, false, true);
     if (!wm && sizeof(fp) == 4 && !h16_jit && pair_eligible() && ordered_pair())
@@ -6807,6 +6879,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   std::string kept_src[2], kept_arch[2];
   cuda_detail::kernel_cache::Key kept_key[2] = {};
   void build_jit_recv(CudaEngineImpl& E, bool wm) {
+    if (!wm) jit_fwd_short = jit_recv_sorted = jit_recv_sorted4 = jit_recv_sorted_block4 = nullptr;
     const char* en = std::getenv("TM_JIT");
     if (en && std::string(en) == "0") return;
     const bool want_fused = !wm && conv_fuse_env() == 1;
@@ -7051,6 +7124,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       return r;
     };
     if (!wm && spills(jit_fwd_reuse)) jit_fwd_reuse = nullptr;
+    if (!wm && built && sm80_scaled && src.find("conv_fwd_jit_short(") != std::string::npos) {
+      CUfunction f = nullptr;
+      if (cuModuleGetFunction(&f, mod, "conv_fwd_jit_short") == CUDA_SUCCESS && !spills(f))
+        jit_fwd_short = f;
+    }
     if (!wm && spills(jit_recv_ordered)) jit_recv_ordered = nullptr;
     if (!wm && (sizeof(fp) == 4 || (sm100 && auto_joint))) {
       jit_recv_full = nullptr;
@@ -7069,6 +7147,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       jit_recv_block = jit_recv_adjoint ? receiver("conv_recv_ga_jit_block") : nullptr;
       jit_recv_adjoint4 = jit_recv_adjoint ? receiver("conv_recv_ga_jit_adjoint4") : nullptr;
       jit_recv_block4 = jit_recv_block ? receiver("conv_recv_ga_jit_block4") : nullptr;
+      jit_recv_sorted = jit_recv_adjoint ? receiver("conv_recv_ga_jit_sorted") : nullptr;
+      jit_recv_sorted4 = jit_recv_adjoint4 ? receiver("conv_recv_ga_jit_sorted4") : nullptr;
+      jit_recv_sorted_block4 = jit_recv_block4 ? receiver("conv_recv_ga_jit_sorted_block4") : nullptr;
     }
     if (!wm && spills(jit_fwd_pair_split, 16)) jit_fwd_pair_split = nullptr;
     if (!wm && spills(jit_fwd_tile)) jit_fwd_tile = nullptr;
@@ -7765,6 +7846,18 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // On populated SM80 rows reuse w*h across angular outputs. Keep
       // very short rows and split views on the original reduction.
       // Recheck at launch when a model changes size or density.
+      const bool slices = jit_fwd_short && sm80_scaled && !l0 && !paired && !four && !tiny &&
+                          a_lp && a_lq && a_lt && spline_w(E) && sp.table && E.g.S == 1 &&
+                          E.gv.n0 == 0 && E.gv.N == E.g.N && E.g.E >= 32 * Nn && E.g.E <= 96 * Nn &&
+                          !E.halo.on && !E.alch && !E.checkpoint && !E.active_tile_rows && !E.geo_tiled &&
+                          !E.y_tiled && !E.repeated_weights && !E.fwd_schedule.enabled() && !split_on(E, 'f');
+      if (slices && E.mixed && h16_jit && Nn >= 192 && Nn < 4LL * E.n_sm && E.g.E <= 64 * Nn) {
+        Ji = 1;
+        if (cuLaunchKernel(jit_fwd_short, unsigned((Nn + 3) / 4), 4, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
+          throw cuda_detail::RuntimeError("NVRTC short mixed forward kernel launch failed");
+        if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 full-warp forward, N=%lld\n", Nn);
+        return;
+      }
       const bool short_scaled = jit_fwd_scaled && short_mixed(E);
       if (jit_fwd_scaled && !l0 && !paired && !four && !tiny && spline_w(E) &&
           E.g.S == 1 && E.gv.n0 == 0 && E.gv.N == E.g.N && (short_scaled || E.g.N >= 4LL * E.n_sm) &&
@@ -7806,6 +7899,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
           !std::getenv("TM_FWD_STAGE") && !std::getenv("TM_CONV_SPLIT")) {
         if (sizeof(fp) == 8 && E.g.N > 4LL * E.n_sm && Ji == 1) Ji = 2;
         if (sizeof(fp) == 4 && E.g.N >= 320) Ji = 4;
+      }
+      if (slices && !E.mixed && !h16_jit && kf == jit_fwd && cpt == 1 && (Ji == 2 || Ji == 4) &&
+          Nn >= 128 && Nn < 4LL * E.n_sm) {
+        kf = jit_fwd_short;
+        if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 split forward, N=%lld, J=%d\n", Nn, Ji);
       }
       // (the staged kernels' coupling rows, the J > 1 sums; the scalar-input kernel is not staged: its J > 1 sums only)
       auto shared_bytes = [&](int warps) -> size_t {
@@ -8361,6 +8459,31 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         if (joint && (!mixed_receiver || (sm100 && kga == jit_recv_adjoint4)) &&
             env_flag("TM_DEBUG") && env_on("TM_RECV_RADIAL"))
           fprintf(stderr, "conv: factored joint radial derivative, N=%lld\n", Nn);
+        // Reuse the forward permutation only with the matching reduction and
+        // derivative layout. Explicit schedules and spilled variants keep kga.
+        if (joint && !dvk && sm80_receiver && E.n_sm == 108 && auto_joint && mode == Schedule::Auto &&
+            sizeof(fp) == 4 && nY == 16 && c.C == 128 && host.ir_out.dim == 40 * c.C && rthreads == 128 &&
+            recv_cpt(false) == 1 && recv_stage(false) == 32 && recv_rb(false) == 8 && NHn == Nn &&
+            !E.y_tiled && !E.lr && !E.field_model && !E.regen_active && !E.g.counts_only &&
+            loc.first && loc.second && loc.order && loc.order_t && E.g.E >= 32 * Nn && Ji == J) {
+          CUfunction sorted = nullptr;
+          if (joint_ga && Nn >= 192 && Nn <= 768 && E.g.E <= 96 * Nn && J >= 1 && J <= 4 && sh >= 3072) {
+            if (kga == jit_recv_adjoint) sorted = jit_recv_sorted;
+            if (kga == jit_recv_adjoint4) sorted = jit_recv_sorted4;
+          }
+          if (kga == jit_recv_block4 && !E.mixed && Nn >= 4096 && Nn <= 65536 &&
+              E.g.E <= 128 * Nn && J == 1 && sh >= 5120)
+            sorted = jit_recv_sorted_block4;
+          if (sorted) {
+            const int64_t stride = int64_t(E.loc_q.n);
+            edge_arg = loc.order;
+            a_snd = loc.order + stride;
+            a_lq = loc.order + 2 * stride;
+            a_lt = loc.order_t;
+            kga = sorted;
+            if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 sorted receiver, N=%lld, J=%d\n", Nn, Ji);
+          }
+        }
         void* args_ga[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
                            &a_gr, &a_lq, &a_lt, &a_GH, &edge_arg, &a_gvec, &a_dvset};
         launch(kga, unsigned(E.gv.N * J), args_ga);

@@ -333,12 +333,25 @@ On A100 and B200, mixed linear kernels depend on the total atom count and the me
 number of edges per atom across the batch. Four 64-atom structures can reach the
 256-atom A100 threshold in one call. The corresponding B200 threshold is 512.
 Above 64 edges per atom on average, both keep the small-row kernel through 768 atoms.
+For a single element on a 108-SM A100, eligible mixed-precision message
+products can switch earlier, at 192 atoms in reverse and 216 in the
+forward pass. Set `TM_SM80_MIXED_PRODUCT=0` before loading the model to
+compare this choice on your own inputs.
+
+On short A100 calls the engine can stage linear inputs, reuse the
+forward spline order when calculating gradients, and reuse an unchanged
+memory plan on consecutive synchronous calls. If you need to isolate
+rounding differences, use the [CUDA settings](../reference/configuration.md)
+to test each optimisation separately. Use `TM_DETERMINISTIC=1` for
+repeatable reductions.
+
 For one system with stable device buffers and a versioned topology, eligible fp32 and mixed
 calls at 1,280–4,096 atoms can capture on the fifth use. Keep the graph object and update
 its positions between calls. In fp32 this also covers prepared lists with integer image
 shifts at 1,280–2,048 atoms on SM80. A topology change restarts the count. Explicit graph limits
 take precedence. See [CUDA settings](../reference/configuration.md) for eligibility.
-For 1,024–2,048 atoms, A100 can use fixed-width fp32 linear kernels when all
+For 1,024–2,048 atoms, and for a single system of 4,096–65,536 atoms,
+A100 can use fixed-width fp32 linear kernels when all
 species segments share compatible input and output channel counts. This also
 applies to eligible basis products. Partial row tiles mask unused rows.
 
@@ -358,10 +371,11 @@ therefore select different kernels.
 Eligible MPA-0 calls in fp32 and mixed precision can also reuse spline lookups from
 the density calculation in the convolution. The engine recomputes these lookups
 for every set of coordinates.
-For MPA-0, the engine can share the edge traversal between density and repulsion
-when there are 32–64 edges per atom on average. This applies at 64–768 atoms in
-fp32 or mixed and 384–768 in fp64. All three precisions can also use the shared
-traversal at 1,536–4,096 atoms with automatic convolution settings.
+For MPA-0 on A100, density and repulsion can share the edge traversal.
+At 64–768 atoms in fp32 or mixed precision this applies to graphs with
+32–96 edges per atom on average. The fp64 range is 384–768 atoms with
+32–64 edges per atom. All three precisions can also share the traversal
+at 1,536–4,096 atoms with 32–64 edges per atom and automatic convolution settings.
 
 For the standard MPA-0 medium export on B200, automatic density and
 repulsion fusion covers complete graphs of 64–4,096 atoms with an

@@ -1923,6 +1923,7 @@ template <class Impl> void CudaEngineT<Impl>::set_recompute_inputs(bool on) {
 template <class Impl> bool CudaEngineT<Impl>::recompute_inputs() const { return impl->recompute_inputs; }
 template <class Impl> void CudaEngineT<Impl>::set_regrow_tiles(bool on) {
   impl->regrow_tiles = on;
+  impl->static_plan_ready = false;  // reset even when the tile chooser is currently disabled
   impl->choose_key[0] = -1;
 }
 template <class Impl> bool CudaEngineT<Impl>::regrow_tiles() const { return impl->regrow_tiles; }
@@ -2241,6 +2242,9 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
                          uintptr_t forces, uintptr_t virial, uintptr_t node_energy,
                          uintptr_t stream, uintptr_t* packed_output, uintptr_t packed_input) {
   auto& E = *impl;
+  // Consume on entry, including calls that only prepare a graph or fail before launching.
+  const bool held_plan = E.static_plan_ready;
+  E.static_plan_ready = false;
   struct OrderPos {  // the spatial order's positions serve this call's graph build only
     CudaEngineImpl& e;
     ~OrderPos() { e.order_pos = nullptr; }
@@ -2574,7 +2578,26 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       throw cuda_detail::OutOfMemory(buf);
     }
   }
-  {
+  // A synchronous packed call can reuse the last untiled plan on an unchanged graph.
+  // Check the chooser separately: regrowing tiles can invalidate it without dropping
+  // the capture. Keep the normal edge allocation, IO address and graph replay checks.
+  static const bool static_plan = env_on("TM_SM80_STATIC_PLAN");
+  const bool can_hold = static_plan && sizeof(fp) == 4 && E.sm80 && !E.tf32 && E.opt.spline &&
+                        packed_output && E.static_io && S == 1 && N > 0 && N <= 768 && Ne > 0 && nl_version >= 0 &&
+                        need_forces && need_virial && !node_energy && !E.atom_vir_out && !E.lr && !E.field_model &&
+                        !E.halo.on && E.owned_rows < 0 && !E.stage_hook && !prof.on && !E.alch && !E.repeated_weights &&
+                        E.inputs.empty() && E.out_values.empty() && E.grad_out_values.empty() &&
+                        !g.counts_only && !g.counts_built && !E.sender_chunk && !E.tile_rows && !E.ckpt_user;
+  const int64_t untiled[8] = {N, 0, 1, 0, 0, nl_version, 0, 0};  // plan() with gradients and no offload or replay
+  const int64_t capture[9] = {N, Ne, 1, nl_version, 1, 1, 0, int64_t(E.image_cells != nullptr), E.lr_epoch};
+  const bool reuse_plan = held_plan && can_hold && !rebuild && E.gexec &&
+                          std::equal(capture, capture + 9, E.gkey) && std::equal(untiled, untiled + 8, E.plan_key) &&
+                          (!E.auto_tile || (E.choose_key[0] == N && !E.chosen_rows && !E.chosen_fallback)) &&
+                          !E.active_tile_rows && !E.geo_tiled && !E.y_tiled && !E.energy_tiled &&
+                          !E.checkpoint && !E.gh_active && !E.gx_plan && !E.regen_active;
+  if (reuse_plan) {
+    if (env_flag("TM_DEBUG")) fprintf(stderr, "cuda graph: reusing static plan for %lld atoms\n", (long long)N);
+  } else {
     const bool grads = need_forces || need_virial;
     const bool ckpt_prev = E.checkpoint;
     E.checkpoint = E.ckpt_user;  // the choices below estimate the plan the user asked for
@@ -2829,8 +2852,9 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   // dead skin slots (#756): graph-sized geometry and harmonics, not with alchemical weights (they scale every Y row in
   // place) or long-range ops; TM_GEO_DEAD=0 computes every slot (A/B)
   static const bool dead_on = env_on("TM_GEO_DEAD");
-  E.r_dead = dead_on && !E.geo_tiled && !E.y_tiled && !E.alch && !E.lr && Ne ? edge_dead_radius(E)
-                                                                             : std::numeric_limits<double>::infinity();
+  if (!reuse_plan)  // the cutoff depends on the prepared model and tiling, never on positions
+    E.r_dead = dead_on && !E.geo_tiled && !E.y_tiled && !E.alch && !E.lr && Ne ? edge_dead_radius(E)
+                                                                               : std::numeric_limits<double>::infinity();
   if (std::isfinite(E.r_dead)) {  // the rows k_geom leaves must hold finite values: zero each new block once
     const void* p[2] = {g.vec.p, E.values[size_t(E.Y_id)].data.own.p};
     const size_t n[2] = {g.vec.n * sizeof(double), E.values[size_t(E.Y_id)].data.own.n * sizeof(fp)};
@@ -2881,7 +2905,13 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     // With few edges, folding the lookup into geometry changes rounding
     // enough to affect short-contact forces. Keep the separate lookup.
     if (!E.mixed && N <= 4 && Ng <= 12) return nullptr;
-    if (!std::is_same_v<fp, float> || !geom_stage || prof.on || N <= 0 || N >= 200 || !Ng || Ng > INT32_MAX ||
+    // Amortise the spline lookup over populated short rows on a full A100.
+    static const bool automatic = !env_flag("TM_DETERMINISTIC") && !std::getenv("TM_CONV_LOC") &&
+                                  !std::getenv("TM_CONV_ORDER") && !std::getenv("TM_FUSE");
+    const bool ampere = automatic && E.sm80 && E.n_sm == 108 && !E.mixed && N <= 768 &&
+                         Ng >= 32 * N && Ng <= 96 * N;
+    if (!std::is_same_v<fp, float> || !geom_stage || prof.on || N <= 0 || (N >= 200 && !ampere) ||
+        !Ng || Ng > INT32_MAX ||
         S != 1 || E.sh_lmax != 3 || nY != 16 || E.halo.on || E.alch || E.lr || E.repeated_weights || E.y_tiled ||
         E.active_tile_rows || E.checkpoint || !E.tsegs.empty() || !E.h_list.empty() || !E.opt.spline ||
         !conv_loc_env() || !(env_int("TM_FUSE", 7) & 4) || int64_t(E.loc_q.n) < Ng || int64_t(E.loc_t.n) < 2 * Ng ||
@@ -3803,7 +3833,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   // compute_io supplies packed_output only for synchronous host results.
   // Include the mapped addresses in the key even if device scratch is unchanged.
   const bool mapped_images = E.image_cells &&
-      (E.sm100 || (E.sm80 && sizeof(fp) == 4 && E.mixed && N >= 64 && N <= 768 &&
+      (E.sm100 || (E.sm80 && sizeof(fp) == 4 && N >= 64 && N <= 768 &&
                    env_on("TM_SM80_PACKED_REPLAY")));
   if (sio && packed_output && !E.active_tile_rows && !E.lr && (!g.internal_shifts || mapped_images) &&
       E.geometry_error_mapped && !E.gx_plan && same(E.gwarm)) {
@@ -3919,6 +3949,10 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     CB(cublasSetStream(E.blas, user));
   }
   CK(cudaGetLastError());
+  // Quintic tables and the exact fallback materialise weights even with opt.spline set.
+  // Changing the prepared tables drops the graph, so skip the provider scan on a hit.
+  E.static_plan_ready = can_hold && sio && !E.active_tile_rows && !E.checkpoint && !E.gh_active &&
+                        (reuse_plan || !rex_need(E, 1));
   } catch (const cuda_detail::OutOfMemory&) {
     // abort_compute drops the graph, the cached graph version, the prepared tables and every memory-based
     // choice (forget_choices), so the next call rebuilds and chooses them like a freshly loaded engine;

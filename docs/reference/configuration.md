@@ -348,7 +348,8 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_TAIL_FUSE=0` / `=1` | Use separate CUDA force and virial kernels or force the ticket-based fused kernel where eligible. By default, short single-system degree-three graphs can evaluate force rows independently during the virial reduction. This requires 16–128 atoms, at most 4,096 edges and 96 edges per atom on average, and enough spare GPU blocks. |
 | `TM_CG_LEAN=0` | Use staged CUDA transfers instead of the direct pinned-buffer call for eligible ASE calculations. The direct path queries the current stream on each call. |
 | `TM_PACKED_IO=0` | Transfer CUDA host-array inputs and outputs one array at a time. This also disables the combined output transfer after lifting repeated forces. |
-| `TM_SM80_PACKED_REPLAY=0` | Stage mixed-precision replay results on SM80 when the prepared graph owns its periodic image offsets. By default, eligible synchronous host calls for energy, forces and stress at 64–768 atoms write directly to pinned output memory. Replays that supply offsets separately keep their existing behaviour. Use `TM_STATIC_IO=0` to disable both paths. |
+| `TM_SM80_STATIC_PLAN=0` | Repeat memory planning on every call. By default, consecutive synchronous packed calls on SM80 can reuse the untiled plan for a single fp32 or mixed-precision cubic spline system through 768 atoms. This requires an unchanged graph, forces and virial, and static inputs and outputs. |
+| `TM_SM80_PACKED_REPLAY=0` | Stage fp32 and mixed-precision replay results on SM80 when the prepared graph owns its periodic image offsets. By default, eligible synchronous host calls for energy, forces and stress at 64–768 atoms write directly to pinned output memory. Replays that supply offsets separately keep their existing behaviour. Use `TM_STATIC_IO=0` to disable both paths. |
 | `TM_PARALLEL_GRAPH=0` / `=n` | Set the threshold for parallel host graph builds in atoms or edges (default 32,768). Use 0 for serial construction. |
 | `TM_SKIN_HOST=0` | Compute skin-reference determinants and inverses on the GPU. |
 | `TM_SKIN_TABLE=0` | Copy skin-reference arrays separately during CUDA rebuilds. |
@@ -508,13 +509,48 @@ alchemical, checkpointed, repeated-weight and split receiver kernels are
 excluded. Set `TM_RECV_STAGE=32` explicitly to retain one block per atom
 in this range. The receiver and forward overrides are independent.
 
+On a 108-SM A100, the automatic 128-channel joint receiver can reuse
+the forward spline order on eligible single-system graphs. This covers
+192–768 atoms with 32–96 stored edges per atom on average in fp32 and
+mixed precision, and 4,096–65,536 atoms with 32–128 edges per atom in
+fp32. Short rows use parallel slices of each receiver. Large graphs use
+one block per receiver. Gradients retain the original edge indices.
+Floating-point summation order can change. Deterministic mode and explicit
+receiver schedules keep their existing order. Set `TM_SM80_SORTED_RECV=0`
+before loading the model to disable both variants.
+
+Single-system fp32 calculations with 4,096–65,536 atoms on SM80 can
+specialise the existing SIMT linear kernels for fixed channel counts.
+This preserves their reduction order and the normal cuBLAS cutoff.
+Set `TM_SM80_LARGE_LINEAR=0` to disable this extension.
+
 For 128–255 atoms with 32–128 directed edges per atom on average, SM80
 mixed linear layers can specialise the 128-column calculation. A row
 mask handles the tail of each species segment. The kernel retains the
 same partitions of the inner dimension and the same summation order.
 From 192 atoms at up to 96 edges per atom, unsplit products with nonempty terms can prefetch
 16 input channels per stage into shared memory.
-Set `TM_SM80_SHORT_LINEAR=0` before loading to disable this schedule.
+On single-system fp32 calls with 64–768 atoms, eligible 128-column products
+also use masked final tiles. Unsplit products can prefetch their inputs at any
+size in that range. Set `TM_SM80_SHORT_LINEAR=0` before loading to disable
+both the mixed and fp32 schedules. This also disables staging of unsplit
+fp32 basis projections with 192 columns from 192 atoms or 64 columns
+from 384 atoms, through 768 atoms in either case.
+
+On a 108-SM A100, eligible fp32 graphs through 768 atoms can also share
+spline lookup with geometry (`TM_GEOM_STAGE=0` disables staging) and
+combine both readout passes with the density gradient (`TM_RO_FB=0`
+keeps the passes separate). The extended geometry path requires 32–96
+stored edges per atom on average. Both changes can affect rounding.
+
+On a 108-SM A100, single-element mixed spline graphs with 32–64 stored
+edges per atom can use 64-row tiles for the 64-by-128 basis projection
+and its transpose at 128–288 atoms. The ten-path 128-channel message
+can use compensated split-fp16 products from 192 atoms in reverse and
+216 atoms in the forward pass, through 255 atoms. The forward pass
+accumulates the correction terms separately. These choices can change
+rounding. Set `TM_SM80_MIXED_PRODUCT=0` before loading to opt out.
+Explicit short-linear tuning also disables this crossover.
 
 On SM80 (A100), the default mixed linear schedule can use the large-graph path from
 256 atoms, including the corresponding readout choice. Above 64 directed edges per
@@ -607,13 +643,21 @@ compare the original reduction at the corresponding lane width.
 
 With mixed precision, SM80 can also use this forward calculation from
 128 atoms up to four atoms per SM (exclusive) at 32–96 edges per atom
-on average. It splits the forward work four ways. The joint backward
+on average. It normally splits the forward work four ways. The joint backward
 pass can also split a row across four blocks if the compact gradient
 is available. From 160 atoms through two atoms per SM, with at most 64 edges per atom on
 average, the full-stride angular adjoint can use two blocks per row
 when the engine has seen just one species. This schedule uses 16
 harmonics and 128 threads. Set `TM_SM80_SHORT_CONV=0` before loading to disable
 these extensions. Changing the split can change floating-point rounding.
+
+On a 108-SM A100, the short forward pass can reuse spline coefficients
+over consecutive edges in an interval. At 128–431 atoms, eligible fp32
+graphs with 32–96 edges per atom split the ordered rows into contiguous
+slices. In mixed precision at 192–431 atoms and 32–64 edges per atom,
+each warp handles 32 channels of an entire row using the fp32 table.
+Both paths respect the `TM_SM80_SHORT_CONV=0` opt-out and leave explicit
+forward splits and calibrated schedules unchanged.
 
 For these SM80 calls, the forward kernel can stop at the first inactive
 edge in each sorted row. It keeps the original order of active edges
@@ -749,7 +793,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_TAIL_SMALL=0/1` | Select the small CUDA force/virial reduction (automatic through 1280 atoms). |
 | SM80 density lookup reuse | On the two-warp fp32 or mixed density path below, the forward pass can also produce the ordered lookups for the convolution. The backward pass can reuse matching per-edge records within the same call. This requires full buffers and automatic `TM_CONV_LOC`, `TM_CONV_ORDER` and `TM_FUSE`. Set `TM_CONV_ORDER=1` explicitly to keep ordering with separate lookup generation. |
 | `TM_ZBL_F32=0` | Use double arithmetic for CUDA ZBL repulsion in fp32 and mixed models. The default uses float. On SM100, packed density launches can fix the column indices when `TM_ZBL_SKIP` and `TM_ZBL_FAST` are enabled and the repulsion arithmetic is unchanged. In fp64 this requires the default spline planes and double repulsion, independent of `TM_ZBL_F32`. |
-| `TM_ZBL_BLOCK=0/1` | Choose warp (0) or block (1) execution for CUDA ZBL repulsion. The default uses a block up to 4096 atoms. On SM80, an eligible full graph at 64–768 atoms in fp32 or mixed, or 384–768 atoms in fp64, with 32–64 edges per atom on average can evaluate paired densities and ZBL repulsion together using two warps per row. With automatic convolution location, order and fusion settings, the same 32–64 edge range also applies at 1,536–4,096 atoms in all three precisions. Both schedules require a 1794-column spline and automatic density and repulsion settings. Tiled graphs, repeated weights, checkpointing, alchemy and halos use the general path. On SM100, eligible paired density and ZBL operations can fuse with a 1794-column spline and 32–64 edges per atom on average, from 64 atoms in fp32 or mixed and three atoms per SM in fp64. With automatic settings, complete SM100 graphs of 64–4,096 atoms can use the standard 1794-column fusion for 32–64 edges per atom in fp64 or 32–96 in fp32 and mixed. The 32–64 range also permits fusion on the experimental 514-column Agnesi layout from 512 through 4,096 atoms. On SM100 with `TM_GRID_STEPS=3`, a distinct final convolution provider also allows this fusion from 64 to 511 atoms in fp32 and mixed. In that range complete graphs can average 32 to 96 edges per atom. Outside the small one-warp cases below, eligible full graphs on SM100 use two warps per receiver through 2,048 atoms in fp32, 1,024 in mixed and four atoms per SM in fp64. The two-warp fp32 and mixed paths can reuse the convolution spline locations within a call. Explicit density, repulsion, convolution location, order or fusion settings disable this two-warp selection. Deterministic mode and explicit block settings suppress this extension. |
+| `TM_ZBL_BLOCK=0/1` | Choose warp (0) or block (1) execution for CUDA ZBL repulsion. The default uses a block up to 4096 atoms. On SM80, eligible full graphs can evaluate paired densities and ZBL repulsion together using two warps per row. This applies to fp32 and mixed graphs of 64–768 atoms with 32–96 edges per atom on average, and fp64 graphs of 384–768 atoms with 32–64 edges per atom. With automatic convolution location, order and fusion settings, the 32–64 edge range also applies at 1,536–4,096 atoms in all three precisions. Both schedules require a 1794-column spline and automatic density and repulsion settings. Tiled graphs, repeated weights, checkpointing, alchemy and halos use the general path. On SM100, eligible paired density and ZBL operations can fuse with a 1794-column spline and 32–64 edges per atom on average, from 64 atoms in fp32 or mixed and three atoms per SM in fp64. With automatic settings, complete SM100 graphs of 64–4,096 atoms can use the standard 1794-column fusion for 32–64 edges per atom in fp64 or 32–96 in fp32 and mixed. The 32–64 range also permits fusion on the experimental 514-column Agnesi layout from 512 through 4,096 atoms. On SM100 with `TM_GRID_STEPS=3`, a distinct final convolution provider also allows this fusion from 64 to 511 atoms in fp32 and mixed. In that range complete graphs can average 32 to 96 edges per atom. Outside the small one-warp cases below, eligible full graphs on SM100 use two warps per receiver through 2,048 atoms in fp32, 1,024 in mixed and four atoms per SM in fp64. The two-warp fp32 and mixed paths can reuse the convolution spline locations within a call. Explicit density, repulsion, convolution location, order or fusion settings disable this two-warp selection. Deterministic mode and explicit block settings suppress this extension. |
 | `TM_ZBL_TABLE=0`, `TM_ZBL_DV=0`, `TM_ZBL_DV_WARP=0` | Independently disable the CUDA ZBL species-pair table, cached radial derivatives, or caching them above the block kernel's sizes. With the pair table enabled and a cutoff exponent of five, the SM100 packed density forward pass can use a fixed loop count. It can also populate the convolution location cache on complete views with at least 4,096 atoms or on eligible small SM100 graphs. With automatic settings, the 1,794-column path can combine densities and repulsion in one warp per receiver for 64–1,023 atoms with more than 64 and at most 96 edges per atom on average. In fp64, this also applies below three atoms per SM with 32–64 edges per atom. Deterministic mode retains the previous selection. Automatic SM100 mixed forward convolution can use ordered fp32 coefficients with 1,794 columns, 3–4 receivers per SM and 32–64 edges per receiver on average. It requires the full order buffer. Eligible 128-channel mixed linears use 64-row tiles at 512–768 atoms when the tile width is automatic. Setting any of `TM_CONV_LOC`, `TM_CONV_ORDER` or `TM_FUSE` explicitly disables this combined pass. |
 | `TM_ZERO_FOLD=0` | Zero CUDA gradients in separate launches. |
 

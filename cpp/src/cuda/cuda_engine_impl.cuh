@@ -461,6 +461,7 @@ struct CudaEngineImpl {
   int64_t gkey[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
   int64_t gwarm[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
   bool static_io = false;  // CudaEngine::set_static_io
+  bool static_plan_ready = false;  // the previous static launch qualifies for untiled plan reuse
   // the position, energy, force, virial, cell and (edge-array graphs) shift addresses the captured graph uses (static
   // IO), and those of the last graph-eligible call (static IO of edge-array graphs needs two equal calls in a row)
   int64_t gio[7] = {};  // also key the mapped input address when embedding uploads positions

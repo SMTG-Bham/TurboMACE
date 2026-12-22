@@ -366,11 +366,19 @@ struct CSymcon : COp {
            ro_sh.HB == 16 && ro_sh.n_in == 3 && ro_sh.kind[0] == 2 && ro_sh.kind[1] == 0 &&
            ro_sh.kind[2] == 1 && ro_op->in.size() == 3;
   }
+  // Only extend the readout crossover for the joint density kernel.
+  // ndf_ok and both readout passes must agree on who scales the input.
+  bool short_joint(const CudaEngineImpl& E) const {
+    return E.sm80 && E.n_sm == 108 && !E.mixed && jit_joint && joint_fb() && !std::getenv("TM_RO_FB") &&
+           E.g.N <= 768 && E.g.S == 1 && E.gv.N == E.g.N && !E.gv.n0 && E.last_grads &&
+           !E.checkpoint && !E.energy_tiled && !E.halo.on && !E.lr && !E.alch && !E.repeated_weights &&
+           !E.active_tile_rows && E.out_values.empty() && E.grad_out_values.empty();
+  }
   bool joint_ok(CudaEngineImpl& E) const {
     const size_t k = E.ops.size();
     if (!jit_joint || !joint_fb() || !E.last_grads || E.replaying || E.checkpoint || E.energy_tiled || E.halo.on ||
         E.lr || E.alch || E.repeated_weights || E.active_tile_rows || !E.tsegs.empty() || !E.out_values.empty() ||
-        !E.grad_out_values.empty() || E.gv.n0 != 0 || E.gv.N != E.g.N || E.gv.N > 256 || k < 2 ||
+        !E.grad_out_values.empty() || E.gv.n0 != 0 || E.gv.N != E.g.N || (E.gv.N > 256 && !short_joint(E)) || k < 2 ||
         E.ops[k - 2].get() != this || E.ops.back().get() != ro_op || ro_op->out != E.E_id || E.zero_before.size() < k)
       return false;
     NodeDivFold* f = nd_now(E);
@@ -479,7 +487,7 @@ struct CSymcon : COp {
     // block's read of A (K x HB) and its barriers cost more than the round trip saved; 2: every size)
     static const int mode = env_int("TM_SYMLIN", 1);
     static const long long maxn = env_int("TM_SYMLIN_MAXN", 256);
-    if (!ro_op || !tree_live || !E.tsegs.empty() || E.replaying || (mode == 1 && E.gv.N > maxn)) return false;
+    if (!ro_op || !tree_live || !E.tsegs.empty() || E.replaying || (mode == 1 && E.gv.N > maxn && !short_joint(E))) return false;
     if (!bwd) return jit_fwd_ro != nullptr;
     // (TM_SYMCON_DIVF's forward read x unscaled: no fused kernel for that; ndf_ok avoids it)
     if (fwd_div_now) return false;

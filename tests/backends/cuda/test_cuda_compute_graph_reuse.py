@@ -352,6 +352,87 @@ def test_staged_ase_stream_switch(model, monkeypatch, failure):
             other.synchronize()
 
 
+@pytest.mark.parametrize("precision", ["fp32", "mixed"])
+def test_sm80_static_plan_reuse(precision):
+    """An unchanged capture can reuse storage, but changing the memory policy must prompt a fresh choice."""
+    import sys
+
+    from support.process_helpers import ROOT, python_env, run_python
+
+    if torch.cuda.get_device_capability() != (8, 0):
+        pytest.skip("requires SM80")
+    env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_PACKED_IO": "1", "TM_GX_DEFER": "1",
+                      "TM_STATIC_IO": "1", "TM_CG_LEAN": "1", "TM_SIO_EDGES": "1", "TM_PROFILE": "0",
+                      "TM_DETERMINISTIC": "1", "TM_AUTO_CKPT": "0", "TM_CUDA_QUINTIC": "0"},
+                     remove=("TM_SM80_STATIC_PLAN",))
+    child = run_python("import sys\nfrom backends.cuda.test_cuda_compute_graph_reuse import _static_plan_check\n"
+                       "_static_plan_check(sys.argv[1])", precision, env=env, cwd=ROOT,
+                       options=("-S",) if sys.flags.no_site else ())
+    cases = child.stderr.split("PLAN CASE ")[1:]
+    assert cases, child.stderr
+    for case in cases:
+        assert ("cuda graph: reusing static plan" in case) == case.startswith("hit"), case
+
+
+def _static_plan_check(precision):
+    import sys
+
+    from support.helpers import make_model
+    from turbomace import TurboMACEWarning, load
+    from turbomace.export.mace_export import export_model
+
+    m = load(export_model(make_model(seed=3)), device="cuda", precision=precision, radial="spline")
+    e = m.engine
+    e.conv_ghbuf = 0
+    g = _graph(m, _atoms((3, 2, 4)))
+    frames = g.positions + np.random.default_rng(37).uniform(-.003, .003, (4, len(g.positions), 3))
+    expected = [_fresh(m, dataclasses.replace(g, positions=p)) for p in frames]
+    dg = m.device_graph(g, repeated=False)
+    other = torch.cuda.Stream()
+    other.wait_stream(torch.cuda.current_stream())
+
+    def check(label, hit, n=4):
+        print("PLAN CASE", "hit" if hit else "miss", label, file=sys.stderr, flush=True)
+        for i in range(n):
+            dg.positions = frames[i]
+            with torch.cuda.stream(other if i % 2 else torch.cuda.current_stream()):
+                actual = m.compute_graph(dg)
+            for key, value in expected[i].items():
+                np.testing.assert_allclose(actual[key], value, rtol=2e-5, atol=2e-5)
+
+    check("steady", True)
+    e.regrow_tiles = not e.regrow_tiles  # only the tile chooser is invalidated
+    check("regrow", False, 1)
+    check("regrown", True)
+    e.reserve_external += 1024  # invalidates the plan without dropping the graph
+    check("reserved", False, 1)
+    check("steady again", True)
+    e.checkpointing = True
+    check("checkpoint", False)
+    e.checkpointing = False
+    e.tile_rows = 64
+    check("tiled", False)
+    e.tile_rows = 0
+    e.auto_tile = False
+    check("fixed", True)
+    e.regrow_tiles = not e.regrow_tiles
+    check("reset while fixed", False, 1)
+    check("fixed again", True)
+    e.release_workspace()
+    check("released", False, 1)
+    check("restored", True)
+    m.compute_graph(dg, forces=False, virial=False)
+    check("changed outputs", False, 1)
+    if precision == "fp32":
+        # Even a successful capture cannot reuse a plan after budget fallback.
+        e.set_options(True, m.spline_tol, 1)
+        print("PLAN CASE miss exact radial", file=sys.stderr, flush=True)
+        with pytest.warns(TurboMACEWarning, match="spline memory budget.*exact radial MLP"):
+            for _ in range(4):
+                assert np.isfinite(m.compute_graph(dg)["forces"]).all()
+        assert e.memory_report()["radial_exact_planned"] > 0
+
+
 def test_graph_replay_follows_pinned_output(model, monkeypatch):
     """Changing only the packed host address must redirect every output on a static replay."""
     monkeypatch.setenv("TM_PACKED_IO", "1")
