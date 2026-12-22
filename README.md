@@ -191,6 +191,10 @@ large angular tables can use shorter records after a stored-value and
 derivative check. See [CUDA accuracy](docs/accuracy.md#cuda-angular-spline-storage)
 and the [moving-structure benchmarks](bench/baselines/cuda-round44-929.md).
 
+Large multispecies systems on NVIDIA B200 can use compensated TF32 for
+one type of shared linear map in mixed precision. See the
+[mixed precision checks](docs/accuracy.md#mixed-precision-cuda).
+
 ## Documentation
 
 Browse the [documentation](https://turbomace.readthedocs.io/en/latest/) in the repository. To build the searchable HTML manual and full API reference, run these commands with Python 3.12 and open `docs/_build/html/index.html`.

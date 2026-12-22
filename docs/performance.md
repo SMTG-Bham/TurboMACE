@@ -64,6 +64,13 @@ For short runs or frequent changes in size, the default can be cheaper overall.
 
 Set `TM_TABLE_DEVICE=0` and time the first call and each extension of the element set. The fp32 host builder retains one upload-ready coefficient array for reuse. Measure host RSS and peak VRAM separately.
 
+## Timing the SM100 mixed projection
+
+Compare defaults with `TM_SM100_MIXED_PROJECTION=0` in fresh processes.
+Use identical input frames, test both sides of 1,024 atoms and include
+a single-species control. Confirm execution separately with `TM_DEBUG=1`.
+Use synchronized wall time with debug output disabled for timing.
+
 ## Moving structures on CUDA
 
 For an eligible SM80 graph replacement, the host submits the current

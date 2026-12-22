@@ -4,6 +4,10 @@ Use this page for one structure that is too large or too slow for an ordinary ru
 
 ## Run millions of atoms on one GPU
 
+On B200 the mixed scalar and vector projection can use compensated TF32
+on a full multispecies graph. A tiled evaluation keeps the previous
+kernel. Check numerical differences when changing the tiling budget.
+
 SM80 can overlap replacement of a CUDA graph with a force and stress
 calculation for 2,048–4,096 atoms. Tiled calls keep the existing schedule.
 

@@ -41,6 +41,14 @@ The optional `TM_PACK_ANGULAR=1` optimisation targets the first projection
 on B200 in fp32 and mixed precision. Only 38 of 128 channels were active across its angular
 blocks in MP-0 medium. All 128 were active in MPA-0 and OMAT-0.
 
+## Why can B200 mixed results change when the composition changes?
+
+Large multispecies graphs can use compensated TF32 for a shared
+128-channel scalar and vector projection. Selection uses the current
+element offsets each time the graph changes. A subsequent single-species
+graph returns to the usual schedule. For a comparison with the previous
+kernel, set `TM_SM100_MIXED_PROJECTION=0` before loading.
+
 ## Why can a larger skin affect a short CUDA force call?
 
 The GPU can overlap force rows with the virial reduction when all the virial partial sums fit in one warp. Even inactive skin edges count towards the 4,096-edge limit.

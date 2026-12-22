@@ -643,6 +643,13 @@ derivatives. The CUDA spline and mixed paths keep their existing widths.
 
 ## Mixed precision (CUDA)
 
+For large multispecies systems on SM100, splitting the shared scalar
+and vector projection into half-precision products can amplify force
+rounding. Eligible 128-channel spline projections use compensated TF32
+in the forward and reverse passes. The exact readout keeps its existing
+arithmetic. Check energy per atom, force components and stress components
+against exact radial FP64, including the frames where the list changes.
+
 For lists with a positive skin and a fixed, nonsingular periodic cell, a sufficient
 reuse test checks that every Cartesian displacement component is strictly below a
 quarter of the skin in magnitude. Twice the largest displacement norm is then below

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- On SM100, mixed spline evaluation can use compensated TF32 for the
+  shared scalar and vector projection in large multispecies systems. The
+  readout keeps its existing precision. Set `TM_SM100_MIXED_PROJECTION=0`
+  before loading the model to compare with split FP16.
+
 - On SM80, eligible fp32 spline calls can execute while the host records
   a replacement CUDA graph. Set `TM_GRAPH_OVERLAP=0` for serial capture.
 

@@ -574,6 +574,15 @@ retaining separate output buffers and summation orders. These choices can change
 rounding. Set `TM_SM80_MIXED_PRODUCT=0` before loading to opt out.
 Explicit short-linear tuning also disables this crossover.
 
+On SM100, `TM_SM100_MIXED_PROJECTION=0` keeps split FP16 for the shared
+scalar and vector projection. The default uses compensated TF32 in both
+directions on eligible mixed spline calls above 1,024 atoms. The map has
+one 128-channel scalar block and one 128-channel vector block on both
+sides, with one matching path per block. The graph must contain one
+structure with multiple species. Small graphs, tiles, halos, repeated
+weights, alchemical evaluation and checkpointing keep their existing paths.
+Set the switch before loading. Explicit `TM_MX_LIN` settings take precedence.
+
 On SM80 (A100), the default mixed linear schedule can use the large-graph path from
 256 atoms, including the corresponding readout choice. Above 64 directed edges per
 atom on average, including skin edges, it keeps the small-row path through 768 atoms. Eligible products use compensated tensor cores.
