@@ -46,3 +46,21 @@ def test_differs_matches_allclose(a, b, tol, expected):
 ])
 def test_same_flags_matches_array_equal(a, b):
     assert _same_flags(a, b) is bool(np.array_equal(a, b))
+
+
+@pytest.mark.parametrize("dtype", [np.int64, ">i8", "<i8", np.int32, np.uint64])
+@pytest.mark.parametrize("n", [0, 4095, 4096, 16383, 16384, 65520])
+def test_skin_and_ase_check_every_species(n, dtype):
+    z = np.full(n, 14, dtype=dtype)
+    odd = np.ndarray(z.shape, dtype=dtype, buffer=bytearray(z.nbytes + 1), offset=1)
+    odd[:] = z
+    for a in (z, odd, np.repeat(z, 2)[::2], z[::-1]):
+        ref = a.copy()
+        a.flags.writeable = False
+        assert _same_flags(a, ref)
+        assert not _differs(a, ref, 0.)
+        if n:
+            ref[-1] = 13
+            assert not _same_flags(a, ref)
+            assert _differs(a, ref, 0.)
+            assert not _differs(a, ref, 1.)  # the full ASE tolerance still applies

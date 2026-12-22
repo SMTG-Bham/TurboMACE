@@ -236,6 +236,203 @@ def test_skin_replay_switches_pinned_buffers(model, monkeypatch):
             np.testing.assert_allclose(result[key], want[key], rtol=2e-5, atol=2e-5)
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_ase_finish_io_follows_engine_device(model, monkeypatch, fail):
+    """Drain the original default stream even if copying the atoms switched GPUs."""
+    if torch.cuda.device_count() < 2:
+        pytest.skip("requires two CUDA devices")
+    from turbomace.ase import TurboMACECalculator
+
+    for name in ("TM_PACKED_IO", "TM_CG_LEAN", "TM_ASE_LAUNCH_FIRST", "TM_ASE_DEVICE_LIST"):
+        monkeypatch.setenv(name, "1")
+    atoms = _atoms()
+    calc = TurboMACECalculator(model)
+    index = model._cuda_index()
+    other = (index + 1) % torch.cuda.device_count()
+    with torch.cuda.device(other):
+        torch.cuda.synchronize()  # initialise the second device before the timed work
+    with torch.cuda.device(index), torch.cuda.stream(torch.cuda.default_stream(index)):
+        calc.calculate(atoms)
+        assert model._skin_rec is not None and model._skin_rec["index"] == index
+        expected = calc.results["forces"].copy()
+        snapshot = calc._snapshot
+        done = torch.cuda.Event()
+        done.record()
+        done.synchronize()
+
+        def switch_device(atoms):
+            snapshot(atoms)
+            # A trailing event tests the stream drain even when the actual
+            # model finishes before the host has completed the snapshot.
+            torch.cuda._sleep(20_000_000)
+            done.record()
+            torch.cuda.set_device(other)
+            if fail:
+                raise RuntimeError("snapshot failed")
+
+        monkeypatch.setattr(calc, "_snapshot", switch_device)
+        try:
+            if fail:
+                with pytest.raises(RuntimeError, match="snapshot failed"):
+                    calc.calculate(atoms)
+                assert calc.results == {}
+            else:
+                calc.calculate(atoms)
+            assert torch.cuda.current_device() == other
+            assert done.query()
+            if not fail:
+                np.testing.assert_allclose(calc.results["forces"], expected, rtol=2e-5, atol=2e-5)
+            monkeypatch.setattr(calc, "_snapshot", snapshot)
+            calc.calculate(_atoms((3, 3, 3)))  # rebuild while the other device is current
+            assert calc.neighbors._ref["dev"][0].device.index == index
+            assert torch.cuda.current_device() == other
+        finally:
+            torch.cuda.set_device(index)
+            done.synchronize()
+
+
+@pytest.mark.parametrize("failure", [None, "snapshot", "notice"])
+def test_staged_ase_stream_switch(model, monkeypatch, failure):
+    """A callback can switch streams after submission, including on the error path."""
+    from turbomace.ase import TurboMACECalculator
+
+    for name in ("TM_PACKED_IO", "TM_ASE_LAUNCH_FIRST", "TM_ASE_DEVICE_LIST", "TM_IO_VIEWS"):
+        monkeypatch.setenv(name, "1")
+    monkeypatch.setenv("TM_CG_LEAN", "0")
+    atoms = _atoms()
+    calc = TurboMACECalculator(model)
+    index = model._cuda_index()
+    producer = torch.cuda.Stream(device=index)
+    other = torch.cuda.Stream(device=index)
+    producer.wait_stream(torch.cuda.current_stream(index))
+    with torch.cuda.device(index), torch.cuda.stream(producer):
+        calc.calculate(atoms)
+        assert model._skin_rec is None
+        expected = calc.results["forces"].copy()
+        io = model._cuda_io
+        done = torch.cuda.Event()
+        done.record()
+        done.synchronize()
+
+        def switch_stream(*args):
+            assert torch.cuda.current_stream(index) == producer
+            original(*args)
+            if failure == "notice":
+                torch.cuda._sleep(20_000_000)
+            done.record()
+            torch.cuda.set_stream(other)
+            if failure != "notice":
+                # A copy on this stream would arrive too late for the host read.
+                io._out_np.fill(np.nan)
+                torch.cuda._sleep(20_000_000)
+            if failure:
+                raise RuntimeError(failure)
+
+        target, name = (model, "_flush_notices") if failure == "notice" else (calc, "_snapshot")
+        original = getattr(target, name)
+        monkeypatch.setattr(target, name, switch_stream)
+        try:
+            if failure:
+                with pytest.raises(RuntimeError, match=failure):
+                    calc.calculate(atoms)
+                assert calc.atoms is None and not calc.results
+            else:
+                calc.calculate(atoms)
+            assert torch.cuda.current_stream(index) == other
+            assert done.query()
+            if failure != "notice":
+                off, size, shape = io._layout["f"]
+                f = io._out_np[off:off + size].reshape(shape)
+                np.testing.assert_allclose(f, expected, rtol=2e-5, atol=2e-5)
+            if failure is None:
+                np.testing.assert_allclose(calc.results["forces"], expected, rtol=2e-5, atol=2e-5)
+        finally:
+            torch.cuda.set_stream(producer)
+            producer.synchronize()
+            other.synchronize()
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed"])
+def test_sm80_static_plan_reuse(precision):
+    """An unchanged capture can reuse storage, but changing the memory policy must prompt a fresh choice."""
+    import sys
+
+    from support.process_helpers import ROOT, python_env, run_python
+
+    if torch.cuda.get_device_capability() != (8, 0):
+        pytest.skip("requires SM80")
+    env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_PACKED_IO": "1", "TM_GX_DEFER": "1",
+                      "TM_STATIC_IO": "1", "TM_CG_LEAN": "1", "TM_SIO_EDGES": "1", "TM_PROFILE": "0",
+                      "TM_DETERMINISTIC": "1", "TM_AUTO_CKPT": "0", "TM_CUDA_QUINTIC": "0"},
+                     remove=("TM_SM80_STATIC_PLAN",))
+    child = run_python("import sys\nfrom backends.cuda.test_cuda_compute_graph_reuse import _static_plan_check\n"
+                       "_static_plan_check(sys.argv[1])", precision, env=env, cwd=ROOT,
+                       options=("-S",) if sys.flags.no_site else ())
+    cases = child.stderr.split("PLAN CASE ")[1:]
+    assert cases, child.stderr
+    for case in cases:
+        assert ("cuda graph: reusing static plan" in case) == case.startswith("hit"), case
+
+
+def _static_plan_check(precision):
+    import sys
+
+    from support.helpers import make_model
+    from turbomace import TurboMACEWarning, load
+    from turbomace.export.mace_export import export_model
+
+    m = load(export_model(make_model(seed=3)), device="cuda", precision=precision, radial="spline")
+    e = m.engine
+    e.conv_ghbuf = 0
+    g = _graph(m, _atoms((3, 2, 4)))
+    frames = g.positions + np.random.default_rng(37).uniform(-.003, .003, (4, len(g.positions), 3))
+    expected = [_fresh(m, dataclasses.replace(g, positions=p)) for p in frames]
+    dg = m.device_graph(g, repeated=False)
+    other = torch.cuda.Stream()
+    other.wait_stream(torch.cuda.current_stream())
+
+    def check(label, hit, n=4):
+        print("PLAN CASE", "hit" if hit else "miss", label, file=sys.stderr, flush=True)
+        for i in range(n):
+            dg.positions = frames[i]
+            with torch.cuda.stream(other if i % 2 else torch.cuda.current_stream()):
+                actual = m.compute_graph(dg)
+            for key, value in expected[i].items():
+                np.testing.assert_allclose(actual[key], value, rtol=2e-5, atol=2e-5)
+
+    check("steady", True)
+    e.regrow_tiles = not e.regrow_tiles  # only the tile chooser is invalidated
+    check("regrow", False, 1)
+    check("regrown", True)
+    e.reserve_external += 1024  # invalidates the plan without dropping the graph
+    check("reserved", False, 1)
+    check("steady again", True)
+    e.checkpointing = True
+    check("checkpoint", False)
+    e.checkpointing = False
+    e.tile_rows = 64
+    check("tiled", False)
+    e.tile_rows = 0
+    e.auto_tile = False
+    check("fixed", True)
+    e.regrow_tiles = not e.regrow_tiles
+    check("reset while fixed", False, 1)
+    check("fixed again", True)
+    e.release_workspace()
+    check("released", False, 1)
+    check("restored", True)
+    m.compute_graph(dg, forces=False, virial=False)
+    check("changed outputs", False, 1)
+    if precision == "fp32":
+        # Even a successful capture cannot reuse a plan after budget fallback.
+        e.set_options(True, m.spline_tol, 1)
+        print("PLAN CASE miss exact radial", file=sys.stderr, flush=True)
+        with pytest.warns(TurboMACEWarning, match="spline memory budget.*exact radial MLP"):
+            for _ in range(4):
+                assert np.isfinite(m.compute_graph(dg)["forces"]).all()
+        assert e.memory_report()["radial_exact_planned"] > 0
+
+
 def test_graph_replay_follows_pinned_output(model, monkeypatch):
     """Changing only the packed host address must redirect every output on a static replay."""
     monkeypatch.setenv("TM_PACKED_IO", "1")
@@ -348,3 +545,88 @@ def test_host_launch_follows_stream_storage_and_static_io(model, monkeypatch):
                     initial = rec["args"]
                 if i == 1:
                     assert rec["args"] is initial
+
+
+def test_packed_fetch_uses_producer_stream():
+    from turbomace._cuda_io import CudaIO
+
+    stream = torch.cuda.Stream()
+    other = torch.cuda.Stream()
+    io = CudaIO(stream.device)
+    views = io.outputs(64, 1, True, False)
+    views["f"].fill_(-1.)
+    torch.cuda.current_stream().synchronize()
+    with torch.cuda.stream(stream):
+        torch.cuda._sleep(20_000_000)
+        views["f"].fill_(3.)
+    with torch.cuda.stream(other):
+        result = io.fetch(stream)
+        assert torch.cuda.current_stream() == other
+    other.synchronize()
+    np.testing.assert_array_equal(result["f"], 3.)
+
+
+def test_device_graph_checks_same_address_strides(model, monkeypatch):
+    monkeypatch.setenv("TM_PACKED_IO", "1")
+    monkeypatch.setenv("TM_CG_LEAN", "1")
+    g = _graph(model, _atoms())
+    expected = _fresh(model, g)
+    dg = model.device_graph(g, repeated=False)
+    _same(model.compute_graph(dg), expected)
+    shifts = dg.shifts
+    before = shifts.data_ptr()
+    assert model._dg_rec["ptrs"][4] == before
+    original = shifts.clone()
+    assert torch.count_nonzero(original)
+    shifts.as_strided_(shifts.shape, (1, len(shifts))).copy_(original)
+    assert shifts.data_ptr() == before and not shifts.is_contiguous()
+    _same(model.compute_graph(dg), expected)
+
+
+@pytest.mark.parametrize("path", ["graph", "checked", "atoms"])
+@pytest.mark.parametrize("fail", [False, True])
+def test_packed_call_follows_producer_after_notice(model, monkeypatch, path, fail):
+    monkeypatch.setenv("TM_PACKED_IO", "1")
+    monkeypatch.setenv("TM_CG_LEAN", "0" if path == "checked" else "1")
+    a = _atoms((3, 3, 3))
+    g = _graph(model, a)
+
+    def evaluate():
+        return model.compute(a, skin=0.) if path == "atoms" else model.compute_graph(g)
+
+    producer = torch.cuda.Stream(device=model._cuda_index())
+    other = torch.cuda.Stream(device=model._cuda_index())
+    producer.wait_stream(torch.cuda.current_stream(model._cuda_index()))
+    with torch.cuda.stream(producer):
+        expected = evaluate()
+        done = torch.cuda.Event()
+        done.record()
+        done.synchronize()
+        notice = model._flush_notices
+
+        def switch():
+            notice()
+            if torch.cuda.current_stream(producer.device) == other:
+                return
+            torch.cuda._sleep(20_000_000)
+            done.record()
+            torch.cuda.set_stream(other)
+            if fail:
+                raise RuntimeError("test notice callback")
+
+        monkeypatch.setattr(model, "_flush_notices", switch)
+        try:
+            if fail:
+                with pytest.raises(RuntimeError, match="test notice callback"):
+                    evaluate()
+            else:
+                actual = evaluate()
+            assert torch.cuda.current_stream(producer.device) == other
+            assert done.query()
+            if not fail:
+                for key, value in actual.items():
+                    np.testing.assert_allclose(value, expected[key], rtol=2e-5, atol=2e-5)
+        finally:
+            torch.cuda.set_stream(producer)
+            producer.synchronize()
+            other.synchronize()

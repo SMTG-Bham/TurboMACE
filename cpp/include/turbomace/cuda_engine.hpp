@@ -272,7 +272,8 @@ class CudaEngineT {
   // one evaluation; compute() repeats it when a conv's fixed-point dE/dH pass went out of range (#766)
   // When given, packed_output points at the packed host destination. Clear it if the graph
   // wrote the host slots directly so compute_io skips its device-to-host copy.
-  // packed_input is the optional synchronous mapped source for a position-only upload.
+  // packed_input maps the synchronous host slots for positions and, for
+  // an eligible prepared image graph, the cell in the following aligned slot.
   void compute_once(int64_t N, int64_t E, int64_t S, uintptr_t positions, uintptr_t species, uintptr_t system,
                     uintptr_t sender, uintptr_t receiver, uintptr_t shifts, int64_t nl_version, bool need_forces,
                     bool need_virial, uintptr_t energy, uintptr_t forces, uintptr_t virial, uintptr_t node_energy,

@@ -410,7 +410,8 @@ from turbomace.neighbors import build_graph
 
 model = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=sys.argv[2])
 out = {}
-for n, cutoff in ((63, 6.45), (64, 6.45), (383, 6.45), (384, 6.45), (512, 6.66), (512, 6.80), (768, 6.45), (769, 6.45)):
+for n, cutoff in ((63, 6.45), (64, 6.45), (383, 6.45), (384, 6.45), (512, 6.66), (512, 6.80),
+                  (512, 8.50), (768, 6.45), (769, 6.45)):
     print("SM80 CASE", n, cutoff, file=sys.stderr, flush=True)
     repeat = (2, 2, 2) if n <= 64 else (4, 4, (n + 127) // 128)
     atoms = bulk("Si", "diamond", a=5.43, cubic=True) * repeat
@@ -422,7 +423,9 @@ for n, cutoff in ((63, 6.45), (64, 6.45), (383, 6.45), (384, 6.45), (512, 6.66),
     if cutoff == 6.66:
         assert 32 <= degree.mean() <= 64 < degree.max()
     if cutoff == 6.80:
-        assert degree.mean() > 64
+        assert 64 < degree.mean() <= 96
+    if cutoff == 8.50:
+        assert degree.mean() > 96
     dg = model.device_graph(g, repeated=False)
     for step in (0, 1, 0):
         xyz = g.positions.copy()
@@ -457,7 +460,7 @@ def test_cuda_sm80_two_warp_density(tmp_path, precision):
         cases = child.stderr.split("SM80 CASE ")[1:]
         taken = ["two warps per density pair on SM80" in case for case in cases]
         small = precision != "fp64"
-        expect = [False, small, small, True, True, False, True, False]
+        expect = [False, small, small, True, True, small, False, True, False]
         assert taken == (expect if tag == "auto" else [False] * len(expect))
     with np.load(tmp_path / "block.npz") as block, np.load(tmp_path / "auto.npz") as auto:
         assert block.files == auto.files

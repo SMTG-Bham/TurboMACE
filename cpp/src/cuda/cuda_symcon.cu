@@ -249,7 +249,8 @@ struct CSymcon : COp {
   // C dividing 128 (a node's threads in one block), the input gradient overwritten (this op its first writer).
   COp* nd_op = nullptr;  // the linear
   bool angular_tail = false;
-  bool nd_full_block = false;  // one 128-thread SM100 block per density row
+  bool sm80_tree = false;
+  bool nd_full_block = false;  // one 128-thread block per density row
   bool nd_gen = false;   // the backward source has the kernel
   CUfunction jit_bwd_nd = nullptr;
   // TM_SYMCON_DIVF (#746; default on in fp32 engines, 1 all, 0 off): with TM_SYMCON_DIV's conditions, the forward
@@ -266,7 +267,10 @@ struct CSymcon : COp {
     if (!ndf_gen || !jit_fwd_nd || !jit_bwd_ndf || !jit_bwd_nd || !tree_live || !jit_fwd || !nd_op || !E.tsegs.empty() ||
         E.checkpoint || E.gv.N == 0)
       return false;
-    if (ro_ok(E, false)) return false;  // (TM_SYMLIN fuses the readout on this call: the nd kernels, not the ndf ones)
+    // Only the joint readout can consume unscaled rows in both passes.
+    if (ro_ok(E, false))
+      return jit_joint_div && E.grads_now && E.g.S == 1 && E.g.N >= 64 && E.g.N <= 768 &&
+             !E.gv.n0 && !E.g.counts_only && !E.geo_tiled && !E.y_tiled && joint_ok(E);
     return !E.grads_now || (E.val(in[0]).needs_grad && nd_now(E));
   }
   void nd_find(CudaEngineImpl& E) {
@@ -275,7 +279,14 @@ struct CSymcon : COp {
     const bool fon = fv < 0 ? sizeof(fp) == 4 : fv != 0;
     if (nd_op && nd_op->div_fold()) nd_op->div_fold()->consumer_fwd_ok = nullptr;
     nd_op = nullptr;
-    nd_full_block = E.sm100 && host.C == 128;
+    // The JIT is shared by graph sizes. Specialise only the channel
+    // layout here and check the readout crossover on every call.
+    static const bool enabled = env_on("TM_SM80_TREE") && !env_flag("TM_DETERMINISTIC") &&
+                                !std::getenv("TM_CONV_ATOMIC") && !std::getenv("TM_SYMLIN") &&
+                                !std::getenv("TM_SYMLIN_MAXN") && !std::getenv("TM_RO_FB") &&
+                                !std::getenv("TM_SYMCON_DIV") && !std::getenv("TM_SYMCON_DIVF");
+    sm80_tree = enabled && E.sm80 && E.n_sm == 108 && sizeof(fp) == 4 && host.C == 128 && !E.tf32;
+    nd_full_block = (E.sm100 || sm80_tree) && host.C == 128;
     angular_tail = false;
     if (sizeof(fp) == 4 && nd_full_block && host.n_comp == 16 && host.ir_in.b.size() == 4 &&
         host.ir_in.b[0].l == 0 && host.ir_in.b[1].l == 1 && host.ir_in.b[2].l == 2 && host.ir_in.b[3].l == 3)
@@ -312,6 +323,7 @@ struct CSymcon : COp {
   // most of it on small graphs, where both kernels are latency-bound. Untiled calls (as TM_SYMCON_DIV). The dot
   // product is spread over the node's warps (ro_zpart), each lane's chain and the lanes' butterfly as ro_node's.
   SymRoShape ro_sh;
+  bool ro_precision_ok = false;
   CUfunction jit_fwd_ro = nullptr, jit_bwd_ro = nullptr, jit_bwd_nd_ro = nullptr;
   // A scalar polynomial followed by the terminal readout can do both
   // passes in one warp. Keep explicit TM_SYMLIN controls on the existing
@@ -358,7 +370,7 @@ struct CSymcon : COp {
   CUfunction jit_fb = nullptr;
   // A density-normalized contraction can finish the last readout
   // and return both gradients in one block per 128-channel row.
-  CUfunction jit_joint = nullptr;
+  CUfunction jit_joint = nullptr, jit_joint_div = nullptr;
   bool joint_fb() const {
     static const bool on = env_on("TM_RO_FB") && !env_flag("TM_DETERMINISTIC") &&
                            !std::getenv("TM_SYMLIN_MAXN") && !std::getenv("TM_SYMLIN");
@@ -366,11 +378,19 @@ struct CSymcon : COp {
            ro_sh.HB == 16 && ro_sh.n_in == 3 && ro_sh.kind[0] == 2 && ro_sh.kind[1] == 0 &&
            ro_sh.kind[2] == 1 && ro_op->in.size() == 3;
   }
+  // Only extend the readout crossover for the joint density kernel.
+  // ndf_ok and both readout passes must agree on who scales the input.
+  bool short_joint(const CudaEngineImpl& E) const {
+    return E.sm80 && E.n_sm == 108 && (!E.mixed || sm80_tree) && jit_joint && joint_fb() && !std::getenv("TM_RO_FB") &&
+           E.g.N <= 768 && E.g.S == 1 && E.gv.N == E.g.N && !E.gv.n0 && E.last_grads &&
+           !E.checkpoint && !E.energy_tiled && !E.halo.on && !E.lr && !E.alch && !E.repeated_weights &&
+           !E.active_tile_rows && E.out_values.empty() && E.grad_out_values.empty();
+  }
   bool joint_ok(CudaEngineImpl& E) const {
     const size_t k = E.ops.size();
     if (!jit_joint || !joint_fb() || !E.last_grads || E.replaying || E.checkpoint || E.energy_tiled || E.halo.on ||
         E.lr || E.alch || E.repeated_weights || E.active_tile_rows || !E.tsegs.empty() || !E.out_values.empty() ||
-        !E.grad_out_values.empty() || E.gv.n0 != 0 || E.gv.N != E.g.N || E.gv.N > 256 || k < 2 ||
+        !E.grad_out_values.empty() || E.gv.n0 != 0 || E.gv.N != E.g.N || (E.gv.N > 256 && !short_joint(E)) || k < 2 ||
         E.ops[k - 2].get() != this || E.ops.back().get() != ro_op || ro_op->out != E.E_id || E.zero_before.size() < k)
       return false;
     NodeDivFold* f = nd_now(E);
@@ -409,6 +429,7 @@ struct CSymcon : COp {
   // final_node_energy and consume no external per-node energy terms.
   bool scalar_ok(CudaEngineImpl& E) const {
     const size_t k = E.ops.size();
+    if (!ro_precision_ok) return false;
     if (!jit_fb || !scalar_fb() || !E.last_grads || E.replaying || E.checkpoint || E.energy_tiled || E.halo.on ||
         E.lr || E.alch || E.repeated_weights || E.active_tile_rows || !E.tsegs.empty() || !E.out_values.empty() ||
         !E.grad_out_values.empty() || E.gv.n0 != 0 || E.gv.N != E.g.N || E.gv.N > 2048 || k < 2 ||
@@ -479,9 +500,10 @@ struct CSymcon : COp {
     // block's read of A (K x HB) and its barriers cost more than the round trip saved; 2: every size)
     static const int mode = env_int("TM_SYMLIN", 1);
     static const long long maxn = env_int("TM_SYMLIN_MAXN", 256);
-    if (!ro_op || !tree_live || !E.tsegs.empty() || E.replaying || (mode == 1 && E.gv.N > maxn)) return false;
+    if (!ro_precision_ok) return false;
+    if (!ro_op || !tree_live || !E.tsegs.empty() || E.replaying || (mode == 1 && E.gv.N > maxn && !short_joint(E))) return false;
     if (!bwd) return jit_fwd_ro != nullptr;
-    // (TM_SYMCON_DIVF's forward read x unscaled: no fused kernel for that; ndf_ok avoids it)
+    // A standalone normalized forward needs the matching standalone backward.
     if (fwd_div_now) return false;
     return E.val(in[0]).needs_grad && (nd_now(E) ? jit_bwd_nd_ro : jit_bwd_ro) != nullptr;
   }
@@ -715,6 +737,10 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
       drop_kept();  // (build_jit may stop before build_parts)
     }
     if (tree_live) {
+      // set_mixed re-prepares the engine but keeps the JIT. Use the
+      // standalone readout until its accumulator matches the tree again.
+      SymRoShape current;
+      ro_precision_ok = ro_op && ro_op->ro_shape(E, current) && current.e64 == ro_sh.e64;
       upload_tree_w();
     }
     if (dfs && walk_ok && !jit_fwd) upload_walk();
@@ -1049,6 +1075,8 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
         s += ro_text() + body(gen_tree(fwd, false, false, false, true));
         if (!fwd && nd_gen) s += body(gen_tree(false, true, false, false, true));
         if (!fwd && joint_fb()) s += body(gen_tree(false, true, false, false, true, false, false, true));
+        if (!fwd && joint_fb() && ndf_gen && sm80_tree)
+          s += body(gen_tree(false, true, false, true, true, false, false, true));
         if (!fwd && scalar_fb()) {
           s += body(gen_tree(false, false, false, false, true, true));
           if (fbl_op) s += body(gen_tree(false, false, false, false, true, true, true));
@@ -1056,7 +1084,7 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
       }
       return s;
     }
-    const std::string sfx = joint ? "_joint" : pair ? "_fbl" : fb ? "_fb" : ro ? "_ro" : "";
+    const std::string sfx = joint ? (divf ? "_joint_div" : "_joint") : pair ? "_fbl" : fb ? "_fb" : ro ? "_ro" : "";
     std::string ro_arg = ro ? ", const SymRoArgs ra" : "";
     if (pair)
       ro_arg += ", const fp* __restrict__ w0, const fp* __restrict__ w1, "
@@ -1101,7 +1129,7 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
                       "fp a, fp b) {\n"
           : fwd ? "symcon_fwd_tree" + sfx + "(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, "
                 "const fp* __restrict__ in, fp* __restrict__ O, const fp* __restrict__ wt" + ro_arg + ") {\n"
-              : nd && divf ? "symcon_bwd_tree_ndf(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, "
+              : nd && divf && !joint ? "symcon_bwd_tree_ndf(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, "
                      "const fp* __restrict__ in, const fp* __restrict__ GO, fp* __restrict__ GX, const fp* __restrict__ wt, "
                      "int ovw, const fp* __restrict__ rho, fp a, fp b, fp* __restrict__ grho, int set_grho) {\n"
               : nd ? "symcon_bwd_tree_nd" + sfx + "(long long N, const int* __restrict__ species, const int* __restrict__ el_slot, "
@@ -1173,7 +1201,7 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
         << "    n = n0 + (k < 128 ? k / 32 : (k / 8) % 4);\n"
         << "    u = k < 128 ? k % 32 : (k / 32) * 8 + k % 8;\n"
         << "  }\n";
-    } else if (nd_full_block && nd && !ro)
+    } else if (nd_full_block && nd && (!ro || (sm80_tree && joint)))
       o << "  const bool valid = true; const long long n = blockIdx.x; const int u = threadIdx.x;\n";
     else if ((nd && !fwd) || ro)  // (every thread reaches the block's barrier: past the last node, the last node's values, nothing written)
       o << "  const bool valid = gid < N * C;\n  const long long n = valid ? gid / C : N - 1;\n  const int u = (int)(gid % C);\n";
@@ -1195,8 +1223,14 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
           << host.comp_m[size_t(i)] << ") * C + u]" << (divf ? " * inv0" : "") << ";\n";
       }
       if (divf) o << "  }\n";
-      o << "  const fp* w = wt + (long long)el_slot[" << (host.agnostic ? "0" : "species[n]") << "] * " << nw * size_t(C)
-        << "LL + u;\n";
+      // One prepared weight slot always has index zero. The nullable
+      // slot table keeps this program valid across changes of species.
+      if (sm80_tree)
+        o << "  const fp* w = wt + (el_slot ? (long long)el_slot[" << (host.agnostic ? "0" : "species[n]") << "] * "
+          << nw * size_t(C) << "LL : 0LL) + u;\n";
+      else
+        o << "  const fp* w = wt + (long long)el_slot[" << (host.agnostic ? "0" : "species[n]") << "] * " << nw * size_t(C)
+          << "LL + u;\n";
     };
     inputs();
     auto out_at = [&](int s, const char* arr) {
@@ -1325,6 +1359,36 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
       }
     }
     if (!fwd && !fb && ro) {  // (TM_SYMLIN) the readout backward's dE/dx of this (node, channel), from x and dz
+      // The four warps share the readout weights in both directions.
+      // Pad the inner dimension to avoid bank conflicts down a column.
+      const bool staged = joint && sm80_tree && ro_sh.HB == 16 && C == 128;
+      if (staged) {
+        o << R"(  __shared__ fp ro_tile[128][17];
+#pragma unroll
+  for (int j = 0; j < 16; ++j) {
+    int k = threadIdx.x + 128 * j;
+    ro_tile[k / 16][k % 16] = ra.A[k];
+  }
+)";
+        zpart = R"(  {
+    const int wl = threadIdx.x / 32, l = threadIdx.x % 32;
+    fp v[4] = {};
+#pragma unroll
+    for (int k = l; k < 128; k += 32) {
+      fp x0 = ro_x[k];
+#pragma unroll
+      for (int q = 0; q < 4; ++q) v[q] = fma(x0, ro_tile[k][4 * wl + q], v[q]);
+    }
+#pragma unroll
+    for (int q = 0; q < 4; ++q) {
+#pragma unroll
+      for (int r = 16; r; r >>= 1) v[q] += __shfl_xor_sync(0xffffffffu, v[q], r);
+      if (q == l) ro_zs[4 * wl + q] = v[q];
+    }
+    __syncthreads();
+  }
+)";
+      }
       o << "  __shared__ fp ro_x[128];\n  __shared__ fp ro_zs[(128 / C) * RO_HB];\n  __shared__ fp ro_dz[(128 / C) * RO_HB];\n"
         << "  ro_x[threadIdx.x] = " << (joint ? "a0" : out_at(0, "GO")) << ";\n  __syncthreads();\n" << zpart
         << "  if (((threadIdx.x >> 5) * 32) % C == 0) {\n    const int j = (threadIdx.x >> 5) * 32 / C;\n"
@@ -1333,7 +1397,9 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
         << "    if (nn < N) ro_bwd" << (joint ? "<false, true>" : "")
         << "(nn, threadIdx.x & 31, ra, ro_zs + j * RO_HB, ro_dz + j * RO_HB);\n  }\n  __syncthreads();\n"
         << "  fp go0 = 0;\n  {\n    const fp* dz = ro_dz + (threadIdx.x / C) * RO_HB;\n"
-        << "    const fp* ar = ra.A + (long long)u * RO_HB;\n#pragma unroll\n"
+        << (staged ? "    const fp* ar = ro_tile[threadIdx.x];\n" :
+                         "    const fp* ar = ra.A + (long long)u * RO_HB;\n")
+        << "#pragma unroll\n"
         << "    for (int q = 0; q < RO_HB; ++q) go0 = fma(ar[q], dz[q], go0);\n  }\n";
     }
     if (!fwd) {
@@ -1729,6 +1795,10 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
       jit_joint = nullptr;
       if (joint_fb() && cuModuleGetFunction(&jit_joint, *part_mods[1], "symcon_bwd_tree_nd_joint") != CUDA_SUCCESS)
         jit_joint = nullptr;
+      jit_joint_div = nullptr;
+      if (sm80_tree && jit_joint && ndf_gen &&
+          cuModuleGetFunction(&jit_joint_div, *part_mods[1], "symcon_bwd_tree_nd_joint_div") != CUDA_SUCCESS)
+        jit_joint_div = nullptr;
       jit_fbl = nullptr;
       if (fbl_op && cuModuleGetFunction(&jit_fbl, *part_mods[1], "symcon_bwd_tree_fbl") != CUDA_SUCCESS)
         jit_fbl = nullptr;
@@ -1830,7 +1900,7 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
     }
     if (env_flag("TM_DEBUG") && jit_fwd) {
       if (tree_live && nd_full_block && jit_bwd_nd)
-        fprintf(stderr, "symcon: SM100 density tree with one block per 128-channel row\n");
+        fprintf(stderr, "symcon: SM%d density tree with one block per 128-channel row\n", sm80_tree ? 80 : 100);
       int rf = 0, lf = 0, rb = 0, lb = 0;
       cuFuncGetAttribute(&rf, CU_FUNC_ATTRIBUTE_NUM_REGS, jit_fwd);
       cuFuncGetAttribute(&lf, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, jit_fwd);
@@ -1853,9 +1923,14 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
       int Ci = d.C;
       if (!E.replaying) ro_did = fb_did = false;
       if (tree_live) {
-        const void* a_sp = E.gv.species.p; const void* a_el = el_slot.p; const void* a_in = E.val(in[0]).data.p;
+        const void* a_sp = E.gv.species.p;
+        const void* a_el = sm80_tree && host.n_slots == 1 ? nullptr : el_slot.p;
+        const void* a_in = E.val(in[0]).data.p;
         void* a_O = E.val(out).data.p; const void* a_w = tree_w.p;
-        if (NodeDivFold* f = nd_op ? nd_op->div_fold() : nullptr; f && f->fwd_by_consumer) {  // (TM_SYMCON_DIVF)
+        NodeDivFold* f = nd_op ? nd_op->div_fold() : nullptr;
+        const bool scale_here = f && f->fwd_by_consumer;
+        const bool joint = (!scale_here || jit_joint_div) && joint_ok(E);
+        if (scale_here && !joint) {
           const void* a_rho = E.val(f->rho).data.p;
           fp a_a = f->a, a_b = f->b;
           void* nargs[] = {&Nn, &a_sp, &a_el, &a_in, &a_O, &a_w, &a_rho, &a_a, &a_b};
@@ -1867,8 +1942,7 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
             fprintf(stderr, "symcon: the node_div forward in the tree kernel (TM_SYMCON_DIVF)\n");
           return;
         }
-        if (joint_ok(E)) {
-          NodeDivFold* f = nd_now(E);
+        if (joint) {
           const void* a_rho = E.val(f->rho).data.p; void* a_grho = E.val(f->rho).grad.p;
           fp a_a = f->a, a_b = f->b;
           int set_i = 1, ovw_i = 1;
@@ -1878,7 +1952,10 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
           ro_op->ro_args(E, true, ra);
           ra.fin = E.final_node_energy.p + E.gv.n0;
           void* nargs[] = {&Nn, &a_sp, &a_el, &a_in, &a_GO, &a_GX, &a_w, &ovw_i, &a_rho, &a_a, &a_b, &a_grho, &set_i, &ra};
-          if (cuLaunchKernel(jit_joint, unsigned(Nn), 1, 1, 128, 1, 1, 0, E.stream, nargs, nullptr) != CUDA_SUCCESS)
+          if (sm80_tree && env_flag("TM_DEBUG"))
+            fprintf(stderr, "symcon: SM80 terminal tree, scale=%d single=%d N=%lld\n", scale_here, !a_el, Nn);
+          const auto kernel = scale_here ? jit_joint_div : jit_joint;
+          if (cuLaunchKernel(kernel, unsigned(Nn), 1, 1, 128, 1, 1, 0, E.stream, nargs, nullptr) != CUDA_SUCCESS)
             throw cuda_detail::RuntimeError("NVRTC symcon joint launch failed");
           f->by_consumer = true;
           if (f->consumer_calls++ == 0 && env_flag("TM_DEBUG"))
@@ -1975,7 +2052,9 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
       long long Nn = E.gv.N;
       int Ci = d.C;
       if (tree_live) {
-        const void* a_sp = E.gv.species.p; const void* a_el = el_slot.p; const void* a_in = E.val(in[0]).data.p;
+        const void* a_sp = E.gv.species.p;
+        const void* a_el = sm80_tree && host.n_slots == 1 ? nullptr : el_slot.p;
+        const void* a_in = E.val(in[0]).data.p;
         const void* a_GO = E.val(out).grad.p; void* a_GX = E.val(in[0]).grad.p; const void* a_w = tree_w.p;
         int ovw_i = ovw(0) ? 1 : 0;  // every (node, channel) thread writes every input component
         // (TM_SYMLIN: the readout's backward first, from x (in place of dE/dx) and its arguments)

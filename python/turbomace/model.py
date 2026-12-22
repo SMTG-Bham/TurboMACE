@@ -311,6 +311,47 @@ class Graph:
     version: int = -1      # neighbour-list version (reuse cached graph metadata)
 
 
+def _device_layout(arrays, device, n, edges):
+    """In-place metadata changes can preserve both identity and data_ptr()."""
+    import torch
+
+    sp, sy, sn, rc, sh = arrays
+    return (sp.shape == sy.shape == (n,) and sn.shape == rc.shape == (edges,)
+            and sh.shape == (edges, 3) and sh.dtype == torch.float64
+            and sp.dtype == sy.dtype == sn.dtype == rc.dtype == torch.int32
+            and all(a.device == device and a.is_contiguous() and not a.is_neg() for a in arrays))
+
+
+def _check_pending_result(model):
+    # A snapshot or warning can call user code while the shared slots are
+    # still in use. Even a second calculator can share this model.
+    if getattr(model, "_result_pending", False):
+        raise RuntimeError("Cannot reuse this model while a result is pending")
+
+
+def _guarded_evaluator(model, evaluate):
+    """Prepared evaluators can submit directly, without going through compute_graph."""
+    from functools import wraps
+
+    @wraps(evaluate)
+    def run(*args, **kwargs):
+        _check_pending_result(model)
+        return evaluate(*args, **kwargs)
+
+    return run
+
+
+def _skin_species(model):
+    """A model-owned list must not keep its own engine alive until cyclic GC."""
+    convert = model.species_of
+    if getattr(convert, "__self__", None) is not model:
+        return convert
+    # Resolve the method only while the caller holds the model. Public
+    # standalone builders retain their supplied callable as before.
+    owner = weakref.proxy(model)
+    return lambda numbers: owner.species_of(numbers)
+
+
 class TurboMACE:
     """A loaded TurboMACE model that evaluates energies, forces and stresses.
 
@@ -683,7 +724,14 @@ class TurboMACE:
         for msg in notices:
             if msg not in self._warned:
                 self._warned.add(msg)
-                warnings.warn(msg, TurboMACEWarning, stacklevel=3)
+                # A custom warning handler can start another calculation
+                # between a launch and the copy out of the shared buffers.
+                pending = getattr(self, "_result_pending", False)
+                self._result_pending = True
+                try:
+                    warnings.warn(msg, TurboMACEWarning, stacklevel=3)
+                finally:
+                    self._result_pending = pending
 
     @property
     def dispersion_stats(self):
@@ -800,6 +848,13 @@ class TurboMACE:
         arrays again, so they can be freed (about 20 bytes per edge, the largest part of large-system memory
         outside the engine). The engine keeps the indices as int8 when they fit (3 bytes per edge).
 
+        CUDA enqueues work on the current PyTorch stream. On that stream, dropping the input tensors
+        after this call is safe. If you prepare the graph on a different stream from the one that
+        allocated the inputs, order the producer and preparation streams and call
+        ``tensor.record_stream(preparation_stream)`` on the inputs or keep them alive until preparation
+        finishes. Before using the graph on another stream, call
+        ``consumer_stream.wait_stream(preparation_stream)``.
+
         On Metal the tensors are int32 on the CPU or on ``mps`` (read in place: unified memory); the engine sorts
         the graph on the host once, and later calls form the shifts from the image indices and ``cells`` on the GPU
         (resident MPS calls) or in float64 on the host. :meth:`prepare_graph_search` builds the graph with the GPU
@@ -822,6 +877,7 @@ class TurboMACE:
             16384) the engine then orders the atoms along a Morton curve within each system and species, so input in
             any order runs as fast as spatially ordered input (``TM_MORTON=0`` off). Results change at rounding level only.
         """
+        _check_pending_result(self)
         if self.is_hip:
             from ._hip_torch import prepare_graph
 
@@ -932,6 +988,7 @@ class TurboMACE:
         int
             The number of edges.
         """
+        _check_pending_result(self)
         import torch
 
         from .neighbors import _metal_search_args
@@ -975,6 +1032,7 @@ class TurboMACE:
         ``cells`` dict filled by :func:`turbomace.neighbors.batched_neighbor_list`), so that with
         ``engine.regen_edges = 1`` fully tiled plans can drop the stored senders and image shifts and rebuild
         each tile's in the same order."""
+        _check_pending_result(self)
         if self.is_hip:
             raise NotImplementedError("HIP device cell lists are not implemented; use host neighbour lists")
         if self.is_metal:
@@ -1003,6 +1061,7 @@ class TurboMACE:
         (``set_cell_list`` follows at once). A plan that is not fully tiled materialises the edges by regeneration
         first. Later ``compute_torch`` calls with ``version`` pass no edge arrays, as after :meth:`prepare_graph`.
         """
+        _check_pending_result(self)
         if self.is_hip:
             raise NotImplementedError("HIP counts-only graphs are not implemented; use compute_graph")
         if self.is_metal:
@@ -1032,12 +1091,15 @@ class TurboMACE:
         try:
             self.engine.prepare_graph_counts(N, E, S, species.data_ptr(), system.data_ptr(), counts.data_ptr(),
                                              int(version), stream, 0 if ghost is None else ghost.data_ptr())
-        except RuntimeError as exc:
-            if _is_oom(exc):
+            self._prepared = (int(version), N, E, S)
+            self.set_cell_list(cells)
+        except BaseException as exc:
+            # The previous graph can already have been overwritten before the check failed.
+            self._prepared = None
+            self._prepared_counts = False
+            if isinstance(exc, RuntimeError) and _is_oom(exc):
                 raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
             raise
-        self._prepared = (int(version), N, E, S)
-        self.set_cell_list(cells)
         self._prepared_counts = True  # (beyond 2^31 edges allowed: the tiles regenerate theirs)
 
     def _order_positions(self, positions, n_atoms: int, dev):
@@ -1235,6 +1297,7 @@ class TurboMACE:
             precision are reported as too small, separately from exact coincidence. These
             representability limits depend on the backend and requested outputs.
         """
+        _check_pending_result(self)
         import torch
 
         if atom_virial:  # opt-in: the same call with the engine's per-atom virial output set
@@ -1448,6 +1511,13 @@ class TurboMACE:
             out.update(self._les_outputs_torch(system, N, S, node_energy))
         return out
 
+    def _discard_cuda_graph(self):
+        # A failed dispatch can roll back the native graph. A null-edge
+        # launch is safe again only after a successful prepare_graph.
+        self._prepared = None
+        self._prepared_counts = False
+        self._skin_rec = None
+
     def _cuda_launch(self, args, image_cells: int, static_io: bool, run=None):
         """The CUDA engine call of :meth:`compute_torch`: ``engine.compute_ptr(*args)`` (or ``run()``) with the image
         cells and static IO set for the call and reset after it, and the engine's out-of-memory errors raised as
@@ -1461,10 +1531,11 @@ class TurboMACE:
                 self.engine.compute_ptr(*args)
             else:
                 run()
-        except RuntimeError as exc:
+        except Exception as exc:
+            self._discard_cuda_graph()
             # Raise torch's own type so callers that back off on OOM (torch-sim's autobatchers,
             # turbomace.relax) recognise it; the engine reallocates on the next call.
-            if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
+            if isinstance(exc, RuntimeError) and _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
                 raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
             raise
         finally:
@@ -1669,6 +1740,7 @@ class TurboMACE:
             edge distance underflows or overflows. CUDA geometry is checked after the existing
             output transfer to the host.
         """
+        _check_pending_result(self)
         if atom_virial and atom_virial is not _ATOM_VIRIAL_SET:
             # opt-in: the same call with the engine's per-atom virial output set (the marker keeps that call
             # off the packed CUDA transfers, as node_energy does)
@@ -1756,15 +1828,17 @@ class TurboMACE:
             io = self._io()
             pos, sp, sy, sn, rc, sh = self._cuda_graph_inputs(g, io)
             views = io.outputs(len(g.positions), int(g.n_systems), forces, virial)
+            producer = torch.cuda.current_stream(pos.device)
             try:
                 if not self._lean_graph_launch(pos, sp, sy, sn, rc, sh, g.n_systems, g.version, forces, virial,
-                                               features, views):
+                                               features, views, producer):
                     self.compute_torch(pos, sp, sy, sn, rc, sh, g.n_systems, g.version, forces, virial, features,
                                        out=(views["e"], views.get("f"), views.get("w")))
             except BaseException:
                 getattr(self, "_graph_cache", _cuda_io.GraphIndexCache()).clear()  # (out of memory: free it)
+                producer.synchronize()  # a warning handler may have left another stream current
                 raise
-            return self._fetch_io()
+            return self._fetch_io(producer)
 
         def t(a, dt):  # device tensors of the graph are used in place (converted only when needed)
             if isinstance(a, torch.Tensor):
@@ -1786,8 +1860,8 @@ class TurboMACE:
         """:meth:`compute_graph` on a graph whose index arrays and shifts are this model's device tensors (as from
         :meth:`device_graph`), with float64 positions on the host or the device: one engine call that copies the host
         positions in, runs the model and copies energy, forces and virial back into pinned memory, then synchronizes
-        and checks the geometry (``compute_io``, #765). The arrays are checked once per graph (kept with their
-        addresses) instead of every call. ``None`` when the call does not qualify (the packed path takes it), and with
+        and checks the geometry (``compute_io``, #765). Cached addresses also require unchanged tensor layouts.
+        ``None`` when the call does not qualify (the packed path takes it), and with
         ``TM_CG_LEAN=0`` (A/B)."""
         import torch
 
@@ -1812,7 +1886,8 @@ class TurboMACE:
             ptrs = rec["ptrs"]
             hit = (sp is a() and sy is b() and sn is c() and rc is d() and sh is e()
                    and sp.data_ptr() == ptrs[0] and sy.data_ptr() == ptrs[1] and sn.data_ptr() == ptrs[2]
-                   and rc.data_ptr() == ptrs[3] and sh.data_ptr() == ptrs[4])
+                   and rc.data_ptr() == ptrs[3] and sh.data_ptr() == ptrs[4]
+                   and _device_layout((sp, sy, sn, rc, sh), rec["dev"], rec["N"], rec["E"]))
         if not hit:
             rec = self._device_graph_record((sp, sy, sn, rc, sh), S, version, forces, virial)
             if rec is None:
@@ -1875,10 +1950,8 @@ class TurboMACE:
         dev = torch.device("cuda", index)
         sp, sy, sn, rc, sh = arrays
         N, E = sp.shape[0] if sp.ndim == 1 else -1, sn.shape[0] if sn.ndim == 1 else -1
-        if (not 0 < S <= N <= _INT32_MAX or not 0 <= E <= _INT32_MAX or sy.shape != (N,) or rc.shape != (E,)
-                or sh.shape != (E, 3) or sh.dtype != torch.float64
-                or any(a.device != dev or not a.is_contiguous() or a.is_neg() for a in arrays)
-                or any(a.dtype != torch.int32 for a in arrays[:4])):
+        if (not 0 < S <= N <= _INT32_MAX or not 0 <= E <= _INT32_MAX
+                or not _device_layout(arrays, dev, N, E)):
             return None
         io = self._io()
         views = io.outputs(N, S, forces, virial)
@@ -1899,7 +1972,8 @@ class TurboMACE:
         self._dg_rec = rec
         return rec
 
-    def _lean_graph_launch(self, pos, sp, sy, sn, rc, sh, n_systems, version, forces, virial, features, views):
+    def _lean_graph_launch(self, pos, sp, sy, sn, rc, sh, n_systems, version, forces, virial, features, views,
+                           producer=None):
         """:meth:`compute_torch`'s CUDA launch for the packed :meth:`compute_graph` path without its argument checks,
         which cost about as much host time as the rest of a small call (#765). Every tensor here comes from
         :meth:`_cuda_graph_inputs` (float64/int32, contiguous, on the engine's device), so only the shapes and counts are
@@ -1924,9 +1998,11 @@ class TurboMACE:
         self._prepared = None  # these edge arrays replace the graph the engine owned
         self._prepared_counts = False
         _keep = self._set_features(sy, S, features)  # noqa: F841 (alive until the launch is queued)
+        if producer is None:
+            producer = torch.cuda.current_stream(pos.device)
         self._cuda_launch((N, E, S, pos.data_ptr(), sp.data_ptr(), sy.data_ptr(), sn.data_ptr(), rc.data_ptr(),
                            sh.data_ptr(), int(version), forces, virial, e.data_ptr(), 0 if f is None else f.data_ptr(),
-                           0 if w is None else w.data_ptr(), 0, torch.cuda.current_stream(pos.device).cuda_stream),
+                           0 if w is None else w.data_ptr(), 0, producer.cuda_stream),
                           0, os.environ.get("TM_STATIC_IO", "").strip() != "0")
         self._flush_notices()
         return True
@@ -1947,11 +2023,12 @@ class TurboMACE:
         if the affected region is large. Reprepare after changing the model,
         cell, frozen sites, species or mobile set.
         """
+        _check_pending_result(self)
         if not self.is_cuda:
             raise ValueError("prepare_local_updates requires CUDA")
         from ._local_updates import prepare
 
-        return prepare(self, atoms, mobile, max_displacement)
+        return _guarded_evaluator(self, prepare(self, atoms, mobile, max_displacement))
 
     def prepare_crystal_strain(self, atoms, *, max_strain=0.02):
         """Prepare homogeneous deformations of one periodic CUDA crystal.
@@ -1970,11 +2047,12 @@ class TurboMACE:
         for unsupported crystals or deformations. Use :meth:`compute` for
         independent atomic motion.
         """
+        _check_pending_result(self)
         if not self.is_cuda:
             raise ValueError("prepare_crystal_strain requires CUDA")
         from ._repeated import prepare_strain
 
-        return prepare_strain(self, atoms, max_strain)
+        return _guarded_evaluator(self, prepare_strain(self, atoms, max_strain))
 
     def device_graph(self, g: Graph, *, repeated: bool | None = None) -> Graph:
         """A copy of ``g`` for repeated :meth:`compute_graph` calls on one topology (an MD loop without ASE).
@@ -2040,9 +2118,15 @@ class TurboMACE:
         return graph
 
     def _sm100_repeated(self):
-        import torch
+        # The capability belongs to the engine device, independent of
+        # the caller's current device and stream. Query it once per model.
+        capability = getattr(self, "_sm100_device", None)
+        index = self._cuda_index()
+        if capability is None or capability[0] != index:
+            import torch
 
-        return torch.cuda.get_device_capability(self._cuda_index()) == (10, 0)
+            self._sm100_device = capability = (index, torch.cuda.get_device_capability(index) == (10, 0))
+        return capability[1]
 
     def _device_graph_cuda(self, fields, dtypes):
         """:meth:`device_graph`'s arrays on a CUDA model: new contiguous allocations on the model's device (never views
@@ -2196,12 +2280,18 @@ class TurboMACE:
             # on the engine's device, of the prepared shapes), the graph is the one prepared for (ver, N, E, 1) and
             # the model has no dispersion or per-system inputs (checked above)
             _keep = self._set_features(ref["system"], 1, features)  # (td[2]'s host copy: no device read)
+            if st.device_index != pos_t.device.index:
+                st = torch.cuda.current_stream(pos_t.device)
             self._cuda_launch((N, E, 1, pos_t.data_ptr(), td[1].data_ptr(), td[2].data_ptr(), 0, 0, 0, ver, True,
-                               stress, e.data_ptr(), f.data_ptr(), 0 if w is None else w.data_ptr(), 0,
-                               (st if st.device_index == pos_t.device.index
-                                else torch.cuda.current_stream(pos_t.device)).cuda_stream),
+                               stress, e.data_ptr(), f.data_ptr(), 0 if w is None else w.data_ptr(), 0, st.cuda_stream),
                               cell_t.data_ptr(), os.environ.get("TM_STATIC_IO", "").strip() != "0")
-            self._flush_notices()
+            try:
+                self._flush_notices()
+            except BaseException:
+                # No pending record reaches _collect_skin_cuda on a warning error.
+                # Finish reading the shared inputs before another stream can reuse them.
+                st.synchronize()
+                raise
         return (st, cached, cell, pbc, stress, volume, _keep, None)
 
     def _launch_fixed_ase(self, ref, cell, pbc, pos, volume):
@@ -2228,12 +2318,25 @@ class TurboMACE:
         try:
             self.engine.compute_io(*before, stream, *copies,
                                    (env_get("TM_STATIC_IO") or "").strip() != "0", rec["d_cell"], False)
-        except RuntimeError as exc:
-            self._skin_rec = None
-            if _is_oom(exc) and not isinstance(exc, io.torch.cuda.OutOfMemoryError):
+        except Exception as exc:
+            self._discard_cuda_graph()
+            if isinstance(exc, RuntimeError) and _is_oom(exc) and not isinstance(exc, io.torch.cuda.OutOfMemoryError):
                 raise io.torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
             raise
-        self._flush_notices()
+        try:
+            self._flush_notices()
+        except BaseException:
+            # Warnings can raise after submission, before the caller gets
+            # a pending record. Drain the stream before reusing its slots.
+            self._finish_skin_io(stream)
+            raise
+
+    def _finish_skin_io(self, stream):
+        try:
+            self.engine.finish_io(stream)
+        except Exception:
+            self._discard_cuda_graph()
+            raise
 
     def _skin_io_record(self, io, N, stress, stream_index):
         """The pinned slots of :meth:`_launch_skin_cuda`'s ``compute_io`` call for ``N`` atoms, kept between calls while
@@ -2271,7 +2374,7 @@ class TurboMACE:
         :meth:`_finish` (one structure; formed here directly, the same bits)."""
         st, cached, cell, pbc, stress, volume, _, rec = pending
         if rec is not None:  # compute_io: the outputs are in the pinned buffer once the stream is done
-            self.engine.finish_io(st)
+            self._finish_skin_io(st)
             hv = rec["h_out"]
             out = {"energy": hv["e"][0], "forces": hv["f"].copy()}
             if stress:
@@ -2302,6 +2405,29 @@ class TurboMACE:
         with omp_threads(self):  # the model's num_threads
             state.add_host(contexts, host_cells, host_pbc, np.ascontiguousarray(positions, dtype=np.float64),
                            energy, F, W, NE)
+
+    def autotune(self, atoms, *, cache_dir=None, refresh=False):
+        """Choose a short-cell CUDA schedule for repeated native force and stress calls.
+
+        Call once with a representative periodic ASE structure on a CUDA fp32
+        or mixed spline model. The search uses this model's automatic list,
+        validates against exact fp64 and times complete calls. Its result is a
+        dictionary with the schedule, cache status, measurements and elapsed
+        seconds. A matching graph then uses the choice automatically. Other
+        graphs keep normal dispatch. Pass ``refresh=True`` to repeat the timings.
+        See the compute guide for eligibility, cache keys and accuracy limits.
+        """
+        _check_pending_result(self)
+        from ._cuda_tune import tune_native
+
+        if self.is_cuda:
+            import torch
+
+            # Building the exact reference and switching schedules select
+            # this GPU even when the caller is working on another one.
+            with torch.cuda.device(self._cuda_index()):
+                return tune_native(self, atoms, cache_dir=cache_dir, refresh=refresh)
+        return tune_native(self, atoms, cache_dir=cache_dir, refresh=refresh)
 
     @_hip_serialized
     def compute(self, atoms_list, forces: bool = True, stress: bool = True,
@@ -2351,7 +2477,11 @@ class TurboMACE:
             of one. CUDA fp32 spline MP-0 and MPA-0 layouts
             (including OMAT-0 medium) with 8 to 32768
             atoms also accept a single structure or a sequence of one on any GPU.
-            Zero disables list reuse. With
+            On SM80, fp32 can reuse the list through 65536 atoms for a fully
+            periodic structure passed directly, subject to the previous graph
+            size and available device memory.
+            On SM80 the same spline layouts in mixed precision can reuse a list for
+            64 to 32768 atoms in either form. Zero disables list reuse. With
             ``skin > 0`` (one structure on CPU or CUDA) the model keeps the list of the last call, built out to
             ``r_max + skin``, and reuses it while no pair can have entered the cutoff
             (:class:`~turbomace.neighbors.SkinGraphBuilder`, the rule of the ASE calculator): the same atomic numbers
@@ -2432,6 +2562,7 @@ class TurboMACE:
             On HIP, ``turbomace._hip.OutOfMemoryError`` if a single structure cannot fit after
             workspace cleanup. Other native runtime errors propagate without retry.
         """
+        _check_pending_result(self)
         atoms_list, single = (atoms_list.copy(), False) if type(atoms_list) is list else _atoms_sequence(atoms_list)
         if response:
             from .response import compute_with_response
@@ -2507,7 +2638,7 @@ class TurboMACE:
                                 node_energy=node_energy, atom_virial=atom_virial)
         nl = getattr(self, "_skin_nl", None)
         if nl is None or nl.skin != skin:
-            nl = self._skin_nl = SkinGraphBuilder(self.r_max, self.species_of, skin=skin,
+            nl = self._skin_nl = SkinGraphBuilder(self.r_max, _skin_species(self), skin=skin,
                                                   backend="cuda" if self.is_cuda else "native")
             if self.is_cuda:
                 nl.device_lists = _PACKED_IO_MAX_ATOMS
@@ -2777,11 +2908,16 @@ class TurboMACE:
             extra.update(pbc=pbc, **system_inputs(atoms_list, self.dispersion, self.takes_system_inputs))
         if packed and not node_energy and not atom_virial and self.dispersion is None and not self.takes_system_inputs:
             views = io.outputs(len(pos_np), S, forces, stress)
-            self.compute_torch(pos, species_t, system32, None, None, None, S, version, forces=forces, virial=stress,
-                               features=features_from_atoms(self.program, atoms_list),
-                               out=(views["e"], views.get("f"), views.get("w")), **extra)
-            marks("engine")
-            out = io.fetch()
+            features = features_from_atoms(self.program, atoms_list)
+            producer = torch.cuda.current_stream(pos.device)
+            try:
+                self.compute_torch(pos, species_t, system32, None, None, None, S, version, forces=forces, virial=stress,
+                                   features=features, out=(views["e"], views.get("f"), views.get("w")), **extra)
+                marks("engine")
+            except BaseException:
+                producer.synchronize()
+                raise
+            out = io.fetch(producer)
             out = {"energy": out["e"], **({"forces": out["f"]} if forces else {}),
                    **({"dE_dstrain": out["w"]} if stress else {})}
             marks("results")
@@ -2861,6 +2997,10 @@ def _skin_result(out, single):
 def _atoms_sequence(atoms_list):
     """``(structures as a list, single)`` for :meth:`TurboMACE.compute`: one ``ase.Atoms`` (or any
     object that is not iterable) is a single structure, any other iterable a batch."""
+    # Avoid import machinery on every step for a plain ASE structure.
+    # Keep the lazy import and the subclass check for other inputs.
+    if type(atoms_list) is getattr(sys.modules.get("ase"), "Atoms", None):
+        return [atoms_list], True
     try:
         from ase import Atoms
     except ImportError:  # ase is optional; duck-typed structures are then never iterable

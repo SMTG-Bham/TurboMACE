@@ -59,9 +59,10 @@ class CudaIO:
         torch = self.torch
         if self._in_dev is None or self._in_dev.numel() < nbytes:
             cap = _round(max(nbytes + nbytes // 4, 4096))
-            self._in_host = torch.empty(cap, dtype=torch.uint8, pin_memory=True)
-            self._in_np = self._in_host.numpy()
-            self._in_dev = torch.empty(cap, dtype=torch.uint8, device=self.device)
+            # Keep the previous slots and all their views together if growth fails.
+            host = torch.empty(cap, dtype=torch.uint8, pin_memory=True)
+            dev = torch.empty(cap, dtype=torch.uint8, device=self.device)
+            self._in_host, self._in_np, self._in_dev = host, host.numpy(), dev
             self._stage_key = self._stage_views = None  # (views of the old buffers)
 
     def stage(self, arrays, stream=None, cached=None):
@@ -165,17 +166,22 @@ class CudaIO:
         if node_energy:
             parts.append(("n", N, (N,)))
         total = sum(_round(8 * n) // 8 for _, n, _ in parts)
-        if self._out_dev is None or self._out_dev.numel() < total:
+        # Build a complete replacement before publishing either buffer. A
+        # retry of the previous layout may still use its cached copy slices.
+        dev = self._out_dev
+        grow = dev is None or dev.numel() < total
+        if grow:
             cap = max(total + total // 4, 512)
-            self._out_host = torch.empty(cap, dtype=torch.float64, pin_memory=True)
-            self._out_np = self._out_host.numpy()
-            self._out_dev = torch.empty(cap, dtype=torch.float64, device=self.device)
-            self._fetch_n = self._fetch_slices = None  # (slices of the old buffers)
+            host = torch.empty(cap, dtype=torch.float64, pin_memory=True)
+            dev = torch.empty(cap, dtype=torch.float64, device=self.device)
         views, off, layout = {}, 0, {}
         for name, n, shape in parts:
-            views[name] = self._out_dev[off:off + n].view(shape)
+            views[name] = dev[off:off + n].view(shape)
             layout[name] = (off, n, shape)
             off += _round(8 * n) // 8
+        if grow:
+            self._out_host, self._out_np, self._out_dev = host, host.numpy(), dev
+            self._fetch_n = self._fetch_slices = None
         self._layout, self._total = layout, off
         self._out_key, self._out_views = key, views
         return dict(views)
@@ -188,8 +194,16 @@ class CudaIO:
         if n != self._fetch_n or not (_views_cached() if cached is None else cached):
             self._fetch_n, self._fetch_slices = n, (self._out_host[:n], self._out_dev[:n])
         dst, src = self._fetch_slices
-        dst.copy_(src, non_blocking=True)
-        (torch.cuda.current_stream(self.device) if stream is None else stream).synchronize()
+        # A callback between launch and collection can change the current
+        # stream. Enqueue the copy on the stream that produced the data.
+        current = torch.cuda.current_stream(self.device)
+        if stream is None or stream == current:
+            dst.copy_(src, non_blocking=True)
+            current.synchronize()
+        else:
+            with torch.cuda.stream(stream):
+                dst.copy_(src, non_blocking=True)
+            stream.synchronize()
         return {k: self._out_np[o:o + c].reshape(shape).copy() for k, (o, c, shape) in self._layout.items()}
 
 

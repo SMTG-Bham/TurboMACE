@@ -488,8 +488,6 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
     if ws is not None:
         ws["tab_out"] = None  # set below once this search has its table
     N, S = int(pos.shape[0]), int(cell_np.shape[0])
-    empty = (torch.empty(0, dtype=torch.int32, device=dev), torch.empty(0, dtype=torch.int32, device=dev),
-             torch.empty((0, 3), dtype=torch.int32, device=dev))
     _check_cells(cell_np, N)
     all_periodic = bool(pbc_np.all())
     key = (float(cutoff), N, S, bool(self_interaction))
@@ -503,7 +501,8 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
         # about 1 ms per rebuild of a relaxation batch of ~100 systems; TM_NL_PREP=0: one call per system, A/B)
         frame, cinv = _search_frames(cell_np, pbc_np, lin=lin, per_system=env_off("TM_NL_PREP"))
         if N == 0:
-            return empty
+            return (torch.empty(0, dtype=torch.int32, device=dev), torch.empty(0, dtype=torch.int32, device=dev),
+                    torch.empty((0, 3), dtype=torch.int32, device=dev))
     with torch.cuda.device(dev):
         stream = torch.cuda.current_stream(dev).cuda_stream
         if cached is not None:
@@ -555,40 +554,46 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
                 prep["search"] = (key, safe, bad_sys, total_bins, tab_t)
         if ws is not None:  # the skin reference reads the frames and inverses from this table (_skin_reference_host)
             ws["tab_out"] = tab_t
-        radix = (4096 < N <= 131072 and 0 < total_bins <= 16777216 and S == 1 and cells is None
-                 and bad_sys is None and hasattr(_core, "_nl_radix")
-                 and torch.cuda.get_device_capability(dev) == (10, 0))
-        if (N <= 4096 or radix) and bad_sys is None and cells is None and hasattr(_core, "nl_prep_small") \
-                and os.environ.get("TM_NL_FUSE_SMALL", "1") != "0":
-            # small systems: assignment + stable sort + bin offsets in one block, count, scan, one read of the status,
-            # fill (4 launches instead of ~25; same edges bit for bit)
-            bin_id = torch.empty(N, dtype=torch.int64, device=dev)
-            wrap = torch.empty((N, 3), dtype=torch.int32, device=dev)
-            xw = torch.empty((N, 3), dtype=torch.float64, device=dev)
-            order = torch.empty(N, dtype=torch.int64, device=dev)
+        fused = (bad_sys is None and cells is None and counts_only is False
+                 and hasattr(_core, "nl_prep_small") and os.environ.get("TM_NL_FUSE_SMALL", "1") != "0")
+        radix = False
+        if (fused and 4096 < N <= 131072 and 0 < total_bins <= 16777216 and S == 1
+                and hasattr(_core, "_nl_radix")):
+            capability = torch.cuda.get_device_capability(dev)
+            # Rebuilding a large, fixed-cell native list retains the search
+            # table. Stable radix order preserves the row order within bins.
+            large = N <= 65536 and prep is not None and prep.get("sm80_rebuild", False)
+            radix = capability == (10, 0) or (capability == (8, 0) and (N <= 8192 or large))
+        if fused and (N <= 4096 or radix):
+            # Byte offsets in one allocation on the caller's stream. Pad
+            # the four int64 rows and the three doubles per atom to 256-byte
+            # strides. The final three int32 wraps per atom need no padding.
+            step = (8 * N + 255) & ~255
+            work = torch.empty(7 * step + 12 * N, dtype=torch.uint8, device=dev)
+            bin_id_ptr = work.data_ptr()
+            order_ptr, counts_ptr, starts_ptr = bin_id_ptr + step, bin_id_ptr + 2 * step, bin_id_ptr + 3 * step
+            xw_ptr, wrap_ptr = bin_id_ptr + 4 * step, bin_id_ptr + 7 * step
             bin_start = torch.empty(total_bins + 1, dtype=torch.int64, device=dev)
-            counts = torch.empty(N, dtype=torch.int64, device=dev)
-            starts = torch.empty(N, dtype=torch.int64, device=dev)
             status = torch.empty(4, dtype=torch.int64, device=dev)
             sp_ = status.data_ptr()
             if radix:
                 # Stable bin order and the same status/scan contract as the small list.
                 status.zero_()
-                _core.nl_assign(N, pos.data_ptr(), safe.data_ptr(), tab_t.data_ptr(), bin_id.data_ptr(),
-                                wrap.data_ptr(), xw.data_ptr(), sp_, stream)
-                args = (N, total_bins, bin_id.data_ptr(), counts.data_ptr(), starts.data_ptr(),
-                        order.data_ptr(), bin_start.data_ptr(), sp_)
+                _core.nl_assign(N, pos.data_ptr(), safe.data_ptr(), tab_t.data_ptr(), bin_id_ptr,
+                                wrap_ptr, xw_ptr, sp_, stream)
+                args = (N, total_bins, bin_id_ptr, counts_ptr, starts_ptr,
+                        order_ptr, bin_start.data_ptr(), sp_)
                 size = _core._nl_radix(*args, 0, 0, stream)
                 scratch = torch.empty(size, dtype=torch.uint8, device=dev)
                 _core._nl_radix(*args, scratch.data_ptr(), size, stream)
+                del scratch  # no later pass needs the sort workspace on this stream
             else:
-                _core.nl_prep_small(N, pos.data_ptr(), safe.data_ptr(), tab_t.data_ptr(), total_bins, bin_id.data_ptr(),
-                                    wrap.data_ptr(), xw.data_ptr(), order.data_ptr(), bin_start.data_ptr(), sp_, stream)
-            common = (N, pos.data_ptr(), safe.data_ptr(), tab_t.data_ptr(), bin_id.data_ptr(), wrap.data_ptr(),
-                      xw.data_ptr(), order.data_ptr(), bin_start.data_ptr(), float(cutoff), bool(self_interaction))
-            dummy = counts.data_ptr()
-            _core.nl_pairs(False, *common, dummy, dummy, dummy, dummy, sp_, sp_ + 16, stream, int(receiver_limit))
-            _core.nl_scan(N, counts.data_ptr(), starts.data_ptr(), sp_, stream)
+                _core.nl_prep_small(N, pos.data_ptr(), safe.data_ptr(), tab_t.data_ptr(), total_bins, bin_id_ptr,
+                                    wrap_ptr, xw_ptr, order_ptr, bin_start.data_ptr(), sp_, stream)
+            common = (N, pos.data_ptr(), safe.data_ptr(), tab_t.data_ptr(), bin_id_ptr, wrap_ptr,
+                      xw_ptr, order_ptr, bin_start.data_ptr(), float(cutoff), bool(self_interaction))
+            _core.nl_pairs(False, *common, counts_ptr, 0, 0, 0, sp_, sp_ + 16, stream, int(receiver_limit))
+            _core.nl_scan(N, counts_ptr, starts_ptr, sp_, stream)
             st = status.cpu().numpy()  # (one synchronisation)
             _nl_raise(int(st[0]), int(st[2]), N)
             n_edges = int(st[1])
@@ -596,8 +601,9 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
             rcv = torch.empty(n_edges, dtype=torch.int32, device=dev)
             shift = torch.empty((n_edges, 3), dtype=torch.int32, device=dev)
             if n_edges:
-                _core.nl_pairs(True, *common, starts.data_ptr(), snd.data_ptr(), rcv.data_ptr(), shift.data_ptr(),
+                _core.nl_pairs(True, *common, starts_ptr, snd.data_ptr(), rcv.data_ptr(), shift.data_ptr(),
                                sp_, sp_ + 16, stream, int(receiver_limit))
+            del work  # all uses have been enqueued on the allocating stream
             return snd, rcv, shift
         # assign atoms to bins, sort them (stable, so the order inside a bin is the atom order)
         bin_id = torch.empty(N, dtype=torch.int64, device=dev)
@@ -610,10 +616,9 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
         order = torch.argsort(bin_id, stable=True)
         bin_start = torch.searchsorted(bin_id[order], torch.arange(total_bins + 1, dtype=torch.int64, device=dev))
         counts = torch.empty(N, dtype=torch.int64, device=dev)
-        dummy = counts.data_ptr()
         common = (N, pos.data_ptr(), safe.data_ptr(), tab_t.data_ptr(), bin_id.data_ptr(), wrap.data_ptr(),
                   xw.data_ptr(), order.data_ptr(), bin_start.data_ptr(), float(cutoff), bool(self_interaction))
-        _core.nl_pairs(False, *common, counts.data_ptr(), dummy, dummy, dummy, err.data_ptr(), bad.data_ptr(), stream,
+        _core.nl_pairs(False, *common, counts.data_ptr(), 0, 0, 0, err.data_ptr(), bad.data_ptr(), stream,
                        int(receiver_limit))
         offsets = torch.cumsum(counts, 0)
         parts = [err[0].to(torch.int64), offsets[-1], bad[0]] + ([] if bad_sys is None else [bad_sys.to(torch.int64)])
@@ -644,7 +649,7 @@ def _cuda_nl_search(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interactio
                 # without the limit: owned atoms receive that many, ghosts none, and an owned atom with neighbours
                 # past the limit has a ghost sender (a boundary row). The edge count is the same sum either way.
                 full = torch.empty_like(counts)
-                _core.nl_pairs(False, *common, full.data_ptr(), dummy, dummy, dummy, err.data_ptr(), bad.data_ptr(),
+                _core.nl_pairs(False, *common, full.data_ptr(), 0, 0, 0, err.data_ptr(), bad.data_ptr(),
                                stream, -1)
                 lim = int(receiver_limit)
                 ghost = full - counts
@@ -738,6 +743,15 @@ def _cuda_nl_args(positions, cell, pbc, system_idx):
     if sysidx.shape != (pos.shape[0],):
         raise ValueError("system_idx must have shape (N,)")
     return pos, cell_np, pbc_arr, sysidx
+
+
+def _retry_search(exc):
+    """Geometry errors at a synthetic centre may be absent at the real coordinates."""
+    message = str(exc)
+    return (message.startswith("neighbour list: coincident atoms ")
+            or message in ("neighbour list: periodic wrap count exceeds int32 range",
+                           "neighbour list: image shift exceeds int32 range",
+                           "neighbour list: nonfinite wrapped or image position"))
 
 
 def _cuda_nl_device(atoms, cutoff: float, *, positions=None):
@@ -1442,10 +1456,11 @@ def call_atoms(sizes, budget: int, max_systems=None) -> int:
 
 
 def _same_flags(a, b) -> bool:
-    """``np.array_equal(a, b)``; for integer or boolean arrays of one dtype and shape, by their bytes (a few times
-    cheaper at small sizes: the skin list checks the atomic numbers and periodic flags on every call)."""
+    """Check the atomic numbers and periodic flags on each call. Comparing bytes is faster
+    for short arrays. For large integer arrays NumPy avoids two full byte copies."""
     a = np.asarray(a)
-    if a.shape == b.shape and a.dtype == b.dtype and a.dtype.kind in "biu":
+    if (a.shape == b.shape and a.dtype == b.dtype and a.dtype.kind in "biu"
+            and (a.size < 16384 or a.dtype.kind == "b" or type(b) is not np.ndarray)):
         return a.tobytes() == b.tobytes()
     return bool(np.array_equal(a, b))
 
@@ -1458,6 +1473,10 @@ class _SkinRecord(dict):
     (``_single_nl(..., images=True)``, #168)."""
 
     def __missing__(self, key):
+        if key == "frac" and self.get("lazy_frac", False):
+            # Only strain checks need the fractional search centre.
+            self[key] = self["pos"] @ self["cinv"]
+            return self[key]
         if key in ("i", "j", "S") and "dev" in self:
             self["i"], self["j"], self["S"] = _host_lists(*self["dev"])
             return self[key]
@@ -1550,6 +1569,7 @@ class SkinGraphBuilder:
         self.version = -1
         self.device_lists = 0
         self._ref = None
+        self._ase_midpoint_used = False
 
     def __copy__(self):
         """The same settings without the list: a copy builds its own on its first call (#980). Graph versions come
@@ -1557,6 +1577,7 @@ class SkinGraphBuilder:
         new = type(self).__new__(type(self))
         new.__dict__.update(self.__dict__)
         new.n_builds, new.version, new._ref = 0, -1, None
+        new._ase_midpoint_used = False
         new.__dict__.pop("_small_motion", None)
         return new
 
@@ -1591,9 +1612,28 @@ class SkinGraphBuilder:
                     from . import _core
 
                     guard = ref["roundoff"] * (radius + ref["position_scale"] + self.skin)
-                    if _core._skin_small_motion(pos, reference_pos, self.skin - guard):
+                    limit = self.skin - guard
+                    if (self._auto and self._cuda and 2048 <= len(pos) <= 65536
+                            and "dev" in ref and "radii2" not in ref and limit > 0.):
+                        # An outer ASE list can be valid even after one site
+                        # moves past half the skin. Test both nominal bounds.
+                        if _core._skin_fixed_motion(pos, reference_pos, limit):
+                            return True
+                        state = _core._skin_centred(pos, reference_pos, self.skin, limit, ref["roundoff"])
+                        if state:
+                            return state > 0
+                    elif _core._skin_small_motion(pos, reference_pos, limit):
                         return True
             else:
+                if (64 <= len(pos) <= 8192 and "radii2" not in ref and pos.flags.c_contiguous
+                        and cell.flags.c_contiguous and ref["frac"].flags.c_contiguous
+                        and ref["cinv"].flags.c_contiguous and ref["cell"].flags.c_contiguous):
+                    from . import _core
+
+                    if _core._skin_strain_motion(pos, ref["frac"], cell, ref["cinv"], ref["cell"],
+                                                 self.cutoff, self.skin, ref["condition"], ref["position_scale"],
+                                                 ref["roundoff"]):
+                        return True
                 reference_pos = ref["frac"] @ cell
                 dm = ref["cinv"] @ (cell - ref["cell"])
                 eps = float(np.sqrt((dm * dm).sum()))
@@ -1699,7 +1739,7 @@ class SkinGraphBuilder:
         inner = ref.get("inner") if ref is not None else None
         if ref is not None and "contained" in ref:
             if env_get("TM_DETERMINISTIC") not in (None, "", "0"):
-                self._ref = ref = None
+                self._ref = ref = inner = None
             else:
                 inner = ref
         if isinstance(inner, dict) and inner.get("contained") and self._auto:
@@ -1712,14 +1752,23 @@ class SkinGraphBuilder:
                     and _same_flags(pbc, ref["pbc"]) and _same_flags(atoms.numbers, ref["numbers"])
                     and env_get("TM_DETERMINISTIC") in (None, "", "0")
                     and self._small_motion(pos, inner["pos"], inner["contained"])):
+                if "shell" in inner:
+                    inner = self._ase_checked_shell(inner, pos)
                 return inner, cell, pbc, pos
+        # Only fixed-cell hits can use a shell. Neither topology() nor
+        # the ordinary inner-list test may authorise this shorter list.
+        if ref is not None and "shell" in ref:
+            del ref["shell"]
+            ref["inner"] = None
         if ref is not None and ref.pop("try_wider", False):
             expanded = self._ase_widen(atoms, ref)
             if expanded is not None:
                 return expanded
-        previous = self._ref
+        # Let _refresh release expired edge arrays before the new search.
+        del ref, inner
+        builds = self.n_builds
         ref, cell, pbc, pos = self.topology(atoms)
-        if (ref is not previous and self._auto and self.skin == AUTO_SKIN_LARGE
+        if (self.n_builds != builds and self._auto and self.skin == AUTO_SKIN_LARGE
                 and "dev" in ref and "roundoff" in ref):
             ref["try_wider"] = True
         current = self._ase_inner(atoms, ref, cell, pos)
@@ -1740,6 +1789,40 @@ class SkinGraphBuilder:
     def _ase_limit(self, ref, width):
         """Conservative fixed-cell budget for twice the largest displacement."""
         return width - ref["roundoff"] * (self.cutoff + 2 * width + ref["position_scale"])
+
+    @staticmethod
+    def _ase_checked_shell(wide, pos):
+        """The wider displacement bound passed. Check omitted images before retaining the original graph."""
+        if env_get("TM_SM80_ASE_SHELL") == "1" and wide["shell"](pos):
+            return wide["inner"]
+        del wide["shell"]
+        wide["inner"] = None
+        return wide
+
+    def _ase_shell(self, ref, wide, pos):
+        """Optionally keep the narrower list for bounded oscillations on SM80."""
+        import torch
+        from . import _core
+
+        cell = ref["cell"]
+        if (not AUTO_SKIN_ATOMS <= len(pos) <= 8192 or not ref["pbc"].all()
+                or not 0 < ref.n_edges() <= .80 * wide.n_edges() or wide.n_edges() > 128 * len(pos)
+                # The FP32 edge mask can extend beyond the host cutoff.
+                or not 0 < self.cutoff < 1e4 or float(np.float32(self.cutoff)) > self.cutoff
+                or not ref["position_scale"] < 1e4
+                or not (np.diag(cell) > 1.).all() or not (np.diag(cell) < 1e4).all()
+                or not np.array_equal(cell, np.diag(np.diag(cell)))
+                or torch.cuda.get_device_capability(ref["dev"][0].device) != (8, 0)):
+            return wide
+        # Transfer once at widening. Only atoms exceeding half the narrow
+        # skin can pull a missing pair across the cutoff on a later step.
+        try:
+            host = [edge.cpu().numpy() for edge in wide["dev"]]
+            wide["shell"] = _core._skin_shell(ref["pos"], cell, self.cutoff, self.skin, *host)
+        except (MemoryError, torch.cuda.OutOfMemoryError):
+            return wide
+        wide["inner"] = _SkinRecord({k: ref[k] for k in ("dev", "pos", "version", "species", "system")})
+        return self._ase_checked_shell(wide, pos)
 
     def _ase_widen(self, atoms, ref):
         """Try a wider list at the old anchor on an immediate fixed-cell miss.
@@ -1786,7 +1869,10 @@ class SkinGraphBuilder:
         self._small_motion = _core._skin_fixed_motion
         self.n_builds += 1
         self.version = next_graph_version()
-        return self._ref, np.asarray(atoms.cell.array, dtype=np.float64), np.asarray(atoms.pbc, dtype=bool), pos
+        current = self._ref
+        if env_get("TM_SM80_ASE_SHELL") == "1":
+            current = self._ase_shell(ref, current, pos)
+        return current, np.asarray(atoms.cell.array, dtype=np.float64), np.asarray(atoms.pbc, dtype=bool), pos
 
     def _ase_inner(self, atoms, ref, cell, pos):
         """An optional shorter CUDA list for dense, nearly stationary ASE workloads.
@@ -1813,6 +1899,10 @@ class SkinGraphBuilder:
                     import torch
 
                     cap = torch.cuda.get_device_capability(ref["dev"][0].device)
+                    # Remember the measured device families on this list. Avoid
+                    # querying the device on every fixed-cell calculator hit.
+                    if 64 <= len(pos) < AUTO_SKIN_ATOMS and cap in ((8, 0), (10, 0)):
+                        ref["ase_short"] = True
                     if cap == (10, 0) and len(pos) < AUTO_SKIN_ATOMS:
                         ref["inner_delay"] = 255
                     elif len(pos) < 384 and cap != (8, 0):
@@ -1870,19 +1960,54 @@ class SkinGraphBuilder:
             inner["contained"] = self._ase_limit(ref, skin)
             ref["inner"] = inner
             return inner
-        # Both tests bound each component by a quarter of their skin.
-        # By the triangle inequality, a hit around the new anchor also
-        # passes the outer test if the two displacement budgets fit.
+        # The initial component check bounds the separation of the
+        # two centres by less than half the remaining budget in norm.
+        # A move of less than half the inner skin then fits both lists.
         if ("roundoff" in ref and ref["condition"] * np.sqrt(np.finfo(float).eps) < 1
                 and np.isfinite(self.cutoff + self.skin) and ref["pos"].flags.c_contiguous):
             guard = ref["roundoff"] * (self.cutoff + 2 * self.skin + ref["position_scale"])
             remaining = self.skin - guard - skin
             if remaining > 0 and _core._skin_small_motion(pos, ref["pos"], remaining):
-                # Bind lazily so a hit does not have to import the extension again.
-                self._small_motion = _core._skin_small_motion
-                inner["contained"] = skin
+                # On larger lists the Euclidean test can keep bounded
+                # displacements that exceed the component threshold.
+                # Deduct the outer rounding allowance from the inner skin.
+                if (self.skin == AUTO_SKIN_LARGE and ASE_INNER_LIMIT <= len(pos) <= 65536
+                        and guard < .1 * skin):
+                    self._small_motion = _core._skin_fixed_motion
+                    inner["contained"] = skin - guard
+                else:
+                    self._small_motion = _core._skin_small_motion
+                    inner["contained"] = skin
         ref["inner"] = inner
         return inner
+
+    def _ase_midpoint(self, atoms, cell, pbc, pos):
+        """Choose a search centre for an early miss after a fixed-cell restart."""
+        ref = self._ref
+        if (not self._auto or not self._cuda or self.skin != AUTO_SKIN_SMALL
+                or len(pos) != ref["n"] or not 64 <= len(pos) < AUTO_SKIN_ATOMS
+                or "roundoff" not in ref or not pos.flags.c_contiguous or not ref["pos"].flags.c_contiguous
+                or cell.tobytes() != ref["cell"].tobytes() or not pbc.all() or not _same_flags(pbc, ref["pbc"])
+                or not _same_flags(atoms.numbers, ref["numbers"])
+                or ref["condition"] * np.sqrt(np.finfo(float).eps) >= 1
+                or env_get("TM_DETERMINISTIC") not in (None, "", "0") or env_get("TM_ASE_MIDPOINT") == "0"):
+            return None
+        # An early expiry may mean that the first frame was near an
+        # extreme of bounded motion. Leave long-lived lists on the
+        # ordinary path so that searches can follow sustained drift.
+        age = ref.get("inner")
+        if not isinstance(age, int) or not 1 <= age <= ASE_INNER_DELAY:
+            return None
+        import torch
+        from . import _core
+
+        if (ref["dev"][0].device.index != torch.cuda.current_device()
+                or not _core._skin_fixed_motion(pos, ref["pos"], self._ase_limit(ref, ASE_WIDER_SKINS[-1]))):
+            return None
+        anchor = ref["pos"] + .5 * (pos - ref["pos"])
+        scale = np.max(np.abs(anchor), initial=0.)
+        limit = self.skin - ref["roundoff"] * (self.cutoff + 2 * self.skin + scale)
+        return anchor if _core._skin_fixed_motion(pos, anchor, limit) else None
 
     def _refresh(self, atoms):
         self._size_skin(atoms)
@@ -1890,9 +2015,24 @@ class SkinGraphBuilder:
         pbc = np.asarray(atoms.pbc, dtype=bool)
         pos = np.asarray(atoms.positions, dtype=np.float64)
         if not self.reusable(atoms):
+            device = self.backend == "cuda" and len(atoms) <= self.device_lists and _device_lists_on()
+            anchor = None
+            # Repeated recentering would move the list behind a drifting system.
+            if device and not self._ase_midpoint_used and self._ref is not None and self._ref.get("ase_short"):
+                anchor = self._ase_midpoint(atoms, cell, pbc, pos)
             self._ref = None  # (the old list's device arrays go before the search)
-            if self.backend == "cuda" and len(atoms) <= self.device_lists and _device_lists_on():
-                lists = {"dev": _cuda_nl_device(atoms, self.cutoff + self.skin)}
+            if device:
+                try:
+                    dev = _cuda_nl_device(atoms, self.cutoff + self.skin, positions=anchor)
+                except RuntimeError as exc:
+                    # Two sites can swap places without coinciding on either
+                    # physical frame. Never suppress errors at the real positions.
+                    if anchor is None or not _retry_search(exc):
+                        raise
+                    anchor = None
+                    self._ase_midpoint_used = True
+                    dev = _cuda_nl_device(atoms, self.cutoff + self.skin)
+                lists = {"dev": dev}
             else:
                 # the search's own int32 arrays and integer image shifts, without the int64/float64 copies (#168:
                 # 0.1 s of a rebuild at 8M edges); __call__ forms the float64 shifts once per list
@@ -1904,14 +2044,21 @@ class SkinGraphBuilder:
                 cinv = np.linalg.inv(cell)
             else:
                 cinv = False
+            # All reuse checks must refer to the actual search centre.
+            # Evaluation still receives the caller's positions below.
+            centre = pos.copy() if anchor is None else anchor
             self._ref = _SkinRecord(n=len(atoms), numbers=np.array(atoms.numbers), pbc=pbc.copy(),
-                                    pos=pos.copy(), cell=cell.copy(), cinv=cinv,
-                                    frac=pos @ cinv if cinv is not None and cinv is not False else None,
+                                    pos=centre, cell=cell.copy(), cinv=cinv,
+                                    frac=centre @ cinv if cinv is not None and cinv is not False else None,
                                     species=np.asarray(self.species_of(atoms.numbers), dtype=np.int32), **lists)
             if isinstance(cinv, np.ndarray):
                 condition = np.linalg.norm(cell, ord=np.inf) * np.linalg.norm(cinv, ord=np.inf)
                 self._ref.update(condition=condition, roundoff=64 * np.finfo(float).eps * condition,
-                                 position_scale=np.max(np.abs(pos), initial=0.0))
+                                 position_scale=np.max(np.abs(centre), initial=0.0))
+            if anchor is not None:
+                self._ase_midpoint_used = True
+                # The anchor checks include the original device and cell.
+                self._ref.update(inner=None, ase_short=True)
             self.n_builds += 1
             self.version = next_graph_version() if self.skin > 0 else -1
         return cell, pbc, pos

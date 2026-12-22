@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <vector>
 
 #include "turbomace/neighbors.hpp"
@@ -526,10 +527,82 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
     if (out.shape(0) != cov.shape(0) || out.shape(1) != 3) throw std::invalid_argument("incompatible RMSD batches");
     for (size_t s = 0; s < cov.shape(0); ++s) cv_rotation(cov.data()+9*s, out.data()+9*s);
   }, nb::arg("covariance").noconvert(), nb::arg("rotation").noconvert());
+  using SkinPositions = nb::ndarray<const double, nb::shape<-1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  // Sufficient version of SkinGraphBuilder.reusable's changed-cell test.
+  // A false result asks Python to run the full test, never to rebuild.
+  m.def("_skin_strain_motion", [](SkinPositions pos, SkinPositions frac, SkinPositions cell,
+                                   SkinPositions inv, SkinPositions old, double cutoff, double skin,
+                                   double condition, double scale, double rounding) {
+    const size_t n = pos.shape(0);
+    if (n != frac.shape(0) || cell.shape(0) != 3 || inv.shape(0) != 3 || old.shape(0) != 3 ||
+        !(64 <= n && n <= 8192 && 0. < skin && skin <= 1. && 0. < cutoff && cutoff <= 12. &&
+          0. < condition && condition <= 1e3 && 0. <= scale && scale <= 1e4 &&
+          0. < rounding && rounding <= 1e-9)) return false;
+    const double *p = pos.data(), *q = frac.data(), *b = cell.data(), *c = inv.data(), *a = old.data();
+    for (const double* ptr : {p, q, b, c, a})
+      if (!ptr || reinterpret_cast<uintptr_t>(ptr) % alignof(double)) return false;
+    for (int i = 0; i < 9; ++i)
+      if (!(std::abs(b[i]) <= 1e4 && std::abs(a[i]) <= 1e4 && std::abs(c[i]) <= 100.)) return false;
+
+    // Use exactly the two matrix products from the original strain rule.
+    double f[9] = {}, eps2 = 0.;
+    for (int i = 0; i < 9; i += 3) for (int j = 0; j < 3; ++j) {
+      double dm = 0.;
+      for (int k = 0; k < 3; ++k) {
+        f[i + j] += c[i + k] * b[3 * k + j];
+        dm += c[i + k] * (b[3 * k + j] - a[3 * k + j]);
+      }
+      if (!(std::abs(f[i + j]) <= 1.3)) return false;
+      eps2 += dm * dm;
+    }
+    if (!(eps2 <= .05)) return false;
+    // Gershgorin's theorem applied to F F^T gives a lower bound on
+    // the square of the minimum stretch. Leave loose bounds to the SVD.
+    double lower = 2.;
+    for (int i = 0; i < 9; i += 3) {
+      double row = 0.;
+      for (int j = 0; j < 9; j += 3) {
+        const double dot = f[i]*f[j] + f[i+1]*f[j+1] + f[i+2]*f[j+2];
+        row += i == j ? dot : -std::abs(dot);
+      }
+      lower = std::min(lower, row);
+    }
+    if (!(lower > .25)) return false;
+    // eps < .25 and twice the maximum residual < 4. With each dot product
+    // term bounded by 2e6, reserve a further margin for double arithmetic.
+    const double radius = cutoff + skin;
+    const double guard = rounding * ((radius + scale) * 1.25 + 4.) + 1e-6;
+    const double room = std::sqrt(lower) * radius - cutoff - guard;
+    if (!(room > 0.)) return false;
+
+    // Every centred residual lies in the translated coordinate bounds.
+    // Twice the farthest corner distance bounds the two largest lengths.
+    double sum[3] = {}, lo[3] = {1., 1., 1.}, hi[3] = {-1., -1., -1.};
+    for (size_t i = 0; i < 3 * n; i += 3) {
+      if (!(std::abs(q[i]) <= 128. && std::abs(q[i+1]) <= 128. && std::abs(q[i+2]) <= 128.))
+        return false;
+      for (int j = 0; j < 3; ++j) {
+        const double d = p[i+j] - (q[i]*b[j] + q[i+1]*b[j+3] + q[i+2]*b[j+6]);
+        if (!(std::abs(d) < 1.)) return false;
+        sum[j] += d;
+        lo[j] = std::min(lo[j], d);
+        hi[j] = std::max(hi[j], d);
+      }
+    }
+    double box2 = 0.;
+    for (int j = 0; j < 3; ++j) {
+      const double mean = sum[j] / double(n);
+      const double x = std::max(hi[j] - mean, mean - lo[j]);
+      box2 += x * x;
+    }
+    return 4. * box2 < room * room;
+  }, nb::arg("positions").noconvert(), nb::arg("fractional").noconvert(), nb::arg("cell").noconvert(),
+     nb::arg("inverse").noconvert(), nb::arg("old_cell").noconvert(), nb::arg("cutoff"), nb::arg("skin"),
+     nb::arg("condition"), nb::arg("scale"), nb::arg("roundoff"));
+
   // A sufficient fixed-cell reuse test. Each component is below skin/4,
   // so twice the largest Euclidean displacement is below sqrt(3)*skin/2.
   // Keep the original norm test for all other cases, including NaNs.
-  using SkinPositions = nb::ndarray<const double, nb::shape<-1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
   m.def("_skin_small_motion", [](SkinPositions pos, SkinPositions ref, double skin) {
     if (pos.shape(0) != ref.shape(0) || !(skin > 0.0 && skin < 1e150)) return false;
     const double limit = 0.25 * skin;
@@ -556,6 +629,71 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   };
   m.def("_skin_fixed_motion", fixed_motion, nb::arg("positions").noconvert(),
         nb::arg("reference").noconvert(), nb::arg("skin"));
+
+  // Fixed cell only. Return 1 for reuse, -1 for expiry and 0 to defer.
+  // Keep the uncentred check as either bound alone can suffice for reuse.
+  m.def("_skin_centred", [](SkinPositions pos, SkinPositions ref, double skin, double limit, double roundoff) {
+    const size_t n = pos.shape(0);
+    const double *p = pos.data(), *q = ref.data();
+    if (n != ref.shape(0) || n < 2 || n > 65536 || !(skin > 0. && skin < 1e150) ||
+        (reinterpret_cast<uintptr_t>(p) | reinterpret_cast<uintptr_t>(q)) % alignof(double)) return 0;
+    double x = 0., y = 0., z = 0., largest = 0.;
+    for (size_t i = 0; i < 3 * n; i += 3) {
+      const double u = p[i] - q[i], v = p[i + 1] - q[i + 1], w = p[i + 2] - q[i + 2];
+      x += u;
+      y += v;
+      z += w;
+      largest = std::max(largest, u * u + v * v + w * w);
+    }
+    if (!(largest > (.25 + 1e-9) * skin * skin && std::isfinite(largest) &&
+          std::isfinite(x) && std::isfinite(y) && std::isfinite(z))) return 0;
+    x /= n;
+    y /= n;
+    z /= n;
+    double first = 0., second = 0.;
+    for (size_t i = 0; i < 3 * n; i += 3) {
+      const double u = (p[i] - q[i]) - x, v = (p[i + 1] - q[i + 1]) - y, w = (p[i + 2] - q[i + 2]) - z;
+      const double r2 = u * u + v * v + w * w;
+      second = std::max(second, std::min(first, r2));
+      first = std::max(first, r2);
+    }
+    // The mean can accumulate O(n * eps * peak) error. Leave a margin
+    // on both sides, including for a large common translation.
+    const double peak = std::sqrt(largest), margin = 1e-9 * (skin + peak);
+    const double relative = std::sqrt(first) + std::sqrt(second);
+    if (relative > skin + margin) return -1;
+    // limit already accounts for the cutoff, skin and reference scale.
+    // Include the actual displacement in the full guard as reusable does.
+    if (0. < limit && limit <= skin && roundoff > 0. &&
+        relative + margin + 2. * roundoff * peak < limit) return 1;
+    return 0;
+  }, nb::arg("positions").noconvert(), nb::arg("reference").noconvert(), nb::arg("skin"),
+        nb::arg("limit"), nb::arg("roundoff"));
+
+  // A projected centre is a search hint only. The caller still applies
+  // the complete displacement bound at the actual geometry.
+  using SkinCentre = nb::ndarray<double, nb::shape<-1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  m.def("_skin_project", [](SkinPositions pos, SkinPositions prev, SkinPositions ref, double lead, SkinCentre out) {
+    const size_t n = pos.shape(0);
+    const double *p = pos.data(), *q = prev.data(), *r = ref.data();
+    double* target = out.data();
+    if (ref.shape(0) != n || prev.shape(0) != n || out.shape(0) != n ||
+        (reinterpret_cast<uintptr_t>(p) | reinterpret_cast<uintptr_t>(q) | reinterpret_cast<uintptr_t>(r) |
+         reinterpret_cast<uintptr_t>(target)) % alignof(double)) return -1.;
+    double dot = 0., step2 = 0., drift2 = 0., scale = 0.;
+    for (size_t i = 0; i < 3 * n; ++i) {
+      const double step = p[i] - q[i], drift = p[i] - r[i];
+      dot += step * drift;
+      step2 += step * step;
+      drift2 += drift * drift;
+      // Match the separate NumPy multiply and add in the search hint.
+      const volatile double offset = lead * step;
+      target[i] = p[i] + offset;
+      scale = std::max(scale, std::abs(target[i]));
+    }
+    return dot > 0. && std::isfinite(dot) && dot * dot >= .49 * step2 * drift2 ? scale : -1.;
+  }, nb::arg("positions").noconvert(), nb::arg("previous").noconvert(), nb::arg("reference").noconvert(),
+     nb::arg("lead"), nb::arg("centre").noconvert());
 #ifdef TURBOMACE_CUDA
   // Capture the invariant arguments of a synchronous skin submission. Keep the
   // pinned views alive and take the current engine, positions and stream on each hit.
@@ -587,6 +725,113 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   using SkinRadii = nb::ndarray<const double, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
   using SkinRows = nb::ndarray<int32_t, nb::ndim<1>, nb::numpy, nb::device::cpu, nb::c_contig>;
   using SkinImages = nb::ndarray<int32_t, nb::shape<-1, 3>, nb::numpy, nb::device::cpu, nb::c_contig>;
+  // Retain the original list after widening if no omitted image has
+  // entered the cutoff. The caller checks the wider skin on every hit.
+  // Store both endpoints, even for an asymmetric input. If both move by
+  // less than half the original skin, their pair needs no distance test.
+  m.def("_skin_shell", [](SkinPositions ref, SkinPositions cell, double cutoff, double skin,
+                          SkinRows snd, SkinRows rcv, SkinImages images) {
+    const size_t n = ref.shape(0), count = snd.shape(0);
+    if (cell.shape(0) != 3 || count != rcv.shape(0) || count != images.shape(0) ||
+        !(skin > 4e-6 && skin <= 1 && cutoff > 0 && cutoff < 1e4) ||
+        (reinterpret_cast<uintptr_t>(ref.data()) | reinterpret_cast<uintptr_t>(cell.data())) % alignof(double) ||
+        (reinterpret_cast<uintptr_t>(snd.data()) | reinterpret_cast<uintptr_t>(rcv.data()) |
+         reinterpret_cast<uintptr_t>(images.data())) % alignof(int32_t))
+      throw nb::value_error("invalid skin shell arrays");
+    // Index each shell entry at both endpoints. Even a single directed image
+    // must be visited if either of its endpoints moves beyond its local bound.
+    struct Row { size_t begin; double limit2; };
+    struct Contact { int32_t i, j; uint32_t forward, reverse; };
+    struct Edge { int32_t other; uint32_t shift; };
+    struct Shift { double x, y, z; };
+    std::vector<Row> rows(n + 1, {0, (cutoff + 1.) * (cutoff + 1.)});
+    std::vector<Contact> shell;
+    shell.reserve(count);
+    const double start = cutoff + skin - 1e-6;
+    const double lx = cell(0, 0), ly = cell(1, 1), lz = cell(2, 2);
+    // Reuse the 27 adjacent cell shifts. One base-3 index addresses
+    // each shift, and reversing all three signs changes id to 26 - id.
+    std::vector<Shift> shifts;
+    shifts.reserve(27);
+    for (int x = -1; x <= 1; ++x)
+      for (int y = -1; y <= 1; ++y)
+        for (int z = -1; z <= 1; ++z) shifts.push_back({x * lx, y * ly, z * lz});
+    // Copy the anchor, as a later mutation must not change the test.
+    std::vector<double> anchor(3 * n);
+    if (n) std::memcpy(anchor.data(), ref.data(), anchor.size() * sizeof(double));
+    const double* q = anchor.data();
+    const int32_t* image = images.data();
+    for (size_t e = 0; e < count; ++e) {
+      const int32_t i = snd.data()[e], j = rcv.data()[e];
+      if (size_t(i) >= n || size_t(j) >= n) throw nb::value_error("invalid skin shell endpoint");
+      const int32_t x = image[3 * e], y = image[3 * e + 1], z = image[3 * e + 2];
+      const double* u = q + 3 * size_t(i);
+      const double* v = q + 3 * size_t(j);
+      const double sx = x * lx, sy = y * ly, sz = z * lz;
+      const double a = v[0] - u[0] + sx, b = v[1] - u[1] + sy, c = v[2] - u[2] + sz;
+      const double d2 = a * a + b * b + c * c;
+      if (d2 < start * start) continue;
+      if (!std::isfinite(d2)) throw nb::value_error("invalid skin shell distance");
+      uint32_t f, rev;
+      if (x >= -1 && x <= 1 && y >= -1 && y <= 1 && z >= -1 && z <= 1) {
+        f = uint32_t(13 + 9 * x + 3 * y + z);
+        rev = 26 - f;
+      } else {
+        // Multiple cell crossings and unwrapped coordinates. Avoid negating INT32_MIN.
+        if (shifts.size() > std::numeric_limits<uint32_t>::max() - 1) throw std::bad_alloc();
+        f = uint32_t(shifts.size());
+        rev = f + 1;
+        shifts.push_back({sx, sy, sz});
+        shifts.push_back({-sx, -sy, -sz});
+      }
+      shell.push_back({i, j, f, rev});
+      ++rows[i].begin;
+      ++rows[j].begin;
+      rows[i].limit2 = std::min(rows[i].limit2, d2);
+      rows[j].limit2 = std::min(rows[j].limit2, d2);
+    }
+    // If neither endpoint triggers a check, the sum of their motions
+    // is below this image's initial gap minus 3e-6. This leaves 2e-6
+    // slack relative to the guarded radius. Cap the initial gap at 1 A.
+    size_t offset = 0;
+    for (auto& r : rows) {
+      offset += r.begin;
+      r.begin = offset;
+      const double half = .5 * (std::sqrt(r.limit2) - cutoff - 3e-6);
+      r.limit2 = half * half;
+    }
+    // Fill backwards from the cumulative row ends. The sentinel
+    // row is untouched by the scatter and records the end of the last row.
+    std::vector<Edge> edges(offset);
+    for (const auto& e : shell) {
+      edges[--rows[e.i].begin] = {e.j, e.forward};
+      edges[--rows[e.j].begin] = {e.i, e.reverse};
+    }
+    const double radius = cutoff + 1e-6;
+    return nb::cpp_function([rows = std::move(rows), edges = std::move(edges), shifts = std::move(shifts),
+                             anchor = std::move(anchor), radius, n](SkinPositions pos) {
+      if (pos.shape(0) != n || reinterpret_cast<uintptr_t>(pos.data()) % alignof(double)) return false;
+      const double* p = pos.data();
+      const double* q = anchor.data();
+      for (size_t i = 0; i < n; ++i) {
+        const double* u = p + 3 * i;
+        const double* v0 = q + 3 * i;
+        const double x = u[0] - v0[0], y = u[1] - v0[1], z = u[2] - v0[2];
+        const double u2 = x * x + y * y + z * z;
+        if (u2 < rows[i].limit2) continue;
+        if (!std::isfinite(u2)) return false;
+        for (size_t k = rows[i].begin; k < rows[i + 1].begin; ++k) {
+          const auto& e = edges[k];
+          const auto& s = shifts[e.shift];
+          const double* v = p + 3 * size_t(e.other);
+          const double a = v[0] - u[0] + s.x, b = v[1] - u[1] + s.y, c = v[2] - u[2] + s.z;
+          if (!(a * a + b * b + c * c > radius * radius)) return false;
+        }
+      }
+      return true;
+    }, nb::arg("positions").noconvert());
+  }, nb::arg("ref").noconvert(), nb::arg("cell").noconvert(), nb::arg("cutoff"), nb::arg("skin"),
+     nb::arg("snd").noconvert(), nb::arg("rcv").noconvert(), nb::arg("images").noconvert());
   m.def("_skin_compact", [](SkinPositions pos, SkinPositions cell, SkinRadii radii, double cutoff,
                             SkinRows snd, SkinRows rcv, SkinImages images) {
     const size_t n = pos.shape(0), count = snd.shape(0);

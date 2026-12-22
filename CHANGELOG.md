@@ -2,6 +2,114 @@
 
 ## Unreleased
 
+- On A100, eligible short fp32 calls can prefetch linear inputs and write
+  results directly to pinned host memory. MPA-0 can fuse density and
+  repulsion for up to 96 edges per atom in fp32 and mixed precision.
+  Eligible fp32 graphs also share spline lookup with geometry and
+  combine the readout with its density gradient.
+  Eligible 128-channel contractions can share readout weights and
+  combine input scaling with the density gradient in fp32 and mixed
+  precision. Set `TM_SM80_TREE=0` to opt out.
+  The first convolution can reuse the current spline locations in
+  reverse for one or three species. Set `TM_SM80_BASIS_LOC=0` to opt out.
+  Eligible joint receivers reuse the spline order, which can change
+  gradient rounding. Set `TM_SM80_SORTED_RECV=0` to opt out.
+- On a full A100, reuse spline coefficients across adjacent edges and
+  select shorter mixed-precision basis tiles and compensated message
+  products for eligible single-element graphs. See `TM_SM80_SHORT_CONV`
+  and `TM_SM80_MIXED_PRODUCT` for opt-outs.
+- Protect pending ASE results through host copy-out, including calls from
+  another calculator sharing the model. Restore the active CUDA device
+  after cross-device ASE calls and native calibration.
+- Eligible fixed-cell SM80 fp32 spline trajectories can adjust the skin
+  and project the search centre to reduce rebuild frequency.
+  Set `TM_SM80_MD_SKIN=0` to opt out. This can affect fp32 rounding.
+  On eligible larger graphs the forward convolution skips inactive
+  edges in groups of 32. Set `TM_SM80_MD_FWD=0` to disable this kernel.
+- Removed a reference cycle between a model and its neighbour lists.
+  Discarding the last model reference now releases these resources
+  without waiting for Python's cyclic garbage collector.
+- For a single fully periodic structure on SM80, eligible fp32 CUDA
+  calculations can reuse neighbour lists up to 65,536 atoms when the
+  previous edge count and free GPU memory allow. Fixed-cell searches
+  reuse bin metadata and release expired edge arrays before rebuilding.
+- Eligible short CUDA graphs can fold the first convolution from 128
+  atoms on a full A100 and 208 atoms on a B200. Compact angular
+  gradients and per-row splits depend on the precision and stored
+  neighbour count. These changes can affect rounding.
+- Added `model.autotune(atoms)` for repeated short native calls in
+  CUDA fp32 or mixed precision. The search checks energy, forces and
+  stress against exact fp64 and rechecks cached choices.
+- On a full A100 or B200, short single-system CUDA graphs can
+  re-instantiate their executable after an atom-count change. At
+  fixed size the normal in-place update policy still applies.
+- Large SM80 fp32 and mixed force launches can finish the virial reduction.
+  SM100 uses vector stores for aligned degree-three harmonic rows. Set
+  `TM_GEOM_VEC=1` to try these stores on SM80.
+
+- Large neighbour-list and ASE cache checks avoid copying both atomic
+  number arrays to bytes. Cached results and prepared launches also
+  detect substitutions hidden by a masked array's fill value.
+
+- CUDA host result collection follows the device and stream used for
+  submission even if copying an ASE structure changes the current device
+  or stream. A failed CUDA launch or transfer invalidates the cached
+  graph before retry. Snapshot and warning callbacks cannot start a
+  second calculation on the same model while its result is pending.
+  If a larger CUDA allocation fails, a retry at the previous size
+  keeps the matching host and device buffers. Device graphs also
+  recheck tensor layouts when storage addresses stay the same.
+
+- ASE releases expired CUDA neighbour arrays before allocating the
+  replacement list, including after a narrower list has been tried.
+  At 2,048–65,536 atoms, a fixed-cell displacement check can keep a
+  shorter list across more finite-difference evaluations.
+
+- CUDA builds small neighbour lists by ranking atoms within their bins.
+  A100 and B200 can buffer nearby pairs during the fill pass and skip
+  sorting identical system indices. The directed edge order is unchanged.
+
+- Automatic CUDA neighbour lists now account for roundoff in fast
+  displacement checks. This prevents reuse of a list missing a periodic
+  image near the cutoff when coordinates are far outside the cell.
+- On A100, mixed-precision CUDA spline models with an MP-0 or MPA-0 layout
+  can now [reuse a neighbour list](docs/guide/compute.md#automatic-neighbour-list-reuse)
+  between nearby single-structure force calls with 64–32,768 atoms.
+  Short mixed graphs can also use masked 128-column linear kernels
+  and a four-way split in the convolution. Eligible unsplit linear products
+  prefetch input tiles, and short single-species angular receivers can
+  run with two blocks per atom. Eligible graph replays can
+  write energy, forces and stress directly to pinned host memory.
+- A100 and B200 can adjust the padding after short-lived mixed-precision
+  lists and try a single midpoint search on small fixed-cell ASE restarts.
+  On B200, single-structure mixed and FP32 spline calls with
+  2,048–65,536 atoms can adapt the padding and search centre to
+  recent motion. Above 8,192 atoms, the next search can use 0.40 Å
+  of padding after a short-lived list expires.
+  A new one-pass test checks whether the list is still valid after a
+  cell change. For repeated changes, eligible mixed-precision calls
+  check motion against the original list at up to two other cells.
+  A numeric skin keeps its requested width.
+- On A100 and B200, the ASE calculator can return energy, forces and stress
+  directly from a prepared CUDA transfer on small, fixed-cell systems.
+  On B200, eligible compact backward convolutions also reuse the angular
+  gradient to evaluate a cubic term. Set `TM_SM100_CUBIC=0` to restore
+  the direct calculation.
+- On 148-SM B200 GPUs, eligible scalar-input convolutions use fewer
+  warps per receiver on short graphs. For mixed single-species cells
+  with 176–296 atoms and 32–64 stored edges per atom on average,
+  eligible CUDA 13 builds choose two to five angular blocks per row.
+  Set `TM_CONV_L0_RJ=0` to retain the previous splits.
+  Eligible A100 and B200 graphs can keep
+  sorting buffers between rebuilds while memory is available.
+  Fixed-cell automatic lists with 2,048–65,536 atoms can check
+  for expiry without allocating displacement arrays on the host.
+- On A100, eligible fp32 and mixed forward convolutions skip the inactive
+  tail of sorted neighbour lists. For fixed-cell ASE trajectories,
+  `TM_SM80_ASE_SHELL=1` can retain a shorter list by checking omitted
+  pairs on the host. Cutoffs that round up in FP32 keep the wider list.
+  See [ASE calculator lists](docs/guide/compute.md#ase-calculator-lists).
+
 - CUDA can reuse checked neighbour lists on more fixed-cell ASE calls
   and on one-system batches on B200. The automatic calculator can widen
   a list after an immediate miss or shrink it when motion stays small.

@@ -206,12 +206,13 @@ struct DGraph {
   bool counts_built = false;
   bool internal_shifts = false;
   DBuf<double> vec, r;  // edge geometry is float64 (unit vectors are vec * (1 / r), recomputed)
-  // scratch of the device graph build kept between builds of graphs up to kScratchEdges edges (build_graph_device,
-  // TM_GRAPH_SCRATCH): no cudaMalloc/cudaFree per build
+  // Keep sort and scan storage across small builds and selected larger builds.
+  static constexpr int64_t scratch_limit = int64_t(1) << 19;
+  bool wide_scratch = false;
   DBuf<char> scr[10];
   DBuf<int64_t> scr_elem;
   DBuf<char> mscr;  // the spatial pre-sort's scratch (TM_MORTON), kept with scr
-  // prepare_graph: edge_perm's buffer kept between device builds of graphs up to kScratchEdges edges (g.edge_perm
+  // prepare_graph: edge_perm's buffer kept between small or wide device builds (g.edge_perm
   // itself must be empty once the shifts are internal: k_geom reads the caller's shifts through it when it is set), and
   // the width of the image indices the device build's check saw (0: all in [-1, 1], 1: int8, 2: int32, -1: not checked)
   DBuf<int32_t> edge_perm_keep;
@@ -221,6 +222,14 @@ struct DGraph {
   DBuf<uint8_t> ishp_keep;
   int shift_width = -1;
   cudaEvent_t scr_ev = nullptr;  // recorded after the last stream-ordered use of scr (destroyed with the engine)
+
+  void release_scratch() {
+    for (auto& b : scr) b = DBuf<char>();
+    scr_elem = DBuf<int64_t>();
+    mscr = DBuf<char>();
+    edge_perm_keep = DBuf<int32_t>();
+    wide_scratch = false;
+  }
 };
 
 // The rows the ops work on: the whole graph, or one receiver tile of a tiled layer. Ops index
@@ -423,14 +432,22 @@ struct CudaEngineImpl {
   // The opt-in search shares one set of compiled candidates. Graph executables
   // are invalidated separately on each change of launch configuration.
   struct ForwardSchedule {
-    enum { Auto, Linear, Slab, Reuse, Pair, Four };
+    enum { Auto, Linear, Slab, Reuse, Pair, Four, Basis, Compact };
+    bool mixed = false;
     int mode = Auto, secondary = Auto;
     int64_t atoms = 0, edges = 0, secondary_edges = 0, applied_epoch = -1;
     std::vector<int32_t> elements;
+    // Prepared species can include absent elements. Match the live counts
+    // used by the calibration cache even when the prepared set stays put.
+    std::vector<int64_t> element_offsets;
 
+    bool matches_graph(const CudaEngineImpl& e) const {
+      return e.g.N == atoms && e.g.S == 1 && !e.tf32 && e.mixed == mixed &&
+             e.present == elements && e.g.elem_ptr_h == element_offsets;
+    }
     bool enabled() const { return mode || secondary; }
     int select(const CudaEngineImpl& e) const {
-      if (e.g.N != atoms || e.g.S != 1 || e.present != elements) return Auto;
+      if (!matches_graph(e)) return Auto;
       auto near = [&](int64_t count) { return e.g.E >= count - count / 16 && e.g.E <= count + count / 16; };
       if (near(edges)) return mode;
       return secondary && near(secondary_edges) ? secondary : Auto;
@@ -444,6 +461,7 @@ struct CudaEngineImpl {
   int64_t gkey[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
   int64_t gwarm[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
   bool static_io = false;  // CudaEngine::set_static_io
+  bool static_plan_ready = false;  // the previous static launch qualifies for untiled plan reuse
   // the position, energy, force, virial, cell and (edge-array graphs) shift addresses the captured graph uses (static
   // IO), and those of the last graph-eligible call (static IO of edge-array graphs needs two equal calls in a row)
   int64_t gio[7] = {};  // also key the mapped input address when embedding uploads positions
@@ -884,10 +902,7 @@ struct CudaEngineImpl {
     loc_t = DBuf<fp>();
     loc_o = DBuf<int32_t>();
     loc_ot = DBuf<fp>();
-    for (auto& b : g.scr) b = DBuf<char>();
-    g.scr_elem = DBuf<int64_t>();
-    g.mscr = DBuf<char>();
-    g.edge_perm_keep = DBuf<int32_t>();
+    g.release_scratch();
     g.sender_keep = DBuf<int32_t>();
     g.ishp_keep = DBuf<uint8_t>();
     hk_dev = DBuf<fp>();

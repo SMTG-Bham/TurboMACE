@@ -19,12 +19,13 @@ namespace {
 // ---------------------------------------------------------------- simple node ops
 template <bool Reset = false>
 __global__ void k_embed(int64_t N, int64_t D, const int32_t* species, const fp* table, fp* o, int* error = nullptr,
-                        const double* src = nullptr, double* dst = nullptr) {
+                        const double* src = nullptr, double* dst = nullptr, int64_t words = 0) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if constexpr (Reset) {
     if (!i) *error = 0;
-    // The next geometry launch consumes all three components from device memory.
-    if (src && i < 3 * N) dst[i] = src[i];
+    // The next launch consumes the positions and optional cell. Copy
+    // padding as bytes, without reading its contents as a floating value.
+    if (src && i < words) memcpy(dst + i, src + i, sizeof(double));
   }
   if (i >= N * D) return;
   const int64_t n = i / D, d = i % D;
@@ -310,7 +311,7 @@ constexpr int MAXSEG = 24, MAXTERM = 48;
 struct Term {
   const fp* x;  // rows of K contiguous values
   const fp* w;  // forward: [K, cols] row-major; transposed (backward): [cols, K]
-  int K, pad;  // pad: k_lin_mx (fp16 weight halves in w): the block's weight scale exponent
+  int K, pad;  // k_lin_mx: the weight exponent, or the FP32 readout's number of K groups
 };
 struct Seg {
   fp* y;  // rows x cols, row-major
@@ -1034,6 +1035,111 @@ __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_cons
   }
 }
 
+// Short graphs have relatively few output tiles. Keep the ordinary
+// 64 x 32 tile and FP32 FMA order, staging 16 input channels at a time.
+// Consecutive lanes in a warp fetch four adjacent output columns each.
+// Each lane accumulates four rows spaced 16 apart so the shared reads
+// from a group of rows map to distinct banks.
+template <bool SC, int IN = 128, int C = 128>
+__global__ void __launch_bounds__(lsm::NT) k_lin_short_staged(const __grid_constant__ lsm::Args a) {
+  if constexpr (sizeof(fp) == 4) {
+    using namespace lsm;
+    constexpr int N = TN, M = 64, T = NT, K = 16, R = 4;
+    static_assert(T == 128 && N == 32 && C % N == 0 && IN % K == 0 && IN >= 3 * K);
+    const int b = int(blockIdx.x);
+    int si = 0;
+    while (si + 1 < a.nseg && a.s[si + 1].cta0 <= b) ++si;
+    const Seg S = a.s[si];
+    const int local = b - S.cta0;
+    const int r0 = local / (C / N) * M, c0 = local % (C / N) * N;
+    const int tid = int(threadIdx.x), row = tid / 8, col = tid % 8 * 4;
+    auto rr = [&](int i) { return row + i * (M / R); };
+    float acc[R][4] = {};
+    auto product = [&](int i, float x, float4 y) {
+      acc[i][0] = fma(x, y.x, acc[i][0]);
+      acc[i][1] = fma(x, y.y, acc[i][1]);
+      acc[i][2] = fma(x, y.z, acc[i][2]);
+      acc[i][3] = fma(x, y.w, acc[i][3]);
+    };
+
+    {
+      constexpr int A = K + 4, AV = M * K / (T * 4), BV = K * N / (T * 4);
+      static_assert(AV == 2 && BV == 1);
+      static_assert(4 * (M * A + K * N) * sizeof(float) <= 48 * 1024);
+      __shared__ __align__(16) float xs[4][M][A];
+      __shared__ __align__(16) float ws[4][K][N];
+      auto issue = [&](int chunk) {
+        const Term L = a.t[S.t0 + chunk / (IN / K)];
+        const int k0 = chunk % (IN / K) * K, stage = chunk & 3;
+#pragma unroll
+        for (int j = 0; j < AV; ++j) {
+          const int idx = tid + T * j, r = idx / (K / 4), k = idx % (K / 4) * 4;
+          const bool live = r0 + r < S.rows;
+          const auto* src = live ? L.x + int64_t(r0 + r) * IN + k0 + k : L.x;
+          tc_cp16(&xs[stage][r][k], src, live);
+        }
+#pragma unroll
+        for (int j = 0; j < BV; ++j) {
+          const int idx = tid + T * j, k = idx / (N / 4), c = idx % (N / 4) * 4;
+          tc_cp16(&ws[stage][k][c], L.w + (k0 + k) * C + c0 + c, true);
+        }
+        asm volatile("cp.async.commit_group;" ::: "memory");
+      };
+      // Each term spans at least three chunks. At loop entry, three
+      // chunks are in flight until the tail. The wait releases the
+      // oldest. The barrier also retires readers of the preceding slot
+      // before issue() wraps to it. Drain every copy in the last two.
+      const int chunks = S.nt * (IN / K);
+      issue(0);
+      issue(1);
+      issue(2);
+#pragma unroll 4
+      for (int chunk = 0; chunk < chunks; ++chunk) {
+        if (chunk + 2 < chunks) asm volatile("cp.async.wait_group 2;" ::: "memory");
+        else asm volatile("cp.async.wait_group 0;" ::: "memory");
+        __syncthreads();
+        if (chunk + 3 < chunks) issue(chunk + 3);
+        const int stage = chunk & 3;
+#pragma unroll
+        for (int k = 0; k < K; k += 4) {
+          float4 xv[R];
+#pragma unroll
+          for (int i = 0; i < R; ++i)
+            xv[i] = *reinterpret_cast<const float4*>(&xs[stage][rr(i)][k]);
+#pragma unroll
+          for (int q = 0; q < 4; ++q) {
+            const float4 y = *reinterpret_cast<const float4*>(&ws[stage][k + q][col]);
+#pragma unroll
+            for (int i = 0; i < R; ++i) {
+              const float4 x = xv[i];
+              product(i, q == 0 ? x.x : q == 1 ? x.y : q == 2 ? x.z : x.w, y);
+            }
+          }
+        }
+      }
+    }
+#pragma unroll
+    for (int i = 0; i < R; ++i) {
+      const int r = r0 + rr(i), c = c0 + col;
+      if (r >= S.rows) continue;
+      float inv = 1.f;
+      if constexpr (SC) inv = 1.f / (a.sa * S.rs[r / S.rd] + a.sb);
+#pragma unroll
+      for (int j = 0; j < 4; ++j) {
+        if (S.bias) acc[i][j] += S.bias[c + j];
+        if constexpr (SC) acc[i][j] *= inv;
+      }
+      float4* dst = reinterpret_cast<float4*>(S.y + int64_t(r) * C + c);
+      if (a.acc) {
+        const float4 v = *dst;
+        acc[i][0] = v.x + acc[i][0]; acc[i][1] = v.y + acc[i][1];
+        acc[i][2] = v.z + acc[i][2]; acc[i][3] = v.w + acc[i][3];
+      }
+      *dst = make_float4(acc[i][0], acc[i][1], acc[i][2], acc[i][3]);
+    }
+  }
+}
+
 // ---------------------------------------------------------------- large-graph linears without TF32 (TM_LIN_BIG, #763)
 // The segments and terms of k_lin_small (one launch per linear and pass, the paths into an output summed in registers,
 // written once) in large tiles for graphs above the small-row limit, where these linears ran one cuBLAS GEMM per path
@@ -1448,9 +1554,11 @@ static auto simt_scale(int sc) {
 // every path into its output must agree on the channel dimensions.
 static auto simt_kernel(const lsm::Args& a, int sc, const CudaEngineImpl& E, bool basis = false) {
   static const bool tune = !std::getenv("TM_LIN_BIG_BN");
-  // The fixed channel dimensions also help medium SM80 graphs. Preserve
-  // explicit tuning and use the same masked row tails as on SM100.
-  const bool ampere = E.sm80 && E.g.N >= 1024 && E.g.N <= 2048 && !E.active_tile_rows &&
+  // Use the existing fixed channels and row masks for large single-system
+  // SM80 launches too. Keep the crossover with cuBLAS and explicit tuning.
+  static const bool large = env_on("TM_SM80_LARGE_LINEAR");
+  const bool bulk = large && E.g.S == 1 && E.g.N >= 4096 && E.g.N <= 65536;
+  const bool ampere = E.sm80 && ((E.g.N >= 1024 && E.g.N <= 2048) || bulk) && !E.active_tile_rows &&
                       !E.halo.on && !E.alch && !E.repeated_weights && !E.checkpoint &&
                       !E.tf32 && auto_mx_basis();
   if (E.mixed || (!E.sm100 && !ampere) || !tune || (a.trans && !a.wt)) return simt_scale(sc);
@@ -1502,6 +1610,7 @@ static auto simt_kernel(const lsm::Args& a, int sc, const CudaEngineImpl& E, boo
 // one sum in a fixed order (terms in order, k ascending) that depends on nothing but its row and column.
 // SC as k_lin_tc2's: 1, the outputs times 1 / (a rho + b) (forward); 2, the A rows times it as they are read.
 namespace lsm {
+enum class MxReadout { None, Forward, Backward };
 constexpr int MXM = 128, MXK = 32, MXAS = MXK + 8, MXBS = MXK + 8;  // rows per CTA, K chunk, smem row strides
 template <int BN, int Rows = MXM> constexpr int mx_stage() {
   return Rows * MXAS * 4 + 2 * BN * MXBS * 2;  // bytes per stage
@@ -1544,7 +1653,7 @@ __device__ __forceinline__ int mx_shift(float m) {
 // term boundary so that each term reads its own weights and scale.
 template <int BN, int SC, int KS = 1, bool Full = false, int K = 0, int N = 0, bool Multi = false,
           bool WideWarp = false, bool BasisTrim = false, bool Separate = false, bool Angular = false,
-          int Rows = lsm::MXM>
+          int Rows = lsm::MXM, lsm::MxReadout Pair = lsm::MxReadout::None>
 __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ lsm::Args a) {
   if constexpr (sizeof(fp) == 4) {
     using namespace lsm;
@@ -1563,6 +1672,17 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
     float* As = reinterpret_cast<float*>(smx);
     uint16_t* Bs = reinterpret_cast<uint16_t*>(smx + ST * A_STAGE * 4);  // per stage: hi [BN][MXBS], lo [BN][MXBS]
     const int b = int(blockIdx.x);
+    static_assert(Pair == MxReadout::None ||
+                  (Rows == 64 && Threads == lsm::NT && BN == 64 && WideWarp && !Multi && !SC &&
+                   Full && K == 128 && N == 128));
+    if constexpr (Pair == MxReadout::Forward) {
+      // The FP32 readout follows the two mixed segments. Each readout
+      // block covers eight rows, with four K groups and its own bias.
+      if (b >= a.s[2].cta0) {
+        lin_small_pass<4, 2, 2>(a, 0);
+        return;
+      }
+    }
     int si = 0;
     while (si + 1 < a.nseg && a.s[si + 1].cta0 <= b) ++si;
     Seg S = a.s[si];
@@ -1750,6 +1870,42 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
       }
     }
     asm volatile("cp.async.wait_group 0;");
+    if constexpr (Pair == MxReadout::Backward) {
+      // Only the scalar feature receives both gradients. Finish the
+      // 20-term FP32 dot product before adding it to the mixed product.
+      if (si == 0) {
+        const Term readout = a.t[2];
+        // Four groups split the dot at 16. With one or two groups
+        // all 20 terms belong to the first group.
+        const bool split = readout.pad == 4;
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+          const int row = r0 + wm * 16 + g + 8 * h;
+          if (row >= S.rows) continue;
+          const fp* dz = readout.x + row * 20;
+#pragma unroll
+          for (int nt = 0; nt < NT; ++nt) {
+            const fp* wt = readout.w + c0 + nt * 8 + 2 * t;
+            float x = 0.f, y = 0.f;
+#pragma unroll
+            for (int k = 0; k < 16; ++k) {
+              const float2 w = *reinterpret_cast<const float2*>(wt + k * 128);
+              x = fmaf(dz[k], w.x, x);
+              y = fmaf(dz[k], w.y, y);
+            }
+            float vx = split ? 0.f : x, vy = split ? 0.f : y;
+#pragma unroll
+            for (int k = 16; k < 20; ++k) {
+              const float2 w = *reinterpret_cast<const float2*>(wt + k * 128);
+              vx = fmaf(dz[k], w.x, vx);
+              vy = fmaf(dz[k], w.y, vy);
+            }
+            acc[0][nt][2 * h] += split ? x + vx : vx;
+            acc[0][nt][2 * h + 1] += split ? y + vy : vy;
+          }
+        }
+      }
+    }
 #pragma unroll
     for (int mt = 0; mt < MT; ++mt)
 #pragma unroll
@@ -1919,6 +2075,28 @@ bool lin_gemms(CudaEngineImpl& E, const std::vector<LinGemm>& g, const LinScale*
       }
       auto kf = sc ? (ks == 4 ? k_lin_small<4, 2, 4, true> : ks == 2 ? k_lin_small<2, 2, 4, true> : k_lin_small<1, 2, 4, true>)
                    : (ks == 4 ? k_lin_small<4, 2, 4, false> : ks == 2 ? k_lin_small<2, 2, 4, false> : k_lin_small<1, 2, 4, false>);
+      // The basis projection has the same 64 x 32 tile as the unsplit
+      // small-row linear, with 64 input columns per active element. Check
+      // every contributing term before specialising either direction.
+      static const bool staged = env_on("TM_SM80_SHORT_LINEAR") && !std::getenv("TM_BASIS_SMALL") &&
+                                 !env_flag("TM_DETERMINISTIC") && auto_mx_basis();
+      if (staged && E.sm80 && !E.mixed && !sc && ks == 1 && E.g.S == 1 && E.g.N >= 192 &&
+          !E.halo.on && !E.alch && !E.active_tile_rows && !E.geo_tiled && !E.checkpoint &&
+          !E.repeated_weights && !E.gv.n0 && E.g.N == E.gv.N) {
+        const int k = a.t[0].K, n = a.s[0].cols;
+        bool fixed = true;
+        for (int i = 0; i < a.nseg; ++i) {
+          const auto& seg = a.s[i];
+          fixed &= seg.cols == n && seg.nt > 0;
+          for (int j = 0; j < seg.nt; ++j) fixed &= a.t[seg.t0 + j].K == k;
+        }
+        if (fixed && k == 192 && n == 128) kf = k_lin_short_staged<false, 192, 128>;
+        if (fixed && k == 128 && n == 192) kf = k_lin_short_staged<false, 128, 192>;
+        if (fixed && E.g.N >= 384 && k == 64 && n == 128) kf = k_lin_short_staged<false, 64, 128>;
+        if (fixed && E.g.N >= 384 && k == 128 && n == 64) kf = k_lin_short_staged<false, 128, 64>;
+        if (env_flag("TM_DEBUG") && kf != k_lin_small<1, 2, 4, false>)
+          fprintf(stderr, "SM80 staged basis, N=%lld, K=%d, columns=%d\n", (long long)E.g.N, k, n);
+      }
 #if defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ >= 13
       if constexpr (!F64) {
         // Two 64-channel sender bases give 128 inputs. Use the same
@@ -2057,6 +2235,20 @@ static auto mx_basis_narrow(bool ampere) {
   return ampere ? k_lin_mx<64, 0, 2, true, K, N, false, true, true> : k_lin_mx<64, 0, 2, true, K, N>;
 }
 
+// Narrow mixed-precision crossover for single-element shells. Keep the
+// general mixed schedule for explicit tuning, views and padded dense lists.
+static bool sm80_short_products(const CudaEngineImpl& E, int first = 128, int last = 288) {
+  static const bool automatic = env_on("TM_SM80_MIXED_PRODUCT") && !std::getenv("TM_CONV_ATOMIC") &&
+                                !std::getenv("TM_SM80_SHORT_LINEAR") && !env_flag("TM_DETERMINISTIC") &&
+                                conv_atomic_on() && auto_mx_basis();
+  return automatic && sizeof(fp) == 4 && E.sm80 && E.n_sm == 108 && E.mixed && !E.tf32 && E.opt.spline &&
+         E.g.N >= first && E.g.N <= last && E.g.S == 1 && !E.gv.n0 && E.gv.N == E.g.N && E.present.size() == 1 &&
+         E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N && !E.halo.on && !E.repeated_weights && !E.active_tile_rows &&
+         !E.geo_tiled && !E.y_tiled && !E.energy_tiled && !E.checkpoint && !E.alch && !E.lr && !E.field_model &&
+         !E.g.counts_only && !E.regen_active && E.tsegs.empty() && E.inputs.empty() && E.out_values.empty() &&
+         E.grad_out_values.empty() && !rex_need(E, 1);
+}
+
 bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, const int* dsh, bool trim40) {
   if constexpr (sizeof(fp) != 4) {
     return false;
@@ -2080,11 +2272,15 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
     // Only one term per output permits constant K traversal. Validate every
     // species segment. Wide output tiles need enough rows for occupancy.
     const int k0 = g.empty() ? 0 : int(g.front().k), n0 = g.empty() ? 0 : int(g.front().n);
-    const bool ampere = E.sm80 && E.mixed && E.gv.N >= 512 && auto_mx_basis();
+    const bool short_basis = sm80_short_products(E) && cs.size() == 4 &&
+                             ((k0 == 64 && n0 == 128) || (k0 == 128 && n0 == 64));
+    const bool ampere = short_basis || (E.sm80 && E.mixed && E.gv.N >= 512 && auto_mx_basis());
     const bool fixed = (E.sm100 || ampere) && mx_k32() && (mx_fix() < 0 || mx_fix() == 4) &&
                        g.size() == cs.size() && std::all_of(g.begin(), g.end(), [&](const auto& e) {
                          return e.k == k0 && e.n == n0;
                        });
+    const bool half_rows = short_basis && fixed;
+    const int rows = half_rows ? 64 : lsm::MXM;
     const bool angular = trim40 && fixed && E.sm100 && E.mixed && cs.size() == 4;
     const bool wide = !angular && E.sm100 && fixed && E.gv.N >= 8192 && n0 == 128 && (k0 == 64 || k0 == 192);
     const int width = wide ? 128 : 64;
@@ -2112,9 +2308,14 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
         if (k0 == 128 && n0 == 64) kf = k_lin_mx<64, 0, 2, true, 128, 64, false, false, false, false, true>;
         if (k0 == 128 && n0 == 192) kf = k_lin_mx<64, 0, 2, true, 128, 192, false, false, false, false, true>;
       }
-      const int sm = wide ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
+      if (half_rows) {
+        kf = k0 == 64 ? k_lin_mx<64, 0, 2, true, 64, 128, false, true, true, false, false, 64>
+                      : k_lin_mx<64, 0, 2, true, 128, 64, false, true, true, false, false, 64>;
+        if (env_flag("TM_DEBUG")) fprintf(stderr, "SM80 short mixed basis product, N=%lld\n", (long long)E.g.N);
+      }
+      const int sm = half_rows ? lsm::mx_smem<64, 64>() : wide ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
       CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
-      kf<<<unsigned(ncta), 256, size_t(sm), E.stream>>>(a);
+      kf<<<unsigned(ncta), 2 * rows, size_t(sm), E.stream>>>(a);
       a.nseg = 0;
       ncta = 0;
     };
@@ -2122,7 +2323,7 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
       int nt = 0;
       for (const auto& e : g) nt += e.C == c;
       const auto& f = *std::find_if(g.begin(), g.end(), [&](const MxGemm& e) { return e.C == c; });
-      const int64_t nc = (f.m + lsm::MXM - 1) / lsm::MXM * ((f.n + width - 1) / width);
+      const int64_t nc = (f.m + rows - 1) / rows * ((f.n + width - 1) / width);
       int nterm = 0;
       for (int i = 0; i < a.nseg; ++i) nterm += a.s[i].nt;
       if (a.nseg == lsm::MAXSEG || nterm + nt > lsm::MAXTERM || ncta + nc > INT32_MAX) flush(), nterm = 0;
@@ -2518,6 +2719,19 @@ struct CLinear : COp {
   static bool early_mixed(const CudaEngineImpl& E) {
     return E.g.E <= 64 * E.g.N;
   }
+  // Use the fixed 128-column FMA loop with row masks on short mixed
+  // graphs. Keep the general kernel for other channel layouts and views.
+  bool short_linear(const CudaEngineImpl& E) const {
+    static const bool enabled = env_on("TM_SM80_SHORT_LINEAR");
+    if (!enabled || !sm80_mixed || !E.mixed || !ls_ok || fp32_exact || mx_kind != 1 ||
+        E.g.N < 64 || E.g.N >= 256 || E.g.S != 1 || E.gv.N != E.g.N || E.gv.n0 ||
+        E.halo.on || E.alch || E.repeated_weights || E.active_tile_rows || E.geo_tiled || E.checkpoint ||
+        E.g.E < 32 * E.g.N || E.g.E > 128 * E.g.N || !auto_mx_basis()) return false;
+    for (const Irreps* ir : {&ir_in, &ir_out})
+      for (const auto& b : ir->b)
+        if (b.mul != 128) return false;
+    return true;
+  }
   bool small_rows(const CudaEngineImpl& E) const {
     constexpr int64_t sm80_mixed_min_rows = 256;
     // Halo, replay and tiling state can change after model preparation.
@@ -2550,11 +2764,23 @@ struct CLinear : COp {
            E.g.E <= (bwd || E.g.N > 768 ? 128 : 80) * E.g.N &&
            !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
   }
+  // The reverse pass has ten independent output blocks. Its grid fills
+  // earlier than the four sums in the forward pass.
+  bool short_message(const CudaEngineImpl& E, bool bwd) const {
+    if (!sm80_mixed || mx_kind != 1 || fp32_exact || per_elem || !ls_ok || !sum_fwd || sum_bwd ||
+        E.g.N < (bwd ? 192 : 2 * E.n_sm) || E.g.N >= 256 || paths.size() != 10 ||
+        ir_in.b.size() != 10 || ir_out.b.size() != 4 || ir_in.dim != 40 * 128 || ir_out.dim != 16 * 128 ||
+        !sm80_short_products(E)) return false;
+    for (const Irreps* ir : {&ir_in, &ir_out})
+      for (const auto& b : ir->b)
+        if (b.mul != 128) return false;
+    return true;
+  }
   bool use_tc(const CudaEngineImpl& E, const void* x, const void* y, bool bwd = false) const {
     if (!ls_ok || ((uintptr_t(x) | uintptr_t(y)) & 15)) return false;
     if (mx_kind && !E.mixed && split_rows(E)) return true;
     if (mx_kind && E.mixed) {
-      return !fp32_exact && (mx_tc >= 1 || !small_rows(E) || padded_mixed(E, bwd) ||
+      return !fp32_exact && (mx_tc >= 1 || !small_rows(E) || short_message(E, bwd) || padded_mixed(E, bwd) ||
                              (mid_linear && E.g.N >= 512 && early_mixed(E)));
     }
     if (big())
@@ -2670,7 +2896,10 @@ struct CLinear : COp {
                              : select(std::integral_constant<int, 1>{}, std::false_type{});
         // On SM80 a warp can consume all 64 output columns of a small tile.
         // The two half-width warps would scale and split the same input twice.
-        const bool ampere_mx = sm80_mixed && E.g.N >= 256 && E.g.N <= 768 &&
+        const bool message = short_message(E, bwd);
+        if (message && env_flag("TM_DEBUG"))
+          fprintf(stderr, "SM80 short mixed message, N=%lld, bwd=%d\n", (long long)E.g.N, int(bwd));
+        const bool ampere_mx = sm80_mixed && (E.g.N >= 256 || message) && E.g.N <= 768 &&
                                (early_mixed(E) || (bwd && E.g.E <= 128 * E.g.N)) &&
                                !E.halo.on &&
                                !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
@@ -2684,7 +2913,7 @@ struct CLinear : COp {
         const bool rolled_mx = sm80_mixed && !mx_bn && mbn == 128 && E.g.N >= 1536 &&
                                !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows &&
                                !E.checkpoint && auto_mx_basis();
-        const bool separate = !bwd && padded_mixed(E, false) && mx_full(A, nterm);
+        const bool separate = !bwd && (message || padded_mixed(E, false)) && mx_full(A, nterm);
         bool fixed = true, single = true;
         for (int i = 0; i < A.nseg; ++i) {
           fixed &= A.s[i].cols == 128;
@@ -2694,7 +2923,30 @@ struct CLinear : COp {
         const bool short_tile = fixed && small_mx && sc == 0 && E.mixed && !mx_bn &&
                                 medium_mixed_rows(E) && E.g.N <= 768 && !E.halo.on && !E.alch &&
                                 !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
-        if (separate && !short_tile) {
+        // On A100 a four-warp tile exposes more parallel work for the
+        // four message sums. Keep both the existing K32 correction
+        // and the linear's density scale whenever it owns that scale.
+        const bool short_sum = ampere_mx && fixed && mbn == 64 && !mx_bn && !per_elem && !fp32_exact &&
+                               !bwd && !single && sum_fwd && !sum_bwd && paths.size() == 10 && nterm == 10 &&
+                               A.nseg == 4 && ir_in.dim == 40 * 128 && ir_out.dim == 16 * 128 &&
+                               E.g.N >= 224 && sm80_short_products(E) && mx_full(A, nterm);
+        if (extra) {
+          half_rows = true;
+          kf = bwd ? k_lin_mx<64, 0, 2, true, 128, 128, false, true, false, false, false, 64, lsm::MxReadout::Backward>
+                   : k_lin_mx<64, 0, 2, true, 128, 128, false, true, false, false, false, 64, lsm::MxReadout::Forward>;
+          if (env_flag("TM_DEBUG"))
+            fprintf(stderr, "SM80 mixed siblings, N=%lld, bwd=%d, ks=%d\n", (long long)N, int(bwd), ks);
+        } else if (short_sum) {
+          half_rows = true;
+          auto forward = [&](auto scale) {
+            constexpr int S = decltype(scale)::value;
+            return separate ? k_lin_mx<64, S, 2, true, 128, 128, true, true, false, true, false, 64>
+                            : k_lin_mx<64, S, 2, true, 128, 128, true, true, false, false, false, 64>;
+          };
+          kf = scf ? forward(std::true_type{}) : forward(std::false_type{});
+          if (env_flag("TM_DEBUG"))
+            fprintf(stderr, "SM80 mixed message tile, N=%lld, scale=%d\n", (long long)N, sc);
+        } else if (separate && !short_tile) {
           // Sum the two cross terms separately from the leading product.
           // Mixing all three in the K32 accumulator magnifies energy errors.
           if (mbn == 64)
@@ -2716,11 +2968,6 @@ struct CLinear : COp {
             // the early mixed window. Keep two columns of CTAs per segment
             // and the same K32 arithmetic, including on partial row tiles.
             half_rows = true;
-            ncta = 0;
-            for (int i = 0; i < A.nseg; ++i) {
-              A.s[i].cta0 = ncta;
-              ncta += 2 * ((A.s[i].rows + 63) / 64);
-            }
             if (separate)
               kf = single ? k_lin_mx<64, 0, 2, true, 128, 128, false, false, false, true, false, 64>
                           : k_lin_mx<64, 0, 2, true, 128, 128, true, false, false, true, false, 64>;
@@ -2732,6 +2979,15 @@ struct CLinear : COp {
                         : k_lin_mx<64, 0, 2, true, 128, 128, true, true>;
           else if (fixed)
             kf = single ? k_lin_mx<64, 0, 2, true, 128, 128> : k_lin_mx<64, 0, 2, true, 128, 128, true>;
+        }
+        if (half_rows) {
+          ncta = 0;
+          for (int i = 0; i < A.nseg; ++i) {
+            auto& seg = A.s[i];
+            seg.cta0 = ncta;
+            // The appended FP32 readout is a single column of 8-row tiles.
+            ncta += seg.cols == 20 ? (seg.rows + 7) / 8 : 2 * ((seg.rows + 63) / 64);
+          }
         }
         const int smem = half_rows ? lsm::mx_smem<64, 64>()
                                     : mbn == 128 ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
@@ -2777,7 +3033,14 @@ struct CLinear : COp {
           const bool fp32_tile = sizeof(fp) == 4 && linear_sm100 && rm == 4;
           const bool ampere = sm80_full && rm == 4 && E.g.N >= 256 && E.g.N <= 768 &&
                               !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
-          if ((ampere || (mid_linear && (fp64_tile || fp32_tile))) && (!A.trans || A.wt)) {
+          // A masked final row tile is also profitable on short FP32 graphs.
+          // Keep the selected tile height and K partition on both passes.
+          static const bool short_rows = env_on("TM_SM80_SHORT_LINEAR");
+          const bool masked_fp32 = short_rows && sm80_full && E.g.N >= 64 && E.g.N <= 768 &&
+                                   E.g.S == 1 && !E.gv.n0 && E.gv.N == E.g.N && !E.halo.on && !E.alch &&
+                                   !E.repeated_weights && !E.active_tile_rows && !E.geo_tiled && !E.checkpoint;
+          const bool masked = rm == 4 && !extra && (masked_fp32 || short_linear(E));
+          if ((masked || ampere || (mid_linear && (fp64_tile || fp32_tile))) && (!A.trans || A.wt)) {
             bool fixed = true, full = true;
             for (int u = 0; u < A.nseg; ++u) {
               fixed &= A.s[u].cols == 128;
@@ -2785,6 +3048,27 @@ struct CLinear : COp {
             }
             for (int u = 0; u < nterm; ++u)
               if (A.t[u].K != 128) fixed = false;
+            if constexpr (sizeof(fp) == 4) {
+              // Preserve every K partition and the final accumulation order.
+              if (masked && fixed) {
+                if (env_flag("TM_DEBUG"))
+                  fprintf(stderr, "SM80 masked linear, N=%lld, ks=%d, bwd=%d\n", (long long)N, ks, int(bwd));
+                if (ks == 4) return k_lin_small<4, 2, 4, SC, false, true, true>;
+                if (ks == 2) return k_lin_small<2, 2, 4, SC, false, true, true>;
+                if (ks == 1 && (masked_fp32 || (N >= 192 && E.g.E <= 96 * E.g.N))) {
+                  // The first three copies are issued before the loop.
+                  // Empty terms still need the ordinary bias-only path.
+                  bool populated = true;
+                  for (int u = 0; u < A.nseg; ++u) populated &= A.s[u].nt > 0;
+                  if (populated) {
+                    if (env_flag("TM_DEBUG"))
+                      fprintf(stderr, "SM80 staged linear, N=%lld, bwd=%d\n", (long long)N, int(bwd));
+                    return k_lin_short_staged<SC>;
+                  }
+                }
+                return k_lin_small<1, 4, 4, SC, false, true, true>;
+              }
+            }
 #if defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ >= 13
             if constexpr (sizeof(fp) == 4 && !SC) {
               if (!ampere && fixed && !full && ks == 1) return k_lin_small<1, 4, 4, false, false, true, true>;
@@ -2837,6 +3121,7 @@ struct CLinear : COp {
     };
     const Irreps& ir_y = bwd ? ir_in : ir_out;
     const Irreps& ir_x = bwd ? ir_out : ir_in;
+    const bool extra_term = extra && bwd && !mx;
     for (size_t by = 0; by < ir_y.b.size(); ++by) {
       const auto& By = ir_y.b[by];
       const int64_t d = 2 * By.l + 1;
@@ -2864,7 +3149,7 @@ struct CLinear : COp {
         s.cols = By.mul;
         s.cta0 = narrow ? int(nout) : ncta;
         s.t0 = nterm;
-        s.nt = np + (extra && bwd && !by ? 1 : 0);
+        s.nt = np + (extra_term && !by ? 1 : 0);
         nout += rows * By.mul;
         ncta += mx ? int((rows + lsm::MXM - 1) / lsm::MXM) * ((By.mul + mbn - 1) / mbn)
               : bg ? int((rows + bbm - 1) / bbm) * ((By.mul + bbn - 1) / bbn)
@@ -2887,7 +3172,7 @@ struct CLinear : COp {
           }
           kmax = std::max(kmax, t.K);
         }
-        if (extra && bwd && !by) {
+        if (extra_term && !by) {
           auto& entry = A.t[nterm++];
           entry.x = E.val(extra->out).grad.p;
           entry.K = 20;
@@ -2910,6 +3195,13 @@ struct CLinear : COp {
       entry.x = x;
       entry.K = 128;
       entry.w = extra->W[0].p + element * 128 * 20;
+    } else if (extra && mx) {
+      // K=20 is an independent FP32 dot, outside both K32 segments.
+      auto& entry = A.t[2];
+      entry.x = E.val(extra->out).grad.p;
+      entry.K = 20;
+      entry.w = extra->Wt[0].p + element * 128 * 20;
+      entry.pad = ks;
     }
     flush();
   }
@@ -2953,8 +3245,8 @@ struct CLinear : COp {
   }
   // The composed readout and the next interaction both project the same
   // features. On a single element the weights are constant over the graph.
-  // Join adjacent projections in the existing small-row descriptor, keeping
-  // their distinct output views. The reverse reads both upstream gradients
+  // Join adjacent projections in one descriptor, keeping their distinct
+  // output views. The reverse reads both upstream gradients
   // and adds their independently reduced scalar contributions in order.
   CLinear* sibling(CudaEngineImpl& E, bool reverse) {
     if constexpr (sizeof(fp) != 4) return nullptr;
@@ -2964,9 +3256,11 @@ struct CLinear : COp {
         E.halo.on || E.alch || E.repeated_weights || E.regen_active || !E.tsegs.empty() ||
         E.g.counts_only || !E.last_grads || E.lr || E.energy_tiled) return nullptr;
     if (ls_rm != 4 || ls_kcd != 2) return nullptr;
-    // Forward shares the K partition only when both projections use four
-    // groups. Reverse has the same output shape for both projections.
-    if (!reverse && 8 * ((E.g.N + 31) / 32 + (3 * E.g.N + 31) / 32) > int64_t(E.n_sm) * ls_cta)
+    // Two FP32 projections require matching K partitions. The mixed
+    // projection and its FP32 readout keep separate partitions.
+    const bool mixed_pair = sm80_mixed && sm80_short_products(E, 256, 512);
+    if (!mixed_pair && !reverse &&
+        8 * ((E.g.N + 31) / 32 + (3 * E.g.N + 31) / 32) > int64_t(E.n_sm) * ls_cta)
       return nullptr;
     const auto& ep = E.gv.elem_ptr_h;
     if (ep.size() != size_t(E.n_elements + 1) || ep.back() != E.gv.N ||
@@ -2997,8 +3291,14 @@ struct CLinear : COp {
       return lt(ptr(a), ptr(b) + E.gv.N * b.width()) && lt(ptr(b), ptr(a) + E.gv.N * a.width());
     };
     if (!ptr(x) || !ptr(z) || !ptr(y) || alias(x, z) || alias(y, z) || alias(x, y) ||
-        !u->use_small(E, ptr(x), ptr(z)) || !p->use_small(E, ptr(x), ptr(y)) ||
-        p->use_tc(E, ptr(x), ptr(y), reverse) || u->use_tc(E, ptr(x), ptr(z), reverse)) return nullptr;
+        u->use_tc(E, ptr(x), ptr(z), reverse)) return nullptr;
+    const bool tc = p->use_tc(E, ptr(x), ptr(y), reverse);
+    if (mixed_pair) {
+      if (!tc || !u->sm80_mixed || !p->sm80_mixed || p->mx_kind != 1 || p->mx_bn ||
+          (p->ebias.p && p->ebias_block != 0) ||
+          p->fp32_exact || !u->fp32_exact || !u->ls_ok || u->W.size() != 1 || !u->W[0].p ||
+          (uintptr_t(ptr(z)) & 15) || !mx_k32() || mx_fix() >= 0) return nullptr;
+    } else if (tc || !u->use_small(E, ptr(x), ptr(z)) || !p->use_small(E, ptr(x), ptr(y))) return nullptr;
     if (reverse && (!p->ovw(0) || u->ovw(0) || !x.needs_grad || !y.needs_grad || !z.needs_grad ||
                     u->Wt.size() != 1 || p->Wt.size() != 2)) return nullptr;
     return u;
@@ -3007,7 +3307,11 @@ struct CLinear : COp {
     if (fold) fold->consumer_fwd(E);  // (TM_SYMCON_DIVF: when true, y's reader does the node_div; x written unscaled)
     if (fold_hook && fold_hook(E, false)) return;
     if (auto* u = sibling(E, false)) {
-      if (u != this) run_small(E, false, E.val(in[0]).data.p, E.val(out).data.p, false, false, false, nullptr, u);
+      if (u != this) {
+        const fp* src = E.val(in[0]).data.p;
+        fp* dst = E.val(out).data.p;
+        run_small(E, false, src, dst, false, use_tc(E, src, dst, false), false, nullptr, u);
+      }
       return;
     }
     const int64_t N = E.gv.N;
@@ -3073,7 +3377,11 @@ struct CLinear : COp {
   void backward(CudaEngineImpl& E) override {
     if (fold_hook && fold_hook(E, true)) return;
     if (auto* u = sibling(E, true)) {
-      if (u != this) run_small(E, true, E.val(out).grad.p, E.val(in[0]).grad.p, false, false, false, nullptr, u);
+      if (u != this) {
+        const fp* src = E.val(out).grad.p;
+        fp* dst = E.val(in[0]).grad.p;
+        run_small(E, true, src, dst, false, use_tc(E, src, dst, true), false, nullptr, u);
+      }
       return;
     }
     DValue& X = E.val(in[0]);
@@ -4827,12 +5135,13 @@ void launch_act(int64_t n, int fn, fp cst, const fp* x, fp* y, cudaStream_t st) 
 
 // On a short, untiled graph the first embedding is independent of the
 // geometry. Run it in place of the separate geometry error reset.
-bool embed_reset(CudaEngineImpl& E, COp* op, const double* src, double* dst) {
+bool embed_reset(CudaEngineImpl& E, COp* op, const double* src, double* dst, int64_t words) {
   const auto* emb = dynamic_cast<CEmbed*>(op);
   if (!emb || emb->ir.dim != 128 || !emb->table.p || !E.val(emb->out).data.p) return false;
   const int64_t n = E.gv.N * emb->ir.dim;
+  if (src && (words <= 0 || words > n)) return false;
   k_embed<true><<<nblocks(n, 256), 256, 0, E.stream>>>(E.gv.N, emb->ir.dim, E.gv.species.p, emb->table.p,
-                                                       E.val(emb->out).data.p, E.geometry_error.p, src, dst);
+                                                       E.val(emb->out).data.p, E.geometry_error.p, src, dst, words);
   return true;
 }
 

@@ -46,7 +46,7 @@ void cuda_nl_pairs(bool fill, int64_t n_atoms, uintptr_t pos, uintptr_t system, 
 void cuda_nl_prep_small(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t tab, int64_t total_bins,
                         uintptr_t bin_id, uintptr_t wrap, uintptr_t xw, uintptr_t order, uintptr_t bin_start,
                         uintptr_t status, uintptr_t stream);
-// SM100 medium-size lists. Query scratch storage with workspace=0.
+// Medium-size lists on SM80 and SM100. Query scratch storage with workspace=0.
 // Reuse counts and starts as sorted keys and input indices before the pair pass.
 size_t cuda_nl_radix(int n, int bins, uintptr_t keys, uintptr_t sorted, uintptr_t ids, uintptr_t order,
                      uintptr_t offsets, uintptr_t status, uintptr_t workspace, size_t bytes, uintptr_t stream);

@@ -45,6 +45,97 @@ def _atoms(repeat=4):
     return atoms
 
 
+@pytest.mark.parametrize("export", ["TM_REPEATED_MPA0", "TM_OMAT_TMACE"])
+def test_sm80_mixed_auto_compute(monkeypatch, export):
+    """Bare and singleton calls share a checked list, even across stream and output changes."""
+    import torch
+    from turbomace import _auto_skin
+
+    path = os.getenv(export)
+    if torch.cuda.get_device_capability() != (8, 0) or not path:
+        pytest.skip(f"requires SM80 and {export}")
+    m = load(path, device="cuda", precision="mixed", radial="spline")
+    a = _atoms(3)
+    m.compute(a, skin=0.)  # initialise the process-wide native reduction mode
+    for key in ("TM_DETERMINISTIC", "TM_PACKED_IO", "TM_CG_LEAN", "TM_SM80_AUTO_SKIN"):
+        monkeypatch.delenv(key, raising=False)
+
+    # Delay fresh evaluations until after replay so they cannot displace
+    # the prepared graph or hide stale data in an earlier returned array.
+    frames = []
+
+    def record(arg, stress=True):
+        out = m.compute(arg, stress=stress)
+        frames.append((a.copy(), arg is a, stress, out))
+
+    monkeypatch.setenv("TM_SM80_AUTO_SKIN", "0")
+    record(a)
+    record([a])
+    assert getattr(m, "_auto_probe", None) is None and getattr(m, "_auto_nl", None) is None
+    monkeypatch.delenv("TM_SM80_AUTO_SKIN")
+    record([a])
+    assert m._auto_probe is not None and getattr(m, "_auto_nl", None) is None
+    a.positions[0, 0] += .001
+    record(a)
+    nl = m._auto_nl
+    assert nl is not None and nl.n_builds == 1
+    for i, arg in enumerate(((a,), a, [a], iter([a]))):
+        a.positions[-1, 1] += .001
+        with torch.cuda.stream(torch.cuda.Stream()):
+            record(arg, stress=i != 2)
+        assert m._auto_nl is nl and m._auto_hits == i + 1
+
+    # Re-establish the stress layout after changing the output shape.
+    record(a)
+    record(a)
+    fixed = m._skin_rec["fixed"]
+    from turbomace import _core
+    with monkeypatch.context() as ctx, torch.cuda.stream(torch.cuda.Stream()):
+        ctx.setenv("TM_STATIC_IO", "0")
+        ctx.setattr(_core, "_skin_fixed_motion", lambda *_: pytest.fail("missed mixed native hit"))
+        a.positions[0, 0] += .001
+        record([a])
+        assert m._skin_rec["fixed"] is fixed
+
+    # The last atom falls outside the admission sample. Only an all-site
+    # check detects its displacement and the subsequent label change.
+    a.positions[-1, 1] += .35
+    record(a)
+    assert m._auto_nl is not nl
+    for change in ("species", "cell", "pbc"):
+        record([a])
+        nl = m._auto_nl
+        assert nl is not None
+        if change == "species":
+            a.numbers[-1] = 8
+        elif change == "cell":
+            a.set_cell(a.cell.array * .94, scale_atoms=True)
+        else:
+            a.pbc[1] = False
+        record(a)
+        assert m._auto_nl is not nl
+
+    # A cached model decision cannot mask a live opt-out.
+    record([a])
+    assert m._auto_nl is not None
+    with monkeypatch.context() as ctx:
+        ctx.setattr(_auto_skin, "_run", lambda *_: pytest.fail("disabled automatic list"))
+        ctx.setenv("TM_SM80_AUTO_SKIN", "0")
+        record(a)
+        record([a])
+        ctx.setenv("TM_SM80_AUTO_SKIN", "1")
+        ctx.setenv("TM_DETERMINISTIC", "1")
+        record(a)
+
+    for atoms, single, stress, result in frames:
+        fresh = m.compute(atoms if single else [atoms], stress=stress, skin=0.)
+        assert result.keys() == fresh.keys()
+        for key, value in fresh.items():
+            assert np.shape(result[key]) == np.shape(value)
+            tol = {"energy": len(atoms) * 1e-6, "forces": 1e-5, "stress": 1e-7}[key]
+            np.testing.assert_allclose(result[key], value, rtol=0, atol=tol)
+
+
 @pytest.fixture(scope="module", params=["TM_REPEATED_MP0", "TM_REPEATED_MPA0", "TM_OMAT_TMACE"])
 def portable_model(request):
     path = os.getenv(request.param)
@@ -885,3 +976,276 @@ def test_lists_that_never_hit_back_off(model):
     a.positions[0, 0] += 5.
     model.compute(a)
     assert model._auto_backoff == 0 and model._auto_nl is not nl
+
+
+def test_mixed_strain_rollback_and_rebuild(monkeypatch):
+    """The changed cell is temporary. Substitution and wrapping require fresh lists."""
+    import torch
+
+    path = os.getenv("TM_REPEATED_MPA0")
+    if not path or torch.cuda.get_device_capability() not in ((8, 0), (10, 0)):
+        pytest.skip("requires SM80 or SM100 and TM_REPEATED_MPA0")
+    m = load(path, device="cuda", precision="mixed", radial="spline")
+    a = _atoms(3)
+    m.compute(a, skin=0.)
+    for key in ("TM_DETERMINISTIC", "TM_CG_LEAN", "TM_SM80_AUTO_SKIN", "TM_PACKED_IO"):
+        monkeypatch.delenv(key, raising=False)
+    history = []
+
+    def record(atoms):
+        history.append((atoms.copy(), m.compute(atoms, forces=True, stress=True)))
+
+    record(a)
+    record(a)
+    original = m._auto_nl
+    assert original is not None
+    ref = original._ref
+    b = a.copy()
+    b.set_cell(a.cell * 1.006, scale_atoms=True)
+    for frame in (b, b, b, a, b):
+        record(frame)
+        assert m._auto_nl is original and original._ref is ref
+        np.testing.assert_array_equal(ref["cell"], a.cell.array)
+        np.testing.assert_array_equal(ref["pos"], a.positions)
+
+    b.numbers[-1] = 32
+    record(b)
+    assert m._auto_nl is not original
+    record(b)
+    replacement = m._auto_nl
+    assert replacement is not None
+    np.testing.assert_array_equal(replacement._ref["numbers"], b.numbers)
+    b.positions[-1] += b.cell[0]
+    record(b)
+    assert m._auto_nl is not replacement
+
+    for frame, result in history:
+        fresh = m.compute(frame, forces=True, stress=True, skin=0.)
+        for key, tol in (("energy", len(a) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+            np.testing.assert_allclose(result[key], fresh[key], rtol=0., atol=tol)
+
+
+@pytest.mark.parametrize("mode", ["forecast", "disabled", "synthetic_failure", "device_error"])
+@pytest.mark.parametrize("precision", ["mixed", "fp32"])
+@pytest.mark.parametrize("side", [7, 11, 13])
+def test_motion_search_evaluates_actual_geometry(monkeypatch, mode, precision, side):
+    """Motion of two unsampled atoms expires a list, then reverses past the new centre."""
+    import torch
+    from turbomace import neighbors
+
+    path = os.getenv("TM_REPEATED_MPA0")
+    if not path or torch.cuda.get_device_capability() not in ((8, 0), (10, 0)):
+        pytest.skip("requires SM80 or SM100 and TM_REPEATED_MPA0")
+    if side == 13 and mode != "forecast":
+        pytest.skip("the larger case exercises a projected list across output changes")
+    if (precision == "fp32" or side > 7) and torch.cuda.get_device_capability() != (10, 0):
+        pytest.skip("FP32 or large motion-based centring requires SM100")
+    m = load(path, device="cuda", precision=precision, radial="spline")
+    a = bulk("Si", "diamond", a=5.43, cubic=True) * side
+    width, drift = (.32, .019) if side == 7 else (.4, .023)
+    a.rattle(.03, seed=0)
+    base = a.positions.copy()
+    m.compute(a, skin=0.)
+    # Initialise native reduction settings before changing Python dispatch.
+    for key in ("TM_DETERMINISTIC", "TM_CG_LEAN", "TM_SM80_AUTO_SKIN", "TM_MIXED_MD_SKIN", "TM_PACKED_IO"):
+        monkeypatch.delenv(key, raising=False)
+    history = []
+    for step in range(17):
+        d = .006 * min(step, 5) + drift * max(0, step - 5) if step < 16 else .120
+        a.positions[[17, 19], 0] = base[[17, 19], 0] + [d, -d]
+        if step == 15:
+            previous = m._auto_nl._ref["version"]
+            if mode == "disabled":
+                monkeypatch.setenv("TM_MIXED_MD_SKIN", "0")
+            if mode in ("synthetic_failure", "device_error"):
+                search = neighbors._cuda_nl_core
+                attempts = []
+
+                def fail_projection(pos, *args, **kwargs):
+                    attempts.append(pos.cpu().numpy().copy())
+                    if not np.array_equal(attempts[-1], a.positions):
+                        if mode == "device_error":
+                            raise RuntimeError("unexpected device failure")
+                        raise RuntimeError("neighbour list: coincident atoms 17 and 19")
+                    return search(pos, *args, **kwargs)
+
+                monkeypatch.setattr(neighbors, "_cuda_nl_core", fail_projection)
+                if mode == "device_error":
+                    with pytest.raises(RuntimeError, match="unexpected device failure"):
+                        m.compute(a, stress=True)
+                    assert len(attempts) == 1 and m._auto_nl is None
+                    return
+        result = m.compute(a, stress=True)
+        history.append((a.copy(), result))
+        if step == 5:
+            # The first projection can happen as the skin widens.
+            assert m._auto_nl.skin == width
+            assert m._auto_nl._ref["pos"][17, 0] - base[17, 0] == pytest.approx(.0456)
+        if step == 15:
+            ref = m._auto_nl._ref
+            assert ref["version"] != previous
+            np.testing.assert_allclose(ref["frac"], ref["pos"] @ ref["cinv"])
+            if mode == "forecast":
+                assert ref["pos"][17, 0] - base[17, 0] == pytest.approx(.030 + 16 * drift)
+                assert "search_prep" in ref
+                if side == 13:
+                    # Above the Morton ordering threshold. Promote the direct
+                    # graph to an owned graph, preserving atom order.
+                    assert "direct" in ref
+                    for stress in (False, True):
+                        again = m.compute(a, stress=stress)
+                        assert m._auto_nl._ref is ref
+                        assert m._prepared[0] == ref["version"]
+                        np.testing.assert_allclose(again["forces"], result["forces"], rtol=0., atol=1e-5)
+                        assert abs(again["energy"] - result["energy"]) <= len(a) * 1e-6
+                        if stress:
+                            np.testing.assert_allclose(again["stress"], result["stress"], rtol=0., atol=1e-7)
+            else:
+                np.testing.assert_array_equal(ref["pos"], a.positions)
+                if mode == "synthetic_failure":
+                    assert len(attempts) == 2
+                    monkeypatch.setattr(neighbors, "_cuda_nl_core", search)
+        # Reversal to .120 would pass against the previous frame but fails
+        # against the projected centre. Zero hits means a tight list.
+        if step == 16 and mode == "forecast":
+            if side == 13:  # two intervening hits permit a new padded list
+                assert m._auto_nl is None or m._auto_nl._ref is not ref
+            else:
+                assert m._auto_nl is None
+    for frame, result in history:
+        fresh = m.compute(frame, stress=True, skin=0.)
+        for key, tol in (("energy", len(a) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+            np.testing.assert_allclose(result[key], fresh[key], rtol=0., atol=tol)
+
+
+@pytest.mark.parametrize("precision", ["mixed", "fp32"])
+def test_sm80_mapped_output_rechecks_host_address(precision):
+    """Moving pinned storage invalidates a replay even with the same device buffers."""
+    import torch
+    from support.process_helpers import ROOT, python_env, run_python
+
+    if torch.cuda.get_device_capability() != (8, 0) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM80 and the MPA-0 export")
+    env = python_env({"TM_DETERMINISTIC": "0", "TM_ASE_DEVICE_LIST": "1"},
+                     remove=("TM_CG_LEAN", "TM_GRAPH", "TM_STATIC_IO", "TM_PACKED_IO", "TM_GX_DEFER",
+                             "TM_SM80_AUTO_SKIN", "TM_SM80_PACKED_REPLAY", "TM_DEBUG"))
+    run_python("import runpy, sys; runpy.run_path(sys.argv[1])['_check_mapped_output'](sys.argv[2])",
+               __file__, precision, cwd=ROOT, env=env)
+
+
+def _check_mapped_output(precision):
+    import torch
+
+    model = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=precision, radial="spline")
+    a = _atoms(3)
+    for _ in range(24):
+        model.compute(a)
+    io = model._cuda_io
+    device = io._out_dev.data_ptr()
+    saved = []
+    slots = [io._out_host, torch.empty_like(io._out_host, pin_memory=True)]
+    for iteration, active in enumerate((0, 1, 0, 1)):
+        if iteration == 3:
+            os.environ["TM_SM80_PACKED_REPLAY"] = "0"
+        idle = slots[1 - active]
+        idle.fill_(-17.)
+        io._out_host = slots[active]
+        io._out_np = io._out_host.numpy()
+        io._fetch_n = io._fetch_slices = None
+        with torch.cuda.stream(torch.cuda.Stream()):
+            for _ in range(5):
+                a.positions[0, 0] += .0001
+                io._out_np.fill(np.nan)
+                io._out_dev.fill_(float("nan"))
+                result = model.compute(a)
+                assert all(np.isfinite(v).all() for v in result.values())
+                saved.append((a.copy(), result))
+            assert model._skin_rec["out_host"] is io._out_host
+            assert io._out_dev.data_ptr() == device
+            scratch = io._out_dev.cpu().numpy()
+            # Direct writes leave the device staging slots untouched.
+            for offset, count, _ in io._layout.values():
+                part = scratch[offset:offset + count]
+                assert (np.isnan(part) if iteration < 3 else np.isfinite(part)).all()
+        assert np.all(idle.numpy() == -17.)
+    for atoms, result in saved:
+        fresh = model.compute(atoms, skin=0.)
+        for key, tol in (("energy", len(a) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+            np.testing.assert_allclose(result[key], fresh[key], rtol=0, atol=tol)
+
+
+@pytest.mark.parametrize("precision", ["mixed", "fp32"])
+def test_sm80_image_stage(precision):
+    """The embedding follows the current input slots even when only pinned memory moved."""
+    import sys
+    import torch
+    from support.process_helpers import ROOT, python_env, run_python
+
+    if (torch.cuda.get_device_capability() != (8, 0) or torch.cuda.get_device_properties(0).multi_processor_count != 108
+            or not os.getenv("TM_REPEATED_MPA0")):
+        pytest.skip("requires a full A100 and the MPA-0 export")
+    controls = ("TM_SM80_IMAGE_STAGE", "TM_SM80_PACKED_REPLAY", "TM_SM80_STATIC_PLAN", "TM_SM80_AUTO_SKIN",
+                "TM_GEOM_STAGE", "TM_CONV_LOC", "TM_CONV_ORDER", "TM_FUSE", "TM_GRAPH_USER_STREAM")
+    for opts in ({}, {"TM_SM80_IMAGE_STAGE": "0"}, {"TM_GEOM_STAGE": "0"}):
+        env = python_env({"TM_DETERMINISTIC": "0", "TM_DEBUG": "1", "TM_PROFILE": "0", "TM_CUDA_QUINTIC": "0",
+                          "TM_GRAPH": "1", "TM_CG_LEAN": "1", "TM_STATIC_IO": "1", "TM_PACKED_IO": "1",
+                          "TM_GX_DEFER": "1", "TM_ASE_DEVICE_LIST": "1", **opts}, remove=controls)
+        child = run_python("import runpy, sys; runpy.run_path(sys.argv[1])['_check_image_stage'](sys.argv[2])",
+                           __file__, precision, cwd=ROOT, env=env, options=("-S",) if sys.flags.no_site else ())
+        for n in (191, 215, 216):
+            marker = f"geom: staging image input in embedding, N={n}"
+            assert (marker in child.stderr) == (not opts), child.stderr[-4000:]
+
+
+def _check_image_stage(precision):
+    import torch
+
+    m = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=precision, radial="spline")
+    streams = [torch.cuda.current_stream(), torch.cuda.Stream()]
+    saved = []
+    for n in (191, 215, 216):
+        a = _atoms((2, 2, 6) if n == 191 else 3)[:n]
+        for _ in range(12):
+            m.compute(a)
+        io = m._cuda_io
+        dev = io._in_dev
+        slots = [io._in_host, torch.empty_like(io._in_host, pin_memory=True)]
+        # Change only the pinned address. Rebuilding the Python record here
+        # could insert a staged call that masks a missing graph-key field.
+        rec = m._skin_rec
+        _, _, before, copies = rec["auto"]
+        size = rec["in_bytes"]
+        template = io._in_host[:size].clone()
+        for active in (1, 0):
+            slots[1 - active].fill_(255)
+            slots[active][:size].copy_(template)
+            with torch.cuda.stream(streams[active]):
+                dev[:size].fill_(255)
+                m.engine.compute_io(*before, streams[active].cuda_stream, slots[active].data_ptr(),
+                                    *copies[1:], True, rec["d_cell"], True)
+                np.testing.assert_array_equal(dev[:size].cpu().numpy(), template.numpy())
+
+        for step, active in enumerate((0, 1, 0, 1)):
+            os.environ["TM_STATIC_IO"] = "0" if step == 2 else "1"
+            slots[1 - active].fill_(255)
+            io._in_host = slots[active]
+            io._in_np = io._in_host.numpy()
+            io._stage_key = io._stage_views = None
+            for i in range(5):
+                a.positions[-1, 1] += .0001
+                if step == 1 and i == 3:
+                    a.set_cell(a.cell.array * 1.000001, scale_atoms=True)
+                with torch.cuda.stream(streams[i % 2]):
+                    # Poison the positions and the entire padded cell, including its last entry.
+                    dev[:size].fill_(255)
+                    saved.append((a.copy(), m.compute(a)))
+                    assert m._skin_rec["in_host"] is slots[active] and io._in_dev is dev
+                    current = dev[:size].cpu().numpy().view(np.float64)
+                    offset = 3 * n + n % 2
+                    np.testing.assert_array_equal(current[:3 * n], a.positions.ravel())
+                    np.testing.assert_array_equal(current[offset:offset + 9], a.cell.array.ravel())
+            assert (slots[1 - active].numpy() == 255).all()
+    for atoms, result in saved:
+        fresh = m.compute(atoms, skin=0.)
+        for key, atol in (("energy", len(atoms) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+            np.testing.assert_allclose(result[key], fresh[key], atol=atol, rtol=0.)
