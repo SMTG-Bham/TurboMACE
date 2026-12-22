@@ -83,6 +83,11 @@ criteria. Give statistical tests a clear margin across several seeds, and state 
 size and the margin in the docstring. Mark a test `slow` if it takes more than about 30 s on
 a workstation.
 
+Raw benchmark results, one-off experiments and finished benchmark drivers go to the
+TurboMACE data store. This repository keeps only the Markdown reports in `bench/baselines/`
+that `README.md`, `docs/` or `proofs/README.md` link to.
+[Repository contents test](tests/bench/test_repository_contents.py)
+
 Keep same-environment determinism checks exact. Historical trajectory comparisons need
 fixed atom identities and a measured allowance for platform roundoff. When a scientific
 change deliberately moves a reference value, explain the expected difference and review

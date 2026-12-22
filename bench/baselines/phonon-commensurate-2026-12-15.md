@@ -3,7 +3,7 @@
 `python -m bench.phonon_commensurate ~/models/omat-0-medium.tmace --threads 6 --repeats 4 --path-denominator D --mesh D`
 for D = 4 and 8, on 6 threads of a shared Baskerville `ncr-gpu06` CPU node (Xeon), MACE-OMAT-0 medium, fp64,
 `spline_tol=1e-8`, silicon (diamond, 5.43 A, 2-atom primitive cell), `delta=0.001` A, forces batched up to 3,000 atoms.
-Raw rows: [`phonon-commensurate-2026-12-15.json`](phonon-commensurate-2026-12-15.json).
+Raw rows: [`phonon-commensurate-2026-12-15.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/phonon-commensurate-2026-12-15.json).
 
 Each plan displaces both atoms of one primitive cell by +-delta along x, y and z (12 structures per supercell). The
 times are medians of 4 alternating repeats after a warm-up and include building the cells, the force calls and the

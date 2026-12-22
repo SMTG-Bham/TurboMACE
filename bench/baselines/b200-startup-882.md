@@ -21,7 +21,7 @@ of the six paired Symmetrix times divided by TurboMACE times.
 | Si 32,768 | 76.577 | 16.268 | 180.464 | 11.12× |
 | BaTiO₃ 20,480 | 20.983 | 15.243 | 184.602 | 12.01× |
 
-[Individual pairs](b200-startup-882-first.csv) · [Small-input repeats](b200-startup-882-supplement.csv) · [Regression suite](b200-startup-882-suite.csv)
+[Individual pairs](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-startup-882-first.csv) · [Small-input repeats](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-startup-882-supplement.csv) · [Regression suite](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-startup-882-suite.csv)
 
 Each job ran a baseline process and a separate candidate process on the
 same GPU. Both processes created one TurboMACE model and one Symmetrix
@@ -100,7 +100,7 @@ gate still requires an idle node.
 
 ## Independent inputs
 
-[Independent per-case results](b200-startup-882-independent.csv)
+[Independent per-case results](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-startup-882-independent.csv)
 
 
 Baskerville, 15 December 2026. Both native interfaces ran with their default

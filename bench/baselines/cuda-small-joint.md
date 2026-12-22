@@ -26,7 +26,7 @@ deterministic replay. Two tests passed on each device.
 
 ## Matched gates
 
-Each entry is reference → candidate. The [raw rows](cuda-small-joint.csv)
+Each entry is reference → candidate. The [raw rows](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-small-joint.csv)
 give MAD, peak process RSS before CPU validation, device-wide memory
 snapshots and max absolute error against CPU exact radial on the last
 frame. Snapshots do not measure native CUDA allocation peaks.
@@ -61,7 +61,7 @@ The drop occurred one block earlier for the reference, so the medians
 compared different regimes. The 5.67% regression above remains part
 of the record. No clock cause is assumed.
 
-For [the repeats](cuda-small-joint-warm.csv) increase warm-up from 64
+For [the repeats](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-small-joint-warm.csv) increase warm-up from 64
 to 1,536 calls, then measure 31 blocks of 64 calls. Run the reference
 first (AB), then the candidate first (BA). Keep every result.
 

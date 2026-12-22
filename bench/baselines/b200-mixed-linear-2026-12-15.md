@@ -29,7 +29,7 @@ All four large model and cell combinations improved in each direction of the two
 
 ## MPA-0 resident tensor comparison
 
-Job 1011691 ran `bench.suite` on the same GPU for both builds. As in the [main comparison](b200-combined-2026-12-15.md), the local precision parser accepted mixed and the compare command used the original 3% gate. All four accuracy checks passed. Both builds used 70 warm-up calls and five samples of 30 iterations. This measures resident device inputs and outputs.
+Job 1011691 ran `bench.suite` on the same GPU for both builds. As in the [main comparison](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-combined-2026-12-15.md), the local precision parser accepted mixed and the compare command used the original 3% gate. All four accuracy checks passed. Both builds used 70 warm-up calls and five samples of 30 iterations. This measures resident device inputs and outputs.
 
 | Cell | Base µs | Fixed µs | Change | Atom-steps/s before → after | Peak RSS MiB | Device MiB |
 |---|---:|---:|---:|---:|---:|---:|

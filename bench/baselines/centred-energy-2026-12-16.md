@@ -15,7 +15,7 @@ The protocol is #805's second subset:
 
 The table gives the median test MAE across seeds, in meV per molecule / meV/Å per Cartesian component. The rows in
 italics are #805's figures (RTX 4080 SUPER, with the #798–#802 prototypes). Raw rows:
-[`centred-energy-2026-12-16.json`](centred-energy-2026-12-16.json).
+[`centred-energy-2026-12-16.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/centred-energy-2026-12-16.json).
 
 | Molecule | Total energy + forces | Centred + forces | Per-atom energy + forces | Forces only | centred at 80 beats total at 160 |
 |---|---:|---:|---:|---:|---:|

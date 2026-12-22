@@ -19,7 +19,7 @@ to the original edge. Only the atomic joint receiver participated.
 | B200 | 1.89% → 26.58% | −2.04% to −2.03% |
 | RTX 3060 | Unavailable | +3.59% to +4.05% |
 
-[Row counts](cuda-portable-matches.csv) pool the first 32 blocks of
+[Row counts](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-portable-matches.csv) pool the first 32 blocks of
 each diagnostic launch at 512, 1,000 and 4,096 atoms, including the first
 rattled frame, frame 64 and a further 0.09 Å Gaussian perturbation.
 The first edge of each block is a miss. Instrumentation caused local
@@ -65,7 +65,7 @@ These screening results motivated a separate, isolated build.
 **Reject the sufficient residual test.** The candidate checked the full
 set of affine residuals in native code before constructing displacement
 arrays in Python. It reserved a conservative rounding allowance and fell
-back for marginal cases. [Changing-cell results](cuda-auto-strain-native.csv)
+back for marginal cases. [Changing-cell results](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-auto-strain-native.csv)
 span −0.46% to +0.46% savings with identical hit counts. On RTX 3060 at
 1,728 atoms, the profiled MPA-0 reuse check rose from 109 to 116 µs.
 The check still computed the affine coordinates. These data cover hits,
@@ -80,13 +80,13 @@ and RTX 3060 run `rtx-six`. Cell entries varied uniformly by ±0.006 Å
 (seed 31) and positions by ±0.003 Å (seed 29), at 1,000 and 1,728 atoms.
 Eight alternating block pairs used 32 warm-up and 32 timed frames.
 Maximum fresh-search differences were 1.33e-8 eV/atom, 6.80e-7 eV/Å
-and 2.51e-9 eV/Å³. All six [static controls](cuda-auto-strain-gate.csv)
+and 2.51e-9 eV/Å³. All six [static controls](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-auto-strain-gate.csv)
 passed the 3% gate at 1,000 atoms with 32 warm-ups and nine samples of
 32 calls. A fixed cell bypasses the experimental branch.
 
 ## Reproducing the screening measurements
 
-[Kernel data](cuda-portable-ops.csv) use positive percentages for lower
+[Kernel data](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-portable-ops.csv) use positive percentages for lower
 wall time. Revision 1 used jobs 65135532, 1023797 and `rtx-ksix`.
 Revision 2 used 65135774 and 1023799. The following SHA-256 values
 identify the isolated fp32 translation units, in convolution then
@@ -141,7 +141,7 @@ channels, 16 harmonics, ten instructions and an untuned scalar input
 with multiple output components. It left paired and deterministic
 evaluation unchanged. It did not change the CUDA table or its checks.
 
-[Moving results](cuda-portable-scalar-native.csv) cover 512, 1,000 and
+[Moving results](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-portable-scalar-native.csv) cover 512, 1,000 and
 4,096 atoms on identical frames from the screening procedure. Each
 process warmed for 192 calls and timed nine blocks of 32. Run order
 was base, trial, trial, base. Compare the two process medians averaged
@@ -151,7 +151,7 @@ were 6.48e-09 eV/atom, 5.68e-07 eV/Å and
 a perturbed MgO cell with a vacancy, a list hit and a rebuild against
 CPU exact radial. This comparison checks backend and radial parity.
 
-[Static comparisons](cuda-portable-scalar-gate.csv) used
+[Static comparisons](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-portable-scalar-gate.csv) used
 `python -m bench.suite compare` on matched builds with
 [the MgO matrix](../configs/cuda_mgo.json), 640 warm-ups on A100
 (job 65136378) and 40 on B200 (job 1023811). RTX 3060

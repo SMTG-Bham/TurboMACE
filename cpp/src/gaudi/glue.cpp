@@ -1,9 +1,9 @@
-// Generic pass-through glue library for TPC micro-benchmarks (bench/gaudi E2-E4).
+// Generic pass-through glue library for the TPC kernels of the Gaudi backend.
 //
 // One GUID, "tm_bench_f32". The host decides everything: which registered ELF to run (variant
 // key), the index-space geometry and the scalar parameters travel in the node's user params.
 // Every tensor is declared allRequired, so the graph compiler never slices these nodes; that is
-// what CSR/gather kernels need anyway. No C++ runtime is used (see e1_glue.cpp).
+// what CSR/gather kernels need anyway. No C++ runtime is used.
 #include <tpc_kernel_lib_interface.h>
 
 #include <pthread.h>
@@ -17,7 +17,7 @@ using namespace tpc_lib_api;
 
 namespace {
 
-struct BenchParams {  // must match bench/gaudi/bench_util.hpp
+struct BenchParams {  // must match bench_util.hpp
   uint64_t variant;
   uint32_t rank;
   uint32_t n_scalars;

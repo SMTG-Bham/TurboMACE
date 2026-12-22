@@ -165,7 +165,9 @@ geometry. A fixed-cell rebuild can keep the bin table on the GPU while
 replacing neighbour indices and periodic images. With a changed cell,
 CUDA can still keep the species and system arrays. For eligible CUDA fp32 spline
 calls with MP-0, MPA-0 or OMAT-0 and 8–32,768 atoms, a one-item list
-keeps the batch axis and still allows reuse. Even independent offsets
+keeps the batch axis and still allows reuse. A100 and B200 also cover
+mixed precision and larger structures passed directly. See the
+[limits by GPU and precision](guide/compute.md#automatic-neighbour-list-reuse). Even independent offsets
 from one reference can fit within a 0.8 Å list. A dense list may
 shrink to 0.48 Å after a new search centred on the observed positions.
 In eligible fixed cells the centred list can also omit pairs based on

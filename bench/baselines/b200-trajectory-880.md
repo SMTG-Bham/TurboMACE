@@ -16,13 +16,13 @@ over matched pairs. A negative value means TurboMACE took longer.
 
 | Workload | Faster pairs | Median time saved |
 |---|---:|---:|
-| [First call on a new size](b200-trajectory-880-first.csv) | 30/30 | 63.66% |
-| [Small independent motions](b200-trajectory-880-move.csv) | 30/30 | 11.24% |
-| [Independent displacements changing neighbours](b200-trajectory-880-fair.csv) | 30/30 | 89.60% |
+| [First call on a new size](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-trajectory-880-first.csv) | 30/30 | 63.66% |
+| [Small independent motions](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-trajectory-880-move.csv) | 30/30 | 11.24% |
+| [Independent displacements changing neighbours](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-trajectory-880-fair.csv) | 30/30 | 89.60% |
 | Randomised Si 512 with a minimum separation | 6/6 | 66.25% |
-| [Static perfect crystals](b200-trajectory-880-crystalsym.csv) | 18/18 | 95.05% |
+| [Static perfect crystals](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-trajectory-880-crystalsym.csv) | 18/18 | 95.05% |
 | Same crystals under homogeneous strain | 18/18 | 99.62% |
-| [Four MD trajectories](b200-trajectory-880-md.csv) | 18/24 | 13.64% |
+| [Four MD trajectories](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-trajectory-880-md.csv) | 18/24 | 13.64% |
 
 The main matrix uses Si 64, 512, 4,096 and 32,768 plus BaTiO₃ 20,480.
 First-call measurements use a Gaussian rattle of 0.02 Å with seed 0.
@@ -68,14 +68,14 @@ displacement of 2.89 Å². These are short benchmarks. They do not
 establish equilibration or validate the potentials for those phases.
 
 One MPA-0 fp64 alloy call took 80.9 ms. The original result, 13.08%
-slower, remains in the table. [Three complete repeats](b200-trajectory-880-recheck.csv)
+slower, remains in the table. [Three complete repeats](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-trajectory-880-recheck.csv)
 of this model and precision saved 25.71–26.02% on the alloy and lost
-0.92–2.13% on crystalline Si. An earlier [padding comparison](b200-trajectory-880-width.md)
+0.92–2.13% on crystalline Si. An earlier [padding comparison](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-trajectory-880-width.md)
 isolates the change in neighbour-list lifetime.
 
 ## Generalised symmetry
 
-The [combined-build controls](b200-trajectory-880-rect.csv) compare the
+The [combined-build controls](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-trajectory-880-rect.csv) compare the
 default against `TM_CRYSTAL_AUTO=0` with automatic neighbour reuse on
 both sides. We averaged the medians of two 40-call blocks per arm after
 15 warmups, in ABBA order. Median speedups were 6.53× for unequal
@@ -83,14 +83,14 @@ repeats, 5.86× for the open slab, 10.77× for a repeating vacancy,
 8.78× for periodic Si/C substitution and 3.69× for a single stationary
 vacancy. Maximum absolute force change was 1.33 × 10⁻⁶ eV/Å or less.
 Disordered Si stayed on full evaluation and cost 2.08% extra at the
-median. In the separate [symmetry study](b200-symmetry-877.md) the
+median. In the separate [symmetry study](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-symmetry-877.md) the
 isolated vacancy gave 2.74× including setup over 55 calls. Its
-[direct Symmetrix comparison](b200-symmetry-877-native.md) covered
+[direct Symmetrix comparison](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-symmetry-877-native.md) covered
 silicon only and preceded integration of the final list changes.
 
 ## Accuracy, profiling and regression checks
 
-[All 300 checks](b200-trajectory-880-accuracy.csv) passed against
+[All 300 checks](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-trajectory-880-accuracy.csv) passed against
 mace-torch 0.3.17 in float64 with the corresponding source checkpoints.
 We checked two frames per standard size and ten per physical trajectory,
 in each of six model and precision combinations. Si 32,768 needed the
@@ -107,7 +107,7 @@ Bounds for energy per atom, force and stress were 1e-6, 1e-4, 1e-5 for
 fp64 and 2e-5, 5e-4, 2e-4 for mixed and fp32. The symmetry controls
 separately compare against full TurboMACE on the same inputs.
 
-[All 42 bench.suite comparisons](b200-trajectory-880-suite.csv) passed
+[All 42 bench.suite comparisons](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-trajectory-880-suite.csv) passed
 against the immediately preceding combined revision 5d5bc954. The largest
 slowdown was 0.46%. The CSV names that baseline `combined` and this
 revision `candidate`. Shared-node results are indicative. A separate

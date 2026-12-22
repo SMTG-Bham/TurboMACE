@@ -2,7 +2,7 @@
 
 Baskerville B200, 16 December 2026, Python 3.12.16, CUDA 13.3 and
 PyTorch 2.15.0+cu132. The baseline is b2c82a26, including the
-[SM100 spline products](b200-fresh-896.md). Both variants use the
+[SM100 spline products](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-fresh-896.md). Both variants use the
 same table settings. These measurements compare native TurboMACE
 before and after the driver change.
 
@@ -17,7 +17,7 @@ before and after the driver change.
 | Maximum RSS (bytes) | 1,049,452,544 | 998,375,424 | 1,051,541,504 | 998,367,232 |
 | Maximum PyTorch allocation (bytes) | 919,040 | 919,552 | 1,539,584 | 1,540,096 |
 
-[All 48 processes](b200-reduce-896-runs.csv) used 512 Si atoms, 300 K
+[All 48 processes](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-reduce-896-runs.csv) used 512 Si atoms, 300 K
 velocities from seed 1405, a 1 fs step, centre-of-mass projection off,
 logging at both endpoints and retrieval of the final outputs. Repeat
 each trajectory four times from the same initial state. For each process
@@ -51,11 +51,11 @@ Job 1015721 attributed 13 ms to the first tensor reductions and 5 ms to
 tensor fills on MPA-0 mixed. The replacement reductions took about
 2 ms. The largest remaining cost was CUDA graph preparation.
 
-- All [36 deterministic trajectory checks](b200-reduce-896-parity.csv)
+- All [36 deterministic trajectory checks](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-reduce-896-parity.csv)
   in jobs 1015723 and 1015727 were bit-identical to b2c82a26 for the
   same fields and fixtures as in the spline study. The engine and spline
   calculations are unchanged.
-- All [six performance comparisons](b200-reduce-896-suite.csv) passed
+- All [six performance comparisons](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-reduce-896-suite.csv) passed
   on the same GPUs in jobs 1015724 and 1015728. The largest positive
   runtime change was 0.067%.
 - The extended MD suite passed 92 tests with two skips. A separate
@@ -65,7 +65,7 @@ tensor fills on MPA-0 mixed. The replacement reductions took about
 
 ## Separate build experiments
 
-Two [build experiments](b200-reduce-896-builds.csv) on the candidate
+Two [build experiments](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-reduce-896-builds.csv) on the candidate
 used the 16-step protocol. Each alternate build changed the two
 `cuda_node_ops` translation units only. The alternate build ran
 first and fourth. Both tests kept imports and context initialisation

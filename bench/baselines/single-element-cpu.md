@@ -109,7 +109,7 @@ GPU speedup. Energies matched and force components differed by at most
 B200 job 1022123 used the compacted source above and CUDA 13.3 extension
 `e9cc49d821062f167ccb95d30dfedd372f9cfa59a7d10180101d12d117cc580f`
 from native sources at `6ae6e4cc40804ad4b557b40ecb32f77a5d50b2b0`.
-The WSL2 desktop used the [SM86 candidate](sm86-small-si.md) extension
+The WSL2 desktop used the [SM86 candidate](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/sm86-small-si.md) extension
 `79b7c9b240eb6d8defad3f7eb3e7e53f2a17d4a9d993f9d6a5be3931321f737a`
 and original r2SCAN file
 `d6c17a00b56b0eccc9f2b3a687390fe351e3e288514704ea1a0a89aca6975f55`.

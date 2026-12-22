@@ -107,7 +107,7 @@ The [user guide](https://turbomace.readthedocs.io/en/latest/guide/) covers inter
 | Free-energy profiles and reaction rates | Batch independent [classical umbrella windows](https://turbomace.readthedocs.io/en/latest/guide/md.html#batch-independent-umbrella-windows). Use centroid umbrella sampling, replica exchange or PLUMED biasing, including [MPI walkers sharing one OPES bias and model](https://turbomace.readthedocs.io/en/latest/guide/pimd.html#share-an-opes-bias-across-mpi-walkers). Calculate isotope free energies, kinetic isotope effects, RPMD or instanton reaction rates, and ground-state tunnelling splittings. [Path-integral methods](https://turbomace.readthedocs.io/en/latest/guide/pimd.html) |
 | Vibrations and phonons | Compute molecular modes, phonon bands and densities of states from batched displacements. Use the results in ASE thermochemistry. Born effective charges give infrared intensities and, with a dielectric tensor, LO–TO splitting in polar crystals. [Vibrations](https://turbomace.readthedocs.io/en/latest/guide/vibrations.html) |
 | Crystal thermodynamics | Calculate anharmonic Helmholtz and isotropic Gibbs free energies with nuclear quantum corrections, or estimate heat capacity. Obtain variational free energies and auxiliary phonons with the stochastic self-consistent harmonic approximation (SSCHA). [Crystal free energies](https://turbomace.readthedocs.io/en/latest/guide/crystal-free-energy.html) · [SSCHA](https://turbomace.readthedocs.io/en/latest/reference/modules/sscha.html) |
-| GPU scaling | On one CUDA GPU, tiling and host offload fit larger structures. Across CUDA GPUs, distribute independent calculations or PIMD walkers, or split one fully periodic structure for MD or relaxation. Requested load balancing can choose staggered cuts automatically on uneven four-GPU grids. HIP distributes independent inference calls. Gaudi2 batches go over several cards with `turbomace.gaudi.MultiHPU`; domain decomposition over Gaudi2 cards is in development. [Multi-GPU batches](https://turbomace.readthedocs.io/en/latest/guide/multi-gpu.html) · [Large structures](https://turbomace.readthedocs.io/en/latest/guide/large-systems.html) |
+| GPU scaling | On one CUDA GPU, tiling and host offload fit larger structures. Across CUDA GPUs, distribute independent calculations or PIMD walkers, or split one fully periodic structure for MD or relaxation. Requested load balancing can choose staggered cuts automatically on uneven four-GPU grids. HIP distributes independent inference calls. Gaudi2 batches go over several cards with `turbomace.gaudi.MultiHPU`; domain decomposition over Gaudi2 cards is partly supported: fully periodic structures without dispersion, with a halo exchange staged through the host. [Multi-GPU batches](https://turbomace.readthedocs.io/en/latest/guide/multi-gpu.html) · [Large structures](https://turbomace.readthedocs.io/en/latest/guide/large-systems.html) |
 
 For support by device, model and workflow, see the [backend capability matrix](https://turbomace.readthedocs.io/en/latest/reference/capabilities.html).
 
@@ -121,7 +121,8 @@ CUDA graph after four calls with the same prepared neighbour list.
 
 CUDA fp32 spline calls with eligible MP-0, MPA-0 and OMAT-0 models can
 [reuse a checked neighbour list](docs/guide/compute.md#automatic-neighbour-list-reuse)
-for 8–32,768 atoms. Both `compute(atoms)` and `compute([atoms])` keep
+for 8–32,768 atoms. A100 and B200 also reuse lists in mixed precision, and
+for larger structures passed directly as `compute(atoms)`. Both `compute(atoms)` and `compute([atoms])` keep
 their usual output shapes. When the cell changes, CUDA can keep the
 atom labels on the device and compute shifts and stress with the new
 cell. In small, fixed cells the automatic policy can try 0.8 Å of
@@ -157,7 +158,7 @@ On A100, large single-species fp32 spline calculations with density scaling can
 use compensated TF32 linear products. [Configuration](docs/reference/configuration.md)
 covers the conditions and the `TM_LIN_TC=0` opt-out.
 
-For repeated ASE evaluations on one NVIDIA GPU, try [`atoms.calc.autotune(atoms)`](docs/guide/interfaces.md#tune-a-cuda-calculator) with an fp32 spline model. It times the original neighbour list used during motion and any shorter list ASE can build for nearly stationary atoms. It screens alternatives in 16 calls, extends close races to as many as 32 calls and confirms a new choice against the default. It skips repeat timings that cannot change the outcome. Ordinary calculations skip the search.
+For repeated ASE evaluations on one NVIDIA GPU, try [`atoms.calc.autotune(atoms)`](docs/guide/interfaces.md#tune-a-cuda-calculator) with an fp32 spline model. It times the original neighbour list used during motion and any shorter list ASE can build for nearly stationary atoms. It screens alternatives in 16 calls, extends close races to as many as 32 calls and confirms a new choice against the default. It skips repeat timings that cannot change the outcome. Ordinary calculations skip the search. For repeated native calls on one small periodic structure, [`model.autotune(atoms)`](docs/guide/compute.md) runs a similar search on eligible A100 and B200 models.
 
 CUDA checks the shared memory available per block before splitting a forward convolution across warps. This also lets wide fp64 layers run on GPUs with smaller shared memory limits.
 
@@ -166,7 +167,7 @@ for three-element systems such as BaTiO₃. See [timing guidance](docs/performan
 
 On A100, eligible dense fp32 spline convolutions above 12 atoms per streaming multiprocessor combine four warps’ distance and angular derivatives before updating each edge. This runs independently of ASE calibration.
 
-On one A100-80GB, fp32 MACE-OMAT-0 medium evaluated energy, forces and stress for 40,000 SrTiO₃ atoms at 547,000 atom-steps/s on a prepared graph and 508,000 including neighbour construction. The full call was 2.03× the rate of Symmetrix-XL 0.2.0 through ASE. In a 100-step LAMMPS run, TurboMACE reached 507,000 atom-steps/s, 1.94× the same comparator. See the [benchmark protocols](https://turbomace.readthedocs.io/en/latest/performance.html#typical-speed).
+On one A100-80GB, fp32 MACE-OMAT-0 medium evaluated energy, forces and stress for 40,000 SrTiO₃ atoms at 547,000 atom-steps/s on a prepared graph and 508,000 including neighbour construction. The full call was 2.03× the rate of Symmetrix-XL 0.2.0 through ASE. In a 100-step LAMMPS run, TurboMACE reached 507,000 atom-steps/s, 1.94× the same comparator. These runs date from 30 November to 3 December 2026. See the [benchmark protocols](https://turbomace.readthedocs.io/en/latest/performance.html#typical-speed).
 
 <img src="https://github.com/SMTG-Bham/TurboMACE/raw/main/docs/_static/paper/throughput.svg" alt="Atom-steps per second on a prepared graph against cell size for TurboMACE and mace-torch with cuEquivariance or OpenEquivariance, in fp32 and fp64" width="100%">
 

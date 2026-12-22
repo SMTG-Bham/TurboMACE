@@ -12,7 +12,7 @@ apply everywhere.
 These are median synchronous wall times for one-item sequences with
 energy, forces and stress. Each arrow goes from the prior default to the
 new default. RSS is the process peak before the validation oracle. Use
-the [moving-frame data](cuda-auto-limits.csv) for fresh-search errors,
+the [moving-frame data](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-auto-limits.csv) for fresh-search errors,
 peak RSS, PyTorch allocation peaks and device usage snapshots. Neither
 device metric is a peak of all native allocations. The moving RTX MPA-0 processes had very different
 initial RSS (957 vs 4,440 MiB). Use the isolated gate below for memory

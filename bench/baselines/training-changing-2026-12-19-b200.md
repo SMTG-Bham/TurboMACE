@@ -3,7 +3,7 @@
 `python -m bench.training_changing ~/models/omat-0-medium.tmace --sizes 2 3 4 6 8 10 12` (fp32) and
 `--sizes 2 3 4 6 8 --dtype float64` on one NVIDIA B200 (Baskerville `ncr-gpu02`, 16 cores of the node, nothing else on
 the GPU; PyTorch 2.9.1+cu130; main d09f25e4). MACE-OMAT-0 medium with the exact radial MLP, cubic SrTiO₃ n × n × n.
-Raw rows: [fp32](training-changing-2026-12-19-b200-fp32.json), [fp64](training-changing-2026-12-19-b200-fp64.json).
+Raw rows: [fp32](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/training-changing-2026-12-19-b200-fp32.json), [fp64](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/training-changing-2026-12-19-b200-fp64.json).
 
 Every step trains on a new structure, the cell rattled by 0.05 Å with that step's seed, so the edges change from
 step to step. A step is the whole update: energies and forces with `create_graph=True`, energy plus force MSE,
@@ -34,5 +34,5 @@ largest allocation above the pre-step allocation. The host graph build (0.2–48
   stays: `TrainableProgram(..., contraction="reference")`, with the projected path checked against it in
   `tests/interfaces/test_training_projected.py` and `tests/backends/cuda/test_cuda_training_projected.py`.
 - Changing structures cost nothing extra in the step itself: the projected path keeps no shape-keyed state, and the
-  step times on new structures match the fixed-structure step of the [channel baseline](training-symcon-channels-2026-12-16-b200.md)
+  step times on new structures match the fixed-structure step of the [channel baseline](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/training-symcon-channels-2026-12-16-b200.md)
   at the small sizes (32.7 ms here, 23.6–31.9 ms there for 72 atoms of a synthetic model).

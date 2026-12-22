@@ -1,4 +1,4 @@
-// Small helpers for the standalone Gaudi2 experiments in bench/gaudi (E0-E4).
+// Small Synapse helpers used by runtime.cpp through bench_util.hpp.
 // Not part of the engine: cpp/src/gaudi/syn.hpp will hold the RAII wrappers.
 #pragma once
 

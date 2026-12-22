@@ -10,7 +10,7 @@ structure: the cell rattled by 0.05 Angstrom with that step's seed, so positions
 host for each structure; its time and the host-to-device copy are reported apart from the step. Two warm-up steps
 per size and path (after a process-wide warm-up), then the median of ``--steps``; the paths alternate by size and share the structures. On CUDA the
 peak allocation above the pre-step allocation is reported too. The largest viable batch at equal accuracy is in the
-capacity table of ``bench.training_capacity``.
+capacity table of ``bench/baselines/training-conv-2026-12-16.md``.
 """
 
 from __future__ import annotations

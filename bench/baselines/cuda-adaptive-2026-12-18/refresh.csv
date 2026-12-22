@@ -1,9 +1,0 @@
-case,policy,median_search_s,mean_search_s,outer_choices,confirm_pairs
-si512,prior,0.47732,0.537082,auto=11 reuse=1,5
-si512,adaptive,0.462409,0.506769,auto=11 reuse=1,4
-si1728,prior,2.07263,1.765707,auto=12,15
-si1728,adaptive,1.226858,1.551733,auto=12,10
-sto625,prior,0.986878,0.888522,auto=6 reuse=6,7
-sto625,adaptive,0.955354,0.957936,auto=4 reuse=8,12
-sto1715,prior,2.117405,2.222836,auto=12,8
-sto1715,adaptive,2.711786,2.558262,auto=11 reuse=1,15

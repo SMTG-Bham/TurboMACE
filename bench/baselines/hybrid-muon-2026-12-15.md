@@ -19,7 +19,7 @@ The protocol is #806's:
 
 Values are medians across seeds, in meV per molecule and meV/Å per Cartesian component. Times cover 160 updates,
 including assembling each batch's graph tensors, and exclude validation. Raw rows:
-[`hybrid-muon-2026-12-15.json`](hybrid-muon-2026-12-15.json).
+[`hybrid-muon-2026-12-15.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/hybrid-muon-2026-12-15.json).
 
 ## Test MAE and time
 

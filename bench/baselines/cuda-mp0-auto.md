@@ -4,7 +4,7 @@
 The candidate used the same extension and changed only two Python files.
 The Git blobs are `aaaf01433dc899902ea6b76bddc46609bd53121e` for
 `model.py` and `4ee1dab9bdf624e36dc9469029cda969a3c5e580` for
-`_auto_skin.py`. Both used the [same MP-0 medium export and binaries](cuda-mp0-native-symmetrix.md#reproduction)
+`_auto_skin.py`. Both used the [same MP-0 medium export and binaries](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-mp0-native-symmetrix.md#reproduction)
 with fp32 features and full spline fitting and validation.
 
 The previous one-item sequence path performed a new search and uploaded
@@ -68,7 +68,7 @@ and Baskerville 1023290. The RTX 3060 run used WSL2.
 
 ## Moving structures against Symmetrix
 
-Use the same [seven fixtures and Symmetrix 0.3.1 exports](cuda-mp0-native-symmetrix.md).
+Use the same [seven fixtures and Symmetrix 0.3.1 exports](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-mp0-native-symmetrix.md).
 The native comparison pairs TurboMACE `compute([atoms])` with public
 `MACEFoundation.evaluator.compute`. The ASE comparison uses both
 calculators with their default lists. ASE has its own neighbour policy.

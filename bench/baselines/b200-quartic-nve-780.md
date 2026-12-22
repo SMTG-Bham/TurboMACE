@@ -29,7 +29,7 @@ a job.
 | Si | 450 | 3017 | 0.02099 | 0.00019 | 0.02767 | 33.27 | 2 | 69.92 | 2.10× |
 | Si | 600 | 3018 | 0.04067 | 0.00024 | 0.03932 | 41.19 | 2 | 70.91 | 1.72× |
 
-[Raw results including both full-force controls](b200-quartic-nve-780.csv).
+[Raw results including both full-force controls](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-quartic-nve-780.csv).
 
 The median paired speedup was 2.08× against the native
 driver at the fastest passing full-force step among 1 and 2 fs.
@@ -111,7 +111,7 @@ Jobs 1015859 and 1015860 used `--ps 96` on separate B200 nodes.
 
 ## Schedule selection
 
-An earlier [screen of alternative schedules](b200-quartic-nve-780-screen.csv)
+An earlier [screen of alternative schedules](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-quartic-nve-780-screen.csv)
 on the same model used `bench/quartic_mts.py` at e93e3ea8,
 with the 050d4551 runtime and identical thresholds. In the 48 ps
 Si 300 K trajectory with seed 3011 the 8/2 fs split failed the
@@ -159,7 +159,7 @@ The earlier 4 fs failure at that temperature still rules out using
 the longer interval unconditionally. The 300 K trials have different
 seeds, so their difference cannot be attributed solely to the interval.
 
-[Full carbon measurements](b200-carbon-780.csv) include fitting,
+[Full carbon measurements](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-carbon-780.csv) include fitting,
 integration and list setup costs, process peak RSS and peak PyTorch
 allocation across arms. The timers exclude the common initial
 equilibration and model loading. Each row compares three arms on the

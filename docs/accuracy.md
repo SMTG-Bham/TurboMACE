@@ -418,10 +418,13 @@ and the effects of extra edges on the reductions separately.
 
 ## Shorter ASE neighbour lists
 
-The CUDA calculator's optional 0.1 Å inner skin limits each Cartesian
-component of displacement to less than 0.025 Å at fixed cell. The change
-in pair distance is below 2 × √3 × 0.025 Å, which leaves every omitted
-pair beyond the cutoff. Different lists can change floating-point summation
+The CUDA calculator's optional 0.1 Å inner skin normally limits each
+Cartesian component of displacement to less than 0.025 Å at fixed cell.
+The change in pair distance is below 2 × √3 × 0.025 Å, which leaves every
+omitted pair beyond the cutoff. At 2,048–65,536 atoms, when one scan can
+validate both lists and the rounding allowance is below 0.01 Å, the limit
+is on distance instead. Twice the largest Euclidean displacement must fit
+within 0.1 Å after that allowance, which gives the same guarantee. Different lists can change floating-point summation
 order. The same checks apply at every
 [trial size and delay](guide/compute.md#ase-calculator-lists).
 Deterministic mode disables this optimisation.
@@ -906,7 +909,7 @@ Use `TM_LIN_TC=0` to disable the automatic choice.
 
 Explicit tuning covers more models. The compensated TF32 linears (`TM_LIN_TC=1`) are 6-8% faster per call from 4,096 atoms on an A100, but their sums truncate. There, on MACE-MP-0 Si the energy error against fp64 rises about 2x and the stress error 8x; on MACE-MPA-0 BaTiO3 the energy error rises about 30x and the stress error 2.5x.
 
-From 200 atoms in fp32 (at every size in fp64), CUDA evaluates the first interaction layer through the radial MLP's hidden layer, which sums in a different order. On MACE-MP-0 and MACE-MPA-0 its largest fp32 errors against fp64 are within 1.2 times those with `TM_CONV_BASIS=0`, which turns the path off.
+From 200 atoms in fp32 (at every size in fp64), CUDA evaluates the first interaction layer through the radial MLP's hidden layer, which sums in a different order. Some eligible fp32 graphs start earlier: from 128 atoms for one species or 180 for three on an A100 with 108 streaming multiprocessors, and from 64 atoms for two species at 80–128 stored edges per atom. See the [size and density limits](reference/configuration.md). On MACE-MP-0 and MACE-MPA-0 its largest fp32 errors against fp64 are within 1.2 times those with `TM_CONV_BASIS=0`, which turns the path off.
 
 For trajectories and free energies, convergence also depends on the timestep, system
 size, sampling and, for path integrals, the bead count. See [Molecular dynamics](guide/md.md),

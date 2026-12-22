@@ -3,7 +3,7 @@
 The updated build used less time than Symmetrix 0.3.1 in **60/60**
 paired comparisons with **42.97% median savings**. On 15 December 2026
 jobs 1014773–1014778 replayed all ten inputs on shared Baskerville B200
-nodes, using the same frames as the [earlier three passes](b200-large-893.md).
+nodes, using the same frames as the [earlier three passes](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-large-893.md).
 Each row covers MP-0 medium and MPA-0 in fp32, mixed and fp64.
 
 | System and target | Atoms | TurboMACE ms | Symmetrix ms | Time saved | Wins | No reuse |
@@ -20,7 +20,7 @@ Each row covers MP-0 medium and MPA-0 in fp32, mixed and fp64.
 | CrMnFeCoNi 700 K | 32,000 | 16.543 | 38.552 | 48.64% | 6/6 | 47 |
 
 Both libraries each warmed on 40 frames and then evaluated 120 consecutive
-frames in both execution orders. [Per-pair data](b200-large-final-893.csv)
+frames in both execution orders. [Per-pair data](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-large-final-893.csv)
 use the arithmetic mean over all 240 timed host calls, including stalls
 and rebuilds. Times in the table are the medians of the six paired means.
 Time saved is the median of the six paired percentages. No reuse counts

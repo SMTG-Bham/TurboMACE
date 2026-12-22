@@ -4,7 +4,7 @@
 GeForce RTX 4080 SUPER (16 GiB, driver 620.73.04, PyTorch 2.9.1+cu130, CUDA 13.0), main 5f991cc8 plus the benchmark's
 new `forces=False` peak. MACE-OMAT-0 medium, exact radial MLP, 144 readout weights. The cases are the first 192
 frames of rMD17 ethanol (split 01) in batches of 32 and 8. Raw rows:
-[`readout-sweeps-memory-2026-12-19-rtx4080.json`](readout-sweeps-memory-2026-12-19-rtx4080.json).
+[`readout-sweeps-memory-2026-12-19-rtx4080.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/readout-sweeps-memory-2026-12-19-rtx4080.json).
 
 `readout_features` has three columns of interest here:
 - **φ only** (`forces=False`): energies and `φ = dE/dw` from one backward pass, with no derivative graph kept.

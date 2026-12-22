@@ -5,7 +5,7 @@ MP-0 list policy for 6 Å MPA-0 layouts, including OMAT-0 medium.
 This is a change to default native `compute([atoms])` and `compute(atoms)`
 force calls at 216–13,824 atoms. The wider SM100 bare-call policy is
 unchanged. Existing exports, spline fitting, validation and CUDA
-kernels are unchanged. The [earlier comparison](cuda-mgo-dynamics.md)
+kernels are unchanged. The [earlier comparison](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-mgo-dynamics.md)
 found that rebuilding the graph on each sequence call was costly.
 
 Across both models, the fixed-cell advantage over the previous default
@@ -75,7 +75,7 @@ them on the same physical GPU in BlueBEAR job 65125311. We alternated
 the control and trial `evaluate` functions on one model, clearing the
 cached decision, probe and list before each block. The frame hashes
 match the original jumps. Discard two pairs and take the median of
-[12 blocks per policy](cuda-density-probe.csv), each with 30 warm-ups
+[12 blocks per policy](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-density-probe.csv), each with 30 warm-ups
 and 32 timed calls. This isolates the check from differences between
 processes. Both policies share allocations, so separate memory peaks
 are unavailable for this control.
@@ -136,11 +136,11 @@ used shared hosts with separate GPU allocations.
 | B200 | MPA-0 | 72.41 | 66.24 | 55.49 | 46.33 | 38.96 | 25.73 | 40.13 |
 | B200 | OMAT-0 | 72.31 | 66.54 | 54.99 | 46.84 | 38.97 | 25.66 | 40.52 |
 
-The [suite data](cuda-density-auto.csv) give median wall time, atom-steps/s,
+The [suite data](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-density-auto.csv) give median wall time, atom-steps/s,
 block means, errors, peak process RSS before validation, peak PyTorch
 allocation and a device-use snapshot after timing. Memory is in bytes.
 PyTorch excludes native allocations. Native CUDA peak memory was unavailable.
-The [trajectory data](cuda-density-moving.csv) include all six block means,
+The [trajectory data](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-density-moving.csv) include all six block means,
 frame hashes and process high-water marks. The baseline process also held
 the Symmetrix evaluator, and device snapshots include other allocations.
 Use the suite for memory comparisons.
@@ -189,7 +189,7 @@ by their Git blobs.
 - `python/turbomace/_auto_skin.py` — `6674dab1b0a07a33cbbfd1d0484394e02b4163c6`
 - `python/turbomace/model.py` — `4bbce8ac172eb3b6c8d0cd86e3987460b522a42e`
 
-The [run manifest](cuda-density-runs.csv) identifies jobs, hardware,
+The [run manifest](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-density-runs.csv) identifies jobs, hardware,
 versions and SHA-256 digests. Cluster runs used staged trees. Each pair
 used the same binary, model, fixture and configuration. The BlueBEAR
 MPA-0 export differs from the WSL2 and Baskerville exports. The Baskerville
@@ -220,7 +220,7 @@ on the RTX 3060 gave 51 passes and three skips.
   of 30 calls. The trajectory tests use the same default sequence
   API in separate baseline and trial processes, with identical frames
   verified by hash. All arms first warm up on the whole trace.
-- For replay use [the MgO protocol](cuda-mgo-dynamics.md) with a 4.21 Å
+- For replay use [the MgO protocol](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-mgo-dynamics.md) with a 4.21 Å
   rocksalt lattice, Gaussian rattle 0.01 Å (seed 13), 300 K velocities
   (RandomState 31), zero centre-of-mass momentum and 1 fs steps.
   Generate frames once with the baseline. Use Velocity Verlet for NVE
