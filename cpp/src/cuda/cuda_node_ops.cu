@@ -2549,6 +2549,23 @@ struct CLinear : COp {
                  E.sm80;
     sm80_mixed = sm80_auto && E.mixed;
     sm80_full = sm80_auto && !E.mixed;
+    // Recompute after fusion on every prepare. Keep the embedding and
+    // exact readout out of the compensated product even at large N.
+    sm80_density_tc = sm80_full && ls_ok && !fp32_exact && auto_mx_basis();
+    if (sm80_density_tc) {
+      for (const Irreps* ir : {&ir_in, &ir_out})
+        for (const auto& b : ir->b) sm80_density_tc &= b.mul == 128;
+      bool density = false;
+      for (const auto& op : E.ops) {
+        if (radial_exact(*op) || (op->tag == "embed" && op->out == in[0])) {
+          sm80_density_tc = false;
+          break;
+        }
+        const auto* linear = dynamic_cast<const CLinear*>(op.get());
+        if (linear && linear->fold) density = true;
+      }
+      sm80_density_tc &= density;
+    }
     // On B200 these products still have too few rows for the large tiles
     // at 1,024 atoms. Preserve the deterministic reduction and overrides.
     if (mid_linear && linear_sm100 && sizeof(fp) == 4 && big_mode < 0 &&
@@ -2741,7 +2758,15 @@ struct CLinear : COp {
   }
   int64_t big_max_n = 16384;  // 32768 on SM100 in fp64
   bool sum_fwd = false, sum_bwd = false;  // (set_ok) some output (input) block is written by more than one path
-  bool big() const { return sizeof(fp) == 8 || tc_mode == 0; }  // the "tc" path runs the kernels without TF32
+  bool sm80_density_tc = false;
+  // Recheck graph properties on each call, including transitions to a
+  // tiled schedule. The same choice determines both the grid and kernel.
+  bool big(const CudaEngineImpl& E) const {
+    if (sm80_density_tc && E.g.N >= 4096 && E.g.N <= 65536 && E.g.S == 1 &&
+        E.present.size() == 1 && E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N && split_rows(E))
+      return false;
+    return sizeof(fp) == 8 || tc_mode == 0;
+  }
   // A prepared split weight does not force its use. Keep the normal
   // small-row and SIMT schedules whenever this call is ineligible.
   bool split_rows(const CudaEngineImpl& E) const {
@@ -2783,14 +2808,14 @@ struct CLinear : COp {
       return !fp32_exact && (mx_tc >= 1 || !small_rows(E) || short_message(E, bwd) || padded_mixed(E, bwd) ||
                              (mid_linear && E.g.N >= 512 && early_mixed(E)));
     }
-    if (big())
+    if (big(E))
       return big_mode != 0 && (big_mode == 1 || (E.g.N > ls_max_n && (E.g.N <= big_max_n ||
                                                                        (big_sum && (bwd ? sum_bwd : sum_fwd)))));
     if (fp32_exact) return false;  // (TF32 below: the big kernels above run without it)
     return tc_mode == 2 || E.g.N > ls_max_n;
   }
   bool tc2_on(const CudaEngineImpl& E) const {  // the TF32 path takes the 128 x 64 kernel (the large-tile ones: like it,
-    if (big() || mx_kind) return true;          // they scale the rows of a folded node_div's dE/dy as they read them)
+    if (big(E) || mx_kind) return true;          // they scale the rows of a folded node_div's dE/dy as they read them)
     return tc_chain == 1 && tc2_mode != 0 && (tc2_mode == 1 || E.g.N >= tc2_min_n);
   }
   bool use_small(const CudaEngineImpl& E, const void* x, const void* y) const {
@@ -2830,7 +2855,7 @@ struct CLinear : COp {
     A.acc = accumulate ? 1 : 0;
     const int mk = tc && mx_kind && (E.mixed || split_rows(E)) ? mx_kind : 0;
     const bool mx = mk == 1;                  // k_lin_mx
-    const bool bg = tc && !mx && (mk ? mk == 3 : big());  // k_lin_dmma / k_lin_simt
+    const bool bg = tc && !mx && (mk ? mk == 3 : big(E));  // k_lin_dmma / k_lin_simt
     // (TM_LIN_WT; never k_lin_mx: bg and !tc are both false there)
     const bool use_wt = bwd && !narrow && (bg || !tc) && Wt.size() == W.size();
     A.wt = use_wt ? 1 : 0;
@@ -3007,6 +3032,8 @@ struct CLinear : COp {
           kf<<<unsigned(ncta), unsigned(2 * bbn), 0, E.stream>>>(A);
         }
       } else if (A.nseg && ncta && tc && tc2) {
+        if (sm80_density_tc && env_flag("TM_DEBUG"))
+          fprintf(stderr, "linear: SM80 compensated density, N=%lld, backward=%d\n", (long long)E.g.N, int(bwd));
         constexpr bool F32 = sizeof(fp) == 4;
         auto kf = scb ? k_lin_tc2<F32, 2> : scf ? k_lin_tc2<F32, 1> : k_lin_tc2<F32, 0>;
         CK(cudaFuncSetAttribute(kf, cudaFuncAttributeMaxDynamicSharedMemorySize, lsm::T2_SMEM));  // (above 48 KB; per device)

@@ -2,6 +2,11 @@
 
 ## CUDA workload matrix
 
+For A100 fp32 single-species density models, include the 4,096-atom
+boundary and compare the default with `TM_LIN_TC=0` in fresh processes.
+Record the padded degree and check both directions with `TM_DEBUG=1`
+outside timed runs.
+
 Run `turbomace bench cuda-workloads` on Linux or WSL for the
 [single-GPU measurements](baselines/cuda-workloads.md). Use
 `turbomace bench cuda-simulation` for full NVE and FIRE runs and

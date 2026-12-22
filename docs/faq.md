@@ -84,6 +84,13 @@ New coordinates are copied on each call. A resident graph reading a mapped stagi
 No. On B200, a small single-system replay can skip a copy independently
 of the model weights. Set `TM_STATIC_IO=0` to compare with staged output.
 
+## Why can an A100 fp32 rebuild change linear arithmetic?
+
+A rebuild can move the padded graph outside the 32–64 edges per atom
+range for compensated TF32. This selection applies to eligible single-species
+spline models with folded density scaling. Set `TM_LIN_TC=0` before loading
+to keep these products off. See [configuration](reference/configuration.md).
+
 ## Why can fp32 timings change with TM_LIN_TC=3?
 
 This setting opts into split-fp16 matrix products on eligible B200 fp32

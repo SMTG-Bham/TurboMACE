@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A100 can use compensated TF32 products for 128-channel fp32 linear
+  layers in single-species density models. Set `TM_LIN_TC=0` before
+  loading to keep the previous arithmetic.
+
 - On A100, eligible short fp32 calls can prefetch linear inputs and write
   results directly to pinned host memory. MPA-0 can fuse density and
   repulsion for up to 96 edges per atom in fp32 and mixed precision.

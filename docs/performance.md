@@ -66,6 +66,11 @@ Set `TM_TABLE_DEVICE=0` and time the first call and each extension of the elemen
 
 ## Moving structures on CUDA
 
+For SM80 fp32 density models, compare the default and `TM_LIN_TC=0` in
+separate processes. Check the number of padded edges per atom on rebuilds.
+Use a separate `TM_DEBUG=1` run to confirm `SM80 compensated density` in
+both passes. Profiling changes graph replay.
+
 On eligible 16–128 atom fp32 and mixed resident graphs, embedding can upload the pinned coordinates before geometry runs. The first list build and calls with device positions use different transfer paths.
 
 For short force and stress calls, record the edge count as well as the atom count. Above 4,096 edges the independent force rows no longer apply. A larger skin can change both the list length and the reduction method.

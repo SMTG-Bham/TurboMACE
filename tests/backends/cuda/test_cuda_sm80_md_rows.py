@@ -84,3 +84,57 @@ def test_sm80_md_rows(tmp_path):
                 else:
                     tol = 1e-5 if key.endswith("/forces") else 1e-7
                     np.testing.assert_allclose(got[key], ref[key], atol=tol, rtol=0., err_msg=key)
+
+
+_DENSITY = r"""
+import sys
+import numpy as np
+from ase.build import bulk
+from turbomace import load
+
+model = load(sys.argv[2], device="cuda", precision="fp32", radial="spline")
+data = {}
+for i, n in enumerate((4095, 4096, 4097, 4095)):
+    a = bulk("Si", "diamond", a=5.43, cubic=True) * (8, 8, 9)
+    del a[n:]
+    a.rattle(.035, seed=80 + i)
+    print("DENSITY CASE", n, file=sys.stderr, flush=True)
+    for j in range(7):
+        a.positions[5, 0] += .001
+        y = model.compute(a, forces=True, stress=True)
+        for key in ("energy", "forces", "stress"):
+            value = np.asarray(y[key]) / (n if key == "energy" else 1)
+            assert np.isfinite(value).all()
+            data[f"{i}/{j}/{key}"] = value
+    assert not np.array_equal(data[f"{i}/0/forces"], data[f"{i}/6/forces"])
+np.savez(sys.argv[1], **data)
+"""
+
+
+def test_sm80_density_linear(tmp_path):
+    import torch
+
+    if torch.cuda.get_device_capability() != (8, 0) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM80 and TM_REPEATED_MPA0")
+    controls = [k for k in os.environ if k.startswith(
+        ("TM_SM80_", "TM_LIN_", "TM_CONV_", "TM_MX_", "TM_PROFILE", "TM_GRAPH", "TM_JIT"))]
+    for name, opts in (("ref", {"TM_LIN_TC": "0"}), ("auto", {}), ("det", {"TM_DETERMINISTIC": "1"})):
+        env = python_env({"TM_DEBUG": "1", "TM_DETERMINISTIC": "0", **opts}, remove=controls)
+        proc = run_python(
+            _DENSITY, tmp_path / f"{name}.npz", os.environ["TM_REPEATED_MPA0"],
+            cwd=ROOT, env=env, options=("-S",) if sys.flags.no_site else (),
+        )
+        logs = proc.stderr.split("DENSITY CASE ")[1:]
+        assert len(logs) == 4, proc.stderr
+        for log in logs:
+            n = int(log.split()[0])
+            for reverse in (0, 1):
+                marker = f"SM80 compensated density, N={n}, backward={reverse}"
+                assert (marker in log) == (name == "auto" and n >= 4096), log[-1800:]
+        if name != "auto":
+            continue
+        with np.load(tmp_path / "auto.npz") as got, np.load(tmp_path / "ref.npz") as ref:
+            assert got.files == ref.files and got.files
+            for key in ref.files:
+                tol = {"energy": 1e-6, "forces": 1e-5, "stress": 1e-7}[key.split("/")[-1]]
+                np.testing.assert_allclose(got[key], ref[key], atol=tol, rtol=0., err_msg=key)
