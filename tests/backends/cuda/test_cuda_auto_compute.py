@@ -1172,3 +1172,80 @@ def _check_mapped_output(precision):
         fresh = model.compute(atoms, skin=0.)
         for key, tol in (("energy", len(a) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
             np.testing.assert_allclose(result[key], fresh[key], rtol=0, atol=tol)
+
+
+@pytest.mark.parametrize("precision", ["mixed", "fp32"])
+def test_sm80_image_stage(precision):
+    """The embedding follows the current input slots even when only pinned memory moved."""
+    import sys
+    import torch
+    from support.process_helpers import ROOT, python_env, run_python
+
+    if (torch.cuda.get_device_capability() != (8, 0) or torch.cuda.get_device_properties(0).multi_processor_count != 108
+            or not os.getenv("TM_REPEATED_MPA0")):
+        pytest.skip("requires a full A100 and the MPA-0 export")
+    controls = ("TM_SM80_IMAGE_STAGE", "TM_SM80_PACKED_REPLAY", "TM_SM80_STATIC_PLAN", "TM_SM80_AUTO_SKIN",
+                "TM_GEOM_STAGE", "TM_CONV_LOC", "TM_CONV_ORDER", "TM_FUSE", "TM_GRAPH_USER_STREAM")
+    for opts in ({}, {"TM_SM80_IMAGE_STAGE": "0"}, {"TM_GEOM_STAGE": "0"}):
+        env = python_env({"TM_DETERMINISTIC": "0", "TM_DEBUG": "1", "TM_PROFILE": "0", "TM_CUDA_QUINTIC": "0",
+                          "TM_GRAPH": "1", "TM_CG_LEAN": "1", "TM_STATIC_IO": "1", "TM_PACKED_IO": "1",
+                          "TM_GX_DEFER": "1", "TM_ASE_DEVICE_LIST": "1", **opts}, remove=controls)
+        child = run_python("import runpy, sys; runpy.run_path(sys.argv[1])['_check_image_stage'](sys.argv[2])",
+                           __file__, precision, cwd=ROOT, env=env, options=("-S",) if sys.flags.no_site else ())
+        for n in (191, 215, 216):
+            marker = f"geom: staging image input in embedding, N={n}"
+            assert (marker in child.stderr) == (not opts), child.stderr[-4000:]
+
+
+def _check_image_stage(precision):
+    import torch
+
+    m = load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=precision, radial="spline")
+    streams = [torch.cuda.current_stream(), torch.cuda.Stream()]
+    saved = []
+    for n in (191, 215, 216):
+        a = _atoms((2, 2, 6) if n == 191 else 3)[:n]
+        for _ in range(12):
+            m.compute(a)
+        io = m._cuda_io
+        dev = io._in_dev
+        slots = [io._in_host, torch.empty_like(io._in_host, pin_memory=True)]
+        # Change only the pinned address. Rebuilding the Python record here
+        # could insert a staged call that masks a missing graph-key field.
+        rec = m._skin_rec
+        _, _, before, copies = rec["auto"]
+        size = rec["in_bytes"]
+        template = io._in_host[:size].clone()
+        for active in (1, 0):
+            slots[1 - active].fill_(255)
+            slots[active][:size].copy_(template)
+            with torch.cuda.stream(streams[active]):
+                dev[:size].fill_(255)
+                m.engine.compute_io(*before, streams[active].cuda_stream, slots[active].data_ptr(),
+                                    *copies[1:], True, rec["d_cell"], True)
+                np.testing.assert_array_equal(dev[:size].cpu().numpy(), template.numpy())
+
+        for step, active in enumerate((0, 1, 0, 1)):
+            os.environ["TM_STATIC_IO"] = "0" if step == 2 else "1"
+            slots[1 - active].fill_(255)
+            io._in_host = slots[active]
+            io._in_np = io._in_host.numpy()
+            io._stage_key = io._stage_views = None
+            for i in range(5):
+                a.positions[-1, 1] += .0001
+                if step == 1 and i == 3:
+                    a.set_cell(a.cell.array * 1.000001, scale_atoms=True)
+                with torch.cuda.stream(streams[i % 2]):
+                    # Poison the positions and the entire padded cell, including its last entry.
+                    dev[:size].fill_(255)
+                    saved.append((a.copy(), m.compute(a)))
+                    assert m._skin_rec["in_host"] is slots[active] and io._in_dev is dev
+                    current = dev[:size].cpu().numpy().view(np.float64)
+                    offset = 3 * n + n % 2
+                    np.testing.assert_array_equal(current[:3 * n], a.positions.ravel())
+                    np.testing.assert_array_equal(current[offset:offset + 9], a.cell.array.ravel())
+            assert (slots[1 - active].numpy() == 255).all()
+    for atoms, result in saved:
+        fresh = m.compute(atoms, skin=0.)
+        for key, atol in (("energy", len(atoms) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+            np.testing.assert_allclose(result[key], fresh[key], atol=atol, rtol=0.)

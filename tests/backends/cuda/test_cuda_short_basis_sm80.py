@@ -32,21 +32,37 @@ else:
                  scaled_positions=[[0,0,0], [.5,.5,.5], [.5,.5,0], [.5,0,.5], [0,.5,.5]])
     sizes = [(2, 3, 7), (3, 3, 5), (3, 3, 6)]
     limit = 96
-if len(sys.argv) > 4 and sys.argv[4] == "staged":
+mode = sys.argv[4] if len(sys.argv) > 4 else ""
+if mode == "staged":
     sizes = ([(4, 4, 4), (5, 5, 4), (4, 4, 4)] if limit == 64
              else [(3, 4, 5), (4, 5, 8), (3, 3, 5)])
-elif len(sys.argv) > 4 and sys.argv[4] == "products":
+elif mode == "terminal":
+    sizes = [(2, 2, 2), (4, 4, 4), (4, 4, 6), (5, 5, 4), (2, 3, 4)]
+elif mode == "locations":
+    sizes = ([(2, 3, 5), (2, 4, 4), (2, 2, 9)] if limit == 64
+             else [(3, 3, 5), (3, 3, 6)] + [(3, 4, 5)] * 3)
+elif mode == "products":
     sizes = [(2, 2, 4), (2, 3, 4), (3, 3, 3), (2, 2, 7), (4, 4, 2), (2, 3, 6), (4, 4, 3), (2, 3, 4)]
 out = {}
 for i, dims in enumerate(sizes):
     atoms = unit * dims
+    if mode == "locations" and i == 3:
+        # Move both sender boundaries from (180, 240) to (181, 241) and
+        # back on the next graph. The elements, N and edge count stay fixed.
+        atoms[0].symbol = "O"  # replace one Sr
     atoms.rattle(.006, seed=1)
     n = len(atoms)
     graph, *_ = build_graph([atoms], m.r_max + .04, m.species_of)
     assert (limit - 32) * n <= len(graph.sender) < limit * n
-    if i == 1 and len(sys.argv) == 4:
+    padded_edges = 0
+    if i == 1 and mode in ("", "locations"):
         # One inactive edge above the degree limit must restore the scalar path.
-        k = np.arange(n * limit + 1 - len(graph.sender), dtype=np.int32)
+        padded_edges = n * (96 if mode == "locations" else limit) + 1
+    elif mode == "locations" and i >= 2:
+        # Keep inactive skin edges on every row of the cached reverse pass.
+        padded_edges = n * limit
+    if padded_edges:
+        k = np.arange(padded_edges - len(graph.sender), dtype=np.int32)
         graph.sender = np.r_[graph.sender, (k % n + 1 + k // n) % n]
         graph.receiver = np.r_[graph.receiver, k % n]
         graph.shifts = np.vstack((graph.shifts, np.tile(3 * atoms.cell[0], (len(k), 1))))
@@ -56,6 +72,11 @@ for i, dims in enumerate(sizes):
         xyz = atoms.positions.copy()
         xyz[0, 0] += dx
         dg.positions = xyz
+        if mode == "terminal" and step == 2:
+            # Drop gradients, then request them again at the same positions.
+            energy = m.compute_graph(dg, forces=False, virial=False, node_energy=True)
+            assert np.isfinite(energy["node_energy"]).all()
+            out[f"{i}/only/energy"] = energy["energy"] / n
         result = m.compute_graph(dg, forces=True, virial=True)
         for key, scale in (("energy", n), ("forces", 1), ("dE_dstrain", atoms.get_volume())):
             assert np.isfinite(result[key]).all()
@@ -154,4 +175,56 @@ def test_short_mixed_products(tmp_path):
                 assert selected == (name == "auto" and start <= n < 256), case
             selected = "SM80 short mixed basis product" in case
             assert selected == (name == "auto" and 128 <= n <= 288), case
+    _compare_basis(tmp_path)
+
+
+@pytest.mark.parametrize("checkpoint", ["TM_REPEATED_MPA0", "TM_OMAT_TMACE"])
+def test_sm80_cached_basis(tmp_path, checkpoint):
+    """Check inactive edges, a fallback and new species counts at fixed graph size."""
+    import torch
+
+    if (torch.cuda.get_device_capability() != (8, 0) or torch.cuda.get_device_properties(0).multi_processor_count != 108
+            or not os.getenv(checkpoint)):
+        pytest.skip("requires a 108-SM A100 and the requested model")
+    controls = tuple(k for k in os.environ if k.startswith(
+        ("TM_CONV_", "TM_MX_", "TM_LIN_", "TM_RECV_", "TM_FWD_", "TM_SM80_", "TM_JIT", "TM_PROFILE",
+         "TM_GEOM_", "TM_BASIS_", "TM_RO_", "TM_SYMLIN", "TM_FUSE")))
+    for name, precision, opts in (("auto", "fp32", {}), ("prior", "fp32", {"TM_SM80_BASIS_LOC": "0"}),
+                                  ("exact", "fp64", {})):
+        env = python_env({"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0", **opts}, remove=controls)
+        child = run_python(_RUN, tmp_path / f"{name}.npz", checkpoint, precision, "locations", cwd=ROOT, env=env,
+                           options=("-S",) if sys.flags.no_site else ())
+        logs = child.stderr.split("BASIS CASE ")[1:]
+        expected = [True, False, True]
+        if checkpoint == "TM_OMAT_TMACE":
+            expected.extend([True, True])
+        if name != "auto":
+            expected = [False] * len(expected)
+        assert ["SM80 cached reverse" in case for case in logs] == expected, child.stderr
+    _compare_basis(tmp_path)
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed"])
+def test_sm80_terminal_tree(tmp_path, precision):
+    """Check one-slot readout and density gradients across the 768-node crossover."""
+    import torch
+
+    checkpoint = "TM_REPEATED_MPA0"
+    if (torch.cuda.get_device_capability() != (8, 0) or torch.cuda.get_device_properties(0).multi_processor_count != 108
+            or not os.getenv(checkpoint)):
+        pytest.skip("requires a 108-SM A100 and TM_REPEATED_MPA0")
+    controls = tuple(k for k in os.environ if k.startswith(
+        ("TM_CONV_", "TM_MX_", "TM_LIN_", "TM_RECV_", "TM_FWD_", "TM_SM80_", "TM_JIT", "TM_PROFILE",
+         "TM_GEOM_", "TM_BASIS_", "TM_RO_", "TM_SYMLIN", "TM_SYMCON_", "TM_FUSE", "TM_NODE_DIV")))
+    for name, prec, opts in (("auto", precision, {}), ("prior", precision, {"TM_SM80_TREE": "0"}),
+                              ("exact", "fp64", {})):
+        env = python_env({"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0", **opts}, remove=controls)
+        child = run_python(_RUN, tmp_path / f"{name}.npz", checkpoint, prec, "terminal", cwd=ROOT, env=env,
+                           options=("-S",) if sys.flags.no_site else ())
+        logs = child.stderr.split("BASIS CASE ")[1:]
+        assert len(logs) == 5, child.stderr
+        expected = [True, True, True, False, True] if name == "auto" else [False] * 5
+        assert ["SM80 terminal tree" in case for case in logs] == expected, child.stderr
+        if name == "auto":
+            assert "SM80 terminal tree, scale=1 single=1 N=512" in logs[1], logs[1]
     _compare_basis(tmp_path)

@@ -7,6 +7,11 @@
   repulsion for up to 96 edges per atom in fp32 and mixed precision.
   Eligible fp32 graphs also share spline lookup with geometry and
   combine the readout with its density gradient.
+  Eligible 128-channel contractions can share readout weights and
+  combine input scaling with the density gradient in fp32 and mixed
+  precision. Set `TM_SM80_TREE=0` to opt out.
+  The first convolution can reuse the current spline locations in
+  reverse for one or three species. Set `TM_SM80_BASIS_LOC=0` to opt out.
   Eligible joint receivers reuse the spline order, which can change
   gradient rounding. Set `TM_SM80_SORTED_RECV=0` to opt out.
 - On a full A100, reuse spline coefficients across adjacent edges and
@@ -19,6 +24,8 @@
 - Eligible fixed-cell SM80 fp32 spline trajectories can adjust the skin
   and project the search centre to reduce rebuild frequency.
   Set `TM_SM80_MD_SKIN=0` to opt out. This can affect fp32 rounding.
+  On eligible larger graphs the forward convolution skips inactive
+  edges in groups of 32. Set `TM_SM80_MD_FWD=0` to disable this kernel.
 - Removed a reference cycle between a model and its neighbour lists.
   Discarding the last model reference now releases these resources
   without waiting for Python's cyclic garbage collector.

@@ -111,7 +111,7 @@ def test_sm80_short_mixed_linear(tmp_path, precision):
     if torch.cuda.get_device_capability() != (8, 0) or not os.environ.get("TM_REPEATED_MPA0"):
         pytest.skip("requires SM80 and TM_REPEATED_MPA0")
     # Keep 256 rows dense so the forward still uses small-row FMAs beyond the upper bound.
-    cases = [(127, 0), (128, 0), (135, 0), (191, 0), (192, 0), (213, 0), (214, 0),
+    cases = [(63, 0), (64, 0), (127, 0), (128, 0), (135, 0), (191, 0), (192, 0), (213, 0), (214, 0),
              (216, 32 * 216 - 1), (216, 32 * 216),
              (216, 128 * 216), (216, 128 * 216 + 1), (255, 0), (256, 128 * 256), (135, 0)]
     remove = tuple(k for k in os.environ if k.startswith(("TM_LIN_", "TM_MX_", "TM_CONV_", "TM_SM80_")))
@@ -130,7 +130,7 @@ def test_sm80_short_mixed_linear(tmp_path, precision):
             if precision == "fp32":
                 expected = name == "auto" and 64 <= n <= 768
             else:
-                expected = name == "auto" and 128 <= n < 256 and (not edges or 32 * n <= edges <= 128 * n)
+                expected = name == "auto" and 64 <= n < 256 and (not edges or 32 * n <= edges <= 128 * n)
             masked = [line for line in log.splitlines() if "SM80 masked linear" in line]
             assert bool(masked) == expected, (name, n, edges, log[-2000:])
             staged = [line for line in log.splitlines() if "SM80 staged linear" in line]

@@ -348,6 +348,8 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_TAIL_FUSE=0` / `=1` | Use separate CUDA force and virial kernels or force the ticket-based fused kernel where eligible. By default, short single-system degree-three graphs can evaluate force rows independently during the virial reduction. This requires 16–128 atoms, at most 4,096 edges and 96 edges per atom on average, and enough spare GPU blocks. |
 | `TM_CG_LEAN=0` | Use staged CUDA transfers instead of the direct pinned-buffer call for eligible ASE calculations. The direct path queries the current stream on each call. |
 | `TM_PACKED_IO=0` | Transfer CUDA host-array inputs and outputs one array at a time. This also disables the combined output transfer after lifting repeated forces. |
+| `TM_SM80_MD_FWD=0` | Disable the SM80 fp32 forward kernel that skips inactive edges in groups of 32. It preserves the order of the live edges and applies to eligible single-system, untiled spline graphs with 4,096–65,536 atoms and 32–128 stored edges per atom on average. |
+| `TM_SM80_IMAGE_STAGE=0` | Upload positions and the cell separately from the embedding. On a full A100 the embedding can read both slots from pinned host memory for repeated synchronous fp32 and mixed force and stress calls. This requires static I/O, a prepared image list, 64–768 atoms and 32–96 stored edges per atom on average. Changing the pinned address invalidates the captured upload. |
 | `TM_SM80_STATIC_PLAN=0` | Repeat memory planning on every call. By default, consecutive synchronous packed calls on SM80 can reuse the untiled plan for a single fp32 or mixed-precision cubic spline system through 768 atoms. This requires an unchanged graph, forces and virial, and static inputs and outputs. |
 | `TM_SM80_PACKED_REPLAY=0` | Stage fp32 and mixed-precision replay results on SM80 when the prepared graph owns its periodic image offsets. By default, eligible synchronous host calls for energy, forces and stress at 64–768 atoms write directly to pinned output memory. Replays that supply offsets separately keep their existing behaviour. Use `TM_STATIC_IO=0` to disable both paths. |
 | `TM_PARALLEL_GRAPH=0` / `=n` | Set the threshold for parallel host graph builds in atoms or edges (default 32,768). Use 0 for serial construction. |
@@ -519,12 +521,19 @@ Floating-point summation order can change. Deterministic mode and explicit
 receiver schedules keep their existing order. Set `TM_SM80_SORTED_RECV=0`
 before loading the model to disable both variants.
 
+On a 108-SM A100, the first convolution can reuse spline locations when
+computing the gradient of a single fp32 system with one or three species.
+It needs 192–431 atoms, 32–96 stored edges per atom on average, and
+locations from the same spline table and full graph for the current
+positions. The reverse pass keeps the original edge order. Set
+`TM_SM80_BASIS_LOC=0` before loading the model to disable this choice.
+
 Single-system fp32 calculations with 4,096–65,536 atoms on SM80 can
 specialise the existing SIMT linear kernels for fixed channel counts.
 This preserves their reduction order and the normal cuBLAS cutoff.
 Set `TM_SM80_LARGE_LINEAR=0` to disable this extension.
 
-For 128–255 atoms with 32–128 directed edges per atom on average, SM80
+For 64–255 atoms with 32–128 directed edges per atom on average, SM80
 mixed linear layers can specialise the 128-column calculation. A row
 mask handles the tail of each species segment. The kernel retains the
 same partitions of the inner dimension and the same summation order.
@@ -542,6 +551,15 @@ spline lookup with geometry (`TM_GEOM_STAGE=0` disables staging) and
 combine both readout passes with the density gradient (`TM_RO_FB=0`
 keeps the passes separate). The extended geometry path requires 32–96
 stored edges per atom on average. Both changes can affect rounding.
+
+Eligible 128-channel contractions on a 108-SM A100 assign a full block
+to each density row and can skip the element lookup for a single weight
+slot. The final contraction can combine input scaling with the readout
+and density derivative on a single system of 64–768 atoms. For a
+16-channel hidden readout, the two passes share a tile of weights in
+shared memory. These fp32 and mixed-precision schedules can change
+rounding. Set `TM_SM80_TREE=0` before loading to disable them. Explicit
+density, readout and atomic settings retain the previous schedules.
 
 On a 108-SM A100, single-element mixed spline graphs with 32–64 stored
 edges per atom can use 64-row tiles for the 64-by-128 basis projection
@@ -654,7 +672,7 @@ these extensions. Changing the split can change floating-point rounding.
 On a 108-SM A100, the short forward pass can reuse spline coefficients
 over consecutive edges in an interval. At 128–431 atoms, eligible fp32
 graphs with 32–96 edges per atom split the ordered rows into contiguous
-slices. In mixed precision at 192–431 atoms and 32–64 edges per atom,
+slices. In mixed precision at 192–512 atoms and 32–64 edges per atom,
 each warp handles 32 channels of an entire row using the fp32 table.
 Both paths respect the `TM_SM80_SHORT_CONV=0` opt-out and leave explicit
 forward splits and calibrated schedules unchanged.

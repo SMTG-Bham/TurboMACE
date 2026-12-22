@@ -19,12 +19,13 @@ namespace {
 // ---------------------------------------------------------------- simple node ops
 template <bool Reset = false>
 __global__ void k_embed(int64_t N, int64_t D, const int32_t* species, const fp* table, fp* o, int* error = nullptr,
-                        const double* src = nullptr, double* dst = nullptr) {
+                        const double* src = nullptr, double* dst = nullptr, int64_t words = 0) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if constexpr (Reset) {
     if (!i) *error = 0;
-    // The next geometry launch consumes all three components from device memory.
-    if (src && i < 3 * N) dst[i] = src[i];
+    // The next launch consumes the positions and optional cell. Copy
+    // padding as bytes, without reading its contents as a floating value.
+    if (src && i < words) memcpy(dst + i, src + i, sizeof(double));
   }
   if (i >= N * D) return;
   const int64_t n = i / D, d = i % D;
@@ -2675,7 +2676,7 @@ struct CLinear : COp {
   bool short_linear(const CudaEngineImpl& E) const {
     static const bool enabled = env_on("TM_SM80_SHORT_LINEAR");
     if (!enabled || !sm80_mixed || !E.mixed || !ls_ok || fp32_exact || mx_kind != 1 ||
-        E.g.N < 128 || E.g.N >= 256 || E.g.S != 1 || E.gv.N != E.g.N || E.gv.n0 ||
+        E.g.N < 64 || E.g.N >= 256 || E.g.S != 1 || E.gv.N != E.g.N || E.gv.n0 ||
         E.halo.on || E.alch || E.repeated_weights || E.active_tile_rows || E.geo_tiled || E.checkpoint ||
         E.g.E < 32 * E.g.N || E.g.E > 128 * E.g.N || !auto_mx_basis()) return false;
     for (const Irreps* ir : {&ir_in, &ir_out})
@@ -5035,12 +5036,13 @@ void launch_act(int64_t n, int fn, fp cst, const fp* x, fp* y, cudaStream_t st) 
 
 // On a short, untiled graph the first embedding is independent of the
 // geometry. Run it in place of the separate geometry error reset.
-bool embed_reset(CudaEngineImpl& E, COp* op, const double* src, double* dst) {
+bool embed_reset(CudaEngineImpl& E, COp* op, const double* src, double* dst, int64_t words) {
   const auto* emb = dynamic_cast<CEmbed*>(op);
   if (!emb || emb->ir.dim != 128 || !emb->table.p || !E.val(emb->out).data.p) return false;
   const int64_t n = E.gv.N * emb->ir.dim;
+  if (src && (words <= 0 || words > n)) return false;
   k_embed<true><<<nblocks(n, 256), 256, 0, E.stream>>>(E.gv.N, emb->ir.dim, E.gv.species.p, emb->table.p,
-                                                       E.val(emb->out).data.p, E.geometry_error.p, src, dst);
+                                                       E.val(emb->out).data.p, E.geometry_error.p, src, dst, words);
   return true;
 }
 

@@ -110,6 +110,8 @@ def test_sm80_scaled_forward(tmp_path, precision):
     cases = [(n, 5.43) for n in (127, 128, 191, 192, 216, lo - 1, lo, lo + 1, hi, hi + 1, lo, 128)]
     if sms == 108 and precision == "fp32":
         cases += [(215, 5.43), (224, 5.43), (288, 5.43), (289, 5.43), (240, 4.2)]
+    if sms == 108 and precision == "mixed":
+        cases += [(512, 5.43), (513, 5.43), (512, 4.2)]
     cases += [(216, 6.8), (216, 5.43)]
     inputs = [f"{n}/{a}" for n, a in cases]
     marker = "conv: SM80 scaled forward"
@@ -125,6 +127,11 @@ def test_sm80_scaled_forward(tmp_path, precision):
         logs = child.stderr.split("MIXED CASE ")[1:]
         assert len(logs) == len(cases), child.stderr
         assert "using the generic CUDA kernels" not in child.stderr, child.stderr
+        if name in ("auto", "fixed", "override"):
+            unbounded = "SM80 mixed forward without launch bounds" in child.stderr
+            assert unbounded == (precision == "mixed" and name == "auto" and sms == 108)
+            if unbounded:
+                assert "forward kernels spill under launch bounds" not in child.stderr, child.stderr[-4000:]
         for (n, _), log in zip(cases, logs):
             # A partition's 4*SM boundary can fall inside the tiny range
             # or below the minimum size for the first convolution's basis.
@@ -133,7 +140,8 @@ def test_sm80_scaled_forward(tmp_path, precision):
             short = precision == "mixed" and 128 <= n < lo and 32 * n <= edges <= 96 * n
             ordinary = n >= lo and 32 * n <= edges <= 128 * n
             default = name in ("auto", "full")
-            full_warp = short and default and sms == 108 and n >= 192 and edges <= 64 * n
+            full_warp = (precision == "mixed" and default and sms == 108 and
+                         192 <= n <= 512 and 32 * n <= edges <= 64 * n)
             assert ("SM80 full-warp forward" in log) == full_warp, (name, n, log[-1500:])
             split = (precision == "fp32" and sms == 108 and name == "auto" and
                      128 <= n < lo and 32 * n <= edges <= 96 * n)
@@ -141,7 +149,7 @@ def test_sm80_scaled_forward(tmp_path, precision):
                 assert split, (name, n, log[-1500:])
             if split and n == 216:
                 assert "SM80 split forward" in log, log[-1500:]
-            scaled = (ordinary and not tiny and (default or name == "prior")) or (short and default and not full_warp)
+            scaled = not full_warp and ((ordinary and not tiny and (default or name == "prior")) or (short and default))
             assert (marker in log) == scaled, (name, n, log[-1500:])
             assert ("SM80 short mixed forward" in log) == (short and default and not full_warp), (name, n, log[-1500:])
             # Sparse rows can now use the compact layout from 128 atoms.

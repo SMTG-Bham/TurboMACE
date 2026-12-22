@@ -17,7 +17,7 @@
 
 namespace turbomace {
 namespace TM_NS {
-bool embed_reset(CudaEngineImpl& E, COp* op, const double* src, double* dst);
+bool embed_reset(CudaEngineImpl& E, COp* op, const double* src, double* dst, int64_t words);
 
 namespace {
 
@@ -2030,6 +2030,16 @@ template <class Impl> void CudaEngineT<Impl>::set_input_ptr(int id, uintptr_t pt
   impl->inputs[id] = {reinterpret_cast<const double*>(ptr), n, per_system};
 }
 namespace {
+// CudaIO.slots pads the positions and the nine cell entries separately to 16 bytes.
+constexpr int64_t cell_word(int64_t n) { return 3 * n + (n & 1); }
+constexpr int64_t image_words(int64_t n) { return cell_word(n) + 10; }
+
+bool short_geometry(const CudaEngineImpl& E, int64_t n, int64_t edges) {
+  static const bool automatic = !env_flag("TM_DETERMINISTIC") && !std::getenv("TM_CONV_LOC") &&
+                                !std::getenv("TM_CONV_ORDER") && !std::getenv("TM_FUSE");
+  return automatic && E.sm80 && E.n_sm == 108 && n > 0 && n <= 768 && edges >= 32 * n && edges <= 96 * n;
+}
+
 void throw_geometry_error(int error) {
   if (error & 1) throw std::runtime_error("geometry: nonfinite position, shift, displacement or squared distance");
   if (error & 2) throw std::runtime_error("geometry: coincident atoms on an edge");
@@ -2077,14 +2087,22 @@ void CudaEngineT<Impl>::compute_io(int64_t N, int64_t Ne, int64_t S, uintptr_t p
     try {
       CK(cudaSetDevice(E.device));
 #if !defined(__HIPCC__)
-      // A resident graph with scratch outputs and just host positions as input.
-      // A rebuild can order nodes before the geometry launch, so upload those
-      // calls eagerly. Only borrow mapped memory through synchronous completion.
-      if (sync && gx_defer && !out_dev && out_host && out_bytes > 0 && static_io && !image_cells &&
-          need_forces && need_virial && S == 1 && N >= 16 && N <= 128 && in_host && in_dev == positions &&
-          in_bytes == 24 * N && nl_version >= 0 && nl_version == E.version && E.prepared &&
+      // Only a synchronous call can borrow a mapped source. A rebuild can
+      // order nodes before geometry, so it must still upload the slots eagerly.
+      static const bool stage = env_on("TM_SM80_IMAGE_STAGE") && env_on("TM_GEOM_STAGE");
+      const bool image = stage && image_cells && N >= 64 && short_geometry(E, N, Ne) &&
+                         E.g.internal_shifts && E.gwarm[3] == nl_version && E.opt.spline && !E.tf32 &&
+                         in_dev && !((in_host | in_dev) & 15) && image_cells > in_dev &&
+                         image_cells - in_dev == uintptr_t(8 * cell_word(N)) &&
+                         in_bytes == 8 * image_words(N) && !E.g.counts_only && !E.g.counts_built &&
+                         !E.regen_active && !E.alch_on && !E.repeated_weights && !E.field_model && !E.atom_vir_out &&
+                         !E.tile_rows && !E.ckpt_user && !E.checkpoint && E.owned_rows < 0 && !profile_enabled();
+      const bool xyz = !image_cells && !E.g.internal_shifts && N >= 16 && N <= 128 && in_bytes == 24 * N;
+      if (sync && gx_defer && !out_dev && out_host && out_bytes > 0 && static_io && (image || xyz) &&
+          need_forces && need_virial && S == 1 && in_host && in_dev == positions &&
+          nl_version >= 0 && nl_version == E.version && E.prepared &&
           N == E.g.N && Ne == E.g.E && E.g.S == S && !E.lr && !E.halo.on && !E.active_tile_rows &&
-          !E.split_rows(N) && E.g.owned_built == -1 && !E.g.split3 && !E.g.internal_shifts &&
+          !E.split_rows(N) && E.g.owned_built == -1 && !E.g.split3 &&
           E.inputs.empty() && !E.stage_hook && !E.graph_only && E.geometry_error_mapped &&
           sizeof(fp) == 4 && E.sh_lmax == 3) {
         cudaPointerAttributes attr{};
@@ -2879,17 +2897,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
       std::chrono::duration<fp, std::milli>(std::chrono::steady_clock::now() - t_graph0).count();
 
   const bool ishift = E.image_cells != nullptr;  // integer image shifts this call
-  auto evaluate = [&](uintptr_t pos_p, uintptr_t shifts_p, uintptr_t cells_p, uintptr_t en_p, uintptr_t fo_p, uintptr_t vi_p,
-                      uintptr_t ne_p, bool& mirrored) {
-  // ------------------------------------------------ forward
-  E.stage_mark(0);  // compute turbomace/timing: the graph is ready
-  E.full_view();
-  ++E.loc_seq;  // (new positions: the conv passes locate their edges again)
+  const int64_t packed_words = packed_input ? (ishift ? image_words(N) : 3 * N) : 0;
   const int nY = int(E.values[0].cols);
-  E.data_cur = E.data_fwd;
-  for (size_t k = 0; k < E.data_fwd.size(); ++k)  // a replay left these on their replay buffers
-    if (E.data_fwd[k]) E.values[k].data.p = E.data_fwd[k];
-  prof.begin("geom");
   const int64_t Ng = E.geo_tiled ? 0 : Ne;
   // Only the leading spline, embedding and convolution sequence is
   // eligible. Materialised radial models and other schedules keep their
@@ -2905,11 +2914,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     // With few edges, folding the lookup into geometry changes rounding
     // enough to affect short-contact forces. Keep the separate lookup.
     if (!E.mixed && N <= 4 && Ng <= 12) return nullptr;
-    // Amortise the spline lookup over populated short rows on a full A100.
-    static const bool automatic = !env_flag("TM_DETERMINISTIC") && !std::getenv("TM_CONV_LOC") &&
-                                  !std::getenv("TM_CONV_ORDER") && !std::getenv("TM_FUSE");
-    const bool ampere = automatic && E.sm80 && E.n_sm == 108 && !E.mixed && N <= 768 &&
-                         Ng >= 32 * N && Ng <= 96 * N;
+    const bool ampere = short_geometry(E, N, Ng) && (!E.mixed || (ishift && packed_input));
     if (!std::is_same_v<fp, float> || !geom_stage || prof.on || N <= 0 || (N >= 200 && !ampere) ||
         !Ng || Ng > INT32_MAX ||
         S != 1 || E.sh_lmax != 3 || nY != 16 || E.halo.on || E.alch || E.lr || E.repeated_weights || E.y_tiled ||
@@ -2931,12 +2936,25 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     }
     return R;
   };
-  const auto* spline = early_spline();
-  const bool early_embed = spline && embed_reset(E, E.ops[emb_idx].get(), (const double*)packed_input,
-                                                (double*)pos_p);
-  // Every alternate path still gets the ordinary position upload.
+  auto evaluate = [&](uintptr_t pos_p, uintptr_t shifts_p, uintptr_t cells_p, uintptr_t en_p, uintptr_t fo_p, uintptr_t vi_p,
+                      uintptr_t ne_p, bool& mirrored) {
+  // ------------------------------------------------ forward
+  E.stage_mark(0);  // compute turbomace/timing: the graph is ready
+  E.full_view();
+  ++E.loc_seq;  // (new positions: the conv passes locate their edges again)
+  E.data_cur = E.data_fwd;
+  for (size_t k = 0; k < E.data_fwd.size(); ++k)  // a replay left these on their replay buffers
+    if (E.data_fwd[k]) E.values[k].data.p = E.data_fwd[k];
+  prof.begin("geom");
+  const auto* leading = early_spline();
+  // Uploading in the embedding must not change the mixed geometry or its rounding.
+  const auto* spline = E.mixed && N >= 200 ? nullptr : leading;
+  const bool early_embed = leading && embed_reset(E, E.ops[emb_idx].get(), (const double*)packed_input,
+                                                 (double*)pos_p, packed_words);
   if (packed_input && !early_embed)
-    CK(cudaMemcpyAsync((void*)pos_p, (const void*)packed_input, 24 * N, cudaMemcpyHostToDevice, E.stream));
+    CK(cudaMemcpyAsync((void*)pos_p, (const void*)packed_input, 8 * packed_words, cudaMemcpyHostToDevice, E.stream));
+  if (packed_input && ishift && early_embed && env_flag("TM_DEBUG"))
+    fprintf(stderr, "geom: staging image input in embedding, N=%lld\n", (long long)N);
   if (!early_embed) CK(cudaMemsetAsync(E.geometry_error.p, 0, sizeof(int), E.stream));
   E.cur_pos = (const double*)pos_p;
   E.cur_shifts = (const double*)shifts_p;
@@ -3821,9 +3839,12 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
                             std::all_of(E.gio, E.gio + 6, [](int64_t a) { return a == 0; });
   const bool sio = E.static_io && E.inputs.empty() && node_energy == 0 && positions && energy &&
                    (g.internal_shifts || (sio_edges && io_repeat && (shifts || !Ne) && !staged_graph));
-  if (packed_input && !sio) {
-    // Staged graphs copy device positions before capture. Fill those first.
-    CK(cudaMemcpyAsync((void*)positions, (const void*)packed_input, 24 * N, cudaMemcpyHostToDevice, E.stream));
+  // Before capturing an image upload check the provider and embedding.
+  // If either is unavailable, keep the ordinary transfer outside the graph.
+  const bool image_miss = packed_input && ishift && (!reuse_plan || E.gio[6] != int64_t(packed_input)) &&
+                          (!early_spline() || E.val(E.ops[emb_idx]->out).width() != 128);
+  if (packed_input && (!sio || image_miss)) {
+    CK(cudaMemcpyAsync((void*)positions, (const void*)packed_input, 8 * packed_words, cudaMemcpyHostToDevice, E.stream));
     packed_input = 0;
   }
   // A new pinned input allocation also invalidates replay.
