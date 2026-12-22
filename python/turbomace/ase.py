@@ -254,6 +254,7 @@ class TurboMACECalculator(Calculator):
             one, ``inner`` reports its choice and ``first_call`` gives its
             earliest possible use. A hit then requires both entries.
         """
+        _check_pending_result(self.model)
         from ._cuda_tune import autotune
 
         return autotune(self, atoms, cache_dir=cache_dir, refresh=refresh)
@@ -314,8 +315,8 @@ class TurboMACECalculator(Calculator):
             if x is None or y is None:
                 if x is not y:
                     changes.append(name)
-            elif name == "numbers" and (type(x) is not np.ndarray or type(y) is not np.ndarray):
-                # Model species use the raw values, even under a NumPy mask.
+            elif name in ("numbers", "positions") and (type(x) is not np.ndarray or type(y) is not np.ndarray):
+                # The model consumes the raw values, even under a NumPy mask.
                 if _differs(np.asarray(x), np.asarray(y), tol):
                     changes.append(name)
             elif _differs(x, y, tol):
@@ -424,7 +425,7 @@ class TurboMACECalculator(Calculator):
             signature = (cell.tobytes(), flags.tobytes(), numbers.tobytes(), numbers.dtype, volume)
             outer["ase_signature"] = signature
         box, flags, species, dtype, volume = signature
-        pos, cell, pbc, numbers = atoms.positions, atoms.cell.array, atoms.pbc, np.asarray(atoms.numbers)
+        pos, cell, pbc, numbers = np.asarray(atoms.positions), atoms.cell.array, atoms.pbc, np.asarray(atoms.numbers)
         if (not volume > 0 or pos.dtype != np.float64 or not pos.flags.c_contiguous
                 or pos.shape != active["pos"].shape or numbers.dtype != dtype or numbers.ndim != 1
                 or cell.dtype != np.float64 or pbc.dtype != np.bool_ or cell.tobytes() != box

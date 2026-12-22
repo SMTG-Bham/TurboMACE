@@ -1814,21 +1814,24 @@ template <class Impl> void CudaEngineT<Impl>::set_forward_schedule(int mode, boo
     for (auto& op : E.ops) op->prepare_forward_choices(E);
   // ASE may switch between two lists for the same structure. Retain
   // only a choice validated on the other density of this same model.
-  s.secondary = retain && s.mixed == E.mixed && s.atoms == E.g.N && s.elements == E.present ? s.mode : 0;
+  s.secondary = retain && s.matches_graph(E) ? s.mode : 0;
   s.mixed = E.mixed;
   s.secondary_edges = s.edges;
   s.mode = mode;
   s.atoms = E.g.N;
   s.edges = E.g.E;
   s.elements = E.present;
+  s.element_offsets = E.g.elem_ptr_h;
   s.applied_epoch = -1;
 }
 
 template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::forward_schedule_info() const {
   const auto& E = *impl;
   const auto& s = E.fwd_schedule;
+  int applied = s.applied_epoch == E.graph_epoch ? s.select(E) : 0;
+  if (!E.last_grads && applied == Impl::ForwardSchedule::Compact) applied = 0;
   std::map<std::string, int64_t> info{{"mode", s.mode}, {"atoms", E.g.N}, {"edges", E.g.E},
-      {"applied", s.applied_epoch == E.graph_epoch ? s.select(E) : 0}};
+                                     {"applied", applied}};
 #if !defined(__HIPCC__)
   int driver = 0, runtime = 0;
   CK(cudaDriverGetVersion(&driver));
@@ -2307,9 +2310,8 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   if (rebuild && E.gexec && sizeof(fp) == 4 && g.S == 1 && S == 1 && N != g.N &&
       N >= 128 && N <= 768 && !E.split_rows(N) && !E.halo.on && !std::getenv("TM_GRAPH_UPDATE")) {
     const bool ampere = E.sm80 && E.n_sm == 108;
-    const bool growth = ampere && E.mixed && g.N >= 192 && g.N <= 288 && N >= 512;
     const bool resize = (ampere || (E.sm100 && E.n_sm == 148)) && env_on("TM_GRAPH_RESIZE");
-    if (growth || resize) {
+    if (resize) {
       if (env_flag("TM_DEBUG"))
         fprintf(stderr, "cuda graph: fresh executable on resize %lld -> %lld\n", (long long)g.N, (long long)N);
       E.drop_graph();

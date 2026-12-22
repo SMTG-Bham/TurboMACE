@@ -67,3 +67,17 @@ def _check(tmp_path, precision, n):
         for _ in range(8):
             m.compute(a)
         assert info()["applied"] == mode
+
+    if precision == "fp32" and n == 240:
+        # Changing composition in an already prepared element set must
+        # disarm the schedule even if the positions and edge count agree.
+        mixed = tm.load(os.environ["TM_REPEATED_MPA0"], device="cuda", precision=precision, elements=[14, 32])
+        c = a.copy()
+        c.numbers[0] = 32
+        mixed.compute(a)
+        mode = next(v for v in modes.values() if v)
+        mixed.engine._set_forward_schedule(mode)
+        for frame, expected in ((a, mode), (c, 0), (a, mode)):
+            for _ in range(8):
+                mixed.compute(frame)
+            assert mixed.engine._forward_schedule_info()["applied"] == expected

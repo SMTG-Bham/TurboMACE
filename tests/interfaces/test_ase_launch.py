@@ -63,6 +63,19 @@ def test_hidden_atomic_number_invalidates_ase_state(staged, monkeypatch):
     assert not calc._short_ase(atoms, ["forces"])
 
 
+def test_masked_displacement_invalidates_ase_state(staged, monkeypatch):
+    calc, atoms, _ = staged
+    monkeypatch.setenv("TM_ASE_SHORT_IO", "1")
+    pos = np.ma.array(atoms.positions, mask=False, fill_value=atoms.positions[0, 0])
+    pos.data[0, 0] += .25
+    pos.mask[0, 0] = True
+    atoms.arrays["positions"] = pos
+    assert pos.tobytes() == calc.atoms.positions.tobytes()
+    assert "positions" in calc.check_state(atoms)
+    calc.neighbors._small_motion = lambda current, ref, limit: np.max(abs(current - ref)) < limit
+    assert not calc._short_ase(atoms, ["forces"])
+
+
 def test_cached_launch_uses_current_geometry_stream_and_copy_policy(staged, monkeypatch):
     calc, atoms, _ = staged
     model = calc.model
@@ -166,6 +179,12 @@ def test_snapshot_cannot_overwrite_pending_ase_output(staged, monkeypatch, short
             peer.calculate(moved)
         with pytest.raises(RuntimeError, match="pending"):
             calc.model.compute(moved)
+        with pytest.raises(RuntimeError, match="pending"):
+            calc.model.autotune(moved)
+        with pytest.raises(RuntimeError, match="pending"):
+            peer.autotune(moved)
+        with pytest.raises(RuntimeError, match="pending"):
+            calc.model.set_cell_list({})
         snapshot(frame)
 
     monkeypatch.setattr(calc, "_snapshot", nested)

@@ -71,6 +71,22 @@ def test_strain_near_boundary_uses_full_check():
         assert reuse()[0]
 
 
+@pytest.mark.parametrize("already_anchored", [False, True])
+def test_strain_checks_masked_positions(already_anchored):
+    nl, a, reuse = _case()
+    assert reuse()[0]
+    pos = np.ma.array(a.positions, mask=False, copy=True)
+    pos.mask[104] = True
+    a.arrays["positions"] = pos
+    if already_anchored:
+        assert reuse()[0]
+    # Site 104 starts at (5.43, 5.43, 5.43) before strain. Its zero-image
+    # pair with site 0 enters the cutoff, even though the move is masked.
+    pos.data[104] = [.019, .011, .013]
+    assert not nl.reusable(a)
+    assert reuse() == (False, None)
+
+
 def test_strain_cache_keeps_two_distinct_cells(monkeypatch):
     nl, atoms, reuse = _case()
     first = atoms.copy()

@@ -437,10 +437,17 @@ struct CudaEngineImpl {
     int mode = Auto, secondary = Auto;
     int64_t atoms = 0, edges = 0, secondary_edges = 0, applied_epoch = -1;
     std::vector<int32_t> elements;
+    // Prepared species can include absent elements. Match the live counts
+    // used by the calibration cache even when the prepared set stays put.
+    std::vector<int64_t> element_offsets;
 
+    bool matches_graph(const CudaEngineImpl& e) const {
+      return e.g.N == atoms && e.g.S == 1 && !e.tf32 && e.mixed == mixed &&
+             e.present == elements && e.g.elem_ptr_h == element_offsets;
+    }
     bool enabled() const { return mode || secondary; }
     int select(const CudaEngineImpl& e) const {
-      if (e.g.N != atoms || e.g.S != 1 || e.present != elements || e.tf32 || e.mixed != mixed) return Auto;
+      if (!matches_graph(e)) return Auto;
       auto near = [&](int64_t count) { return e.g.E >= count - count / 16 && e.g.E <= count + count / 16; };
       if (near(edges)) return mode;
       return secondary && near(secondary_edges) ? secondary : Auto;

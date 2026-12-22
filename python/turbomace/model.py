@@ -1020,6 +1020,7 @@ class TurboMACE:
         ``cells`` dict filled by :func:`turbomace.neighbors.batched_neighbor_list`), so that with
         ``engine.regen_edges = 1`` fully tiled plans can drop the stored senders and image shifts and rebuild
         each tile's in the same order."""
+        _check_pending_result(self)
         if self.is_hip:
             raise NotImplementedError("HIP device cell lists are not implemented; use host neighbour lists")
         if self.is_metal:
@@ -2103,9 +2104,15 @@ class TurboMACE:
         return graph
 
     def _sm100_repeated(self):
-        import torch
+        # The capability belongs to the engine device, independent of
+        # the caller's current device and stream. Query it once per model.
+        capability = getattr(self, "_sm100_device", None)
+        index = self._cuda_index()
+        if capability is None or capability[0] != index:
+            import torch
 
-        return torch.cuda.get_device_capability(self._cuda_index()) == (10, 0)
+            self._sm100_device = capability = (index, torch.cuda.get_device_capability(index) == (10, 0))
+        return capability[1]
 
     def _device_graph_cuda(self, fields, dtypes):
         """:meth:`device_graph`'s arrays on a CUDA model: new contiguous allocations on the model's device (never views
@@ -2385,7 +2392,6 @@ class TurboMACE:
             state.add_host(contexts, host_cells, host_pbc, np.ascontiguousarray(positions, dtype=np.float64),
                            energy, F, W, NE)
 
-    @_hip_serialized
     def autotune(self, atoms, *, cache_dir=None, refresh=False):
         """Choose a short-cell CUDA schedule for repeated native force and stress calls.
 
@@ -2397,10 +2403,12 @@ class TurboMACE:
         graphs keep normal dispatch. Pass ``refresh=True`` to repeat the timings.
         See the compute guide for eligibility, cache keys and accuracy limits.
         """
+        _check_pending_result(self)
         from ._cuda_tune import tune_native
 
         return tune_native(self, atoms, cache_dir=cache_dir, refresh=refresh)
 
+    @_hip_serialized
     def compute(self, atoms_list, forces: bool = True, stress: bool = True,
                 node_energy: bool = False, max_atoms: Optional[int] = None, skin: Optional[float] = None,
                 atom_virial: bool = False, response: bool = False):
@@ -2968,6 +2976,10 @@ def _skin_result(out, single):
 def _atoms_sequence(atoms_list):
     """``(structures as a list, single)`` for :meth:`TurboMACE.compute`: one ``ase.Atoms`` (or any
     object that is not iterable) is a single structure, any other iterable a batch."""
+    # Avoid import machinery on every step for a plain ASE structure.
+    # Keep the lazy import and the subclass check for other inputs.
+    if type(atoms_list) is getattr(sys.modules.get("ase"), "Atoms", None):
+        return [atoms_list], True
     try:
         from ase import Atoms
     except ImportError:  # ase is optional; duck-typed structures are then never iterable

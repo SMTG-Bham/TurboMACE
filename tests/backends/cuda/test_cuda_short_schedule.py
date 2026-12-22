@@ -1,4 +1,4 @@
-"""B200 short mixed convolutions on a changing graph and its replays."""
+"""Short mixed convolutions on a changing graph and its replays."""
 
 import os
 import re
@@ -94,3 +94,23 @@ def test_sm100_short_schedule(tmp_path):
             for key in ref.files:
                 tol = {"energy": 1e-6, "forces": 1e-5, "dE_dstrain": 1e-7}[key.split("/")[-1]]
                 np.testing.assert_allclose(got[key], ref[key], atol=tol, rtol=0., err_msg=key)
+
+
+def test_sm80_graph_resize_opt_out(tmp_path):
+    import torch
+
+    if (torch.cuda.get_device_capability() != (8, 0) or torch.cuda.get_device_properties(0).multi_processor_count != 108
+            or not os.getenv("TM_REPEATED_MPA0")):
+        pytest.skip("requires a 108-SM A100 and TM_REPEATED_MPA0")
+    remove = tuple(k for k in os.environ if k.startswith("TM_GRAPH_"))
+    for enabled in (False, True):
+        opts = {"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_GRAPH_RESIZE": str(int(enabled))}
+        child = run_python(_RUN, tmp_path / f"{enabled}.npz", "mixed", "240/0", "512/0",
+                           cwd=ROOT, env=python_env(opts, remove=remove),
+                           options=("-S",) if sys.flags.no_site else ())
+        assert ("fresh executable on resize 240 -> 512" in child.stderr) == enabled, child.stderr
+    with np.load(tmp_path / "True.npz") as got, np.load(tmp_path / "False.npz") as ref:
+        assert got.files == ref.files and ref.files
+        for key in ref.files:
+            tol = {"energy": 1e-6, "forces": 1e-5, "dE_dstrain": 1e-7}[key.split("/")[-1]]
+            np.testing.assert_allclose(got[key], ref[key], atol=tol, rtol=0., err_msg=key)

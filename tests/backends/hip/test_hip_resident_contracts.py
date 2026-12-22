@@ -116,6 +116,8 @@ def test_torch_embedding_matches_canonical_rows(graph_only):
 
 
 def test_host_and_resident_entry_share_single_instance_gate():
+    from turbomace.model import TurboMACE
+
     model = SimpleNamespace(is_hip=True)
     entered, release = threading.Event(), threading.Event()
     @_hip_backend.serialized
@@ -126,6 +128,9 @@ def test_host_and_resident_entry_share_single_instance_gate():
     worker.start()
     assert entered.wait(5)
     try:
+        # The public host entry must acquire the same gate before reading its inputs.
+        with pytest.raises(RuntimeError, match="concurrent"):
+            TurboMACE.compute(model, [])
         with pytest.raises(RuntimeError, match="concurrent"):
             with resident.exclusive(model):
                 pytest.fail("resident call entered while host call owns model")

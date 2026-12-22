@@ -236,9 +236,9 @@ def _prepared(model, ref, pos, cell, stress, volume, index):
         copies = (rec["in_ptr"], rec["d_pos"], rec["in_bytes"], rec["out_ptr"], device, rec["out_bytes"])
         rec["auto"] = plan = (td, direct, before, copies)
         rec.pop("fixed", None)
-        # Mixed SM80 also uses the fp32 engine. On short calls let its
-        # bound submitter check the displacement and transfer in one call.
-        short_mixed = 64 <= n < 1024 and getattr(model, "_sm80_mixed_skin", False)
+        # Both supported mixed paths use the fp32 engine. On short calls
+        # check the displacement and stage the coordinates in one call.
+        short_mixed = model.precision == "mixed" and 64 <= n < 1024
         if ((model.precision == "fp32" or short_mixed) and "radii2" not in ref
                 and ref["pos"].flags.c_contiguous and ref["cell"].flags.c_contiguous):
             submit = _core._bind_fixed_io(*before, *copies, rec["d_cell"], rec["h_pos"], rec["h_cell"],
@@ -320,15 +320,16 @@ def _rebuild(model, nl, old, atoms, stress, *, portable, anchor=None, radii=None
 
     # Only the search table and the all-zero system vector survive. The
     # search key also includes the cutoff, so changing skin rebuilds bins.
+    current = np.asarray(atoms.positions)
     if motion or (table_only and nl.skin in _SM80_MD_LEADS and anchor is None and radii is None):
-        anchor = _md_anchor(model, nl, old, atoms.positions, td)
+        anchor = _md_anchor(model, nl, old, current, td)
     prep = old.get("search_prep", {}).copy()
     large = table_only and n > 8192 and env_get("TM_SM80_REBUILD") != "0"
     if large:
         prep["sm80_rebuild"] = True
     else:
         prep.pop("sm80_rebuild", None)
-    pos = atoms.positions.copy(order="C") if anchor is None else anchor
+    pos = current.copy(order="C") if anchor is None else anchor
     dev = td[1].device
     xyz = torch.from_numpy(pos).to(dev, non_blocking=True)
     if "system" not in prep:
@@ -364,7 +365,7 @@ def _rebuild(model, nl, old, atoms, stress, *, portable, anchor=None, radii=None
     nl._ref = ref
     nl.n_builds = 1
     nl.version = next_graph_version()
-    return _direct(model, td, ref, atoms, atoms.positions, stress, model._auto_volume, index)
+    return _direct(model, td, ref, atoms, current, stress, model._auto_volume, index)
 
 
 def _direct(model, td, ref, atoms, pos, stress, volume, index):
@@ -386,7 +387,7 @@ def _direct(model, td, ref, atoms, pos, stress, volume, index):
 
 def _recentre(model, nl, atoms, stress):
     """Try one tighter search around the observed range of a long-lived wide list."""
-    ref, pos = nl._ref, atoms.positions
+    ref, pos = nl._ref, np.asarray(atoms.positions)
     if "dev" not in ref:
         return None
     if model._auto_hits == 1:
@@ -448,7 +449,9 @@ def _strain_bound(nl, pos, stamp):
         return False
     if not .7 <= stretch <= large <= 1.3:
         return False
-    anchor = pos.copy(order="C")
+    # The search and engine use every coordinate, even under a NumPy mask.
+    # Strip array subclasses before computing residuals and their mean.
+    anchor = np.asarray(pos).copy(order="C")
     delta = anchor - ref["frac"] @ cell
     if not np.abs(delta).max() <= 1.:
         return False
@@ -535,7 +538,10 @@ def _run(model, atoms, stress, portable):
         rec = getattr(model, "_skin_rec", None)
         # Compare the values consumed by species_of, including under a mask.
         numbers = np.asarray(atoms.numbers)
-        hit = rec.get("fixed") if rec is not None and fixed and nl.skin != .8 else None
+        # A wide portable list can need the host-side bounds update on
+        # its first 32 hits. After that the native check suffices again.
+        tracking = nl.skin == .8 and portable and model._auto_hits < 32
+        hit = rec.get("fixed") if rec is not None and fixed and not tracking else None
         if (hit is not None and hit[0] == ref["version"] and hit[1] == model._prepared
                 and rec["auto"][0] is model._topo_dev and rec["key"] == (len(pos), stress)
                 and rec["auto"][1] == (ref.get("direct") if model._prepared is None else None)
@@ -557,7 +563,7 @@ def _run(model, atoms, stress, portable):
                 raise
         # The same sufficient fixed-cell test as SkinGraphBuilder. It
         # checks every coordinate. Use the complete strain test otherwise.
-        matched = (fixed and pos.flags.c_contiguous and _same_flags(atoms.numbers, ref["numbers"])
+        matched = (fixed and pos.flags.c_contiguous and _same_flags(numbers, ref["numbers"])
                    and _same_flags(pbc, ref["pbc"]))
         small = matched and _core._skin_fixed_motion(pos, ref["pos"], limit)
         volume = None
@@ -650,9 +656,11 @@ def _run(model, atoms, stress, portable):
 
 def evaluate(model, atoms, stress, single):
     """Return None for a fresh evaluation on ineligible inputs or a cache miss."""
-    if (not isinstance(atoms, _Atoms) or atoms.numbers.dtype.kind not in "iu"
-            or atoms.numbers.shape != (len(atoms),) or atoms.positions.dtype != np.float64
-            or atoms.positions.shape != (len(atoms), 3)):
+    if not isinstance(atoms, _Atoms):
+        return None
+    n, numbers, pos = len(atoms), atoms.numbers, atoms.positions
+    if (numbers.dtype.kind not in "iu" or numbers.shape != (n,)
+            or pos.dtype != np.float64 or pos.shape != (n, 3)):
         return None
     supported = getattr(model, "_auto_skin_supported", None)
     if supported is None:
@@ -670,7 +678,6 @@ def evaluate(model, atoms, stress, single):
     # A batch of one has the same topology checks as a bare structure.
     # Keep the existing fp32 sequence policy where it applies. The caller
     # restores the batch dimensions after the checked single-system call.
-    n = len(atoms)
     use_portable = portable and 8 <= n <= 32768 and (not single or not sm100 or n < 64)
     if (portable and single and 32768 < n <= 65536 and getattr(model, "_sm80_fp32_skin", False)
             and env_get("TM_SM80_AUTO_SKIN") != "0" and atoms.pbc.all() and _device_lists_on()):
