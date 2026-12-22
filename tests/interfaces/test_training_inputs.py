@@ -10,7 +10,8 @@ from support.model_cases import variant_export
 from turbomace import load
 from turbomace.neighbors import build_graph
 from turbomace.training import TrainableProgram
-from turbomace.training_graph import GraphedStep, pad_edges
+from turbomace import training_graph
+from turbomace.training_graph import GraphedStep, GraphedSteps, pad_edges
 
 
 def _batch(program, structures):
@@ -78,6 +79,79 @@ def test_graphed_step_refuses_cpu_weights():
     net = TrainableProgram(program)
     with pytest.raises(ValueError, match="CUDA"):
         GraphedStep(net, torch.optim.Adam(net.parameters(), capturable=True), lambda e, f, s: e.sum(), b)
+
+
+class _Recording:
+    """Stands in for a GraphedStep (which needs a CUDA device): notes what it was made from and what it replays."""
+
+    def __init__(self, net, optimizer, loss_fn, example, *, n_systems, train_warmup, pool, **kwargs):
+        assert not train_warmup
+        self.example, self.n_systems, self.pool, self.kwargs = example, n_systems, pool, kwargs
+
+    def __call__(self, batch):
+        assert {k: v.shape for k, v in batch.items()} == {k: v.shape for k, v in self.example.items()}
+        self.loss = batch["energy"].sum()
+        return self.loss
+
+
+@pytest.fixture
+def recordings(monkeypatch):
+    """GraphedSteps on the CPU: its cache, padding and counters with stand-in recordings."""
+    monkeypatch.setattr(training_graph, "GraphedStep", _Recording)
+    for name, value in dict(synchronize=None, empty_cache=None, memory_reserved=0, graph_pool_handle="pool").items():
+        monkeypatch.setattr(torch.cuda, name, lambda *a, value=value: value)
+
+
+def _sized(atoms, edges, systems=1):
+    return dict(positions=torch.zeros(atoms, 3), species=torch.zeros(atoms, dtype=torch.int32),
+                system=torch.arange(atoms) * systems // atoms, sender=torch.zeros(edges, dtype=torch.int32),
+                receiver=torch.zeros(edges, dtype=torch.int32), shifts=torch.zeros(edges, 3),
+                energy=torch.arange(1.0, systems + 1))
+
+
+def test_graphed_steps_keep_one_recording_per_padded_shape(recordings):
+    steps = GraphedSteps(None, None, None, r_max=3.0, edge_bucket=8, max_graphs=2, warmup=3)
+    assert steps.hit_rate == 0.0
+    assert steps(_sized(4, 5)) == 1.0
+    first = steps.last
+    assert len(first.example["sender"]) == 8 and first.kwargs == {"warmup": 3} and first.pool == "pool"
+    steps(_sized(4, 8))  # the same bucket, exactly full
+    assert steps.last is first and steps.hit_rate == 0.5
+    steps(_sized(4, 9))
+    steps(_sized(4, 6))  # now the most recently used
+    steps(_sized(5, 6))  # evicts the 9-edge shape
+    steps(_sized(4, 7))
+    assert steps.last is first
+    steps(_sized(4, 9))
+    assert {k: steps.stats[k] for k in ("calls", "hits", "recordings", "evictions", "graphs", "edges", "padded_edges")} \
+        == dict(calls=7, hits=3, recordings=4, evictions=2, graphs=2, edges=50, padded_edges=22)
+
+
+def test_graphed_steps_tell_system_counts_apart(recordings):
+    batch = {k: v for k, v in _sized(6, 4, 2).items() if k != "energy"}
+    exact = GraphedSteps(None, None, None, edge_bucket=None)
+    with pytest.raises(ValueError, match="2 systems but no per-system tensor"):
+        exact(batch)
+    with pytest.raises(ValueError, match="dict of tensors"):
+        exact([batch])
+    counted = GraphedSteps(None, None, None, edge_bucket=None, share_pool=False, max_graphs=1,
+                           n_systems=lambda b: int(b["system"].max()) + 1)
+    for systems in (2, 3, 3):
+        counted(dict(_sized(6, 4, systems), energy=torch.ones(1)))
+        assert counted.last.n_systems == systems and counted.last.pool is None
+    assert counted.stats["hits"] == 1 and counted.stats["evictions"] == 1
+    signature = GraphedSteps._signature
+    assert signature({"b": 1, "a": None}) == signature({"a": None, "b": 1}) != signature({"a": None, "b": 2})
+    assert signature(signature) == ("object", id(signature))
+
+
+@pytest.mark.parametrize("options,error,match", [
+    (dict(pool=1), TypeError, "pool"), (dict(max_graphs=0), ValueError, "max_graphs"),
+    (dict(edge_bucket=0), ValueError, "edge_bucket"), (dict(r_max=None), ValueError, "r_max"),
+    (dict(n_systems=2), TypeError, "n_systems")])
+def test_graphed_steps_option_checks(options, error, match):
+    with pytest.raises(error, match=match):
+        GraphedSteps(None, None, None, **{"r_max": 3.0, **options})
 
 
 def _same_eval(a, b, tol):

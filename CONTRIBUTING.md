@@ -62,6 +62,13 @@ configured trusted-main runner. Shared runners check execution and accuracy. Use
 hardware for the 3% timing gate. [CI workflow](.github/workflows/ci.yml) ·
 [HIP qualification workflow](.github/workflows/hip.yml)
 
+The CPU suite is split by test file (`pytest --shard K/N`), balanced with the times in
+[`tests/data/shard_seconds.json`](tests/data/shard_seconds.json). A new file needs no entry.
+The coverage figure is the Python that CI can run. Code that needs a CUDA GPU or a Gaudi card
+is left out in [`pyproject.toml`](pyproject.toml), with the reason next to each entry, and is
+tested on machines with those devices. The Gaudi kernel generators do count: their kernels are
+compiled for the CPU and compared with a reference.
+
 Put each behaviour check with its owning feature. A new test joins the feature's existing
 test file unless it needs fixtures of its own. Architecture parity belongs in the
 qualification suite. Use the session-scoped `variant_cases` fixture for shared exports and

@@ -6,7 +6,7 @@ import pytest
 from ase.build import bulk
 
 from turbomace import _auto_skin, _crystal, _local_updates
-from turbomace._repeated import _MP
+from turbomace._repeated import _MP, _WAIT, Repeated, prepare_strain
 from turbomace.neighbors import build_graph
 
 
@@ -101,6 +101,99 @@ def test_strain_scan_uses_original_coordinates_and_shifts():
     assert model.uploads == 1
     atoms.numbers[-1] = 6
     assert _crystal.prepare_basis_strain(model, atoms, 6.35) is None
+
+
+@pytest.fixture
+def no_device(monkeypatch):
+    """Enter ``torch.cuda.device`` blocks without a CUDA device."""
+    from contextlib import nullcontext
+
+    import torch
+
+    monkeypatch.setattr(torch.cuda, "device", lambda index: nullcontext())
+    monkeypatch.setattr(PairModel, "_cuda_index", lambda self: 0, raising=False)
+
+
+def repeated_graph(n, step=1.0):
+    x = np.zeros((n, 3))
+    x[:, 0] = step * np.arange(n)
+    return SimpleNamespace(positions=x, sender=np.zeros(4, dtype=np.int32), n_systems=1, _repeated=object())
+
+
+def test_repeated_classifier_waits_for_stable_positions(monkeypatch, no_device):
+    """The automatic classifier runs once a graph's positions have repeated for long enough, or on the first call of
+    a large graph with a short species motif on a plausible grid; a moved atom or a miss disables it."""
+    model, calls = PairModel(), []
+    result = {"energy": 1.0}
+
+    def answer(value):
+        monkeypatch.setattr(Repeated, "_evaluate", lambda self, *a: calls.append(1) or value)
+
+    answer(result)
+    small, graph = Repeated(automatic=True, species=[1] * 600), repeated_graph(600)
+    run = lambda state, g: state.evaluate(model, g, True, True, False)  # noqa: E731
+    assert not small.early
+    for _ in range(7):
+        assert run(small, graph) is None
+    assert not calls and run(small, graph) is result and small.ready
+    assert run(small, graph) is result and len(calls) == 2
+
+    moved = Repeated(automatic=True, species=[1] * 600)
+    run(moved, graph)
+    graph.positions = graph.positions + 0.1
+    assert run(moved, graph) is None and graph._repeated is None and moved.previous is None
+
+    calls.clear()
+    species = [1, 2] * 2048
+    early = Repeated(automatic=True, species=np.array(species))
+    answer(_WAIT)
+    assert early.early and run(early, repeated_graph(4096)) is None and calls == [1]  # not a grid: wait
+    rattled = Repeated(automatic=True, species=species)
+    assert run(rattled, repeated_graph(4096, step=0.3)) is None and rattled.grid_tested and calls == [1]
+    answer(None)
+    graph, missed = repeated_graph(600), Repeated(automatic=False, species=[1] * 600)
+    assert run(missed, graph) is None and graph._repeated is not None  # an explicit request stays enabled
+
+
+def test_repeated_classifier_input_and_memory_checks(monkeypatch, no_device):
+    import torch
+
+    model, graph = PairModel(), repeated_graph(600)
+    state = Repeated(automatic=True, species=[1] * 600)
+    for x in (graph.positions.astype(np.float32), graph.positions[:, :2], torch.zeros(600, 3), None):
+        assert not state._stable(x, 600)
+    assert Repeated(automatic=False, species=[1] * 600).evaluate(model, repeated_graph(100), 1, 1, 0) is None
+
+    def full(self, *a):
+        raise torch.cuda.OutOfMemoryError("full")
+
+    monkeypatch.setattr(Repeated, "_evaluate", full)
+    state.ready = True
+    assert state.evaluate(model, graph, True, True, False) is None and graph._repeated is None
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        Repeated(automatic=False, species=[1] * 600).evaluate(model, graph, True, True, False)
+
+
+def test_strain_preparation_checks_and_basis_path():
+    model = PairModel()
+    model._sm100_repeated = lambda: True
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 8
+    for limit in (True, -0.1, 0.2, "0.1"):
+        with pytest.raises(ValueError, match="max_strain"):
+            prepare_strain(model, atoms, limit)
+    with pytest.raises(ValueError, match="512"):
+        prepare_strain(model, atoms[:8], 0.02)
+    evaluate = prepare_strain(model, atoms, 0.02)
+    strain = np.diag([1.0, 1.01, 1.0])
+    other = atoms.copy()
+    other.set_cell(atoms.cell.array @ strain, scale_atoms=True)
+    check_fields(evaluate(strain, node_energy=True), model.full(other))
+    for matrix, match in ((np.eye(2), "3 by 3"), (np.eye(3) * np.nan, "nonfinite"), (np.eye(3) * 1.05, "exceeds")):
+        with pytest.raises(ValueError, match=match):
+            evaluate(matrix)
+    model.engine._repeated_allowed = False
+    with pytest.raises(ValueError, match="no longer"):
+        evaluate(np.eye(3))
 
 
 def test_local_update_on_small_cell_and_invalid_inputs():

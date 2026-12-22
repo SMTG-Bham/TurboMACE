@@ -16,6 +16,51 @@ os.environ.setdefault("TM_DETERMINISTIC", "1")
 sys.path.insert(0, os.path.dirname(__file__))
 
 
+def pytest_addoption(parser):
+    parser.addoption("--shard", metavar="K/N", help="run only the K-th of N parts of the suite, split by test file")
+    parser.addoption("--file-seconds", metavar="PATH",
+                     help="write each test file's summed test time as JSON (the source of tests/data/shard_seconds.json)")
+
+
+def pytest_configure(config):
+    from support import sharding
+
+    if config.getoption("--shard"):
+        try:
+            sharding.parse(config.getoption("--shard"))
+        except ValueError as exc:
+            raise pytest.UsageError(str(exc)) from None
+    if config.getoption("--file-seconds") and not hasattr(config, "workerinput"):  # not in the xdist workers
+        config.pluginmanager.register(_FileSeconds(config.getoption("--file-seconds")))
+
+
+@pytest.hookimpl(trylast=True)  # after -m and -k
+def pytest_collection_modifyitems(config, items):
+    if not config.getoption("--shard"):
+        return
+    from support import sharding
+
+    mine = sharding.select([item.nodeid.partition("::")[0] for item in items],
+                           sharding.parse(config.getoption("--shard")))
+    config.hook.pytest_deselected(items=[item for item, keep in zip(items, mine) if not keep])
+    items[:] = [item for item, keep in zip(items, mine) if keep]
+
+
+class _FileSeconds:
+    def __init__(self, path):
+        self.path, self.seconds = path, {}
+
+    def pytest_runtest_logreport(self, report):
+        name = report.nodeid.partition("::")[0]
+        self.seconds[name] = self.seconds.get(name, 0.0) + report.duration
+
+    def pytest_sessionfinish(self):
+        import json
+
+        with open(self.path, "w") as f:
+            json.dump({k: round(v, 1) for k, v in sorted(self.seconds.items())}, f, indent=0)
+
+
 def pytest_sessionstart(session):
     """Stop at once when a CUDA build runs where there is no NVIDIA driver.
 
