@@ -27,7 +27,7 @@ On the paired 300 K trajectories, the median elapsed time fell by **34.35% to 74
 | RTX3060 | OMAT-0 | 128 | 2.3716 → 1.3297 | 53,972 → 96,260 | 43.93% |
 | RTX3060 | OMAT-0 | 192 | 2.7164 → 1.7833 | 70,683 → 107,668 | 34.35% |
 
-The [native measurements](cuda-auto-small-native.csv) include both arms, block samples, paired wins, timing profiles, list hits, memory, frame and model digests and the independent-frame control. On that control savings ranged from -2.33% to 30.05%. Negative savings indicate slower calls. No independent frame reused a list. Use `skin=0` when the inputs are known to be unrelated. At 64 atoms a miss can use the existing packed tight-list submission. It accounts for some of the gains even when there are no hits. At 128 and above, a failed initial probe falls back to the ordinary GPU search.
+The [native measurements](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-auto-small-native.csv) include both arms, block samples, paired wins, timing profiles, list hits, memory, frame and model digests and the independent-frame control. On that control savings ranged from -2.33% to 30.05%. Negative savings indicate slower calls. No independent frame reused a list. Use `skin=0` when the inputs are known to be unrelated. At 64 atoms a miss can use the existing packed tight-list submission. It accounts for some of the gains even when there are no hits. At 128 and above, a failed initial probe falls back to the ordinary GPU search.
 
 The motion sample only chooses whether and how widely to pad the next list. Newly admitted calls require less than 0.04 Å of motion per sampled component before the initial padded build. An existing list still needs the checks on all coordinates, atomic numbers, periodic flags and cell. The [Verlet proof](../../proofs/Verlet.lean) covers the exact distance argument. It makes no claim about fp32 reductions. The spline grid, fitting, validation, stored coefficients and CUDA binary are unchanged.
 
@@ -42,7 +42,7 @@ The motion sample only chooses whether and how widely to pad the next list. Newl
 | RTX3060 | MPA-0 | 4,445.9 → 4,450.7 | 1.4401 → 0.6859 | 44,443 → 93,306 | 52.37% |
 | RTX3060 | OMAT-0 | 4,473.1 → 4,470.1 | 1.3637 → 0.6574 | 46,931 → 97,346 | 51.79% |
 
-All six `python -m bench.suite compare` runs passed the 3% threshold with the [matched configuration](../configs/cuda_auto_small.json). Both arms passed CPU exact-radial parity. The [gate results](cuda-auto-small-gate.csv) include sample times, fixture, program and extension digests, per-output errors and memory. RSS is the worker high-water mark through timing, before the CPU oracle. The moving-frame process shares a peak across arms. Torch allocator peaks exclude native allocations. Device-wide snapshots are not peaks.
+All six `python -m bench.suite compare` runs passed the 3% threshold with the [matched configuration](../configs/cuda_auto_small.json). Both arms passed CPU exact-radial parity. The [gate results](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-auto-small-gate.csv) include sample times, fixture, program and extension digests, per-output errors and memory. RSS is the worker high-water mark through timing, before the CPU oracle. The moving-frame process shares a peak across arms. Torch allocator peaks exclude native allocations. Device-wide snapshots are not peaks.
 
 Maximum absolute differences in eV/atom, eV/Å and eV/Å³, respectively
 

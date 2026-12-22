@@ -15,7 +15,7 @@ took 1.70–1.71% less time. We report both. No per-model rule was
 introduced. All runs had matching list hit counts and skin widths
 between builds.
 
-The [A100 follow-up](cuda-cell-recheck.csv) in BlueBEAR job 65130377
+The [A100 follow-up](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-cell-recheck.csv) in BlueBEAR job 65130377
 reversed worker startup and used 24 timed blocks per build at 4,096
 atoms. All four wall-time changes reversed sign. For NVE and NPT
 respectively MPA-0 saved 0.36% and 0.77%, while OMAT-0 took 1.07%
@@ -27,7 +27,7 @@ Both jobs used the same extensions, exports and Python sources from
 `616ff757eafff8385164417afc508d6612a46c21` and the change committed as
 `0af132ecb8d9d13212236b693b9a78e444e456bf`. The repeat used
 `repeat4096.py` and `largerframes.py` on `bear-pg0102u31a`. See the
-hashes below and the [manifest](cuda-cell-runs.csv). The original
+hashes below and the [manifest](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-cell-runs.csv). The original
 eight-block measurements supply the tables and aggregates below.
 
 At 8,000 atoms all four RTX 3060 medians also fell, by 0.06–0.43%.
@@ -39,7 +39,7 @@ worker RSS in MiB went from 1,144.2 to 1,144.1 on A100, stayed at
 
 The table shows the percentage change in median wall time for the
 native sequence API. Negative entries mean faster. See the
-[per-frame costs and rates](cuda-cell-replay.csv) for all 48 cases.
+[per-frame costs and rates](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-cell-replay.csv) for all 48 cases.
 
 
 | GPU | Model | Cell | 1,000 | 1,728 | 4,096 | 8,000 |
@@ -134,7 +134,7 @@ portable tests. Lean 4.24.0 checked the file.
 
 ## Native measurement
 
-[Frame results](cuda-cell-replay.csv) include each block's mean wall
+[Frame results](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-cell-replay.csv) include each block's mean wall
 time per call, median, atom-steps/s, process peak RSS, torch peak,
 device usage snapshot, frame hash and maximum absolute errors. Each
 TurboMACE build runs in a separate persistent process. The parent
@@ -171,10 +171,10 @@ Run [cuda_mgo.json](../configs/cuda_mgo.json) on both builds with the same
 medium export on each host. Use one thread, CUDA fp32 splines, energy,
 forces and stress. Take nine samples of 40 calls after 40 warm-up calls
 on RTX 3060 and B200 or 640 on A100. Use `python -m bench.suite compare`
-with the standard 3% threshold. The [static data](cuda-cell-static.csv)
+with the standard 3% threshold. The [static data](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-cell-static.csv)
 include prebuilt graphs and end-to-end calls. Static controls exercise
 little or none of the new work. Profile separately with `TM_PROFILE=1`.
-The [manifest](cuda-cell-runs.csv) includes device timings, software and
+The [manifest](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-cell-runs.csv) includes device timings, software and
 model hashes. Profile timings are medians over the last 32 of 64 calls,
 with cumulative uniform ±0.003 Å displacements from seed 29 and a
 changing first lattice vector. They include profiling overhead.
@@ -183,7 +183,7 @@ The baseline is `616ff757eafff8385164417afc508d6612a46c21`. The only
 runtime change is `python/turbomace/_auto_skin.py`, Git blob
 `f504e3632ca968a00c6e7fa0bd07cf28f7d0074f`, SHA-256
 `01f8ea69f45dfc16b89a030e40529b9b4ad4389fe2a8b5edc55bea01de3eab97`.
-Check both extensions against the [previous run](cuda-receiver-runs.csv).
+Check both extensions against the [previous run](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-receiver-runs.csv).
 The extension and exported file match within each pair. Compare hosts
 separately because file hashes, software and machines can differ.
 The build directories are staged copies. BlueBEAR used jobs 65130038

@@ -94,7 +94,7 @@ relative to the original export. Keep the original checkpoint as a control.
 
 ## Broader moving inputs
 
-The [60 paired measurements](b200-matrix-929.csv) use #940 at `23969fec`
+The [60 paired measurements](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-matrix-929.csv) use #940 at `23969fec`
 with ordinary exports. Neither of the new MP-0 options applies to these
 models. Values are median percentage wall time saved across precisions.
 Use [the benchmark instructions](../README.md#warm-cuda-calls-against-a-matching-symmetrix-export)
@@ -126,7 +126,7 @@ those units. These limits do not replace the engine qualification tests.
 
 ## Combined B200 validation, 16 December 2026
 
-[All 60 moving-structure comparisons](b200-joint-929.csv) are from
+[All 60 moving-structure comparisons](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-joint-929.csv) are from
 Baskerville job array 1016680. Each comparison timed the same build with
 angular packing disabled and enabled against experimental Symmetrix 0.3.1
 (`MACEFoundation`). Only MP-0 medium fp32 and mixed qualified for packing.

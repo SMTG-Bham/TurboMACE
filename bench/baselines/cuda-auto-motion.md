@@ -23,7 +23,7 @@ Native one-item sequences, MgO, 1,000 atoms, energy, forces and stress
 with CUDA fp32 splines. Median wall time over nine 32-step samples after
 64 warm-up calls. Peak process RSS excludes the CPU validation pass.
 Arrows compare the prior and new defaults on the same device and export.
-See the [additional trajectories](cuda-auto-motion.csv) for Si, sheared
+See the [additional trajectories](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-auto-motion.csv) for Si, sheared
 MgO, unrelated displacements and changing cells. Those rows also give
 PyTorch allocation peaks and device snapshots. Neither measures peak
 native CUDA allocations.

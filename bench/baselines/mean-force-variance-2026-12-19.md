@@ -3,7 +3,7 @@
 `python -m bench.mean_force_variance --quartic 0 50 200 --json OUT` (defaults: `--beads 8 16 32`, 300 K, 64 walkers,
 20,000 steps). It ran on one core pair of a Baskerville GPU node's Intel Xeon Platinum 8568Y+ (`OMP_NUM_THREADS=2`)
 with PyTorch 2.8.0+cpu and NumPy 2.2.6, taking 83–106 s per row. Raw rows:
-[`mean-force-variance-2026-12-19.json`](mean-force-variance-2026-12-19.json).
+[`mean-force-variance-2026-12-19.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/mean-force-variance-2026-12-19.json).
 
 **Set-up:**
 - One hydrogen atom sits in the separable trap `V = Σ_c (k/2 x_c² + a x_c⁴)` with k = 5 eV/Å². At 300 K its zero-point

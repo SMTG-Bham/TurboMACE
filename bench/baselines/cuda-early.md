@@ -5,7 +5,7 @@ The only runtime change is `cpp/src/cuda/cuda_conv.cu`, SHA-256
 `e2770e3835f640665d21e8c0bf243d040ededc33c61c656ab9a2f72cec164278`
 to `e4fee8901c76770fc4cb3e27682249b1ddb21a01a90d3cfe1bc813c5f1ecaa51`.
 Recompiled the fp32 unit and relinked on each target. See the
-[paired runs](cuda-early.csv) for wall milliseconds, atom-steps/s,
+[paired runs](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-early.csv) for wall milliseconds, atom-steps/s,
 peak process RSS before validation, device memory snapshots, error
 maxima, separate CUDA event cycles and per-op profiles. Device snapshots
 include other allocations and do not measure peak GPU memory.

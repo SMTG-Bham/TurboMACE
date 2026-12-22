@@ -7,7 +7,7 @@ mixed precision. The host checks the ZBL settings and column positions
 before selecting a kernel with those constants. A model with several
 prepared species or different arithmetic keeps its previous kernel.
 
-The second change affects the [experimental split export](b200-spline-shells-2026-12-15.md).
+The second change affects the [experimental split export](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-shells-2026-12-15.md).
 Its first radial table already holds both density columns side by side.
 On SM100, the 514-column layout now qualifies for the fused density and
 repulsion pass from 512 through 4,096 atoms with 32–64 directed edges per
@@ -150,10 +150,10 @@ the new build. These shared runs do not establish the idle-node gate.
 ## Native comparison with Symmetrix
 
 Baskerville job 1012241 used the standard exports and the
-[moving-input protocol](b200-native-current-2026-12-15.md) on one B200.
+[moving-input protocol](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-native-current-2026-12-15.md) on one B200.
 Each cell gives the percentage of Symmetrix 0.3.1 time saved by TurboMACE.
 Both processes for each model favoured TurboMACE in all cases. The
-[measurements](b200-density-pair-2026-12-15.csv) include wall time,
+[measurements](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-density-pair-2026-12-15.csv) include wall time,
 atom-steps/s, peak host RSS, device memory snapshots and maximum observed
 energy, force and stress differences. Each percentage uses the mean of
 the two process medians for each engine. The models ran in opposite orders.

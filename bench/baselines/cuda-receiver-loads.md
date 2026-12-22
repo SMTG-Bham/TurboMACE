@@ -17,7 +17,7 @@ both models. Symmetrix retained a small lead.
 ## Matched wall time
 
 All changes below are percentages of old wall time. Negative means
-faster. Use the [static samples](cuda-receiver-loads.csv) for each
+faster. Use the [static samples](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-receiver-loads.csv) for each
 wall time, atom-steps/s, memory in bytes, maximum errors and comparison
 status. The last column gives the largest process peak before validation
 across the four cases for each build. Device usage is a snapshot.
@@ -52,7 +52,7 @@ python -m bench.suite compare base.json trial.json --output diff.json
 
 ## Native trajectories
 
-[Replay samples](cuda-receiver-replay.csv) give rates, memory, list hits,
+[Replay samples](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-receiver-replay.csv) give rates, memory, list hits,
 time per block and frame hashes. The protocol follows the
 [previous study](cuda-dense-schedule.md#protocol) on the same MgO cells.
 NVE uses a fixed cell and NPT a changing cell. Time native
@@ -146,7 +146,7 @@ profiling enabled do not measure graph replay wall time.
   Rebuild the fp32 convolution unit and relink. Check each base
   extension and model against the previous study. Staged cluster
   copies have no Git metadata.
-- [Run manifest](cuda-receiver-runs.csv) includes compiler, packages,
+- [Run manifest](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-receiver-runs.csv) includes compiler, packages,
   GPU, driver, model and extension hashes. BlueBEAR 65129421,
   Baskerville 1023636 and local WSL2 RTX 3060. The separate A100
   comparison used the same binaries in 65129556. SHA-256 of
@@ -154,7 +154,7 @@ profiling enabled do not measure graph replay wall time.
   The native drivers were `cf9194936027c005a70d55149a5ec7920073d2195d5a7b3777ba287eb740a58f`
   and `b6c7303eea078af51643e9d00ebb4a6cd723ed4a2e5cf556f5dce656825cbcfe`. Both used frame generator
   `1594b4ad1b2c8932e822bb7b056e1f2f3a9d827d08524cd1ab488bcde00de8a7`.
-- [Exploratory samples](cuda-receiver-screen.csv) use the same base
+- [Exploratory samples](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-receiver-screen.csv) use the same base
   with temporary receiver switches, CUDA source SHA-256
   `75c7e7552f3461e34391b03965b936686e07ce08470c94f847056a33e91717c7`.
   Mask bits 1, 2, 4 and 8 choose adjacent edge slices, cubic recovery

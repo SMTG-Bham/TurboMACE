@@ -162,13 +162,13 @@ to +2.15% and do not establish a consistent warm-up benefit.
 
 ## Native comparison with Symmetrix
 
-Job 1012454 used the [moving-input protocol](b200-native-current-2026-12-15.md)
+Job 1012454 used the [moving-input protocol](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-native-current-2026-12-15.md)
 with the standard exports and Symmetrix 0.3.1. The models ran in both
 orders on the same GPU. Each process used a 0.45 s warm-up per engine and
 three alternating rounds with 30 warm calls and 100 measured calls below
 2,000 atoms or 40 otherwise. Positive values give the percentage of
 Symmetrix time saved, using the mean of the two process medians for each
-engine. The [process measurements](b200-density-locations-2026-12-15.csv)
+engine. The [process measurements](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-density-locations-2026-12-15.csv)
 include wall time, throughput, peak process RSS, device snapshots and
 numerical differences.
 

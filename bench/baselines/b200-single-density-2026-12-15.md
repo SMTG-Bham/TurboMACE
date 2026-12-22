@@ -17,7 +17,7 @@ Use the original MPA-0 medium, changing Cartesian inputs and the
 [matched native protocol](b200-grid-2026-12-15.md#native-moving-inputs)
 against Symmetrix 0.3.1. Jobs 1012122 and 1012123 ran four processes in
 reference, candidate, candidate, reference order. Times below are means
-of the two [process medians](b200-single-density-2026-12-15.csv) per build.
+of the two [process medians](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-single-density-2026-12-15.csv) per build.
 Negative changes mean shorter wall time. Si 512 and BaTiO₃ are controls.
 The change had no effect on A100 dispatch.
 
@@ -119,7 +119,7 @@ rattle. Diamond C, fcc Al and fcc Cu use lattice constants 3.57, 4.05
 and 3.61 Å and a 0.025 Å rattle with seed 120. In both sweeps the
 large fp32 silicon case gained time. Mixed Si 32,768 remains inconclusive.
 The clearest mixed gains were on Si 8,000, Al and Cu. These results do
-not resolve the [A100 model-to-model difference](cuda-single-call-2026-12-15.md).
+not resolve the [A100 model-to-model difference](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-single-call-2026-12-15.md).
 
 ## Resident regression check
 

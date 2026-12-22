@@ -5,9 +5,9 @@ NVIDIA B200, and `--device cpu --threads 4 --dtype float32 --rounds 8 --warmup 2
 (Baskerville `ncr-gpu06`, PyTorch 2.9.1+cu130). The step and cases are #798's (the same as #799's), with
 MACE-OMAT-0 medium and the exact radial MLP. "Reference" is `TrainableProgram(contraction="reference")`.
 "Symcon + conv projected" is the default after this change. The #799 column (symmetric contraction only) is the
-[#799 baseline](training-symcon-2026-12-15.md)'s run, made on the same node an hour earlier.
+[#799 baseline](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/training-symcon-2026-12-15.md)'s run, made on the same node an hour earlier.
 
-Raw rows: [`training-conv-2026-12-16.json`](training-conv-2026-12-16.json).
+Raw rows: [`training-conv-2026-12-16.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/training-conv-2026-12-16.json).
 
 ## B200
 
@@ -46,7 +46,7 @@ Raw rows: [`training-conv-2026-12-16.json`](training-conv-2026-12-16.json).
 `python -m bench.training_capacity ~/models/omat-0-medium.tmace` on the same B200 (178 GiB), on the
 branch with both projections. It runs one fp32 force-training step (energies, forces with `create_graph=True`, and
 the backward pass of energy plus force MSE) on cubic SrTiO₃ n×n×n, rattled. Each contraction runs until a size
-fails. Raw rows: [`training-capacity-2026-12-16.json`](training-capacity-2026-12-16.json).
+fails. Raw rows: [`training-capacity-2026-12-16.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/training-capacity-2026-12-16.json).
 
 | SrTiO₃ n³ | atoms | edges | reference peak GiB | projected peak GiB |
 |---:|---:|---:|---:|---:|

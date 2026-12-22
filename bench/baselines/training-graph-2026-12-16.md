@@ -11,7 +11,7 @@ force MSE; Adam at 1e-6. The three ways are:
 - **replay:** `GraphedStep`, with capturable Adam.
 
 The times are medians of 20 steps after 4, interleaved in shuffled order. Raw rows:
-[`training-graph-2026-12-16.json`](training-graph-2026-12-16.json).
+[`training-graph-2026-12-16.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/training-graph-2026-12-16.json).
 
 | dtype | ethanols | edges | eager ms | prepared ms | replay ms | speed-up | recording ms | eager peak MiB | allocated by recording MiB | weight diff after 26 steps |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -43,7 +43,7 @@ The times are medians of 20 steps after 4, interleaved in shuffled order. Raw ro
 `float64`) fine-tunes two copies of the model on rMD17 ethanol, train-file frames [0, 512), for 2,000 updates of 8
 frames. One copy takes eager steps with prepared inputs and the other replays `GraphedStep`. Both use capturable Adam
 at 1e-4 on the same batches. The test MAE is on test-file frames [0, 256) after a train-only offset fit, in meV per
-molecule / meV/Å. Raw curves: [`training-graph-curve-2026-12-16.json`](training-graph-curve-2026-12-16.json).
+molecule / meV/Å. Raw curves: [`training-graph-curve-2026-12-16.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/training-graph-curve-2026-12-16.json).
 
 | dtype | final loss eager / replay | largest relative loss difference (every 50 steps) | largest weight difference (largest weight) | test MAE eager | test MAE replay | seconds eager / replay |
 |---|---:|---:|---:|---:|---:|---:|

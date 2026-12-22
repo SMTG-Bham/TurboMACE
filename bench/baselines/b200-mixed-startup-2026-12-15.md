@@ -18,8 +18,8 @@ previous behaviour.
 Baskerville jobs 1012631 (MPA-0) and 1012633 (MP-0), 15 December 2026.
 Each comparison used one B200 on a shared node with CUDA 13.3 and
 `controlled=false`. Compare [92227a35](https://github.com/SMTG-Bham/TurboMACE/commit/92227a356e19c4883b63fe12a5ec4c8bb4565cc2)
-with the same source plus the prefetch change. Use the [medium exports](b200-spline-shells-2026-12-15.md#reproduce-the-experiment)
-and alternate which build goes first. The [samples](b200-mixed-startup-2026-12-15.csv)
+with the same source plus the prefetch change. Use the [medium exports](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-shells-2026-12-15.md#reproduce-the-experiment)
+and alternate which build goes first. The [samples](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-mixed-startup-2026-12-15.csv)
 include first-call throughput, process peak RSS, device usage snapshots
 and compilation counts. Device snapshots include other allocations and
 do not measure peak memory.

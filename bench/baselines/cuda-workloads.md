@@ -3,9 +3,9 @@
 19 December 2026 · TurboMACE `c21894d149a4b3d1f2d40c1cde3a5c1dabc5797c`.
 Single-GPU, existing exports, no change to the engine. Each GPU has 344 main measurements,
 including 68 interleaved comparisons with Symmetrix 0.3.1, plus 18 element-history
-measurements. The [main CSV](cuda-workloads.csv), [run manifest](cuda-workloads-runs.csv),
-[history CSV](cuda-workloads-history.csv) and [profiles](cuda-workloads-profiles.csv)
-contain the full results. Download the [offline explorer](cuda-workloads.html)
+measurements. The [main CSV](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-workloads.csv), [run manifest](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-workloads-runs.csv),
+[history CSV](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-workloads-history.csv) and [profiles](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-workloads-profiles.csv)
+contain the full results. Download the [offline explorer](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-workloads.html)
 for interactive scaling curves and a filterable table. See the [reproduction commands](../README.md#cuda-workload-matrix).
 
 ## Where TurboMACE gains and loses time
@@ -371,7 +371,7 @@ end-to-end gain directly.
 
 ## Provenance and limits
 
-The [run manifest](cuda-workloads-runs.csv) gives the engine revision,
+The [run manifest](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-workloads-runs.csv) gives the engine revision,
 loaded extension and Python hashes, input model SHA-256, executable harness
 hash, device, driver, package versions and model load time. Join on GPU, job
 and run. The executable scripts were staged at the measured revision.

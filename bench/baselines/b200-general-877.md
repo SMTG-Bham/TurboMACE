@@ -18,7 +18,7 @@ early, then checks every site before accepting any repeat.
 | One displaced site | 17,280 | 4.862 | 4.883 | 5.677 | 0.996× | 1.107× |
 | Independent displacements | 4,096 | 1.279 | 1.278 | 1.443 | 1.000× | 1.079× |
 
-[Measurements for all 36 static cases](b200-general-877.csv).
+[Measurements for all 36 static cases](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-general-877.csv).
 The worst slowdown on the two controls was 0.48%.
 The previous code ran unchanged in the same interpreter by importing
 the original Python recognition module alongside the candidate.
@@ -32,7 +32,7 @@ Both used the same CUDA binaries, neighbour policy and model.
 | Homogeneous strain | 17,280 | 5.049 | 0.896 | 88.166 | 5.714× | 98.070× |
 | Motion shared by copies | 17,280 | 4.883 | 0.947 | 5.692 | 5.155× | 6.010× |
 
-[Measurements for all 18 moving cases](b200-general-877-motion.csv).
+[Measurements for all 18 moving cases](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-general-877-motion.csv).
 Changing the simulation cell is particularly costly for the Symmetrix
 evaluator in this test. That ratio applies to these changing-cell calls
 only. Moving an individual atom requires the full calculation. Its worst
@@ -99,7 +99,7 @@ about 1.03 ms in forward convolution and 1.83 ms in reverse convolution
 after warmup on the full cell. The reduced basis took 0.078 and
 0.105 ms respectively.
 
-All [12 end-to-end performance comparisons](b200-general-877-suite.csv)
+All [12 end-to-end performance comparisons](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-general-877-suite.csv)
 passed on the same GPU per paired run (jobs 1015675 and 1015676).
 The greatest warm slowdown was 0.61%.
 The repository suite supports fp32 and fp64 for these checks. Mixed

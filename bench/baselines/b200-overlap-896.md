@@ -19,7 +19,7 @@ fp32 and mixed medians remained above that target.
 | Maximum RSS (bytes) | 1,000,583,168 | 1,044,783,104 | 998,846,464 | 1,042,968,576 |
 | Maximum PyTorch allocation (bytes) | 1,540,096 | 1,540,096 | 919,552 | 919,552 |
 
-The [individual processes](b200-overlap-896-runs.csv) used one model
+The [individual processes](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-overlap-896-runs.csv) used one model
 each with populated on-disk caches. Report the first integration minus
 the median of four subsequent integrations in that process. Take each
 column's median independently except the two memory maxima. The 500-step
@@ -71,7 +71,7 @@ The production change also avoids duplicate JIT source generation
 during graph-only preparation on SM100 and accumulates each hidden
 projection row contiguously before transposing it.
 
-In [separate 16-step controls](b200-overlap-896-controls.csv) on mixed
+In [separate 16-step controls](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-overlap-896-controls.csv) on mixed
 MPA-0, turning on module loading in the same build reduced overhead
 from 101.06 to 55.76 ms for a fresh process. A second model in those
 processes took 32.79 and 32.36 ms respectively. An empty TurboMACE
@@ -82,7 +82,7 @@ not establish a compiler speedup or a 50 ms target for an empty cache.
 
 ## Checks
 
-All [six performance comparisons](b200-overlap-896-suite.csv) passed
+All [six performance comparisons](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-overlap-896-suite.csv) passed
 on the same GPU per test, with a worst warm slowdown of 0.049%.
 The CPU-only build and tests covering loader fallback, native reading,
 HIP host routing and optional runtimes passed 83 tests with four skips.
@@ -91,10 +91,10 @@ pre-existing missing PIMD and relaxation API references.
 
 
 Job 1015852 passed 66 tests including the optional NVRTC path, JIT
-cache, basis, NVE and loader checks. All [36 deterministic runs](b200-overlap-896-parity.csv)
+cache, basis, NVE and loader checks. All [36 deterministic runs](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-overlap-896-parity.csv)
 matched 70713d24 exactly for final positions, velocities, energy, forces,
 stress, logs, rebuilds, chunk counts and host synchronisations.
-All [300 oracle comparisons](b200-overlap-896-accuracy.csv) passed on the
+All [300 oracle comparisons](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-overlap-896-accuracy.csv) passed on the
 same fixtures and tolerances as the [earlier study](b200-nve-896.md).
 Maximum absolute errors against saved fp64 mace-torch references were
 1.99e-7 eV/atom, 7.70e-6 eV/Å and 5.28e-8 eV/Å³.
@@ -113,7 +113,7 @@ through the original type check. No potential or integrator changed.
 
 Jobs 1015893 and 1015896 compared 58fa4862 (`candidate`) with this
 Python-only change (`guard30`) on the same GPU within each job. The
-[24 fresh processes](b200-overlap-896-guard.csv) used the 500-step
+[24 fresh processes](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-overlap-896-guard.csv) used the 500-step
 protocol above. The checkout disabled writing bytecode and had no
 cached committee bytecode. An installed wheel with cached bytecode
 can see a smaller benefit.

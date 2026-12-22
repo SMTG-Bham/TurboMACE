@@ -15,7 +15,7 @@ and `dσ/dw` with stress.
 
 The cases are 192 rMD17 frames (split 01) per molecule, and 16 rattled 135-atom SrTiO₃ supercells with stress.
 Times are medians of three runs after a warm-up (one run on the CPU) and include building the graphs and copying the
-arrays to the host. Raw rows: [`readout-sweeps-2026-12-15.json`](readout-sweeps-2026-12-15.json).
+arrays to the host. Raw rows: [`readout-sweeps-2026-12-15.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/readout-sweeps-2026-12-15.json).
 
 ## B200
 

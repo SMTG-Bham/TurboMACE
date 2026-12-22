@@ -52,4 +52,5 @@ def test_job_logs_are_read(tmp_path):
 
 
 def test_sulis_set_agrees_on_1_3_6_9_gpus():
+    """One recorded run per GPU count of two structures; the full record set is in the TurboMACE data store."""
     assert ce.main([str(SULIS), "--require", "1,3,6,9"]) == 0

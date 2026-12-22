@@ -2,7 +2,7 @@
 
 Needs a Gaudi2 card, the runtime built by ``bench/gaudi/build.sh`` and the fixtures written by
 ``python -m bench.gaudi_fixtures`` (MACE-MP-0 medium exported to build/gaudi/fixtures/mp0_medium.tmace);
-see archive/reports/gaudi.md. Skipped otherwise.
+see docs/guide/gaudi.md. Skipped otherwise.
 """
 
 import os
@@ -26,7 +26,7 @@ pytestmark = [
                        reason="fixtures missing (python -m bench.gaudi_fixtures)"),
 ]
 
-# G2 accuracy targets (archive/reports/gaudi.md): fp32 on the card against the fp64 CPU engine
+# G2 accuracy targets (Gaudi report linked from docs/guide/gaudi.md): fp32 on the card against the fp64 CPU engine
 TOL_E, TOL_F = 2e-5, 2e-4
 
 

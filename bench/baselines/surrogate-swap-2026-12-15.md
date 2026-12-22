@@ -15,7 +15,7 @@ away from the start).
   chains, each started from its own random occupation, with the first quarter discarded.
 - **Effective samples per second** = 1 / (τ × time per block).
 
-Raw rows: [`surrogate-swap-2026-12-15.json`](surrogate-swap-2026-12-15.json).
+Raw rows: [`surrogate-swap-2026-12-15.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/surrogate-swap-2026-12-15.json).
 
 ## 256 atoms, 8 chains (24,000 serial attempts or 6,000 blocks each)
 

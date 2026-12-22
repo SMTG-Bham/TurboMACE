@@ -29,7 +29,7 @@ objects now match the baseline in all four.
 A repeat of the **old** combination against the original, using the
 balanced design below, gave 0.23% more time overall and 0.34% more on
 the 24 large fp32 and mixed cases. All 24 slowed down. A separate
-[direct test](cuda-round42-engine-929.csv) compared the old combined
+[direct test](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-round42-engine-929.csv) compared the old combined
 extension with the relinked combination. The two engine objects were
 the only object differences. Job 1017816 used two processes per binary,
 placed in opposite slots. Use the average of the two process timings
@@ -38,7 +38,7 @@ link saved 0.22% at the median and was faster on 19/24 cases.
 
 ## Four-way comparison
 
-[Paired calls](cuda-round42-paired-929.csv) use array 1017784 on
+[Paired calls](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-round42-paired-929.csv) use array 1017784 on
 Baskerville B200 nodes, CUDA 13.3, driver 610.57.04. Use one GPU per
 task with all four workers resident. Only one worker times calls at a
 time. Rotate the four implementations through every timing position
@@ -95,7 +95,7 @@ not a confidence interval.
 
 ## Moving structures against experimental Symmetrix
 
-[All 60 timings](cuda-round42-matrix-929.csv) compare the combined default
+[All 60 timings](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-round42-matrix-929.csv) compare the combined default
 (`base_us`) against experimental Symmetrix 0.3.1 MACEFoundation
 (`sym_us`). Savings equal 100 × (1 − TurboMACE time / Symmetrix time).
 Positive `remaining_us` gives the additional time to remove per call to
@@ -132,13 +132,13 @@ within ±0.003 Å. Rotate all six orders of the default, optional
 `TM_PACK_ANGULAR=1` and the comparison calculator. Each block warms
 30 times and times 96 calls through 4096 atoms or 32 above. Take the
 median of the six block medians. This excludes cold starts and static
-crystals. [Input hashes and nine-frame checks](cuda-round42-diagnostic-929.csv)
+crystals. [Input hashes and nine-frame checks](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-round42-diagnostic-929.csv)
 use TurboMACE fp64 as an internal reference unless the column names
 both arms. The separate checkpoint tests use mace-torch fp64.
 
 ## Accuracy and regression checks
 
-The [checkpoint screen](cuda-round42-oracle-929.csv) in 1017794 used
+The [checkpoint screen](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-round42-oracle-929.csv) in 1017794 used
 two seed-553 frames each of Si 512, partial Si 513 and 768, BaTiO₃ 2560
 and Si 4096. Each arm has 60 spline comparisons. The absolute limits
 for energy per atom, force and stress in eV and Å units are 5×10⁻¹⁰,
@@ -150,19 +150,19 @@ both together passed 58/60. MP-0 fp64 peak energy error decreased from
 2.26×10⁻⁷ eV/Å and stress from 1.09×10⁻⁸ to 4.89×10⁻¹⁰ eV/Å³.
 Two MP-0 mixed BaTiO₃ stress results remain above 5×10⁻⁸ eV/Å³.
 
-The [adverse cases](cuda-round42-adverse-929.csv) in 1017795 cover
+The [adverse cases](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-round42-adverse-929.csv) in 1017795 cover
 four Al lattice parameters, Si with one large displacement or strong
 disorder, displaced Cu and an Al/Cu alloy. The strict count over 16
 repeats rose from 13/48 to 15/48. The peak force error on strongly
 displaced MP-0 fp64 Si fell from 7.75×10⁻⁵ to 2.63×10⁻⁵ eV/Å and
 remains above threshold.
-[State changes](cuda-round42-checks-929.csv) include 767–769 atoms and
+[State changes](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-round42-checks-929.csv) include 767–769 atoms and
 a return to Si 512. On a further highly distorted Si frame, 128 repeats
 with the same history gave a peak error in the mean MP-0 mixed force
 of about 0.027 eV/Å on both builds (1017826). Accuracy on strongly
 distorted inputs remains an open issue.
 
-[Suite data](cuda-round42-suite-929.csv) use `bench.suite compare`.
+[Suite data](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-round42-suite-929.csv) use `bench.suite compare`.
 The MP-0 suite in 1017788 compares all three candidates with the original
 on eight cases each. The largest increase was 2.39% on the projection
 arm. Baseline stalls distorted one SrTiO₃ fp64 result. Its five samples
@@ -180,15 +180,15 @@ generation checks passed 22 tests without a HIP runtime. Strict Sphinx
 reported the same 19 warnings on both revisions. No source code changed
 during the build correction.
 
-[Hot and quenched ASE replays](cuda-round42-motion-929.csv) on Si 512
+[Hot and quenched ASE replays](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-round42-motion-929.csv) on Si 512
 and Al 500 include neighbour rebuilds and stalls. Use a 64-frame warm-up
 and 512 timed frames per build, then reverse the build order on another
-allocation (1017807, 1017808). [Pooled means](cuda-round42-repeat-929.csv)
+allocation (1017807, 1017808). [Pooled means](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-round42-repeat-929.csv)
 show 0.48% median savings and a worst slowdown of 0.31%.
 The apparent 13.66% improvement on quenched Al MPA-0 fp64 includes
 a baseline stall. The two orders gave 0.30% and 23.86% savings.
 Do not extrapolate that outlier.
-[ASE against experimental Symmetrix](cuda-round42-live-929.csv)
+[ASE against experimental Symmetrix](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-round42-live-929.csv)
 on hot and quenched Si warmed 32 frames and timed the next 32 together
 in each of six alternating rounds (1017809). The
 median saving was 32.18%, with 12/12 wins and two at or above 50%.

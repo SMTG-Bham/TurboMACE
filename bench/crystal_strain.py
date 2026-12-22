@@ -6,9 +6,26 @@ import time
 from pathlib import Path
 
 import numpy as np
+from ase.build import bulk
 
-from bench.repeated_788 import _errors, structure
 from bench.suite import _peak_rss_bytes
+
+
+def _errors(full, candidate, atoms, precision, mode):
+    """Check every requested output before combining errors across calls."""
+    if full.keys() != candidate.keys():
+        raise AssertionError((mode, full.keys(), candidate.keys()))
+    tolerance = 1e-10 if precision == "fp64" else 2e-5
+    errors = {}
+    for key, ref in full.items():
+        if ref.shape != candidate[key].shape:
+            raise AssertionError((mode, key, ref.shape, candidate[key].shape))
+        value = float(np.max(np.abs(ref - candidate[key])))
+        scale = len(atoms) if key == "energy" else atoms.get_volume() if key == "dE_dstrain" else 1
+        if not np.isfinite(value) or value > tolerance * scale:
+            raise AssertionError((mode, key, value))
+        errors[key] = value
+    return errors
 
 
 def run(model, atoms, sym_path):
@@ -116,7 +133,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     tm = turbomace.load(str(args.model), device="cuda", precision=args.precision)
     for size in (8, 16):
-        run(tm, structure(size, "decimal"), args.sym_si)
+        run(tm, bulk("Si", "diamond", a=5.43, cubic=True) * size, args.sym_si)
     unit = Atoms("BaTiO3", cell=np.eye(3) * 3.905, pbc=True,
                  scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]])
     run(tm, unit * 16, args.sym_bto)

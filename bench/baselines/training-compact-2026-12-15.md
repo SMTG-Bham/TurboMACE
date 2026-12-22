@@ -5,7 +5,7 @@
 radial MLP). One NVIDIA B200 (`--device cuda --dtype float32|float64 --repeats 12`, PyTorch 2.9.1) and a Xeon
 Platinum 8568Y+ with 4 and 12 threads (`--device cpu --threads 4|12 --repeats 8`, PyTorch 2.8.0), Baskerville
 `ncr-gpu10` (batch job 1014875). Each step: energies and forces with `create_graph=True`, energy + force MSE against
-seeded targets, `backward()`, fused Adam at lr 1e-6. Raw rows: [`training-compact-2026-12-15.json`](training-compact-2026-12-15.json).
+seeded targets, `backward()`, fused Adam at lr 1e-6. Raw rows: [`training-compact-2026-12-15.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/training-compact-2026-12-15.json).
 
 Bytes are counted apart: trainable parameters, the executor's cached constants (a converted copy of every program
 tensor on the device, kept between steps), gradients and Adam's state (both moments and the step) after the timed

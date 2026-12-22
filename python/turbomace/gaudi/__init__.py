@@ -1,4 +1,4 @@
-"""Gaudi2 (Intel HPU) backend, in development: see archive/reports/gaudi.md.
+"""Gaudi2 (Intel HPU) backend, in development: see docs/guide/gaudi.md.
 
 :class:`GaudiModel` computes energies and forces with the conv layers on the card (first stage of G2).
 """

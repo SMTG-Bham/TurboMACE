@@ -28,7 +28,7 @@ fixed. There is no new hardware dispatch or approximation.
 
 ## Warm comparison
 
-[All timings](b200-portable-symmetrix-929.csv) come from array 1017476.
+[All timings](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-portable-symmetrix-929.csv) come from array 1017476.
 Native uses a resident graph and the public evaluator. ASE uses calculators.
 Match precision and request energy, forces and stress or equivalent virial.
 Each model sees Si 64, 512 and 4096, BaTiO₃ 20480, then Si 32768.
@@ -43,7 +43,7 @@ The comparator is distinct from Symmetrix XL.
 | Native | 30/30 | 17.50% | 6/30 | 17.73% |
 | ASE | 30/30 | 21.42% | 6/30 | 22.04% |
 
-The [paired runs](b200-portable-paired-929.csv) isolate the change against
+The [paired runs](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-portable-paired-929.csv) isolate the change against
 3dd7ba79 on the same GPU, alternating process order over eight rounds
 (jobs 1017479 and 1017480). ASE improved in 30/30 cases, median 1.89%.
 Native improved in 23/30, median 0.20%. The largest slowdown was 0.55%.
@@ -51,7 +51,7 @@ MP-0 Si 512 fp32 ASE fell from 202.13 to 185.01 µs and mixed from
 207.09 to 187.93 µs. The median of pairwise changes differs from the
 change between two medians against an external comparator.
 
-[Suite results](b200-portable-suite-929.csv) for job 1017497 passed all
+[Suite results](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-portable-suite-929.csv) for job 1017497 passed all
 eight comparisons in `bench.suite compare`. MPA-0 Si 512 fp64 ASE fell
 from 497.76 to 477.86 µs, or 1.029 to 1.071 million atom-steps/s.
 Worst regression was 1.40% on SrTiO₃ fp64 end-to-end. Maximum process
@@ -71,7 +71,7 @@ Time the last two of three passes, including stalls. Across 24 comparisons
 the median saving was 1.91%, with 23 wins. Peak force difference was
 9.40 × 10⁻⁷ eV/Å or less.
 
-[ASE against experimental Symmetrix on Si](b200-portable-replay-929.csv)
+[ASE against experimental Symmetrix on Si](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-portable-replay-929.csv)
 uses the first 32 frames as warm-up and times the next 32 as one interval.
 Alternate the calculator order for six rounds and use the median of means.
 MP-0 hot Si saved 53.35% in fp32 and 53.45% in mixed. Quenched Si saved
@@ -86,7 +86,7 @@ eV/Å between ordinary mixed runs. With deterministic reductions the
 largest difference over the 42 cases was 9.10 × 10⁻¹³ eV/Å. Do not infer
 bitwise equivalence under unordered reductions.
 
-[Checkpoint checks](b200-portable-oracle-929.csv) use mace-torch float64
+[Checkpoint checks](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-portable-oracle-929.csv) use mace-torch float64
 on two frames each of Si 512, displaced 513 and 768 atom fragments,
 BaTiO₃ 2560 and Si 4096. Jobs 1017493 and 1017494 recorded all frames
 including failures. Energy per atom, force and stress limits were

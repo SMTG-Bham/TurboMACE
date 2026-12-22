@@ -16,7 +16,7 @@ cell submission follow-up. The retained candidate replaces
 `cpp/src/cuda/cuda_conv.cu` with Git blob
 `00624d4a199c7dbb4b290c2c33e2c6cbd6193098` on that base.
 Recompile the fp32 CUDA convolution and relink. The baseline extensions
-match [the previous run](cuda-cell-runs.csv). The [run manifest](cuda-receiver-radial-runs.csv)
+match [the previous run](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-cell-runs.csv). The [run manifest](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-receiver-radial-runs.csv)
 identifies each exact trial by source, patch and extension SHA-256, with
 model and program hashes, host, compiler, packages and driver. The
 export file hashes can differ across sites. Compare each build to its
@@ -72,7 +72,7 @@ these fixtures. The larger test exercises the changed path directly.
 Both RTX changes reversed sign in the 24-block repeat. MPA-0 changed
 from +0.06% to −0.02%, OMAT-0 from −0.18% to +0.28%. That spread
 makes a sub-percent gain or loss uncertain.
-See [individual block times and frame hashes](cuda-receiver-radial-replay.csv).
+See [individual block times and frame hashes](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-receiver-radial-replay.csv).
 
 In separate `TM_PROFILE=1 TM_DEBUG=1` runs the B200 receiver fell from
 193 to 187 µs at 1,000 atoms and about 323 to 312 µs at 1,728 on both
@@ -89,7 +89,7 @@ The register counts in the manifest describe the ordinary receiver only.
 
 ## Controls and numerical checks
 
-The [static suite](cuda-receiver-radial-static.csv) covers graph and
+The [static suite](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-receiver-radial-static.csv) covers graph and
 end-to-end timings with energy, forces and stress. All eight B200 cases
 improved by 0.79–1.27%. A100 changes ranged from -0.56% to +0.91%.
 On RTX 3060 the 4,096-atom changes were
@@ -172,7 +172,7 @@ Neighbour hits and skin widths matched within each pair.
 
 Baskerville 1023738 and BlueBEAR 65133023 also timed Symmetrix 0.3.1 via its public
 experimental fp32 evaluator with precomputed numbers and periodicity. Use all six
-orders twice with 64 timed frames. [Public comparison](cuda-receiver-radial-public.csv)
+orders twice with 64 timed frames. [Public comparison](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-receiver-radial-public.csv)
 reports Symmetrix time divided by trial time. At 1,000 and 1,728 atoms
 respectively B200 gave **1.034× and 1.022×** for MPA-0 and **1.038× and
 1.034×** for OMAT-0. On A100 the ratios were

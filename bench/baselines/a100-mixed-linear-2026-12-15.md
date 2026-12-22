@@ -54,7 +54,7 @@ The 32-atom MPA-0 slowdown and both 128-atom slowdowns ruled out enabling this p
 
 ## Production checks
 
-Job 64911636 used CUDA 12.6 on a shared node. The reference was `f6b5a184`. The candidate combines the two changes in this report. Native calls use the [integrated fixtures](cuda-integrated-2026-12-15.md). Positions change every call. Each case used six fresh processes in order A, B, B, A, A, B, with 0.26 s burn and 30 warm-ups each. There were 300 timed calls on the two smallest cells, 120 on Si 4,096 and 32 on the two largest cells per process. Times are medians of the three process medians. The last three columns show reference → candidate. Peak RSS includes previous cases in the same process. Device-wide memory is a snapshot after timing.
+Job 64911636 used CUDA 12.6 on a shared node. The reference was `f6b5a184`. The candidate combines the two changes in this report. Native calls use the [integrated fixtures](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-integrated-2026-12-15.md). Positions change every call. Each case used six fresh processes in order A, B, B, A, A, B, with 0.26 s burn and 30 warm-ups each. There were 300 timed calls on the two smallest cells, 120 on Si 4,096 and 32 on the two largest cells per process. Times are medians of the three process medians. The last three columns show reference → candidate. Peak RSS includes previous cases in the same process. Device-wide memory is a snapshot after timing.
 
 | Model | Cell | Before µs | After µs | Change | Faster pairs | Atom-steps/s | Peak RSS MiB | Device MiB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -98,7 +98,7 @@ Separate experiments to avoid species lookups in the density and ZBL operations 
 
 ## Resident graph checks
 
-These isolated MPA-0 tensor timings use the [previous matrix procedure](cuda-integrated-2026-12-15.md), limited to mixed precision. The runner used a temporary mixed precision parser extension. The comparison uses the unmodified `bench.suite compare`. A100 uses BaTiO₃ and B200 uses SrTiO₃. The last three columns show reference → production. Neither node was reserved exclusively. On A100 the first comparison was incomparable because the candidate build provenance was missing. After verifying the installed extension against the build output by SHA-256 and recording that build, we reran the candidate against the original same-job baseline. The initial candidate timings are excluded from this table.
+These isolated MPA-0 tensor timings use the [previous matrix procedure](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-integrated-2026-12-15.md), limited to mixed precision. The runner used a temporary mixed precision parser extension. The comparison uses the unmodified `bench.suite compare`. A100 uses BaTiO₃ and B200 uses SrTiO₃. The last three columns show reference → production. Neither node was reserved exclusively. On A100 the first comparison was incomparable because the candidate build provenance was missing. After verifying the installed extension against the build output by SHA-256 and recording that build, we reran the candidate against the original same-job baseline. The initial candidate timings are excluded from this table.
 
 | GPU | System | Before µs | After µs | Change | Atom-steps/s | Peak RSS MiB | Device MiB |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -172,4 +172,4 @@ Against the preceding build, the Si 64 MPA-0 process medians varied. The first r
 
 The full mixed run and the reversed MPA-0 run both favoured TurboMACE in every matched configuration on this A100. The closest repeat was Si 4,096 at −0.24%. The new linear schedule reduced the median time for each of the six large native cases against the previous build. The Si 512 control is outside both new dispatch windows. With sub-percent gaps, a different host or load can change the ranking.
 
-The [comparison across precisions](cuda-single-call-2026-12-15.md) lists the job for each result. At Si 32,768 in mixed precision, TurboMACE took 1,321 µs more on MPA-0 than MP-0. Symmetrix took 767 µs more. A lower total time for both models does not eliminate that difference.
+The [comparison across precisions](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-single-call-2026-12-15.md) lists the job for each result. At Si 32,768 in mixed precision, TurboMACE took 1,321 µs more on MPA-0 than MP-0. Symmetrix took 767 µs more. A lower total time for both models does not eliminate that difference.

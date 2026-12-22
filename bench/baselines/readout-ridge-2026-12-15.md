@@ -10,7 +10,7 @@ labels converted to eV and eV/Å. Train-file frames [0, 64) are fitted, [64, 96)
 [0, 96) evaluate; the original frame ids are disjoint. Each method has one offset per stoichiometry. The ridge
 penalty runs over 1e-10 … 10 by decades. Adam is full-batch on the same centred objective from cached normal
 products, with rates 1e-4, 1e-3, 0.01 and 0.03 and checkpoints at 20 … 1,000 steps. Both are chosen on validation
-energy MSE plus force-component MSE. Raw rows: [`readout-ridge-2026-12-15.json`](readout-ridge-2026-12-15.json).
+energy MSE plus force-component MSE. Raw rows: [`readout-ridge-2026-12-15.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/readout-ridge-2026-12-15.json).
 
 ## Test MAE, meV per molecule / meV/Å per component (B200 features)
 

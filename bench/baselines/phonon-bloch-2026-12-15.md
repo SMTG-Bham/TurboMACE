@@ -11,7 +11,7 @@ and (1/N, 0, 0) and (1/N, 1/N, 1/N) for every supercell N, eight q-points per ca
 `Phonons(model, supercell=(N, N, N), use_mean_minimum_images=True).run(...).band_structure(...)` (finite
 displacements on the engine, 0.01 Å, ASE's corrections) on the same q-points. "ΔE" is the largest difference in
 sorted phonon energy from the Bloch result. Seconds are wall time and include the supercell displacements. The engine's
-own memory is not counted; on the CPU the peak is the process high-water mark (RSS). Raw rows: [`phonon-bloch-2026-12-15.json`](phonon-bloch-2026-12-15.json).
+own memory is not counted; on the CPU the peak is the process high-water mark (RSS). Raw rows: [`phonon-bloch-2026-12-15.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/phonon-bloch-2026-12-15.json).
 
 ## B200
 

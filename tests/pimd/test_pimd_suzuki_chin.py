@@ -9,6 +9,7 @@ from support.pimd_helpers import HarmonicTrap, state_from
 from support.relax_helpers import LJModel, pair_energy
 from turbomace import units
 from turbomace.pimd import pimd
+from turbomace.pimd.forces import BeadForces
 from turbomace.pimd.suzuki_chin import SuzukiChinForces
 
 
@@ -132,9 +133,34 @@ def test_harmonic_i_pi_sc(tmp_path):
         assert abs(v - ref) < 4 * np.hypot(se, err), (field, v, se, ref, err)
 
 
-def test_displacement_scan_cartesian_reference():
-    from bench.pimd_sc_displacement import action_gradient
+def action_gradient(model, state, h):
+    """Negative Cartesian derivative of 4V/3 + sum(F²/m)/(9 omega_P²) for every odd bead."""
+    evaluator = BeadForces(model, state, skin=0.5)
+    q = state.q.clone()
+    coefficient = (units.hbar / (3 * state.P * state.kt()[0])) ** 2
+    result = torch.empty_like(q[1::2])
 
+    def action():
+        energy, forces, _ = evaluator(state)
+        correction = (forces[1::2].square().sum(-1) / state.masses).sum(-1)
+        return 4 / 3 * energy[1::2, 0] + coefficient * correction
+
+    # Odd beads are independent physical structures. Offset one Cartesian
+    # coordinate on all of them together and keep their separate action values.
+    evaluator.rebuild(state, wrap=False)
+    for i in range(state.A):
+        for axis in range(3):
+            base = q[1::2, i, axis]
+            state.q[1::2, i, axis] = base - h
+            minus = action()
+            state.q[1::2, i, axis] = base + h
+            plus = action()
+            result[:, i, axis] = (minus - plus) / (2 * h)
+            state.q[1::2, i, axis] = base
+    return result
+
+
+def test_displacement_scan_cartesian_reference():
     atoms = Atoms("HHe", positions=[[.12, -.02, .03], [-.3, .4, .13]])
     state = state_from([atoms], 4, 280.)
     state.q[3] *= 1.1

@@ -2,7 +2,7 @@
 
 `python -m bench.swap_prefetch ~/models/omat-0-medium.tmace --device cuda:0 --precision fp32 fp64 --k 1 2 4 8 16 auto
 --walkers 1 8 16 --attempts 512 --rounds 4` on one NVIDIA B200 (Baskerville `ncr-gpu06`, shared node, 16 cores of the
-job), torch 2.9.1+cu130, MACE-OMAT-0 medium. Raw rows: [`swap-prefetch-2026-12-15.json`](swap-prefetch-2026-12-15.json).
+job), torch 2.9.1+cu130, MACE-OMAT-0 medium. Raw rows: [`swap-prefetch-2026-12-15.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/swap-prefetch-2026-12-15.json).
 
 Median ms per **consumed** swap attempt over 4 rounds of 512 attempts (seeds 342–345, alternating order, after a
 warm-up round), including the initial energy, copies, stream bookkeeping and discarded candidates. `p` is the
