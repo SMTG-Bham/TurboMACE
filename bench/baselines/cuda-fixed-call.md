@@ -1,6 +1,6 @@
 # Checked fixed-cell CUDA submission
 
-The [native profile](cuda-native-reprofile.md) included a diagnostic
+The [native profile](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-native-reprofile.md) included a diagnostic
 that bound the arguments and skipped eligibility checks. The production
 candidate keeps those checks. On eligible fixed-cell hits the native
 binding tests the displacement bound, copies positions and the matching
@@ -12,7 +12,7 @@ radius filter and the 0.8 Å trial use their own paths.
 
 ## Wall time
 
-[Final gates and paired timings](cuda-fixed-call.csv) include median
+[Final gates and paired timings](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-fixed-call.csv) include median
 wall time, atom-steps/s, dispersion, peak process RSS before validation,
 CUDA event cycles, MPA-0 profiles, binary hashes and numerical errors.
 Negative change means a faster public call. Paired savings are the
@@ -53,7 +53,7 @@ disabling direct transfers, changing a label and exceeding the
 motion bound outside the sample. Lean 4.24 and the Python 3.12
 Sphinx build with warnings treated as errors passed.
 
-[Additional B200 MPA-0 controls](cuda-fixed-limits.csv) in job
+[Additional B200 MPA-0 controls](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-fixed-limits.csv) in job
 1024006 used the unmodified suite and the `cuda_auto_small`,
 `cuda_auto_limits`, `cuda_auto_large` and `cuda_density_auto` configs.
 All 11 rows passed. The 8-atom median fell 2.24%. At 17,576 and
@@ -77,7 +77,7 @@ allocation peak excludes native engine buffers.
 ## Provenance
 
 Use the [small-graph gate](cuda-early.md#reproduction) and the staged
-builds from the [previous profile](cuda-native-reprofile.md) at
+builds from the [previous profile](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-native-reprofile.md) at
 `babc792609b31b3aa9eec86b7ccd05aa390ea210`. Recompile the binding,
 keep the same CUDA library and replace only the Python reuse policy.
 The final candidate is identified by the following SHA-256 hashes.
@@ -85,7 +85,7 @@ The final candidate is identified by the following SHA-256 hashes.
 - `cpp/bindings/module.cpp` `a45ec00570312acd85fdce008ca012fa65e4d4134b4b5fc13ef3a9f433c63bd3`
 - `python/turbomace/_auto_skin.py` `5937e9eb3a3e3b1fde5337d4401933f5f93b8b4a92ebbe6ed4bba29523c51e45`
 
-The [initial trial](cuda-fixed-pilot.csv) loaded the baseline first.
+The [initial trial](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-fixed-pilot.csv) loaded the baseline first.
 RTX run rtx-call19, A100 65149969 and B200 1024003. Its binding
 `f7340124095a1cc01792f742d7aefb00245eb1c2ed5576f50854f6f2cd48c1e1`
 duplicated the fixed-cell predicate. Its Python file

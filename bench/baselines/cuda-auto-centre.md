@@ -46,7 +46,7 @@ on each GPU with the same runner, frames and configuration in both
 arms. For each model use `python -m bench.suite compare base.json trial.json`.
 Use 64 warm-ups, then nine synchronised 32-frame samples per worker.
 The table gives reference → candidate. Peak RSS is the process peak
-before the accuracy oracle. The [data](cuda-auto-centre.csv) also
+before the accuracy oracle. The [data](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-auto-centre.csv) also
 include the median absolute deviation, device-wide memory snapshots
 and separate controls. Neither RSS nor the snapshots measure peak
 native CUDA allocations.
@@ -91,7 +91,7 @@ substantially. Repeat in one process with 640 warm-up calls per case
 then four independent 256-step segments in ABBA order. Reset the list
 before each segment and use the actual model callback for that arm.
 These averages include rebuilding and tracking. The [control
-data](cuda-auto-centre-controls.csv) include shared peak RSS, the
+data](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-auto-centre-controls.csv) include shared peak RSS, the
 last list and errors on the final frame.
 
 | Model | 256 steps | Base ms/step | Trial ms/step | Wall saving |

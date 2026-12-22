@@ -2,7 +2,7 @@
 
 18 December 2026, GeForce RTX 3060 12 GB, WSL2, CUDA 12.3 build,
 GCC 11.4 and PyTorch 2.8.0+cu128. This desktop is shared.
-The [previous SM86 baseline](sm86-small-si.md) used the native tree
+The [previous SM86 baseline](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/sm86-small-si.md) used the native tree
 `37ec70192d5f97af315a13550fcff29132b540b9` with its fp32 convolution
 updated for small silicon cells. That build is the control here. The
 candidate rebuilt the fp32 translation unit using

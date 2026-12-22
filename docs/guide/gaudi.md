@@ -480,5 +480,6 @@ atom-steps/s).
   - **Testing:** `TM_GAUDI_MEM_LIMIT=<GiB>` (or `model.rt.mem_limit` in bytes) caps the bytes the runtime
     allocates, so these paths can be tested on small systems.
 
-Design notes, measurements and the experiments behind the kernels are in `archive/reports/gaudi.md`; the
-ranked speed-up ideas in `archive/reports/gaudi-ideas.md`.
+Design notes, measurements and the experiments behind the kernels are in the
+[Gaudi report](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/archive/reports/gaudi.md); the ranked speed-up ideas are in a
+[separate list](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/archive/reports/gaudi-ideas.md). Both are kept at the commit that last contained them.

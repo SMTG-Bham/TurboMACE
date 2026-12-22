@@ -18,7 +18,7 @@ candidate files have SHA-256 hashes
 The fast periodic trajectory retained 94,566 of 122,000 edges after
 recentering. The jump trajectory retained all 122,000. The second
 trajectory has larger observed ranges. The Si-512 and sheared controls
-also kept their lists. The [full measurements](cuda-compact.csv) include
+also kept their lists. The [full measurements](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-compact.csv) include
 CUDA events, separate `TM_PROFILE=1` timings without graph replay,
 224-call means including setup and peak process RSS before CPU validation.
 Device snapshots measure total device use at the end of timing.
@@ -70,7 +70,7 @@ CUDA searches. Gate errors use the CPU exact radial engine.
 
 ## Rejected device filter
 
-The [earlier trial](cuda-prune.csv) used torch GPU operations on top of
+The [earlier trial](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-prune.csv) used torch GPU operations on top of
 `df16730addcca22946c531e2ca357aba4566ec14`, with only
 `python/turbomace/_auto_skin.py` changed to SHA-256
 `bd26ad56791a7ce8c4656028f9c3c52bd7bb3cf5e9f3b6569c8d93bd8ea155ac`.

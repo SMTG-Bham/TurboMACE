@@ -1,6 +1,6 @@
 # Native CUDA submission costs
 
-19 December 2026. [Gate results and event cycles](cuda-host.csv) for
+19 December 2026. [Gate results and event cycles](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-host.csv) for
 the same native MgO trajectories, warm-ups and reports as the
 [first-layer test](cuda-early.md). Baseline
 `da39846d0f54501c333b0631ef615964d8234467`. The staged trial keeps its
@@ -38,7 +38,7 @@ Retain the first comparison in the record. The corresponding short
 cycle measured 0.5844 → 0.5806 ms. On A100 the first MPA-0
 128-atom gate was 1.22% slower. The B200 gates saved 0.69–1.17%.
 
-[Follow-up results](cuda-paired.csv) include separate workers in
+[Follow-up results](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-paired.csv) include separate workers in
 reverse order, plus a within-process check on one warmed graph and
 model. Alternate 30 ABBA and BAAB groups per case with 32 calls in
 each block. Compare the two block means per implementation within

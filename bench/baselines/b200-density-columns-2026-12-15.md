@@ -17,7 +17,7 @@ alternated. Each block had 32 warm calls and 36 to 100 timed calls depending
 on size. The displacements were at most 0.003 Å per component with seed 29.
 The displaced oxide used an additional rattle of 0.08 Å with seed 9.
 
-[All pairs](b200-density-columns-2026-12-15.csv) include controls with
+[All pairs](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-density-columns-2026-12-15.csv) include controls with
 packing forced on small cells and in fp64. In the first screening run
 Si 512 fp32 took 0.39% longer with packing, and fp64 comparisons on
 larger cells went in both directions. Timings on these shared nodes
@@ -175,7 +175,7 @@ The production build keeps the existing mixed spline layout.
 Job 1011978 ran the production build against Symmetrix 0.3.1 on a single
 shared B200. Four processes loaded MP-0, MPA-0, MPA-0 and MP-0 in that order.
 Each used the moving inputs and native protocol described above. The
-[per-process data](b200-density-native-2026-12-15.csv) include timings in µs, throughput, memory
+[per-process data](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-density-native-2026-12-15.csv) include timings in µs, throughput, memory
 and output differences. Each table entry below is the percentage change
 in wall time for TurboMACE compared with Symmetrix, using the mean of
 each engine's two process medians. Negative values favour TurboMACE.

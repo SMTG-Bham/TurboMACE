@@ -132,7 +132,7 @@ gives 2.00 million atom-steps/s. Peak process RSS was 2.19 GB across the
 shared process. PyTorch allocator peaks exclude native allocations.
 The device-used column samples usage after validation.
 
-The [per-case data](b200-drivers-893.csv) includes timing ranges, maximum
-absolute errors and memory in bytes. The [per-run data](b200-drivers-893-runs.csv)
+The [per-case data](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-drivers-893.csv) includes timing ranges, maximum
+absolute errors and memory in bytes. The [per-run data](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-drivers-893-runs.csv)
 includes wall times in ms, final temperatures, energies and native counters.
 Run zero is first use. Each process has four warm runs numbered 1 to 4.

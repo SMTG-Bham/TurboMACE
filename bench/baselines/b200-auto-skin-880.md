@@ -22,7 +22,7 @@ forces and stress. The native comparison excludes model loading and
 initialisation. All 7,680 timed default evaluations reused the list.
 The sequence controls below include builds and changes in topology.
 
-[Native results](b200-auto-skin-880-native.csv) · [Full sequences](b200-auto-skin-880-controls.csv) · [Small-system repeats](b200-auto-skin-880-recheck.csv) · [Si 32768 repeat](b200-auto-skin-880-jump.csv) · [Regression suite](b200-auto-skin-880-suite.csv)
+[Native results](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-auto-skin-880-native.csv) · [Full sequences](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-auto-skin-880-controls.csv) · [Small-system repeats](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-auto-skin-880-recheck.csv) · [Si 32768 repeat](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-auto-skin-880-jump.csv) · [Regression suite](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-auto-skin-880-suite.csv)
 
 ## Engine and end-to-end regression checks
 

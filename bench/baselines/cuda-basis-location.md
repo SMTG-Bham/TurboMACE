@@ -15,8 +15,8 @@ the native sequence API. There was no new GPU model selection.
 
 Values are percent changes in median wall time against a contemporaneous
 baseline. Negative means faster. Each pair gives 1,000 then 1,728 atoms.
-Use the [initial runs](cuda-basis-location-replay.csv) and
-[repeats and final trial](cuda-basis-location-repeat.csv) for all samples,
+Use the [initial runs](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-basis-location-replay.csv) and
+[repeats and final trial](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-basis-location-repeat.csv) for all samples,
 wall times, atom-steps/s, memory and maximum absolute errors.
 
 | Trial | Device | MPA-0 | OMAT-0 |
@@ -105,7 +105,7 @@ tests are archived with the trial, outside the runtime test suite.
 
 ## Reproduction and limits
 
-Use the same medium exports as the [submission baseline](cuda-cell-runs.csv).
+Use the same medium exports as the [submission baseline](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-cell-runs.csv).
 Generate fixed-cell MgO from cubic rocksalt at 4.21 Å with a 0.01 Å
 rattle (seed 13). Initialise velocities at 300 K (seed 31), remove
 centre-of-mass motion and integrate with a 1 fs velocity Verlet step
@@ -122,11 +122,11 @@ Run [cuda_mgo.json](../configs/cuda_mgo.json) separately for each
 model and build with one thread and fp32 CUDA splines. Use 40 warm calls
 then nine samples of 40. Compare each pair with
 `python -m bench.suite compare base.json trial.json`. See the
-[static results](cuda-basis-location-static.csv) for the 3% gate,
+[static results](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-basis-location-static.csv) for the 3% gate,
 including the 1,000-atom graph control. Profile separately with
 `TM_PROFILE=1 TM_DEBUG=1` on 64 calls with cumulative uniform ±0.003 Å
 displacements (seed 29). Report the last 32 event medians in the
-[gate manifest](cuda-basis-location-gates.csv). Profiling changes
+[gate manifest](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-basis-location-gates.csv). Profiling changes
 launch behaviour. Initial RTX profiles cover MPA-0 only.
 
 Memory columns are bytes. Process peak RSS covers each replay worker
@@ -143,7 +143,7 @@ screens. Job 1023681 repeated the two-pass comparison and ran the
 static suite. Job 1023695 ran the guarded variant. The RTX 3060
 counterparts were `rtx-loc`, `rtx-loc2`, `rtx-locgate` and `rtx-loc3`.
 
-The [initial manifest](cuda-basis-location-runs.csv) gives compiled
+The [initial manifest](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-basis-location-runs.csv) gives compiled
 extension, export, source and patch SHA-256 values. The gate manifest
 includes compiler and runtime versions. All trials are uncommitted
 patches to the baseline above. The first two replace the fp32

@@ -10,7 +10,7 @@ Protocol:
 - **Validation:** energy and force MAE on 100 test-split frames per molecule after the last epoch.
 - **Recordings:** each `GraphedSteps` recording warms up for 2 steps and trains nothing while recording.
 
-Raw rows: [small molecules](training-graph-buckets-small-2026-12-19-b200.json), [larger molecules](training-graph-buckets-large-2026-12-19-b200.json).
+Raw rows: [small molecules](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/training-graph-buckets-small-2026-12-19-b200.json), [larger molecules](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/training-graph-buckets-large-2026-12-19-b200.json).
 
 ```
 python -m bench.training_graph_buckets MODEL.tmace DATA --buckets 64 --max-graphs 4 16

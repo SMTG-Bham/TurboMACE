@@ -5,7 +5,7 @@
 a Xeon Platinum 8568Y+ (`--device cpu --repeats 6 8 11 14 17 --attempts 24 --rounds 4`). MACE-OMAT-0 medium, fp64
 unless stated, default splines. The CuNi cells of #774: cubic fcc Cu at 3.60 Å repeated r times per axis, half the
 sites Ni, rattled 0.03 Å, one walker at 1000 K, no dynamics. Raw rows:
-[`swap-local-2026-12-15.json`](swap-local-2026-12-15.json).
+[`swap-local-2026-12-15.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/swap-local-2026-12-15.json).
 
 Each run is a complete `SwapMonteCarlo.run` (initial energy, cache, proposals, accepted moves, final energy). The
 marginal cost per attempt and the fixed part come from runs of the full and a quarter of the attempts. "Patch" is the

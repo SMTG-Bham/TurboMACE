@@ -17,7 +17,7 @@ rerun alone with `--batch-size 8` after the seven-way run ran out of device memo
 - **Programs:** the base model, the validation-selected fit, and λ = 1e-4 and 1e-2.
 
 Raw rows, with the whole λ sweep and the stretched-frame corrections:
-[`readout-stability-2026-12-19-b200.json`](readout-stability-2026-12-19-b200.json).
+[`readout-stability-2026-12-19-b200.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/readout-stability-2026-12-19-b200.json).
 
 ## Fits
 

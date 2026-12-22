@@ -674,7 +674,7 @@ On a shared B200, the four-stage kernel reduced the time for three fixed
 128 by 128 products on Si 32,768 from 1.573 to 1.529 ms. Full calls improved
 by about 0.2%. The larger difference between grouped products and separate
 cuBLAS launches includes earlier optimisations. See the [grouped linear
-benchmark](https://github.com/SMTG-Bham/TurboMACE/tree/main/scripts/experiments/grouped_763)
+benchmark](https://github.com/SMTG-Bham/TurboMACE/tree/b884fcb5/scripts/experiments/grouped_763)
 for the comparison protocol and per-case results.
 
 ## Timing repeated crystals
@@ -697,7 +697,7 @@ the first call separately from warm calls. A changed geometry can require
 a fresh classification. Include both exactly translated cells and the
 original unmodified structures in a benchmark. Report how often grouping succeeds. Compare energy, all site energies, forces and strain
 derivatives against the same graph with grouping disabled. Use a separate
-run for `TM_PROFILE=1`. The [benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/repeated_788.py)
+run for `TM_PROFILE=1`. The [benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/repeated_788.py)
 reports construction and first-call costs and compares warm calls in both
 orders on perfect, defective and disordered silicon.
 

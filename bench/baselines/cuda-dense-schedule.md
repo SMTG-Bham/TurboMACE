@@ -60,7 +60,7 @@ study came from separate runs.
 | A100 control | MPA-0 | 1.9213 | 1.8338 | 4.55% | 55/64 | 12.1070 | 6.302× | 6.602× |
 | A100 control | OMAT-0 | 1.9036 | 1.8180 | 4.50% | 55/64 | 12.3322 | 6.478× | 6.783× |
 
-[Native samples](cuda-dense-replay.csv) include atom-steps/s, input
+[Native samples](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-dense-replay.csv) include atom-steps/s, input
 hashes, skin widths, list hits, memory and maximum absolute differences.
 Both builds saw identical frames and had the same list hit counts and
 widths on the verification pass. The large moving-cell ratio already
@@ -136,7 +136,7 @@ Use the longer warm-up for A100 steady-state comparisons on these nodes.
 The longer configuration has SHA-256
 `d5d9b3ac5686f1dd56e19e6a4ae20724396258fa3304ba141b46b376404868cd`.
 
-[Static samples](cuda-dense-schedule.csv) give each wall time, rate,
+[Static samples](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-dense-schedule.csv) give each wall time, rate,
 peak RSS, peak Torch allocation, device snapshot, parity and gate
 result. Device snapshots include other processes and are not peaks.
 Torch excludes native CUDA allocations. Native CUDA peak usage was
@@ -195,7 +195,7 @@ sequence on the same desktop gave device sums of 7.9675, 7.9475,
 in the first profile did not repeat. The gate above uses the original
 unprofiled wall times. Neither new schedule runs on SM86.
 
-A [screen of MPA-0 device graphs](cuda-dense-screen.csv) varied the
+A [screen of MPA-0 device graphs](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-dense-screen.csv) varied the
 number of atoms from 896 to 1,728 and the mean stored degree from
 80.6 to 126.2, including skin. Scale the lattice and pad the 6 Å list
 using (1, 0.04), (1, 0.61), (0.96, 0.14) and (1.08, 0.35), with
@@ -228,7 +228,7 @@ only. The clean production builds above provide the acceptance tests.
   `e92941f23b10c89893f5dd0e8a3a3cbb3300c0a085d778d98812c77023447cf5`).
   Recompile the fp32 convolution translation unit and relink using the
   same native build. Cluster staging directories have no Git metadata.
-- [Run manifest](cuda-dense-runs.csv) records job IDs, hardware, driver,
+- [Run manifest](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/cuda-dense-runs.csv) records job IDs, hardware, driver,
   compiler, packages, model, program and both extension hashes. Models
   are paired within a row. Export bytes can differ between sites.
   BlueBEAR A100 jobs 65126397, 65128078 and 65128262 ran on

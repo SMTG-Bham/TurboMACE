@@ -4,7 +4,7 @@
 `ncr-gpu08`, shared; PyTorch 2.9.1+cu130), MACE-OMAT-0 medium with the exact radial MLP, rMD17 split 01 (ethanol and
 malonaldehyde, 9 atoms; uracil, 12). The fits are `readout-ridge`'s: train-file frames [0, 64) fit, [64, 96) validate,
 test-file frames [0, 96) evaluate, the penalty chosen on validation energy MSE plus force-component MSE. The designs'
-condition numbers are 1.1–1.3 × 10⁵. Raw rows of both runs: [`readout-stability-2026-12-16-b200.json`](readout-stability-2026-12-16-b200.json).
+condition numbers are 1.1–1.3 × 10⁵. Raw rows of both runs: [`readout-stability-2026-12-16-b200.json`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/readout-stability-2026-12-16-b200.json).
 
 Two runs:
 

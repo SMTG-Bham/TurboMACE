@@ -33,7 +33,7 @@ formats and are sensitive to filesystem stalls. Imports and CUDA context
 initialisation precede both timers. The constructor-inclusive comparison
 does not measure cold process launch.
 
-The [driver matrix](b200-startup-896-drivers.csv) uses MP-0 medium and
+The [driver matrix](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-startup-896-drivers.csv) uses MP-0 medium and
 MPA-0 in fp32, mixed and fp64. Each trajectory starts from the last
 stored MD frame with matched initial velocities (seed 893 + atom count),
 one femtosecond steps and no trajectory logging. Silicon and glass
@@ -76,7 +76,7 @@ processes per build. Warm timing takes the median of the last 30 of
 | MPA-0 | mixed | 730.05 | 289.12 | 0.2769 | 0.2767 |
 | MPA-0 | fp64 | 495.77 | 246.28 | 0.4351 | 0.4334 |
 
-[All process timings](b200-startup-896-compute.csv) also include the
+[All process timings](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-startup-896-compute.csv) also include the
 second model instance and the earlier concurrent jobs 1015252–57,
 which had shared-node stalls of up to 2.23 s. The sequential study
 is reported separately. Kernel cache hits still require model-specific
@@ -91,7 +91,7 @@ The stored values are interval counts only.
 
 ## Regression and accuracy checks
 
-The [suite results](b200-startup-896-suite.csv) contain 42 original
+The [suite results](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-startup-896-suite.csv) contain 42 original
 same-GPU comparisons and four exclusive-node checks. Each model ran
 the host, graph and large-size tests. Median first-call time fell 47.36%.
 Median warm wall time changed by −0.006%. The only shared-node result
@@ -105,7 +105,7 @@ CUPTI include paths resolve to the same directory, checked that all
 other cache settings match and normalised that path on a copy. Raw
 reports are preserved.
 
-All [300 comparisons](b200-startup-896-accuracy.csv) against stored
+All [300 comparisons](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-startup-896-accuracy.csv) against stored
 mace-torch 0.3.17 float64 outputs passed. Structures, coordinates and
 cells were checked before comparison. Maximum absolute differences were
 
