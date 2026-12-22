@@ -311,7 +311,7 @@ constexpr int MAXSEG = 24, MAXTERM = 48;
 struct Term {
   const fp* x;  // rows of K contiguous values
   const fp* w;  // forward: [K, cols] row-major; transposed (backward): [cols, K]
-  int K, pad;  // pad: k_lin_mx (fp16 weight halves in w): the block's weight scale exponent
+  int K, pad;  // k_lin_mx: the weight exponent, or the FP32 readout's number of K groups
 };
 struct Seg {
   fp* y;  // rows x cols, row-major
@@ -1610,6 +1610,7 @@ static auto simt_kernel(const lsm::Args& a, int sc, const CudaEngineImpl& E, boo
 // one sum in a fixed order (terms in order, k ascending) that depends on nothing but its row and column.
 // SC as k_lin_tc2's: 1, the outputs times 1 / (a rho + b) (forward); 2, the A rows times it as they are read.
 namespace lsm {
+enum class MxReadout { None, Forward, Backward };
 constexpr int MXM = 128, MXK = 32, MXAS = MXK + 8, MXBS = MXK + 8;  // rows per CTA, K chunk, smem row strides
 template <int BN, int Rows = MXM> constexpr int mx_stage() {
   return Rows * MXAS * 4 + 2 * BN * MXBS * 2;  // bytes per stage
@@ -1652,7 +1653,7 @@ __device__ __forceinline__ int mx_shift(float m) {
 // term boundary so that each term reads its own weights and scale.
 template <int BN, int SC, int KS = 1, bool Full = false, int K = 0, int N = 0, bool Multi = false,
           bool WideWarp = false, bool BasisTrim = false, bool Separate = false, bool Angular = false,
-          int Rows = lsm::MXM>
+          int Rows = lsm::MXM, lsm::MxReadout Pair = lsm::MxReadout::None>
 __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ lsm::Args a) {
   if constexpr (sizeof(fp) == 4) {
     using namespace lsm;
@@ -1671,6 +1672,17 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
     float* As = reinterpret_cast<float*>(smx);
     uint16_t* Bs = reinterpret_cast<uint16_t*>(smx + ST * A_STAGE * 4);  // per stage: hi [BN][MXBS], lo [BN][MXBS]
     const int b = int(blockIdx.x);
+    static_assert(Pair == MxReadout::None ||
+                  (Rows == 64 && Threads == lsm::NT && BN == 64 && WideWarp && !Multi && !SC &&
+                   Full && K == 128 && N == 128));
+    if constexpr (Pair == MxReadout::Forward) {
+      // The FP32 readout follows the two mixed segments. Each readout
+      // block covers eight rows, with four K groups and its own bias.
+      if (b >= a.s[2].cta0) {
+        lin_small_pass<4, 2, 2>(a, 0);
+        return;
+      }
+    }
     int si = 0;
     while (si + 1 < a.nseg && a.s[si + 1].cta0 <= b) ++si;
     Seg S = a.s[si];
@@ -1858,6 +1870,42 @@ __global__ void __launch_bounds__(2 * Rows, 2) k_lin_mx(const __grid_constant__ 
       }
     }
     asm volatile("cp.async.wait_group 0;");
+    if constexpr (Pair == MxReadout::Backward) {
+      // Only the scalar feature receives both gradients. Finish the
+      // 20-term FP32 dot product before adding it to the mixed product.
+      if (si == 0) {
+        const Term readout = a.t[2];
+        // Four groups split the dot at 16. With one or two groups
+        // all 20 terms belong to the first group.
+        const bool split = readout.pad == 4;
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+          const int row = r0 + wm * 16 + g + 8 * h;
+          if (row >= S.rows) continue;
+          const fp* dz = readout.x + row * 20;
+#pragma unroll
+          for (int nt = 0; nt < NT; ++nt) {
+            const fp* wt = readout.w + c0 + nt * 8 + 2 * t;
+            float x = 0.f, y = 0.f;
+#pragma unroll
+            for (int k = 0; k < 16; ++k) {
+              const float2 w = *reinterpret_cast<const float2*>(wt + k * 128);
+              x = fmaf(dz[k], w.x, x);
+              y = fmaf(dz[k], w.y, y);
+            }
+            float vx = split ? 0.f : x, vy = split ? 0.f : y;
+#pragma unroll
+            for (int k = 16; k < 20; ++k) {
+              const float2 w = *reinterpret_cast<const float2*>(wt + k * 128);
+              vx = fmaf(dz[k], w.x, vx);
+              vy = fmaf(dz[k], w.y, vy);
+            }
+            acc[0][nt][2 * h] += split ? x + vx : vx;
+            acc[0][nt][2 * h + 1] += split ? y + vy : vy;
+          }
+        }
+      }
+    }
 #pragma unroll
     for (int mt = 0; mt < MT; ++mt)
 #pragma unroll
@@ -2189,12 +2237,12 @@ static auto mx_basis_narrow(bool ampere) {
 
 // Narrow mixed-precision crossover for single-element shells. Keep the
 // general mixed schedule for explicit tuning, views and padded dense lists.
-static bool sm80_short_products(const CudaEngineImpl& E) {
+static bool sm80_short_products(const CudaEngineImpl& E, int first = 128, int last = 288) {
   static const bool automatic = env_on("TM_SM80_MIXED_PRODUCT") && !std::getenv("TM_CONV_ATOMIC") &&
                                 !std::getenv("TM_SM80_SHORT_LINEAR") && !env_flag("TM_DETERMINISTIC") &&
                                 conv_atomic_on() && auto_mx_basis();
   return automatic && sizeof(fp) == 4 && E.sm80 && E.n_sm == 108 && E.mixed && !E.tf32 && E.opt.spline &&
-         E.g.N >= 128 && E.g.N <= 288 && E.g.S == 1 && !E.gv.n0 && E.gv.N == E.g.N && E.present.size() == 1 &&
+         E.g.N >= first && E.g.N <= last && E.g.S == 1 && !E.gv.n0 && E.gv.N == E.g.N && E.present.size() == 1 &&
          E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N && !E.halo.on && !E.repeated_weights && !E.active_tile_rows &&
          !E.geo_tiled && !E.y_tiled && !E.energy_tiled && !E.checkpoint && !E.alch && !E.lr && !E.field_model &&
          !E.g.counts_only && !E.regen_active && E.tsegs.empty() && E.inputs.empty() && E.out_values.empty() &&
@@ -2875,7 +2923,30 @@ struct CLinear : COp {
         const bool short_tile = fixed && small_mx && sc == 0 && E.mixed && !mx_bn &&
                                 medium_mixed_rows(E) && E.g.N <= 768 && !E.halo.on && !E.alch &&
                                 !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
-        if (separate && !short_tile) {
+        // On A100 a four-warp tile exposes more parallel work for the
+        // four message sums. Keep both the existing K32 correction
+        // and the linear's density scale whenever it owns that scale.
+        const bool short_sum = ampere_mx && fixed && mbn == 64 && !mx_bn && !per_elem && !fp32_exact &&
+                               !bwd && !single && sum_fwd && !sum_bwd && paths.size() == 10 && nterm == 10 &&
+                               A.nseg == 4 && ir_in.dim == 40 * 128 && ir_out.dim == 16 * 128 &&
+                               E.g.N >= 224 && sm80_short_products(E) && mx_full(A, nterm);
+        if (extra) {
+          half_rows = true;
+          kf = bwd ? k_lin_mx<64, 0, 2, true, 128, 128, false, true, false, false, false, 64, lsm::MxReadout::Backward>
+                   : k_lin_mx<64, 0, 2, true, 128, 128, false, true, false, false, false, 64, lsm::MxReadout::Forward>;
+          if (env_flag("TM_DEBUG"))
+            fprintf(stderr, "SM80 mixed siblings, N=%lld, bwd=%d, ks=%d\n", (long long)N, int(bwd), ks);
+        } else if (short_sum) {
+          half_rows = true;
+          auto forward = [&](auto scale) {
+            constexpr int S = decltype(scale)::value;
+            return separate ? k_lin_mx<64, S, 2, true, 128, 128, true, true, false, true, false, 64>
+                            : k_lin_mx<64, S, 2, true, 128, 128, true, true, false, false, false, 64>;
+          };
+          kf = scf ? forward(std::true_type{}) : forward(std::false_type{});
+          if (env_flag("TM_DEBUG"))
+            fprintf(stderr, "SM80 mixed message tile, N=%lld, scale=%d\n", (long long)N, sc);
+        } else if (separate && !short_tile) {
           // Sum the two cross terms separately from the leading product.
           // Mixing all three in the K32 accumulator magnifies energy errors.
           if (mbn == 64)
@@ -2897,11 +2968,6 @@ struct CLinear : COp {
             // the early mixed window. Keep two columns of CTAs per segment
             // and the same K32 arithmetic, including on partial row tiles.
             half_rows = true;
-            ncta = 0;
-            for (int i = 0; i < A.nseg; ++i) {
-              A.s[i].cta0 = ncta;
-              ncta += 2 * ((A.s[i].rows + 63) / 64);
-            }
             if (separate)
               kf = single ? k_lin_mx<64, 0, 2, true, 128, 128, false, false, false, true, false, 64>
                           : k_lin_mx<64, 0, 2, true, 128, 128, true, false, false, true, false, 64>;
@@ -2913,6 +2979,15 @@ struct CLinear : COp {
                         : k_lin_mx<64, 0, 2, true, 128, 128, true, true>;
           else if (fixed)
             kf = single ? k_lin_mx<64, 0, 2, true, 128, 128> : k_lin_mx<64, 0, 2, true, 128, 128, true>;
+        }
+        if (half_rows) {
+          ncta = 0;
+          for (int i = 0; i < A.nseg; ++i) {
+            auto& seg = A.s[i];
+            seg.cta0 = ncta;
+            // The appended FP32 readout is a single column of 8-row tiles.
+            ncta += seg.cols == 20 ? (seg.rows + 7) / 8 : 2 * ((seg.rows + 63) / 64);
+          }
         }
         const int smem = half_rows ? lsm::mx_smem<64, 64>()
                                     : mbn == 128 ? lsm::mx_smem<128>() : lsm::mx_smem<64>();
@@ -3046,6 +3121,7 @@ struct CLinear : COp {
     };
     const Irreps& ir_y = bwd ? ir_in : ir_out;
     const Irreps& ir_x = bwd ? ir_out : ir_in;
+    const bool extra_term = extra && bwd && !mx;
     for (size_t by = 0; by < ir_y.b.size(); ++by) {
       const auto& By = ir_y.b[by];
       const int64_t d = 2 * By.l + 1;
@@ -3073,7 +3149,7 @@ struct CLinear : COp {
         s.cols = By.mul;
         s.cta0 = narrow ? int(nout) : ncta;
         s.t0 = nterm;
-        s.nt = np + (extra && bwd && !by ? 1 : 0);
+        s.nt = np + (extra_term && !by ? 1 : 0);
         nout += rows * By.mul;
         ncta += mx ? int((rows + lsm::MXM - 1) / lsm::MXM) * ((By.mul + mbn - 1) / mbn)
               : bg ? int((rows + bbm - 1) / bbm) * ((By.mul + bbn - 1) / bbn)
@@ -3096,7 +3172,7 @@ struct CLinear : COp {
           }
           kmax = std::max(kmax, t.K);
         }
-        if (extra && bwd && !by) {
+        if (extra_term && !by) {
           auto& entry = A.t[nterm++];
           entry.x = E.val(extra->out).grad.p;
           entry.K = 20;
@@ -3119,6 +3195,13 @@ struct CLinear : COp {
       entry.x = x;
       entry.K = 128;
       entry.w = extra->W[0].p + element * 128 * 20;
+    } else if (extra && mx) {
+      // K=20 is an independent FP32 dot, outside both K32 segments.
+      auto& entry = A.t[2];
+      entry.x = E.val(extra->out).grad.p;
+      entry.K = 20;
+      entry.w = extra->Wt[0].p + element * 128 * 20;
+      entry.pad = ks;
     }
     flush();
   }
@@ -3162,8 +3245,8 @@ struct CLinear : COp {
   }
   // The composed readout and the next interaction both project the same
   // features. On a single element the weights are constant over the graph.
-  // Join adjacent projections in the existing small-row descriptor, keeping
-  // their distinct output views. The reverse reads both upstream gradients
+  // Join adjacent projections in one descriptor, keeping their distinct
+  // output views. The reverse reads both upstream gradients
   // and adds their independently reduced scalar contributions in order.
   CLinear* sibling(CudaEngineImpl& E, bool reverse) {
     if constexpr (sizeof(fp) != 4) return nullptr;
@@ -3173,9 +3256,11 @@ struct CLinear : COp {
         E.halo.on || E.alch || E.repeated_weights || E.regen_active || !E.tsegs.empty() ||
         E.g.counts_only || !E.last_grads || E.lr || E.energy_tiled) return nullptr;
     if (ls_rm != 4 || ls_kcd != 2) return nullptr;
-    // Forward shares the K partition only when both projections use four
-    // groups. Reverse has the same output shape for both projections.
-    if (!reverse && 8 * ((E.g.N + 31) / 32 + (3 * E.g.N + 31) / 32) > int64_t(E.n_sm) * ls_cta)
+    // Two FP32 projections require matching K partitions. The mixed
+    // projection and its FP32 readout keep separate partitions.
+    const bool mixed_pair = sm80_mixed && sm80_short_products(E, 256, 512);
+    if (!mixed_pair && !reverse &&
+        8 * ((E.g.N + 31) / 32 + (3 * E.g.N + 31) / 32) > int64_t(E.n_sm) * ls_cta)
       return nullptr;
     const auto& ep = E.gv.elem_ptr_h;
     if (ep.size() != size_t(E.n_elements + 1) || ep.back() != E.gv.N ||
@@ -3206,8 +3291,14 @@ struct CLinear : COp {
       return lt(ptr(a), ptr(b) + E.gv.N * b.width()) && lt(ptr(b), ptr(a) + E.gv.N * a.width());
     };
     if (!ptr(x) || !ptr(z) || !ptr(y) || alias(x, z) || alias(y, z) || alias(x, y) ||
-        !u->use_small(E, ptr(x), ptr(z)) || !p->use_small(E, ptr(x), ptr(y)) ||
-        p->use_tc(E, ptr(x), ptr(y), reverse) || u->use_tc(E, ptr(x), ptr(z), reverse)) return nullptr;
+        u->use_tc(E, ptr(x), ptr(z), reverse)) return nullptr;
+    const bool tc = p->use_tc(E, ptr(x), ptr(y), reverse);
+    if (mixed_pair) {
+      if (!tc || !u->sm80_mixed || !p->sm80_mixed || p->mx_kind != 1 || p->mx_bn ||
+          (p->ebias.p && p->ebias_block != 0) ||
+          p->fp32_exact || !u->fp32_exact || !u->ls_ok || u->W.size() != 1 || !u->W[0].p ||
+          (uintptr_t(ptr(z)) & 15) || !mx_k32() || mx_fix() >= 0) return nullptr;
+    } else if (tc || !u->use_small(E, ptr(x), ptr(z)) || !p->use_small(E, ptr(x), ptr(y))) return nullptr;
     if (reverse && (!p->ovw(0) || u->ovw(0) || !x.needs_grad || !y.needs_grad || !z.needs_grad ||
                     u->Wt.size() != 1 || p->Wt.size() != 2)) return nullptr;
     return u;
@@ -3216,7 +3307,11 @@ struct CLinear : COp {
     if (fold) fold->consumer_fwd(E);  // (TM_SYMCON_DIVF: when true, y's reader does the node_div; x written unscaled)
     if (fold_hook && fold_hook(E, false)) return;
     if (auto* u = sibling(E, false)) {
-      if (u != this) run_small(E, false, E.val(in[0]).data.p, E.val(out).data.p, false, false, false, nullptr, u);
+      if (u != this) {
+        const fp* src = E.val(in[0]).data.p;
+        fp* dst = E.val(out).data.p;
+        run_small(E, false, src, dst, false, use_tc(E, src, dst, false), false, nullptr, u);
+      }
       return;
     }
     const int64_t N = E.gv.N;
@@ -3282,7 +3377,11 @@ struct CLinear : COp {
   void backward(CudaEngineImpl& E) override {
     if (fold_hook && fold_hook(E, true)) return;
     if (auto* u = sibling(E, true)) {
-      if (u != this) run_small(E, true, E.val(out).grad.p, E.val(in[0]).grad.p, false, false, false, nullptr, u);
+      if (u != this) {
+        const fp* src = E.val(out).grad.p;
+        fp* dst = E.val(in[0]).grad.p;
+        run_small(E, true, src, dst, false, use_tc(E, src, dst, true), false, nullptr, u);
+      }
       return;
     }
     DValue& X = E.val(in[0]);

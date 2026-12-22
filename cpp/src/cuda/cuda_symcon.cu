@@ -323,6 +323,7 @@ struct CSymcon : COp {
   // most of it on small graphs, where both kernels are latency-bound. Untiled calls (as TM_SYMCON_DIV). The dot
   // product is spread over the node's warps (ro_zpart), each lane's chain and the lanes' butterfly as ro_node's.
   SymRoShape ro_sh;
+  bool ro_precision_ok = false;
   CUfunction jit_fwd_ro = nullptr, jit_bwd_ro = nullptr, jit_bwd_nd_ro = nullptr;
   // A scalar polynomial followed by the terminal readout can do both
   // passes in one warp. Keep explicit TM_SYMLIN controls on the existing
@@ -428,6 +429,7 @@ struct CSymcon : COp {
   // final_node_energy and consume no external per-node energy terms.
   bool scalar_ok(CudaEngineImpl& E) const {
     const size_t k = E.ops.size();
+    if (!ro_precision_ok) return false;
     if (!jit_fb || !scalar_fb() || !E.last_grads || E.replaying || E.checkpoint || E.energy_tiled || E.halo.on ||
         E.lr || E.alch || E.repeated_weights || E.active_tile_rows || !E.tsegs.empty() || !E.out_values.empty() ||
         !E.grad_out_values.empty() || E.gv.n0 != 0 || E.gv.N != E.g.N || E.gv.N > 2048 || k < 2 ||
@@ -498,6 +500,7 @@ struct CSymcon : COp {
     // block's read of A (K x HB) and its barriers cost more than the round trip saved; 2: every size)
     static const int mode = env_int("TM_SYMLIN", 1);
     static const long long maxn = env_int("TM_SYMLIN_MAXN", 256);
+    if (!ro_precision_ok) return false;
     if (!ro_op || !tree_live || !E.tsegs.empty() || E.replaying || (mode == 1 && E.gv.N > maxn && !short_joint(E))) return false;
     if (!bwd) return jit_fwd_ro != nullptr;
     // A standalone normalized forward needs the matching standalone backward.
@@ -734,6 +737,10 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
       drop_kept();  // (build_jit may stop before build_parts)
     }
     if (tree_live) {
+      // set_mixed re-prepares the engine but keeps the JIT. Use the
+      // standalone readout until its accumulator matches the tree again.
+      SymRoShape current;
+      ro_precision_ok = ro_op && ro_op->ro_shape(E, current) && current.e64 == ro_sh.e64;
       upload_tree_w();
     }
     if (dfs && walk_ok && !jit_fwd) upload_walk();
@@ -1893,7 +1900,7 @@ __device__ __forceinline__ void ro_bwd(long long n, int l, const SymRoArgs& a, c
     }
     if (env_flag("TM_DEBUG") && jit_fwd) {
       if (tree_live && nd_full_block && jit_bwd_nd)
-        fprintf(stderr, "symcon: SM100 density tree with one block per 128-channel row\n");
+        fprintf(stderr, "symcon: SM%d density tree with one block per 128-channel row\n", sm80_tree ? 80 : 100);
       int rf = 0, lf = 0, rb = 0, lb = 0;
       cuFuncGetAttribute(&rf, CU_FUNC_ATTRIBUTE_NUM_REGS, jit_fwd);
       cuFuncGetAttribute(&lf, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, jit_fwd);

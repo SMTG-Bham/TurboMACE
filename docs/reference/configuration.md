@@ -566,7 +566,10 @@ edges per atom can use 64-row tiles for the 64-by-128 basis projection
 and its transpose at 128–288 atoms. The ten-path 128-channel message
 can use compensated split-fp16 products from 192 atoms in reverse and
 216 atoms in the forward pass, through 255 atoms. The forward pass
-accumulates the correction terms separately. These choices can change
+accumulates the correction terms separately. From 224 through 288 atoms
+the forward message can use 64-row tiles. For 256–512 atoms the two
+projections that share the same input can share a kernel launch while
+retaining separate output buffers and summation orders. These choices can change
 rounding. Set `TM_SM80_MIXED_PRODUCT=0` before loading to opt out.
 Explicit short-linear tuning also disables this crossover.
 

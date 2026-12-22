@@ -42,7 +42,8 @@ elif mode == "locations":
     sizes = ([(2, 3, 5), (2, 4, 4), (2, 2, 9)] if limit == 64
              else [(3, 3, 5), (3, 3, 6)] + [(3, 4, 5)] * 3)
 elif mode == "products":
-    sizes = [(2, 2, 4), (2, 3, 4), (3, 3, 3), (2, 2, 7), (4, 4, 2), (2, 3, 6), (4, 4, 3), (2, 3, 4)]
+    sizes = [(2, 2, 4), (2, 3, 4), (3, 3, 3), (2, 2, 7), (4, 4, 2), (2, 3, 6),
+             (4, 4, 3), (4, 4, 4), (3, 4, 6), (2, 3, 4)]
 out = {}
 for i, dims in enumerate(sizes):
     atoms = unit * dims
@@ -68,7 +69,14 @@ for i, dims in enumerate(sizes):
         graph.shifts = np.vstack((graph.shifts, np.tile(3 * atoms.cell[0], (len(k), 1))))
     print("BASIS CASE", n, file=sys.stderr, flush=True)
     dg = m.device_graph(graph, repeated=False)
-    for step, dx in enumerate((0., .001, -.001, 0.)):
+    switch = mode == "terminal" and n == 512
+    offsets = (0., .001, -.001, 0.)
+    for step, dx in enumerate(offsets + (offsets[:3] if switch else ())):
+        if step == 4:
+            # Reuse the graph and JIT across a precision switch, capture and replay.
+            print("BASIS CASE switch", file=sys.stderr, flush=True)
+            if precision != "fp64":
+                m.engine.mixed = precision == "fp32"
         xyz = atoms.positions.copy()
         xyz[0, 0] += dx
         dg.positions = xyz
@@ -81,6 +89,8 @@ for i, dims in enumerate(sizes):
         for key, scale in (("energy", n), ("forces", 1), ("dE_dstrain", atoms.get_volume())):
             assert np.isfinite(result[key]).all()
             out[f"{i}/{step}/{key}"] = result[key] / scale
+    if switch and precision != "fp64":
+        m.engine.mixed = precision == "mixed"
     assert not np.array_equal(out[f"{i}/0/forces"], out[f"{i}/1/forces"])
 np.savez(path, **out)
 """
@@ -167,7 +177,7 @@ def test_short_mixed_products(tmp_path):
         child = run_python(_RUN, tmp_path / f"{name}.npz", checkpoint, precision, "products", cwd=ROOT, env=env,
                            options=("-S",) if sys.flags.no_site else ())
         logs = child.stderr.split("BASIS CASE ")[1:]
-        assert len(logs) == 8, child.stderr
+        assert len(logs) == 10, child.stderr
         for case in logs:
             n = int(case.splitlines()[0])
             for bwd, start in ((1, 192), (0, 216)):
@@ -175,6 +185,11 @@ def test_short_mixed_products(tmp_path):
                 assert selected == (name == "auto" and start <= n < 256), case
             selected = "SM80 short mixed basis product" in case
             assert selected == (name == "auto" and 128 <= n <= 288), case
+            selected = "SM80 mixed message tile" in case
+            assert selected == (name == "auto" and 224 <= n <= 288), case
+            for bwd in (0, 1):
+                selected = f"SM80 mixed siblings, N={n}, bwd={bwd}," in case
+                assert selected == (name == "auto" and 256 <= n <= 512), case
     _compare_basis(tmp_path)
 
 
@@ -222,8 +237,8 @@ def test_sm80_terminal_tree(tmp_path, precision):
         child = run_python(_RUN, tmp_path / f"{name}.npz", checkpoint, prec, "terminal", cwd=ROOT, env=env,
                            options=("-S",) if sys.flags.no_site else ())
         logs = child.stderr.split("BASIS CASE ")[1:]
-        assert len(logs) == 5, child.stderr
-        expected = [True, True, True, False, True] if name == "auto" else [False] * 5
+        assert len(logs) == 6, child.stderr
+        expected = [True, True, False, True, False, True] if name == "auto" else [False] * 6
         assert ["SM80 terminal tree" in case for case in logs] == expected, child.stderr
         if name == "auto":
             assert "SM80 terminal tree, scale=1 single=1 N=512" in logs[1], logs[1]
