@@ -4,6 +4,9 @@ Use this page for one structure that is too large or too slow for an ordinary ru
 
 ## Run millions of atoms on one GPU
 
+SM80 can overlap replacement of a CUDA graph with a force and stress
+calculation for 2,048–4,096 atoms. Tiled calls keep the existing schedule.
+
 For single-species fp32 spline models with density scaling, A100 can use
 compensated TF32 in eligible linear layers before tiling. A change in graph
 size or neighbour count can change rounding. See [accuracy](../accuracy.md).

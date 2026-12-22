@@ -886,6 +886,10 @@ For repeated calls, use numerical tolerances where reductions can change summati
 
 CUDA fp32 and fp64 results vary in the last bits between runs by default: the backward pass adds some gradients with atomic operations, whose order varies. Repeating a calculation, or an MD step, can then give forces that differ at the level of rounding, and long trajectories diverge from each other as any chaotic system does. Set `TM_DETERMINISTIC=1` before launching Python for runs that are identical bit for bit, at about 2 ms (fp32) or 3 ms (fp64) per call at 20,000 atoms. Model evaluations on CPU and on Metal are identical between runs by default.
 
+SM80 graph replacement keeps the current geometry, neighbour list and
+output addresses for the eager call. Capture records the same operations
+for later use. A changed key still invalidates replay.
+
 On SM80, eligible single-species fp32 spline graphs with folded density scaling
 use three TF32 products per input pair in wide linear layers. Each operand
 is split into a rounded high part and a rounded residual. The kernel sums

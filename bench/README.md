@@ -2,6 +2,10 @@
 
 ## CUDA workload matrix
 
+For SM80 graph replacement, use moving frames with repeated list expiry.
+Compare with `TM_GRAPH_OVERLAP=0` and confirm `cuda graph: eager replacement`
+in a separate debug run. Keep the replacement calls in the timings.
+
 For A100 fp32 single-species density models, include the 4,096-atom
 boundary and compare the default with `TM_LIN_TC=0` in fresh processes.
 Record the padded degree and check both directions with `TM_DEBUG=1`

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On SM80, eligible fp32 spline calls can execute while the host records
+  a replacement CUDA graph. Set `TM_GRAPH_OVERLAP=0` for serial capture.
+
 - A100 can use compensated TF32 products for 128-channel fp32 linear
   layers in single-species density models. Set `TM_LIN_TC=0` before
   loading to keep the previous arithmetic.

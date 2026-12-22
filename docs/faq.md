@@ -77,6 +77,9 @@ explicit positive skin to measure a fixed list policy.
 
 ## Do new host positions invalidate CUDA replay?
 
+On SM80 a list change can trigger an eager evaluation while the host
+records the replacement. The next compatible call can replay that graph.
+
 New coordinates are copied on each call. A resident graph reading a mapped staging buffer checks its address before replay. Replacing that buffer can require recapture.
 
 ## Does direct ASE output require angular packing?

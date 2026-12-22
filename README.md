@@ -150,6 +150,9 @@ with Langevin or Bussi, including the default thermostat and logging interval.
 
 ## Performance
 
+For moving systems on A100, eligible fp32 calls overlap CUDA graph replacement
+with the current evaluation. See [performance](docs/performance.md).
+
 On A100, large single-species fp32 spline calculations with density scaling can
 use compensated TF32 linear products. [Configuration](docs/reference/configuration.md)
 covers the conditions and the `TM_LIN_TC=0` opt-out.
