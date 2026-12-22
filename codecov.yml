@@ -1,0 +1,6 @@
+# The figure covers the Python that CI can run; pyproject.toml ([tool.coverage]) lists what is left out and why.
+coverage:
+  status:
+    project:
+      default:
+        target: 90%

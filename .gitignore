@@ -40,3 +40,4 @@ AGENTS.md
 .coverage
 .coverage.*
 coverage.xml
+.ccache/

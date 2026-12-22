@@ -11,7 +11,17 @@ jobs:
     strategy:
       fail-fast: false  # one OS failing must not hide the other's result
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # The suite is split by test file (tests/support/sharding.py); the oracle checks replace packages, so they have
+        # their own job. The codecov job below lists the same parts.
+        include:
+          - {os: ubuntu-latest, part: 1, shard: 1/3}
+          - {os: ubuntu-latest, part: 2, shard: 2/3}
+          - {os: ubuntu-latest, part: 3, shard: 3/3}
+          - {os: ubuntu-latest, part: oracles}
+          - {os: macos-latest, part: 1, shard: 1/2}
+          - {os: macos-latest, part: 2, shard: 2/2}
+          - {os: macos-latest, part: oracles}
+    name: cpu-tests (${{ matrix.os }}, ${{ matrix.shard || matrix.part }})
     runs-on: ${{ matrix.os }}
     env:
       TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD: "1"
@@ -19,6 +29,13 @@ jobs:
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
+      # Some tests start children with 4 or 16 threads next to three other pytest workers: idle threads should sleep
+      OMP_WAIT_POLICY: passive
+      COVERAGE_CORE: sysmon  # sys.monitoring: the same lines as the C tracer at less cost
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -27,27 +44,36 @@ jobs:
       - name: Runner CPU
         run: lscpu 2>/dev/null || sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libopenblas-dev
+        run: sudo apt-get update && sudo apt-get install -y libopenblas-dev ccache
       - if: runner.os == 'macOS'
-        run: brew install libomp
+        run: |
+          brew install libomp ccache
+          echo "GLOO_SOCKET_IFNAME=lo0" >> "$GITHUB_ENV"  # no lookup of the runner's host name
+      - name: Cache compiled C++ objects
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-${{ runner.os }}-${{ hashFiles('cpp/**', 'CMakeLists.txt') }}
+          restore-keys: ccache-${{ runner.os }}-
       - run: pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
       - run: pip install -r build_tools/requirements-dev.txt torch-sim-atomistic==0.5.0
       - run: pip install --no-build-isolation -e . -Cbuild-dir=build/ci -Ccmake.define.OpenMP_ROOT=$(brew --prefix libomp 2>/dev/null || echo /usr)
+      - run: ccache --show-stats
       - run: python build_tools/record_build.py --build-dir build/ci
       # PLUMED's kernel for the turbomace.pimd bias, metadynamics and umbrella tests, which skip without it. Built from
       # source (build_tools/install_plumed.sh) and cached; Linux only, since Codecov merges the Linux and macOS reports.
       - name: Cache the PLUMED kernel
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.shard
         id: plumed-cache
         uses: actions/cache@v4
         with:
           path: ~/plumed
           key: plumed-${{ runner.os }}-${{ hashFiles('build_tools/install_plumed.sh') }}
       - name: Build the PLUMED kernel
-        if: runner.os == 'Linux' && steps.plumed-cache.outputs.cache-hit != 'true'
+        if: runner.os == 'Linux' && matrix.shard && steps.plumed-cache.outputs.cache-hit != 'true'
         run: bash build_tools/install_plumed.sh "$HOME/plumed"
       - name: PLUMED binding
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.shard
         run: |
           pip install --no-deps plumed==2.10.0
           echo "PLUMED_KERNEL=$HOME/plumed/lib/libplumedKernel.so" >> "$GITHUB_ENV"
@@ -56,27 +82,42 @@ jobs:
       # CUDA tests need a GPU, slow tests download foundation models, Metal tests run in their own job below.
       # One worker per runner core: OMP_NUM_THREADS=1 above leaves the other cores idle in a serial run.
       - name: CPU test suite
+        if: matrix.shard
         run: >-
           python -m pytest -q -W ignore tests/ -m "not cuda and not slow and not metal and not gaudi" -n auto --dist worksteal
-          --durations=20 --cov=turbomace --cov-report=
+          --shard ${{ matrix.shard }} --file-seconds file-seconds.json --durations=20 --cov=turbomace --cov-report=
+      # Merge these per system into tests/data/shard_seconds.json when the parts drift apart
+      - name: Upload the test files' times
+        if: ${{ !cancelled() && matrix.shard }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: file-seconds-${{ matrix.os }}-${{ matrix.part }}
+          path: file-seconds.json
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Benchmark smoke and accuracy checks
+        if: matrix.part == 'oracles'
         run: python -m bench.suite run --config bench/configs/smoke.json --output bench/results/ci-smoke.json
       # Keep the ordinary suite on its pinned MACE API; the polar and MACELES oracles need a newer one.
       # les (ChengUCB/les) is not on PyPI: pinned to a commit.
       - name: Install polar and MACELES oracles
+        if: matrix.part == 'oracles'
         run: >-
           pip install mace-torch==0.3.17 graph_longrange==0.4.4
           "les @ git+https://github.com/ChengUCB/les@35b971a650cf30adb84fef7138761e81aa47b3a2"
       - name: Require a working polar oracle
+        if: matrix.part == 'oracles'
         run: >-
           PYTHONPATH=tests python -c "from support.polar_cases import oracle_skip;
           reason = oracle_skip(); assert reason is None, reason"
       - name: Polar CPU accuracy and batch consistency
+        if: matrix.part == 'oracles'
         run: >-
           python -m pytest -q -W ignore tests/parity/test_polar.py -m "not cuda and not slow" --durations=20
           --cov=turbomace --cov-append --cov-report=
       - name: Polar response and MACELES against their oracles
+        if: matrix.part == 'oracles'
         run: >-
           python -m pytest -q -W ignore tests/parity/test_polar_response.py tests/parity/test_polar_pair_repulsion.py
           tests/parity/test_maceles.py
@@ -85,12 +126,13 @@ jobs:
           --cov=turbomace --cov-append --cov-report=
       # Install the multi-head metatrain release after the oracles: its MACE extra uses mace-torch 0.3.14 and vesin 0.6.x.
       - name: metatrain checkpoint export
+        if: matrix.part == 'oracles'
         run: |
           pip install "metatrain[mace]==2026.4.1"
           python -m pytest -q -W ignore tests/export/test_checkpoint.py --durations=20 --cov=turbomace --cov-append --cov-report=
       # The earlier CPU suite exercises torch 2.8; newer macOS wheels use a different libomp install name.
       - name: Two-thread CPU inference with PyTorch 2.15
-        if: runner.os == 'macOS'
+        if: matrix.part == 'oracles' && runner.os == 'macOS'
         run: |
           python -m pip install --target "$RUNNER_TEMP/torch215" torch==2.15.0
           PYTHONPATH="$RUNNER_TEMP/torch215" python -m pytest -q tests/backends/cpu/test_macos_openmp.py --cov=turbomace --cov-append --cov-report=
@@ -106,12 +148,12 @@ jobs:
         if: ${{ !cancelled() && hashFiles('coverage.xml') != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: coverage-xml-${{ matrix.os }}
+          name: coverage-xml-${{ matrix.os }}-${{ matrix.part }}
           path: coverage.xml
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && matrix.part == 'oracles'
         with:
           name: benchmark-smoke-${{ matrix.os }}
           path: bench/results/
@@ -157,7 +199,7 @@ jobs:
           retention-days: 7
   codecov:
     needs: [cpu-tests, metal-tests]
-    # Upload even when a test fails; the report check below still requires all three reports
+    # Upload even when a test fails; the report check below still requires every report
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
@@ -166,10 +208,10 @@ jobs:
         with:
           pattern: coverage-xml-*
           path: reports
-      - name: Verify all three coverage reports
+      - name: Verify every coverage report
         id: reports
         run: |
-          files=(reports/coverage-xml-{ubuntu-latest,macos-latest,metal-macOS}/coverage.xml)
+          files=(reports/coverage-xml-{ubuntu-latest-{1,2,3,oracles},macos-latest-{1,2,oracles},metal-macOS}/coverage.xml)
           for file in "${files[@]}"; do
             if [[ ! -s "$file" ]]; then
               echo "::error::Missing or empty coverage report $file"
@@ -188,11 +230,22 @@ jobs:
   cuda-compile:
     runs-on: ubuntu-latest
     container: nvidia/cuda:12.6.3-devel-ubuntu24.04
+    env:
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CMAKE_CUDA_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: /ccache
+      CCACHE_MAXSIZE: 1G
     steps:
       - uses: actions/checkout@v4
-      - run: apt-get update && apt-get install -y python3-pip python3-venv python3-dev cmake libopenblas-dev git
+      - uses: actions/cache@v4
+        with:
+          path: /ccache
+          key: ccache-cuda-${{ hashFiles('cpp/**', 'CMakeLists.txt') }}
+          restore-keys: ccache-cuda-
+      - run: apt-get update && apt-get install -y ccache python3-pip python3-venv python3-dev cmake libopenblas-dev git
       - run: python3 -m venv /venv && /venv/bin/pip install numpy nanobind scikit-build-core
-      - run: TURBOMACE_CUDA=ON /venv/bin/pip install -v --no-build-isolation . -Ccmake.define.CMAKE_CUDA_ARCHITECTURES="80;90"
+      - run: TURBOMACE_CUDA=ON /venv/bin/pip install -v --no-build-isolation . -Cbuild-dir=build/ci -Ccmake.define.CMAKE_CUDA_ARCHITECTURES="80;90"
+      - run: ccache --show-stats
       # the extension links libcuda (the driver), which a container without a GPU lacks: import against the
       # toolkit's stub to check that the module loads and was built with CUDA (no kernels run here)
       - run: |
