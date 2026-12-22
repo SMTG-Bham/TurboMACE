@@ -7,6 +7,22 @@ Some reports name a script that has left `bench/`. Find it at the revision the r
 
 ## CUDA workload matrix
 
+For the SM100 mixed projection compare the default with
+`TM_SM100_MIXED_PROJECTION=0` on the same binary and frames. Include
+wide displacements and cool and hot trajectories. Keep the reference
+and direct force checks on every frame. Record the shape transition
+with `tests/backends/cuda/test_cuda_sm100_projection.py` and
+`TM_OMAT_TMACE`.
+
+For SM80 graph replacement, use moving frames with repeated list expiry.
+Compare with `TM_GRAPH_OVERLAP=0` and confirm `cuda graph: eager replacement`
+in a separate debug run. Keep the replacement calls in the timings.
+
+For A100 fp32 single-species density models, include the 4,096-atom
+boundary and compare the default with `TM_LIN_TC=0` in fresh processes.
+Record the padded degree and check both directions with `TM_DEBUG=1`
+outside timed runs.
+
 Run `turbomace bench cuda-workloads` on Linux or WSL for the
 [single-GPU measurements](baselines/cuda-workloads.md). Use
 `turbomace bench cuda-simulation` for full NVE and FIRE runs and

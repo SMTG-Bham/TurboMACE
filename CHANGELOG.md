@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- On SM100, mixed spline evaluation can use compensated TF32 for the
+  shared scalar and vector projection in large multispecies systems. The
+  readout keeps its existing precision. Set `TM_SM100_MIXED_PROJECTION=0`
+  before loading the model to compare with split FP16.
+
+- On SM80, eligible fp32 spline calls can execute while the host records
+  a replacement CUDA graph. Set `TM_GRAPH_OVERLAP=0` for serial capture.
+
+- A100 can use compensated TF32 products for 128-channel fp32 linear
+  layers in single-species density models. Set `TM_LIN_TC=0` before
+  loading to keep the previous arithmetic.
+
 - On A100, eligible short fp32 calls can prefetch linear inputs and write
   results directly to pinned host memory. MPA-0 can fuse density and
   repulsion for up to 96 edges per atom in fp32 and mixed precision.

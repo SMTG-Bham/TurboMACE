@@ -4,6 +4,17 @@ Use this page for one structure that is too large or too slow for an ordinary ru
 
 ## Run millions of atoms on one GPU
 
+On B200 the mixed scalar and vector projection can use compensated TF32
+on a full multispecies graph. A tiled evaluation keeps the previous
+kernel. Check numerical differences when changing the tiling budget.
+
+SM80 can overlap replacement of a CUDA graph with a force and stress
+calculation for 2,048–4,096 atoms. Tiled calls keep the existing schedule.
+
+For single-species fp32 spline models with density scaling, A100 can use
+compensated TF32 in eligible linear layers before tiling. A change in graph
+size or neighbour count can change rounding. See [accuracy](../accuracy.md).
+
 Tiling is automatic on CUDA. Before each call the engine estimates the memory the whole structure needs. If that does not fit on the device, it evaluates the interaction layers in blocks of atoms (tiles) and, when device memory is still short, keeps tiled inputs in pinned host memory. Your script does not change: `compute`, the ASE calculator, `MD` and `Relaxation` all use it.
 
 ```python

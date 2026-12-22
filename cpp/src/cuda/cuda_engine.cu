@@ -3917,8 +3917,24 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     if (in.n) CK(cudaMemcpyAsync(b.p, in.p, size_t(in.n) * 8, cudaMemcpyDeviceToDevice, E.stream));
     in.p = b.p;
   }
+  // A replacement capture can run on the host while this call's kernels
+  // execute. Only use direct static I/O on a warmed, untiled pipeline.
+  // Stream capture records commands without running them. The event below
+  // covers the eager evaluation, and only a subsequent hit launches the graph.
+  static const bool overlap = env_on("TM_GRAPH_OVERLAP");
+  const bool eager_update = !replay && overlap && extended_window && sio && E.gexec && E.graph_update() &&
+      E.sm80 && sizeof(fp) == 4 && !E.mixed && !E.tf32 && E.opt.spline && N >= 2048 &&
+      need_forces && need_virial && !g.internal_shifts && !packed_input && !packed_output &&
+      !E.field_model && !E.checkpoint && !E.gx_plan && !E.gh_active && !E.regen_active &&
+      E.out_values.empty() && E.grad_out_values.empty();
   if (!replay) {
     if (!E.graph_update()) E.drop_graph();
+    if (eager_update) {
+      pipeline(positions, shifts, uintptr_t(E.image_cells), energy, forces, virial, 0);
+      CK(cudaGetLastError());
+      if (env_flag("TM_DEBUG"))
+        fprintf(stderr, "cuda graph: eager replacement, N=%lld\n", (long long)N);
+    }
     struct CapturedGraph {
       cudaGraph_t handle = nullptr;
       ~CapturedGraph() { if (handle) cudaGraphDestroy(handle); }
@@ -3958,7 +3974,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     E.st_in_cap = E.inputs;
     if (env_flag("TM_DEBUG") && !E.inputs.empty()) fprintf(stderr, "cuda graph: captured with node inputs\n");
   }
-  CK(cudaGraphLaunch(E.gexec, E.stream));
+  if (!eager_update) CK(cudaGraphLaunch(E.gexec, E.stream));
   if (S && !sio) CK(cudaMemcpyAsync((void*)energy, E.st_en.p, S * 8, cudaMemcpyDeviceToDevice, E.stream));
   if (node_energy && N) CK(cudaMemcpyAsync((void*)node_energy, E.st_ne.p, N * 8, cudaMemcpyDeviceToDevice, E.stream));
   if (need_forces && forces && N && !sio) CK(cudaMemcpyAsync((void*)forces, E.st_fo.p, 3 * N * 8, cudaMemcpyDeviceToDevice, E.stream));

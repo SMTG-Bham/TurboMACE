@@ -41,6 +41,14 @@ The optional `TM_PACK_ANGULAR=1` optimisation targets the first projection
 on B200 in fp32 and mixed precision. Only 38 of 128 channels were active across its angular
 blocks in MP-0 medium. All 128 were active in MPA-0 and OMAT-0.
 
+## Why can B200 mixed results change when the composition changes?
+
+Large multispecies graphs can use compensated TF32 for a shared
+128-channel scalar and vector projection. Selection uses the current
+element offsets each time the graph changes. A subsequent single-species
+graph returns to the usual schedule. For a comparison with the previous
+kernel, set `TM_SM100_MIXED_PROJECTION=0` before loading.
+
 ## Why can a larger skin affect a short CUDA force call?
 
 The GPU can overlap force rows with the virial reduction when all the virial partial sums fit in one warp. Even inactive skin edges count towards the 4,096-edge limit.
@@ -77,12 +85,22 @@ explicit positive skin to measure a fixed list policy.
 
 ## Do new host positions invalidate CUDA replay?
 
+On SM80 a list change can trigger an eager evaluation while the host
+records the replacement. The next compatible call can replay that graph.
+
 New coordinates are copied on each call. A resident graph reading a mapped staging buffer checks its address before replay. Replacing that buffer can require recapture.
 
 ## Does direct ASE output require angular packing?
 
 No. On B200, a small single-system replay can skip a copy independently
 of the model weights. Set `TM_STATIC_IO=0` to compare with staged output.
+
+## Why can an A100 fp32 rebuild change linear arithmetic?
+
+A rebuild can move the padded graph outside the 32–64 edges per atom
+range for compensated TF32. This selection applies to eligible single-species
+spline models with folded density scaling. Set `TM_LIN_TC=0` before loading
+to keep these products off. See [configuration](reference/configuration.md).
 
 ## Why can fp32 timings change with TM_LIN_TC=3?
 

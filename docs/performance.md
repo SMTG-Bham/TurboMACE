@@ -69,7 +69,24 @@ For short runs or frequent changes in size, the default can be cheaper overall.
 
 Set `TM_TABLE_DEVICE=0` and time the first call and each extension of the element set. The fp32 host builder retains one upload-ready coefficient array for reuse. Measure host RSS and peak VRAM separately.
 
+## Timing the SM100 mixed projection
+
+Compare defaults with `TM_SM100_MIXED_PROJECTION=0` in fresh processes.
+Use identical input frames, test both sides of 1,024 atoms and include
+a single-species control. Confirm execution separately with `TM_DEBUG=1`.
+Use synchronized wall time with debug output disabled for timing.
+
 ## Moving structures on CUDA
+
+For an eligible SM80 graph replacement, the host submits the current
+evaluation before it records the next graph. The current call runs once.
+Measure the first capture, subsequent replacements and replay hits separately.
+Use `TM_GRAPH_OVERLAP=0` as the serial control in a fresh process.
+
+For SM80 fp32 density models, compare the default and `TM_LIN_TC=0` in
+separate processes. Check the number of padded edges per atom on rebuilds.
+Use a separate `TM_DEBUG=1` run to confirm `SM80 compensated density` in
+both passes. Profiling changes graph replay.
 
 On eligible 16–128 atom fp32 and mixed resident graphs, embedding can upload the pinned coordinates before geometry runs. The first list build and calls with device positions use different transfer paths.
 

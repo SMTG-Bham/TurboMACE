@@ -151,6 +151,13 @@ with Langevin or Bussi, including the default thermostat and logging interval.
 
 ## Performance
 
+For moving systems on A100, eligible fp32 calls overlap CUDA graph replacement
+with the current evaluation. See [performance](docs/performance.md).
+
+On A100, large single-species fp32 spline calculations with density scaling can
+use compensated TF32 linear products. [Configuration](docs/reference/configuration.md)
+covers the conditions and the `TM_LIN_TC=0` opt-out.
+
 For repeated ASE evaluations on one NVIDIA GPU, try [`atoms.calc.autotune(atoms)`](docs/guide/interfaces.md#tune-a-cuda-calculator) with an fp32 spline model. It times the original neighbour list used during motion and any shorter list ASE can build for nearly stationary atoms. It screens alternatives in 16 calls, extends close races to as many as 32 calls and confirms a new choice against the default. It skips repeat timings that cannot change the outcome. Ordinary calculations skip the search. For repeated native calls on one small periodic structure, [`model.autotune(atoms)`](docs/guide/compute.md) runs a similar search on eligible A100 and B200 models.
 
 CUDA checks the shared memory available per block before splitting a forward convolution across warps. This also lets wide fp64 layers run on GPUs with smaller shared memory limits.
@@ -184,6 +191,10 @@ can combine the first projection with spline interpolation. In fp64,
 large angular tables can use shorter records after a stored-value and
 derivative check. See [CUDA accuracy](docs/accuracy.md#cuda-angular-spline-storage)
 and the [moving-structure benchmarks](bench/baselines/cuda-round44-929.md).
+
+Large multispecies systems on NVIDIA B200 can use compensated TF32 for
+one type of shared linear map in mixed precision. See the
+[mixed precision checks](docs/accuracy.md#mixed-precision-cuda).
 
 ## Documentation
 
