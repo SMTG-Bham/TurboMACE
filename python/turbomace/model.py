@@ -2420,6 +2420,13 @@ class TurboMACE:
         _check_pending_result(self)
         from ._cuda_tune import tune_native
 
+        if self.is_cuda:
+            import torch
+
+            # Building the exact reference and switching schedules select
+            # this GPU even when the caller is working on another one.
+            with torch.cuda.device(self._cuda_index()):
+                return tune_native(self, atoms, cache_dir=cache_dir, refresh=refresh)
         return tune_native(self, atoms, cache_dir=cache_dir, refresh=refresh)
 
     @_hip_serialized

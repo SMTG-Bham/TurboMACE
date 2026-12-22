@@ -1,4 +1,5 @@
 """CPU tests of the host side of CUDA ASE replay with a pre-staged topology."""
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -17,6 +18,7 @@ def staged(monkeypatch):
     for key in ("TM_CG_LEAN", "TM_PACKED_IO", "TM_STATIC_IO", "TM_ASE_LAUNCH_FIRST"):
         monkeypatch.setenv(key, "1")
     monkeypatch.setenv("TM_DETERMINISTIC", "0")
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr("turbomace.model._raw_stream", lambda torch, index: 11)
     atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 2
     n = len(atoms)
@@ -46,6 +48,41 @@ def staged(monkeypatch):
     calc.neighbors._small_motion = Mock(return_value=True)
     calc.calculate(atoms)
     return calc, atoms, ref
+
+
+@pytest.mark.parametrize("short", ["0", "1"])
+@pytest.mark.parametrize("fail", [False, True])
+def test_restore_caller_device_after_ase_submission(staged, monkeypatch, short, fail):
+    calc, atoms, _ = staged
+    calc.neighbors.backend = "cuda"
+    monkeypatch.setenv("TM_ASE_SHORT_IO", short)
+    current = 1
+
+    @contextmanager
+    def device(index):
+        nonlocal current
+        old, current = current, index
+        try:
+            yield
+        finally:
+            current = old
+
+    def submit(*args):
+        nonlocal current
+        # compute_io calls cudaSetDevice(E.device) before enqueue.
+        current = 0
+        if fail:
+            raise RuntimeError("submission error")
+
+    monkeypatch.setattr(torch.cuda, "device", device)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: current)
+    calc.model.engine.compute_io.side_effect = submit
+    if fail:
+        with pytest.raises(RuntimeError, match="submission error"):
+            calc.calculate(atoms)
+    else:
+        calc.calculate(atoms)
+    assert current == 1
 
 
 def test_hidden_atomic_number_invalidates_ase_state(staged, monkeypatch):

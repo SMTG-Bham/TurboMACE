@@ -480,24 +480,34 @@ class TurboMACECalculator(Calculator):
         if system_changes:
             self.results = {}
         try:
-            self._calculate(atoms, properties)
+            # ASE's Calculator.calculate keeps a copy of the atoms (self.atoms) and makes sure the directory exists. On the
+            # CUDA fast path the engine is launched first, from ``atoms`` itself (the copy has the same values), and the
+            # copy is made while the device runs (TM_ASE_LAUNCH_FIRST=0: the copy first, A/B)
+            src = self.atoms if atoms is None else atoms
+            if getattr(self, "_directory_seen", None) != self._directory:  # looked at once per value, not every step
+                os.makedirs(self._directory, exist_ok=True)
+                self._directory_seen = self._directory
+            if atoms is not None and not _launch_first():
+                self._snapshot(atoms)
+                atoms, src = None, self.atoms
+            if self.model.is_cuda:
+                import torch
+
+                # The native launch and graph preparation select the engine GPU.
+                # Restore the caller's device after the whole evaluation, including
+                # short-list hits and errors. Leave same-device callbacks alone.
+                index = self.model._cuda_index()
+                if torch.cuda.current_device() != index:
+                    with torch.cuda.device(index):
+                        return self._calculate(atoms, src, properties)
+            self._calculate(atoms, src, properties)
         except BaseException:
             # The snapshot may already describe the failed geometry while
             # the device is finishing. A later getter must retry the call.
             self.reset()
             raise
 
-    def _calculate(self, atoms, properties):
-        # ASE's Calculator.calculate keeps a copy of the atoms (self.atoms) and makes sure the directory exists. On the
-        # CUDA fast path the engine is launched first, from ``atoms`` itself (the copy has the same values), and the
-        # copy is made while the device runs (TM_ASE_LAUNCH_FIRST=0: the copy first, A/B)
-        src = self.atoms if atoms is None else atoms
-        if getattr(self, "_directory_seen", None) != self._directory:  # looked at once per value, not every step
-            os.makedirs(self._directory, exist_ok=True)
-            self._directory_seen = self._directory
-        if atoms is not None and not _launch_first():
-            self._snapshot(atoms)
-            atoms, src = None, self.atoms
+    def _calculate(self, atoms, src, properties):
         if (atoms is not None and self.model.is_cuda and 64 <= len(atoms) < AUTO_SKIN_ATOMS
                 and env_get("TM_ASE_SHORT_IO") != "0" and self._short_ase(atoms, properties)):
             return
@@ -523,18 +533,7 @@ class TurboMACECalculator(Calculator):
         if not large and self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
             search = (self.neighbors._ase_topology if not want_energies and 64 <= len(src) <= 65536
                       else self.neighbors.topology)
-            if self.neighbors.backend == "cuda":
-                import torch
-
-                # A previous snapshot may have left a different device current.
-                index = self.model._cuda_index()
-                if torch.cuda.current_device() != index:
-                    with torch.cuda.device(index):
-                        ref, cell, pbc, pos = search(src)
-                else:
-                    ref, cell, pbc, pos = search(src)
-            else:
-                ref, cell, pbc, pos = search(src)
+            ref, cell, pbc, pos = search(src)
             if (want_stress and not want_energies and not features and isinstance(ref, dict)
                     and self.model.dispersion is None and not self.model.takes_system_inputs):
                 pending = self.model._launch_fixed_ase(ref, cell, pbc, pos, volume)

@@ -112,3 +112,39 @@ def test_short_forward_reuse(precision, n, extra):
         base = np.full((3, 64), 100.)
         assert tune._short_winner({"auto": base, "reuse": base * .97}) == "reuse"
         assert tune._short_winner({"auto": base, "reuse": base * .99}) == "auto"
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_autotune_preserves_caller_device(monkeypatch, fail):
+    from contextlib import contextmanager
+
+    import torch
+    from turbomace.model import TurboMACE
+
+    device = 1
+
+    @contextmanager
+    def select(index):
+        nonlocal device
+        old, device = device, index
+        try:
+            yield
+        finally:
+            device = old
+
+    def run(model, *args, **kwargs):
+        nonlocal device
+        device = model._cuda_index()
+        if fail:
+            raise RuntimeError("calibration failed")
+        return "result"
+
+    monkeypatch.setattr(torch.cuda, "device", select)
+    monkeypatch.setattr(tune, "tune_native", run)
+    m = SimpleNamespace(is_cuda=True, _cuda_index=lambda: 0)
+    if fail:
+        with pytest.raises(RuntimeError, match="calibration failed"):
+            TurboMACE.autotune(m, None)
+    else:
+        assert TurboMACE.autotune(m, None) == "result"
+    assert device == 1
