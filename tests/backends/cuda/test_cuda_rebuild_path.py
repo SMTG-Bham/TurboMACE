@@ -149,7 +149,12 @@ def test_graph_check_read_with_the_build(tmp_path, precision):
     """The device build that reads its index check at its end gives the graph, energies and forces of the build that
     reads it first (``TM_GRAPH_CHECK=0``) bit for bit, and an invalid graph (receiver out of range, an edge across two
     systems, an unknown species) the same error; a valid graph prepared afterwards gives the same results again."""
-    new = _run(tmp_path, "fold", precision, {})
+    new = _run(tmp_path, "fold", precision, {"TM_GRAPH_CHECK": "1", "TM_GRAPH_SCRATCH": "1", "TM_SORTED_OFFSETS": "1"})
+    if precision == "fp32":
+        counted = _run(tmp_path, "counted", precision, {"TM_GRAPH_CHECK": "1", "TM_GRAPH_SCRATCH": "1",
+                                                         "TM_SORTED_OFFSETS": "0"})
+        for k in new:
+            np.testing.assert_array_equal(counted[k], new[k], err_msg=k)
     old = _run(tmp_path, "first", precision, {"TM_GRAPH_CHECK": "0"})
     assert new.keys() == old.keys()
     for k in new:

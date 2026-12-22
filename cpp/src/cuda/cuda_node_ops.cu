@@ -1034,6 +1034,111 @@ __global__ void __launch_bounds__(lsm::T2THREADS, 2) k_lin_tc2(const __grid_cons
   }
 }
 
+// Short mixed graphs have relatively few output tiles. Keep the ordinary
+// 64 x 32 tile and FP32 FMA order, staging 16 input channels at a time.
+// Consecutive lanes in a warp fetch four adjacent output columns each.
+// Each lane accumulates four rows spaced 16 apart so the shared reads
+// from a group of rows map to distinct banks.
+template <bool SC>
+__global__ void __launch_bounds__(lsm::NT) k_lin_short_staged(const __grid_constant__ lsm::Args a) {
+  if constexpr (sizeof(fp) == 4) {
+    using namespace lsm;
+    constexpr int C = 128, N = TN, M = 64, T = NT, K = 16, R = 4;
+    static_assert(T == 128 && N == 32);
+    const int b = int(blockIdx.x);
+    int si = 0;
+    while (si + 1 < a.nseg && a.s[si + 1].cta0 <= b) ++si;
+    const Seg S = a.s[si];
+    const int local = b - S.cta0;
+    const int r0 = local / (C / N) * M, c0 = local % (C / N) * N;
+    const int tid = int(threadIdx.x), row = tid / 8, col = tid % 8 * 4;
+    auto rr = [&](int i) { return row + i * (M / R); };
+    float acc[R][4] = {};
+    auto product = [&](int i, float x, float4 y) {
+      acc[i][0] = fma(x, y.x, acc[i][0]);
+      acc[i][1] = fma(x, y.y, acc[i][1]);
+      acc[i][2] = fma(x, y.z, acc[i][2]);
+      acc[i][3] = fma(x, y.w, acc[i][3]);
+    };
+
+    {
+      constexpr int A = K + 4, AV = M * K / (T * 4), BV = K * N / (T * 4);
+      static_assert(AV == 2 && BV == 1);
+      static_assert(4 * (M * A + K * N) * sizeof(float) <= 48 * 1024);
+      __shared__ __align__(16) float xs[4][M][A];
+      __shared__ __align__(16) float ws[4][K][N];
+      auto issue = [&](int chunk) {
+        const Term L = a.t[S.t0 + chunk / (C / K)];
+        const int k0 = chunk % (C / K) * K, stage = chunk & 3;
+#pragma unroll
+        for (int j = 0; j < AV; ++j) {
+          const int idx = tid + T * j, r = idx / (K / 4), k = idx % (K / 4) * 4;
+          const bool live = r0 + r < S.rows;
+          const auto* src = live ? L.x + int64_t(r0 + r) * C + k0 + k : L.x;
+          tc_cp16(&xs[stage][r][k], src, live);
+        }
+#pragma unroll
+        for (int j = 0; j < BV; ++j) {
+          const int idx = tid + T * j, k = idx / (N / 4), c = idx % (N / 4) * 4;
+          tc_cp16(&ws[stage][k][c], L.w + (k0 + k) * C + c0 + c, true);
+        }
+        asm volatile("cp.async.commit_group;" ::: "memory");
+      };
+      // Each segment has at least one eight-chunk term. At loop entry, three
+      // chunks are in flight until the tail. The wait releases the
+      // oldest. The barrier also retires readers of the preceding slot
+      // before issue() wraps to it. Drain every copy in the last two.
+      const int chunks = S.nt * (C / K);
+      issue(0);
+      issue(1);
+      issue(2);
+#pragma unroll 4
+      for (int chunk = 0; chunk < chunks; ++chunk) {
+        if (chunk + 2 < chunks) asm volatile("cp.async.wait_group 2;" ::: "memory");
+        else asm volatile("cp.async.wait_group 0;" ::: "memory");
+        __syncthreads();
+        if (chunk + 3 < chunks) issue(chunk + 3);
+        const int stage = chunk & 3;
+#pragma unroll
+        for (int k = 0; k < K; k += 4) {
+          float4 xv[R];
+#pragma unroll
+          for (int i = 0; i < R; ++i)
+            xv[i] = *reinterpret_cast<const float4*>(&xs[stage][rr(i)][k]);
+#pragma unroll
+          for (int q = 0; q < 4; ++q) {
+            const float4 y = *reinterpret_cast<const float4*>(&ws[stage][k + q][col]);
+#pragma unroll
+            for (int i = 0; i < R; ++i) {
+              const float4 x = xv[i];
+              product(i, q == 0 ? x.x : q == 1 ? x.y : q == 2 ? x.z : x.w, y);
+            }
+          }
+        }
+      }
+    }
+#pragma unroll
+    for (int i = 0; i < R; ++i) {
+      const int r = r0 + rr(i), c = c0 + col;
+      if (r >= S.rows) continue;
+      float inv = 1.f;
+      if constexpr (SC) inv = 1.f / (a.sa * S.rs[r / S.rd] + a.sb);
+#pragma unroll
+      for (int j = 0; j < 4; ++j) {
+        if (S.bias) acc[i][j] += S.bias[c + j];
+        if constexpr (SC) acc[i][j] *= inv;
+      }
+      float4* dst = reinterpret_cast<float4*>(S.y + int64_t(r) * C + c);
+      if (a.acc) {
+        const float4 v = *dst;
+        acc[i][0] = v.x + acc[i][0]; acc[i][1] = v.y + acc[i][1];
+        acc[i][2] = v.z + acc[i][2]; acc[i][3] = v.w + acc[i][3];
+      }
+      *dst = make_float4(acc[i][0], acc[i][1], acc[i][2], acc[i][3]);
+    }
+  }
+}
+
 // ---------------------------------------------------------------- large-graph linears without TF32 (TM_LIN_BIG, #763)
 // The segments and terms of k_lin_small (one launch per linear and pass, the paths into an output summed in registers,
 // written once) in large tiles for graphs above the small-row limit, where these linears ran one cuBLAS GEMM per path
@@ -2518,6 +2623,19 @@ struct CLinear : COp {
   static bool early_mixed(const CudaEngineImpl& E) {
     return E.g.E <= 64 * E.g.N;
   }
+  // Use the fixed 128-column FMA loop with row masks on short mixed
+  // graphs. Keep the general kernel for other channel layouts and views.
+  bool short_linear(const CudaEngineImpl& E) const {
+    static const bool enabled = env_on("TM_SM80_SHORT_LINEAR");
+    if (!enabled || !sm80_mixed || !E.mixed || !ls_ok || fp32_exact || mx_kind != 1 ||
+        E.g.N < 128 || E.g.N >= 256 || E.g.S != 1 || E.gv.N != E.g.N || E.gv.n0 ||
+        E.halo.on || E.alch || E.repeated_weights || E.active_tile_rows || E.geo_tiled || E.checkpoint ||
+        E.g.E < 32 * E.g.N || E.g.E > 128 * E.g.N || !auto_mx_basis()) return false;
+    for (const Irreps* ir : {&ir_in, &ir_out})
+      for (const auto& b : ir->b)
+        if (b.mul != 128) return false;
+    return true;
+  }
   bool small_rows(const CudaEngineImpl& E) const {
     constexpr int64_t sm80_mixed_min_rows = 256;
     // Halo, replay and tiling state can change after model preparation.
@@ -2777,7 +2895,8 @@ struct CLinear : COp {
           const bool fp32_tile = sizeof(fp) == 4 && linear_sm100 && rm == 4;
           const bool ampere = sm80_full && rm == 4 && E.g.N >= 256 && E.g.N <= 768 &&
                               !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
-          if ((ampere || (mid_linear && (fp64_tile || fp32_tile))) && (!A.trans || A.wt)) {
+          const bool masked = rm == 4 && !extra && short_linear(E);
+          if ((masked || ampere || (mid_linear && (fp64_tile || fp32_tile))) && (!A.trans || A.wt)) {
             bool fixed = true, full = true;
             for (int u = 0; u < A.nseg; ++u) {
               fixed &= A.s[u].cols == 128;
@@ -2785,6 +2904,27 @@ struct CLinear : COp {
             }
             for (int u = 0; u < nterm; ++u)
               if (A.t[u].K != 128) fixed = false;
+            if constexpr (sizeof(fp) == 4) {
+              // Preserve every K partition and the final accumulation order.
+              if (masked && fixed) {
+                if (env_flag("TM_DEBUG"))
+                  fprintf(stderr, "SM80 masked linear, N=%lld, ks=%d, bwd=%d\n", (long long)N, ks, int(bwd));
+                if (ks == 4) return k_lin_small<4, 2, 4, SC, false, true, true>;
+                if (ks == 2) return k_lin_small<2, 2, 4, SC, false, true, true>;
+                if (ks == 1 && N >= 192 && E.g.E <= 96 * E.g.N) {
+                  // The first three copies are issued before the loop.
+                  // Empty terms still need the ordinary bias-only path.
+                  bool populated = true;
+                  for (int u = 0; u < A.nseg; ++u) populated &= A.s[u].nt > 0;
+                  if (populated) {
+                    if (env_flag("TM_DEBUG"))
+                      fprintf(stderr, "SM80 staged linear, N=%lld, bwd=%d\n", (long long)N, int(bwd));
+                    return k_lin_short_staged<SC>;
+                  }
+                }
+                return k_lin_small<1, 4, 4, SC, false, true, true>;
+              }
+            }
 #if defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ >= 13
             if constexpr (sizeof(fp) == 4 && !SC) {
               if (!ampere && fixed && !full && ks == 1) return k_lin_small<1, 4, 4, false, false, true, true>;

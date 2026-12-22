@@ -105,23 +105,43 @@ __global__ void k_nl_offsets(int n, int bins, const int64_t* sorted, int64_t* of
   offsets[b] = lo;
 }
 
-// Small systems (N <= kSmallN): assignment, the stable sort of the atoms by bin and the bin offsets in ONE block, in
-// place of assign + torch's stable argsort + arange + searchsorted (~15 launches). ``order`` is the stable argsort of
-// ``bin_id`` (the atom's rank among the atoms of its bin is counted directly: O(N^2 / threads)), ``bin_start[k]`` the
-// number of atoms in bins below k (searchsorted, side left). ``status`` (int64[4]) is initialised here: [0] the
-// error bits (int32 in its low half), [1] the edge total (written by k_nl_scan), [2] the smallest coincident pair,
-// [3] unused.
 constexpr int kSmallN = 4096;
 constexpr int kSmallBlock = 1024;
 
+__device__ __forceinline__ int64_t warp_prefix(int64_t x) {
+  for (int d = 1; d < 32; d <<= 1) {
+    const int64_t up = __shfl_up_sync(0xffffffffu, x, d);
+    if ((threadIdx.x & 31) >= d) x += up;
+  }
+  return x;
+}
+
+// Exclusive offset of each thread's chunk. All threads participate, even for empty chunks.
+__device__ __forceinline__ int64_t block_offset(int64_t x, int64_t* total = nullptr) {
+  static_assert(kSmallBlock == 32 * 32);
+  __shared__ int64_t sums[32];
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+  const int64_t local = warp_prefix(x);
+  if (lane == 31) sums[warp] = local;
+  __syncthreads();
+  if (warp == 0) {
+    const int64_t v = sums[lane], inclusive = warp_prefix(v);
+    sums[lane] = inclusive - v;
+    if (total && lane == 31) *total = inclusive;
+  }
+  __syncthreads();
+  return sums[warp] + local - x;
+}
+
+// Assign bins and stably group up to kSmallN atoms in a single block. The
+// atomic ticket only places an atom in its bin's temporary membership list.
 __global__ void __launch_bounds__(kSmallBlock)
     k_nl_prep_small(int64_t N, const double* __restrict__ pos, const int64_t* __restrict__ sys,
                     const NlSys* __restrict__ tab, int64_t total_bins, int64_t* __restrict__ bin_id,
                     int32_t* __restrict__ wrap, double* __restrict__ xw, int64_t* __restrict__ order,
                     int64_t* __restrict__ bin_start, int64_t* __restrict__ status) {
-  __shared__ int sb[kSmallN];
-  __shared__ int rk[kSmallN];
-  __shared__ long long tsum[kSmallBlock];
+  static_assert(kSmallN <= (1 << 16));
+  __shared__ uint16_t ticket[kSmallN], members[kSmallN];
   const int tid = threadIdx.x, bd = blockDim.x;
   if (tid == 0) {
     status[0] = 0;
@@ -134,40 +154,30 @@ __global__ void __launch_bounds__(kSmallBlock)
   int32_t* err = reinterpret_cast<int32_t*>(status);
   for (int64_t i = tid; i < N; i += bd) {
     assign_one(i, pos, sys, tab, bin_id, wrap, xw, err);
-    sb[i] = int(bin_id[i]);
+    ticket[i] = uint16_t(atomicAdd(reinterpret_cast<unsigned long long*>(bin_start) + bin_id[i] + 1, 1ull));
   }
   __syncthreads();
-  for (int64_t i = tid; i < N; i += bd) {
-    const int b = sb[i];
-    int r = 0;
-    for (int64_t j = 0; j < i; ++j) r += (sb[j] == b);
-    rk[i] = r;
-    atomicAdd(reinterpret_cast<unsigned long long*>(bin_start) + b + 1, 1ull);
-  }
-  __syncthreads();
-  // inclusive scan of bin_start[0..total_bins]: a chunk per thread, thread 0 scans the chunk sums
+  // Inclusive scan of the bin counts, shifted one place to the right.
   const int64_t len = total_bins + 1, chunk = (len + bd - 1) / bd;
   const int64_t lo = min(int64_t(tid) * chunk, len), hi = min(lo + chunk, len);
   long long s = 0;
   for (int64_t k = lo; k < hi; ++k) s += bin_start[k];
-  tsum[tid] = s;
-  __syncthreads();
-  if (tid == 0) {
-    long long run = 0;
-    for (int t = 0; t < bd; ++t) {
-      const long long v = tsum[t];
-      tsum[t] = run;
-      run += v;
-    }
-  }
-  __syncthreads();
-  s = tsum[tid];
+  s = block_offset(s);
   for (int64_t k = lo; k < hi; ++k) {
     s += bin_start[k];
     bin_start[k] = s;
   }
   __syncthreads();
-  for (int64_t i = tid; i < N; i += bd) order[bin_start[sb[i]] + rk[i]] = i;
+  for (int i = tid; i < N; i += bd) members[bin_start[bin_id[i]] + ticket[i]] = uint16_t(i);
+  __syncthreads();
+  // Ranking by input index makes the result independent of ticket order.
+  for (int i = tid; i < N; i += bd) {
+    const int64_t bin = bin_id[i];
+    const int first = int(bin_start[bin]), end = int(bin_start[bin + 1]);
+    int rank = 0;
+    for (int j = first; j < end; ++j) rank += members[j] < i;
+    order[first + rank] = i;
+  }
 }
 
 // Extent of the atoms of every system in its search frame: f = pos @ cinv per atom, its minimum and maximum
@@ -286,42 +296,58 @@ __global__ void __launch_bounds__(256)
 // exclusive scan of the counts (one block) into ``starts`` and the total into status[1]
 __global__ void __launch_bounds__(kSmallBlock) k_nl_scan(int64_t N, const int64_t* __restrict__ counts,
                                                          int64_t* __restrict__ starts, int64_t* __restrict__ status) {
-  __shared__ long long tsum[kSmallBlock];
   const int tid = threadIdx.x, bd = blockDim.x;
   const int64_t chunk = (N + bd - 1) / bd;
   const int64_t lo = min(int64_t(tid) * chunk, N), hi = min(lo + chunk, N);
   long long s = 0;
   for (int64_t k = lo; k < hi; ++k) s += counts[k];
-  tsum[tid] = s;
-  __syncthreads();
-  if (tid == 0) {
-    long long run = 0;
-    for (int t = 0; t < bd; ++t) {
-      const long long v = tsum[t];
-      tsum[t] = run;
-      run += v;
-    }
-    status[1] = run;
-  }
-  __syncthreads();
-  s = tsum[tid];
+  s = block_offset(s, status + 1);
   for (int64_t k = lo; k < hi; ++k) {
     starts[k] = s;
     s += counts[k];
   }
 }
 
+// For up to 1024^2 rows, use starts[block * 1024] as scratch: a
+// zero-based exclusive scan always has zero in a tile's first slot.
+__global__ void __launch_bounds__(kSmallBlock)
+    k_nl_local_scan(int64_t n, const int64_t* __restrict__ counts, int64_t* __restrict__ starts) {
+  const int64_t i = int64_t(blockIdx.x) * kSmallBlock + threadIdx.x;
+  const int64_t v = i < n ? counts[i] : 0;
+  const int64_t offset = block_offset(v, starts + int64_t(blockIdx.x) * kSmallBlock);
+  if (i < n && threadIdx.x) starts[i] = offset;
+}
+
+// Replace the tile totals by the carry into each tile. All input reads
+// precede the first barrier in block_offset, including on a partial tile.
+__global__ void __launch_bounds__(kSmallBlock)
+    k_nl_tile_scan(int tiles, int64_t* starts, int64_t* status) {
+  const int t = int(threadIdx.x);
+  const int64_t v = t < tiles ? starts[t * kSmallBlock] : 0;
+  const int64_t offset = block_offset(v, status + 1);
+  if (t < tiles) starts[t * kSmallBlock] = offset;
+}
+
+// Thread zero's slot now contains the final answer. It remains read-only.
+__global__ void __launch_bounds__(kSmallBlock) k_nl_add_carry(int64_t n, int64_t* starts) {
+  const int64_t base = int64_t(blockIdx.x) * kSmallBlock;
+  const int64_t i = base + threadIdx.x;
+  if (i < n && threadIdx.x && blockIdx.x) starts[i] += starts[base];
+}
+
 // One warp handles one atom: the lanes share the (2 reach + 1)^3 neighbouring bins round-robin. The
 // neighbours of an atom are written lane by lane (lane 0 first), each lane in bin-offset order, so the
 // edge order is fixed and does not depend on timing. Visits every neighbouring bin of ``i`` that this
 // lane owns and returns how many pairs it found (writing them from ``out`` on if WRITE).
-template <bool WRITE>
+constexpr int kPairsBlock = 128;
+constexpr int kLaneCapacity = 10;
+template <bool WRITE, bool CACHE = false>
 __device__ int64_t lane_pairs(int64_t i, int lane, int64_t N, const double* __restrict__ pos, const NlSys& T,
                               int64_t bin_i, const int32_t* __restrict__ wrap, const double* __restrict__ xw,
                               const int64_t* __restrict__ order, const int64_t* __restrict__ bin_start,
                               double rc2, bool self_inter, int64_t rcv_limit, int64_t out, int32_t* __restrict__ snd,
                               int32_t* __restrict__ rcv, int32_t* __restrict__ shift, int32_t* err,
-                              unsigned long long* bad_pair) {
+                              unsigned long long* bad_pair, int4* buffer = nullptr) {
   const int n0 = T.n[0], n1 = T.n[1], n2 = T.n[2];
   int64_t lb = bin_i - T.bin_off;
   const int b2 = int(lb % n2);
@@ -384,6 +410,9 @@ __device__ int64_t lane_pairs(int64_t i, int lane, int64_t N, const double* __re
           continue;
         }
       }
+      if (CACHE && cnt < kLaneCapacity) {
+        buffer[cnt * kPairsBlock + threadIdx.x] = make_int4(int(j), int(s0), int(s1), int(s2));
+      }
       if (WRITE) {
         const int64_t k = out + cnt;
         snd[k] = int32_t(i);
@@ -398,7 +427,7 @@ __device__ int64_t lane_pairs(int64_t i, int lane, int64_t N, const double* __re
   return cnt;
 }
 
-template <bool FILL>
+template <bool FILL, bool CACHE = false>
 __global__ void k_nl_pairs(int64_t N, const double* __restrict__ pos, const int64_t* __restrict__ sys,
                            const NlSys* __restrict__ tab, const int64_t* __restrict__ bin_id,
                            const int32_t* __restrict__ wrap, const double* __restrict__ xw,
@@ -410,22 +439,33 @@ __global__ void k_nl_pairs(int64_t N, const double* __restrict__ pos, const int6
   const int64_t i = blockIdx.x * int64_t(blockDim.x >> 5) + (threadIdx.x >> 5);
   if (i >= N) return;  // the whole warp leaves together
   const NlSys& T = tab[sys[i]];
-  // pass 1: this lane's neighbours
-  int64_t mine = lane_pairs<false>(i, lane, N, pos, T, bin_id[i], wrap, xw, order, bin_start, rc2, self_inter,
-                                   rcv_limit, 0, snd, rcv, shift, err, bad_pair);
+  // The fill pass already visits every neighbour to assign lane offsets.
+  // Hold each lane's own matches until the warp scan resolves the offsets.
+  __shared__ int4 buffer[CACHE ? kLaneCapacity * kPairsBlock : 1];
+  int64_t mine = lane_pairs<false, CACHE>(i, lane, N, pos, T, bin_id[i], wrap, xw, order, bin_start, rc2,
+                                          self_inter, rcv_limit, 0, snd, rcv, shift, err, bad_pair, buffer);
   // exclusive scan over the lanes (and the total, for the count pass)
-  int64_t inclusive = mine;
-  for (int d = 1; d < 32; d <<= 1) {
-    const int64_t up = __shfl_up_sync(0xffffffffu, inclusive, d);
-    if (lane >= d) inclusive += up;
-  }
+  const int64_t inclusive = warp_prefix(mine);
   if (!FILL) {
     if (lane == 31) counts_or_offsets[i] = inclusive;
     return;
   }
-  // pass 2: write the neighbours after those of the lanes before this one
+  const int64_t out = counts_or_offsets[i] + inclusive - mine;
+  if (CACHE && mine <= kLaneCapacity) {
+    for (int t = 0; t < int(mine); ++t) {
+      const int4 e = buffer[t * kPairsBlock + threadIdx.x];
+      const int64_t k = out + t;
+      snd[k] = int32_t(i);
+      rcv[k] = e.x;
+      shift[3 * k] = e.y;
+      shift[3 * k + 1] = e.z;
+      shift[3 * k + 2] = e.w;
+    }
+    return;
+  }
+  // An overflowing lane takes the original unrestricted second pass.
   lane_pairs<true>(i, lane, N, pos, T, bin_id[i], wrap, xw, order, bin_start, rc2, self_inter, rcv_limit,
-                   counts_or_offsets[i] + inclusive - mine, snd, rcv, shift, err, bad_pair);
+                   out, snd, rcv, shift, err, bad_pair);
 }
 
 // A failed launch: cuda_detail::OutOfMemory for an allocation failure (so callers can back off), else
@@ -434,6 +474,15 @@ inline void check_launch(const char* what) {
   const cudaError_t e = cudaGetLastError();
   if (e != cudaSuccess)
     cuda_detail::throw_cuda_error(e, std::string("neighbour list (") + what + "): " + cudaGetErrorString(e));
+}
+
+// Use the input's current device even when the wheels JIT compute_90 PTX.
+bool supports_pair_buffer(int64_t n) {
+  int device, major, minor;
+  return cudaGetDevice(&device) == cudaSuccess &&
+         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device) == cudaSuccess &&
+         cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, device) == cudaSuccess &&
+         minor == 0 && (major == 10 || (major == 8 && n <= 8192));
 }
 
 template <class T>
@@ -460,8 +509,9 @@ void cuda_nl_pairs(bool fill, int64_t n_atoms, uintptr_t pos, uintptr_t system, 
                    uintptr_t rcv, uintptr_t shift, uintptr_t err, uintptr_t bad_pair, uintptr_t stream,
                    int64_t receiver_limit) {
   if (n_atoms <= 0) return;
-  const int block = 128;  // four warps, one atom each
-  const int64_t grid = (n_atoms + 3) / 4;
+  static_assert(kPairsBlock % 32 == 0);
+  constexpr int block = kPairsBlock, rows = block / 32;
+  const int64_t grid = (n_atoms + rows - 1) / rows;
   const cudaStream_t s = reinterpret_cast<cudaStream_t>(stream);
   const double rc2 = cutoff * cutoff;
   auto args = [&](auto kernel) {
@@ -472,7 +522,9 @@ void cuda_nl_pairs(bool fill, int64_t n_atoms, uintptr_t pos, uintptr_t system, 
         receiver_limit < 0 ? n_atoms : receiver_limit, ptr<int64_t>(counts_or_offsets), ptr<int32_t>(snd), ptr<int32_t>(rcv), ptr<int32_t>(shift),
         ptr<int32_t>(err), ptr<unsigned long long>(bad_pair));
   };
-  if (fill) args(k_nl_pairs<true>);
+  if (fill && n_atoms >= 1536 && n_atoms <= 131072 && env_on("TM_NL_FUSE_SMALL") && supports_pair_buffer(n_atoms))
+    args(k_nl_pairs<true, true>);
+  else if (fill) args(k_nl_pairs<true>);
   else args(k_nl_pairs<false>);
   check_launch("pairs");
 }
@@ -536,8 +588,18 @@ size_t cuda_nl_radix(int n, int bins, uintptr_t keys, uintptr_t sorted, uintptr_
 
 void cuda_nl_scan(int64_t n_atoms, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream) {
   if (n_atoms <= 0) return;
-  k_nl_scan<<<1, kSmallBlock, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
-      n_atoms, ptr<const int64_t>(counts), ptr<int64_t>(starts), ptr<int64_t>(status));
+  const auto st = reinterpret_cast<cudaStream_t>(stream);
+  // A single block is cheaper for short lists. Above 8192, neighbouring
+  // threads read adjacent rows and tile offsets need no extra allocation.
+  if (n_atoms > 8192 && n_atoms <= kSmallBlock * kSmallBlock) {
+    const int tiles = int((n_atoms + kSmallBlock - 1) / kSmallBlock);
+    k_nl_local_scan<<<tiles, kSmallBlock, 0, st>>>(n_atoms, ptr<const int64_t>(counts), ptr<int64_t>(starts));
+    k_nl_tile_scan<<<1, kSmallBlock, 0, st>>>(tiles, ptr<int64_t>(starts), ptr<int64_t>(status));
+    k_nl_add_carry<<<tiles, kSmallBlock, 0, st>>>(n_atoms, ptr<int64_t>(starts));
+  } else {
+    k_nl_scan<<<1, kSmallBlock, 0, st>>>(n_atoms, ptr<const int64_t>(counts), ptr<int64_t>(starts),
+                                        ptr<int64_t>(status));
+  }
   check_launch("scan");
 }
 

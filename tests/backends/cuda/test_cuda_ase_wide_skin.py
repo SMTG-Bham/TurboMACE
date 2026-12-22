@@ -53,6 +53,48 @@ def test_wide_list_contains_incoming_pair(monkeypatch):
     assert nl.n_builds == 3
 
 
+@pytest.mark.parametrize("precision", ["fp32", "mixed"])
+def test_sm80_checked_shell_across_replays(precision):
+    """One pair moves apart, then crosses the cutoff inside the wider bound."""
+    import torch
+    from support.process_helpers import ROOT, python_env, run_python
+
+    if torch.cuda.get_device_capability() != (8, 0) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM80 and the MPA-0 export")
+    env = python_env({"TM_DETERMINISTIC": "0", "TM_ASE_DEVICE_LIST": "1", "TM_SM80_ASE_SHELL": "1"})
+    run_python("import runpy, sys; runpy.run_path(sys.argv[1])['_check_shell'](sys.argv[2])",
+               __file__, precision, cwd=ROOT, env=env)
+
+
+def _check_shell(precision):
+    import torch
+    from turbomace import load
+    from turbomace.ase import TurboMACECalculator
+
+    path = os.environ["TM_REPEATED_MPA0"]
+    calc = TurboMACECalculator(load(path, device="cuda", precision=precision))
+    tight = TurboMACECalculator(load(path, device="cuda", precision=precision), skin=0.)
+    a, delta, i, j = _crossing()
+    anchor = a.positions.copy()
+    streams = torch.cuda.current_stream(), torch.cuda.Stream()
+    for step, offset in enumerate([0., -.35, -.34, -.33, -.32, -.31, -.3, .35, .34, -.35, .34, .33, .32]):
+        a.positions[:] = anchor + offset * delta
+        with torch.cuda.stream(streams[step % 2]):
+            calc.calculate(a)
+        tight.calculate(a)
+        ref = calc.neighbors._ref
+        if step == 0:
+            first = ref["version"]
+            assert not _pair(ref, i, j)
+        else:
+            assert calc.neighbors.n_builds == 2 and _pair(ref, i, j)
+            assert ("shell" in ref) == (step < 7)
+            assert calc.model._prepared[0] == (first if step < 7 else ref["version"])
+        for name in ("energy", "forces", "stress"):
+            scale = len(a) if name == "energy" else 1
+            np.testing.assert_allclose(calc.results[name], tight.results[name], rtol=0., atol=2e-5 * scale)
+
+
 @pytest.mark.parametrize("precision", ["fp64", "fp32", "mixed"])
 def test_wide_results_across_streams(precision):
     from support.process_helpers import ROOT, python_env, run_python
@@ -162,3 +204,80 @@ np.savez(sys.argv[1], **out)
         for key in auto.files:
             assert np.isfinite(auto[key]).all()
             np.testing.assert_allclose(auto[key], direct[key], rtol=2e-6, atol=2e-5)
+
+
+@pytest.mark.parametrize("precision", ["fp32", "mixed"])
+def test_midpoint_replays_incoming_periodic_image(precision):
+    """A periodic image enters the cutoff after the first list expires."""
+    import torch
+    from support.process_helpers import ROOT, python_env, run_python
+
+    if torch.cuda.get_device_capability() not in ((8, 0), (10, 0)) or not os.getenv("TM_REPEATED_MPA0"):
+        pytest.skip("requires SM80 or SM100 and the MPA-0 export")
+    env = python_env({"TM_DETERMINISTIC": "0", "TM_ASE_DEVICE_LIST": "1", "TM_ASE_MIDPOINT": "1"})
+    run_python("import runpy, sys; runpy.run_path(sys.argv[1])['_check_midpoint'](sys.argv[2])",
+               __file__, precision, cwd=ROOT, env=env)
+
+
+def _check_midpoint(precision):
+    import torch
+    from turbomace import load
+    from turbomace.ase import TurboMACECalculator
+
+    path = os.environ["TM_REPEATED_MPA0"]
+    calc = TurboMACECalculator(load(path, device="cuda", precision=precision))
+    tight = TurboMACECalculator(load(path, device="cuda", precision=precision), skin=0.)
+    a = bulk("Si", "diamond", a=5.43, cubic=True) * 4
+    a.rattle(.01, seed=12)
+    origin = a.positions.copy()
+    i = int(np.argmax(origin[:, 0]))
+    vectors = origin - origin[i] + a.cell[0]
+    distances = np.linalg.norm(vectors, axis=1)
+    j = int(np.argmin(abs(distances - 7.05)))
+    direction = vectors[j] / distances[j]
+    origin[j] += (7.05 - distances[j]) * direction
+    delta = np.zeros_like(origin)
+    delta[i], delta[j] = direction, -direction
+    streams = torch.cuda.current_stream(), torch.cuda.Stream()
+    # At .56 the pair is 5.93 Å apart. The later opposite excursion
+    # would require another search if we had built at that frame.
+    for step, offset in enumerate((0., .56, -.18, .71, .54, -.18)):
+        a.positions[:] = origin + offset * delta
+        with torch.cuda.stream(streams[step % 2]):
+            calc.calculate(a)
+        tight.calculate(a)
+        ref = calc.neighbors._ref
+        if step == 0:
+            first = ref
+            assert not _pair(first, i, j)
+        elif step == 1:
+            mid = ref
+            assert mid["version"] != first["version"]
+            np.testing.assert_allclose(mid["pos"], origin + .28 * delta, rtol=0., atol=1.e-13)
+            sender, receiver, images = mid["dev"]
+            image = images[(sender == i) & (receiver == j)]
+            np.testing.assert_array_equal(image.cpu().numpy(), [[1, 0, 0]])
+        else:
+            assert ref is mid and calc.neighbors.n_builds == 2
+        for name in ("energy", "forces", "stress"):
+            scale = len(a) if name == "energy" else 1
+            np.testing.assert_allclose(calc.results[name], tight.results[name], rtol=0., atol=2.e-5 * scale)
+
+
+def test_midpoint_swapped_sites(monkeypatch):
+    import torch
+
+    if torch.cuda.get_device_capability() not in ((8, 0), (10, 0)):
+        pytest.skip("requires SM80 or SM100")
+    monkeypatch.setenv("TM_DETERMINISTIC", "0")
+    monkeypatch.setenv("TM_ASE_DEVICE_LIST", "1")
+    monkeypatch.setenv("TM_ASE_MIDPOINT", "1")
+    atoms = bulk("Si", "diamond", a=5.43, cubic=True) * 2
+    atoms.positions[1] = [.5625, 0., 0.]
+    builder = SkinGraphBuilder(6., lambda z: z, skin="auto", cuda=True, backend="cuda")
+    builder.device_lists = len(atoms)
+    builder._ase_topology(atoms)
+    atoms.positions[[0, 1]] = atoms.positions[[1, 0]]
+    ref = builder._ase_topology(atoms)[0]
+    assert builder._ase_midpoint_used and builder.n_builds == 2
+    np.testing.assert_array_equal(ref["pos"], atoms.positions)

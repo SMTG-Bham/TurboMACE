@@ -13,12 +13,13 @@ import numpy as np
 from ase.calculators.calculator import Calculator, all_changes, equal
 from ase.stress import full_3x3_to_voigt_6_stress
 
+from . import _core
 from .embedding import features_from_atoms
 from ._env import env_get
-from .model import _PACKED_IO_MAX_ATOMS, resolve_potential
+from .model import _PACKED_IO_MAX_ATOMS, _check_pending_result, resolve_potential
 from ._threads import omp_threads
 from ._stress import stress_volume
-from .neighbors import SkinGraphBuilder, check_neighbor_backend
+from .neighbors import ASE_INNER_DELAY, AUTO_SKIN_ATOMS, AUTO_SKIN_SMALL, SkinGraphBuilder, check_neighbor_backend
 
 #: The keywords of ASE's ``Calculator.__init__`` the calculator passes on; any other raises ``TypeError``.
 _ASE_KEYWORDS = frozenset(("restart", "ignore_bad_restart_file", "label", "atoms", "directory"))
@@ -76,7 +77,8 @@ def _differs(a, b, tol) -> bool:
     ``==`` (``np.array_equal`` without its argument handling: this runs 8 times per ASE force-and-stress call)."""
     if a.shape != b.shape:
         return True
-    if a.dtype == b.dtype and a.dtype.kind in "biu":
+    if (a.dtype == b.dtype and a.dtype.kind in "biu"
+            and (a.size < 16384 or a.dtype.kind == "b" or type(a) is not np.ndarray or type(b) is not np.ndarray)):
         if a.tobytes() == b.tobytes():
             return False
     elif a.dtype == np.float64 and b.dtype == np.float64:
@@ -312,6 +314,10 @@ class TurboMACECalculator(Calculator):
             if x is None or y is None:
                 if x is not y:
                     changes.append(name)
+            elif name == "numbers" and (type(x) is not np.ndarray or type(y) is not np.ndarray):
+                # Model species use the raw values, even under a NumPy mask.
+                if _differs(np.asarray(x), np.asarray(y), tol):
+                    changes.append(name)
             elif _differs(x, y, tol):
                 changes.append(name)
         return changes
@@ -370,6 +376,85 @@ class TurboMACECalculator(Calculator):
                 and isinstance(self.model, TurboMACE) and self.model.dispersion is None
                 and not self.model.takes_system_inputs and _regen_cells(self.model, n, gate=False))
 
+    def _short_ase(self, atoms, properties):
+        """Submit the currently valid list and collect packed results directly for a small fixed cell."""
+        nl, model = self.neighbors, self.model
+        outer = nl._ref
+        if (outer is None or not outer.get("ase_short") or not nl._auto or not nl._cuda or nl.skin != AUTO_SKIN_SMALL
+                or not 64 <= outer["n"] < AUTO_SKIN_ATOMS or "shell" in outer or "try_wider" in outer
+                or "ase_fixed" not in (getattr(model, "_skin_rec", None) or ())
+                or env_get("TM_DETERMINISTIC") not in (None, "", "0")
+                or "energies" in properties or "stresses" in properties or "becs" in properties
+                or "polarizability" in properties or model.dispersion is not None or model.takes_system_inputs
+                or model.program.meta.get("embedding") or model.program.meta.get("program_heads")):
+            return False
+        # While waiting for the shorter-list trial, use the original list
+        # with its own spherical motion bound. The due call must still pass
+        # through _ase_inner, including after a failed direct launch.
+        state = outer.get("inner")
+        age = None
+        if isinstance(state, dict):
+            if not state.get("contained") or "contained" in outer:
+                return False
+            active, limit, motion = state, state["contained"], nl._small_motion
+        elif isinstance(state, int):
+            if state >= outer.get("inner_delay", ASE_INNER_DELAY):
+                return False
+            age = state
+            limit = outer.get("ase_limit")
+            if limit is None:
+                if ("roundoff" not in outer or not outer["pos"].flags.c_contiguous
+                        or not outer["condition"] * np.sqrt(np.finfo(float).eps) < 1):
+                    return False
+                limit = nl._ase_limit(outer, nl.skin)
+                if not limit > 0:
+                    return False
+                outer["ase_limit"] = limit
+            active, motion = outer, _core._skin_fixed_motion
+        elif state is None and outer.get("contained"):
+            active, limit, motion = outer, outer["contained"], nl._small_motion
+        else:
+            return False
+        signature = outer.get("ase_signature")
+        if signature is None:
+            # Same anchor checks as _ase_topology. Keep bytes of the reference only.
+            # The volume and topology then need just one cell and pbc comparison.
+            cell, flags, numbers = outer["cell"], outer["pbc"], outer["numbers"]
+            volume = stress_volume(cell, flags, model.is_polar)
+            signature = (cell.tobytes(), flags.tobytes(), numbers.tobytes(), numbers.dtype, volume)
+            outer["ase_signature"] = signature
+        box, flags, species, dtype, volume = signature
+        pos, cell, pbc, numbers = atoms.positions, atoms.cell.array, atoms.pbc, np.asarray(atoms.numbers)
+        if (not volume > 0 or pos.dtype != np.float64 or not pos.flags.c_contiguous
+                or pos.shape != active["pos"].shape or numbers.dtype != dtype or numbers.ndim != 1
+                or cell.dtype != np.float64 or pbc.dtype != np.bool_ or cell.tobytes() != box
+                or pbc.tobytes() != flags or numbers.tobytes() != species
+                or not motion(pos, active["pos"], limit)):
+            return False
+        # Recheck the prepared topology, pinned buffers and stream on every call.
+        pending = model._launch_fixed_ase(active, cell, pbc, pos, volume)
+        if pending is None:
+            return False
+        model._result_pending = True
+        try:
+            self._snapshot(atoms)
+        finally:
+            model._result_pending = False
+            model._finish_skin_io(pending[0])
+        hv = pending[-1]["h_out"]
+        out = self.results
+        out["energy"] = out["free_energy"] = float(hv["e"][0])
+        out["forces"] = hv["f"].copy()
+        # Divide each component before averaging, as in _collect_skin_cuda and _voigt.
+        (xx, xy, xz), (yx, yy, yz), (zx, zy, zz) = hv["w"][0].tolist()
+        out["stress"] = np.array([xx / volume, yy / volume, zz / volume,
+                                  (yz / volume + zy / volume) / 2, (xz / volume + zx / volume) / 2,
+                                  (xy / volume + yx / volume) / 2])
+        self._feature_state = {}
+        if age is not None:
+            outer["inner"] = age + 1
+        return True
+
     def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
         """Evaluate energy and forces, and stress or per-atom energies if requested.
 
@@ -386,6 +471,20 @@ class TurboMACECalculator(Calculator):
         system_changes : list of str, optional
             Changes since the last calculation, as given by ASE.
         """
+        _check_pending_result(self.model)
+        # Direct calculate() callers can bypass ASE's get_property cache
+        # invalidation. A new geometry must not inherit optional results.
+        if system_changes:
+            self.results = {}
+        try:
+            self._calculate(atoms, properties)
+        except BaseException:
+            # The snapshot may already describe the failed geometry while
+            # the device is finishing. A later getter must retry the call.
+            self.reset()
+            raise
+
+    def _calculate(self, atoms, properties):
         # ASE's Calculator.calculate keeps a copy of the atoms (self.atoms) and makes sure the directory exists. On the
         # CUDA fast path the engine is launched first, from ``atoms`` itself (the copy has the same values), and the
         # copy is made while the device runs (TM_ASE_LAUNCH_FIRST=0: the copy first, A/B)
@@ -396,6 +495,9 @@ class TurboMACECalculator(Calculator):
         if atoms is not None and not _launch_first():
             self._snapshot(atoms)
             atoms, src = None, self.atoms
+        if (atoms is not None and self.model.is_cuda and 64 <= len(atoms) < AUTO_SKIN_ATOMS
+                and env_get("TM_ASE_SHORT_IO") != "0" and self._short_ase(atoms, properties)):
+            return
         # the stress volume (a 3x3 determinant) changes only with the cell, the periodic flags or the model: kept
         cell_array, pbc = src.cell.array, src.pbc
         key = (cell_array.tobytes(), pbc.tobytes(), cell_array.dtype, pbc.dtype, self.model.is_polar)
@@ -415,23 +517,38 @@ class TurboMACECalculator(Calculator):
         # Decide before topology() allocates the full edge list. A large compute
         # builds the cell list once and can regenerate edges tile by tile.
         large = self.model.is_cuda and len(src) > _PACKED_IO_MAX_ATOMS and self._large_cuda_search(len(src))
-        try:
-            if not large and self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
-                if not want_energies and 64 <= len(src) <= 65536:
-                    ref, cell, pbc, pos = self.neighbors._ase_topology(src)
+        if not large and self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
+            search = (self.neighbors._ase_topology if not want_energies and 64 <= len(src) <= 65536
+                      else self.neighbors.topology)
+            if self.neighbors.backend == "cuda":
+                import torch
+
+                # A previous snapshot may have left a different device current.
+                index = self.model._cuda_index()
+                if torch.cuda.current_device() != index:
+                    with torch.cuda.device(index):
+                        ref, cell, pbc, pos = search(src)
                 else:
-                    ref, cell, pbc, pos = self.neighbors.topology(src)
-                if (want_stress and not want_energies and not features and isinstance(ref, dict)
-                        and self.model.dispersion is None and not self.model.takes_system_inputs):
-                    pending = self.model._launch_fixed_ase(ref, cell, pbc, pos, volume)
-                if pending is None:
-                    pending = self.model._launch_skin_cuda(src, ref, cell, pbc, pos, want_stress, want_energies,
-                                                           features=features, volume=volume)
-        finally:  # (while the device runs)
-            if atoms is not None:
-                self._snapshot(atoms)
-            if pending is not None:
+                    ref, cell, pbc, pos = search(src)
+            else:
+                ref, cell, pbc, pos = search(src)
+            if (want_stress and not want_energies and not features and isinstance(ref, dict)
+                    and self.model.dispersion is None and not self.model.takes_system_inputs):
+                pending = self.model._launch_fixed_ase(ref, cell, pbc, pos, volume)
+            if pending is None:
+                pending = self.model._launch_skin_cuda(src, ref, cell, pbc, pos, want_stress, want_energies,
+                                                       features=features, volume=volume)
+        if pending is not None:
+            self.model._result_pending = True
+            try:
+                if atoms is not None:
+                    self._snapshot(atoms)
+            finally:
+                # Drain the pinned transfer even if copying the atoms failed.
+                self.model._result_pending = False
                 res = self.model._collect_skin_cuda(pending)
+        elif atoms is not None:
+            self._snapshot(atoms)
         if large:
             res = self.model.compute(self.atoms, forces=True, stress=want_stress,
                                      node_energy=want_energies, atom_virial=want_stresses)

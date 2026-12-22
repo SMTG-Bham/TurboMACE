@@ -1,4 +1,4 @@
-"""Opt-in calibration of CUDA forward convolution on one ASE workload."""
+"""Opt-in calibration of CUDA convolution on one workload."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from ._warn import TurboMACEWarning
 
 # CudaEngineImpl::ForwardSchedule, in order. Only names go on disk.
 _MODES = ("auto", "linear", "slab", "reuse", "pair", "four")
+_SHORT_MODES = {"auto": 0, "basis": 6, "compact": 7}
 _VERSION = 3
 _CALLS = 32
 
@@ -66,12 +67,12 @@ def _key(model, neighbors, numbers, info, fingerprint):
     return h.hexdigest()
 
 
-def _read(path):
+def _read(path, modes=_MODES):
     try:
         with path.open("rb") as f:
             data = json.loads(f.read(512))
         if (isinstance(data, dict) and data.get("key") == path.stem
-                and data.get("schedule") in _MODES):
+                and isinstance(data.get("schedule"), str) and data["schedule"] in modes):
             return data["schedule"]
     except (OSError, ValueError, RecursionError):
         pass
@@ -266,6 +267,147 @@ def autotune(calculator, atoms, *, cache_dir, refresh):
             step()
         report["seconds"] = time.perf_counter() - start
         return report
+    except BaseException:
+        engine._set_forward_schedule(0)
+        raise
+
+
+def _short_matches(result, reference, n):
+    for key, limit in (("energy", n * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
+        x = np.asarray(result[key])
+        if x.shape != reference[key].shape or not np.all(np.abs(x - reference[key]) <= limit):
+            return False
+    return True
+
+
+def _short_winner(samples):
+    # Keep outliers. Require both aggregate improvements and a repeatable
+    # improvement in two of three paired blocks, including the tail.
+    def scores(rows):
+        x = np.asarray(rows)
+        return np.array([x.mean(), np.percentile(x, 95),
+                         *np.mean(x, axis=1), *np.percentile(x, 95, axis=1)])
+
+    base = scores(samples["auto"])
+    best, cost = "auto", base[0]
+    for name, rows in samples.items():
+        if name == "auto" or len(rows) != 3:
+            continue
+        score = scores(rows)
+        passed = score <= 0.98 * base
+        if (passed[:2].all() and np.count_nonzero(passed[2:5] & passed[5:]) >= 2
+                and score[0] < cost):
+            best, cost = name, score[0]
+    return best
+
+
+def _short_modes(precision, n):
+    # On the larger A100 fp32 graphs the forward pass can benefit from
+    # reusing spline rows. Keep the extra compilation out of smaller calls.
+    if precision == "fp32" and n >= 256:
+        return {**_SHORT_MODES, "reuse": _MODES.index("reuse")}
+    return _SHORT_MODES
+
+
+def _short_key(model, neighbors, numbers, info, modes):
+    h = hashlib.sha256(_fingerprint(model.program))
+    _add(h, ["native-short-v1", model.precision, modes])
+    return _key(model, neighbors, numbers, info, h.digest())
+
+
+def tune_native(model, atoms, *, cache_dir, refresh):
+    from .model import load
+
+    start = time.perf_counter()
+    if (not model.is_cuda or model.precision not in ("fp32", "mixed") or model.radial != "spline"
+            or model.dispersion is not None or model.takes_system_inputs or model.engine.tf32
+            or model.engine.mixed != (model.precision == "mixed")):
+        raise ValueError("autotune requires a CUDA fp32 or mixed spline model without TF32, dispersion or system inputs")
+    if not 128 <= len(atoms) <= 300 or not np.all(atoms.pbc):
+        raise ValueError("short-cell autotune requires one periodic structure of 128 to 300 atoms")
+    if cache_dir is None:
+        root = os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache"
+        cache_dir = Path(root) / "turbomace" / "short"
+    engine = model.engine
+    sample = atoms.copy()
+    displaced = sample.copy()
+    displaced.positions[::2, 0] += 0.001
+    frames = (sample, displaced)
+    samples = {}
+
+    def report(name, cached):
+        return dict(schedule=name, cached=cached, samples_us=samples, seconds=time.perf_counter() - start)
+
+    def step(frame):
+        return model.compute(frame, forces=True, stress=True)
+
+    def snapshot(ans):
+        return {k: np.array(ans[k], copy=True) for k in ("energy", "forces", "stress")}
+
+    engine._set_forward_schedule(0)
+    try:
+        # Settle any automatic list transition before keying the cache.
+        for i in range(48):
+            step(frames[i % 2])
+        info = engine._forward_schedule_info()
+        nl = getattr(model, "_auto_nl", None)
+        if (nl is None or info["atoms"] != len(sample) or not info["edges"]
+                or (info.get("sm"), info.get("multiprocessors")) not in ((80, 108), (100, 148))
+                or (info["sm"] == 100 and model.precision != "mixed")):
+            return report("auto", False)
+        default = [snapshot(step(frame)) for frame in frames]
+        oracle = load(model.program, device=model.device, precision="fp64", radial="exact")
+        exact = [snapshot(oracle.compute(frame, forces=True, stress=True, skin=0.)) for frame in frames]
+        del oracle
+        n = len(sample)
+        if not all(_short_matches(x, y, n) for x, y in zip(default, exact)):
+            raise ValueError("automatic schedule failed the exact fp64 check")
+        modes = _short_modes(model.precision, n)
+        path = Path(cache_dir) / (_short_key(model, nl, sample.numbers, info, modes) + ".json")
+
+        def active(mode):
+            now = engine._forward_schedule_info()
+            return (now["applied"] == mode and now["atoms"] == n and now["edges"] == info["edges"]
+                    and model._auto_nl is nl)
+
+        def activate(name):
+            mode = modes[name]
+            engine._set_forward_schedule(mode)
+            for i in range(8):
+                step(frames[i % 2])
+            for frame, baseline, ref in zip(frames, default, exact):
+                x = step(frame)
+                if not (_short_matches(x, baseline, n) and _short_matches(x, ref, n)):
+                    return False
+            return active(mode)
+
+        cached = None if refresh else _read(path, modes)
+        if cached and activate(cached):
+            return report(cached, True)
+        candidates = list(modes)
+        for i in range(3):
+            for name in candidates[i:] + candidates[:i]:
+                if i and name not in samples:
+                    continue
+                if activate(name):
+                    times = []
+                    for j in range(64):
+                        frame = frames[j % 2]
+                        begin = time.perf_counter_ns()
+                        step(frame)  # host results are ready on return
+                        times.append((time.perf_counter_ns() - begin) / 1000)
+                    if active(modes[name]):
+                        samples.setdefault(name, []).append(times)
+                        continue
+                if name == "auto":
+                    raise ValueError("unstable automatic list during short-cell tuning")
+                samples.pop(name, None)
+        choice = _short_winner(samples)
+        if not activate(choice):
+            engine._set_forward_schedule(0)
+            return report("auto", False)
+        _write(path, choice)
+        return report(choice, False)
     except BaseException:
         engine._set_forward_schedule(0)
         raise

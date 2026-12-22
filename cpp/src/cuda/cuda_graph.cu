@@ -81,13 +81,18 @@ __global__ void k_graph_check(int64_t N, int64_t E, int64_t S, int n_el, const i
     }
   }
 }
-__global__ void k_iota32(int64_t n, int32_t* o) {
+__global__ void k_iota32(int64_t n, int32_t* o, int64_t* bounds = nullptr) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) o[i] = int32_t(i);
+  if (bounds && i == 0) {
+    bounds[0] = 0;
+    bounds[1] = n;
+  }
 }
-__global__ void k_count(int64_t n, const int32_t* __restrict__ key, int32_t* cnt) {
+__global__ void k_count(int64_t n, const int32_t* __restrict__ key, int64_t K, int32_t* cnt) {
   const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (i < n) atomicAdd(&cnt[key[i]], 1);  // integer counts: order-independent
+  // With deferred validation the host may still reject a species or system index.
+  if (i < n && key[i] >= 0 && key[i] < K) atomicAdd(&cnt[key[i]], 1);
 }
 // CSR offsets of SORTED keys: ptr[k] = first index i with key[i] >= k, k in [0, K]. One thread per index i in [0, n]
 // writes the offsets of the keys between its predecessor's and its own: the values of the exclusive sum of the counts,
@@ -313,11 +318,9 @@ int key_bits(int64_t max_key) {  // radix bits that cover keys in [0, max_key]
   while (b < 32 && (int64_t(1) << b) <= max_key) ++b;
   return b;
 }
-// Scratch of the device graph build (TM_GRAPH_SCRATCH, W3): graphs of up to kScratchEdges edges and nodes keep it in
-// engine-owned grow-only buffers (DGraph::scr), so a build makes no cudaMalloc/cudaFree (each synchronises the device)
-// and the transpose and per-system edge lists need no trailing sync; larger graphs allocate it per build and free it
-// as before (W1: the build's peak memory).
-constexpr int64_t kScratchEdges = int64_t(1) << 19;
+// Persistent graph storage avoids synchronising allocations on every rebuild.
+// Larger builds use it only if the engine admitted this graph after checking
+// free memory. The transpose and per-system lists share the same decision.
 struct GS {
   DGraph* g = nullptr;  // null: per-call allocations in the caller's locals
   template <class T>
@@ -333,7 +336,7 @@ struct GS {
 };
 GS graph_scratch(DGraph& g, int64_t N, int64_t Ne, cudaStream_t st) {
   static const bool on = env_on_prefix("TM_GRAPH_SCRATCH");
-  if (!(on && N <= kScratchEdges && Ne <= kScratchEdges)) return GS{};
+  if (!on || (!g.wide_scratch && (N > g.scratch_limit || Ne > g.scratch_limit))) return GS{};
   if (g.scr_ev) CK(cudaStreamWaitEvent(st, g.scr_ev, 0));  // its last user may have run on another stream
   return GS{&g};
 }
@@ -341,6 +344,14 @@ GS graph_scratch(DGraph& g, int64_t N, int64_t Ne, cudaStream_t st) {
 void scratch_done(DGraph& g, cudaStream_t st) {
   if (!g.scr_ev) CK(cudaEventCreateWithFlags(&g.scr_ev, cudaEventDisableTiming));
   CK(cudaEventRecord(g.scr_ev, st));
+}
+// With one system the stable sort by system preserves internal order.
+bool single_system_list(CudaEngineImpl& E, GS gs, int64_t S, int64_t n, DBuf<int32_t>& ids, DBuf<int64_t>& ptr) {
+  if (S != 1 || !gs.g || !(E.sm80 || E.sm100)) return false;
+  ids.ensure(size_t(n));
+  ptr.ensure(2);
+  k_iota32<<<nblocks(std::max<int64_t>(n, 1), 256), 256, 0, E.stream>>>(n, ids.p, ptr.p);
+  return true;
 }
 // stable sort of (key, value) pairs by key; keys in [0, max_key]
 void sort_pairs(cudaStream_t st, int64_t n, int64_t max_key, const int32_t* kin, int32_t* kout, const int32_t* vin,
@@ -357,7 +368,7 @@ void key_offsets(cudaStream_t st, int64_t n, const int32_t* key, int64_t K, DBuf
   DBuf<int32_t> cnt_l;
   int32_t* cnt = gs.get(8, cnt_l, size_t(K + 1));
   CK(cudaMemsetAsync(cnt, 0, size_t(K + 1) * sizeof(int32_t), st));
-  if (n) k_count<<<nblocks(n, 256), 256, 0, st>>>(n, key, cnt);
+  if (n) k_count<<<nblocks(n, 256), 256, 0, st>>>(n, key, K, cnt);
   ptr.ensure(size_t(K + 1));
   size_t tb = 0;
   CK(cub::DeviceScan::ExclusiveSum(nullptr, tb, cnt, ptr.p, int(K + 1), st));
@@ -589,9 +600,11 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   key_offsets_sorted(st, N, g.species.p, n_keys, elem, gs);
   if (split) k_mod32<<<nblocks(N, 256), 256, 0, st>>>(N, E.n_elements, g.species.p);
   // per-system node lists (the sender transpose and per-system edge lists are added on first use)
-  g.sys_nodes.ensure(size_t(N));
-  sort_pairs(st, N, S - 1, g.system.p, perm, iota, g.sys_nodes.p, gs);
-  key_offsets_sorted(st, N, perm, S, g.sys_node_ptr, gs);  // perm holds the sorted systems
+  if (!single_system_list(E, gs, S, N, g.sys_nodes, g.sys_node_ptr)) {
+    g.sys_nodes.ensure(size_t(N));
+    sort_pairs(st, N, S - 1, g.system.p, perm, iota, g.sys_nodes.p, gs);
+    key_offsets_sorted(st, N, perm, S, g.sys_node_ptr, gs);  // perm holds the sorted systems
+  }
   // edges: stable by internal receiver. The sort ping-pongs between the key/value inputs and the outputs (CUB's
   // double-buffer mode: no extra 8 bytes per edge of temporaries), and its inputs are freed before the senders are
   // allocated, so the build peaks at 16 bytes per edge instead of 32 (W1 follow-up; the same stable sort).
@@ -720,9 +733,11 @@ bool build_graph_counts_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t
   DBuf<int64_t>& elem = gs.g ? g.scr_elem : elem_l;
   key_offsets_sorted(st, N, g.species.p, n_keys, elem, gs);
   if (split) k_mod32<<<nblocks(N, 256), 256, 0, st>>>(N, E.n_elements, g.species.p);
-  g.sys_nodes.ensure(size_t(N));
-  sort_pairs(st, N, S - 1, g.system.p, perm, iota, g.sys_nodes.p, gs);
-  key_offsets_sorted(st, N, perm, S, g.sys_node_ptr, gs);  // perm holds the sorted systems
+  if (!single_system_list(E, gs, S, N, g.sys_nodes, g.sys_node_ptr)) {
+    g.sys_nodes.ensure(size_t(N));
+    sort_pairs(st, N, S - 1, g.system.p, perm, iota, g.sys_nodes.p, gs);
+    key_offsets_sorted(st, N, perm, S, g.sys_node_ptr, gs);  // perm holds the sorted systems
+  }
   // row_ptr: exclusive prefix sum of the degrees in internal order
   {
     DBuf<int64_t> cnt_l;
@@ -819,6 +834,11 @@ void ensure_sys_edges(CudaEngineImpl& E) {
   const int64_t Ne = g.E;
   require_int32_edges(Ne, "per-system edge lists (the virial of untiled calls)");
   GS gs = graph_scratch(g, g.N, Ne, E.stream);
+  if (single_system_list(E, gs, g.S, Ne, g.sys_edges, g.sys_edge_ptr)) {
+    scratch_done(g, E.stream);
+    g.has_sys_edges = true;
+    return;
+  }
   DBuf<int32_t> iota_l, keys_l, out_l;
   int32_t* iota = gs.get(1, iota_l, size_t(std::max<int64_t>(Ne, 1)));
   int32_t* keys = gs.get(4, keys_l, size_t(std::max<int64_t>(Ne, 1)));

@@ -397,3 +397,23 @@ def test_wrap_and_extreme_offset_do_not_allow_unsafe_reuse():
     compressed = wrapped.copy()
     compressed.set_cell(wrapped.cell.array @ np.diag([1e-10, 1, 1]), scale_atoms=True)
     assert not builder.reusable(compressed)
+
+
+def test_owned_skin_releases_engine(model):
+    """Dropping a model releases its cached builder without a cyclic collection."""
+    import gc
+    import weakref
+
+    atoms = periodic_atoms()
+    active = gc.isenabled()
+    gc.disable()
+    try:
+        m = load(model.program)
+        m.compute(atoms, skin=.32)
+        owner = weakref.ref(m)
+        assert m._skin_nl is not None
+        del m
+        assert owner() is None
+    finally:
+        if active:
+            gc.enable()

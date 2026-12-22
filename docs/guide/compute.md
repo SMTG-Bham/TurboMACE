@@ -5,9 +5,9 @@ Pass one ASE structure to `compute` for a single-point calculation. The model mu
 For repeated CUDA fp32 evaluations, you can [tune an ASE calculator](interfaces.md#tune-a-cuda-calculator).
 The model can also use the selected kernel when you evaluate a matching graph
 directly. Selection follows the current edge count, so switching back to
-the original list also restores its schedule. Other shapes use the normal schedule. Only the explicit ASE search
-runs timing comparisons or reads the calibration cache.
-It can stop timing a candidate once its median must lose.
+the original list also restores its schedule. Other shapes use the normal schedule.
+Only an explicit tuning call runs comparisons or reads the calibration cache.
+The ASE search can stop timing a candidate once its median must lose.
 
 ```python
 from ase.build import bulk
@@ -19,6 +19,52 @@ atoms.rattle(0.03, seed=0)
 out = model.compute(atoms)
 print(out["energy"], out["forces"].shape, out["stress"].shape)
 ```
+
+## Tune short native CUDA calls
+
+For repeated calls with one fully periodic structure of 128–300 atoms,
+run the optional search on a representative frame before the timed loop.
+This example uses a medium MPA-0 export and a 240-atom cell.
+
+```python
+from ase.build import bulk
+import turbomace as tm
+
+atoms = bulk("Si", "diamond", a=5.43, cubic=True) * (2, 3, 5)
+atoms.rattle(0.01, seed=42)
+model = tm.load("mpa0.tmace", device="cuda", precision="mixed")
+report = model.autotune(atoms)
+print(report["schedule"], report["cached"])
+out = model.compute(atoms)
+```
+
+The search targets eligible fp32 and mixed spline models on a full
+A100 and mixed models on a B200. It needs room to evaluate the same
+program in exact fp64. It checks the input structure and a displaced copy.
+Each candidate must agree with the ordinary calculation and the fp64
+reference within 10⁻⁶ eV per atom, 10⁻⁵ eV/Å per force component and
+10⁻⁷ eV/Å³ per stress component. An inaccurate default raises an error.
+Check accuracy separately across representative frames of your trajectory.
+
+On A100, fp32 inputs of 256–300 atoms also try the `reuse` forward
+kernel. It must pass the same accuracy and timing checks.
+
+The search measures three blocks of 64 complete calls per supported
+schedule. A replacement must reduce both mean and 95th-percentile
+latency by at least 2% overall and in at least two blocks. The report
+includes the individual times in `samples_us`. Without a qualifying
+alternative the schedule stays `auto`.
+
+By default, choices go in `$XDG_CACHE_HOME/turbomace/short` or
+`$HOME/.cache/turbomace/short`. Pass `cache_dir` to choose a directory or
+`refresh=True` to repeat the timing. Cache keys include the compiled
+extension, GPU properties, software versions, model weights, precision,
+composition, stored edge-count range and engine settings. The next
+explicit call rechecks the choice before reuse. Ordinary calls never
+open the cache. The model uses its selected schedule on compatible
+graphs with the same atom count and elements, subject to the live
+neighbour density and kernel guards. Tuning a new case replaces that
+selection on this model.
 
 ## Read the results
 
@@ -51,6 +97,16 @@ For repeated `compute_graph` calls with a fixed CUDA device graph and host posit
 `TurboMACECalculator(model, skin="auto")` starts with a 1.0 Å outer skin below
 1,024 atoms on CUDA and 0.5 Å from 1,024 onwards.
 
+On A100 and B200, a restart can begin near one extreme of a bounded
+vibration. If a dense, fully periodic 64–1,023 atom list expires in its
+first 15 calls, the calculator can centre the replacement on the midpoint
+of the original and current positions. This requires a fixed cell and a
+maximum displacement below 0.625 Å, including a rounding allowance.
+The 1.0 Å skin stays unchanged. Every reuse check uses the actual search
+centre and every evaluation uses the current positions. The calculator
+tries this once per neighbour-list builder so that subsequent searches
+can follow sustained drift. Set `TM_ASE_MIDPOINT=0` to disable the trial.
+
 When the very next configuration exceeds the 0.5 Å skin, a fixed-cell
 calculation with 1,024–65,536 atoms can try one wider
 search around the original positions. This helps with motion on both
@@ -61,6 +117,17 @@ along with the cell, species and periodic flags. The ordinary search
 remains available when the motion exceeds that allowance or device
 memory is tight. The extra search increments `n_builds` and assigns a
 fresh graph version. The nominal `skin` setting stays unchanged.
+
+For long trajectories with bounded motion on A100, try
+`TM_SM80_ASE_SHELL=1` with the automatic skin. When the original list
+saves at least 20% of the edges, the calculator can continue using its
+graph version while keeping the wider list as a fallback. This incurs
+a one-time transfer to the host. Each step must pass the wider displacement
+check. For atoms that approach or exceed half the original skin in
+displacement, the calculator also checks distances to omitted periodic
+images. If any such pair can enter the cutoff, the calculator switches
+to the wider list before evaluating the step. See the
+[size and cell requirements](../reference/configuration.md).
 
 For smaller displacements, if the outer list has
 at least 64 neighbours per atom on average, the calculator may try a
@@ -77,7 +144,15 @@ calculator keeps the outer list.
 
 All other sizes keep the outer list.
 
-At that point the calculator checks that the cell still matches and every
+On A100 and B200, a fixed cell with 64–1,023 atoms can use a prepared
+CUDA transfer for energy, forces and stress. This applies to the
+original list while waiting for a trial and to a shorter list when
+one displacement check covers both. The calculator checks the species, periodic flags,
+cell, positions, graph and buffers on every call. The returned forces
+and stress are independent of the buffers used for the next step.
+Set `TM_ASE_SHORT_IO=0` to compare with ordinary collection.
+
+On the trial call, the calculator checks that the cell still matches and every
 Cartesian position component differs by less than 0.025 Å from the outer
 reference. A new GPU search uses the current positions. The calculator
 keeps the shorter list only if it removes at least 15% of the edges and
@@ -97,9 +172,14 @@ can validate both lists. The calculator still checks species, atom
 count, periodic flags and the cell. If the bound fails, it checks the
 outer list independently and rebuilds it when necessary.
 
-Each reuse of the 0.1 Å list checks the fixed cell and the same component
-limit against that list's own reference positions. A failed check returns
-to the ordinary list for the remainder of its lifetime. The two lists have
+Each reuse of the 0.1 Å list checks the fixed cell and displacement
+from that list's own reference positions. At 2,048–65,536 atoms, if
+one scan can validate both lists and the rounding allowance is below
+0.01 Å, twice the largest Euclidean displacement must fit within
+0.1 Å after that allowance. This permits a 0.03 Å displacement along
+one axis, for example. Other cases keep the 0.025 Å component limit.
+A failed check returns to the ordinary list for the remainder of its
+lifetime. The two lists have
 distinct versions. The shorter list requires device neighbour arrays and
 sufficient free memory. An explicit `skin=0.5` or `TM_DETERMINISTIC=1`
 keeps just the outer list. Calls requesting per-atom energies or stresses
@@ -587,7 +667,7 @@ build a list normally padded by 0.04 to 0.32 Å. For 128–1,024 atoms in a
 fixed cell, an expired list that served 1–11 reuse calls can double its
 padding up to 1 Å when the next input is related.
 
-The portable CUDA fp32 spline policy can also try 0.8 Å in two cases.
+The portable CUDA spline policy can also try 0.8 Å in two cases.
 
 - In an unchanged, fully periodic cell with 216–1,024 atoms, the initial
   sample exceeds the ordinary probe but each sampled site has moved
@@ -613,8 +693,27 @@ temporary edge rows from the GPU and returns the retained rows once.
 Every subsequent reuse checks the original half-skin bound and each
 individual radius. A change in cell or an exceeded radius ends reuse.
 
-These choices affect the next search. Each reuse still checks every
-atom. The separate SM100 policy keeps its existing widths.
+Every reuse checks every atom. For an invertible periodic cell the
+fixed-cell checks reduce the displacement limit to allow for roundoff
+in the cell and the coordinates. This matters when unwrapped positions
+are many cell lengths from the origin.
+
+When the cell changes, the builder can check 64–8,192 atoms in a
+single pass. It bounds the smallest stretch of the cell from below
+and the relative motion of every pair from above. If those bounds
+leave enough padding, the list is still valid. Otherwise the full
+test runs, including a singular value decomposition when needed.
+
+After a cell change, mixed-precision calls on A100 and B200 can reuse
+the original list at up to two other cell shapes. This applies to
+fully periodic systems with 128–8,192 atoms, a 6 Å cutoff and at most
+0.32 Å of padding. On a repeated cell the model saves a copy of the
+positions and bounds the remaining motion from the smallest stretch
+and the displacement after subtracting a common translation. It checks
+every atom against that bound and checks species and periodicity on
+each call. If the bound fails, the full reuse test still runs. A new
+list discards both copies.
+
 A matching graph, device, output layout and staging buffers let
 the model submit and collect a force call synchronously. The cached
 arguments are specific to those buffers and that topology. Positions,
@@ -642,12 +741,78 @@ both `compute(atoms)` and `compute([atoms])` can reuse the list across
 calls on the same model. OMAT-0 medium uses the MPA-0 layout. Existing
 exports need no conversion. The sequence form returns energy of shape `(1,)`
 and stress of shape `(1, 3, 3)`. Forces have shape `(N, 3)` in both cases.
+
+On SM80, mixed-precision spline models with the same layouts use this
+policy for 64–32,768 atoms. For fp32, a fully periodic `Atoms` object
+passed directly can also reuse a device list at 32,769–65,536 atoms.
+The first call uses a tight search. Before building a padded list in the
+extended range the engine checks that the previous graph had at most
+4,194,304 edges and that the GPU has at least 512 MiB free plus 128 bytes
+per previous edge. This estimate is checked only on a new search.
+If the estimate fails, the call uses a fresh tight search.
+
+On fully periodic fp32 systems with 2,048–65,536 atoms, an unchanged cell
+and species order allow the next search to reuse the bin table. The search
+still rebuilds the edges and image offsets. Set `TM_SM80_AUTO_SKIN=0`
+to disable these SM80 extensions. Pass `skin=0` to request a fresh
+search for a particular call.
+
+For SM80 fp32 spline calls with a 6 Å cutoff, the automatic policy can
+reduce the frequency of expensive searches during molecular dynamics.
+When a device list expires after 1–32 reuses, the engine checks every
+atom's displacement since the last call. The maximum distance and the
+mean number of neighbours stored per atom guide the new search.
+This applies to 2,048–65,536 atoms in a fixed, fully periodic cell with
+unchanged species order. Above 32,768 atoms pass a single `Atoms`
+object directly. The first matching row applies.
+
+| Stored neighbours per atom | Largest move in Å | Atoms | Skin in Å | Maximum lead in steps |
+|---|---|---|---|---|
+| 32 through 68 | 0.014 to below 0.030 | Up to 65,536 | 0.64 | 12 |
+| Above 68 through 120 | 0.021 to below 0.036 | Up to 8,192 | 0.84 | 11 |
+| 32 through 108 | Below 0.025 | Up to 65,536 | 0.44 | 8 |
+
+After at least two reuses, consistent motion can shift the centre of the
+new search ahead of the atoms. Poor overall alignment or an unsafe
+projection keeps the centre at the current positions. The search checks
+all atoms against the half-skin bound with a rounding margin before
+accepting a projection. The usual displacement checks still apply on
+each reuse. Only the search centre moves ahead. The calculation uses
+the actual positions. A wider list can cost more per step and change
+fp32 rounding. Set `TM_SM80_MD_SKIN=0` to disable this policy. It is
+also disabled with `TM_DETERMINISTIC=1` or `TM_SM80_AUTO_SKIN=0`.
+
+For spline calls in the same fully periodic cell, the next search can use a
+wider skin after a narrower list expires with one to seven hits.
+On A100 this applies to mixed precision at 2,048–8,192 atoms.
+On B200 it applies to mixed precision and FP32 at 2,048–65,536 atoms.
+For FP32 on B200, pass a single `Atoms` object. A sequence containing one
+structure follows the portable policy through 32,768 atoms.
+
+The target width is 0.32 Å through 8,192 atoms and 0.40 Å above that.
+A list with at least 0.32 Å padding can move to or keep the target
+width after one or more hits if each sampled component moved less than
+half the current width.
+The sample only chooses the width of a new search. For a 6 Å
+cutoff, these calls can also keep the cell search table between
+rebuilds. When motion is consistent, a new list can be centred up to
+six steps ahead using the latest displacement. The calculator checks
+every position against this centre before the first evaluation and
+again before reuse. Energy, forces and stress always use the supplied
+coordinates. Set `TM_MIXED_MD_SKIN=0` to disable these changes.
+
+For 2,048–65,536 atoms in a fixed cell, the automatic policy can decide
+whether to reuse a list without allocating an array of displacements.
+It checks the largest displacement and the two largest distances from
+the mean displacement. A uniform translation alone does not require a
+rebuild. Near a decision boundary the full check still applies.
+
 On SM100, 6 Å MP-0 and MPA-0 layouts with 64 to 131,072 atoms
 also support reuse in other precisions and radial modes. This applies to
 `compute(atoms)` and to one-element lists, tuples and generators. A call
 with a single structure in a sequence keeps its batch dimensions.
 
-Under the portable fp32 policy, at 8–215 and 13,825–32,768 atoms the initial probe requires
+Under the portable policy, for eligible sizes below 216 or above 13,824 atoms the initial probe requires
 each sampled Cartesian displacement to be below 0.04 Å. Larger changes
 take the fresh path. This sample only decides whether to build a padded
 list. Reusing it requires checking every atom. On SM100, eligible fp32

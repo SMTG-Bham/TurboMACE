@@ -1560,9 +1560,13 @@ __global__ void k_project_bwd(int N, const int64_t* __restrict__ row, const int3
 #endif
 
 struct CConv : COp {
+  using Schedule = CudaEngineImpl::ForwardSchedule;
   ConvOp host;
   ConvDev c{};
   const bool sm80_basis_stripe = env_on("TM_SM80_BASIS_STRIPE");
+  const bool sm80_short = env_on("TM_SM80_SHORT_CONV");
+  const bool sm80_trim = env_on("TM_SM80_FWD_TRIM");
+  const bool short_conv = env_on("TM_SHORT_CONV");
   // the receiver pass reads the node input H; Y and edge weights (in[1], in[2]) are edge values
   void bwd_reads(std::vector<int>& v) const override { v.insert(v.end(), in.begin(), in.end()); }
   DBuf<int64_t> in_off, out_off, wcol, ob_off, ib_off;
@@ -1576,6 +1580,7 @@ struct CConv : COp {
   CUfunction jit_fwd_reuse = nullptr;  // previous spline row on large SM86 grids
   CUfunction jit_fwd_tile = nullptr;  // SM100, one 128-channel receiver per block
   CUfunction jit_fwd_scaled = nullptr;  // shared w*h and one output scale per component on SM80
+  CUfunction jit_fwd_trim = nullptr;    // scaled forward with a sorted inactive suffix
   CUfunction jit_fwd_tiny = nullptr;  // one channel per lane on short SM80 mixed graphs
   CUfunction jit_fwd_four = nullptr;  // Four warps reduce one 64-channel slab on small SM100 graphs.
   CUfunction jit_fwd_pair = nullptr;  // Two channels per lane on SM100.
@@ -2345,14 +2350,20 @@ struct CConv : COp {
   }
   // A new graph invalidates replay before its first (uncaptured) call. Read the already mirrored
   // element ranges once then. No device sync, host scan or allocation on subsequent calls.
-  bool basis_select(CudaEngineImpl& E, int64_t zmax) {
-    if (bs.epoch == E.graph_epoch) return bs.Z > 0 && bs.Z <= zmax;
+  bool basis_select(CudaEngineImpl& E, int64_t zmax, bool short_mixed_basis) {
+    // Use the active composition, not the union of previously prepared
+    // elements. Reject a short graph before allocating its products.
+    auto eligible = [&](int64_t z) {
+      if (z <= 0 || z > zmax) return false;
+      return !short_mixed_basis || (z == 1 && E.g.E <= 64 * E.g.N) || (z == 3 && E.g.E >= 64 * E.g.N);
+    };
+    if (bs.epoch == E.graph_epoch) return eligible(bs.Z);
     const auto& ep = E.gv.elem_ptr_h;
     if (ep.size() != size_t(E.n_elements) + 1 || ep.back() != E.g.N) return false;
     std::vector<int32_t> active;
     for (int e = 0; e < E.n_elements; ++e)
       if (ep[e + 1] > ep[e]) active.push_back(e);
-    if (active.empty() || int64_t(active.size()) > zmax) return false;
+    if (!eligible(int64_t(active.size()))) return false;
     if (active != bs.elements) {
       if (!bs.elements.empty()) {
         auto& cache = bs.previous;
@@ -2515,6 +2526,48 @@ struct CConv : COp {
     for(auto& entry:bs.previous)entry.elements.clear();
   }
 #endif
+  // Check the current graph rather than the union of prepared elements.
+  // Use the live graph, including all stored padding, rather than the
+  // elements already resident on the device from an earlier structure.
+  bool short_basis_graph(const CudaEngineImpl& E) const {
+    const auto n = E.g.N;
+    const bool ampere = E.sm80 && E.n_sm == 108 && (!E.mixed || sm80_short) &&
+                         n >= 128 && n <= (E.mixed ? 288 : 300);
+    const bool blackwell = E.sm100 && E.n_sm == 148 && E.mixed && n >= 208 && n <= 2LL * E.n_sm;
+    if (!short_conv || (!ampere && !blackwell) || sizeof(fp) != 4 || !auto_joint || host.C != 128 ||
+        (E.mixed && (!h16_jit || mx16_nout != 1794)) || !auto_scalar_split() ||
+        E.g.S != 1 || E.gv.N != n || E.gv.NH != n || E.gv.n0 || E.g.E < 32 * n || E.g.E > 96 * n ||
+        E.halo.on || E.alch || E.geo_tiled || E.y_tiled || E.repeated_weights || E.active_tile_rows ||
+        E.energy_tiled || E.checkpoint || E.lr || E.field_model || E.g.counts_only || E.regen_active ||
+        !E.tsegs.empty() || !E.out_values.empty() || !E.grad_out_values.empty() || !E.inputs.empty() ||
+        env_flag("TM_DETERMINISTIC") || std::getenv("TM_RECV_COMPACT_GY") ||
+        std::getenv("TM_RECV_RADIAL")) return false;
+    const auto& ep = E.gv.elem_ptr_h;
+    if (ep.size() != size_t(E.n_elements) + 1 || ep.front() != 0 || ep.back() != n) return false;
+    int z = 0;
+    for (int e = 0; e < E.n_elements; ++e) z += ep[e + 1] > ep[e];
+    return (z == 1 && E.g.E <= 64 * n) ||
+           (z == 3 && E.g.E >= 64 * n && n >= 180 && ampere && !E.mixed);
+  }
+  bool short_basis_layout() const {
+    static const bool automatic = auto_scalar_split() && !std::getenv("TM_CONV_BASIS_ZMAX") &&
+        !std::getenv("TM_CONV_BASIS_KIND") && !std::getenv("TM_CONV_BASIS_FOLD") &&
+        !std::getenv("TM_CONV_BASIS_ELEM") && !std::getenv("TM_CONV_BASIS_J") && basis_seg_env() < 0 &&
+        !std::getenv("TM_MX_BFWD") && !std::getenv("TM_MX_BBWD") && !std::getenv("TM_LIN_TC");
+    return automatic && host.C == 128 && host.ins.size() == 4 && bs.hidden && bs.nY == 16 &&
+           bs.K == 64 && bs.ncol == 512 && bs.lin && bs.lf.per_elem && bs.fpairs.size() == 4 &&
+           bs.lf.ir_out->dim == 2048 && !bs.lf.taken();
+  }
+  // On a full A100, folding the four per-element products into the
+  // species basis pays for its setup earlier on short mixed graphs.
+  // Keep the normal floor for other layouts and explicit tuning.
+  bool short_sm80_basis(const CudaEngineImpl& E) const {
+    if (!E.sm80 || E.n_sm != 108 || sizeof(fp) != 4 || !auto_joint || mx16_nout != 1794 ||
+        E.g.N < 192 || E.g.N > 288 || E.g.S != 1 || E.g.E < 32 * E.g.N || E.g.E > 96 * E.g.N ||
+        E.repeated_weights || E.active_tile_rows || E.energy_tiled || E.checkpoint || E.lr || E.field_model ||
+        !E.out_values.empty() || !E.grad_out_values.empty() || !E.inputs.empty()) return false;
+    return short_basis_layout();
+  }
   bool basis_now(CudaEngineImpl& E, bool hx) {
     if (!bs.ok || hx || E.alch || E.halo.on || E.gv.n0 != 0 || E.gv.N != E.g.N || E.gv.NH != E.g.N) return false;
     if (E.geo_tiled || E.y_tiled || !E.tsegs.empty() || E.regen_active || E.g.counts_only || E.h_bound == in[0])
@@ -2551,7 +2604,10 @@ struct CConv : COp {
     }
 #endif
     const bool below_floor = E.gv.N < (E.mixed ? mx_nmin : nmin);
-    if (below_floor) {
+    const bool short_mixed_basis = below_floor && E.mixed && short_sm80_basis(E);
+    const bool early_basis = below_floor && !short_mixed_basis &&
+                             short_basis_graph(E) && short_basis_layout();
+    if (below_floor && !short_mixed_basis && !early_basis) {
 #if defined(__HIPCC__)
       return false;
 #else
@@ -2565,7 +2621,8 @@ struct CConv : COp {
           std::getenv("TM_FWD_STAGE")) return false;
 #endif
     }
-    if (!basis_select(E, zmax) || (below_floor && bs.Z != 2)) return false;
+    if (!basis_select(E, zmax, short_mixed_basis || early_basis) ||
+        (below_floor && !E.mixed && !early_basis && bs.Z != 2)) return false;
     const size_t nP = size_t(E.gv.N) * size_t(bs.nY) * size_t(bs.Z) * size_t(bs.Kp);
     if (int64_t(nP * sizeof(fp)) > budget) return false;
     bs.seg_now = basis_seg_now(E);
@@ -2582,6 +2639,10 @@ struct CConv : COp {
         return false;
       }
     }
+    if (short_mixed_basis && env_flag("TM_DEBUG"))
+      fprintf(stderr, "conv basis: SM80 short mixed, N=%lld, Z=%d\n", (long long)E.g.N, bs.Z);
+    if (early_basis && env_flag("TM_DEBUG"))
+      fprintf(stderr, "conv: early basis, N=%lld, Z=%d\n", (long long)E.g.N, bs.Z);
     return true;
   }
   // Three elements give the grouped basis a second grid dimension
@@ -3201,6 +3262,8 @@ struct CConv : COp {
     basis_edges(E, false);
     if (bs.folded) {  // (the linear's hook does the products, into its output)
       bs.fwd = true;
+      if (E.fwd_schedule.enabled() && E.fwd_schedule.select(E) == Schedule::Basis &&
+          short_basis_graph(E) && short_basis_layout()) E.fwd_schedule.applied_epoch = E.graph_epoch;
       if (bs.calls++ == 0 && env_flag("TM_DEBUG"))
         fprintf(stderr, "conv basis: in use (%lld nodes, %d elements), the linear after it folded in\n", (long long)N,
                 bs.Z);
@@ -3605,25 +3668,63 @@ struct CConv : COp {
     // Capture can switch between short and long lists on the same model.
     return (sm100 || sm80_receiver) ? env_on("TM_RECV_COMPACT_GY") : env_flag("TM_RECV_COMPACT_GY");
   }
+  // A short mixed graph has too few rows to fill the device with the
+  // usual split. Check the live graph, including views and density, on
+  // every launch. Forward and receiver tuning remain independent.
+  bool short_mixed(const CudaEngineImpl& E) const {
+    return sm80_short && E.sm80 && sizeof(fp) == 4 && E.mixed && h16_jit && mx16_nout == 1794 &&
+           host.C == 128 && host.ins.size() == 10 && E.g.N >= 128 && E.g.N < 4LL * E.n_sm &&
+           E.g.E >= 32 * E.g.N && E.g.E <= 96 * E.g.N && E.g.S == 1 && E.gv.n0 == 0 && E.gv.N == E.g.N &&
+           !E.halo.on && !E.alch && !E.checkpoint && !E.geo_tiled && !E.active_tile_rows && !E.repeated_weights;
+  }
+  static bool auto_scalar_split() {
+    static const bool on = !std::getenv("TM_CONV_L0_RJ") && !std::getenv("TM_CONV_L0_RLB") &&
+                           !std::getenv("TM_CONV_L0") && !std::getenv("TM_CONV_BASIS") &&
+                           !std::getenv("TM_CONV_BASIS_MIN") && !std::getenv("TM_MX_BASIS_MIN");
+    return on;
+  }
+  // Both short-row schedules use the live graph. Restrict the B200
+  // choices to single-species shells through two receivers per SM.
+  bool short_sm100_rows(const CudaEngineImpl& E) const {
+#if defined(__CUDACC_VER_MAJOR__) && __CUDACC_VER_MAJOR__ >= 13
+    if (!sm100 || !E.sm100 || E.n_sm != 148 || !E.mixed || !auto_joint || !h16_jit || mx16_nout != 1794)
+      return false;
+    static const bool automatic = auto_scalar_split() && !std::getenv("TM_CONV_L0_CPT") &&
+                                  !std::getenv("TM_CONV_LOC") && !std::getenv("TM_RECV_COMPACT_GY") &&
+                                  !std::getenv("TM_RECV_RADIAL");
+    return automatic && E.g.N >= 176 && E.g.N <= 2LL * E.n_sm && E.g.S == 1 && E.present.size() == 1 &&
+           E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N && E.gv.N == E.g.N && E.gv.n0 == 0 &&
+           !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.geo_tiled &&
+           !E.y_tiled && !E.checkpoint && !E.lr && !E.field_model;
+#else
+    return false;
+#endif
+  }
+  bool short_adjoint(const CudaEngineImpl& E) const {
+    return sm80_receiver && auto_joint && short_mixed(E) && !std::getenv("TM_RECV_COMPACT_GY") &&
+           !std::getenv("TM_RECV_RADIAL");
+  }
   // Only the joint receiver writes dE/dY. The basis convolution must
   // contribute directly to dE/dvec. Both force tails accept this stride.
-  bool compact_gy_ok(const CudaEngineImpl& E) const {
+  bool compact_gy_ok(const CudaEngineImpl& E, bool short_basis = false) const {
     // Keep the explicit SM80 override's original 2048-row lower bound.
     // Automatic lists can switch stride earlier after the basis has
     // committed to writing vector gradients directly.
     static const bool automatic = !std::getenv("TM_RECV_COMPACT_GY");
     // At higher loads fp32 and mixed save twelve gradient columns
     // per edge, even when there are many more rows than SMs.
-    const bool ampere = automatic && sm80_receiver && auto_joint && E.g.N >= 4LL * E.n_sm &&
+    const bool ampere = automatic && sm80_receiver && auto_joint &&
+                        (E.g.N >= 4LL * E.n_sm || short_adjoint(E)) &&
                         (sizeof(fp) == 4 || E.g.N <= 48LL * E.n_sm) &&
                         E.g.E >= 32 * E.g.N && E.g.E <= 128 * E.g.N;
-    if (E.sm80 && automatic && !ampere) return false;
+    if (E.sm80 && automatic && !ampere && !short_basis) return false;
     // On small, very dense SM100 graphs the compact fp32 reduction
     // can shift stress by 1e-7 eV/A^3. Keep the full gradient there.
     if (automatic && E.sm100 && sizeof(fp) == 4 && E.g.N < 2048 && E.g.E > 128 * E.g.N) return false;
     if (!E.dv_on || E.dv_y_zeroed || !E.dv_first || E.sh_lmax != 3 || E.dv_y_stride != 16 ||
         !(E.sm80 || E.sm100) || E.checkpoint || E.active_tile_rows || E.lr ||
-        (E.g.N < 2048 && !ampere && !(E.sm100 && auto_joint && (E.g.N >= 3LL * E.n_sm || short_ternary(E)))) ||
+        (E.g.N < 2048 && !ampere && !short_basis &&
+         !(E.sm100 && auto_joint && (E.g.N >= 3LL * E.n_sm || short_ternary(E)))) ||
         !E.grad_out_values.empty() || in[1] != E.Y_id) return false;
     bool basis = false;
     for (const auto& op : E.ops) {
@@ -3634,6 +3735,7 @@ struct CConv : COp {
       if (op.get() == this) continue;
       const auto* cv = dynamic_cast<const CConv*>(op.get());
       if (basis || !cv || cv->in[1] != E.Y_id || !cv->bs.fwd || cv->projected_live || cv->bs.nY != 16) return false;
+      if (short_basis && (!cv->bs.folded || !cv->short_basis_layout())) return false;
       basis = true;
     }
     return basis;
@@ -4016,6 +4118,10 @@ struct CConv : COp {
     }();
     const bool compact = gname == "_adjoint4" || gname == "_block4";
     const bool joint = canonical && (gname == "_adjoint" || gname == "_block" || compact);
+    // Projecting the path 8 angular gradient onto p recovers the cubic
+    // without keeping seven extra gradients per channel live. The direct
+    // dot product preserves the original fp32 rounding elsewhere.
+    const bool direct_cubic = joint && !(compact && sm100_cubic);
     // For each sender component h, accumulate sum(v * dw) across paths.
     // Multiply by h once, before the unchanged per-edge warp reduction.
     // The joint kernel also shares hp = dot(h1, p) across paths 1, 4, 7.
@@ -4037,7 +4143,7 @@ struct CConv : COp {
           continue;
         }
         const auto pp = pairs_of(cartesian && ii == 8 ? 9 : ii);
-        if (joint && ii == 8) o << "  fp p8[7][CPT];\n";
+        if (direct_cubic && ii == 8) o << "  fp p8[7][CPT];\n";
         if (cartesian && ii == 4) o << R"SRC(  fp P0[CPT], P1[CPT], P2[CPT];
 )SRC";
         else if (cartesian && ii == 7) o << R"SRC(  fp Q0[CPT], Q1[CPT], Q2[CPT], Q3[CPT], Q4[CPT], Q5[CPT];
@@ -4050,7 +4156,7 @@ struct CConv : COp {
         o << "#pragma unroll\n  for (int cc = 0; cc < CPT; ++cc) {\n    const fp* gb = GO + N * " << B.off << "LL + n * "
           << 2 * B.l + 1 << "LL * C + channel + cc * UC;\n";
         for (int M : Ms) o << "    const fp g" << M << " = u < UC ? gb[" << M << "LL * C] : (fp)0;\n";
-        if (joint && ii == 8)
+        if (direct_cubic && ii == 8)
           for (int M : Ms) o << "    p8[" << M << "][cc] = g" << M << ";\n";
         if (cartesian && ii == 4) o << R"SRC(    P0[cc] = fp(0.7071067811865475244)*g0;
     P1[cc] = fp(0.7071067811865475244)*g1;
@@ -4365,7 +4471,6 @@ struct CConv : COp {
     if (factor) o << "      fp dr0 = 0, dr1 = 0, dr2 = 0, dr3 = 0, drp = 0;\n";
     for (int i : cg.dots) o << "      fp dot" << i << ";\n";
     // Rank-one pullbacks from paths 1, 4 and 7 share the projection p.h.
-    // Keep path 8's original scalar dot in fp32 to limit roundoff.
     if (joint) o << "      const fp hp=h1_0*y1+h1_1*y2+h1_2*y3;\n      fp U, w6, dw6, w7, dw7;\n";
     for (size_t path = 0; path < sel.size(); ++path) {
       const int ii = sel[path];
@@ -4631,7 +4736,7 @@ struct CConv : COp {
         const fp v1 = y4 * K1_4 + y5 * K1_5 + y6 * K1_6 + y7 * K1_7 + y8 * K1_8;
         const fp v2 = y4 * K2_4 + y5 * K2_5 + y6 * K2_6 + y7 * K2_7 + y8 * K2_8;
 )SRC";
-        if (joint)
+        if (direct_cubic)
           o << "        const fp v0=p8[0][cc]*y9+p8[1][cc]*y10+p8[2][cc]*y11+p8[3][cc]*y12+"
                "             p8[4][cc]*y13+p8[5][cc]*y14+p8[6][cc]*y15;\n";
         else
@@ -5784,6 +5889,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (blocks.empty()) nco = full ? int(host.ir_out.dim / Cc) : 1;
     const bool reuse = gname == "_reuse";
     const bool tile = gname == "_tile";
+    const bool trim = gname == "_trim";
     const bool tiny = gname == "_tiny" || tile;
     const bool four = gname == "_four";
     const int cpt = (tiny || reuse) ? 1 : paired ? 2 : fwd_cpt();
@@ -5817,6 +5923,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
 )SRC";
     if (four) o << "  C = 128; J = 4; n_beg = 0;\n";
     else if (paired) o << "  C = 128; J = 1;\n";
+    else if (trim) o << "  C = 128;\n";
     o << R"SRC(  // J warps share a (node, slab) on small graphs. For J = 1 no reduction is required.
 )SRC";
     if (!reuse && !tile) gen_fwd_warp(o, wm, full, gname == "_grid" || gname == "_slab");
@@ -5861,10 +5968,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // Cache only the coefficients. Even neighbours in one interval use
     // different local coordinates, so always recompute the polynomial.
     if (reuse) o << "  const fp* previous = nullptr; float4 coeff[" << sel.size() << "];\n";
-    const bool ordered = tile || reuse || (paired && ordered_pair());
+    const bool ordered = tile || reuse || trim || (paired && ordered_pair());
     // SM86 half-warps and ordered SM100 mixed kernels read the
     // receiver's float4 table. Other mixed kernels keep compact midpoint rows.
-    const bool hm = !wm && h16_jit && !reuse && !(ordered && mixed_full_rows());
+    const bool hm = !wm && h16_jit && !reuse && (trim || !(ordered && mixed_full_rows()));
     // A sparse angular contraction has very little independent work to
     // hide the scalar edge lookups. Have a warp gather one tile in parallel,
     // then visit live lanes from low to high, preserving the edge order.
@@ -5926,10 +6033,19 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // loc_run emits ordered records only for views whose absolute edge ids fit
       // in int. Four-way splits use one whole block per slab. Keep the
       // strided lookahead wide even at the upper limit of ordered records.
-      o << "  using Edge = " << (four ? "long long" : "int") << ";\n";
-      o << R"SRC(  const Edge e_end = Edge(row_ptr[n + 1]);
+      o << "  using Edge = " << (four || trim ? "long long" : "int") << ";\n";
+      if (trim) {
+        // Spare warps in a split block still participate in the final
+        // reduction barrier. Only complete, short rows are sorted.
+        o << R"SRC(  const Edge e_end = valid ? row_ptr[n + 1] : 0;
+  const Edge first = valid ? row_ptr[n] : 0;
+  const Edge e_beg = first + jj;
+)SRC";
+        o << "  const bool sorted = e_end - first <= " << kOrderMax << ";\n";
+      } else o << R"SRC(  const Edge e_end = Edge(row_ptr[n + 1]);
   const Edge e_beg = Edge(row_ptr[n]) + jj;
-  int s_nx = 0, x_nx = 0, q_nx = 0;
+)SRC";
+      o << R"SRC(  int s_nx = 0, x_nx = 0, q_nx = 0;
   fp2 v_nx = {0, 0};
   if (e_beg < e_end) {
     s_nx = snd[e_beg]; x_nx = lp[e_beg]; q_nx = lq[e_beg]; v_nx = lt[e_beg];
@@ -5941,9 +6057,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (p + J < e_end) {
       s_nx = snd[p + J]; x_nx = lp[p + J]; q_nx = lq[p + J]; v_nx = lt[p + J];
     }
-    if (q_c < 0) continue;
-    const fp t = v_c.x;
 )SRC";
+      if (trim) o << "    if (q_c < 0 && sorted) break;\n";
+      o << "    if (q_c < 0) continue;\n    const fp t = v_c.x;\n";
       o << (hm ? "    const fp* row = sp.mxt + (long long)q_c * MXS;\n"
                : "    const fp* row = sp.table + (long long)q_c * 4 * sp.n_out;\n");
     } else o << R"SRC(  const long long e_end = valid ? row_ptr[n + 1] : 0;
@@ -6582,6 +6698,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (!wm) {
       h16_jit = mx16_want(E);
       auto_joint = receiver_auto && (!E.mixed || ((E.sm80 || E.sm100) && h16_jit && !std::getenv("TM_MX_H16")));
+      sm100_cubic = sm100 && sizeof(fp) == 4 && auto_joint && !std::getenv("TM_RECV_COMPACT_GY") &&
+                    !std::getenv("TM_RECV_RADIAL") && env_on("TM_SM100_CUBIC");
       mixed_receiver = E.mixed;
       mx16_nout = h16_jit ? static_cast<const CudaRadial*>(E.val(in[2]).provider)->host.n_out : 0;
       // Group equal 32-channel slabs across receivers for spline cache reuse.
@@ -6644,6 +6762,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       src += gen_fwd_kernel(NY, false, {}, "_tile", true, false, true);
     if (!wm && sm80_tiny) src += gen_fwd_kernel(NY, false, {}, "_tiny");
     if (!wm && sm80_scaled) src += gen_fwd_kernel(NY, false, {}, "_scaled", true, false, true);
+    if (!wm && sm80_scaled && sm80_trim)
+      src += gen_fwd_kernel(NY, false, {}, "_trim", true, false, true);
     if (!wm && sizeof(fp) == 4 && !h16_jit && pair_eligible() && ordered_pair())
       src += gen_fwd_kernel(NY, false, {}, "_four", true, true);
     if (!wm && pair_mixed()) {
@@ -6750,6 +6870,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         if (load_failed || !sm80_scaled ||
             cuModuleGetFunction(&jit_fwd_scaled, mod, "conv_fwd_jit_scaled") != CUDA_SUCCESS)
           jit_fwd_scaled = nullptr;
+        if (load_failed || !sm80_scaled || !sm80_trim ||
+            cuModuleGetFunction(&jit_fwd_trim, mod, "conv_fwd_jit_trim") != CUDA_SUCCESS)
+          jit_fwd_trim = nullptr;
         if (load_failed || !pair_mixed() ||
             cuModuleGetFunction(&jit_fwd_mixed, mod, "conv_fwd_jit_mixed") != CUDA_SUCCESS)
           jit_fwd_mixed = nullptr;
@@ -6768,7 +6891,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         if (!wm) {
           jit_recv_ordered = nullptr;
           jit_fwd_reuse = jit_recv_fused = jit_fwd_tiny = jit_fwd_scaled = jit_fwd_four = jit_fwd_pair = jit_fwd_pair_split = nullptr;
-          jit_fwd_tile = jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
+          jit_fwd_trim = jit_fwd_tile = jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
         }
         for (auto& v : gkw) v.clear();
         mod.reset();
@@ -6903,7 +7026,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if (!wm) {
         jit_recv_ordered = nullptr;
         jit_fwd_reuse = jit_recv_fused = jit_fwd_tiny = jit_fwd_scaled = jit_fwd_four = jit_fwd_pair = jit_fwd_pair_split = nullptr;
-        jit_fwd_tile = jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
+        jit_fwd_trim = jit_fwd_tile = jit_fwd_mixed = jit_fwd_l0 = jit_recv_l0 = nullptr;
       }
       for (auto& v : gkw) v.clear();
       mod.reset();
@@ -6951,6 +7074,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (!wm && spills(jit_fwd_tile)) jit_fwd_tile = nullptr;
     if (!wm && spills(jit_fwd_tiny)) jit_fwd_tiny = nullptr;
     if (!wm && spills(jit_fwd_scaled)) jit_fwd_scaled = nullptr;
+    if (!wm && spills(jit_fwd_trim)) jit_fwd_trim = nullptr;
     if (!wm && spills(jit_fwd_four)) jit_fwd_four = nullptr;
     if (!wm && spills(jit_fwd_mixed)) jit_fwd_mixed = nullptr;
     // On SM100 a two-channel fp64 lane still beats the one-channel
@@ -7169,6 +7293,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   }
   bool sm80_receiver = false, sm86_receiver = false, sm80_tiny = false, sm80_scaled = false;
   bool auto_joint = false, auto_ordered = false, auto_double_pair = false;
+  bool sm100_cubic = false;
   static bool ampere_slab_graph(const CudaEngineImpl& E) {
     const auto n = E.g.N;
     if (n < 216 || n > 65536) return false;
@@ -7439,7 +7564,6 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     while (J < 4 && w * J * 2 <= int64_t(E.n_sm) * per_sm) J *= 2;  // w * J stays within per_sm warps per SM
     return J;
   }
-  using Schedule = CudaEngineImpl::ForwardSchedule;
   struct Alternatives {
     cuda_detail::DriverModule module;
     CUfunction kernel[Schedule::Four + 1] = {};
@@ -7491,6 +7615,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         E.active_tile_rows || E.geo_tiled || E.checkpoint || E.repeated_weights || E.gv.n0 != 0 ||
         E.gv.N != E.g.N || !spline_w(E) || split_on(E, 'f')) return false;
     const int mode = s.select(E);
+    if (mode > Schedule::Four) return false;  // basis and compact use the normal forward dispatch
     const CUfunction f = alternatives->kernel[mode];
     if (!f) return false;
     const auto n = E.g.N;
@@ -7640,15 +7765,39 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // On populated SM80 rows reuse w*h across angular outputs. Keep
       // very short rows and split views on the original reduction.
       // Recheck at launch when a model changes size or density.
+      const bool short_scaled = jit_fwd_scaled && short_mixed(E);
       if (jit_fwd_scaled && !l0 && !paired && !four && !tiny && spline_w(E) &&
-          E.g.S == 1 && E.gv.n0 == 0 && E.gv.N == E.g.N && E.g.N >= 4LL * E.n_sm &&
+          E.g.S == 1 && E.gv.n0 == 0 && E.gv.N == E.g.N && (short_scaled || E.g.N >= 4LL * E.n_sm) &&
           E.g.E >= 32 * E.g.N && E.g.E <= 128 * E.g.N && !E.halo.on && !E.alch && !E.checkpoint &&
           !E.active_tile_rows && !E.geo_tiled && !E.repeated_weights && !split_on(E, 'f')) {
         kf = jit_fwd_scaled;
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 scaled forward, N=%lld\n", (long long)E.g.N);
+        if (jit_fwd_trim && a_lp) {
+          // k_conv_loc may keep the input order for any row whose
+          // spline indices exceed the 24-bit sort key. The row length
+          // check in the kernel handles the independent degree limit.
+          const auto* R = static_cast<const CudaRadial*>(E.val(in[2]).provider);
+          if (R->table.n / (4 * R->sp.n_out) < 0xffffffu) {
+            kf = jit_fwd_trim;
+            if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 trimmed forward, N=%lld\n", (long long)E.g.N);
+          }
+        }
       }
       const int cpt = tiny ? 1 : l0 ? l0_cpt() : (four || paired) ? 2 : fwd_cpt();
       Ji = four ? 4 : pair_split ? 2 : (mid || (paired && (medium_pair || double_pair))) ? 1 : fwd_split(E, cpt);
+      // The two-channel mixed kernel launches 2N blocks at J=4. Once
+      // this exceeds three blocks per SM, J=2 gives one block per row.
+      if (auto_split && !l0 && !paired && !four && cpt == 2 && Ji == 4 && E.sm100 &&
+          2 * Nn > 3LL * E.n_sm && short_sm100_rows(E) && short_basis_graph(E) &&
+          host.ins.size() == 10 && kf == jit_fwd && !split_on(E, 'f') && spline_w(E) &&
+          !std::getenv("TM_FWD_CPT") && !std::getenv("TM_FWD_STAGE")) {
+        Ji = 2;
+        if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: short SM100 forward, J=2, N=%lld\n", Nn);
+      }
+      if (short_scaled && (kf == jit_fwd_scaled || (jit_fwd_trim && kf == jit_fwd_trim))) {
+        Ji = 4;
+        if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 short mixed forward, J=4, N=%lld\n", (long long)E.g.N);
+      }
       // A few hundred rows leave the last wave of SM80 warps underfilled.
       // Preserve the original order for deterministic calls and tuning overrides.
       if (E.sm80 && auto_split && !E.mixed && !l0 && conv_atomic_env() && !E.halo.on && !E.alch &&
@@ -7812,8 +7961,17 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // general 2048-row cutoff. Keep the previous range for full rows.
     const bool padded = E.sm100 && E.g.N > 4LL * E.n_sm && E.g.N < 1024 &&
                         E.g.E > 96 * E.g.N && E.g.E <= 128 * E.g.N;
-    const bool compact_short = auto_joint && E.sm100 && E.g.N < 2048 && jit_recv_adjoint4 &&
-                               (E.g.E <= 96 * E.g.N || padded) && compact_gy_ok(E);
+    const int mode = E.fwd_schedule.enabled() ? E.fwd_schedule.select(E) : Schedule::Auto;
+    const bool short_receiver = host.ins.size() == 10 && host.ir_out.dim == 40 * host.C &&
+                                nY == 16 && short_basis_graph(E);
+    // On sparse fp32 rows above two rows per SM, keep the full-width
+    // three-block receiver. A measured per-model choice can override it.
+    const bool basis_only = short_receiver && mode == Schedule::Basis;
+    const bool short_compact = short_receiver && !basis_only &&
+        (mode == Schedule::Compact || E.sm100 || E.g.N <= 2LL * E.n_sm || E.g.E > 64 * E.g.N);
+    const bool compact_short = !basis_only && auto_joint && (E.sm100 || short_compact) &&
+        E.g.N < 2048 && jit_recv_adjoint4 && (E.g.E <= 96 * E.g.N || padded) &&
+        compact_gy_ok(E, short_compact);
     // Only forward weights use the half-packed spline. The SM80 joint
     // receiver reads fp32 coefficients for both gradient layouts.
     const bool ampere_mixed = sm80_receiver && E.mixed && E.g.N >= 4LL * E.n_sm && E.g.E <= 96 * E.g.N;
@@ -7823,7 +7981,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool double_joint = sizeof(fp) == 8 && E.sm100 && auto_joint && pair_eligible() && paired_planes() &&
                               E.g.N >= 3LL * E.n_sm && E.g.E >= 32 * E.g.N && E.g.E <= 128 * E.g.N &&
                               !E.active_tile_rows && !E.checkpoint && !E.geo_tiled;
-    const bool small_joint = (ordinary_short || compact_short) && E.g.E >= 32 * E.g.N &&
+    const bool small_joint = (ordinary_short || compact_short || short_adjoint(E)) &&
+                             E.g.E >= 32 * E.g.N &&
                              !E.active_tile_rows && !E.checkpoint;
     if (kga && jit_recv_adjoint && E.g.S == 1 &&
         (sizeof(fp) == 8 ? double_joint : (E.g.N >= 2048 || small_joint)) &&
@@ -7996,8 +8155,22 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       static const int rj = int(env_int("TM_CONV_L0_RJ", 0));  // (A/B: a fixed J)
       int Jl = 1;
       if (rj > 0) Jl = rj;
-      else
+      else {
         while (Jl < 16 && Nn * Jl < int64_t(E.n_sm) * 48) Jl *= 2;
+        // On dense B200 scalar rows, fewer splits avoid repeating output-gradient loads.
+        // Aim for 14 warps/SM rounded to an even split. Keep only the measured middle band.
+        if (sm100 && E.sm100 && E.n_sm == 148 && auto_joint && auto_scalar_split() && !l0_bounds_off && loc.first && loc.second &&
+            Nn > 0 && Nn < (E.mixed ? 300 : 200) && E.g.S == 1 && Nn == E.g.N && NHn == Nn &&
+            E.g.E >= 32 * Nn && E.g.E <= 144 * Nn && !E.halo.on && !E.alch && !E.repeated_weights &&
+            !E.active_tile_rows && !E.geo_tiled && !E.y_tiled && !E.checkpoint &&
+            l0_tile(nY) && host.ir_in.dim == Ci && host.ir_out.dim == 16 * Ci) {
+          const int j = 2 * int((14LL * E.n_sm + Nn) / (2 * Nn));
+          if (j == 10 || j == 12 || (j == 8 && Nn < 2LL * E.n_sm && short_sm100_rows(E))) {
+            Jl = j;
+            if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM100 scalar receiver, J=%d, N=%lld\n", Jl, Nn);
+          }
+        }
+      }
       DSpline sp = spl(E);
       WSrc ws = wsrc(E);
       const void* a_row = E.gv.row_ptr.p; const void* a_snd = hi.snd; const void* a_sp = hi.sp;
@@ -8046,14 +8219,14 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const bool ordered = receiver_slabs && loc.order && jit_recv_ordered && !dvk;
       const bool joint = ga && !ordered && (kga == jit_recv_adjoint || kga == jit_recv_block);
       const CUfunction compact = kga == jit_recv_block ? jit_recv_block4 : jit_recv_adjoint4;
-      if (joint && compact && compact_gy_ok(E)) {
+      if (!basis_only && joint && compact && compact_gy_ok(E, short_compact)) {
         // Splitting short rows twice balances the work without repeatedly
         // fetching the same output gradients. Larger graphs fill the device
         // with a single block per receiver.
         if (E.sm100 && auto_joint && E.g.E <= 96 * E.g.N && E.g.E >= 32 * E.g.N)
           J = Ji = short_ternary(E) ? (E.mixed ? 3 : 5) : E.g.N < 2048 ? 2 : 1;
         if (E.sm80 && !std::getenv("TM_RECV_COMPACT_GY"))
-          J = Ji = E.g.N <= 12LL * E.n_sm ? 2 : 1;
+          J = Ji = short_adjoint(E) ? 4 : E.g.N <= 12LL * E.n_sm ? 2 : 1;
         // Four interleaved walks keep a 128-edge row within 32
         // records per block, including the inactive padding.
         if (padded && auto_joint) {
@@ -8063,8 +8236,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         E.dv_y_stride = 4;
         if (kga == jit_recv_block) E.dv_y_zeroed = true;  // block overwrites the entire compact row
         kga = compact;
-        if (env_flag("TM_DEBUG"))
+        if (env_flag("TM_DEBUG")) {
           fprintf(stderr, "conv: compact joint gradient (%s), N=%lld\n", kga == jit_recv_block4 ? "block" : "warp", Nn);
+          if (sm100_cubic) fprintf(stderr, "conv: SM100 projected cubic adjoint, N=%lld\n", Nn);
+        }
       }
       // Each fp64 block loads the same 40 output gradients per channel.
       // At high occupancy one block per row can do all the reductions.
@@ -8142,12 +8317,55 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         } else if (joint_ga && env_flag("TM_DEBUG")) {
           fprintf(stderr, "conv: small joint receiver, N=%lld\n", Nn);
         }
+        // The paired receiver fits four blocks per SM. Fill a single
+        // wave with three or two blocks per row. Just past 1.5 rows
+        // per SM, five or four blocks use the second wave. Return to
+        // two as a single wave fills up. Ji is the kernel's edge stride.
+        if (short_sm100_rows(E) && recv_pair_shape(nY) && kga == jit_recv_ga && !joint && !ordered &&
+            !dvk && spline_w(E) && rthreads == 128 && recv_kmode(false) == 1 && J == 8 && Ji == J &&
+            NHn == Nn && loc.first && loc.second) {
+          const int64_t sms = E.n_sm;
+          J = Ji = 3 * Nn <= 4 * sms ? 3 : 2 * Nn <= 3 * sms ? 2 :
+                   5 * Nn <= 8 * sms ? 5 : 3 * Nn <= 5 * sms ? 4 : 2;
+          if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM100 angular receiver, J=%d, N=%lld\n", int(Ji), Nn);
+        }
+        // With two to 8/3 receivers per SM, three blocks per fp32 row
+        // put 6–8 blocks per SM on the grid. The full joint adjoint
+        // strides by Ji, so size the grid and the edge walks together.
+        if (joint_ga && !ordered && kga == jit_recv_adjoint && sm80_receiver && E.n_sm == 108 &&
+            sizeof(fp) == 4 && !E.mixed && Nn >= 2LL * E.n_sm && 3 * Nn <= 8LL * E.n_sm &&
+            E.present.size() == 1 && E.g.E <= 64 * Nn && nY == 16 && c.C == 128 &&
+            rthreads == 128 && recv_stage(false) == 32 && recv_rb(false) == 8 &&
+            J == 8 && Ji == J && !std::getenv("TM_RECV_COMPACT_GY") && !std::getenv("TM_RECV_RADIAL")) {
+          J = Ji = 3;
+          if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 fp32 joint receiver, J=3, N=%lld\n", Nn);
+        }
+        // The full-stride adjoint reads the split as a kernel argument.
+        // Reduce redundant staging on short rows and match the launch grid.
+        if (joint_ga && !ordered && kga == jit_recv_adjoint && short_adjoint(E) &&
+            E.present.size() == 1 && nY == 16 && rthreads == 128 && recv_stage(false) == 32 &&
+            recv_rb(false) == 8 && J == 8 && Ji == J && Nn >= 160 && Nn <= 2LL * E.n_sm && E.g.E <= 64 * E.g.N) {
+          J = Ji = 2;
+          if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 short receiver, J=2, N=%lld\n", Nn);
+        }
+        // Change the grid and the interleaved edge stride together.
+        if (short_compact && joint_ga && !ordered && kga == jit_recv_adjoint4 && rthreads == 128 &&
+            recv_stage(false) == 32 && recv_rb(false) == 8) {
+          if (E.sm100 && 2 * Nn > 3LL * E.n_sm && 5 * Nn <= 8LL * E.n_sm) J = Ji = 5;
+          if (E.sm80 && E.g.E > 64 * Nn) J = Ji = 4;
+          if (E.sm80 && E.g.E <= 64 * Nn && Nn >= 160 && Nn <= 2LL * E.n_sm) J = Ji = 2;
+          if (E.sm80 && E.g.E <= 64 * Nn && Nn < 160) J = Ji = 3;
+          if (env_flag("TM_DEBUG"))
+            fprintf(stderr, "conv: compact short receiver, N=%lld, J=%d\n", Nn, int(Ji));
+        }
         if (joint && (!mixed_receiver || (sm100 && kga == jit_recv_adjoint4)) &&
             env_flag("TM_DEBUG") && env_on("TM_RECV_RADIAL"))
           fprintf(stderr, "conv: factored joint radial derivative, N=%lld\n", Nn);
         void* args_ga[] = {&Nn, &NHn, &Ci, &Ji, &sp, &ws, &a_row, &a_snd, &a_sp, &a_spr, &a_r, &a_Y, &a_H, &a_GO, &a_gY,
                            &a_gr, &a_lq, &a_lt, &a_GH, &edge_arg, &a_gvec, &a_dvset};
         launch(kga, unsigned(E.gv.N * J), args_ga);
+        if (short_compact && mode == Schedule::Compact && joint && kga == jit_recv_adjoint4)
+          E.fwd_schedule.applied_epoch = E.graph_epoch;
         if (ga_calls++ == 0 && env_flag("TM_DEBUG"))
           fprintf(stderr, "conv: receiver pass adds dE/dH to the senders atomically (the default; "
                           "identical runs: TM_DETERMINISTIC=1)\n");
