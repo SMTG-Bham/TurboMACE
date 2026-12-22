@@ -2,13 +2,15 @@
 
 ## Typical speed
 
-A 21-round interleaved repeat on one A100-SXM4-80GB evaluated a 40,000-atom SrTiO₃ cell with MACE-OMAT-0 medium in fp32. Each evaluation requested energy, forces and stress. The LAMMPS row includes integration and neighbour-list updates over 100 steps.
+These runs used one A100-SXM4-80GB and a 40,000-atom SrTiO₃ cell with MACE-OMAT-0 medium in fp32. Each evaluation requested energy, forces and stress. The LAMMPS row includes integration and neighbour-list updates over 100 steps.
 
-| Timed workload | TurboMACE (atom-steps/s) | Comparator | Speed ratio |
-| --- | ---: | --- | ---: |
-| Prepared graph | 547,000 | mace-torch + cuEquivariance 0.13 | 5.97× |
-| Whole call including neighbours | 508,000 | Symmetrix-XL 0.2.0 through ASE | 2.03× |
-| LAMMPS MD loop | 507,000 | Symmetrix-XL 0.2.0 in LAMMPS | 1.94× |
+| Timed workload | TurboMACE (atom-steps/s) | Comparator | Speed ratio | Measured | TurboMACE commit |
+| --- | ---: | --- | ---: | --- | --- |
+| Prepared graph | 547,000 | mace-torch + cuEquivariance 0.13 | 5.97× | 30 November to 2 December 2026, 21 rounds | `572d2feb` |
+| Whole call including neighbours | 508,000 | Symmetrix-XL 0.2.0 through ASE | 2.03× | 2 December 2026, 3 rounds | `5630f7a5` |
+| LAMMPS MD loop | 507,000 | Symmetrix-XL 0.2.0 in LAMMPS | 1.94× | 3 December 2026, 3 rounds | `4e37a1b2` with the fix from [#690](https://github.com/SMTG-Bham/TurboMACE/pull/690) |
+
+Later CUDA changes are not included in these rates. The [comparison on RTX 3060, A100 and B200](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-workloads.md) of 19 December 2026 covers MPA-0 and Symmetrix 0.3.1 at commit `c21894d1`.
 
 The {download}`figure provenance record <_static/paper/PROVENANCE.txt>` identifies the paper figures, benchmark inputs and plotting script.
 
@@ -24,6 +26,9 @@ separate run. A message about the shared bytes required by a forward split
 means the timed layer uses one warp per channel group on that device.
 
 ## Timing a calibrated calculator
+
+This section covers the ASE search. For native `compute` calls on a small
+periodic structure, see [`model.autotune(atoms)`](guide/compute.md).
 
 [Calibration](guide/interfaces.md#tune-a-cuda-calculator) measures wall time
 through synchronous ASE calls on one fixed structure. The `timings_ms` field
@@ -805,7 +810,9 @@ coordinates from passing a known deformation to a prepared scan.
 For small independent movements, compare both default ASE calculators
 with the same requested properties. Benchmark direct `compute(atoms)` separately.
 For CUDA fp32 spline MP-0, MPA-0 and OMAT-0 with 8–32,768 atoms, measure both
-`compute([atoms])` and `compute(atoms)` with the same outputs. Compare
+`compute([atoms])` and `compute(atoms)` with the same outputs. The
+[limits differ](guide/compute.md#automatic-neighbour-list-reuse) for mixed
+precision and for larger structures passed directly on A100 and B200. Compare
 [automatic reuse](guide/compute.md#automatic-neighbour-list-reuse) with `skin=0` on
 identical frames. Report the first call, list build, warm hits and
 unrelated inputs separately. Independent perturbations around one geometry
@@ -875,14 +882,13 @@ On an 80 GB A100, the tiled engine completed three consecutive energy, force and
 calls on 25.74 million atoms in fp32 and 13.05 million in fp64 (SrTiO₃, MACE-OMAT-0
 medium). Untiled capacities were 1.60 million and 0.847 million respectively. The 25,738,940-atom probe took 118.97 s for its third call and used 65.89 GB of pinned host memory. The 26.19 million-atom probe exceeded available memory.
 
-Under the same three-call capacity protocol, untiled Symmetrix-XL 0.2.0 reached 1.352 million (speed profile) and 1.080 million (capacity profile) in fp32, and 0.541 million and 0.446 million respectively in fp64. The figure’s tiled Symmetrix-XL segment used a separate LAMMPS protocol.
+Under the same three-call capacity protocol, untiled Symmetrix-XL 0.2.0 reached 1.352 million (speed profile) and 1.080 million (capacity profile) in fp32, and 0.541 million and 0.446 million respectively in fp64. Tiled Symmetrix-XL 0.2.0 reached 8.86 million in fp32 and 5.46 million in fp64 through its LAMMPS pair style. These capacities were measured by 9 December 2026.
 
 ![Single-GPU cell capacity by precision, implementation and memory mode](_static/paper/capacity.svg)
 
-Largest completed SrTiO₃ cells on one A100. The hatched Symmetrix-XL value was reported
-by its authors under a different, two-evaluation LAMMPS protocol.
+Largest completed SrTiO₃ cells on one A100. Every bar is a three-call result.
 
-The domain-scaling runs used one to thirty 40 GB A100 GPUs connected over PCIe and InfiniBand. For a fixed 2.03 million-atom cell, 30 GPUs achieved 90.4% strong-scaling efficiency relative to one GPU. A separate 30-GPU capacity probe completed two MD steps at 270.05 million atoms with host offload. See the [large systems guide](guide/large-systems.md) and the [checked-in scaling records](https://github.com/SMTG-Bham/TurboMACE/tree/452e07e1/tests/fixtures/benchmarks/sulis-dd-2026-11).
+The domain-scaling runs of November 2026 used one to thirty 40 GB A100 GPUs connected over PCIe and InfiniBand. For a fixed 2.03 million-atom cell, 30 GPUs achieved 90.4% strong-scaling efficiency relative to one GPU. A separate 30-GPU capacity probe completed two MD steps at 270.05 million atoms with host offload. See the [large systems guide](guide/large-systems.md) and the [checked-in scaling records](https://github.com/SMTG-Bham/TurboMACE/tree/452e07e1/tests/fixtures/benchmarks/sulis-dd-2026-11).
 
 ![Strong and weak scaling of molecular dynamics from one to thirty A100 GPUs](_static/multi_gpu/speedup30.png)
 
@@ -931,7 +937,8 @@ count for amortised time per window. Compare `MDStats.graph_chunks` and
 `host_syncs` at matching log intervals and include any automatic splits.
 
 For rattled 512-atom MgO cells, fp32 on one A100-80GB, the native drivers took
-0.668 s per structure for relaxation and 2.13 s per structure for 1,000 MD steps.
+0.668 s per structure for relaxation and 2.13 s per structure for 1,000 MD steps
+(29–30 October 2026).
 These were single runs on a shared cluster. The following tables include neighbour
 lists and show the exact workloads, structure sizes and software versions.
 
