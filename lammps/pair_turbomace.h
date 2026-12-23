@@ -64,6 +64,7 @@ class PairTurboMACE : public Pair {
   int64_t take_timing(double *ms);
 
  protected:
+  virtual int kokkos_device() const { return -1; }  // the GPU of this rank's KOKKOS arrays (turbomace/kk), -1: none
   // compute turbomace/timing: on while one is defined (init_style looks at every run); the pair call's total
   // and its edge and halo build, timed only then
   struct Timing {

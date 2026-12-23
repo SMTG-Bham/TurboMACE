@@ -352,7 +352,8 @@ void PairTurboMACE::remap_species()
   }
 }
 
-// Read the model natively on this rank's GPU (local rank modulo the visible GPUs; TM_LAMMPS_DEVICE overrides), on
+// Read the model natively on this rank's GPU (the one KOKKOS runs on for turbomace/kk, else the local rank modulo the
+// visible GPUs; TM_LAMMPS_DEVICE overrides), on
 // the Metal GPU (device metal on any number of ranks, or auto without CUDA on a Mac: one rank, fp32) or on the CPU
 // (device cpu, or auto without a GPU; OpenMP threads per rank: OMP_NUM_THREADS).
 void PairTurboMACE::load_model()
@@ -402,6 +403,7 @@ void PairTurboMACE::load_model()
     error->all(FLERR, "pair_style turbomace: precision mixed runs on CUDA only; use precision fp32 on the {}",
                on_metal ? "Metal GPU" : "CPU");
   device = on_metal ? TM_LOAD_METAL : on_cpu ? -1 : local_rank % ngpu;
+  if (const int kk = kokkos_device(); kk >= 0 && !on_cpu && !on_metal) device = kk;
   if (const char *d = std::getenv("TM_LAMMPS_DEVICE"); d && !on_cpu && !on_metal) device = std::atoi(d);
   // The exchange with other ranks straight from device buffers needs a CUDA-aware MPI *transport*: OpenMPI built
   // with CUDA reports support (MPIX_Query_cuda_support) but its default single-node path (pml ob1) segfaults on

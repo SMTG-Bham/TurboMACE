@@ -10,6 +10,10 @@
   LAMMPS inputs are unchanged, and `TM_LAMMPS_PROFILE=1` reports which
   path ran.
 
+- `turbomace/kk` runs on the GPU that KOKKOS uses. With `-k on g 1`, two
+  ranks and two visible GPUs, the second rank stopped with an illegal
+  memory access.
+
 - On CUDA the fast first-layer basis path no longer stops at 4 GiB
   (350,000 atoms in fp32 with three elements) when memory allows more,
   and its compact fp64 form no longer stops at 100,000 atoms. Set

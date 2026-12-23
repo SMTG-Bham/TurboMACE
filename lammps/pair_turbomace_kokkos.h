@@ -36,6 +36,12 @@ class PairTurboMACEKokkos : public PairTurboMACE {
   bool refresh_species(int64_t N);
 
  protected:
+  // the engine reads the KOKKOS arrays in place, so it must run on their GPU (-k on g 1 with several ranks and GPUs)
+  int kokkos_device() const override
+  {
+    return std::is_same_v<DeviceType, LMPDeviceType> && !std::is_same_v<LMPDeviceType, LMPHostType> ? Kokkos::device_id()
+                                                                                                    : -1;
+  }
   DAT::ttransform_kkacc_1d k_eatom;
   Kokkos::View<int *, DeviceType> d_species_of_type, d_active_of_type, d_species, d_sender, d_receiver;
   Kokkos::View<double *, DeviceType> d_frc, d_ne;
