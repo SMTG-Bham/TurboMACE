@@ -2365,7 +2365,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     // Check headroom before retaining any extra buffers. A move to a different
     // layout or a counts-only graph must give that memory back.
     static const bool scratch = env_on_prefix("TM_GRAPH_SCRATCH");
-    bool wide = scratch && sizeof(fp) == 4 && (E.sm80 || E.sm100) && !counts_build && !E.split_rows(N) &&
+    bool wide = scratch && sizeof(fp) == 4 && (E.sm80 || E.sm100) && !counts_build && !(E.split_rows(N) && E.hx > 0) &&
                 S == 1 && N >= 2048 && N <= 65536 && Ne >= device_graph_edges &&
                 Ne > g.scratch_limit && Ne <= (int64_t(1) << 23);
     const bool check_free = !counts_build && Ne >= device_graph_edges && Ne >= (int64_t(1) << 20);
@@ -2700,7 +2700,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     // lists and the arena are allocated when this call does not use it (a larger one comes after the arena)
     // fp64 (#766): untiled calls whose convs all add dE/dH in fixed point in their receiver pass need no rows
     E.gx_plan = grads && !E.active_tile_rows && conv_fixed_all(E);
-    E.gh_active = E.choose_ghbuf(N, Ne, grads);
+    E.gh_active = !(E.active_tile_rows && grads && conv_whole_all(E)) && E.choose_ghbuf(N, Ne, grads);
     const size_t gh_n = size_t(std::max<int64_t>(E.gh_rows, 1)) * size_t(E.gh_cols);
     if (!E.gh_active || !E.gh_chunk || !E.active_tile_rows) E.gh_sub_free();  // (tiled receiver blocks only)
     if (env_flag("TM_DEBUG"))

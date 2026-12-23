@@ -547,7 +547,8 @@ struct CudaEngineImpl {
   std::vector<Tile> tiles;
   DBuf<int32_t> t_snodes, t_sedges;  // per tile: senders of its edges and their edges, grouped by sender
   DBuf<int64_t> t_sptr;
-  int64_t tile_key[4] = {-1, -1, -1, -1};  // graph version, tile_rows, lazy_lists and covered rows of the tile lists
+  // graph version, tile_rows, how the lists are held (0 kept, 1 lazy, 2 not built: owned_view) and covered rows
+  int64_t tile_key[4] = {-1, -1, -1, -1};
   // owned rows: when a graph of owned_total rows is built, the rows from owned_rows on (input order) are
   // ghosts: they sort after the owned rows, and when every interaction layer is tiled the tiles cover only the
   // owned rows, so the ghosts' per-node layer work is skipped (their layer inputs come from the halo exchange)
@@ -555,6 +556,10 @@ struct CudaEngineImpl {
   bool split_rows(int64_t N) const { return owned_rows > 0 && owned_rows < N && owned_total == N; }
   bool cover_full = false;  // a conv outside every tiled segment: the tiles cover the ghosts too
   int64_t tile_cover() const;  // rows the tiles cover: g.n_active when the ghosts can be skipped, else g.N
+  // the current view is the one tile of a domain's owned rows and holds every edge of the graph (TM_HALO_WHOLE)
+  bool owned_view() const;
+  void whole_lists(int64_t rows);  // its sender lists, when build_tiles left them out
+  bool whole_view = false;     // set by a conv while it runs that tile as an untiled graph
   DBuf<fp> tile_arena;
   struct TSeg {
     int first = 0, last = 0;
@@ -1522,6 +1527,7 @@ int conv_alias_input(CudaEngineImpl& E, const COp& op);
 // this model); size it for this call before the plan (graph-sized untiled, tile-sized with tile rows)
 bool conv_loc_env();
 bool conv_order_env();  // the conv forward walks each receiver's edges in spline-row order (TM_CONV_ORDER)
+bool conv_whole_all(CudaEngineImpl& E);  // every conv of a domain's owned_view adds dE/dH in its receiver pass
 bool conv_atomic_on();   // conv dE/dH by atomics in the receiver pass (untiled; unless TM_DETERMINISTIC=1)
 bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cutoff (default on)
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);

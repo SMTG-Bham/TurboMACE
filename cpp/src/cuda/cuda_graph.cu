@@ -399,6 +399,15 @@ int64_t CudaEngineImpl::tile_cover() const {
   if (row_ptr_h.size() != size_t(g.N + 1) || row_ptr_h[size_t(NA)] != g.E) return g.N;
   return NA;
 }
+// A domain's layers run as one tile of the owned rows (skip_ghosts in compute). The ghosts receive no edges, so
+// that tile sees the whole edge list, and only the senders reach past its rows. Not in tiles that regenerate
+// their edges, offload a layer input or overlap the exchange: their buffers hold part of the graph.
+bool CudaEngineImpl::owned_view() const {
+  static const bool on = env_on("TM_HALO_WHOLE");
+  return on && halo.on && active_tile_rows > 0 && active_tile_rows == tile_cover() &&
+         g.S == 1 && hx == 0 && h_list.empty() && !h_offload && !hk_plan && !regen_want && !lazy_lists &&
+         !checkpoint && !lr && !alch && !repeated_weights && !sender_chunk;
+}
 
 // node sort keys: species, ghosts (rows from owned on, input order) after the owned rows
 static __global__ void k_split_key(int64_t n, int64_t owned, int n_el, const int32_t* __restrict__ sp, int32_t* key) {
@@ -857,8 +866,13 @@ void ensure_sys_edges(CudaEngineImpl& E) {
 
 void CudaEngineImpl::build_tiles() {
   const int64_t NA = tile_cover();  // the owned rows only when the ghosts are skipped
-  if (tile_key[0] == version && tile_key[1] == active_tile_rows && tile_key[2] == int64_t(lazy_lists) &&
-      tile_key[3] == NA && !tiles.empty())
+  // One tile of all owned rows with graph-sized geometry, whose convs add dE/dH in their receiver pass: nothing
+  // reads its sender lists (a conv that does after all builds them, whole_lists), so a new graph skips their sort.
+  const bool unread = geo_off && conv_whole_all(*this) &&
+                      std::none_of(ops.begin(), ops.end(), [](const auto& op) { return op->tag == "edge_mlp"; });
+  const int64_t kind = lazy_lists ? 1 : unread ? 2 : 0;
+  if (tile_key[0] == version && tile_key[1] == active_tile_rows && tile_key[2] == kind && tile_key[3] == NA &&
+      !tiles.empty())
     return;
   tiles.clear();
   tile_max_edges = 0;
@@ -880,11 +894,33 @@ void CudaEngineImpl::build_tiles() {
     tile_key[3] = NA;
     return;
   }
-  build_sender_lists(R, seg, tiles, t_snodes, t_sptr, t_sedges, NA);
+  if (unread) tiles.push_back({0, NA, 0, 0, 0});
+  else build_sender_lists(R, seg, tiles, t_snodes, t_sptr, t_sedges, NA);
   tile_key[0] = version;
   tile_key[1] = active_tile_rows;
-  tile_key[2] = 0;
+  tile_key[2] = kind;
   tile_key[3] = NA;
+}
+// The sender lists build_tiles left out, for the pass that needs them (rows: the graph's, ghosts included).
+void CudaEngineImpl::whole_lists(int64_t rows) {
+  if (tile_key[2] != 2) return;
+  const int64_t n = g.N;
+  g.N = rows;
+  std::vector<Tile> one;
+  try {
+    build_sender_lists(gv.N, {0, g.E}, one, t_snodes, t_sptr, t_sedges, gv.N);
+  } catch (...) {
+    g.N = n;
+    throw;
+  }
+  g.N = n;
+  tiles[0] = one[0];  // (in place: the layer loop holds the tile)
+  tile_key[2] = 0;
+  gv.snodes.p = t_snodes.p + one[0].snode_off;
+  gv.send_ptr.p = t_sptr.p + one[0].sptr_off;
+  gv.send_edges32.p = t_sedges.p;
+  gv.n_snd = one[0].nsnd;
+  gv.send_base = 0;
 }
 
 // Receiver blocks of R rows: each block's edges stable-sorted by sender, its senders and where their edges start

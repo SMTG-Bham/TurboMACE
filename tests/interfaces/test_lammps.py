@@ -565,6 +565,125 @@ write_dump all custom final.dump id fx fy fz c_sa[1] c_sa[2] c_sa[3] c_sa[4] c_s
         assert rec[rec.index("rows") + 1] == str(len(atoms)) and rec[rec.index("ghosts") + 1] == "0", rec
 
 
+def _cuda_fold_script(plugin, model, precision, extra, case, atom_virials):
+    """NPT with rebuilds in the box of `case`; the thermo columns are the energy, the virial and the reduced sums."""
+    slab = case == "slab"
+    sa = ("compute sa all stress/atom NULL virial\n"
+          "compute sasum all reduce sum c_sa[1] c_sa[2] c_sa[3] c_sa[4] c_sa[5] c_sa[6]\n") if atom_virials else ""
+    return f"""units metal
+atom_style atomic
+boundary p p {"f" if slab else "p"}
+atom_modify map array
+read_data data.lmp
+{"" if slab else "change_box all triclinic"}
+plugin load {plugin}
+pair_style turbomace {model} precision {precision} {extra}
+pair_coeff * * H C O
+neighbor 0.3 bin
+neigh_modify every 1 delay 0 check yes
+velocity all create 1500.0 3 mom yes rot no
+timestep 0.0005
+fix npt all npt temp 1500.0 1500.0 0.05 {"x 0.0 0.0 0.2 y 0.0 0.0 0.2" if slab else "tri 0.0 0.0 0.2"}
+compute vir all pressure NULL virial
+compute pe all pe/atom
+compute pesum all reduce sum c_pe
+{sa}thermo_style custom step pe c_vir[1] c_vir[2] c_vir[3] c_vir[4] c_vir[5] c_vir[6] c_pesum {"c_sasum[1] c_sasum[4]" if sa else ""} lx
+thermo_modify format float %.17g
+thermo 5
+run 30
+write_dump all custom final.dump id fx fy fz {"c_sa[1] c_sa[2] c_sa[3] c_sa[4] c_sa[5] c_sa[6]" if sa else ""} modify sort id format float %.17g
+"""
+
+
+@pytest.mark.parametrize("case", ["box", "small_triclinic", "slab"])
+@pytest.mark.parametrize("variant,ranks", [("staged", 1), ("kk_staged", 1), ("staged", 2), ("kk_staged", 2)])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_lammps_cuda_fold_matches_halo_path(tmp_path, monkeypatch, model_path, precision, variant, ranks, case):
+    """On one rank the CUDA pair styles fold every ghost onto its owner and run without a halo (TM_LAMMPS_FOLD, the
+    default); with ghosts of other ranks they keep the halo, and the convolutions run on the owned rows as a whole
+    graph (TM_HALO_WHOLE). Each against its switch at 0 over NPT steps with neighbour-list rebuilds in a box several
+    cutoffs wide, a small sheared one with several images of each atom, and a slab: energies, per-atom energies and
+    virials, the virial and the final forces, to rounding. On the default path, not the suite's TM_DETERMINISTIC=1."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    model = model_path()
+    if case == "slab":
+        from ase.io import write
+
+        atoms = lammps_structure()
+        atoms.center(vacuum=6.0, axis=2)
+        write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
+    else:
+        atoms = _fold_case(tmp_path, case == "small_triclinic")
+    script = _cuda_fold_script(PLUGIN, model, precision, extra, case, atom_virials=not variant.startswith("kk"))
+    rows, final, errs = {}, {}, {}
+    monkeypatch.setenv("TM_LAMMPS_PROFILE", "1")
+    monkeypatch.setenv("TM_DETERMINISTIC", "0")
+    for fold in ("0", "1"):
+        monkeypatch.setenv("TM_LAMMPS_FOLD" if ranks == 1 else "TM_HALO_WHOLE", fold)
+        out, errs[fold] = run_lammps(tmp_path, ranks, script, RUN, stderr=True)
+        lines = out.splitlines()
+        i = next(k for k, l in enumerate(lines) if l.split()[:1] == ["Step"])
+        rows[fold] = np.array([[float(v) for v in l.split()] for l in lines[i + 1:]
+                               if l.split() and l.split()[0].isdigit()])
+        final[fold] = np.loadtxt(tmp_path / "final.dump", skiprows=9)
+        builds = [l for l in lines if "Neighbor list builds" in l]
+        assert builds and int(builds[-1].split("=")[1].split()[0]) >= 2, builds
+    assert rows["0"].shape == rows["1"].shape and len(rows["1"]) >= 6
+    assert np.ptp(rows["1"][:, -1]) > 0  # the box moved, and the images with it
+    rel = 1e-9 if precision == "fp64" else 2e-4
+    for k in range(1, rows["1"].shape[1]):
+        a, b = rows["0"][:, k], rows["1"][:, k]
+        assert np.abs(a - b).max() <= rel * max(1.0, np.abs(a).max()), (k, np.abs(a - b).max(), np.abs(a).max())
+    a, b = final["0"][:, 1:], final["1"][:, 1:]
+    assert np.abs(a - b).max() <= rel * max(1.0, np.abs(a).max()), np.abs(a - b).max()
+    assert "(images folded)" not in errs["0"]
+    rec = [l.split() for l in errs["1"].splitlines() if f"turbomace lammps profile] cuda-{precision}" in l]
+    assert len(rec) == ranks, errs["1"][-2000:]
+    if ranks == 1:
+        assert "(images folded)" in errs["1"] and rec[0][rec[0].index("rows") + 1] == str(len(atoms)), rec
+        assert int(rec[0][rec[0].index("builds") + 1]) < int(rec[0][rec[0].index("calls") + 1]), rec
+    else:
+        assert "(images folded)" not in errs["1"]
+
+
+@pytest.mark.parametrize("variant", ["staged", "kk_staged"])
+def test_lammps_cuda_ghosts_bring_an_element(tmp_path, monkeypatch, model_path, variant):
+    """Two ranks that own different elements (H and C on one, O on the other): each sees an element only on its
+    ghosts. Energy and forces equal turbomace.compute, on the default path (not TM_DETERMINISTIC=1)."""
+    PLUGIN, RUN, extra = lammps_variant(variant)
+    monkeypatch.setenv("TM_DETERMINISTIC", "0")
+    from ase.io import write
+    from turbomace import load
+
+    model = model_path()
+    atoms = lammps_structure()
+    atoms.wrap()
+    left = atoms.positions[:, 0] < 0.5 * atoms.cell[0, 0]
+    atoms.numbers[left] = np.where(atoms.numbers[left] == 8, 6, atoms.numbers[left])
+    atoms.numbers[~left] = 8
+    write(tmp_path / "data.lmp", atoms, format="lammps-data", specorder=["H", "C", "O"], masses=True)
+    ref = load(model, device="cuda", precision="fp64").compute(atoms)
+    out = run_lammps(tmp_path, 2, f"""units metal
+atom_style atomic
+boundary p p p
+atom_modify map array
+processors 2 1 1
+read_data data.lmp
+plugin load {PLUGIN}
+pair_style turbomace {model} precision fp64 {extra}
+pair_coeff * * H C O
+thermo_style custom step pe
+thermo_modify format float %.15g
+dump d all custom 1 split.dump id fx fy fz
+dump_modify d sort id format float %.15g
+run 0
+""", RUN)
+    E, F = float(np.sum(ref["energy"])), np.asarray(ref["forces"])
+    e = _energy_rows(out)[0][1]
+    assert abs(e - E) / len(atoms) < 1e-9 * max(1.0, abs(E) / len(atoms)), (e, E)
+    assert np.abs(_forces_dump(tmp_path, "split.dump") - F).max() < 1e-9 * max(1.0, np.abs(F).max())
+
+
 @pytest.mark.parametrize("ranks", [1, 2])
 def test_lammps_log_names_the_library_build(tmp_path, model_path, ranks):
     """The screen and log.lammps each have one line with the version and commit of libturbomace_lammps, above the

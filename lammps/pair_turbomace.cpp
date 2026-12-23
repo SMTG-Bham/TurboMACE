@@ -50,6 +50,8 @@ extern "C" __attribute__((weak)) int turbomace_lammps_read_timing(void *state, d
 extern "C" __attribute__((weak)) int turbomace_lammps_table_buffers(void *state, const void **p, size_t *n, int cap);
 extern "C" __attribute__((weak)) int turbomace_lammps_adopt_tables(void *state, const void *const *p, const size_t *n,
                                                                     int count);
+// weak: an older one lacks it (the CUDA engine then keeps every ghost as a row)
+extern "C" __attribute__((weak)) int turbomace_lammps_set_box(void *state, const double *cell);
 
 namespace {
 
@@ -571,6 +573,16 @@ double PairTurboMACE::init_one(int, int)
   return r_max;
 }
 
+// The CUDA engine folds the ghosts onto their owners when all are images of this rank's atoms, and forms the image
+// shifts from the box of the step.
+void PairTurboMACE::give_box()
+{
+  if (!turbomace_lammps_set_box) return;
+  const double *h = domain->h;  // xprd yprd zprd yz xz xy: rows a = (xprd 0 0), b = (xy yprd 0), c = (xz yz zprd)
+  const double cell[9] = {h[0], 0.0, 0.0, h[5], h[1], 0.0, h[4], h[3], h[2]};
+  turbomace_lammps_set_box(state, cell);
+}
+
 void PairTurboMACE::compute(int eflag, int vflag)
 {
   const bool timed = timing.on;  // compute turbomace/timing
@@ -642,6 +654,7 @@ void PairTurboMACE::compute(int eflag, int vflag)
   }
   if (field_model && api->set_field(state, efield, err, sizeof(err)) != 0)  // a MACEField model's field
     error->all(FLERR, "pair_style turbomace: {}", err);
+  give_box();
   double vir[9] = {0};
   if (vflag_atom) avir.resize(size_t(N) * 6);
   tm_halo_spec halo{int64_t(peer_rank.size()), peer_rank.data(), send_off.data(), send_rows.data(),

@@ -3,10 +3,10 @@
 import numpy as np
 
 
-def _cell(seed=3):
+def _cell(seed=3, reps=2):
     from ase.build import bulk
 
-    a = bulk("C", "diamond", a=3.57, cubic=True) * (2, 2, 2)
+    a = bulk("C", "diamond", a=3.57, cubic=True) * (reps, reps, reps)
     rng = np.random.default_rng(seed)
     a.set_atomic_numbers(rng.choice((1, 6, 8), size=len(a)))
     a.rattle(0.08, seed=seed)

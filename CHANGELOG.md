@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- CUDA LAMMPS runs on one rank fold ghost atoms onto their owners and use
+  the engine's single-domain kernels. With several ranks the convolutions
+  use whole-graph kernels on the owned atoms. Neighbour-list rebuilds keep
+  their GPU buffers and the halo stays set between them. Set
+  `TM_LAMMPS_FOLD=0` or `TM_HALO_WHOLE=0` to compare. Rounding can change.
+  LAMMPS inputs are unchanged, and `TM_LAMMPS_PROFILE=1` reports which
+  path ran.
+
 - On SM100, mixed spline evaluation can use compensated TF32 for the
   shared scalar and vector projection in large multispecies systems. The
   readout keeps its existing precision. Set `TM_SM100_MIXED_PROJECTION=0`

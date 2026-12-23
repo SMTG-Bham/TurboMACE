@@ -192,6 +192,7 @@ void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
 
   int flags = TM_DEVICE_INPUTS | TM_DEVICE_OUTPUTS;
   if (lmp->kokkos->gpu_aware_flag) flags |= TM_DEVICE_EXCHANGE;
+  give_box();
   char err[1024] = {0};
   double vir[9] = {0};
   tm_halo_spec halo{int64_t(peer_rank.size()), peer_rank.data(), send_off.data(), send_rows.data(),

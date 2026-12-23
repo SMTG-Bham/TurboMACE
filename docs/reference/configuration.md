@@ -899,10 +899,11 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_HALO_OVW=0` | Zero all gradients under a CPU halo. |
 | `TM_HALO_PAR=0` | Run the CPU halo exchange serially. |
 | `TM_HALO_TIME=1` | Measure CUDA halo waits with events at each exchange. |
+| `TM_HALO_WHOLE=0` | On CUDA without the halo overlap, keep the per-tile convolution kernels for a domain's owned rows. By default an untiled domain uses the whole-graph kernels, except with `TM_DETERMINISTIC=1`. |
 | `TM_LAMMPS_DEVICE=n` | Select the CUDA GPU shared by every LAMMPS rank. By default each rank picks a visible GPU by local rank. |
-| `TM_LAMMPS_FOLD=0` | Keep local periodic images as separate CPU LAMMPS ghost rows. |
+| `TM_LAMMPS_FOLD=0` | Keep local periodic images as separate CPU or CUDA LAMMPS ghost rows. CUDA folds them only when a rank has no ghosts of other ranks, as on one rank. |
 | `TM_LAMMPS_METAL_HALO=1` | Use the Metal engine halo on a single LAMMPS rank. |
-| `TM_LAMMPS_PROFILE=1` | Print CPU LAMMPS per-rank engine timings on teardown. |
+| `TM_LAMMPS_PROFILE=1` | Print CPU LAMMPS per-rank engine timings on teardown, or on CUDA the calls, graph builds and rows. |
 | `TM_SHARE_TABLES=0` | Keep one copy of the CPU spline tables per LAMMPS rank instead of one per NUMA node. |
 | `TM_SKIP_GHOSTS=0` | Process ghost rows in every layer of CPU or Metal halo runs. |
 

@@ -2596,8 +2596,19 @@ struct CConv : COp {
         !E.out_values.empty() || !E.grad_out_values.empty() || !E.inputs.empty()) return false;
     return short_basis_layout();
   }
+  // The basis takes its elements and their features from the owned rows, so a domain's ghosts must not bring
+  // an element of their own.
+  bool ghosts_in_basis(const CudaEngineImpl& E) const {
+    const auto& ep = E.g.elem_ptr_h;
+    const size_t ne = size_t(E.n_elements);
+    if (!E.whole_view || ep.size() != 2 * ne + 1) return false;
+    for (size_t e = 0; e < ne; ++e)
+      if (ep[ne + e + 1] > ep[ne + e] && ep[e + 1] == ep[e]) return false;
+    return true;
+  }
   bool basis_now(CudaEngineImpl& E, bool hx) {
-    if (!bs.ok || hx || E.alch || E.halo.on || E.gv.n0 != 0 || E.gv.N != E.g.N || E.gv.NH != E.g.N) return false;
+    if (!bs.ok || hx || E.alch || E.halo.on || E.gv.n0 != 0 || E.gv.N != E.g.N ||
+        (E.gv.NH != E.g.N && !ghosts_in_basis(E))) return false;
     if (E.geo_tiled || E.y_tiled || !E.tsegs.empty() || E.regen_active || E.g.counts_only || E.h_bound == in[0])
       return false;
     static const int64_t budget = env_int("TM_CONV_BASIS_MB", 4096) << 20;
@@ -7833,7 +7844,46 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     return true;
   }
   bool halo_delegate() const override { return true; }
+  // A domain's single tile of owned rows (owned_view) as an untiled graph of those rows, for the length of one
+  // pass: the kernels chosen for whole graphs then run on it. H keeps its own row count (gv.NH, ghosts included).
+  struct WholeView {
+    CudaEngineImpl& E;
+    const bool on;
+    const int64_t N = E.g.N, rows = E.active_tile_rows;
+    const bool geo = E.geo_tiled, y = E.y_tiled;
+    std::vector<CudaEngineImpl::TSeg> segs;
+    std::vector<int64_t> elem;
+    explicit WholeView(CudaEngineImpl& e)
+        : E(e), on(conv_atomic_env() && e.owned_view() && e.gv.n0 == 0 && e.gv.N == e.active_tile_rows) {
+      if (!on) return;
+      elem = E.gv.elem_ptr_h;
+      E.gv.elem_ptr_h.resize(size_t(E.n_elements) + 1);  // (the ghosts' ranges are empty in this view)
+      segs.swap(E.tsegs);
+      E.g.N = E.gv.N;
+      E.active_tile_rows = 0;
+      E.geo_tiled = E.y_tiled = E.halo.on = false;
+      E.whole_view = true;
+    }
+    ~WholeView() {
+      if (!on) return;
+      E.whole_view = false;
+      E.halo.on = true;
+      E.geo_tiled = geo;
+      E.y_tiled = y;
+      E.active_tile_rows = rows;
+      E.g.N = N;
+      segs.swap(E.tsegs);
+      E.gv.elem_ptr_h.swap(elem);
+    }
+    WholeView(const WholeView&) = delete;
+    WholeView& operator=(const WholeView&) = delete;
+  };
+  // the backward of such a view adds dE/dH in its receiver pass: no per-edge rows (conv_whole_all)
+  bool whole_planned(CudaEngineImpl& E) {
+    return conv_atomic_env() && conv_fuse_env() != 1 && k_recv_ga(E) && k_recv(E) && !split_on(E, 'r', E.active_tile_rows);
+  }
   void forward(CudaEngineImpl& E) override {
+    const WholeView whole(E);
     // TM_HALO_OVERLAP: the engine left this layer's exchange of H to this op (hx_now)
     const bool hx = E.hx_now;
     E.hx_now = false;
@@ -8120,6 +8170,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     return pair_sym == 1;
   }
   void backward(CudaEngineImpl& E) override {
+    const WholeView whole(E);
     const bool hx = E.hx_now;  // TM_HALO_OVERLAP: this op may return the ghost rows' dE/dH itself
     E.hx_now = false;
     if (E.gv.N == 0) return;
@@ -8222,6 +8273,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool gx = ga_fixed(!spline_w(E));  // (fixed point; else float atomics)
     const bool ga = ga_take(E) && kga && Hv.needs_grad && !fz && !hx && k_recv(E) && !split_on(E, 'r') &&
                     E.gv.n0 == 0 && E.gv.N == E.g.N && !E.geo_tiled && hi.H == Hv.data.p && Hv.grad.p;
+    if (whole.on && !ga && Hv.needs_grad) E.whole_lists(E.gv.NH);
     const bool joint_ga = ga && !gx && small_joint && kga == jit_recv_adjoint;
     // Keep the per-warp reduction throughout the two-block scheduling
     // range below. Choose on each launch because a model can change size.
@@ -8802,6 +8854,13 @@ bool conv_fixed_all(CudaEngineImpl& E) {
       any = true;
     }
   return any;
+}
+
+bool conv_whole_all(CudaEngineImpl& E) {
+  if (E.gh_mode == 1 || !E.owned_view()) return false;
+  for (const auto& op : E.ops)
+    if (auto* cv = dynamic_cast<CConv*>(op.get()); cv && E.val(cv->in[0]).needs_grad && !cv->whole_planned(E)) return false;
+  return true;
 }
 
 int64_t conv_gx_bytes(CudaEngineImpl& E, int64_t N) {

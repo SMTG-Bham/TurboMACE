@@ -188,6 +188,15 @@ int turbomace_lammps_read_timing(void* state, double* out, int n);
 int turbomace_lammps_table_buffers(void* state, const void** p, size_t* n, int cap);
 int turbomace_lammps_adopt_tables(void* state, const void* const* p, const size_t* n, int count);
 
+/* This step's box, its rows a, b, c, outside the table too (the pair styles declare it weak). With it the CUDA
+   engines fold the ghosts onto their owners when all of them are images of the rank's own atoms (halo peers with
+   peer_rank -1 only, as on one rank): they then run the periodic structure of the owned atoms without a halo. The
+   results are the same up to rounding, but the ghost rows get zero forces and per-atom virials, their owners the
+   sums. Call it before every compute(), since the shifts follow the box; NULL forgets the box, and every ghost
+   stays a row, as with a library or pair style from before it. TM_LAMMPS_FOLD=0 also keeps the rows. Returns -1 for a
+   NULL state. */
+int turbomace_lammps_set_box(void* state, const double* cell);
+
 #ifdef __cplusplus
 }
 #endif

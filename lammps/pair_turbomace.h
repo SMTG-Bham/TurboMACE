@@ -80,6 +80,7 @@ class PairTurboMACE : public Pair {
   void load_model();
   void remap_species();
   int64_t chunk_width() const;
+  void give_box();  // this step's box to the engine, before every compute
 
   std::string model_path, model_head, precision = "fp32", device_kind = "auto", gpu_aware_opt = "no", ghbuf_opt = "auto";
   bool on_cpu = false, on_metal = false, gpu_aware = false;
