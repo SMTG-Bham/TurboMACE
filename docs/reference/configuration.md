@@ -425,6 +425,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_HK_SYNC=0` | Prepare large pinned host-keep buffers in the background. |
 | `TM_HOST_RANKS=n` | Set the number of local ranks sharing host memory for CUDA halo offload. The default comes from the launcher. |
 | `TM_KEEP_REGEN=0` | Prioritise keeping extra layers over retaining regenerated edges. |
+| `TM_RELAX_FUSED=0` | Take fixed-cell L-BFGS steps of small CUDA systems with tensor operations instead of one kernel. |
 | `TM_LBFGS_COMPACT=0` / `=1` | Compute L-BFGS steps from the two-loop recursion, or from the compact form at every precision and on every device. The compact form is the default for fp64 on CUDA. |
 | `TM_LBFGS_LEAN=0` / `=1` | Select the in-place L-BFGS history update. Its automatic threshold is 2²⁰ rows. |
 | `TM_MD_EMPTY_CACHE=0` | Keep torch's cached neighbour-search blocks after large CUDA driver rebuilds. |

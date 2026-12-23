@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- CUDA `Relaxation` with `LBFGS`, a fixed cell, and at most 8,192 atoms per
+  structure takes each optimiser step in one kernel. Rounding can change.
+  Set `TM_RELAX_FUSED=0` to compare.
+
 - CUDA LAMMPS runs on one rank fold ghost atoms onto their owners and use
   the engine's single-domain kernels. With several ranks the convolutions
   use whole-graph kernels on the owned atoms. Neighbour-list rebuilds keep

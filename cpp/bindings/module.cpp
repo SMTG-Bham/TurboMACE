@@ -14,6 +14,7 @@
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_preload.hpp"
 #include "turbomace/cuda_md.hpp"
+#include "turbomace/cuda_relax.hpp"
 #include "turbomace/cuda_neighbors.hpp"
 #include "turbomace/nl_table.hpp"
 #include "turbomace/cuda_repeated.hpp"
@@ -948,6 +949,45 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("md_pre", [](const MdPreArgs& a, uintptr_t stream) { cuda_md_pre(a, stream); });
   m.def("md_post", [](int64_t n, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass, uintptr_t nstep,
                       uintptr_t stream) { cuda_md_post(n, half, vel, forces, inv_mass, nstep, stream); });
+
+  // the fused L-BFGS step of fixed-cell relaxations (turbomace.relax._fused, TM_RELAX_FUSED)
+  nb::class_<RelaxLbfgsArgs>(m, "RelaxLbfgsArgs")
+      .def("__init__", [](RelaxLbfgsArgs* p) { new (p) RelaxLbfgsArgs{}; })
+      .def_rw("n_atoms", &RelaxLbfgsArgs::n_atoms)
+      .def_rw("n_systems", &RelaxLbfgsArgs::n_systems)
+      .def_rw("pairs", &RelaxLbfgsArgs::pairs)
+      .def_rw("max_steps", &RelaxLbfgsArgs::max_steps)
+      .def_rw("fmax", &RelaxLbfgsArgs::fmax)
+      .def_rw("h0", &RelaxLbfgsArgs::h0)
+      .def_rw("maxstep", &RelaxLbfgsArgs::maxstep)
+      .def_rw("curvature_eps", &RelaxLbfgsArgs::curvature_eps)
+      .def_rw("offsets", &RelaxLbfgsArgs::offsets)
+      .def_rw("energy", &RelaxLbfgsArgs::energy)
+      .def_rw("forces", &RelaxLbfgsArgs::forces)
+      .def_rw("x", &RelaxLbfgsArgs::x)
+      .def_rw("last_energy", &RelaxLbfgsArgs::last_energy)
+      .def_rw("last_forces", &RelaxLbfgsArgs::last_forces)
+      .def_rw("steps", &RelaxLbfgsArgs::steps)
+      .def_rw("done", &RelaxLbfgsArgs::done)
+      .def_rw("converged", &RelaxLbfgsArgs::converged)
+      .def_rw("failed", &RelaxLbfgsArgs::failed)
+      .def_rw("s", &RelaxLbfgsArgs::s)
+      .def_rw("y", &RelaxLbfgsArgs::y)
+      .def_rw("sy", &RelaxLbfgsArgs::sy)
+      .def_rw("gamma", &RelaxLbfgsArgs::gamma)
+      .def_rw("valid", &RelaxLbfgsArgs::valid)
+      .def_rw("rinv", &RelaxLbfgsArgs::rinv)
+      .def_rw("yy", &RelaxLbfgsArgs::yy)
+      .def_rw("head", &RelaxLbfgsArgs::head)
+      .def_rw("prev_x", &RelaxLbfgsArgs::prev_x)
+      .def_rw("prev_g", &RelaxLbfgsArgs::prev_g)
+      .def_rw("has_prev", &RelaxLbfgsArgs::has_prev)
+      .def_rw("anchor", &RelaxLbfgsArgs::anchor)
+      .def_rw("work", &RelaxLbfgsArgs::work)
+      .def_rw("status", &RelaxLbfgsArgs::status)
+      .def_rw("scratch", &RelaxLbfgsArgs::scratch)
+      .def_rw("ticket", &RelaxLbfgsArgs::ticket);
+  m.def("relax_lbfgs", [](const RelaxLbfgsArgs& a, uintptr_t stream) { cuda_relax_lbfgs(a, stream); });
 
   m.def("_cuda_preload", [](int device, bool single) {
     if (single) f32::preload_modules(device);
