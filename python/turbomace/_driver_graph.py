@@ -203,6 +203,12 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
                 "metal_search": (pos.detach().clone(), cell.detach().clone() if torch.is_tensor(cell) else cell, pbc,
                                  float(r_list))}
     cells = {} if _regen_cells(tm, len(pos)) else None
+    held = _held_search(tm, pos, n_systems, r_list, cache, ws) if cells is None else None
+    if held is not None:  # the engine searches when it takes the graph (graph_inputs knows the species)
+        ws["tab_out"] = held[4]
+        return {"version": next_graph_version(), "fixed_cell": fixed_cell,
+                "ref": skin_reference(pos, cell, pbc, system, cache["ref"], tab=held[4]),
+                "engine_search": (pos, cell, pbc, system, float(r_list), held, cache["nl"])}
     counts_only = _counts_only(tm, len(pos)) if cells is not None else False
     _release_for_rebuild(tm, len(pos), _COUNTS_SEARCH_BYTES_PER_ATOM if counts_only is True else 0)
     engine_graph = isinstance(tm, TurboMACE) and tm.is_cuda  # the engine takes image indices: no per-edge system
@@ -254,6 +260,38 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
     return out
 
 
+def _held_search(tm, pos, n_systems, r_list, cache, ws):
+    """The prepared search in ``cache`` when the engine can repeat it itself (``engine.prepare_graph_search``: the graph
+    of the separate search, edge for edge, without its edge arrays and second synchronisation), else ``None``: rebuilds
+    of a small, fully periodic fixed-cell CUDA batch after its first list. ``TM_NL_ENGINE=0`` turns it off."""
+    from .model import _ENGINE_SEARCH_MAX_ATOMS, TurboMACE
+
+    if (cache is None or ws is None or not 0 < len(pos) <= _ENGINE_SEARCH_MAX_ATOMS or not isinstance(tm, TurboMACE)
+            or not tm.is_cuda or env_is("TM_NL_ENGINE", "0") or not hasattr(tm.engine, "prepare_graph_search")
+            or not pos.is_cuda or pos.dtype != torch.float64 or not pos.is_contiguous()):
+        return None
+    held = cache["nl"].get("search")
+    return held if held is not None and held[0] == (float(r_list), len(pos), int(n_systems), False) else None
+
+
+def _engine_search(tm, graph, species, system32, n_systems):
+    """Hand the graph of a :func:`_held_search` to the engine. When the engine declines (a list it does not take, or
+    an error in the positions, which the ordinary search reports), search as usual and leave the edges in ``graph``."""
+    pos, cell, pbc, system, r_list, held, cache = graph.pop("engine_search")
+    ids = cache.get("ids")  # host copies; a batch keeps its species and systems, and _version counts writes to them
+    if (ids is None or ids[0] is not species or ids[1] is not system32
+            or ids[2] != (species._version, system32._version)):
+        ids = cache["ids"] = (species, system32, (species._version, system32._version),
+                              species.cpu().numpy(), system32.cpu().numpy())
+    _, safe, _, total_bins, tab = held
+    if tm._prepare_search(pos, safe, tab, total_bins, ids[3], ids[4], n_systems, graph["version"], cutoff=r_list):
+        return True
+    snd, rcv, _, images = batched_neighbor_list(pos, cell, pbc, r_list, system, n_systems, compact=True,
+                                                with_system=False, prep=cache, trusted_system=True)
+    graph.update(sender=snd, receiver=rcv, esys=None, shifts_idx=images)
+    return False
+
+
 def _order_kw(tm, positions):
     """``positions=`` for a CPU or CUDA engine's spatial node order; nothing for other engines or stand-ins, whose
     ``prepare_graph`` need not take the keyword."""
@@ -286,6 +324,8 @@ def graph_inputs(tm, graph, species, system, cell, n_systems, own=True, position
             tm.prepare_graph_counts(species, system, cells, n_systems, graph["version"], **_order_kw(tm, positions))
             del cells
             _release_cached(tm, species)
+        return (None, None, None), {"cells": cell.contiguous()}
+    if "engine_search" in graph and _engine_search(tm, graph, species, system, n_systems):
         return (None, None, None), {"cells": cell.contiguous()}
     if own and "shifts_idx" in graph and _image_shift_engine(tm, graph["shifts_idx"]):
         images = graph["shifts_idx"]

@@ -121,3 +121,49 @@ def test_isolated_atoms(model):
     far.positions[1] += 50.0
     got = model.compute(far, skin=0.0)
     assert not np.any(got["forces"])
+
+
+@pytest.mark.parametrize("graph", ["1", "0"], ids=["graphs", "eager"])
+def test_md_rebuilds(model, monkeypatch, graph):
+    """Fixed-cell MD rebuilds its lists in the engine after the first one: the trajectory of the separate search."""
+    from turbomace.md import MD, NVT, Langevin
+
+    monkeypatch.setenv("TM_MD_GRAPH", graph)
+    atoms = []
+    for i, reps in enumerate((2, 3)):
+        a = _cell(reps=reps)
+        a.rattle(0.02, seed=i)
+        a.positions[0] += a.cell.array[0]  # an atom outside the cell
+        atoms.append(a)
+
+    def run(engine):
+        monkeypatch.setenv("TM_NL_ENGINE", engine)
+        before = model.engine.memory_report()["graph_searches"]
+        md = MD(model, ensemble=NVT(Langevin(friction=0.02)), timestep=2.0, seed=3, log_interval=10, skin=0.2)
+        out, stats = md.run(atoms, steps=60, temperature=1500.0, return_stats=True)
+        return out, stats, model.engine.memory_report()["graph_searches"] - before
+
+    want, stats, searches = run("0")
+    assert stats.rebuilds > 5 and searches == 0
+    got, again, searches = run("1")
+    assert again.rebuilds == stats.rebuilds and searches == stats.rebuilds - stats.batches  # (the first list of a batch)
+    for a, b in zip(want, got):
+        np.testing.assert_array_equal(a.atoms.positions, b.atoms.positions)
+        np.testing.assert_array_equal(a.atoms.get_velocities(), b.atoms.get_velocities())
+
+
+def test_md_rebuild_falls_back(model, monkeypatch):
+    """A list the engine declines comes from the separate search, with its errors."""
+    from turbomace import _driver_graph
+
+    monkeypatch.setattr(type(model), "_prepare_search", lambda self, *a, **k: False)
+    from turbomace.md import MD, NVE
+
+    atoms = _cell(reps=2)
+    atoms.rattle(0.02, seed=1)
+    used = []
+    ordinary = _driver_graph.batched_neighbor_list
+    monkeypatch.setattr(_driver_graph, "batched_neighbor_list", lambda *a, **k: used.append(1) or ordinary(*a, **k))
+    md = MD(model, ensemble=NVE(), timestep=2.0, seed=3, log_interval=10, skin=0.1)
+    _, stats = md.run(atoms, steps=40, temperature=1500.0, return_stats=True)
+    assert len(used) == stats.rebuilds > 1

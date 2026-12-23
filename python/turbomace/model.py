@@ -3000,9 +3000,10 @@ class TurboMACE:
         self._search_tab = (key, table) if pbc_np.all() else None
         return table
 
-    def _prepare_search(self, pos, system, tab, total_bins, species_np, system_np, S, version) -> bool:
-        """Search and build the graph of ``version`` in the engine; ``False`` when it needs the ordinary search and
-        :meth:`prepare_graph` (which also report any error in the input)."""
+    def _prepare_search(self, pos, system, tab, total_bins, species_np, system_np, S, version, cutoff=None) -> bool:
+        """Search (within ``cutoff``, default the model's ``r_max``) and build the graph of ``version`` in the engine;
+        ``False`` when it needs the ordinary search and :meth:`prepare_graph` (which also report any error in the
+        input)."""
         import torch
 
         _check_pending_result(self)
@@ -3011,8 +3012,9 @@ class TurboMACE:
         N = len(species_np)
         try:
             E = self.engine.prepare_graph_search(
-                N, S, pos.data_ptr(), system.data_ptr(), tab.data_ptr(), total_bins, float(self.r_max), species_np,
-                system_np, version, torch.cuda.current_stream(pos.device).cuda_stream)
+                N, S, pos.data_ptr(), system.data_ptr(), tab.data_ptr(), total_bins,
+                float(self.r_max if cutoff is None else cutoff), species_np, system_np, version,
+                torch.cuda.current_stream(pos.device).cuda_stream)
         except RuntimeError as exc:
             if _is_oom(exc) and not isinstance(exc, torch.cuda.OutOfMemoryError):
                 raise torch.cuda.OutOfMemoryError(f"CUDA out of memory in the TurboMACE engine ({exc})") from exc
