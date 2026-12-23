@@ -83,8 +83,11 @@ def test_tuned_nvt_replay(model, monkeypatch, bath, noise, fix_com):
         assert stats.skin == .64 and stats.rebuilds > 1 and stats.replays > 0
         return r
 
-    tuned = run("auto")
+    tuned, given = run("auto"), run(.64)
+    monkeypatch.setenv("TM_MD_NVT_TUNE", "0")  # stress at every step
     control = run(.64)
+    for key in ("get_positions", "get_velocities", "get_forces", "get_stress"):
+        np.testing.assert_array_equal(getattr(given.atoms, key)(), getattr(tuned.atoms, key)())
     for field in ("energy", "kinetic", "temperature", "pressure", "stress"):
         np.testing.assert_allclose(tuned.log[field], control.log[field], rtol=0, atol=1.e-9)
     for key in ("get_positions", "get_velocities", "get_forces", "get_stress"):

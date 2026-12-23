@@ -81,17 +81,17 @@ run. More frequent logging can make changing the captured graph costly.
 
 On SM100, `MD(model)` can use the [same scheduling policy](#sparse-output-nve)
 for constant-temperature runs with the built-in `NVT(Langevin())` or
-`NVT(Bussi())`. The system, model, timestep, skin and run length requirements
+`NVT(Bussi())`. The system, model, timestep and run length requirements
 above still apply. Both settings of `fix_com` are supported and the minimum
 log interval is 10 steps, the default. Temperature ramps, replica exchange
 and other thermostats keep the ordinary schedule.
 
-For fewer than 1,024 atoms, the driver keeps the ordinary schedule for
-fp32 and mixed models, and if the fastest initial atom would travel at
-least 0.019 Å in one step. Otherwise it uses a 0.64 Å skin and the 1.15
-planning factor. In fp32 and mixed a narrower list is no cheaper per call,
-so its extra rebuilds cost time on B200 (#1025). Larger systems keep
-their usual skin and planning factor. The driver skips unused virials,
+For fewer than 1,024 atoms, fp64 runs use a 0.64 Å skin and the 1.15
+planning factor, or the ordinary schedule if the fastest initial atom would
+travel at least 0.019 Å in one step. In fp32 and mixed a narrower list is no
+cheaper per call, so its extra rebuilds cost time on B200 (#1025) and the
+usual skin stays. Larger systems keep their usual skin and planning factor,
+and a numeric `skin` is always kept. The driver skips unused virials,
 while still evaluating forces and checking the neighbour list every step.
 Random draws, thermostat updates and centre-of-mass projection follow the
 selected NVT integrator. Set `TM_MD_NVT_TUNE=0` to disable this schedule

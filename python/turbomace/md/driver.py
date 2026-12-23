@@ -1043,7 +1043,7 @@ def _fixed_cell_tuning(cfg, items, dev, model):
         return None
     if (dev.type != "cuda" or torch.version.hip is not None
             or (env_set("TM_DETERMINISTIC") and not env_off("TM_DETERMINISTIC"))
-            or len(items) != 1 or cfg["skin"] != "auto"
+            or len(items) != 1
             or cfg["traj_interval"] or cfg["callback"] is not None
             or cfg["steps"] < 128 or cfg["force_dev"] or cfg["hma"] is not None
             or cfg["timestep"] != 1. or torch.cuda.get_device_capability(dev) != (10, 0)):
@@ -1058,12 +1058,14 @@ def _fixed_cell_tuning(cfg, items, dev, model):
     if (type(model) is not TurboMACE or model.radial != "spline"
             or " ".join(op.op for op in model.program.ops) not in (_MP, _MPA)):
         return None
+    if cfg["skin"] != "auto":  # a given width stays: NVT runs still leave out the virials they do not use
+        return float(cfg["skin"]) if type(ensemble) is NVT and cfg["skin"] > 0 else None
     if item.n >= AUTO_SKIN_ATOMS:
         return resolve_skin("auto", item.n, True)
     # The narrow NVT skin pays off only in fp64. In fp32 and mixed a 0.64 Å list is no cheaper per call than the
     # usual one, so its extra rebuilds and replays cost 6-17% on B200 (#1025).
     if type(ensemble) is NVT and getattr(model, "precision", "fp64") != "fp64":
-        return None
+        return resolve_skin("auto", item.n, True)
     # The initial displacement predicts cost only. Every step still checks the Verlet bound.
     step = np.linalg.norm(item.velocities, axis=1).max() * cfg["dt"]
     if step < .019:

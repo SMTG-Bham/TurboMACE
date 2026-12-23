@@ -35,6 +35,9 @@
   kernel for the first half of a step waits less for memory, and on SM100
   it now takes up to 4,096 atoms per structure instead of 1,280.
 
+- Fixed-cell NVT runs on SM100 also skip unused virials in fp32 and mixed
+  below 1,024 atoms and with a numeric `skin`.
+
 - fp64 L-BFGS relaxations on CUDA compute each step from the compact form
   of the update instead of the two-loop recursion, which takes about half
   the time per step up to 1,000 atoms. Rounding can change. Set

@@ -41,8 +41,10 @@ def test_tuning_scope(monkeypatch, ops):
             large = SimpleNamespace(**{**vars(item), "n": 4096})
             assert _fixed_cell_tuning(nvt, [large], dev, model) == .5
             for key, val in [("log_interval", 9), ("exchange_index", 0), ("ensemble", NVT(Berendsen())),
-                             ("skin", .5), ("callback", object()), ("traj_interval", 50)]:
+                             ("skin", 0.), ("callback", object()), ("traj_interval", 50)]:
                 assert _fixed_cell_tuning({**nvt, key: val}, [item], dev, model) is None
+            for one in (item, fast, large):  # a given skin stays and the unused virials are left out
+                assert _fixed_cell_tuning({**nvt, "skin": .8}, [one], dev, model) == .8
             mp.setattr(torch.cuda, "get_device_capability", lambda device: (8, 0))
             assert _fixed_cell_tuning(nvt, [item], dev, model) is None
         with monkeypatch.context() as mp:
@@ -50,10 +52,11 @@ def test_tuning_scope(monkeypatch, ops):
             assert _fixed_cell_tuning(nvt, [item], dev, model) is None
             assert _fixed_cell_tuning(cfg, [item], dev, model) == .64
 
-    # The narrow NVT skin is fp64 only (#1025). NVE and large NVT cells keep their schedule in every precision.
+    # The narrow NVT skin is fp64 only (#1025), fp32 and mixed keep the usual width. NVE and large NVT cells keep their
+    # schedule in every precision.
     nvt = dict(cfg, ensemble=NVT(Langevin()), log_interval=10)
     large = SimpleNamespace(**{**vars(item), "n": 4096})
-    for precision, narrow in [("fp64", .64), ("fp32", None), ("mixed", None)]:
+    for precision, narrow in [("fp64", .64), ("fp32", 1.), ("mixed", 1.)]:
         with monkeypatch.context() as patch:
             patch.setattr(model, "precision", precision, raising=False)
             assert _fixed_cell_tuning(nvt, [item], dev, model) == narrow
