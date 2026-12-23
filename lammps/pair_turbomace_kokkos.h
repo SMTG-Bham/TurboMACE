@@ -32,7 +32,8 @@ class PairTurboMACEKokkos : public PairTurboMACE {
   ~PairTurboMACEKokkos() override;
   void compute(int, int) override;
   void init_style() override;
-  void build_edges(int64_t N);  // public: nvcc's device lambdas need a public enclosing function
+  void build_edges();  // public: nvcc's device lambdas need a public enclosing function
+  void set_species(int64_t N);
   bool refresh_species(int64_t N);
 
  protected:

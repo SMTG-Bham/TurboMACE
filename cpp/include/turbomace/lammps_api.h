@@ -197,6 +197,16 @@ int turbomace_lammps_adopt_tables(void* state, const void* const* p, const size_
    NULL state. */
 int turbomace_lammps_set_box(void* state, const double* cell);
 
+/* The engine's own neighbour search, outside the table too (the pair styles declare it weak): 1 when this state finds
+   the neighbours of its graphs itself from now on, 0 when it needs the caller's edges, -1 for a NULL state. After 1,
+   compute() takes n_edges -1 and null sender and receiver, and a new graph version searches all pairs within `cutoff`
+   (the model's plus the skin) among the positions of that call, on the GPU, and keeps only the cell list: every
+   tile's edges come from it, so neither the edges nor a neighbour list of LAMMPS take memory and their number is not
+   limited to 2^31. Needs turbomace_lammps_set_box; `periodic` are the box's three flags. For CUDA engines and models
+   without long-range sums, from 2^21 atoms per rank (`atoms`, the same on every rank; 0: never), where the engine
+   always works in tiles. TM_LAMMPS_SEARCH=1 takes any size, 0 none. */
+int turbomace_lammps_search(void* state, double atoms, double cutoff, const int* periodic);
+
 #ifdef __cplusplus
 }
 #endif

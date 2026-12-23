@@ -106,6 +106,47 @@ __global__ void k_nl_offsets(int n, int bins, const int64_t* sorted, int64_t* of
   offsets[b] = lo;
 }
 
+// cuda_nl_sort: 32-bit keys and atom ids in, the int64 order and bin starts out
+__global__ void k_nl_sort_in(int64_t n, const int64_t* __restrict__ bin_id, uint32_t* __restrict__ keys,
+                             uint32_t* __restrict__ ids) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  keys[i] = uint32_t(bin_id[i]);
+  ids[i] = uint32_t(i);
+}
+
+__global__ void k_nl_sort_order(int64_t n, const uint32_t* __restrict__ ids, int64_t* __restrict__ order) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) order[i] = ids[i];
+}
+
+__global__ void k_nl_sort_starts(int64_t n, int64_t bins, const uint32_t* __restrict__ keys,
+                                 int64_t* __restrict__ starts) {
+  const int64_t b = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (b > bins) return;
+  int64_t lo = 0, hi = n;
+  while (lo < hi) {
+    const int64_t mid = (lo + hi) / 2;
+    if (int64_t(keys[mid]) < b) lo = mid + 1;
+    else hi = mid;
+  }
+  starts[b] = lo;
+}
+
+__global__ void k_nl_ghosts(int64_t n, int64_t n_owned, int64_t* __restrict__ counts, int64_t* __restrict__ ghosts) {
+  const int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  ghosts[i] = i < n_owned ? counts[i] - ghosts[i] : 0;
+  if (i >= n_owned) counts[i] = 0;
+}
+
+__global__ void k_nl_total(int64_t n, const int64_t* __restrict__ counts, unsigned long long* __restrict__ total) {
+  const int64_t step = int64_t(gridDim.x) * blockDim.x;
+  unsigned long long s = 0;
+  for (int64_t i = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; i < n; i += step) s += counts[i];
+  if (s) atomicAdd(total, s);
+}
+
 constexpr int kSmallN = 4096;
 constexpr int kSmallBlock = 1024;
 
@@ -668,6 +709,49 @@ size_t cuda_nl_radix(int n, int bins, uintptr_t keys, uintptr_t sorted, uintptr_
     check_launch("bin offsets");
   }
   return bytes;
+}
+
+void cuda_nl_ghosts(int64_t n, int64_t n_owned, uintptr_t counts, uintptr_t ghosts, uintptr_t stream) {
+  if (n <= 0) return;
+  k_nl_ghosts<<<unsigned((n + 255) / 256), 256, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
+      n, n_owned, ptr<int64_t>(counts), ptr<int64_t>(ghosts));
+  check_launch("ghost counts");
+}
+
+void cuda_nl_total(int64_t n, uintptr_t counts, uintptr_t total, uintptr_t stream) {
+  const auto st = reinterpret_cast<cudaStream_t>(stream);
+  if (cudaMemsetAsync(ptr<void>(total), 0, sizeof(int64_t), st) != cudaSuccess)
+    throw std::runtime_error("neighbour list: edge total");
+  if (n <= 0) return;
+  k_nl_total<<<unsigned(std::min<int64_t>((n + 255) / 256, 1024)), 256, 0, st>>>(n, ptr<const int64_t>(counts),
+                                                                                 ptr<unsigned long long>(total));
+  check_launch("edge total");
+}
+
+void cuda_nl_sort(int64_t n, int64_t bins, uintptr_t bin_id, uintptr_t order, uintptr_t bin_start, uintptr_t stream) {
+  if (n <= 0 || n >= INT32_MAX || bins < 1 || bins >= INT32_MAX)
+    throw std::invalid_argument("neighbour list: the bin sort needs 1 to 2^31 - 2 atoms and bins");
+  const auto st = reinterpret_cast<cudaStream_t>(stream);
+  auto ck = [](cudaError_t e, const char* what) {
+    if (e != cudaSuccess) cuda_detail::throw_cuda_error(e, std::string(what) + ": " + cudaGetErrorString(e));
+  };
+  cuda_detail::DeviceBuffer<uint32_t> buf;
+  buf.ensure_exact(size_t(n) * 4);
+  cub::DoubleBuffer<uint32_t> keys(buf.p, buf.p + n), ids(buf.p + 2 * n, buf.p + 3 * n);
+  const unsigned blocks = unsigned((n + 255) / 256);
+  k_nl_sort_in<<<blocks, 256, 0, st>>>(n, ptr<const int64_t>(bin_id), keys.Current(), ids.Current());
+  check_launch("bin sort");
+  int bits = 1;
+  while ((int64_t(1) << bits) < bins) ++bits;
+  size_t bytes = 0;
+  ck(cub::DeviceRadixSort::SortPairs(nullptr, bytes, keys, ids, int(n), 0, bits, st), "bin sort");
+  cuda_detail::DeviceBuffer<char> tmp;
+  tmp.ensure_exact(std::max<size_t>(bytes, 1));
+  ck(cub::DeviceRadixSort::SortPairs(tmp.p, bytes, keys, ids, int(n), 0, bits, st), "bin sort");
+  k_nl_sort_order<<<blocks, 256, 0, st>>>(n, ids.Current(), ptr<int64_t>(order));
+  k_nl_sort_starts<<<unsigned((bins + 256) / 256), 256, 0, st>>>(n, bins, keys.Current(), ptr<int64_t>(bin_start));
+  check_launch("bin order");
+  ck(cudaStreamSynchronize(st), "bin sort");
 }
 
 void cuda_nl_scan(int64_t n_atoms, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream) {

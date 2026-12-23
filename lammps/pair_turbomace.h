@@ -87,6 +87,7 @@ class PairTurboMACE : public Pair {
   bool on_cpu = false, on_metal = false, gpu_aware = false;
   bool kokkos_variant = false;  // turbomace/kk: the exchange follows -pk kokkos gpu/aware
   bool long_range = false;      // a polar model: set_polar every step (any engine; CPU and Metal on one rank)
+  bool engine_search = false;   // the engine finds the neighbours, LAMMPS builds no list (init_style decides)
   bool field_model = false;     // a MACEField model: set_field every step (CPU, any number of ranks)
   bool les = false;             // a MACELES model: long_range too; refused by turbomace/kk
   double total_charge = 0.0, total_spin = 1.0;  // the structure's, for polar models (charge, spin keywords)
@@ -124,6 +125,7 @@ class PairTurboMACE : public Pair {
   void free_shared_tables();
   int discovering = 0;  // 2: carry (owner rank, owner row) to the ghosts
   void build_halo();
+  void take_halo();  // build_halo, unless the engine needs no ghosts
 
   // opt-in FourierD3 (fourier_d3 keyword): reciprocal-space D3(BJ) of the whole periodic box, added to the
   // model. Rank 0 gathers every mapped atom (in atom-ID order), evaluates it and scatters the forces back.

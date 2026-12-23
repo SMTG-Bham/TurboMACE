@@ -52,6 +52,8 @@ extern "C" __attribute__((weak)) int turbomace_lammps_adopt_tables(void *state, 
                                                                     int count);
 // weak: an older one lacks it (the CUDA engine then keeps every ghost as a row)
 extern "C" __attribute__((weak)) int turbomace_lammps_set_box(void *state, const double *cell);
+// weak: an older one lacks it (the graphs then always come from LAMMPS neighbour lists)
+extern "C" __attribute__((weak)) int turbomace_lammps_search(void *state, double atoms, double cutoff, const int *periodic);
 
 namespace {
 
@@ -531,7 +533,19 @@ void PairTurboMACE::init_style()
                       "them wrongly)", update->unit_style);
   if (force->newton_pair == 0) error->all(FLERR, "pair_style turbomace requires newton pair on");
   if (atom->tag_enable == 0) error->all(FLERR, "pair_style turbomace requires atom IDs");
-  neighbor->add_request(this, NeighConst::REQ_FULL);
+  // Large CUDA runs: the engine finds the neighbours itself at every rebuild, so LAMMPS builds no list. Its list has
+  // the same pairs unless it leaves some out (exclusions, bonded neighbours, NULL types, hybrid).
+  engine_search = false;
+  if (turbomace_lammps_search && turbomace_lammps_set_box) {
+    bool all = force->pair == this && atom->molecular == Atom::ATOMIC && neighbor->nex_type == 0 &&
+        neighbor->nex_group == 0 && neighbor->nex_mol == 0;
+    for (int t = 1; t <= atom->ntypes; ++t) all = all && species_of_type[size_t(t)] >= 0;
+    const int periodic[3] = {domain->xperiodic, domain->yperiodic, domain->zperiodic};
+    engine_search = turbomace_lammps_search(state, all ? double(atom->natoms) / comm->nprocs : 0.0,
+                                            r_max + neighbor->skin, periodic) == 1;
+  }
+  last_rows = -1;  // the first step takes a new graph, from the list or the search
+  if (!engine_search) neighbor->add_request(this, NeighConst::REQ_FULL);
   // the halo discovery's forward communication: two doubles per atom (owner rank, owner row)
   comm_forward = 2;
   comm_reverse = 0;
@@ -617,9 +631,9 @@ void PairTurboMACE::compute(int eflag, int vflag)
     if (timed) timing.tg = Timing::clk::now();
     sender.clear();
     receiver.clear();
-    const int inum = list->inum;
-    const int *ilist = list->ilist, *numneigh = list->numneigh;
-    int **firstneigh = list->firstneigh;
+    const int inum = engine_search ? 0 : list->inum;
+    const int *ilist = engine_search ? nullptr : list->ilist, *numneigh = engine_search ? nullptr : list->numneigh;
+    int **firstneigh = engine_search ? nullptr : list->firstneigh;
     for (int ii = 0; ii < inum; ++ii) {
       const int i = ilist[ii];
       if (species_of_type[type[i]] < 0) continue;
@@ -630,7 +644,7 @@ void PairTurboMACE::compute(int eflag, int vflag)
         receiver.push_back(i);
       }
     }
-    build_halo();
+    take_halo();
     last_rows = N;
     if (timed) timing.graph += Timing::ms(timing.tg);
   }
@@ -665,7 +679,8 @@ void PairTurboMACE::compute(int eflag, int vflag)
   // reads a null edge list as "not given", so hand it a valid pointer
   static const int32_t none_edge = 0;
   const int32_t *snd = sender.empty() ? &none_edge : sender.data(), *rcv = receiver.empty() ? &none_edge : receiver.data();
-  const int rc = api->compute(state, gpu_aware ? TM_DEVICE_EXCHANGE : 0, nlocal, nghost, int64_t(sender.size()), pos.data(), species.data(),
+  const int64_t n_edge = engine_search ? -1 : int64_t(sender.size());
+  const int rc = api->compute(state, gpu_aware ? TM_DEVICE_EXCHANGE : 0, nlocal, nghost, n_edge, pos.data(), species.data(),
                               snd, rcv, &halo, version, chunk_width(),
                               &exchange_trampoline, this,
                               node_e.data(), frc.data(), vflag_global ? vir : nullptr,
@@ -697,6 +712,14 @@ void PairTurboMACE::compute(int eflag, int vflag)
     timing.total += Timing::ms(timing.t0);
     ++timing.calls;
   }
+}
+
+void PairTurboMACE::take_halo()
+{
+  if (!engine_search || comm->nprocs > 1) return build_halo();
+  peer_rank.clear();  // one rank whose engine searches the periodic box: the ghosts are not used
+  send_rows.clear();
+  recv_rows.clear();
 }
 
 // The halo of the current neighbour lists. Each ghost learns its owner (rank, row) from one LAMMPS forward

@@ -10,6 +10,11 @@
   LAMMPS inputs are unchanged, and `TM_LAMMPS_PROFILE=1` reports which
   path ran.
 
+- CUDA LAMMPS runs from 2^21 atoms per rank find their neighbours in the
+  engine and build no LAMMPS neighbour list. A rank is no longer limited to
+  2^31 neighbour pairs (about 20 million atoms). Set `TM_LAMMPS_SEARCH=0` for
+  the LAMMPS list. Rounding can change.
+
 - `turbomace/kk` runs on the GPU that KOKKOS uses. With `-k on g 1`, two
   ranks and two visible GPUs, the second rank stopped with an illegal
   memory access.

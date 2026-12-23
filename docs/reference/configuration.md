@@ -907,6 +907,8 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_LAMMPS_FOLD=0` | Keep local periodic images as separate CPU or CUDA LAMMPS ghost rows. CUDA folds them only when a rank has no ghosts of other ranks, as on one rank. |
 | `TM_LAMMPS_METAL_HALO=1` | Use the Metal engine halo on a single LAMMPS rank. |
 | `TM_LAMMPS_PROFILE=1` | Print CPU LAMMPS per-rank engine timings on teardown, or on CUDA the calls, graph builds and rows. |
+| `TM_LAMMPS_SEARCH=0/1` | Whether the CUDA engine finds the neighbours of a LAMMPS run itself, without a LAMMPS neighbour list: never (0) or at any size (1). By default it does from 2^21 atoms per rank. Long-range models, `pair_style hybrid`, NULL types, `neigh_modify exclude`, molecular atom styles and `TM_LAMMPS_FOLD=0` always use the LAMMPS list. |
+| `TM_LAMMPS_STORE_EDGES=0/1` | When the engine finds the neighbours of a LAMMPS run, recompute the edges of every tile at each step (0) or store them (1, up to 2^31 - 1 edges). By default they are stored while they take less than 40% of the device memory (25% in fp64). |
 | `TM_SHARE_TABLES=0` | Keep one copy of the CPU spline tables per LAMMPS rank instead of one per NUMA node. |
 | `TM_SKIP_GHOSTS=0` | Process ghost rows in every layer of CPU or Metal halo runs. |
 

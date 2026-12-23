@@ -50,6 +50,15 @@ void cuda_nl_prep_small(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintpt
 // Reuse counts and starts as sorted keys and input indices before the pair pass.
 size_t cuda_nl_radix(int n, int bins, uintptr_t keys, uintptr_t sorted, uintptr_t ids, uintptr_t order,
                      uintptr_t offsets, uintptr_t status, uintptr_t workspace, size_t bytes, uintptr_t stream);
+// The stable bin order of any number of atoms below 2^31 and the bins' first positions in it: ``bin_id`` int64 [n] is
+// read, ``order`` int64 [n] and ``bin_start`` int64 [bins + 1] are written. Allocates 16 bytes per atom of scratch and
+// frees it (synchronizes).
+void cuda_nl_sort(int64_t n, int64_t bins, uintptr_t bin_id, uintptr_t order, uintptr_t bin_start, uintptr_t stream);
+// A domain's counts-only search: from the neighbours of every row (``counts``) and those below row ``n_owned``
+// (``ghosts``), both int64 [n], to the owned rows' neighbours and how many of them are ghosts, 0 in the ghosts' rows.
+void cuda_nl_ghosts(int64_t n, int64_t n_owned, uintptr_t counts, uintptr_t ghosts, uintptr_t stream);
+// ``total`` (int64) = the sum of ``counts`` [n].
+void cuda_nl_total(int64_t n, uintptr_t counts, uintptr_t total, uintptr_t stream);
 void cuda_nl_scan(int64_t n_atoms, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream);
 
 // The engine's own search (prepare_graph_search), after cuda_nl_prep_small and the count pass of cuda_nl_pairs: the row
