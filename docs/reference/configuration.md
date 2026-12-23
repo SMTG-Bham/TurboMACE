@@ -804,7 +804,8 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_REX_TC=1` | Use the compensated TF32 tensor-core kernel for CUDA's exact radial products (instead of cuBLAS fp32) and the first-layer basis path's backward products (instead of the plain-FMA kernel). |
 | `TM_REX_VALUES=0` | Compute exact radial derivatives during the tiled CUDA forward pass and retain derivative evaluation for untiled energy-only quintic calls. |
 | `TM_REX_VIEW=0` | Keep full-graph exact radial weights in tiled CUDA calls. |
-| `TM_CONV_BASIS_MB=n` | CUDA basis budget in MiB (default 4096). The optional projected table on small graphs is limited to the smaller of this value and 32 MiB. Zero disables that table. |
+| `TM_CONV_BASIS_FREE_MB=n` | Size in MiB from which the CUDA first-layer basis products need room for a neighbour-list rebuild beside them (default 4096). |
+| `TM_CONV_BASIS_MB=n` | Limit of the CUDA first-layer basis products in MiB. By default they take up to 4096 MiB when that fits, and more while the next neighbour-list rebuild still fits beside them (12 kB per atom for three elements in fp32, twice that in fp64). The optional projected table on small graphs is limited to the smaller of this value and 32 MiB. Zero disables both. |
 | `TM_RO_FB=0` | Keep the backward pass separate from the CUDA readout forward pass. This also disables the combined scalar contraction and readout derivative. |
 | `TM_SPLINE_PLANES=0` | Use interleaved fp64 CUDA spline coefficients and disable compact angular storage. The fp64 atomic receiver then uses the general coefficient lookup and derivative evaluation. This also disables the direct paired reads and automatic 24-edge staging of the SM100 fp64 forward kernel. |
 | `TM_SYMCON_ATOMS=n`, `TM_SYMCON_ATOMS_BWD=n`, `TM_SYMCON_ATOMS_N=n` | Tune nodes per thread (1–8) and minimum graph size (default 8192 nodes) of CUDA's depth-first symmetric-contraction kernels. Defaults are 4 forward, 4 fp32 backward and 2 fp64 backward. The coupling-tree kernels run one node per thread. |
@@ -895,7 +896,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_DD_CONNECT_TIMEOUT=s` | Set the distributed startup timeout in seconds (default 1800). |
 | `TM_DD_SHM=0` | Exchange CPU halo data through gloo. By default, ranks on one x86-64 node use shared memory when all have access to a writable `/dev/shm`. |
 | `TM_DD_CONS_SPARSE=1` | Enable sparse domain-decomposition constraint exchange. FixCom and FixSymmetry require dense exchange. |
-| `TM_HALO_OVERLAP=0/1/2` | On CUDA, 0 uses the original halo order, 1 overlaps exchange with interior work, and 2 uses the same tile order without overlap. DomainSystem requests 1. Host offload and polar all-reduces constrain overlap. |
+| `TM_HALO_OVERLAP=0/1/2` | On CUDA, 0 uses the original halo order, 1 overlaps exchange with interior work, and 2 uses the same tile order without overlap. DomainSystem requests 0 while a rank runs untiled and 1 once it runs in tiles. Host offload and polar all-reduces constrain overlap. |
 | `TM_HALO_OVW=0` | Zero all gradients under a CPU halo. |
 | `TM_HALO_PAR=0` | Run the CPU halo exchange serially. |
 | `TM_HALO_TIME=1` | Measure CUDA halo waits with events at each exchange. |

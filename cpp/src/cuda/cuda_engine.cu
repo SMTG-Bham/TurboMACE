@@ -1992,6 +1992,7 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   int64_t ws = 0;
   for (const auto& op : E.ops) ws += int64_t(op->workspace_bytes());
   m["op_workspaces"] = ws;
+  m["conv_basis_large"] = E.large_held();  // the first layer's basis products when over 4 GiB (TM_CONV_BASIS_MB)
   m["radial_exact_scratch"] = bytes(E.rex_scratch);
   // Diagnostics overlap op_workspaces and radial_exact_scratch; the estimate uses the actual largest tile.
   m["radial_exact_held"] = rex_held(E);
@@ -2009,6 +2010,7 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["conv_spline_loc"] = E.loc_held();  // per-edge spline locations of the conv passes (TM_CONV_LOC)
   m["node_forces"] = bytes(E.f_int) + bytes(E.w_node) + bytes(E.tile_w) + bytes(E.vir_acc);
   m["tile_rows_active"] = E.active_tile_rows;
+  m["domain_tiled"] = E.domain_tiled ? 1 : 0;  // a domain's owned rows did not run as one tile (DomainSystem)
   m["regen_active"] = E.regen_active ? 1 : 0;       // the last call regenerated its tiles' edges
   m["graph_counts_only"] = g.counts_only ? 1 : 0;      // the graph holds row_ptr only (prepare_graph_counts)
   m["host_offload_cache"] = E.h_held();                               // device: the row cache's bookkeeping
@@ -2617,6 +2619,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     if (env_flag("TM_DEBUG")) fprintf(stderr, "cuda graph: reusing static plan for %lld atoms\n", (long long)N);
   } else {
     const bool grads = need_forces || need_virial;
+    E.large_check(N, Ne, grads);
     const bool ckpt_prev = E.checkpoint;
     E.checkpoint = E.ckpt_user;  // the choices below estimate the plan the user asked for
     E.est_f_given = forces && need_forces;  // tiled plans then keep no per-atom force buffer (tiled_need)
@@ -2641,6 +2644,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     // a domain's ghosts: tiled layers cover only the owned rows; untiled, one tile of them
     // (not for polar models: their long-range stage reads every node, ghosts included)
     const bool skip_ghosts = !E.cover_full && !E.lr && E.tile_cover() < N;
+    E.domain_tiled = skip_ghosts && rows > 0 && rows < E.tile_cover();
     if (rows <= 0 && skip_ghosts) rows = E.tile_cover();
     // TM_HALO_OVERLAP: instead of one tile of the owned rows, tiles of the interior rows' count, so the first
     // tile is the interior rows ([0, n_interior)) and the others hold the boundary rows (two tiles when the interior is

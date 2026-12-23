@@ -32,8 +32,8 @@ _RELEASE_ATOMS = 1 << 20
 def _halo_overlap(tm=None) -> bool:
     """Whether the CUDA engine overlaps its halo exchanges with the work that does not need the ghost rows, so
     the exchange callback runs on a thread of its own: ``TM_HALO_OVERLAP`` when set (``1``; ``0`` off, ``2`` the
-    overlap's node order without it), else the engine's ``halo_overlap`` (DomainSystem sets 1). Read per exchange, as
-    the engine reads it per call."""
+    overlap's node order without it), else the engine's ``halo_overlap`` (set by DomainSystem). Read per exchange,
+    as the engine reads it per call."""
     v = os.environ.get("TM_HALO_OVERLAP", "").strip()
     if v:
         return v == "1"
@@ -66,13 +66,15 @@ class DomainSystem:
         long-range sums of polar and MACELES models over the structure's atoms are all-reduced over the ranks; a
         MACEField model's field blocks act on each atom's own features. ``None``: none of these models.
     halo_overlap : bool, optional
-        CUDA: overlap each layer's halo exchange with the work on the atoms that have no ghost neighbour (default; the
-        engine's ``halo_overlap = 1``). ``TM_HALO_OVERLAP`` overrides it (``0`` off). Results agree with the
-        exchange-first order to rounding.
+        CUDA: overlap each layer's halo exchange with the work on the atoms that have no ghost neighbour (the
+        engine's ``halo_overlap``). The default, ``None``, exchanges first while this rank's owned atoms fit the GPU
+        as one untiled graph, whose kernels are faster than the time the overlap hides, and overlaps from the
+        neighbour-list rebuild after a call that ran in tiles. ``TM_HALO_OVERLAP`` overrides it (``0`` off). The two
+        orders agree to rounding.
     """
 
     def __init__(self, model, atoms, comm, skin: float = 0.0, halo_buffer_mb: float = 256.0, features=None,
-                 polar=None, halo_overlap: bool = True):
+                 polar=None, halo_overlap: bool | None = None):
         if not getattr(model, "supports_domains", True):
             raise NotImplementedError(f"{type(model).__name__} does not support domain decomposition")
         if getattr(model, "is_hip", False):
@@ -88,6 +90,7 @@ class DomainSystem:
         engine = getattr(model, "engine", None)
         if engine is not None and hasattr(engine, "halo_overlap"):  # (CUDA engines; TM_HALO_OVERLAP still wins)
             engine.halo_overlap = 1 if halo_overlap else 0
+        self._auto_overlap = halo_overlap is None and hasattr(engine, "halo_overlap")
         self.features = features or None
         self.polar = polar
         self.grid: Grid = atoms.grid
@@ -126,6 +129,8 @@ class DomainSystem:
         from ..neighbors import batched_neighbor_list
 
         at, tm, dev = self.atoms, self.tm, self.atoms.device
+        if self._auto_overlap and self.version is not None:  # (here only: the graph's node order depends on it)
+            tm.engine.halo_overlap = int(tm.engine.memory_report().get("domain_tiled", 0) > 0)
         if self.version is None:
             # First build. Every later one follows _migrate, which sends the atoms that left this rank's domain to
             # their owners; atoms restored from a checkpoint on the same grid are on the rank that saved them, up
@@ -199,7 +204,11 @@ class DomainSystem:
             self._set_halo()
             self._install_halo()
         else:
-            tm.engine.set_owned_rows(n_own, N)  # ghosts after the owned atoms: tiled layers skip them
+            # One domain has no ghosts and nothing to exchange: the engine runs it as a plain periodic structure
+            # (basis kernels, graph replay). The long-range models still sum through the halo's all-reduce.
+            self._alone = self.comm.size == 1 and n_gh == 0 and self.polar is None and dev.type == "cuda"
+            # ghosts after the owned atoms: tiled layers skip them
+            tm.engine.set_owned_rows(*((-1, -1) if self._alone else (n_own, N)))
         if snd is None:  # counts-only (an empty list falls back to the arrays)
             tm.prepare_graph_counts(self.species, self.system32, cells, 1, self.version)  # (and its cell list)
             n_edges = int(cells["n_edges"])
@@ -515,7 +524,9 @@ class DomainSystem:
         tm = self.tm
         sendbuf, recvbuf = self._bufs
         # the halo lives only for this call: the model can be used elsewhere in between
-        if getattr(tm.engine, "halo_host", False):  # Gaudi (#178): host tensors, the model moves the rows
+        if self._alone:
+            pass
+        elif getattr(tm.engine, "halo_host", False):  # Gaudi (#178): host tensors, the model moves the rows
             tm.engine.set_halo(list(self.send_off), self._send_idx, list(self.recv_off), self._recv_idx, sendbuf,
                                recvbuf, self._exchange, cap=int(self._halo_cap))
         else:

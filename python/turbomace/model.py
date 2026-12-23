@@ -79,6 +79,9 @@ def _raw_stream(torch, index: int) -> int:
 # the engine's workspace is kept when this much per edge (estimated from its last graph) is free; otherwise it is
 # released (the arena is then allocated again, about 1.2 s at 12M atoms). TM_NL_RELEASE=1: always release.
 _LIST_BYTES_PER_EDGE = int(os.environ.get("TM_NL_BYTES_PER_EDGE", "64") or 64)
+# From this many atoms an engine can hold first-layer basis products of over 4 GiB (memory_report: conv_basis_large). They
+# leave room for a list of the same size, so a larger structure checks for room below _CUDA_RELEASE_CACHE_ATOMS too.
+_LARGE_BASIS_ATOMS = 1 << 16
 
 
 def _free_bytes(device):
@@ -96,7 +99,8 @@ def _release_for_list(engine, n_atoms, device=None, per_atom=0):
     ``per_atom``: a counts-only search (no edge arrays, see ``_counts_graph``) needs only about this many bytes per
     atom, whatever the engine's last graph held.
     """
-    if n_atoms < _CUDA_RELEASE_CACHE_ATOMS:
+    if n_atoms < _CUDA_RELEASE_CACHE_ATOMS and (
+            per_atom or n_atoms < _LARGE_BASIS_ATOMS or not engine.memory_report().get("conv_basis_large", 0)):
         return
     if per_atom:  # the search needs this much, not the list estimate below
         if not env_is("TM_NL_RELEASE", "1"):

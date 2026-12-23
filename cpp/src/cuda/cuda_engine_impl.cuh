@@ -322,6 +322,10 @@ struct COp {
   virtual void forward(CudaEngineImpl&) = 0;
   virtual void backward(CudaEngineImpl&) {}
   virtual size_t workspace_bytes() const { return 0; }  // buffers that grow with the graph (memory_report)
+  // An optional buffer outside the plan's estimate that the op holds between calls when it is large (CConv's basis
+  // products): its bytes (0: none), and freeing it. The op does without it, or allocates it again.
+  virtual int64_t large_held() const { return 0; }
+  virtual void release_large(CudaEngineImpl&) {}
   // values whose *data* backward() reads (the planner keeps them alive until then); output gradients and
   // input gradients are implied by in/out
   virtual void bwd_reads(std::vector<int>&) const {}
@@ -667,6 +671,7 @@ struct CudaEngineImpl {
   // exchanges with its interior rows; 2 the same order without the overlap (A/B, bit-identical to 1)
   int hx = 0;
   int hx_user = -1;  // set_halo_overlap: the mode when TM_HALO_OVERLAP is not set (-1: off)
+  bool domain_tiled = false;  // the last call's owned rows ran in tiles, not counting the overlap's own two
   bool hx_now = false;   // the op being run does this layer's exchange itself (set by the main loops, cleared by it)
   // TM_CONV_BWD_FUSE (#746), per call: dv_on, the convs' backward kernels add each edge's dE/dvec to g_vec themselves
   // (zeroed at the backward's start) instead of writing dE/dY and dE/dr; dv_pend_y / dv_pend_r, some op wrote dE/dY
@@ -888,8 +893,25 @@ struct CudaEngineImpl {
   const double* order_pos = nullptr;
   void materialise_edges();  // counts-only graph -> senders and image shifts of every edge, by regeneration
   // give back the node arena and tile buffers; the next plan sizes them again
+  int64_t large_held() const {
+    int64_t b = 0;
+    for (const auto& op : ops) b += op->large_held();
+    return b;
+  }
+  // The large optional buffers were sized beside the plan of a graph of about this size: a plan for a larger or a
+  // much smaller one, or the first with gradients, starts without them.
+  int64_t large_key[3] = {0, 0, 0};
+  void large_check(int64_t N, int64_t Ne, bool grads) {
+    auto moved = [](int64_t a, int64_t b) { return a > b + b / 64 || a < b / 2; };
+    if (!moved(N, large_key[0]) && !moved(Ne, large_key[1]) && int64_t(grads) <= large_key[2]) return;
+    for (auto& op : ops) op->release_large(*this);
+    large_key[0] = N;
+    large_key[1] = Ne;
+    large_key[2] = grads;
+  }
   void release_workspace() {
     outputs_ready = false;
+    for (auto& op : ops) op->release_large(*this);
     arena = DBuf<fp>();
     gh_edge = DBuf<fp>();
     gx_sum = DBuf<unsigned long long>();

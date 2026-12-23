@@ -10,6 +10,14 @@
   LAMMPS inputs are unchanged, and `TM_LAMMPS_PROFILE=1` reports which
   path ran.
 
+- On CUDA the fast first-layer basis path no longer stops at 4 GiB
+  (350,000 atoms in fp32 with three elements) when memory allows more,
+  and its compact fp64 form no longer stops at 100,000 atoms. Set
+  `TM_CONV_BASIS_MB=4096` for the earlier limit. `DomainSystem` uses the
+  whole-graph kernels while a rank runs untiled, and one domain runs as a
+  plain periodic structure. Pass `halo_overlap=True` for the earlier
+  order. Rounding can change.
+
 - On SM100, mixed spline evaluation can use compensated TF32 for the
   shared scalar and vector projection in large multispecies systems. The
   readout keeps its existing precision. Set `TM_SM100_MIXED_PROJECTION=0`

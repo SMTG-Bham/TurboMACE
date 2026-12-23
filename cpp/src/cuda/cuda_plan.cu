@@ -954,7 +954,7 @@ int64_t CudaEngineImpl::room_held(const char* who, size_t free_b, bool graph_arr
     if (v.kind == Kind::Edge) edge_vals += bytes(v.data.own) + bytes(v.grad.own);
   const int64_t node = bytes(arena) + bytes(tile_arena) + edge_vals + bytes(tile_y) + bytes(tile_gy) + bytes(hk_dev);
   const int64_t geo = bytes(g.vec) + bytes(g.r) + bytes(g_vec) + bytes(tile_vec) + bytes(tile_r) + bytes(tile_dvec) +
-                      rex_held(*this) + loc_held() + gx_held() + bytes(gh_edge) + bytes(f_int) + bytes(w_node) + bytes(tile_w) +
+                      rex_held(*this) + loc_held() + gx_held() + large_held() + bytes(gh_edge) + bytes(f_int) + bytes(w_node) + bytes(tile_w) +
                       bytes(vir_acc) + bytes(tile_gr) + bytes(tile_rcv);  // (the last six: per-atom forces and virial, the tile's
                                                                          // gradients and receivers, which tiled_need counts)
   const int64_t off = h_held();
