@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The CUDA ASE calculator and `compute(skin=...)` keep their neighbour lists
+  on the GPU up to 2^20 atoms instead of 2^18. Above 262,144 atoms each call
+  used to copy the whole edge list from the host again.
+
 - CUDA `Relaxation` with `LBFGS`, a fixed cell, and at most 8,192 atoms per
   structure takes each optimiser step in one kernel. Rounding can change.
   Set `TM_RELAX_FUSED=0` to compare.

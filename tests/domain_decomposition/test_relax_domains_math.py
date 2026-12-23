@@ -42,6 +42,20 @@ def test_distributed_filter_operations_preserve_single_system_equations(filt):
     torch.testing.assert_close(new_step, old_step, rtol=0, atol=0)
 
 
+def test_distributed_column_sums_are_reduced_over_the_ranks():
+    from turbomace.domain_decomposition.relax import DistLayout
+
+    class TwoEqualRanks:
+        def allreduce(self, x, op="sum"):
+            assert x.is_contiguous()  # the transports take one block of memory
+            x.mul_(2)
+
+    index = torch.zeros(7, dtype=torch.int64)
+    lay = DistLayout(index, 1, torch.arange(7), 7, comm=TwoEqualRanks())
+    values = torch.tensor(np.random.default_rng(5).normal(size=(3, 7)))
+    torch.testing.assert_close(lay.scols(values), 2 * values.sum(1, keepdim=True), rtol=0, atol=1e-15)
+
+
 @pytest.mark.parametrize("boundary", VOLUME_RANGE)
 @pytest.mark.parametrize("direction", [-1, 0, 1])
 def test_distributed_volume_boundary_decision_is_unchanged(boundary, direction):

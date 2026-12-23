@@ -72,7 +72,10 @@ _CHARGE_COLS, _DIPOLE_COLS = [0], [3, 1, 2]
 _PER_ATOM_OUTPUTS = ("forces", "node_energy", "atom_virial", "charges", "dipoles", "spins", "spin_charge_density",
                      "latent_charges", "les_node_energy")
 _CUDA_RELEASE_CACHE_ATOMS = 1 << 20  # compute(): free torch's cached neighbour-list blocks before larger engine calls
-_PACKED_IO_MAX_ATOMS = 1 << 18  # packed host transfers (_cuda_io) up to this many atoms per call; larger calls copy per array
+# Up to this many atoms per call: packed host transfers (_cuda_io) and Verlet-skin lists kept on the device. Larger calls
+# copy per array, and the engine may regenerate their edges tile by tile (_CUDA_RELEASE_CACHE_ATOMS).
+_PACKED_IO_MAX_ATOMS = (1 << 20) - 1
+_REGEN_CHECK_ATOMS = 1 << 18  # above this, a plan that regenerates edges (regen_edges=1) gets no stored skin list
 _INT32_MAX = int(np.iinfo(np.int32).max)
 # compute_graph(atom_virial=...) of the inner call that runs with the per-atom virial output already set
 _ATOM_VIRIAL_SET = object()
@@ -2635,6 +2638,7 @@ class TurboMACE:
 
     def _compute_skin(self, atoms_list, single, skin, forces, stress, node_energy, atom_virial=False):
         """:meth:`compute` with ``skin > 0``: one structure on CPU or CUDA, on a Verlet-skin list kept by the model."""
+        from ._driver_graph import _regen_cells
         from .neighbors import SkinGraphBuilder, check_skin
 
         if isinstance(skin, str) or isinstance(skin, bool):
@@ -2647,7 +2651,8 @@ class TurboMACE:
                              "list per call")
         atoms = atoms_list[0]
         if self.is_cuda and (not 0 < len(atoms) <= _PACKED_IO_MAX_ATOMS or self.dispersion is not None
-                             or self.takes_system_inputs or not _cuda_io.enabled()):
+                             or self.takes_system_inputs or not _cuda_io.enabled()
+                             or len(atoms) > _REGEN_CHECK_ATOMS and _regen_cells(self, len(atoms), gate=False)):
             # In particular, never force a full outer list on a counts-only workload.
             return self.compute(atoms if single else atoms_list, forces=forces, stress=stress, skin=0.,
                                 node_energy=node_energy, atom_virial=atom_virial)

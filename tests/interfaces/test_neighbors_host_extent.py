@@ -75,6 +75,24 @@ def test_host_extent_declines_what_the_device_must_compute(monkeypatch):
     assert nb._host_extent((pos, [4]), eye, ~pbc, 4, 1) is None
 
 
+def test_host_search_table_is_the_table_of_the_extent():
+    """The engine's own search starts from this table (``engine.prepare_graph_search``)."""
+    cells = np.array([np.diag([5.0, 6.0, 30.0]), np.diag([7.0, 8.0, 9.0])])
+    counts, zero, used = np.array([5, 4]), np.zeros((2, 3)), np.ones(2, dtype=bool)
+    pos = np.random.default_rng(3).uniform(0, 5, size=(9, 3))
+    for pbc in (np.ones((2, 3), dtype=bool), np.array([[True, True, False], [False, False, False]])):
+        frame, cinv = nb._search_frames(cells, pbc)
+        lo, hi = (zero, zero) if pbc.all() else _reference(pos, cinv, counts)
+        ref, bins = nb._nl_table(frame, cinv, pbc, lo, hi, used, 3.0, 9)
+        table, total = nb._host_search_table(cells, pbc, 3.0, 9, (pos, counts))
+        np.testing.assert_array_equal(table, ref.view(np.uint8))
+        assert total == bins
+    assert nb._host_search_table(cells, pbc, 3.0, 9, (pos.astype(np.float32), counts)) is None  # the device's to do
+    pos[2, 2] = np.nan
+    with pytest.raises(RuntimeError, match="nonfinite position"):
+        nb._host_search_table(cells, pbc, 3.0, 9, (pos, counts))
+
+
 def test_cuda_neighbor_list_refuses_host_tensors():
     pos = torch.zeros((2, 3), dtype=torch.float64)
     with pytest.raises(ValueError, match="positions must be a CUDA tensor"):
