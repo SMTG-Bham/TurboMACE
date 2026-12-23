@@ -20,6 +20,7 @@ namespace turbomace {
 namespace {
 
 constexpr int kBlock = 256;
+constexpr int kRows = 4;  // rows a thread of k_md_pre loads at once
 
 // A generic sum operation selects the segmented reduction used by the
 // tensor implementation. The built-in CUB Sum uses a different tree.
@@ -57,11 +58,42 @@ __device__ __forceinline__ double max_nan(double a, double b) {
   return a > b ? a : b;
 }
 
+// The centre-of-mass velocity q of a system (a block of kBlock threads; part and q in shared memory) from each thread's
+// sum of m v over every kBlock-th row. The threads of a warp and the warps are added in a fixed order: the same bits
+// every run.
+__device__ void com_velocity(double* sum, double total, double (*part)[kBlock / 32], double* q) {
+  const int tid = threadIdx.x;
+  for (int k = 0; k < 3; ++k) {
+    for (int o = 16; o > 0; o >>= 1) sum[k] = __dadd_rn(sum[k], __shfl_xor_sync(0xffffffffu, sum[k], o));
+    if ((tid & 31) == 0) part[k][tid >> 5] = sum[k];
+  }
+  __syncthreads();
+  if (tid < 3) {
+    double s = part[tid][0];
+    for (int w = 1; w < kBlock / 32; ++w) s = __dadd_rn(s, part[tid][w]);
+    q[tid] = __ddiv_rn(s, total);
+  }
+  __syncthreads();
+}
+
+// Remove each system's centre-of-mass velocity (one block per system), with the sums of k_md_pre.
+__global__ void __launch_bounds__(kBlock) k_md_com(const int64_t* off, const double* mass, const double* total,
+                                                   double* vel) {
+  __shared__ double part[3][kBlock / 32], q[3];
+  const int64_t s = blockIdx.x, r0 = off[s], r1 = off[s + 1];
+  double sum[3] = {0.0, 0.0, 0.0};
+  for (int64_t i = r0 + threadIdx.x; i < r1; i += kBlock)
+    for (int k = 0; k < 3; ++k) sum[k] = __dadd_rn(sum[k], __dmul_rn(mass[i], vel[3 * i + k]));
+  com_velocity(sum, total[s], part, q);
+  for (int64_t i = r0 + threadIdx.x; i < r1; i += kBlock)
+    for (int k = 0; k < 3; ++k) vel[3 * i + k] = __dsub_rn(vel[3 * i + k], q[k]);
+}
+
 // One block per system. The sequence is that of MDStepper.before_forces plus the step graph's snapshot and skin
 // bound (md/_stepgraph.py _pre), each torch kernel's rounding kept:
 //   Save the state, then round the products and sums in the kick and drifts separately, as in the Python stepper.
 //   Langevin scales the velocity before adding noise. If requested, remove the mass-weighted mean velocity
-//   in row order before the final drift. The skin bound is twice the maximum displacement plus extra.
+//   (as cuda_md_com does) before the final drift. The skin bound is twice the maximum displacement plus extra.
 // A large single NVE system can use independent slices. Only block
 // zero saves the global fields. The last block combines all slice bounds.
 template <bool Split = false>
@@ -76,22 +108,17 @@ __global__ void __launch_bounds__(kBlock) k_md_pre(MdPreArgs a) {
   const double* F = P<const double>(a.forces);
   const double* invm = P<const double>(a.inv_mass);
   __shared__ double q[3];
+  __shared__ double part[3][kBlock / 32];
   __shared__ double red_b[kBlock / 32];
   __shared__ int is_last;
 
   const int64_t slot = *P<const int64_t>(a.slot);
   double* ring = P<double>(a.ring) + slot * a.blob_numel;
   const int64_t N3 = 3 * a.n_atoms;
-  const int64_t e0 = 3 * r0, e1 = 3 * r1;
+  const bool langevin = !Split && a.langevin, fix_com = langevin && a.fix_com;
+  const double half = a.half;
   int bad = 0;
-  // snapshot of the state before the step (blob layout: pos, vel, forces, energy, virial)
-  for (int64_t e = e0 + tid; e < e1; e += kBlock) {
-    ring[e] = pos[e];
-    ring[N3 + e] = vel[e];
-    const double f = F[e];
-    ring[2 * N3 + e] = f;
-    bad |= !isfinite(f);
-  }
+  // the fields after the positions, velocities and forces of the snapshot (the state before the step)
   if (tid == 0 && (!Split || !s)) {
     const double en = P<const double>(a.energy)[s];
     ring[3 * N3 + s] = en;
@@ -99,58 +126,88 @@ __global__ void __launch_bounds__(kBlock) k_md_pre(MdPreArgs a) {
   }
   if (a.has_w && tid < 9 && (!Split || !s))
     ring[3 * N3 + a.n_systems + 9 * s + tid] = P<const double>(a.virial)[9 * s + tid];
-  __syncthreads();  // the update below maps threads to elements differently from the copy above
 
-  // half kick, first drift, noise
-  const double half = a.half;
-  for (int64_t i = r0 + tid; i < r1; i += kBlock) {
-    const double im = invm[i];
-    for (int k = 0; k < 3; ++k) {
-      const int64_t e = 3 * i + k;
-      double v = __dadd_rn(vel[e], __dmul_rn(__dmul_rn(F[e], im), half));
-      if (!Split && a.langevin) {
-        pos[e] = __dadd_rn(pos[e], __dmul_rn(v, half));
-        v = __dmul_rn(v, a.c1);
-        v = __dadd_rn(v, __dmul_rn(P<const double>(a.noise)[e], P<const double>(a.sigma)[i]));
-      } else {
-        pos[e] = __dadd_rn(pos[e], __dmul_rn(v, a.dt));
+  // A thread owns every kBlock-th row and takes kRows of them at a time, all loads first: they wait for memory together.
+  // Snapshot, half kick, first drift, noise and the terms of the centre of mass.
+  double sum[3] = {0.0, 0.0, 0.0};
+  for (int64_t i0 = r0 + tid; i0 < r1; i0 += kRows * kBlock) {
+    double x[kRows][3], v[kRows][3], f[kRows][3], z[kRows][3], im[kRows], sg[kRows], m[kRows];
+#pragma unroll
+    for (int u = 0; u < kRows; ++u) {
+      const int64_t i = i0 + u * kBlock;
+      if (i >= r1) continue;
+#pragma unroll
+      for (int k = 0; k < 3; ++k) {
+        x[u][k] = pos[3 * i + k];
+        v[u][k] = vel[3 * i + k];
+        f[u][k] = F[3 * i + k];
+        if (langevin) z[u][k] = P<const double>(a.noise)[3 * i + k];
       }
-      vel[e] = v;
+      im[u] = invm[i];
+      if (langevin) sg[u] = P<const double>(a.sigma)[i];
+      if (fix_com) m[u] = P<const double>(a.mass)[i];
     }
-  }
-  __syncthreads();
-  if (!Split && a.langevin) {
-    if (a.fix_com) {
-      if (tid < 3) {
-        const double* m = P<const double>(a.mass);
-        double acc = 0.0;
-        for (int64_t i = r0; i < r1; ++i) acc = __dadd_rn(acc, __dmul_rn(m[i], vel[3 * i + tid]));
-        q[tid] = __ddiv_rn(acc, P<const double>(a.total_mass)[s]);
-      }
-      __syncthreads();
-    }
-    for (int64_t i = r0 + tid; i < r1; i += kBlock) {
+#pragma unroll
+    for (int u = 0; u < kRows; ++u) {
+      const int64_t i = i0 + u * kBlock;
+      if (i >= r1) continue;
+#pragma unroll
       for (int k = 0; k < 3; ++k) {
         const int64_t e = 3 * i + k;
-        double v = vel[e];
-        if (a.fix_com) {
-          v = __dsub_rn(v, q[k]);
-          vel[e] = v;
+        ring[e] = x[u][k];
+        ring[N3 + e] = v[u][k];
+        ring[2 * N3 + e] = f[u][k];
+        bad |= !isfinite(f[u][k]);
+        double w = __dadd_rn(v[u][k], __dmul_rn(__dmul_rn(f[u][k], im[u]), half));
+        pos[e] = __dadd_rn(x[u][k], __dmul_rn(w, langevin ? half : a.dt));
+        if (langevin) {
+          w = __dmul_rn(w, a.c1);
+          w = __dadd_rn(w, __dmul_rn(z[u][k], sg[u]));
         }
-        pos[e] = __dadd_rn(pos[e], __dmul_rn(v, half));
+        vel[e] = w;
+        if (fix_com) sum[k] = __dadd_rn(sum[k], __dmul_rn(m[u], w));
       }
     }
-    __syncthreads();
   }
-  // skin bound of this system's atoms
+  if (fix_com) com_velocity(sum, P<const double>(a.total_mass)[s], part, q);
+
+  // the centre of mass, the last drift and the skin bound of this system's atoms
   const double* anc = P<const double>(a.anchor);
   double mx = 0.0;
-  for (int64_t i = r0 + tid; i < r1; i += kBlock) {
-    const double d0 = __dsub_rn(pos[3 * i], anc[3 * i]);
-    const double d1 = __dsub_rn(pos[3 * i + 1], anc[3 * i + 1]);
-    const double d2 = __dsub_rn(pos[3 * i + 2], anc[3 * i + 2]);
-    const double nrm = sqrt(__fma_rn(d2, d2, __fma_rn(d1, d1, __dmul_rn(d0, d0))));
-    mx = max_nan(mx, nrm);
+  for (int64_t i0 = r0 + tid; i0 < r1; i0 += kRows * kBlock) {
+    double x[kRows][3], v[kRows][3], c[kRows][3];
+#pragma unroll
+    for (int u = 0; u < kRows; ++u) {
+      const int64_t i = i0 + u * kBlock;
+      if (i >= r1) continue;
+#pragma unroll
+      for (int k = 0; k < 3; ++k) {
+        x[u][k] = pos[3 * i + k];
+        c[u][k] = anc[3 * i + k];
+        if (langevin) v[u][k] = vel[3 * i + k];
+      }
+    }
+#pragma unroll
+    for (int u = 0; u < kRows; ++u) {
+      const int64_t i = i0 + u * kBlock;
+      if (i >= r1) continue;
+      double d[3];
+#pragma unroll
+      for (int k = 0; k < 3; ++k) {
+        double y = x[u][k];
+        if (langevin) {
+          double w = v[u][k];
+          if (fix_com) {
+            w = __dsub_rn(w, q[k]);
+            vel[3 * i + k] = w;
+          }
+          y = __dadd_rn(y, __dmul_rn(w, half));
+          pos[3 * i + k] = y;
+        }
+        d[k] = __dsub_rn(y, c[u][k]);
+      }
+      mx = max_nan(mx, sqrt(__fma_rn(d[2], d[2], __fma_rn(d[1], d[1], __dmul_rn(d[0], d[0])))));
+    }
   }
   for (int o = 16; o > 0; o >>= 1) mx = max_nan(mx, __shfl_xor_sync(0xffffffffu, mx, o));
   const int any_bad = __syncthreads_or(bad);
@@ -159,9 +216,9 @@ __global__ void __launch_bounds__(kBlock) k_md_pre(MdPreArgs a) {
   if (tid == 0) {
     double m = red_b[0];
     for (int w = 1; w < kBlock / 32; ++w) m = max_nan(m, red_b[w]);
-    double* part = P<double>(a.scratch);
-    part[2 * s] = m;
-    part[2 * s + 1] = any_bad ? 1.0 : 0.0;
+    double* bounds = P<double>(a.scratch);
+    bounds[2 * s] = m;
+    bounds[2 * s + 1] = any_bad ? 1.0 : 0.0;
     __threadfence();
     const unsigned t = atomicAdd(P<unsigned>(a.ticket), 1u);
     is_last = (t == gridDim.x - 1) ? 1 : 0;
@@ -171,11 +228,11 @@ __global__ void __launch_bounds__(kBlock) k_md_pre(MdPreArgs a) {
   // the last block to finish reduces the per-system partials
   if (tid == 0) {
     __threadfence();
-    const volatile double* part = P<const volatile double>(a.scratch);
+    const volatile double* bounds = P<const volatile double>(a.scratch);
     double m = 0.0, b = 0.0;
     for (int64_t j = 0; j < gridDim.x; ++j) {
-      m = max_nan(m, part[2 * j]);
-      b = fmax(b, part[2 * j + 1]);
+      m = max_nan(m, bounds[2 * j]);
+      b = fmax(b, bounds[2 * j + 1]);
     }
     const double bound = __dadd_rn(__dmul_rn(2.0, m), *P<const double>(a.extra));
     double* chk = P<double>(a.chk) + 2 * slot;
@@ -295,6 +352,14 @@ void cuda_md_stretch(int n, int systems, double radius, uintptr_t pos, uintptr_t
 void cuda_md_begin(uintptr_t slot, uintptr_t nstep, int64_t step, uintptr_t stream) {
   k_md_begin<<<1, 1, 0, reinterpret_cast<cudaStream_t>(stream)>>>(P<int64_t>(slot), P<int64_t>(nstep), step);
   check_launch("begin");
+}
+
+void cuda_md_com(int64_t n_systems, uintptr_t offsets, uintptr_t mass, uintptr_t total_mass, uintptr_t vel,
+                 uintptr_t stream) {
+  if (n_systems <= 0) return;
+  k_md_com<<<unsigned(n_systems), kBlock, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
+      P<const int64_t>(offsets), P<const double>(mass), P<const double>(total_mass), P<double>(vel));
+  check_launch("centre of mass");
 }
 
 void cuda_md_pre(const MdPreArgs& a, uintptr_t stream) {

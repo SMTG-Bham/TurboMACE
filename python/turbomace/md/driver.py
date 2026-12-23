@@ -44,7 +44,7 @@ from . import integrators as integ
 from .ensembles import NVE, NVT, as_ensemble
 from .stepper import MDState, MDStepper
 from .schedule import KtSchedule, resolve as resolve_schedule, target_at, warn_unfollowed
-from ._stepgraph import StepGraph
+from ._stepgraph import StepGraph, fused_max_atoms
 from .thermostats import Bussi, Langevin
 from .qtb import AdaptiveQTB, BathState, QTB
 from .component import RestartableBath
@@ -360,6 +360,19 @@ class _Batch(MDState):
             from .exchange import _ExchangeTargets
 
             self.kt_schedule = _ExchangeTargets(cfg["exchange_index"])
+
+    def remove_com_velocity(self):
+        """Subtract each system's centre-of-mass velocity: on CUDA with the sums of the fused step
+        (``_stepgraph.StepGraph``), so eager and fused steps agree bit for bit."""
+        from .. import _core
+
+        offs = self.segments.offsets
+        if (self.com_mask is not None or offs is None or self.segments.perm is not None or not self.pos.is_cuda
+                or self.real != torch.float64 or not hasattr(_core, "md_com")
+                or max(self.counts) > fused_max_atoms(self.pos.device)):
+            return super().remove_com_velocity()
+        _core.md_com(self.S, offs.data_ptr(), self.mass.data_ptr(), self.total_mass.data_ptr(), self.vel.data_ptr(),
+                     torch.cuda.current_stream(self.pos.device).cuda_stream)
 
     def set_cell(self, cell, volume):
         self.cell.copy_(cell)

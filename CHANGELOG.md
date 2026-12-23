@@ -25,8 +25,15 @@
 - CUDA `compute` calls that need a new neighbour list with up to 4,096
   atoms search it inside the engine, in the order of its graph. On SM100
   this replaces the host list below 128 atoms (with a non-periodic axis,
-  from 64 to 255 atoms), which can change rounding there. Set
-  `TM_NL_ENGINE=0` for the separate search.
+  from 64 to 255 atoms), which can change rounding there. Fixed-cell MD
+  rebuilds its lists the same way. Set `TM_NL_ENGINE=0` for the separate
+  search.
+
+- On CUDA, removing the centre-of-mass velocity in MD costs less from a
+  few hundred atoms. These sums, and other per-system sums above 1,280
+  atoms, add in another order, which can change rounding. The combined
+  kernel for the first half of a step waits less for memory, and on SM100
+  it now takes up to 4,096 atoms per structure instead of 1,280.
 
 - fp64 L-BFGS relaxations on CUDA compute each step from the compact form
   of the update instead of the two-loop recursion, which takes about half

@@ -10,7 +10,8 @@ differed, by up to 1842 eV in a collapsing structure) and MD trajectories diverg
 group order (a stable argsort of the index once per plan, on the host when the caller has a host copy
 (:meth:`Segments.from_host`); none when the index is sorted) and every group is reduced by ``torch.segment_reduce``
 over its contiguous run of rows, which uses no atomics, so the order of the additions is fixed and the result is
-the same every run. A multi-column value ``(N, k...)`` of more than ``_DIRECT_ROWS`` rows is transposed to ``k``
+the same every run. A multi-column value ``(N, k...)`` of more than ``_DIRECT_ROWS`` rows, or with more than
+``_DIRECT_GROUP`` rows per group, is transposed to ``k``
 runs of ``N`` and reduced as ``k * n`` segments of one flat array, so every column of every group is one segment
 reduced by a thread block. Nothing synchronises with the host, so the sums can be captured into CUDA graphs
 (:mod:`turbomace._graphed`). A group's sum depends only on its own rows, in their original order. On the CPU
@@ -38,6 +39,9 @@ _ENABLED = not os.environ.get("TM_DET_SUM", "").strip().startswith("0")
 # over the group's rows: no transpose, the cheapest launch); larger ones are transposed, so long groups are reduced
 # by thread blocks instead of single threads (1M rows x 9 columns in one group: 207 ms direct, 0.84 ms transposed).
 _DIRECT_ROWS = 32768
+# and up to this many rows per group on average: 5000 rows x 3 columns in one group take 230 us direct, 15 us transposed
+# (B200).
+_DIRECT_GROUP = 1280
 
 
 class Segments:
@@ -126,7 +130,7 @@ class Segments:
         if N == 0 or self.n == 0 or values[0].numel() == 0:
             return values.new_zeros(shape)
         v = values if self.perm is None else values.index_select(0, self.perm)
-        if values.dim() == 1 or N <= _DIRECT_ROWS:
+        if values.dim() == 1 or N <= min(_DIRECT_ROWS, _DIRECT_GROUP * self.n):
             return torch.segment_reduce(v, "sum", offsets=self.offsets, axis=0, unsafe=True)
         k = values[0].numel()
         flat = v.reshape(N, k).t().contiguous().view(-1)
