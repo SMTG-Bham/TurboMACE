@@ -410,17 +410,19 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
     monkeypatch.setenv("TM_MD_SYNC", "16")
     # eager chunks; the graphs; the graphs with eager single steps (TM_MD_GRAPH_SINGLE=0); without the rebuild caches
     # (TM_MD_REBUILD_CACHE=0); without the engine's static IO (TM_STATIC_IO=0); with the torch kernels instead of the fused
-    # integrator kernels (TM_MD_FUSED=0)
+    # integrator kernels (TM_MD_FUSED=0); with every chunk checked before its last evaluation (TM_MD_OVERLAP=0)
     for name_, env in (("0", {"TM_MD_GRAPH": "0"}), ("1", {}), ("nosingle", {"TM_MD_GRAPH_SINGLE": "0"}),
-                       ("nocache", {"TM_MD_REBUILD_CACHE": "0"}), ("nostatic", {"TM_STATIC_IO": "0"}), ("nofused", {"TM_MD_FUSED": "0"})):
-        for k_ in ("TM_MD_GRAPH", "TM_MD_GRAPH_SINGLE", "TM_MD_REBUILD_CACHE", "TM_STATIC_IO", "TM_MD_FUSED"):
+                       ("nocache", {"TM_MD_REBUILD_CACHE": "0"}), ("nostatic", {"TM_STATIC_IO": "0"}), ("nofused", {"TM_MD_FUSED": "0"}),
+                       ("nooverlap", {"TM_MD_OVERLAP": "0"})):
+        for k_ in ("TM_MD_GRAPH", "TM_MD_GRAPH_SINGLE", "TM_MD_REBUILD_CACHE", "TM_STATIC_IO", "TM_MD_FUSED",
+                   "TM_MD_OVERLAP"):
             monkeypatch.delenv(k_, raising=False)
         for k_, v_ in env.items():
             monkeypatch.setenv(k_, v_)
         runs[name_] = MD._run_with_options(structures, tm, **kw)
     (a, sa) = runs["0"]
     assert sa.graph_chunks == 0
-    for key in ("1", "nosingle", "nocache", "nostatic", "nofused"):
+    for key in ("1", "nosingle", "nocache", "nostatic", "nofused", "nooverlap"):
         b, sb = runs[key]
         assert sb.graph_chunks > 0 and sb.replays > 0 and 1 < sa.rebuilds == sb.rebuilds
         assert sa.replays == sb.replays and sa.steps == sb.steps
@@ -462,15 +464,15 @@ def test_cuda_step_graph_npt_and_state_bit_identical(synthetic, monkeypatch, nam
     off = {"TM_MD_GRAPH_NPT": "0", "TM_MD_GRAPH_STATE": "0", "TM_MD_MC_CHUNKS": "0"}
     runs = {}
     for key, env in (("off", off), ("on", {}), ("nofused", {"TM_MD_FUSED": "0"}),
-                     ("nosingle", {"TM_MD_GRAPH_SINGLE": "0"})):
-        for k_ in list(off) + ["TM_MD_FUSED", "TM_MD_GRAPH_SINGLE"]:
+                     ("nosingle", {"TM_MD_GRAPH_SINGLE": "0"}), ("nooverlap", {"TM_MD_OVERLAP": "0"})):
+        for k_ in list(off) + ["TM_MD_FUSED", "TM_MD_GRAPH_SINGLE", "TM_MD_OVERLAP"]:
             monkeypatch.delenv(k_, raising=False)
         for k_, v_ in env.items():
             monkeypatch.setenv(k_, v_)
         runs[key] = MD._run_with_options(structures, tm, **kw)
     a, sa = runs["off"]
     assert sa.graph_chunks == 0
-    for key in ("on", "nofused", "nosingle"):
+    for key in ("on", "nofused", "nosingle", "nooverlap"):
         b, sb = runs[key]
         assert sb.graph_chunks > 0, key
         if name == "mc":  # the moves were steps alone; the chunks between them speculated

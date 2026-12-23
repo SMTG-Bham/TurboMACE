@@ -2991,11 +2991,27 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   const auto* leading = early_spline();
   // Uploading in the embedding must not change the mixed geometry or its rounding.
   const auto* spline = E.mixed && N >= 200 ? nullptr : leading;
-  const bool early_embed = leading && embed_reset(E, E.ops[emb_idx].get(), (const double*)packed_input,
-                                                 (double*)pos_p, packed_words);
-  if (packed_input && !early_embed)
+  // A memset at the head of a replayed graph delays its first kernel by about 12 us (B200), so the embedding, which
+  // reads no geometry, clears the error flag wherever it can go first. Larger calls keep the separate input copy.
+  static const bool embed_first = env_on("TM_EMBED_FIRST");
+  auto may_lead = [&] {
+    if (!embed_first || prof.on || N <= 0 || E.halo.on || E.alch || E.lr || E.repeated_weights || E.stage_hook ||
+        E.active_tile_rows || E.checkpoint || !E.tsegs.empty() || !E.h_list.empty() || int(E.ops.size()) <= emb_idx ||
+        E.ops[0]->tag != "radial" || E.ops[size_t(emb_idx)]->tag != "embed") return false;
+    // nothing before the embedding may share its memory
+    const auto* R = static_cast<const CudaRadial*>(E.val(E.ops[0]->out).provider);
+    if (!R || R->exact || !R->sp.table) return false;
+    const DValue& x = E.val(E.ops[size_t(emb_idx)]->out);
+    if (!x.data.p || emb_idx == 1) return x.data.p != nullptr;
+    const DValue& z = E.val(E.ops[1]->out);
+    return z.data.p && (x.data.p >= z.data.p + N * z.width() || z.data.p >= x.data.p + N * x.width());
+  };
+  const double* early_input = leading ? (const double*)packed_input : nullptr;
+  const bool early_embed = (leading || may_lead()) &&
+                           embed_reset(E, E.ops[size_t(emb_idx)].get(), early_input, (double*)pos_p, packed_words);
+  if (packed_input && !(early_embed && early_input))
     CK(cudaMemcpyAsync((void*)pos_p, (const void*)packed_input, 8 * packed_words, cudaMemcpyHostToDevice, E.stream));
-  if (packed_input && ishift && early_embed && env_flag("TM_DEBUG"))
+  if (early_input && ishift && early_embed && env_flag("TM_DEBUG"))
     fprintf(stderr, "geom: staging image input in embedding, N=%lld\n", (long long)N);
   if (!early_embed) CK(cudaMemsetAsync(E.geometry_error.p, 0, sizeof(int), E.stream));
   E.cur_pos = (const double*)pos_p;

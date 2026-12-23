@@ -946,6 +946,7 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("_md_stretch", &cuda_md_stretch);
   m.def("md_begin", &cuda_md_begin);
   m.def("md_com", &cuda_md_com);
+  m.def("md_com_split", &cuda_md_com_split);
   m.def("md_pre", [](const MdPreArgs& a, uintptr_t stream) { cuda_md_pre(a, stream); });
   m.def("md_post", [](int64_t n, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass, uintptr_t nstep,
                       uintptr_t stream) { cuda_md_post(n, half, vel, forces, inv_mass, nstep, stream); });

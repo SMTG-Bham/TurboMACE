@@ -30,16 +30,19 @@ struct MdPreArgs {
   uintptr_t inv_mass, mass, total_mass, sigma, noise;
   uintptr_t anchor, extra;  // skin reference (N, 3) and the strain term (0-d)
   uintptr_t chk;            // (K, 2): skin bound and probe of the evaluation before this step
-  uintptr_t scratch;        // double[2 S]
+  uintptr_t scratch;        // double[2 S]; cuda_md_pre_split: 2 per block, with Langevin noise 5
   uintptr_t ticket;         // uint32[1], zero between launches
 };
 
-// Single NVE system. scratch holds two doubles per block.
+// One system over several blocks. With Langevin noise a block takes 256 atoms (two launches, the bits of cuda_md_pre).
 void cuda_md_pre_split(const MdPreArgs& a, int blocks, uintptr_t stream);
 void cuda_md_pre(const MdPreArgs& a, uintptr_t stream);
 // Subtract each system's centre-of-mass velocity, to the bit as cuda_md_pre does after the noise.
 void cuda_md_com(int64_t n_systems, uintptr_t offsets, uintptr_t mass, uintptr_t total_mass, uintptr_t vel,
                  uintptr_t stream);
+// The same bits for one system, with a block per 256 atoms (sums: double[3] per block).
+void cuda_md_com_split(int64_t n_atoms, uintptr_t mass, uintptr_t total_mass, uintptr_t vel, uintptr_t sums,
+                       uintptr_t stream);
 // v += half f / m on every atom and the step counter (int64[1]) += 1
 void cuda_md_post(int64_t n_atoms, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass,
                   uintptr_t nstep, uintptr_t stream);

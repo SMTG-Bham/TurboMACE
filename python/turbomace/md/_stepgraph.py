@@ -99,8 +99,9 @@ class StepGraph:
     def _init_fused(self, b, stepper):
         """TM_MD_FUSED: the halves as the fused kernels of ``cuda_md.cu`` when the ensemble is plain velocity Verlet
         (optionally with Langevin noise from the batch generator and centre-of-mass removal) on a batch without
-        constraints. The single-system SM100 NVE path splits larger systems across blocks. The ordinary pre-step
-        handles at most :func:`fused_max_atoms` per system. Halves with additional components use torch kernels."""
+        constraints. A larger single system is split across blocks (Langevin: :func:`split_blocks`, NVE: SM100). The
+        ordinary pre-step handles at most :func:`fused_max_atoms` per system. Halves with additional components use
+        torch kernels."""
         self.fused_pre = self.fused_post = False
         self.args = None
         if not _fused_on() or b.constraints is not None or b.kt_schedule is not None:
@@ -122,10 +123,12 @@ class StepGraph:
                 lang = mid[0][1] if pre_ok else None
             offs = b.segments.offsets
             counts = b.counts
-            # The single-system NVE kernel snapshots disjoint slices and
-            # combines the maximum displacement once at the end of a step.
+            # The split kernels snapshot disjoint slices of a single system and combine the maximum displacement once
+            # at the end of a step.
             self.blocks = 1
-            if getattr(b, "md_core", None) is not None and lang is None and b.n_atoms > _FUSED_MAX_ATOMS:
+            if lang is not None:
+                self.blocks = split_blocks(b)
+            elif getattr(b, "md_core", None) is not None and b.n_atoms > _FUSED_MAX_ATOMS:
                 self.blocks = (b.n_atoms + 255) // 256
             pre_ok = (pre_ok and offs is not None and b.segments.perm is None and len(counts) > 0
                       and (self.blocks > 1 or max(counts) <= fused_max_atoms(b.pos.device)))
@@ -139,7 +142,7 @@ class StepGraph:
             a.langevin, a.fix_com = int(lang is not None), int(bool(b.fix_com))
             a.half, a.dt = 0.5 * b.dt, b.dt
             self.noise = torch.zeros((N, 3), dtype=_F64, device=b.pos.device)
-            self.scratch = torch.zeros(2 * max(S, self.blocks), dtype=_F64, device=b.pos.device)
+            self.scratch = torch.zeros(max(2 * S, 5 * self.blocks), dtype=_F64, device=b.pos.device)
             self.ticket = torch.zeros(1, dtype=torch.int32, device=b.pos.device)
             sigma = None
             if lang is not None:
@@ -211,7 +214,9 @@ class StepGraph:
                 self.noise.normal_(0.0, 1.0, generator=b.gen)
             stream = torch.cuda.current_stream(b.pos.device).cuda_stream
             if self.blocks > 1:
-                b.md_core.md_pre_split(self.args, self.blocks, stream)
+                from .. import _core
+
+                _core.md_pre_split(self.args, self.blocks, stream)
             else:
                 _core_md_pre(self.args, stream)
             return
@@ -302,17 +307,19 @@ class StepGraph:
             return  # optional capture failed, retain the working graph
         self._original_pre, self.pre_g, self._watch = self.pre_g, alternate, True
 
-    def _capture(self, body):
+    def _capture(self, body, noise=True):
         b = self.b
-        # the batch's generator is registered: replays draw torch.randn noise as the eager step does
-        return _graphed.capture(body, torch.cuda.Stream(b.pos.device), self.pool, generator=b.gen)
+        # the batch's generator is registered: replays draw torch.randn noise as the eager step does. A replay first
+        # sets its state with a kernel of its own, so a half that draws nothing (noise=False) goes without.
+        return _graphed.capture(body, torch.cuda.Stream(b.pos.device), self.pool, generator=b.gen if noise else None)
 
     def _begin_chunk(self, step):
-        core = getattr(self.b, "md_core", None)
-        if core is not None and hasattr(core, "md_begin"):
+        if self.fused_pre or getattr(self.b, "md_core", None) is not None:  # (the build has the kernels)
+            from .. import _core
+
             with torch.cuda.device(self.slot.device):
-                core.md_begin(self.slot.data_ptr(), self.nstep.data_ptr(), step,
-                              torch.cuda.current_stream().cuda_stream)
+                _core.md_begin(self.slot.data_ptr(), self.nstep.data_ptr(), step,
+                               torch.cuda.current_stream().cuda_stream)
         else:
             self.slot.zero_()
             self.nstep.fill_(step)
@@ -348,8 +355,8 @@ class StepGraph:
             b = self.b
             gst = b.gen.get_state() if b.gen is not None else None
             self._warm()
-            self.pre_g = self._capture(self._pre)
-            self.post_g = self._capture(self._post)
+            self.pre_g = self._capture(self._pre, not self.fused_pre or self.lang is not None)
+            self.post_g = self._capture(self._post, not self.fused_post or b.native_bias is not None)
             # Pace is known from the host loop, even during speculation. Capture
             # the ordinary step separately so it runs no kernel compression.
             bias = b.native_bias
@@ -435,8 +442,20 @@ class StepGraph:
 
 
 # One block per system in the fused pre kernel: neutral at 1080 atoms on an A100. On a B200 it is 2 % of a step faster
-# than the torch kernels at 2560 atoms and neutral at 5000. A single NVE system above the first limit uses split blocks.
+# than the torch kernels at 2560 atoms and neutral at 5000. A larger single system uses split blocks.
 _FUSED_MAX_ATOMS, _FUSED_MAX_ATOMS_SM100 = 1280, 4096
+
+
+def split_blocks(b):
+    """Blocks of the split kernels for the Langevin half step and the centre of mass of batch ``b``, which take 256 atoms
+    of a single system each, or 1 where one block per system is used."""
+    from .. import _core
+
+    n = b.n_atoms
+    if b.S != 1 or torch.version.hip is not None or not hasattr(_core, "md_com_split"):
+        return 1
+    sm100 = torch.cuda.get_device_capability(b.pos.device) == (10, 0)
+    return (n + 255) // 256 if n > (256 if sm100 else _FUSED_MAX_ATOMS) else 1
 
 
 def fused_max_atoms(device):

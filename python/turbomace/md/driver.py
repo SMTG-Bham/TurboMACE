@@ -44,7 +44,7 @@ from . import integrators as integ
 from .ensembles import NVE, NVT, as_ensemble
 from .stepper import MDState, MDStepper
 from .schedule import KtSchedule, resolve as resolve_schedule, target_at, warn_unfollowed
-from ._stepgraph import StepGraph, fused_max_atoms
+from ._stepgraph import StepGraph, fused_max_atoms, split_blocks
 from .thermostats import Bussi, Langevin
 from .qtb import AdaptiveQTB, BathState, QTB
 from .component import RestartableBath
@@ -368,11 +368,18 @@ class _Batch(MDState):
 
         offs = self.segments.offsets
         if (self.com_mask is not None or offs is None or self.segments.perm is not None or not self.pos.is_cuda
-                or self.real != torch.float64 or not hasattr(_core, "md_com")
-                or max(self.counts) > fused_max_atoms(self.pos.device)):
+                or self.real != torch.float64 or not hasattr(_core, "md_com")):
             return super().remove_com_velocity()
-        _core.md_com(self.S, offs.data_ptr(), self.mass.data_ptr(), self.total_mass.data_ptr(), self.vel.data_ptr(),
-                     torch.cuda.current_stream(self.pos.device).cuda_stream)
+        stream = torch.cuda.current_stream(self.pos.device).cuda_stream
+        mass, total, vel = self.mass.data_ptr(), self.total_mass.data_ptr(), self.vel.data_ptr()
+        blocks = split_blocks(self)
+        if blocks > 1:
+            sums = self.vel.new_empty(3 * blocks)
+            _core.md_com_split(self.n_atoms, mass, total, vel, sums.data_ptr(), stream)
+        elif max(self.counts) <= fused_max_atoms(self.pos.device):
+            _core.md_com(self.S, offs.data_ptr(), mass, total, vel, stream)
+        else:
+            super().remove_com_velocity()
 
     def set_cell(self, cell, volume):
         self.cell.copy_(cell)
@@ -1239,6 +1246,8 @@ class _BatchedMDRun:
         # chunk length limited by the device memory its snapshots need (large systems: 16M atoms had 1 GiB free)
         kcap = _snapshot_cap(b, sync_max, self.res_steps if self.reserve.active(b.n_atoms) else 0) if speculate else 1
         graph_single = _graph_single_on()
+        # callbacks see verified steps only, so their chunks are checked before the last evaluation
+        overlap = self.cfg["callback"] is None and not env_off("TM_MD_OVERLAP")
         # a moving cell (TM_MD_GRAPH_NPT) and components with state (TM_MD_GRAPH_STATE) on the step graphs too
         sg, sg_on = None, (speculate and _step_graph_on(self.kind)
                            and (not self.varies_cell or not env_off("TM_MD_GRAPH_NPT"))
@@ -1404,10 +1413,16 @@ class _BatchedMDRun:
                     sg_on = False
                     sg = None
                     continue
+                # Read the status while the device computes the last forces, unless the skin may run out by then: a
+                # failed chunk would waste that evaluation. A shorter chunk leaves the margin for it.
+                early = int(_OVERLAP_PLAN * plan_k) if overlap else 0
+                if early > 1:
+                    k = min(k, early)
+                pending = None
                 step0 = b.step
                 self.stats.graph_chunks += 1
                 gst, n_logs, n_frames = [], [], []
-                fail = None
+                fail, fast = None, False
                 try:
                     for i in range(k):
                         gst.append(b.gen.get_state() if b.gen is not None else None)
@@ -1416,15 +1431,15 @@ class _BatchedMDRun:
                         nxt = b.step + 1
                         log_now = nxt % log_every == 0 or nxt == steps
                         sg.pre()
-                        if i == k - 1:
-                            status = _step_status(b, sg.checks(k))  # the chunk's one sync
+                        if i == k - 1:  # the chunk's one sync
                             self.stats.host_syncs += 1
-                            fail = next((j for j in range(k) if not (status[2 * j] < self.cfg["skin"]
-                                                                      and math.isfinite(status[2 * j + 1]))), None)
-                            if fail is None and _too_fast(float(status[2 * k]), dt):
-                                fail, replay_to = 0, step0 + k
-                            if fail is not None:
-                                break
+                            if early > 1:
+                                pending = _queue_status(b, sg.checks(k))
+                            else:
+                                status = _step_status(b, sg.checks(k))
+                                fail, fast = _failed_step(status, k, self.cfg["skin"], dt)
+                                if fail is not None:
+                                    break
                         self.evaluate(b, False, b.any_periodic and (log_now or needs_virial), exact=False, probe=False,
                                  out=sg.outputs)
                         sg.post()
@@ -1435,6 +1450,11 @@ class _BatchedMDRun:
                             self.record(b)
                         if self.traj_every and nxt % self.traj_every == 0:
                             b.frames.append((nxt, b.pos.to("cpu", non_blocking=True)))
+                    if pending is not None:
+                        status = pending()
+                        fail, fast = _failed_step(status, k, self.cfg["skin"], dt)
+                    if fast:
+                        replay_to = step0 + k
                 except _Runaway:  # a structure blew up inside the chunk: back to its start, single steps drop it
                     fail = 0
                     b.runaway_error = None
@@ -2218,13 +2238,41 @@ def _nve_core(b, cfg, model):
 
 def _step_status(b, checks):
     """Return all bound/probe pairs and the maximum speed in one host transfer."""
+    return _device_status(b, checks).cpu().numpy()
+
+
+def _device_status(b, checks):
     if b.md_core is None:
         vmax = torch.linalg.vector_norm(b.vel, dim=1).amax()
-        return torch.cat([checks, vmax[None]]).cpu().numpy()
+        return torch.cat([checks, vmax[None]])
     status = b.vel.new_empty(checks.numel() + 1)
     b.md_core.md_status(b.n_atoms, b.vel.data_ptr(), checks.numel(), checks.data_ptr(),
                         status.data_ptr(), torch.cuda.current_stream(b.pos.device).cuda_stream)
-    return status.cpu().numpy()
+    return status
+
+
+def _queue_status(b, checks):
+    """Start the host copy of :func:`_step_status`; the function returned waits for it."""
+    status = _device_status(b, checks)
+    host = torch.empty(status.shape, dtype=status.dtype, pin_memory=True)
+    host.copy_(status, non_blocking=True)
+    done = torch.cuda.Event()
+    done.record(torch.cuda.current_stream(status.device))
+
+    def wait():
+        done.synchronize()
+        return host.numpy()
+
+    return wait
+
+
+def _failed_step(status, k, skin, dt):
+    """``(step, fast)``: the first of a chunk's ``k`` steps whose skin bound or probe failed (``None``: all passed).
+    ``fast``: only the speed after the last one failed, so the chunk is taken again from step 0 in single steps."""
+    for j in range(k):
+        if not (status[2 * j] < skin and math.isfinite(status[2 * j + 1])):
+            return j, False
+    return (0, True) if _too_fast(float(status[2 * k]), dt) else (None, False)
 
 
 def _nve_flags(b, final=False):
@@ -2296,6 +2344,10 @@ def _sync_interval(kind):
     (``kind`` ``"mps"``; eager chunks, no step graphs) and 1 on the CPU, where tensor operations finish before they
     return and a sync costs nothing."""
     return sync_interval("TM_MD_SYNC", SYNC_DEFAULT, kind)
+
+
+# The part of a planned chunk whose status is read during its last evaluation (TM_MD_OVERLAP)
+_OVERLAP_PLAN = 0.7
 
 
 def _plan_chunk(last_sync, step, bound, vmax, cfg):
