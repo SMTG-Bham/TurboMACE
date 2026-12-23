@@ -55,6 +55,28 @@ def test_skin_empty_edges(model):
         np.testing.assert_allclose(model.compute(a, skin=.5)[key], ref, atol=1e-10)
 
 
+def test_ase_keeps_large_lists_on_the_device():
+    """Above 2^18 atoms every ASE call used to send the whole edge list from the host again."""
+    from support.helpers import make_model
+    from turbomace.ase import TurboMACECalculator
+    from turbomace.export.mace_export import export_model
+
+    m = load(export_model(make_model(seed=4, zs=(14,), r_max=3.0)), device="cuda", precision="fp64")
+    a = bulk("Si", "diamond", cubic=True) * 33
+    assert len(a) > 1 << 18
+    a.rattle(0.02, seed=1)
+    a.calc = TurboMACECalculator(m)
+    a.get_forces()
+    version = a.calc.neighbors._ref["version"]
+    a.rattle(0.001, seed=2)
+    f, e, s = a.get_forces(), a.get_potential_energy(), a.get_stress(voigt=False)
+    assert "dev" in a.calc.neighbors._ref and a.calc.neighbors._ref["version"] == version
+    ref = m.compute(a, skin=0.0)
+    np.testing.assert_allclose(f, ref["forces"], atol=1e-9)
+    np.testing.assert_allclose(s, ref["stress"], atol=1e-10)
+    assert e == pytest.approx(ref["energy"], abs=1e-9 * len(a))
+
+
 @pytest.mark.parametrize("skin", ["auto", 0.0])
 def test_ase_counts_before_topology(monkeypatch, skin):
     import turbomace.ase as interface
@@ -71,7 +93,7 @@ def test_ase_counts_before_topology(monkeypatch, skin):
     m.engine.lazy_tile_lists = 1
     m.engine.regrow_tiles = False
     m.engine.keep_tiles = 0
-    monkeypatch.setattr(interface, "_PACKED_IO_MAX_ATOMS", 128)
+    monkeypatch.setattr(interface, "_REGEN_CHECK_ATOMS", 128)
     a = bulk("Si", "diamond", cubic=True) * 3
     a.calc = interface.TurboMACECalculator(m, skin=skin)
     assert a.calc._large_cuda_search(len(a))

@@ -27,7 +27,7 @@ def test_fused_md_halves_match_torch(mode):
     split = mode == "split"
     if split and (torch.version.hip is not None or torch.cuda.get_device_capability() != (10, 0)):
         pytest.skip("SM100 NVE split")
-    counts = [4097] if split else [64, 60, 7, 135]
+    counts = [4097] if split else [64, 60, 7, 1080, 135, 257, 1025, 4096]
     S, N = len(counts), sum(counts)
     offs = torch.tensor([0] + list(np.cumsum(counts)), dtype=torch.int64, device=dev)
     system = torch.repeat_interleave(torch.arange(S, device=dev), torch.tensor(counts, device=dev))
@@ -84,7 +84,9 @@ def test_fused_md_halves_match_torch(mode):
             p.add_(v * half)
             v.mul_(c1).add_(noise * sigma)
             if com:
-                v.sub_((seg.sum(mass[:, None] * v) / total[:, None])[system])
+                exact = v - (seg.sum(mass[:, None] * v) / total[:, None])[system]
+                core.md_com(S, offs.data_ptr(), mass.data_ptr(), total.data_ptr(), v.data_ptr(), stream)
+                torch.testing.assert_close(v, exact, rtol=0, atol=1e-15)
             p.add_(v * half)
         else:
             p.add_(v * dt)

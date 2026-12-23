@@ -72,6 +72,10 @@ class _Engine:
     halo_overlap = -1  # (DomainSystem sets it)
     halo_width = 8
     regen_edges = 0
+    domain_tiled = 0
+
+    def memory_report(self):
+        return {"domain_tiled": self.domain_tiled}
 
     def set_owned_rows(self, n_own, n):
         self.n_own, self.n = n_own, n
@@ -209,7 +213,7 @@ def test_ghosts_complete_and_energy_forces_stress_match_one_process(case, no_cud
     assert got == want
     for rank, r in enumerate(res):
         dom, at = r["dom"], r["at"]
-        assert r["engine"].halo_overlap == 1 and r["engine"].halo is None  # set by the constructor; cleared
+        assert r["engine"].halo_overlap == 0 and r["engine"].halo is None  # set by the constructor; cleared
         assert bool((at.grid.owner(at.frac()) == rank).all())
         assert dom.n_gh == len(dom.ghost_ids) > 0 and dom.stats["ghosts"] == dom.n_gh
         assert torch.equal(dom._recv_idx, torch.arange(dom.n_own, dom.n_own + dom.n_gh, dtype=torch.int32))
@@ -395,6 +399,33 @@ def test_halo_overlap_setting(monkeypatch):
         monkeypatch.setenv("TM_HALO_OVERLAP", value)
         tm.engine.halo_overlap = 1 - int(on)
         assert driver._halo_overlap(tm) is on
+
+
+@pytest.mark.parametrize("setting", [None, True, False])
+def test_halo_overlap_follows_the_tiles(no_cuda, monkeypatch, setting):
+    """Automatic: exchange first until a call ran in tiles, from the next build on (the node order is the graph's).
+    An explicit setting stays."""
+    monkeypatch.delenv("TM_HALO_OVERLAP", raising=False)
+    cell = np.diag([20.0, 9.0, 9.5])
+    atoms = _structure(cell, 120, seed=2)
+    grid0 = Grid(cell, 2, R_MAX + SKIN, dims=(2, 1, 1))
+
+    def rank_main(rank, comm):
+        tm = _PairModel()
+        dom = DomainSystem(tm, DistributedAtoms.from_replicated(atoms, copy.deepcopy(grid0), rank, "cpu"), comm,
+                           skin=SKIN, halo_overlap=setting)
+        tm.dom = dom
+        modes = []
+        for tiled in (0, 1, 1, 0):
+            dom.compute()
+            modes.append(tm.engine.halo_overlap)
+            tm.engine.domain_tiled = tiled
+            assert tm.engine.halo_overlap == modes[-1]
+            dom.build()
+        return modes + [tm.engine.halo_overlap]
+
+    want = [0, 0, 1, 1, 0] if setting is None else [int(setting)] * 5
+    assert run_ok(2, rank_main) == [want, want]
 
 
 def test_models_without_domain_support_are_refused():

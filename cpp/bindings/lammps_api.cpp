@@ -23,6 +23,9 @@
 #ifdef TURBOMACE_CUDA
 #include "turbomace/cuda_engine.hpp"
 #include "../src/cuda/cuda_buffer.hpp"
+#include "turbomace/cuda_fold.hpp"
+#include "turbomace/cuda_neighbors.hpp"
+#include "turbomace/nl_table.hpp"
 #endif
 #ifdef TURBOMACE_METAL
 #include "turbomace/metal_engine.hpp"
@@ -52,6 +55,10 @@ void ck(cudaError_t e, const char* what) {
 struct Buf : turbomace::cuda_detail::DeviceBuffer<char> {
   void ensure(size_t bytes) {
     if (bytes > n) ensure_exact(std::max<size_t>(bytes, 16));
+  }
+  // grow-only with an eighth to spare, for arrays whose size drifts from one neighbour list to the next
+  void ensure_spare(size_t bytes) {
+    if (bytes > n) ensure_exact(std::max<size_t>(bytes + bytes / 8, 16));
   }
   uintptr_t u() const { return reinterpret_cast<uintptr_t>(p); }
 };
@@ -92,7 +99,23 @@ struct State {
 #ifdef TURBOMACE_CUDA
   Buf pos, species, system, energy, forces, virial, node_e, send_idx, recv_idx, sendbuf, recvbuf, cells, atom_vir;
   Pinned hsend, hrecv, hred;  // hred: the polar all-reduce staged through the host
+  // every ghost an image of an own row: the ghosts folded onto their owners (run_images)
+  bool folded = false;  // the current graph is
+  Buf f_sender, f_receiver, f_images, f_owner, f_ghost_images, f_flag;
+  double f_cell[9] = {0};  // the box in `cells`
+  bool f_cell_set = false;
+  double search_cut = 0.0;  // turbomace_lammps_search: > 0: the engine finds the neighbours within this distance
+  int search_pbc[3] = {1, 1, 1};
+  bool searched = false;  // the current graph was
+  int64_t n_calls = 0, n_builds = 0, n_engine_rows = 0;  // TM_LAMMPS_PROFILE=1: printed when the state goes
+  int64_t f_refused = -1;  // the graph version run_images returned false for: it keeps its ghost rows
+  // the engine's halo stays set from one neighbour list to the next; the exchange callback reads the call's
+  // `exchange`, `user` and device_exchange from here
+  bool halo_set = false, device_exchange = false;
+  int64_t halo_chunk = -1;
 #endif
+  bool box_set = false;  // turbomace_lammps_set_box: this step's box, rows a, b, c
+  double box[9] = {0};
   int64_t version = -1, n_rows = -1, n_edges = -1;
   std::vector<int64_t> send_off, recv_off;  // the halo of the current graph version (copied from the spec)
   int64_t n_self = 0, n_peers = 0;          // peers with peer_rank -1 first
@@ -109,6 +132,127 @@ struct State {
 };
 
 #ifdef TURBOMACE_CUDA
+
+// The inverse of a box with rows a, b, c; false without a volume.
+bool invert_box(const double* c, double* inv) {
+  const double det = c[0] * (c[4] * c[8] - c[5] * c[7]) - c[1] * (c[3] * c[8] - c[5] * c[6]) +
+                     c[2] * (c[3] * c[7] - c[4] * c[6]);
+  if (!(std::fabs(det) > 0.0)) return false;
+  const double v[9] = {(c[4] * c[8] - c[5] * c[7]) / det, (c[2] * c[7] - c[1] * c[8]) / det,
+                       (c[1] * c[5] - c[2] * c[4]) / det, (c[5] * c[6] - c[3] * c[8]) / det,
+                       (c[0] * c[8] - c[2] * c[6]) / det, (c[2] * c[3] - c[0] * c[5]) / det,
+                       (c[3] * c[7] - c[4] * c[6]) / det, (c[1] * c[6] - c[0] * c[7]) / det,
+                       (c[0] * c[4] - c[1] * c[3]) / det};
+  std::copy(v, v + 9, inv);
+  return true;
+}
+
+// The engine's graph from its own neighbour search (turbomace_lammps_search), without edge arrays: the counts-only
+// search of turbomace.neighbors on the device positions of rows [0, N), then prepare_graph_counts and the cell list
+// from which the engine regenerates the edges, in the same order: once, to store them, while they take little of the
+// device (faster per step), else for every tile of every call. Edges run into rows [0, nlocal) only. With ghosts
+// of other ranks N includes every ghost and no axis is periodic; else N == nlocal and the box's images are found by
+// the search. The arrays of the search are freed at the end. Returns the number of edges.
+template <class Eng>
+int64_t search_graph(State& s, Eng& e, int64_t N, int64_t nlocal, uintptr_t pos, int64_t version) {
+  using turbomace::NlSys;
+  if (!s.box_set) throw std::invalid_argument("the engine's neighbour search needs the box (turbomace_lammps_set_box)");
+  size_t free_b = 0, total_b = 0;
+  ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
+  if (double(free_b) < 300.0 * double(N) + double(size_t(1) << 30)) e.release_workspace();  // as turbomace.neighbors
+  const size_t n = size_t(N), d = sizeof(double);
+  const bool domain = nlocal < N;
+  uint8_t pbc[3];
+  for (int k = 0; k < 3; ++k) pbc[k] = !domain && s.search_pbc[k] ? 1 : 0;
+  const uint8_t used = 1;
+  double cinv[9], lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
+  if (!invert_box(s.box, cinv)) throw std::invalid_argument("neighbour search: the box has no volume");
+  Buf sys, tab, bin, wrap, xw, order, start, counts, ghosts, status;
+  sys.ensure(n * 8);
+  ck(cudaMemset(sys.p, 0, n * 8), "zero systems");
+  if (!(pbc[0] && pbc[1] && pbc[2])) {  // the other axes are binned over the extent of the atoms
+    Buf inv, out;
+    inv.ensure(9 * d);
+    out.ensure(8 * d);
+    ck(cudaMemcpy(inv.p, cinv, 9 * d, cudaMemcpyHostToDevice), "copy inverse box");
+    turbomace::cuda_nl_extent(N, pos, sys.u(), inv.u(), 1, out.u(), 0);
+    double ext[8];
+    ck(cudaMemcpy(ext, out.p, 8 * d, cudaMemcpyDeviceToHost), "extent");
+    uint64_t bad;
+    std::memcpy(&bad, ext + 7, 8);
+    if (bad) throw std::runtime_error("neighbour search: nonfinite position");
+    std::copy(ext, ext + 3, lo);
+    std::copy(ext + 3, ext + 6, hi);
+  }
+  NlSys t{};
+  int64_t bins = 0;
+  int code = turbomace::nl_table_host(1, N, s.box, cinv, pbc, lo, hi, &used, s.search_cut, 0.0, &t, &bins);
+  if (code == 3)
+    code = turbomace::nl_table_host(1, N, s.box, cinv, pbc, lo, hi, &used, s.search_cut,
+                                    std::cbrt((8.0 * double(N) + 64.0) / double(bins)), &t, &bins);
+  if (code) throw std::runtime_error("neighbour search: no usable cell grid for this box and cutoff");
+  tab.ensure(sizeof(NlSys));
+  ck(cudaMemcpy(tab.p, &t, sizeof(NlSys), cudaMemcpyHostToDevice), "copy bin table");
+  bin.ensure(n * 8);
+  wrap.ensure(n * 12);
+  xw.ensure(n * 3 * d);
+  order.ensure(n * 8);
+  start.ensure(size_t(bins + 1) * 8);
+  int64_t st[4] = {0, 0, int64_t(1) << 62, 0};  // error bits, edges, smallest coincident pair
+  status.ensure(sizeof(st));
+  ck(cudaMemcpy(status.p, st, sizeof(st), cudaMemcpyHostToDevice), "search status");
+  turbomace::cuda_nl_assign(N, pos, sys.u(), tab.u(), bin.u(), wrap.u(), xw.u(), status.u(), 0);
+  turbomace::cuda_nl_sort(N, bins, bin.u(), order.u(), start.u(), 0);
+  counts.ensure(n * 8);
+  auto count = [&](Buf& c, int64_t receivers) {
+    turbomace::cuda_nl_pairs(false, N, pos, sys.u(), tab.u(), bin.u(), wrap.u(), xw.u(), order.u(), start.u(),
+                             s.search_cut, false, c.u(), 0, 0, 0, status.u(), status.u() + 16, 0, receivers);
+  };
+  count(counts, -1);
+  if (domain) {  // the owned rows' neighbours, and how many of them are ghosts
+    ghosts.ensure(n * 8);
+    count(ghosts, nlocal);
+    turbomace::cuda_nl_ghosts(N, nlocal, counts.u(), ghosts.u(), 0);
+  }
+  turbomace::cuda_nl_total(nlocal, counts.u(), status.u() + 8, 0);
+  ck(cudaMemcpy(st, status.p, sizeof(st), cudaMemcpyDeviceToHost), "search status");
+  if (st[0] & (1 | 16)) throw std::runtime_error("neighbour search: nonfinite position");
+  if (st[0] & (2 | 8)) throw std::runtime_error("neighbour search: an atom is too many boxes away");
+  if (st[0] & 4) throw std::runtime_error("neighbour search: two atoms at the same position");
+  const int64_t E = st[1];
+  if (!E) {  // no pairs: an ordinary empty graph
+    e.prepare_graph(N, 0, 1, s.species.u(), s.system.u(), status.u(), status.u(), status.u(), version, 0);
+  } else {
+    // (36 bytes per edge: the stored list and its tile lists; TM_LAMMPS_STORE_EDGES=0 or 1 decides instead. fp64 tiles
+    // need about twice the memory per atom, so there the edges get a smaller share)
+    static const long long store = turbomace::env_int("TM_LAMMPS_STORE_EDGES", -1);
+    const double share = std::is_same<Eng, turbomace::CudaEngineF32>::value ? 0.4 : 0.25;
+    const bool fits = E <= int64_t(std::numeric_limits<int32_t>::max()) &&
+                      (store > 0 || (store < 0 && 36.0 * double(E) < share * double(total_b)));
+    if (e.regen_edges() != (fits ? 0 : -1)) e.set_regen_edges(fits ? 0 : -1);  // before the cell list, which 0 drops
+    e.prepare_graph_counts(N, E, 1, s.species.u(), s.system.u(), counts.u(), version, 0, domain ? ghosts.u() : 0);
+    e.set_cell_list(N, 1, pos, sys.u(), tab.u(), bin.u(), wrap.u(), xw.u(), order.u(), start.u(), bins + 1,
+                    s.search_cut, false, 0);
+  }
+  ck(cudaDeviceSynchronize(), "graph build");
+  return E;
+}
+
+// Edge arrays are indexed with 32 bits
+void check_edges(int64_t E) {
+  if (E > int64_t(std::numeric_limits<int32_t>::max()))
+    throw std::invalid_argument(
+        std::to_string(E) + " neighbour pairs on one rank are more than the 2^31 - 1 of a LAMMPS neighbour list; the "
+        "engine's own search has no such limit but does not run with pair_style hybrid, NULL types, neigh_modify "
+        "exclude, molecular atom styles or TM_LAMMPS_SEARCH=0 (or use more ranks)");
+}
+
+// The engine without the halo an earlier graph of this state left set (the folds run without one).
+template <class Eng>
+void drop_halo(State& s) {
+  if (s.halo_set) static_cast<Eng*>(s.engine)->clear_halo();
+  s.halo_set = false;
+}
 
 // A polar model in a box open in some direction, or with an external field: one rank, the ghosts folded onto
 // their owners (tm_fold_graph) so the engine runs the structure of the owned atoms, as compute(atoms) does. The
@@ -131,6 +275,7 @@ void run_folded(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, 
     if (virial) std::fill(virial, virial + 9, 0.0);
     return;
   }
+  drop_halo<Eng>(s);
   const double* c = s.cell;  // rows a, b, c
   s.cells.ensure(9 * sizeof(double));
   ck(cudaMemcpy(s.cells.p, c, 9 * sizeof(double), cudaMemcpyHostToDevice), "copy cell");
@@ -142,14 +287,8 @@ void run_folded(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, 
                   s.owner, s.m_sender, s.m_system, s.m_shifts);
     tm_fold_shifts(s.m_sender, E, x, sender, s.m_shifts);
     // n with shift = n0 a + n1 b + n2 c: n = shift C^-1 (rows of C are a, b, c)
-    const double det = c[0] * (c[4] * c[8] - c[5] * c[7]) - c[1] * (c[3] * c[8] - c[5] * c[6]) +
-                       c[2] * (c[3] * c[7] - c[4] * c[6]);
-    if (!(std::fabs(det) > 0.0)) throw std::invalid_argument("polar: the box has no volume");
-    const double inv[9] = {(c[4] * c[8] - c[5] * c[7]) / det, (c[2] * c[7] - c[1] * c[8]) / det,
-                           (c[1] * c[5] - c[2] * c[4]) / det, (c[5] * c[6] - c[3] * c[8]) / det,
-                           (c[0] * c[8] - c[2] * c[6]) / det, (c[2] * c[3] - c[0] * c[5]) / det,
-                           (c[3] * c[7] - c[4] * c[6]) / det, (c[1] * c[6] - c[0] * c[7]) / det,
-                           (c[0] * c[4] - c[1] * c[3]) / det};
+    double inv[9];
+    if (!invert_box(c, inv)) throw std::invalid_argument("polar: the box has no volume");
     s.m_images.assign(size_t(std::max<int64_t>(E, 1)) * 3, 0);
     for (int64_t k = 0; k < E; ++k) {
       const double* d = &s.m_shifts[size_t(3 * k)];
@@ -201,6 +340,171 @@ void run_folded(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, 
   tt.lap(TmStageTiming::D2H);
 }
 
+// An ordinary model whose ghosts are all images of this rank's own atoms (one rank, or a box with no other rank in
+// reach): the same fold on the device, for host or device arrays. Without a halo the engine has its single-domain
+// kernels and CUDA-graph replay, and no ghost rows. The edge arrays are kept between neighbour lists up to 2^23
+// edges, like the engine's own build scratch, and freed after the build beyond that. Returns false, with nothing
+// evaluated, when a ghost is not an image by a lattice vector of the box: the caller then keeps the ghost rows.
+template <class Eng>
+bool run_images(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const double* x,
+                const int32_t* species, const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo,
+                int64_t version, double* node_energy, double* forces, double* virial, double* atom_virial9) {
+  Eng& e = *static_cast<Eng*>(s.engine);
+  ck(cudaSetDevice(s.device), "cudaSetDevice");
+  const int64_t N = nlocal + nghost;
+  const bool din = flags & TM_DEVICE_INPUTS, dout = flags & TM_DEVICE_OUTPUTS;
+  const cudaMemcpyKind in_kind = din ? cudaMemcpyDeviceToDevice : cudaMemcpyHostToDevice;
+  TmStageTiming& tt = s.cpu.timing;  // compute turbomace/timing
+  const bool search = E < 0;  // turbomace_lammps_search
+  const bool rebuild = version != s.version || N != s.n_rows || (search ? !s.searched : E != s.n_edges) || !s.folded;
+  if (search) E = s.n_edges;  // (of the current graph)
+  uintptr_t pos = reinterpret_cast<uintptr_t>(x);  // device positions are used in place
+  if (!din) {
+    const int64_t rows = rebuild && !search ? N : nlocal;  // the ghosts' only tell a new graph which images they are
+    s.pos.ensure_spare(size_t(N) * 3 * sizeof(double));
+    ck(cudaMemcpy(s.pos.p, x, size_t(rows) * 3 * sizeof(double), cudaMemcpyHostToDevice), "copy positions");
+    pos = s.pos.u();
+  }
+  if (!s.f_cell_set || !std::equal(s.box, s.box + 9, s.f_cell)) {
+    s.cells.ensure(9 * sizeof(double));
+    ck(cudaMemcpy(s.cells.p, s.box, 9 * sizeof(double), cudaMemcpyHostToDevice), "copy box");
+    std::copy(s.box, s.box + 9, s.f_cell);
+    s.f_cell_set = true;
+  }
+  tt.lap(TmStageTiming::H2D);
+  auto built = [&] {
+    s.folded = true;
+    s.searched = search;
+    s.version = version;
+    s.n_rows = N;
+    s.n_edges = E;
+    s.n_engine_rows = nlocal;
+    ++s.n_builds;
+  };
+  if (rebuild && search) {  // the periodic structure of the owned atoms: no ghosts and no edges from LAMMPS
+    s.version = -1;
+    s.species.ensure_spare(size_t(nlocal) * 4);
+    s.system.ensure_spare(size_t(nlocal) * 4);
+    ck(cudaMemcpy(s.species.p, species, size_t(nlocal) * 4, in_kind), "copy species");
+    ck(cudaMemset(s.system.p, 0, size_t(nlocal) * 4), "zero systems");
+    drop_halo<Eng>(s);
+    e.set_owned_rows(-1, -1);
+    e.set_image_cells(s.cells.u());
+    e.set_order_positions(pos);
+    E = search_graph<Eng>(s, e, nlocal, nlocal, pos, version);
+    built();
+  } else if (rebuild) {
+    check_edges(E);
+    s.version = -1;
+    tm_take_halo(halo, s.send_off, s.recv_off, s.n_self, s.n_peers);
+    const int64_t ng = s.send_off.back();
+    s.send_idx.ensure_spare(size_t(std::max<int64_t>(ng, 1)) * 4);
+    s.recv_idx.ensure_spare(size_t(std::max<int64_t>(ng, 1)) * 4);
+    if (ng) {
+      ck(cudaMemcpy(s.send_idx.p, halo->send_rows, size_t(ng) * 4, cudaMemcpyHostToDevice), "copy owner rows");
+      ck(cudaMemcpy(s.recv_idx.p, halo->recv_rows, size_t(ng) * 4, cudaMemcpyHostToDevice), "copy ghost rows");
+    }
+    const size_t eb = size_t(std::max<int64_t>(E, 1)) * 4;
+    s.species.ensure_spare(size_t(nlocal) * 4);
+    s.system.ensure_spare(size_t(nlocal) * 4);
+    ck(cudaMemcpy(s.species.p, species, size_t(nlocal) * 4, in_kind), "copy species");
+    ck(cudaMemset(s.system.p, 0, size_t(nlocal) * 4), "zero systems");
+    s.f_owner.ensure_spare(size_t(N) * 4);
+    s.f_ghost_images.ensure_spare(size_t(N) * 3 * 4);
+    s.f_flag.ensure(sizeof(int));
+    const bool keep = E <= (int64_t(1) << 23);
+    struct Free {  // large edge arrays only for the build (also when it throws)
+      State& s;
+      bool on;
+      ~Free() {
+        if (!on) return;
+        s.f_sender = Buf();
+        s.f_receiver = Buf();
+        s.f_images = Buf();
+      }
+    } free_edges{s, !keep};
+    auto room = [keep](Buf& b, size_t bytes) { keep ? b.ensure_spare(bytes) : b.ensure(bytes); };
+    if (!keep) {  // room for the edges and the graph build next to the last plan, as in run()
+      size_t free_b = 0, total_b = 0;
+      ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
+      if (double(free_b) < 84.0 * 1.1 * double(E) + double(size_t(1) << 30)) e.release_workspace();
+    }
+    room(s.f_sender, eb);
+    room(s.f_images, 3 * eb);
+    uintptr_t snd = reinterpret_cast<uintptr_t>(sender), rcv = reinterpret_cast<uintptr_t>(receiver);
+    if (!din) {
+      room(s.f_receiver, eb);
+      if (E) {
+        ck(cudaMemcpy(s.f_sender.p, sender, size_t(E) * 4, cudaMemcpyHostToDevice), "copy senders");
+        ck(cudaMemcpy(s.f_receiver.p, receiver, size_t(E) * 4, cudaMemcpyHostToDevice), "copy receivers");
+      }
+      snd = s.f_sender.u();
+      rcv = s.f_receiver.u();
+    }
+    const int bad = turbomace::cuda_fold_images(N, nlocal, ng, E, s.box, pos, s.send_idx.u(), s.recv_idx.u(), snd, rcv,
+                                                s.f_owner.u(), s.f_ghost_images.u(), s.f_flag.u(), s.f_sender.u(),
+                                                s.f_images.u(), 0);
+    if (bad & 1) throw std::runtime_error("edge or halo rows out of range (senders are rows, receivers owned rows)");
+    if (bad & 2) throw std::runtime_error("a ghost row is a neighbour but not in the halo");
+    if (bad) {
+      s.f_refused = version;
+      return false;
+    }
+    drop_halo<Eng>(s);
+    e.set_owned_rows(-1, -1);
+    e.set_image_cells(s.cells.u());
+    e.set_order_positions(pos);  // the graph's rows along a space-filling curve, as compute(atoms) orders them
+    e.prepare_graph(nlocal, E, 1, s.species.u(), s.system.u(), s.f_sender.u(), rcv, s.f_images.u(), version, 0);
+    ck(cudaDeviceSynchronize(), "graph build");
+    built();
+  }
+  ++s.n_calls;
+  e.set_image_cells(s.cells.u());
+  tt.lap(TmStageTiming::Graph);
+  uintptr_t frc = reinterpret_cast<uintptr_t>(forces), ne = reinterpret_cast<uintptr_t>(node_energy);
+  if (!dout) {
+    s.forces.ensure_spare(size_t(nlocal) * 3 * sizeof(double));
+    s.node_e.ensure_spare(size_t(nlocal) * sizeof(double));
+    frc = s.forces.u();
+    ne = s.node_e.u();
+  }
+  s.energy.ensure(sizeof(double));
+  s.virial.ensure(9 * sizeof(double));
+  struct Clear {  // the per-atom virial output only for this call
+    Eng& e;
+    bool on;
+    ~Clear() {
+      if (on) e.set_atom_virial_output(0);
+    }
+  } clear{e, atom_virial9 != nullptr};
+  if (atom_virial9) {
+    s.atom_vir.ensure_spare(size_t(nlocal) * 9 * sizeof(double));
+    e.set_atom_virial_output(s.atom_vir.u());
+  }
+  if (s.field_model) e.set_system_inputs(1, nullptr, nullptr, nullptr, nullptr, s.field);
+  tm_stage_hook(e, tt);
+  e.compute(nlocal, E, 1, pos, s.species.u(), s.system.u(), 0, 0, 0, version, true, virial != nullptr, s.energy.u(),
+            frc, s.virial.u(), ne, 0);
+  ck(cudaDeviceSynchronize(), "compute");
+  tt.engine_done();
+  // the ghosts' forces and virials are already in their owners' rows
+  if (dout) {
+    if (nghost) ck(cudaMemset(forces + 3 * nlocal, 0, size_t(nghost) * 3 * sizeof(double)), "zero ghost forces");
+  } else {
+    ck(cudaMemcpy(node_energy, s.node_e.p, size_t(nlocal) * sizeof(double), cudaMemcpyDeviceToHost), "energies");
+    ck(cudaMemcpy(forces, s.forces.p, size_t(nlocal) * 3 * sizeof(double), cudaMemcpyDeviceToHost), "forces");
+    std::fill(forces + 3 * nlocal, forces + 3 * N, 0.0);
+  }
+  if (atom_virial9) {
+    ck(cudaMemcpy(atom_virial9, s.atom_vir.p, size_t(nlocal) * 9 * sizeof(double), cudaMemcpyDeviceToHost),
+       "per-atom virials");
+    std::fill(atom_virial9 + 9 * nlocal, atom_virial9 + 9 * N, 0.0);
+  }
+  if (virial) ck(cudaMemcpy(virial, s.virial.p, 9 * sizeof(double), cudaMemcpyDeviceToHost), "virial");
+  tt.lap(TmStageTiming::D2H);
+  return true;
+}
+
 template <class Eng>
 void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const double* x, const int32_t* species,
          const int32_t* sender, const int32_t* receiver, const tm_halo_spec* halo, int64_t version, int64_t chunk,
@@ -214,6 +518,12 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
                     virial);
     return;
   }
+  if (s.box_set && !s.long_range && nlocal > 0 && version != s.f_refused && turbomace::env_on("TM_LAMMPS_FOLD") &&
+      std::none_of(halo ? halo->peer_rank : nullptr, halo ? halo->peer_rank + halo->n_peers : nullptr,
+                   [](int32_t r) { return r >= 0; }) &&
+      run_images<Eng>(s, flags, nlocal, nghost, E, x, species, sender, receiver, halo, version, node_energy, forces,
+                      virial, atom_virial9))
+    return;
   Eng& e = *static_cast<Eng*>(s.engine);
   ck(cudaSetDevice(s.device), "cudaSetDevice");
   const int64_t N = nlocal + nghost;
@@ -225,133 +535,183 @@ void run(State& s, int flags, int64_t nlocal, int64_t nghost, int64_t E, const d
   TmStageTiming& tt = s.cpu.timing;  // compute turbomace/timing
   uintptr_t pos = reinterpret_cast<uintptr_t>(x);  // device positions are used in place
   if (!din) {
-    s.pos.ensure(size_t(N) * 3 * sizeof(double));
+    s.pos.ensure_spare(size_t(N) * 3 * sizeof(double));
     ck(cudaMemcpy(s.pos.p, x, size_t(N) * 3 * sizeof(double), cudaMemcpyHostToDevice), "copy positions");
     pos = s.pos.u();
   }
   tt.lap(TmStageTiming::H2D);
   if (!s.cells.p) {  // image cells for the engine's packed shifts: every shift is zero (ghosts carry images)
+    s.f_cell_set = false;
     s.cells.ensure(9 * sizeof(double));
     ck(cudaMemset(s.cells.p, 0, 9 * sizeof(double)), "zero cells");
   }
   e.set_image_cells(s.cells.u());
-  if (version != s.version || N != s.n_rows || E != s.n_edges) {  // a new neighbour list, halo or atoms
-    s.species.ensure(size_t(N) * 4);
-    s.system.ensure(size_t(N) * 4);
+  const bool search = E < 0;  // turbomace_lammps_search
+  const bool rebuild = version != s.version || N != s.n_rows || (search ? !s.searched : E != s.n_edges) || s.folded;
+  if (search) E = s.n_edges;  // (of the current graph)
+  if (rebuild) {  // a new neighbour list, halo or atoms
+    if (!search) check_edges(E);
+    s.folded = false;
+    s.searched = search;
+    s.version = -1;  // until the graph and the halo below are complete
+    s.species.ensure_spare(size_t(N) * 4);
+    s.system.ensure_spare(size_t(N) * 4);
     ck(cudaMemcpy(s.species.p, species, size_t(N) * 4, in_kind), "copy species");
     ck(cudaMemset(s.system.p, 0, size_t(N) * 4), "zero systems");
-    {  // the engine builds and owns the graph (packed one-byte image shifts); the edge arrays are freed after
-      Buf snd, rcv, ish;
-      snd.ensure(size_t(std::max<int64_t>(E, 1)) * 4);
-      rcv.ensure(size_t(std::max<int64_t>(E, 1)) * 4);
-      ish.ensure(size_t(std::max<int64_t>(E, 1)) * 3 * 4);
-      if (E) {
-        ck(cudaMemcpy(snd.p, sender, size_t(E) * 4, in_kind), "copy senders");
-        ck(cudaMemcpy(rcv.p, receiver, size_t(E) * 4, in_kind), "copy receivers");
+    if (search) {  // the ghosts are rows, so their positions carry the images
+      e.set_owned_rows(nlocal, N);
+      E = search_graph<Eng>(s, e, N, nlocal, pos, version);
+    } else {  // the engine builds and owns the graph (packed one-byte image shifts); the edge arrays are kept for the next
+       // neighbour list up to 2^23 edges, as in run_images, and freed after the build beyond that
+      const size_t eb = size_t(std::max<int64_t>(E, 1)) * 4;
+      const bool keep = E <= (int64_t(1) << 23);
+      struct Free {
+        State& s;
+        bool on;
+        ~Free() {
+          if (!on) return;
+          s.f_sender = Buf();
+          s.f_receiver = Buf();
+          s.f_images = Buf();
+        }
+      } free_edges{s, !keep};
+      auto room = [keep](Buf& b, size_t bytes) { keep ? b.ensure_spare(bytes) : b.ensure(bytes); };
+      if (!keep) {  // room for the edges and the graph build (about 84 bytes per edge) next to the last plan
+        size_t free_b = 0, total_b = 0;
+        ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
+        if (double(free_b) < 84.0 * 1.1 * double(E) + double(size_t(1) << 30)) e.release_workspace();
       }
-      ck(cudaMemset(ish.p, 0, size_t(std::max<int64_t>(E, 1)) * 3 * 4), "zero image shifts");
-      size_t free_b = 0, total_b = 0;  // room for the graph build (about 64 bytes per edge) next to the last plan
-      ck(cudaMemGetInfo(&free_b, &total_b), "cudaMemGetInfo");
-      if (double(free_b) < 64.0 * 1.1 * double(E) + double(size_t(1) << 30)) e.release_workspace();
+      room(s.f_images, 3 * eb);
+      ck(cudaMemset(s.f_images.p, 0, 3 * eb), "zero image shifts");
+      uintptr_t snd = reinterpret_cast<uintptr_t>(sender), rcv = reinterpret_cast<uintptr_t>(receiver);
+      if (!din || !E) {
+        room(s.f_sender, eb);
+        room(s.f_receiver, eb);
+        if (E) {
+          ck(cudaMemcpy(s.f_sender.p, sender, size_t(E) * 4, cudaMemcpyHostToDevice), "copy senders");
+          ck(cudaMemcpy(s.f_receiver.p, receiver, size_t(E) * 4, cudaMemcpyHostToDevice), "copy receivers");
+        }
+        snd = s.f_sender.u();
+        rcv = s.f_receiver.u();
+      }
       e.set_owned_rows(nlocal, N);  // ghosts after the owned atoms: tiled layers skip them
-      e.prepare_graph(N, E, 1, s.species.u(), s.system.u(), snd.u(), rcv.u(), ish.u(), version, 0);
+      e.prepare_graph(N, E, 1, s.species.u(), s.system.u(), snd, rcv, s.f_images.u(), version, 0);
       ck(cudaDeviceSynchronize(), "graph build");
     }
     // the halo peers: images of own rows first (device copies), then MPI peers
     tm_take_halo(halo, s.send_off, s.recv_off, s.n_self, s.n_peers);
     const int64_t ns = s.send_off.back(), nr = s.recv_off.back();
-    s.send_idx.ensure(size_t(std::max<int64_t>(ns, 1)) * 4);
-    s.recv_idx.ensure(size_t(std::max<int64_t>(nr, 1)) * 4);
+    s.send_idx.ensure_spare(size_t(std::max<int64_t>(ns, 1)) * 4);
+    s.recv_idx.ensure_spare(size_t(std::max<int64_t>(nr, 1)) * 4);
     if (ns) ck(cudaMemcpy(s.send_idx.p, halo->send_rows, size_t(ns) * 4, cudaMemcpyHostToDevice), "copy send rows");
     if (nr) ck(cudaMemcpy(s.recv_idx.p, halo->recv_rows, size_t(nr) * 4, cudaMemcpyHostToDevice), "copy ghost rows");
-    s.version = version;
-    s.n_rows = N;
+    s.n_rows = s.n_engine_rows = N;
     s.n_edges = E;
+    ++s.n_builds;
   }
+  ++s.n_calls;
   tt.lap(TmStageTiming::Graph);
-  const int64_t ns = s.send_off.back(), nr = s.recv_off.back();
-  // `chunk` comes from the C API unclamped: rows x columns x element bytes is checked before it sizes the
-  // buffers, so a product that wraps cannot allocate a small buffer the engine then fills to `cap` (a few compares)
-  const int64_t halo_rows = std::max<int64_t>({ns, nr, 1}), halo_cols = std::max<int64_t>(chunk, 1);
-  if (halo_cols > std::numeric_limits<int64_t>::max() / int64_t(esz) / halo_rows)
-    throw std::overflow_error("halo exchange: rows x columns (chunk) x element size exceeds the integer range");
-  const int64_t cap = halo_rows * halo_cols;
-  s.sendbuf.ensure(size_t(cap) * esz);
-  if (s.n_self == s.n_peers) {
-    // only images of own rows: send and receive layouts are the same, so one buffer is both and the engine's
-    // pack and unpack kernels do the exchange (no copy, no host)
-    struct Nop {
-      void operator()(int, int64_t) const {}
-    };
-    e.set_halo(s.send_off, s.send_idx.u(), s.recv_off, s.recv_idx.u(), s.sendbuf.u(), s.sendbuf.u(), cap, Nop{});
-  } else {
-    // image peers: device copies; MPI peers: their rows staged through pinned host memory to the caller
-    s.recvbuf.ensure(size_t(cap) * esz);
-    const int64_t s0 = s.send_off[size_t(s.n_self)], r0 = s.recv_off[size_t(s.n_self)];
-    if (!dex) {
-      s.hsend.ensure(size_t(std::max<int64_t>({ns - s0, nr - r0, 1}) * std::max<int64_t>(chunk, 1)) * esz);
-      s.hrecv.ensure(size_t(std::max<int64_t>({ns - s0, nr - r0, 1}) * std::max<int64_t>(chunk, 1)) * esz);
+  s.exchange = exchange;  // this call's (the halo callback reads them)
+  s.user = user;
+  s.device_exchange = dex;
+  struct Failed {  // a call that throws leaves no halo and no graph behind: the next one sets both again
+    State& s;
+    int n_exc = std::uncaught_exceptions();
+    ~Failed() {
+      if (std::uncaught_exceptions() == n_exc) return;
+      s.version = -1;
+      try {
+        drop_halo<Eng>(s);
+      } catch (...) {
+      }
     }
-    auto cb = [&s, esz, exchange, user, ns, nr, s0, r0, dex](int kind, int64_t w) {
-      // compute turbomace/timing: the exchange from the packed rows on (the packing kernels are the pass's),
-      // image copies, staging and MPI included
-      struct Comm {
-        TmStageTiming& t;
-        int k;
-        bool timed = t.on;
-        TmStageTiming::clk::time_point c0;
-        ~Comm() {
-          if (timed)
-            t.comm[k] += std::chrono::duration<double, std::milli>(TmStageTiming::clk::now() - c0).count();
+  } failed{s};
+  if (rebuild || !s.halo_set || chunk != s.halo_chunk) {
+    const int64_t ns = s.send_off.back(), nr = s.recv_off.back();
+    // `chunk` comes from the C API unclamped: rows x columns x element bytes is checked before it sizes the
+    // buffers, so a product that wraps cannot allocate a small buffer the engine then fills to `cap`
+    const int64_t halo_rows = std::max<int64_t>({ns, nr, 1}), halo_cols = std::max<int64_t>(chunk, 1);
+    if (halo_cols > std::numeric_limits<int64_t>::max() / int64_t(esz) / halo_rows)
+      throw std::overflow_error("halo exchange: rows x columns (chunk) x element size exceeds the integer range");
+    const int64_t cap = halo_rows * halo_cols;
+    s.sendbuf.ensure_spare(size_t(cap) * esz);
+    if (s.n_self == s.n_peers) {
+      // only images of own rows: send and receive layouts are the same, so one buffer is both and the engine's
+      // pack and unpack kernels do the exchange (no copy, no host)
+      struct Nop {
+        void operator()(int, int64_t) const {}
+      };
+      e.set_halo(s.send_off, s.send_idx.u(), s.recv_off, s.recv_idx.u(), s.sendbuf.u(), s.sendbuf.u(), cap, Nop{});
+    } else {
+      // image peers: device copies; MPI peers: their rows staged through pinned host memory to the caller
+      s.recvbuf.ensure_spare(size_t(cap) * esz);
+      const int64_t s0 = s.send_off[size_t(s.n_self)], r0 = s.recv_off[size_t(s.n_self)];
+      const size_t staged = size_t(std::max<int64_t>({ns - s0, nr - r0, 1}) * halo_cols) * esz;
+      auto cb = [&s, esz, staged, ns, nr, s0, r0](int kind, int64_t w) {
+        // compute turbomace/timing: the exchange from the packed rows on (the packing kernels are the pass's),
+        // image copies, staging and MPI included
+        struct Comm {
+          TmStageTiming& t;
+          int k;
+          bool timed = t.on;
+          TmStageTiming::clk::time_point c0;
+          ~Comm() {
+            if (timed)
+              t.comm[k] += std::chrono::duration<double, std::milli>(TmStageTiming::clk::now() - c0).count();
+          }
+        } comm{s.cpu.timing, kind != 0};
+        if (comm.timed) {
+          ck(cudaDeviceSynchronize(), "halo pack");
+          comm.c0 = TmStageTiming::clk::now();
         }
-      } comm{s.cpu.timing, kind != 0};
-      if (comm.timed) {
-        ck(cudaDeviceSynchronize(), "halo pack");
-        comm.c0 = TmStageTiming::clk::now();
-      }
-      char* sb = static_cast<char*>(s.sendbuf.p);
-      char* rb = static_cast<char*>(s.recvbuf.p);
-      const std::vector<int64_t>& from = kind == 0 ? s.send_off : s.recv_off;  // layout of what was packed
-      const std::vector<int64_t>& to = kind == 0 ? s.recv_off : s.send_off;    // layout the engine unpacks
-      for (int64_t p = 0; p < s.n_self; ++p) {
-        const int64_t rows = from[size_t(p) + 1] - from[size_t(p)];
-        if (rows)
-          ck(cudaMemcpyAsync(rb + size_t(to[size_t(p)] * w) * esz, sb + size_t(from[size_t(p)] * w) * esz,
-                             size_t(rows * w) * esz, cudaMemcpyDeviceToDevice, 0),
-             "image rows");
-      }
-      const int64_t out0 = kind == 0 ? s0 : r0, out1 = kind == 0 ? ns : nr;
-      const int64_t in0 = kind == 0 ? r0 : s0, in1 = kind == 0 ? nr : ns;
-      if (dex) {  // GPU-aware MPI: the peers' rows straight from and into the engine's buffers
-        ck(cudaDeviceSynchronize(), "halo pack");
-        exchange(user, kind, w, int(esz), sb + size_t(out0 * w) * esz, rb + size_t(in0 * w) * esz);
+        char* sb = static_cast<char*>(s.sendbuf.p);
+        char* rb = static_cast<char*>(s.recvbuf.p);
+        const std::vector<int64_t>& from = kind == 0 ? s.send_off : s.recv_off;  // layout of what was packed
+        const std::vector<int64_t>& to = kind == 0 ? s.recv_off : s.send_off;    // layout the engine unpacks
+        for (int64_t p = 0; p < s.n_self; ++p) {
+          const int64_t rows = from[size_t(p) + 1] - from[size_t(p)];
+          if (rows)
+            ck(cudaMemcpyAsync(rb + size_t(to[size_t(p)] * w) * esz, sb + size_t(from[size_t(p)] * w) * esz,
+                               size_t(rows * w) * esz, cudaMemcpyDeviceToDevice, 0),
+               "image rows");
+        }
+        const int64_t out0 = kind == 0 ? s0 : r0, out1 = kind == 0 ? ns : nr;
+        const int64_t in0 = kind == 0 ? r0 : s0, in1 = kind == 0 ? nr : ns;
+        if (s.device_exchange) {  // GPU-aware MPI: the peers' rows straight from and into the engine's buffers
+          ck(cudaDeviceSynchronize(), "halo pack");
+          s.exchange(s.user, kind, w, int(esz), sb + size_t(out0 * w) * esz, rb + size_t(in0 * w) * esz);
+          ck(cudaDeviceSynchronize(), "image rows");
+          return;
+        }
+        s.hsend.ensure(staged);
+        s.hrecv.ensure(staged);
+        if (out1 > out0)
+          ck(cudaMemcpy(s.hsend.p, sb + size_t(out0 * w) * esz, size_t((out1 - out0) * w) * esz,
+                        cudaMemcpyDeviceToHost),
+             "halo out");
+        s.exchange(s.user, kind, w, int(esz), s.hsend.p, s.hrecv.p);
+        if (in1 > in0)
+          ck(cudaMemcpy(rb + size_t(in0 * w) * esz, s.hrecv.p, size_t((in1 - in0) * w) * esz,
+                        cudaMemcpyHostToDevice),
+             "halo in");
         ck(cudaDeviceSynchronize(), "image rows");
-        return;
-      }
-      if (out1 > out0)
-        ck(cudaMemcpy(s.hsend.p, sb + size_t(out0 * w) * esz, size_t((out1 - out0) * w) * esz, cudaMemcpyDeviceToHost),
-           "halo out");
-      exchange(user, kind, w, int(esz), s.hsend.p, s.hrecv.p);
-      if (in1 > in0)
-        ck(cudaMemcpy(rb + size_t(in0 * w) * esz, s.hrecv.p, size_t((in1 - in0) * w) * esz, cudaMemcpyHostToDevice),
-           "halo in");
-      ck(cudaDeviceSynchronize(), "image rows");
-    };
-    e.set_halo(s.send_off, s.send_idx.u(), s.recv_off, s.recv_idx.u(), s.sendbuf.u(), s.recvbuf.u(), cap, cb);
-  }
-  struct Clear {  // the halo and the per-atom virial output only for this call
-    Eng& e;
-    ~Clear() {
-      e.clear_halo();
-      e.set_atom_virial_output(0);
+      };
+      e.set_halo(s.send_off, s.send_idx.u(), s.recv_off, s.recv_idx.u(), s.sendbuf.u(), s.recvbuf.u(), cap, cb);
     }
+    s.halo_set = true;
+    s.halo_chunk = chunk;
+  }
+  s.version = version;
+  struct Clear {  // the per-atom virial output only for this call
+    Eng& e;
+    ~Clear() { e.set_atom_virial_output(0); }
   } clear{e};
   s.energy.ensure(sizeof(double));
-  s.forces.ensure(size_t(N) * 3 * sizeof(double));
+  s.forces.ensure_spare(size_t(N) * 3 * sizeof(double));
   s.virial.ensure(9 * sizeof(double));
-  s.node_e.ensure(size_t(N) * sizeof(double));
+  s.node_e.ensure_spare(size_t(N) * sizeof(double));
   if (atom_virial9) {
-    s.atom_vir.ensure(size_t(N) * 9 * sizeof(double));
+    s.atom_vir.ensure_spare(size_t(N) * 9 * sizeof(double));
     e.set_atom_virial_output(s.atom_vir.u());
   }
   if (s.long_range) {  // a polar model: the structure's inputs, and its long-range sums over the ranks
@@ -583,9 +943,22 @@ void* tm_load_head(const char* path, const char* head, int fp32, int device, dou
   return tm_load_program(path, head ? head : "", fp32, device, tol, budget, err, errlen);
 }
 
+#ifdef TURBOMACE_CUDA
+// TM_LAMMPS_PROFILE=1: what a CUDA state ran, one line per rank (the CPU engines' report also has their times)
+void report_cuda(const State& s) {
+  if (!s.n_calls || !turbomace::env_flag("TM_LAMMPS_PROFILE")) return;
+  std::fprintf(stderr, "[turbomace lammps profile] cuda-%s calls %lld builds %lld rows %lld edges %lld%s%s\n",
+               s.kind == kCuda32 ? "fp32" : "fp64", (long long)s.n_calls, (long long)s.n_builds,
+               (long long)s.n_engine_rows, (long long)s.n_edges, s.folded ? " (images folded)" : "",
+               s.searched ? " (searched)" : "");
+}
+#endif
 void tm_destroy(void* state) {
   auto* s = static_cast<State*>(state);
   if (!s) return;
+#ifdef TURBOMACE_CUDA
+  report_cuda(*s);
+#endif
   switch (s->kind) {
 #ifdef TURBOMACE_CUDA
     case kCuda64: cudaSetDevice(s->device); delete static_cast<turbomace::CudaEngine*>(s->engine); break;
@@ -608,6 +981,12 @@ int tm_compute(void* state, int flags, int64_t nlocal, int64_t nghost, int64_t E
   try {
     s.cpu.timing.begin();  // compute turbomace/timing; off: nothing
     const int64_t rows = std::max<int64_t>(nlocal + nghost, 0);
+#ifdef TURBOMACE_CUDA
+    const bool searches = s.search_cut > 0.0;
+#else
+    const bool searches = false;
+#endif
+    if (E < 0 && !searches) throw std::invalid_argument("compute without edges needs turbomace_lammps_search first");
     double* av9 = nullptr;  // the engines' [rows][9] per-atom virials, to atom_virial's [rows][6] below
     if (atom_virial) {
       s.atom_vir9.assign(size_t(std::max<int64_t>(rows, 1)) * 9, 0.0);
@@ -983,6 +1362,34 @@ extern "C" __attribute__((visibility("default"))) int turbomace_lammps_adopt_tab
   if (s.kind == kCpu64) return tm_cpu().adopt_64(s.engine, p, n, count);
   if (s.kind == kCpu32) return tm_cpu().adopt_32(s.engine, p, n, count);
   return -1;
+}
+
+// this step's box, outside the table (see lammps_api.h)
+extern "C" __attribute__((visibility("default"))) int turbomace_lammps_set_box(void* state, const double* cell) {
+  if (!state) return -1;
+  State& s = *static_cast<State*>(state);
+  s.box_set = cell != nullptr;
+  if (cell) std::copy(cell, cell + 9, s.box);
+  return 0;
+}
+
+extern "C" __attribute__((visibility("default"))) int turbomace_lammps_search(void* state, double atoms, double cutoff,
+                                                                              const int* periodic) {
+  if (!state) return -1;
+#ifdef TURBOMACE_CUDA
+  State& s = *static_cast<State*>(state);
+  const long long mode = turbomace::env_int("TM_LAMMPS_SEARCH", -1);
+  const bool on = (s.kind == kCuda64 || s.kind == kCuda32) && !s.long_range && periodic && cutoff > 0.0 &&
+                  atoms > 0.0 && turbomace::env_on("TM_LAMMPS_FOLD") &&
+                  (mode > 0 || (mode < 0 && atoms >= double(int64_t(1) << 21)));
+  if (!on && s.searched) s.version = -1;  // the next graph comes from the caller's edges
+  s.search_cut = on ? cutoff : 0.0;
+  if (on) std::copy(periodic, periodic + 3, s.search_pbc);
+  return on ? 1 : 0;
+#else
+  (void)atoms, (void)cutoff, (void)periodic;
+  return 0;
+#endif
 }
 
 extern "C" __attribute__((visibility("default"))) int turbomace_lammps_read_timing(void* state, double* out, int n) {

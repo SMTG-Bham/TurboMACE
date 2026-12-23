@@ -2,9 +2,8 @@
 // Fused integrator halves of a velocity-Verlet MD step on the GPU (plain C++ interface; implementation in
 // cpp/src/cuda/cuda_md.cu). Used by the step graphs of turbomace.md (md/_stepgraph.py, TM_MD_FUSED): the ~35
 // tiny torch kernels of the two halves of a step become one launch each. Every operation is rounded like the
-// torch kernel it replaces (explicit FMAs where torch contracts, separate roundings elsewhere, the per-system
-// sums sequential in row order like torch.segment_reduce), so trajectories are bit-identical to the unfused
-// graphs. All pointers are device pointers, ``stream`` is a cudaStream_t.
+// torch kernel it replaces (explicit FMAs where torch contracts, separate roundings elsewhere), and both take the
+// centre-of-mass sums from cuda_md_com, so trajectories are bit-identical to the unfused graphs. All pointers are device pointers, ``stream`` is a cudaStream_t.
 #include <cstdint>
 #include <cstddef>
 
@@ -38,6 +37,9 @@ struct MdPreArgs {
 // Single NVE system. scratch holds two doubles per block.
 void cuda_md_pre_split(const MdPreArgs& a, int blocks, uintptr_t stream);
 void cuda_md_pre(const MdPreArgs& a, uintptr_t stream);
+// Subtract each system's centre-of-mass velocity, to the bit as cuda_md_pre does after the noise.
+void cuda_md_com(int64_t n_systems, uintptr_t offsets, uintptr_t mass, uintptr_t total_mass, uintptr_t vel,
+                 uintptr_t stream);
 // v += half f / m on every atom and the step counter (int64[1]) += 1
 void cuda_md_post(int64_t n_atoms, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass,
                   uintptr_t nstep, uintptr_t stream);

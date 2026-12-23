@@ -189,7 +189,8 @@ def test_cuda_compute_backs_off_on_out_of_memory(monkeypatch, variant_cases):
 
 def test_cuda_compute_small_calls_use_host_neighbour_list(monkeypatch, variant_cases):
     """Under 128 atoms per call the host list is faster, so compute() does not take the GPU path; the atoms of
-    structures with a non-periodic axis count half."""
+    structures with a non-periodic axis count half (without the engine's own search, which SM100 uses earlier)."""
+    monkeypatch.setenv("TM_NL_ENGINE", "0")
     (prog, _), = variant_cases()
     gpu = load(prog, device="cuda")
     structures = _mixed_structures(0)  # 18 atoms in periodic cells, 36 in a molecule and a slab

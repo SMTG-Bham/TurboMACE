@@ -54,7 +54,7 @@ def test_expm_matches_torch():
 def test_graphed_lbfgs_step_is_bit_identical():
     """The L-BFGS step replays as a CUDA graph per batch shape (turbomace._graphed, W4): the same kernels, so the same
     bits as running it op by op, also with other shapes captured in between and after its history wraps around."""
-    from turbomace.relax.optimizers import LBFGS, Layout, _lbfgs_core
+    from turbomace.relax.optimizers import LBFGS, Layout, _lbfgs_compact
 
     g = torch.Generator().manual_seed(2)
     for counts in ((3, 5), (4,), (3, 5), (2, 2, 6)):
@@ -67,11 +67,12 @@ def test_graphed_lbfgs_step_is_bit_identical():
         st_plain = {k: v.clone() for k, v in st_graph.items()}
         x = torch.rand((sum(counts), 3), generator=g, dtype=torch.float64).to(dev)
         live = torch.ones(len(counts), dtype=torch.bool, device=dev)
-        keys = ("s", "y", "rho", "gamma", "valid", "head", "prev_x", "prev_g", "has_prev")
+        keys = tuple(LBFGS.compact_tags)
+        assert set(keys) == set(st_graph)
         for _ in range(6):
             f = (torch.rand((sum(counts), 3), generator=g, dtype=torch.float64) - 0.5).to(dev) - 0.3 * x
             dr = opt.step(st_graph, lay, x, f, live)
-            out = _lbfgs_core(lay, tuple(st_plain[k] for k in keys), x, f, live, (opt.h0, opt.maxstep))
+            out = _lbfgs_compact(lay, tuple(st_plain[k] for k in keys), x, f, live, (opt.h0, opt.maxstep), False)
             st_plain.update(zip(keys, out[:-1]))
             assert torch.equal(dr, out[-1])
             for k in keys:
@@ -125,6 +126,7 @@ def test_lbfgs_ring_matches_shifted_history(monkeypatch, device, lean):
     from turbomace.relax.optimizers import LBFGS, Layout
 
     monkeypatch.setenv("TM_LBFGS_LEAN", lean)
+    monkeypatch.setenv("TM_LBFGS_COMPACT", "0")
     dev = torch.device(device)
     g = torch.Generator().manual_seed(5)
     counts = (3, 5, 4)
@@ -146,6 +148,60 @@ def test_lbfgs_ring_matches_shifted_history(monkeypatch, device, lean):
         assert torch.equal(dr, dr_ref), i
         assert torch.equal(st["prev_x"], ref[5]) and torch.equal(st["prev_g"], ref[6])
         x = x + dr
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="needs a CUDA device")])])
+@pytest.mark.parametrize("lean", ["0", "1"])
+def test_lbfgs_compact_matches_two_loop(monkeypatch, device, lean):
+    """The compact form's steps are the two-loop recursion's to rounding: through wrap-around, pairs without positive
+    curvature, systems that stop, and rings that start at different slots."""
+    from turbomace.relax.optimizers import LBFGS, Layout
+
+    monkeypatch.setenv("TM_LBFGS_LEAN", lean)
+    dev = torch.device(device)
+    g = torch.Generator().manual_seed(7)
+    counts = (3, 5, 4, 1)
+    R, S = sum(counts), len(counts)
+    row_sys = torch.repeat_interleave(torch.arange(S), torch.tensor(counts)).to(dev)
+    lay = Layout(row_sys, S, row_sys, max(counts))
+    opt, ref = LBFGS(memory=4, maxstep=5.0), LBFGS(memory=4, maxstep=5.0)
+    like = torch.zeros(1, dtype=torch.float64, device=dev)
+    monkeypatch.setenv("TM_LBFGS_COMPACT", "1")
+    st = opt.new_state(R, S, max(counts), like)
+    monkeypatch.setenv("TM_LBFGS_COMPACT", "0")
+    st_ref = ref.new_state(R, S, max(counts), like)
+    assert "rinv" in st and "rinv" not in st_ref and "rinv" not in LBFGS.tags
+    for d in (st, st_ref):
+        d["head"] = torch.tensor([0, 2, 1, 3], device=dev)
+    k = (0.5 + torch.rand((R, 3), generator=g, dtype=torch.float64)).to(dev)
+    x = torch.rand((R, 3), generator=g, dtype=torch.float64).to(dev)
+    seen = []
+    for i in range(14):
+        sign = torch.ones(S, dtype=torch.float64, device=dev)
+        sign[1] = -1.0 if i in (3, 4, 9) else 1.0  # uphill curvature: pairs that must be skipped
+        f = -lay.rows(sign) * k * x + 0.02 * (torch.rand((R, 3), generator=g, dtype=torch.float64) - 0.5).to(dev)
+        live = torch.tensor([True, True, i % 5 != 2, i < 7], device=dev)
+        dr, want = opt.step(st, lay, x, f, live), ref.step(st_ref, lay, x, f, live)
+        assert torch.allclose(dr, want, rtol=1e-9, atol=1e-13), i
+        assert torch.equal(st["valid"], st_ref["valid"]) and torch.equal(st["head"], st_ref["head"])
+        seen.append(st["valid"].all(0))
+        x = x + want
+    assert torch.stack(seen).any(0)[0] and not st["valid"].all()
+
+
+@pytest.mark.parametrize("cell", [NoCell(), ExpCell()], ids=["fixed", "cell"])
+def test_lbfgs_compact_relaxes_batches_like_the_two_loop(monkeypatch, cell):
+    """The same minima, energies and step counts with either form over a batch whose finished systems leave and are
+    replaced (the small matrices follow their systems)."""
+    out = {}
+    for form in ("0", "1"):
+        monkeypatch.setenv("TM_LBFGS_COMPACT", form)
+        out[form] = Relaxation(LJModel(), optimizer=LBFGS(memory=6), cell=cell, max_systems=3).run(
+            argon(7), fmax=1e-4, steps=300)
+    for a, b in zip(out["0"], out["1"]):
+        assert a.converged and b.converged and a.steps == b.steps
+        assert abs(a.energy - b.energy) < 1e-9 and np.allclose(a.atoms.positions, b.atoms.positions, atol=1e-7)
 
 
 def test_frechet_basis_matches_finite_difference():

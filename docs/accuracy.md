@@ -76,9 +76,9 @@ virial kernels can also change rounding.
 
 For a three-element fp64 table the first convolution can project a
 64-channel basis onto 32 directions for each element pair. This requires
-the compatible compact layout and a single system with 4,096–100,000
-atoms. At setup the engine includes intervals within 0.06 Å of the
-current distances. The sampled residual must be at most 1e-9, and the
+the compatible compact layout and a single system with 4,096 to
+4,194,304 atoms. At setup the engine includes intervals within 0.06 Å of
+the current distances. The sampled residual must be at most 1e-9, and the
 existing spline error plus 1.25 times that residual must fit the requested
 1e-7 tolerance. The check covers function values and scaled derivatives.
 Every subsequent projected call checks interval coverage. An uncovered

@@ -445,7 +445,11 @@ def test_workspace_kept_when_the_next_list_fits(monkeypatch):
         tmodel._release_for_list(e, 1 << 21)
     assert (small.released, huge.released) == (0, 1)
     tmodel._release_for_list(huge, 1 << 10)  # small systems: never
+    tmodel._release_for_list(huge, 1 << 19)  # nor below a million atoms without large basis products
     assert huge.released == 1
+    huge.memory_report = lambda: {"n_nodes": 1 << 18, "n_edges": huge.edges, "conv_basis_large": 5 << 30}
+    tmodel._release_for_list(huge, 1 << 19)
+    assert huge.released == 2
     monkeypatch.setenv("TM_NL_RELEASE", "1")
     tmodel._release_for_list(small, 1 << 21)
     assert small.released == 1

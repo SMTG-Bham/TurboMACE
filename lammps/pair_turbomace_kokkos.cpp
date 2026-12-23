@@ -51,9 +51,12 @@ template <class DeviceType>
 void PairTurboMACEKokkos<DeviceType>::init_style()
 {
   PairTurboMACE::init_style();
-  auto request = neighbor->find_request(this);
-  request->set_kokkos_host(std::is_same_v<DeviceType, LMPHostType> && !std::is_same_v<DeviceType, LMPDeviceType>);
-  request->set_kokkos_device(std::is_same_v<DeviceType, LMPDeviceType>);
+  if (auto request = neighbor->find_request(this)) {  // none when the engine finds the neighbours
+    request->set_kokkos_host(std::is_same_v<DeviceType, LMPHostType> && !std::is_same_v<DeviceType, LMPDeviceType>);
+    request->set_kokkos_device(std::is_same_v<DeviceType, LMPDeviceType>);
+  } else {
+    d_sender = d_receiver = Kokkos::View<int *, DeviceType>();
+  }
   const int n = atom->ntypes;
   d_species_of_type = Kokkos::View<int *, DeviceType>("turbomace:species_of_type", n + 1);
   d_active_of_type = Kokkos::View<int *, DeviceType>("turbomace:active_of_type", n + 1);
@@ -92,10 +95,24 @@ bool PairTurboMACEKokkos<DeviceType>::refresh_species(int64_t N)
   return changed > 0;
 }
 
-// sender/receiver of every neighbour pair (owned receivers, all skin pairs: the engine's cutoff zeroes the rest)
-// and the species of every row, on the device
+// The species of every row, on the device
 template <class DeviceType>
-void PairTurboMACEKokkos<DeviceType>::build_edges(int64_t N)
+void PairTurboMACEKokkos<DeviceType>::set_species(int64_t N)
+{
+  if (int64_t(d_species.extent(0)) < N)
+    d_species = Kokkos::View<int *, DeviceType>(Kokkos::view_alloc(Kokkos::WithoutInitializing, "turbomace:species"),
+                                                size_t(N * 1.1) + 1);
+  auto type = atomKK->k_type.template view<DeviceType>();
+  auto sp = d_species;
+  auto sot = d_species_of_type;
+  Kokkos::parallel_for(
+      "turbomace:species", Kokkos::RangePolicy<DeviceType>(0, N),
+      KOKKOS_LAMBDA(const int i) { sp(i) = sot(type(i)); });
+}
+
+// sender/receiver of every neighbour pair (owned receivers, all skin pairs: the engine's cutoff zeroes the rest)
+template <class DeviceType>
+void PairTurboMACEKokkos<DeviceType>::build_edges()
 {
   auto *k_list = static_cast<NeighListKokkos<DeviceType> *>(list);
   auto d_ilist = k_list->d_ilist;
@@ -130,15 +147,6 @@ void PairTurboMACEKokkos<DeviceType>::build_edges(int64_t N)
           rcv(b + jj) = i;
         }
       });
-  if (int64_t(d_species.extent(0)) < N)
-    d_species = Kokkos::View<int *, DeviceType>(Kokkos::view_alloc(Kokkos::WithoutInitializing, "turbomace:species"),
-                                                size_t(N * 1.1) + 1);
-  auto type = atomKK->k_type.template view<DeviceType>();
-  auto sp = d_species;
-  auto sot = d_species_of_type;
-  Kokkos::parallel_for(
-      "turbomace:species", Kokkos::RangePolicy<DeviceType>(0, N),
-      KOKKOS_LAMBDA(const int i) { sp(i) = sot(type(i)); });
 }
 
 template <class DeviceType>
@@ -171,8 +179,10 @@ void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
       Kokkos::fence();
       timing.tg = Timing::clk::now();
     }
-    build_edges(N);
-    build_halo();
+    if (engine_search) n_edges = -1;
+    else build_edges();
+    set_species(N);
+    take_halo();
     last_rows = N;
     if (timed) {
       Kokkos::fence();
@@ -192,6 +202,7 @@ void PairTurboMACEKokkos<DeviceType>::compute(int eflag, int vflag)
 
   int flags = TM_DEVICE_INPUTS | TM_DEVICE_OUTPUTS;
   if (lmp->kokkos->gpu_aware_flag) flags |= TM_DEVICE_EXCHANGE;
+  give_box();
   char err[1024] = {0};
   double vir[9] = {0};
   tm_halo_spec halo{int64_t(peer_rank.size()), peer_rank.data(), send_off.data(), send_rows.data(),

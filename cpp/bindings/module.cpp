@@ -14,7 +14,9 @@
 #include "turbomace/cuda_engine.hpp"
 #include "turbomace/cuda_preload.hpp"
 #include "turbomace/cuda_md.hpp"
+#include "turbomace/cuda_relax.hpp"
 #include "turbomace/cuda_neighbors.hpp"
+#include "turbomace/nl_table.hpp"
 #include "turbomace/cuda_repeated.hpp"
 #endif
 #include "turbomace/tmace_reader.hpp"
@@ -52,104 +54,6 @@ static nb::ndarray<nb::numpy, typename Vec::value_type> own_array(Vec&& v, std::
 }
 
 #ifdef TURBOMACE_CUDA
-// One rounded double operation: a volatile store keeps the compiler from contracting a*b + c into an FMA, so every
-// step below rounds as the numpy operation it mirrors does.
-static inline double rnd(double x) {
-  volatile double v = x;
-  return v;
-}
-
-// The GPU search's bin table, operation for operation the numpy code in neighbors._cuda_nl_search it replaces (the
-// tables, hence the edges, are bit-identical; tests/backends/cuda/test_cuda_neighbors.py compares both). ``frame``
-// and ``cinv`` (S, 3, 3), ``pbc`` (S, 3) and ``used`` (S) as 0/1 bytes, ``fmin``/``fmax`` (S, 3) the fractional
-// extent of the atoms (read only on non-periodic axes of used systems). ``tab`` must be zeroed (the pad field).
-// When the bins exceed 8 N + 64 S, returns 3 with the uncapped bin count in ``total_bins`` unless ``shrink`` (> 0)
-// gives np.cbrt(max_bins / that count).
-static int nl_table_host(int64_t S, int64_t N, const double* frame, const double* cinv, const uint8_t* pbc,
-                         const double* fmin, const double* fmax, const uint8_t* used, double cutoff, double shrink,
-                         NlSys* tab, int64_t* total_bins) {
-  std::vector<double> ext(3 * S), len(3 * S);
-  std::vector<int64_t> n(3 * S);
-  for (int64_t s = 0; s < S; ++s)
-    for (int k = 0; k < 3; ++k) {
-      const double* c = cinv + 9 * s;
-      // np.linalg.norm(cinv, axis=1): sqrt of the squares added row by row, then h = 1 / norm
-      const double nrm = std::sqrt(rnd(rnd(rnd(c[k] * c[k]) + rnd(c[3 + k] * c[3 + k])) + rnd(c[6 + k] * c[6 + k])));
-      const double h = 1.0 / nrm;
-      double e = 0.0;
-      if (used[s]) {
-        if (pbc[3 * s + k]) {
-          e = 1.0;
-        } else {
-          const double d = fmax[3 * s + k] - fmin[3 * s + k];
-          e = (d >= 0.0 || d != d) ? d : 0.0;  // np.maximum(d, 0.0), NaN propagating
-        }
-      }
-      const double l = e * h;
-      if (!(std::isfinite(h) && h > 0.0 && std::isfinite(l))) return 1;
-      ext[3 * s + k] = e;
-      len[3 * s + k] = l;
-    }
-  const double half = cutoff / 2.0;
-  int64_t tot = 0;
-  for (int64_t s = 0; s < S; ++s) {
-    int64_t p = 1;
-    for (int k = 0; k < 3; ++k) {
-      const double f = std::floor(len[3 * s + k] / half);
-      n[3 * s + k] = int64_t(std::min(std::max(f, 1.0), 1024.0));  // np.clip(., 1, 1024).astype(int64)
-      p *= n[3 * s + k];
-    }
-    tot += p;
-  }
-  const double total = double(tot), max_bins = 8.0 * double(N) + 64.0 * double(S);
-  if (total > max_bins) {
-    // np.cbrt(max_bins / total) from the caller (numpy's cbrt may round differently from libm's): code 3 asks for it
-    if (!(shrink > 0.0)) {
-      *total_bins = tot;
-      return 3;
-    }
-    for (auto& v : n) v = std::max<int64_t>(1, int64_t(double(v) * shrink));
-  }
-  std::vector<double> reach(3 * S);
-  for (int64_t i = 0; i < 3 * S; ++i) {
-    const double w = len[i] / double(n[i]);
-    double r = w > 0.0 ? std::ceil(cutoff / w) : 1.0;
-    r = pbc[i] ? std::max(r, 1.0) : std::min(std::max(r, 1.0), double(n[i]));
-    if (r > double(1 << 20)) return 2;
-    reach[i] = r;
-  }
-  // the bin offsets each atom scans, (2 reach + 1) per direction multiplied, must fit int (the Metal kernel's
-  // n_off; the CUDA kernel counts them in int64 but more than 2^31 per atom is no usable search): as the numpy code
-  for (int64_t s = 0; s < S; ++s) {
-    double w = 1.0;
-    for (int k = 0; k < 3; ++k) w *= 2.0 * reach[3 * s + k] + 1.0;
-    if (w > 2147483647.0) return 2;
-  }
-  int64_t off = 0;
-  for (int64_t s = 0; s < S; ++s) {
-    NlSys& T = tab[s];
-    for (int j = 0; j < 9; ++j) {
-      T.cell[j] = frame[9 * s + j];
-      T.cinv[j] = cinv[9 * s + j];
-    }
-    int64_t nb_ = 1;
-    for (int k = 0; k < 3; ++k) {
-      const int64_t i = 3 * s + k;
-      const bool scaled = !pbc[i] && ext[i] > 0.0 && n[i] > 1;
-      T.fmin[k] = (used[s] && !pbc[i]) ? fmin[i] : 0.0;
-      T.fscale[k] = scaled ? double(n[i]) / ext[i] : 0.0;
-      T.n[k] = int32_t(n[i]);
-      T.reach[k] = int32_t(int64_t(reach[i]));
-      T.periodic[k] = pbc[i] ? 1 : 0;
-      nb_ *= n[i];
-    }
-    T.bin_off = off;
-    off += nb_;
-  }
-  *total_bins = off;
-  return 0;
-}
-
 template <class Engine>
 void bind_cuda_engine(nb::module_& m, const char* name) {
   auto cls = nb::class_<Engine>(m, name)
@@ -290,6 +194,17 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
            nb::call_guard<nb::gil_scoped_release>())
       .def("prepare_graph", &Engine::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
       .def("prepare_graph_counts", &Engine::prepare_graph_counts, nb::call_guard<nb::gil_scoped_release>())
+      .def("prepare_graph_search",
+           [](Engine& e, int64_t N, int64_t S, uintptr_t positions, uintptr_t system64, uintptr_t tab,
+              int64_t total_bins, double cutoff, nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> species,
+              nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> system, int64_t version,
+              uintptr_t stream) {
+             if (int64_t(species.shape(0)) != N || int64_t(system.shape(0)) != N)
+               throw std::invalid_argument("prepare_graph_search: species and system must have one entry per atom");
+             const int32_t *sp = species.data(), *sy = system.data();
+             nb::gil_scoped_release release;
+             return e.prepare_graph_search(N, S, positions, system64, tab, total_bins, cutoff, sp, sy, version, stream);
+           })
       .def_prop_ro("graph_owned", &Engine::graph_owned)
       .def("set_static_io", &Engine::set_static_io)
       .def("release_workspace", &Engine::release_workspace, nb::call_guard<nb::gil_scoped_release>())
@@ -1030,9 +945,49 @@ TM_NB_MODULE(TM_MODULE_NAME, m) {
   m.def("md_sum", &cuda_md_sum);
   m.def("_md_stretch", &cuda_md_stretch);
   m.def("md_begin", &cuda_md_begin);
+  m.def("md_com", &cuda_md_com);
   m.def("md_pre", [](const MdPreArgs& a, uintptr_t stream) { cuda_md_pre(a, stream); });
   m.def("md_post", [](int64_t n, double half, uintptr_t vel, uintptr_t forces, uintptr_t inv_mass, uintptr_t nstep,
                       uintptr_t stream) { cuda_md_post(n, half, vel, forces, inv_mass, nstep, stream); });
+
+  // the fused L-BFGS step of fixed-cell relaxations (turbomace.relax._fused, TM_RELAX_FUSED)
+  nb::class_<RelaxLbfgsArgs>(m, "RelaxLbfgsArgs")
+      .def("__init__", [](RelaxLbfgsArgs* p) { new (p) RelaxLbfgsArgs{}; })
+      .def_rw("n_atoms", &RelaxLbfgsArgs::n_atoms)
+      .def_rw("n_systems", &RelaxLbfgsArgs::n_systems)
+      .def_rw("pairs", &RelaxLbfgsArgs::pairs)
+      .def_rw("max_steps", &RelaxLbfgsArgs::max_steps)
+      .def_rw("fmax", &RelaxLbfgsArgs::fmax)
+      .def_rw("h0", &RelaxLbfgsArgs::h0)
+      .def_rw("maxstep", &RelaxLbfgsArgs::maxstep)
+      .def_rw("curvature_eps", &RelaxLbfgsArgs::curvature_eps)
+      .def_rw("offsets", &RelaxLbfgsArgs::offsets)
+      .def_rw("energy", &RelaxLbfgsArgs::energy)
+      .def_rw("forces", &RelaxLbfgsArgs::forces)
+      .def_rw("x", &RelaxLbfgsArgs::x)
+      .def_rw("last_energy", &RelaxLbfgsArgs::last_energy)
+      .def_rw("last_forces", &RelaxLbfgsArgs::last_forces)
+      .def_rw("steps", &RelaxLbfgsArgs::steps)
+      .def_rw("done", &RelaxLbfgsArgs::done)
+      .def_rw("converged", &RelaxLbfgsArgs::converged)
+      .def_rw("failed", &RelaxLbfgsArgs::failed)
+      .def_rw("s", &RelaxLbfgsArgs::s)
+      .def_rw("y", &RelaxLbfgsArgs::y)
+      .def_rw("sy", &RelaxLbfgsArgs::sy)
+      .def_rw("gamma", &RelaxLbfgsArgs::gamma)
+      .def_rw("valid", &RelaxLbfgsArgs::valid)
+      .def_rw("rinv", &RelaxLbfgsArgs::rinv)
+      .def_rw("yy", &RelaxLbfgsArgs::yy)
+      .def_rw("head", &RelaxLbfgsArgs::head)
+      .def_rw("prev_x", &RelaxLbfgsArgs::prev_x)
+      .def_rw("prev_g", &RelaxLbfgsArgs::prev_g)
+      .def_rw("has_prev", &RelaxLbfgsArgs::has_prev)
+      .def_rw("anchor", &RelaxLbfgsArgs::anchor)
+      .def_rw("work", &RelaxLbfgsArgs::work)
+      .def_rw("status", &RelaxLbfgsArgs::status)
+      .def_rw("scratch", &RelaxLbfgsArgs::scratch)
+      .def_rw("ticket", &RelaxLbfgsArgs::ticket);
+  m.def("relax_lbfgs", [](const RelaxLbfgsArgs& a, uintptr_t stream) { cuda_relax_lbfgs(a, stream); });
 
   m.def("_cuda_preload", [](int device, bool single) {
     if (single) f32::preload_modules(device);

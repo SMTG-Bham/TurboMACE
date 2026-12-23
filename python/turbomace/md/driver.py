@@ -44,7 +44,7 @@ from . import integrators as integ
 from .ensembles import NVE, NVT, as_ensemble
 from .stepper import MDState, MDStepper
 from .schedule import KtSchedule, resolve as resolve_schedule, target_at, warn_unfollowed
-from ._stepgraph import StepGraph
+from ._stepgraph import StepGraph, fused_max_atoms
 from .thermostats import Bussi, Langevin
 from .qtb import AdaptiveQTB, BathState, QTB
 from .component import RestartableBath
@@ -360,6 +360,19 @@ class _Batch(MDState):
             from .exchange import _ExchangeTargets
 
             self.kt_schedule = _ExchangeTargets(cfg["exchange_index"])
+
+    def remove_com_velocity(self):
+        """Subtract each system's centre-of-mass velocity: on CUDA with the sums of the fused step
+        (``_stepgraph.StepGraph``), so eager and fused steps agree bit for bit."""
+        from .. import _core
+
+        offs = self.segments.offsets
+        if (self.com_mask is not None or offs is None or self.segments.perm is not None or not self.pos.is_cuda
+                or self.real != torch.float64 or not hasattr(_core, "md_com")
+                or max(self.counts) > fused_max_atoms(self.pos.device)):
+            return super().remove_com_velocity()
+        _core.md_com(self.S, offs.data_ptr(), self.mass.data_ptr(), self.total_mass.data_ptr(), self.vel.data_ptr(),
+                     torch.cuda.current_stream(self.pos.device).cuda_stream)
 
     def set_cell(self, cell, volume):
         self.cell.copy_(cell)
@@ -1030,7 +1043,7 @@ def _fixed_cell_tuning(cfg, items, dev, model):
         return None
     if (dev.type != "cuda" or torch.version.hip is not None
             or (env_set("TM_DETERMINISTIC") and not env_off("TM_DETERMINISTIC"))
-            or len(items) != 1 or cfg["skin"] != "auto"
+            or len(items) != 1
             or cfg["traj_interval"] or cfg["callback"] is not None
             or cfg["steps"] < 128 or cfg["force_dev"] or cfg["hma"] is not None
             or cfg["timestep"] != 1. or torch.cuda.get_device_capability(dev) != (10, 0)):
@@ -1045,12 +1058,14 @@ def _fixed_cell_tuning(cfg, items, dev, model):
     if (type(model) is not TurboMACE or model.radial != "spline"
             or " ".join(op.op for op in model.program.ops) not in (_MP, _MPA)):
         return None
+    if cfg["skin"] != "auto":  # a given width stays: NVT runs still leave out the virials they do not use
+        return float(cfg["skin"]) if type(ensemble) is NVT and cfg["skin"] > 0 else None
     if item.n >= AUTO_SKIN_ATOMS:
         return resolve_skin("auto", item.n, True)
     # The narrow NVT skin pays off only in fp64. In fp32 and mixed a 0.64 Å list is no cheaper per call than the
     # usual one, so its extra rebuilds and replays cost 6-17% on B200 (#1025).
     if type(ensemble) is NVT and getattr(model, "precision", "fp64") != "fp64":
-        return None
+        return resolve_skin("auto", item.n, True)
     # The initial displacement predicts cost only. Every step still checks the Verlet bound.
     step = np.linalg.norm(item.velocities, axis=1).max() * cfg["dt"]
     if step < .019:
@@ -1163,7 +1178,7 @@ class _BatchedMDRun:
         # anchors on rebuilds and reject any changed cell in trial energies.
         if self.rb_cache and self.kind == "cuda" and torch.version.hip is None:
             b.rb_cache["ref"] = {"system": b.system, "ref": ("cell_must_match", b.cell.clone(), None)}
-        self.cfg["plan_safety"] = _plan_safety(b.n_atoms)
+        self.cfg["plan_safety"] = _plan_safety(b.n_atoms, b.pos.device)
         if self.tuned_fixed_cell and b.n_atoms < AUTO_SKIN_ATOMS and not env_set("TM_MD_PLAN_SAFETY"):
             self.cfg["plan_safety"] = 1.15
         b.x0.copy_(b.pos)
@@ -2374,21 +2389,25 @@ def _free_device_bytes(device):
     return free + torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
 
 
-_SMALL_PLAN_ATOMS = 256  # batches up to this many atoms plan chunks with the small-batch safety factor
+# batches up to this many atoms plan chunks with the small-batch safety factor (the second on SM100)
+_SMALL_PLAN_ATOMS, _SMALL_PLAN_ATOMS_SM100 = 256, 8192
 
 
-def _plan_safety(n_atoms):
+def _plan_safety(n_atoms, device):
     """The factor of :func:`_plan_chunk`: the chunk stops where the bound's extrapolated growth (times the factor) reaches the
     skin. A chunk cut short costs a synchronisation (the GPU idles ~0.1 ms while the host reads the status and launches the
     next step), an undone step costs a whole step of the engine; up to ``_SMALL_PLAN_ATOMS`` atoms a step is 0.4-0.8 ms,
     so the factor is 1.0 there (Si 64 -2.5%, SrTiO3 135 -1.1%, 8 x 60 atoms 0; trajectories are the same bit for bit) and
-    1.5 beyond. ``TM_MD_PLAN_SAFETY=f`` sets it (A/B)."""
+    1.5 beyond. On SM100 5,000 atoms take 2 ms and the bound is ``_SMALL_PLAN_ATOMS_SM100`` (SrTiO3 at 1000 K on B200:
+    1080 atoms -1.4%, 5000 -0.5%, 13720 +0.4%). ``TM_MD_PLAN_SAFETY=f`` sets it (A/B)."""
     import os
 
     v = os.environ.get("TM_MD_PLAN_SAFETY", "").strip()
     if v:
         return float(v)
-    return 1.0 if n_atoms <= _SMALL_PLAN_ATOMS else 1.5
+    sm100 = (device.type == "cuda" and torch.version.hip is None
+             and torch.cuda.get_device_capability(device) == (10, 0))
+    return 1.0 if n_atoms <= (_SMALL_PLAN_ATOMS_SM100 if sm100 else _SMALL_PLAN_ATOMS) else 1.5
 
 
 def degrees_of_freedom(n, bound, masses, fix_com):

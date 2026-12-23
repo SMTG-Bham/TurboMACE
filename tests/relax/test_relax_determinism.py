@@ -59,6 +59,45 @@ def test_cpu_keeps_index_add():
     assert not Segments(index, n).deterministic
 
 
+def test_column_sums_equal_row_sums(monkeypatch):
+    """``sum_columns`` (one column per line, as the compact L-BFGS keeps them) against ``sum``, also with a CUDA plan's
+    offsets, whose segment sums run on CPU tensors too."""
+    index, values, n = _case(5, cols=(4,))
+    cpu = Segments(index, n)
+    assert torch.equal(cpu.sum_columns(values.t()), cpu.sum(values).t())
+    ref, mag = _exact(index, values, n)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)  # absent from CPU builds of torch
+    plan = Segments(index, n)
+    plan.perm = torch.argsort(index, stable=True)
+    plan.offsets = torch.searchsorted(index[plan.perm], torch.arange(n + 1))
+    for out in (plan.sum_columns(values.t()).t(), plan.sum(values)):
+        assert ((out - ref).abs() <= 1e-13 * mag).all()
+
+
+def test_padded_optimiser_call_equals_the_plain_one():
+    """The padded rows and systems of a replayed step (CUDA graphs) do not change the real systems' step."""
+    from turbomace.relax.optimizers import Layout, _padded_call
+
+    index = torch.repeat_interleave(torch.arange(3), torch.tensor([5, 9, 7]))
+    lay = Layout(index, 3, torch.cat([torch.arange(c) for c in (5, 9, 7)]), 9)
+    g = torch.Generator().manual_seed(6)
+    x, f, row = (torch.randn((21, 3), generator=g, dtype=torch.float64) for _ in range(3))
+    hist, per_sys, live = torch.randn((2, 21, 3), generator=g, dtype=torch.float64), torch.arange(3.), torch.ones(3)
+
+    def core(lay, state, x, f, live, scale):
+        h, r, s = state
+        w = lay.ssum((f * x).sum(1) + (h[0] * h[1]).sum(1))
+        return h + x, r + f, s + w, scale * (live * w)[lay.row_sys][:, None] * f
+
+    state = (hist, row, per_sys)
+    ref = core(lay, state, x, f, live, 0.5)
+    out = _padded_call(core, lay, ("hist_row", "row", "sys"), state, x, f, live, 0.5)
+    assert len(out) == len(ref)
+    for a, b in zip(out, ref):
+        assert a.shape == b.shape
+        torch.testing.assert_close(a, b, rtol=0, atol=1e-12)
+
+
 @pytest.mark.cuda
 @needs_torch_cuda
 def test_cuda_sums_are_fixed_order_and_accurate():

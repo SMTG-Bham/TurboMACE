@@ -16,7 +16,7 @@ from ase.stress import full_3x3_to_voigt_6_stress
 from . import _core
 from .embedding import features_from_atoms
 from ._env import env_get
-from .model import _PACKED_IO_MAX_ATOMS, _check_pending_result, resolve_potential
+from .model import _PACKED_IO_MAX_ATOMS, _REGEN_CHECK_ATOMS, _check_pending_result, resolve_potential
 from ._threads import omp_threads
 from ._stress import stress_volume
 from .neighbors import ASE_INNER_DELAY, AUTO_SKIN_ATOMS, AUTO_SKIN_SMALL, SkinGraphBuilder, check_neighbor_backend
@@ -529,7 +529,7 @@ class TurboMACECalculator(Calculator):
         res = pending = None
         # Decide before topology() allocates the full edge list. A large compute
         # builds the cell list once and can regenerate edges tile by tile.
-        large = self.model.is_cuda and len(src) > _PACKED_IO_MAX_ATOMS and self._large_cuda_search(len(src))
+        large = self.model.is_cuda and len(src) > _REGEN_CHECK_ATOMS and self._large_cuda_search(len(src))
         if not large and self.model.is_cuda and self.neighbors.skin > 0 and not want_stresses:
             search = (self.neighbors._ase_topology if not want_energies and 64 <= len(src) <= 65536
                       else self.neighbors.topology)

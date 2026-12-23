@@ -56,11 +56,12 @@ import torch
 from .._batching import (_atom_budget, _element_groups, _halved_budget,
                          _is_cuda_oom, _set_present_elements, _structure_list, _validate_batch_limits)
 from .._driver_graph import EngineReserve, _release_for_optimizer, optimizer_work_bytes
-from .._evaluation import make_evaluator
+from .._evaluation import BatchedEvaluator, make_evaluator
 from .._segsum import Segments
 from .._simulation import BatchGeometry, _SimulationConfig, state_device
 from .._stress import voigt6
 from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
+from ._fused import fused_step
 from .cell import inv33
 from .filters import ExpCell, _LinearCell, as_cell_filter
 from .optimizers import BFGS, LBFGS, Layout, Optimizer, StepContext
@@ -887,6 +888,7 @@ class _BatchedRelaxRun:
             evaluator.host_fixed_cell = True
         batch: Optional[_Batch] = None
         warm = None  # the batch whose optimiser has taken its first step (_release_for_optimizer)
+        fused, fuse = None, False  # its steps as one kernel (relax/_fused.py), and whether to try that next
         model = _StepModel(_STEP_OVERHEAD[self.kind])  # step time a + b n
         queued_atoms = 0  # atoms waiting in the queue (changes only at refills)
         waste = 0.0
@@ -945,6 +947,7 @@ class _BatchedRelaxRun:
                     from ._local import for_batch
 
                     batch_evaluator = for_batch(evaluator, batch, self.max_steps, self.skin, opt)
+                fused, fuse = None, batch_evaluator is evaluator  # (a refill can keep the batch object)
                 queued_atoms = sum(it.n for it in self.queue)
                 if not first_fill:  # the first fill also prepares the engine: not a refill cost
                     self.stats.refills += 1
@@ -958,14 +961,18 @@ class _BatchedRelaxRun:
             if b.nl is None:
                 rebuild = True
             else:
-                bound = skin_bound(pos, cell, b.nl["ref"], r_list, fixed_cell=not self.relax_cell)
-                flag = (
-                    ~(bound < self.skin)
-                    if self.skin > 0
-                    else torch.ones((), dtype=torch.bool, device=self.dev)
-                )
-                live_atoms = (~b.done).to(b.real)[b.system].sum()
-                status = torch.stack([flag.to(b.real), live_atoms]).cpu()  # the one sync per step
+                if fused is not None:
+                    bound, live_atoms = fused.read()  # the one sync per step
+                    status = (self.skin <= 0 or not bound < self.skin, live_atoms)
+                else:
+                    bound = skin_bound(pos, cell, b.nl["ref"], r_list, fixed_cell=not self.relax_cell)
+                    flag = (
+                        ~(bound < self.skin)
+                        if self.skin > 0
+                        else torch.ones((), dtype=torch.bool, device=self.dev)
+                    )
+                    live_atoms = (~b.done).to(b.real)[b.system].sum()
+                    status = torch.stack([flag.to(b.real), live_atoms]).cpu()  # the one sync per step
                 self.stats.host_syncs += 1
                 rebuild = bool(status[0])
                 live_frac = float(status[1]) / max(b.n_atoms, 1)
@@ -1021,11 +1028,15 @@ class _BatchedRelaxRun:
                     if need_refill:
                         continue
             try:
+                if fuse:
+                    fused, fuse = fused_step(b, opt, self.fmax, self.max_steps), False
+                    pos = b.s if fused is not None else pos
                 rows = b.n_atoms + (3 * len(b.counts) if self.relax_cell else 0)
                 res = batch_evaluator.evaluate(
                     b, pos, cell, rebuild=rebuild, virial=self.relax_cell, reserve=reserve,
                     reserve_bytes=optimizer_work_bytes(opt, rows, len(b.counts), max(b.counts) + 3),
                     node_energy=b.node_e is not None,
+                    **({"out": fused.out} if fused is not None and type(evaluator) is BatchedEvaluator else {}),
                 )
             except RuntimeError as exc:
                 if not _is_cuda_oom(self.kind, exc):
@@ -1066,8 +1077,11 @@ class _BatchedRelaxRun:
                 warm is not b
             ):  # the optimiser's first step on this batch captures its graph and needs working memory
                 warm = b
-                if not reserve.active(b.n_atoms):
+                if fused is None and not reserve.active(b.n_atoms):
                     self.release(b.n_atoms)
+            if fused is not None:
+                fused.step(res)
+                continue
             _advance(
                 b,
                 res,

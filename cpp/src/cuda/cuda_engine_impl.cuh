@@ -322,6 +322,10 @@ struct COp {
   virtual void forward(CudaEngineImpl&) = 0;
   virtual void backward(CudaEngineImpl&) {}
   virtual size_t workspace_bytes() const { return 0; }  // buffers that grow with the graph (memory_report)
+  // An optional buffer outside the plan's estimate that the op holds between calls when it is large (CConv's basis
+  // products): its bytes (0: none), and freeing it. The op does without it, or allocates it again.
+  virtual int64_t large_held() const { return 0; }
+  virtual void release_large(CudaEngineImpl&) {}
   // values whose *data* backward() reads (the planner keeps them alive until then); output gradients and
   // input gradients are implied by in/out
   virtual void bwd_reads(std::vector<int>&) const {}
@@ -547,7 +551,8 @@ struct CudaEngineImpl {
   std::vector<Tile> tiles;
   DBuf<int32_t> t_snodes, t_sedges;  // per tile: senders of its edges and their edges, grouped by sender
   DBuf<int64_t> t_sptr;
-  int64_t tile_key[4] = {-1, -1, -1, -1};  // graph version, tile_rows, lazy_lists and covered rows of the tile lists
+  // graph version, tile_rows, how the lists are held (0 kept, 1 lazy, 2 not built: owned_view) and covered rows
+  int64_t tile_key[4] = {-1, -1, -1, -1};
   // owned rows: when a graph of owned_total rows is built, the rows from owned_rows on (input order) are
   // ghosts: they sort after the owned rows, and when every interaction layer is tiled the tiles cover only the
   // owned rows, so the ghosts' per-node layer work is skipped (their layer inputs come from the halo exchange)
@@ -555,6 +560,10 @@ struct CudaEngineImpl {
   bool split_rows(int64_t N) const { return owned_rows > 0 && owned_rows < N && owned_total == N; }
   bool cover_full = false;  // a conv outside every tiled segment: the tiles cover the ghosts too
   int64_t tile_cover() const;  // rows the tiles cover: g.n_active when the ghosts can be skipped, else g.N
+  // the current view is the one tile of a domain's owned rows and holds every edge of the graph (TM_HALO_WHOLE)
+  bool owned_view() const;
+  void whole_lists(int64_t rows);  // its sender lists, when build_tiles left them out
+  bool whole_view = false;     // set by a conv while it runs that tile as an untiled graph
   DBuf<fp> tile_arena;
   struct TSeg {
     int first = 0, last = 0;
@@ -662,6 +671,7 @@ struct CudaEngineImpl {
   // exchanges with its interior rows; 2 the same order without the overlap (A/B, bit-identical to 1)
   int hx = 0;
   int hx_user = -1;  // set_halo_overlap: the mode when TM_HALO_OVERLAP is not set (-1: off)
+  bool domain_tiled = false;  // the last call's owned rows ran in tiles, not counting the overlap's own two
   bool hx_now = false;   // the op being run does this layer's exchange itself (set by the main loops, cleared by it)
   // TM_CONV_BWD_FUSE (#746), per call: dv_on, the convs' backward kernels add each edge's dE/dvec to g_vec themselves
   // (zeroed at the backward's start) instead of writing dE/dY and dE/dr; dv_pend_y / dv_pend_r, some op wrote dE/dY
@@ -877,14 +887,55 @@ struct CudaEngineImpl {
   const double* image_cells = nullptr;
   bool graph_only = false;  // prepare_graph: rebuild (and keep the image shifts), then return
   uintptr_t counts_in = 0;  // prepare_graph_counts: the search's per-atom degrees (device int64), else 0
+  // prepare_graph_search: the engine's own search of a small list, written straight into the graph's arrays
+  struct Search {
+    static constexpr int64_t max_atoms = 4096;  // (cuda_nl_prep_small)
+    DBuf<char> work;                            // bins, order, degrees, wrapped positions and wraps of the search
+    DBuf<int64_t> bin_start;
+    DBuf<int32_t> inv;
+    int64_t* host = nullptr;  // page-locked: row_ptr [N + 1], then the search's status [4]
+    int64_t host_n = 0;
+    // the input the node arrays on the device were sorted from, while they belong to graph `epoch`
+    std::vector<int32_t> species, system;
+    std::vector<int64_t> elem_ptr;
+    int64_t epoch = -1;
+    bool wide = false;   // the last list had an image index outside [-1, 1]
+    bool built = false;  // this call's graph arrays are filled: compute() takes them as they are
+    int64_t calls = 0, node_sorts = 0;  // (tests)
+    Search() = default;
+    Search(const Search&) = delete;
+    Search& operator=(const Search&) = delete;
+    ~Search() {
+      if (host) cudaFreeHost(host);
+    }
+  } srch;
+  int64_t search_graph(int64_t N, int64_t S, uintptr_t pos, uintptr_t system64, uintptr_t tab, int64_t total_bins,
+                       double cutoff, const int32_t* species, const int32_t* system);
   uintptr_t counts_ghost_in = 0;  // and, for a domain, each owned atom's ghost neighbours (boundary rows), else 0
   // positions (device float64 [N, 3], input order) for the spatial node order of the next device graph build:
   // compute()'s positions, or set_order_positions before prepare_graph(_counts); cleared after each build
   const double* order_pos = nullptr;
   void materialise_edges();  // counts-only graph -> senders and image shifts of every edge, by regeneration
   // give back the node arena and tile buffers; the next plan sizes them again
+  int64_t large_held() const {
+    int64_t b = 0;
+    for (const auto& op : ops) b += op->large_held();
+    return b;
+  }
+  // The large optional buffers were sized beside the plan of a graph of about this size: a plan for a larger or a
+  // much smaller one, or the first with gradients, starts without them.
+  int64_t large_key[3] = {0, 0, 0};
+  void large_check(int64_t N, int64_t Ne, bool grads) {
+    auto moved = [](int64_t a, int64_t b) { return a > b + b / 64 || a < b / 2; };
+    if (!moved(N, large_key[0]) && !moved(Ne, large_key[1]) && int64_t(grads) <= large_key[2]) return;
+    for (auto& op : ops) op->release_large(*this);
+    large_key[0] = N;
+    large_key[1] = Ne;
+    large_key[2] = grads;
+  }
   void release_workspace() {
     outputs_ready = false;
+    for (auto& op : ops) op->release_large(*this);
     arena = DBuf<fp>();
     gh_edge = DBuf<fp>();
     gx_sum = DBuf<unsigned long long>();
@@ -1522,6 +1573,7 @@ int conv_alias_input(CudaEngineImpl& E, const COp& op);
 // this model); size it for this call before the plan (graph-sized untiled, tile-sized with tile rows)
 bool conv_loc_env();
 bool conv_order_env();  // the conv forward walks each receiver's edges in spline-row order (TM_CONV_ORDER)
+bool conv_whole_all(CudaEngineImpl& E);  // every conv of a domain's owned_view adds dE/dH in its receiver pass
 bool conv_atomic_on();   // conv dE/dH by atomics in the receiver pass (untiled; unless TM_DETERMINISTIC=1)
 bool conv_ghskip_env();  // TM_CONV_GHSKIP: no per-edge dE/dH rows past the cutoff (default on)
 int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);

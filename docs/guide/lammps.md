@@ -52,6 +52,8 @@ Run one MPI rank per CUDA GPU. Halo exchange stages through host memory by defau
 
 Metal supports fp32 and exchanges halo features through host memory. Ranks on a single Mac share its GPU. Use the same MPI compiler as LAMMPS for the plugin (`-DMPI_CXX_COMPILER=...`). Multi-Mac runs are unqualified.
 
+CUDA runs from 2^21 atoms per rank find their neighbours in the engine, and LAMMPS builds no neighbour list, so a rank can have more than 2^31 pairs. The engine stores up to 2^31 - 1 pairs while they take less than 40% of the device memory (25% in fp64). Above that it recomputes them at every step, which was 5 to 13% slower at 2 to 20 million atoms per GPU (`TM_LAMMPS_STORE_EDGES`). Runs that leave pairs out (`neigh_modify exclude`, `pair_style hybrid`, NULL types, molecular atom styles) and models with long-range sums keep the LAMMPS list, with at most 2^31 - 1 pairs per rank. `TM_LAMMPS_SEARCH=0` always uses the LAMMPS list.
+
 LAMMPS builds neighbour lists on one thread per rank. With the OPENMP package (`-D PKG_OPENMP=ON`), `package omp N` builds them on N threads; pair turbomace needs no suffix and gives the same results.
 
 For CUDA KOKKOS, use a double-precision KOKKOS LAMMPS build. The plugin has been tested with `stable_30Sep2026_update1`. Configure its build with `-DTURBOMACE_KOKKOS=ON`, `-DLAMMPS_BUILD_DIR` pointing to that build, its `nvcc_wrapper` as C++ compiler and the matching `Kokkos_ARCH`. Launch with `-k on g 4 -sf kk -pk kokkos newton on neigh half` for four GPUs. The KOKKOS variant supports ordinary short-range models and global virials. Use the plain style for per-atom virials.

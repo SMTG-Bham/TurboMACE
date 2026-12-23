@@ -2,6 +2,60 @@
 
 ## Unreleased
 
+- The CUDA ASE calculator and `compute(skin=...)` keep their neighbour lists
+  on the GPU up to 2^20 atoms instead of 2^18. Above 262,144 atoms each call
+  used to copy the whole edge list from the host again.
+
+- CUDA `Relaxation` with `LBFGS`, a fixed cell, and at most 8,192 atoms per
+  structure takes each optimiser step in one kernel. Rounding can change.
+  Set `TM_RELAX_FUSED=0` to compare.
+
+- CUDA LAMMPS runs on one rank fold ghost atoms onto their owners and use
+  the engine's single-domain kernels. With several ranks the convolutions
+  use whole-graph kernels on the owned atoms. Neighbour-list rebuilds keep
+  their GPU buffers and the halo stays set between them. Set
+  `TM_LAMMPS_FOLD=0` or `TM_HALO_WHOLE=0` to compare. Rounding can change.
+  LAMMPS inputs are unchanged, and `TM_LAMMPS_PROFILE=1` reports which
+  path ran.
+
+- CUDA LAMMPS runs from 2^21 atoms per rank find their neighbours in the
+  engine and build no LAMMPS neighbour list. A rank is no longer limited to
+  2^31 neighbour pairs (about 20 million atoms). Set `TM_LAMMPS_SEARCH=0` for
+  the LAMMPS list. Rounding can change.
+
+- `turbomace/kk` runs on the GPU that KOKKOS uses. With `-k on g 1`, two
+  ranks and two visible GPUs, the second rank stopped with an illegal
+  memory access.
+
+- On CUDA the fast first-layer basis path no longer stops at 4 GiB
+  (350,000 atoms in fp32 with three elements) when memory allows more,
+  and its compact fp64 form no longer stops at 100,000 atoms. Set
+  `TM_CONV_BASIS_MB=4096` for the earlier limit. `DomainSystem` uses the
+  whole-graph kernels while a rank runs untiled, and one domain runs as a
+  plain periodic structure. Pass `halo_overlap=True` for the earlier
+  order. Rounding can change.
+
+- CUDA `compute` calls that need a new neighbour list with up to 4,096
+  atoms search it inside the engine, in the order of its graph. On SM100
+  this replaces the host list below 128 atoms (with a non-periodic axis,
+  from 64 to 255 atoms), which can change rounding there. Fixed-cell MD
+  rebuilds its lists the same way. Set `TM_NL_ENGINE=0` for the separate
+  search.
+
+- On CUDA, removing the centre-of-mass velocity in MD costs less from a
+  few hundred atoms. These sums, and other per-system sums above 1,280
+  atoms, add in another order, which can change rounding. The combined
+  kernel for the first half of a step waits less for memory, and on SM100
+  it now takes up to 4,096 atoms per structure instead of 1,280.
+
+- Fixed-cell NVT runs on SM100 also skip unused virials in fp32 and mixed
+  below 1,024 atoms and with a numeric `skin`.
+
+- fp64 L-BFGS relaxations on CUDA compute each step from the compact form
+  of the update instead of the two-loop recursion, which takes about half
+  the time per step up to 1,000 atoms. Rounding can change. Set
+  `TM_LBFGS_COMPACT=0` for the recursion.
+
 - On SM100, mixed spline evaluation can use compensated TF32 for the
   shared scalar and vector projection in large multispecies systems. The
   readout keeps its existing precision. Set `TM_SM100_MIXED_PROJECTION=0`

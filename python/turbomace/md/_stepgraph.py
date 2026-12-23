@@ -100,7 +100,7 @@ class StepGraph:
         """TM_MD_FUSED: the halves as the fused kernels of ``cuda_md.cu`` when the ensemble is plain velocity Verlet
         (optionally with Langevin noise from the batch generator and centre-of-mass removal) on a batch without
         constraints. The single-system SM100 NVE path splits larger systems across blocks. The ordinary pre-step
-        handles at most ``_FUSED_MAX_ATOMS`` per system. Halves with additional components use torch kernels."""
+        handles at most :func:`fused_max_atoms` per system. Halves with additional components use torch kernels."""
         self.fused_pre = self.fused_post = False
         self.args = None
         if not _fused_on() or b.constraints is not None or b.kt_schedule is not None:
@@ -128,7 +128,7 @@ class StepGraph:
             if getattr(b, "md_core", None) is not None and lang is None and b.n_atoms > _FUSED_MAX_ATOMS:
                 self.blocks = (b.n_atoms + 255) // 256
             pre_ok = (pre_ok and offs is not None and b.segments.perm is None and len(counts) > 0
-                      and (self.blocks > 1 or max(counts) <= _FUSED_MAX_ATOMS))
+                      and (self.blocks > 1 or max(counts) <= fused_max_atoms(b.pos.device)))
             self.fused_post = not at[Stage.POST_STEP]
             if not pre_ok:
                 return
@@ -434,7 +434,15 @@ class StepGraph:
             b.comp_state[k][name] = v
 
 
-_FUSED_MAX_ATOMS = 1280  # one block per system in the fused pre kernel (neutral at 1080 atoms): larger NVE systems can use split blocks
+# One block per system in the fused pre kernel: neutral at 1080 atoms on an A100. On a B200 it is 2 % of a step faster
+# than the torch kernels at 2560 atoms and neutral at 5000. A single NVE system above the first limit uses split blocks.
+_FUSED_MAX_ATOMS, _FUSED_MAX_ATOMS_SM100 = 1280, 4096
+
+
+def fused_max_atoms(device):
+    """The most atoms per system that the fused pre kernel handles in one block on ``device``."""
+    sm100 = torch.version.hip is None and torch.cuda.get_device_capability(device) == (10, 0)
+    return _FUSED_MAX_ATOMS_SM100 if sm100 else _FUSED_MAX_ATOMS
 
 
 def _fused_on():

@@ -44,6 +44,11 @@ class DistLayout(Layout):
         self.comm.allreduce(out)
         return out
 
+    def scols(self, colvals):
+        out = super().scols(colvals).contiguous()
+        self.comm.allreduce(out)
+        return out
+
     def smax(self, rowvals):
         out = super().smax(rowvals)
         self.comm.allreduce(out, "max")

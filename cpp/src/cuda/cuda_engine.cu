@@ -1627,6 +1627,38 @@ template <class Impl> void CudaEngineT<Impl>::prepare_graph_counts(int64_t N, in
   impl->counts_ghost_in = ghost_counts;
   compute(N, E, S, 0, species, system, 0, 0, 0, nl_version, false, false, 0, 0, 0, 0, stream);
 }
+template <class Impl> int64_t CudaEngineT<Impl>::prepare_graph_search(int64_t N, int64_t S, uintptr_t positions, uintptr_t system64,
+                                      uintptr_t tab, int64_t total_bins, double cutoff, const int32_t* species,
+                                      const int32_t* system, int64_t nl_version, uintptr_t stream) {
+  auto& E = *impl;
+  E.require_usable(false);
+  if (nl_version < 0) throw std::invalid_argument("prepare_graph_search needs a non-negative graph version");
+  const cudaStream_t st = reinterpret_cast<cudaStream_t>(stream);
+  int64_t Ne = -1;
+  try {
+    CK(cudaSetDevice(E.device));
+    E.stream = st;
+    struct OrderPos {
+      CudaEngineImpl& e;
+      ~OrderPos() { e.order_pos = nullptr; }
+    } order_guard{E};
+    E.order_pos = reinterpret_cast<const double*>(positions);
+    Ne = E.search_graph(N, S, positions, system64, tab, total_bins, cutoff, species, system);
+  } catch (const cuda_detail::ContextLost&) {
+    E.fail(st, true);
+  } catch (const cuda_detail::RuntimeError&) {
+    E.fail(st);
+  }
+  if (Ne < 0) return Ne;
+  struct Flag {
+    CudaEngineImpl& i;
+    ~Flag() { i.graph_only = i.srch.built = false; }
+  } guard{E};
+  E.graph_only = true;
+  compute(N, Ne, S, 0, 0, 0, 0, 0, 0, nl_version, false, false, 0, 0, 0, 0, stream);
+  E.srch.epoch = E.graph_epoch;
+  return Ne;
+}
 template <class Impl> bool CudaEngineT<Impl>::graph_owned() const { return impl->g.internal_shifts; }
 template <class Impl> void CudaEngineT<Impl>::set_static_io(bool on) { impl->static_io = on; }
 template <class Impl> void CudaEngineT<Impl>::release_workspace() {
@@ -1992,6 +2024,7 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   int64_t ws = 0;
   for (const auto& op : E.ops) ws += int64_t(op->workspace_bytes());
   m["op_workspaces"] = ws;
+  m["conv_basis_large"] = E.large_held();  // the first layer's basis products when over 4 GiB (TM_CONV_BASIS_MB)
   m["radial_exact_scratch"] = bytes(E.rex_scratch);
   // Diagnostics overlap op_workspaces and radial_exact_scratch; the estimate uses the actual largest tile.
   m["radial_exact_held"] = rex_held(E);
@@ -2009,7 +2042,10 @@ template <class Impl> std::map<std::string, int64_t> CudaEngineT<Impl>::memory_r
   m["conv_spline_loc"] = E.loc_held();  // per-edge spline locations of the conv passes (TM_CONV_LOC)
   m["node_forces"] = bytes(E.f_int) + bytes(E.w_node) + bytes(E.tile_w) + bytes(E.vir_acc);
   m["tile_rows_active"] = E.active_tile_rows;
+  m["domain_tiled"] = E.domain_tiled ? 1 : 0;  // a domain's owned rows did not run as one tile (DomainSystem)
   m["regen_active"] = E.regen_active ? 1 : 0;       // the last call regenerated its tiles' edges
+  m["graph_searches"] = E.srch.calls;            // graphs the engine searched itself (prepare_graph_search)
+  m["graph_search_sorts"] = E.srch.node_sorts;   // of which with newly sorted nodes
   m["graph_counts_only"] = g.counts_only ? 1 : 0;      // the graph holds row_ptr only (prepare_graph_counts)
   m["host_offload_cache"] = E.h_held();                               // device: the row cache's bookkeeping
   m["host_offload_pinned"] = int64_t(E.h_host_n * sizeof(*E.h_host));  // host memory, not device
@@ -2358,14 +2394,15 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     throw std::invalid_argument("a graph given as edge arrays must have fewer than 2^31 edges (" + std::to_string(Ne) +
                                 "); larger graphs need the counts-only graph (prepare_graph_counts)");
   // A failed call invalidates the native graph even if a caller still holds its version.
-  if (rebuild && !counts_build && Ne > 0 && (!sender || !receiver))
+  const bool searched = rebuild && E.srch.built;  // prepare_graph_search: the arrays are filled
+  if (rebuild && !counts_build && !searched && Ne > 0 && (!sender || !receiver))
     throw std::invalid_argument("no matching graph for these edges: call prepare_graph again");
-  if (rebuild) {
+  if (rebuild && !searched) {
     // Decide once for this graph, including lazy transpose and virial lists.
     // Check headroom before retaining any extra buffers. A move to a different
     // layout or a counts-only graph must give that memory back.
     static const bool scratch = env_on_prefix("TM_GRAPH_SCRATCH");
-    bool wide = scratch && sizeof(fp) == 4 && (E.sm80 || E.sm100) && !counts_build && !E.split_rows(N) &&
+    bool wide = scratch && sizeof(fp) == 4 && (E.sm80 || E.sm100) && !counts_build && !(E.split_rows(N) && E.hx > 0) &&
                 S == 1 && N >= 2048 && N <= 65536 && Ne >= device_graph_edges &&
                 Ne > g.scratch_limit && Ne <= (int64_t(1) << 23);
     const bool check_free = !counts_build && Ne >= device_graph_edges && Ne >= (int64_t(1) << 20);
@@ -2382,7 +2419,10 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     if (g.wide_scratch && !wide) g.release_scratch();
     g.wide_scratch = wide;
   }
-  if (counts_build) {
+  if (searched) {
+    if (g.wide_scratch) g.release_scratch();
+    built = true;
+  } else if (counts_build) {
     built = build_graph_counts_device(E, N, Ne, S, reinterpret_cast<const int32_t*>(species),
                                       reinterpret_cast<const int32_t*>(system),
                                       reinterpret_cast<const int64_t*>(E.counts_in),
@@ -2480,7 +2520,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
   host_mark(0);
   prof_mark("compute: graph built");
   if (rebuild && detail::extend_present_elements(E.present, g.elem_ptr_h, E.n_elements)) E.prepared = false;
-  if (rebuild) g.internal_shifts = counts_build;  // rebuilt from caller arrays: the caller's shifts are read (counts-only: regenerated)
+  if (rebuild) g.internal_shifts = counts_build || searched;  // rebuilt from caller arrays: the caller's shifts are read (counts-only: regenerated)
   if (E.graph_only) {  // prepare_graph: keep the image shifts in internal order, then stop
     // TM_GRAPH_PREP=0: read the width flag after packing (one more synchronisation) and free edge_perm every rebuild
     static const bool fast_prep = env_on_prefix("TM_GRAPH_PREP");
@@ -2617,6 +2657,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     if (env_flag("TM_DEBUG")) fprintf(stderr, "cuda graph: reusing static plan for %lld atoms\n", (long long)N);
   } else {
     const bool grads = need_forces || need_virial;
+    E.large_check(N, Ne, grads);
     const bool ckpt_prev = E.checkpoint;
     E.checkpoint = E.ckpt_user;  // the choices below estimate the plan the user asked for
     E.est_f_given = forces && need_forces;  // tiled plans then keep no per-atom force buffer (tiled_need)
@@ -2641,6 +2682,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     // a domain's ghosts: tiled layers cover only the owned rows; untiled, one tile of them
     // (not for polar models: their long-range stage reads every node, ghosts included)
     const bool skip_ghosts = !E.cover_full && !E.lr && E.tile_cover() < N;
+    E.domain_tiled = skip_ghosts && rows > 0 && rows < E.tile_cover();
     if (rows <= 0 && skip_ghosts) rows = E.tile_cover();
     // TM_HALO_OVERLAP: instead of one tile of the owned rows, tiles of the interior rows' count, so the first
     // tile is the interior rows ([0, n_interior)) and the others hold the boundary rows (two tiles when the interior is
@@ -2700,7 +2742,7 @@ template <class Impl> void CudaEngineT<Impl>::compute_once(int64_t N, int64_t Ne
     // lists and the arena are allocated when this call does not use it (a larger one comes after the arena)
     // fp64 (#766): untiled calls whose convs all add dE/dH in fixed point in their receiver pass need no rows
     E.gx_plan = grads && !E.active_tile_rows && conv_fixed_all(E);
-    E.gh_active = E.choose_ghbuf(N, Ne, grads);
+    E.gh_active = !(E.active_tile_rows && grads && conv_whole_all(E)) && E.choose_ghbuf(N, Ne, grads);
     const size_t gh_n = size_t(std::max<int64_t>(E.gh_rows, 1)) * size_t(E.gh_cols);
     if (!E.gh_active || !E.gh_chunk || !E.active_tile_rows) E.gh_sub_free();  // (tiled receiver blocks only)
     if (env_flag("TM_DEBUG"))

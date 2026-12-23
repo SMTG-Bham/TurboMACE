@@ -188,6 +188,25 @@ int turbomace_lammps_read_timing(void* state, double* out, int n);
 int turbomace_lammps_table_buffers(void* state, const void** p, size_t* n, int cap);
 int turbomace_lammps_adopt_tables(void* state, const void* const* p, const size_t* n, int count);
 
+/* This step's box, its rows a, b, c, outside the table too (the pair styles declare it weak). With it the CUDA
+   engines fold the ghosts onto their owners when all of them are images of the rank's own atoms (halo peers with
+   peer_rank -1 only, as on one rank): they then run the periodic structure of the owned atoms without a halo. The
+   results are the same up to rounding, but the ghost rows get zero forces and per-atom virials, their owners the
+   sums. Call it before every compute(), since the shifts follow the box; NULL forgets the box, and every ghost
+   stays a row, as with a library or pair style from before it. TM_LAMMPS_FOLD=0 also keeps the rows. Returns -1 for a
+   NULL state. */
+int turbomace_lammps_set_box(void* state, const double* cell);
+
+/* The engine's own neighbour search, outside the table too (the pair styles declare it weak): 1 when this state finds
+   the neighbours of its graphs itself from now on, 0 when it needs the caller's edges, -1 for a NULL state. After 1,
+   compute() takes n_edges -1 and null sender and receiver, and a new graph version searches all pairs within `cutoff`
+   (the model's plus the skin) among the positions of that call, on the GPU, and keeps only the cell list: every
+   tile's edges come from it, so neither the edges nor a neighbour list of LAMMPS take memory and their number is not
+   limited to 2^31. Needs turbomace_lammps_set_box; `periodic` are the box's three flags. For CUDA engines and models
+   without long-range sums, from 2^21 atoms per rank (`atoms`, the same on every rank; 0: never), where the engine
+   always works in tiles. TM_LAMMPS_SEARCH=1 takes any size, 0 none. */
+int turbomace_lammps_search(void* state, double atoms, double cutoff, const int* periodic);
+
 #ifdef __cplusplus
 }
 #endif

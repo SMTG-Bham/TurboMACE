@@ -334,6 +334,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_GRAPH_SCRATCH=0` | Reallocate CUDA graph-build scratch on each rebuild. By default SM80 and SM100 also retain sort and scan storage for single-system FP32 and mixed graphs with 2,048–65,536 atoms and 524,289–8,388,608 directed edges. The free memory at rebuild, after subtracting `reserve_external`, must cover 2 GiB plus 64 bytes per edge. Counts-only and split-row graphs are excluded from this extension. |
 | `TM_IO_VIEWS=0` | Recreate staging views for packed CUDA transfers on every call. |
 | `TM_MORTON=0/1`, `TM_MORTON_MIN=n` | Control Morton ordering of CPU and CUDA graphs without a halo. By default ordering starts at 3,072 atoms on the CPU and 16,384 on CUDA, counted over the whole batch. `TM_MORTON_MIN` changes that number for both. A value of 1 forces ordering and 0 keeps input order, which a continued CPU MD run needs to repeat an unbroken one bit for bit. Per-atom outputs still follow caller order. |
+| `TM_NL_ENGINE=0` | Search the neighbours of CUDA `compute` calls with up to 4,096 atoms outside the engine, then sort the edges into its graph. By default the engine does both in one step, on SM100 also in place of the host list below 128 atoms (with a non-periodic axis, from 64 to 255 atoms). The results are the same bits as the GPU list's. |
 | `TM_NL_EXTENT_KERNEL=0` | Use torch operations to measure open-axis extents of device-only batches up to 4096 atoms. |
 | `TM_NL_EXTENT_MB=0` | Use torch operations for open-axis extents of larger device-only batches. |
 | `TM_NL_FUSE_SMALL=0` | Disable the fused small-system CUDA neighbour search and the stable GPU bin sort for eligible single-system searches at 4,097 to 8,192 atoms on SM80 and 4,097 to 131,072 on SM100. Also disable buffered edge writes at 1,536–8,192 atoms on SM80 and 1,536–131,072 on SM100. |
@@ -378,9 +379,9 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_MD_GRAPH_STATE=0` | Run stateful CUDA MD components eagerly. |
 | `TM_MD_GRAPH=0` | Disable CUDA graph replay of the MD integrator. |
 | `TM_MD_MC_CHUNKS=0` | Synchronise Monte Carlo barostat runs on every step. |
-| `TM_MD_PLAN_SAFETY=f` | Set the growth safety factor used to predict a speculative MD chunk (default 1.0 up to 256 atoms, then 1.5, with 1.15 for automatically tuned NVE below 1,024 atoms). |
+| `TM_MD_PLAN_SAFETY=f` | Set the growth safety factor used to predict a speculative MD chunk (default 1.0 up to 256 atoms, on SM100 up to 8,192, then 1.5, with 1.15 for tuned fixed-cell runs below 1,024 atoms). |
 | `TM_MD_REBUILD_CACHE=0` | Rebuild host neighbour-search and skin data on fixed-cell MD rebuilds. The default NVIDIA CUDA cache checks displacements directly in Cartesian coordinates. |
-| `TM_MD_NVT_TUNE=0` | Disable automatic [fixed-cell NVT scheduling](../guide/md.md#fixed-cell-nvt) on SM100 with Langevin or Bussi. Enabled by default for eligible runs with automatic skin; below 1,024 atoms only for fp64 models. |
+| `TM_MD_NVT_TUNE=0` | Disable automatic [fixed-cell NVT scheduling](../guide/md.md#fixed-cell-nvt) on SM100 with Langevin or Bussi. Enabled by default for eligible runs. Below 1,024 atoms the narrower automatic skin is only for fp64 models. |
 | `TM_MD_NVE_TUNE=0` | Disable the automatic [sparse-output NVE schedule](../guide/md.md#sparse-output-nve) on eligible single-system SM100 runs. Explicit numeric skins bypass it. |
 | `TM_MD_SYNC=n` | Maximum MD steps between host skin and finite-value checks (default 16 on CUDA and Metal, 1 on CPU). |
 | `TM_PIMD_CENTROID=1` | Enable centroid-based candidate-pair lists for path-integral MD on CPU or CUDA. |
@@ -424,6 +425,8 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_HK_SYNC=0` | Prepare large pinned host-keep buffers in the background. |
 | `TM_HOST_RANKS=n` | Set the number of local ranks sharing host memory for CUDA halo offload. The default comes from the launcher. |
 | `TM_KEEP_REGEN=0` | Prioritise keeping extra layers over retaining regenerated edges. |
+| `TM_RELAX_FUSED=0` | Take fixed-cell L-BFGS steps of small CUDA systems with tensor operations instead of one kernel. |
+| `TM_LBFGS_COMPACT=0` / `=1` | Compute L-BFGS steps from the two-loop recursion, or from the compact form at every precision and on every device. The compact form is the default for fp64 on CUDA. |
 | `TM_LBFGS_LEAN=0` / `=1` | Select the in-place L-BFGS history update. Its automatic threshold is 2²⁰ rows. |
 | `TM_MD_EMPTY_CACHE=0` | Keep torch's cached neighbour-search blocks after large CUDA driver rebuilds. |
 | `TM_MD_REGEN=0/1` | Set regenerated-edge graphs for large CUDA MD and relaxation rebuilds. Default selection depends on atom count and memory. |
@@ -804,7 +807,8 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_REX_TC=1` | Use the compensated TF32 tensor-core kernel for CUDA's exact radial products (instead of cuBLAS fp32) and the first-layer basis path's backward products (instead of the plain-FMA kernel). |
 | `TM_REX_VALUES=0` | Compute exact radial derivatives during the tiled CUDA forward pass and retain derivative evaluation for untiled energy-only quintic calls. |
 | `TM_REX_VIEW=0` | Keep full-graph exact radial weights in tiled CUDA calls. |
-| `TM_CONV_BASIS_MB=n` | CUDA basis budget in MiB (default 4096). The optional projected table on small graphs is limited to the smaller of this value and 32 MiB. Zero disables that table. |
+| `TM_CONV_BASIS_FREE_MB=n` | Size in MiB from which the CUDA first-layer basis products need room for a neighbour-list rebuild beside them (default 4096). |
+| `TM_CONV_BASIS_MB=n` | Limit of the CUDA first-layer basis products in MiB. By default they take up to 4096 MiB when that fits, and more while the next neighbour-list rebuild still fits beside them (12 kB per atom for three elements in fp32, twice that in fp64). The optional projected table on small graphs is limited to the smaller of this value and 32 MiB. Zero disables both. |
 | `TM_RO_FB=0` | Keep the backward pass separate from the CUDA readout forward pass. This also disables the combined scalar contraction and readout derivative. |
 | `TM_SPLINE_PLANES=0` | Use interleaved fp64 CUDA spline coefficients and disable compact angular storage. The fp64 atomic receiver then uses the general coefficient lookup and derivative evaluation. This also disables the direct paired reads and automatic 24-edge staging of the SM100 fp64 forward kernel. |
 | `TM_SYMCON_ATOMS=n`, `TM_SYMCON_ATOMS_BWD=n`, `TM_SYMCON_ATOMS_N=n` | Tune nodes per thread (1–8) and minimum graph size (default 8192 nodes) of CUDA's depth-first symmetric-contraction kernels. Defaults are 4 forward, 4 fp32 backward and 2 fp64 backward. The coupling-tree kernels run one node per thread. |
@@ -895,14 +899,17 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_DD_CONNECT_TIMEOUT=s` | Set the distributed startup timeout in seconds (default 1800). |
 | `TM_DD_SHM=0` | Exchange CPU halo data through gloo. By default, ranks on one x86-64 node use shared memory when all have access to a writable `/dev/shm`. |
 | `TM_DD_CONS_SPARSE=1` | Enable sparse domain-decomposition constraint exchange. FixCom and FixSymmetry require dense exchange. |
-| `TM_HALO_OVERLAP=0/1/2` | On CUDA, 0 uses the original halo order, 1 overlaps exchange with interior work, and 2 uses the same tile order without overlap. DomainSystem requests 1. Host offload and polar all-reduces constrain overlap. |
+| `TM_HALO_OVERLAP=0/1/2` | On CUDA, 0 uses the original halo order, 1 overlaps exchange with interior work, and 2 uses the same tile order without overlap. DomainSystem requests 0 while a rank runs untiled and 1 once it runs in tiles. Host offload and polar all-reduces constrain overlap. |
 | `TM_HALO_OVW=0` | Zero all gradients under a CPU halo. |
 | `TM_HALO_PAR=0` | Run the CPU halo exchange serially. |
 | `TM_HALO_TIME=1` | Measure CUDA halo waits with events at each exchange. |
-| `TM_LAMMPS_DEVICE=n` | Select the CUDA GPU shared by every LAMMPS rank. By default each rank picks a visible GPU by local rank. |
-| `TM_LAMMPS_FOLD=0` | Keep local periodic images as separate CPU LAMMPS ghost rows. |
+| `TM_HALO_WHOLE=0` | On CUDA without the halo overlap, keep the per-tile convolution kernels for a domain's owned rows. By default an untiled domain uses the whole-graph kernels, except with `TM_DETERMINISTIC=1`. |
+| `TM_LAMMPS_DEVICE=n` | Select the CUDA GPU shared by every LAMMPS rank. By default each rank picks a visible GPU by local rank, and `turbomace/kk` the one KOKKOS uses. |
+| `TM_LAMMPS_FOLD=0` | Keep local periodic images as separate CPU or CUDA LAMMPS ghost rows. CUDA folds them only when a rank has no ghosts of other ranks, as on one rank. |
 | `TM_LAMMPS_METAL_HALO=1` | Use the Metal engine halo on a single LAMMPS rank. |
-| `TM_LAMMPS_PROFILE=1` | Print CPU LAMMPS per-rank engine timings on teardown. |
+| `TM_LAMMPS_PROFILE=1` | Print CPU LAMMPS per-rank engine timings on teardown, or on CUDA the calls, graph builds and rows. |
+| `TM_LAMMPS_SEARCH=0/1` | Whether the CUDA engine finds the neighbours of a LAMMPS run itself, without a LAMMPS neighbour list: never (0) or at any size (1). By default it does from 2^21 atoms per rank. Long-range models, `pair_style hybrid`, NULL types, `neigh_modify exclude`, molecular atom styles and `TM_LAMMPS_FOLD=0` always use the LAMMPS list. |
+| `TM_LAMMPS_STORE_EDGES=0/1` | When the engine finds the neighbours of a LAMMPS run, recompute the edges of every tile at each step (0) or store them (1, up to 2^31 - 1 edges). By default they are stored while they take less than 40% of the device memory (25% in fp64). |
 | `TM_SHARE_TABLES=0` | Keep one copy of the CPU spline tables per LAMMPS rank instead of one per NUMA node. |
 | `TM_SKIP_GHOSTS=0` | Process ghost rows in every layer of CPU or Metal halo runs. |
 

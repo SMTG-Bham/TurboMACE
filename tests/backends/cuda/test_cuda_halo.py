@@ -10,10 +10,13 @@ must equal the same engine on the periodic graph, untiled and with receiver tile
 multi-process path (tests/domain_decomposition/test_domain_decomposition.py) uses the default model only.
 """
 
+import os
+
 import numpy as np
 import pytest
 
 from support.halo_helpers import _cell, _graphs
+from support.process_helpers import ROOT, python_env, run_python
 
 pytestmark = [pytest.mark.cuda, pytest.mark.usefixtures("cuda_device")]
 
@@ -70,17 +73,19 @@ def _run(tm, g, version, halo=None):
     return out, calls
 
 
-def _check(prog, precision, tile_rows, radial="spline"):
+def _check(prog, precision, tile_rows, radial="spline", reps=2, engines=None):
     from turbomace import load
 
     ref_tm = load(prog, device="cuda", precision=precision, radial=radial)
-    periodic, dom = _graphs(_cell(), ref_tm.r_max, ref_tm.species_of)
+    periodic, dom = _graphs(_cell(reps=reps), ref_tm.r_max, ref_tm.species_of)
     periodic["n_own"] = periodic["N"]
     ref, _ = _run(ref_tm, periodic, 1)
 
     tm = load(prog, device="cuda", precision=precision, radial=radial)
     tm.engine.tile_rows = tile_rows
     got, calls = _run(tm, dom, 1, halo=True)
+    if engines is not None:
+        engines.append(tm.engine)
     n = dom["n_own"]
     e_own = got["node_energy"][:n].sum()
     f_own = got["forces"][:n].copy()
@@ -106,6 +111,33 @@ def test_cuda_halo_matches_periodic(name, precision, tile_rows, variant_cases):
     calls = _check(variant_cases(name)[0][0], precision, tile_rows)
     if name == "att":  # the sender term of edge_mlp travels with the conv input: two values per later layer
         assert sum(1 for k, _ in calls if k == 0) == 2
+
+
+_WHOLE = r"""
+import sys
+from turbomace.program import Program
+from test_cuda_halo import _check
+
+prog = Program.load(sys.argv[1])
+for precision in ("fp64", "fp32"):
+    engines = []
+    _check(prog, precision, 0, reps=4, engines=engines)
+    print("tile lists", precision, engines[0].memory_report()["tile_lists"])
+"""
+
+
+@pytest.mark.parametrize("name", ["three_layers", "density", "agnesi_zbl"])
+def test_cuda_halo_owned_rows_as_whole_graph(tmp_path, name, variant_cases):
+    """Untiled, a domain's layers run as one tile of its owned rows, on which the convs use their whole-graph kernels
+    (TM_HALO_WHOLE; the default path, so not under the suite's TM_DETERMINISTIC=1). 512 atoms: past the size from which
+    fp32 uses the basis form of the first conv. No conv reads the tile's sender lists then, so none are built."""
+    variant_cases(name)[0][0].save(str(tmp_path / "model.tmace"))
+    for whole in ("1", "0"):
+        env = python_env({"TM_DETERMINISTIC": "0", "TM_HALO_WHOLE": whole})
+        env["PYTHONPATH"] = os.path.dirname(__file__) + os.pathsep + env["PYTHONPATH"]
+        out = run_python(_WHOLE, tmp_path / "model.tmace", cwd=ROOT, env=env).stdout
+        lists = [int(line.split()[-1]) for line in out.splitlines() if line.startswith("tile lists")]
+        assert len(lists) == 2 and all((n == 0) == (whole == "1") for n in lists), out
 
 
 @pytest.mark.parametrize("name", ["att", "density"])
