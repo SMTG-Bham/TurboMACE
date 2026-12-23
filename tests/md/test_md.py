@@ -434,6 +434,37 @@ def test_cuda_step_graph_is_bit_identical(synthetic, monkeypatch, name, noise):
 
 @pytest.mark.cuda
 @requires_cuda
+@pytest.mark.parametrize("reps", [(4, 4, 3), (6, 6, 5)])
+def test_cuda_split_langevin_is_bit_identical(synthetic, monkeypatch, reps):
+    """One system above the size at which the Langevin half step is split over blocks (384 and 1,440 atoms: SM100,
+    every device): the captured, tensor and eager steps and the overlapped check give one trajectory, with rebuilds
+    inside planned chunks."""
+    from turbomace import load
+
+    at = bulk("C", "diamond", a=3.6, cubic=True) * reps
+    tm = load(synthetic, device="cuda", precision="fp64")
+    kw = dict(ensemble=NVT(Langevin(0.05)), timestep=1.0, steps=60, temperature=900, skin=0.25, log_interval=7, seed=4,
+              return_stats=True)
+    monkeypatch.setenv("TM_MD_SYNC", "16")
+    runs = {}
+    for name, env in (("eager", {"TM_MD_GRAPH": "0"}), ("graph", {}), ("tensor", {"TM_MD_FUSED": "0"}),
+                      ("checked", {"TM_MD_OVERLAP": "0"}), ("single", {"TM_MD_SYNC": "1"})):
+        with monkeypatch.context() as m:
+            for key, value in env.items():
+                m.setenv(key, value)
+            runs[name] = MD._run_with_options([at], tm, **kw)
+    (a,), sa = runs["eager"]
+    assert sa.rebuilds > 1 and runs["graph"][1].graph_chunks > 0
+    for name in ("graph", "tensor", "checked", "single"):
+        (b,), sb = runs[name]
+        assert sb.steps == sa.steps and sb.rebuilds == sa.rebuilds, name
+        assert np.array_equal(a.atoms.positions, b.atoms.positions), name
+        assert np.array_equal(a.atoms.get_velocities(), b.atoms.get_velocities()), name
+        assert a.log.tobytes() == b.log.tobytes(), name
+
+
+@pytest.mark.cuda
+@requires_cuda
 @pytest.mark.parametrize("name", ["crescale", "crescale_hash", "berendsen", "piston", "nhc", "nhc_crescale", "mc"])
 def test_cuda_step_graph_npt_and_state_bit_identical(synthetic, monkeypatch, name):
     """Step graphs with the cell, volume and components' state as static buffers (snapshotted in the chunk's

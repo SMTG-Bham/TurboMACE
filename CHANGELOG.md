@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- CUDA MD spends less time between force evaluations. Langevin runs of one
+  system split the integrator kernels over the GPU above 256 atoms on
+  SM100 and 1,280 elsewhere. The neighbour-list check overlaps the last force
+  evaluation of a chunk, and replayed force calls no longer start with a
+  memory clear. Rounding can change with `fix_com` above 256 atoms. Set
+  `TM_MD_OVERLAP=0` or `TM_EMBED_FIRST=0` to compare.
+
 - The CUDA ASE calculator and `compute(skin=...)` keep their neighbour lists
   on the GPU up to 2^20 atoms instead of 2^18. Above 262,144 atoms each call
   used to copy the whole edge list from the host again.
