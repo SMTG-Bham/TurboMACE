@@ -119,6 +119,10 @@ exclude_also = [
     "def _held_search\\(",  # _driver_graph.py: the same search for the drivers' rebuilds
     "def _engine_search\\(",
     "class FusedStep:",  # relax/_fused.py: the L-BFGS step as one CUDA kernel
+    "return FusedStep\\(",
+    "if fused is not None:",  # relax/driver.py: steps with it
+    "if held is not None:  # the engine searches",  # _driver_graph.py: a rebuild inside the CUDA engine
+    "if \"engine_search\" in graph and _engine_search",
     "class GraphedStep:",  # training_graph.py: records and replays a CUDA graph (GraphedSteps' bookkeeping stays in)
     "def _lattice\\(",  # _repeated.py: the CUDA grid check
     "def _classify\\(pos, species, system",  # _repeated.py: the CUDA classifier

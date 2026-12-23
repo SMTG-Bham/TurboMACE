@@ -1,10 +1,13 @@
 """Verlet-skin neighbour list reuse for ase.Atoms (SkinGraphBuilder) and the ASE calculator."""
 
+import sys
+
 import numpy as np
 import pytest
 from ase import Atoms
 from ase.build import bulk
 
+import turbomace
 from support.helpers import make_model, sample_structures
 from turbomace import load
 from turbomace.ase import TurboMACECalculator
@@ -231,6 +234,18 @@ def test_compute_skin_zero_is_the_fresh_path_and_bad_skins_raise(model):
             model.compute(at, skin=bad)
     with pytest.raises(ValueError, match="one structure"):
         model.compute([at, at], skin=0.5)
+
+
+def test_compute_skin_on_the_cpu_needs_no_torch(model, monkeypatch):
+    """PyTorch is an optional dependency: a CPU model's skin list must not import it."""
+    if model.is_cuda or model.is_metal:
+        pytest.skip("CPU models only")
+    at = periodic_atoms()
+    ref = model.compute(at)
+    monkeypatch.setitem(sys.modules, "torch", None)  # "import torch" raises
+    monkeypatch.delitem(sys.modules, "turbomace._driver_graph", raising=False)
+    monkeypatch.delattr(turbomace, "_driver_graph", raising=False)
+    _close(model.compute(at, skin=0.5), ref)
 
 
 def test_non_periodic_structures_still_work(model):

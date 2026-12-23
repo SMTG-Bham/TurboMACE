@@ -2638,7 +2638,6 @@ class TurboMACE:
 
     def _compute_skin(self, atoms_list, single, skin, forces, stress, node_energy, atom_virial=False):
         """:meth:`compute` with ``skin > 0``: one structure on CPU or CUDA, on a Verlet-skin list kept by the model."""
-        from ._driver_graph import _regen_cells
         from .neighbors import SkinGraphBuilder, check_skin
 
         if isinstance(skin, str) or isinstance(skin, bool):
@@ -2650,12 +2649,15 @@ class TurboMACE:
             raise ValueError("compute(skin=...) takes one structure (a list of one is fine); batches build a fresh "
                              "list per call")
         atoms = atoms_list[0]
-        if self.is_cuda and (not 0 < len(atoms) <= _PACKED_IO_MAX_ATOMS or self.dispersion is not None
-                             or self.takes_system_inputs or not _cuda_io.enabled()
-                             or len(atoms) > _REGEN_CHECK_ATOMS and _regen_cells(self, len(atoms), gate=False)):
-            # In particular, never force a full outer list on a counts-only workload.
-            return self.compute(atoms if single else atoms_list, forces=forces, stress=stress, skin=0.,
-                                node_energy=node_energy, atom_virial=atom_virial)
+        if self.is_cuda:
+            from ._driver_graph import _regen_cells  # (imports torch, which a CPU installation may not have)
+
+            if (not 0 < len(atoms) <= _PACKED_IO_MAX_ATOMS or self.dispersion is not None
+                    or self.takes_system_inputs or not _cuda_io.enabled()
+                    or len(atoms) > _REGEN_CHECK_ATOMS and _regen_cells(self, len(atoms), gate=False)):
+                # In particular, never force a full outer list on a counts-only workload.
+                return self.compute(atoms if single else atoms_list, forces=forces, stress=stress, skin=0.,
+                                    node_energy=node_energy, atom_virial=atom_virial)
         nl = getattr(self, "_skin_nl", None)
         if nl is None or nl.skin != skin:
             nl = self._skin_nl = SkinGraphBuilder(self.r_max, _skin_species(self), skin=skin,
