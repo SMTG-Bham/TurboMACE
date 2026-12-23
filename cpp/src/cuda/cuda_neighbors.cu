@@ -13,6 +13,7 @@ namespace cub = CUB_NS_QUALIFIER;
 
 #include "turbomace/cuda_neighbors.hpp"
 #include "cuda_buffer.hpp"
+#include "cuda_row_edges.cuh"
 #include "turbomace/env.hpp"
 
 namespace turbomace {
@@ -308,6 +309,68 @@ __global__ void __launch_bounds__(kSmallBlock) k_nl_scan(int64_t N, const int64_
   }
 }
 
+// Row offsets of the engine's receivers (one block): starts[n] sums the degrees of the rows before n, row n being input
+// atom perm[n]; starts[N] and status[1] take the total, status[3] the largest degree.
+__global__ void __launch_bounds__(kSmallBlock)
+    k_nl_row_scan(int64_t N, const int64_t* __restrict__ counts, const int64_t* __restrict__ perm,
+                  int64_t* __restrict__ starts, int64_t* __restrict__ status) {
+  const int tid = threadIdx.x, bd = blockDim.x;
+  const int64_t chunk = (N + bd - 1) / bd;
+  const int64_t lo = min(int64_t(tid) * chunk, N), hi = min(lo + chunk, N);
+  long long s = 0, top = 0;
+  for (int64_t k = lo; k < hi; ++k) {
+    const long long c = counts[perm[k]];
+    s += c;
+    top = c > top ? c : top;
+  }
+  if (lo < hi) atomicMax(reinterpret_cast<long long*>(status) + 3, top);
+  s = block_offset(s, status + 1);
+  for (int64_t k = lo; k < hi; ++k) {
+    starts[k] = s;
+    s += counts[perm[k]];
+  }
+  if (lo < hi && hi == N) starts[N] = s;
+}
+
+// The edges of every receiver in the engine's order (row_edges), written straight into its graph arrays: senders and
+// receivers in internal ids and the image indices as one byte per edge (o1) or three int8 (o8). Writes nothing when
+// the list has more than ``cap`` edges. ``err``: 32 a row that does not match its count or is too long, 64 an index
+// outside [-1, 1], 128 one that does not fit int8.
+__global__ void k_nl_rows(int64_t N, const int64_t* __restrict__ sys, const NlSys* __restrict__ tab,
+                          const int64_t* __restrict__ bin_id, const int32_t* __restrict__ wrap,
+                          const double* __restrict__ xw, const int64_t* __restrict__ order,
+                          const int64_t* __restrict__ bin_start, double rc2, const int64_t* __restrict__ perm,
+                          const int32_t* __restrict__ inv, const int64_t* __restrict__ row_ptr, int64_t cap,
+                          int32_t* __restrict__ snd, int32_t* __restrict__ rcv, uint8_t* __restrict__ o1,
+                          int8_t* __restrict__ o8, int32_t* err) {
+  __shared__ RowEdgesShared found[4];
+  const int lane = threadIdx.x & 31, w = threadIdx.x >> 5;
+  const int64_t n = int64_t(blockIdx.x) * 4 + w;
+  if (n >= N || row_ptr[N] > cap) return;
+  const int64_t base = row_ptr[n], L = row_ptr[n + 1] - base, j = perm[n];
+  if (L == 0) return;
+  int bad = 0;
+  bool same = L <= kRowEdges;
+  if (same)
+    same = row_edges(j, L, tab[sys[j]], bin_id[j], wrap, xw, order, bin_start, rc2, false, found[w],
+                     [&](int k, int32_t i, const int32_t* sh) {
+                       const int64_t e = base + k;
+                       snd[e] = inv[i];
+                       rcv[e] = int32_t(n);
+                       bool unit = true, narrow = true;
+                       for (int c = 0; c < 3; ++c) {
+                         unit = unit && sh[c] >= -1 && sh[c] <= 1;
+                         narrow = narrow && sh[c] >= -127 && sh[c] <= 127;
+                       }
+                       bad |= (unit ? 0 : 64) | (narrow ? 0 : 128);
+                       if (o1) o1[e] = unit ? uint8_t((sh[0] + 1) * 9 + (sh[1] + 1) * 3 + (sh[2] + 1)) : uint8_t(0);
+                       else
+                         for (int c = 0; c < 3; ++c) o8[3 * e + c] = int8_t(narrow ? sh[c] : 0);
+                     });
+  if (!same && lane == 0) bad |= 32;
+  if (bad) atomicOr(err, bad);
+}
+
 // For up to 1024^2 rows, use starts[block * 1024] as scratch: a
 // zero-based exclusive scan always has zero in a tile's first slot.
 __global__ void __launch_bounds__(kSmallBlock)
@@ -539,6 +602,27 @@ void cuda_nl_prep_small(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintpt
       ptr<int64_t>(bin_id), ptr<int32_t>(wrap), ptr<double>(xw), ptr<int64_t>(order), ptr<int64_t>(bin_start),
       ptr<int64_t>(status));
   check_launch("prep");
+}
+
+void cuda_nl_row_scan(int64_t n_atoms, uintptr_t counts, uintptr_t perm, uintptr_t row_ptr, uintptr_t status,
+                      uintptr_t stream) {
+  if (n_atoms <= 0) return;
+  k_nl_row_scan<<<1, kSmallBlock, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
+      n_atoms, ptr<const int64_t>(counts), ptr<const int64_t>(perm), ptr<int64_t>(row_ptr), ptr<int64_t>(status));
+  check_launch("row offsets");
+}
+
+void cuda_nl_rows(int64_t n_atoms, uintptr_t system, uintptr_t tab, uintptr_t bin_id, uintptr_t wrap, uintptr_t xw,
+                  uintptr_t order, uintptr_t bin_start, double cutoff, uintptr_t perm, uintptr_t inv, uintptr_t row_ptr,
+                  int64_t capacity, uintptr_t snd, uintptr_t rcv, uintptr_t shift1, uintptr_t shift8, uintptr_t err,
+                  uintptr_t stream) {
+  if (n_atoms <= 0) return;
+  k_nl_rows<<<unsigned((n_atoms + 3) / 4), 128, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
+      n_atoms, ptr<const int64_t>(system), ptr<const NlSys>(tab), ptr<const int64_t>(bin_id), ptr<const int32_t>(wrap),
+      ptr<const double>(xw), ptr<const int64_t>(order), ptr<const int64_t>(bin_start), cutoff * cutoff,
+      ptr<const int64_t>(perm), ptr<const int32_t>(inv), ptr<const int64_t>(row_ptr), capacity, ptr<int32_t>(snd),
+      ptr<int32_t>(rcv), ptr<uint8_t>(shift1), ptr<int8_t>(shift8), ptr<int32_t>(err));
+  check_launch("rows");
 }
 
 void cuda_nl_extent(int64_t n_atoms, uintptr_t pos, uintptr_t system, uintptr_t cinv, int64_t n_systems,

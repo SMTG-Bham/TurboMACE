@@ -188,6 +188,15 @@ class CudaEngineT {
   // each owned atom's ghost neighbours, which make it a boundary row of the halo overlap's node order.
   void prepare_graph_counts(int64_t N, int64_t E, int64_t S, uintptr_t species, uintptr_t system, uintptr_t counts,
                             int64_t nl_version, uintptr_t stream, uintptr_t ghost_counts = 0);
+  // Up to 4096 atoms: search the neighbours and build the internal graph in one step, with one synchronisation and no
+  // edge arrays outside the engine: the graph of the search followed by prepare_graph, edge for edge. `positions`
+  // [N, 3], `system64` [N] and the bin table `tab` (NlSys [S], `total_bins` bins) are device arrays as cuda_nl_prep_small
+  // takes them; `species` and `system` are the host's int32 copies. Returns the number of edges, or -1 when this graph
+  // needs the ordinary search and prepare_graph (more than 256 edges at an atom, invalid input, a domain, ...); the
+  // engine then holds no graph.
+  int64_t prepare_graph_search(int64_t N, int64_t S, uintptr_t positions, uintptr_t system64, uintptr_t tab,
+                               int64_t total_bins, double cutoff, const int32_t* species, const int32_t* system,
+                               int64_t nl_version, uintptr_t stream);
   bool graph_owned() const;  // the current graph keeps its own image shifts
   // Static IO for the next compute() calls (until set false): the caller promises to pass the same position, output
   // and cell buffers every call with a given graph version, so the engine's captured graph uses them directly instead of

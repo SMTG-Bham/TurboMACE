@@ -887,6 +887,30 @@ struct CudaEngineImpl {
   const double* image_cells = nullptr;
   bool graph_only = false;  // prepare_graph: rebuild (and keep the image shifts), then return
   uintptr_t counts_in = 0;  // prepare_graph_counts: the search's per-atom degrees (device int64), else 0
+  // prepare_graph_search: the engine's own search of a small list, written straight into the graph's arrays
+  struct Search {
+    static constexpr int64_t max_atoms = 4096;  // (cuda_nl_prep_small)
+    DBuf<char> work;                            // bins, order, degrees, wrapped positions and wraps of the search
+    DBuf<int64_t> bin_start;
+    DBuf<int32_t> inv;
+    int64_t* host = nullptr;  // page-locked: row_ptr [N + 1], then the search's status [4]
+    int64_t host_n = 0;
+    // the input the node arrays on the device were sorted from, while they belong to graph `epoch`
+    std::vector<int32_t> species, system;
+    std::vector<int64_t> elem_ptr;
+    int64_t epoch = -1;
+    bool wide = false;   // the last list had an image index outside [-1, 1]
+    bool built = false;  // this call's graph arrays are filled: compute() takes them as they are
+    int64_t calls = 0, node_sorts = 0;  // (tests)
+    Search() = default;
+    Search(const Search&) = delete;
+    Search& operator=(const Search&) = delete;
+    ~Search() {
+      if (host) cudaFreeHost(host);
+    }
+  } srch;
+  int64_t search_graph(int64_t N, int64_t S, uintptr_t pos, uintptr_t system64, uintptr_t tab, int64_t total_bins,
+                       double cutoff, const int32_t* species, const int32_t* system);
   uintptr_t counts_ghost_in = 0;  // and, for a domain, each owned atom's ghost neighbours (boundary rows), else 0
   // positions (device float64 [N, 3], input order) for the spatial node order of the next device graph build:
   // compute()'s positions, or set_order_positions before prepare_graph(_counts); cleared after each build

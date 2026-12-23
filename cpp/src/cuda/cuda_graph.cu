@@ -5,6 +5,7 @@
 #include "cuda_engine_impl.cuh"
 #include "turbomace/cuda_preload.hpp"
 #include "cuda_kernels_common.cuh"
+#include "cuda_row_edges.cuh"
 
 #include <future>
 
@@ -674,6 +675,130 @@ bool build_graph_device(CudaEngineImpl& E, int64_t N, int64_t Ne, int64_t S, con
   return true;
 }
 
+// The engine's own search of a small list (prepare_graph_search): the same graph, edge for edge, as the search followed
+// by build_graph_device, without the caller's edge arrays, the edge sort and a second synchronisation. The nodes are
+// sorted on the host, and only when the species or systems changed; each receiver's edges are then found from its own
+// neighbourhood and written in their final place. They go into the buffers of the last graph before its size is known,
+// and once more after growing them when they did not fit. Returns the number of edges, or -1 when the graph has to come
+// from the ordinary search and build, which also report every error.
+int64_t CudaEngineImpl::search_graph(int64_t N, int64_t S, uintptr_t pos, uintptr_t system64, uintptr_t tab,
+                                     int64_t total_bins, double cutoff, const int32_t* sp, const int32_t* sy) {
+  if (N <= 0 || N > Search::max_atoms || S <= 0 || total_bins <= 0 || halo.on || split_rows(N) || morton_wanted(*this, N))
+    return -1;
+  for (int64_t i = 0; i < N; ++i)
+    if (sp[i] < 0 || sp[i] >= n_elements || sy[i] < 0 || sy[i] >= S) return -1;
+  cudaStream_t st = stream;
+  const uintptr_t ust = reinterpret_cast<uintptr_t>(st);
+  const bool held = srch.epoch >= 0 && srch.epoch == graph_epoch && version >= 0 && g.N == N && g.S == S &&
+                    int64_t(srch.species.size()) == N && std::equal(sp, sp + N, srch.species.begin()) &&
+                    std::equal(sy, sy + N, srch.system.begin());
+  // the arrays of the previous graph are overwritten from here on
+  version = std::numeric_limits<int64_t>::min();
+  srch.epoch = -1;
+  const size_t step = (size_t(8 * N) + 255) / 256 * 256;
+  srch.work.ensure(6 * step + size_t(12 * N));
+  srch.bin_start.ensure(size_t(total_bins + 1));
+  g.row_ptr.ensure(size_t(N + 5));  // (the status after the offsets: one copy to the host)
+  auto at = [](const auto* p) { return reinterpret_cast<uintptr_t>(p); };
+  const uintptr_t bin = at(srch.work.p), order = bin + step, counts = order + step, xw = counts + step,
+                  wrap = xw + 3 * step, bstart = at(srch.bin_start.p), stat = at(g.row_ptr.p + N + 1);
+  cuda_nl_prep_small(N, pos, system64, tab, total_bins, bin, wrap, xw, order, bstart, stat, ust);
+  cuda_nl_pairs(false, N, pos, system64, tab, bin, wrap, xw, order, bstart, cutoff, false, counts, 0, 0, 0, stat,
+                stat + 16, ust);
+  if (!held) {  // the orders of build_graph_device: stable by species, and by system for the per-system lists
+    ++srch.node_sorts;
+    std::vector<int64_t> perm(static_cast<size_t>(N)), snp(size_t(S + 1), 0);
+    std::vector<int32_t> inv(static_cast<size_t>(N)), spi(static_cast<size_t>(N)), syi(static_cast<size_t>(N)),
+        nodes(static_cast<size_t>(N));
+    std::vector<int64_t>& ep = srch.elem_ptr;
+    ep.assign(size_t(n_elements + 1), 0);
+    for (int64_t i = 0; i < N; ++i) {
+      ++ep[size_t(sp[i] + 1)];
+      ++snp[size_t(sy[i] + 1)];
+    }
+    for (int k = 0; k < n_elements; ++k) ep[size_t(k + 1)] += ep[size_t(k)];
+    for (int64_t s = 0; s < S; ++s) snp[size_t(s + 1)] += snp[size_t(s)];
+    std::vector<int64_t> next(ep.begin(), ep.end() - 1);
+    for (int64_t i = 0; i < N; ++i) {
+      const int64_t n = next[size_t(sp[i])]++;
+      perm[size_t(n)] = i;
+      inv[size_t(i)] = int32_t(n);
+      spi[size_t(n)] = sp[i];
+      syi[size_t(n)] = sy[i];
+    }
+    next.assign(snp.begin(), snp.end() - 1);
+    for (int64_t n = 0; n < N; ++n) nodes[size_t(next[size_t(syi[size_t(n)])]++)] = int32_t(n);
+    auto up = [&](auto& dst, const auto& src) {  // (a pageable source is staged before the call returns)
+      dst.ensure(src.size());
+      CK(cudaMemcpyAsync(dst.p, src.data(), src.size() * sizeof(src[0]), cudaMemcpyHostToDevice, st));
+    };
+    up(g.node_perm, perm);
+    up(srch.inv, inv);
+    up(g.species, spi);
+    up(g.system, syi);
+    up(g.sys_nodes, nodes);
+    up(g.sys_node_ptr, snp);
+    srch.species.assign(sp, sp + N);
+    srch.system.assign(sy, sy + N);
+  }
+  cuda_nl_row_scan(N, counts, at(g.node_perm.p), at(g.row_ptr.p), stat, ust);
+  if (srch.host_n < N + 5) {
+    if (srch.host) CK(cudaFreeHost(std::exchange(srch.host, nullptr)));
+    srch.host_n = 0;
+    void* p = nullptr;
+    CK(cudaMallocHost(&p, size_t(N + 5 + N / 4) * 8));
+    srch.host = static_cast<int64_t*>(p);
+    srch.host_n = N + 5 + N / 4;
+  }
+  bool wide = srch.wide;
+  int64_t Ne = -1;
+  for (int round = 0;; ++round) {
+    if (wide) g.ishp = DBuf<uint8_t>();
+    else g.ish8 = DBuf<int8_t>();
+    g.ish32 = DBuf<int32_t>();
+    if (Ne > 0) {
+      g.sender.ensure(size_t(Ne));
+      g.receiver.ensure(size_t(Ne));
+      if (wide) g.ish8.ensure(size_t(3 * Ne));
+      else g.ishp.ensure(size_t(Ne));
+      if (round) CK(cudaMemsetAsync(g.row_ptr.p + N + 1, 0, 8, st));  // (the error bits of the last round)
+    }
+    const int64_t cap = int64_t(std::min({g.sender.n, g.receiver.n, wide ? g.ish8.n / 3 : g.ishp.n}));
+    if (cap > 0)
+      cuda_nl_rows(N, system64, tab, bin, wrap, xw, order, bstart, cutoff, at(g.node_perm.p), at(srch.inv.p),
+                   at(g.row_ptr.p), cap, at(g.sender.p), at(g.receiver.p), at(g.ishp.p), at(g.ish8.p), stat, ust);
+    CK(cudaMemcpyAsync(srch.host, g.row_ptr.p, size_t(N + 5) * 8, cudaMemcpyDeviceToHost, st));
+    CK(cudaStreamSynchronize(st));
+    const int64_t flags = srch.host[N + 1] & 0xffffffff;
+    Ne = srch.host[N];
+    if ((flags & (1 | 2 | 4 | 8 | 16 | 32 | 128)) || Ne <= 0 || srch.host[N + 4] > kRowEdges || round > 2) {
+      g.N = -1;
+      return -1;
+    }
+    if (Ne > cap) continue;
+    if (!wide && (flags & 64)) {
+      wide = true;
+      continue;
+    }
+    srch.wide = wide && (flags & 64);
+    break;
+  }
+  row_ptr_h.assign(srch.host, srch.host + N + 1);
+  g.elem_ptr_h = srch.elem_ptr;
+  g.has_transpose = g.has_sys_edges = false;
+  g.has_receiver = true;
+  g.n_active = N;
+  g.n_interior = -1;
+  g.split3 = false;
+  g.owned_built = -1;
+  // (the edges are in internal order already: k_geom reads the image indices through edge_perm when it is set)
+  if (g.edge_perm.p && !g.edge_perm_keep.p) g.edge_perm_keep = std::move(g.edge_perm);
+  g.edge_perm = DBuf<int32_t>();
+  srch.built = true;
+  ++srch.calls;
+  return Ne;
+}
+
 // Counts-only graph (prepare_graph_counts): the node part of build_graph_device, then row_ptr as the prefix sum of
 // counts[node_perm] (the search's per-atom degree is the receiver degree of a symmetric list). No pair arrays and
 // no edge sort: the edges are regenerated per tile from the cell list (tile_edges) or materialised (materialise_edges).
@@ -1097,10 +1222,9 @@ static __global__ void k_regen_edges(int64_t n0, int64_t nt, const int64_t* __re
   regen_lane<true>(j, lane, T, bin_id[j], wrap, xw, order, bin_start, rc2, self_inter, row_ptr[n] - e0 + inclusive - mine,
                    key, val, osnd, osh);
 }
-// Faster path (receivers with up to kRegenWarp edges): one warp per receiver appends its edges to shared memory
-// in any order (one scan, a shared counter), bitonic-sorts them by key there and writes the tile slots directly.
-// Keys are unique per receiver, so the result does not depend on the order of the appends.
-constexpr int kRegenWarp = 256;
+// Faster path (receivers with up to kRegenWarp edges): one warp per receiver finds and sorts its edges in shared
+// memory (row_edges) and writes the tile slots directly.
+constexpr int kRegenWarp = kRowEdges;
 static __global__ void k_regen_warp(int64_t n0, int64_t nt, const int64_t* __restrict__ row_ptr, int64_t e0,
                                     const int64_t* __restrict__ node_perm, const int32_t* __restrict__ sys,
                                     const NlSys* __restrict__ tab, const int32_t* __restrict__ bin_id,
@@ -1108,102 +1232,19 @@ static __global__ void k_regen_warp(int64_t n0, int64_t nt, const int64_t* __res
                                     const int32_t* __restrict__ order, const int32_t* __restrict__ bin_start, double rc2,
                                     bool self_inter, const int32_t* __restrict__ inv, int32_t* snd_out, int32_t* sh_out,
                                     int* err) {
-  __shared__ unsigned long long skey[4][kRegenWarp];
-  __shared__ int32_t ssnd[4][kRegenWarp], ssh[4][kRegenWarp][3];
-  __shared__ int16_t sidx[4][kRegenWarp];
-  __shared__ int scnt[4];
+  __shared__ RowEdgesShared found[4];
   const int lane = threadIdx.x & 31, w = threadIdx.x >> 5;
   const int64_t r = int64_t(blockIdx.x) * 4 + w;
   if (r >= nt) return;
   const int64_t n = n0 + r, j = node_perm[n], L = row_ptr[n + 1] - row_ptr[n];
   if (L == 0) return;  // no edges to rebuild (also a domain's ghost rows)
-  if (lane == 0) scnt[w] = 0;
-  __syncwarp();
-  const NlSys& T = tab[sys[j]];
-  const int nb0 = T.n[0], nb1 = T.n[1], nb2 = T.n[2];
-  int64_t lb = bin_id[j] - T.bin_off;
-  const int b2 = int(lb % nb2);
-  lb /= nb2;
-  const int b1 = int(lb % nb1);
-  const int b0 = int(lb / nb1);
-  const int w0 = 2 * T.reach[0] + 1, w1 = 2 * T.reach[1] + 1, w2 = 2 * T.reach[2] + 1;
-  const int64_t n_off = int64_t(w0) * w1 * w2;
-  for (int64_t o = lane; o < n_off; o += 32) {
-    const int dc = int(o % w2) - T.reach[2];
-    const int64_t rest = o / w2;
-    const int db = int(rest % w1) - T.reach[1];
-    const int da = int(rest / w1) - T.reach[0];
-    int q0 = 0, q1 = 0, q2 = 0, l0 = b0 + da, l1 = b1 + db, l2 = b2 + dc;
-    if (T.periodic[0]) {
-      q0 = l0 >= 0 ? l0 / nb0 : -((-l0 + nb0 - 1) / nb0);
-      l0 -= q0 * nb0;
-    } else if (l0 < 0 || l0 >= nb0) {
-      continue;
-    }
-    if (T.periodic[1]) {
-      q1 = l1 >= 0 ? l1 / nb1 : -((-l1 + nb1 - 1) / nb1);
-      l1 -= q1 * nb1;
-    } else if (l1 < 0 || l1 >= nb1) {
-      continue;
-    }
-    if (T.periodic[2]) {
-      q2 = l2 >= 0 ? l2 / nb2 : -((-l2 + nb2 - 1) / nb2);
-      l2 -= q2 * nb2;
-    } else if (l2 < 0 || l2 >= nb2) {
-      continue;
-    }
-    const int64_t o_i = (int64_t(-da + T.reach[0]) * w1 + (-db + T.reach[1])) * w2 + (-dc + T.reach[2]);
-    const int64_t cell_id = T.bin_off + (int64_t(l0) * nb1 + l1) * nb2 + l2;
-    for (int64_t t = bin_start[cell_id]; t < bin_start[cell_id + 1]; ++t) {
-      const int64_t i = order[t];
-      if (!(nl_pair_r2(T, -q0, -q1, -q2, xw + 3 * j, xw + 3 * i) < rc2)) continue;
-      if (j == i && q0 == 0 && q1 == 0 && q2 == 0 && !self_inter) continue;
-      const int k = atomicAdd(&scnt[w], 1);
-      if (k < kRegenWarp) {
-        skey[w][k] = ((unsigned long long)i << 21) | ((unsigned long long)(o_i & 31) << 16) | (unsigned long long)(o_i >> 5);
-        ssnd[w][k] = int32_t(i);
-        ssh[w][k][0] = -q0 - wrap[3 * j] + wrap[3 * i];
-        ssh[w][k][1] = -q1 - wrap[3 * j + 1] + wrap[3 * i + 1];
-        ssh[w][k][2] = -q2 - wrap[3 * j + 2] + wrap[3 * i + 2];
-      }
-    }
-  }
-  __syncwarp();
-  if (scnt[w] != L) {  // not the graph the cell list built
-    if (lane == 0) atomicOr(err, 32);
-    return;
-  }
-  int P = 1;
-  while (P < L) P <<= 1;
-  for (int k = lane; k < P; k += 32) {
-    if (k >= L) skey[w][k] = ~0ull;
-    sidx[w][k] = int16_t(k);
-  }
-  __syncwarp();
-  for (int size = 2; size <= P; size <<= 1)
-    for (int stride = size >> 1; stride > 0; stride >>= 1) {
-      for (int k = lane; k < P; k += 32) {
-        const int partner = k ^ stride;
-        if (partner > k) {
-          const bool up = (k & size) == 0;
-          const unsigned long long a = skey[w][k], b = skey[w][partner];
-          if ((a > b) == up) {
-            skey[w][k] = b;
-            skey[w][partner] = a;
-            const int16_t ti = sidx[w][k];
-            sidx[w][k] = sidx[w][partner];
-            sidx[w][partner] = ti;
-          }
-        }
-      }
-      __syncwarp();
-    }
   const int64_t base = row_ptr[n] - e0;
-  for (int k = lane; k < L; k += 32) {
-    const int q = sidx[w][k];
-    snd_out[base + k] = inv[ssnd[w][q]];
-    for (int c = 0; c < 3; ++c) sh_out[3 * (base + k) + c] = ssh[w][q][c];
-  }
+  const bool same = row_edges(j, L, tab[sys[j]], bin_id[j], wrap, xw, order, bin_start, rc2, self_inter, found[w],
+                              [&](int k, int32_t i, const int32_t* sh) {
+                                snd_out[base + k] = inv[i];
+                                for (int c = 0; c < 3; ++c) sh_out[3 * (base + k) + c] = sh[c];
+                              });
+  if (!same && lane == 0) atomicOr(err, 32);  // not the graph the cell list built
 }
 static __global__ void k_regen_seg(int64_t nt, const int64_t* __restrict__ row_ptr, int64_t n0, int64_t e0, int64_t* seg) {
   const int64_t r = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;

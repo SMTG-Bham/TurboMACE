@@ -52,6 +52,19 @@ size_t cuda_nl_radix(int n, int bins, uintptr_t keys, uintptr_t sorted, uintptr_
                      uintptr_t offsets, uintptr_t status, uintptr_t workspace, size_t bytes, uintptr_t stream);
 void cuda_nl_scan(int64_t n_atoms, uintptr_t counts, uintptr_t starts, uintptr_t status, uintptr_t stream);
 
+// The engine's own search (prepare_graph_search), after cuda_nl_prep_small and the count pass of cuda_nl_pairs: the row
+// offsets of its receivers (row n is input atom perm[n], int64; ``row_ptr`` int64 [N + 1]; the total in status[1], the
+// largest degree in status[3]), then every row's edges in the order of the stored graph. ``snd``/``rcv`` int32 [E] in
+// internal ids (``inv``: internal id of an input atom, int32), image indices as one byte (``shift1``) or, when that is 0,
+// three int8 per edge (``shift8``). Nothing is written for a list of more than ``capacity`` edges. ``err`` bits: 32 a row
+// with more than 256 edges or another count, 64 an index outside [-1, 1], 128 an index outside int8.
+void cuda_nl_row_scan(int64_t n_atoms, uintptr_t counts, uintptr_t perm, uintptr_t row_ptr, uintptr_t status,
+                      uintptr_t stream);
+void cuda_nl_rows(int64_t n_atoms, uintptr_t system, uintptr_t tab, uintptr_t bin_id, uintptr_t wrap, uintptr_t xw,
+                  uintptr_t order, uintptr_t bin_start, double cutoff, uintptr_t perm, uintptr_t inv, uintptr_t row_ptr,
+                  int64_t capacity, uintptr_t snd, uintptr_t rcv, uintptr_t shift1, uintptr_t shift8, uintptr_t err,
+                  uintptr_t stream);
+
 // Up to 262144 atoms: the fractional extent of every system's atoms in one block. ``cinv`` is float64
 // [n_systems, 9] (frac = pos @ cinv), ``out`` uint64 [7 n_systems + 1]: minima and maxima per system and axis as
 // float64 bit patterns, the atom counts, and a flag for a nonfinite coordinate.

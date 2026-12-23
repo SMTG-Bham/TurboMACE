@@ -45,6 +45,8 @@ def test_compute_packed_io_is_bit_identical(model, monkeypatch, nl_threshold):
     import turbomace.model as M
 
     monkeypatch.setattr(M, "_CUDA_NL_MIN_ATOMS", nl_threshold)
+    if nl_threshold:  # the host list for both (the packed call would search in the engine on SM100)
+        monkeypatch.setenv("TM_NL_ENGINE", "0")
     a, b, mol = _structures()
     for atoms in (a, b, [a, b], [a, mol, b]):
         monkeypatch.setenv("TM_PACKED_IO", "1")
@@ -58,7 +60,9 @@ def test_compute_packed_io_is_bit_identical(model, monkeypatch, nl_threshold):
 
 def test_compute_picks_the_list_by_size_and_periodicity(model, monkeypatch):
     """compute() takes the GPU list from _CUDA_NL_MIN_ATOMS atoms, the atoms of a structure with a non-periodic axis
-    counting 1 / _CUDA_NL_OPEN_FACTOR (there the host list is faster for longer)."""
+    counting 1 / _CUDA_NL_OPEN_FACTOR (there the host list is faster for longer). Below that SM100 takes the engine's
+    own search (TM_NL_ENGINE) for periodic structures, and from _ENGINE_SEARCH_OPEN_ATOMS atoms for the others."""
+    import torch
     import turbomace.model as M
 
     assert (M._CUDA_NL_MIN_ATOMS, M._CUDA_NL_OPEN_FACTOR) == (128, 2)
@@ -76,11 +80,17 @@ def test_compute_picks_the_list_by_size_and_periodicity(model, monkeypatch):
 
     monkeypatch.setattr(M.TurboMACE, "_compute_cuda", spy)
     cases = [(a, False), (bulk128, True), (open128, False), (open256, True), ([a, a], True), ([bulk128, mol], True),
-             ([a, open64], False), ([a, open128], True), ([mol] * 20, False), ([mol] * 30, True)]
+             ([a, open64], False), ([a, open128], True), ([mol] * 20, False), ([mol] * 30, True),
+             (mol, False), ([mol] * 7, False), (a[:20], False)]
+    sm100 = torch.cuda.get_device_capability(0) == (10, 0)
     for atoms, gpu_list in cases:
-        calls.clear()
-        model.compute(atoms, stress=False)
-        assert bool(calls) == gpu_list
+        for engine in ("0", "1"):
+            monkeypatch.setenv("TM_NL_ENGINE", engine)
+            calls.clear()
+            model.compute(atoms, stress=False, skin=0.0)
+            structures = atoms if isinstance(atoms, list) else [atoms]
+            own = sum(map(len, structures)) >= 64 or all(x.pbc.all() for x in structures)
+            assert bool(calls) == (gpu_list or (engine == "1" and sm100 and own))
         assert M._cuda_gpu_list(atoms if isinstance(atoms, list) else [atoms]) == gpu_list
 
 

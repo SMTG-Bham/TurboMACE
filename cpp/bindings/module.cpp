@@ -290,6 +290,17 @@ void bind_cuda_engine(nb::module_& m, const char* name) {
            nb::call_guard<nb::gil_scoped_release>())
       .def("prepare_graph", &Engine::prepare_graph, nb::call_guard<nb::gil_scoped_release>())
       .def("prepare_graph_counts", &Engine::prepare_graph_counts, nb::call_guard<nb::gil_scoped_release>())
+      .def("prepare_graph_search",
+           [](Engine& e, int64_t N, int64_t S, uintptr_t positions, uintptr_t system64, uintptr_t tab,
+              int64_t total_bins, double cutoff, nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> species,
+              nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> system, int64_t version,
+              uintptr_t stream) {
+             if (int64_t(species.shape(0)) != N || int64_t(system.shape(0)) != N)
+               throw std::invalid_argument("prepare_graph_search: species and system must have one entry per atom");
+             const int32_t *sp = species.data(), *sy = system.data();
+             nb::gil_scoped_release release;
+             return e.prepare_graph_search(N, S, positions, system64, tab, total_bins, cutoff, sp, sy, version, stream);
+           })
       .def_prop_ro("graph_owned", &Engine::graph_owned)
       .def("set_static_io", &Engine::set_static_io)
       .def("release_workspace", &Engine::release_workspace, nb::call_guard<nb::gil_scoped_release>())

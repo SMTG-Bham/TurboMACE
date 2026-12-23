@@ -428,6 +428,27 @@ def _nl_cell_pbc(cell, pbc, cpu_first: bool):
     return cell_np, pbc_arr
 
 
+def _host_search_table(cell_np, pbc_np, cutoff: float, N: int, host_extent):
+    """``(table as uint8, total_bins)`` of the GPU search, made on the host for the engine's own search
+    (``engine.prepare_graph_search``): the table :func:`_cuda_nl_search` uploads, or ``None`` when it needs the
+    device (:func:`_host_extent`)."""
+    _check_cells(cell_np, N)
+    S = int(cell_np.shape[0])
+    frame, cinv = _search_frames(cell_np, pbc_np)
+    if pbc_np.all():
+        fmin_h = fmax_h = np.zeros((S, 3))
+        used = np.ones(S, dtype=bool)
+    else:
+        ext = _host_extent(host_extent, cinv, pbc_np, N, S)
+        if ext is None:
+            return None
+        fmin_h, fmax_h, used = ext
+        if not (np.isfinite(fmin_h[used]).all() and np.isfinite(fmax_h[used]).all()):
+            raise RuntimeError("neighbour list: nonfinite position")
+    tab, total_bins = _nl_table(frame, cinv, pbc_np, fmin_h, fmax_h, used, cutoff, N)
+    return tab.view(np.uint8), total_bins
+
+
 def _cuda_nl_core(pos, cell_np, pbc_np, cutoff: float, sysidx, self_interaction: bool = False, cells=None,
                   receiver_limit: int = -1, counts_only: bool = False, prep=None,
                   trusted_system: bool = False, lin=None, host_extent=None, ws=None):

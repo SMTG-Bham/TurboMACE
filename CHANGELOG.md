@@ -18,6 +18,12 @@
   plain periodic structure. Pass `halo_overlap=True` for the earlier
   order. Rounding can change.
 
+- CUDA `compute` calls that need a new neighbour list with up to 4,096
+  atoms search it inside the engine, in the order of its graph. On SM100
+  this replaces the host list below 128 atoms (with a non-periodic axis,
+  from 64 to 255 atoms), which can change rounding there. Set
+  `TM_NL_ENGINE=0` for the separate search.
+
 - On SM100, mixed spline evaluation can use compensated TF32 for the
   shared scalar and vector projection in large multispecies systems. The
   readout keeps its existing precision. Set `TM_SM100_MIXED_PROJECTION=0`
