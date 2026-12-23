@@ -222,6 +222,16 @@ def test_generated_sources_reference_no_missing_definition(tmp_path, translator)
     assert not missing, missing
 
 
+def test_generated_sources_include_only_files_the_hip_build_has(tmp_path, translator):
+    translator.generate(ROOT, tmp_path)
+    # quoted includes: the generated directory, the public headers and src/hip (hip_backend.cmake); a CUDA header of
+    # src/cuda that keeps its name is one HIP shares
+    roots = [tmp_path, ROOT / "cpp/include", ROOT / "cpp/src/hip", ROOT / "cpp/src/cuda"]
+    for path in [*tmp_path.glob("*.hip"), *tmp_path.glob("*.cuh"), *tmp_path.glob("turbomace/*.hpp")]:
+        for name in re.findall(r'^\s*#include "([^"]+)"', path.read_text(), flags=re.M):
+            assert any((root / name).is_file() for root in roots), f"{path.name} includes {name}"
+
+
 def test_generated_sources_do_not_name_omitted_definitions(tmp_path, translator):
     """Not even a declaration: a call reintroduced by a canonical change must fail to compile, not to link."""
     generated = _generated(tmp_path, translator)

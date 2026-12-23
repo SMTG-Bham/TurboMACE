@@ -114,9 +114,12 @@ def _conv(source: str) -> str:
     forward = _replace(forward, _span(forward, "    CUfunction kf = k_fwd(E);", "    if (hx && !ov) E.halo_exchange"), "")
     forward = _replace(forward, "    if (hx && !ov) E.halo_exchange", "    if (hx) E.halo_exchange")
     forward = _remove_scope(forward, "    if (kf) {")
+    # (WholeView, TM_HALO_WHOLE, picks NVRTC kernels for a domain's owned rows; see conv_whole_all below)
+    forward = _replace(forward, "    const WholeView whole(E);\n", "")
     # (the first-layer radial basis path, TM_CONV_BASIS, uses the CUDA tensor-core GEMM and is not ported)
     forward = _replace(forward, "    if (basis_forward(E, hx)) return;  // TM_CONV_BASIS\n", "")
     backward = _function(source, "  void backward(")
+    backward = _replace(backward, "    const WholeView whole(E);\n", "")
     backward = _remove_scope(backward, "    if (bs.fwd && !hx) {")
     # (the reverse exchange of dE/dH stays with the engine: hx_done is never set)
     backward = _replace(backward, "    const bool hx = E.hx_now;  // TM_HALO_OVERLAP: this op may return the ghost rows' dE/dH itself\n"
@@ -151,6 +154,8 @@ bool conv_order_env() { return false; }
 bool conv_atomic_on() { return false; }
 // nor a fixed-point one (#766): no conv takes it, so the planner keeps the rows and sizes no fixed-point sums.
 bool conv_fixed_all(CudaEngineImpl&) { return false; }
+// so a domain's owned rows keep their sender lists and run as a tile (TM_HALO_WHOLE).
+bool conv_whole_all(CudaEngineImpl&) { return false; }
 int64_t conv_gx_bytes(CudaEngineImpl&, int64_t) { return 0; }
 void conv_gx_prepare(CudaEngineImpl&, int64_t) {}
 bool conv_gx_overflow(CudaEngineImpl&) { return false; }  // (so no call is recomputed)
@@ -218,6 +223,11 @@ def _graph(source: str) -> str:
     # existing scan/sort path instead of emulating a warp fence incorrectly.
     source = _replace(source, _span(source, "// Faster path (receivers with up to kRegenWarp edges)",
                                     "static __global__ void k_regen_seg("), "")
+    source = _replace(source, '#include "cuda_row_edges.cuh"\n', "")
+    # The engine's own search (TM_NL_ENGINE) uses the same barriers and the CUDA cell list; -1 asks for the ordinary one.
+    search = _function(source, "int64_t CudaEngineImpl::search_graph(")
+    source = _replace(source, search, "int64_t CudaEngineImpl::search_graph(int64_t, int64_t, uintptr_t, uintptr_t, uintptr_t,\n"
+                      "                                     int64_t, double, const int32_t*, const int32_t*) { return -1; }\n")
     return _replace(source, _span(source, "  int64_t maxdeg = 0;  // host row_ptr:",
                                  "  rg_key.ensure(cap);"), "")
 
