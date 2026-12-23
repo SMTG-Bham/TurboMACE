@@ -44,7 +44,7 @@ def test_cuda_tf32_switch():
     prog = export_model(model)
     structures = sample_structures()
     for precision in ("fp32", "fp64"):
-        tm = load(prog, device="cuda", precision=precision)
+        tm = load(prog, device="cuda", precision=precision, spline_tol=1e-10 if precision == "fp64" else 1e-7)
         assert tm.engine.tf32 is False
         ref = tm.compute(structures)
         tm.engine.tf32 = True
@@ -76,8 +76,8 @@ def test_cuda_atomic_energy_output_modes(precision, variant_cases):
     from turbomace.neighbors import build_graph
 
     (prog, _), = variant_cases()
-    gpu = load(prog, device="cuda", precision=precision)
-    cpu = load(prog)
+    gpu = load(prog, device="cuda", precision=precision, spline_tol=1e-10 if precision == "fp64" else 1e-7)
+    cpu = load(prog, spline_tol=1e-10)
     structures = sample_structures()[::-1]
     graph, _, _ = build_graph(structures, gpu.r_max, gpu.species_of)
     graph.version = 19
