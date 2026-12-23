@@ -2714,7 +2714,13 @@ struct CConv : COp {
   // more independent walks at this size to cover device latency.
   static bool short_ternary(const CudaEngineImpl& E) {
     return sizeof(fp) == 4 && E.sm100 && E.g.N >= 2LL * E.n_sm && E.g.N < 3LL * E.n_sm &&
-           E.g.S == 1 && E.g.E >= 32 * E.g.N && E.g.E <= 96 * E.g.N && E.present.size() == 3;
+           E.g.S == 1 && E.g.E >= 32 * E.g.N && E.g.E <= row_limit(E) * E.g.N && E.present.size() == 3;
+  }
+  // The longest average row, skin edges included, of the SM100 schedules for moderate rows. A neighbour list with an
+  // MD skin holds up to 1.6 times the edges inside the cutoff, and only those cost arithmetic.
+  static int64_t row_limit(const CudaEngineImpl& E) {
+    static const int limit = env_int("TM_CONV_ROW_LIMIT", 128);
+    return E.sm100 && sizeof(fp) == 4 && E.g.N < 24LL * E.n_sm ? limit : 96;
   }
   // On a full view, group neighbouring receivers by sender species.
   // Split the backward edge scan between warps without splitting any sum.
@@ -7962,7 +7968,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const bool ordered_view = auto_ordered && a_lp && !l0 && spline_w(E) && !E.halo.on && !E.alch &&
                                 !E.geo_tiled && !E.active_tile_rows && !E.repeated_weights && !E.checkpoint &&
                                 E.gv.N == E.g.N && E.g.S == 1 && E.g.N < 24LL * E.n_sm &&
-                                E.g.E >= 32 * E.g.N && (E.g.E <= 96 * E.g.N || padded) && !split_on(E, 'f');
+                                E.g.E >= 32 * E.g.N && (E.g.E <= row_limit(E) * E.g.N || padded) && !split_on(E, 'f');
       const bool ordered_tile = ordered_view && jit_fwd_tile &&
                                 ((E.g.N > 2LL * E.n_sm && E.g.N <= 4LL * E.n_sm) ||
                                  (E.g.N > 6LL * E.n_sm && E.g.N <= 8LL * E.n_sm && E.g.E <= 64 * E.g.N));
@@ -8270,7 +8276,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const bool short_compact = short_receiver && !basis_only &&
         (mode == Schedule::Compact || E.sm100 || E.g.N <= 2LL * E.n_sm || E.g.E > 64 * E.g.N);
     const bool compact_short = !basis_only && auto_joint && (E.sm100 || short_compact) &&
-        E.g.N < 2048 && jit_recv_adjoint4 && (E.g.E <= 96 * E.g.N || padded) &&
+        E.g.N < 2048 && jit_recv_adjoint4 && (E.g.E <= row_limit(E) * E.g.N || padded) &&
         compact_gy_ok(E, short_compact);
     // Only forward weights use the half-packed spline. The SM80 joint
     // receiver reads fp32 coefficients for both gradient layouts.
@@ -8524,8 +8530,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         // Splitting short rows twice balances the work without repeatedly
         // fetching the same output gradients. Larger graphs fill the device
         // with a single block per receiver.
-        if (E.sm100 && auto_joint && E.g.E <= 96 * E.g.N && E.g.E >= 32 * E.g.N)
-          J = Ji = short_ternary(E) ? (E.mixed ? 3 : 5) : E.g.N < 2048 ? 2 : 1;
+        static const int long_split = env_int("TM_CONV_ROW_SPLIT", 2);
+        if (E.sm100 && auto_joint && E.g.E <= row_limit(E) * E.g.N && E.g.E >= 32 * E.g.N)
+          J = Ji = short_ternary(E) ? (E.mixed ? 3 : 5) : E.g.N < 2048 ? (E.g.E > 96 * E.g.N ? long_split : 2) : 1;
         if (E.sm80 && !std::getenv("TM_RECV_COMPACT_GY"))
           J = Ji = short_adjoint(E) ? 4 : E.g.N <= 12LL * E.n_sm ? 2 : 1;
         // Four interleaved walks keep a 128-edge row within 32

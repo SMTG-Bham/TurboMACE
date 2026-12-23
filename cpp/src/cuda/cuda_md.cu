@@ -58,35 +58,137 @@ __device__ __forceinline__ double max_nan(double a, double b) {
   return a > b ? a : b;
 }
 
-// The centre-of-mass velocity q of a system (a block of kBlock threads; part and q in shared memory) from each thread's
-// sum of m v over every kBlock-th row. The threads of a warp and the warps are added in a fixed order: the same bits
-// every run.
-__device__ void com_velocity(double* sum, double total, double (*part)[kBlock / 32], double* q) {
+// A system's sum of m v: its rows in chunks of kBlock, one row per thread, then the chunks' sums added in the same way
+// with chunk c on thread c % kBlock. The order depends only on the system's own rows, so one block per system and one
+// block per chunk give the same bits.
+// block_sum adds M vectors over the threads of a block: the lanes of each warp, then the warps in order (part, out:
+// shared memory).
+template <int M>
+__device__ void block_sum(double (&sum)[M][3], double (*part)[3][kBlock / 32], double (*out)[3]) {
   const int tid = threadIdx.x;
-  for (int k = 0; k < 3; ++k) {
-    for (int o = 16; o > 0; o >>= 1) sum[k] = __dadd_rn(sum[k], __shfl_xor_sync(0xffffffffu, sum[k], o));
-    if ((tid & 31) == 0) part[k][tid >> 5] = sum[k];
+#pragma unroll
+  for (int e = 0; e < 3 * M; ++e) {
+    double& x = sum[e / 3][e % 3];
+    for (int o = 16; o > 0; o >>= 1) x = __dadd_rn(x, __shfl_xor_sync(0xffffffffu, x, o));
+    if ((tid & 31) == 0) part[e / 3][e % 3][tid >> 5] = x;
   }
   __syncthreads();
-  if (tid < 3) {
-    double s = part[tid][0];
-    for (int w = 1; w < kBlock / 32; ++w) s = __dadd_rn(s, part[tid][w]);
-    q[tid] = __ddiv_rn(s, total);
+  if (tid < 3 * M) {
+    const double* p = part[tid / 3][tid % 3];
+    double s = p[0];
+    for (int w = 1; w < kBlock / 32; ++w) s = __dadd_rn(s, p[w]);
+    out[tid / 3][tid % 3] = s;
   }
+  __syncthreads();
+}
+
+// Add the sums of the kRows chunks from c on to their threads' part of the system's sum
+__device__ __forceinline__ void add_chunks(double (&sum)[kRows][3], int64_t c, double (*part)[3][kBlock / 32],
+                                           double (*out)[3], double (&top)[1][3]) {
+  block_sum<kRows>(sum, part, out);
+#pragma unroll
+  for (int u = 0; u < kRows; ++u)  // (an absent chunk adds zero)
+    if (threadIdx.x == (c + u) % kBlock)
+      for (int k = 0; k < 3; ++k) top[0][k] = __dadd_rn(top[0][k], out[u][k]);
   __syncthreads();
 }
 
 // Remove each system's centre-of-mass velocity (one block per system), with the sums of k_md_pre.
 __global__ void __launch_bounds__(kBlock) k_md_com(const int64_t* off, const double* mass, const double* total,
                                                    double* vel) {
-  __shared__ double part[3][kBlock / 32], q[3];
+  __shared__ double part[kRows][3][kBlock / 32], out[kRows][3];
   const int64_t s = blockIdx.x, r0 = off[s], r1 = off[s + 1];
-  double sum[3] = {0.0, 0.0, 0.0};
-  for (int64_t i = r0 + threadIdx.x; i < r1; i += kBlock)
-    for (int k = 0; k < 3; ++k) sum[k] = __dadd_rn(sum[k], __dmul_rn(mass[i], vel[3 * i + k]));
-  com_velocity(sum, total[s], part, q);
+  double top[1][3] = {};
+  for (int64_t c = 0; r0 + c * kBlock < r1; c += kRows) {
+    double sum[kRows][3] = {};
+#pragma unroll
+    for (int u = 0; u < kRows; ++u) {
+      const int64_t i = r0 + (c + u) * kBlock + threadIdx.x;
+      if (i < r1)
+        for (int k = 0; k < 3; ++k) sum[u][k] = __dmul_rn(mass[i], vel[3 * i + k]);
+    }
+    add_chunks(sum, c, part, out, top);
+  }
+  block_sum<1>(top, part, out);
+  double q[3];
+  for (int k = 0; k < 3; ++k) q[k] = __ddiv_rn(out[0][k], total[s]);
   for (int64_t i = r0 + threadIdx.x; i < r1; i += kBlock)
     for (int k = 0; k < 3; ++k) vel[3 * i + k] = __dsub_rn(vel[3 * i + k], q[k]);
+}
+
+// One system over many blocks, a chunk each: the chunks' sums (double[3] per block), then every block adds them up and
+// removes the velocity from its rows.
+__device__ void chunk_velocity(const double* sums, int64_t blocks, double total, double (*part)[3][kBlock / 32],
+                               double (*out)[3], double* q) {
+  double top[1][3] = {};
+  for (int64_t c = threadIdx.x; c < blocks; c += kBlock)
+    for (int k = 0; k < 3; ++k) top[0][k] = __dadd_rn(top[0][k], sums[3 * c + k]);
+  block_sum<1>(top, part, out);
+  for (int k = 0; k < 3; ++k) q[k] = __ddiv_rn(out[0][k], total);
+}
+
+__global__ void __launch_bounds__(kBlock) k_md_com_sum(int64_t n, const double* mass, const double* vel, double* sums) {
+  __shared__ double part[1][3][kBlock / 32], out[1][3];
+  const int64_t i = int64_t(blockIdx.x) * kBlock + threadIdx.x;
+  double sum[1][3] = {};
+  if (i < n)
+    for (int k = 0; k < 3; ++k) sum[0][k] = __dmul_rn(mass[i], vel[3 * i + k]);
+  block_sum<1>(sum, part, out);
+  if (threadIdx.x < 3) sums[3 * int64_t(blockIdx.x) + threadIdx.x] = out[0][threadIdx.x];
+}
+
+__global__ void __launch_bounds__(kBlock) k_md_com_sub(int64_t n, const double* total, const double* sums, double* vel) {
+  __shared__ double part[1][3][kBlock / 32], out[1][3];
+  const int64_t i = int64_t(blockIdx.x) * kBlock + threadIdx.x;
+  double q[3];
+  chunk_velocity(sums, gridDim.x, *total, part, out, q);
+  if (i < n)
+    for (int k = 0; k < 3; ++k) vel[3 * i + k] = __dsub_rn(vel[3 * i + k], q[k]);
+}
+
+// The end of a pre step: block s has the largest displacement mx (per thread) and the probe of its rows. The last block
+// to finish turns the bounds of all blocks (scratch: 2 doubles each) into the check row of this slot.
+__device__ void finish_pre(const MdPreArgs& a, int64_t slot, int64_t s, double mx, int bad, double* red_b,
+                           int* is_last) {
+  const int tid = threadIdx.x;
+  auto block_max = [&](double m) {
+    for (int o = 16; o > 0; o >>= 1) m = max_nan(m, __shfl_xor_sync(0xffffffffu, m, o));
+    if ((tid & 31) == 0) red_b[tid >> 5] = m;
+    __syncthreads();
+    if (tid == 0)
+      for (int w = 1; w < kBlock / 32; ++w) m = max_nan(m, red_b[w]);
+    return m;  // (thread 0)
+  };
+  double* bounds = P<double>(a.scratch);
+  mx = block_max(mx);
+  const int any_bad = __syncthreads_or(bad);
+  if (tid == 0) {
+    bounds[2 * s] = mx;
+    bounds[2 * s + 1] = any_bad ? 1.0 : 0.0;
+    __threadfence();
+    *is_last = atomicAdd(P<unsigned>(a.ticket), 1u) == gridDim.x - 1;
+  }
+  __syncthreads();
+  if (!*is_last) return;
+  __threadfence();
+  double m = 0.0;
+  int b = 0;
+  for (int64_t j = tid; j < gridDim.x; j += kBlock) {
+    m = max_nan(m, P<const volatile double>(a.scratch)[2 * j]);
+    b |= P<const volatile double>(a.scratch)[2 * j + 1] > 0.0;
+  }
+  m = block_max(m);
+  b = __syncthreads_or(b);
+  if (tid) return;
+  double* chk = P<double>(a.chk) + 2 * slot;
+  chk[0] = __dadd_rn(__dmul_rn(2.0, m), *P<const double>(a.extra));
+  chk[1] = b ? __longlong_as_double(0x7ff8000000000000LL) : 0.0;
+  *P<int64_t>(a.slot) = slot + 1;
+  *P<unsigned>(a.ticket) = 0u;
+}
+
+__device__ __forceinline__ double displacement(const double* d) {
+  return sqrt(__fma_rn(d[2], d[2], __fma_rn(d[1], d[1], __dmul_rn(d[0], d[0]))));
 }
 
 // One block per system. The sequence is that of MDStepper.before_forces plus the step graph's snapshot and skin
@@ -107,8 +209,7 @@ __global__ void __launch_bounds__(kBlock) k_md_pre(MdPreArgs a) {
   double* vel = P<double>(a.vel);
   const double* F = P<const double>(a.forces);
   const double* invm = P<const double>(a.inv_mass);
-  __shared__ double q[3];
-  __shared__ double part[3][kBlock / 32];
+  __shared__ double part[kRows][3][kBlock / 32], out[kRows][3];
   __shared__ double red_b[kBlock / 32];
   __shared__ int is_last;
 
@@ -129,9 +230,10 @@ __global__ void __launch_bounds__(kBlock) k_md_pre(MdPreArgs a) {
 
   // A thread owns every kBlock-th row and takes kRows of them at a time, all loads first: they wait for memory together.
   // Snapshot, half kick, first drift, noise and the terms of the centre of mass.
-  double sum[3] = {0.0, 0.0, 0.0};
-  for (int64_t i0 = r0 + tid; i0 < r1; i0 += kRows * kBlock) {
-    double x[kRows][3], v[kRows][3], f[kRows][3], z[kRows][3], im[kRows], sg[kRows], m[kRows];
+  double top[1][3] = {};
+  for (int64_t c0 = 0; r0 + c0 * kBlock < r1; c0 += kRows) {  // (every thread takes every turn: add_chunks has barriers)
+    const int64_t i0 = r0 + c0 * kBlock + tid;
+    double x[kRows][3], v[kRows][3], f[kRows][3], z[kRows][3], im[kRows], sg[kRows], m[kRows], sum[kRows][3] = {};
 #pragma unroll
     for (int u = 0; u < kRows; ++u) {
       const int64_t i = i0 + u * kBlock;
@@ -165,11 +267,16 @@ __global__ void __launch_bounds__(kBlock) k_md_pre(MdPreArgs a) {
           w = __dadd_rn(w, __dmul_rn(z[u][k], sg[u]));
         }
         vel[e] = w;
-        if (fix_com) sum[k] = __dadd_rn(sum[k], __dmul_rn(m[u], w));
+        if (fix_com) sum[u][k] = __dmul_rn(m[u], w);
       }
     }
+    if (fix_com) add_chunks(sum, c0, part, out, top);
   }
-  if (fix_com) com_velocity(sum, P<const double>(a.total_mass)[s], part, q);
+  double q[3];
+  if (fix_com) {
+    block_sum<1>(top, part, out);
+    for (int k = 0; k < 3; ++k) q[k] = __ddiv_rn(out[0][k], P<const double>(a.total_mass)[s]);
+  }
 
   // the centre of mass, the last drift and the skin bound of this system's atoms
   const double* anc = P<const double>(a.anchor);
@@ -206,43 +313,78 @@ __global__ void __launch_bounds__(kBlock) k_md_pre(MdPreArgs a) {
         }
         d[k] = __dsub_rn(y, c[u][k]);
       }
-      mx = max_nan(mx, sqrt(__fma_rn(d[2], d[2], __fma_rn(d[1], d[1], __dmul_rn(d[0], d[0])))));
+      mx = max_nan(mx, displacement(d));
     }
   }
-  for (int o = 16; o > 0; o >>= 1) mx = max_nan(mx, __shfl_xor_sync(0xffffffffu, mx, o));
-  const int any_bad = __syncthreads_or(bad);
-  if ((tid & 31) == 0) red_b[tid >> 5] = mx;
-  __syncthreads();
-  if (tid == 0) {
-    double m = red_b[0];
-    for (int w = 1; w < kBlock / 32; ++w) m = max_nan(m, red_b[w]);
-    double* bounds = P<double>(a.scratch);
-    bounds[2 * s] = m;
-    bounds[2 * s + 1] = any_bad ? 1.0 : 0.0;
-    __threadfence();
-    const unsigned t = atomicAdd(P<unsigned>(a.ticket), 1u);
-    is_last = (t == gridDim.x - 1) ? 1 : 0;
-  }
-  __syncthreads();
-  if (!is_last) return;
-  // the last block to finish reduces the per-system partials
-  if (tid == 0) {
-    __threadfence();
-    const volatile double* bounds = P<const volatile double>(a.scratch);
-    double m = 0.0, b = 0.0;
-    for (int64_t j = 0; j < gridDim.x; ++j) {
-      m = max_nan(m, bounds[2 * j]);
-      b = fmax(b, bounds[2 * j + 1]);
-    }
-    const double bound = __dadd_rn(__dmul_rn(2.0, m), *P<const double>(a.extra));
-    double* chk = P<double>(a.chk) + 2 * slot;
-    chk[0] = bound;
-    chk[1] = b > 0.0 ? __longlong_as_double(0x7ff8000000000000LL) : 0.0;
-    *P<int64_t>(a.slot) = slot + 1;
-    *P<unsigned>(a.ticket) = 0u;
-  }
+  finish_pre(a, slot, s, mx, bad, red_b, &is_last);
 }
 
+// k_md_pre for one large system with Langevin noise, a chunk of kBlock rows per block and the same bits. The centre of
+// mass needs every row, so the step is cut there: k_md_noise ends with the chunks' sums, k_md_drift starts from them.
+// scratch: 2 doubles per block (bound, probe), then 3 per block (sums).
+__global__ void __launch_bounds__(kBlock) k_md_noise(MdPreArgs a) {
+  __shared__ double part[1][3][kBlock / 32], out[1][3];
+  const int tid = threadIdx.x;
+  const int64_t b = blockIdx.x, i = b * kBlock + tid, N3 = 3 * a.n_atoms;
+  double* ring = P<double>(a.ring) + *P<const int64_t>(a.slot) * a.blob_numel;
+  int bad = 0;
+  if (!b && !tid) {
+    const double en = *P<const double>(a.energy);
+    ring[3 * N3] = en;
+    bad |= !isfinite(en);
+  }
+  if (!b && a.has_w && tid < 9) ring[3 * N3 + 1 + tid] = P<const double>(a.virial)[tid];
+  double sum[1][3] = {};
+  if (i < a.n_atoms) {
+    double *pos = P<double>(a.pos), *vel = P<double>(a.vel);
+    const double im = P<const double>(a.inv_mass)[i], sg = P<const double>(a.sigma)[i], m = P<const double>(a.mass)[i];
+#pragma unroll
+    for (int k = 0; k < 3; ++k) {
+      const int64_t e = 3 * i + k;
+      const double x = pos[e], v = vel[e], f = P<const double>(a.forces)[e], z = P<const double>(a.noise)[e];
+      ring[e] = x;
+      ring[N3 + e] = v;
+      ring[2 * N3 + e] = f;
+      bad |= !isfinite(f);
+      double w = __dadd_rn(v, __dmul_rn(__dmul_rn(f, im), a.half));
+      pos[e] = __dadd_rn(x, __dmul_rn(w, a.half));
+      w = __dadd_rn(__dmul_rn(w, a.c1), __dmul_rn(z, sg));
+      vel[e] = w;
+      sum[0][k] = __dmul_rn(m, w);
+    }
+  }
+  double* scratch = P<double>(a.scratch);
+  bad = __syncthreads_or(bad);
+  if (!tid) scratch[2 * b + 1] = bad ? 1.0 : 0.0;
+  if (!a.fix_com) return;
+  block_sum<1>(sum, part, out);
+  if (tid < 3) scratch[2 * int64_t(gridDim.x) + 3 * b + tid] = out[0][tid];
+}
+
+__global__ void __launch_bounds__(kBlock) k_md_drift(MdPreArgs a) {
+  __shared__ double part[1][3][kBlock / 32], out[1][3], red_b[kBlock / 32];
+  __shared__ int is_last;
+  const int64_t b = blockIdx.x, i = b * kBlock + threadIdx.x;
+  const double* scratch = P<const double>(a.scratch);
+  double q[3], mx = 0.0;
+  if (a.fix_com)
+    chunk_velocity(scratch + 2 * int64_t(gridDim.x), gridDim.x, *P<const double>(a.total_mass), part, out, q);
+  if (i < a.n_atoms) {
+    double *pos = P<double>(a.pos), *vel = P<double>(a.vel), d[3];
+#pragma unroll
+    for (int k = 0; k < 3; ++k) {
+      const int64_t e = 3 * i + k;
+      double w = vel[e];
+      if (a.fix_com) vel[e] = w = __dsub_rn(w, q[k]);
+      const double y = __dadd_rn(pos[e], __dmul_rn(w, a.half));
+      pos[e] = y;
+      d[k] = __dsub_rn(y, P<const double>(a.anchor)[e]);
+    }
+    mx = displacement(d);
+  }
+  const int bad = scratch[2 * b + 1] > 0.0;
+  finish_pre(a, *P<const int64_t>(a.slot), b, mx, bad, red_b, &is_last);
+}
 __global__ void k_md_post(int64_t n3, double half, double* __restrict__ vel, const double* __restrict__ F,
                           const double* __restrict__ invm, int64_t* __restrict__ nstep) {
   const int64_t e = blockIdx.x * int64_t(blockDim.x) + threadIdx.x;
@@ -362,6 +504,16 @@ void cuda_md_com(int64_t n_systems, uintptr_t offsets, uintptr_t mass, uintptr_t
   check_launch("centre of mass");
 }
 
+void cuda_md_com_split(int64_t n_atoms, uintptr_t mass, uintptr_t total_mass, uintptr_t vel, uintptr_t sums,
+                       uintptr_t stream) {
+  if (n_atoms <= 0) return;
+  const unsigned blocks = unsigned((n_atoms + kBlock - 1) / kBlock);
+  const auto st = reinterpret_cast<cudaStream_t>(stream);
+  k_md_com_sum<<<blocks, kBlock, 0, st>>>(n_atoms, P<const double>(mass), P<const double>(vel), P<double>(sums));
+  k_md_com_sub<<<blocks, kBlock, 0, st>>>(n_atoms, P<const double>(total_mass), P<const double>(sums), P<double>(vel));
+  check_launch("split centre of mass");
+}
+
 void cuda_md_pre(const MdPreArgs& a, uintptr_t stream) {
   if (a.n_systems <= 0) return;
   k_md_pre<false><<<unsigned(a.n_systems), kBlock, 0, reinterpret_cast<cudaStream_t>(stream)>>>(a);
@@ -369,9 +521,16 @@ void cuda_md_pre(const MdPreArgs& a, uintptr_t stream) {
 }
 
 void cuda_md_pre_split(const MdPreArgs& a, int blocks, uintptr_t stream) {
-  if (blocks < 1 || blocks > a.n_atoms || a.n_systems != 1 || a.langevin)
-    throw std::invalid_argument("split MD pre-step requires one plain Verlet system");
-  k_md_pre<true><<<blocks, kBlock, 0, reinterpret_cast<cudaStream_t>(stream)>>>(a);
+  if (blocks < 1 || blocks > a.n_atoms || a.n_systems != 1 ||
+      (a.langevin && blocks != (a.n_atoms + kBlock - 1) / kBlock))
+    throw std::invalid_argument("split MD pre-step requires one system, with Langevin noise in blocks of 256 atoms");
+  const auto st = reinterpret_cast<cudaStream_t>(stream);
+  if (a.langevin) {
+    k_md_noise<<<blocks, kBlock, 0, st>>>(a);
+    k_md_drift<<<blocks, kBlock, 0, st>>>(a);
+  } else {
+    k_md_pre<true><<<blocks, kBlock, 0, st>>>(a);
+  }
   check_launch("pre split");
 }
 

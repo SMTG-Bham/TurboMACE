@@ -19,13 +19,13 @@ def _bits(a, b):
     return int((a.reshape(-1).contiguous().view(torch.int64) != b.reshape(-1).contiguous().view(torch.int64)).sum())
 
 
-@pytest.mark.parametrize("mode", ["nve", "langevin", "langevin_com", "split"])
+@pytest.mark.parametrize("mode", ["nve", "langevin", "langevin_com", "split", "langevin_split", "langevin_com_split"])
 def test_fused_md_halves_match_torch(mode):
     from turbomace._segsum import Segments
 
     dev = torch.device("cuda")
-    split = mode == "split"
-    if split and (torch.version.hip is not None or torch.cuda.get_device_capability() != (10, 0)):
+    split = mode.endswith("split")
+    if mode == "split" and (torch.version.hip is not None or torch.cuda.get_device_capability() != (10, 0)):
         pytest.skip("SM100 NVE split")
     counts = [4097] if split else [64, 60, 7, 1080, 135, 257, 1025, 4096]
     S, N = len(counts), sum(counts)
@@ -41,7 +41,7 @@ def test_fused_md_halves_match_torch(mode):
     kt = torch.rand(S, generator=g, **F64) * 0.05 + 0.01
     sigma = torch.sqrt((1 - c1 ** 2) * kt[system] * inv)[:, None].contiguous()
     stream = torch.cuda.current_stream().cuda_stream
-    lang, com = mode.startswith("langevin"), mode == "langevin_com"
+    lang, com = mode.startswith("langevin"), mode.startswith("langevin_com")
     for _ in range(3):
         pos0, vel0, F, E, W = rnd(N, 3) * 5, rnd(N, 3) * 0.1, rnd(N, 3), rnd(S), rnd(S, 3, 3)
         noise = rnd(N, 3)
@@ -62,7 +62,7 @@ def test_fused_md_halves_match_torch(mode):
             dst.copy_(src)
         chk = torch.zeros(3, 2, **F64)
         extra = torch.zeros((), **F64)
-        scratch = torch.zeros(2 * (17 if split else S), **F64)
+        scratch = torch.zeros(5 * 17 if split else 2 * S, **F64)
         ticket = torch.zeros(1, dtype=torch.int32, device=dev)
         a = core.MdPreArgs()
         a.n_atoms, a.n_systems, a.blob_numel, a.has_w = N, S, blobN, 1
@@ -85,8 +85,13 @@ def test_fused_md_halves_match_torch(mode):
             v.mul_(c1).add_(noise * sigma)
             if com:
                 exact = v - (seg.sum(mass[:, None] * v) / total[:, None])[system]
+                vs = v.clone()
                 core.md_com(S, offs.data_ptr(), mass.data_ptr(), total.data_ptr(), v.data_ptr(), stream)
                 torch.testing.assert_close(v, exact, rtol=0, atol=1e-15)
+                if S == 1:  # a block per chunk of atoms: the same bits
+                    many, sums = vs.clone(), torch.empty(3 * 17, **F64)
+                    core.md_com_split(N, mass.data_ptr(), total.data_ptr(), many.data_ptr(), sums.data_ptr(), stream)
+                    assert _bits(many, v) == 0
             p.add_(v * half)
         else:
             p.add_(v * dt)
