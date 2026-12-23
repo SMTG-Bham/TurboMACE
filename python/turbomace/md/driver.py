@@ -1176,7 +1176,7 @@ class _BatchedMDRun:
         # anchors on rebuilds and reject any changed cell in trial energies.
         if self.rb_cache and self.kind == "cuda" and torch.version.hip is None:
             b.rb_cache["ref"] = {"system": b.system, "ref": ("cell_must_match", b.cell.clone(), None)}
-        self.cfg["plan_safety"] = _plan_safety(b.n_atoms)
+        self.cfg["plan_safety"] = _plan_safety(b.n_atoms, b.pos.device)
         if self.tuned_fixed_cell and b.n_atoms < AUTO_SKIN_ATOMS and not env_set("TM_MD_PLAN_SAFETY"):
             self.cfg["plan_safety"] = 1.15
         b.x0.copy_(b.pos)
@@ -2387,21 +2387,25 @@ def _free_device_bytes(device):
     return free + torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
 
 
-_SMALL_PLAN_ATOMS = 256  # batches up to this many atoms plan chunks with the small-batch safety factor
+# batches up to this many atoms plan chunks with the small-batch safety factor (the second on SM100)
+_SMALL_PLAN_ATOMS, _SMALL_PLAN_ATOMS_SM100 = 256, 8192
 
 
-def _plan_safety(n_atoms):
+def _plan_safety(n_atoms, device):
     """The factor of :func:`_plan_chunk`: the chunk stops where the bound's extrapolated growth (times the factor) reaches the
     skin. A chunk cut short costs a synchronisation (the GPU idles ~0.1 ms while the host reads the status and launches the
     next step), an undone step costs a whole step of the engine; up to ``_SMALL_PLAN_ATOMS`` atoms a step is 0.4-0.8 ms,
     so the factor is 1.0 there (Si 64 -2.5%, SrTiO3 135 -1.1%, 8 x 60 atoms 0; trajectories are the same bit for bit) and
-    1.5 beyond. ``TM_MD_PLAN_SAFETY=f`` sets it (A/B)."""
+    1.5 beyond. On SM100 5,000 atoms take 2 ms and the bound is ``_SMALL_PLAN_ATOMS_SM100`` (SrTiO3 at 1000 K on B200:
+    1080 atoms -1.4%, 5000 -0.5%, 13720 +0.4%). ``TM_MD_PLAN_SAFETY=f`` sets it (A/B)."""
     import os
 
     v = os.environ.get("TM_MD_PLAN_SAFETY", "").strip()
     if v:
         return float(v)
-    return 1.0 if n_atoms <= _SMALL_PLAN_ATOMS else 1.5
+    sm100 = (device.type == "cuda" and torch.version.hip is None
+             and torch.cuda.get_device_capability(device) == (10, 0))
+    return 1.0 if n_atoms <= (_SMALL_PLAN_ATOMS_SM100 if sm100 else _SMALL_PLAN_ATOMS) else 1.5
 
 
 def degrees_of_freedom(n, bound, masses, fix_com):
