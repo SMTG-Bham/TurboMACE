@@ -124,6 +124,10 @@ class Layout:
         """Per-system sum of a per-row value ``[R]`` (deterministic on CUDA: :mod:`turbomace._segsum`)."""
         return self.segments.sum(rowvals)
 
+    def scols(self, colvals: torch.Tensor) -> torch.Tensor:
+        """Per-system sums ``[k, S]`` of ``k`` per-row values ``[k, R]`` (deterministic on CUDA, as :meth:`ssum`)."""
+        return self.segments.sum_columns(colvals)
+
     @property
     def segments(self) -> Segments:
         """The :class:`~turbomace._segsum.Segments` plan of ``row_sys`` (built on first use, no host sync)."""
@@ -428,11 +432,18 @@ class FIRE2(Optimizer):
 
 class LBFGS(Optimizer):
     """L-BFGS (Nocedal and Wright, Algorithm 7.4): ``maxstep`` longest row step (Angstrom), ``memory`` stored
-    pairs, ``alpha`` the initial inverse-Hessian scale ``1/alpha`` (eV/Angstrom^2) before the first pair."""
+    pairs, ``alpha`` the initial inverse-Hessian scale ``1/alpha`` (eV/Angstrom^2) before the first pair.
+
+    On a CUDA device the step is computed in the compact form of the same inverse Hessian (:func:`_lbfgs_compact`),
+    whose number of kernels does not grow with ``memory``; elsewhere by the two-loop recursion."""
 
     mps_state = True
     tags = {"s": "hist_row", "y": "hist_row", "rho": "hist_sys", "gamma": "hist_sys",
             "valid": "hist_sys", "head": "sys", "prev_x": "row", "prev_g": "row", "has_prev": "sys"}
+    # the compact form's: sy = s.y of every pair, rinv and yy [m, S, m] the small matrices of every system
+    compact_tags = {"s": "hist_row", "y": "hist_row", "sy": "hist_sys", "gamma": "hist_sys", "valid": "hist_sys",
+                    "rinv": "hist_sys", "yy": "hist_sys", "head": "sys", "prev_x": "row", "prev_g": "row",
+                    "has_prev": "sys"}
     params = ("maxstep", "memory", "alpha")
 
     def __init__(self, maxstep=0.2, memory=20, alpha=70.0):
@@ -443,8 +454,13 @@ class LBFGS(Optimizer):
 
     def new_state(self, n_rows, n_sys, max_rows, like):
         z = like.new_zeros
-        return {"s": z((self.m, n_rows, 3)), "y": z((self.m, n_rows, 3)), "rho": z((self.m, n_sys)),
-                "gamma": z((self.m, n_sys)),
+        if _lbfgs_use_compact(like):
+            self.tags = self.compact_tags  # (of this run's copy of the optimiser)
+            small = {"sy": z((self.m, n_sys)), "rinv": z((self.m, n_sys, self.m)), "yy": z((self.m, n_sys, self.m))}
+        else:
+            self.tags = type(self).tags
+            small = {"rho": z((self.m, n_sys))}
+        return {"s": z((self.m, n_rows, 3)), "y": z((self.m, n_rows, 3)), **small, "gamma": z((self.m, n_sys)),
                 "valid": torch.zeros((self.m, n_sys), dtype=torch.bool, device=like.device),
                 "head": torch.zeros(n_sys, dtype=torch.int64, device=like.device),
                 "prev_x": z((n_rows, 3)), "prev_g": z((n_rows, 3)),
@@ -454,13 +470,14 @@ class LBFGS(Optimizer):
         # the history is a ring per system (slot head - 1 newest); every step writes its pair into the oldest slot,
         # so the step is the same computation every time and can replay as a CUDA graph (W4). Large batches
         # (_lbfgs_lean) write the ring in place and run directly: no graph copies of the history
-        keys = ("s", "y", "rho", "gamma", "valid", "head", "prev_x", "prev_g", "has_prev")
-        state = tuple(st[k] for k in keys)
+        tags = self.compact_tags if "rinv" in st else type(self).tags
+        core = _lbfgs_compact if "rinv" in st else _lbfgs_ring
+        state, p = tuple(st[k] for k in tags), (self.h0, self.maxstep)
         if _lbfgs_lean(x.shape[0]):
-            out = _lbfgs_core_inplace(lay, state, x, f, live, (self.h0, self.maxstep))
+            out = core(lay, state, x, f, live, p, True)
         else:
-            out = _layout_call(_lbfgs_core, lay, state, x, f, live, (self.h0, self.maxstep))
-        st.update(zip(keys, out[:-1]))
+            out = _layout_call(core, lay, tuple(tags.values()), state, x, f, live, p, False)
+        st.update(zip(tags, out[:-1]))
         return out[-1]
 
     def work_vectors(self, rows):
@@ -485,13 +502,20 @@ def _lbfgs_lean(rows):
     return rows >= _LBFGS_LEAN_ROWS
 
 
-def _layout_call(core, lay, *args):
+def _lbfgs_use_compact(like):
+    """Whether :class:`LBFGS` keeps the compact form's state for rows like ``like``: float64 on a CUDA device
+    (``TM_LBFGS_COMPACT=0``: never, ``=1``: on every device)."""
+    v = os.environ.get("TM_LBFGS_COMPACT", "").strip()
+    return v == "1" or (v != "0" and like.is_cuda and like.dtype == torch.float64)
+
+
+def _layout_call(core, lay, tags, *args):
     """``core(lay, *args)``; on a plain single-device :class:`Layout`, replayed as a CUDA graph per signature
-    (:mod:`turbomace._graphed`; the same kernels, so the same bits). Distributed layouts reduce over the ranks and
-    run directly."""
+    (:mod:`turbomace._graphed`; the same kernels, so the same bits). ``tags``: the kind of each tensor of the state,
+    the first of ``args``. Distributed layouts reduce over the ranks and run directly."""
     if type(lay) is Layout:
         if padding_on(lay.row_sys):
-            return _padded_call(core, lay, *args)
+            return _padded_call(core, lay, tags, *args)
         return _graphed_core(core, lay.row_sys, lay.n_sys, _plan_args(lay.segments), *args)
     return core(lay, *args)
 
@@ -504,21 +528,20 @@ def _plan_args(seg):
     return (seg.offsets,) if seg.perm is None else (seg.offsets, seg.perm)
 
 
-def _padded_call(core, lay, state, x, f, live, p):
+def _padded_call(core, lay, tags, state, x, f, live, *rest):
     """``core`` on rows and systems padded to bucket sizes, so a refill that changes the batch's shape mostly reuses a
     captured graph instead of capturing a new one (W4). The padding rows (zeros) form one extra, never-live system,
-    so every real system sees the same values and sums as unpadded; the outputs are cut back."""
+    so every real system sees the same values and sums as unpadded; the outputs (the state, then the step) are cut
+    back."""
     R, S = x.shape[0], lay.n_sys
     Rb, Sb = bucket(R, ROW_STEPS), bucket(S + 1, SYS_STEPS)
     row_sys = torch.cat([lay.row_sys, lay.row_sys.new_full((Rb - R,), Sb - 1)])
-    hs, hy, hrho, hgamma, hvalid, head, prev_x, prev_g, has_prev = state
-    st = (pad0(hs, Rb, dim=1), pad0(hy, Rb, dim=1), pad0(hrho, Sb, dim=1), pad0(hgamma, Sb, dim=1),
-          pad0(hvalid, Sb, dim=1), pad0(head, Sb), pad0(prev_x, Rb), pad0(prev_g, Rb), pad0(has_prev, Sb))
+    dim = [1 if tag.startswith("hist") else 0 for tag in tags]
+    rows = [tag.endswith("row") for tag in tags]
+    st = tuple(pad0(t, Rb if r else Sb, dim=d) for t, d, r in zip(state, dim, rows))
     out = _graphed_core(core, row_sys, Sb, lay.padded_plan(R, Rb, Sb), st, pad0(x, Rb), pad0(f, Rb), pad0(live, Sb),
-                        p)
-    hs, hy, hrho, hgamma, hvalid, head, prev_x, prev_g, has_prev, dr = out
-    return (hs[:, :R], hy[:, :R], hrho[:, :S], hgamma[:, :S], hvalid[:, :S], head[:S], prev_x[:R], prev_g[:R],
-            has_prev[:S], dr[:R])
+                        *rest)
+    return tuple(t.narrow(d, 0, R if r else S) for t, d, r in zip(out, dim, rows)) + (out[-1][:R],)
 
 
 def _flat(args):
@@ -585,14 +608,83 @@ def _lbfgs_ring(lay, state, x, f, live, p, inplace):
     return hs, hy, hrho, hgamma, hvalid, head, prev_x, prev_g, has_prev, dr
 
 
-def _lbfgs_core(lay, state, x, f, live, p):
-    """One pure L-BFGS step (:func:`_lbfgs_ring` on a copy of the history; replayed as a CUDA graph)."""
-    return _lbfgs_ring(lay, state, x, f, live, p, False)
+def _lbfgs_compact(lay, state, x, f, live, p, inplace):
+    """One L-BFGS step with the compact form of the inverse Hessian (Byrd, Nocedal and Schnabel, Math. Program. 63, 129
+    (1994), eq. 3.1): the new state and the step, as :func:`_lbfgs_ring` up to rounding.
 
+    With the pairs as columns of ``S`` and ``Y``, ``R`` the upper triangle (in time order) of ``S^T Y``, ``D`` its
+    diagonal and ``H0 = gamma I``::
 
-def _lbfgs_core_inplace(lay, state, x, f, live, p):
-    """One L-BFGS step writing the history in place, run directly (large batches, :func:`_lbfgs_lean`)."""
-    return _lbfgs_ring(lay, state, x, f, live, p, True)
+        H g = gamma g - gamma Y a + S b,   a = R^-1 S^T g,   b = R^-T (D a + gamma (Y^T Y a - Y^T g)).
+
+    All products with the history are taken at once, and ``R^-1`` (``rinv``) and ``Y^T Y`` (``yy``) are kept per system
+    in ring order: dropping the oldest pair deletes its row and column, which is exact for the inverse of a triangular
+    matrix, and a new pair ``k`` adds the column ``-R^-1 (S^T y_k) / d_k`` and the diagonal entry ``1 / d_k``. Rows and
+    columns of invalid pairs are zero, which skips them as the recursion does. ``inplace``: as in :func:`_lbfgs_ring`,
+    the row history only, and slot by slot, for the memory."""
+    hs, hy, hd, hgamma, hvalid, rinv, yy, head, prev_x, prev_g, has_prev = state
+    h0, maxstep = p
+    m, S = hvalid.shape
+    g = -f
+    s, y = x - prev_x, g - prev_g
+    if not inplace:
+        hs, hy = hs.clone(), hy.clone()
+    rows = torch.arange(x.shape[0], device=x.device)
+    kr = head[lay.row_sys]
+    hs[kr, rows] = s
+    hy[kr, rows] = y
+    del s, kr, rows
+    # [4, m, S]: s.y, y.y, s.g and y.g of every stored pair's s and y with this step's y and g
+    if inplace:
+        dots = torch.stack([lay.scols(torch.stack([(h[j] * v).sum(-1) for v in (y, g) for h in (hs, hy)]))
+                            for j in range(m)], 1)
+    else:
+        dots = lay.scols(torch.cat([(h * v).sum(-1) for v in (y, g) for h in (hs, hy)])).reshape(4, m, S)
+    del y
+    slot = torch.arange(m, device=x.device)[:, None]
+    new = slot == head  # [m, S]
+    d, y2 = (dots[:2] * new).sum(1)
+    ok = live & has_prev & (d > CURVATURE_EPS)
+    di = torch.where(ok, 1.0 / torch.where(ok, d, torch.ones_like(d)), 0.0)
+    keep = hvalid & ~new
+    hvalid = keep | (new & ok)
+    hd = torch.where(new, torch.where(ok, d, 0.0), hd)
+    hgamma = torch.where(new, torch.where(ok, d / y2.clamp_min(1e-300), 0.0), hgamma)
+    head = (head + 1) % m
+    # the newest valid pair's gamma
+    age = torch.where(hvalid, m - (head - 1 - slot) % m, 0)
+    newest = age.argmax(0, keepdim=True)
+    gamma = torch.where(hvalid.any(0), hgamma.gather(0, newest)[0], h0)
+    # small matrices as [S, m, m]; products as sums over a row, whose bits do not depend on the batch (bmm's do)
+    mv = lambda mat, v: (mat * v[:, None, :]).sum(-1)  # noqa: E731
+    kp, e = keep.t().to(g.dtype), new.t().to(g.dtype)
+    both = kp[:, :, None] * kp[:, None, :]
+    sy_, yy_, sg, yg = dots.permute(0, 2, 1)  # [S, m] each
+    ri = rinv.permute(1, 0, 2) * both
+    col = e * di[:, None] - mv(ri, sy_ * kp) * di[:, None]
+    ri = ri + col[:, :, None] * e[:, None, :]
+    on = torch.where(ok, 1.0, 0.0).to(g.dtype)[:, None]
+    c = (yy_ * kp + 0.5 * y2[:, None] * e) * on
+    ym = yy.permute(1, 0, 2) * both + c[:, :, None] * e[:, None, :] + e[:, :, None] * c[:, None, :]
+    vd = hvalid.t().to(g.dtype)
+    a = mv(ri, sg * vd)
+    gm = gamma[:, None]
+    b = mv(ri.transpose(1, 2), hd.t() * a + gm * (mv(ym, a) - yg * vd))
+    ca, cb = (-gm * a).t()[:, lay.row_sys], b.t()[:, lay.row_sys]  # [m, R]
+    r = lay.rows(gamma) * g
+    if inplace:
+        for j in range(m):
+            r.addcmul_(hy[j], ca[j, :, None]).addcmul_(hs[j], cb[j, :, None])
+    else:
+        r = r + (hy * ca[:, :, None] + hs * cb[:, :, None]).sum(0)
+    del ca, cb
+    dr = cap_rows(lay, -r, maxstep) * lay.rows(live)
+    del r
+    lv = lay.rows(live)
+    prev_x = torch.where(lv, x, prev_x)
+    prev_g = torch.where(lv, g, prev_g)
+    return (hs, hy, hd, hgamma, hvalid, ri.permute(1, 0, 2).contiguous(), ym.permute(1, 0, 2).contiguous(), head, prev_x,
+            prev_g, has_prev | live, dr)
 
 
 def _two_loop(lay, s, y, rho, valid, head, g, h0, lean=False):

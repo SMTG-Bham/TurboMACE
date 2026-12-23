@@ -133,6 +133,16 @@ class Segments:
         out = torch.segment_reduce(flat, "sum", offsets=self._flat_offsets(N, k), axis=0, unsafe=True)
         return out.view(k, self.n).t().reshape(shape)
 
+    def sum_columns(self, values: torch.Tensor) -> torch.Tensor:
+        """``sum(values.t()).t()`` for ``values`` ``(k, N)`` with one column per line: ``(k, n)``. Every column of every
+        group is one segment, so a few long groups cost no more than many short ones."""
+        k, N = values.shape
+        if self._gather is not None or self.offsets is None or N == 0 or self.n == 0 or k == 0:
+            return self.sum(values.t()).t()
+        v = values if self.perm is None else values.index_select(1, self.perm)
+        return torch.segment_reduce(v.reshape(-1), "sum", offsets=self._flat_offsets(N, k), axis=0,
+                                    unsafe=True).view(k, self.n)
+
     def add_(self, out: torch.Tensor, values: torch.Tensor) -> torch.Tensor:
         """``out.index_add_(0, index, values)``, deterministic on CUDA (``out += sum``; ``out`` has ``n`` rows)."""
         if self._gather is not None:

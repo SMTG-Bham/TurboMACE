@@ -28,6 +28,11 @@
   from 64 to 255 atoms), which can change rounding there. Set
   `TM_NL_ENGINE=0` for the separate search.
 
+- fp64 L-BFGS relaxations on CUDA compute each step from the compact form
+  of the update instead of the two-loop recursion, which takes about half
+  the time per step up to 1,000 atoms. Rounding can change. Set
+  `TM_LBFGS_COMPACT=0` for the recursion.
+
 - On SM100, mixed spline evaluation can use compensated TF32 for the
   shared scalar and vector projection in large multispecies systems. The
   readout keeps its existing precision. Set `TM_SM100_MIXED_PROJECTION=0`
