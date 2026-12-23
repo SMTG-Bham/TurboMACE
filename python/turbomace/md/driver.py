@@ -1247,7 +1247,8 @@ class _BatchedMDRun:
         kcap = _snapshot_cap(b, sync_max, self.res_steps if self.reserve.active(b.n_atoms) else 0) if speculate else 1
         graph_single = _graph_single_on()
         # callbacks see verified steps only, so their chunks are checked before the last evaluation
-        overlap = self.cfg["callback"] is None and not env_off("TM_MD_OVERLAP")
+        overlap = (self.cfg["callback"] is None and b.n_atoms <= _OVERLAP_MAX_ATOMS
+                   and not env_off("TM_MD_OVERLAP"))
         # a moving cell (TM_MD_GRAPH_NPT) and components with state (TM_MD_GRAPH_STATE) on the step graphs too
         sg, sg_on = None, (speculate and _step_graph_on(self.kind)
                            and (not self.varies_cell or not env_off("TM_MD_GRAPH_NPT"))
@@ -2348,6 +2349,8 @@ def _sync_interval(kind):
 
 # The part of a planned chunk whose status is read during its last evaluation (TM_MD_OVERLAP)
 _OVERLAP_PLAN = 0.7
+# and the most atoms it is used for: the shorter chunks cost more than the wait they hide at 13,720 on a B200
+_OVERLAP_MAX_ATOMS = 8192
 
 
 def _plan_chunk(last_sync, step, bound, vmax, cfg):
