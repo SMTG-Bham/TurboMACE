@@ -112,8 +112,8 @@ Jobs 1015859 and 1015860 used `--ps 96` on separate B200 nodes.
 ## Schedule selection
 
 An earlier [screen of alternative schedules](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-quartic-nve-780-screen.csv)
-on the same model used `bench/quartic_mts.py` at e93e3ea8,
-with the 050d4551 runtime and identical thresholds. In the 48 ps
+on the same model used [`bench/quartic_mts.py`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/quartic_mts.py)
+at e93e3ea8, with the 050d4551 runtime and identical thresholds. In the 48 ps
 Si 300 K trajectory with seed 3011 the 8/2 fs split failed the
 spectral test at TV 0.05349. The 8/1 fs split gave 0.00754 in
 24.25 seconds. A 4/1 fs split reached 0.00206 in 40.60 seconds.
@@ -167,7 +167,8 @@ same GPU. The full reference ran through the benchmark's Python
 Verlet loop. These timings do not establish a speedup over native MD.
 
 To reproduce the three relevant arms of jobs 1016027, 1016029,
-1016030 and 1016031, run `python -m bench.quartic_mts --experimental
+1016030 and 1016031, check out b884fcb5, which still has this driver,
+and run `python -m bench.quartic_mts --experimental
 --model mpa0.tmace --element C --repeat 4 --fine --controls
 --inner-fs 0.25 --sample-fs 8 --ps 48` with `--temperature`, `--seed`
 and `--outer-fs` from the table. The jobs ran only the reference,
@@ -189,10 +190,11 @@ python -m bench.quartic_validation --model mpa0.tmace \
     --element Si --temperature 300 --seed 3011 --ps 48
 ```
 
-For the schedule screen, use `python -m bench.quartic_mts --experimental`
-with the same model, element, temperature, seed and duration. Specify
-`--sample-fs 8`, `--repeat 4` or `--repeat 8` and the CSV's quartic
-`step` and `inner_fs` as `--outer-fs` and `--inner-fs`.
+For the schedule screen, check out b884fcb5 and use
+`python -m bench.quartic_mts --experimental` with the same model, element,
+temperature, seed and duration. Specify `--sample-fs 8`, `--repeat 4` or
+`--repeat 8` and the CSV's quartic `step` and `inner_fs` as `--outer-fs`
+and `--inner-fs`.
 Use `--fine` for carbon and `--controls` to include the matched
 harmonic split. The screen used the same routines separately to
 reuse full-force references for alternative schedules.

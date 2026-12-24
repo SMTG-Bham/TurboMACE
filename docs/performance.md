@@ -69,6 +69,12 @@ For short runs or frequent changes in size, the default can be cheaper overall.
 
 Set `TM_TABLE_DEVICE=0` and time the first call and each extension of the element set. The fp32 host builder retains one upload-ready coefficient array for reuse. Measure host RSS and peak VRAM separately.
 
+Time the first call with the element set you will use. CUDA stops a cubic search that cannot
+fit the table budget and tries quintic tables ([search measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-quintic-search.md)).
+A100 and B200 validate the hidden basis on the GPU ([A100 measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-sm80-splines.md)).
+With quintic tables, time energy-only calls separately. Passing `forces=False, stress=False`
+skips the derivatives ([evaluation measurements](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/cuda-quintic-evaluation.md)).
+
 ## Timing the SM100 mixed projection
 
 Compare defaults with `TM_SM100_MIXED_PROJECTION=0` in fresh processes.
