@@ -495,6 +495,10 @@ def test_invalid_options_reject_before_model_loading(monkeypatch, kind, options)
     ({"supercell": (2, 2, 2), "symmetrize": True}, "symmetrize must be a nonnegative integer"),
     ({"supercell": (2, 2, 2), "acoustic": 1}, "acoustic and use_mean_minimum_images must be booleans"),
     ({"supercell": (2, 2, 2), "use_mean_minimum_images": "yes"}, "acoustic and use_mean_minimum_images must be"),
+    ({"supercell": (2, 2, 2), "symmetry": 1}, "symmetry must be a boolean"),
+    ({"supercell": (2, 2, 2), "symprec": 0.0}, "symprec must be positive and finite"),
+    ({"supercell": (2, 2, 2), "symprec": np.nan}, "symprec must be positive and finite"),
+    ({"supercell": (2, 2, 2), "symprec": True}, "symprec must be positive and finite"),
 ])
 def test_invalid_phonon_options_name_the_option(monkeypatch, options, message):
     monkeypatch.setattr("turbomace.model.as_model", lambda *args: pytest.fail("unexpected model loading"))

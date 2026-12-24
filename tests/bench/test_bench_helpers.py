@@ -231,6 +231,30 @@ def test_phonon_frontends_alternate_processes_and_agree(tmp_path):
     assert all(len(v) == 2 for memory in report["memory"].values() for v in memory.values())
 
 
+def test_phonon_displacements_reports_every_strategy_against_the_first(tmp_path, capsys):
+    import json
+
+    from ase.build import bulk
+    from ase.io import write
+
+    from bench.phonon_displacements import main
+    from support.helpers import make_model
+    from support.model_cases import VARIANTS
+    from turbomace.export.mace_export import export_model
+
+    model, structure, out = tmp_path / "model.tmace", tmp_path / "C.extxyz", tmp_path / "report.json"
+    export_model(make_model(**VARIANTS["residual"])).save(str(model))
+    write(structure, bulk("C", "diamond", a=3.57))
+    main([str(model), "--structure", str(structure), "--supercells", "1", "--repeats", "1", "--json", str(out)])
+    every, distinct = json.loads(out.read_text())["rows"]
+    # one undisplaced cell: the supercell is the input cell
+    assert (every["strategy"], every["evaluations"], every["rebuilt"]) == ("all", 13, 0)
+    assert (distinct["strategy"], distinct["evaluations"], distinct["rebuilt"]) == ("symmetry", 2, 11)
+    assert every["force_constant_error"] == 0 and distinct["force_constant_error"] < 1e-9
+    assert distinct["energy_error_mev"] < 1e-3 and distinct["seconds"] > 0
+    assert len(capsys.readouterr().out.splitlines()) == 2
+
+
 def test_readout_stability_graph_test_has_hysteresis():
     """#803's dynamics check: a bond stretched to 1.4x the covalent sum (a hot vibration) still counts as intact,
     beyond 1.6x it is lost, and a new pair counts only below 1.0x."""

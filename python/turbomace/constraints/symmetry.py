@@ -103,11 +103,18 @@ def find_symmetry(cell, positions, numbers, symprec=0.01, angle_tolerance=None):
     species, counts = np.unique(z, return_counts=True)
     i0 = int(np.flatnonzero(z == species[np.argmin(counts)])[0])
     targets = np.flatnonzero(z == z[i0])
+    # A cell without symmetry has many candidates, and nearly all fail on the first few atoms. Test those before the
+    # n^2 distances of the whole structure.
+    probes = [i for i in range(n) if i != i0][:4]
     rots, trans, perms = [], [], []
     for q in _lattice_rotations(cell, symprec, angle_tolerance):
         y = x @ q.T
-        for j in targets:
-            t = x[j] - y[i0]
+        shifts = x[targets] - y[i0]
+        for i in probes:
+            f = ((y[i] + shifts)[:, None, :] - x[None, same[i]]) @ inv
+            f -= np.round(f)
+            shifts = shifts[np.linalg.norm(f @ cell, axis=-1).min(1) <= symprec]
+        for t in shifts:
             d = (y + t)[:, None, :] - x[None, :, :]
             f = d @ inv
             f -= np.round(f)

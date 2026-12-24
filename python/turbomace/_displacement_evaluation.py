@@ -41,7 +41,8 @@ class DisplacementStats:
     ``failed`` counts jobs with nonfinite results or an unrecoverable device OOM.
     With coloring, ``colored_columns`` counts uncached Cartesian columns in
     accepted plans and ``color_groups`` counts their groups before separating
-    signs. Both are zero on ordinary batches.
+    signs. Both are zero on ordinary batches. With crystal symmetry, ``rebuilt``
+    counts displacements whose forces are rotated copies of evaluated ones.
     """
 
     evaluations: int = 0
@@ -54,6 +55,7 @@ class DisplacementStats:
     failed: int = 0
     colored_columns: int = 0
     color_groups: int = 0
+    rebuilt: int = 0
 
 
 def _submit(model, jobs, budget, kind, stats):

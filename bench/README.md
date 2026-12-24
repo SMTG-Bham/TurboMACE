@@ -94,6 +94,7 @@ the selector flags below.
 | `cg-reuse` | `cg_reuse.py` | `--sass`: `cg_reuse_sass.py` (two `TM_KERNEL_CACHE` directories, cuobjdump) |
 | `polar` | `polar.py` | `--outputs`: `polar_outputs.py`; `--cpu`: `polar_cpu.py` |
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
+| `phonon-displacements` | `phonon_displacements.py` | `--strategies`: `all`, `symmetry`, `coloring`, `both` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
@@ -661,6 +662,14 @@ padding fraction.
 `turbomace bench centred-energy MODEL.tmace DATA_DIR` fine-tunes MACE-OMAT-0 on rMD17 molecules with four energy
 terms (total, centred, per-atom, none) plus the force MSE, using #805's second-subset protocol. It reports the
 median test MAE per objective. See the [16 December baseline](baselines/centred-energy-2026-12-16.md).
+
+## Distinct phonon displacements
+
+`turbomace bench phonon-displacements MODEL.tmace [--device cuda]` runs `Phonons` on five ideal crystals (diamond Si,
+MgO, cubic SrTiO3, rutile TiO2 and ZnO) with every displacement and with `symmetry=True` (#1061). It reports the
+structures evaluated, the wall time of the whole call, and the largest differences in force constants and phonon
+energies. `--strategies` adds `coloring=True`, alone and combined with symmetry, and `--structure FILE` takes a crystal
+of your own.
 
 ## Phonons at any wave vector
 

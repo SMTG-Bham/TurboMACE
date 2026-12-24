@@ -14,6 +14,9 @@ from .embedding import features_from_atoms
 from ._displacement_store import (
     ASEForceCache, atoms_identity, checkpoint_store, geometry_key, model_identity,
 )
+from ._displacement_symmetry import (
+    SymmetricForces, crystal_operations, displacement_name, displacement_symmetry, repeated_cell,
+)
 
 
 def validate_settings(delta, max_atoms, max_batch, method, coloring=False):
@@ -122,17 +125,18 @@ def _supercell_info(info, repeats):
     return out
 
 
-def _phonon_geometries(atoms, repeats, delta):
-    """ASE's two-point, first-reference-cell recipe, without its private cache API."""
+def _phonon_geometries(atoms, repeats, delta, displacements=None):
+    """ASE's two-point, first-reference-cell recipe, without its private cache API. ``displacements`` restricts it to
+    the given ``(atom, axis, sign)``."""
     supercell = atoms.repeat(repeats)
     supercell.info = _supercell_info(atoms.info, repeats)
     yield "eq", supercell
-    for atom in range(len(atoms)):
-        for axis in range(3):
-            for sign in (-1, 1):
-                displaced = supercell.copy()
-                displaced.positions[atom, axis] += sign * delta
-                yield f"{atom}{'xyz'[axis]}{'+' if sign > 0 else '-'}", displaced
+    if displacements is None:
+        displacements = ((atom, axis, sign) for atom in range(len(atoms)) for axis in range(3) for sign in (-1, 1))
+    for atom, axis, sign in displacements:
+        displaced = supercell.copy()
+        displaced.positions[atom, axis] += sign * delta
+        yield displacement_name(atom, axis, sign), displaced
 
 
 GATHER_JOBS = 256  # displacements per all-reduce when the results are gathered over MPI ranks
@@ -174,16 +178,22 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
     if (getattr(program, "meta", None) or {}).get("embedding"):
         features_from_atoms(program, atoms_list)
 
+    # symmetry decides which records are evaluated, not what they hold: a checkpoint serves runs with and without it
     physical_options = {k: v for k, v in config._options.items()
-                        if k not in ("max_atoms", "max_batch", "domains") and (k != "coloring" or v)}
+                        if k not in ("max_atoms", "max_batch", "domains", "symmetry", "symprec")
+                        and (k != "coloring" or v)}
     manifest = dict(kind=kind, ase=ase.__version__, settings=physical_options,
                     structures=[atoms_identity(atoms) for atoms in atoms_list], indices=selections)
     if checkpoint_dir is not None:
         manifest["model"] = model_identity(reference_model)
 
     with checkpoint_store(checkpoint_dir, manifest) as store:
-        analyses, records = [], []
+        analyses, records, symmetries = [], [], []
         for i, (atoms, selected, bases) in enumerate(zip(atoms_list, selections, plans)):
+            symmetries.append(None)
+            if kind == "phonons" and config.symmetry:
+                operations = crystal_operations(atoms, model=reference_model, symprec=config.symprec)
+                symmetries[i] = displacement_symmetry(operations, *repeated_cell(len(atoms), config.supercell))
             working = atoms.copy()
             working.info = deepcopy(atoms.info)
             # ASE uses this name for its cache identity; the read-only adapter
@@ -224,16 +234,20 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
                         header = []
                     else:
                         # Only the first reference cell contributes active phonon columns.
-                        active = range(len(atoms))
-                        geometries = _phonon_geometries(atoms, config.supercell, config.delta)
+                        symmetry = symmetries[parent]
+                        wanted = None if symmetry is None else symmetry.computed
+                        active = range(len(atoms)) if wanted is None else sorted({site for site, _, _ in wanted})
+                        if wanted is not None:
+                            stats.rebuilt += 6 * len(atoms) - len(wanted)
+                        geometries = _phonon_geometries(atoms, config.supercell, config.delta, wanted)
                         header = [("reference", atoms)]
                     if eligible:
                         label, eq = next(geometries)
                         header.append((label, eq))
                         support = plan(model, eq, active, config.delta)
                         if support is not None:
-                            grouped = grouped_jobs(parent, eq, active, config.delta, support,
-                                                   records[parent], seen, store, stats)
+                            grouped = grouped_jobs(parent, eq, active, config.delta, support, records[parent], seen,
+                                                   store, stats, None if kind == "vibrations" else wanted)
                             geometries = ()
                     geometries = chain(header, geometries)
                 for label, image in geometries:
@@ -324,6 +338,8 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
             # readers consume fresh force copies directly from bounded storage;
             # no second displacement pass or per-displacement JSON is needed.
             analysis.cache = ASEForceCache(store, records[parent], store.directory)
+            if symmetries[parent] is not None:
+                analysis.cache = SymmetricForces(analysis.cache, symmetries[parent])
             atoms.calc = SinglePointCalculator(atoms, energy=energy, forces=forces)
             try:
                 if hasattr(analysis, "assemble"):  # ConstrainedPlan: the reduced Hessian

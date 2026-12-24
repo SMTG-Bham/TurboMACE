@@ -12,6 +12,7 @@ import numpy as np
 
 from ._displacement_evaluation import DisplacementJob
 from ._displacement_store import geometry_key
+from ._displacement_symmetry import displacement_name
 from .neighbors import _single_nl
 
 
@@ -118,17 +119,21 @@ class Group(DisplacementJob):
             yield label, raw
 
 
-def grouped_jobs(parent, eq, selected, delta, support, records, seen, store, stats):
-    """Pack only missing columns, preserving a separate key per sign and axis."""
+def grouped_jobs(parent, eq, selected, delta, support, records, seen, store, stats, wanted=None):
+    """Pack only missing columns, preserving a separate key per sign and axis. ``wanted`` restricts them to the given
+    ``(site, axis, sign)``, those that crystal symmetry does not relate."""
     masks, all_groups = support
+    wanted = None if wanted is None else set(wanted)
     eq_key = geometry_key(eq)
     n = len(eq)
     batches = []
-    for axis, component in enumerate("xyz"):
+    for axis in range(3):
         missing = {}
         for site in selected:
             for sign in (-1, 1):
-                label = f"{site}{component}{'-' if sign < 0 else '+'}"
+                if wanted is not None and (site, axis, sign) not in wanted:
+                    continue
+                label = displacement_name(site, axis, sign)
                 # This key names a force-only record, never the energy of the
                 # jointly displaced system. It is independent of the grouping.
                 key = f"force-{eq_key}-{delta.hex()}-{label}"

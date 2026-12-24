@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `Phonons(..., symmetry=True)` evaluates only the displacements that crystal symmetry does not relate and rebuilds
+  the forces of the others: 1 of 12 for diamond silicon, 4 of 30 for cubic SrTiO3. On four CPU cores 4 × 4 × 4
+  supercells took 3.5 to 7 times less time. `symprec` sets the tolerance, checkpoints serve runs with and without it,
+  and `stats.rebuilt` counts the rebuilt displacements. Try it with `turbomace bench phonon-displacements` (#1061).
+
+- `find_symmetry` and `FixSymmetry` take much less time on large cells without symmetry: 0.04 to 0.14 s instead of
+  10 to 26 s at 200 atoms, with the same operations (#1061).
+
 - `PlumedReplicas` (#856):
   - Ranks can share a `METAD` history as well as an OPES one, with coordinated restarts from the hills.
   - `run(..., exchange=ReplicaExchange(interval))` exchanges paths between neighbouring ranks that each have
@@ -813,7 +821,8 @@
   on each PyTorch version, with a baseline for 2.3.1 to 2.9.1 (#800).
 - `turbomace.phonons.CommensuratePhonons` computes phonons at selected commensurate wave vectors, each in the smallest
   supercell that contains its phases (`commensurate_supercell`), grouped by shared cells and symmetry, with a
-  diagonal cell when that is cheaper (#782).
+  diagonal cell when that is cheaper (#782). Each cell evaluates only its distinct displacements, and rotations that
+  exchange isotopes or atoms with different model inputs do not relate wave vectors (#1061).
 - `turbomace.bloch` gives exact force constants and phonon energies at any wave vector from the primitive cell's
   graph. Message passing carries the Bloch phase of each edge's lattice translation, so no supercell is needed. It
   matches supercell Hessians to 1e-14 eV/Å² at commensurate wave vectors, and supercell phonons converge to it
