@@ -693,9 +693,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     splitting : str
         Order of the parts of a step: ``"obabo"`` (default; O(dt/2) B(dt/2) A(dt) B(dt/2) O(dt/2)) or ``"bcocb"``
         (B(dt/2) C O(dt) C B(dt/2), with C the square root of the free ring-polymer step of ``free_ring``, so that
-        two make one step; Korol, Chen and Miller 2020, Rosa-Raices et al. 2021). BCOCB, BAOAB-like, has a much
-        smaller timestep error in configurational averages (``potential``, ``kinetic_cv``, the radius of gyration);
-        without a thermostat the two are the same velocity Verlet (to rounding). The configuration records it.
+        two make one step; Korol et al. 2020, Rosa-Raices et al. 2021). BCOCB, BAOAB-like, has a much smaller
+        timestep error in configurational averages (``potential``, ``kinetic_cv``, the radius of gyration); without a
+        thermostat the two are the same velocity Verlet (to rounding). The configuration records it.
     constrain_centroid : (CartesianCV or DistanceCV, float or sequence of float), optional
         A pair ``(cv, at)``: the collective variable ``cv`` of every walker's centroid stays at ``at`` (one value or
         one per structure), by RATTLE on the centroid. The centroid momentum along ``M^-1 grad xi`` is removed after

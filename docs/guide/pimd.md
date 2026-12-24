@@ -97,7 +97,7 @@ result = pimd(
 
 With the physical masses the run stops at 2 fs.
 
-- **Gain.** Hydrogens with four times the mass move half as fast, so at twice the timestep they move as far per force call as before. Whole molecules slow down by only 15%, so they move 1.7 times as far.
+- **Gain.** Hydrogens with four times the mass move half as fast, so at twice the timestep they move as far per force call as before. Whole molecules slow down by only 13%, so they move 1.7 times as far.
 - **Motion.** The path in time has no physical meaning. `rpmd` and `rpmd_rate` therefore refuse `sampling_masses`. `masses` is different: it changes the isotope, and with it the averages.
 - **Momenta.** `temperature`, `kinetic_md` and the momenta in the result belong to the sampling masses.
 - **Constraints.** A centroid held by `constrain_centroid` samples the weight `Z^(1/2)` with the sampling masses. `kinetic_isotope_effect` corrects for it.

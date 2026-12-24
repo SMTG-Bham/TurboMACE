@@ -142,9 +142,9 @@ def free_ring_coefficients(omega, mass, dt, scheme: str = "exact", half: bool = 
     however stiff the springs, at the cost of slowing the highest internal modes.
 
     ``half=True`` returns the square root of the step instead, for a splitting that takes the step in two halves. For
-    the Cayley step that is a rotation by ``atan(omega_k dt/2)`` (Korol, Chen and Miller, J. Chem. Phys. 152, 104102
-    (2020)). It is not the Cayley step over ``dt/2``: two of those turn mode ``k`` by ``4 atan(omega_k dt/4)``, which
-    passes ``pi`` for ``omega_k dt > 4`` and makes the splitting unstable."""
+    the Cayley step that is a rotation by ``atan(omega_k dt/2)`` (Korol, Rosa-Raices, Bou-Rabee and Miller,
+    J. Chem. Phys. 152, 104102 (2020)). It is not the Cayley step over ``dt/2``: two of those turn mode ``k`` by
+    ``4 atan(omega_k dt/4)``, which passes ``pi`` for ``omega_k dt > 4`` and makes the splitting unstable."""
     import torch
 
     if scheme not in FREE_RING_SCHEMES:
