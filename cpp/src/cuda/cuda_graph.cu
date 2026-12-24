@@ -784,6 +784,7 @@ int64_t CudaEngineImpl::search_graph(int64_t N, int64_t S, uintptr_t pos, uintpt
     break;
   }
   row_ptr_h.assign(srch.host, srch.host + N + 1);
+  g.list_cutoff = cutoff;
   g.elem_ptr_h = srch.elem_ptr;
   g.has_transpose = g.has_sys_edges = false;
   g.has_receiver = true;

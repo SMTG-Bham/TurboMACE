@@ -175,6 +175,9 @@ class CudaEngineT {
   // TM_MORTON_MIN atoms (16384) the graph orders the nodes along a Morton curve within each species; compute()
   // uses its own positions. Read by that build only.
   void set_order_positions(uintptr_t positions);
+  // The radius (cutoff plus skin) of the caller's edge list with this graph version. Optional: a list too thin for
+  // TM_SKIN_ROWS then keeps its order without a count of the edges inside the cutoff.
+  void set_list_cutoff(int64_t nl_version, double radius);
   // Build the internal graph of this neighbour list without evaluating, keeping the int32 image indices
   // [E,3] (0: none) in internal order. Until the next graph version the engine reads none of the caller's
   // edge arrays (pass the same N, E, S and version; set_image_cells must name the cells).

@@ -145,6 +145,17 @@ def adapt(name: str, source: str) -> str:
         source = once(source, "        R->set_ok();\n", "")
         source = once(source, "    R->set_ok();  // (compose_div_linears)\n", "")
     if name == "cuda_engine.cu":
+        # Moving a row's active edges to its front (TM_SKIN_ROWS) stages them with warp-local barriers and serves the
+        # NVRTC receiver pass. HIP keeps the list order.
+        source = region(source, "// The harmonics of a warp's active edges into consecutive rows of Y",
+                        "// A block owns one receiver. Locate the first convolution's spline row", "")
+        for signature, stub in (
+            ("bool CudaEngineImpl::skin_rows_ready(",
+             "bool CudaEngineImpl::skin_rows_ready(int64_t, int64_t, int64_t, uintptr_t, uintptr_t, uintptr_t, int64_t) "
+             "{ return false; }\n"),
+            ("static void geom_rows(", "static void geom_rows(CudaEngineImpl&, int) {}\n"),
+        ):
+            source = once(source, _function(source, signature), stub)
         source = once(source,
                       '               "%.2f GiB for %lld edges, with %.2f GiB available, and receiver tiling (which computes them per tile) is "\n'
                       '               "off. Let the spline "',

@@ -353,7 +353,7 @@ def _rebuild(model, nl, old, atoms, stress, *, portable, anchor=None, radii=None
     ref = _SkinRecord(n=n, numbers=old["numbers"], pbc=old["pbc"], cell=old["cell"],
                       cinv=old["cinv"], pos=pos,
                       species=old["species"], system=old["system"], dev=edges,
-                      version=version, search_prep=prep,
+                      version=version, search_prep=prep, radius=nl.cutoff + nl.skin,
                       condition=old["condition"], roundoff=old["roundoff"],
                       position_scale=np.max(np.abs(pos), initial=0.0))
     if large:
@@ -375,6 +375,7 @@ def _direct(model, td, ref, atoms, pos, stress, volume, index):
     # A later change of layout can promote this same list to an engine-
     # owned graph. Its preparation must never alias the direct version.
     ref["direct"] = next_graph_version()
+    model._list_radius(ref["direct"], ref)
     model._prepared = None
     model._prepared_counts = False
     model._graph_cache.clear()

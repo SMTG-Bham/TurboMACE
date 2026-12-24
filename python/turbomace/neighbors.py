@@ -2068,7 +2068,8 @@ class SkinGraphBuilder:
             # All reuse checks must refer to the actual search centre.
             # Evaluation still receives the caller's positions below.
             centre = pos.copy() if anchor is None else anchor
-            self._ref = _SkinRecord(n=len(atoms), numbers=np.array(atoms.numbers), pbc=pbc.copy(),
+            self._ref = _SkinRecord(n=len(atoms), radius=self.cutoff + self.skin,
+                                    numbers=np.array(atoms.numbers), pbc=pbc.copy(),
                                     pos=centre, cell=cell.copy(), cinv=cinv,
                                     frac=centre @ cinv if cinv is not None and cinv is not False else None,
                                     species=np.asarray(self.species_of(atoms.numbers), dtype=np.int32), **lists)

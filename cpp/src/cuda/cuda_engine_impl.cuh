@@ -141,6 +141,7 @@ inline std::string nvrtc_architecture(int device) {
 
 using DSpline = cuda_detail::DeviceSpline<fp, RadialOp::kSeg>;
 using WSrc = cuda_detail::DeviceWeights<fp>;
+using cuda_detail::RowRange;
 using cuda_detail::csr_row;
 
 
@@ -206,6 +207,20 @@ struct DGraph {
   bool counts_built = false;
   bool internal_shifts = false;
   DBuf<double> vec, r;  // edge geometry is float64 (unit vectors are vec * (1 / r), recomputed)
+  // Rows with the active edges first (TM_SKIN_ROWS, k_geom_rows): slot p of a row holds the sender row_sender[p] and
+  // that edge's geometry, row_end[n] ends receiver n's active slots, and send_slots is send_edges32 with each edge's
+  // current slot (E, a slot that is always zero, for an inactive edge). send_pos inverts send_edges32, and row_mask
+  // holds which edges were active in the last call, a bit each.
+  DBuf<int32_t> row_sender, send_slots, send_pos, row_mask;
+  DBuf<int64_t> row_end;
+  int64_t rows_held() const {
+    return 4 * int64_t(row_sender.n + send_slots.n + send_pos.n + row_mask.n) + 8 * int64_t(row_end.n);
+  }
+  void release_rows() {
+    for (auto* b : {&row_sender, &send_slots, &send_pos, &row_mask}) *b = DBuf<int32_t>();
+    row_end = DBuf<int64_t>();
+  }
+  double list_cutoff = 0;  // the list's radius, skin included (its own search or set_list_cutoff); 0: not known
   // Keep sort and scan storage across small builds and selected larger builds.
   static constexpr int64_t scratch_limit = int64_t(1) << 19;
   bool wide_scratch = false;
@@ -248,7 +263,18 @@ struct GView {
   int64_t send_base = 0;  // added to every send_edges32 entry to give the global edge id
   DPtr<const int32_t> species, species_all, sender, receiver, send_edges32, snodes;
   DPtr<const int64_t> row_ptr, send_ptr, node_perm;
+  DPtr<const int64_t> row_end;  // set when the rows hold their active edges first (CudaEngineImpl::skin_rows)
   DPtr<const double> r;
+  RowRange all_rows() const {
+    static_assert(sizeof(int64_t) == sizeof(long long));
+    const auto* begin = reinterpret_cast<const long long*>(row_ptr.p);
+    return {begin, begin + 1};
+  }
+  RowRange rows() const {  // the edges a kernel has to visit
+    RowRange rows = all_rows();
+    if (row_end.p) rows.end = reinterpret_cast<const long long*>(row_end.p);
+    return rows;
+  }
   std::vector<int64_t> elem_ptr_h;
 };
 
@@ -396,12 +422,13 @@ struct CudaEngineImpl {
     gv.E = g.E;
     gv.n0 = 0;
     gv.species.p = gv.species_all.p = g.species.p;
-    gv.sender.p = g.sender.p;
-    gv.receiver.p = g.receiver.p;
-    gv.send_edges32.p = g.send_edges32.p;
+    gv.sender.p = skin_rows ? g.row_sender.p : g.sender.p;
+    gv.receiver.p = g.receiver.p;  // (an edge moves only within its receiver's row)
+    gv.send_edges32.p = skin_rows ? g.send_slots.p : g.send_edges32.p;
     gv.snodes.p = nullptr;
     gv.send_base = 0;
     gv.row_ptr.p = g.row_ptr.p;
+    gv.row_end.p = skin_rows ? g.row_end.p : nullptr;
     gv.send_ptr.p = g.send_ptr.p;
     gv.node_perm.p = g.node_perm.p;
     gv.r.p = g.r.p;
@@ -795,6 +822,7 @@ struct CudaEngineImpl {
     gv.species.p = g.species.p + t.n0;
     gv.species_all.p = g.species.p;
     gv.row_ptr.p = g.row_ptr.p + t.n0;
+    gv.row_end.p = nullptr;
     gv.node_perm.p = g.node_perm.p + t.n0;
     gv.sender.p = g.sender.p;
     gv.receiver.p = g.receiver.p;
@@ -880,6 +908,19 @@ struct CudaEngineImpl {
   const void* dead_zeroed[2] = {nullptr, nullptr};
   size_t dead_zeroed_n[2] = {0, 0};
   double r_dead = 0;  // this call's: +inf when no slot is skipped
+  // TM_SKIN_ROWS: this call's geometry moves each row's active edges to its front (k_geom_rows). rows_epoch is the
+  // graph whose arrays hold that order. active_count edges were active at the first call of graph active_epoch. The
+  // kernel choices use it (live()) in place of the stored count: a value fixed per graph keeps a graph's schedule.
+  bool skin_rows = false;
+  int64_t rows_epoch = -1, active_epoch = -1, active_count = 0;
+  int64_t rows_no_room = -1;  // the graph whose arrays did not fit in memory: its calls keep the list order
+  int64_t live() const { return skin_rows && active_epoch == graph_epoch ? active_count : g.E; }
+  int64_t edge_slots() const { return g.E + (skin_rows ? 1 : 0); }  // with the slot inactive edges read
+  int64_t given_version = -1;  // set_list_cutoff: the radius of the list with this graph version
+  double given_cutoff = 0;
+  DBuf<unsigned long long> active_total;
+  bool skin_rows_ready(int64_t N, int64_t Ne, int64_t S, uintptr_t positions, uintptr_t shifts, uintptr_t packed_input,
+                       int64_t packed_words);
   const double* cur_pos = nullptr;
   const double* cur_shifts = nullptr;
   // integer image shifts: set per call; shifts are then int32 indices and the vectors are
@@ -954,6 +995,8 @@ struct CudaEngineImpl {
     loc_o = DBuf<int32_t>();
     loc_ot = DBuf<fp>();
     g.release_scratch();
+    g.release_rows();
+    rows_epoch = -1;
     g.sender_keep = DBuf<int32_t>();
     g.ishp_keep = DBuf<uint8_t>();
     hk_dev = DBuf<fp>();
@@ -1580,6 +1623,9 @@ int64_t conv_loc_bytes(const CudaEngineImpl& E, int64_t edges);
 // cuda_conv.cu, fixed-point dE/dH (#766): every conv that needs dE/dH takes the fixed-point receiver pass on an
 // untiled call (so no per-edge rows); the bytes of its sums for N rows (0 where not); size them for this call
 bool conv_fixed_all(CudaEngineImpl& E);
+// this call's convolutions, and its other ops, read edges only through GView::rows (TM_SKIN_ROWS)
+bool conv_rows_only(CudaEngineImpl& E);
+bool radial_rows_only(const CudaEngineImpl& E);
 int64_t conv_gx_bytes(CudaEngineImpl& E, int64_t N);
 void conv_gx_prepare(CudaEngineImpl& E, int64_t N);
 bool conv_gx_overflow(CudaEngineImpl& E);  // after a call: a conv's fixed-point pass out of range (then the rows)

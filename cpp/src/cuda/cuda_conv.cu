@@ -55,7 +55,7 @@ using fp2 = std::conditional_t<std::is_same_v<fp, float>, float2, double2>;
 // list order.
 constexpr int kOrderMax = 256;
 #ifdef TM_BASIS_LOC_CUDA
-__device__ __forceinline__ void locate_rows(int64_t N, DSpline sp, const int64_t* __restrict__ row_ptr,
+__device__ __forceinline__ void locate_rows(int64_t N, DSpline sp, RowRange rows,
                            const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                            const int32_t* __restrict__ species_r, const double* __restrict__ r,
                            int32_t* __restrict__ lq, fp2* __restrict__ lt, int32_t* __restrict__ ord, int64_t os,
@@ -63,7 +63,7 @@ __device__ __forceinline__ void locate_rows(int64_t N, DSpline sp, const int64_t
   __shared__ __align__(16) unsigned keys[4][kOrderMax];
   const int64_t n = (int64_t(block) * blockDim.x + threadIdx.x) >> 5;
 #else  // TM_BASIS_LOC_CUDA
-__global__ void __launch_bounds__(128) k_conv_loc(int64_t N, DSpline sp, const int64_t* __restrict__ row_ptr,
+__global__ void __launch_bounds__(128) k_conv_loc(int64_t N, DSpline sp, RowRange rows,
                            const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                            const int32_t* __restrict__ species_r, const double* __restrict__ r,
                            int32_t* __restrict__ lq, fp2* __restrict__ lt, int32_t* __restrict__ ord, int64_t os,
@@ -74,7 +74,7 @@ __global__ void __launch_bounds__(128) k_conv_loc(int64_t N, DSpline sp, const i
   if (n >= N) return;
   const int lane = threadIdx.x & 31;
   const int tn = species_r[n];
-  const int64_t b = row_ptr[n], d = row_ptr[n + 1] - b;
+  const int64_t b = rows.begin[n], d = rows.end[n] - b;
   unsigned* key = keys[(threadIdx.x >> 5) & 3];
   bool big = false;
   for (int64_t e = b + lane; e < b + d; e += 32) {
@@ -117,12 +117,12 @@ __global__ void __launch_bounds__(128) k_conv_loc(int64_t N, DSpline sp, const i
 }
 
 #ifdef TM_BASIS_LOC_CUDA
-__global__ void __launch_bounds__(128) k_conv_loc(int64_t N, DSpline sp, const int64_t* __restrict__ row_ptr,
+__global__ void __launch_bounds__(128) k_conv_loc(int64_t N, DSpline sp, RowRange rows,
                            const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                            const int32_t* __restrict__ species_r, const double* __restrict__ r,
                            int32_t* __restrict__ lq, fp2* __restrict__ lt, int32_t* __restrict__ ord, int64_t os,
                            fp2* __restrict__ ot) {
-  locate_rows(N, sp, row_ptr, snd, species, species_r, r, lq, lt, ord, os, ot, blockIdx.x);
+  locate_rows(N, sp, rows, snd, species, species_r, r, lq, lt, ord, os, ot, blockIdx.x);
 }
 
 #endif  // TM_BASIS_LOC_CUDA
@@ -236,7 +236,7 @@ __device__ __forceinline__ void conv_stage_T(const ConvDev& c, const fp* __restr
 // components w, w+4, ...) and the path weights (warp w evaluates paths w, w+4, ...). Barriers separate
 // staging from consumption and prevent the next edge from overwriting the single-buffered inputs.
 __global__ void k_conv_fwd(int64_t N, int64_t NH, ConvDev c, DSpline sp, WSrc ws,
-                           const int64_t* __restrict__ row_ptr,
+                           RowRange rows,
                            const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                            const int32_t* __restrict__ species_r,
                            const double* __restrict__ r, const fp* __restrict__ Y, int nY,
@@ -255,7 +255,7 @@ __global__ void k_conv_fwd(int64_t N, int64_t NH, ConvDev c, DSpline sp, WSrc ws
   fp* wsm = hs + nci * 32;              // [n_ins][32]
   for (int i = tid; i < nco * 32; i += B) acc[i] = 0;
   int par = 0;
-  for (int64_t e = row_ptr[n]; e < row_ptr[n + 1]; ++e) {
+  for (int64_t e = rows.begin[n], last = rows.end[n]; e < last; ++e) {
     const fp* row = nullptr;
     fp t = 0, ih = 0;
     const int64_t s = snd[e];
@@ -297,7 +297,7 @@ __global__ void k_conv_fwd(int64_t N, int64_t NH, ConvDev c, DSpline sp, WSrc ws
 // and launch width of the original generic path for ordinary tables.
 template <int J, bool Packed = false>
 __global__ void k_conv_bwd_recv(int64_t N, int64_t NH, ConvDev c, DSpline sp, WSrc ws,
-                                const int64_t* __restrict__ row_ptr,
+                                RowRange rows,
                                 const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                 const int32_t* __restrict__ species_r,
                                 const double* __restrict__ r, const fp* __restrict__ Y, int nY,
@@ -313,7 +313,7 @@ __global__ void k_conv_bwd_recv(int64_t N, int64_t NH, ConvDev c, DSpline sp, WS
   fp* col = sm + u;  // col[k * B]
   fp* part = sm + size_t(nv) * B;
   int par = 0;
-  for (int64_t e = row_ptr[n] + chunk; e < row_ptr[n + 1]; e += J) {
+  for (int64_t e = rows.begin[n] + chunk, last = rows.end[n]; e < last; e += J) {
     const fp* row = nullptr;
     fp t = 0, ih = 0;
     const int64_t s = snd[e];
@@ -618,12 +618,12 @@ __global__ void k_mx16(int64_t rows, int64_t n_out, int64_t pitch, int64_t strid
 // Mark a padded row interval for each edge at setup. Subsequent calls must
 // check every active edge, including after deformation or a list rebuild.
 template<bool Mark>
-__global__ void k_projection_coverage(int64_t N, DSpline sp,const int64_t* rp,const int* snd,
+__global__ void k_projection_coverage(int64_t N, DSpline sp,RowRange rows,const int* snd,
   const int* zs,const int* zr,const double* r,int nr,int* flags,double pad) {
   int n=(blockIdx.x*blockDim.x+threadIdx.x)>>5;
   if(n>=N)return;
   int i=zr[n];
-  for(int64_t e=rp[n]+(threadIdx.x&31);e<rp[n+1];e+=32) {
+  for(int64_t e=rows.begin[n]+(threadIdx.x&31),last=rows.end[n];e<last;e+=32) {
     int j=zs[snd[e]];
     double d=r[e];
     if(!isfinite(d)||d<0){atomicExch(flags+nr+1,1);continue;}
@@ -889,7 +889,7 @@ __device__ __forceinline__ int basis_stage_seg(BasisStage<nY, Stripe>& S, int la
 // One warp per receiver n: its edges inside the cutoff grouped by sender element (present index z), in edge order
 // within each, into perm[row_ptr[n] ...]; seg[n (Z + 1) + z] is element z's first position, seg[n (Z + 1) + Z] the
 // end. Two passes over the edges (count, then place); lane z holds element z's count, then its next position.
-__global__ void k_basis_seg(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
+__global__ void k_basis_seg(int64_t N, int Z, DSpline sp, RowRange rows,
                             const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                             const int32_t* __restrict__ species_r, const double* __restrict__ r,
                             const int32_t* __restrict__ zmap, int32_t* __restrict__ seg, int32_t* __restrict__ perm) {
@@ -897,7 +897,7 @@ __global__ void k_basis_seg(int64_t N, int Z, DSpline sp, const int64_t* __restr
   const int lane = threadIdx.x & 31;
   if (n >= N) return;  // (whole warps)
   const int zr = species_r[n];
-  const int64_t e0 = row_ptr[n], e1 = row_ptr[n + 1];
+  const int64_t e0 = rows.begin[n], e1 = rows.end[n];
   auto elem = [&](int64_t e) -> int {  // e's sender element (present index), -1 past the end or outside the cutoff
     if (e >= e1) return -1;
     const int32_t zs = species[snd[e]];
@@ -946,7 +946,7 @@ __device__ __forceinline__ void basis_fma_pair(float& x, float& y, float a, floa
 // Lane owns columns lane + 32 j (j < KPL) and sums col_k(r) Y_l over the staged edges, in edge order.
 #ifdef TM_BASIS_LOC_CUDA
 template <int nY, int KPL, bool SEG, bool Stripe, bool Single>
-__device__ __forceinline__ void basis_rows(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
+__device__ __forceinline__ void basis_rows(int64_t N, int Z, DSpline sp, RowRange rows,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
                                                    const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
@@ -960,7 +960,7 @@ __global__ void __launch_bounds__(128, (nY == 16 && KPL == 2 && (Stripe || Singl
 #else
 __global__ void __launch_bounds__(128)
 #endif
-k_basis_fwd(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
+k_basis_fwd(int64_t N, int Z, DSpline sp, RowRange rows,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
                                                    const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
@@ -982,9 +982,9 @@ k_basis_fwd(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
     for (int l = 0; l < nY; ++l) acc[j][l] = fp(0);
   const int zr = species_r[n];
   // (SEG: positions of the grouped edges in perm, TM_CONV_BASIS_SEG; else n's edges, scanned for element z)
-  const int64_t e1 = SEG ? seg[n * (Z + 1) + z + 1] : row_ptr[n + 1];
+  const int64_t e1 = SEG ? seg[n * (Z + 1) + z + 1] : rows.end[n];
   const int zs = SEG ? zel[z] : 0;
-  for (int64_t e0 = SEG ? seg[n * (Z + 1) + z] : row_ptr[n]; e0 < e1; e0 += 32) {
+  for (int64_t e0 = SEG ? seg[n * (Z + 1) + z] : rows.begin[n]; e0 < e1; e0 += 32) {
     int cnt;
     if constexpr (SEG) cnt = basis_stage_seg<nY>(S, lane, e0, e0 + 32 < e1 ? e0 + 32 : e1, zs, zr, Kp, sp, perm, r, Y);
     else cnt = basis_stage<nY, Stripe, Single>(S, lane, e0, e1, z, zr, Kp, sp, snd, species, r, Y, zmap);
@@ -1032,21 +1032,21 @@ __global__ void __launch_bounds__(128, (nY == 16 && KPL == 2 && (Stripe || Singl
 #else
 __global__ void __launch_bounds__(128)
 #endif
-k_basis_fwd(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
+k_basis_fwd(int64_t N, int Z, DSpline sp, RowRange rows,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
                                                    const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
                                                    const fp* __restrict__ bt, int Kp, fp* __restrict__ P,
                                                    const int32_t* __restrict__ seg, const int32_t* __restrict__ perm,
                                                    const int32_t* __restrict__ zel) {
-  basis_rows<nY, KPL, SEG, Stripe, Single>(N, Z, sp, row_ptr, snd, species, species_r, r, Y, zmap, bt, Kp, P, seg, perm, zel);
+  basis_rows<nY, KPL, SEG, Stripe, Single>(N, Z, sp, rows, snd, species, species_r, r, Y, zmap, bt, Kp, P, seg, perm, zel);
 }
 
 // Independent warp groups overlap first-layer basis work with the next layer's
 // spline locations. Both consume the current geometry and use separate splines.
 template <int nY, int KPL>
 __global__ void __launch_bounds__(128)
-k_basis_loc(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
+k_basis_loc(int64_t N, int Z, DSpline sp, RowRange rows,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
                                                    const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
@@ -1057,9 +1057,9 @@ k_basis_loc(int64_t N, int Z, DSpline sp, const int64_t* __restrict__ row_ptr,
               int32_t* __restrict__ ord, int64_t os, fp2* __restrict__ ot) {
   const unsigned blocks = unsigned((N + 3) / 4);
   if (blockIdx.x < blocks)
-    basis_rows<nY, KPL, false, false, true>(N, Z, sp, row_ptr, snd, species, species_r, r, Y, zmap, bt, Kp, P, seg, perm, zel);
+    basis_rows<nY, KPL, false, false, true>(N, Z, sp, rows, snd, species, species_r, r, Y, zmap, bt, Kp, P, seg, perm, zel);
   else
-    locate_rows(N, next, row_ptr, snd, species, species_r, r, lq, lt, ord, os, ot, blockIdx.x - blocks);
+    locate_rows(N, next, rows, snd, species, species_r, r, lq, lt, ord, os, ot, blockIdx.x - blocks);
 }
 
 #endif  // TM_BASIS_LOC_CUDA
@@ -1117,7 +1117,7 @@ __global__ void __launch_bounds__(128, (nY == 16 && KPL == 2 && (Stripe || Singl
 #else
 __global__ void __launch_bounds__(128)
 #endif
-k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row_ptr,
+k_basis_bwd(int64_t N, int Z, int J, DSpline sp, RowRange rows,
                                                    const int32_t* __restrict__ snd, const int32_t* __restrict__ species,
                                                    const int32_t* __restrict__ species_r, const double* __restrict__ r,
                                                    const fp* __restrict__ Y, const int32_t* __restrict__ zmap,
@@ -1201,13 +1201,13 @@ k_basis_bwd(int64_t N, int Z, int J, DSpline sp, const int64_t* __restrict__ row
 #else
   using EdgeIndex = int64_t;
 #endif
-  const EdgeIndex e1 = SEG ? seg[n * (Z + 1) + z + 1] : row_ptr[n + 1];  // (as in k_basis_fwd)
+  const EdgeIndex e1 = SEG ? seg[n * (Z + 1) + z + 1] : rows.end[n];  // (as in k_basis_fwd)
   const int zs = SEG ? zel[z] : 0;
   const int idx = BasisReduce<V / 2, 16>::idx(lane);
   const bool writer = idx < nY && (lane & (32 / V - 1)) == 0;
   // With cached locations, all lanes gather one edge per pass. The J warps
   // interleave their edges, so each derivative still has exactly one writer.
-  const EdgeIndex start = (SEG ? seg[n * (Z + 1) + z] : row_ptr[n]) + int64_t(jj) * (Cached ? 1 : run);
+  const EdgeIndex start = (SEG ? seg[n * (Z + 1) + z] : rows.begin[n]) + int64_t(jj) * (Cached ? 1 : run);
   const EdgeIndex step = Cached ? 32 * J : Stripe ? 32 : int64_t(run) * J;
   for (EdgeIndex e0 = start; e0 < e1; e0 += step) {
     const int64_t c1 = !Cached && e0 + run < e1 ? e0 + run : e1;
@@ -1443,7 +1443,7 @@ __global__ void k_project_table(const float4* __restrict__ spline, int rows, int
 
 // Two blocks per receiver. Each lane owns two scalar channels and one
 // angular channel. The second block also zeroes any padding past 40.
-__global__ void k_project_fwd(int N, const int64_t* __restrict__ row, const int32_t* __restrict__ lq,
+__global__ void k_project_fwd(int N, RowRange rows, const int32_t* __restrict__ lq,
                               const float2* __restrict__ lt, const float* __restrict__ Y,
                               const float4* __restrict__ tab, const int32_t* __restrict__ perm,
                               float* __restrict__ O) {
@@ -1451,8 +1451,8 @@ __global__ void k_project_fwd(int N, const int64_t* __restrict__ row, const int3
   const int n = blockIdx.x / 2, slot = blockIdx.x % 2;
   const int lane = threadIdx.x & 31, jj = threadIdx.x >> 5;
   float acc[17] = {};
-  const int64_t end = row[n + 1];
-  for (int64_t i = row[n] + jj; i < end; i += 32 * J) {
+  const int64_t end = rows.end[n];
+  for (int64_t i = rows.begin[n] + jj; i < end; i += 32 * J) {
     const int64_t e = i + lane * J;
     const int q = e < end ? lq[e] : -1;
     const float t = q >= 0 ? lt[e].x : 0;
@@ -1508,14 +1508,14 @@ __global__ void k_project_fwd(int N, const int64_t* __restrict__ row, const int3
 // The derivative uses the same projected coefficients. Each warp owns
 // one receiver's strided edge subset. Harmonic zero is constant, so its
 // lane reduces the radial derivative instead.
-__global__ void k_project_bwd(int N, const int64_t* __restrict__ row, const int32_t* __restrict__ lq,
+__global__ void k_project_bwd(int N, RowRange rows, const int32_t* __restrict__ lq,
                               const float2* __restrict__ lt, const float* __restrict__ Y,
                               const float4* __restrict__ tab, const int32_t* __restrict__ perm,
                               const float* __restrict__ GO, float* __restrict__ gY, float* __restrict__ gr) {
   constexpr int J = 32;
   const int id = (blockIdx.x * blockDim.x + threadIdx.x) >> 5;
   const int n = id / J, jj = id % J, lane = threadIdx.x & 31;
-  const int64_t end = row[n + 1];
+  const int64_t end = rows.end[n];
   float go[34];
 #pragma unroll
   for (int l = 0; l < 4; ++l)
@@ -1526,7 +1526,7 @@ __global__ void k_project_bwd(int N, const int64_t* __restrict__ row, const int3
         const int k = l * l + m, j = lane + 32 * c;
         go[l ? 2 * k + 2 + c : c] = GO[(N * l * l + n * (2 * l + 1) + m) * 128 + (l ? perm[j] : j)];
       }
-  for (int64_t i = row[n] + jj; i < end; i += J * 32) {
+  for (int64_t i = rows.begin[n] + jj; i < end; i += J * 32) {
     const int64_t p = i + lane * J;
     const int r = p < end ? lq[p] : -1;
     const float2 z = r >= 0 ? lt[p] : float2{};
@@ -2383,7 +2383,7 @@ struct CConv : COp {
     // elements. Reject a short graph before allocating its products.
     auto eligible = [&](int64_t z) {
       if (z <= 0 || z > zmax) return false;
-      return !short_mixed_basis || (z == 1 && E.g.E <= 64 * E.g.N) || (z == 3 && E.g.E >= 64 * E.g.N);
+      return !short_mixed_basis || (z == 1 && E.live() <= 64 * E.g.N) || (z == 3 && E.live() >= 64 * E.g.N);
     };
     if (bs.epoch == E.graph_epoch) return eligible(bs.Z);
     const auto& ep = E.gv.elem_ptr_h;
@@ -2440,7 +2440,8 @@ struct CConv : COp {
       bs.projected_rows.ensure_exact(nr+2);
       CK(cudaMemsetAsync(bs.projected_rows.p,0,sizeof(int)*(nr+2),E.stream));
     }else CK(cudaMemsetAsync(bs.projected_rows.p+nr+1,0,sizeof(int),E.stream));
-    k_projection_coverage<Mark><<<nblocks(E.gv.N*32,128),128,0,E.stream>>>(E.gv.N,spl(E),E.gv.row_ptr.p,E.gv.sender.p,
+    k_projection_coverage<Mark><<<nblocks(E.gv.N*32,128),128,0,E.stream>>>(E.gv.N,spl(E),
+        Mark?E.gv.all_rows():E.gv.rows(),E.gv.sender.p,
         E.gv.species_all.p,E.gv.species.p,E.gv.r.p,nr,bs.projected_rows.p,pad);
     CK(cudaGetLastError());
     int miss=0;
@@ -2565,7 +2566,7 @@ struct CConv : COp {
     const bool blackwell = E.sm100 && E.n_sm == 148 && E.mixed && n >= 208 && n <= 2LL * E.n_sm;
     if (!short_conv || (!ampere && !blackwell) || sizeof(fp) != 4 || !auto_joint || host.C != 128 ||
         (E.mixed && (!h16_jit || mx16_nout != 1794)) || !auto_scalar_split() ||
-        E.g.S != 1 || E.gv.N != n || E.gv.NH != n || E.gv.n0 || E.g.E < 32 * n || E.g.E > 96 * n ||
+        E.g.S != 1 || E.gv.N != n || E.gv.NH != n || E.gv.n0 || E.live() < 32 * n || E.live() > 96 * n ||
         E.halo.on || E.alch || E.geo_tiled || E.y_tiled || E.repeated_weights || E.active_tile_rows ||
         E.energy_tiled || E.checkpoint || E.lr || E.field_model || E.g.counts_only || E.regen_active ||
         !E.tsegs.empty() || !E.out_values.empty() || !E.grad_out_values.empty() || !E.inputs.empty() ||
@@ -2575,8 +2576,8 @@ struct CConv : COp {
     if (ep.size() != size_t(E.n_elements) + 1 || ep.front() != 0 || ep.back() != n) return false;
     int z = 0;
     for (int e = 0; e < E.n_elements; ++e) z += ep[e + 1] > ep[e];
-    return (z == 1 && E.g.E <= 64 * n) ||
-           (z == 3 && E.g.E >= 64 * n && n >= 180 && ampere && !E.mixed);
+    return (z == 1 && E.live() <= 64 * n) ||
+           (z == 3 && E.live() >= 64 * n && n >= 180 && ampere && !E.mixed);
   }
   bool short_basis_layout() const {
     static const bool automatic = auto_scalar_split() && !std::getenv("TM_CONV_BASIS_ZMAX") &&
@@ -2592,7 +2593,7 @@ struct CConv : COp {
   // Keep the normal floor for other layouts and explicit tuning.
   bool short_sm80_basis(const CudaEngineImpl& E) const {
     if (!E.sm80 || E.n_sm != 108 || sizeof(fp) != 4 || !auto_joint || mx16_nout != 1794 ||
-        E.g.N < 192 || E.g.N > 288 || E.g.S != 1 || E.g.E < 32 * E.g.N || E.g.E > 96 * E.g.N ||
+        E.g.N < 192 || E.g.N > 288 || E.g.S != 1 || E.live() < 32 * E.g.N || E.live() > 96 * E.g.N ||
         E.repeated_weights || E.active_tile_rows || E.energy_tiled || E.checkpoint || E.lr || E.field_model ||
         !E.out_values.empty() || !E.grad_out_values.empty() || !E.inputs.empty()) return false;
     return short_basis_layout();
@@ -2674,9 +2675,9 @@ struct CConv : COp {
       return false;
 #else
       // Dense binary graphs amortise the species projection earlier.
-      // Count stored edges, including padding, just as in dense_binary.
+      // Count edges (live()) just as in dense_binary.
       if (sizeof(fp) != 4 || E.mixed || !auto_joint || host.C != 128 || E.g.S != 1 ||
-          E.gv.N < 64 || E.g.E < 80 * E.g.N || E.g.E > 128 * E.g.N || E.present.size() != 2 ||
+          E.gv.N < 64 || E.live() < 80 * E.g.N || E.live() > 128 * E.g.N || E.present.size() != 2 ||
           E.repeated_weights || E.checkpoint || !conv_order_env() || !conv_loc_env() ||
           env_flag("TM_DETERMINISTIC") || std::getenv("TM_CONV_BASIS_MIN") ||
           std::getenv("TM_FWD_CPT") || std::getenv("TM_FWD_J") || std::getenv("TM_FWD_JW") ||
@@ -2714,10 +2715,10 @@ struct CConv : COp {
   // more independent walks at this size to cover device latency.
   static bool short_ternary(const CudaEngineImpl& E) {
     return sizeof(fp) == 4 && E.sm100 && E.g.N >= 2LL * E.n_sm && E.g.N < 3LL * E.n_sm &&
-           E.g.S == 1 && E.g.E >= 32 * E.g.N && E.g.E <= row_limit(E) * E.g.N && E.present.size() == 3;
+           E.g.S == 1 && E.live() >= 32 * E.g.N && E.live() <= row_limit(E) * E.g.N && E.present.size() == 3;
   }
-  // The longest average row, skin edges included, of the SM100 schedules for moderate rows. A neighbour list with an
-  // MD skin holds up to 1.6 times the edges inside the cutoff, and only those cost arithmetic.
+  // The longest average row of the SM100 schedules for moderate rows. In list order it includes the skin: a neighbour
+  // list for MD holds up to 1.6 times the edges inside the cutoff, and only those cost arithmetic.
   static int64_t row_limit(const CudaEngineImpl& E) {
     static const int limit = env_int("TM_CONV_ROW_LIMIT", 128);
     return E.sm100 && sizeof(fp) == 4 && E.g.N < 24LL * E.n_sm ? limit : 96;
@@ -2731,7 +2732,7 @@ struct CConv : COp {
     const bool ampere = E.sm80 && sizeof(fp) == 4 && bs.Z == 3 && E.g.N >= 4LL * E.n_sm;
     return automatic && (blackwell || ampere) && conv_atomic_env() && host.C == 128 && bs.nY == 16 && bs.Kp == 64 &&
            E.g.N < 2000 && E.gv.N == E.g.N &&
-           E.g.S == 1 && E.g.E >= 32 * E.g.N && E.g.E <= 128 * E.g.N && !E.active_tile_rows &&
+           E.g.S == 1 && E.live() >= 32 * E.g.N && E.live() <= 128 * E.g.N && !E.active_tile_rows &&
            !E.halo.on && !E.geo_tiled && !E.repeated_weights && !E.alch && !E.checkpoint && !E.lr;
   }
   // TM_CONV_BASIS_SEG (#746; 0 off, 1 on; unset: multiple elements from 2000 atoms, or medium_basis): the edge kernels
@@ -2783,7 +2784,7 @@ struct CConv : COp {
     const unsigned nb = unsigned((warps + 3) / 4);
     const int32_t* perm = bs.seg_now ? bs.perm.p : nullptr;
     if (!grad && perm) {
-      k_basis_seg<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.row_ptr.p, E.gv.sender.p,
+      k_basis_seg<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.rows(), E.gv.sender.p,
                                                                   E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
                                                                   bs.zmap.p, bs.seg.p, bs.perm.p);
       if (bs.seg_calls++ == 0 && env_flag("TM_DEBUG"))
@@ -2847,8 +2848,8 @@ struct CConv : COp {
       // benefits as soon as the edge groups exist. In the medium
       // window the same grouping cuts redundant scans on the reverse.
       const bool medium_reverse = grad && sizeof(fp) == 4 && E.gv.N <= 48LL * E.n_sm &&
-                                  E.gv.N == E.g.N && E.g.S == 1 && E.g.E >= 32 * E.g.N &&
-                                  E.g.E <= 128 * E.g.N && !jenv && basis_seg_env() < 0 && conv_atomic_env() &&
+                                  E.gv.N == E.g.N && E.g.S == 1 && E.live() >= 32 * E.g.N &&
+                                  E.live() <= 128 * E.g.N && !jenv && basis_seg_env() < 0 && conv_atomic_env() &&
                                   !E.halo.on && !E.geo_tiled && !E.repeated_weights && !E.alch &&
                                   !E.active_tile_rows && !E.checkpoint && !E.lr;
       const bool stripe_three = E.sm80 && bs.Z == 3 &&
@@ -2906,7 +2907,7 @@ struct CConv : COp {
           else if (auto* cv=dynamic_cast<CConv*>(op.get()); ahead && cv && cv->loc_able(E)) {
             const int64_t os=E.loc_q.n;
             bool ordered=conv_order_env() && int64_t(E.loc_o.n)>=3*os && int64_t(E.loc_ot.n)>=2*os;
-            k_basis_loc<NYT,KPL><<<2*nblocks(E.gv.N*32,128), 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p,
+            k_basis_loc<NYT,KPL><<<2*nblocks(E.gv.N*32,128), 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.rows(), E.gv.sender.p, E.gv.species_all.p, E.gv.species.p,
                                     E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, bs.seg.p, perm, bs.zel.p,
             cv->spl(E),E.loc_q.p,reinterpret_cast<fp2*>(E.loc_t.p),ordered? E.loc_o.p:nullptr,os,
             ordered?reinterpret_cast<fp2*>(E.loc_ot.p):nullptr);
@@ -2981,7 +2982,7 @@ struct CConv : COp {
       const auto& ep = E.gv.elem_ptr_h;
       if (cached && E.sm80 && E.n_sm == 108 && !E.mixed && !perm && !jenv && (bs.Z == 1 || bs.Z == 3) &&
           grad && !E.dv_pair && dv && !dv_f64() && bs.Kp == 64 && E.g.N >= 192 && E.g.N <= 431 &&
-          E.g.E >= 32 * E.g.N && E.g.E <= 96 * E.g.N && !E.energy_tiled && !E.field_model &&
+          E.live() >= 32 * E.g.N && E.live() <= 96 * E.g.N && !E.energy_tiled && !E.field_model &&
           E.gv.N == E.g.N && E.gv.NH == E.g.N && !E.gv.n0 && E.g.S == 1 &&
           !E.halo.on && !E.alch && !E.active_tile_rows && !E.geo_tiled && !E.y_tiled &&
           !E.repeated_weights && !E.checkpoint && !E.lr && E.tsegs.empty() && !E.regen_active &&
@@ -3000,10 +3001,10 @@ struct CConv : COp {
     }
 #endif
     if (!grad)
-      fwd<<<grid, 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p,
+      fwd<<<grid, 128, 0, E.stream>>>(E.gv.N, bs.Z, sp, E.gv.rows(), E.gv.sender.p, E.gv.species_all.p, E.gv.species.p,
                                     E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, bs.seg.p, perm, bs.zel.p);
     else
-      bwd<<<grid, 128, 0, E.stream>>>(E.gv.N, bs.Z, J, sp, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+      bwd<<<grid, 128, 0, E.stream>>>(E.gv.N, bs.Z, J, sp, E.gv.rows(), E.gv.sender.p, E.gv.species_all.p,
                                     E.gv.species.p, E.gv.r.p, Yv.data.p, bs.zmap.p, bs.bt.p, bs.Kp, bs.P.p, Yv.grad.p,
                                     E.val(E.r_id).grad.p, bs.seg.p, perm, bs.zel.p, E.g.vec.p, dv ? E.g_vec.p : nullptr, loc);
     if (grad && !dv) E.dv_zero_y();
@@ -3262,7 +3263,7 @@ struct CConv : COp {
         E.gv.n0 || E.gv.N != E.g.N || E.gv.NH != E.g.N || E.g.counts_only || E.h_bound == in[0] ||
         E.geo_tiled || E.y_tiled || !E.tsegs.empty() || E.regen_active || E.energy_tiled || E.checkpoint ||
         E.active_tile_rows || E.replaying || !E.out_values.empty() || !E.grad_out_values.empty() ||
-        !E.inputs.empty() || !E.h_list.empty() || E.g.E <= 0 || E.g.E > E.gv.N * 128 ||
+        !E.inputs.empty() || !E.h_list.empty() || E.g.E <= 0 || E.live() > E.gv.N * 128 ||
         !jit_fwd_l0 || !jit_recv_l0 || !loc_able(E) || int64_t(E.loc_q.n) < E.g.E ||
         int64_t(E.loc_t.n) < 2 * E.g.E || bs.lf.taken() || bs.lin->in.size() != 1 ||
         gen_y00 || recv_y00_env() || bwd_fuse_env() >= 2) return false;
@@ -3337,11 +3338,11 @@ struct CConv : COp {
     const auto* t = static_cast<const float2*>(loc.second);
     const auto* wt = reinterpret_cast<const float4*>(projected.p);
     if (!bwd) {
-      k_project_fwd<<<N * 2, 512, 0, E.stream>>>(N, E.gv.row_ptr.p, q, t, E.val(in[1]).data.p, wt,
+      k_project_fwd<<<N * 2, 512, 0, E.stream>>>(N, E.gv.rows(), q, t, E.val(in[1]).data.p, wt,
                                                 projected_columns.p, E.val(bs.lin->out).data.p);
     } else {
       E.dv_zero_y();
-      k_project_bwd<<<N * 8, 128, 0, E.stream>>>(N, E.gv.row_ptr.p, q, t, E.val(in[1]).data.p, wt,
+      k_project_bwd<<<N * 8, 128, 0, E.stream>>>(N, E.gv.rows(), q, t, E.val(in[1]).data.p, wt,
                                                  projected_columns.p, E.val(bs.lin->out).grad.p,
                                                  E.val(in[1]).grad.p, E.val(E.r_id).grad.p);
     }
@@ -3775,7 +3776,7 @@ struct CConv : COp {
   bool short_mixed(const CudaEngineImpl& E) const {
     return sm80_short && E.sm80 && sizeof(fp) == 4 && E.mixed && h16_jit && mx16_nout == 1794 &&
            host.C == 128 && host.ins.size() == 10 && E.g.N >= 128 && E.g.N < 4LL * E.n_sm &&
-           E.g.E >= 32 * E.g.N && E.g.E <= 96 * E.g.N && E.g.S == 1 && E.gv.n0 == 0 && E.gv.N == E.g.N &&
+           E.live() >= 32 * E.g.N && E.live() <= 96 * E.g.N && E.g.S == 1 && E.gv.n0 == 0 && E.gv.N == E.g.N &&
            !E.halo.on && !E.alch && !E.checkpoint && !E.geo_tiled && !E.active_tile_rows && !E.repeated_weights;
   }
   static bool auto_scalar_split() {
@@ -3794,7 +3795,7 @@ struct CConv : COp {
                                   !std::getenv("TM_CONV_LOC") && !std::getenv("TM_RECV_COMPACT_GY") &&
                                   !std::getenv("TM_RECV_RADIAL");
     return automatic && E.g.N >= 176 && E.g.N <= 2LL * E.n_sm && E.g.S == 1 && E.present.size() == 1 &&
-           E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N && E.gv.N == E.g.N && E.gv.n0 == 0 &&
+           E.live() >= 32 * E.g.N && E.live() <= 64 * E.g.N && E.gv.N == E.g.N && E.gv.n0 == 0 &&
            !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.geo_tiled &&
            !E.y_tiled && !E.checkpoint && !E.lr && !E.field_model;
 #else
@@ -3817,11 +3818,11 @@ struct CConv : COp {
     const bool ampere = automatic && sm80_receiver && auto_joint &&
                         (E.g.N >= 4LL * E.n_sm || short_adjoint(E)) &&
                         (sizeof(fp) == 4 || E.g.N <= 48LL * E.n_sm) &&
-                        E.g.E >= 32 * E.g.N && E.g.E <= 128 * E.g.N;
+                        E.live() >= 32 * E.g.N && E.live() <= 128 * E.g.N;
     if (E.sm80 && automatic && !ampere && !short_basis) return false;
     // On small, very dense SM100 graphs the compact fp32 reduction
     // can shift stress by 1e-7 eV/A^3. Keep the full gradient there.
-    if (automatic && E.sm100 && sizeof(fp) == 4 && E.g.N < 2048 && E.g.E > 128 * E.g.N) return false;
+    if (automatic && E.sm100 && sizeof(fp) == 4 && E.g.N < 2048 && E.live() > 128 * E.g.N) return false;
     if (!E.dv_on || E.dv_y_zeroed || !E.dv_first || E.sh_lmax != 3 || E.dv_y_stride != 16 ||
         !(E.sm80 || E.sm100) || E.checkpoint || E.active_tile_rows || E.lr ||
         (E.g.N < 2048 && !ampere && !short_basis &&
@@ -4003,7 +4004,7 @@ struct CConv : COp {
     const bool wa = ga && !gx && rslot == 0 && !y00 && nyp && recv_warp_atomic_env();
     o << "conv_recv" << (gh ? "_gh" : "") << (ga ? "_ga" : "") << "_jit" << K
       << R"SRC((long long N, long long NH, int C, int J, DSpline sp,
-    WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
+    WSrc wm, RowRange rows, const int* __restrict__ snd, const int* __restrict__ species,
     const int* __restrict__ species_r, const double* __restrict__ r, const fp* __restrict__ Y, const fp* __restrict__ H,
     const fp* __restrict__ GO, fp* __restrict__ gY, fp* __restrict__ gr, const int* __restrict__ lq,
     const fp2* __restrict__ lt)SRC";
@@ -4037,7 +4038,7 @@ struct CConv : COp {
   fp* part = reinterpret_cast<fp*>(smraw + sizeof(long long) * 2 * RB);  // [2][RB][(NY+1) * nw]
 )SRC";
     // The same kernel handles changing graph sizes. In a one-dimensional launch
-    // both extra indices are zero. A padded slab must exit before reading row_ptr.
+    // both extra indices are zero. A padded slab must exit before reading its row.
     if (sorted_block) o << "  C = 128; J = 1;\n";
     if (sorted_warp)
       o << R"SRC(  // Process corresponding parts of adjacent receivers together.
@@ -4342,12 +4343,12 @@ struct CConv : COp {
       // Each block owns a contiguous slice of a receiver in forward spline
       // order. Keep the original edge id for Y and all gradient destinations.
       if (sorted_warp)
-        o << R"SRC(  const long long first = row_ptr[n], count = row_ptr[n + 1] - first;
+        o << R"SRC(  const long long first = rows.begin[n], count = rows.end[n] - first;
   const long long eb = first + count * chunk / J;
   const int ne = int(first + count * (chunk + 1) / J - eb);
 )SRC";
       else
-        o << R"SRC(  long long eb = row_ptr[n] + chunk, ee = row_ptr[n + 1];
+        o << R"SRC(  long long eb = rows.begin[n] + chunk, ee = rows.end[n];
   if (J == 2 && N <= 1280) {
     const long long first = eb - chunk, mid = first + (ee - first + 1) / 2;
     if (chunk) eb = mid;
@@ -4469,7 +4470,7 @@ struct CConv : COp {
       o << R"SRC(  fp* st = sy + SB * NY;  // [SB][2] t, 1/h
   long long* sq = reinterpret_cast<long long*>(st + 2 * SB);  // [SB] spline row (-1: past the cutoff)
   int* ss = reinterpret_cast<int*>(sq + SB);  // [SB] sender
-  long long eb = row_ptr[n] + chunk, ee = row_ptr[n + 1];
+  long long eb = rows.begin[n] + chunk, ee = rows.end[n];
 )SRC";
       // Only the visit order changes. Use original edge ids for the location,
       // sender, harmonics and all gradient writes, including skin edges.
@@ -4574,7 +4575,7 @@ struct CConv : COp {
       const fp* Ye = sy + i * NY;
 )SRC";
     } else {
-      o << R"SRC(  for (long long e = row_ptr[n] + chunk; e < row_ptr[n + 1]; e += J) {
+      o << R"SRC(  for (long long e = rows.begin[n] + chunk, last = rows.end[n]; e < last; e += J) {
     const fp* row = nullptr;
     fp t = 0, ih = 0;
     const long long s = snd[e];
@@ -5207,6 +5208,7 @@ struct CConv : COp {
 #include "cuda_math.cuh"
 using DSpline = turbomace::cuda_detail::DeviceSpline<fp, KSEG>;
 using WSrc = turbomace::cuda_detail::DeviceWeights<fp>;
+using turbomace::cuda_detail::RowRange;
 using turbomace::cuda_detail::csr_row;
 )SRC";
     if (!wm && h16_jit) {  // (mixed precision's compact rows, DeviceSpline::mxt)
@@ -5257,7 +5259,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     o << "#undef GN0\n#define GN0 " << (gh ? "gn0" : "0LL") << "\n";
     o << "extern \"C\" __global__ void conv_recv" << (fused ? "_fused" : "") << (gh ? "_gh" : "") << (ga ? "_ga" : "")
       << "_jit" << K << R"SRC((long long N, long long NH, int C, int J, DSpline sp,
-    WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
+    WSrc wm, RowRange rows, const int* __restrict__ snd, const int* __restrict__ species,
     const int* __restrict__ species_r, const double* __restrict__ r, const fp* __restrict__ Y, const fp* __restrict__ H,
     const fp* __restrict__ GO, fp* __restrict__ gY, fp* __restrict__ gr, const int* __restrict__ lq,
     const fp2* __restrict__ lt)SRC";
@@ -5307,7 +5309,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (fused)  // dE/dH of this node through the reverse edges: fz is uniform (graph symmetric)
       o << "  const bool fz = *symf != 0;\n  fp hacc[CPT][" << nci << "];\n#pragma unroll\n  for (int cc = 0; cc < CPT; ++cc)\n"
            "#pragma unroll\n    for (int k = 0; k < " << nci << "; ++k) hacc[cc][k] = 0;\n";
-    o << R"SRC(  for (long long e = row_ptr[n] + chunk; e < row_ptr[n + 1]; e += J) {
+    o << R"SRC(  for (long long e = rows.begin[n] + chunk, last = rows.end[n]; e < last; e += J) {
     const fp* row = nullptr;
     fp t = 0, ih = 0;
     const long long s = snd[e];
@@ -5656,7 +5658,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     if (lb > 0) o << "__launch_bounds__(128, " << lb << ") ";
     const char* fv = f32 ? "float4" : "double2";
     o << "conv_fwd_jit" << (wm ? "_wm" : "") << gname << R"SRC((long long N, long long NH, int C, DSpline sp,
-    WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
+    WSrc wm, RowRange rows, const int* __restrict__ snd, const int* __restrict__ species,
     const int* __restrict__ species_r, const double* __restrict__ r,
     const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O, const int* __restrict__ lq,
     const fp2* __restrict__ lt, int J, long long n_beg, const int* __restrict__ lp) {
@@ -5688,8 +5690,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   for (int cc = 0; cc < FCPT; ++cc)
 #pragma unroll
     for (int k = 0; k < NCO; ++k) acc[cc][k] = 0;
-  const long long e_end = valid ? row_ptr[n + 1] : 0;
-  for (long long e0 = valid ? row_ptr[n] + jj : 0; e0 < e_end; e0 += (long long)FSB * J) {
+  const long long e_end = valid ? rows.end[n] : 0;
+  for (long long e0 = valid ? rows.begin[n] + jj : 0; e0 < e_end; e0 += (long long)FSB * J) {
     const long long pk = e0 + (long long)lane * J;  // lane k: position pk (lp, TM_CONV_ORDER: records), edge ek
     long long ek = pk;
     int qk = -1, sk = 0;
@@ -6067,7 +6069,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     o << "extern \"C\" __global__ void ";
     if (lb > 0) o << "__launch_bounds__(128, " << lb << ") ";
     o << "conv_fwd_jit" << (wm ? "_wm" : "") << gname << R"SRC((long long N, long long NH, int C, DSpline sp,
-    WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
+    WSrc wm, RowRange rows, const int* __restrict__ snd, const int* __restrict__ species,
     const int* __restrict__ species_r, const double* __restrict__ r,
     const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O, const int* __restrict__ lq,
     const fp2* __restrict__ lt, int J, long long n_beg, const int* __restrict__ lp) {
@@ -6149,8 +6151,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // Preserve every active edge in order, even on unsorted long rows
       // with interior holes. Only immutable coefficients may be reused.
       o << R"SRC(  constexpr unsigned mask = 0xffffffffu;
-  const int end = int(row_ptr[n+1]);
-  for (int first = int(row_ptr[n]); first < end;) {
+  const int end = int(rows.end[n]);
+  for (int first = int(rows.begin[n]); first < end;) {
     const int count = min(32, end - first);
     int interval = -1, edge = 0, sender = 0;
     float local_t = 0;
@@ -6177,15 +6179,15 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if (slice && !single)
         o << R"SRC(  constexpr unsigned mask = 0xffffffffu;
   constexpr int width = 32;
-  const int first = valid ? int(row_ptr[n]) : 0;
-  const int count = valid ? int(row_ptr[n + 1]) - first : 0;
+  const int first = valid ? int(rows.begin[n]) : 0;
+  const int count = valid ? int(rows.end[n]) - first : 0;
   const int begin = first + count * jj / J;
   const int end = first + count * (jj + 1) / J;
 )SRC";
       else {
         if (single) o << "  constexpr unsigned mask = 0xffffffffu; constexpr int width = 32;\n";
         else o << "  const unsigned mask = 0xffffu << (threadIdx.x & 16); constexpr int width = 16;\n";
-        o << "  const int begin = int(row_ptr[n]), end = int(row_ptr[n + 1]);\n";
+        o << "  const int begin = int(rows.begin[n]), end = int(rows.end[n]);\n";
       }
       o << R"SRC(  int sender = 0, edge = 0, interval = 0;
   fp local_t = 0;
@@ -6205,8 +6207,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const fp* row = sp.table + (long long)q * 4 * sp.n_out;
 )SRC";
     } else if (gather) {
-      o << R"SRC(  const long long e_end = valid ? row_ptr[n + 1] : 0;
-  const long long e_beg = valid ? row_ptr[n] + jj : 0;
+      o << R"SRC(  const long long e_end = valid ? rows.end[n] : 0;
+  const long long e_beg = valid ? rows.begin[n] + jj : 0;
 )SRC";
       gen_edge_tile(o, false);
       o << (hm ? "      const fp* row = sp.mxt + q * MXS;\n"
@@ -6218,7 +6220,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       o << R"SRC(  struct __align__(16) Location { int q, sender; float t; int pad; };
   __shared__ Location loc[32];
   __shared__ float4 harmonics[32 * 4];
-  const int first = int(row_ptr[n]), end = int(row_ptr[n+1]);
+  const int first = int(rows.begin[n]), end = int(rows.end[n]);
   for (long long p = first; p < end; p += 32) {
     const int count = min(32, int(end - p));
     if (p != first) __syncthreads();
@@ -6241,13 +6243,13 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       if (trim) {
         // Spare warps in a split block still participate in the final
         // reduction barrier. Only complete, short rows are sorted.
-        o << R"SRC(  const Edge e_end = valid ? row_ptr[n + 1] : 0;
-  const Edge first = valid ? row_ptr[n] : 0;
+        o << R"SRC(  const Edge e_end = valid ? rows.end[n] : 0;
+  const Edge first = valid ? rows.begin[n] : 0;
   const Edge e_beg = first + jj;
 )SRC";
         o << "  const bool sorted = e_end - first <= " << kOrderMax << ";\n";
-      } else o << R"SRC(  const Edge e_end = Edge(row_ptr[n + 1]);
-  const Edge e_beg = Edge(row_ptr[n]) + jj;
+      } else o << R"SRC(  const Edge e_end = Edge(rows.end[n]);
+  const Edge e_beg = Edge(rows.begin[n]) + jj;
 )SRC";
       o << R"SRC(  int s_nx = 0, x_nx = 0, q_nx = 0;
   fp2 v_nx = {0, 0};
@@ -6266,10 +6268,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       o << "    if (q_c < 0) continue;\n    const fp t = v_c.x;\n";
       o << (hm ? "    const fp* row = sp.mxt + (long long)q_c * MXS;\n"
                : "    const fp* row = sp.table + (long long)q_c * 4 * sp.n_out;\n");
-    } else o << R"SRC(  const long long e_end = valid ? row_ptr[n + 1] : 0;
+    } else o << R"SRC(  const long long e_end = valid ? rows.end[n] : 0;
   // the next edge's sender and spline location are loaded while this edge computes. p: the position in the
   // receiver's list; with lp (TM_CONV_ORDER) senders and locations are the positions' records and lp[p] the edge
-  const long long e_beg = valid ? row_ptr[n] + jj : 0;
+  const long long e_beg = valid ? rows.begin[n] + jj : 0;
   long long s_nx = 0, x_nx = e_beg;
   int q_nx = 0;
   fp2 v_nx = {0, 0};
@@ -6654,7 +6656,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     o << "extern \"C\" __global__ void ";
     if (lb > 0) o << "__launch_bounds__(128, " << lb << ") ";
     o << R"SRC(conv_fwd_l0_jit(long long N, long long NH, int C, DSpline sp,
-    WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd, const int* __restrict__ species,
+    WSrc wm, RowRange rows, const int* __restrict__ snd, const int* __restrict__ species,
     const int* __restrict__ species_r, const double* __restrict__ r,
     const fp* __restrict__ Y, const fp* __restrict__ H, fp* __restrict__ O, const int* __restrict__ lq,
     const fp2* __restrict__ lt, int J, long long n_beg) {
@@ -6673,8 +6675,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   for (int cc = 0; cc < L0CPT; ++cc)
 #pragma unroll
     for (int k = 0; k < L0NCO; ++k) acc[cc][k] = 0;
-  const long long e_end = valid ? row_ptr[n + 1] : 0;
-  const long long e_beg = valid ? row_ptr[n] + jj : 0;
+  const long long e_end = valid ? rows.end[n] : 0;
+  const long long e_beg = valid ? rows.begin[n] + jj : 0;
 )SRC";
     std::ostringstream b;
     b.precision(17);
@@ -6739,7 +6741,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     o << "#undef L0CPT\n#define L0CPT " << cpt << "\n";
     o << "extern \"C\" __global__ void __launch_bounds__(128" << (rlb > 0 ? ", " + std::to_string(rlb) : "") << ") ";
     o << R"SRC(conv_recv_l0_jit(long long N, long long NH, int C, int J,
-    DSpline sp, WSrc wm, const long long* __restrict__ row_ptr, const int* __restrict__ snd,
+    DSpline sp, WSrc wm, RowRange rows, const int* __restrict__ snd,
     const int* __restrict__ species, const int* __restrict__ species_r, const double* __restrict__ r,
     const fp* __restrict__ Y, const fp* __restrict__ H, const fp* __restrict__ GO, fp* __restrict__ gY,
     fp* __restrict__ gr, const int* __restrict__ lq, const fp2* __restrict__ lt) {
@@ -6748,7 +6750,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   const int lane = threadIdx.x & 31;
   const long long n = wid / J;
   if (n >= N) return;
-  const long long e_beg = row_ptr[n] + (int)(wid % J), e_end = row_ptr[n + 1];
+  const long long e_beg = rows.begin[n] + (int)(wid % J), e_end = rows.end[n];
   if (e_beg >= e_end) return;
 #pragma unroll 1
   for (int u0 = 0; u0 < C; u0 += 32 * L0CPT) {
@@ -7491,7 +7493,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     } else {
       E.loc_key.seq = -1;  // (a view's locations overwrite the buffer)
     }
-    k_conv_loc<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, spl(E), E.gv.row_ptr.p, snd, sp_all,
+    k_conv_loc<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, spl(E), E.gv.rows(), snd, sp_all,
                                                               E.gv.species.p, E.gv.r.p, q, t, o, os, ot);
     return {q, t, o, ot};
   }
@@ -7503,7 +7505,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   bool dense_binary(const CudaEngineImpl& E) const {
     return sizeof(fp) == 4 && auto_joint && !E.mixed && host.C == 128 && host.ins.size() == 10 &&
            host.ir_out.dim == 40 * host.C && E.g.S == 1 && E.present.size() == 2 &&
-           E.g.E >= 80 * E.g.N && E.g.E <= 128 * E.g.N && E.gv.N == E.g.N &&
+           E.live() >= 80 * E.g.N && E.live() <= 128 * E.g.N && E.gv.N == E.g.N &&
            !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.geo_tiled &&
            !E.checkpoint && conv_order_env() && conv_loc_env() && !std::getenv("TM_FWD_CPT") &&
            !std::getenv("TM_FWD_J") && !std::getenv("TM_FWD_JW") && !std::getenv("TM_FWD_STAGE");
@@ -7511,22 +7513,22 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   bool small_reverse(const CudaEngineImpl& E) const {
     return sm100 && c.C == 128 && !E.halo.on && !E.alch &&
            E.g.N >= 3LL * E.n_sm && E.g.N <= 8LL * E.n_sm &&
-           E.g.E >= 32 * E.g.N && E.g.E <= 96 * E.g.N;
+           E.live() >= 32 * E.g.N && E.live() <= 96 * E.g.N;
   }
   // The two-plane fp64 kernels give each lane two channels.
   // Both start at row 0 and require the entire graph in a single view.
   bool medium_double(const CudaEngineImpl& E) const {
     if (!auto_double_pair) return false;
-    const bool padded = E.g.N > 4LL * E.n_sm && E.g.N <= 8LL * E.n_sm && E.g.E <= 128 * E.g.N;
+    const bool padded = E.g.N > 4LL * E.n_sm && E.g.N <= 8LL * E.n_sm && E.live() <= 128 * E.g.N;
     return E.g.N >= 3LL * E.n_sm && E.g.N < 24LL * E.n_sm &&
-           E.g.S == 1 && E.g.E >= 32 * E.g.N && (E.g.E <= 96 * E.g.N || padded) &&
+           E.g.S == 1 && E.live() >= 32 * E.g.N && (E.live() <= 96 * E.g.N || padded) &&
            E.gv.N == E.g.N && !E.gv.n0 && !E.halo.on && !E.alch && !E.geo_tiled &&
            !E.active_tile_rows && !E.repeated_weights && !E.checkpoint;
   }
   bool mid_size(const CudaEngineImpl& E) const {
     // Use the whole graph for the forward split, including tile replays.
     // The atomic backward already requires the untiled view.
-    return small_reverse(E) && E.g.E <= 64 * E.g.N;
+    return small_reverse(E) && E.live() <= 64 * E.g.N;
   }
   bool sm80_receiver = false, sm86_receiver = false, sm80_tiny = false, sm80_scaled = false;
   bool auto_joint = false, auto_ordered = false, auto_double_pair = false;
@@ -7539,12 +7541,12 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // Only SM86 fp32 uses the smaller graphs. SM80 fp64 and SM86 mixed
     // retain the large-cell rule. The caller checks the architecture.
     if (n < 8192 && (E.sm80 || sizeof(fp) != 4 || E.mixed)) return false;
-    // Count skin edges too. Small ASE cells can carry a wider neighbour shell.
+    // List order counts skin edges too. Small ASE cells can carry a wider neighbour shell.
     if (E.present.size() == 3) {
       const int limit = n < 1024 ? 116 : n < 4096 ? 104 : 100;
-      return E.g.E >= 64 * n && E.g.E <= limit * n;
+      return E.live() >= 64 * n && E.live() <= limit * n;
     }
-    return E.present.size() == 1 && E.g.E >= 32 * n && E.g.E <= (n < 1024 ? 74 : 64) * n;
+    return E.present.size() == 1 && E.live() >= 32 * n && E.live() <= (n < 1024 ? 74 : 64) * n;
   }
   int slab_rows = 0;
   void prepare(CudaEngineImpl& E) override {
@@ -7913,6 +7915,14 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
   bool whole_planned(CudaEngineImpl& E) {
     return conv_atomic_env() && conv_fuse_env() != 1 && k_recv_ga(E) && k_recv(E) && !split_on(E, 'r', E.active_tile_rows);
   }
+  // no pass of this conv gathers over the senders' lists: H needs no gradient or the receiver pass adds it
+  // (backward()'s test for an untiled call), and the weights come from the spline tables
+  bool rows_only(CudaEngineImpl& E) {
+    if (!spline_w(E) || cg_fallback(E) || conv_fuse_env() == 1) return false;
+    if constexpr (sizeof(fp) == 8)
+      if (paired_planes() && !spl(E).paired_layout()) return false;
+    return !E.val(in[0]).needs_grad || (k_recv_ga(E) && k_recv(E) && !split_on(E, 'r', E.g.N));
+  }
   void forward(CudaEngineImpl& E) override {
     const WholeView whole(E);
     // TM_HALO_OVERLAP: the engine left this layer's exchange of H to this op (hx_now)
@@ -7935,7 +7945,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       int Ci = int(c.C);
       DSpline sp = spl(E);
       WSrc ws = wsrc(E);
-      const void* a_row = E.gv.row_ptr.p; const void* a_snd = hi.snd; const void* a_sp = hi.sp;
+      RowRange a_row = E.gv.rows(); const void* a_snd = hi.snd; const void* a_sp = hi.sp;
       const void* a_spr = E.gv.species.p;
       const void* a_r = E.gv.r.p; const void* a_Y = Yv.data.p; const void* a_H = hi.H;
       void* a_O = E.val(out).data.p;
@@ -7964,14 +7974,14 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // across pairs of channels without any block barriers.
       // A padded row can still use its ordered locations up to one edge
       // per thread in a 128-thread block. Keep the existing tile window.
-      const bool padded = E.g.N > 4LL * E.n_sm && E.g.N < 1024 && E.g.E <= 128 * E.g.N;
+      const bool padded = E.g.N > 4LL * E.n_sm && E.g.N < 1024 && E.live() <= 128 * E.g.N;
       const bool ordered_view = auto_ordered && a_lp && !l0 && spline_w(E) && !E.halo.on && !E.alch &&
                                 !E.geo_tiled && !E.active_tile_rows && !E.repeated_weights && !E.checkpoint &&
                                 E.gv.N == E.g.N && E.g.S == 1 && E.g.N < 24LL * E.n_sm &&
-                                E.g.E >= 32 * E.g.N && (E.g.E <= row_limit(E) * E.g.N || padded) && !split_on(E, 'f');
+                                E.live() >= 32 * E.g.N && (E.live() <= row_limit(E) * E.g.N || padded) && !split_on(E, 'f');
       const bool ordered_tile = ordered_view && jit_fwd_tile &&
                                 ((E.g.N > 2LL * E.n_sm && E.g.N <= 4LL * E.n_sm) ||
-                                 (E.g.N > 6LL * E.n_sm && E.g.N <= 8LL * E.n_sm && E.g.E <= 64 * E.g.N));
+                                 (E.g.N > 6LL * E.n_sm && E.g.N <= 8LL * E.n_sm && E.live() <= 64 * E.g.N));
       if (ordered_tile) {
         Ji = 1;
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM100 shared ordered forward, N=%lld\n", Nn);
@@ -8001,7 +8011,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // This also avoids a two-way neighbour reduction at 8–10 rows per SM.
       const bool medium_pair = ordered_mid || (wide && auto_split && !E.mixed && ordered_pair() && a_lp &&
                                E.g.N > 6LL * E.n_sm && E.g.N < 24LL * E.n_sm &&
-                               ((E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N) ||
+                               ((E.live() >= 32 * E.g.N && E.live() <= 64 * E.g.N) ||
                                 (sm100 && E.g.N <= 12LL * E.n_sm && dense_binary(E))) &&
                                !E.active_tile_rows && !E.repeated_weights && conv_atomic_env());
       // A missing order buffer (workspace, indexing limit) needs the generic kernel.
@@ -8014,7 +8024,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // Two warps can share a dense slab while there are still too few
       // independent rows. Do not dispatch a fixed split if it cannot fit.
       const bool pair_split = paired && double_pair && jit_fwd_pair_split && E.max_shared >= 64 * 1024 &&
-                              E.g.N > 4LL * E.n_sm && E.g.N <= 8LL * E.n_sm && E.g.E > 64 * E.g.N;
+                              E.g.N > 4LL * E.n_sm && E.g.N <= 8LL * E.n_sm && E.live() > 64 * E.g.N;
       // The ordinary mixed kernel already handles two channels per lane.
       if (four && !E.mixed) kf = jit_fwd_four;
       else if (paired) {
@@ -8033,7 +8043,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const bool tiny = jit_fwd_tiny && !l0 && !paired && !four && E.mixed && spline_w(E) &&
                         E.g.N >= 48 && E.g.N <= 96 && E.gv.N == E.g.N && !E.halo.on && !E.alch && !E.active_tile_rows &&
                         !E.geo_tiled && !E.repeated_weights && !E.checkpoint && !split_on(E, 'f') &&
-                        E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N;
+                        E.live() >= 32 * E.g.N && E.live() <= 64 * E.g.N;
       if (tiny) {
         kf = jit_fwd_tiny;
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 small mixed forward, one channel per lane\n");
@@ -8043,10 +8053,10 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // Recheck at launch when a model changes size or density.
       const bool slices = jit_fwd_short && sm80_scaled && !l0 && !paired && !four && !tiny &&
                           a_lp && a_lq && a_lt && spline_w(E) && sp.table && E.g.S == 1 &&
-                          E.gv.n0 == 0 && E.gv.N == E.g.N && E.g.E >= 32 * Nn && E.g.E <= 96 * Nn &&
+                          E.gv.n0 == 0 && E.gv.N == E.g.N && E.live() >= 32 * Nn && E.live() <= 96 * Nn &&
                           !E.halo.on && !E.alch && !E.checkpoint && !E.active_tile_rows && !E.geo_tiled &&
                           !E.y_tiled && !E.repeated_weights && !E.fwd_schedule.enabled() && !split_on(E, 'f');
-      if (slices && E.mixed && h16_jit && Nn >= 192 && Nn <= 512 && E.g.E <= 64 * Nn) {
+      if (slices && E.mixed && h16_jit && Nn >= 192 && Nn <= 512 && E.live() <= 64 * Nn) {
         Ji = 1;
         if (cuLaunchKernel(jit_fwd_short, unsigned((Nn + 3) / 4), 4, 1, 128, 1, 1, 0, E.stream, args, nullptr) != CUDA_SUCCESS)
           throw cuda_detail::RuntimeError("NVRTC short mixed forward kernel launch failed");
@@ -8056,7 +8066,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       const bool short_scaled = jit_fwd_scaled && short_mixed(E);
       if (jit_fwd_scaled && !l0 && !paired && !four && !tiny && spline_w(E) &&
           E.g.S == 1 && E.gv.n0 == 0 && E.gv.N == E.g.N && (short_scaled || E.g.N >= 4LL * E.n_sm) &&
-          E.g.E >= 32 * E.g.N && E.g.E <= 128 * E.g.N && !E.halo.on && !E.alch && !E.checkpoint &&
+          E.live() >= 32 * E.g.N && E.live() <= 128 * E.g.N && !E.halo.on && !E.alch && !E.checkpoint &&
           !E.active_tile_rows && !E.geo_tiled && !E.repeated_weights && !split_on(E, 'f')) {
         kf = jit_fwd_scaled;
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 scaled forward, N=%lld\n", (long long)E.g.N);
@@ -8102,8 +8112,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       }
       if (jit_fwd_md && kf == jit_fwd_trim && sm80_scaled && !l0 && !paired && !four && !tiny &&
           Ji == 1 && cpt == 1 && E.sm80 && !E.mixed && !h16_jit && a_lp && a_lq && a_lt && E.g.S == 1 &&
-          E.gv.n0 == 0 && E.gv.N == E.g.N && Nn >= 4096 && Nn <= 65536 && E.g.E >= 32 * Nn &&
-          E.g.E <= 128 * Nn && !E.halo.on && !E.alch && !E.checkpoint && !E.active_tile_rows &&
+          E.gv.n0 == 0 && E.gv.N == E.g.N && Nn >= 4096 && Nn <= 65536 && E.live() >= 32 * Nn &&
+          E.live() <= 128 * Nn && !E.halo.on && !E.alch && !E.checkpoint && !E.active_tile_rows &&
           !E.geo_tiled && !E.y_tiled && !E.repeated_weights && !E.fwd_schedule.enabled() && !split_on(E, 'f')) {
         if (cuLaunchKernel(jit_fwd_md, 32, 4, unsigned((Nn + 127) / 128), 128, 1, 1, 0, E.stream, args, nullptr)
             != CUDA_SUCCESS)
@@ -8178,7 +8188,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       return;
     }
     k_conv_fwd<<<unsigned(E.gv.N * c.slabs), 128, sh_fwd(), E.stream>>>(
-        E.gv.N, hi.NH, c, spl(E), wsrc(E), E.gv.row_ptr.p, hi.snd, hi.sp, E.gv.species.p,
+        E.gv.N, hi.NH, c, spl(E), wsrc(E), E.gv.rows(), hi.snd, hi.sp, E.gv.species.p,
         E.gv.r.p, Yv.data.p, int(Yv.cols), hi.H, E.val(out).data.p);
   }
   // Fused sender pass (opt-in with TM_CONV_FUSE=1): spline weights that do not depend on the edge
@@ -8256,7 +8266,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // atomics, for the whole untiled graph read from H itself; tiles, the host offload cache, halo overlap and the
     // fused pass keep the deterministic passes (rows where planned, else the sender pass)
     CUfunction kga = k_recv_ga(E);
-    if (kga && jit_recv_full && E.g.S == 1 && E.g.N <= 4 && E.g.E <= 12 && !E.mixed &&
+    if (kga && jit_recv_full && E.g.S == 1 && E.g.N <= 4 && E.live() <= 12 && !E.mixed &&
         !E.halo.on && !E.alch && !E.repeated_weights && !gen_y00 && spline_w(E))
       kga = jit_recv_full;
     // The joint contraction saves work at moderate load, but can lose
@@ -8266,7 +8276,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // The compact receiver also wins between 12 rows per SM and the
     // general 2048-row cutoff. Keep the previous range for full rows.
     const bool padded = E.sm100 && E.g.N > 4LL * E.n_sm && E.g.N < 1024 &&
-                        E.g.E > 96 * E.g.N && E.g.E <= 128 * E.g.N;
+                        E.live() > 96 * E.g.N && E.live() <= 128 * E.g.N;
     const int mode = E.fwd_schedule.enabled() ? E.fwd_schedule.select(E) : Schedule::Auto;
     const bool short_receiver = host.ins.size() == 10 && host.ir_out.dim == 40 * host.C &&
                                 nY == 16 && short_basis_graph(E);
@@ -8274,21 +8284,21 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // three-block receiver. A measured per-model choice can override it.
     const bool basis_only = short_receiver && mode == Schedule::Basis;
     const bool short_compact = short_receiver && !basis_only &&
-        (mode == Schedule::Compact || E.sm100 || E.g.N <= 2LL * E.n_sm || E.g.E > 64 * E.g.N);
+        (mode == Schedule::Compact || E.sm100 || E.g.N <= 2LL * E.n_sm || E.live() > 64 * E.g.N);
     const bool compact_short = !basis_only && auto_joint && (E.sm100 || short_compact) &&
-        E.g.N < 2048 && jit_recv_adjoint4 && (E.g.E <= row_limit(E) * E.g.N || padded) &&
+        E.g.N < 2048 && jit_recv_adjoint4 && (E.live() <= row_limit(E) * E.g.N || padded) &&
         compact_gy_ok(E, short_compact);
     // Only forward weights use the half-packed spline. The SM80 joint
     // receiver reads fp32 coefficients for both gradient layouts.
-    const bool ampere_mixed = sm80_receiver && E.mixed && E.g.N >= 4LL * E.n_sm && E.g.E <= 96 * E.g.N;
+    const bool ampere_mixed = sm80_receiver && E.mixed && E.g.N >= 4LL * E.n_sm && E.live() <= 96 * E.g.N;
     const bool ordinary_short = auto_joint && (!E.mixed || ampere_mixed) && E.g.N < 2048 &&
                                 (E.g.N >= 2LL * E.n_sm || (E.g.N >= 64 && dense_binary(E))) &&
                                 (E.g.N <= 12LL * E.n_sm || sm80_receiver);
     const bool double_joint = sizeof(fp) == 8 && E.sm100 && auto_joint && pair_eligible() && paired_planes() &&
-                              E.g.N >= 3LL * E.n_sm && E.g.E >= 32 * E.g.N && E.g.E <= 128 * E.g.N &&
+                              E.g.N >= 3LL * E.n_sm && E.live() >= 32 * E.g.N && E.live() <= 128 * E.g.N &&
                               !E.active_tile_rows && !E.checkpoint && !E.geo_tiled;
     const bool small_joint = (ordinary_short || compact_short || short_adjoint(E)) &&
-                             E.g.E >= 32 * E.g.N &&
+                             E.live() >= 32 * E.g.N &&
                              !E.active_tile_rows && !E.checkpoint;
     if (kga && jit_recv_adjoint && E.g.S == 1 &&
         (sizeof(fp) == 8 ? double_joint : (E.g.N >= 2048 || small_joint)) &&
@@ -8309,7 +8319,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // Keep the per-warp reduction throughout the two-block scheduling
     // range below. Choose on each launch because a model can change size.
     if (ga && kga == jit_recv_adjoint && jit_recv_block && E.g.N > 12LL * E.n_sm &&
-        E.g.E >= 32 * E.g.N && !E.active_tile_rows && !E.checkpoint) {
+        E.live() >= 32 * E.g.N && !E.active_tile_rows && !E.checkpoint) {
       kga = jit_recv_block;
       if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 joint block sums, N=%lld\n", (long long)E.g.N);
     }
@@ -8334,11 +8344,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // Additional blocks repeat the gradient loads, especially in fp64.
     if (sm80_receiver && ga && !gx && !E.halo.on && !E.alch && !E.repeated_weights &&
         !E.active_tile_rows && !E.checkpoint && c.C == 128 && nY == 16 && spline_w(E) &&
-        recv_rb(false) == 8 && E.g.N >= 4LL * E.n_sm && E.g.E >= 32 * E.g.N) {
+        recv_rb(false) == 8 && E.g.N >= 4LL * E.n_sm && E.live() >= 32 * E.g.N) {
       if constexpr (sizeof(fp) == 8) {
-        if (E.g.N <= 768 && E.g.E <= 96 * E.g.N && recv_stage(false) == 128 && host.ins.size() == 10)
+        if (E.g.N <= 768 && E.live() <= 96 * E.g.N && recv_stage(false) == 128 && host.ins.size() == 10)
           J = 2;
-      } else if (E.g.N <= 12LL * E.n_sm && E.g.E <= (joint_ga ? 96 : 64) * E.g.N &&
+      } else if (E.g.N <= 12LL * E.n_sm && E.live() <= (joint_ga ? 96 : 64) * E.g.N &&
                  recv_stage(false) == 32) {
         J = 2;
       }
@@ -8352,11 +8362,11 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     // One block covers a typical shell in the packed mixed and fp64 receivers.
     // With enough rows to occupy SM100, splitting repeats gradient loads.
     if (ga && !gx && sm100 && spline_w(E) && c.C == 128 && nY == 16 &&
-        E.gv.N >= 12LL * E.n_sm && E.g.E <= 64 * E.g.N &&
+        E.gv.N >= 12LL * E.n_sm && E.live() <= 64 * E.g.N &&
         recv_rb(false) == 8 && recv_threads(false) == 128) {
       if (E.mixed && h16_jit && recv_stage(false) == 32) J = 1;
       if constexpr (sizeof(fp) == 8) {
-        if (E.g.E >= 32 * E.g.N && recv_stage(false) == 128 && recv_kmode(false) == 1 &&
+        if (E.live() >= 32 * E.g.N && recv_stage(false) == 128 && recv_kmode(false) == 1 &&
             !E.halo.on && !E.alch) J = 1;
       }
     }
@@ -8468,7 +8478,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         // Aim for 14 warps/SM rounded to an even split. Keep only the measured middle band.
         if (sm100 && E.sm100 && E.n_sm == 148 && auto_joint && auto_scalar_split() && !l0_bounds_off && loc.first && loc.second &&
             Nn > 0 && Nn < (E.mixed ? 300 : 200) && E.g.S == 1 && Nn == E.g.N && NHn == Nn &&
-            E.g.E >= 32 * Nn && E.g.E <= 144 * Nn && !E.halo.on && !E.alch && !E.repeated_weights &&
+            E.live() >= 32 * Nn && E.live() <= 144 * Nn && !E.halo.on && !E.alch && !E.repeated_weights &&
             !E.active_tile_rows && !E.geo_tiled && !E.y_tiled && !E.checkpoint &&
             l0_tile(nY) && host.ir_in.dim == Ci && host.ir_out.dim == 16 * Ci) {
           const int j = 2 * int((14LL * E.n_sm + Nn) / (2 * Nn));
@@ -8480,7 +8490,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       }
       DSpline sp = spl(E);
       WSrc ws = wsrc(E);
-      const void* a_row = E.gv.row_ptr.p; const void* a_snd = hi.snd; const void* a_sp = hi.sp;
+      RowRange a_row = E.gv.rows(); const void* a_snd = hi.snd; const void* a_sp = hi.sp;
       const void* a_spr = E.gv.species.p;
       const void* a_r = E.gv.r.p; const void* a_Y = Yv.data.p; const void* a_H = hi.H;
       const void* a_GO = E.val(out).grad.p; void* a_gY = Yv.grad.p; void* a_gr = E.val(E.r_id).grad.p;
@@ -8500,7 +8510,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       int Ci = int(c.C), Ji = J;
       DSpline sp = spl(E);
       WSrc ws = wsrc(E);
-      const void* a_row = E.gv.row_ptr.p; const void* a_snd = hi.snd; const void* a_sp = hi.sp;
+      RowRange a_row = E.gv.rows(); const void* a_snd = hi.snd; const void* a_sp = hi.sp;
       const void* a_spr = E.gv.species.p;
       const void* a_r = E.gv.r.p; const void* a_Y = Yv.data.p; const void* a_H = hi.H;
       const void* a_GO = E.val(out).grad.p; void* a_gY = Yv.grad.p; void* a_gr = E.val(E.r_id).grad.p;
@@ -8531,8 +8541,8 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         // fetching the same output gradients. Larger graphs fill the device
         // with a single block per receiver.
         static const int long_split = env_int("TM_CONV_ROW_SPLIT", 2);
-        if (E.sm100 && auto_joint && E.g.E <= row_limit(E) * E.g.N && E.g.E >= 32 * E.g.N)
-          J = Ji = short_ternary(E) ? (E.mixed ? 3 : 5) : E.g.N < 2048 ? (E.g.E > 96 * E.g.N ? long_split : 2) : 1;
+        if (E.sm100 && auto_joint && E.live() <= row_limit(E) * E.g.N && E.live() >= 32 * E.g.N)
+          J = Ji = short_ternary(E) ? (E.mixed ? 3 : 5) : E.g.N < 2048 ? (E.live() > 96 * E.g.N ? long_split : 2) : 1;
         if (E.sm80 && !std::getenv("TM_RECV_COMPACT_GY"))
           J = Ji = short_adjoint(E) ? 4 : E.g.N <= 12LL * E.n_sm ? 2 : 1;
         // Four interleaved walks keep a 128-edge row within 32
@@ -8552,14 +8562,14 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
       // Each fp64 block loads the same 40 output gradients per channel.
       // At high occupancy one block per row can do all the reductions.
       if (joint && double_joint) {
-        J = Ji = E.g.N > 8LL * E.n_sm ? 1 : E.g.E > 64 * E.g.N ? 4 : 2;
+        J = Ji = E.g.N > 8LL * E.n_sm ? 1 : E.live() > 64 * E.g.N ? 4 : 2;
         if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM100 joint fp64 receiver, J=%d\n", J);
       }
       if (!a_gvec) E.dv_zero_y();
       const bool single_warp = ordered && E.present.size() == 1;
       // A short shell fits in two stages. One warp per channel group
       // avoids fetching the same output gradient for both halves.
-      if (single_warp && Nn < 512 && E.g.E <= 48 * Nn) J = Ji = 1;
+      if (single_warp && Nn < 512 && E.live() <= 48 * Nn) J = Ji = 1;
       if (receiver_slabs && env_flag("TM_DEBUG"))
         fprintf(stderr, "conv: SM86 %s receiver, N=%lld\n", J == 1 ? "unsplit" : "split", Nn);
       auto launch = [&](CUfunction f, unsigned grid, void** a) {
@@ -8642,7 +8652,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         // strides by Ji, so size the grid and the edge walks together.
         if (joint_ga && !ordered && kga == jit_recv_adjoint && sm80_receiver && E.n_sm == 108 &&
             sizeof(fp) == 4 && !E.mixed && Nn >= 2LL * E.n_sm && 3 * Nn <= 8LL * E.n_sm &&
-            E.present.size() == 1 && E.g.E <= 64 * Nn && nY == 16 && c.C == 128 &&
+            E.present.size() == 1 && E.live() <= 64 * Nn && nY == 16 && c.C == 128 &&
             rthreads == 128 && recv_stage(false) == 32 && recv_rb(false) == 8 &&
             J == 8 && Ji == J && !std::getenv("TM_RECV_COMPACT_GY") && !std::getenv("TM_RECV_RADIAL")) {
           J = Ji = 3;
@@ -8652,7 +8662,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         // Reduce redundant staging on short rows and match the launch grid.
         if (joint_ga && !ordered && kga == jit_recv_adjoint && short_adjoint(E) &&
             E.present.size() == 1 && nY == 16 && rthreads == 128 && recv_stage(false) == 32 &&
-            recv_rb(false) == 8 && J == 8 && Ji == J && Nn >= 160 && Nn <= 2LL * E.n_sm && E.g.E <= 64 * E.g.N) {
+            recv_rb(false) == 8 && J == 8 && Ji == J && Nn >= 160 && Nn <= 2LL * E.n_sm && E.live() <= 64 * E.g.N) {
           J = Ji = 2;
           if (env_flag("TM_DEBUG")) fprintf(stderr, "conv: SM80 short receiver, J=2, N=%lld\n", Nn);
         }
@@ -8660,9 +8670,9 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
         if (short_compact && joint_ga && !ordered && kga == jit_recv_adjoint4 && rthreads == 128 &&
             recv_stage(false) == 32 && recv_rb(false) == 8) {
           if (E.sm100 && 2 * Nn > 3LL * E.n_sm && 5 * Nn <= 8LL * E.n_sm) J = Ji = 5;
-          if (E.sm80 && E.g.E > 64 * Nn) J = Ji = 4;
-          if (E.sm80 && E.g.E <= 64 * Nn && Nn >= 160 && Nn <= 2LL * E.n_sm) J = Ji = 2;
-          if (E.sm80 && E.g.E <= 64 * Nn && Nn < 160) J = Ji = 3;
+          if (E.sm80 && E.live() > 64 * Nn) J = Ji = 4;
+          if (E.sm80 && E.live() <= 64 * Nn && Nn >= 160 && Nn <= 2LL * E.n_sm) J = Ji = 2;
+          if (E.sm80 && E.live() <= 64 * Nn && Nn < 160) J = Ji = 3;
           if (env_flag("TM_DEBUG"))
             fprintf(stderr, "conv: compact short receiver, N=%lld, J=%d\n", Nn, int(Ji));
         }
@@ -8675,14 +8685,14 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
             sizeof(fp) == 4 && nY == 16 && c.C == 128 && host.ir_out.dim == 40 * c.C && rthreads == 128 &&
             recv_cpt(false) == 1 && recv_stage(false) == 32 && recv_rb(false) == 8 && NHn == Nn &&
             !E.y_tiled && !E.lr && !E.field_model && !E.regen_active && !E.g.counts_only &&
-            loc.first && loc.second && loc.order && loc.order_t && E.g.E >= 32 * Nn && Ji == J) {
+            loc.first && loc.second && loc.order && loc.order_t && E.live() >= 32 * Nn && Ji == J) {
           CUfunction sorted = nullptr;
-          if (joint_ga && Nn >= 192 && Nn <= 768 && E.g.E <= 96 * Nn && J >= 1 && J <= 4 && sh >= 3072) {
+          if (joint_ga && Nn >= 192 && Nn <= 768 && E.live() <= 96 * Nn && J >= 1 && J <= 4 && sh >= 3072) {
             if (kga == jit_recv_adjoint) sorted = jit_recv_sorted;
             if (kga == jit_recv_adjoint4) sorted = jit_recv_sorted4;
           }
           if (kga == jit_recv_block4 && !E.mixed && Nn >= 4096 && Nn <= 65536 &&
-              E.g.E <= 128 * Nn && J == 1 && sh >= 5120)
+              E.live() <= 128 * Nn && J == 1 && sh >= 5120)
             sorted = jit_recv_sorted_block4;
           if (sorted) {
             const int64_t stride = int64_t(E.loc_q.n);
@@ -8758,7 +8768,7 @@ __device__ __forceinline__ void mx_acc(float& x, float& y, float a, float b, flo
     const int Jp = J >= 8 ? 8 : J >= 4 ? 4 : J >= 2 ? 2 : 1;  // template instances
 #define TM_LAUNCH_RECEIVER(JJ, PACKED)                                                                                       \
   k_conv_bwd_recv<JJ, PACKED><<<unsigned(E.gv.N * JJ), gen_rthreads, sh_recv, E.stream>>>(                              \
-      E.gv.N, hi.NH, c, spl(E), wsrc(E), E.gv.row_ptr.p, hi.snd, hi.sp, E.gv.species.p, \
+      E.gv.N, hi.NH, c, spl(E), wsrc(E), E.gv.rows(), hi.snd, hi.sp, E.gv.species.p, \
       E.gv.r.p, Yv.data.p, nY, hi.H, E.val(out).grad.p, Yv.grad.p, E.val(E.r_id).grad.p)
 #if defined(__HIPCC__)
 #define TM_RECV(JJ) TM_LAUNCH_RECEIVER(JJ, false)
@@ -8886,6 +8896,13 @@ bool conv_fixed_all(CudaEngineImpl& E) {
       any = true;
     }
   return any;
+}
+
+bool conv_rows_only(CudaEngineImpl& E) {
+  if (!conv_atomic_on()) return false;
+  for (const auto& op : E.ops)
+    if (auto* cv = dynamic_cast<CConv*>(op.get()); cv && !cv->rows_only(E)) return false;
+  return true;
 }
 
 bool conv_whole_all(CudaEngineImpl& E) {
