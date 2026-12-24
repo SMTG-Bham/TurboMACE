@@ -11,6 +11,7 @@ from ase.calculators.singlepoint import SinglePointCalculator
 
 from .._batching import _structure_list, _validate_batch_limits
 from ..units import kB
+from ._swap_sums import SiteGraph, Stages, StoredSums, ranges
 from .driver import MD
 from .ensembles import NVT
 from .thermostats import Langevin
@@ -92,78 +93,36 @@ def _local_layers(model):
     return ops.count("conv") or None
 
 
-def _ranges(starts, stops):
-    """The concatenated ranges [starts[k], stops[k])."""
-    lengths = stops - starts
-    total = int(lengths.sum())
-    if total == 0:
-        return np.zeros(0, dtype=np.int64)
-    ends = np.cumsum(lengths)
-    return np.repeat(starts - ends + lengths, lengths) + np.arange(total)
+class _Sites(SiteGraph):
+    """A walker whose swaps are evaluated on a patch of its graph (#774).
 
-
-class _Sites:
-    """One walker's structure as fixed sites, for the energy change of a swap from a patch of the graph (#774).
-
-    A swap exchanges the positions of two atoms; on the sites of the structure at the last cache build it exchanges
-    the species of two sites. With L message-passing steps a site energy reads species and positions within L graph
-    hops, so only the energies of target sites within L hops of either swapped site change. Those need the receiver
-    rows within 2L - 1 hops, whose senders lie within 2L. The patch is that subgraph. The neighbour list is full, so
-    the edges into a row are the reverses of the edges out of it (ends exchanged, shift negated), and those are
-    contiguous in the sender-sorted list. A patch with more than ``largest`` of the nodes is the whole graph; a
-    walker whose patches are (``useful`` is false) keeps the full path.
+    With L message-passing steps a site energy reads species and positions within L graph hops, so only the energies of
+    target sites within L hops of either swapped site change. Those need the receiver rows within 2L - 1 hops, whose
+    senders lie within 2L. The patch is that subgraph. A patch with more than ``largest`` of the nodes is the whole
+    graph; a walker whose patches are (``useful`` is false) keeps the full path.
     """
 
-    def __init__(self, model, atoms, layers, largest=0.5):
-        from ..neighbors import build_graph
+    lazy = False  # several patches go to the model in one call
 
-        g, _, _ = build_graph([atoms], model.r_max, model.species_of)
-        n = len(g.positions)
-        sender, receiver = np.asarray(g.sender, dtype=np.int64), np.asarray(g.receiver, dtype=np.int64)
-        if np.any(sender[1:] < sender[:-1]):
-            order = np.argsort(sender, kind="stable")
-            g = type(g)(g.positions, g.species, g.system, g.sender[order], g.receiver[order], g.shifts[order], 1)
-            sender, receiver = sender[order], receiver[order]
-        if not np.array_equal(np.bincount(sender, minlength=n), np.bincount(receiver, minlength=n)):
-            raise ValueError("local swap energies need a full (symmetric) neighbour list")
-        self.graph, self.receiver, self.shifts = g, receiver, np.asarray(g.shifts)
-        self.species = np.array(g.species, dtype=np.int32)
-        self.n, self.layers, self.largest = n, layers, largest * n
-        self.edge_ptr = np.searchsorted(sender, np.arange(n + 1))  # the edges out of site x: edge_ptr[x]:edge_ptr[x+1]
-        self.site_of = np.arange(n)  # the site each atom occupies
-        self.dist = np.full(n, -1, dtype=np.int64)
-        self.inside = np.zeros(n, dtype=bool)
-        self.local = np.empty(n, dtype=np.int64)
+    def __init__(self, model, atoms, layers, largest=0.5):
+        super().__init__(model, atoms)
+        self.layers, self.largest = layers, largest * self.n
         # worth it when the patch of two distant sites (balls apart, as for most pairs in a large cell) is small
-        dist = self._hops([0], 4 * layers)
+        dist = self.hops([0], 4 * layers)
         far = np.flatnonzero(dist < 0)
         self.useful = len(self.patch(0, int(far[0]) if len(far) else int(dist.argmax()))[0]) <= self.largest
         if self.useful:
-            out = model.compute_graph(g, forces=False, virial=False, node_energy=True)
+            out = model.compute_graph(self.graph, forces=False, virial=False, node_energy=True)
             self.site_energy = np.array(out["node_energy"], dtype=np.float64)
-
-    def _hops(self, seeds, depth):
-        dist = self.dist
-        dist.fill(-1)
-        dist[seeds] = 0
-        front = np.asarray(seeds)
-        for d in range(1, depth + 1):
-            reached = self.receiver[_ranges(self.edge_ptr[front], self.edge_ptr[front + 1])]
-            reached = reached[dist[reached] < 0]
-            if not len(reached):
-                break
-            dist[reached] = d
-            front = np.flatnonzero(dist == d)
-        return dist
 
     def patch(self, i, j):
         """The subgraph for swapping atoms i and j: (nodes, sender, receiver, shifts, species, target rows, targets),
         with local edge indices and the two species exchanged."""
         a, b = int(self.site_of[i]), int(self.site_of[j])
-        dist = self._hops([a, b], 2 * self.layers - 1)
+        dist = self.hops([a, b], 2 * self.layers - 1)
         rows = np.flatnonzero(dist >= 0)
         first, last = self.edge_ptr[rows], self.edge_ptr[rows + 1]
-        edges = _ranges(first, last)
+        edges = ranges(first, last)
         sender = self.receiver[edges]  # the reverse of each edge out of a row is an edge into it
         inside = self.inside
         inside.fill(False)
@@ -184,9 +143,7 @@ class _Sites:
                 local[targets], targets)
 
     def accept(self, i, j, targets, energies):
-        a, b = self.site_of[i], self.site_of[j]
-        self.species[[a, b]] = self.species[[b, a]]
-        self.site_of[[i, j]] = b, a
+        self.exchange(i, j)
         self.site_energy[targets] = energies
 
 
@@ -208,15 +165,24 @@ class SwapMonteCarlo:
     than the calls saved.
 
     local=True evaluates each proposal's energy change from the part of the graph it can
-    change: the site energies within L message-passing hops of either swapped site, from the
-    receiver rows within 2L - 1 hops (a cache of the walker's graph and site energies, rebuilt
-    after each MD block). It needs a model whose energy is a sum of local site energies
-    (TurboMACE without dispersion, charges, fields or heads) and pays for large cells, where a
-    patch is a small part of the structure; a walker whose patches would be most of its cell
-    keeps the full path. A decision within ``recheck`` eV of its threshold is made again from
-    two full evaluations, so in fp64 decisions are those of the full path (in fp32 one within
-    rounding of the threshold can differ), and the returned energies are full evaluations of
-    the final structures.
+    change, so the cost of a swap does not grow with the cell. It needs a model whose energy
+    is a sum of local site energies (TurboMACE without dispersion, charges, fields or heads)
+    and a cache of the walker, which is built again after each MD block. A walker that a swap
+    would change in nearly every part keeps the full path. There are two methods, chosen by
+    the model's device or by name:
+
+    * local="sums" (CPU models only, their default) stores the features and message sums of
+      every layer for each site: about 43 kB per atom in fp64 and 24 kB in fp32 with 128
+      channels. A layer then evaluates only the messages that change. Each proposal is
+      evaluated when it is decided, so prefetch has no effect on these walkers.
+    * local="patch" (the default on CUDA) stores the site energies alone. With L message-passing
+      steps it recomputes those within L hops of either swapped site, from the receiver rows
+      within 2L - 1 hops, and prefetched proposals go to the model in one call.
+
+    A decision within ``recheck`` eV of its threshold is made again from two full evaluations,
+    so in fp64 decisions are those of the full path (in fp32 one within rounding of the
+    threshold can differ), and the returned energies are full evaluations of the final
+    structures.
     """
 
     def __init__(self, model, *, seed=0, max_atoms=None, device=None, precision=None, radial=None, spline_tol=None,
@@ -232,6 +198,7 @@ class SwapMonteCarlo:
             raise ValueError("seed must be nonnegative")
         _validate_batch_limits(max_atoms=max_atoms)
         self.max_atoms = max_atoms
+        self._stages = None  # the layer engines of local="sums", built when first needed
 
     def _energies(self, structures, *, check=True):
         result = self.model.compute(structures, forces=False, stress=False, max_atoms=self.max_atoms)
@@ -269,8 +236,9 @@ class SwapMonteCarlo:
         return trial
 
     def _changes(self, walkers, energies, sites, moves):
-        """Each move's energy change and what accepting it needs: (trial structure, its energy) on the full path, or
-        (target sites, their new energies) on a patch."""
+        """Each move's energy change and what accepting it needs: (trial structure, its energy) on the full path,
+        (target sites, their new energies) on a patch, or nothing with stored sums, whose change is None here and is
+        evaluated when the move is decided."""
         if sites is None:  # plain lists: with one proposal per call, numpy's overhead on tiny arrays shows
             trials = []
             for s, i, j in moves:
@@ -282,8 +250,8 @@ class SwapMonteCarlo:
         from ..model import Graph
 
         full = [k for k, (s, _, _) in enumerate(moves) if sites[s] is None]
-
-        changes, updates = [None] * len(moves), [None] * len(moves)
+        changes = [None] * len(moves)
+        updates = [() if sites[s] is not None and sites[s].lazy else None for s, _, _ in moves]
         if full:
             trials = [self._swapped(walkers[moves[k][0]], *moves[k][1:]) for k in full]
             candidates = self._energies(trials, check=False)
@@ -315,6 +283,17 @@ class SwapMonteCarlo:
             start = stop
         return changes, updates
 
+    def _sites(self, at, layers, local):
+        """A walker's cache for local energy changes, or None where full evaluations take less time."""
+        if local == "patch":
+            # a B200 evaluates a full cell so fast that a patch pays only from about a third of it
+            sites = _Sites(self.model, at, layers, 0.35 if self.model.is_cuda else 0.6)
+        else:
+            if self._stages is None:
+                self._stages = Stages(self.model)
+            sites = StoredSums(self._stages, at, 0.7)  # break-even at 250 atoms on four cores, 2x faster at 500
+        return sites if sites.useful else None
+
     def _recheck(self, at, move):
         _, i, j = move
         current, trial = self._energies([at, self._swapped(at, i, j)])
@@ -326,7 +305,7 @@ class SwapMonteCarlo:
 
         prefetch is the most proposals per walker evaluated in one model call (see the class docstring), or
         "auto" to choose it from the run's acceptance and measured call times (up to 16, and 1 when that wins).
-        local=True evaluates energy changes on patches of the graph (see the class docstring); with a model it does
+        local=True, "sums" or "patch" evaluates energy changes locally (see the class docstring); with a model it does
         not support it warns and uses full evaluations. recheck is the margin in eV from a decision's threshold
         within which a local change is replaced by the difference of two full evaluations (default 1e-6 for an fp64
         model, 1e-4 otherwise: about three times the error of an fp32 energy change in a 20,000-atom cell).
@@ -359,12 +338,18 @@ class SwapMonteCarlo:
             if len(types) < 2:
                 raise ValueError("swap MC requires at least two elements in each structure")
             groups.append([np.flatnonzero(at.numbers == z) for z in types])
+        if isinstance(local, str) and local not in ("sums", "patch"):
+            raise ValueError('local must be True, False, "sums" or "patch"')
         layers = None
         if local:
             layers = _local_layers(self.model)
             if layers is None:
                 warnings.warn("local=True needs a TurboMACE model whose energy is a sum of local site energies; "
                               "using full evaluations", RuntimeWarning, stacklevel=2)
+            elif local == "sums" and self.model.is_cuda:
+                raise ValueError('local="sums" needs a CPU model')
+            elif local is True or local == "sums":
+                local = "patch" if self.model.is_cuda else "sums"
         if recheck is None:
             recheck = 1e-6 if getattr(self.model, "precision", None) == "fp64" else 1e-4
         elif not recheck >= 0:
@@ -376,19 +361,17 @@ class SwapMonteCarlo:
         for cycle in range(cycles):
             if layers is not None and sites is None:
                 try:
-                    # a B200 evaluates a full cell so fast that a patch pays only from about a third of it
-                    largest = 0.35 if self.model.is_cuda else 0.6
-                    sites = [_Sites(self.model, at, layers, largest) for at in walkers]
+                    sites = [self._sites(at, layers, local) for at in walkers]
                 except ValueError as err:
                     warnings.warn(f"{err}; using full evaluations", RuntimeWarning, stacklevel=2)
                     layers = None
-                else:
-                    sites = [site if site.useful else None for site in sites]
             left = [swaps_per_cycle] * count
             while any(left):
                 if auto is not None:
                     prefetch = min(auto.choose(count - left.count(0)), auto.largest)
-                counts = [min(n, prefetch) for n in left]
+                # stored sums are evaluated one swap at a time: nothing to gain from drawing ahead
+                counts = [min(n, 1 if sites is not None and sites[s] is not None and sites[s].lazy else prefetch)
+                          for s, n in enumerate(left)]
                 start = [rng.bit_generator.state for rng in streams] if prefetch > 1 else None
                 t0 = time.perf_counter()  # the whole round, so that host work per candidate counts too
                 moves, plans = self._propose(groups, streams, temps, counts)
@@ -411,7 +394,7 @@ class SwapMonteCarlo:
                     used = 0
                     for row, before, after, variate in plan:
                         used += 1
-                        delta = changes[row]
+                        delta = changes[row] if changes[row] is not None else sites[s].change(*moves[row][1:])
                         if not math.isfinite(delta):
                             raise ValueError("swap MC requires one finite potential energy per structure")
                         exact = sites is None or sites[s] is None

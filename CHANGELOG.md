@@ -12,6 +12,12 @@
   `result.coloring_error` estimates by how much. Two hops halved the time of exact groups in a 364-atom albite cell.
   Exact groups stay the default and now need up to 8% fewer evaluations (#1060).
 
+- `SwapMonteCarlo.run(local=True)` on the CPU stores each layer's message sums and evaluates only the messages a swap
+  changes, so its cost no longer depends on the cell. On four cores a swap in CuNi with MACE-MPA-0 medium (fp64) takes
+  about 35 ms, against 340 ms with patches and 3 s with full evaluations at 42,592 atoms. It pays from about 500 atoms
+  instead of 10,000. The cache takes about 43 kB per atom in fp64. `local="patch"` keeps the previous method, which
+  CUDA still uses (#1059).
+
 - `turbomace.bloch.gamma_limit` gives a polar insulator's phonon energies as q approaches Gamma along a direction,
   from the primitive cell alone. It takes the same Born charges and dielectric tensor as `PhononResult.gamma_limit`
   (#783).

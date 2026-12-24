@@ -85,6 +85,42 @@ void Engine::node_output(int id, double* out, const std::vector<int>& cols) cons
     for (int64_t c = 0; c < nc; ++c) out[node_perm[size_t(j)] * nc + c] = double(d[base[size_t(c)] + j * stride[size_t(c)]]);
 }
 
+void Engine::node_output_rows(int id, real* out, int64_t m, const int64_t* rows) const {
+  if (std::find(out_values.begin(), out_values.end(), id) == out_values.end())
+    throw std::invalid_argument("node_output_rows: value " + std::to_string(id) + " is not an output (add_output)");
+  const Value& v = values.at(size_t(id));
+  const int64_t N = int64_t(node_perm.size()), w = v.width();
+  if (!outputs_ready || int64_t(v.data.size()) != N * w)
+    throw std::runtime_error("node_output_rows: no values (no call since the last graph change or release_workspace)");
+  for (int64_t j = 0; j < N; ++j)
+    if (rows[j] >= m) throw std::out_of_range("node_output_rows: no row " + std::to_string(rows[j]));
+  const real* d = v.data.data();
+  TM_PARALLEL_FOR
+  for (int64_t j = 0; j < N; ++j) {
+    const int64_t r = rows[node_perm[size_t(j)]];
+    if (r < 0) continue;
+    if (v.kind != Kind::NodeFeat) {
+      std::copy(d + j * w, d + (j + 1) * w, out + r * w);
+      continue;
+    }
+    for (size_t b = 0; b < v.ir.b.size(); ++b) {
+      const int64_t bw = v.ir.block_dim(int(b)), off = v.ir.b[b].off;
+      std::copy(d + N * off + j * bw, d + N * off + (j + 1) * bw, out + r * w + off);
+    }
+  }
+}
+
+void Engine::set_input_rows(int id, const real* v, int64_t m, const int64_t* rows, int64_t n,
+                            std::shared_ptr<void> keep) {
+  if (!v) {
+    row_inputs.erase(id);
+    return;
+  }
+  for (int64_t j = 0; j < n; ++j)
+    if (rows[j] >= m) throw std::out_of_range("set_input_rows: no row " + std::to_string(rows[j]));
+  row_inputs[id] = InputRows{v, rows, m, n, std::move(keep)};
+}
+
 void Engine::add_grad_output(int id) {
   if (values.at(size_t(id)).kind == Kind::Edge) throw std::invalid_argument("add_grad_output: not a node value");
   if (std::find(grad_out_values.begin(), grad_out_values.end(), id) != grad_out_values.end()) return;
@@ -319,7 +355,7 @@ void Engine::halo_exchange(int v, bool reverse) {
 // after the first interaction layer then process only the owned rows (as the CUDA engine's tiles do).
 bool Engine::skip_ghosts() const {
   static const bool on = env_on("TM_SKIP_GHOSTS");
-  return on && halo.on && !halo.recv_user.empty();
+  return on && (receivers_ >= 0 || (halo.on && !halo.recv_user.empty()));
 }
 
 void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species,
@@ -343,6 +379,11 @@ void Engine::build_graph(int64_t N, int64_t E, int64_t S, const int32_t* species
 void Engine::build_graph_checked(int64_t N, int64_t E, int64_t S, const int32_t* species,
                                  const int32_t* system, const int32_t* sender,
                                  const int32_t* receiver) {
+  if (receivers_ > N) throw std::runtime_error("set_owned_rows: more receivers than nodes");
+  if (receivers_ >= 0)
+    for (int64_t e = 0; e < E; ++e)
+      if (receiver[e] >= receivers_)
+        throw std::runtime_error("set_owned_rows: edge " + std::to_string(e) + " ends at a node that only sends");
   owned_rows = -1;
   bool split = skip_ghosts();
   for (int64_t i = 0; split && i < N; ++i) split = species[i] >= 0 && species[i] < n_elements;  // else: exact error
@@ -368,9 +409,10 @@ void Engine::build_graph_checked(int64_t N, int64_t E, int64_t S, const int32_t*
                      order.empty() ? nullptr : order.data());
     return;
   }
-  std::vector<int32_t> key(species, species + N);  // class 1: the halo's receive rows (each once)
+  std::vector<int32_t> key(species, species + N);  // class 1: the halo's receive rows (each once), or the pure senders
   for (int32_t r : halo.recv_user)
     if (key[size_t(r)] < n_elements) key[size_t(r)] += n_elements;
+  for (int64_t r = receivers_; receivers_ >= 0 && r < N; ++r) key[size_t(r)] += n_elements;
   build_graph_host_split(g, node_perm, node_inv, edge_perm, n_elements, 2, N, E, S, key.data(), system, sender,
                          receiver);
   owned_rows = g.elem_ptr[size_t(n_elements)];
@@ -850,6 +892,8 @@ void Engine::compute_impl(int64_t N, int64_t E, int64_t S, const double* positio
     std::vector<int32_t>().swap(ish32);
   }
   if (halo.on) halo_map();
+  if (receivers_ >= 0 && (halo.on || need_forces || need_virial || need_positions))
+    throw std::invalid_argument("set_owned_rows: energies only, without a domain halo or long-range ops");
   if (need_positions && atom_vir_out_)
     throw std::invalid_argument("per-atom virials (set_atom_virial_output) are not available for polar models: the "
                                 "long-range strain terms belong to no atom");

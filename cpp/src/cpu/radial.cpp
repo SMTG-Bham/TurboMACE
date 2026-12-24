@@ -1,4 +1,8 @@
 // Radial functions (CPU backend): see radial_host.hpp.
+#include <algorithm>
+#include <functional>
+#include <iterator>
+
 #include "radial_host.hpp"
 
 #include "linear_kernel.hpp"
@@ -10,6 +14,56 @@ RadialFn* get_radial(Engine& eng, int value_id) {
   auto* p = static_cast<RadialFn*>(eng.val(value_id).provider);
   if (!p) throw std::runtime_error("value is not a radial function");
   return p;
+}
+
+namespace {
+// A radial function of another engine (Engine::share_radial): the source keeps the tables, and its op forms the exact
+// MLP's rows of a call for this engine's graph.
+struct SharedRadialOp : Op {
+  RadialOp& radial;
+  std::function<void(const std::vector<int32_t>&, const Graph&)> ready;  // the source's tables for these elements
+  explicit SharedRadialOp(RadialOp& r) : radial(r) {}
+  std::string name() const override { return "radial"; }
+  void declare(Engine& eng) override {
+    Value& v = eng.val(out);
+    v.kind = Kind::Edge;
+    v.cols = 0;
+    v.provider = static_cast<RadialFn*>(&radial);
+  }
+  bool covers_distances(const Graph& g) const override { return radial.covers_distances(g); }
+  void prepare(Engine& eng, const Graph& g) override { ready(eng.present, g); }
+  void forward(Engine& eng, const Graph& g) override { radial.forward(eng, g); }
+};
+}  // namespace
+
+void Engine::share_radial(int id, Engine& source, int source_id) {
+  RadialOp* own = nullptr;
+  for (auto& op : source.ops)
+    if (op->out == source_id) own = dynamic_cast<RadialOp*>(op.get());
+  if (!own || &source == this)
+    throw std::invalid_argument("share_radial: value " + std::to_string(source_id) + " is not another engine's radial");
+  for (auto& op : ops) {
+    if (op->out != id || op->name() != "radial") continue;
+    auto shared = std::make_unique<SharedRadialOp>(*own);
+    shared->in = op->in;
+    shared->out = id;
+    shared->ready = [&source, own](const std::vector<int32_t>& els, const Graph& graph) {
+      std::vector<int32_t> all;  // both sets are sorted
+      std::set_union(source.present.begin(), source.present.end(), els.begin(), els.end(), std::back_inserter(all));
+      if (all != source.present) {
+        source.present = std::move(all);
+        source.prepared = false;  // its other ops prepare at its next call
+      } else if (source.prepared && own->covers_distances(graph)) {
+        return;
+      }
+      own->prepare(source, graph);
+    };
+    shared->declare(*this);
+    op = std::move(shared);
+    prepared = false;
+    return;
+  }
+  throw std::invalid_argument("share_radial: value " + std::to_string(id) + " is not a radial op");
 }
 
 std::unique_ptr<Op> make_radial_op(const std::string& kind, const Params& p) {

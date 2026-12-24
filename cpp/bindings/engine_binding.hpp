@@ -256,6 +256,45 @@ inline void bind_engine(nb::module_& m, const char* name) {
             e.node_output(id, o.data(), cols);
           },
           nb::arg("id"), nb::arg("out"), nb::arg("cols") = std::vector<int>())
+      // Rows of the caller's arrays in place of whole inputs and outputs, in the feature type (Engine::set_input_rows,
+      // node_output_rows): what an engine that updates part of a structure reads and writes
+      .def(
+          "set_input_rows",
+          [](Engine& e, int id, nb::object values, nb::object rows) {
+            // node j of the next calls takes row rows[j] of values [m, width], or zeros where rows[j] < 0; the arrays
+            // are read during the calls (kept alive here, not copied). None: back to set_input
+            if (values.is_none()) return e.set_input_rows(id, nullptr, 0, nullptr, 0);
+            using Rows = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+            using Reals = nb::ndarray<const real, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+            auto keep = std::make_shared<std::pair<Reals, Rows>>();
+            if (!nb::try_cast(values, keep->first, false) || !nb::try_cast(rows, keep->second, false))
+              throw nb::value_error("set_input_rows needs C-contiguous arrays: values [m, width] in the engine's "
+                                    "feature type and rows [N] int64");
+            const auto& [v, r] = *keep;
+            if (int64_t(v.shape(1)) != e.val(id).width()) throw nb::value_error("set_input_rows: wrong width");
+            e.set_input_rows(id, v.data(), int64_t(v.shape(0)), r.data(), int64_t(r.size()), keep);
+          },
+          nb::arg("id"), nb::arg("values").none(), nb::arg("rows").none())
+      .def(
+          "node_output_rows",
+          [](Engine& e, int id, nb::object out, nb::object rows) {
+            // an output (add_output) of the last call: node j's row into row rows[j] of out [m, width], skipped where
+            // rows[j] < 0
+            nb::ndarray<real, nb::ndim<2>, nb::c_contig, nb::device::cpu> o;
+            nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> r;
+            if (!nb::cast<bool>(out.attr("flags").attr("writeable")) || !nb::try_cast(out, o, false) ||
+                !nb::try_cast(rows, r, false))
+              throw nb::value_error("node_output_rows needs C-contiguous arrays: a writable out [m, width] in the "
+                                    "engine's feature type and rows [N] int64");
+            if (int64_t(o.shape(1)) != e.val(id).width() || r.size() != e.internal_to_user_nodes().size())
+              throw nb::value_error("node_output_rows: wrong width or number of rows");
+            nb::gil_scoped_release release;
+            e.node_output_rows(id, o.data(), int64_t(o.shape(0)), r.data());
+          },
+          nb::arg("id"), nb::arg("out"), nb::arg("rows"))
+      .def("set_owned_rows", &Engine::set_owned_rows, nb::arg("n"))
+      .def("share_radial", &Engine::share_radial, nb::arg("id"), nb::arg("source"), nb::arg("source_id"),
+           nb::keep_alive<1, 3>())
       .def("debug_value",
            [](Engine& e, int id) {
              // (data, grad) of a value, node rows in user order (debugging only)
