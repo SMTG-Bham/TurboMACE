@@ -442,18 +442,19 @@ def test_direct_calculation_invalidates_optional_results(staged, monkeypatch, sh
     assert "energies" in previous and "stresses" in previous
 
 
-@pytest.mark.parametrize("delay", [15, 255])
-def test_short_io_preserves_pending_trial(staged, monkeypatch, delay):
+@pytest.mark.parametrize("delay,skin", [(15, 1.), (255, 1.), (255, 2.)])
+def test_short_io_preserves_pending_trial(staged, monkeypatch, delay, skin):
     """A hit advances the trial exactly once. A fallback leaves it to the normal path."""
     calc, atoms, inner = staged
+    calc.neighbors.skin = skin
     outer = calc.neighbors._ref
     outer.update(version=inner["version"], pos=atoms.positions.copy(), inner=delay - 2, inner_delay=delay,
                  condition=1., roundoff=1.e-12, position_scale=np.abs(atoms.positions).max())
     calc.neighbors._small_motion = Mock(side_effect=AssertionError("used inner test on nominal list"))
-    atoms.positions[-1, 0] += .49
+    atoms.positions[-1, 0] += .5 * skin - .01
     assert calc._short_ase(atoms, ["forces"])
     assert outer["inner"] == delay - 1
-    atoms.positions[-1, 0] = outer["pos"][-1, 0] + .5 - 1.e-13
+    atoms.positions[-1, 0] = outer["pos"][-1, 0] + .5 * skin - 1.e-13
     assert not calc._short_ase(atoms, ["forces"])  # within the roundoff guard
     atoms.positions[:] = outer["pos"]
     with monkeypatch.context() as ctx:

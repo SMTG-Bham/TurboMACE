@@ -110,7 +110,9 @@ def test_short_mixed_basis(tmp_path, checkpoint):
     expected = [True, False, False, True] if checkpoint == "TM_REPEATED_MPA0" else [True, False, True]
     for name, precision, opts in (("auto", "mixed", {}), ("prior", "mixed", {"TM_MX_BASIS_MIN": "300"}),
                                   ("exact", "fp64", {})):
-        env = python_env({"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0", **opts}, remove=controls)
+        # The degree limit counts stored edges: keep the inactive ones in the rows (TM_SKIN_ROWS).
+        env = python_env({"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0", "TM_SKIN_ROWS": "0", **opts},
+                         remove=controls)
         child = run_python(_RUN, tmp_path / f"{name}.npz", checkpoint, precision, cwd=ROOT, env=env,
                            options=("-S",) if sys.flags.no_site else ())
         logs = child.stderr.split("BASIS CASE ")[1:]
@@ -206,7 +208,8 @@ def test_sm80_cached_basis(tmp_path, checkpoint):
          "TM_GEOM_", "TM_BASIS_", "TM_RO_", "TM_SYMLIN", "TM_FUSE")))
     for name, precision, opts in (("auto", "fp32", {}), ("prior", "fp32", {"TM_SM80_BASIS_LOC": "0"}),
                                   ("exact", "fp64", {})):
-        env = python_env({"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0", **opts}, remove=controls)
+        env = python_env({"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0", "TM_SKIN_ROWS": "0", **opts},
+                         remove=controls)
         child = run_python(_RUN, tmp_path / f"{name}.npz", checkpoint, precision, "locations", cwd=ROOT, env=env,
                            options=("-S",) if sys.flags.no_site else ())
         logs = child.stderr.split("BASIS CASE ")[1:]
