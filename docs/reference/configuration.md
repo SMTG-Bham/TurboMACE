@@ -93,7 +93,8 @@ full signatures.
 | `check_geometry=True` | Synchronise the CUDA or resident HIP tensor call to check geometry. The default trusts the supplied geometry. |
 | `host_cells` | Supply a matching float64 host copy of tensor cells to avoid a readback for polar or dispersion calculations. |
 
-The CUDA ASE calculator uses `skin="auto"` by default. On a dense fixed cell it
+The CUDA ASE calculator uses `skin="auto"` by default. On SM80 and SM100 this is
+up to 2 Å [where MD uses that width](../guide/compute.md#ase-calculator-lists). On a dense fixed cell it
 can try a [shorter list](../guide/compute.md#ase-calculator-lists) after repeated
 calls. SM80 starts on call 16 from 64 atoms. SM100 uses call 256 at
 64 to 1,023 atoms. Other eligible CUDA lists below 2,048 atoms start

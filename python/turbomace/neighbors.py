@@ -12,7 +12,7 @@ from typing import Callable, List, Sequence, Tuple
 import numpy as np
 
 from ._graph_version import next_graph_version
-from ._env import env_get, env_off
+from ._env import env_get, env_off, env_set
 from ._memory import _is_oom
 
 
@@ -1469,6 +1469,39 @@ def resolve_skin(skin, n_atoms: int, cuda: bool) -> float:
     return float(skin)
 
 
+# skin="auto" where the engine reads only the edges inside the cutoff (TM_SKIN_ROWS, by default on these GPUs from 8
+# atoms): a wide skin then costs a call little and saves most rebuilds. The average row stays below 200 edges, so few or
+# none pass the 256 of the engine's own search.
+PACKED_SKIN, PACKED_SKIN_NEIGHBOURS = 2.0, 200
+PACKED_SKIN_GPUS = (8, 0), (10, 0)
+
+
+def _mp_program(model) -> bool:
+    """Whether ``model`` runs the operations of MP-0 or MPA-0 with spline radial functions."""
+    from ._repeated import _MP, _MPA
+    from .model import TurboMACE
+
+    return (type(model) is TurboMACE and model.radial == "spline" and getattr(model, "dispersion", None) is None
+            and " ".join(op.op for op in model.program.ops) in (_MP, _MPA))
+
+
+def packed_skin(model, n: int, cell, pbc, device=None) -> float:
+    """The automatic skin in Angstrom for calls of one structure whose lists have the active edges first, or 0 for the
+    usual width (:func:`resolve_skin`). ``device`` is the model's own unless given."""
+    import torch
+
+    if (not 8 <= n <= 65536 or not np.all(pbc) or torch.version.hip is not None or not _mp_program(model)
+            or (env_set("TM_DETERMINISTIC") and not env_off("TM_DETERMINISTIC"))
+            or any(env_off(name) for name in ("TM_SKIN_ROWS", "TM_JIT", "TM_CONV_ATOMIC"))):
+        return 0.0
+    if device is None:
+        device = torch.device("cuda", model._cuda_index())
+    if not env_set("TM_SKIN_ROWS") and torch.cuda.get_device_capability(device) not in PACKED_SKIN_GPUS:
+        return 0.0
+    sphere = PACKED_SKIN_NEIGHBOURS * abs(np.linalg.det(cell)) / n
+    return min(PACKED_SKIN, (sphere * 0.75 / np.pi) ** (1 / 3) - model.r_max)
+
+
 def call_atoms(sizes, budget: int, max_systems=None) -> int:
     """The most atoms one engine call of a batched run holds: its largest ``max_systems`` structures (all of them
     when ``None``), capped at the atom budget. ``skin="auto"`` goes by this number."""
@@ -1576,6 +1609,9 @@ class SkinGraphBuilder:
         Graph version of the current list (changes only on a rebuild; ``-1`` if ``skin <= 0``).
     skin : float
         The skin in use (with ``"auto"``: that of the last structure, 1.0 before the first).
+    wider : callable or None
+        ``wider(n, cell, pbc)``: a wider skin that ``"auto"`` takes for a structure, 0 for none (default ``None``; the
+        ASE calculator sets :func:`packed_skin` for its CUDA model).
     """
 
     def __init__(self, cutoff: float, species_of: Callable, skin=0.5,
@@ -1589,6 +1625,7 @@ class SkinGraphBuilder:
         self.n_builds = 0
         self.version = -1
         self.device_lists = 0
+        self.wider = None
         self._ref = None
         self._ase_midpoint_used = False
 
@@ -1602,12 +1639,12 @@ class SkinGraphBuilder:
         new.__dict__.pop("_small_motion", None)
         return new
 
-    def _size_skin(self, atoms):
-        """``skin="auto"``: the skin for this structure's size; a different one drops the stored list."""
+    def _size_skin(self, n, cell, pbc):
+        """``skin="auto"``: the skin of this structure's next list."""
         if self._auto:
-            skin = resolve_skin("auto", len(atoms), self._cuda)
-            if skin != self.skin:
-                self.skin, self._ref = skin, None
+            self.skin = resolve_skin("auto", n, self._cuda)
+            if self.wider is not None:
+                self.skin = max(self.skin, self.wider(n, cell, pbc))
 
     def reusable(self, atoms) -> bool:
         """Whether the stored list is still valid for ``atoms`` under the rule in the class docstring."""
@@ -1768,7 +1805,6 @@ class SkinGraphBuilder:
             cell = np.asarray(atoms.cell.array, dtype=np.float64)
             pbc = np.asarray(atoms.pbc, dtype=bool)
             if (len(pos) == ref["n"] and pos.flags.c_contiguous
-                    and self.skin == resolve_skin("auto", len(pos), self._cuda)
                     and cell.tobytes() == ref["cell"].tobytes()
                     and _same_flags(pbc, ref["pbc"]) and _same_flags(atoms.numbers, ref["numbers"])
                     and env_get("TM_DETERMINISTIC") in (None, "", "0")
@@ -2031,11 +2067,11 @@ class SkinGraphBuilder:
         return anchor if _core._skin_fixed_motion(pos, anchor, limit) else None
 
     def _refresh(self, atoms):
-        self._size_skin(atoms)
         cell = np.asarray(atoms.cell.array, dtype=np.float64)
         pbc = np.asarray(atoms.pbc, dtype=bool)
         pos = np.asarray(atoms.positions, dtype=np.float64)
         if not self.reusable(atoms):
+            self._size_skin(len(atoms), cell, pbc)
             device = self.backend == "cuda" and len(atoms) <= self.device_lists and _device_lists_on()
             anchor = None
             # Repeated recentering would move the list behind a drifting system.

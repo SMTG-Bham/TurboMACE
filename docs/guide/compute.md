@@ -94,8 +94,17 @@ For repeated `compute_graph` calls with a fixed CUDA device graph and host posit
 
 ## ASE calculator lists
 
-`TurboMACECalculator(model, skin="auto")` starts with a 1.0 Å outer skin below
-1,024 atoms on CUDA and 0.5 Å from 1,024 onwards.
+On A100 and B200, `TurboMACECalculator(model, skin="auto")` uses a skin of up
+to 2 Å for MP-0 and MPA-0 type models with spline evaluation, under the
+[same rule as MD](md.md#neighbour-list-skin). It covers fully periodic
+structures of 8 to 65,536 atoms. The calculator applies the rule at each neighbour
+search, and `calc.neighbors.skin` holds the width. `TM_SKIN_ROWS=0` restores
+the widths below, and `TM_DETERMINISTIC=1` always uses them.
+
+Other CUDA calls start with a 1.0 Å outer skin below 1,024 atoms and 0.5 Å from
+1,024 onwards. The midpoint search, the wider search, `TM_SM80_ASE_SHELL` and
+the 0.625 Å list described below apply only to these two widths. The 0.1 Å list
+also applies to the wide skin.
 
 On A100 and B200, a restart can begin near one extreme of a bounded
 vibration. If a dense, fully periodic 64–1,023 atom list expires in its

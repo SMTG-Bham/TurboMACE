@@ -311,3 +311,27 @@ def test_md_widens_the_automatic_skin(monkeypatch):
         md = MD(m, ensemble=NVT(Langevin()), timestep=0.25, seed=1)
         r, st = md.run(crystal(), temperature=300, steps=40, return_stats=True)
         assert not r.failed and st.skin == width and packed(m) == (on == "1")
+
+
+@default_path
+@pytest.mark.parametrize("precision", ["fp64", "fp32", "mixed"])
+def test_calculator_widens_the_automatic_skin(precision, monkeypatch):
+    """One 2 A list of the ASE calculator matches fresh searches while pairs cross the cutoff and the cell changes."""
+    from turbomace.ase import TurboMACECalculator
+
+    m, atoms = load(variant_export("residual"), device="cuda", precision=precision), crystal()
+    fresh = TurboMACECalculator(load(variant_export("residual"), device="cuda", precision=precision), skin=0)
+    for on, width in (("0", 1.0), ("1", 2.0)):
+        monkeypatch.setenv("TM_SKIN_ROWS", on)
+        calc = TurboMACECalculator(m)
+        steps = frames(atoms, 0.9 * width, 20)
+        for a in steps[14:]:
+            a.set_cell(a.cell.array @ (np.eye(3) + [[0, 2e-3, 0], [0, 1e-3, 0], [0, 0, -1e-3]]), scale_atoms=True)
+        for i, a in enumerate(steps):
+            a.calc = calc
+            energy, forces, stress = a.get_potential_energy(), a.get_forces(), a.get_stress()
+            fresh.calculate(a, ["energy", "forces", "stress"])
+            close(energy, fresh.results["energy"], precision, f"{on} {i} energy")
+            close(forces, fresh.results["forces"], precision, f"{on} {i} forces")
+            close(stress, fresh.results["stress"], precision, f"{on} {i} stress")
+        assert calc.neighbors.skin == width and calc.neighbors.n_builds == 1 and packed(m) == (on == "1")

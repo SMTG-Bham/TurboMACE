@@ -10,6 +10,11 @@
   at 1,080 and 5% at 5,000. Rounding can change. Set `TM_SKIN_ROWS=0` to
   compare.
 
+- The ASE calculator's `skin="auto"` uses the same widths of up to 2 Å on
+  A100 and B200. Force calls in SrTiO3 MD at 1000 K on B200 take about 15%
+  less time at 40 to 1,080 atoms and 5% at 5,000. Set `TM_SKIN_ROWS=0` to
+  compare.
+
 - CUDA MD spends less time between force evaluations. Langevin runs of one
   system split the integrator kernels over the GPU above 256 atoms on
   SM100 and 1,280 elsewhere. Up to 8,192 atoms the neighbour-list check

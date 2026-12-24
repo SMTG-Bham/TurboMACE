@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import os
+from functools import partial
 from typing import Optional
 
 import numpy as np
@@ -19,7 +20,8 @@ from ._env import env_get
 from .model import _PACKED_IO_MAX_ATOMS, _REGEN_CHECK_ATOMS, _check_pending_result, resolve_potential
 from ._threads import omp_threads
 from ._stress import stress_volume
-from .neighbors import ASE_INNER_DELAY, AUTO_SKIN_ATOMS, AUTO_SKIN_SMALL, SkinGraphBuilder, check_neighbor_backend
+from .neighbors import (ASE_INNER_DELAY, AUTO_SKIN_ATOMS, AUTO_SKIN_SMALL, SkinGraphBuilder, check_neighbor_backend,
+                        packed_skin)
 
 #: The keywords of ASE's ``Calculator.__init__`` the calculator passes on; any other raises ``TypeError``.
 _ASE_KEYWORDS = frozenset(("restart", "ignore_bad_restart_file", "label", "atoms", "directory"))
@@ -117,10 +119,13 @@ class TurboMACECalculator(Calculator):
         (``device="cuda"`` matches any CUDA device). D4 dispersion reads the total charge from
         ``atoms.info`` and invalidates cached results when it changes.
     skin : float or "auto", optional
-        Verlet skin in Angstrom. The default ``"auto"`` is 1.0 for a structure of under 1024
-        atoms on a CUDA model and 0.5 otherwise (larger structures, other devices): a small GPU
-        evaluation is limited by its launches, not by its pairs, so the wider skin costs little
-        there and saves most of the list rebuilds. The neighbour list is built out to
+        Verlet skin in Angstrom. The default ``"auto"`` is up to 2.0 where the engine reads only the
+        edges inside the cutoff (:func:`~turbomace.neighbors.packed_skin`: one fully periodic structure
+        of 8 to 65536 atoms and an MP-0 or MPA-0 type spline model on SM80 or SM100). Elsewhere it
+        is 1.0 for a structure of under 1024 atoms on a CUDA model and 0.5 otherwise (larger
+        structures, other devices): a small GPU evaluation is limited by its launches, not by its
+        pairs, so the wider skin costs little there and saves most of the list rebuilds. The
+        neighbour list is built out to
         ``r_max + skin`` and reused across calls while no pair can have entered the cutoff,
         including under a changing cell (see :class:`~turbomace.neighbors.SkinGraphBuilder`), so
         MD, relaxations and finite-difference loops rebuild it only now and then. The extra edges
@@ -220,6 +225,7 @@ class TurboMACECalculator(Calculator):
         if (getattr(self.model, "is_cuda", False) and getattr(self.model, "dispersion", None) is None
                 and not getattr(self.model, "takes_system_inputs", False)):
             self.neighbors.device_lists = _PACKED_IO_MAX_ATOMS  # the CUDA fast path's structures (_compute_skin_cuda)
+            self.neighbors.wider = partial(packed_skin, self.model)
         self._feature_state = None
         self._dispersion_charge_state = None
         self._polar_state = None
@@ -381,7 +387,7 @@ class TurboMACECalculator(Calculator):
         """Submit the currently valid list and collect packed results directly for a small fixed cell."""
         nl, model = self.neighbors, self.model
         outer = nl._ref
-        if (outer is None or not outer.get("ase_short") or not nl._auto or not nl._cuda or nl.skin != AUTO_SKIN_SMALL
+        if (outer is None or not outer.get("ase_short") or not nl._auto or not nl._cuda or nl.skin < AUTO_SKIN_SMALL
                 or not 64 <= outer["n"] < AUTO_SKIN_ATOMS or "shell" in outer or "try_wider" in outer
                 or "ase_fixed" not in (getattr(model, "_skin_rec", None) or ())
                 or env_get("TM_DETERMINISTIC") not in (None, "", "0")
