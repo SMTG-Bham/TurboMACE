@@ -11,6 +11,12 @@ from turbomace import load
 pytestmark = [pytest.mark.cuda, requires_cuda]
 
 
+@pytest.fixture(autouse=True)
+def narrow_lists(monkeypatch):
+    """These tests follow the narrow lists. ``_check_wide`` turns the 2 A ones on."""
+    monkeypatch.setenv("TM_SKIN_ROWS", "0")
+
+
 @pytest.fixture(scope="module", params=["synthetic", "TM_REPEATED_MP0", "TM_REPEATED_MPA0"])
 def potential(request):
     if request.param == "synthetic":
@@ -395,7 +401,8 @@ def test_portable_admission_preserves_bare_policy(portable_fp32, monkeypatch):
     a = _atoms(2)
     assert _auto_skin.evaluate(m, a[:8], stress=True, single=True) is True
     monkeypatch.setattr(m, "_auto_skin_supported", (True, False))
-    assert _auto_skin.evaluate(m, a[:8], stress=True, single=True) is None
+    assert _auto_skin.evaluate(m, a[:8], stress=True, single=True) is False
+    assert _auto_skin.evaluate(m, a[:7], stress=True, single=True) is None
     monkeypatch.setattr(m, "_auto_skin_supported", (True, True))
     assert _auto_skin.evaluate(m, a, stress=True, single=True) is False
     assert _auto_skin.evaluate(m, a, stress=True, single=False) is True
@@ -470,8 +477,8 @@ def test_sm100_singleton_limits(model, monkeypatch):
     monkeypatch.setattr(model, "_auto_skin_supported", (True, False), raising=False)
     monkeypatch.setattr(_auto_skin, "_run", lambda m, a, stress, portable: not portable)
     a = _atoms(26)
-    for n in (63, 64, 32768, 32769, 131072, 131073):
-        assert _auto_skin.evaluate(model, a[:n], True, False) is (True if 64 <= n <= 131072 else None)
+    for n in (7, 8, 64, 32768, 32769, 131072, 131073):
+        assert _auto_skin.evaluate(model, a[:n], True, False) is (True if 8 <= n <= 131072 else None)
 
 
 def test_sm100_singleton_reuses_checked_topology(model):
@@ -1251,3 +1258,80 @@ def _check_image_stage(precision):
         fresh = m.compute(atoms, skin=0.)
         for key, atol in (("energy", len(atoms) * 1e-6), ("forces", 1e-5), ("stress", 1e-7)):
             np.testing.assert_allclose(result[key], fresh[key], atol=atol, rtol=0.)
+
+
+def _walk(atoms, steps, step):
+    """``atoms`` and ``steps`` more structures. Each atom moves up to ``step`` times 1.7 A a step in its own direction."""
+    out = [atoms.copy()]
+    drift = step * np.cos(np.arange(3 * len(atoms)).reshape(-1, 3))
+    for _ in range(steps):
+        out.append(out[-1].copy())
+        out[-1].positions += drift
+    return out
+
+
+def _wide_run(m, structures, single, tol):
+    """The width of the automatic list after each call. Every result is checked against a fresh search."""
+    outs, widths, lists = [], [], []
+    for a in structures:
+        outs.append(m.compute(a if single else [a]))
+        nl = m._auto_nl
+        widths.append(nl.skin if nl is not None else 0.)
+        if nl is not None and all(nl is not old for old in lists):
+            lists.append(nl)
+    m._auto_nl = m._auto_probe = None
+    for i, (a, out) in enumerate(zip(structures, outs)):
+        fresh = m.compute(a if single else [a], skin=0)
+        for key, atol in zip(("energy", "forces", "stress"), tol):
+            if key != "energy":  # rounding follows the largest value: the drift brings some atoms close
+                atol *= max(1., np.abs(fresh[key]).max() / 10)
+            np.testing.assert_allclose(out[key], fresh[key], atol=atol, rtol=0, err_msg=f"{i} {key}")
+    return widths, len(lists)
+
+
+def _check_wide(m, monkeypatch, single, tol):
+    monkeypatch.setenv("TM_SKIN_ROWS", "1")
+    atoms = _atoms(3)
+    # The second call sees a close structure and starts the list. The drift leaves it at least once.
+    widths, lists = _wide_run(m, _walk(atoms, 28, .06), single, tol)
+    assert widths == [0.] + 28 * [2.] and 2 <= lists <= 4
+    # Tiny moves and a changing cell keep the narrow list until it expires.
+    assert _wide_run(m, _walk(atoms, 4, .001), single, tol) == ([0.] + 4 * [.04], 1)
+    cells = _walk(atoms, 8, .03)
+    for i, a in enumerate(cells):
+        a.set_cell(a.cell.array * (1 + 1e-4 * i), scale_atoms=True)
+    widths, _ = _wide_run(m, cells, single, tol)
+    assert 0 < widths[1] <= .32 and widths[-1] == 2.
+    # A larger step takes the wide list at once.
+    assert _wide_run(m, _walk(atoms, 3, .2), single, tol)[0] == [0.] + 3 * [2.]
+    # Unrelated structures have a fresh search each. So has a call with other elements.
+    far = [atoms.copy() for _ in range(3)]
+    for i, a in enumerate(far):
+        a.rattle(.6, seed=i)
+    assert _wide_run(m, far, single, tol) == ([0.] * 3, 0)
+    other = _walk(atoms, 6, .06)
+    for a in other[4:]:
+        a.numbers[-1] = 8
+    m.compute(other[-1], skin=0)  # (preparing the tables of another element changes the last digits of the others)
+    _wide_run(m, other, single, tol)
+    # The switches that keep the usual widths.
+    for name in ("TM_SKIN_ROWS", "TM_CONV_ATOMIC", "TM_JIT", "TM_ASE_DEVICE_LIST"):
+        with monkeypatch.context() as ctx:
+            ctx.setenv(name, "0")
+            widths, _ = _wide_run(m, _walk(atoms, 6, .06), single, tol)
+            assert 0 < max(widths) <= 1., name
+
+
+def test_wide_list(model, monkeypatch):
+    """Successive close structures share one 2 A list where the engine reads the edges inside the cutoff only."""
+    tol = (1e-7, 1e-8, 1e-10)
+    _check_wide(model, monkeypatch, True, tol)
+    # The smallest cell, also with the narrow lists.
+    small = _walk(_atoms(1), 12, .03)
+    assert _wide_run(model, small, True, tol)[0] == [0.] + 12 * [2.]
+    monkeypatch.setenv("TM_SKIN_ROWS", "0")
+    assert 0 < max(_wide_run(model, small, True, tol)[0]) <= 1.
+
+
+def test_wide_list_portable(portable_fp32, monkeypatch):
+    _check_wide(portable_fp32, monkeypatch, False, (4e-4, 3e-5, 3e-7))

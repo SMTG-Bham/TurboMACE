@@ -9,7 +9,7 @@ from ._repeated import _MP, _MPA
 from ._stress import stress_volume
 from ._env import env_get
 from .model import _raw_stream, _skin_species
-from .neighbors import SkinGraphBuilder, _device_lists_on, _same_flags
+from .neighbors import SkinGraphBuilder, _device_lists_on, _same_flags, packed_skin
 
 try:
     from ase import Atoms as _Atoms
@@ -74,6 +74,11 @@ def _sm80_md_width(model, atoms, nl):
     return _SM80_MD_SKIN if _core._skin_fixed_motion(atoms.positions, last, .05) else 0.
 
 
+def _wide(model, atoms):
+    """The width of a list whose skin costs a call little (:func:`~turbomace.neighbors.packed_skin`), or zero."""
+    return packed_skin(model, len(atoms), atoms.cell.array, atoms.pbc) if _device_lists_on() else 0.
+
+
 def _build_width(model, atoms, nl, portable=False):
     """Sampling selects a padding width only. It never authorises reuse."""
     n = len(atoms)
@@ -82,6 +87,9 @@ def _build_width(model, atoms, nl, portable=False):
     cell = atoms.cell.array
     previous = getattr(model, "_auto_probe", None)
     model._auto_probe = n, cell.copy(), sample
+    if nl is not None and nl.skin > 1. and model._auto_hits >= 4 and _same_flags(atoms.numbers, nl._ref["numbers"]):
+        # This list was reused, and its atoms have since moved too far for the tests below.
+        return _wide(model, atoms) or None
     skip = getattr(model, "_auto_skip", 0)
     if skip:
         model._auto_skip = skip - 1
@@ -90,6 +98,10 @@ def _build_width(model, atoms, nl, portable=False):
         ref = nl._ref
         if ref["n"] != n:
             return None
+        wide = _wide(model, atoms)
+        if (wide > nl.skin and _same_flags(atoms.numbers, ref["numbers"])
+                and _core._skin_fixed_motion(sample, ref["pos"][::step].copy(), max(.48, 4 * nl.skin))):
+            return wide  # a nearby structure left the narrow list
         if portable:
             width = _sm80_md_width(model, atoms, nl)
             if width:
@@ -126,6 +138,9 @@ def _build_width(model, atoms, nl, portable=False):
     # Require closer initial frames in the extended range. An expired
     # list can still grow using the hits recorded before expiry.
     limit = .16 if portable and nl is None and not 216 <= n <= 13824 else .48
+    # A wide list outlasts larger moves.
+    wide = _wide(model, atoms) if nl is None and _core._skin_small_motion(sample, old, 1.) else 0.
+    limit = max(limit, min(1., wide))
     if not _core._skin_small_motion(sample, old, limit):
         # A bounded excursion in a fixed cell can outlive a narrow list.
         # Try a wider search once. Every later hit still checks all atoms.
@@ -137,9 +152,13 @@ def _build_width(model, atoms, nl, portable=False):
     if cell.tobytes() != old_cell.tobytes() and not np.max(np.abs(cell - old_cell)) <= .25:
         return None
     if nl is None:
+        # Tiny moves and a changing cell start on a narrow list. It costs less per call, and may never expire.
         if _core._skin_small_motion(sample, old, .04):
             return .04
-        return .16 if _core._skin_small_motion(sample, old, .16) else .32
+        small = _core._skin_small_motion(sample, old, .16)
+        if wide and not (small and cell.tobytes() != old_cell.tobytes()):
+            return wide
+        return .16 if small else .32
     if model._auto_hits >= 4:
         # A projected list must qualify again on every new search.
         return .32 if 2048 <= n <= 65536 and nl.skin in _SM80_MD_LEADS else nl.skin
@@ -614,7 +633,8 @@ def _run(model, atoms, stress, portable):
 
     width = _build_width(model, atoms, nl, portable)
     if width is None:
-        return _fresh_small(model, atoms, stress) if len(atoms) < 128 else None
+        # (below 64 atoms the engine's own search is faster than this one, except on the portable path)
+        return _fresh_small(model, atoms, stress) if (8 if portable else 64) <= len(atoms) < 128 else None
     old = ref if nl is not None else None
     if portable and len(atoms) > 32768 and not _large_list_room(model, len(atoms), old):
         return None
@@ -688,7 +708,7 @@ def evaluate(model, atoms, stress, single):
     if (not sm100 and not portable and 64 <= n <= 32768
             and getattr(model, "_sm80_mixed_skin", False) and env_get("TM_SM80_AUTO_SKIN") != "0"):
         use_portable = True
-    if not use_portable and not (sm100 and 64 <= n <= 131072):
+    if not use_portable and not (sm100 and 8 <= n <= 131072):
         return None
     try:
         return _run(model, atoms, stress, use_portable)
