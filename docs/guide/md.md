@@ -58,6 +58,22 @@ committee implementation for this check.
 
 With `trajectory_interval=N`, `result.trajectory` holds the positions every N steps as an array of shape (frames, atoms, 3) in Å. `result.trajectory_steps` gives each frame's step number. Frames store positions only, not the cell.
 
+## Neighbour-list skin
+
+The list reaches `r_max + skin` and lasts until an atom has moved half the
+skin. With one structure on SM80 or SM100, each call moves the neighbours
+inside the cutoff to the front of each atom's list, and the convolutions
+read only those ([`TM_SKIN_ROWS`](../reference/configuration.md)). A wide
+skin then costs little per step and saves most rebuilds.
+
+With `skin="auto"`, MP-0 and MPA-0 type models with spline evaluation then
+use up to 2 Å for a fully periodic structure of 8 to 65,536 atoms. Dense
+systems get a narrower skin, so that the list averages at most 200
+neighbours per atom. Other runs start from 1.0 Å below 1,024 atoms on CUDA
+and 0.5 Å otherwise, or take the 0.64 Å of the next two sections.
+`stats.skin` reports the width used. `TM_SKIN_ROWS=0` restores the earlier
+widths, and `TM_DETERMINISTIC=1` always uses them.
+
 ## Sparse-output NVE
 
 On SM100 the driver automatically tunes runs of at least 128 steps on
@@ -72,7 +88,8 @@ Set `TM_MD_NVE_TUNE=0` to disable tuning. Explicit
 
 Eligible runs compute the virial at logging and final steps. Below
 1,024 atoms they use a planning factor of 1.15. If the largest initial
-speed times the step is below 0.019 Å, they use a 0.64 Å skin.
+speed times the step is below 0.019 Å, they use a skin of 0.64 Å, or the
+[wider one](#neighbour-list-skin) where it applies.
 Check the selected width in the returned statistics. The prediction
 only selects the initial width. All later list validity checks still
 run. More frequent logging can make changing the captured graph costly.
@@ -86,9 +103,10 @@ above still apply. Both settings of `fix_com` are supported and the minimum
 log interval is 10 steps, the default. Temperature ramps, replica exchange
 and other thermostats keep the ordinary schedule.
 
-For fewer than 1,024 atoms, fp64 runs use a 0.64 Å skin and the 1.15
-planning factor, or the ordinary schedule if the fastest initial atom would
-travel at least 0.019 Å in one step. In fp32 and mixed a narrower list is no
+For fewer than 1,024 atoms, fp64 runs use the 1.15 planning factor and a
+skin of 0.64 Å (or the [wider one](#neighbour-list-skin) where it applies),
+or the ordinary schedule if the fastest initial atom would travel at least
+0.019 Å in one step. In fp32 and mixed a narrower list is no
 cheaper per call, so its extra rebuilds cost time on B200 (#1025) and the
 usual skin stays. Larger systems keep their usual skin and planning factor,
 and a numeric `skin` is always kept. The driver skips unused virials,

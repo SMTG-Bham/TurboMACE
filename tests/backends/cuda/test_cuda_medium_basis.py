@@ -56,7 +56,8 @@ def test_split_basis_reverse(tmp_path, precision):
         pytest.skip("requires SM100 or SM80 float and OMAT-0 and MPA-0 exports")
     sm = torch.cuda.get_device_properties(0).multi_processor_count
     for name, settings in (("auto", {}), ("scan", {"TM_CONV_BASIS_SEG": "0", "TM_RECV_COMPACT_GY": "0"})):
-        opts = {"TM_DETERMINISTIC": "0", "TM_DEBUG": "1", "TM_GRAPH": "1", **settings}
+        # The limits count stored edges, so the inactive ones stay in the rows.
+        opts = {"TM_DETERMINISTIC": "0", "TM_DEBUG": "1", "TM_GRAPH": "1", "TM_SKIN_ROWS": "0", **settings}
         env = python_env(opts, remove=("TM_CONV_BASIS_J", "TM_CONV_BASIS_SEG", "TM_CONV_ATOMIC",
                                        "TM_CONV_BWD_FUSE", "TM_RECV_COMPACT_GY"))
         log = run_python(_SCRIPT, precision, tmp_path / f"{name}.npz", cwd=ROOT, env=env).stderr

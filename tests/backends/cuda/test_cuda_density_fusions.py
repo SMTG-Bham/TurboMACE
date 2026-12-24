@@ -455,7 +455,9 @@ def test_cuda_sm80_two_warp_density(tmp_path, precision):
     if precision == "fp32":
         runs.append(("det", {"TM_DETERMINISTIC": "1"}))
     for tag, overrides in runs:
-        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", **overrides}, remove=remove)
+        # The limits count stored edges, so the inactive ones stay in the rows.
+        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", "TM_SKIN_ROWS": "0", **overrides},
+                         remove=remove)
         child = run_python(_MPA_SM80, tmp_path / f"{tag}.npz", precision, cwd=ROOT, env=env)
         cases = child.stderr.split("SM80 CASE ")[1:]
         taken = ["two warps per density pair on SM80" in case for case in cases]

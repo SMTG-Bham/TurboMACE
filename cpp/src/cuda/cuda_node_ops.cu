@@ -2243,7 +2243,7 @@ static bool sm80_short_products(const CudaEngineImpl& E, int first = 128, int la
                                 conv_atomic_on() && auto_mx_basis();
   return automatic && sizeof(fp) == 4 && E.sm80 && E.n_sm == 108 && E.mixed && !E.tf32 && E.opt.spline &&
          E.g.N >= first && E.g.N <= last && E.g.S == 1 && !E.gv.n0 && E.gv.N == E.g.N && E.present.size() == 1 &&
-         E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N && !E.halo.on && !E.repeated_weights && !E.active_tile_rows &&
+         E.live() >= 32 * E.g.N && E.live() <= 64 * E.g.N && !E.halo.on && !E.repeated_weights && !E.active_tile_rows &&
          !E.geo_tiled && !E.y_tiled && !E.energy_tiled && !E.checkpoint && !E.alch && !E.lr && !E.field_model &&
          !E.g.counts_only && !E.regen_active && E.tsegs.empty() && E.inputs.empty() && E.out_values.empty() &&
          E.grad_out_values.empty() && !rex_need(E, 1);
@@ -2747,7 +2747,7 @@ struct CLinear : COp {
   // Keep the established small-row arithmetic on dense graphs. The
   // earlier mixed crossover amplified energy errors in compressed cells.
   static bool early_mixed(const CudaEngineImpl& E) {
-    return E.g.E <= 64 * E.g.N;
+    return E.live() <= 64 * E.g.N;
   }
   // Use the fixed 128-column FMA loop with row masks on short mixed
   // graphs. Keep the general kernel for other channel layouts and views.
@@ -2756,7 +2756,7 @@ struct CLinear : COp {
     if (!enabled || !sm80_mixed || !E.mixed || !ls_ok || fp32_exact || mx_kind != 1 ||
         E.g.N < 64 || E.g.N >= 256 || E.g.S != 1 || E.gv.N != E.g.N || E.gv.n0 ||
         E.halo.on || E.alch || E.repeated_weights || E.active_tile_rows || E.geo_tiled || E.checkpoint ||
-        E.g.E < 32 * E.g.N || E.g.E > 128 * E.g.N || !auto_mx_basis()) return false;
+        E.live() < 32 * E.g.N || E.live() > 128 * E.g.N || !auto_mx_basis()) return false;
     for (const Irreps* ir : {&ir_in, &ir_out})
       for (const auto& b : ir->b)
         if (b.mul != 128) return false;
@@ -2776,7 +2776,7 @@ struct CLinear : COp {
   // tiled schedule. The same choice determines both the grid and kernel.
   bool big(const CudaEngineImpl& E) const {
     if (sm80_density_tc && E.g.N >= 4096 && E.g.N <= 65536 && E.g.S == 1 &&
-        E.present.size() == 1 && E.g.E >= 32 * E.g.N && E.g.E <= 64 * E.g.N && split_rows(E))
+        E.present.size() == 1 && E.live() >= 32 * E.g.N && E.live() <= 64 * E.g.N && split_rows(E))
       return false;
     return sizeof(fp) == 8 || tc_mode == 0;
   }
@@ -2794,12 +2794,12 @@ struct CLinear : COp {
   bool medium_mixed_rows(const CudaEngineImpl& E) const {
     return mid_linear && (E.g.N >= 512 ||
            (E.g.N >= 2LL * E.n_sm && E.g.S == 1 && E.present.size() == 3 &&
-            E.g.E > 64 * E.g.N && E.g.E <= 80 * E.g.N));
+            E.live() > 64 * E.g.N && E.live() <= 80 * E.g.N));
   }
   bool padded_mixed(const CudaEngineImpl& E, bool bwd) const {
     return mx_kind == 1 && E.mixed && (sm80_mixed || (medium_mixed_rows(E) && conv_atomic_on())) &&
-           E.g.N >= 256 && E.g.N <= 1024 && E.g.E > 64 * E.g.N &&
-           E.g.E <= (bwd || E.g.N > 768 ? 128 : 80) * E.g.N &&
+           E.g.N >= 256 && E.g.N <= 1024 && E.live() > 64 * E.g.N &&
+           E.live() <= (bwd || E.g.N > 768 ? 128 : 80) * E.g.N &&
            !E.halo.on && !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
   }
   // The reverse pass has ten independent output blocks. Its grid fills
@@ -2943,7 +2943,7 @@ struct CLinear : COp {
         if (message && env_flag("TM_DEBUG"))
           fprintf(stderr, "SM80 short mixed message, N=%lld, bwd=%d\n", (long long)E.g.N, int(bwd));
         const bool ampere_mx = sm80_mixed && (E.g.N >= 256 || message) && E.g.N <= 768 &&
-                               (early_mixed(E) || (bwd && E.g.E <= 128 * E.g.N)) &&
+                               (early_mixed(E) || (bwd && E.live() <= 128 * E.g.N)) &&
                                !E.halo.on &&
                                !E.alch && !E.repeated_weights && !E.active_tile_rows && !E.checkpoint;
         // When the graph already fills two CTAs per SM at 128 columns,
@@ -3102,7 +3102,7 @@ struct CLinear : COp {
                   fprintf(stderr, "SM80 masked linear, N=%lld, ks=%d, bwd=%d\n", (long long)N, ks, int(bwd));
                 if (ks == 4) return k_lin_small<4, 2, 4, SC, false, true, true>;
                 if (ks == 2) return k_lin_small<2, 2, 4, SC, false, true, true>;
-                if (ks == 1 && (masked_fp32 || (N >= 192 && E.g.E <= 96 * E.g.N))) {
+                if (ks == 1 && (masked_fp32 || (N >= 192 && E.live() <= 96 * E.g.N))) {
                   // The first three copies are issued before the loop.
                   // Empty terms still need the ordinary bias-only path.
                   bool populated = true;

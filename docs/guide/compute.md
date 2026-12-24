@@ -389,7 +389,8 @@ cells. The engine checks the atom and edge counts when the graph changes.
 On B200, a 128-channel fp32 model can reuse each ordered edge record for
 two channels in the forward pass. The medium-size schedule applies above
 six and below 24 atoms per streaming multiprocessor (SM) with 32–64
-edges per atom on average, including the skin. No re-export is needed.
+edges per atom on average. The skin counts unless
+[`TM_SKIN_ROWS`](../reference/configuration.md) leaves it out. No re-export is needed.
 
 On SM86, forward convolution can process two atoms per warp in fp32 from
 216 atoms for one prepared species and 512 for three. Default mixed precision
@@ -507,8 +508,8 @@ With 128 channels, three to four atoms per SM and 32 to 64 edges per atom on ave
 Dense two-species graphs with 80 to 128 edges per atom on average can
 also pair channels above six through twelve atoms per SM. Below eight
 atoms per SM in that range, eligible backward passes split each row
-four ways. The count includes neighbours in the skin. Both schedules
-work with existing exports and moving atoms.
+four ways. The count includes neighbours in the skin unless `TM_SKIN_ROWS`
+leaves them out. Both schedules work with existing exports and moving atoms.
 Above four and through six atoms per SM, eligible fp32 and mixed forward convolutions divide the neighbours among four warps. This can change the rounding of the sum. For comparisons using a single warp, set `TM_FWD_J=1` before loading the model.
 For fp64 on B200, eligible 128-channel convolutions stage 24 edges per warp when the spline rows use the expected two-plane layout and the block fits in 64 KiB of shared memory. Other layouts retain the general lookup.
 On B200, automatic tuning can compile the second mixed convolution of MP-0 and MPA-0 medium in one pass. This reduces the initial wait when no compiled kernel is cached.

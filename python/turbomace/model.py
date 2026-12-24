@@ -2206,6 +2206,12 @@ class TurboMACE:
             idx = self._cuda_device_index = int(self.device.split(":")[1]) if ":" in self.device else 0
         return idx
 
+    def _list_radius(self, version, ref):
+        """Name the radius of the next list: the CUDA engine keeps the order of a thin one without counting its edges
+        inside the cutoff (``TM_SKIN_ROWS``)."""
+        if not self.is_hip:
+            self.engine.set_list_cutoff(version, ref.get("radius", 0.0))
+
     def _compute_skin_cuda(self, atoms, ref, cell, pbc, pos, stress, node_energy, features=None, volume=None):
         """:meth:`_launch_skin_cuda` then :meth:`_collect_skin_cuda`: the result dict, or ``None`` when the fast path
         does not apply."""
@@ -2244,6 +2250,7 @@ class TurboMACE:
             sp, sy, *staged = io.stage([ref["species"], ref["system"]] + host, st, cached)
             sn, rc, sh = staged or edges
             sp, sy = sp.clone(), sy.clone()
+            self._list_radius(ver, ref)
             self.prepare_graph(sp, sy, sn, rc, sh, 1, ver)
             self._topo_dev = td = (ver, sp, sy)
         if features is None:

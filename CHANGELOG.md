@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- On A100 and B200, single-structure calls skip the neighbours in the skin.
+  Each call moves the edges inside the cutoff to the front of each atom's
+  list, and the convolutions stop there. CUDA MD with `skin="auto"` then uses
+  up to 2 Å for MP-0 and MPA-0 type models and rebuilds its lists less often.
+  SrTiO3 steps at 1000 K on B200 take about 12% less time at 320 atoms, 10%
+  at 1,080 and 5% at 5,000. Rounding can change. Set `TM_SKIN_ROWS=0` to
+  compare.
+
 - CUDA MD spends less time between force evaluations. Langevin runs of one
   system split the integrator kernels over the GPU above 256 atoms on
   SM100 and 1,280 elsewhere. Up to 8,192 atoms the neighbour-list check

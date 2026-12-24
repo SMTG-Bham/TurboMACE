@@ -52,8 +52,9 @@ def test_dense_schedule(key):
 
     if not os.getenv(key):
         pytest.skip(f"set {key} to the medium export")
-    # Native convolution caches the deterministic setting on first use.
-    env = python_env({"TM_DEBUG": "1", "TM_DETERMINISTIC": "0"},
+    # Native convolution caches the deterministic setting on first use. The limits below count stored edges, inactive
+    # ones included, so keep them in the rows (TM_SKIN_ROWS).
+    env = python_env({"TM_DEBUG": "1", "TM_DETERMINISTIC": "0", "TM_SKIN_ROWS": "0"},
                      remove=[k for k in os.environ if k.startswith(
                          ("TM_FWD_", "TM_RECV_", "TM_CONV_", "TM_JIT", "TM_GRAPH"))])
     child = run_python(_RUN, os.path.abspath(os.environ[key]), cwd=ROOT, env=env)

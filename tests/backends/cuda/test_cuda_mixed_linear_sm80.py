@@ -120,7 +120,8 @@ def test_sm80_short_mixed_linear(tmp_path, precision):
                  (300, 0), (768, 0), (769, 0), (135, 0)]
     args = [precision, *(f"{n}/{edges}" for n, edges in cases)]
     for name, settings in (("auto", {}), ("general", {"TM_SM80_SHORT_LINEAR": "0"})):
-        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0",
+        # The limits count stored edges, so the inactive ones stay in the rows.
+        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", "TM_SKIN_ROWS": "0",
                           "TM_SM80_MIXED_PRODUCT": "0", **settings},
                          remove=remove + ("TM_PROFILE",))
         child = run_python(_SHORT, tmp_path / f"{name}.npz", *args, cwd=ROOT, env=env)

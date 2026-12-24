@@ -164,6 +164,13 @@ struct DeviceWeights {
   long long ovw = 0;
 };
 
+// Receiver n's edges are [begin[n], end[n]). In an ordinary list end is begin + 1. Where the geometry pass moved each
+// row's inactive skin edges to its back, end is a separate array and the rest of the row is not read.
+struct RowRange {
+  const long long* begin = nullptr;
+  const long long* end = nullptr;
+};
+
 template <class Index>
 __device__ __forceinline__ Index csr_row(const Index* __restrict__ row_ptr, Index n, Index e) {
   Index lo = 0, hi = n - 1;

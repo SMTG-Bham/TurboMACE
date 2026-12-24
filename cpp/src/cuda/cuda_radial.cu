@@ -94,7 +94,7 @@ struct NdEdgeSum {
   const fp* Wm = nullptr;  // exact radial MLP: materialised value / d/dr ([E, n_out]); else the spline table
   const fp* dWm = nullptr;
   int64_t col = 0;
-  const int64_t* row_ptr = nullptr;
+  RowRange rows{};
   const int32_t *snd = nullptr, *species = nullptr, *species_r = nullptr;
   const double* r = nullptr;
   fp* gr = nullptr;
@@ -134,7 +134,7 @@ __global__ void k_node_div_bwd_v(int64_t N, NdBlocks B, fp a, fp b, const fp* __
   if constexpr (ES) {
     __syncthreads();
     const fp go = go_s;
-    for (int64_t e = es.row_ptr[n] + threadIdx.x; e < es.row_ptr[n + 1]; e += blockDim.x) {
+    for (int64_t e = es.rows.begin[n] + threadIdx.x, last = es.rows.end[n]; e < last; e += blockDim.x) {
       if (es.Wm) {
         if (es.r[e] >= sp.r_cut) continue;
         es.gr[e] += go * es.dWm[e * sp.n_out + es.col];
@@ -160,7 +160,7 @@ __global__ void k_node_div_es_v(int64_t N, NdBlocks B, fp a, fp b, fp* __restric
   if (threadIdx.x < 32) {
     const int lane = threadIdx.x;
     fp s = 0;
-    for (int64_t e = es.row_ptr[n] + lane; e < es.row_ptr[n + 1]; e += 32) {
+    for (int64_t e = es.rows.begin[n] + lane, last = es.rows.end[n]; e < last; e += 32) {
       if (es.Wm) {
         if (es.r[e] >= sp.r_cut) continue;
         s += es.Wm[e * sp.n_out + es.col];
@@ -195,14 +195,14 @@ __device__ __forceinline__ fp warp_sum(fp s) {
   return s;
 }
 // Wm/dWm (exact radial MLP): materialised [E, sp.n_out] values and d/dr instead of the table
-__global__ void k_edge_sum(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t col, const int64_t* row_ptr,
+__global__ void k_edge_sum(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t col, RowRange rows,
                            const int32_t* snd, const int32_t* species, const int32_t* species_r,
                            const double* r, const fp* go, fp* rho, fp* gr) {
   const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
   if (n >= N) return;
   fp s = 0;
-  for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
+  for (int64_t e = rows.begin[n] + lane, last = rows.end[n]; e < last; e += 32) {
     if (Wm) {
       if (r[e] >= sp.r_cut) continue;
       if (go) gr[e] += go[n] * dWm[e * sp.n_out + col];
@@ -224,14 +224,14 @@ __global__ void k_edge_sum(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, i
 // order and shuffle tree as k_edge_sum's, so the same rho bits; backward, dE/dr[e] += go2 R2' then += go1 R1' (the
 // order the separate backwards added them in, the second layer's first)
 __global__ void k_edge_sum2(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t c1, int64_t c2,
-                            const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
+                            RowRange rows, const int32_t* snd, const int32_t* species,
                             const int32_t* species_r, const double* r, const fp* go1, const fp* go2, fp* rho1,
                             fp* rho2, fp* gr) {
   const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
   if (n >= N) return;
   fp s1 = 0, s2 = 0;
-  for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
+  for (int64_t e = rows.begin[n] + lane, last = rows.end[n]; e < last; e += 32) {
     if (Wm) {
       if (r[e] >= sp.r_cut) continue;
       if (go1) {
@@ -266,14 +266,14 @@ __global__ void k_edge_sum2(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, 
 // Alchemical edge weights w: rho_n = sum_e w_e R_e (forward, go null; the lanes' order of k_edge_sum); the
 // backward adds go w_e dR_e/dr to dE/dr and go R_e to dE/dw_e (ga, float64; each edge has one receiver: no race)
 __global__ void k_edge_sum_alch(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t col,
-                                const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
+                                RowRange rows, const int32_t* snd, const int32_t* species,
                                 const int32_t* species_r, const double* r, const double* __restrict__ w,
                                 const fp* go, fp* rho, fp* gr, double* ga) {
   const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
   if (n >= N) return;
   fp s = 0;
-  for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
+  for (int64_t e = rows.begin[n] + lane, last = rows.end[n]; e < last; e += 32) {
     fp v, d = 0;
     if (Wm) {
       if (r[e] >= sp.r_cut) continue;
@@ -415,14 +415,14 @@ __device__ void d_zbl(const ZblParams& z, int si, int ri, double r, double& V, d
 // dv (TM_ZBL_DV_WARP, #746): as k_zbl_blk's, the forward stores every edge's dV/dr and the backward reads it (the
 // same values, so the same bits): MACE-MPA-0's backward pass then reads 8 bytes per edge instead of evaluating the
 // potential again (the exponentials of every pair inside its covalent radii: most of BaTiO3's edges)
-__global__ void k_zbl(int64_t N, ZblParams z, const int64_t* row_ptr, const int32_t* snd,
+__global__ void k_zbl(int64_t N, ZblParams z, RowRange rows, const int32_t* snd,
                       const int32_t* species, const int32_t* species_r, const double* r, const fp* go,
                       fp* o, fp* gr, double* dv = nullptr) {
   const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
   if (n >= N) return;
   fp s = 0;
-  for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
+  for (int64_t e = rows.begin[n] + lane, last = rows.end[n]; e < last; e += 32) {
     double V, dV;
     if (go && dv) {
       V = 0;
@@ -441,14 +441,14 @@ __global__ void k_zbl(int64_t N, ZblParams z, const int64_t* row_ptr, const int3
 }
 // Alchemical edge weights w: each edge's pair energy times w_e, summed in float64 (forward, go null); the
 // backward adds go w_e dV/dr to dE/dr and go V_e to dE/dw_e (ga). One warp per node, fixed order.
-__global__ void k_zbl_alch(int64_t N, ZblParams z, const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
+__global__ void k_zbl_alch(int64_t N, ZblParams z, RowRange rows, const int32_t* snd, const int32_t* species,
                            const int32_t* species_r, const double* r, const double* __restrict__ w, const fp* go,
                            fp* o, fp* gr, double* ga) {
   const int64_t n = (int64_t(blockIdx.x) * blockDim.x + threadIdx.x) >> 5;
   const int lane = threadIdx.x & 31;
   if (n >= N) return;
   double s = 0;
-  for (int64_t e = row_ptr[n] + lane; e < row_ptr[n + 1]; e += 32) {
+  for (int64_t e = rows.begin[n] + lane, last = rows.end[n]; e < last; e += 32) {
     double V, dV;
     d_zbl(z, species[snd[e]], species_r[n], r[e], V, dV);
     if (go) {
@@ -465,19 +465,19 @@ __global__ void k_zbl_alch(int64_t N, ZblParams z, const int64_t* row_ptr, const
   }
 }
 
-// One block of ZB threads per node (TM_ZBL_BLOCK, small graphs): thread t evaluates edges row_ptr[n] + t, + ZB, ... at once, the
+// One block of ZB threads per node (TM_ZBL_BLOCK, small graphs): thread t evaluates edges rows.begin[n] + t, + ZB, ... at once, the
 // warp-per-node kernel above walks them 32 at a time (a ZBL evaluation is ~2 us of double-precision exp/pow, so its 3-4 serial
 // rounds, each as slow as its slowest lane, were ~18 us at 135 atoms). The forward adds the values in the order of the
 // warp kernel (lane l: its edges l, l + 32, ... in sequence, then the same shuffle tree), through shared memory: same bits.
 constexpr int ZB = 128;
 // dv (TM_ZBL_DV): the forward stores every edge's dV/dr and the backward reads it instead of evaluating the
 // potential again (the same values, so the same bits)
-__global__ void __launch_bounds__(ZB) k_zbl_blk(int64_t N, ZblParams z, const int64_t* row_ptr, const int32_t* snd,
+__global__ void __launch_bounds__(ZB) k_zbl_blk(int64_t N, ZblParams z, RowRange rows, const int32_t* snd,
                                                 const int32_t* species, const int32_t* species_r, const double* r,
                                                 const fp* go, fp* o, fp* gr, double* dv = nullptr) {
   const int64_t n = blockIdx.x;
   const int t = threadIdx.x;
-  const int64_t e0 = row_ptr[n], e1 = row_ptr[n + 1];
+  const int64_t e0 = rows.begin[n], e1 = rows.end[n];
   if (go) {
     for (int64_t e = e0 + t; e < e1; e += ZB) {
       double V, dV;
@@ -599,7 +599,7 @@ __device__ __forceinline__ void rank_density_locations(ZLoc loc, const unsigned*
 template <bool BWD, bool TWO = false, bool LOC = false, bool SINGLE = false, bool PACKED = false,
           bool TABLE5 = false, bool SPLIT = false>
 __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* dWm, int64_t c1, int64_t c2,
-                                const int64_t* row_ptr, const int32_t* snd, const int32_t* species,
+                                RowRange rows, const int32_t* snd, const int32_t* species,
                                 const int32_t* species_r, const double* r, const fp* go1, const fp* go2, fp* rho1,
                                 fp* rho2, fp* gr, ZblParams z, fp* zo, const fp* zgo, double* dv, int dv_act,
                                 std::conditional_t<SPLIT, SplitLoc, ZLoc> loc) {
@@ -623,7 +623,7 @@ __global__ void k_edge_sum2_zbl(int64_t N, DSpline sp, const fp* Wm, const fp* d
   const bool second = TWO && threadIdx.x >= 32;
   // For shells up to 64 edges each warp loads at most one edge per lane.
   // Retain the serial lane sum on longer rows, including dense outliers.
-  const int64_t first = row_ptr[n], last = row_ptr[n + 1];
+  const int64_t first = rows.begin[n], last = rows.end[n];
   const bool two = TWO && (BWD || last - first <= 64);
   const int64_t start = second && !two ? last : first + (two ? int(threadIdx.x) : lane);
   double tail_v = 0;
@@ -1873,7 +1873,7 @@ struct CEdgeSum : COp {
         const unsigned grid = lead->two_warps ? unsigned(E.gv.N) : nblocks(E.gv.N * 32, 128);
         kernel<<<grid, lead->two_warps ? 64 : 128, 0, E.stream>>>(
             E.gv.N, sp, ew.second.Wm, ew.second.dWm, packed ? 0 : lead->col, packed ? 1 : col,
-            E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
+            E.gv.rows(), E.gv.sender.p, E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
             E.val(lead->out).grad.p, E.val(out).grad.p, nullptr, nullptr,
             E.val(E.r_id).grad.p, lead->zp, nullptr, zgo, lead->zdv, lead->zdv_act ? 1 : 0, loc);
         lead->zbl_bwd_done = true;
@@ -1881,7 +1881,7 @@ struct CEdgeSum : COp {
         return;
       }
       k_edge_sum2<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
-          E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, lead->col, col, E.gv.row_ptr.p, E.gv.sender.p,
+          E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, lead->col, col, E.gv.rows(), E.gv.sender.p,
           E.gv.species_all.p, E.gv.species.p, E.gv.r.p, E.val(lead->out).grad.p, E.val(out).grad.p, nullptr, nullptr,
           E.val(E.r_id).grad.p);
       lead->bwd_done = true;
@@ -1890,12 +1890,12 @@ struct CEdgeSum : COp {
     const auto ew = weights(E);
     if (E.alch) {  // alchemical edge weights
       k_edge_sum_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
-          E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+          E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.rows(), E.gv.sender.p, E.gv.species_all.p,
           E.gv.species.p, E.gv.r.p, E.alch_we.p, E.val(out).grad.p, nullptr, E.val(E.r_id).grad.p, E.alch_ge.p);
       return;
     }
     k_edge_sum<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
-        E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+        E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.rows(), E.gv.sender.p, E.gv.species_all.p,
         E.gv.species.p, E.gv.r.p, E.val(out).grad.p, nullptr, E.val(E.r_id).grad.p);
   }
 };
@@ -1948,7 +1948,7 @@ struct CNodeDiv : COp {
     p.Wm = es.wm(E);
     p.dWm = es.dwm(E);
     p.col = es.col;
-    p.row_ptr = E.gv.row_ptr.p;
+    p.rows = E.gv.rows();
     p.snd = E.gv.sender.p;
     p.species = E.gv.species_all.p;
     p.species_r = E.gv.species.p;
@@ -2186,7 +2186,7 @@ void CEdgeSum::forward(CudaEngineImpl& E) {
         const unsigned grid = two_warps ? unsigned(E.gv.N) : nblocks(E.gv.N * 32, 128);
         kernel<<<grid, two_warps ? 64 : 128, 0, E.stream>>>(
             E.gv.N, sp, ew.second.Wm, ew.second.dWm, packed ? 0 : col, packed ? 1 : pair->col,
-            E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
+            E.gv.rows(), E.gv.sender.p, E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
             nullptr, nullptr, E.val(out).data.p, E.val(pair->out).data.p,
             nullptr, zp, zo, nullptr, zdv, zdv_act ? 1 : 0, records);
       };
@@ -2214,7 +2214,7 @@ void CEdgeSum::forward(CudaEngineImpl& E) {
     }
     if (!nd_pair) {
       k_edge_sum2<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
-          E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, pair->col, E.gv.row_ptr.p, E.gv.sender.p,
+          E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, pair->col, E.gv.rows(), E.gv.sender.p,
           E.gv.species_all.p, E.gv.species.p, E.gv.r.p, nullptr, nullptr, E.val(out).data.p, E.val(pair->out).data.p,
           nullptr);
       pair->fwd_done = true;
@@ -2224,12 +2224,12 @@ void CEdgeSum::forward(CudaEngineImpl& E) {
   }
   if (E.alch) {  // alchemical edge weights
     k_edge_sum_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
-        E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+        E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.rows(), E.gv.sender.p, E.gv.species_all.p,
         E.gv.species.p, E.gv.r.p, E.alch_we.p, nullptr, E.val(out).data.p, nullptr, nullptr);
     return;
   }
   k_edge_sum<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(
-      E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+      E.gv.N, ew.first, ew.second.Wm, ew.second.dWm, col, E.gv.rows(), E.gv.sender.p, E.gv.species_all.p,
       E.gv.species.p, E.gv.r.p, nullptr, E.val(out).data.p, nullptr);
 }
 
@@ -2301,14 +2301,16 @@ struct CZbl : COp {
     if (!sm80_pair || E.gv.N <= 768 || E.gv.N != E.g.N || E.geo_tiled || E.repeated_weights ||
         E.halo.on || E.alch || E.active_tile_rows || E.checkpoint)
       return false;
+    const int64_t edges = E.skin_rows ? E.live() : E.gv.E;  // (a tile counts its own)
     const bool in_range = E.gv.N >= 1536 && E.gv.N <= 4096;
     constexpr int64_t degree_limit = 64;
-    return in_range && E.gv.E >= 32 * E.gv.N && E.gv.E <= degree_limit * E.gv.N &&
+    return in_range && edges >= 32 * E.gv.N && edges <= degree_limit * E.gv.N &&
            !std::getenv("TM_CONV_LOC") && !std::getenv("TM_CONV_ORDER") && !std::getenv("TM_FUSE");
   }
   CEdgeSum* es_now = nullptr;
   CEdgeSum* es_target(CudaEngineImpl& E) {
     static const bool on = env_on("TM_ZBL_ES");
+    const int64_t edges = E.skin_rows ? E.live() : E.gv.E;  // (a tile counts its own)
     // SM100: the paired density kernel also handles mixed models, whose density
     // columns are fp32. Fusing saves two ZBL launches even on small fp32 graphs.
     // Keep the block kernel for standalone ZBL and all explicit settings.
@@ -2321,26 +2323,26 @@ struct CZbl : COp {
     // A second warp can cover the next shell of dense 32-bit graphs.
     const int max_degree = small && sizeof(fp) == 4 ? 96 : 64;
     const bool medium = ((fuse_medium && E.gv.N >= min_nodes) || small) &&
-                        E.gv.E >= 32 * E.gv.N && E.gv.E <= max_degree * E.gv.N;
+                        edges >= 32 * E.gv.N && edges <= max_degree * E.gv.N;
     // A wide Verlet skin can put small systems over 64 neighbours per atom.
     // Use one warp per receiver for these rows and for small fp64 graphs
     // below the two-warp threshold. Keep the previous split-table policy.
     const bool compact = !medium && sm100_pair && !small_split && E.gv.N >= 64 &&
                          E.gv.N < 1024 && E.gv.N == E.g.N && !E.geo_tiled && !E.repeated_weights &&
                          !E.halo.on && !E.active_tile_rows && !E.checkpoint &&
-                         E.gv.E >= 32 * E.gv.N &&
-                         (E.gv.E <= 96 * E.gv.N ||
-                          (sizeof(fp) == 4 && E.gv.N > 4LL * E.n_sm && E.gv.E <= 128 * E.gv.N));
+                         edges >= 32 * E.gv.N &&
+                         (edges <= 96 * E.gv.N ||
+                          (sizeof(fp) == 4 && E.gv.N > 4LL * E.n_sm && edges <= 128 * E.gv.N));
     // Complement the small packed pass for complete 1794-column MPA-0
     // graphs with longer fp32 or mixed neighbour lists.
     const bool wide_mpa = !medium && sm100_pair && sizeof(fp) == 4 &&
                           E.gv.N >= 1024 && E.gv.N <= 4096 && E.gv.N == E.g.N &&
                           !E.geo_tiled && !E.repeated_weights && !E.halo.on &&
                           !E.active_tile_rows && !E.checkpoint &&
-                          E.gv.E > 64 * E.gv.N && E.gv.E <= 96 * E.gv.N;
+                          edges > 64 * E.gv.N && edges <= 96 * E.gv.N;
     // A small split export can use one pass even with a longer skin.
     const bool wide_split = small_split && E.gv.N >= 64 && E.gv.N < 512 &&
-                            E.gv.E > 64 * E.gv.N && E.gv.E <= 96 * E.gv.N &&
+                            edges > 64 * E.gv.N && edges <= 96 * E.gv.N &&
                             E.gv.N == E.g.N && !E.geo_tiled && !E.repeated_weights;
     if (!on || E.alch || E.gv.N == 0 || (use_block(E.gv.N) && !medium && !compact && !wide_mpa && !wide_split && !sm80_extended(E)))
       return nullptr;
@@ -2369,7 +2371,7 @@ struct CZbl : COp {
     es_now = nullptr;
     if (E.alch) {  // alchemical edge weights
       if (E.gv.N > 0)
-        k_zbl_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
+        k_zbl_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.rows(), E.gv.sender.p,
                                                                     E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
                                                                     E.alch_we.p, nullptr, E.val(out).data.p, nullptr,
                                                                     nullptr);
@@ -2400,12 +2402,12 @@ struct CZbl : COp {
       return;
     }
     if (E.gv.N > 0 && use_block(E.gv.N)) {
-      k_zbl_blk<<<unsigned(E.gv.N), ZB, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+      k_zbl_blk<<<unsigned(E.gv.N), ZB, 0, E.stream>>>(E.gv.N, z, E.gv.rows(), E.gv.sender.p, E.gv.species_all.p,
                                                        E.gv.species.p, E.gv.r.p, nullptr, E.val(out).data.p, nullptr,
                                                        dv_buf(E));
       return;
     }
-    k_zbl<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
+    k_zbl<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.rows(), E.gv.sender.p,
                                                      E.gv.species_all.p, E.gv.species.p, E.gv.r.p, nullptr,
                                                      E.val(out).data.p, nullptr, dv_buf(E));
   }
@@ -2419,19 +2421,19 @@ struct CZbl : COp {
     double* dv = es_now && es_now->zdv_act ? nullptr : dv_buf(E);
     if (E.alch) {
       if (E.gv.N > 0)
-        k_zbl_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
+        k_zbl_alch<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.rows(), E.gv.sender.p,
                                                                     E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
                                                                     E.alch_we.p, E.val(out).grad.p, nullptr,
                                                                     E.val(E.r_id).grad.p, E.alch_ge.p);
       return;
     }
     if (E.gv.N > 0 && use_block(E.gv.N)) {
-      k_zbl_blk<<<unsigned(E.gv.N), ZB, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p, E.gv.species_all.p,
+      k_zbl_blk<<<unsigned(E.gv.N), ZB, 0, E.stream>>>(E.gv.N, z, E.gv.rows(), E.gv.sender.p, E.gv.species_all.p,
                                                        E.gv.species.p, E.gv.r.p, E.val(out).grad.p, nullptr,
                                                        E.val(E.r_id).grad.p, dv);
       return;
     }
-    k_zbl<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.row_ptr.p, E.gv.sender.p,
+    k_zbl<<<nblocks(E.gv.N * 32, 128), 128, 0, E.stream>>>(E.gv.N, z, E.gv.rows(), E.gv.sender.p,
                                                      E.gv.species_all.p, E.gv.species.p, E.gv.r.p,
                                                      E.val(out).grad.p, nullptr, E.val(E.r_id).grad.p, dv);
   }
@@ -2676,6 +2678,15 @@ double edge_dead_radius(const CudaEngineImpl& E) {
     }
   }
   return r;
+}
+
+// Exact radial functions and the edge MLPs evaluate every stored edge into arrays of their own.
+bool radial_rows_only(const CudaEngineImpl& E) {
+  for (const auto& op : E.ops) {
+    if (const auto* p = dynamic_cast<const CRadial*>(op.get()); p ? p->R.exact : false) return false;
+    if (dynamic_cast<const CEdgeMlp*>(op.get())) return false;
+  }
+  return true;
 }
 
 // TM_ZBL_DV: ZBL's per-edge dV/dr buffer for untiled graphs on the block kernel's sizes (before the arena,

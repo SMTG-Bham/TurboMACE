@@ -1187,7 +1187,9 @@ def test_sm80_image_stage(precision):
     controls = ("TM_SM80_IMAGE_STAGE", "TM_SM80_PACKED_REPLAY", "TM_SM80_STATIC_PLAN", "TM_SM80_AUTO_SKIN",
                 "TM_GEOM_STAGE", "TM_CONV_LOC", "TM_CONV_ORDER", "TM_FUSE", "TM_GRAPH_USER_STREAM")
     for opts in ({}, {"TM_SM80_IMAGE_STAGE": "0"}, {"TM_GEOM_STAGE": "0"}):
+        # The geometry pass that leaves out skin edges (TM_SKIN_ROWS) does not stage the input in the embedding.
         env = python_env({"TM_DETERMINISTIC": "0", "TM_DEBUG": "1", "TM_PROFILE": "0", "TM_CUDA_QUINTIC": "0",
+                          "TM_SKIN_ROWS": "0",
                           "TM_GRAPH": "1", "TM_CG_LEAN": "1", "TM_STATIC_IO": "1", "TM_PACKED_IO": "1",
                           "TM_GX_DEFER": "1", "TM_ASE_DEVICE_LIST": "1", **opts}, remove=controls)
         child = run_python("import runpy, sys; runpy.run_path(sys.argv[1])['_check_image_stage'](sys.argv[2])",

@@ -69,7 +69,9 @@ def test_sm100_short_schedule(tmp_path):
          "TM_PROFILE", "TM_SHORT_CONV", "TM_GRAPH_")))
     for name, opts in (("auto", {}), ("update", {"TM_GRAPH_UPDATE": "1"}),
                        ("prior", {"TM_SHORT_CONV": "0"}), ("exact", {"TM_GRAPH": "0"})):
-        env = python_env({"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0", **opts}, remove=remove)
+        # The limits count stored edges, so the inactive ones stay in the rows.
+        env = python_env({"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0", "TM_SKIN_ROWS": "0", **opts},
+                         remove=remove)
         precision = "fp64" if name == "exact" else "mixed"
         child = run_python(_RUN, tmp_path / f"{name}.npz", precision, *args, cwd=ROOT, env=env,
                            options=("-S",) if sys.flags.no_site else ())

@@ -32,7 +32,7 @@ def staged(monkeypatch):
     model.dispersion = model._head_id = model._hx_id = None
     model.device, model.is_cuda, model.is_hip = "cuda:0", True, False
     model._cuda_device_index = 0
-    model.engine = SimpleNamespace(compute_io=Mock(), finish_io=Mock())
+    model.engine = SimpleNamespace(compute_io=Mock(), finish_io=Mock(), set_list_cutoff=Mock())
     model._prepared = (7, n, n, 1)
     model._topo_dev = (7, SimpleNamespace(data_ptr=lambda: 22), SimpleNamespace(data_ptr=lambda: 33))
     io = model._cuda_io = SimpleNamespace(torch=torch, device=torch.device("cuda:0"),

@@ -962,6 +962,7 @@ int64_t CudaEngineImpl::room_held(const char* who, size_t free_b, bool graph_arr
                         bytes(ts_sptr) + bytes(ts_snodes1) + bytes(ts_sedges1) + bytes(ts_sptr1) + bytes(lz_keys) +
                         bytes(lz_vals) + bytes(lz_flag) + bytes(lz_idx) + bytes(lz_tmp);
   const int64_t graph = bytes(g.send_edges32) + bytes(g.send_ptr) + bytes(g.sys_edges) + bytes(g.sys_edge_ptr) +
+                        g.rows_held() +
                         bytes(c_snodes) + bytes(c_sedges) + bytes(c_sptr) + bytes(g.sender_keep) + bytes(g.ishp_keep);
   const int64_t base = graph_arrays ? bytes(g.sender) + bytes(g.receiver) + bytes(g.edge_perm) + bytes(g.ishp) + bytes(g.ish8) +
                                 bytes(g.ish32)

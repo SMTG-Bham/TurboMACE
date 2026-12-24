@@ -39,6 +39,7 @@ def test_generated_engine_has_no_nvidia_execution_paths(tmp_path, translator):
     assert not re.search(r"\b__shfl\w*_sync\b", compiled)
     assert "hipGraphLaunch(" not in compiled
     assert "preload_" not in compiled
+    assert "k_geom_rows" not in compiled and "k_rows_" not in compiled  # (TM_SKIN_ROWS)
     assert "hipFuncGetAttributes(" not in compiled
     assert "hipDevAttr" not in compiled  # HIP spells device attributes hipDeviceAttribute*
     node = (tmp_path / "hip_node_ops.hip").read_text()
