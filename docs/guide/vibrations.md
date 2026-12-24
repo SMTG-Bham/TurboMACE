@@ -120,9 +120,11 @@ phi = BlochHessian("model.tmace", crystal, [[0.01, 0, 0]]).matrices()  # force c
   | 6 × 6 × 6 | 0.05 meV | 0.7 meV |
 
   See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/phonon-bloch-2026-12-15.md) (`turbomace bench phonon-bloch`).
+- **Against finite displacements.** Central differences of the engine's forces approach the exact result with `delta²`. For a distorted SrTiO₃ cell in MACE-MPA-0 medium, the largest gap at Γ is 0.02 eV/Å² (of 15) at the default `delta=0.01`. Below 0.001 Å the engine's radial splines keep it near 4e-4 eV/Å². To go further, load the model with `spline_tol=1e-11`.
+- **Polar insulators.** Without long-range interactions, `Φ(q)` is continuous at Γ and does not split longitudinal from transverse optical modes. `turbomace.bloch.gamma_limit("model.tmace", crystal, direction, becs=..., dielectric=...)` gives the phonon energies as q approaches Γ along a Cartesian direction, with the inputs and conventions of [`phonons.gamma_limit`](#periodic-phonons). No other wave vector is corrected.
 - **Cost.** It runs the reference executor (PyTorch, exact radial MLP), not the engine. It is slower than supercell phonons whenever a supercell converges, at about 50 ms per wave vector on a B200 for a 2–5-atom cell (0.2–2.8 s on 12 CPU threads). Memory grows with the number of wave vectors in one call (about 0.3 GB each for 2 atoms and 1.2 GB for 5), so evaluate a long path in pieces.
 - **Use it for:** long wavelengths, exact soft-mode wave vectors, and checking supercell convergence.
-- **Limits:** local, single-head models only, with no long-range, field or joint-embedding inputs. The cell must be fully periodic. There is no non-analytic correction; add one to `Φ(q)` yourself for a polar insulator.
+- **Limits:** local, single-head models only, with no long-range, field or joint-embedding inputs. The cell must be fully periodic.
 
 ## Group distant displacements
 

@@ -7,6 +7,10 @@
   supercells took 3.5 to 7 times less time. `symprec` sets the tolerance, checkpoints serve runs with and without it,
   and `stats.rebuilt` counts the rebuilt displacements. Try it with `turbomace bench phonon-displacements` (#1061).
 
+- `turbomace.bloch.gamma_limit` gives a polar insulator's phonon energies as q approaches Gamma along a direction,
+  from the primitive cell alone. It takes the same Born charges and dielectric tensor as `PhononResult.gamma_limit`
+  (#783).
+
 - `find_symmetry` and `FixSymmetry` take much less time on large cells without symmetry: 0.04 to 0.14 s instead of
   10 to 26 s at 200 atoms, with the same operations (#1061).
 

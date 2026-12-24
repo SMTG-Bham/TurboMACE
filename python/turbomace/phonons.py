@@ -39,31 +39,6 @@ class PhononResult:
             raise RuntimeError(f"phonon calculation failed: {self.error or 'incomplete result'}")
         return self._analysis
 
-    def _response_inputs(self, caller, becs, dielectric):
-        """Validated (volume, masses, becs, symmetric dielectric) of a neutral, fully periodic input cell."""
-        from .embedding import ALIASES, system_value
-
-        atoms = self.atoms
-        charge = system_value(atoms.info, ("total_charge", *ALIASES["total_charge"]), 0.0)
-        if not atoms.pbc.all() or float(charge) != 0.0:
-            raise ValueError(f"{caller} requires a neutral, fully periodic input cell")
-        volume = atoms.cell.volume
-        if not np.isfinite(volume) or volume <= 0:
-            raise ValueError(f"{caller} requires a positive finite cell volume")
-        masses = atoms.get_masses()
-        if not np.isfinite(masses).all() or np.any(masses <= 0):
-            raise ValueError(f"{caller} requires positive finite atomic masses")
-        z = _real_array(becs, (len(atoms), 3, 3), "becs")
-        if np.any(np.abs(z.sum(axis=0)) > 1e-5):
-            raise ValueError("becs must obey the acoustic sum rule (sum over atoms within 1e-5 e)")
-        eps = _real_array(dielectric, (3, 3), "dielectric")
-        if not np.allclose(eps, eps.T, rtol=1e-8, atol=1e-10):
-            raise ValueError("dielectric must be symmetric")
-        eps = (eps + eps.T) / 2
-        if np.linalg.eigvalsh(eps)[0] <= 0:
-            raise ValueError("dielectric must be positive definite")
-        return volume, masses, z, eps
-
     def _nac(self, becs, dielectric):
         """The analysis to use: ASE's, or with ``becs`` and ``dielectric`` its non-analytic (LO-TO) version."""
         analysis = self._require_analysis()
@@ -74,7 +49,7 @@ class PhononResult:
         if getattr(analysis, "use_mean_minimum_images", False) or getattr(analysis, "_use_mean_minimum_images", False):
             raise NotImplementedError("the non-analytic correction interpolates with ASE's plain lattice sum; it is "
                                       "not available for results run with use_mean_minimum_images=True")
-        _, _, z, eps = self._response_inputs("the non-analytic correction", becs, dielectric)
+        _, _, z, eps = _response_inputs(self.atoms, "the non-analytic correction", becs, dielectric)
         return _NacAnalysis(self, analysis, z, eps)
 
     def band_structure(self, qpoints, modes=False, verbose=False, *, becs=None, dielectric=None):
@@ -105,34 +80,9 @@ class PhononResult:
         With ``modes=True`` also return Cartesian displacements of shape (3N, N, 3),
         normalized to unit mass norm. The correction applies only to this Gamma limit.
         """
-        from ase.units import Bohr, Hartree
-
-        from .units import hbar
-
         self._require_analysis()
-        atoms = self.atoms
-        volume, masses, z, eps = self._response_inputs("gamma_limit", becs, dielectric)
-        direction = _real_array(direction, (3,), "direction")
-        scale = np.abs(direction).max()
-        if scale == 0:
-            raise ValueError("direction must be nonzero")
-        q = direction / scale  # only the direction enters the ratio
-
-        # Gonze-Lee q -> 0 dipolar force constants; Hartree * Bohr = e²/(4 pi eps0) in eV Å.
-        projected = np.einsum("a,iab->ib", q, z).ravel()
-        gamma = self._force_constant_blocks().sum(axis=0)
-        gamma = (gamma + gamma.T) / 2
-        gamma += (4 * np.pi * Hartree * Bohr / (volume * (q @ eps @ q))) * np.outer(projected, projected)
-        inv_sqrt_mass = np.repeat(masses**-0.5, 3)
-        dynamical = inv_sqrt_mass[:, None] * gamma * inv_sqrt_mass
-        if modes:
-            squared, eigenvectors = np.linalg.eigh(dynamical)
-        else:
-            squared = np.linalg.eigvalsh(dynamical)
-        energies = hbar * np.sign(squared) * np.sqrt(np.abs(squared))
-        if modes:
-            return energies, (eigenvectors.T * inv_sqrt_mass).reshape(-1, len(atoms), 3)
-        return energies
+        return _gamma_limit(self.atoms, lambda: self._force_constant_blocks().sum(axis=0), direction, becs, dielectric,
+                            modes)
 
     def get_band_structure(self, path, modes=False, verbose=False, *, becs=None, dielectric=None):
         """Return ASE BandStructure for an ASE BandPath, optionally with modes (``becs``, ``dielectric``: the
@@ -288,6 +238,62 @@ class Phonons(_SimulationConfig):
         """
         return run_displacements(self, structures, kind="phonons", return_stats=return_stats,
                                  checkpoint_dir=checkpoint_dir)
+
+
+def _response_inputs(atoms, caller, becs, dielectric):
+    """Validated (volume, masses, becs, symmetric dielectric) of a neutral, fully periodic input cell."""
+    from .embedding import ALIASES, system_value
+
+    charge = system_value(atoms.info, ("total_charge", *ALIASES["total_charge"]), 0.0)
+    if not atoms.pbc.all() or float(charge) != 0.0:
+        raise ValueError(f"{caller} requires a neutral, fully periodic input cell")
+    volume = atoms.cell.volume
+    if not np.isfinite(volume) or volume <= 0:
+        raise ValueError(f"{caller} requires a positive finite cell volume")
+    masses = atoms.get_masses()
+    if not np.isfinite(masses).all() or np.any(masses <= 0):
+        raise ValueError(f"{caller} requires positive finite atomic masses")
+    z = _real_array(becs, (len(atoms), 3, 3), "becs")
+    if np.any(np.abs(z.sum(axis=0)) > 1e-5):
+        raise ValueError("becs must obey the acoustic sum rule (sum over atoms within 1e-5 e)")
+    eps = _real_array(dielectric, (3, 3), "dielectric")
+    if not np.allclose(eps, eps.T, rtol=1e-8, atol=1e-10):
+        raise ValueError("dielectric must be symmetric")
+    eps = (eps + eps.T) / 2
+    if np.linalg.eigvalsh(eps)[0] <= 0:
+        raise ValueError("dielectric must be positive definite")
+    return volume, masses, z, eps
+
+
+def _gamma_limit(atoms, force_constants, direction, becs, dielectric, modes):
+    """Phonon energies (and modes) of the limit q -> 0 along ``direction``. ``force_constants()`` returns the analytic
+    (3N, 3N) ones at Gamma, once the inputs are checked."""
+    from ase.units import Bohr, Hartree
+
+    from .units import hbar
+
+    volume, masses, z, eps = _response_inputs(atoms, "gamma_limit", becs, dielectric)
+    direction = _real_array(direction, (3,), "direction")
+    scale = np.abs(direction).max()
+    if scale == 0:
+        raise ValueError("direction must be nonzero")
+    q = direction / scale  # only the direction enters the ratio
+
+    # Gonze-Lee q -> 0 dipolar force constants; Hartree * Bohr = e²/(4 pi eps0) in eV Å.
+    projected = np.einsum("a,iab->ib", q, z).ravel()
+    gamma = force_constants()
+    gamma = (gamma + gamma.T) / 2
+    gamma += (4 * np.pi * Hartree * Bohr / (volume * (q @ eps @ q))) * np.outer(projected, projected)
+    inv_sqrt_mass = np.repeat(masses**-0.5, 3)
+    dynamical = inv_sqrt_mass[:, None] * gamma * inv_sqrt_mass
+    if modes:
+        squared, eigenvectors = np.linalg.eigh(dynamical)
+    else:
+        squared = np.linalg.eigvalsh(dynamical)
+    energies = hbar * np.sign(squared) * np.sqrt(np.abs(squared))
+    if modes:
+        return energies, (eigenvectors.T * inv_sqrt_mass).reshape(-1, len(atoms), 3)
+    return energies
 
 
 def _real_array(value, shape, name):

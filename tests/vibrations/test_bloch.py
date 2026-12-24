@@ -3,11 +3,16 @@
 import numpy as np
 import pytest
 import torch
-from ase import Atoms
+from ase import Atoms, units
+from ase.data import covalent_radii
 
-from support.model_cases import variant_export
-from turbomace.bloch import BlochHessian, dynamical_matrices, force_constants
+from support.helpers import make_model
+from support.model_cases import VARIANTS, variant_export
+from turbomace import load
+from turbomace.bloch import BlochHessian, dynamical_matrices, force_constants, gamma_limit
+from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
+from turbomace.phonons import Phonons
 from turbomace.reference.executor import ReferenceExecutor
 
 
@@ -17,10 +22,14 @@ def triclinic():
                  cell=[[2.9, 0.1, 0.2], [0.4, 3.1, -0.1], [0.3, 0.2, 2.7]], pbc=True)
 
 
-def supercell_hessian(program, sc):
+def graph(program, atoms):
     numbers = [int(z) for z in program.meta["atomic_numbers"]]
-    g, _, _ = build_graph([sc], float(program.meta["r_max"]),
-                          lambda zs: np.array([numbers.index(int(z)) for z in zs], np.int32))
+    return build_graph([atoms], float(program.meta["r_max"]),
+                       lambda zs: np.array([numbers.index(int(z)) for z in zs], np.int32))[0]
+
+
+def supercell_hessian(program, sc):
+    g = graph(program, sc)
     ex = ReferenceExecutor(program, dtype=torch.float64)
     x = torch.tensor(g.positions, dtype=torch.float64, requires_grad=True)
     edges = torch.stack([torch.as_tensor(g.sender, dtype=torch.long), torch.as_tensor(g.receiver, dtype=torch.long)])
@@ -117,3 +126,91 @@ def test_dynamical_matrices_and_refusals():
         BlochHessian(variant_export("embedding"), prim, qs)
     with pytest.raises(ValueError, match="vectors"):
         BlochHessian(program, prim, qs).matvec(np.ones(4))
+
+
+def nonlinear(apply_cutoff):
+    return export_model(make_model(**VARIANTS["nonlinear"], apply_cutoff=apply_cutoff))
+
+
+@pytest.mark.parametrize("variant, cutoff", [("residual", "r_max"), ("density", "r_max"), ("agnesi_zbl", "r_max"),
+                                             ("agnesi_zbl", "ZBL"), ("att_mixed", "r_max"), ("nonlinear", "r_max")])
+def test_force_constants_are_continuous_at_the_cutoffs(variant, cutoff):
+    """Scaling the cell takes a pair across the cutoff of the messages or of the pair repulsion. Phi(q) then changes by
+    as much as over the same step inside it."""
+    program = nonlinear(False) if variant == "nonlinear" else variant_export(variant)
+    a, b, image, r = (0, 1, [1, 0, 0], 4.5) if cutoff == "r_max" else (1, 2, [0, 0, 0], sum(covalent_radii[[6, 8]]))
+
+    def phi(program, eps):
+        prim = triclinic()
+        distance = np.linalg.norm(prim.positions[b] + image @ prim.cell.array - prim.positions[a])
+        prim.set_cell(prim.cell.array * r * (1 + eps) / distance, scale_atoms=True)
+        return len(graph(program, prim).sender), force_constants(program, prim, [[0.13, -0.27, 0.41]])[0]
+
+    def steps(program):
+        (n, first), (inside, before), (outside, after) = (phi(program, eps) for eps in (-3e-6, -1e-6, 1e-6))
+        assert n == inside == outside + (2 if cutoff == "r_max" else 0)
+        return np.abs(before - first).max(), np.abs(after - before).max()
+
+    within, across = steps(program)
+    assert 0.8 * within < across < 1.2 * within
+    if variant == "nonlinear":  # with apply_cutoff=True mace-torch lets this block's weights and energy step there
+        within, across = steps(nonlinear(True))
+        assert across > 100 * within
+
+
+@pytest.mark.parametrize("variant", ["residual", "density", "agnesi_zbl"])
+def test_finite_differences_of_the_engine_converge_to_these(variant):
+    """With exact radial functions the gap falls with delta^2. Splines leave a floor that falls with their tolerance,
+    however small the displacements: their knots make no step in the forces."""
+    program, prim = variant_export(variant), triclinic()
+    ref = force_constants(program, prim, [[0, 0, 0]])[0].real
+
+    def gap(delta, **options):
+        out = Phonons(load(program, precision="fp64", **options), supercell=(1, 1, 1), delta=delta, method="standard",
+                      symmetrize=0, acoustic=False).run(prim)
+        return np.abs(out.get_force_constants()[0] - ref).max() / np.abs(ref).max()
+
+    coarse, fine = gap(1e-3, radial="exact"), gap(1e-4, radial="exact")
+    assert fine < 3e-7 and coarse == pytest.approx(100 * fine, rel=0.02)
+    assert max(gap(delta) for delta in (1e-3, 1e-4, 1e-5)) < 1e-4
+    assert gap(1e-5, spline_tol=1e-11) < 3e-7
+
+
+def test_polar_limit_at_gamma():
+    """The dipole-dipole term of q -> 0 in SI units, added to Phi(0); the engine's phonons have the same limit."""
+    program, prim = variant_export("residual"), triclinic()
+    prim.set_masses([2.0, 12.0, 18.0])
+    direction = np.array([1.0, 2.0, -1.0])
+    becs = np.random.default_rng(1).normal(size=(3, 3, 3))
+    becs -= becs.mean(axis=0)
+    eps = np.array([[3.1, 0.3, -0.6], [0.3, 2.1, 0.2], [-0.6, 0.2, 4.2]])
+    response = dict(becs=becs, dielectric=eps)
+    energies, modes = gamma_limit(program, prim, direction, modes=True, **response)
+    projected = np.einsum("a,iab->ib", direction, becs).ravel()
+    phi = force_constants(program, prim, [[0, 0, 0]])[0].real
+    dipole = units._e * 1e10 / (units._eps0 * prim.get_volume() * (direction @ eps @ direction))  # eV/A^2/e^2
+    phi += dipole * np.outer(projected, projected)
+    w = np.repeat(prim.get_masses() ** -0.5, 3)
+    squared, scale = np.linalg.eigvalsh(phi * np.outer(w, w)), units._hbar * 1e10 / np.sqrt(units._e * units._amu)
+
+    def compare(values, reference, tolerance):  # squared: the zero modes are those of a sum of rounded forces
+        np.testing.assert_allclose(values * np.abs(values) / scale ** 2, reference,
+                                   atol=tolerance * np.abs(reference).max(), rtol=0)
+
+    compare(energies, squared, 1e-9)
+    u = modes.reshape(9, 9).T
+    np.testing.assert_allclose(phi @ u, u / w[:, None] ** 2 * squared, atol=1e-9 * np.abs(phi @ u).max())
+    np.testing.assert_allclose((u / w[:, None]).T @ (u / w[:, None]), np.eye(9), atol=1e-12)
+    compare(gamma_limit(program, prim, -7 * direction, **response), squared, 1e-9)
+    D, bare = dynamical_matrices(program, prim, [[0, 0, 0]])
+    assert np.abs(energies - bare[0]).max() > 0.01  # eV
+    compare(gamma_limit(program, prim, direction, becs=0 * becs, dielectric=eps), np.linalg.eigvalsh(D[0]), 1e-9)
+    out = Phonons(load(program, radial="exact", precision="fp64"), supercell=(1, 1, 1), delta=1e-3).run(prim)
+    compare(out.gamma_limit(direction, **response), squared, 1e-5)
+    with pytest.raises(ValueError, match="sum rule"):
+        gamma_limit(program, prim, direction, becs=becs + 0.1, dielectric=eps)
+    with pytest.raises(ValueError, match="nonzero"):
+        gamma_limit(program, prim, [0, 0, 0], **response)
+    prim.info["charge"] = 1.0
+    with pytest.raises(ValueError, match="neutral"):
+        gamma_limit(program, prim, direction, **response)
