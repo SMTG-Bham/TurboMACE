@@ -1,7 +1,8 @@
 """Hold a superheated copper crystal in place with a lower wall on Steinhardt Q6 (#963).
 
 The same 256-atom fcc crystal runs at 2,000 K twice, unbiased and with a lower wall on the local Q6 of every atom.
-Without the wall the crystal melts and Q6 falls; with the wall it stays above the wall's threshold. The log columns
+Without the wall the crystal melts and Q6 falls. The wall holds it near its threshold. With MACE-MP-0b2 small, 5,000
+steps took Q6 from 0.57 to 0.37 without the wall and to 0.44 with it (9 minutes on four CPU cores). The log columns
 hold Q6 and the bias energy.
 
     python examples/steinhardt_wall_md.py --model mp-0-medium.tmace

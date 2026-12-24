@@ -111,8 +111,10 @@ class _Images:
         return output.to(d.dtype)
 
 
-class _Bound:
-    def __init__(self, cv, offsets, cells, pbc):
+class _Batch:
+    """A CV bound to one packed batch: the checks of the batch and of every call."""
+
+    def __init__(self, cv, offsets, cells, pbc, ids):
         self.cv = cv
         offsets = np.asarray(offsets)
         if cells.ndim != 3 or cells.shape[1:] != (3, 3) or cells.dtype not in (torch.float32, torch.float64):
@@ -126,15 +128,32 @@ class _Bound:
             or (offsets[1:] < offsets[:-1]).any()
         ):
             raise ValueError("expected cumulative integer atom offsets, including the final atom count")
-        pbc = np.broadcast_to(np.asarray(pbc, dtype=bool), (len(cells), 3))
+        self.pbc = np.array(np.broadcast_to(np.asarray(pbc, dtype=bool), (len(cells), 3)))
         self.n_atoms, self.n_systems = int(offsets[-1]), len(cells)
         self.dtype, self.device = cells.dtype, cells.device
-        ids = cv.indices()
         if any(isinstance(i, bool) or not isinstance(i, Integral) or i < 0 for i in ids):
             raise ValueError("CV atom indices must be nonnegative integers")
-        ids = np.asarray(ids, dtype=np.int64)
-        if len(ids) and (np.diff(offsets) <= ids.max()).any():
+        self.ids = np.asarray(ids, dtype=np.int64)
+        if len(ids) and (np.diff(offsets) <= self.ids.max()).any():
             raise ValueError("CV atom index exceeds the size of a structure")
+        self.offsets = offsets.copy()
+
+    def check(self, pos, cells):
+        if (
+            pos.shape != (self.n_atoms, 3)
+            or cells.shape != (self.n_systems, 3, 3)
+            or pos.device != self.device
+            or cells.device != self.device
+            or pos.dtype != self.dtype
+            or cells.dtype != self.dtype
+        ):
+            raise ValueError("positions and cells must match the bound batch, device and floating-point precision")
+
+
+class _Bound(_Batch):
+    def __init__(self, cv, offsets, cells, pbc):
+        super().__init__(cv, offsets, cells, pbc, cv.indices())
+        offsets, ids = self.offsets, self.ids
         self.idx = torch.as_tensor(offsets[:-1, None] + ids, device=cells.device)
         self.groups = []
         unique, inverse, counts = np.unique(ids, return_inverse=True, return_counts=True)
@@ -150,19 +169,11 @@ class _Bound:
                     torch.as_tensor(slots, device=cells.device),
                 )
             )
-        self.images = _Images(cells, pbc) if getattr(cv, "mic", False) and np.any(pbc) else None
+        self.images = _Images(cells, self.pbc) if getattr(cv, "mic", False) and np.any(self.pbc) else None
         self.data = cv.prepare(cells) if hasattr(cv, "prepare") else None
 
     def __call__(self, pos, cells):
-        if (
-            pos.shape != (self.n_atoms, 3)
-            or cells.shape != (self.n_systems, 3, 3)
-            or pos.device != self.device
-            or cells.device != self.device
-            or pos.dtype != self.dtype
-            or cells.dtype != self.dtype
-        ):
-            raise ValueError("positions and cells must match the bound batch, device and floating-point precision")
+        self.check(pos, cells)
 
         def image(d):
             return self.images(d, cells) if self.images is not None else d
@@ -540,6 +551,15 @@ def _lgamma(x):
     return lgamma(x)
 
 
+def _periodic_width(cells, pbc):
+    """The smallest distance between opposite periodic faces of a batch of cells, infinite without any."""
+    cells = cells.detach().cpu().double().numpy()
+    areas = np.linalg.norm(np.cross(cells[:, [1, 2, 0]], cells[:, [2, 0, 1]]), axis=2)
+    volumes = np.broadcast_to(abs(np.linalg.det(cells))[:, None], areas.shape)
+    widths = np.divide(volumes, areas, out=np.zeros_like(areas), where=areas > 0)
+    return widths[np.broadcast_to(np.asarray(pbc, dtype=bool), widths.shape)].min(initial=np.inf)
+
+
 def _magnitude(acc, total, c):
     """sqrt(c sum_m (acc_m / total)^2) and the factor c / (value total^2) that its derivative needs; zero where empty."""
     safe = torch.where(total > 0, total, 1)
@@ -566,8 +586,9 @@ class Steinhardt(CollectiveVariable):
     A site with no bond inside the cutoff (or a system with none, globally) contributes zero with zero gradient. So
     does an environment whose q_lm vanish (the magnitude has no derivative there). A site with one bond has q_l = 1
     however small its weight, so its value jumps when that bond leaves the cutoff; use a cutoff that keeps several
-    neighbours. Each pair uses one image: periodic cell widths must be at least twice the cutoff. The cost and
-    memory grow as len(sites) x len(neighbours).
+    neighbours. Each pair uses one image: periodic cell widths must be at least twice the cutoff. On CUDA the cost
+    and memory grow as len(sites) x len(neighbours), because a captured graph needs fixed shapes. The CPU evaluates
+    only the pairs inside the cutoff, except in small clusters.
     """
 
     sites: list
@@ -582,6 +603,12 @@ class Steinhardt(CollectiveVariable):
     mic: bool = True
 
     def _groups(self):
+        """The sites and neighbours, after the checks of every argument."""
+        _check_rational(self.r0, self.d0, self.n, self.m)
+        if isinstance(self.l, bool) or not isinstance(self.l, Integral) or not 1 <= self.l <= 12:
+            raise ValueError("l must be an integer from 1 to 12")
+        if self.mode not in ("local", "global"):
+            raise ValueError('mode must be "local" or "global"')
         sites = [int(i) for i in self.sites]
         neighbours = sites if self.neighbours is None else [int(j) for j in self.neighbours]
         if not sites or not neighbours or len(set(sites)) != len(sites) or len(set(neighbours)) != len(neighbours):
@@ -589,64 +616,112 @@ class Steinhardt(CollectiveVariable):
         return sites, neighbours
 
     def indices(self):
-        _check_rational(self.r0, self.d0, self.n, self.m)
-        if isinstance(self.l, bool) or not isinstance(self.l, Integral) or not 1 <= self.l <= 12:
-            raise ValueError("l must be an integer from 1 to 12")
-        if self.mode not in ("local", "global"):
-            raise ValueError('mode must be "local" or "global"')
         sites, neighbours = self._groups()
         # every (site, neighbour) slot, self pairs included and masked, so the shape is fixed
         return [atom for i in sites for j in neighbours for atom in (i, j)]
 
     def bind(self, offsets, cells, pbc):
-        self.indices()  # argument checks first
+        sites, neighbours = self._groups()  # argument checks first
         if self.mic:
             cutoff = _rational_range(self.r0, self.d0, self.n, self.m, self.cutoff)[0]
-            axes = np.broadcast_to(np.asarray(pbc, dtype=bool), (len(cells), 3))
-            for cell, periodic in zip(cells.detach().cpu().double().numpy(), axes):
-                areas = np.linalg.norm(np.cross(cell[[1, 2, 0]], cell[[2, 0, 1]]), axis=1)
-                widths = np.divide(abs(np.linalg.det(cell)), areas, out=np.zeros(3), where=areas > 0)
-                if (periodic & (widths < 2 * cutoff)).any():
-                    raise ValueError(
-                        f"periodic cell width {widths[periodic].min():.4g} is under twice the Steinhardt cutoff "
-                        f"{cutoff:.4g}: each pair takes one image, so use a supercell"
-                    )
-        return super().bind(offsets, cells, pbc)
+            width = _periodic_width(cells, pbc)
+            if width < 2 * cutoff:
+                raise ValueError(
+                    f"periodic cell width {width:.4g} is under twice the Steinhardt cutoff "
+                    f"{cutoff:.4g}: each pair takes one image, so use a supercell"
+                )
+        # a captured CUDA graph needs fixed shapes, and for small clusters they take less time than a search
+        fixed = cells.device.type == "cuda" or len(cells) * len(sites) * len(neighbours) <= 1000
+        return (_Bound if fixed else _Bonds)(self, offsets, cells, pbc)
 
     def prepare(self, cells):
         cutoff, last = _rational_range(self.r0, self.d0, self.n, self.m, self.cutoff)
-        sites, neighbours = self._groups()
-        mask = torch.tensor([[i != j for j in neighbours] for i in sites], device=cells.device)
+        mask = torch.as_tensor(np.not_equal.outer(*self._groups()), device=cells.device)
         return cutoff, last, mask
+
+    def _order(self, d, mask, switch, reduce, expand):
+        """The magnitude of each environment's bond average and its derivative by every bond vector d [..., 3].
+
+        ``reduce`` sums a value per bond over the environments, and ``expand`` gives every bond the value of its
+        environment: a site (``mode="local"``) or a system.
+        """
+        r, u = _unit(d)
+        s, ds = _rational(r, self.r0, self.d0, self.n, self.m, switch)
+        s, ds = torch.where(mask, s, 0.0), torch.where(mask, ds / self.r0, 0.0)
+        y, dy = _solid_harmonics(u, self.l)
+        # gradient of Y_lm(d / r) with respect to d: (grad R(u) - l R(u) u) / r, orthogonal to u
+        dy = (dy - self.l * y[..., None] * u[..., None, :]) / torch.where(r > 0, r, 1)[..., None, None]
+        value, q, factor = _magnitude(reduce(s[..., None] * y), reduce(s), 4 * np.pi / (2 * self.l + 1))
+        q, factor = expand(q), expand(factor)
+        # d|q| / d d_ij = c / (|q| S) [s' u (Y.q - |q|^2 / c) + s dY^T q], with |q|^2 / c = sum_m q_m^2
+        along = (y * q).sum(-1) - q.square().sum(-1)
+        g = (ds * along)[..., None] * u + s[..., None] * (dy * q[..., None]).sum(-2)
+        weight = 1.0 / len(self.sites) if self.mode == "local" else 1.0
+        return value, (weight * factor)[..., None] * g
 
     def terms(self, x, cell, image, data):
         cutoff, last, mask = data
         sites, neighbours = mask.shape
         d = image(x[:, 1::2] - x[:, ::2]).reshape(len(x), sites, neighbours, 3)
-        r, u = _unit(d)
-        s, ds = _rational(r, self.r0, self.d0, self.n, self.m, (cutoff, last))
-        s, ds = torch.where(mask, s, 0.0), torch.where(mask, ds / self.r0, 0.0)
-        y, dy = _solid_harmonics(u, self.l)
-        # gradient of Y_lm(d / r) with respect to d: (grad R(u) - l R(u) u) / r, orthogonal to u
-        dy = (dy - self.l * y[..., None] * u[..., None, :]) / torch.where(r > 0, r, 1)[..., None, None]
-        c = 4 * np.pi / (2 * self.l + 1)
-        sy = s[..., None] * y
         if self.mode == "local":
-            value, q, factor = _magnitude(sy.sum(2), s.sum(2), c)
-            q, factor = q[:, :, None], factor[:, :, None]
-            weight = 1.0 / sites
+            value, g = self._order(d, mask, (cutoff, last), lambda v: v.sum(2), lambda v: v[:, :, None])
         else:
-            value, q, factor = _magnitude(sy.sum((1, 2)), s.sum((1, 2)), c)
-            q, factor = q[:, None, None], factor[:, None, None]
-            weight = 1.0
-        # d|q| / d d_ij = c / (|q| S) [s' u (Y.q - |q|^2 / c) + s dY^T q], with |q|^2 / c = sum_m q_m^2
-        along = (y * q).sum(-1) - q.square().sum(-1)
-        g = (ds * along)[..., None] * u + s[..., None] * (dy * q[..., None]).sum(-2)
-        g = (weight * factor)[..., None] * g
+            value, g = self._order(d, mask, (cutoff, last), lambda v: v.sum((1, 2)), lambda v: v[:, None, None])
         total = value.mean(1) if self.mode == "local" else value
         g = g.reshape(len(x), sites * neighbours, 3)
         d = d.reshape(len(x), sites * neighbours, 3)
         return total, torch.stack((-g, g), 2).reshape_as(x), _strain(d, g)
+
+
+class _Bonds(_Batch):
+    """A :class:`Steinhardt` on the CPU: the pairs inside the cutoff alone, from a neighbour search at every call."""
+
+    def __init__(self, cv, offsets, cells, pbc):
+        sites, neighbours = cv._groups()
+        ids = sorted({*sites, *neighbours})
+        super().__init__(cv, offsets, cells, pbc, ids)
+        self.cells, self.all_pairs = cells.clone(), None
+        self.switch = _rational_range(cv.r0, cv.d0, cv.n, cv.m, cv.cutoff)
+        self.periodic = torch.from_numpy(self.pbc if cv.mic else np.zeros_like(self.pbc))
+        n = self.n_systems
+        self.atoms = torch.from_numpy((self.offsets[:-1, None] + self.ids).ravel())
+        self.system = torch.arange(n).repeat_interleave(len(ids))
+        # the environment that each atom's bonds count towards, or -1, and whether it is a neighbour
+        self.rows = n * len(sites) if cv.mode == "local" else n
+        row = np.full((n, len(ids)), -1)
+        row[:, np.searchsorted(ids, sites)] = np.arange(self.rows).reshape(n, -1)
+        self.row = torch.from_numpy(row.ravel())
+        self.neighbour = torch.from_numpy(np.tile(np.isin(ids, neighbours), n))
+
+    def __call__(self, pos, cells):
+        from .neighbors import batched_neighbor_list
+
+        self.check(pos, cells)
+        x, cutoff = pos[self.atoms], self.switch[0]
+        # a structure that blew up (the MD driver's limit) has no neighbour list: it gets NaN and the others go on
+        lost = ~torch.isfinite(cells).flatten(1).all(1)
+        lost[self.system[~(x.abs().amax(1) <= 1e7)]] = True
+        lattice = torch.where(lost[:, None, None], self.cells, cells).double()
+        if _periodic_width(lattice, self.periodic) < 2 * cutoff:
+            # a barostat shrank a cell since bind: a pair can now have two images in reach, and one counts
+            self.all_pairs = self.all_pairs or _Bound(self.cv, self.offsets, self.cells, self.pbc)
+            return self.all_pairs(pos, cells)
+        there = ~lost[self.system]
+        x, atoms, system, row, neighbour = (v[there] for v in (x, self.atoms, self.system, self.row, self.neighbour))
+        i, j, system, shift = batched_neighbor_list(x.double(), lattice, self.periodic, cutoff, system, self.n_systems)
+        i, j = i.long(), j.long()
+        keep = (row[i] >= 0) & neighbour[j]
+        i, j, system, shift = i[keep], j[keep], system[keep], shift[keep]
+        d = ((x[j] - x[i]).double() + (shift[:, None] @ lattice[system])[:, 0]).to(pos.dtype)
+        row = row[i]
+        value, g = self.cv._order(d, torch.ones_like(row, dtype=torch.bool), self.switch,
+                                  lambda v: v.new_zeros(self.rows, *v.shape[1:]).index_add_(0, row, v),
+                                  lambda v: v[row])
+        value = value.reshape(self.n_systems, -1).mean(1)
+        gradient = torch.zeros_like(pos).index_add_(0, atoms[j], g).index_add_(0, atoms[i], -g)
+        strain = pos.new_zeros(self.n_systems, 3, 3).index_add_(0, system, d[:, :, None] * g[:, None])
+        value[lost], strain[lost], gradient[self.atoms[~there]] = np.nan, np.nan, np.nan
+        return value, gradient, strain
 
 
 @dataclass

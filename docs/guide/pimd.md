@@ -330,8 +330,14 @@ bond inside the cutoff contributes zero with a zero gradient, as does a site
 whose q_lm all vanish (an icosahedron for l = 4), where the magnitude has no
 derivative. One bond gives q_l = 1 whatever its weight, so choose a cutoff
 that keeps several neighbours. Each pair takes one periodic image, so `bind`
-refuses periodic cells narrower than twice the cutoff. Cost and memory grow as
-the number of sites times the number of neighbours.
+refuses periodic cells narrower than twice the cutoff.
+
+On CUDA the cost and memory grow as the number of sites times the number of
+neighbours, because a captured graph needs fixed shapes. The CPU evaluates only
+the pairs inside the cutoff. On four cores, Q6 over every atom of a 500-atom
+copper cell takes about 15 ms in fp32, next to 45 ms for energy, forces and
+stress with MACE-MP-0b2 small. The benchmark `python -m
+bench.collective_variables --steinhardt 500` compares the two for your model.
 
 For a vector of `d` CVs, call `cv.bind_many(variables, offsets, cells, pbc)`
 once. The resulting callable takes the current positions and cells and returns

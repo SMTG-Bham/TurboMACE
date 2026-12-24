@@ -12,6 +12,10 @@
   `result.coloring_error` estimates by how much. Two hops halved the time of exact groups in a 364-atom albite cell.
   Exact groups stay the default and now need up to 8% fewer evaluations (#1060).
 
+- `turbomace.cv.Steinhardt` evaluates only the pairs inside its cutoff on the CPU. Q6 over all 500 atoms of a copper
+  cell takes about 15 ms instead of 245 ms in fp32 on four cores, less than the 45 ms of MACE-MP-0b2 small. Values are
+  equal to rounding, and CUDA is unchanged (#963).
+
 - `SwapMonteCarlo.run(local=True)` on the CPU stores each layer's message sums and evaluates only the messages a swap
   changes, so its cost no longer depends on the cell. On four cores a swap in CuNi with MACE-MPA-0 medium (fp64) takes
   about 35 ms, against 340 ms with patches and 3 s with full evaluations at 42,592 atoms. It pays from about 500 atoms
