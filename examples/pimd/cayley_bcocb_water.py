@@ -1,5 +1,5 @@
-"""Larger timesteps for a water molecule: the Cayley free ring step with the BCOCB splitting, against the
-exact step with OBABO at 0.25 fs; and RPMD correlation functions with the Cayley step against the exact step.
+"""Larger timesteps for a water molecule: the default step (OBABO with the exact free ring step) and BCOCB with the
+Cayley step, against the latter at 0.25 fs; and RPMD correlation functions with the Cayley step against the exact step.
 
     python examples/pimd/cayley_bcocb_water.py                      # about 10 min on an A100 (fp64)
     python examples/pimd/cayley_bcocb_water.py --synthetic --walkers 4 --ps 0.2
@@ -32,11 +32,12 @@ def sample(dt, free_ring, splitting):
     return {f: replica_mean(res, f, discard=250.0) for f in ("kinetic_cv", "potential")}, time.time() - t0
 
 
-ref, _ = sample(0.25, "exact", "obabo")
-print(f"reference exact/OBABO 0.25 fs: K_cv {ref['kinetic_cv'][0]:.4f} +- {ref['kinetic_cv'][1]:.4f} eV, "
-      f"V {ref['potential'][0]:.4f} +- {ref['potential'][1]:.4f} eV")
-for dt in (0.5, 0.75, 1.0, 1.25):
-    for free_ring, splitting in (("cayley", "obabo"), ("cayley", "bcocb")):
+ref, _ = sample(0.25, "cayley", "bcocb")
+print(f"reference cayley/bcocb 0.25 fs: K_cv {ref['kinetic_cv'][0]:.4f} +- {ref['kinetic_cv'][1]:.4f} eV, "
+      f"V {ref['potential'][0]:.4f} +- {ref['potential'][1]:.4f} eV", flush=True)
+for free_ring, splitting, timesteps in (("exact", "obabo", (0.25, 0.5, 1.0)),
+                                        ("cayley", "bcocb", (0.5, 0.75, 1.0, 1.25))):
+    for dt in timesteps:
         r, wall = sample(dt, free_ring, splitting)
         z = [(r[f][0] - ref[f][0]) / np.hypot(r[f][1], ref[f][1]) for f in ("kinetic_cv", "potential")]
         print(f"{free_ring}/{splitting} {dt} fs: K_cv {r['kinetic_cv'][0]:.4f} +- {r['kinetic_cv'][1]:.4f} "

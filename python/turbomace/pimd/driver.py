@@ -67,6 +67,9 @@ _DEFAULT_THERMOSTAT = PILE(tau=100.0)
 #: The skin ``skin="auto"`` (and the default) gives a path-integral run: twice the MD skin of large calls, since
 #: beads move about ``sqrt(P)`` times faster than atoms.
 PIMD_AUTO_SKIN = 1.0
+# half circles the fastest ring mode may turn per exact step: a 3700 cm^-1 vibration makes the step unstable from 0.99
+# at 0.5 fs and from 0.95 at 1 fs, for both splittings and any friction
+_RESONANCE = 0.95
 _LOG_NAME = "log.csv"
 _TRAJ_DIR = "trajectory"
 _TRAJ_SHAPE = "shape.json"
@@ -583,7 +586,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     free_ring : str
         The free ring-polymer step: ``"exact"`` (default) or ``"cayley"``, the Cayley-modified step that stays
         stable at timesteps where the exact one resonates with the highest internal modes (
-        :func:`~turbomace.pimd.normal_modes.free_ring_coefficients`).
+        :func:`~turbomace.pimd.normal_modes.free_ring_coefficients`). The exact step resonates when the fastest mode
+        turns half a circle per step, at ``beads * temperature * timestep`` of about 12,000 K fs, and warns from 95%
+        of that.
     skin : float or "auto"
         Verlet skin (Angstrom). The default, also what ``"auto"`` gives, is 1.0, twice :class:`turbomace.md.MD`'s
         large-call skin: bead momenta have variance ``m P kB T``, so beads move about ``sqrt(P)`` times faster than
@@ -1078,6 +1083,16 @@ class _Run:
         self.B = torch.zeros(state.W, dtype=torch.float64, device=state.device)  # physical bias per walker
         self.springs = self._eco_springs()
         self._setup()
+        turn = float(self.omega.max()) * self.dt / math.pi  # of the fastest ring mode, in half circles per step
+        if config.free_ring == "exact" and turn > _RESONANCE:
+            import warnings
+
+            from .._warn import TurboMACEWarning
+
+            warnings.warn(f"the fastest ring mode turns {turn:.2f} half circles per step. Near one or more the exact "
+                          "ring step resonates with the vibrations and becomes unstable. Use free_ring='cayley', which "
+                          "has no such limit, with splitting='bcocb' for static averages, or a shorter timestep",
+                          TurboMACEWarning, stacklevel=3)
 
     def _eco_springs(self):
         """The Eco tables of an Eco run (``None`` for Trotter springs), seeded from the latest checkpoint when it was

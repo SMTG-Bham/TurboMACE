@@ -545,6 +545,22 @@ def test_cayley_bcocb_is_stable_for_many_beads():
     assert np.abs(gain).max() < 5.0
 
 
+@pytest.mark.parametrize("beads, timestep, options, turns", [
+    (80, 0.5, {}, "1.00"), (39, 1.0, dict(splitting="bcocb"), "0.97"), (64, 0.5, {}, None), (1, 5.0, {}, None),
+    (80, 0.5, dict(free_ring="cayley"), None), (64, 0.5, dict(temperature=400.0), "1.07")])
+def test_exact_ring_step_warns_near_its_resonance(beads, timestep, options, turns):
+    """The fastest of ``P`` ring modes turns half a circle per step at ``P T dt`` of about 12,000 K fs. The exact step is
+    unstable there, whatever the splitting and the friction; the Cayley step is not (#1066)."""
+    kw = dict(dict(beads=beads, temperature=300.0, timestep=timestep, steps=1), **options)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", TurboMACEWarning)
+        pimd(hydrogens(1, 1), HarmonicTrap(K_TRAP), **kw)
+    found = [str(w.message) for w in caught if "half circles" in str(w.message)]
+    assert len(found) == (turns is not None)
+    if turns:
+        assert f"turns {turns} half circles per step" in found[0] and "free_ring='cayley'" in found[0]
+
+
 def test_cayley_step_configuration(tmp_path):
     """The Cayley free ring step is recorded in the configuration and a restart refuses the other step (its
     sampling of the harmonic trap is checked with the BCOCB splitting above)."""

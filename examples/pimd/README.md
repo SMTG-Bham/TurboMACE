@@ -6,7 +6,7 @@ Runnable examples of `turbomace.pimd` (see the [path-integral MD guide](https://
 | --- | --- |
 | `classical_vs_pimd.py` | Classical (P = 1) against quantum (P = 32) water: centroid-virial kinetic energy and hydrogen delocalisation |
 | `isotope_substitution.py` | H2O against D2O with isotope masses (same potential) |
-| `cayley_bcocb_water.py` | Larger timesteps: the Cayley step with the BCOCB splitting against the exact step at 0.25 fs, and RPMD correlation functions with the Cayley step |
+| `cayley_bcocb_water.py` | Larger timesteps: the default step and the Cayley step with the BCOCB splitting, against the latter at 0.25 fs, and RPMD correlation functions with the Cayley step |
 | `liquid_water.py` | Liquid-water qualification (#146): per-element kinetic energies, bead RDFs, D2O, convergence in P and timestep, throughput |
 | `slab_hydrogen.py` | Hydrogen on a Cu(100) slab with its bottom layers fixed (`FixAtoms`, #527): the hydrogen's quantum kinetic energy parallel and perpendicular to the surface, and a restart from a checkpoint halfway. Needs a model of Cu and H (default MACE-MP-0 medium, `~/.cache/mace/MACE-MP-0_medium.tmace`) |
 | `eco_water.py` | Economised (Eco) against Trotter springs (#373): bead sweeps of liquid water's energies, bead spread and RDFs against a converged Trotter reference, with wall times |

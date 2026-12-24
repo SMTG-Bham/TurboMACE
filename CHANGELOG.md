@@ -46,6 +46,11 @@
 - `turbomace bench gle-harmonic` gives the timestep error of a PIGLET fit for either order of the step
   (`--splitting bcocb`) and either ring step (`--free-ring cayley`) as well (#1068).
 
+- `pimd` warns when a run with the exact ring step comes close to its resonance, at `beads × temperature × timestep`
+  of about 12,000 K fs, where it becomes unstable. The PIMD guide explains how to choose a timestep: with
+  `splitting="bcocb"` and `free_ring="cayley"` the energies of separate water molecules are right to 0.1% at 1 fs, and
+  with the defaults they are 14 to 21% too high (#1066).
+
 - PIMD averages over several walkers return the larger of two standard errors: the walkers' own errors combined, and
   the scatter of their means. The first alone was 2.3 times too small for walkers two correlation times long. This
   covers `replica_mean`, `isotope_free_energy`, `isotope_fep`, `quantum_excess_free_energy`,

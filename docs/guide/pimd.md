@@ -48,6 +48,33 @@ Walkers started from the same box are not independent at first. Until they have 
 
 For constant pressure, pass `barostat=CentroidBarostat(pressure=0.0)` (GPa), imported from `turbomace.pimd`. It needs fully periodic walkers and a CPU or CUDA model.
 
+## Choose a timestep
+
+For static averages, such as energies, structures and free energies, change the order of the step and the way it moves the springs:
+
+```python
+result = pimd(
+    water, model, beads=32, temperature=300, timestep=1.0, steps=10000,
+    splitting="bcocb", free_ring="cayley",
+)
+```
+
+With the default step, stiff vibrations such as the O–H stretch make the energies too high. The table gives the errors for separate water molecules with 32 beads at 300 K, against `bcocb` with `cayley` at 0.25 fs. The bonds and angles are those of q-TIP4P/F. Statistical errors are about 0.05% for `kinetic_cv` and 0.1% for `potential`.
+
+| Timestep (fs) | Default, `kinetic_cv` | Default, `potential` | `bcocb` and `cayley`, `kinetic_cv` | `bcocb` and `cayley`, `potential` |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.25 | +0.5% | +0.9% | reference | reference |
+| 0.5 | +2.5% | +3.7% | −0.1% | −0.1% |
+| 1.0 | +14% | +21% | 0.0% | −0.1% |
+| 1.5 | +62% | +104% | +0.8% | +0.7% |
+
+A model of the whole liquid has more motions than this, so compare your observable with a run at half the timestep.
+
+- **Many beads.** The default ring step, `free_ring="exact"`, becomes unstable when the fastest ring mode turns half a circle per step. That happens at `beads × temperature × timestep` of about 12,000 K fs, for example with 80 beads at 300 K and 0.5 fs. `pimd` warns from 95% of this limit. `"cayley"` has no such limit.
+- **Logged temperature.** At long timesteps `bcocb` gives the right positions, but the momenta are too cold. The runs above logged 298 K at 0.5 fs and 291 K at 1 fs instead of 300 K. Judge such a run by `kinetic_cv` and `potential`, not by `temperature` or `kinetic_md`.
+- **Dynamics.** `rpmd` takes `free_ring="cayley"` too. `splitting` makes no difference without a thermostat.
+- **Restarts.** Checkpoints record both options, so continue a run with the ones it started with.
+
 ## Checkpoints and restarts
 
 Pass `checkpoint_dir="water-run"` and `checkpoint_interval=500` to save bead positions, momenta, force and thermostat state, logs and frames. Repeat the call with the same settings to resume. Increase `steps` to extend the run to a new **total** length. A checkpoint written with a different model, ensemble or seed raises `ValueError`. Each independent calculation needs its own checkpoint directory. `read_log(checkpoint_dir, structure_id)` and `read_trajectory(checkpoint_dir, structure_id)` read a walker's files from disk.
