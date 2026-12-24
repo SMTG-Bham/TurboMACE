@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -119,3 +120,69 @@ def test_float_storage_floor_warns_without_interval_cap():
     exact_storage = load(radial_program(), precision="fp64", spline_tol=1e-12)
     exact_storage.compute_graph(small_graph(), forces=False, virial=False)
     assert exact_storage.spline_error <= 1e-12
+
+
+def bessel_program(r_max, *, apply_cutoff=True, n_basis=16):
+    """Bessel functions times the cutoff as the radial columns, with no network and no energy."""
+    radial = Op("radial", ["r"], "R0", {
+        "basis": {"type": "bessel", "w": [np.pi * n / r_max for n in range(1, n_basis + 1)],
+                  "prefactor": (2 / r_max) ** 0.5},
+        "cutoff": {"r_max": r_max, "p": 5}, "transform": {"type": "none"},
+        "apply_cutoff": apply_cutoff, "n_out": n_basis,
+        "groups": [{"acts": [], "post": "none", "col": 0, "ncol": n_basis}],
+    })
+    energy = Op("energy", [], "E", {"n_scaled": 0, "scale": 1.0, "shift": 0.0}, {"e0": "e0"})
+    return Program({"atomic_numbers": [1], "sh_lmax": 0, "r_max": r_max}, [radial, energy], {"e0": np.zeros(1)})
+
+
+# The builder refines coarse segments at the default tolerance only.
+NO_REFINEMENT = float(np.nextafter(1e-7, 1))
+
+
+def test_coarse_bessel_segments_take_a_finer_grid(monkeypatch, capfd):
+    """A shared fp64 Bessel table takes 16 intervals in its coarse segments if this fits 1% and the budget (#1076)."""
+    monkeypatch.setenv("TM_DEBUG", "1")
+
+    def intervals(program, **options):
+        capfd.readouterr()
+        load(program, **options).compute_graph(small_graph(), forces=False, virial=False)
+        match = re.search(r"radial: 1 pair tables x (\d+) intervals", capfd.readouterr().err)
+        return int(match[1]) if match else None  # None: no table, the exact network
+
+    # One segment from 8 to 16 intervals adds 0.6%.
+    program = bessel_program(4.5)
+    coarse = intervals(program, spline_tol=NO_REFINEMENT)
+    assert intervals(program) == coarse + 8 <= 1.01 * coarse
+    assert intervals(program, precision="fp32") == coarse
+    assert intervals(bessel_program(4.5, apply_cutoff=False)) == coarse  # the same values, cut off after the basis
+    # Two segments would add 1.2%, so neither changes.
+    wide = bessel_program(6.0)
+    assert intervals(wide) == intervals(wide, spline_tol=NO_REFINEMENT)
+    # The budget holds four fp64 coefficients per column and interval. It never costs the table that already fits.
+    row = 4 * 16 * 8
+    assert intervals(program, spline_mem_budget=(coarse + 8) * row) == coarse + 8
+    assert intervals(program, spline_mem_budget=(coarse + 8) * row - 1) == coarse
+    assert intervals(program, spline_mem_budget=coarse * row) == coarse
+    with pytest.warns(TurboMACEWarning, match="spline memory budget.*exact radial MLP"):
+        assert intervals(program, spline_mem_budget=coarse * row - 1) is None
+
+
+def test_refined_bessel_segment_lowers_the_pair_error(variant_cases):
+    """Half the spacing near the cutoff cuts a pair's energy error by about 2^4 and its force error by about 2^3."""
+    from ase import Atoms
+    from turbomace.neighbors import build_graph
+
+    (program, _), = variant_cases()
+    exact = load(program, radial="exact")
+    # This model has one coarse segment, the last but one of 32.
+    distances = exact.r_max * (30 + (np.arange(32) + 0.5) / 32) / 32
+    pairs = [Atoms("CO", [[0, 0, 0], [0, 0, distance]]) for distance in distances]
+    graph, *_ = build_graph(pairs, exact.r_max, exact.species_of)
+    expected = exact.compute_graph(graph, forces=True)
+
+    def errors(tolerance):
+        result = load(program, spline_tol=tolerance).compute_graph(graph, forces=True)
+        return [np.abs(result[key] - expected[key]).max() for key in ("energy", "forces")]
+
+    energy, force = np.divide(errors(1e-7), errors(NO_REFINEMENT))
+    assert energy < 0.1 and force < 0.25

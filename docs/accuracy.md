@@ -290,16 +290,27 @@ on a miss. Native lookup rejects a missing segment. When a smaller table fits
 `spline_mem_budget` and a full table would exceed it, the two settings can use
 different radial methods and produce different round-off and interpolation errors.
 
-## CUDA Bessel tables
+## Bessel tables
 
 An interpolation error near the cutoff can accumulate when many neighbours
-have similar distances. At `spline_tol=1e-7` the fp64 device builder
-rechecks coarse active segments of a single shared, untransformed Bessel
-table with a cutoff. It proposes 16 intervals for segments with fewer
-than 16. The full proposal must fit `spline_mem_budget` and add at most
-1% to the interval count. Only segments whose sampled errors decrease
-and meet the tolerance change. Plain fp32, mixed and pair-dependent
-tables keep their original grids.
+have similar distances. At `spline_tol=1e-7` the fp64 table builders of
+the CPU and the GPUs recheck coarse active segments of a single shared,
+untransformed Bessel table with a cutoff. They propose 16 intervals for
+segments with fewer than 16. The full proposal must fit
+`spline_mem_budget` and add at most 1% to the interval count. Only
+segments whose sampled errors decrease and meet the tolerance change.
+Plain fp32, mixed and pair-dependent tables keep their original grids.
+
+The table lists RMS errors against `radial="exact"` on the CPU, over
+eight crystals at 61 volumes each, from 0.94 to 1.08 times the lattice
+constant. MACE-MP-0 small would need 2.4% more intervals, so its grid
+does not change.
+
+| Model | Intervals | Energy (eV/atom) | Pressure (eV/Å³) |
+| --- | ---: | ---: | ---: |
+| MACE-MP-0 medium, not refined | 7,408 | 1.5 × 10⁻⁹ | 3.5 × 10⁻⁸ |
+| MACE-MP-0 medium | 7,464 | 2.8 × 10⁻¹⁰ | 9.6 × 10⁻⁹ |
+| MACE-MP-0 small | 3,272 | 3.2 × 10⁻⁹ | 7.6 × 10⁻⁸ |
 
 The sampled error test does not bound the total energy, forces or stress.
 Validate strongly distorted and compressed structures against a float64

@@ -450,11 +450,11 @@ Yes, if all fractional coordinates stay fixed. Use
 reference crystal and supply the full deformation matrix on each call.
 Prepare a new reference when the internal coordinates change.
 
-## Why can a CUDA fp64 result change at the same spline tolerance?
+## Why can an fp64 result change at the same spline tolerance?
 
 A coarse Bessel segment may get more intervals when the table has spare
 capacity. Repeated neighbour distances can amplify a small interpolation
-error. Check the [grid criteria](accuracy.md#cuda-bessel-tables) and
+error. Check the [grid criteria](accuracy.md#bessel-tables) and
 compare with the exact radial network when a result is sensitive to the
 table budget.
 

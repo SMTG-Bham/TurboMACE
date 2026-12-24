@@ -39,11 +39,11 @@ def gpu_spline_table():
 
     The CPU fp64 engine reads a packed table by default whose grid also meets spline_tol with float C and D
     coefficients, so its results differ from the GPU's at the level of the spline tolerance (a relative 1e-10 to
-    1e-9 on the synthetic models). The CUDA table builder also refines coarse segments of shared fp64 Bessel
-    tables, which the CPU builder does not, so the two grids can still differ at the default spline_tol. Tests that
-    compare a GPU engine with a CPU reference more tightly than that build the reference here and also pass
-    spline_tol=1e-10 to both engines. The tables are built at the first call, so the CPU reference's first compute
-    must run inside the block.
+    1e-9 on the synthetic models). Both builders follow the same rules for the grid (#1076), but they round
+    differently, so a segment close to the tolerance can still get another interval count. Tests that compare a GPU
+    engine with a CPU reference more tightly than that build the reference here and also pass spline_tol=1e-10 to
+    both engines. The tables are built at the first call, so the CPU reference's first compute must run inside the
+    block.
     """
     old = os.environ.get("TM_SPLINE_PACK")
     os.environ["TM_SPLINE_PACK"] = "0"

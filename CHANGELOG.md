@@ -79,6 +79,10 @@
 - Fix `MultiGPU.pimd` with `PlumedBias(..., charges=...)`: splitting the walkers across devices dropped their
   charges, so inputs that read charges stopped at the first step.
 
+- The CPU refines coarse segments of fp64 Bessel spline tables by the same rule as CUDA, so the default tables of both
+  agree more closely. With MACE-MP-0 medium the RMS error against `radial="exact"` falls from 1.5 × 10⁻⁹ to
+  2.8 × 10⁻¹⁰ eV/atom, and the pressure error by a factor of 3.6. Such energies shift by about 10⁻⁹ eV/atom (#1076).
+
 - On A100 and B200, single-structure calls skip the neighbours in the skin.
   Each call moves the edges inside the cutoff to the front of each atom's
   list, and the convolutions stop there. CUDA MD with `skin="auto"` then uses
