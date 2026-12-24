@@ -211,8 +211,11 @@ def test_damaged_history_fails_the_replay(tmp_path, kind, damage):
         fields[0] = repr(float(fields[0]) + DT)
         rows[k] = " ".join(fields)
     path.write_text("\n".join(header + rows) + "\n")
-    with pytest.raises(AssertionError):
-        assert_native_replays(bias, tmp_path / "COLVAR", path, DT, tmp_path / "replay")
+    try:
+        with pytest.raises(AssertionError):
+            assert_native_replays(bias, tmp_path / "COLVAR", path, DT, tmp_path / "replay")
+    except RuntimeError as exc:
+        _skip_without_opes(exc)
 
 
 def test_an_incomplete_or_misordered_colvar_set_is_refused(tmp_path):
