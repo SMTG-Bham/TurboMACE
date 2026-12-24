@@ -102,7 +102,9 @@ def test_medium_fp64_pair_and_receiver(tmp_path):
     sm = torch.cuda.get_device_properties(0).multi_processor_count
     remove = tuple(k for k in os.environ if k.startswith(("TM_CONV_", "TM_FWD_", "TM_RECV_", "TM_SPLINE_")))
     for tag, extra in (("auto", {}), ("one", {"TM_FWD_CPT": "1"})):
-        env = python_env({"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0", **extra}, remove=remove)
+        # The limits count stored edges, so the inactive ones stay in the rows.
+        env = python_env({"TM_GRAPH": "1", "TM_DEBUG": "1", "TM_DETERMINISTIC": "0", "TM_SKIN_ROWS": "0", **extra},
+                         remove=remove)
         log = run_python(_DOUBLE, tmp_path / f"{tag}.npz", cwd=ROOT, env=env).stderr
         sections = log.split("FP64 CASE ")[1:]
         assert len(sections) == 6

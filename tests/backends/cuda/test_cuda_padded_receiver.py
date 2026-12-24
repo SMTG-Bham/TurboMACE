@@ -1,4 +1,5 @@
-"""Check receiver changes when the same model alternates between short and padded lists."""
+"""Check receiver changes when the same model alternates between short and padded lists. The limits count stored edges,
+so the inactive ones stay in the rows (``TM_SKIN_ROWS=0``)."""
 
 import os
 import re
@@ -53,7 +54,8 @@ def test_padded_receiver(tmp_path, precision):
         pytest.skip("requires SM80 or SM100 and the OMAT-0 export")
     remove = tuple(k for k in os.environ if k.startswith(("TM_CONV_", "TM_FWD_", "TM_RECV_", "TM_MX_", "TM_LIN_")))
     for name, tuning in (("auto", {}), ("original", {"TM_CONV_ATOMIC": "1", "TM_LIN_SMALL_N": "768"})):
-        env = python_env({"TM_DEBUG": "1", "TM_DETERMINISTIC": "0", "TM_GRAPH": "1", **tuning}, remove=remove)
+        env = python_env({"TM_DEBUG": "1", "TM_DETERMINISTIC": "0", "TM_GRAPH": "1", "TM_SKIN_ROWS": "0", **tuning},
+                         remove=remove)
         child = run_python(_PROGRAM, tmp_path / f"{name}.npz", precision, cwd=ROOT, env=env,
                            options=("-S",) if sys.flags.no_site else ())
         cases = child.stderr.split("SKIN CASE ")[1:]
@@ -90,7 +92,8 @@ def test_sm100_projected_cubic(tmp_path, precision):
     marker = "conv: SM100 projected cubic adjoint"
     for name, tuning in (("base", {"TM_SM100_CUBIC": "0"}), ("projected", {}),
                          ("override", {"TM_RECV_RADIAL": "1"}), ("layout", {"TM_RECV_COMPACT_GY": "1"})):
-        env = python_env({"TM_DEBUG": "1", "TM_DETERMINISTIC": "0", "TM_GRAPH": "1", **tuning}, remove=remove)
+        env = python_env({"TM_DEBUG": "1", "TM_DETERMINISTIC": "0", "TM_GRAPH": "1", "TM_SKIN_ROWS": "0", **tuning},
+                         remove=remove)
         child = run_python(_PROGRAM, tmp_path / f"{name}.npz", precision, cwd=ROOT, env=env,
                            options=("-S",) if sys.flags.no_site else ())
         cases = child.stderr.split("SKIN CASE ")[1:]
@@ -181,7 +184,7 @@ def test_sm100_scalar_receiver(tmp_path, precision):
     for name, overrides in (("auto", {}), ("original", {"TM_CONV_L0_RJ": "0"})):
         # Exercise the scalar fallback even when the short folded basis
         # could replace it. Its two receiver orders must agree bitwise on energy.
-        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0",
+        env = python_env({"TM_DEBUG": "1", "TM_GRAPH": "1", "TM_DETERMINISTIC": "0", "TM_SKIN_ROWS": "0",
                           "TM_SHORT_CONV": "0", **overrides}, remove=remove)
         child = run_python(_SCALAR, tmp_path / f"{name}.npz", precision, *args, cwd=ROOT, env=env,
                            options=("-S",) if sys.flags.no_site else ())
