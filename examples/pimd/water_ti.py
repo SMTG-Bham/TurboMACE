@@ -18,7 +18,7 @@ import time
 import numpy as np
 
 from _common import load_model, parser, water_box
-from turbomace.pimd import PILE, pimd
+from turbomace.pimd import PILE, pimd, pooled_mean
 from turbomace.pimd.estimators import takahashi_imada
 from turbomace.pimd.statistics import effective_sample_fraction
 
@@ -62,11 +62,9 @@ def run(box, beads, ps, walkers, seed):
 
 def replica(res, name, reweight, n_mol):
     """Mean and error over independent walkers, in meV/molecule for energy or Angstrom for radius."""
-    stats = [r.mean(name, args.discard * 1000, reweight=reweight) for r in res]
+    mean, error = pooled_mean([r.mean(name, args.discard * 1000, reweight=reweight) for r in res], name)
     scale = 1.0 if name == "rgyr" else 1000.0 / n_mol
-    m = float(np.mean([s[0] for s in stats])) * scale
-    e = float(np.sqrt(np.sum([s[1] ** 2 for s in stats])) / len(stats)) * scale
-    return m, e
+    return mean * scale, error * scale
 
 
 def ess(res):

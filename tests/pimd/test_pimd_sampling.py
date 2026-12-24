@@ -8,6 +8,7 @@ classical variance ``1/(beta m omega^2)`` at any P; and the squared radius of gy
 """
 
 import json
+import warnings
 
 import numpy as np
 import pytest
@@ -17,8 +18,8 @@ from ase import Atoms
 from support.exact_refs import quantum_q2, trap_q2
 from support.pimd_helpers import Crash, HarmonicTrap, NaNLater, RunawayLater, crash_after, hydrogens
 from support.relax_helpers import LJCalculator, LJModel, argon_cluster
-from turbomace import units
-from turbomace.pimd import PILE, checkpoint, pimd, read_log
+from turbomace import TurboMACEWarning, units
+from turbomace.pimd import PILE, checkpoint, mean_and_error, pimd, pooled_mean, read_log
 from turbomace.pimd.rpmd import C_CM_PER_FS
 
 torch.set_default_dtype(torch.float64)
@@ -402,6 +403,44 @@ def test_mean_discards_by_time_and_stage_seeds_differ():
     assert len(seeds) == 12 and stage_seed(5, 0) == 5 and all(0 <= x < 2 ** 63 for x in seeds)
 
 
+def test_pooled_mean_takes_the_larger_error_and_warns():
+    """The walkers' own errors in quadrature or the scatter of their means, whichever is larger. A warning needs a
+    scatter that chance hardly gives: more than 3.3 times the own errors for two walkers, twice for eight."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert pooled_mean([(1.0, 0.3), (1.2, 0.4)]) == pytest.approx((1.1, 0.25))  # scatter 0.1
+        assert pooled_mean([(1.0, 0.1, 5.0), (1.4, 0.1, 7.0)]) == pytest.approx((1.2, 0.2))  # 2.8 times 0.0707
+        assert pooled_mean([(2.0, 0.5)]) == (2.0, 0.5)  # no scatter from one walker
+        eight = [(1.0 + s * 0.1, 0.1) for s in (-1, 1) for _ in range(4)]  # own errors 0.1 / sqrt(8)
+        assert pooled_mean(eight)[1] == pytest.approx(0.1 / np.sqrt(7))
+        assert pooled_mean([(1.0, np.nan), (1.4, np.nan)]) == pytest.approx((1.2, 0.2))  # one sample per walker
+        assert pooled_mean([(1.0, 0.0), (1.0, 0.0)]) == (1.0, 0.0)
+    with pytest.warns(TurboMACEWarning, match="kinetic_cv: the means of 2 replicas scatter 4.2 times more"):
+        assert pooled_mean([(1.0, 0.1), (1.6, 0.1)], "kinetic_cv") == pytest.approx((1.3, 0.3))
+    with pytest.warns(TurboMACEWarning, match="8 replicas scatter 2.1 times more"):
+        pooled_mean([(1.0 + s * 0.2, 0.1) for s in (-1, 1) for _ in range(4)])
+    with pytest.raises(ValueError, match="no replicas"):
+        pooled_mean([])
+
+
+def test_error_bars_of_walkers_a_few_correlation_times_long():
+    """200 sets of eight autoregressive series with mean zero: for walkers two correlation times long their own errors
+    are half the true one, and :func:`pooled_mean` gives it to 15%. It stays right for long walkers."""
+    rng = np.random.default_rng(5)
+    tau, sets, walkers = 20, 200, 8
+    for length, worst in ((2, 2.0), (100, 0.85)):
+        x = rng.normal(size=(length * tau, sets * walkers))
+        for t in range(1, len(x)):
+            x[t] = np.exp(-1 / tau) * x[t - 1] + np.sqrt(-np.expm1(-2 / tau)) * x[t]
+        stats = np.array([mean_and_error(s) for s in x.T]).reshape(sets, walkers, 3)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", TurboMACEWarning)
+            means, errors = np.array([pooled_mean(s) for s in stats]).T
+        true = np.sqrt(np.mean(means ** 2))
+        assert true > worst * np.sqrt(np.mean(np.sum(stats[:, :, 1] ** 2, 1))) / walkers
+        assert 0.8 < true / np.sqrt(np.mean(errors ** 2)) < 1.15
+
+
 def test_trajectories_survive_restarts_on_disk(tmp_path):
     """With a checkpoint directory the frames go to per-walker files, cut back to the checkpoint on restart, so the
     result holds the whole run's frames as the uninterrupted run does."""
@@ -429,7 +468,7 @@ def test_trajectories_survive_restarts_on_disk(tmp_path):
 
 def test_callback_at_log_steps_and_replica_mean():
     """The callback gets every log step in order with the walkers' log rows and centroids; ``replica_mean``
-    averages walkers with their errors in quadrature."""
+    averages walkers with the larger of their own errors and their scatter."""
     from turbomace.pimd import replica_mean
 
     frames = []
@@ -442,7 +481,8 @@ def test_callback_at_log_steps_and_replica_mean():
     mean, err = replica_mean(res, "potential", 2.5)
     stats = [r.mean("potential", 2.5) for r in res]
     assert mean == pytest.approx(np.mean([s[0] for s in stats]), rel=1e-14)
-    assert err == pytest.approx(np.sqrt(sum(s[1] ** 2 for s in stats)) / 3, rel=1e-14)
+    scatter = np.std([s[0] for s in stats], ddof=1) / np.sqrt(3)
+    assert err == pytest.approx(max(np.sqrt(sum(s[1] ** 2 for s in stats)) / 3, scatter), rel=1e-14)
 
 
 def test_crash_before_the_first_checkpoint_starts_anew(tmp_path):

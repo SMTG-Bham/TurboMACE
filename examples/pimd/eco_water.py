@@ -4,8 +4,8 @@ radial distribution functions against a converged Trotter reference, with wall t
 A box of water at 1 g/cm^3 (built and relaxed with the same model) is run with Trotter and Eco springs
 (``path_integral="eco"``, ``omega_max = --omega-max`` cm^-1) at each ``--beads``, and with Trotter at
 ``--reference`` beads. Per run, ``--walkers`` independent walkers of ``--ps`` ps each at ``--timestep`` fs; the first
-ps (half of a shorter run) is equilibration. Reported per run, with correlation-aware standard errors over the
-walkers:
+ps (half of a shorter run) is equilibration. Reported per run, with standard errors over the walkers (the larger of
+the walkers' own errors and their scatter):
 
 * the potential energy and the centroid-virial kinetic energy per molecule (meV), and their differences from the
   reference;
@@ -47,7 +47,7 @@ from ase.io import read
 from filelock import FileLock
 
 from _common import load_model, parser, prepared_water, water_box, water_rdf, water_rdf_radius
-from turbomace.pimd import PIGLET, PILE, mean_and_error, pimd
+from turbomace.pimd import PIGLET, PILE, mean_and_error, pimd, pooled_mean
 from turbomace.pimd.config import model_identity
 from turbomace.pimd.estimators import takahashi_imada
 from turbomace.pimd.noise import stage_seed
@@ -58,7 +58,7 @@ def assess_energies(report, tolerance, walker_sem=False):
     """Compare energy differences including two combined standard errors with an absolute tolerance.
 
     With ``walker_sem``, the standard errors of the sampled runs are the scatter of the walker means
-    (``<name>_walker_sem``) instead of the combined within-walker errors; TI-reweighted rows keep theirs."""
+    (``<name>_walker_sem``) even where the walkers' own errors are larger; TI-reweighted rows keep the larger one."""
     if not np.isfinite(tolerance) or tolerance <= 0:
         raise ValueError("energy tolerance must be finite and positive in meV per molecule")
     reference = report["reference"]
@@ -96,7 +96,8 @@ def assess_energies(report, tolerance, walker_sem=False):
     if eligible and check is not None and check["within_tolerance"]:
         best = min(eligible, key=lambda row: row["wall_s"])
         fastest = {k: best[k] for k in ("scheme", "beads", "wall_s", "fit") if k in best}
-    return dict(tolerance_meV_per_molecule=tolerance, sem="walker scatter" if walker_sem else "within walkers",
+    return dict(tolerance_meV_per_molecule=tolerance,
+                sem="walker scatter" if walker_sem else "larger of within walkers and scatter",
                 reference_beads=reference["beads"], reference_check=check, candidates=candidates,
                 fastest_measured=fastest)
 
@@ -237,10 +238,6 @@ def sweep(args, p):
     edges = np.linspace(0.0, water_rdf_radius(box.cell), 201)
     nmol = len(O)
 
-    def walker_mean(values):
-        stats = [mean_and_error(v) for v in values]
-        return float(np.mean([s[0] for s in stats])), float(np.sqrt(np.sum([s[1] ** 2 for s in stats])) / len(stats))
-
     def run(beads, scheme, role, fit=None):
         case_id = ("reference", "trotter", "eco", "suzuki-chin", "piglet").index(role)
         # Fits at one bead count share a seed (common random numbers for fit-against-fit differences).
@@ -295,9 +292,7 @@ def sweep(args, p):
             out["engine_memory"] = dict(model.engine.memory_report())
         for name in ("potential", "kinetic_cv"):
             stats = [mean_and_error(1000 * r.log[name][rows] / nmol) for r in res]
-            mean = np.mean([v[0] for v in stats])
-            sem = np.linalg.norm([v[1] for v in stats]) / len(stats)
-            out[name] = (mean, sem)  # meV per molecule
+            out[name] = pooled_mean(stats, name)  # meV per molecule
             means = [float(v[0]) for v in stats]
             out[name + "_walker_means"] = means
             out[name + "_walker_sem"] = float(np.std(means, ddof=1) / np.sqrt(len(means))) if len(means) > 1 else None
@@ -305,16 +300,16 @@ def sweep(args, p):
             inefficiency = np.mean([v[2] for v in stats])
             frames = np.count_nonzero(rows) * len(stats) / inefficiency
             out[name + "_effective_frames_per_s"] = None if resumed else frames / wall
-            out[name + "_sem_squared_times_seconds"] = None if resumed else sem**2 * wall
+            out[name + "_sem_squared_times_seconds"] = None if resumed else out[name][1]**2 * wall
             if args.suzuki_chin and scheme == "trotter":
-                estimates = [r.mean(name, discard=discard, reweight="ti") for r in res]
-                out[name + "_ti"] = (1000 * np.mean([m for m, _, _ in estimates]) / nmol,
-                                     1000 * np.linalg.norm([e for _, e, _ in estimates]) / (nmol * len(res)))
+                estimate = pooled_mean([r.mean(name, discard=discard, reweight="ti") for r in res], name)
+                out[name + "_ti"] = tuple(1000 * x / nmol for x in estimate)
         if args.suzuki_chin and scheme == "trotter":
             out["ti_effective_sample_fraction_by_walker"] = [
                 effective_sample_fraction(takahashi_imada(r.log[rows], "potential", T)[1]) for r in res]
         for el, idx in (("H", H), ("O", O)):
-            out[f"rgyr_{el}"] = walker_mean([r.rgyr[keep][:, idx].mean(1) for r in res])
+            out[f"rgyr_{el}"] = pooled_mean([mean_and_error(r.rgyr[keep][:, idx].mean(1)) for r in res],
+                                            f"radius of gyration of {el}")
         stride = 2 if scheme == "suzuki-chin" else 1  # SC position operators use even beads
         if scheme == "piglet":
             out["fit"] = fit[1]

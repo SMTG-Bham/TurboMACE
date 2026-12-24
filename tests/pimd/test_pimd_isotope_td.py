@@ -84,7 +84,7 @@ def test_one_bead_is_classical():
 
 @pytest.mark.parametrize("reweight", [None, "ti"])
 def test_paired_estimators_share_paths_and_propagate_site_covariance(reweight):
-    from turbomace.pimd.statistics import mean_and_error
+    from turbomace.pimd.statistics import mean_and_error, pooled_mean
 
     model = HarmonicTrap({1: 1., 3: 3.})
     kw = dict(beads=4, replicas=2, steps=70, discard=2., trajectory_interval=2, timestep=.25, seed=3,
@@ -112,7 +112,7 @@ def test_paired_estimators_share_paths_and_propagate_site_covariance(reweight):
     influence = kt * (numerators[0] - numerators[1])
     diff, err = comp.site_difference(groups)
     assert diff == pytest.approx(comp.td.site_substitution(groups)[0] - comp.sc.site_substitution(groups)[0])
-    assert err == pytest.approx(np.linalg.norm([mean_and_error(row)[1] for row in influence]) / kw["replicas"])
+    assert err == pytest.approx(pooled_mean([mean_and_error(row) for row in influence])[1])
 
 
 @pytest.mark.parametrize("beads,masses,reweight,expected_sc,expected_td", [

@@ -185,7 +185,7 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
     from .cv import CartesianCV, CentroidCV
     from .driver import pimd
     from .gle import require_canonical
-    from .isotopes import _bead_evaluator, _check_frames, exponential_average
+    from .isotopes import _bead_evaluator, _check_frames, _normalised_weights, exponential_average
     from .rates import _set_coordinate
     from .rpmd import _stages
     from .state import check_mass_elements, resolve_masses
@@ -307,7 +307,7 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
 
     def ratio_of(pick):
         force = np.array([np.mean([forces[j][i] for i in pick[j]]) for j in range(len(nodes))])
-        df = np.array([exponential_average([series[j][i] for i in pick[j]], beta)[0] for j in range(len(nodes))])
+        df = np.array([_normalised_weights([series[j][i] for i in pick[j]], beta)[0] for j in range(len(nodes))])
         g0 = _barrier_profile(nodes, force)
         g1 = g0 + df - df[-1]
         return prefactor * _boltzmann_integral(nodes, g1, beta) / _boltzmann_integral(nodes, g0, beta), g0, df

@@ -63,13 +63,12 @@ def test_pimd_precision_scales_production_time_and_pools_independent_walkers():
     import numpy as np
 
     from bench.pimd_ipi import precision_report
-    from turbomace.pimd.statistics import mean_and_error
 
     steps = np.arange(0, 11, 2)
     x = np.array([50, 40, 1, 2, 3, 4]) * .002
     # Two atoms per walker. Mask the initial rows and convert eV to meV/atom.
     series = [x, 2*x]
-    sem = np.hypot(mean_and_error([1, 2, 3, 4])[1], mean_and_error([2, 4, 6, 8])[1]) / 2
+    sem = 1.25  # the scatter of the means 2.5 and 5, larger than the walkers' own errors
     result = precision_report(series, steps, 2, 2, sem/2, wall=12, active=10, total_steps=10)
     assert result["mean_meV_per_atom"] == pytest.approx(3.75)
     assert result["sem_meV_per_atom"] == pytest.approx(sem)

@@ -22,7 +22,7 @@ import time
 import numpy as np
 
 from _common import load_model, parser, water_box, water_rdf
-from turbomace.pimd import PILE, mean_and_error, pimd
+from turbomace.pimd import PILE, mean_and_error, pimd, pooled_mean
 
 RUNS = {  # name: (beads, timestep fs, masses)
     "classical": (1, 0.25, None),
@@ -68,10 +68,8 @@ for name in args.runs:
     keep = res[0].trajectory_steps * dt >= 1000.0
     kin = {}
     for el, idx in (("H", H), ("O", O)):
-        stats = [mean_and_error(r.kinetic_cv_atoms[keep][:, idx].mean(1)) for r in res]
-        m = float(np.mean([s[0] for s in stats])) * 1000
-        e = float(np.sqrt(np.sum([s[1] ** 2 for s in stats])) / len(stats)) * 1000
-        kin[el] = (m, e)
+        kin[el] = pooled_mean([mean_and_error(1000 * r.kinetic_cv_atoms[keep][:, idx].mean(1)) for r in res],
+                              f"kinetic energy of {el}")
     frames = np.concatenate([r.trajectory[keep] for r in res])
     if beads == 1:
         frames = frames[:, None]

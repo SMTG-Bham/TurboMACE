@@ -17,8 +17,9 @@ from support.exact_refs import (quantum_excess, quantum_substitution_free_energy
                                 trap_potential)
 from support.pimd_helpers import Crash, HarmonicTrap, crash_after
 from turbomace import units
-from turbomace.pimd import PILE, isotope_fep, isotope_free_energy, quantum_excess_free_energy
-from turbomace.pimd.isotopes import gauss_legendre, mass_path
+from turbomace.pimd import (PILE, isotope_fep, isotope_free_energy, mean_and_error, pooled_mean,
+                            quantum_excess_free_energy)
+from turbomace.pimd.isotopes import _log_ratio_error, exponential_average, gauss_legendre, mass_path
 
 torch.set_default_dtype(torch.float64)
 
@@ -197,6 +198,35 @@ def test_harmonic_excess_matches_the_closed_form():
     assert exact_excess(P, T, 1e6) < 1e-5 * exact_excess(P, T, MH)  # it falls as 1/m
     np.testing.assert_allclose(h.masses[:, 0], MH / h.lambdas ** 2)
     assert np.all(np.diff(h.integrand) > 0)  # the excess kinetic energy grows towards the light end
+
+
+def test_free_energy_errors_include_the_scatter_between_walkers():
+    """The errors of both integrands, of an exponential average and of a log ratio of weights are those of
+    :func:`~turbomace.pimd.pooled_mean`, not only the walkers' own errors."""
+    atoms, model = hydrogens(2), HarmonicTrap(K)
+    kw = dict(beads=4, temperature=T, points=2, replicas=3, steps=80, discard=5.0, trajectory_interval=2, seed=3)
+    ti = isotope_free_energy(atoms, model, {"H": MD}, **kw)
+    excess = quantum_excess_free_energy(atoms, model, **kw)
+    larger = 0
+    for out, series in (
+            (ti, lambda r, j: r.kinetic_cv_atoms @ (2 * np.sqrt(ti.masses[j]) * (ti.m1 ** -0.5 - ti.m0 ** -0.5))),
+            (excess, lambda r, j: (r.kinetic_cv_atoms - 1.5 * units.kB * T).sum(1) * 2 / excess.lambdas[j])):
+        for j in range(2):
+            stats = [mean_and_error(series(r, j)[r.trajectory_steps * 0.5 >= 5.0])
+                     for r in out.results[3 * j:3 * j + 3]]
+            assert (out.integrand[j], out.integrand_error[j]) == pytest.approx(pooled_mean(stats), rel=1e-12)
+            larger += out.integrand_error[j] > 1.01 * np.linalg.norm([s[1] for s in stats]) / 3
+        assert out.error == pytest.approx(np.linalg.norm(out.weights * out.integrand_error))
+    assert larger >= 2
+
+    kt = units.kB * T
+    dv = [np.array([0.01, 0.012, 0.011, 0.013]), np.array([0.03, 0.032, 0.031, 0.033])]
+    free, error = exponential_average(dv, 1 / kt)
+    mean, scatter = pooled_mean([mean_and_error(np.exp(-d / kt)) for d in dv])
+    assert (free, error) == pytest.approx((-kt * np.log(mean), kt * scatter / mean))
+    weights = [np.exp(-d / kt) / mean for d in dv]
+    expected = kt * np.std([w.mean() for w in weights], ddof=1) / np.sqrt(2)
+    assert _log_ratio_error(weights, [np.ones(4)] * 2, kt) == pytest.approx(expected)
 
 
 def test_one_bead_is_exactly_classical_and_fixed_atoms_count_nothing():

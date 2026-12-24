@@ -11,7 +11,7 @@ import numpy as np
 from ase.build import molecule
 
 from _common import load_model, parser
-from turbomace.pimd import PILE, mean_and_error, pimd, rpmd
+from turbomace.pimd import PILE, pimd, replica_mean, rpmd
 
 p = parser(__doc__.splitlines()[0], steps=0)
 p.add_argument("--walkers", type=int, default=32)
@@ -29,12 +29,7 @@ def sample(dt, free_ring, splitting):
     res = pimd([water] * args.walkers, model, beads=P, temperature=T, timestep=dt, steps=steps,
                thermostat=PILE(tau=50.0), free_ring=free_ring, splitting=splitting, init="classical", seed=4,
                log_interval=every)
-    keep = res[0].log["step"] * dt >= 250.0
-    out = {}
-    for f in ("kinetic_cv", "potential"):
-        s = [mean_and_error(r.log[f][keep]) for r in res]
-        out[f] = (float(np.mean([x[0] for x in s])), float(np.sqrt(np.sum([x[1] ** 2 for x in s])) / len(s)))
-    return out, time.time() - t0
+    return {f: replica_mean(res, f, discard=250.0) for f in ("kinetic_cv", "potential")}, time.time() - t0
 
 
 ref, _ = sample(0.25, "exact", "obabo")

@@ -4,13 +4,21 @@ The statistical inefficiency ``g = 1 + 2 sum_t (1 - t/N) C(t)`` of a stationary 
 autocorrelation) is the number of correlated samples worth one independent sample; the standard error of the mean
 is ``sqrt(g var / N)``. The sum stops at the first non-positive ``C(t)`` (Chodera, Swope, Pitera, Seok and Dill,
 J. Chem. Theory Comput. 3, 26 (2007), section 2.4; Janke, NIC Series 10, 423 (2002)).
+
+That error is too small for a series of only a few correlation times. Independent replicas show it, since their means
+then scatter more than their errors allow: :func:`pooled_mean` returns the larger of the two.
 """
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 
-__all__ = ["effective_sample_fraction", "mean_and_error", "reweighted_mean", "statistical_inefficiency", "subsample"]
+from .._warn import TurboMACEWarning
+
+__all__ = ["effective_sample_fraction", "mean_and_error", "pooled_mean", "replica_mean", "reweighted_mean",
+           "statistical_inefficiency", "subsample"]
 
 
 def _weighted_autocorrelation(x):
@@ -96,18 +104,54 @@ def subsample(x, g=None):
 
 
 def replica_mean(results, name: str, discard: float = 0.0):
-    """``(mean, standard error)`` of log field ``name`` over independent replica walkers: the average of
-    the walkers' means (:meth:`~turbomace.pimd.PIMDResult.mean`, rows at times of at least ``discard`` fs), with
-    their correlation-aware errors added in quadrature. Replicas must sample the same ensemble."""
+    """``(mean, standard error)`` of log field ``name`` over independent replica walkers: :func:`pooled_mean` of the
+    walkers' means (:meth:`~turbomace.pimd.PIMDResult.mean`, rows at times of at least ``discard`` fs). Replicas must
+    sample the same ensemble."""
     stats = [r.mean(name, discard) for r in results]
     if not stats:
         raise ValueError("no results")
-    return _pooled(stats)
+    return pooled_mean(stats, name)
 
 
-def _pooled(stats):
-    """``(mean, standard error)`` of independent replicas from their ``(mean, error, ...)`` tuples: the average of
-    the means, with the errors added in quadrature over the number of replicas."""
+def pooled_mean(stats, name: str = "the average"):
+    """Average of independent replicas, with the larger of two estimates of its standard error.
+
+    The first adds the replicas' own errors in quadrature. These come from the correlations inside each replica
+    and are too small when it is only a few correlation times long. The second is the scatter of the replicas' means,
+    ``std / sqrt(R)``. It is right however long the correlations are, but uncertain for few replicas.
+
+    A scatter that the replicas' own errors do not explain gives a :class:`~turbomace.TurboMACEWarning`, because the
+    runs are then too short. That is a ratio above 2, or for up to six replicas above what one average in a thousand
+    reaches by chance (3.3 for two). Replicas that still remember a common starting structure scatter too little, and
+    nothing shows that.
+
+    Parameters
+    ----------
+    stats : sequence of tuple
+        ``(mean, error, ...)`` of each replica, as :func:`mean_and_error` returns.
+    name : str
+        What is averaged, for the warning.
+
+    Returns
+    -------
+    tuple of float
+        The mean of the replicas' means and its standard error. One replica keeps its own error.
+    """
     R = len(stats)
-    return float(np.mean([s[0] for s in stats])), float(np.sqrt(np.sum([s[1] * s[1] for s in stats])) / R)
+    if not R:
+        raise ValueError("no replicas")
+    means = np.array([s[0] for s in stats], dtype=np.float64)
+    mean, own = float(np.mean(means)), float(np.sqrt(np.sum([s[1] * s[1] for s in stats])) / R)
+    if R < 2:
+        return mean, own
+    from scipy.special import gammainccinv
+
+    scatter = float(np.std(means, ddof=1) / np.sqrt(R))
+    # (R - 1) (scatter / own)^2 follows a chi-square distribution with R - 1 degrees of freedom
+    if scatter > max(2.0, np.sqrt(2.0 * gammainccinv(0.5 * (R - 1), 1e-3) / (R - 1))) * own:
+        ratio = scatter / own if own else np.inf
+        warnings.warn(f"{name}: the means of {R} replicas scatter {ratio:.1f} times more than their own errors "
+                      "explain. The runs are too short for its correlations or not equilibrated. The error comes from "
+                      "the scatter", TurboMACEWarning, stacklevel=2)
+    return mean, float(np.fmax(own, scatter))  # a replica of one sample has no error of its own
 

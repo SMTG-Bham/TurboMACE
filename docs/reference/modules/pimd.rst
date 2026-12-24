@@ -46,6 +46,8 @@ Results, trajectories and uncertainty
 
 .. autofunction:: mean_and_error
 
+.. autofunction:: pooled_mean
+
 .. autofunction:: replica_mean
 
 .. autofunction:: statistical_inefficiency

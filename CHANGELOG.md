@@ -43,6 +43,12 @@
 - `turbomace.bloch`, `turbomace.training` and `turbomace.readout_fit` work without
   `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`. With e3nn 0.4 and PyTorch 2.6 or later they raised an `UnpicklingError`.
 
+- PIMD averages over several walkers return the larger of two standard errors: the walkers' own errors combined, and
+  the scatter of their means. The first alone was 2.3 times too small for walkers two correlation times long. This
+  covers `replica_mean`, `isotope_free_energy`, `isotope_fep`, `quantum_excess_free_energy`,
+  `kinetic_isotope_effect`, `rpmd_rate` and `crystal_free_energy`. A warning says when the runs are too short, and
+  the new `pooled_mean` does the same for any series (#1072).
+
 - Fix `pimd(..., splitting="bcocb", free_ring="cayley")`: the ring step was split into two Cayley steps over half the
   timestep, which are unstable for stiff rings, for example from 48 beads at 1 fs for a 3700 cm⁻¹ mode. Each half is
   now the square root of one Cayley step. Averages from such runs change: at 32 beads and 1 fs harmonic atoms had 1.3%
