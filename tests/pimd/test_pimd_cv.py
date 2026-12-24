@@ -196,17 +196,30 @@ def _gaussian_centroids(n, seed=0, kt=units.kB * 300.0):
     return ohn_centroids(n, np.random.default_rng(seed), kt)
 
 
-def test_constraint_samples_the_blue_moon_weight():
+@pytest.mark.parametrize("moving", [None, np.array([2.0, 8.0, 3.0])])
+def test_constrained_dynamics_conserve_the_energy(moving):
+    """Without a thermostat RATTLE keeps the ring polymer's energy, which needs the right impulse for each move back
+    onto the surface, also with other masses ``moving`` of the momenta. (Traps at the origin, far from the start, so
+    that the atoms move a long way along the surface.)"""
+    r = pimd(ohn(), HarmonicTrap(K3), beads=4, temperature=300.0, timestep=0.25, steps=2400, seed=3, init="free",
+             thermostat=None, log_interval=8, constrain_centroid=(XI3, 0.3), sampling_masses=moving)
+    assert np.ptp(r.log["conserved"]) < 0.1 * np.std(4 * r.log["potential"])
+
+
+# slow with other masses of the momenta: the energy check above covers the constraint's use of them
+@pytest.mark.parametrize("moving", [None, pytest.param(np.array([2.0, 8.0, 3.0]), marks=pytest.mark.slow)])
+def test_constraint_samples_the_blue_moon_weight(moving):
     """RATTLE samples the surface with the weight ``Z^(1/2)``, the premise of the reweighting: in the constrained runs
     ``<Z^(-1/2)>_c = 1 / <Z^(1/2)>`` on the surface, with the right side from the exact Gaussian centroid density.
     Along ``r_OH - r_HN`` with the H trap off the O-N axis the angle at H changes, and with it ``Z``: the
-    expectation rises by 36% from ``s = 0`` to ``s = 1.1``, and the runs follow it to 2%."""
+    expectation rises by 36% from ``s = 0`` to ``s = 1.1``, and the runs follow it to 2%. With other masses ``moving``
+    of the momenta, ``Z`` is that of these masses."""
     values = [0.0, 0.6, 1.1]
     n = 32
     res = pimd([ohn()] * (n * len(values)), SpeciesTraps(K3, C3), beads=2, temperature=300.0, timestep=0.5,
                steps=3000, seed=3, trajectory_interval=10,
-               constrain_centroid=(XI3, [v for v in values for _ in range(n)]))
-    m = ohn().get_masses()
+               constrain_centroid=(XI3, [v for v in values for _ in range(n)]), sampling_masses=moving)
+    m = ohn().get_masses() if moving is None else moving
     x = _gaussian_centroids(4_000_000)
     s = XI3.value(x)
     for j, v in enumerate(values):

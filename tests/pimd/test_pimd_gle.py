@@ -45,6 +45,8 @@ def test_gle_checkpoint_and_batch(tmp_path, monkeypatch, P):
         pimd([atom], HarmonicTrap(0.4), **dict(options, thermostat=altered), checkpoint_dir=cp)
     with pytest.raises(ValueError, match="physical temperature"):
         pimd([atom], HarmonicTrap(0.4), **dict(options, temperature=200))
+    with pytest.raises(ValueError, match="sampling_masses change the frequencies"):
+        pimd([atom], HarmonicTrap(0.4), sampling_masses={"H": 4.0}, **options)
 
 
 def test_gle_exact_ou_covariance_and_serialisation():

@@ -15,7 +15,7 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.exact_refs import quantum_q2, trap_q2
+from support.exact_refs import quantum_q2, trap_q2, walker_mean
 from support.pimd_helpers import Crash, HarmonicTrap, NaNLater, RunawayLater, crash_after, hydrogens
 from support.relax_helpers import LJCalculator, LJModel, argon_cluster
 from turbomace import TurboMACEWarning, units
@@ -255,6 +255,98 @@ def test_periodic_restart_agrees(tmp_path):
     np.testing.assert_allclose(again.log["conserved"], ref.log["conserved"], rtol=1e-11)
 
 
+@pytest.mark.parametrize("splitting, free_ring", [("obabo", "exact"), ("bcocb", "cayley")])
+def test_sampling_masses_set_the_motion_of_the_beads(splitting, free_ring):
+    """``sampling_masses`` ``m'`` replace the mass of the momenta and leave the springs alone: without a thermostat the
+    beads follow ``dq/dt = p/m'`` and ``dp/dt = -m omega_P^2 (2 q_s - q_{s-1} - q_{s+1}) - k q_s``, as the matrix
+    exponential of these equations gives them, and the conserved energy is that of ``m'`` and these springs (#1067)."""
+    from scipy.linalg import expm
+
+    T, P, m, moving = 300.0, 4, 1.008, np.array([4.0, 1.008, 0.5])
+    atoms = hydrogens(1, 3)[0]
+    kw = dict(beads=P, temperature=T, timestep=0.02, seed=5, init="free", thermostat=None, splitting=splitting,
+              free_ring=free_ring, sampling_masses=moving)
+    start = pimd(atoms, HarmonicTrap(K_TRAP), steps=0, **kw)
+    end = pimd(atoms, HarmonicTrap(K_TRAP), steps=500, **kw)
+    eye = np.eye(P)
+    ring = 2 * eye - np.roll(eye, 1, 0) - np.roll(eye, -1, 0)
+    stiff = m * (P * units.kB * T / units.hbar) ** 2 * ring + K_TRAP * eye
+    energy = 0.0
+    for i, mass in enumerate(moving):
+        q, p = start.beads[:, i], start.bead_momenta[:, i]
+        path = expm(np.block([[0 * eye, eye / mass], [-stiff, 0 * eye]]) * 10.0 * units.fs) @ np.concatenate([q, p])
+        np.testing.assert_allclose(end.beads[:, i], path[:P], rtol=0, atol=1e-5)
+        np.testing.assert_allclose(end.bead_momenta[:, i], path[P:], rtol=0, atol=1e-5)
+        energy += 0.5 * np.sum(p * p) / mass + 0.5 * np.sum(q * (stiff @ q))
+    assert start.log["conserved"][0] == pytest.approx(energy, rel=1e-12)
+    assert np.ptp(end.log["conserved"]) < 1e-5
+
+
+@pytest.mark.parametrize("options", [
+    dict(timestep=4.0, splitting="bcocb", free_ring="cayley", thermostat=PILE(tau=20.0)),
+    dict(timestep=1.0, thermostat=PILE(tau=20.0, centroid="global"))])
+def test_sampling_masses_keep_the_averages(options):
+    """Hydrogens whose momenta have 1 to 16 times their mass sample the exact finite-P averages of the physical mass:
+    potential, both kinetic energies, each atom's own, and the radius of gyration. The momenta have the temperature of
+    their own masses, and the heat of the thermostat balances the energy."""
+    T, m, P, W, moving = 300.0, 1.008, 16, 8, np.array([1.008, 4.0, 16.0] * 2)
+    res = pimd(hydrogens(W, 6), HarmonicTrap(K_TRAP), beads=P, temperature=T, steps=2000, seed=3, init="free",
+               log_interval=2, trajectory_interval=2, sampling_masses=moving, **options)
+    q2, _, spread = trap_q2(P, m, K_TRAP, T)
+    exact, skip = 1.5 * K_TRAP * q2, 100
+    for name, want, bound in (("potential", 6 * exact, 0.02), ("kinetic_cv", 6 * exact, 0.02),
+                              ("kinetic_prim", 6 * exact, 0.03), ("temperature", T, 0.01)):
+        mean, err = walker_mean([r.log[name] for r in res], skip=skip)
+        allowed = 0.02 * want if name == "temperature" else 0.0  # the timestep error of the momenta
+        assert abs(mean - want) < 4 * err + allowed and err < bound * want, (name, mean, want, err)
+    for i in range(3):  # atoms i and i + 3 have the same masses
+        mean, err = walker_mean([r.kinetic_cv_atoms[:, [i, i + 3]].mean(1) for r in res], skip=skip)
+        assert abs(mean - exact) < 4 * err and err < 0.02 * exact, (i, mean, exact, err)
+        square, err = walker_mean([(r.rgyr[:, [i, i + 3]] ** 2).mean(1) for r in res], skip=skip)
+        assert abs(square - 3 * spread) < 4 * err and err < 0.02 * 3 * spread, (i, square, 3 * spread, err)
+    for r in res:  # against the spread of the ring polymer's energy, which the heat balances
+        ring = r.log["kinetic_md"] + r.log["spring"] + P * r.log["potential"]
+        assert abs(r.log["conserved"][-1] - r.log["conserved"][0]) < 0.1 * np.std(ring)
+
+
+def test_sampling_masses_in_results_restarts_and_batches(tmp_path):
+    """The result has the physical masses and centroid momenta scaled to them, a restart continues bit for bit and
+    refuses other sampling masses, a walker keeps its own when another one stops, the physical masses given as
+    ``sampling_masses`` change nothing, and atoms that a dict leaves out keep their isotope's mass."""
+    walkers = hydrogens(2, 3, spacing=0.4)
+    kw = dict(beads=4, temperature=250.0, seed=4, log_interval=5)
+    heavy = dict(sampling_masses={"H": 4.0})
+    ref = pimd(walkers, HarmonicTrap(K_TRAP), steps=40, **heavy, **kw)
+    np.testing.assert_array_equal(ref[1].atoms.get_masses(), 1.008)
+    np.testing.assert_allclose(ref[1].atoms.get_momenta(), ref[1].bead_momenta.mean(0) * np.sqrt(1.008 / 4.0),
+                               rtol=1e-14)
+    pimd(walkers, HarmonicTrap(K_TRAP), steps=25, checkpoint_dir=tmp_path, **heavy, **kw)
+    for other in ({}, dict(sampling_masses={"H": 3.0})):
+        with pytest.raises(ValueError, match="different sampling_masses"):
+            pimd(walkers, HarmonicTrap(K_TRAP), steps=40, checkpoint_dir=tmp_path, **other, **kw)
+    again = pimd(walkers, HarmonicTrap(K_TRAP), steps=40, checkpoint_dir=tmp_path,
+                 sampling_masses=[np.full(3, 4.0)] * 2, **kw)
+    plain = pimd(walkers, HarmonicTrap(K_TRAP), steps=40, **kw)
+    same = pimd(walkers, HarmonicTrap(K_TRAP), steps=40, sampling_masses=np.full(3, 1.008), **kw)
+    for a, b in ((ref, again), (plain, same)):
+        for x, y in zip(a, b):
+            np.testing.assert_array_equal(x.beads, y.beads)
+            np.testing.assert_array_equal(x.log, y.log)
+    assert plain[0].config["sampling_masses"] is None and np.abs(ref[0].beads - plain[0].beads).max() > 1e-3
+    begin = [pimd(walkers, HarmonicTrap(K_TRAP), steps=0, **extra, **kw)[0].bead_momenta for extra in ({}, heavy)]
+    np.testing.assert_allclose(begin[1], begin[0] * np.sqrt(4.0 / 1.008), rtol=1e-13)
+    masses = [np.array([2.0, 3.0]), np.array([4.0, 5.0]), np.array([6.0, 7.0])]
+    kw = dict(beads=3, steps=30, seed=1, log_interval=5)
+    res = pimd(_failing_walkers(), NaNLater(after=10), sampling_masses=masses, **kw)
+    assert [r.failed for r in res] == [False, True, False]
+    alone = pimd(_failing_walkers()[2], HarmonicTrap(1.0), structure_ids=[2], sampling_masses=masses[2], **kw)
+    np.testing.assert_allclose(res[2].beads, alone.beads, rtol=0, atol=1e-13)
+    a, b = (pimd(_failing_walkers()[1], HarmonicTrap(1.0), masses={"H": 2.014}, sampling_masses=given, **kw)
+            for given in ({"He": 8.0}, [8.0, 2.014]))
+    np.testing.assert_array_equal(a.beads, b.beads)
+    np.testing.assert_array_equal(a.atoms.get_masses(), [4.002602, 2.014])
+
+
 def test_non_finite_walker_stops_alone():
     walkers = [Atoms("H2", positions=[[0, 0, 0], [0.5, 0, 0]]), Atoms("HeH", positions=[[0, 0, 0], [0.5, 0, 0]]),
                Atoms("H2", positions=[[0, 0, 0], [0, 0.5, 0]])]
@@ -344,6 +436,9 @@ def test_argument_checks_for_masses_temperatures_and_options(tmp_path):
     np.testing.assert_array_equal(one.atoms.get_masses(), [2.0, 2.0])
     bad = [(dict(masses=[np.array([2.0, 2.0])]), "one array"), (dict(masses={"D": 2.014}), "element symbols"),
            (dict(masses={"O": 17.0}), "no structure contains"), (dict(temperature=[300, 310, 320]), "one per"),
+           (dict(sampling_masses={"O": 17.0}), "sampling_masses has an entry for 'O'"),
+           (dict(sampling_masses=[2.0]), "sampling_masses must be None"),
+           (dict(sampling_masses={"H": 0.0}), "sampling_masses must be positive"),
            (dict(max_atoms=-5), "max_atoms"), (dict(max_atoms=2.7), "max_atoms"), (dict(max_atoms=0), "max_atoms"),
            (dict(checkpoint_interval=10), "checkpoint_dir"), (dict(keep=3), "checkpoint_dir")]
     for kw, match in bad:
@@ -547,10 +642,12 @@ def test_cayley_bcocb_is_stable_for_many_beads():
 
 @pytest.mark.parametrize("beads, timestep, options, turns", [
     (80, 0.5, {}, "1.00"), (39, 1.0, dict(splitting="bcocb"), "0.97"), (64, 0.5, {}, None), (1, 5.0, {}, None),
-    (80, 0.5, dict(free_ring="cayley"), None), (64, 0.5, dict(temperature=400.0), "1.07")])
+    (80, 0.5, dict(free_ring="cayley"), None), (64, 0.5, dict(temperature=400.0), "1.07"),
+    (80, 0.5, dict(sampling_masses={"H": 4.032}), None), (80, 1.0, dict(sampling_masses={"H": 4.032}), "1.00")])
 def test_exact_ring_step_warns_near_its_resonance(beads, timestep, options, turns):
     """The fastest of ``P`` ring modes turns half a circle per step at ``P T dt`` of about 12,000 K fs. The exact step is
-    unstable there, whatever the splitting and the friction; the Cayley step is not (#1066)."""
+    unstable there, whatever the splitting and the friction; the Cayley step is not (#1066). Momenta with four times
+    the mass turn it at half the speed."""
     kw = dict(dict(beads=beads, temperature=300.0, timestep=timestep, steps=1), **options)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", TurboMACEWarning)

@@ -188,7 +188,7 @@ def estimators(state, energy, forces, heat, bias=None, springs=None, free=None, 
     spring = state.walker_sum(spring_atom)
     kinetic_cv = state.walker_sum(kinetic_cv_atoms(state, forces, free, com))
     potential = energy.mean(0)
-    kinetic_md = state.walker_sum(0.5 * (state.p * state.p).sum(-1).sum(0) / m)
+    kinetic_md = state.walker_sum(0.5 * (state.p * state.p).sum(-1).sum(0) / state.momentum_masses)
     b = torch.zeros_like(potential) if bias is None else bias
     if free is None:
         dof = 3.0 * n

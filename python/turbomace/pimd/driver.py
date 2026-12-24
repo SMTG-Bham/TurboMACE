@@ -88,7 +88,8 @@ class PIMDResult:
     Attributes
     ----------
     atoms : ase.Atoms
-        The input structure at the final centroid positions, with the masses used and the centroid momenta.
+        The input structure at the final centroid positions, with the masses used and the centroid momenta (after a
+        run with ``sampling_masses`` scaled to the physical masses at the same temperature).
         ``atoms.calc`` is ``None``: the potential is evaluated at the beads, not at the centroid (use
         ``energy``). A failed walker is returned with its input geometry, as in :class:`turbomace.md.MDResult`.
     energy : float
@@ -112,7 +113,8 @@ class PIMDResult:
         to the walker's ``kinetic_cv`` at that step. Its mean gives ``dF/dm_i = -<K_i>/m_i`` (isotope effects).
     centroid_momenta : numpy.ndarray or None
         Centroid momenta ``[frames, n, 3]`` (ASE units, as ``atoms.get_momenta()``) at the trajectory frames: the
-        bead average of the momenta, so the centroid velocity is ``centroid_momenta / mass``.
+        bead average of the momenta, so the centroid velocity is ``centroid_momenta / mass``. These and
+        ``bead_momenta`` belong to the ``sampling_masses`` of a run that has them.
     centroid_forces : numpy.ndarray or None
         Bead average of the potential's forces ``[frames, n, 3]`` (eV/A, no bias) at the trajectory frames: the
         force on the centroid (its mean along a frozen centroid coordinate is minus the centroid free-energy
@@ -350,7 +352,7 @@ def _centroid_surfaces(state, mlist, freeze, constraint, fix_com):
     return surfaces
 
 
-def _exchange_plan(exchange, items, mlist, temps, ids, bias, models, fixed, barostat, surfaces):
+def _exchange_plan(exchange, items, mlist, temps, ids, bias, models, fixed, barostat, surfaces, slist=None):
     """Record the groups in ladder order and the physical inputs that exchange must preserve."""
     from .umbrella import _PlumedWindowBias
 
@@ -378,6 +380,8 @@ def _exchange_plan(exchange, items, mlist, temps, ids, bias, models, fixed, baro
             if (len(a) != len(ref) or not np.array_equal(a.numbers, ref.numbers)
                     or not np.array_equal(mlist[i], mlist[g[0]]) or not np.array_equal(a.pbc, ref.pbc)):
                 raise ValueError("replica exchange needs walkers with the same atoms, masses and cell in a group")
+            if slist is not None and not np.array_equal(slist[i], slist[g[0]]):
+                raise ValueError("replica exchange needs walkers with the same sampling_masses in a group")
             if barostat is not None and not np.allclose(cells[i], cells[g[0]], rtol=1e-12, atol=1e-12):
                 raise ValueError("replica exchange with an isotropic barostat needs the same normalized cell shape")
             if barostat is None and not np.array_equal(cells[i], cells[g[0]]):
@@ -425,22 +429,23 @@ def _temperatures(temperature, W):
     return temps
 
 
-def _per_structure_masses(masses, items, single):
-    """``masses`` as one entry per structure: ``None``, a dict (its elements checked against the structures), or one
-    array per structure (one array alone is accepted for a single ``ase.Atoms``)."""
+def _per_structure_masses(masses, items, single, name="masses"):
+    """``masses`` as one entry per structure: ``None``, a dict (its elements checked against the structures), one
+    array per structure, or one array for all of them. ``name`` is the argument's."""
     from .state import check_mass_elements
 
     W = len(items)
     if masses is None:
         return [None] * W
     if isinstance(masses, dict):
-        check_mass_elements(masses, items)
+        check_mass_elements(masses, items, name)
         return [masses] * W
-    if single and np.ndim(masses) == 1 and not isinstance(masses[0], (list, tuple, np.ndarray)):
-        return [masses]
+    if not isinstance(masses, (str, bytes)) and hasattr(masses, "__len__") and len(masses) and \
+            np.ndim(masses[0]) == 0 and (single or all(len(at) == len(masses) for at in items)):
+        return [masses] * W
     if isinstance(masses, (str, bytes)) or not hasattr(masses, "__len__") or len(masses) != W or \
             any(np.ndim(m) != 1 for m in masses):
-        raise ValueError(f"masses must be None, a dict, or one array of atom masses per structure ({W})")
+        raise ValueError(f"{name} must be None, a dict, or one array of atom masses per structure ({W})")
     return list(masses)
 
 
@@ -548,7 +553,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          return_stats: bool = False, initial_beads=None, freeze_centroid=None,
          callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None, splitting: str = "obabo",
          contraction=None, path_integral: str = "trotter", omega_max=None, kinetic_cv_tensors: bool = False,
-         log_stress: bool = False, barostat=None, exchange=None, fd_epsilon=None, hma=None, device=None,
+         log_stress: bool = False, barostat=None, exchange=None, fd_epsilon=None, hma=None,
+         sampling_masses=None, device=None,
          precision=None, radial=None, spline_tol=None, dispersion=None, elements=None, spline_mem_budget=None,
          num_threads=None, head=None):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
@@ -575,9 +581,13 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         PILE-L (default ``PILE(tau=100)``, tau in fs) or ``None`` for constant ``H_P``.
     masses : None, dict or sequence of arrays
         ``None``: ``atoms.get_masses()`` (honours ``atoms.set_masses``); ``{symbol or Z: amu}``: isotope masses by
-        element (for every walker; every element must occur in some walker); one array per walker (or one array
-        for a single ``ase.Atoms``): every atom's mass. The atomic numbers, and so the
-        potential, are unchanged.
+        element (for every walker; every element must occur in some walker); one array per walker, or one array
+        for all of them: every atom's mass. The atomic numbers, and so the potential, are unchanged.
+    sampling_masses : None, dict or sequence of arrays
+        Masses of the momenta (amu), given as in ``masses``; atoms that a dict leaves out keep their mass. The
+        springs and the estimators keep the physical masses, so averages of positions, potential energy and
+        ``kinetic_cv`` stay the same, while heavier hydrogens allow longer timesteps. The motion in time has no
+        physical meaning then. ``kinetic_md``, ``temperature`` and the momenta in the result belong to these masses.
     seed : int
         Seed of the initial momenta and the thermostat noise.
     init : str
@@ -670,9 +680,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     initial_beads : sequence of arrays, optional
         Bead positions ``[P, n, 3]`` (Angstrom, continuous paths) to start each walker from, for example the final
         ``beads`` of a thermostatted run (RPMD starting points). They replace ``init``; the momenta are drawn fresh
-        from the Maxwell-Boltzmann distribution at ``P T`` with the physical masses, keyed by ``seed``. A run that
-        resumes from a checkpoint continues from it instead, after checking (by a digest in the configuration) that
-        these are the paths it started from.
+        from the Maxwell-Boltzmann distribution at ``P T`` with the physical masses (or the ``sampling_masses``),
+        keyed by ``seed``. A run that resumes from a checkpoint continues from it instead, after checking (by a digest
+        in the configuration) that these are the paths it started from.
     freeze_centroid : sequence of arrays, optional
         One boolean ``[n, 3]`` mask per walker: these centroid coordinates stay at their initial values. The centroid
         momentum along them is removed after every kick and thermostat step, so the ring polymer samples (or moves
@@ -692,7 +702,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         every kick and thermostat step, and after each free ring-polymer step the centroid moves back onto the
         surface along that direction (three Newton steps, no host synchronisation); the internal modes are free.
         The starting paths are moved rigidly onto the surface. The sampled ensemble carries the blue-moon weight
-        ``Z^(1/2)``, ``Z = sum_i |grad_i xi|^2 / m_i``, relative to the surface (see
+        ``Z^(1/2)``, ``Z = sum_i |grad_i xi|^2 / m_i`` with the ``sampling_masses`` if set, relative to the surface (see
         :mod:`turbomace.pimd.cv`; :func:`~turbomace.pimd.rpmd_rate` reweights by it). Isolated structures only, not
         with ``freeze_centroid``; the configuration records ``cv`` and ``at``, so a restart refuses other ones.
     device, precision, radial, spline_tol, dispersion, elements, spline_mem_budget, num_threads, head : optional
@@ -714,7 +724,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         ``keep`` or ``max_atoms`` that is not a positive integer, negative or non-integer ``steps``, a ``timestep``
         that is not positive and finite, a ``log_interval`` below 1, negative intervals, a ``temperature`` that is
         not positive and finite or not one value or one per structure, ``masses`` that are not ``None``, a dict of
-        element symbols or atomic numbers present in the structures, or one positive array per structure,
+        element symbols or atomic numbers present in the structures, or one positive array per structure (nor
+        ``sampling_masses``, which PIGLET refuses),
         ``checkpoint_interval`` or ``keep`` without ``checkpoint_dir``, a checkpoint beyond ``steps`` or written
         with a different configuration, repeated ``structure_ids``, malformed ``initial_beads``,
         ``freeze_centroid`` or ``constrain_centroid``, or both of the last two, a ``path_integral`` other than
@@ -791,6 +802,13 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     mlist = [resolve_masses(at, m) for at, m in zip(items, _per_structure_masses(masses, items, single))]
     state = RingPolymerState.build([at.positions for at in items], [at.numbers for at in items], mlist,
                                    np.array([at.cell.array for at in items]), pbc, ids, temps, int(beads), dev)
+    slist = None
+    if sampling_masses is not None:
+        if isinstance(thermostat, PIGLET):
+            raise ValueError("sampling_masses change the frequencies of the ring, which a PIGLET fit depends on")
+        slist = [resolve_masses(at, s, base=m, name="sampling_masses") for at, m, s in
+                 zip(items, mlist, _per_structure_masses(sampling_masses, items, single, "sampling_masses"))]
+        state.sampling_masses = torch.as_tensor(np.concatenate(slist), dtype=torch.float64, device=dev)
     if initial_beads is not None:
         if len(initial_beads) != W:
             raise ValueError(f"initial_beads needs one [P, n, 3] array per structure ({W}), got {len(initial_beads)}")
@@ -880,7 +898,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     elif exchange is not None:
         surfaces = _centroid_surfaces(state, mlist, freeze, cons, fix_com)
         ex_plan = _exchange_plan(exchange, items, mlist, temps, ids, bias, (("base", tm), ("full", full_tm)),
-                                 fixed_list, barostat, surfaces)
+                                 fixed_list, barostat, surfaces, slist)
     model_record = model_identity(tm)
     if getattr(tm, "is_polar", False):
         from ..polar import inputs_from_atoms
@@ -899,6 +917,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         checkpoint_interval=int(checkpoint_interval), bias=None if bias is None else bias.describe_run(items),
         free_ring=str(free_ring), splitting=str(splitting),
         cayley_half_step="square root" if free_ring == "cayley" and splitting == "bcocb" else None,
+        sampling_masses=None if slist is None else array_digest(np.concatenate(slist)),
         initial_beads=None if initial_beads is None else array_digest(*q0),
         freeze_centroid=None if freeze is None else array_digest(*[freeze[int(i)] for i in ids]),
         constrain_centroid=None if cons is None else
@@ -920,7 +939,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
                checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
                freeze=freeze, callback=callback, constraint=cons, fixed=fixed, fix_com=fix_com, barostat=barostat,
                exchange=None if exchange is None else (exchange.interval, ex_plan["kind"], ex_plan["groups"]),
-               contraction=correction)
+               contraction=correction, sampling=slist)
     try:
         results = run.execute()
     finally:
@@ -1037,7 +1056,7 @@ class _Run:
 
     def __init__(self, tm, state, config, thermostat, items, masses, skin, max_atoms, checkpoint_dir, keep, stats,
                  bias=None, freeze=None, callback=None, constraint=None, contraction=None, fixed=None,
-                 barostat=None, exchange=None, fix_com=None):
+                 barostat=None, exchange=None, fix_com=None, sampling=None):
         import torch
 
         self.freeze = freeze  # walker id -> [n, 3] bool, or None
@@ -1064,7 +1083,7 @@ class _Run:
         self.callback = callback
 
         self.tm, self.state, self.config, self.thermostat, self.items = tm, state, config, thermostat, items
-        self.masses, self.bias = masses, bias
+        self.masses, self.sampling, self.bias = masses, sampling, bias  # sampling: the momenta's masses, or None
         self._bias_virial = bias is not None and "virial" in inspect.signature(bias.evaluate_with_model).parameters
         self.skin, self.max_atoms, self.keep, self.stats = skin, max_atoms, keep, stats
         self.dir = None if checkpoint_dir is None else Path(checkpoint_dir).absolute()
@@ -1097,7 +1116,7 @@ class _Run:
         self.B = torch.zeros(state.W, dtype=torch.float64, device=state.device)  # physical bias per walker
         self.springs = self._eco_springs()
         self._setup()
-        turn = float(self.omega.max()) * self.dt / math.pi  # of the fastest ring mode, in half circles per step
+        turn = float(self.omega_ring.max()) * self.dt / math.pi  # of the fastest ring mode, half circles per step
         if config.free_ring == "exact" and turn > _RESONANCE:
             import warnings
 
@@ -1156,24 +1175,31 @@ class _Run:
             x0 = np.concatenate([self.items[self.all_ids.index(int(i))].positions for i in st.walker_ids])
             self.free = torch.as_tensor((~mask).astype(np.float64), device=st.device)
             self.qfix = torch.as_tensor(np.where(mask, x0, 0.0), device=st.device)
+        moving = st.momentum_masses
         self.com_w = None  # FixCom: m_i / M of each atom of a walker with it, 0 elsewhere [A]
+        self.com_p = None  # its projection of the momenta, (com_p, m / m'), with masses m' of the momenta
         if self.fix_com is not None and any(self.fix_com[int(i)] for i in st.walker_ids):
             on = torch.as_tensor([float(self.fix_com[int(i)]) for i in st.walker_ids], dtype=torch.float64,
                                  device=st.device)
             self.com_w = (st.masses / st.walker_sum(st.masses)[st.walker]) * on[st.walker]
+            if st.sampling_masses is not None:
+                ratio = st.masses / moving
+                self.com_p = (st.masses / st.walker_sum(st.masses * ratio)[st.walker] * on[st.walker], ratio)
         self.cv = None if self.constraint is None else self.constraint[0]
         if self.cv is not None:
             self.cv_base = torch.as_tensor(st.offsets[:-1], dtype=torch.int64, device=st.device)
             self.cv_at = torch.as_tensor([self.constraint[1][int(i)] for i in st.walker_ids], dtype=torch.float64,
                                          device=st.device)
-            self.inv_mass = (1.0 / st.masses)[:, None]
+            self.inv_mass = (1.0 / moving)[:, None]
             self.cv.torch_terms(st.q.mean(0), self.cv_base)  # device copies of its indices, before any graph capture
         ratios = None if self.springs is None else torch.as_tensor(
             self.springs.ratios(st.temperature.cpu().numpy()), dtype=torch.float64, device=st.device)
         self.omega = mode_frequencies(self.P, st.temperature, st.walker, ratios)
-        self.coeff = free_ring_coefficients(self.omega, st.masses, self.dt, self.config.free_ring)
+        # The springs m omega^2 are physical; with masses m' of the momenta the modes turn at omega sqrt(m/m').
+        self.omega_ring = self.omega if st.sampling_masses is None else self.omega * torch.sqrt(st.masses / moving)
+        self.coeff = free_ring_coefficients(self.omega_ring, moving, self.dt, self.config.free_ring)
         self.bcocb = self.config.splitting == "bcocb"
-        self.coeff_half = free_ring_coefficients(self.omega, st.masses, self.dt, self.config.free_ring, half=True) \
+        self.coeff_half = free_ring_coefficients(self.omega_ring, moving, self.dt, self.config.free_ring, half=True) \
             if self.bcocb else None
         self.keys = hashed_keys(mode_keys(_atom_ids(st), st.local, self.P, st.device))
         delta = self.dt if self.bcocb else 0.5 * self.dt
@@ -1182,8 +1208,8 @@ class _Run:
         if isinstance(self.thermostat, PIGLET):
             self.gle = ModeGLE(self.thermostat, st, delta / units.fs)
         elif self.thermostat is not None:
-            self.ocoeff = self.thermostat.coefficients(self.omega, st.masses, st.kt_atom(), self.P, delta)
-        self.half_inv_mass = 0.5 / st.masses
+            self.ocoeff = self.thermostat.coefficients(self.omega_ring, moving, st.kt_atom(), self.P, delta)
+        self.half_inv_mass = 0.5 / moving
         self.gterms = None  # PILE-G
         if self.thermostat is not None and self.thermostat.rescales:
             gmask = torch.ones((st.A, 3), dtype=torch.float64, device=st.device)
@@ -1315,7 +1341,7 @@ class _Run:
         if self.free is not None:
             Pm.mul_(self.free)  # the fixed coordinates' noise is drawn and discarded
         if self.com_w is not None:  # FixCom: the centroid mode's total momentum (its noise) is removed
-            Pm[0].sub_(self.com_w[:, None] * self.state.walker_sum(Pm[0])[self.state.walker])
+            Pm[0].sub_(self._com_momentum(Pm[0]))
         heat.sub_((Pm * Pm).sum(-1).sum(0) * self.half_inv_mass)  # ... minus after
         p.copy_(from_modes(self.C, Pm, self.blocks))
 
@@ -1399,8 +1425,17 @@ class _Run:
         """FixCom: each walker's total centroid momentum removed, ``m_i/M`` of it from every bead of atom
         ``i`` (the same shift on every bead, so the internal modes are untouched)."""
         if self.com_w is not None:
-            st = self.state
-            p.sub_((self.com_w[:, None] * st.walker_sum(p.mean(0))[st.walker])[None])
+            p.sub_(self._com_momentum(p.mean(0))[None])
+
+    def _com_momentum(self, p):
+        """The part of centroid momenta ``p`` [A, 3] that moves the centre of mass: ``m_i/M`` of their sum for atom
+        ``i``. With masses ``m'`` of the momenta it is ``m_i sum_j (m_j/m'_j) p_j / sum_j (m_j^2/m'_j)``, so that the
+        centre of the physical masses stays."""
+        st = self.state
+        if self.com_p is None:
+            return self.com_w[:, None] * st.walker_sum(p)[st.walker]
+        along, ratio = self.com_p
+        return along[:, None] * st.walker_sum(ratio[:, None] * p)[st.walker]
 
     def _kick(self, q, p, F, Fb):
         """B(dt/2), then no momentum along fixed coordinates, no centroid centre-of-mass momentum (FixCom) and no
@@ -1456,7 +1491,7 @@ class _Run:
             mu = mu - (x - self.cv_at) / st.walker_sum((g * mg).sum(-1))
         d = mu[st.walker][:, None] * mg
         q.add_(d[None])
-        p.add_((d * st.masses[:, None] / self.dt)[None])
+        p.add_((d * st.momentum_masses[:, None] / self.dt)[None])
 
     def _tensors(self):
         st = self.state
@@ -1591,7 +1626,7 @@ class _Run:
             st.q.copy_(from_modes(self.C, Q, self.blocks))
         xi = normals(self.keys, self.config.seed, INIT_MOMENTA, 0, hashed=True)
         if self.gle is None:
-            Pm = xi * torch.sqrt(m * self.P * kt)[None, :, None]
+            Pm = xi * torch.sqrt(st.momentum_masses * self.P * kt)[None, :, None]
         else:
             Pm = self.gle.initialise(xi, self.keys, counter_tag(self.seedtag, self.n_t - 1))
         st.p.copy_(from_modes(self.C, Pm, self.blocks))
@@ -1996,7 +2031,7 @@ class _Run:
         st = self.state
         Pm = to_modes(self.C, st.p, self.blocks)
         Q = to_modes(self.C, st.q, self.blocks)
-        h = st.walker_sum(0.5 * (Pm * Pm).sum(-1).sum(0) / st.masses
+        h = st.walker_sum(0.5 * (Pm * Pm).sum(-1).sum(0) / st.momentum_masses
                           + 0.5 * st.masses * (self.omega * self.omega * (Q * Q).sum(-1)).sum(0)) + self.E.sum(0)
         return h if self.bias is None else h + self.P * self.B
 
@@ -2299,6 +2334,7 @@ class _Run:
             failed, stopped = wid in self.failed, wid in self.stopped
             energy = float("nan")
             a.set_masses(self.masses[i])
+            scale = 1.0 if self.sampling is None else np.sqrt(self.masses[i] / self.sampling[i])[:, None]
             if failed:  # MDResult convention: the input geometry; the beads keep the failure positions
                 step, qb, pb = self.failed[wid]
             elif stopped:  # PLUMED asked it to stop: its state at that step
@@ -2306,7 +2342,7 @@ class _Run:
                 if self.baro is not None:
                     a.set_cell(cell)
                 a.positions = qb.mean(0)
-                a.set_momenta(pb.mean(0))
+                a.set_momenta(pb.mean(0) * scale)
             else:
                 w = int(np.nonzero(st.walker_ids == wid)[0][0])
                 a0, a1 = st.offsets[w], st.offsets[w + 1]
@@ -2315,7 +2351,7 @@ class _Run:
                 if self.baro is not None:  # before the positions: set_cell keeps Cartesian positions
                     a.set_cell(cells_now[w])
                 a.positions = qb.mean(0)
-                a.set_momenta(pb.mean(0))
+                a.set_momenta(pb.mean(0) * scale)
             log = np.array(self.logs[wid], dtype=self.log_dtype)
             if self.dir is not None and self._log_path(wid).exists():
                 log = read_log(self.dir, wid)

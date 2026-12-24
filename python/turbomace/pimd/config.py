@@ -26,6 +26,7 @@ _FIXED = ("beads", "temperature", "timestep", "thermostat", "seed", "noise", "st
           "cells", "pbc", "model", "bias", "dispersion", "walker_inputs",
           "beads_in_trajectory",  # the frame files' layout
           "initial_beads", "freeze_centroid",  # digests of the starting paths and frozen-coordinate masks
+          "sampling_masses",  # digest of the momenta's own masses
           "free_ring", "splitting",  # the free ring-polymer step and the order of a step's parts
           "cayley_half_step",  # of BCOCB with the Cayley step: None in checkpoints with Cayley steps over dt/2 (#1065)
           "constrain_centroid",  # the centroid's collective-variable constraint
@@ -120,6 +121,7 @@ class PIMDConfig:
     free_ring: str = "exact"
     splitting: str = "obabo"
     cayley_half_step: Optional[str] = None
+    sampling_masses: Optional[str] = None
     freeze_centroid: Optional[str] = None
     constrain_centroid: Optional[dict] = None
     contraction: Optional[dict] = None

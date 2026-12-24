@@ -121,7 +121,7 @@ def test_bound_reactant_quantum_rate_exceeds_classical():
 def test_argument_checks():
     for kw in ({"axis": 3}, {"atom": 1}, {"x_barrier": -1.0}, {"bias": object()}, {"freeze_centroid": []},
                {"points": 0}, {"discard": 2.5, "sampling_steps": 10}, {"temperature": [300.0, 310.0]},
-               {"reactant": "well"}, {"reactant": "bound", "points": 2}):
+               {"reactant": "well"}, {"reactant": "bound", "points": 2}, {"sampling_masses": {"H": 4.0}}):
         args = dict(atom=0, axis=0, x_reactant=-1.0, x_barrier=0.0, beads=1, sampling_steps=10, discard=0,
                     shooting=2, shooting_steps=2)
         args.update(kw)

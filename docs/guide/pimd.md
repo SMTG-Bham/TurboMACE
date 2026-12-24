@@ -75,6 +75,33 @@ A model of the whole liquid has more motions than this, so compare your observab
 - **Dynamics.** `rpmd` takes `free_ring="cayley"` too. `splitting` makes no difference without a thermostat.
 - **Restarts.** Checkpoints record both options, so continue a run with the ones it started with.
 
+### Heavier hydrogens
+
+Hydrogens set the longest timestep. For static averages they can move with a larger mass, because only the springs between the beads carry the quantum effects:
+
+```python
+result = pimd(
+    water, model, beads=32, temperature=300, timestep=2.0, steps=5000,
+    splitting="bcocb", free_ring="cayley", sampling_masses={"H": 4.032},
+)
+```
+
+`sampling_masses` are the masses of the momenta, in amu. The springs and the energies keep the physical masses, so averages of positions, `potential` and `kinetic_cv` do not change. These are the errors for the same water molecules, against the same reference:
+
+| Timestep (fs) | `kinetic_cv` | `potential` |
+| ---: | ---: | ---: |
+| 1.0 | −0.1% | 0.0% |
+| 2.0 | +0.1% | 0.0% |
+| 3.0 | +1.1% | +1.4% |
+| 4.0 | stops | stops |
+
+With the physical masses the run stops at 2 fs.
+
+- **Gain.** Hydrogens with four times the mass move half as fast, so at twice the timestep they move as far per force call as before. Whole molecules slow down by only 15%, so they move 1.7 times as far.
+- **Motion.** The path in time has no physical meaning. `rpmd` and `rpmd_rate` therefore refuse `sampling_masses`. `masses` is different: it changes the isotope, and with it the averages.
+- **Momenta.** `temperature`, `kinetic_md` and the momenta in the result belong to the sampling masses.
+- **Constraints.** A centroid held by `constrain_centroid` samples the weight `Z^(1/2)` with the sampling masses. `kinetic_isotope_effect` corrects for it.
+
 ## Checkpoints and restarts
 
 Pass `checkpoint_dir="water-run"` and `checkpoint_interval=500` to save bead positions, momenta, force and thermostat state, logs and frames. Repeat the call with the same settings to resume. Increase `steps` to extend the run to a new **total** length. A checkpoint written with a different model, ensemble or seed raises `ValueError`. Each independent calculation needs its own checkpoint directory. `read_log(checkpoint_dir, structure_id)` and `read_trajectory(checkpoint_dir, structure_id)` read a walker's files from disk.

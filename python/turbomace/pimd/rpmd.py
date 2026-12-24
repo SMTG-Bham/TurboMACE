@@ -287,7 +287,8 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
     **pimd_kwargs
         Passed to both :func:`~turbomace.pimd.pimd` calls (``masses``, ``max_atoms``, ``skin``,
         ``checkpoint_interval``, ...). ``bias``, ``checkpoint_dir`` (use ``run_dir``) and ``thermostat`` are not
-        accepted, nor ``path_integral="eco"``: RPMD and TRPMD with Eco springs are not validated.
+        accepted, nor ``sampling_masses``, which would change the dynamics, nor ``path_integral="eco"``: RPMD and
+        TRPMD with Eco springs are not validated.
     """
     from .driver import pimd
     from .state import resolve_masses
@@ -296,7 +297,7 @@ def rpmd(atoms, model, beads: int, temperature: float = 300.0, trajectories: int
     from .noise import stage_seed
 
     for key in ("bias", "checkpoint_dir", "thermostat", "initial_beads", "init", "structure_ids", "log_interval",
-                "barostat", "exchange"):
+                "barostat", "exchange", "sampling_masses"):
         if key in pimd_kwargs:
             raise ValueError(f"rpmd does not accept {key!r}")
     from .gle import require_canonical

@@ -11,7 +11,7 @@ image. The force adapter derives wrapped model inputs from them (:class:`turboma
 
 Momenta are those of the ring-polymer Hamiltonian ``H_P`` sampled at ``exp(-beta H_P / P)``: each Cartesian
 component has variance ``m P kB T``. Masses may be isotope masses; the atomic numbers (and so the potential) are
-unchanged.
+unchanged. The momenta can have masses of their own (``sampling_masses``), which change no average of positions.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ class RingPolymerState:
     q, p : torch.Tensor
         Bead positions (Angstrom) and momenta (amu Angstrom per internal time unit), ``[P, A, 3]`` float64.
     masses : torch.Tensor
-        ``[A]`` amu (isotope masses where set).
+        ``[A]`` amu (isotope masses where set): those of the springs and of the estimators.
     numbers : numpy.ndarray
         ``[A]`` atomic numbers.
     walker, local : torch.Tensor
@@ -56,6 +56,8 @@ class RingPolymerState:
     image : torch.Tensor
         ``[A, 3]`` int64 lattice translation subtracted from every bead of an atom for the model input (chosen
         when neighbour lists are rebuilt; zero for isolated walkers).
+    sampling_masses : torch.Tensor or None
+        ``[A]`` amu: the masses of the momenta of a run with ``sampling_masses``; ``None`` for ``masses``.
     """
 
     q: object
@@ -72,6 +74,12 @@ class RingPolymerState:
     step: int = 0
     image: Optional[object] = None
     extra: dict = field(default_factory=dict)
+    sampling_masses: Optional[object] = None
+
+    @property
+    def momentum_masses(self):
+        """``[A]`` amu: the masses of the momenta (``sampling_masses`` if set, else ``masses``)."""
+        return self.masses if self.sampling_masses is None else self.sampling_masses
 
     @property
     def P(self) -> int:
@@ -131,7 +139,8 @@ class RingPolymerState:
             q=self.q[:, idx].contiguous(), p=self.p[:, idx].contiguous(), masses=self.masses[idx],
             numbers=self.numbers[atoms], walker=walker, local=self.local[idx], offsets=offsets,
             cells=self.cells[widx], pbc=self.pbc[walkers], walker_ids=self.walker_ids[walkers],
-            temperature=self.temperature[widx], step=self.step, image=self.image[idx])
+            temperature=self.temperature[widx], step=self.step, image=self.image[idx],
+            sampling_masses=None if self.sampling_masses is None else self.sampling_masses[idx])
 
     @classmethod
     def build(cls, positions, numbers, masses, cells, pbc, walker_ids, temperature, P: int, device):
@@ -182,47 +191,47 @@ def resolve_pbc(atoms, label="structure") -> bool:
     return periodic
 
 
-def mass_key(key) -> int:
+def mass_key(key, name="masses") -> int:
     """Atomic number of a ``masses`` dict key: an element symbol or an atomic number (``ValueError`` otherwise)."""
     from ase.data import atomic_numbers, chemical_symbols
 
     if isinstance(key, str):
         if key not in atomic_numbers or key == "X":
-            raise ValueError(f"masses keys are element symbols or atomic numbers ({{'H': 2.014}} for deuterium), "
+            raise ValueError(f"{name} keys are element symbols or atomic numbers ({{'H': 2.014}} for deuterium), "
                              f"got {key!r}")
         return atomic_numbers[key]
     if isinstance(key, (bool, np.bool_)) or not isinstance(key, (int, np.integer)) or \
             not 0 < int(key) < len(chemical_symbols):
-        raise ValueError(f"masses keys are element symbols or atomic numbers ({{'H': 2.014}} for deuterium), "
+        raise ValueError(f"{name} keys are element symbols or atomic numbers ({{'H': 2.014}} for deuterium), "
                          f"got {key!r}")
     return int(key)
 
 
-def check_mass_elements(masses: dict, structures):
+def check_mass_elements(masses: dict, structures, name="masses"):
     """``ValueError`` if an isotope-mass dict names an element that none of ``structures`` contains (a typo would
     silently keep the light isotope)."""
     present = set(np.concatenate([np.asarray(at.numbers) for at in structures]).tolist())
     for key in masses:
-        if mass_key(key) not in present:
-            raise ValueError(f"masses has an entry for {key!r}, an element no structure contains")
+        if mass_key(key, name) not in present:
+            raise ValueError(f"{name} has an entry for {key!r}, an element no structure contains")
 
 
-def resolve_masses(atoms, masses):
+def resolve_masses(atoms, masses, base=None, name="masses"):
     """Masses (amu) of one structure: ``None`` takes ``atoms.get_masses()`` (which honours ``atoms.set_masses``), a
     ``{symbol or atomic number: mass}`` dict replaces the masses of those elements (isotope substitution), and an
-    array gives every atom's mass."""
-    base = np.asarray(atoms.get_masses(), dtype=np.float64)
+    array gives every atom's mass. ``base`` replaces ``atoms.get_masses()``, and errors call the argument ``name``."""
+    base = np.asarray(atoms.get_masses() if base is None else base, dtype=np.float64)
     if masses is None:
         out = base
     elif isinstance(masses, dict):
         out = base.copy()
         z = atoms.numbers
         for key, m in masses.items():
-            out[z == mass_key(key)] = float(m)
+            out[z == mass_key(key, name)] = float(m)
     else:
         out = np.asarray(masses, dtype=np.float64)
         if out.shape != base.shape:
-            raise ValueError(f"masses must have one entry per atom ({len(base)}), got shape {out.shape}")
+            raise ValueError(f"{name} must have one entry per atom ({len(base)}), got shape {out.shape}")
     if not (np.isfinite(out).all() and (out > 0).all()):
-        raise ValueError("masses must be positive and finite")
+        raise ValueError(f"{name} must be positive and finite")
     return out

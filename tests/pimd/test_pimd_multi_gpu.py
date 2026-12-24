@@ -23,7 +23,8 @@ def test_walker_dispatch_preserves_identity_and_restart(monkeypatch, tmp_path):
     items = [Atoms("H" * n, positions=np.arange(n * 3).reshape(n, 3) * .1) for n in (2, 3, 2)]
     ids, centres = [27, 32, 11], [.5, .7, .8]
     opts = dict(temperature=[200., 300., 260.], structure_ids=ids, seed=2, log_interval=1, trajectory_interval=1,
-                masses=[np.full(len(a), 1. + i) for i, a in enumerate(items)])
+                masses=[np.full(len(a), 1. + i) for i, a in enumerate(items)],
+                sampling_masses=[np.full(len(a), 5. - i) for i, a in enumerate(items)])
     def restraint():
         return DistanceRestraint(0, 1, centres, 2.)
     one = pimd(items, HarmonicTrap(2.), beads=4, steps=6, bias=restraint(), **opts)
