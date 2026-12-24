@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 from ase import Atoms
 
+from support.exact_refs import trap_potential
 from support.pimd_helpers import HarmonicTrap
 from support.tolerances import assert_batch_equal
 from turbomace import units
@@ -111,6 +112,33 @@ def test_pile_limit_and_extended_heat():
     # energy (including auxiliary kinetic energy and heat) is exactly conserved.
     free = pimd(atom, HarmonicTrap(0), thermostat=bath(1, T), **dict(opts, beads=1))
     np.testing.assert_allclose(free.log["conserved"], free.log["conserved"][0], atol=1e-13)
+
+
+@pytest.mark.parametrize("splitting, free_ring", [("obabo", "exact"), ("bcocb", "exact"), ("bcocb", "cayley")])
+def test_harmonic_benchmark_gives_the_timestep_error_of_the_driver(splitting, free_ring):
+    """``bench.pimd_gle_harmonic`` solves for the stationary averages of a harmonic mode without a trajectory. At 3700
+    cm^-1 and 1 fs the default order is 12% off there, and a run of the driver agrees with it for every order. BCOCB
+    with the Cayley step and white noise has no timestep error, for 32 beads too."""
+    from bench.pimd_gle_harmonic import harmonic
+    from turbomace.pimd.rpmd import C_CM_PER_FS
+
+    P, T, wavenumber = 4, 300.0, 3700.0
+    fit = bath(P, T)
+    w = 2 * np.pi * C_CM_PER_FS * wavenumber / units.fs
+    limit = harmonic(fit, wavenumber, 0.01)
+    expected = harmonic(fit, wavenumber, 1.0, splitting, free_ring)
+    errors = np.divide(expected, limit) - 1
+    assert (errors > 0.1).all() if splitting == "obabo" else (np.abs(errors) < 0.01).all()
+    atoms = Atoms("H" * 32, positions=0.02 * np.arange(32)[:, None] * np.ones(3), masses=[1.0] * 32)
+    res = pimd([atoms] * 8, HarmonicTrap(w * w), beads=P, temperature=T, timestep=1.0, steps=500, thermostat=fit,
+               init="free", seed=6, log_interval=5, splitting=splitting, free_ring=free_ring)
+    quantum = 0.25 * units.hbar * w / np.tanh(units.hbar * w / (2 * units.kB * T))  # eV per coordinate, both energies
+    got = [np.mean([r.mean(name, 100.0)[0] for r in res]) / (96 * quantum) for name in ("potential", "kinetic_cv")]
+    np.testing.assert_allclose(got, expected, rtol=0.04)
+    if free_ring == "cayley":
+        white = PIGLET(np.full((32, 1, 1), 0.1), np.full((32, 1, 1), 32 * T), T)
+        exact = trap_potential(32, 1.0, w * w, T) / quantum
+        np.testing.assert_allclose(harmonic(white, wavenumber, 1.0, splitting, free_ring), exact, rtol=1e-9)
 
 
 def test_md_single_bead_gle_white_noise_limit_and_heat():

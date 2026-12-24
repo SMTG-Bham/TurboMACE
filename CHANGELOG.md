@@ -43,6 +43,9 @@
 - `turbomace.bloch`, `turbomace.training` and `turbomace.readout_fit` work without
   `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`. With e3nn 0.4 and PyTorch 2.6 or later they raised an `UnpicklingError`.
 
+- `turbomace bench gle-harmonic` gives the timestep error of a PIGLET fit for either order of the step
+  (`--splitting bcocb`) and either ring step (`--free-ring cayley`) as well (#1068).
+
 - PIMD averages over several walkers return the larger of two standard errors: the walkers' own errors combined, and
   the scatter of their means. The first alone was 2.3 times too small for walkers two correlation times long. This
   covers `replica_mean`, `isotope_free_energy`, `isotope_fep`, `quantum_excess_free_energy`,
