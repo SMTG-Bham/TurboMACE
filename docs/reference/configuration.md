@@ -999,6 +999,33 @@ paths in the same input order. See [the worked example](../guide/md.md#batch-ind
 | `kernel`, `logs` | `None` | Override the kernel (default `PLUMED_KERNEL`) and the per-input log paths. |
 | `charges` | `None` | Fixed atomic charges in elementary charges, one array per input. |
 
+### What each driver supports
+
+| | `MD.run` | `pimd` | `PlumedReplicas.run` |
+| --- | --- | --- | --- |
+| Managed inputs | [Tested subset](../guide/pimd.md#use-a-plumed-centroid-bias) | Tested subset | With `exchange=`: `RESTRAINT`, no `METAD` |
+| Passthrough inputs | Any action in the kernel | Any action in the kernel | One shared `OPES_METAD` or `METAD` history |
+| `backend` | `"python"` or `"native"` | `"python"` or `"native"` | `"python"`; either with `exchange=` |
+| Extra kernel modules | Those the input uses, such as `PLUMED_OPES=1` | Those the input uses | `PLUMED_MPI=1` for a shared history |
+| `ENERGY` (passthrough) | Yes | With `beads=1` | Not tested |
+| Changing cell | Continuous barostats and `MonteCarloBarostat` | Centroid barostat | No |
+| Temperature `Ramp` | Managed inputs without `METAD` | No | No |
+| Replica exchange | Managed inputs; `METAD` not under `MonteCarloBarostat` | No: use `DistanceRestraint` or `PlumedReplicas` | With `exchange=` |
+| Several GPUs | No | `MultiGPU`, whole walkers | One per rank |
+| Continue a managed run | No | From its checkpoints | From every rank's checkpoints |
+| Continue a passthrough run | `first_step` and `continuation=True` | Checkpoints and `continuation=True` | Checkpoints, the shared files and `continuation=True` |
+| `COMMITTOR` stop request | Ends that structure | Ends that walker | Refused |
+
+- **Devices.** Tested on the CPU and CUDA. MD refuses Metal, whose state is float32. `MultiGPU.pimd` keeps each walker
+  on one device.
+- **Also refused.** In MD: `domains=`, HMA, structures that are periodic in some directions only, and Monte Carlo moves
+  other than `MonteCarloBarostat`. The [MD guide](../guide/md.md#bias-a-run-with-plumed) gives the reasons. In `pimd`:
+  Suzuki-Chin and PIGLET sampling, and Takahashi-Imada reweighting.
+- **Cost.** A bias adds about 0.7 ms per MD step on a B200 and 0.2 ms on eight CPU threads
+  ([benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/plumed-md-2026-12-16.md)).
+
+### Coordinate MPI ranks
+
 For [a shared OPES or metadynamics history](../guide/pimd.md#share-a-plumed-history-across-mpi-walkers), pass an
 `mpi4py` intracommunicator of at least two ranks to `PlumedReplicas`. Its `run` method takes
 one ASE structure, one model, `bias=PlumedBias(..., policy="passthrough", backend="python")`

@@ -140,6 +140,8 @@ The bias acts on the centroid. Inputs may use `UNITS`, `DISTANCE`, `COMBINE`, `R
 - **Stop requests:** a `COMMITTOR` that reaches a basin (without `NOSTOP`) ends that walker at that step. Its result has `stopped=True` (not `failed`): its `steps`, `beads`, `energy` and log are its state at the stop. The other walkers go on, and the run ends when none is left. A checkpoint keeps the stopped walkers, so a resumed run returns them as they were. PLUMED latches the request at its calculation, so a calculation that is later discarded or retaken still counts. Replica exchange and shared histories cannot lose a walker, so a stop request there raises. Classical MD follows stop requests the same way ([MD guide](md.md#bias-a-run-with-plumed)).
 - **Not supported:** TurboMACE makes no exact-recovery claim, such as `umbrella_pmf`, for these inputs.
 
+The [support table](../reference/configuration.md#what-each-driver-supports) compares `pimd` with classical MD and `PlumedReplicas`.
+
 **Several walkers.** PLUMED biases can be coordinated in four ways:
 
 | Walkers | How | PLUMED kernel | To continue |

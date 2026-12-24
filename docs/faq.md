@@ -599,8 +599,9 @@ Keep these arrays in step with the structures when reordering your inputs.
 Yes. Pass a trusted file with `PlumedBias("plumed.dat", policy="passthrough")` as `bias=` to `MD.run` or `pimd`, with a
 kernel that includes the modules the file uses (OPES, for example, needs `PLUMED_OPES=1 bash
 build_tools/install_plumed.sh`). PLUMED reads the input and owns its files. Actions still need the data the driver
-supplies: fixed charges come from `charges=`, and `ENERGY` gets the model's energy (one bead in PIMD). The guides list
-what each driver supports: [MD](guide/md.md#bias-a-run-with-plumed) and [PIMD](guide/pimd.md#use-a-plumed-centroid-bias).
+supplies: fixed charges come from `charges=`, and `ENERGY` gets the model's energy (one bead in PIMD). A
+[table](reference/configuration.md#what-each-driver-supports) lists what each driver supports, and the guides explain it:
+[MD](guide/md.md#bias-a-run-with-plumed) and [PIMD](guide/pimd.md#use-a-plumed-centroid-bias).
 The [angle wall example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/plumed_passthrough.py) runs one
 file in both drivers.
 

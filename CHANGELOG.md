@@ -26,6 +26,10 @@
     kernel works.
   - If a shared file grew after the checkpoint, the error names the size to cut it back to.
 
+- The configuration reference has a table of what `MD.run`, `pimd` and `PlumedReplicas` support with PLUMED.
+  `turbomace bench plumed-md` can also time constant pressure, a long hill history and an input that reads `ENERGY`
+  (#851).
+
 - `turbomace.bloch`, `turbomace.training` and `turbomace.readout_fit` work without
   `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`. With e3nn 0.4 and PyTorch 2.6 or later they raised an `UnpicklingError`.
 
