@@ -24,7 +24,7 @@ import torch
 
 from .program import Op, Program
 
-__all__ = ["TrainableProgram", "centred_energy_mse", "CompositionOffsets", "composition_counts"]
+__all__ = ["TrainableProgram", "OneShift", "centred_energy_mse", "CompositionOffsets", "composition_counts"]
 
 # the op kinds the training path evaluates; the polar long-range ops mix numpy into the reference executor
 _OPS = {"embed", "radial", "zbl", "linear", "elem_linear", "conv", "edge_sum", "node_div", "add", "act", "edge_mlp",
@@ -56,6 +56,13 @@ def _nonlinear_node_divs(program: Program) -> set:
 def _buffer_name(name: str) -> str:
     """A module attribute name for the program tensor ``name`` (``"linear_w "`` -> ``"linear_w_12"``)."""
     return re.sub(r"\W", "_", name)
+
+
+def _strained(positions, shifts, strain, system, sender):
+    """Positions and Cartesian edge shifts under a homogeneous strain per system (``strain`` ``[n_systems, 3, 3]``)."""
+    atom_strain = strain[system.long()]
+    return (positions + torch.einsum("ni,nij->nj", positions, atom_strain),
+            shifts + torch.einsum("ei,eij->ej", shifts, atom_strain[sender.long()]))
 
 
 class TrainableProgram(torch.nn.Module):
@@ -489,9 +496,7 @@ class TrainableProgram(torch.nn.Module):
             positions = positions.detach().requires_grad_(True)
         strain = torch.zeros(int(n_systems), 3, 3, dtype=positions.dtype, device=positions.device,
                              requires_grad=True)
-        atom_strain = strain[system.long()]
-        strained = positions + torch.einsum("ni,nij->nj", positions, atom_strain)
-        shifts = shifts + torch.einsum("ei,eij->ej", shifts, atom_strain[sender.long()])
+        strained, shifts = _strained(positions, shifts, strain, system, sender)
         energy = self(strained, species, system, sender, receiver, shifts, n_systems, features=features,
                       inputs=inputs)
         grad, de_dstrain = torch.autograd.grad(energy.sum(), (positions, strain), create_graph=create_graph)
@@ -522,6 +527,171 @@ class TrainableProgram(torch.nn.Module):
             out.ops[index].attrs[attr] = float(self.weights[key].detach())
         out._counter = self.program._counter
         return out
+
+
+def _reduced_matmul() -> bool:
+    """Whether float32 matrix products use TF32 or bfloat16."""
+    try:
+        return torch.get_float32_matmul_precision() != "highest"  # "high" with torch.backends.cuda.matmul.allow_tf32
+    except RuntimeError:  # PyTorch 2.9 and later: set by a backend's fp32_precision, which this does not describe
+        return True
+
+
+class OneShift:
+    """The weight gradient of an energy, force and stress loss from two first-order passes (#1073).
+
+    ``loss.backward()`` on a loss of the forces differentiates through them, which needs their graph
+    (``create_graph=True``). :meth:`backward` estimates the same gradient from two ordinary passes, the second with
+    the atoms moved slightly, so it keeps less memory::
+
+        shift = OneShift(net)
+        for args, n_systems, e_ref, f_ref in batches:
+            opt.zero_grad(set_to_none=True)
+            loss = shift.backward(lambda e, f: ((e - e_ref) ** 2).mean() + ((f - f_ref) ** 2).mean(), *args, n_systems)
+            opt.step()
+
+    For one system let ``a``, ``-v`` and ``u`` be the derivatives of the loss with respect to the energy, the forces and
+    the strain derivative, ``grad E`` the energy's weight gradient, ``s`` a random sign and ``h`` a step. The two passes
+    add up to
+
+    ``(a + s/h) grad E(x + s h v, strain s h u) - (s/h) grad E(x)``
+
+    Averaged over both signs this is the central difference for the exact gradient, with an error of order ``h^2``. A
+    single call also has a random error of order ``h``, whose mean is zero. Every system has its own sign, and half of
+    the signs in a batch are positive.
+
+    ``h`` is needed before the first pass, but ``v`` is known only after it. So ``h`` follows from the largest ``v`` of
+    the earlier batches, and the first batch takes one more pass to find it. Keep one object for the whole run.
+
+    Parameters
+    ----------
+    net : TrainableProgram or torch.nn.parallel.DistributedDataParallel
+        The module, or its ``DistributedDataParallel`` wrapper: the ranks then average their gradients once per call.
+    step : float, optional
+        How far the second pass moves an atom at most (Angstrom, default 0.01) in a batch like the earlier ones. For a
+        strain it is the change in length of an edge as long as the cutoff.
+    limit : float, optional
+        Largest move in units of ``step`` (default 5). A system whose ``v`` or ``u`` is so much larger than in the
+        earlier batches that it would move further is held back, and its force and stress gradient shrinks in
+        proportion, much like gradient clipping. :attr:`limited` counts these systems.
+    strain : bool, optional
+        Also pass the loss each system's strain derivative ``dE/dstrain`` ``(n_systems, 3, 3)`` in eV, as from
+        :meth:`TrainableProgram.energy_forces_strain` (default ``False``).
+    generator : torch.Generator, optional
+        Source of the signs, on the weights' device (default: PyTorch's global one).
+
+    Notes
+    -----
+    The estimate subtracts two nearly equal gradients. Float32 is precise enough, but TF32 and bfloat16 matrix products
+    are not, and :meth:`backward` refuses them. With ``inputs`` a call copies nothing to or from the host.
+    """
+
+    _DECAY = 0.9  # per call, of the largest derivative seen
+
+    def __init__(self, net, *, step: float = 0.01, limit: float = 5.0, strain: bool = False, generator=None):
+        from ._validation import number, positive
+
+        self.net, self.strain, self.generator = net, bool(strain), generator
+        self.step, self.limit = positive("step", step), number("limit", limit, minimum=1)
+        self._size = self._limited = None  # tensors: the largest move for h = 1 expected in a batch, and the count
+
+    @property
+    def limited(self) -> int:
+        """How many systems ``limit`` has held back so far (reading it waits for the device)."""
+        return 0 if self._limited is None else int(self._limited)
+
+    def state_dict(self) -> dict:
+        """What a resumed run needs to go on like an unbroken one, apart from the state of the random generator."""
+        return {"size": self._size, "limited": self._limited}
+
+    def load_state_dict(self, state: dict) -> None:
+        """Continue from a :meth:`state_dict`."""
+        self._size, self._limited = state["size"], state["limited"]
+
+    def backward(self, loss_fn, positions, species, system, sender, receiver, shifts, n_systems: int, *,
+                 features: Optional[dict] = None, inputs: Optional[dict] = None) -> torch.Tensor:
+        """Add the estimated gradient of a loss to the ``grad`` of the trainable weights, as ``loss.backward()`` does.
+
+        Parameters
+        ----------
+        loss_fn : callable
+            ``loss_fn(energies, forces)`` to a scalar tensor, or ``loss_fn(energies, forces, de_dstrain)`` with
+            ``strain=True``. It may use the weights too, for a penalty on them. The first call evaluates it twice.
+        positions, species, system, sender, receiver, shifts, n_systems, features, inputs
+            The batch, as for :meth:`TrainableProgram.forward`. Neither ``positions`` nor ``shifts`` get a gradient.
+
+        Returns
+        -------
+        torch.Tensor
+            The loss, detached.
+
+        Raises
+        ------
+        ValueError
+            If the weights are float32 and matrix products are set to a lower precision
+            (``torch.set_float32_matmul_precision``, ``torch.backends.cuda.matmul.allow_tf32``).
+        """
+        module = getattr(self.net, "module", self.net)  # without the wrapper of DistributedDataParallel
+        params = [p for p in module.parameters() if p.requires_grad]
+        if positions.dtype == torch.float32 and _reduced_matmul():
+            raise ValueError("OneShift subtracts two nearly equal gradients, which TF32 or bfloat16 matrix products "
+                             "spoil: call torch.set_float32_matmul_precision(\"highest\") or train in float64")
+        n = int(n_systems)
+        if inputs is None:
+            inputs = module.prepare_inputs(system, n, features)
+        elif features is not None:
+            raise ValueError("give features or inputs (prepare_inputs), not both")
+        x, shifts, owner = positions.detach(), shifts.detach(), system.long()
+
+        def energies(net, x, strain):
+            strained = (x, shifts) if strain is None else _strained(x, shifts, strain, system, sender)
+            return net(strained[0], species, system, sender, receiver, strained[1], n, inputs=inputs)
+
+        def predict(weight, into):
+            """Energies, forces and strain derivatives, all detached. ``weight`` times the energies' gradients is added
+            to the tensors ``into``."""
+            leaves = [x.clone().requires_grad_(True)]
+            if self.strain:
+                leaves.append(x.new_zeros(n, 3, 3).requires_grad_(True))
+            energy = energies(module, leaves[0], leaves[1] if self.strain else None)
+            (energy * weight).sum().backward(inputs=leaves + into)
+            return [energy.detach(), -leaves[0].grad / weight[owner, None],
+                    *(g.grad / weight[:, None, None] for g in leaves[1:])]
+
+        def derivatives(predictions, into):
+            """The loss, its derivatives, and each system's largest move for ``h = 1``. The loss's own gradient is added
+            to the tensors ``into``."""
+            for p in predictions:
+                p.requires_grad_(True)
+            loss = loss_fn(*predictions)
+            loss.backward(inputs=predictions + into)
+            d = [torch.zeros_like(p) if p.grad is None else p.grad for p in predictions]
+            move = x.new_zeros(n).scatter_reduce(0, owner, d[1].norm(dim=1), "amax")
+            for u in d[2:]:  # an edge at the cutoff
+                move = move + module.program.meta["r_max"] * u.flatten(1).norm(dim=1)
+            return loss.detach(), d, move
+
+        floor = torch.finfo(x.dtype).tiny ** 0.5  # for a loss that depends on neither forces nor strain
+        if self._size is None:
+            self._size = derivatives(predict(x.new_ones(n), []), [])[2].max().clamp(min=floor)
+            self._limited = torch.zeros((), dtype=torch.int64, device=x.device)
+        size = self._size.to(x)
+        rate = self._signs(n, x) * size / self.step  # s/h
+        loss, d, move = derivatives(predict(-rate, params), params)
+        far = self.limit * size / move.clamp(min=floor)
+        shift = far.clamp(max=1.0) / rate  # s h
+        energy = energies(self.net, x - shift[owner, None] * d[1], shift[:, None, None] * d[2] if self.strain else None)
+        (energy * (d[0] + rate)).sum().backward(inputs=params)
+        self._limited = self._limited + (far < 1).sum()
+        largest = torch.nan_to_num(move.max(), nan=0.0, posinf=0.0)  # a loss that is not finite does not count
+        self._size = torch.maximum(self._DECAY * size, largest).clamp(min=floor)
+        return loss
+
+    def _signs(self, n, like):
+        """One random sign per system. Half of them are positive, or one more or less of an odd number."""
+        draws = torch.rand(n + 1, dtype=like.dtype, device=like.device, generator=self.generator)
+        order = draws[:n].argsort() + (draws[n] < 0.5).long()
+        return (1 - 2 * (order % 2)).to(like)
 
 
 def centred_energy_mse(energies: torch.Tensor, references: torch.Tensor, *, population: Optional[int] = None,

@@ -99,7 +99,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "readout-ridge": Benchmark("bench.readout_ridge", STUDY, "ridge fits of the final readouts (turbomace.readout_fit) against Adam on the same weights, rMD17 molecules"),
     "readout-stream": Benchmark("bench.readout_stream", STUDY, "readout ridge fits streamed block by block (RidgeAccumulator) against ridge_path in memory: learning curve, time to a validation target, bytes kept (#804)"),
     "readout-stability": Benchmark("bench.readout_stability", STUDY, "readout ridge fits away from their data: penalty sweep, correction on stretched frames, NVT bond stability and NVE drift (#803)"),
-    "training-changing": Benchmark("bench.training_changing", STUDY, "optimiser-inclusive force-training step on a new SrTiO3 structure every step, reference against projected contraction, 40-8,640 atoms (#798)"),
+    "training-changing": Benchmark("bench.training_changing", STUDY, "optimiser-inclusive force-training step on a new SrTiO3 structure every step, reference against projected contraction, or against OneShift's two first-order passes, 40-8,640 atoms (#798, #1073)"),
     "centred-energy": Benchmark("bench.centred_energy", STUDY, "force fine-tuning objectives on rMD17: total, centred, per-atom energy and forces only (#805)"),
     "training-graph-buckets": Benchmark("bench.training_graph_buckets", STUDY, "replayed training steps over batches of changing atom and edge counts (GraphedSteps' bounded cache) against eager steps: hit rate, recordings, pools, pass time (#802)"),
     "phonon-bloch": Benchmark("bench.phonon_bloch", STUDY, "exact force constants at any wave vector from the primitive cell (turbomace.bloch) against supercell phonons: time, memory, band error"),

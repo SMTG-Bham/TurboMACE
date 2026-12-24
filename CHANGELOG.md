@@ -43,6 +43,11 @@
 - `turbomace.bloch`, `turbomace.training` and `turbomace.readout_fit` work without
   `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`. With e3nn 0.4 and PyTorch 2.6 or later they raised an `UnpicklingError`.
 
+- `turbomace.training.OneShift` estimates the weight gradient of an energy, force and stress loss from two first-order
+  passes instead of a graph through the forces. On four CPU cores it was 1.0 to 1.4 times as fast and kept 32 to 46%
+  less memory. Its random error averages out over the steps. `turbomace bench training-changing --ways projected
+  one-shift` compares it with exact gradients on a GPU (#1073).
+
 - `turbomace bench gle-harmonic` gives the timestep error of a PIGLET fit for either order of the step
   (`--splitting bcocb`) and either ring step (`--free-ring cayley`) as well (#1068).
 

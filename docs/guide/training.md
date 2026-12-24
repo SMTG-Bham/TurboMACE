@@ -61,6 +61,32 @@ It is the same function as the reference executor's order, which expands every s
 
 The example weights the two mean-squared losses equally. Choose weights appropriate to the units and scales of your targets. Reference atomic energies are fixed by default. Enable `train_e0=True` to fit them. Weights can be frozen individually with `requires_grad_(False)`.
 
+### Use less memory: two ordinary passes
+
+A loss on the forces needs the graph through them, which takes most of the memory of a step. `OneShift` estimates the same weight gradient from two ordinary passes instead: one at the positions, and one with the atoms moved by up to 0.01 Å along the force errors.
+
+```python
+from turbomace.training import OneShift
+
+def loss_fn(energies, forces):
+    return (energies - e_ref).square().mean() + (forces - f_ref).square().mean()
+
+shift = OneShift(net)  # once, before the training loop
+
+opt.zero_grad(set_to_none=True)
+loss = shift.backward(loss_fn, *args, g.n_systems)  # in place of energy_forces and loss.backward
+opt.step()
+```
+
+- **Cost.** On four CPU cores it was 1.0 to 1.4 times as fast as the exact gradient and kept 32–46% less memory for the backward pass (MACE-MP-0b2 small and MACE-MPA-0 medium, eight ethanols and 64 atoms of MgO). It has not been measured on a GPU yet. `turbomace bench training-changing MODEL.tmace --ways projected one-shift` compares the two there.
+- **Accuracy.** Each gradient has a random error that averages out over the steps. For MACE-MP-0b2 small with the forces of MACE-MPA-0 medium as references it was 1–6% of the gradient, plus a bias of at most 0.4%. `OneShift(net, step=0.005)` halves the random error.
+- **Outliers.** The length of the move follows from the force errors of the earlier batches, so keep one `OneShift` for the whole run. A structure with far larger errors moves by five steps at most, and its force gradient shrinks in proportion. `shift.limited` counts these structures.
+- **Stress losses.** `OneShift(net, strain=True)` calls `loss_fn(energies, forces, de_dstrain)`.
+- **Precision.** float32 is enough. TF32 matrix products are not, because the method subtracts two nearly equal gradients, so `backward` refuses them.
+- **Several GPUs.** Under `DistributedDataParallel`, pass the wrapper: `OneShift(ddp)`.
+- **Checkpoints.** Save `shift.state_dict()` with the optimiser's.
+- `GraphedStep` below records exact gradients only.
+
 ### One composition: leave the energy offset free
 
 When every training structure has the same composition (fine-tuning on one molecule's conformers, for example), and the references come from another electronic-structure method than the model's training data, the model's energies are typically off by a near-constant offset. The total-energy MSE above then spends its early updates on that offset. `centred_energy_mse` removes it: it is the residuals' variance (the energy MSE at the best constant offset), estimated without bias from a batch drawn uniformly from the `M` training structures:

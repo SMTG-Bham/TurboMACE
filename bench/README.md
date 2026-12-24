@@ -649,7 +649,8 @@ in memory: the bytes kept, the solve times and the largest difference between th
 
 `turbomace bench training-changing MODEL.tmace` times the whole update (forward, force loss, backward and Adam) on a
 new rattled SrTiO₃ structure every step, from 40 to 8,640 atoms; see the
-[19 December baseline](baselines/training-changing-2026-12-19-b200.md).
+[19 December baseline](baselines/training-changing-2026-12-19-b200.md). `--ways projected one-shift` compares exact
+gradients with those of `OneShift`, from two first-order passes (#1073).
 
 `turbomace bench training-graph-buckets MODEL.tmace DATA_DIR` trains a pass over batches of eight rMD17 molecules
 drawn at random from ethanol, malonaldehyde and uracil, so atom and edge counts change from batch to batch, eagerly and
