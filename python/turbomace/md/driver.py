@@ -448,7 +448,8 @@ class MD(_SimulationConfig):
         has moved half of it. The default ``"auto"`` is 1.0 on a CUDA model when an engine call of the run
         has under 1024 atoms, and 0.5 otherwise (larger batches, other devices, ``domains``). Eligible
         sparse-output NVE runs on SM100 can select 0.64 for slower systems of 256 to 1023 atoms.
-        The returned ``stats.skin`` reports the value used.
+        MP-0 and MPA-0 type models use up to 2.0 for one structure on SM80 and SM100, where the skin
+        costs little (see the MD guide). The returned ``stats.skin`` reports the value used.
     max_atoms : int, optional
         Atom budget of a batch. Default: from free device memory on CUDA (halved and retried after
         an out-of-memory error), 4096 on the CPU.
@@ -1035,6 +1036,37 @@ def _admit(queue, budget, max_systems, units=None):
     return taken
 
 
+def _mp_program(model):
+    """Whether ``model`` runs the operations of MP-0 or MPA-0 with spline radial functions."""
+    from .._repeated import _MP, _MPA
+    from ..model import TurboMACE
+
+    return (type(model) is TurboMACE and model.radial == "spline" and getattr(model, "dispersion", None) is None
+            and " ".join(op.op for op in model.program.ops) in (_MP, _MPA))
+
+
+# skin="auto" where the engine reads only the edges inside the cutoff (TM_SKIN_ROWS, by default on these GPUs from 8
+# atoms): a wide skin then costs a call little and saves most rebuilds. The average row stays below 200 edges, so few or
+# none pass the 256 of the engine's own search.
+PACKED_SKIN, PACKED_SKIN_NEIGHBOURS = 2.0, 200
+PACKED_SKIN_GPUS = (8, 0), (10, 0)
+
+
+def _packed_skin(cfg, items, dev, model):
+    """The automatic skin of a run whose lists have the active edges first, or 0 for the usual width."""
+    if (cfg["skin"] != "auto" or len(items) != 1 or dev.type != "cuda" or torch.version.hip is not None
+            or (env_set("TM_DETERMINISTIC") and not env_off("TM_DETERMINISTIC"))
+            or any(env_off(name) for name in ("TM_SKIN_ROWS", "TM_JIT", "TM_CONV_ATOMIC"))):
+        return 0.0
+    if not env_set("TM_SKIN_ROWS") and torch.cuda.get_device_capability(dev) not in PACKED_SKIN_GPUS:
+        return 0.0
+    item = items[0]
+    if not 8 <= item.n <= 65536 or not item.pbc.all() or not _mp_program(model):
+        return 0.0
+    sphere = PACKED_SKIN_NEIGHBOURS * abs(np.linalg.det(item.cell)) / item.n
+    return min(PACKED_SKIN, (sphere * 0.75 / np.pi) ** (1 / 3) - model.r_max)
+
+
 def _fixed_cell_tuning(cfg, items, dev, model):
     """Choose a skin and sparse virial schedule for eligible SM100 runs."""
     ensemble = cfg["ensemble"]
@@ -1057,13 +1089,7 @@ def _fixed_cell_tuning(cfg, items, dev, model):
         return None
     item = items[0]
     if (not 256 <= item.n <= 32768 or item.cons or item.steps_done or not item.pbc.all()
-            or item.schedule is not None or model.r_max != 6. or getattr(model, "dispersion", None) is not None):
-        return None
-    from .._repeated import _MP, _MPA
-    from ..model import TurboMACE
-
-    if (type(model) is not TurboMACE or model.radial != "spline"
-            or " ".join(op.op for op in model.program.ops) not in (_MP, _MPA)):
+            or item.schedule is not None or model.r_max != 6. or not _mp_program(model)):
         return None
     if cfg["skin"] != "auto":  # a given width stays: NVT runs still leave out the virials they do not use
         return float(cfg["skin"]) if type(ensemble) is NVT and cfg["skin"] > 0 else None
@@ -1113,6 +1139,7 @@ class _BatchedMDRun:
         tuned = _fixed_cell_tuning(self.cfg, self.items, self.dev, self.tm) if len(self.structures) == 1 else None
         self.tuned_fixed_cell = tuned is not None
         width = tuned if self.tuned_fixed_cell else resolve_skin(self.cfg["skin"], n_call, self.kind == "cuda")
+        width = max(width, _packed_skin(self.cfg, self.items, self.dev, self.tm))
         self.cfg = dict(self.cfg, skin=width)
         self.stats.skin = self.cfg["skin"]
         self.r_list = self.tm.r_max + self.cfg["skin"]

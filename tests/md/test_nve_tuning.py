@@ -8,7 +8,7 @@ import torch
 
 from turbomace._repeated import _MP, _MPA
 from turbomace.md import Berendsen, Bussi, Langevin, NVE, NVT
-from turbomace.md.driver import _fixed_cell_tuning
+from turbomace.md.driver import _fixed_cell_tuning, _packed_skin
 from turbomace.model import TurboMACE
 
 
@@ -96,3 +96,50 @@ def test_tuning_scope(monkeypatch, ops):
     assert _fixed_cell_tuning(cfg, [item], dev, model) == 1.
     monkeypatch.setenv("TM_MD_NVE_TUNE", "0")
     assert _fixed_cell_tuning(cfg, [item], dev, model) is None
+
+
+@pytest.mark.parametrize("ops", [_MP, _MPA])
+def test_wide_skin_scope(monkeypatch, ops):
+    """``skin="auto"`` widens where the engine moves the active edges to the front of each row (TM_SKIN_ROWS)."""
+    model = object.__new__(TurboMACE)
+    model.program = SimpleNamespace(ops=[SimpleNamespace(op=op) for op in ops.split()])
+    model.r_max = 6.
+    model.radial = "spline"
+    model.dispersion = None
+    gpu = [(10, 0)]
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: gpu[0])
+    monkeypatch.delenv("TM_DETERMINISTIC", raising=False)
+    monkeypatch.delenv("TM_SKIN_ROWS", raising=False)
+    dev, cfg = torch.device("cuda"), dict(skin="auto")
+
+    def item(n=512, density=.085, pbc=(True, True, True)):
+        return SimpleNamespace(n=n, cell=np.eye(3) * (n / density) ** (1 / 3), pbc=np.array(pbc))
+
+    for n in (8, 512, 4096, 65536):
+        assert _packed_skin(cfg, [item(n)], dev, model) == 2.
+    assert _packed_skin(cfg, [item(density=.1)], dev, model) == pytest.approx((150 / np.pi / .1) ** (1 / 3) - 6)
+    assert _packed_skin(cfg, [item(density=.176)], dev, model) < .5  # diamond: the usual width stays
+    for one in (item(7), item(65537), item(pbc=(True, True, False))):
+        assert _packed_skin(cfg, [one], dev, model) == 0
+    for gpu[0], width in (((8, 6), 0.), ((8, 0), 2.), ((10, 0), 2.)):
+        assert _packed_skin(cfg, [item()], dev, model) == width
+    assert _packed_skin(cfg, [item(), item()], dev, model) == 0
+    assert _packed_skin(dict(skin=1.), [item()], dev, model) == 0
+    assert _packed_skin(cfg, [item()], torch.device("cpu"), model) == 0
+    for attr, value in [("radial", "exact"), ("dispersion", object()), ("program", SimpleNamespace(ops=[]))]:
+        with monkeypatch.context() as patch:
+            patch.setattr(model, attr, value)
+            assert _packed_skin(cfg, [item()], dev, model) == 0
+    for name in ("TM_JIT", "TM_CONV_ATOMIC"):  # their kernels read every stored edge
+        with monkeypatch.context() as patch:
+            patch.setenv(name, "0")
+            assert _packed_skin(cfg, [item()], dev, model) == 0
+    gpu[0] = (8, 6)
+    monkeypatch.setenv("TM_SKIN_ROWS", "1")  # on every GPU
+    assert _packed_skin(cfg, [item()], dev, model) == 2.
+    monkeypatch.setenv("TM_DETERMINISTIC", "1")
+    assert _packed_skin(cfg, [item()], dev, model) == 0
+    monkeypatch.setenv("TM_DETERMINISTIC", "0")
+    monkeypatch.setenv("TM_SKIN_ROWS", "0")
+    assert _packed_skin(cfg, [item()], dev, model) == 0

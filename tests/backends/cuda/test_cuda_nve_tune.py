@@ -11,6 +11,12 @@ from turbomace.md import MD, NVE, NVT, Bussi, Langevin
 pytestmark = [pytest.mark.cuda, requires_cuda]
 
 
+@pytest.fixture(autouse=True)
+def list_order(monkeypatch):
+    """The widths below are those of lists read in full. Packed rows take a wide skin (test_cuda_skin_rows.py)."""
+    monkeypatch.setenv("TM_SKIN_ROWS", "0")
+
+
 @pytest.fixture(scope="module", params=["TM_REPEATED_MP0", "TM_REPEATED_MPA0"])
 def model(request):
     import torch
