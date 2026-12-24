@@ -13,6 +13,12 @@ from turbomace import load
 pytestmark = [pytest.mark.cuda, requires_cuda]
 
 
+@pytest.fixture(autouse=True)
+def narrow_lists(monkeypatch):
+    """The lists that follow the motion, instead of the 2 A ones."""
+    monkeypatch.setenv("TM_SKIN_ROWS", "0")
+
+
 def test_sm80_fp32_large_skin(monkeypatch):
     path = os.getenv("TM_OMAT_TMACE")
     if not path or torch.cuda.get_device_capability() != (8, 0):

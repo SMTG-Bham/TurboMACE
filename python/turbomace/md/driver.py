@@ -39,7 +39,7 @@ from .._segsum import Segments
 from .._threads import omp_threads
 from .._simulation import BatchGeometry, _SimulationConfig, has_constraints, state_device, sync_interval
 from .._stress import voigt6
-from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
+from ..neighbors import AUTO_SKIN_ATOMS, _mp_program, call_atoms, check_skin, packed_skin, resolve_skin, skin_bound
 from . import integrators as integ
 from .ensembles import NVE, NVT, as_ensemble
 from .stepper import MDState, MDStepper
@@ -1036,35 +1036,12 @@ def _admit(queue, budget, max_systems, units=None):
     return taken
 
 
-def _mp_program(model):
-    """Whether ``model`` runs the operations of MP-0 or MPA-0 with spline radial functions."""
-    from .._repeated import _MP, _MPA
-    from ..model import TurboMACE
-
-    return (type(model) is TurboMACE and model.radial == "spline" and getattr(model, "dispersion", None) is None
-            and " ".join(op.op for op in model.program.ops) in (_MP, _MPA))
-
-
-# skin="auto" where the engine reads only the edges inside the cutoff (TM_SKIN_ROWS, by default on these GPUs from 8
-# atoms): a wide skin then costs a call little and saves most rebuilds. The average row stays below 200 edges, so few or
-# none pass the 256 of the engine's own search.
-PACKED_SKIN, PACKED_SKIN_NEIGHBOURS = 2.0, 200
-PACKED_SKIN_GPUS = (8, 0), (10, 0)
-
-
 def _packed_skin(cfg, items, dev, model):
     """The automatic skin of a run whose lists have the active edges first, or 0 for the usual width."""
-    if (cfg["skin"] != "auto" or len(items) != 1 or dev.type != "cuda" or torch.version.hip is not None
-            or (env_set("TM_DETERMINISTIC") and not env_off("TM_DETERMINISTIC"))
-            or any(env_off(name) for name in ("TM_SKIN_ROWS", "TM_JIT", "TM_CONV_ATOMIC"))):
-        return 0.0
-    if not env_set("TM_SKIN_ROWS") and torch.cuda.get_device_capability(dev) not in PACKED_SKIN_GPUS:
+    if cfg["skin"] != "auto" or len(items) != 1 or dev.type != "cuda":
         return 0.0
     item = items[0]
-    if not 8 <= item.n <= 65536 or not item.pbc.all() or not _mp_program(model):
-        return 0.0
-    sphere = PACKED_SKIN_NEIGHBOURS * abs(np.linalg.det(item.cell)) / item.n
-    return min(PACKED_SKIN, (sphere * 0.75 / np.pi) ** (1 / 3) - model.r_max)
+    return packed_skin(model, item.n, item.cell, item.pbc, dev)
 
 
 def _fixed_cell_tuning(cfg, items, dev, model):

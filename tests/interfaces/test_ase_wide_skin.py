@@ -41,6 +41,36 @@ def move(a, distance):
     a.positions[-1, 0] -= distance
 
 
+def test_a_wider_rule_applies_at_each_search(search):
+    """``wider`` is asked when a list is built. A cell change alone keeps the list and its width."""
+    a, builder = make_case()
+    asked, width = [], [2.]
+    builder.wider = lambda n, cell, pbc: asked.append((n, cell[0, 0], pbc.all())) or width[0]
+    first = builder._ase_topology(a)[0]
+    assert builder.skin == 2. and search[-1][0] == 8. and asked == [(len(a), a.cell[0, 0], True)]
+    assert first["radius"] == 8. and "try_wider" not in first
+    move(a, .9)
+    assert builder._ase_topology(a)[0] is first  # (0.5 A would expire here)
+    width[0] = 1.5
+    a.set_cell(a.cell.array * 1.001, scale_atoms=True)
+    assert builder._ase_topology(a)[0] is first and builder.skin == 2. and len(asked) == 1
+    move(a, .2)
+    assert builder._ase_topology(a)[0] is not first and builder.skin == 1.5 and search[-1][0] == 7.5
+    width[0] = 0.  # none for this structure
+    a.positions[0, 0] += 2.
+    builder._ase_topology(a)
+    assert builder.skin == .5 and search[-1][0] == 6.5 and len(asked) == len(search) == 3
+    small = a[:512]
+    builder._ase_topology(small)
+    assert builder.skin == 1. and len(asked) == 4
+    copied = copy.copy(builder)
+    assert copied.wider is builder.wider
+    a, fixed = make_case(.3)
+    fixed.wider = builder.wider
+    fixed._ase_topology(a)
+    assert fixed.skin == .3 and len(asked) == 4
+
+
 def test_shell_checks_both_ends_and_periodic_images():
     from turbomace import _core
 

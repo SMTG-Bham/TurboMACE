@@ -73,6 +73,7 @@ def _check_shell(precision):
 
     path = os.environ["TM_REPEATED_MPA0"]
     calc = TurboMACECalculator(load(path, device="cuda", precision=precision))
+    calc.neighbors.wider = None  # the usual width: a 2 A list would outlast these moves
     tight = TurboMACECalculator(load(path, device="cuda", precision=precision), skin=0.)
     a, delta, i, j = _crossing()
     anchor = a.positions.copy()
@@ -114,6 +115,7 @@ def _check(precision):
     path = os.environ["TM_REPEATED_MPA0"]
     model = load(path, device="cuda", precision=precision)
     calc = TurboMACECalculator(model)
+    calc.neighbors.wider = None  # the usual width: a 2 A list would outlast these moves
     tight = TurboMACECalculator(load(path, device="cuda", precision=precision), skin=0.)
     a, delta, _, _ = _crossing()
     anchor = a.positions.copy()
@@ -226,6 +228,7 @@ def _check_midpoint(precision):
 
     path = os.environ["TM_REPEATED_MPA0"]
     calc = TurboMACECalculator(load(path, device="cuda", precision=precision))
+    calc.neighbors.wider = None  # the usual width: a 2 A list would outlast these moves
     tight = TurboMACECalculator(load(path, device="cuda", precision=precision), skin=0.)
     a = bulk("Si", "diamond", a=5.43, cubic=True) * 4
     a.rattle(.01, seed=12)

@@ -94,8 +94,17 @@ For repeated `compute_graph` calls with a fixed CUDA device graph and host posit
 
 ## ASE calculator lists
 
-`TurboMACECalculator(model, skin="auto")` starts with a 1.0 Å outer skin below
-1,024 atoms on CUDA and 0.5 Å from 1,024 onwards.
+On A100 and B200, `TurboMACECalculator(model, skin="auto")` uses a skin of up
+to 2 Å for MP-0 and MPA-0 type models with spline evaluation, under the
+[same rule as MD](md.md#neighbour-list-skin). It covers fully periodic
+structures of 8 to 65,536 atoms. The calculator applies the rule at each neighbour
+search, and `calc.neighbors.skin` holds the width. `TM_SKIN_ROWS=0` restores
+the widths below, and `TM_DETERMINISTIC=1` always uses them.
+
+Other CUDA calls start with a 1.0 Å outer skin below 1,024 atoms and 0.5 Å from
+1,024 onwards. The midpoint search, the wider search, `TM_SM80_ASE_SHELL` and
+the 0.625 Å list described below apply only to these two widths. The 0.1 Å list
+also applies to the wide skin.
 
 On A100 and B200, a restart can begin near one extreme of a bounded
 vibration. If a dense, fully periodic 64–1,023 atom list expires in its
@@ -682,6 +691,15 @@ build a list normally padded by 0.04 to 0.32 Å. For 128–1,024 atoms in a
 fixed cell, an expired list that served 1–11 reuse calls can double its
 padding up to 1 Å when the next input is related.
 
+On A100 and B200, MP-0 and MPA-0 type models with spline evaluation then
+use a skin of up to 2 Å, under the [same rule as MD](md.md#neighbour-list-skin).
+It covers fully periodic structures of 8 to 65,536 atoms. The second structure
+starts this list if each sampled atom moved less than 0.25 Å along every
+axis, or less than a quarter of a skin below 1 Å. After moves below 0.01 Å,
+or below 0.04 Å in a changing cell, the list starts narrow and widens when
+it expires. Unrelated structures still get a fresh search each.
+`TM_SKIN_ROWS=0` restores the widths described in the rest of this section.
+
 The portable CUDA spline policy can also try 0.8 Å in two cases.
 
 - In an unchanged, fully periodic cell with 216–1,024 atoms, the initial
@@ -822,7 +840,7 @@ It checks the largest displacement and the two largest distances from
 the mean displacement. A uniform translation alone does not require a
 rebuild. Near a decision boundary the full check still applies.
 
-On SM100, 6 Å MP-0 and MPA-0 layouts with 64 to 131,072 atoms
+On SM100, 6 Å MP-0 and MPA-0 layouts with 8 to 131,072 atoms
 also support reuse in other precisions and radial modes. This applies to
 `compute(atoms)` and to one-element lists, tuples and generators. A call
 with a single structure in a sequence keeps its batch dimensions.
@@ -832,7 +850,7 @@ each sampled Cartesian displacement to be below 0.04 Å. Larger changes
 take the fresh path. This sample only decides whether to build a padded
 list. Reusing it requires checking every atom. On SM100, eligible fp32
 sequences keep the portable policy through 32,768 atoms. Direct calls
-use the SM100 policy from 64 atoms.
+use the SM100 policy from 64 atoms, or from 8 in fp64 and mixed.
 
 When the cell changes, a valid list still supplies integer image
 offsets. Each call uploads the current cell and positions. CUDA can
