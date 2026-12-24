@@ -371,7 +371,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `PLUMED_KERNEL=path` | PLUMED kernel library for MD and PIMD biases. An explicit `PlumedBias(..., kernel=)` takes precedence. |
 | `PLUMED_OPES=1`, `PLUMED_SYMFUNC=1`, `PLUMED_MPI=1` | Build switches of `build_tools/install_plumed.sh`: add PLUMED's OPES module, add its symmetry functions (`Q4`, `Q6`, ... with the `adjmat`, `volumes` and `clusters` modules; the `Steinhardt` CV oracle), or build with the MPI compilers. All off by default. |
 | `TM_DET_SUM=0` | Use CUDA atomic per-system reductions for MD, relaxation and constraints. This changes repeatability. |
-| `TM_PLUMED_MPI_KERNEL=path` | Enable the shared OPES integration test with an MPI and OPES enabled PLUMED kernel. `MPIEXEC` selects the launcher (default `mpiexec`). |
+| `TM_PLUMED_MPI_KERNEL=path` | Enable the MPI test of shared histories and replica exchange, with a PLUMED kernel built with MPI and OPES. `MPIEXEC` selects the launcher (default `mpiexec`). |
 | `TM_IPI=path`, `TM_PIMD_MODEL=path` | Choose the reference i-PI executable and model for path-integral comparison tests. |
 | `TM_MD_FUSED=0` | Use tensor operations for captured MD half steps. On SM100 this also disables direct initial mass and index uploads, native CUB reductions, joint step counter reset, fused status checks and standard logging for eligible single-system NVE runs up to 32,768 atoms. |
 | `TM_MD_STRETCH=0` | Disable the automatic check for [collective motion](../guide/md.md#collective-motion) after frequent CUDA MD rebuilds or rollbacks. Deterministic mode also disables it. |
@@ -998,14 +998,18 @@ paths in the same input order. See [the worked example](../guide/md.md#batch-ind
 | `kernel`, `logs` | `None` | Override the kernel (default `PLUMED_KERNEL`) and the per-input log paths. |
 | `charges` | `None` | Fixed atomic charges in elementary charges, one array per input. |
 
-For [a shared OPES history](../guide/pimd.md#share-an-opes-bias-across-mpi-walkers), pass an
+For [a shared OPES or metadynamics history](../guide/pimd.md#share-a-plumed-history-across-mpi-walkers), pass an
 `mpi4py` intracommunicator of at least two ranks to `PlumedReplicas`. Its `run` method takes
 one ASE structure, one model, `bias=PlumedBias(..., policy="passthrough", backend="python")`
 and fixed-cell `pimd` options per rank. It assigns `structure_ids` by group rank.
 Model identities and inputs must match across ranks. Device placement may differ.
-For [coordinated continuation](../guide/pimd.md#resume-a-shared-opes-run), set
+For [coordinated continuation](../guide/pimd.md#resume-a-shared-history), set
 `continuation=True` only when all per-rank checkpoints and the shared PLUMED
-files match. The driver reads the state paths from the OPES action.
+files match. The driver reads the paths from the action that holds the history.
+
+With `exchange=ReplicaExchange(interval)`, `run` instead takes one managed input with fixed restraints per rank
+and [exchanges paths between neighbouring ranks](../guide/pimd.md#exchange-windows-between-mpi-ranks). Either
+backend and any PLUMED kernel work.
 
 The native context is built only with `-DTURBOMACE_PLUMED_ROOT=/path/to/plumed` at CMake configuration; see
 [the build instructions](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md#optional-native-plumed-context-852).

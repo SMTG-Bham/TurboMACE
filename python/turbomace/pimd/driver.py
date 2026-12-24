@@ -641,7 +641,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         neighbours swap their paths. Generated PLUMED proton-transfer windows support this through
         :func:`~turbomace.pimd.umbrella`. Exchange supports contraction and identical fixed coordinates within a
         group, including identical centroid constraints. An isotropic barostat swaps the cell with the path and
-        includes the pressure-volume work in temperature exchange.
+        includes the pressure-volume work in temperature exchange. :class:`~turbomace.pimd.PlumedReplicas` exchanges
+        windows between MPI ranks.
     checkpoint_dir : str or os.PathLike, optional
         Write checkpoints and per-walker logs here; if it holds a checkpoint the run resumes from it.
     checkpoint_interval : int
@@ -733,7 +734,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     import torch
 
     from ..model import resolve_potential
-    from .replicas import _SharedBias
+    from .replicas import _RankBias, _WindowBias
 
     items, single = _structure_list(structures)
     if not items:
@@ -857,7 +858,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     correction = resolve_contraction(tm, contraction, beads)
     full_tm = None if correction is None else correction[0]
     ex_plan = None
-    if exchange is not None:
+    if isinstance(bias, _WindowBias):  # the other walkers are on other ranks
+        ex_plan = bias.plan(exchange)
+    elif exchange is not None:
         surfaces = _centroid_surfaces(state, mlist, freeze, cons, fix_com)
         ex_plan = _exchange_plan(exchange, items, mlist, temps, ids, bias, (("base", tm), ("full", full_tm)),
                                  fixed_list, barostat, surfaces)
@@ -889,8 +892,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         barostat=None if barostat is None else barostat.to_dict(),
         exchange=ex_plan,
         fix_com=None if fix_com is None else [int(ids[i]) for i, c in enumerate(com_list) if c])
-    if isinstance(bias, _SharedBias):
-        bias.check_model(config)
+    if isinstance(bias, _RankBias):
+        bias.check_config(config)
     if hma is not None:
         hma._check_ensemble(config.to_dict())
         for at, m in zip(items, mlist):
@@ -1939,6 +1942,8 @@ class _Run:
         out = {}
         for ids in self.exchange[2]:
             for m, wid in enumerate(ids[:-1]):
+                if wid not in self.ex_row:
+                    continue  # another MPI rank's
                 down, up, z = balance_summary(rows[self.ex_row[wid]], f"walker {wid} and walker {ids[m + 1]}")
                 out[wid] = {"downhill": down, "uphill_acceptance": up, "balance_z": z}
         return out
@@ -1961,6 +1966,9 @@ class _Run:
 
         st = self.state
         interval, kind, groups = self.exchange
+        if kind == "ranks":
+            self.bias.exchange(self, n)
+            return
         attempt = n // interval
         where = {int(w): i for i, w in enumerate(st.walker_ids)}
         pairs = []  # (key, lower walker position, upper walker position, lower walker id)

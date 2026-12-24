@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `PlumedReplicas` (#856):
+  - Ranks can share a `METAD` history as well as an OPES one, with coordinated restarts from the hills.
+  - `run(..., exchange=ReplicaExchange(interval))` exchanges paths between neighbouring ranks that each have
+    their own fixed restraints. The windows follow the same trajectories as in one `pimd` call, and any PLUMED
+    kernel works.
+  - If a shared file grew after the checkpoint, the error names the size to cut it back to.
+
 - Fix `MultiGPU.pimd` with `PlumedBias(..., charges=...)`: splitting the walkers across devices dropped their
   charges, so inputs that read charges stopped at the first step.
 

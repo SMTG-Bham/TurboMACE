@@ -70,7 +70,7 @@ Stop requests (#850): every context registers PLUMED's stop flag (``setStopFlag`
 reads it after each walker's ``update``. A walker whose input asks to stop (``COMMITTOR`` reaching a basin, without
 ``NOSTOP``) ends at that step as a finished walker (``PIMDResult.stopped``); the others go on, and the run ends when
 none is left. PLUMED decides at its calculation and latches the request, so a calculation that is discarded
-(:meth:`PlumedBias.discard_evaluation`) or at a trial geometry still counts. Shared OPES groups and replica exchange
+(:meth:`PlumedBias.discard_evaluation`) or at a trial geometry still counts. Shared histories and replica exchange
 cannot lose a walker and raise. ``turbomace.md`` ends a stopped structure the same way (``MDResult.stopped``).
 
 The potential energy (``ENERGY``, #854): when PLUMED asks for it at a step (``isEnergyNeeded``), a one-bead run passes
@@ -613,7 +613,7 @@ class PlumedBias(CentroidBias):
                 continue  # PLUMED reports its own syntax errors
             for name, label, keys, flags, n in actions:
                 if ("WALKERS_MPI" in flags or "WALKERS_MPI" in keys) and not hasattr(self, "_replicas"):
-                    raise ValueError("WALKERS_MPI needs an MPI communicator. Use PlumedReplicas.run for OPES_METAD")
+                    raise ValueError("WALKERS_MPI needs an MPI communicator: use PlumedReplicas.run")
                 outs = [("STATE_WFILE", keys["STATE_WFILE"])] if "STATE_WFILE" in keys else []
                 f = keys.get("FILE", "HILLS" if name == "METAD" else None)  # METAD writes HILLS by default
                 if f is not None and name not in _PASSTHROUGH_READERS:

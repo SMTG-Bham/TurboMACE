@@ -859,19 +859,27 @@ offline checks are independent of the runtime guards. Verify new observables and
 longer trajectories against full-force controls. Passing endpoint energy checks alone
 cannot establish agreement of dynamical observables.
 
-## Shared OPES walkers
+## PLUMED walkers on MPI ranks
 
 With `TM_PLUMED_MPI_KERNEL` set to the MPI and OPES enabled kernel, run
 `python -m pytest -q tests/pimd/test_plumed_replicas.py`. The integration test
-uses four CPU ranks in two groups. For one and eight beads, each group replays
-the measured centroids directly through PLUMED. It checks the bias within
-1e-11 eV, the bias forces within 1e-10 eV/Å, and the times and centres of
-the shared kernels. Each walker's bias must also differ from an independent
-replay. Resuming after step four must reproduce the bias, beads and kernel
-records through step eight. The test also rejects a model cutoff mismatch before
-the first force call, a missing rank checkpoint,
-an altered state and a kernel list with extra records.
-This tests the interface on a harmonic model. It does not establish
+uses four CPU ranks.
+
+- **Shared histories.** Two groups of two ranks share an OPES and a metadynamics
+  history, with one and eight beads. Each group replays the measured centroids
+  directly through PLUMED. The test checks the bias within 1e-11 eV, the bias forces
+  within 1e-10 eV/Å, and the times and centres of the shared kernels or hills. Each
+  walker's bias must also differ from an independent replay. Resuming after step four
+  must reproduce the bias, beads, printed values and shared records through step
+  eight. The test also rejects a model cutoff mismatch before the first force call,
+  a missing rank checkpoint, an altered history and one with extra records.
+- **Replica exchange.** Four windows on four ranks must match the same windows in one
+  process: the same swaps, with the beads within 1e-12 Å and the logs within 1e-10.
+  At every attempt, PLUMED's own GREX interface must give both bias differences
+  within 1e-12 eV. `tests/pimd/test_opes_protocol.py` repeats the comparison without
+  MPI, and with a restart on, after and before an exchange.
+
+This tests the interface on harmonic models. It does not establish
 free-energy convergence.
 
 ## Classical umbrella sampling
