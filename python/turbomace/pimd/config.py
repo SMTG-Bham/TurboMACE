@@ -27,6 +27,7 @@ _FIXED = ("beads", "temperature", "timestep", "thermostat", "seed", "noise", "st
           "beads_in_trajectory",  # the frame files' layout
           "initial_beads", "freeze_centroid",  # digests of the starting paths and frozen-coordinate masks
           "free_ring", "splitting",  # the free ring-polymer step and the order of a step's parts
+          "cayley_half_step",  # of BCOCB with the Cayley step: None in checkpoints with Cayley steps over dt/2 (#1065)
           "constrain_centroid",  # the centroid's collective-variable constraint
           "contraction",  # ring-polymer contraction of a correction: P2 and the full model
           "path_integral", "omega_max", "fd_epsilon",  # the spring frequencies: Trotter or Eco and its cutoff
@@ -118,6 +119,7 @@ class PIMDConfig:
     initial_beads: Optional[str] = None
     free_ring: str = "exact"
     splitting: str = "obabo"
+    cayley_half_step: Optional[str] = None
     freeze_centroid: Optional[str] = None
     constrain_centroid: Optional[dict] = None
     contraction: Optional[dict] = None

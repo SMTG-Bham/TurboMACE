@@ -677,10 +677,10 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         centroid kinetic energy. The configuration records the masks, so a restart refuses other ones.
     splitting : str
         Order of the parts of a step: ``"obabo"`` (default; O(dt/2) B(dt/2) A(dt) B(dt/2) O(dt/2)) or ``"bcocb"``
-        (B(dt/2) C(dt/2) O(dt) C(dt/2) B(dt/2), with C the free ring-polymer step of ``free_ring`` over half a step;
-        Korol, Bou-Rabee and Miller 2019, Rosa-Raices et al. 2021). BCOCB, BAOAB-like, has a much smaller timestep
-        error in configurational averages (``potential``, ``kinetic_cv``, the radius of gyration); without a
-        thermostat the two are the same velocity Verlet (to rounding). The configuration records it.
+        (B(dt/2) C O(dt) C B(dt/2), with C the square root of the free ring-polymer step of ``free_ring``, so that
+        two make one step; Korol, Chen and Miller 2020, Rosa-Raices et al. 2021). BCOCB, BAOAB-like, has a much
+        smaller timestep error in configurational averages (``potential``, ``kinetic_cv``, the radius of gyration);
+        without a thermostat the two are the same velocity Verlet (to rounding). The configuration records it.
     constrain_centroid : (CartesianCV or DistanceCV, float or sequence of float), optional
         A pair ``(cv, at)``: the collective variable ``cv`` of every walker's centroid stays at ``at`` (one value or
         one per structure), by RATTLE on the centroid. The centroid momentum along ``M^-1 grad xi`` is removed after
@@ -881,6 +881,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         trajectory_interval=int(trajectory_interval), beads_in_trajectory=bool(beads_in_trajectory),
         checkpoint_interval=int(checkpoint_interval), bias=None if bias is None else bias.describe_run(items),
         free_ring=str(free_ring), splitting=str(splitting),
+        cayley_half_step="square root" if free_ring == "cayley" and splitting == "bcocb" else None,
         initial_beads=None if initial_beads is None else array_digest(*q0),
         freeze_centroid=None if freeze is None else array_digest(*[freeze[int(i)] for i in ids]),
         constrain_centroid=None if cons is None else
@@ -1141,7 +1142,7 @@ class _Run:
         self.omega = mode_frequencies(self.P, st.temperature, st.walker, ratios)
         self.coeff = free_ring_coefficients(self.omega, st.masses, self.dt, self.config.free_ring)
         self.bcocb = self.config.splitting == "bcocb"
-        self.coeff_half = free_ring_coefficients(self.omega, st.masses, 0.5 * self.dt, self.config.free_ring) \
+        self.coeff_half = free_ring_coefficients(self.omega, st.masses, self.dt, self.config.free_ring, half=True) \
             if self.bcocb else None
         self.keys = hashed_keys(mode_keys(_atom_ids(st), st.local, self.P, st.device))
         delta = self.dt if self.bcocb else 0.5 * self.dt
@@ -1299,7 +1300,7 @@ class _Run:
         p0.mul_(bussi_alpha(k, nf, kt, c, chi, r1)[st.walker][:, None])
 
     def _pre_fn(self, q, p, F, Fb, heat, n_t):
-        """O(dt/2) B(dt/2) A(dt) of step ``n_t + 1`` (BCOCB: B(dt/2) C(dt/2) O(dt) C(dt/2))."""
+        """O(dt/2) B(dt/2) A(dt) of step ``n_t + 1`` (BCOCB: B(dt/2) C O(dt) C, with C the square root of A(dt))."""
         n_t.add_(1)
         if self.baro is not None:
             self._rescale_cells(q, n_t)
@@ -1587,7 +1588,9 @@ class _Run:
             # Other old records have only endpoint evaluations as evidence of these two fields.
             bad = [field for field in bad if field not in ("dispersion", "walker_inputs")]
         if bad:
-            raise ValueError(f"the checkpoint in {path.parent} was written with a different {', '.join(bad)}; "
+            why = (" (the half steps of earlier versions were unstable for stiff rings)" if bad == ["cayley_half_step"]
+                   else "")
+            raise ValueError(f"the checkpoint in {path.parent} was written with a different {', '.join(bad)}{why}; "
                              "use a new checkpoint_dir for a different run")
         failed = {int(k): int(v) for k, v in meta.get("failed", {}).items()}
         stopped = {int(k): v for k, v in meta.get("stopped", {}).items()}  # (none before #850)

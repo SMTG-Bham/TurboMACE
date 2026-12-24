@@ -7,6 +7,7 @@ classical variance ``1/(beta m omega^2)`` at any P; and the squared radius of gy
 ``sum_{k>0}`` of ``<q^2>`` per component. As P grows ``<q^2>`` tends to ``hbar/(2 m omega) coth(beta hbar omega/2)``.
 """
 
+import json
 
 import numpy as np
 import pytest
@@ -17,7 +18,8 @@ from support.exact_refs import quantum_q2, trap_q2
 from support.pimd_helpers import Crash, HarmonicTrap, NaNLater, RunawayLater, crash_after, hydrogens
 from support.relax_helpers import LJCalculator, LJModel, argon_cluster
 from turbomace import units
-from turbomace.pimd import PILE, pimd, read_log
+from turbomace.pimd import PILE, checkpoint, pimd, read_log
+from turbomace.pimd.rpmd import C_CM_PER_FS
 
 torch.set_default_dtype(torch.float64)
 
@@ -459,8 +461,8 @@ def test_crash_before_the_first_checkpoint_starts_anew(tmp_path):
 
 def test_bcocb_splitting(tmp_path):
     """``splitting="bcocb"``: with the Cayley step it samples the exact finite-P energies of the harmonic trap
-    at 2 fs; without a thermostat it is the same velocity Verlet as OBABO, to rounding; centroid constraints hold
-    through its two half drifts; a restart refuses the other splitting."""
+    at 2 fs; without a thermostat it is the same velocity Verlet as OBABO, to rounding, with both ring steps;
+    centroid constraints hold through its two half drifts; a restart refuses the other splitting."""
     from turbomace.pimd import DistanceCV
 
     T, m, P, W, n = 300.0, 1.008, 32, 8, 8
@@ -471,10 +473,11 @@ def test_bcocb_splitting(tmp_path):
     assert np.mean([r.log["kinetic_cv"][d:] for r in res]) / n == pytest.approx(per_atom_v, rel=0.025)
     assert np.mean([r.log["potential"][d:] for r in res]) / n == pytest.approx(per_atom_v, rel=0.025)
     assert res[0].config["splitting"] == "bcocb"
-    kw = dict(beads=4, temperature=T, timestep=0.5, steps=40, seed=1, thermostat=None, init="free")
-    a = pimd(hydrogens(2, 3), HarmonicTrap(K_TRAP), splitting="obabo", **kw)
-    b = pimd(hydrogens(2, 3), HarmonicTrap(K_TRAP), splitting="bcocb", **kw)
-    np.testing.assert_allclose(a[1].beads, b[1].beads, atol=1e-12)  # two half drifts round differently
+    for ring in ("exact", "cayley"):
+        kw = dict(beads=4, temperature=T, timestep=0.5, steps=40, seed=1, thermostat=None, init="free", free_ring=ring)
+        a = pimd(hydrogens(2, 3), HarmonicTrap(K_TRAP), splitting="obabo", **kw)
+        b = pimd(hydrogens(2, 3), HarmonicTrap(K_TRAP), splitting="bcocb", **kw)
+        np.testing.assert_allclose(a[1].beads, b[1].beads, atol=1e-12)  # two half drifts round differently
     cv = DistanceCV([(0, 1)])
     h = hydrogens(1, 2)[0]
     c = pimd(h, HarmonicTrap(K_TRAP), beads=4, temperature=T, timestep=0.5, steps=100, seed=2, trajectory_interval=1,
@@ -487,6 +490,21 @@ def test_bcocb_splitting(tmp_path):
         pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=2, splitting="baoab")
 
 
+def test_cayley_bcocb_is_stable_for_many_beads():
+    """Harmonic atoms at 3700 cm^-1 with 64 beads at 1 fs, where the exact step would turn the fastest ring mode by
+    5 radians: the sampled energies are the exact finite-P ones, and the conserved quantity drifts by about 2 eV per
+    atom. With Cayley steps over ``dt/2`` as the half steps one mode was unstable, and it gained 260 eV (#1065)."""
+    T, m, P, W, n = 300.0, 1.008, 64, 8, 8
+    k = m * (2 * np.pi * C_CM_PER_FS / units.fs * 3700.0) ** 2
+    res = pimd(hydrogens(W, n, spacing=0.02), HarmonicTrap(k), beads=P, temperature=T, timestep=1.0, steps=600,
+               seed=3, init="free", thermostat=PILE(tau=20.0), log_interval=5, free_ring="cayley", splitting="bcocb")
+    exact = 3 * 0.5 * k * trap_q2(P, m, k, T)[0]
+    for name in ("potential", "kinetic_cv"):
+        assert np.mean([r.log[name][20:] for r in res]) / n == pytest.approx(exact, rel=0.01), name
+    gain = [(r.log["conserved"][-1] - r.log["conserved"][0]) / n for r in res]
+    assert np.abs(gain).max() < 5.0
+
+
 def test_cayley_step_configuration(tmp_path):
     """The Cayley free ring step is recorded in the configuration and a restart refuses the other step (its
     sampling of the harmonic trap is checked with the BCOCB splitting above)."""
@@ -497,4 +515,22 @@ def test_cayley_step_configuration(tmp_path):
         pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=4, checkpoint_dir=tmp_path, free_ring="cayley")
     with pytest.raises(ValueError, match="free_ring"):
         pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), beads=4, steps=1, free_ring="trotter")
+
+
+@pytest.mark.parametrize("ring, order, resumes", [("cayley", "bcocb", False), ("cayley", "obabo", True),
+                                                  ("exact", "bcocb", True)])
+def test_restart_from_the_earlier_cayley_half_step(tmp_path, ring, order, resumes):
+    """Checkpoints written before #1065 do not name the half step. A BCOCB run with the Cayley step took other half
+    steps then, so it does not continue; every other run does."""
+    kw = dict(beads=4, checkpoint_dir=tmp_path, free_ring=ring, splitting=order)
+    pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), steps=2, **kw)
+    path = checkpoint.latest(tmp_path) / "meta.json"
+    meta = json.loads(path.read_text())
+    assert (meta["config"].pop("cayley_half_step") is None) == resumes
+    path.write_text(json.dumps(meta))
+    if resumes:
+        assert pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), steps=4, **kw)[0].steps == 4
+    else:
+        with pytest.raises(ValueError, match="cayley_half_step .the half steps of earlier versions were unstable"):
+            pimd(hydrogens(1, 2), HarmonicTrap(K_TRAP), steps=4, **kw)
 

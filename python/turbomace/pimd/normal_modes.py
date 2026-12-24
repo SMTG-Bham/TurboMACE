@@ -127,7 +127,7 @@ def from_modes(C, X, blocks=None):
 FREE_RING_SCHEMES = ("exact", "cayley")
 
 
-def free_ring_coefficients(omega, mass, dt, scheme: str = "exact"):
+def free_ring_coefficients(omega, mass, dt, scheme: str = "exact", half: bool = False):
     """Per-(mode, atom) coefficients of the free ring-polymer step over ``dt``.
 
     ``omega``: mode frequencies ``[P, A]`` (``omega_k`` of each atom's walker); ``mass``: ``[A]``. Returns
@@ -139,12 +139,23 @@ def free_ring_coefficients(omega, mass, dt, scheme: str = "exact"):
     ``(1 - dt L/2)^-1 (1 + dt L/2)``. For a harmonic mode that is the exact rotation of the same oscillator by the
     angle ``2 atan(omega_k dt/2)`` (below ``pi`` for every mode): it keeps each mode's energy
     ``P_k^2/2m + m omega_k^2 Q_k^2/2`` (so the conserved quantity is unchanged) and keeps the splitting stable
-    however stiff the springs, at the cost of slowing the highest internal modes."""
+    however stiff the springs, at the cost of slowing the highest internal modes.
+
+    ``half=True`` returns the square root of the step instead, for a splitting that takes the step in two halves. For
+    the Cayley step that is a rotation by ``atan(omega_k dt/2)`` (Korol, Chen and Miller, J. Chem. Phys. 152, 104102
+    (2020)). It is not the Cayley step over ``dt/2``: two of those turn mode ``k`` by ``4 atan(omega_k dt/4)``, which
+    passes ``pi`` for ``omega_k dt > 4`` and makes the splitting unstable."""
     import torch
 
     if scheme not in FREE_RING_SCHEMES:
         raise ValueError(f"free_ring must be one of {', '.join(map(repr, FREE_RING_SCHEMES))}, got {scheme!r}")
     m = mass[None, :].expand_as(omega)
+    if scheme == "cayley" and half:
+        x = 0.5 * dt * omega
+        a = 1.0 / torch.sqrt(1.0 + x * x)
+        return a[..., None], (-m * omega * x * a)[..., None], (0.5 * dt * a / m)[..., None]
+    if half:
+        dt = 0.5 * dt
     if scheme == "cayley":
         h = 0.5 * dt
         d = 1.0 + (h * omega) ** 2

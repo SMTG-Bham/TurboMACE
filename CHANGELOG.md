@@ -43,6 +43,11 @@
 - `turbomace.bloch`, `turbomace.training` and `turbomace.readout_fit` work without
   `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`. With e3nn 0.4 and PyTorch 2.6 or later they raised an `UnpicklingError`.
 
+- Fix `pimd(..., splitting="bcocb", free_ring="cayley")`: the ring step was split into two Cayley steps over half the
+  timestep, which are unstable for stiff rings, for example from 48 beads at 1 fs for a 3700 cm⁻¹ mode. Each half is
+  now the square root of one Cayley step. Averages from such runs change: at 32 beads and 1 fs harmonic atoms had 1.3%
+  too much energy and now have the exact value to 0.2%. Checkpoints of such runs do not continue (#1065).
+
 - Fix `MultiGPU.pimd` with `PlumedBias(..., charges=...)`: splitting the walkers across devices dropped their
   charges, so inputs that read charges stopped at the first step.
 

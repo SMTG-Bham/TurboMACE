@@ -345,6 +345,27 @@ def test_cayley_free_ring_step_is_a_slower_rotation():
         free_ring_coefficients(omega, mass, dt, "trotter")
 
 
+@pytest.mark.parametrize("scheme", ["exact", "cayley"])
+def test_two_half_steps_make_one_free_ring_step(scheme):
+    """``half=True`` is the square root of the step, however stiff the mode. Two Cayley steps over ``dt/2`` are not
+    one over ``dt``, and turn the stiffest modes by more than half a circle (#1065)."""
+    P, dt = 8, 0.7
+    omega = torch.as_tensor(np.outer(frequencies(P), [0.5, 30.0]))
+    mass = torch.tensor([1.008, 2.014], dtype=torch.float64)
+
+    def matrix(*args, **kw):
+        a, b, c = (x[..., 0] for x in free_ring_coefficients(*args, scheme, **kw))
+        return torch.stack([torch.stack([a, b], -1), torch.stack([c, a], -1)], -2)
+
+    step, half = matrix(omega, mass, dt), matrix(omega, mass, dt, half=True)
+    torch.testing.assert_close(half @ half, step, rtol=1e-12, atol=1e-12)
+    assert (half[..., 0, 0] > 0).all() or scheme == "exact"  # a Cayley half step stays below a quarter turn
+    if scheme == "cayley":
+        other = matrix(omega, mass, 0.5 * dt)
+        assert (other @ other - step).abs().max() > 0.1
+        assert (torch.acos(other[..., 0, 0]) > math.pi / 2).any()
+
+
 
 def test_ipi_client_arguments():
     """``turbomace.ipi.serve`` needs exactly one of a UNIX socket name and a port, and the CLI parses."""
