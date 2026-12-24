@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix `MultiGPU.pimd` with `PlumedBias(..., charges=...)`: splitting the walkers across devices dropped their
+  charges, so inputs that read charges stopped at the first step.
+
 - On A100 and B200, single-structure calls skip the neighbours in the skin.
   Each call moves the edges inside the cutoff to the front of each atom's
   list, and the convolutions stop there. CUDA MD with `skin="auto"` then uses
