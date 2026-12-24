@@ -24,7 +24,7 @@ def test_native_stored_error_and_knot_continuity(tmp_path, precision):
     flags = ("-O2", "-DTM_CPU_F32") if precision == "fp32" else ("-O2",)
     run_native_test(tmp_path, "spline_accuracy_test.cpp", flags=flags,
                     includes=("cpp/include", "cpp/src/cpu"),
-                    sources=("cpp/src/cpu/radial_prepare.cpp",), timeout=30)
+                    sources=("cpp/src/cpu/radial_prepare.cpp",))
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])

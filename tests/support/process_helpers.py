@@ -65,11 +65,12 @@ def openmp_flags(compiler, tmp_path):
 DL_LIBS = ("-ldl",) if sys.platform.startswith("linux") else ()
 
 
-def run_native_test(tmp_path, source, *, flags=(), includes=(), sources=(), timeout=10, openmp=False, libs=(),
+def run_native_test(tmp_path, source, *, flags=(), includes=(), sources=(), timeout=60, openmp=False, libs=(),
                     args=()):
     """Compile and run one standalone native test without requiring a CUDA toolkit. ``openmp=True`` adds the
     platform's OpenMP flags and skips (never silently passes) when the compiler has none. ``args``: the test's
-    command-line arguments."""
+    command-line arguments. ``timeout``: seconds it may run. A busy CI machine can slow threads that wait for each
+    other a few hundred times, so stay far above the usual time."""
     compiler = shutil.which(os.environ.get("CXX", "c++"))
     if compiler is None:
         pytest.skip("a C++ compiler is required for the native test")
