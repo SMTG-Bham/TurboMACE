@@ -23,12 +23,15 @@ class VibrationResult:
     ``atoms`` is a copy with equilibrium energy/raw forces in a single-point
     calculator. ``energy`` is in eV; failed calculations contain no usable modes.
     Imaginary energies and frequencies remain complex. No modes are discarded.
+    ``coloring_error`` is set only with ``coloring_hops``: the largest difference in eV/Angstrom^2 between raw force
+    constants from grouped displacements and the same ones evaluated alone, for one atom of each element.
     """
 
     atoms: object
     energy: float
     failed: bool = False
     error: str | None = None
+    coloring_error: float | None = None
     _data: object = field(default=None, repr=False)
 
     def _require_data(self):
@@ -106,6 +109,10 @@ class Vibrations(_SimulationConfig):
         If True, group two-point displacements with disjoint force supports on
         eligible local fp64 models. Otherwise use ordinary batching (default).
         Ineligible structures always use ordinary batching.
+    coloring_hops : {None, 2, 3}
+        Message-passing hops within which ``coloring=True`` assumes that an atom affects forces. None (default) takes
+        all that the model can reach, four for its two layers, which is exact. 2 or 3 groups more atoms, but the
+        force constants are then approximate: compare ``coloring_error`` of the result with your tolerance.
 
     Model calls sharing a native model must run sequentially. Requires ASE and
     PyTorch. Inputs are not relaxed automatically; check displacement convergence
@@ -117,12 +124,14 @@ class Vibrations(_SimulationConfig):
     _stats_type = VibrationStats
     _result_type = VibrationResult
 
-    def __init__(self, model, *, delta=0.01, nfree=2, method="standard", max_atoms=None, max_batch=None, coloring=False):
-        validate_settings(delta, max_atoms, max_batch, method, coloring)
+    def __init__(self, model, *, delta=0.01, nfree=2, method="standard", max_atoms=None, max_batch=None, coloring=False,
+                 coloring_hops=None):
+        validate_settings(delta, max_atoms, max_batch, method, coloring, coloring_hops)
         if isinstance(nfree, (bool, np.bool_)) or nfree not in (2, 4):
             raise ValueError("nfree must be 2 or 4")
         self._configure(model, dict(delta=float(delta), nfree=int(nfree), method=method,
-                                    max_atoms=max_atoms, max_batch=max_batch, coloring=bool(coloring), domains=None))
+                                    max_atoms=max_atoms, max_batch=max_batch, coloring=bool(coloring),
+                                    coloring_hops=None if coloring_hops is None else int(coloring_hops), domains=None))
 
     def run(self, structures, *, indices=None, return_stats=False, checkpoint_dir=None):
         """Calculate modes for fresh inputs, returning one result or an ordered list.

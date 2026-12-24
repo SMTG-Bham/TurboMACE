@@ -24,12 +24,15 @@ class PhononResult:
     ``atoms`` and ``energy`` refer to the input cell, not the repeated supercell.
     Bands use ASE's signed-energy convention for unstable modes, in eV. Total DOS
     weights sum to 3N for N atoms in that input cell. Failed results have no bands.
+    ``coloring_error`` is set only with ``coloring_hops``: the largest difference in eV/Angstrom^2 between raw force
+    constants from grouped displacements and the same ones evaluated alone, for one atom of each element.
     """
 
     atoms: object
     energy: float
     failed: bool = False
     error: str | None = None
+    coloring_error: float | None = None
     _analysis: object = field(default=None, repr=False)
     _dos_scales: dict = field(default_factory=dict, repr=False)
     _projected_dos_supported: bool | None = field(default=None, repr=False)
@@ -179,6 +182,10 @@ class Phonons(_SimulationConfig):
         If True, group two-point displacements with disjoint force supports on
         eligible local fp64 models. Otherwise use ordinary batching (default).
         Ineligible structures always use ordinary batching.
+    coloring_hops : {None, 2, 3}
+        Message-passing hops within which ``coloring=True`` assumes that an atom affects forces. None (default) takes
+        all that the model can reach, four for its two layers, which is exact. 2 or 3 groups more atoms, but the
+        force constants are then approximate: compare ``coloring_error`` of the result with your tolerance.
     symmetry : bool
         If True, evaluate only displacements that no operation of the crystal and
         its supercell lattice relates, and rotate those forces onto the others
@@ -205,8 +212,8 @@ class Phonons(_SimulationConfig):
 
     def __init__(self, model, *, supercell, delta=0.01, method="Frederiksen", symmetrize=3,
                  acoustic=True, use_mean_minimum_images=False, max_atoms=None, max_batch=None, coloring=False,
-                 symmetry=False, symprec=1e-5):
-        validate_settings(delta, max_atoms, max_batch, method, coloring)
+                 coloring_hops=None, symmetry=False, symprec=1e-5):
+        validate_settings(delta, max_atoms, max_batch, method, coloring, coloring_hops)
         if not isinstance(symmetry, (bool, np.bool_)):
             raise ValueError("symmetry must be a boolean")
         _check_symprec(symprec)
@@ -226,6 +233,7 @@ class Phonons(_SimulationConfig):
                                     method=method, symmetrize=int(symmetrize), acoustic=bool(acoustic),
                                     use_mean_minimum_images=bool(use_mean_minimum_images),
                                     max_atoms=max_atoms, max_batch=max_batch, coloring=bool(coloring),
+                                    coloring_hops=None if coloring_hops is None else int(coloring_hops),
                                     symmetry=bool(symmetry), symprec=float(symprec), domains=None))
 
     def run(self, structures, *, return_stats=False, checkpoint_dir=None):

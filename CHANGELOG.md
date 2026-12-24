@@ -7,6 +7,11 @@
   supercells took 3.5 to 7 times less time. `symprec` sets the tolerance, checkpoints serve runs with and without it,
   and `stats.rebuilt` counts the rebuilt displacements. Try it with `turbomace bench phonon-displacements` (#1061).
 
+- `coloring_hops=2` or `3` lets `coloring=True` of `Phonons` and `Vibrations` group more atoms by dropping the
+  couplings beyond that many message-passing hops. The force constants become approximate, and
+  `result.coloring_error` estimates by how much. Two hops halved the time of exact groups in a 364-atom albite cell.
+  Exact groups stay the default and now need up to 8% fewer evaluations (#1060).
+
 - `turbomace.bloch.gamma_limit` gives a polar insulator's phonon energies as q approaches Gamma along a direction,
   from the primitive cell alone. It takes the same Born charges and dielectric tensor as `PhononResult.gamma_limit`
   (#783).

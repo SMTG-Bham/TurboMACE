@@ -162,6 +162,36 @@ group is retried one displacement at a time. Check small or imaginary
 frequencies against a displacement sweep because the order of floating-point
 reductions can differ between batches.
 
+### Accept approximate groups
+
+A displacement can change forces up to four message-passing hops away, as far as 24 Å, so exact groups only help in cells much longer than that. With `coloring_hops=2` or `3`, `coloring=True` assumes that it changes only the forces within that many hops. More atoms then share a group, and the force constants become approximate:
+
+```python
+calc = Phonons(model, supercell=(1, 1, 1), coloring=True, coloring_hops=2)
+result, stats = calc.run(crystal, return_stats=True)
+print(stats.evaluations, result.coloring_error)  # largest error found, eV/Å²
+```
+
+Couplings beyond those hops are dropped, which causes nearly all of the error. The forces within them also respond, weakly, to the other atoms of the group. To estimate the error, the run also displaces one grouped atom of each element alone along x, y and z. `coloring_error` is the largest difference this finds in the raw force constants. It is `None` when the run was exact, for example because it fell back to ordinary batching.
+
+| Cell | Hops | Structures | Largest error, eV/Å² | Phonon energies, largest (mean) error, meV | Heat capacity at 30, 100 and 300 K |
+|---|---|---:|---:|---:|---:|
+| Albite, 364 atoms, 100 Å long | 4, exact | 1,093 | 0 | 0 | 0 |
+| | 3 | 1,117 | 0.0005 | 0.00 (0.00) | 0.0, 0.0, 0.0% |
+| | 2 | 613 | 0.057 | 0.34 (0.04) | +1.6, +0.2, 0.0% |
+| SrTiO₃, 520 atoms, 102 Å long | 4, exact | 1,573 | 0 | 0 | 0 |
+| | 3 | 1,423 | 0.0024 | 0.18 (0.01) | +0.2, 0.0, 0.0% |
+| | 2 | 841 | 0.17 | 5.85 (0.47) | −4.2, −0.3, +0.6% |
+| MOF-5, 848 atoms, 36 Å long | 4, exact | 5,089 | 0 | 0 | 0 |
+| | 2 | 1,261 | 0.008 | 0.07 (0.01) | −0.1, 0.0, 0.0% |
+
+These runs used MACE-MPA-0 medium in fp64 at `delta=0.01`. The largest force constants are 53, 19 and 58 eV/Å². `coloring_error` found the whole of the largest error in four of the five approximate runs and two thirds of it in the other. On four CPU cores, albite took 238 s without groups, 129 s with exact ones, 139 s with three hops and 67 s with two, always with a peak memory of 1.5 GB. It has not been timed on CUDA.
+
+- **Do not use it for soft or unstable modes.** Two hops made the octahedral rotations of cubic SrTiO₃ stable: from −5.5, −4.0 and −2.8 meV they went to +4.0, +5.5 and +6.3 meV. Three hops kept all of its unstable modes. Expect the same of other polar oxides.
+- **Use a smaller repeating cell if there is one.** The three crystals above have one. It gave their exact force constants in 3 to 11 s with [`symmetry=True`](#use-crystal-symmetry).
+- **Sum rule.** Raw approximate force constants miss the acoustic sum rule, by up to 0.7 eV/Å² for SrTiO₃ with two hops. Keep `acoustic=True`, the default of `Phonons`, which restores it.
+- **Checkpoints.** Approximate and exact records never mix. A checkpoint resumes only with the same `coloring_hops`, and a group with a missing record is evaluated again as a whole.
+
 ## ASE thermochemistry
 
 For the relaxed nonlinear water molecule above, ASE combines the normal modes with translation and rotation to obtain the ideal-gas Gibbs energy in eV.

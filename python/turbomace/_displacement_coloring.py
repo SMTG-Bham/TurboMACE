@@ -4,9 +4,14 @@ The supported energy programs have two message-passing steps. Density
 normalisation and the optional pair repulsion only read edges at their
 own sites. Thus two coordinates in one site energy are at most four
 undirected hops apart. Disjoint four-hop balls can be displaced together.
+
+Balls of two or three hops give more sites per group and approximate forces:
+the rows beyond them are taken from equilibrium, and the rows inside also
+respond, weakly, to the other sites of the group.
 """
 
 from dataclasses import dataclass
+import hashlib
 
 import numpy as np
 
@@ -57,8 +62,14 @@ def _supports(atoms, cutoff, delta, radius):
 
 def _colors(masks, sites):
     """Greedy packing without constructing a dense intersection graph."""
+    groups = _first_fit(masks, sorted(sites, key=lambda i: -masks[i].bit_count()))
+    # Refilling them from the last group backwards never needs more groups, and often a few less.
+    return _first_fit(masks, [site for group in reversed(groups) for site in group])
+
+
+def _first_fit(masks, sites):
     taken, groups = [], []
-    for site in sorted(sites, key=lambda i: -masks[i].bit_count()):
+    for site in sites:
         mask = masks[site]
         for idx, used in enumerate(taken):
             if not mask & used:
@@ -71,8 +82,8 @@ def _colors(masks, sites):
     return groups
 
 
-def plan(model, atoms, selected, delta):
-    """Return compact row masks and site groups, or keep ordinary batching."""
+def plan(model, atoms, selected, delta, hops=None):
+    """Return compact row masks and site groups, or keep ordinary batching. ``hops`` replaces the exact support."""
     # Bound the two generations of bit masks. Avoid planning tiny systems,
     # extreme coordinate scales or a displacement outside the screened range.
     if (atoms.constraints or len(selected) < 32 or len(atoms) > 8192 or delta > 0.1
@@ -81,7 +92,7 @@ def plan(model, atoms, selected, delta):
     radius = _radius(model)
     if radius is None:
         return None
-    masks = _supports(atoms, model.r_max, delta, radius)
+    masks = _supports(atoms, model.r_max, delta, radius if hops is None else hops)
     if masks is None:
         return None
     groups = _colors(masks, selected)
@@ -91,6 +102,14 @@ def plan(model, atoms, selected, delta):
     return masks, groups
 
 
+def checked_sites(atoms, groups):
+    """The first site of each element that moves together with others."""
+    first = {}
+    for site in sorted(i for group in groups if len(group) > 1 for i in group):
+        first.setdefault(int(atoms.numbers[site]), site)
+    return sorted(first.values())
+
+
 @dataclass(frozen=True)
 class Group(DisplacementJob):
     """A transient force evaluation. Only its individual columns are cached."""
@@ -98,7 +117,8 @@ class Group(DisplacementJob):
     equilibrium: object
     axis: int
     step: float
-    members: tuple  # (site, ASE label, force-row bit mask)
+    sites: tuple  # every displaced site
+    members: tuple  # (site, ASE label, force-row bit mask) of the columns to record
 
     def individual(self):
         """Isolate failures using the original single-displacement geometries."""
@@ -109,7 +129,7 @@ class Group(DisplacementJob):
 
     def decode(self, forces, equilibrium):
         for _, label, mask in self.members:
-            if len(self.members) == 1:
+            if len(self.sites) == 1:
                 yield label, forces
                 continue
             raw = equilibrium.copy()
@@ -119,48 +139,67 @@ class Group(DisplacementJob):
             yield label, raw
 
 
-def grouped_jobs(parent, eq, selected, delta, support, records, seen, store, stats, wanted=None):
+def grouped_jobs(parent, eq, selected, delta, support, records, seen, store, stats, wanted=None, hops=None):
     """Pack only missing columns, preserving a separate key per sign and axis. ``wanted`` restricts them to the given
-    ``(site, axis, sign)``, those that crystal symmetry does not relate."""
+    ``(site, axis, sign)``, those that crystal symmetry does not relate. ``hops`` marks the supports as truncated.
+
+    Returns the jobs and the columns ``(site, axis)`` to evaluate alone as well, as a check of truncated supports."""
     masks, all_groups = support
     wanted = None if wanted is None else set(wanted)
     eq_key = geometry_key(eq)
     n = len(eq)
-    batches = []
+    batches, checks = [], []
+
+    def absent(label, tag=""):
+        """Register the record of a displacement; whether it is still to be evaluated."""
+        # This key names a force-only record, never the energy of the jointly displaced system. The columns of exact
+        # supports do not depend on the grouping. Those of truncated ones do, so ``tag`` names their group.
+        key = f"force-{tag}{eq_key}-{delta.hex()}-{label}"
+        records[label] = (key, n)
+        if key in seen:
+            return False
+        seen.add(key)
+        if store.get_by_key(key, n) is not None:
+            stats.cached += 1
+            return False
+        return True
+
+    def grouping(columns):
+        return all_groups if len(columns) == len(selected) else _colors(masks, columns)
+
     for axis in range(3):
-        missing = {}
-        for site in selected:
+        labels = {site: {sign: displacement_name(site, axis, sign) for sign in (-1, 1)
+                         if wanted is None or (site, axis, sign) in wanted} for site in selected}
+        labels = {site: signs for site, signs in labels.items() if signs}
+        columns, used, moved = set(), 0, []
+        if hops is None:  # only the missing columns need a place in a group
+            labels = {site: {sign: label for sign, label in signs.items() if absent(label)}
+                      for site, signs in labels.items()}
+            labels = {site: signs for site, signs in labels.items() if signs}
+        for group in grouping(labels):
+            before = len(batches)
             for sign in (-1, 1):
-                if wanted is not None and (site, axis, sign) not in wanted:
-                    continue
-                label = displacement_name(site, axis, sign)
-                # This key names a force-only record, never the energy of the
-                # jointly displaced system. It is independent of the grouping.
-                key = f"force-{eq_key}-{delta.hex()}-{label}"
-                records[label] = (key, n)
-                if key in seen:
-                    continue
-                seen.add(key)
-                if store.get_by_key(key, n) is not None:
-                    stats.cached += 1
-                else:
-                    missing.setdefault(site, {})[sign] = label
-        groups = all_groups if len(missing) == len(selected) else _colors(masks, missing)
-        stats.colored_columns += len(missing)
-        stats.color_groups += len(groups)
-        for group in groups:
-            for sign in (-1, 1):
-                members = tuple((i, missing[i][sign], masks[i]) for i in group if sign in missing[i])
-                if not members:
-                    continue
-                batches.append((axis, sign * delta, members))
+                members = sites = tuple(i for i in group if sign in labels[i])
+                moved.append(sites)
+                if hops is not None:  # a resumed run repeats the whole group, for the same truncated columns
+                    group_id = hashlib.sha256(",".join(map(str, sites)).encode()).hexdigest()[:16]
+                    tag = f"{hops}hops-{group_id}-"
+                    members = [i for i in sites if absent(labels[i][sign], tag)]
+                if members:
+                    columns.update(members)
+                    batches.append((axis, sign * delta, sites, tuple((i, labels[i][sign], masks[i]) for i in members)))
+            used += len(batches) > before
+        stats.colored_columns += len(columns)
+        stats.color_groups += used
+        if hops is not None:
+            checks += [(site, axis) for site in checked_sites(eq, moved)]
 
     def jobs():
         # Count all colors before the first compute, but build geometries only
         # as the bounded evaluator pulls another batch.
-        for axis, step, members in batches:
+        for axis, step, sites, members in batches:
             image = eq.copy()
-            image.positions[[i for i, _, _ in members], axis] += step
-            yield Group(parent, members[0][1], image, eq, axis, step, members)
+            image.positions[list(sites), axis] += step
+            yield Group(parent, members[0][1], image, eq, axis, step, sites, members)
 
-    return jobs()
+    return jobs(), checks

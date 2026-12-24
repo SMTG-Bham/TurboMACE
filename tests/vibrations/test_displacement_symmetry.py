@@ -188,7 +188,8 @@ def test_a_checkpoint_serves_runs_with_and_without_symmetry(tmp_path):
         Phonons(model, symmetry=True, delta=.02, **options).run(atoms, checkpoint_dir=tmp_path / "a")
 
 
-def test_coloring_groups_only_the_distinct_displacements(monkeypatch):
+@pytest.mark.parametrize("hops", [None, 2])
+def test_coloring_groups_only_the_distinct_displacements(monkeypatch, hops):
     monkeypatch.setattr(coloring, "_radius", lambda model: 4)
     model = MorsePairs(r0=1.6, cutoff=6.)
     rng = np.random.default_rng(3)
@@ -196,11 +197,13 @@ def test_coloring_groups_only_the_distinct_displacements(monkeypatch):
     atoms = Atoms("C68", positions=np.concatenate([half, -half]), cell=[102., 25., 25.], pbc=True)  # inversion only
     options = dict(supercell=(1, 1, 1), method="standard", symmetrize=0, acoustic=False)
     ref = Phonons(model, **options).run(atoms)
-    _, plain_colors = Phonons(model, coloring=True, **options).run(atoms, return_stats=True)
-    out, stats = Phonons(model, coloring=True, symmetry=True, **options).run(atoms, return_stats=True)
+    options.update(coloring=True, coloring_hops=hops)  # two hops are exact too for a pair potential
+    _, plain_colors = Phonons(model, **options).run(atoms, return_stats=True)
+    out, stats = Phonons(model, symmetry=True, **options).run(atoms, return_stats=True)
     assert plain_colors.colored_columns == 204 and stats.colored_columns == 102 and stats.rebuilt == 204
     assert 0 < stats.color_groups < 102 and stats.evaluations < plain_colors.evaluations
     np.testing.assert_allclose(out.get_force_constants(), ref.get_force_constants(), atol=1e-9, rtol=0)
+    assert out.coloring_error is None if hops is None else out.coloring_error < 1e-9
 
 
 def test_a_failed_displacement_fails_the_crystal():

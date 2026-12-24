@@ -252,7 +252,8 @@ def test_phonon_displacements_reports_every_strategy_against_the_first(tmp_path,
     assert (distinct["strategy"], distinct["evaluations"], distinct["rebuilt"]) == ("symmetry", 2, 11)
     assert every["force_constant_error"] == 0 and distinct["force_constant_error"] < 1e-9
     assert distinct["energy_error_mev"] < 1e-3 and distinct["seconds"] > 0
-    assert len(capsys.readouterr().out.splitlines()) == 2
+    assert abs(distinct["heat_capacity_error"]) < 1e-6 and distinct["estimated_error"] is None
+    assert sum(" structures " in line for line in capsys.readouterr().out.splitlines()) == 2
 
 
 def test_readout_stability_graph_test_has_hysteresis():

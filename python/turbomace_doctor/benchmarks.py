@@ -63,7 +63,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
                         ("--cpu", "bench.polar_cpu", "one fresh-process MACE-POLAR-1-S CPU full call")), needs="mace-torch with polar support"),
     "phonons": Benchmark("bench.phonon_frontends", SPEED, "finite-displacement phonons: native batches against serial ASE",
                          (("--sweep", "bench.phonon_sweep", "fp32 error against an fp64 exact-radial reference over supercells"),)),
-    "phonon-displacements": Benchmark("bench.phonon_displacements", SPEED, "phonon supercells with every displacement against those crystal symmetry does not relate: structures, time, force-constant error"),
+    "phonon-displacements": Benchmark("bench.phonon_displacements", SPEED, "phonon supercells with every displacement, the ones crystal symmetry does not relate, or grouped ones: structures, time, errors"),
     "pimd": Benchmark("bench.pimd", SPEED, "path-integral MD: step time, its stages, throughput and memory",
                       (("--multi-gpu", "bench.pimd_multi_gpu", "walkers on one GPU against a MultiGPU pool"),
                        ("--dispersion", "bench.pimd_dispersion", "share of a PIMD step spent in D3/D4"))),
