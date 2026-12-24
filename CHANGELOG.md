@@ -17,6 +17,9 @@
     kernel works.
   - If a shared file grew after the checkpoint, the error names the size to cut it back to.
 
+- `turbomace.bloch`, `turbomace.training` and `turbomace.readout_fit` work without
+  `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1`. With e3nn 0.4 and PyTorch 2.6 or later they raised an `UnpicklingError`.
+
 - Fix `MultiGPU.pimd` with `PlumedBias(..., charges=...)`: splitting the walkers across devices dropped their
   charges, so inputs that read charges stopped at the first step.
 

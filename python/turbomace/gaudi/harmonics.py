@@ -16,6 +16,8 @@ from typing import List, Tuple
 import numpy as np
 import torch
 
+from ..reference.executor import _e3nn_o3
+
 
 def _exponents(l: int) -> List[Tuple[int, int, int]]:
     out = []
@@ -27,13 +29,11 @@ def _exponents(l: int) -> List[Tuple[int, int, int]]:
 @lru_cache(maxsize=None)
 def coefficients(lmax: int = 3):
     """[(exponents (n_mono, 3), C (n_mono, 2l+1))] per l, fitted to e3nn on random unit vectors."""
-    import e3nn.o3 as o3
-
     rng = np.random.default_rng(0)
     u = rng.standard_normal((4000, 3))
     u /= np.linalg.norm(u, axis=1, keepdims=True)
-    Y = o3.spherical_harmonics(list(range(lmax + 1)), torch.as_tensor(u), normalize=True,
-                               normalization="component").numpy()
+    Y = _e3nn_o3().spherical_harmonics(list(range(lmax + 1)), torch.as_tensor(u), normalize=True,
+                                       normalization="component").numpy()
     out, col = [], 0
     for l in range(lmax + 1):
         ex = np.array(_exponents(l), dtype=np.int64).reshape(-1, 3)

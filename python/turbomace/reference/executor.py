@@ -8,6 +8,8 @@ with the weights as torch parameters, for derivatives of any order.
 
 from __future__ import annotations
 
+import functools
+from contextlib import nullcontext
 from typing import Dict, List
 
 import numpy as np
@@ -17,6 +19,18 @@ from ..program import Program
 
 
 _LES_PHASE_ELEMENTS = 262144  # 4 MiB of complex128 phases, with at least one wavevector per block
+
+
+@functools.lru_cache(maxsize=None)
+def _e3nn_o3():
+    """``e3nn.o3``. e3nn 0.4 unpickles its packaged constants on import, and they hold a ``slice``, which PyTorch 2.6
+    and later refuse unless it is allowed: allow it for this import alone."""
+    allow = getattr(torch.serialization, "safe_globals", None)
+    if allow is None or slice in torch.serialization.get_safe_globals():  # leaving would drop the caller's own entry
+        allow = nullcontext
+    with allow([slice]):
+        import e3nn.o3 as o3
+    return o3
 
 
 def _les_potential_block(positions, charges, vectors, weights):
@@ -104,10 +118,8 @@ class ReferenceExecutor:
         N = positions.shape[0]
         V: Dict[str, object] = {"vec": vec, "r": r, "pos": positions}
         meta = self.p.meta
-        import e3nn.o3 as o3
-
         sh_vec = vec[:, [1, 2, 0]] if meta.get("sh_frame") == "yzx" else vec
-        V["Y"] = o3.spherical_harmonics(
+        V["Y"] = _e3nn_o3().spherical_harmonics(
             list(range(meta["sh_lmax"] + 1)), sh_vec, normalize=True, normalization="component")
         for op in self.p.ops:
             fn = getattr(self, "op_" + op.op)
