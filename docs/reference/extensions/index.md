@@ -10,3 +10,4 @@ Look up field response, dispersion corrections and ways to combine models or dis
 - [Alchemical mixing](../modules/alchemical.rst)
 - [Independent structures on multiple GPUs](../modules/multi_gpu.rst)
 - [Domain decomposition](../modules/domain_decomposition.rst)
+- [Intel Gaudi2](../modules/gaudi.rst)
