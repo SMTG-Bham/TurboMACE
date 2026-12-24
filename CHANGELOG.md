@@ -46,6 +46,10 @@
 - `turbomace bench gle-harmonic` gives the timestep error of a PIGLET fit for either order of the step
   (`--splitting bcocb`) and either ring step (`--free-ring cayley`) as well (#1068).
 
+- `Contraction(full, beads=4, interval=4)` evaluates the difference between two potentials at every fourth PIMD step
+  only, for a smooth correction such as D3 dispersion. The guide says how to choose the interval, and
+  `python -m bench.pimd contraction --cases 4/4` measures its cost and error (#1069).
+
 - `pimd` warns when a run with the exact ring step comes close to its resonance, at `beads × temperature × timestep`
   of about 12,000 K fs, where it becomes unstable. The PIMD guide explains how to choose a timestep: with
   `splitting="bcocb"` and `free_ring="cayley"` the energies of separate water molecules are right to 0.1% at 1 fs, and

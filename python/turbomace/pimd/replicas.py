@@ -413,7 +413,7 @@ class _WindowBias(_RankBias):
                 mine.copy_(torch.as_tensor(theirs, device=state.device))
             run.forces.rebuild(state)
             if run.forces.polar:
-                run._evaluate(False)  # the multipoles of the new path
+                run._evaluate(False, step)  # the multipoles of the new path
         self.discard_evaluation(step)
         run._bias_eval(step, run._checkpoint_due(step))
         run.heat_atom_base = run.heat_atom_base + (h_old - run._hamiltonian())

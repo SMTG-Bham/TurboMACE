@@ -13,7 +13,7 @@ Runnable examples of `turbomace.pimd` (see the [path-integral MD guide](https://
 | `water_spectra.py` | TRPMD against classical power spectra of liquid water: the quantum red shift of the O-H stretch |
 | `water_fractionation.py` | Liquid-vapour D/H fractionation of water from one run per phase, every H substituted on its own by free-energy perturbation (`isotope_fep(..., per_atom=True)`), against experiment |
 | `water_ti.py` | Takahashi-Imada reweighting of liquid water: energies at P = 8 and 16 against plain P = 64, and the effective sample size of the weights against system size |
-| `dispersion_contraction.py` | Water with D3 on every bead against D3 contracted to fewer beads (#137): paired energy and RDF errors, and speedups. Run it as `python -m bench.pimd contraction` |
+| `dispersion_contraction.py` | Water with D3 on every bead against D3 on fewer beads (#137), or every few steps (`--cases 4/8`, #1069): paired energy and RDF errors, and speedups. Run it as `python -m bench.pimd contraction` |
 | `tepigs_water.py` | Te-PIGS centroid correction for water (#534): label centroid forces, run the fitted correction, and compare its hydrogen spectrum with TRPMD. See [Centroid force matching](https://turbomace.readthedocs.io/en/latest/guide/pimd-coarse-graining.html) for the fit between the stages |
 | `umbrella_restart.py` | Batched PLUMED umbrella windows on the malonaldehyde proton-transfer coordinate, interrupted and restarted, with MBAR/WHAM centroid PMFs, bootstrap errors and window overlap |
 | `plumed_passthrough.py` | One trusted PLUMED angle wall (passthrough input) in classical MD and on 4-bead centroids, each with its own COLVAR; `--backend native` uses the optional C++ context |

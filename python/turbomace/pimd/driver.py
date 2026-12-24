@@ -594,8 +594,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         large-call skin: bead momenta have variance ``m P kB T``, so beads move about ``sqrt(P)`` times faster than
         atoms and a 0.5 A skin is used up in a few steps.
     contraction : Contraction, optional
-        Evaluate the difference between the full model and the supplied model on fewer beads
-        (see :class:`~turbomace.pimd.forces.Contraction`).
+        Evaluate the difference between the full model and the supplied model on fewer beads, and with its
+        ``interval`` at every few steps only (see :class:`~turbomace.pimd.forces.Contraction`).
     path_integral : str
         The ring-polymer springs: ``"trotter"`` (default; ``omega_k = 2 omega_P sin(pi k/P)``) or ``"eco"``, the
         economised path integral of Zeng and Manolopoulos (2026): internal-mode frequencies fitted to the exact
@@ -722,7 +722,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         ``"trotter"``, ``kinetic_cv_tensors`` without ``trajectory_interval``, ``log_stress`` with fixed atoms,
         ``freeze_centroid`` or ``constrain_centroid``, or a barostat with an isolated walker, fixed atoms,
         ``freeze_centroid``, ``constrain_centroid`` or ``contraction`` (or a bias that returns no ``dB/dstrain``),
-        or replica exchange between
+        ``steps`` or an interval that is not a multiple of the contraction's ``interval``, or replica exchange between
         walkers that differ in atoms, masses or cell, with repeated temperatures (or windows at different
         temperatures), with a bias other than a ``DistanceRestraint``, or with the features it refuses, or
         ``FixCom`` on a single atom, with fixed atoms, a barostat, ``freeze_centroid`` or ``constrain_centroid``,
@@ -862,6 +862,18 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         _place_on_surface(state, cons, mlist)
     correction = resolve_contraction(tm, contraction, beads)
     full_tm = None if correction is None else correction[0]
+    if correction is not None and correction[2] > 1:
+        every = correction[2]
+        for name, value in (("steps", steps), ("log_interval", log_interval),
+                            ("trajectory_interval", trajectory_interval),
+                            ("the exchange interval", 0 if exchange is None else exchange.interval)):
+            if value % every:
+                raise ValueError(f"{name} must be a multiple of the contraction's interval ({every}), since energies "
+                                 f"are complete at those steps only; got {value}")
+        if (beads == 1 and bias is not None
+                and type(bias).evaluate_with_model is not CentroidBias.evaluate_with_model):
+            raise ValueError("a contraction interval above 1 is not supported for one bead with a bias that can read "
+                             "the potential energy at every step (a PLUMED bias)")
     ex_plan = None
     if isinstance(bias, _WindowBias):  # the other walkers are on other ranks
         ex_plan = bias.plan(exchange)
@@ -1046,7 +1058,9 @@ class _Run:
 
             self.ex_balance = balance_rows(state.W, state.device)  # turbomace.md.exchange's balance, per pair
         self.constraint = constraint  # (cv, walker id -> value), or None
-        self.contraction = contraction  # (full model, P2) of a contracted run, or None
+        self.contraction = contraction  # (full model, P2, interval) of a contracted run, or None
+        # The correction acts at multiples of this step (there is none when both models are the same object).
+        self.every = 1 if contraction is None or contraction[0] is tm else contraction[2]
         self.callback = callback
 
         self.tm, self.state, self.config, self.thermostat, self.items = tm, state, config, thermostat, items
@@ -1128,6 +1142,8 @@ class _Run:
             self.forces = path_forces(self.tm, st, items, self.contraction, **options, fixed_cell=self.baro is None)
         self.E = self.forces.energy.view(self.P, st.W)  # the adapter's buffers, rewritten by every force call
         self.F = self.forces.forces.view(self.P, st.A, 3)
+        # The forces of the kicks: the same buffer, unless a contracted correction acts every few steps.
+        self.Fk = getattr(self.forces, "kicks", self.forces.forces).view(self.P, st.A, 3)
         self.Fb = torch.zeros((st.A, 3), dtype=torch.float64, device=st.device)  # bias force on each centroid
         # dB/dstrain of each walker's bias, which the barostat's pressure adds once
         self.Sb = (torch.zeros((st.W, 3, 3), dtype=torch.float64, device=st.device)
@@ -1228,6 +1244,8 @@ class _Run:
                                       "not support (its groups would lose a member): remove the stop request "
                                       "(COMMITTOR ... NOSTOP) or run the walkers without exchange")
         q, p = st.q.cpu().numpy(), st.p.cpu().numpy()
+        if n % self.every:  # the step left a contracted correction out of the energy
+            self.forces(st)
         potential = (self.E.mean(0) if self.sc is None else self.sc.potential(self.E)).detach().cpu().numpy()
         cells = st.cells.detach().cpu().numpy()
         for w, wid in zip(stops, ids):
@@ -1246,6 +1264,7 @@ class _Run:
         aidx = torch.as_tensor(np.concatenate([np.arange(st.offsets[w], st.offsets[w + 1]) for w in keep])
                                if keep else np.zeros(0, dtype=np.int64), dtype=torch.int64, device=st.device)
         heat, E, F, Fb, B = self.heat[widx], self.E[:, widx], self.F[:, aidx], self.Fb[aidx], self.B[widx]
+        Fk = self.Fk[:, aidx]
         Wv = None if self.Wv is None else self.Wv[:, widx]
         Sb = None if self.Sb is None else self.Sb[widx]
         sc_odd = None if self.sc is None else self.sc.odd_force[:, aidx]
@@ -1261,9 +1280,10 @@ class _Run:
             if self.forces.polar:
                 # A new adapter has empty multipole buffers, including every level of a contraction.
                 # This step may write a surviving walker's dipole before its next force evaluation.
-                self._evaluate(False)
+                self._evaluate(False, self.state.step)
             self.E.copy_(E)
             self.F.copy_(F)
+            self.Fk.copy_(Fk)
             self.Fb.copy_(Fb)
             self.B = B
             if aux is not None:
@@ -1440,7 +1460,7 @@ class _Run:
 
     def _tensors(self):
         st = self.state
-        return (st.q, st.p, self.F, self.Fb, self.heat_atom, self.n_t)
+        return (st.q, st.p, self.Fk, self.Fb, self.heat_atom, self.n_t)
 
     def _written(self):
         """What the half steps write besides their arguments: a barostat's cells and the force adapter's copy."""
@@ -1511,11 +1531,13 @@ class _Run:
         return self.dir is not None and ((cfg.checkpoint_interval and n % cfg.checkpoint_interval == 0)
                                          or n == cfg.steps)
 
-    def _evaluate(self, rebuild):
+    def _evaluate(self, rebuild, n):
+        """The forces of step ``n`` at the current positions, into ``self.E``, ``self.F`` and ``self.Fk``."""
         t0 = self._tick()
         if rebuild:
             self._note_rebuild(self.state.step + 1)
-        out = self.forces(self.state, virial=self.virial, rebuild=rebuild)  # into self.E, self.F
+        kw = {} if self.every == 1 else {"step": n}
+        out = self.forces(self.state, virial=self.virial, rebuild=rebuild, **kw)
         if self.virial:
             self.Wv.copy_(out[2])
         self._tock("forces", t0)
@@ -1581,7 +1603,7 @@ class _Run:
             self._cv_project(st.q, st.p)
         st.step = 0
         self.n_t.fill_(0)
-        self._evaluate(rebuild=True)
+        self._evaluate(True, 0)
         if self.bias is not None:  # startup: one evaluation and one update at step 0
             self.bias.setup(st, self.config.timestep, restart=False)
             self._bias_eval(0, checkpoint=False)
@@ -1652,6 +1674,8 @@ class _Run:
         self.heat_atom = torch.as_tensor(arrays["heat_atom"], device=dev)
         self.E.copy_(torch.as_tensor(arrays["energy"], device=dev))
         self.F.copy_(torch.as_tensor(arrays["forces"], device=dev))
+        if self.every > 1:
+            self.Fk.copy_(torch.as_tensor(arrays["kick_forces"], device=dev))
         if self.sc is not None:
             self.sc.odd_force.copy_(torch.as_tensor(arrays["sc_odd_force"], device=dev))
         if self.virial and "strain" in arrays:
@@ -1846,6 +1870,8 @@ class _Run:
                   "bias_energy": self.B, "bias_forces": self.Fb}
         if self.gle is not None:
             arrays["gle_aux"] = self.gle.aux
+        if self.every > 1:
+            arrays["kick_forces"] = self.Fk
         if self.sc is not None:
             arrays["sc_odd_force"] = self.sc.odd_force
         if self.virial:
@@ -1928,7 +1954,7 @@ class _Run:
             bound = float(self.forces.skin_bound(st))
             self.syncs += 1
             self._tock("neighbours", t0)
-            self._evaluate(bound >= self.skin)
+            self._evaluate(bound >= self.skin, n)
             if bound < self.skin:
                 self._after_sync(n, bound)
             self._bias_eval(n, self._checkpoint_due(n))
@@ -2026,7 +2052,7 @@ class _Run:
             if cells0 is not None:
                 st.cells.copy_(cells0[wperm])
                 self.forces.set_cells(st.cells)
-            self._evaluate(True)
+            self._evaluate(True, n)
             v0, v1 = E0.sum(0), self.E.sum(0)
             delta = beta[wa] / self.P * (v0[wa] - v1[wa]) + beta[wb] / self.P * (v0[wb] - v1[wb])
             if cells0 is not None:
@@ -2063,7 +2089,7 @@ class _Run:
             self.forces.set_cells(st.cells)
         self.forces.rebuild(st)  # the lists of the walkers' new (or restored) paths
         if self.forces.polar or self.contraction is not None:
-            self._evaluate(False)  # reconstruct multipoles and all contraction levels on the selected paths
+            self._evaluate(False, n)  # reconstruct multipoles and all contraction levels on the selected paths
         if self.bias is not None:
             if not self.bias.on_device:  # exclusively the generated, stateless PLUMED window
                 self.bias.discard_evaluation(n)
@@ -2105,9 +2131,9 @@ class _Run:
             bound = float(bound_t)
             self.syncs += 1
             rebuilt = bound >= self.skin
-            self._evaluate(rebuilt)
+            self._evaluate(rebuilt, n)
         else:
-            self._evaluate(False)
+            self._evaluate(False, n)
         if staged:
             checkpoint = self._checkpoint_due(n)
             copied.synchronize()
@@ -2122,7 +2148,7 @@ class _Run:
                 self.syncs += 1
                 if rebuilt or host[-1] < self.skin:
                     break
-                self._evaluate(True)  # the predicted list was stale for these positions: rebuild, evaluate again
+                self._evaluate(True, n)  # the predicted list was stale for these positions: rebuild, evaluate again
                 rebuilt = True
                 self.bias.discard_evaluation(n)
                 out = self._bias_host(n, checkpoint, view, cent)
@@ -2138,7 +2164,7 @@ class _Run:
             self.syncs += 1
             if rebuilt or host[-1] < self.skin:
                 break
-            self._evaluate(True)  # the predicted list was stale for these positions: rebuild and evaluate again
+            self._evaluate(True, n)  # the predicted list was stale for these positions: rebuild and evaluate again
             rebuilt = True
         if host[-1] > 0.0:
             self._after_sync(n, float(host[-1]))
@@ -2186,7 +2212,7 @@ class _Run:
             n = s0 + j + 1
             self._pre()
             bounds.append(self.forces.skin_bound(st))
-            self._evaluate(False)
+            self._evaluate(False, n)
             self._bias_eval(n, False)
             probes.append(self._probe())
             self._post()
@@ -2208,10 +2234,10 @@ class _Run:
             self.forces.set_cells(st.cells)
         st.step = s0
         self.n_t.fill_(s0)
-        self._evaluate(False)  # the forces at the start: the same list, so the same bits as before the chunk
+        self._evaluate(False, s0)  # the forces at the start: the same list, so the same bits as before the chunk
         for j in range(bad):
             self._pre()
-            self._evaluate(False)
+            self._evaluate(False, s0 + j + 1)
             self._bias_eval(s0 + j + 1, False)
             self._post()
             self._bias_commit(s0 + j + 1)

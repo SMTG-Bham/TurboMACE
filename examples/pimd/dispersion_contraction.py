@@ -5,6 +5,7 @@
 The default is four walkers of 1 ps each, discarding the first quarter. Output includes the potential and
 centroid-virial kinetic energy per molecule and intermolecular, bead-resolved O-O, O-H and H-H RDFs for each
 walker. Corresponding walkers use the same starting box and noise stream in each run.
+A case such as 4/8 evaluates D3 on 4 beads at every 8th step only.
 Use --fixed-paths to evaluate paired force and estimator differences on new short base-model paths.
 Use --summarize water.json to compute paired differences and speedups from an existing equilibrium report.
 """
@@ -19,6 +20,15 @@ if __package__:
     from ._common import load_model, parser, water_box, water_rdf
 else:
     from _common import load_model, parser, water_box, water_rdf
+
+
+def contraction_case(text):
+    """A value of ``--cases``: ``base``, ``full``, or D3 beads with an optional interval, ``4`` or ``4/8``."""
+    if text not in ("base", "full"):
+        beads, slash, interval = text.partition("/")
+        if not (beads.isdigit() and 1 <= int(beads) <= 32) or slash and not (interval.isdigit() and int(interval)):
+            raise ValueError(f"a case is base, full, or 1 to 32 D3 beads with an optional interval (4/8), got {text!r}")
+    return text
 
 
 def screen_path(run, base, full, cases, molecules, max_atoms=None):
@@ -45,7 +55,7 @@ def screen_path(run, base, full, cases, molecules, max_atoms=None):
     del reference, energy, force
     differences = {}
     for p2 in cases:
-        adapter = path_forces(base, st, [atoms], (full, p2), max_atoms=max_atoms)
+        adapter = path_forces(base, st, [atoms], (full, p2, 1), max_atoms=max_atoms)
         energy, force, _ = adapter(st, rebuild=True)
         differences[str(p2)] = dict(
             potential_meV_per_molecule=float(energy.mean() - e_ref) * 1000 / molecules,
@@ -107,8 +117,8 @@ def main(argv=None):
                    help="screen contraction on each walker's final base-model path (default 8 steps, cases 8 and 16)")
     p.add_argument("--box-equilibration", type=int, help="classical preparation steps (default 4000, or 40 for fixed paths)")
     p.add_argument("--max-atoms", type=int, help="maximum atoms per bead force microbatch")
-    p.add_argument("--cases", nargs="+", choices=["base", "full", *map(str, range(1, 33))],
-                   help="short-range base, full D3 or number of D3 beads")
+    p.add_argument("--cases", nargs="+", type=contraction_case,
+                   help="short-range base, full D3, number of D3 beads, or beads and interval in steps (4/8)")
     args = p.parse_args(argv)
     if args.summarize:
         report = json.loads(args.summarize.read_text())
@@ -176,8 +186,10 @@ def main(argv=None):
     for case in dict.fromkeys(args.cases):
         label = {"1": "centroid", "4": "four"}.get(case, case)
         model = full if case == "full" else base
-        corr = Contraction(full, int(case)) if case.isdigit() else None
-        pimd([box] * min(batch, args.walkers), model, steps=min(40, args.steps), contraction=corr, **kw)
+        corr = Contraction(full, *map(int, case.split("/"))) if case[0].isdigit() else None
+        every = corr.interval if corr else 1  # energies are complete at multiples of it
+        pimd([box] * min(batch, args.walkers), model, steps=max(1, min(40, args.steps) // every) * every,
+             log_interval=every, contraction=corr, **kw)
         if base.is_cuda:
             torch.cuda.synchronize(base.device)
         start = time.perf_counter()
@@ -185,8 +197,8 @@ def main(argv=None):
         for first in range(0, args.walkers, batch):
             ids = list(range(first, min(first + batch, args.walkers)))
             results.extend(pimd([box] * len(ids), model, steps=args.steps, structure_ids=ids, contraction=corr,
-                                log_interval=min(4, args.steps), trajectory_interval=stride,
-                                beads_in_trajectory=True, **kw))
+                                log_interval=max(1, min(4, args.steps) // every) * every,
+                                trajectory_interval=stride, beads_in_trajectory=True, **kw))
         if base.is_cuda:
             torch.cuda.synchronize(base.device)
         ms = 1000 * (time.perf_counter() - start) / args.steps

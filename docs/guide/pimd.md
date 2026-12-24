@@ -87,13 +87,40 @@ Pass `checkpoint_dir="water-run"` and `checkpoint_interval=500` to save bead pos
 | Approximate quantum effects in ordinary MD at the cost of one bead | Use a [quantum thermal bath](quantum-thermal-bath.md), then check it against a converged PIMD reference. |
 | Compute a vibrational spectrum | Call `rpmd(atoms, model, beads=..., method="rpmd")` or `method="trpmd"`. It prepares the starting paths with a thermostatted run and returns centroid correlation functions; pass their `times` and `velocity` to `spectrum`. PIMD sampling time alone has no real-time interpretation. |
 | Change isotope or estimate free energies | Use `masses` for a substitution, `isotope_free_energy` (mass integration) or `isotope_fep` (perturbation from one run) for its free energy, or [Crystal free energies](crystal-free-energy.md) for a localised solid. |
-| Reduce the cost of dispersion | Import `Contraction` from `turbomace.pimd.forces`. Use `contraction=Contraction(full, beads=...)` to evaluate the difference between a full and a base potential on fewer beads for a fixed cell. Compare with all-bead results. |
+| Reduce the cost of dispersion | Import `Contraction` from `turbomace.pimd.forces`. Use `contraction=Contraction(full, beads=...)` to evaluate the difference between a full and a base potential on fewer beads for a fixed cell. [`interval=`](#evaluate-a-correction-every-few-steps) also skips steps. Compare with all-bead results. |
 | Fit a classical model to centroid forces | Follow [Centroid force matching for water](pimd-coarse-graining.md). |
 | Bias a centroid or sample rare events | Use `UmbrellaWindows`, `umbrella` and `umbrella_pmf` for umbrella sampling, or `rpmd_rate` for RPMD rate constants. Use `instanton_rate` for semiclassical rates and `instanton_splitting` for ground-state tunnelling splittings. |
 
 Drivers with several stages (`rpmd`, `rpmd_rate`, `isotope_free_energy`, `isotope_fep`, `quantum_excess_free_energy`, `kinetic_isotope_effect` and `crystal_free_energy`) take `run_dir` instead of `checkpoint_dir`. Call them again with the same arguments to resume.
 
 The [PIMD API](../reference/modules/pimd.rst) describes constraints, constant-pressure sampling, estimators, biases and restart compatibility. The [worked PIMD examples](https://github.com/SMTG-Bham/TurboMACE/tree/main/examples/pimd) cover classical versus quantum water, isotope substitution and kinetic isotope effects, spectra, and umbrella sampling with restarts; run each script with `--help`.
+
+## Evaluate a correction every few steps
+
+A smooth and costly correction, such as D3 dispersion, does not need every step. This run of a periodic `box` with a PBE model evaluates it on 4 of 32 beads at every fourth step:
+
+```python
+from turbomace.pimd.forces import Contraction
+
+base = tm.load("model.tmace", device="cuda")
+full = tm.load("model.tmace", device="cuda", dispersion=tm.Dispersion(model="d3", method="pbe"))
+result = pimd(
+    box, base, beads=32, temperature=300, timestep=0.5, steps=20000, log_interval=20,
+    contraction=Contraction(full, beads=4, interval=4),
+)
+```
+
+Every fourth step adds four times the force of the difference, and the steps between use the base potential alone. Energies are complete at those steps only, so `steps` and the intervals of the log, the trajectory and replica exchange must be multiples of `interval`.
+
+`interval × timestep` must stay well below half a period of the fastest motion that the difference acts on. That is 4.5 fs for an O–H stretch. The ring modes of the contracted beads set a second limit, `25 fs / beads` at 300 K, or 6 fs for 4 beads. This table gives the mean potential energy of separate water molecules in meV per molecule, for three different corrections with a timestep of 1 fs. The errors are 0.2–0.5.
+
+| Correction, on 4 of 32 beads | Every step | Every 4 steps | Every 8 steps |
+| --- | ---: | ---: | ---: |
+| A smooth well of 100 cm⁻¹ for every atom | 350.4 | 350.7 | 358.0 |
+| 20% of the bending force | 276.8 | 278.5 | – |
+| 4% of the O–H stretching force | 275.8 | 285.3 | – |
+
+The smooth correction is still right at 4 fs, but not at 8 fs. A difference in the bonded forces is already wrong at 4 fs, so correct only what is smooth, and compare a short run with one that uses `interval=1`.
 
 ## Use a native centroid bias
 

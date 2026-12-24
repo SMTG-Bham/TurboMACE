@@ -478,7 +478,7 @@ included, with one warmed driver per arm.
 replicas, and reports host syncs, per-stage times and three memory figures (engine buffers, Torch allocator,
 device-wide change). `--plumed` adds a restraint per walker; `--neighbor-list centroid` shares centroid candidates
 between beads (compare full-step time before enabling it); the `contraction` subcommand compares D3 on all beads,
-on fewer beads and at the centroid.
+on fewer beads and at the centroid, and `--cases 4/8` evaluates it on 4 beads at every eighth step.
 
 ```bash
 python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda --precision fp32 \
