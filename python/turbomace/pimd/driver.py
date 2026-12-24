@@ -587,7 +587,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         Masses of the momenta (amu), given as in ``masses``; atoms that a dict leaves out keep their mass. The
         springs and the estimators keep the physical masses, so averages of positions, potential energy and
         ``kinetic_cv`` stay the same, while heavier hydrogens allow longer timesteps. The motion in time has no
-        physical meaning then. ``kinetic_md``, ``temperature`` and the momenta in the result belong to these masses.
+        physical meaning then. ``kinetic_md``, ``temperature``, ``bead_momenta`` and ``centroid_momenta`` belong to
+        these masses.
     seed : int
         Seed of the initial momenta and the thermostat noise.
     init : str

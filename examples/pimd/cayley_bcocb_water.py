@@ -2,7 +2,7 @@
 Cayley step, also with hydrogens that move with four times their mass, against BCOCB and Cayley at 0.25 fs; and RPMD
 correlation functions with the Cayley step against the exact step.
 
-    python examples/pimd/cayley_bcocb_water.py                      # about 10 min on an A100 (fp64)
+    python examples/pimd/cayley_bcocb_water.py                      # about 12 min on an A100 (fp64)
     python examples/pimd/cayley_bcocb_water.py --synthetic --walkers 4 --ps 0.2
 """
 
