@@ -317,7 +317,7 @@ class FixSymmetry(Constraint):
     @classmethod
     def pack(cls, entries, ctx):
         dev, f64, i64 = ctx.device, torch.float64, torch.int64
-        rot, dst, src, opi, wgt, osys, ow, cover, csys, pos_sys, cell_sys = [], [], [], [], [], [], [], [], [], [], []
+        rot, dst, src, opi, wgt, osys, ow, cover, pos_sys, cell_sys = [], [], [], [], [], [], [], [], [], []
         base = 0
         for c, d, off, j in entries:
             g, n = d["perm"].shape

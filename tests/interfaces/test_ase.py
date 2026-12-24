@@ -9,7 +9,6 @@ from turbomace import load
 
 def test_ase_calculator_matches_mace():
     from mace.calculators import MACECalculator
-    import torch
 
     model = make_model(block="RealAgnosticDensityResidualInteractionBlock",
                        first_block="RealAgnosticDensityInteractionBlock")

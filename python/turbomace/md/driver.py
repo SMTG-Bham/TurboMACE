@@ -25,7 +25,7 @@ import os
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Callable, List, Optional, Sequence
+from typing import List, Optional
 
 import numpy as np
 import torch
@@ -1489,8 +1489,7 @@ class _BatchedMDRun:
                 except RuntimeError as exc:
                     if not _is_cuda_oom(self.kind, exc):
                         raise
-                    j = b.step - step0  # steps completed: back to the chunk's start
-                    fail = 0
+                    fail = 0  # back to the chunk's start
                     outcome = "oom"
                 if fail is not None:
                     self.stats.steps -= b.step - (step0 + fail)
@@ -2516,7 +2515,6 @@ def check_npt_constraints(ensemble, bound, domains=False):
     from ..constraints import ExternalForce, FixBondLengths, FixInternals, FixSymmetry, Hookean
     from .barostats import LangevinPiston
     from .melchionna import Melchionna
-    from .mtk import MaskedMTK
 
     from .montecarlo import MonteCarloBarostat
 

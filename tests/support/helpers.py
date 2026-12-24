@@ -13,7 +13,7 @@ import torch
 from ase import Atoms
 from ase.build import bulk
 
-from turbomace._testing import EMBEDDING_SPECS, make_model
+from turbomace._testing import EMBEDDING_SPECS, make_model  # noqa: F401  (the tests import both from here)
 
 torch.set_default_dtype(torch.float64)
 

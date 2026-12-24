@@ -72,7 +72,7 @@ def main(argv=None):
             step(way, build_graph([w], tm.r_max, tm.species_of)[0])
     sync()
     for n in a.sizes:
-        structures, graphs, build_s, edges = [], [], [], []
+        graphs, build_s, edges = [], [], []
         for i in range(a.steps + 2):
             s = sto * (n, n, n)
             s.rattle(0.05, seed=1000 * n + i)

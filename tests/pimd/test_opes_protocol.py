@@ -18,7 +18,7 @@ from ase import Atoms
 from support.pimd_helpers import HarmonicTrap, NaNLater, VolumeEinstein
 from turbomace.pimd import (DistanceRestraint, PlumedBias, PlumedReplicas, ReplicaError, ReplicaExchange, checkpoint,
                             driver, pimd)
-from turbomace.pimd.replicas import _SharedBias, _WindowBias
+from turbomace.pimd.replicas import _SharedBias
 
 
 @pytest.fixture

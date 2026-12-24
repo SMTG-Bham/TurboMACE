@@ -8,7 +8,7 @@ with the weights as torch parameters, for derivatives of any order.
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 import numpy as np
 import torch
@@ -559,7 +559,7 @@ class ReferenceExecutor:
     def op_lr_feat(self, op, V, batch, n_systems, **kw):
         a = op.attrs
         ld, lf, K = a["multipoles_l"], a["field_l"], len(a["widths"])
-        nd, nf = (ld + 1) ** 2, (lf + 1) ** 2
+        nf = (lf + 1) ** 2
         xs = V[op.inputs[0]]
         nb = len(xs) // 2
         pos = V["pos"]

@@ -199,7 +199,6 @@ def test_argument_checks(kw):
 @pytest.fixture(scope="module")
 def synthetic():
     from support.helpers import make_model
-    from turbomace import load
     from turbomace.export.mace_export import export_model
 
     return export_model(make_model(seed=3, zs=(1, 6, 8), r_max=4.5, num_interactions=2))

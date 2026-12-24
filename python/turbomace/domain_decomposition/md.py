@@ -27,8 +27,8 @@ from ..md import integrators as integ
 from ..md.stepper import MDState, MDStepper
 from .driver import _migrate, checkpoint
 
-from .execution import (ENSEMBLE_FILE, RunawayStep, SkinRule, _device, _grid, _model, _remove_com,
-                        _require_dist, _resume, gather_rows, read_checkpoint_ensemble, setup, unwrapped, want_gather)
+from .execution import (ENSEMBLE_FILE, RunawayStep, SkinRule, _remove_com, gather_rows, read_checkpoint_ensemble, setup,
+                        unwrapped, want_gather)
 from .._evaluation import DistributedEvaluator
 from .._stress import voigt6
 

@@ -16,7 +16,7 @@ import numpy as np
 import torch
 
 from bench import skin_stretch
-from bench.skin_stretch import run, systems
+from bench.skin_stretch import run
 from turbomace import load
 from turbomace.md import MD, NPT, CRescale, Langevin, driver
 

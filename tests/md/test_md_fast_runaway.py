@@ -194,7 +194,7 @@ def test_cuda_fast_structure_fails_alone(monkeypatch, precision):
         assert res[1].failed and 5 < res[1].steps < 100 and not res[0].failed and res[0].steps == 100
         assert np.isfinite(res[1].log["energy"]).all()
         out[sync] = (res, st)
-    (a, sa), (b, sb) = out["1"], out[""]
+    (a, _), (b, _) = out["1"], out[""]
     assert a[1].steps == b[1].steps and _same_log(a[1].log, b[1].log)
     assert np.array_equal(a[0].atoms.positions, b[0].atoms.positions)
     assert np.array_equal(a[0].atoms.get_velocities(), b[0].atoms.get_velocities())

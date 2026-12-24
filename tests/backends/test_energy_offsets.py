@@ -144,7 +144,6 @@ def test_metal_zero_copy_energy_keeps_the_offset(case):
     res = tm.compute_torch(t(o["positions"], torch.float32), t(o["species"], torch.int32), t(o["batch"], torch.int32),
                            t(snd, torch.int32), t(rcv, torch.int32), t(shifts, torch.float32), o["n_systems"],
                            node_energy=True)
-    n = np.bincount(o["batch"])
     e = res["energy"].cpu().double().numpy()
     # the float32 output itself has a resolution of ~2.4e-4 eV near |E| ~ 3000 * N: compare to that, not to 1e-6
     assert np.abs(e - o["energy"]).max() < 3 * np.spacing(np.float32(np.abs(o["energy"]).max()))

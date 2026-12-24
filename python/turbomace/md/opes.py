@@ -301,6 +301,9 @@ class OPES(SamplingBias):
         )
 
     def basin_difference(self, log, a, b):
-        """Free energy of B minus A, given boolean selectors over COLVAR rows."""
+        """Free energy of basin B minus that of basin A in eV.
+
+        Every row of ``log`` (``MDResult.log`` after equilibration) counts with the weight ``exp(V/kT)`` of its bias
+        ``V``. ``a`` and ``b`` select the rows in each basin, as boolean arrays or indices."""
         w = log["opes.bias"] / self.kt
         return self.kt * (np.logaddexp.reduce(w[a]) - np.logaddexp.reduce(w[b]))

@@ -96,7 +96,6 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     if args.threads:
         os.environ["OMP_NUM_THREADS"] = str(args.threads)
-    import numpy as np
     import torch
 
     from bench import compare_common as cc
@@ -167,7 +166,6 @@ def main(argv=None):
         rows += size_rows
 
     ok = [r for r in rows if r["status"] == "ok"]
-    by_status = {(r["atoms"], r["tool"]): r["status"] for r in rows}
     cell = lambda r, f: f(r) if r["status"] == "ok" else r["status"].split(":")[0]  # noqa: E731
     sizes_seen = sorted({r["atoms"] for r in rows})
     if args.metric in ("both", "speedup") and baseline is not None:

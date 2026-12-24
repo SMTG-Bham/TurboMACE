@@ -198,7 +198,6 @@ def test_ir_intensities_from_becs():
     w, v = np.linalg.eigh(mw)
     u = (v / np.sqrt(np.repeat(m, 3))[:, None]).T.reshape(3 * n, n, 3)  # displacement per unit Q, sum m u^2 = 1
     want = (np.einsum("iab,nib->na", z, u) ** 2).sum(1)
-    order = np.argsort(res.get_energies().real)
     assert np.allclose(np.sort(inten), np.sort(want), rtol=1e-8, atol=1e-10)
     assert np.allclose(res.get_ir_intensities(z), inten * 974.8742)
     with pytest.raises(ValueError):

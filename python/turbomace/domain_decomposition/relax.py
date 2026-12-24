@@ -17,10 +17,8 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import dataclass
 from dataclasses import dataclass, field
 
-import numpy as np
 import torch
 
 from .._stress import voigt6

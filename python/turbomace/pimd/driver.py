@@ -1507,7 +1507,6 @@ class _Run:
     def _probe(self):
         """0-d tensor that is non-finite when the last evaluation (model or bias) gave a non-finite value or a
         runaway force (above ``RUNAWAY_FORCE``)."""
-        import torch
 
         x = self._model_probe()
         if self.bias is not None:

@@ -287,7 +287,6 @@ def test_indexing_above_two_to_the_31_flat_feature_elements():
     layer features are 4.5M x 512 = 2.3e9 elements, beyond int32. Every atom of a species must get the same energy (to
     fp32 rounding) and the forces must vanish by symmetry: an overflowing or mis-addressed row breaks both (W1 audit;
     the same check passed at 25.0M fp32 and 12.5M fp64 atoms, 12.8e9 and 6.4e9 elements)."""
-    import os
 
     import torch
 
@@ -326,7 +325,6 @@ def test_rattled_replica_matches_the_small_cell(precision, reps, tol_f, tol_e):
     them) would grow with |r|. Measured to 25.0M fp32 atoms (668 A): largest force deviation 4.0e-6 eV/A at 1.1M,
     4.4M, 10.7M and 25.0M atoms, per-atom energy 3.7e-6 eV, nearest and farthest 1% alike; fp64 1e-13 -> 1.9e-12
     eV/A from 1k to 10.7M atoms (the rounding of the float64 positions)."""
-    import os
 
     import torch
 

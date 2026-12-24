@@ -32,7 +32,7 @@ import platform
 import socket
 import time
 import uuid
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence
 
 import numpy as np
 

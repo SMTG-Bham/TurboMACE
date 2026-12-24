@@ -122,7 +122,6 @@ class CudaIO:
         copies them itself (``compute_io``): ``(host views, device tensors, host address, device address, bytes)``.
         The views share the buffer that :meth:`stage` fills, so they are valid until the next :meth:`stage` or
         :meth:`slots` (which may grow it); nothing is copied here."""
-        torch = self.torch
         offs, pos = [], 0
         for shape, dt in arrays:
             offs.append(pos)

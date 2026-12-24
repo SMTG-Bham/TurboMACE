@@ -77,7 +77,7 @@ def test_energy_forces_stress(case, tag):
 @needs_oracle
 def test_field_changes_the_energy(case):
     """A guard for the test above: the field matters, so a program that ignored it would fail there."""
-    tm, ref = case["tm"], case["ref"]
+    ref = case["ref"]
     assert abs(float(ref["field_energy"]) - float(ref["zero_energy"])) > 1e-3
     assert np.abs(ref["field_forces"] - ref["zero_forces"]).max() > 1e-4
 

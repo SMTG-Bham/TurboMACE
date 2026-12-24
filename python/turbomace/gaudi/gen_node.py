@@ -16,7 +16,7 @@ scalars (G, per): G = number of 64-element groups, ``per`` groups per index-spac
 
 from __future__ import annotations
 
-from typing import Dict, List, Sequence, Tuple
+from typing import List, Sequence, Tuple
 
 
 def _f(x: float) -> str:

@@ -116,6 +116,15 @@ def test_interleaved_walkers(kind, tmp_path):
         np.testing.assert_allclose(records[:2, 3], 0.0125)
 
 
+def test_opes_basin_difference_reweights_the_log():
+    """F(b) - F(a) = -kT ln(P_b / P_a), with the weight exp(V/kT) of every row."""
+    bias = OPES(Distance(0, 1), 0.2, 300.0, 10.0, 0.5, 2)
+    v, a = np.array([0.0, 0.03, 0.05, 0.01]), np.array([True, True, False, False])
+    w = np.exp(v / bias.kt)
+    want = -bias.kt * np.log(w[~a].sum() / w[a].sum())
+    assert bias.basin_difference({"opes.bias": v}, a, ~a) == pytest.approx(want, rel=1e-12)
+
+
 def test_high_barrier_incremental_pairs():
     from ase.units import kB
 
