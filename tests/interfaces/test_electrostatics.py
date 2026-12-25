@@ -203,3 +203,14 @@ def test_a_relaxation_keeps_the_grid_of_its_input_cell(monkeypatch):
     out = Relaxation(model, optimizer=FIRE(), cell=ExpCell(pressure=-20.0)).run([small, large], steps=6, fmax=1e-12)
     assert len(grids) == 2 and set(seen) == grids
     assert model._grid(out[1].atoms.cell) not in grids  # the pull did stretch the cell past a grid change
+
+
+@pytest.mark.parametrize("method", ["ewald", "pme", "dsf"])
+def test_gradients_avoid_the_slow_backward_pass_of_indexing(method):
+    """On CUDA, accumulating the gradient of ``x[index]`` is far slower than that of ``x.index_select(0, index)``."""
+    from torch.profiler import ProfilerActivity, profile
+
+    with profile(activities=[ProfilerActivity.CPU]) as run:
+        Electrostatics(method, cutoff=6.0).compute(ions(12.0))
+    names = {event.name for event in run.events()}
+    assert "IndexSelectBackward0" in names and "IndexBackward0" not in names
