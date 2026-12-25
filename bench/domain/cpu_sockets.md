@@ -14,9 +14,7 @@ increment of the Python side: `DomainSystem` (`turbomace.domain_decomposition`) 
   memory, stay on its socket.
 - **Results** equal one process on the whole structure to rounding: energy, forces and stress to 1e-11 relative
   in fp64, and an NVE run with migrations to 1e-8 Å (`tests/domain_decomposition/test_domains_cpu.py`).
-- **Not yet:** polar and MACELES models (the CPU engine's long-range all-reduce, `Engine::set_halo_allreduce`,
-  has no Python binding), `md(domains=)` / `relax(domains=)` / the capability table (they still say "needs CUDA"),
-  and Metal.
+- **Not yet:** Metal.
 
 ## Design
 - **Process per socket, not domains in one process.** The issue left this open. One process per socket reuses

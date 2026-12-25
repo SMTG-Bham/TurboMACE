@@ -27,7 +27,7 @@ Install from PyPI with Python 3.10–3.14:
 pip install "turbomace[export]"
 ```
 
-The wheels run on the CPU or NVIDIA CUDA (compute capability 8.0 or newer) on Linux x86_64, and on the CPU or Metal on Apple Silicon macOS. CUDA uses the CUDA 13 libraries of PyPI's default PyTorch, which the `export` extra installs, and needs an NVIDIA driver for CUDA 13 (580 or newer). With a CUDA 12 build of PyTorch, add the CUDA 12 engine with `pip install "turbomace[export,cuda12]"`. For AMD HIP, older NVIDIA GPUs or LAMMPS on the GPU, [build from source](https://turbomace.readthedocs.io/en/latest/getting-started/installation.html#build-from-source).
+The wheels run on the CPU or NVIDIA CUDA (compute capability 8.0 or newer) on Linux x86_64, and on the CPU or Metal on Apple Silicon macOS. CUDA uses the CUDA 13 libraries of PyPI's default PyTorch, which the `export` extra installs, and needs an NVIDIA driver for CUDA 13 (580 or newer). With a CUDA 12 build of PyTorch, add the CUDA 12 engine with `pip install "turbomace[export,cuda12]"`. For AMD HIP or LAMMPS on the GPU, [build from source](https://turbomace.readthedocs.io/en/latest/getting-started/installation.html#build-from-source).
 
 If you need a particular PyTorch build (CPU-only, a specific CUDA version or your cluster's), [install PyTorch](https://pytorch.org/get-started/locally/) first: pip keeps an existing PyTorch 2.3 or newer.
 
@@ -125,8 +125,9 @@ for 8–32,768 atoms. A100 and B200 also reuse lists in mixed precision, and
 for larger structures passed directly as `compute(atoms)`. Both `compute(atoms)` and `compute([atoms])` keep
 their usual output shapes. When the cell changes, CUDA can keep the
 atom labels on the device and compute shifts and stress with the new
-cell. In small, fixed cells the automatic policy can try 0.8 Å of
-padding to avoid frequent searches. After 32 hits a dense list can use
+cell. On A100 and B200, lists for MP-0 and MPA-0 models can use up to
+2 Å of padding. In other small, fixed cells the automatic policy can
+try 0.8 Å to avoid frequent searches. After 32 hits a dense list can use
 the centre of the observed motion to cut padding to 0.48 Å. On eligible fixed cells it can then discard
 pairs using separate displacement bounds for each atom.
 On eligible fixed-cell repeats the CUDA binding checks every atom's
@@ -135,7 +136,7 @@ independent storage. Use `skin=0` for unrelated inputs.
 
 On dense two-species graphs the CUDA fp32 spline receiver can share
 angular work from 64 atoms. The first convolution can also sum radial
-basis values by species from 64 atoms at 80–128 stored edges per atom. See the [small graph measurements](bench/baselines/cuda-small-joint.md).
+basis values by species from 64 atoms at 80–128 edges per atom. See the [small graph measurements](bench/baselines/cuda-small-joint.md).
 
 For dense, nearly stationary ASE cells, the CUDA calculator can try a
 [shorter neighbour list](docs/guide/compute.md#ase-calculator-lists)
