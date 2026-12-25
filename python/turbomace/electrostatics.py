@@ -78,7 +78,7 @@ def _mesh_potential(frac, q, inv_cell, grid, alpha):
     sx, sy, sz = (_smoothing(k, n) for k, n in zip(axes, grid))
     smoothing = sx[:, None, None] * sy[:, None] * sz
     field = torch.fft.ifftn(rho * _green(h, inv_cell, alpha) / smoothing.square(), norm="forward").real
-    return (field.flatten()[sites] * w).sum(1)
+    return (field.flatten().index_select(0, sites.flatten()).view_as(w) * w).sum(1)
 
 
 class Electrostatics:
@@ -191,9 +191,11 @@ class Electrostatics:
                 x.clone() if x.is_inference() else x for x in (cells, charges, sender, receiver, system)
             )
             i, j = sender.long(), receiver.long()
-            dr = pos[j] - pos[i] + shifts
+            # index_select, not pos[j], wherever gradients flow: on CUDA the backward pass of indexing with a
+            # tensor took over 90% of a call.
+            dr = pos.index_select(0, j) - pos.index_select(0, i) + shifts
             if virial:
-                dr = dr + (dr[:, None, :] @ strain[system[i].long()]).squeeze(1)
+                dr = dr + (dr[:, None, :] @ strain.index_select(0, system[i].long())).squeeze(1)
             r = torch.linalg.vector_norm(dr, dim=1)
             rad = torch.erfc(self.alpha * r) / r
             if self.method == "dsf":

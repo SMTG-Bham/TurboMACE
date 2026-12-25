@@ -15,6 +15,10 @@
   bias of about -0.03 meV per atom between unit charges (#1080). PME energies
   and forces change slightly, also with a fixed `grid`.
 
+- `Electrostatics` forces and stresses on CUDA avoid a slow backward pass in
+  PyTorch. With default settings on B200, a PME call at 2,000 atoms takes
+  10 ms instead of 271, and DSF 7 ms instead of 267. Values are unchanged.
+
 - `CRescale(anisotropic=True)` no longer samples too small a volume (#1083).
 
 - `pimd(..., splitting="bcocb", constrain_centroid=...)` no longer loses
