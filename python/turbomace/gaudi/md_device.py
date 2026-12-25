@@ -4,7 +4,7 @@ The atoms' displacements since the last skin-list rebuild (u) and their velociti
 steps. A step is: half kick and drift on the card, the displacements read back for the exact skin check (16 bytes
 per atom), the force evaluation through the device-geometry launch plan (#167) reading u where it lies,
 and the second half kick. Positions are x0 + u, with x0 the float64 positions at the last rebuild on the host and u
-in float32 (|u| stays below half the skin, so its float32 rounding is ~1e-8 A). At a rebuild u and the velocities
+in float32 (its length stays below half the skin, so its float32 rounding is ~1e-8 A). At a rebuild u and the velocities
 come back to the host, the skin list is rebuilt from x0 + u and u restarts from zero; by default the next list is
 prepared on a background thread and swapped in at a fixed displacement (_Resident.step_list).
 

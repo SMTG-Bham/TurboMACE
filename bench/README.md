@@ -88,6 +88,7 @@ the selector flags below.
 | `cold-start`, `ase`, `export`, `lammps` | `cold_start.py` (fresh-process import, load, first and second call), `ase_overhead.py` (ASE calculator vs `compute()` vs the engine on small cells), `export_time.py` (`turbomace-export` time and size), `lammps_md.py` (`pair_style turbomace` NVE atom-steps/s) | `neighbors --device cpu`: the native list against ASE, vesin and matscipy |
 | `md`, `relax` | `compare_md.py`, `compare_relax.py` | `--sweep`: `sweep_md.py`, `sweep_relax.py` |
 | `collective-variables`, `umbrella-md` | `collective_variables.py`, `umbrella_md.py` | Collective variable costs and batched umbrella windows |
+| `domain-cpu` | `domain/cpu_sockets.py` | one CPU process per socket ([results](domain/cpu_sockets.md)) |
 | `domain-staggered` | `domain_staggered.py` | CUDA, four ranks |
 | `skin-stretch`, `skin-stretch-driver` | `skin_stretch.py`, `skin_stretch_driver.py` | CUDA kernel (needs `nvcc`) and full MD driver |
 | `dispersion` | `bench_dispersion.py` | `--host`: `dispersion_cpu.py` |
@@ -99,7 +100,7 @@ the selector flags below.
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | `gaudi` | `gaudi/ef_steps.py` (Gaudi2 card) | `--ab`: `gaudi/ab.py`; `--kernels`: `gaudi/kernel_times.py`; `--timeline`: `gaudi/host_timeline.py`; `--bundles`: `gaudi/bundles.py` |
-| [`cuda-spline-tables`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow` or `host`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU: device memory comes from `nvidia-smi`. |
+| [`cuda-spline-tables`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow`, `host` or `grid`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU: device memory comes from `nvidia-smi`. |
 | studies | `qtb-anharmonic`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`, `mean-force-variance`), `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-changing`, `centred-energy`, `training-graph-buckets`, `phonon-bloch`, `hybrid-muon`, `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`), `gaudi-fixtures` (`gaudi_fixtures.py`), `op-inventory` (`op_inventory.py`), `split-radial` (`split_radial.py`) | |
 
@@ -135,8 +136,8 @@ standard cases need no download.
 |---|---:|---|
 | `smoke.json` | 5 | Exact/spline graph calls, a molecule, a periodic batch and neighbors |
 | `cpu.json` | 23 | 8–1000 atoms per bulk system, 1/4 threads, batches of 1/4/8, six architectures, outputs `e`/`ef`/`efs`, both neighbor backends and ASE |
-| `cuda.json` | 15 | 64–512 atoms, fp64/fp32, batches up to 8, graph reuse/rebuild, density/attention blocks, end-to-end and ASE |
-| `metal.json` | 20 | Apple GPU, fp32: 64–1000 atoms, batches of 8, outputs, graph reuse/rebuild, density/attention/three-layer blocks, 32- and 128-channel models, resident MPS tensors, end-to-end, ASE and torch-sim on `mps` |
+| `cuda.json` | 17 | 64–1000 atoms, fp64/fp32, batches up to 8, graph reuse/rebuild, density/attention blocks, end-to-end and ASE |
+| `metal.json` | 21 | Apple GPU, fp32: 64–1728 atoms, batches of 8, outputs, graph reuse/rebuild, density/attention/three-layer blocks, 32- and 128-channel models, resident MPS tensors, end-to-end, ASE and torch-sim on `mps` |
 | `gaudi2.json` | 8 | Intel Gaudi2 (`device: hpu`, fp32) on MACE-MP-0 medium (`build/gaudi/fixtures/mp0_medium.tmace`, from `python -m bench.gaudi_fixtures`): bulk 216, 1728 and 10,648 atoms, end-to-end, ASE, a batch of 16, triclinic, molecule. Records the card's module id, driver, `tpc-clang` and named device buffers. On Sol: `GAUDI_STAGES=bench sbatch scripts/cluster/sol_gaudi.slurm` |
 | `torchsim.json` | 7 | Optional CPU/CUDA fixed-state calls, cached/rebuilt neighbors, batching and CUDA fp32 |
 | `scaling.json` | 9 | Larger CPU workloads: 1,000/4,096/10,648 atoms, batches of eight 216-atom systems, a 128-channel model |
@@ -242,7 +243,8 @@ script):
 sbatch --export=ALL,BASE=<worktree or git ref>,CAND=<worktree or git ref> scripts/cluster/cpu_gate.slurm
 ```
 
-`CAND` defaults to the submission directory and `BASE` to `origin/main`. The job takes an exclusive node and pins
+`CAND` defaults to the submission directory and `BASE` to `origin/main`. A git ref, also the default `BASE`, needs
+`REQS=<pip requirements file>` for its environment. The job takes an exclusive node and pins
 one socket. Other variables (all listed in the script header): `CONFIGS`, `ROUNDS` (3 or more), `THRESHOLD`, `ONLY`
 and `SKIP` (regular expressions on case names), `MODEL`, `OUT`, `REQUIRE_CONTROLLED=1`, `PREPARE_ONLY=1`.
 `BASE=CAND` times one build against itself to measure the node's noise.
@@ -255,14 +257,14 @@ and `environment.txt`. The exit status is 0 only when every case passes.
 
 | Config | Cases |
 |---|---|
-| `cpu.json` | the 23 one-thread cases |
+| `cpu.json` | the 23 cases above, one of them with 4 threads |
 | `cpu-fp32.json` | fp32 twins of the main graph cases |
 | `cpu-16t.json` | 16 threads, fp64 and fp32, 64–10648 atoms |
 | `cpu-sweep.json` | 1–64 threads at 1000 atoms, fp64 and fp32 |
 | `cpu-large.json` | one 97336-atom case, 16 threads, fp32 |
 | `cpu-real.json` | 40–10985-atom SrTiO3 cells for a real checkpoint; pass a model with Sr, Ti and O as `MODEL` |
 
-The first four make the default `CONFIGS`. Verdicts per case:
+The first five make the default `CONFIGS`. Verdicts per case:
 
 - `pass`: within the threshold, or faster.
 - `regression`: more than 3% slower and every candidate round slower than every base round.

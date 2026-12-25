@@ -345,6 +345,9 @@
   second such list in a row it takes the fresh path for the next 1, 2, 4 … 32 calls; a reused list resets the count.
   On a B200 with MPA-0, 4,096-atom 0.05 Å jitter builds 7 lists instead of 29 and goes from 13–14% to 4% slower than
   `skin=0`. The other 52 cases of `bench auto-list-displacement` are unchanged.
+- Finished benchmark drivers and their reports moved to the TurboMACE data store. `turbomace bench` no longer runs
+  `expanded-water`, `grid-hint-store`, `omitted-pairs`, `spline-shells`, `training-graph`, `training-symcon-orders`,
+  `training-trace` or `tune-cache`. Links below to moved files show them at their last revision here.
 - `turbomace bench auto-list-displacement` (`bench/auto_list_displacement.py`) measures the automatic
   `compute(atoms)` neighbour list under larger displacements (#1025,
   [`bench/baselines/b200-auto-list-displacement-1025.md`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-auto-list-displacement-1025.md)). On a B200 it saves 29–76% up to 0.05 Å steps at 64 and

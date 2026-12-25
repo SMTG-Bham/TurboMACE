@@ -1,6 +1,6 @@
 """Gaudi2 (Intel HPU) backend, in development: see docs/guide/gaudi.md.
 
-:class:`GaudiModel` computes energies and forces with the conv layers on the card (first stage of G2).
+:class:`GaudiModel` runs a model on one card. :class:`MultiHPU` spreads batches of structures over several.
 """
 
 from .model import GaudiModel

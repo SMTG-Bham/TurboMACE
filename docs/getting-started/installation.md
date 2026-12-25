@@ -23,7 +23,7 @@ The `export` extra installs PyTorch's default build if PyTorch is missing, which
 | Linux x86_64 (glibc 2.28 or newer) | CPU, and NVIDIA CUDA 13 on compute capability 8.0 or newer (A100, A10, L4, L40, RTX 30 and 40 series, H100). CUDA needs an NVIDIA driver for CUDA 13 (580 or newer) and a CUDA 13 build of PyTorch, PyPI's default on Linux; with a CUDA 12 PyTorch, the `cuda12` extra adds the CUDA 12 engine. Otherwise the wheel runs on the CPU. The LAMMPS library in the wheel is CPU-only. |
 | macOS on Apple Silicon (macOS 15 or newer) | CPU and Apple Metal. Select Metal at load time with `device="metal", precision="fp32"`. |
 
-For older NVIDIA GPUs or drivers, LAMMPS on the GPU, or AMD HIP, [build from source](#build-from-source). On other platforms, such as Linux on ARM or Intel macOS, pip compiles the source distribution instead, which needs the toolchain described below.
+For older NVIDIA drivers, LAMMPS on the GPU, or AMD HIP, [build from source](#build-from-source). On other platforms, such as Linux on ARM or Intel macOS, pip compiles the source distribution instead, which needs the toolchain described below.
 
 ## Install only the interfaces you use
 

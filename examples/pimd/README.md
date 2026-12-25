@@ -19,6 +19,10 @@ Runnable examples of `turbomace.pimd` (see the [path-integral MD guide](https://
 | `plumed_passthrough.py` | One trusted PLUMED angle wall (passthrough input) in classical MD and on 4-bead centroids, each with its own COLVAR; `--backend native` uses the optional C++ context |
 | `opes_walkers.py` | One OPES or metadynamics bias on the water angle, shared by walkers on MPI ranks. Needs `mpi4py` and a PLUMED kernel built with MPI (see [Share a PLUMED history across MPI walkers](https://turbomace.readthedocs.io/en/latest/guide/pimd.html#share-a-plumed-history-across-mpi-walkers)) |
 | `malonaldehyde_kie.py` | The H/D kinetic isotope effect of malonaldehyde's intramolecular proton transfer by PI-FEP along `r(O1-H) - r(H-O2)` (`kinetic_isotope_effect(..., cv=DistanceCV(...), reactant="bound")`, #536), substituting the transferring proton only: the centroid free-energy profile, the isotope shift along it and the flux factors' ratio |
+| `dispersion_contraction.py` | All-bead against contracted D3 on 32 waters at 300 K: energies, bead-resolved RDFs and speedups. `--fixed-paths` compares forces and estimators on the same paths, `--summarize FILE` reads an earlier report |
+| `opes_walkers.py` | A PLUMED OPES bias on the bending angle of water, shared across MPI ranks. Needs `mpi4py`, a PLUMED kernel with OPES and `--run-dir` |
+| `tepigs_water.py` | Te-PIGS centroid correction for water: writes the force-matching labels, then computes the spectrum with `--correction` ([guide](https://turbomace.readthedocs.io/en/latest/guide/pimd-coarse-graining.html)) |
+| `water_ti.py` | Takahashi-Imada reweighting of liquid water at P = 8 and 16 against plain P = 64, and the effective sample size of the weights against system size |
 
 They use MACE-OFF23 small from `~/.cache/mace/MACE-OFF23_small.tmace` by default (export one with
 `turbomace-export`, or pass `--model`), on the GPU when there is one. `--synthetic` swaps in a small random MACE
