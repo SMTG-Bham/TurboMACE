@@ -3,12 +3,14 @@
 Prototype of the engine's conv code generator (experiment E3). For one exported ``conv`` op it emits
 a kernel with every CG coefficient, block offset and loop trip count fixed at compile time.
 
-Math (channelwise "uvu" tensor product, aggregated over each receiver's edges):
+Math (channelwise "uvu" tensor product, aggregated over each receiver's edges)::
+
     out[n][bo][M][u] = sum_{e: rcv(e)=n} sum_{k: out_block=bo} sum_{(M,m1,m2) in CG_k}
                        cg * H[snd(e)][bi][m1][u] * Y[e][sh_off+m2] * R[e][w_off+u]
 
 Kernel design (the result of the sweep in the Gaudi report linked from docs/guide/gaudi.md; the variants that lost are in the
 git history of this file):
+
   * One index-space member per chunk of receivers covers every instruction and every 64-channel block,
     so per-edge scalars (sender, spline interval, harmonics) and the CG.Y products are formed once
     per edge.
@@ -21,7 +23,8 @@ git history of this file):
     it also loads the next edge's sender rows and first R rows; the spline kernel has no registers to
     spare for those (13.8 vs 14.1 ns/edge with them).
 
-Device layouts (dims fastest first, float32 unless noted):
+Device layouts (dims fastest first, float32 unless noted)::
+
     H       [C, N*rows_in]   block b, node n, component m -> row N*roff_b + n*(2l_b+1) + m
     out     [C, N*rows_out]  same convention for the output irreps
     Y       [16, E]          real spherical harmonics, component normalisation
@@ -32,6 +35,7 @@ Device layouts (dims fastest first, float32 unless noted):
     snd     [E] int32           sender of each edge; edges are sorted by receiver
     rptr    [N+1] int32         CSR offsets by receiver
     chunks  [n_chunks+1] int32  receiver ranges, balanced by edge count on the host
+
 Index space: one dimension, the chunks.
 """
 
@@ -44,6 +48,8 @@ from typing import Dict, List, Sequence, Tuple
 
 @dataclass
 class Instr:
+    """One coupling path of a conv: input and output block, harmonic and radial offsets, and its CG coefficients."""
+
     in_block: int
     out_block: int
     sh_off: int
@@ -53,6 +59,8 @@ class Instr:
 
 @dataclass
 class ConvSpec:
+    """Channels, irreps blocks and coupling paths of one conv op (:func:`spec_from_program`)."""
+
     C: int
     in_l: List[int]   # l of each input block
     out_l: List[int]  # l of each output block

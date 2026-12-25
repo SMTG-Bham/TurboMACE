@@ -107,4 +107,5 @@ class SphericalHarmonics(torch.autograd.Function):
 
 
 def spherical_harmonics(vec: torch.Tensor, lmax: int = 3) -> torch.Tensor:
+    """Differentiable real spherical harmonics of the edge vectors: see :class:`SphericalHarmonics`."""
     return SphericalHarmonics.apply(vec, lmax)

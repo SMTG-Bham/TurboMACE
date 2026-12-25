@@ -1082,8 +1082,8 @@ class GaudiModel:
     Parameters
     ----------
     program : Program or str
-        Exported program or ``.tmace`` path (MACE-MP-0 medium class: one radial op without
-        element-dependent transforms, conv channel counts a multiple of 64, harmonics up to l=3).
+        Exported program or ``.tmace`` path, with one radial op and harmonics up to l = 3. Channel counts are
+        padded to a multiple of 64. :func:`~turbomace.gaudi.model.check_program` lists what the card cannot run.
     n_int : int
         Spline intervals over [0, r_max] (default 4096).
     radial_path : str

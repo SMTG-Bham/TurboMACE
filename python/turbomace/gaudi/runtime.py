@@ -74,7 +74,7 @@ _POISON_ONLY = set(os.environ["TM_GAUDI_POISON_ONLY"].split(",")) if os.environ.
 
 
 class GaudiError(RuntimeError):
-    pass
+    """A call of the Gaudi runtime failed."""
 
 
 class GaudiOutOfMemory(GaudiError, MemoryError):

@@ -39,6 +39,12 @@ Reuse graphs with a neighbour-list skin
 
 .. autofunction:: resolve_skin
 
+.. autofunction:: packed_skin
+
+.. py:data:: PACKED_SKIN_GPUS
+
+   Compute capabilities of the NVIDIA GPUs that use :func:`packed_skin` by default: A100 (8.0) and B200 (10.0).
+
 .. autofunction:: check_skin
 
 .. autofunction:: skin_reference
