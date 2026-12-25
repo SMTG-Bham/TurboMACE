@@ -148,7 +148,7 @@ process serves one card, so use one process per card.
 ### Several cards: batches of structures
 
 `turbomace.gaudi.MultiHPU` spreads a batch over the job's cards, like `MultiGPU` on CUDA. It starts one worker
-process per card, each loading the model once, splits the batch by atom count (largest structures first) and returns
+process per card, each loading the model once, splits the batch by estimated card work (largest first) and returns
 the results in input order. It works wherever `MultiGPU` does:
 
 ```python
@@ -460,8 +460,8 @@ atom-steps/s).
     `cutoff={"disp2": ...}` cuts it with the cube of the radius.
 - One card per process (`MultiHPU` for several). `memory_report()` lists the device buffers and `release_workspace()` frees the
   workspaces.
-- Not planned for the card on its own: per-atom virials (no TurboMACE engine returns them through the public
-  API; add them for every engine at once) and `radial="exact"` (both radial paths read spline tables, which agree
+- Not planned for the card on its own: per-atom virials (`compute(atom_virial=True)` returns them on CPU, CUDA
+  and Metal) and `radial="exact"` (both radial paths read spline tables, which agree
   with the exact radial MLP to 4e-8 eV/atom and 9e-7 eV/Å on the G0 fixtures).
 - Size: MACE-MP-0 medium fits 256,000 atoms of a dense metal on one 96 GB card (Cu fcc 40³, 20M edges:
   89.5 GiB, 1.41 s per step), while 275,684 atoms (41³) run out of memory (#176). A structure that does not fit raises `turbomace.gaudi.runtime.GaudiOutOfMemory`

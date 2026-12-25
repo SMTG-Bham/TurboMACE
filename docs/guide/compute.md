@@ -183,9 +183,9 @@ count, periodic flags and the cell. If the bound fails, it checks the
 outer list independently and rebuilds it when necessary.
 
 Each reuse of the 0.1 Å list checks the fixed cell and displacement
-from that list's own reference positions. At 2,048–65,536 atoms, if
-one scan can validate both lists and the rounding allowance is below
-0.01 Å, twice the largest Euclidean displacement must fit within
+from that list's own reference positions. At 2,048–65,536 atoms with
+the 0.5 Å outer list, if one scan can validate both lists and the
+rounding allowance is below 0.01 Å, twice the largest Euclidean displacement must fit within
 0.1 Å after that allowance. This permits a 0.03 Å displacement along
 one axis, for example. Other cases keep the 0.025 Å component limit.
 A failed check returns to the ordinary list for the remainder of its
