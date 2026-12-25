@@ -32,7 +32,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from .._hashrng import STEP_MUL
+from .._hashrng import STEP_MUL, fold_step
 from .._segsum import Segments
 
 
@@ -143,7 +143,8 @@ def hashed_normals(keys, step: int, stream: int):
     from ..domain_decomposition.system import _hash_normal
 
     # ``step`` may be a 0-d int64 device tensor (the captured MD step graphs count steps on the device)
-    return _hash_normal(keys * _STEP_MUL + (step if isinstance(step, torch.Tensor) else int(step)), int(stream))
+    step = step if isinstance(step, torch.Tensor) else int(step)
+    return _hash_normal(keys * _STEP_MUL + fold_step(step), int(stream))
 
 
 def langevin_stream(seed: int) -> int:
@@ -222,9 +223,13 @@ def crescale_deps(k, tr_w, volume, kt, p0, beta, tau_p, dt, xi):
 # the box vectors as the columns of h, one step rescales h -> mu h, positions q -> mu q and momenta p^T -> p^T mu^-1,
 #   mu = I - (beta_T / (3 tau_P)) [(P0 - kT/V) I - P_int] dt + sqrt(2 beta_T kT dt / (3 V tau_P)) R,
 # R a 3x3 matrix of standard normals and P_int = (2 K - W) / V the pressure tensor (K = sum m v v^T / 2, W = dE/dstrain).
-# Rotations of the box are removed by symmetrising P_int and the noise, which is the same as symmetrising mu (their
-# Sec. 2.6, eqs. 2.46-2.47). A symmetric mu acts identically on row vectors, the convention here: cell -> cell mu,
-# positions -> x mu, velocities -> v mu^-1.
+# Rotations of the box are removed by symmetrising P_int and the noise (their Sec. 2.6). The kT/V drift belongs to the
+# full noise: symmetric noise has less variance off the diagonal, and with that drift the volume samples N instead of
+# N + 1 in P<V>/kT of an ideal gas. Here the symmetric generator
+#   A = -(beta_T / (3 tau_P)) (P0 I - P_int) dt + sqrt(2 beta_T kT dt / (3 V tau_P)) (R + R^T) / 2
+# acts through its exponential to second order, mu = I + A + A^2 / 2, whose A^2 supplies the drift of whatever noise
+# is used, also noise projected on a crystal's symmetry (FixSymmetry). A symmetric mu acts identically on row vectors,
+# the convention here: cell -> cell mu, positions -> x mu, velocities -> v mu^-1.
 
 
 def crescale_mu_aniso(k_tensor, w, volume, kt, p0, beta, tau_p, dt, r):
@@ -235,10 +240,9 @@ def crescale_mu_aniso(k_tensor, w, volume, kt, p0, beta, tau_p, dt, r):
     pint = (2 * k_tensor - w) / v
     pint = 0.5 * (pint + pint.transpose(1, 2))
     kt3 = kt[:, None, None] if torch.is_tensor(kt) else kt
-    drift = ((p0 - kt3 / v) * eye - pint) * (-(beta / (3 * tau_p)) * dt)
-    noise = torch.sqrt(2 * beta * kt3 * dt / (3 * v * tau_p)) * r
-    mu = eye + drift + noise
-    return 0.5 * (mu + mu.transpose(1, 2))
+    a = (p0 * eye - pint) * (-(beta / (3 * tau_p)) * dt) + torch.sqrt(2 * beta * kt3 * dt / (3 * v * tau_p)) * r
+    a = 0.5 * (a + a.transpose(1, 2))
+    return eye + a + 0.5 * a @ a
 
 
 def barostat_normals_aniso(sys_keys, step, seed):

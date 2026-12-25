@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Hashed noise (`noise="hash"`, `domains=`, Gaudi, `QTB`, `GLE`, replica
+  exchange) no longer repeats on neighbouring atoms after 1,000,003 steps
+  (#1092). Earlier Langevin runs of crystals beyond that length can have
+  error bars that are too small. Shorter runs are unchanged.
+
+- `Electrostatics` chooses its default Ewald and PME grids from each cell
+  (#1080). The fixed defaults lost accuracy in cells beyond about 30 Å.
+  Default energies change. Pass `grid` for the old values.
+
+- `CRescale(anisotropic=True)` no longer samples too small a volume (#1083).
+
+- `pimd(..., splitting="bcocb", constrain_centroid=...)` no longer loses
+  energy (#1077).
+
 - Large fp64 graphs of three elements on B200 use the 32-direction radial
   basis up to a sampled residual of 1.5e-9 instead of 1e-9. ASE calls on
   SrTiO3 near its ideal positions take 4 to 5% less time at 5,000 to 40,000

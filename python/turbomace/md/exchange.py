@@ -46,7 +46,7 @@ from typing import Optional, Sequence
 import numpy as np
 import torch
 
-from .._hashrng import KEY_MUL, OFFSET, STEP_MUL, STREAM_MUL, rounds, unit
+from .._hashrng import KEY_MUL, OFFSET, STEP_MUL, STREAM_MUL, fold_step, rounds, unit
 from .._validation import count
 from .._warn import TurboMACEWarning
 from .component import Component, Stage
@@ -66,7 +66,7 @@ def exchange_stream(seed: int) -> int:
 
 def hash_uniform(keys, step: int, stream: int):
     """Uniforms in ``(0, 1)`` from a counter-based hash of ``(keys, step, stream)`` (int64 ``keys``)."""
-    x = (keys.to(torch.int64) * _STEP_MUL + int(step)) * KEY_MUL + int(stream) * STREAM_MUL + OFFSET
+    x = (keys.to(torch.int64) * _STEP_MUL + fold_step(int(step))) * KEY_MUL + int(stream) * STREAM_MUL + OFFSET
     return unit(rounds(x), torch.float64)
 
 

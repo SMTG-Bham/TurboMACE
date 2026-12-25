@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 import torch
 
+from turbomace._hashrng import STEP_MUL, fold_step
 from turbomace.domain_decomposition.system import _hash_normal
 from turbomace.md.exchange import hash_uniform
 from turbomace.md.integrators import hashed_normals
@@ -71,6 +72,41 @@ def test_hashed_normals_take_a_device_step_counter():
     for step in (0, 1, 999):
         assert torch.equal(hashed_normals(keys, torch.tensor(step), 41), hashed_normals(keys, step, 41))
         assert torch.equal(hashed_normals(keys, step, 41), _frozen_hash_normal(keys * 1_000_003 + step, 41))
+
+
+def test_noise_does_not_come_back_on_the_next_atom():
+    """Atom ``j + 1`` at step ``s`` and atom ``j`` at step ``s + 1,000,003`` once shared their numbers (#1092)."""
+    keys = torch.arange(9)
+    for step in (0, 17, STEP_MUL - 1, 5 * STEP_MUL + 3):
+        now, later = (hashed_normals(keys, s, 41) for s in (step, step + STEP_MUL))
+        assert not (now[1:] == later[:-1]).any()
+        now, later = (hash_uniform(keys, s, 41) for s in (step, step + STEP_MUL))
+        assert not (now[1:] == later[:-1]).any()
+
+
+def test_fold_step_keeps_the_first_block_and_separates_the_others():
+    first = [-5, -1, 0, 1, 999, STEP_MUL - 1]
+    assert [fold_step(s) for s in first] == first
+    steps = first + [STEP_MUL, 7 * STEP_MUL + 11, 10**9, 10**12]
+    folded = [fold_step(s) for s in steps]
+    assert fold_step(np.array(steps, dtype=np.int64)).tolist() == folded
+    assert fold_step(torch.tensor(steps)).tolist() == folded
+    assert [fold_step(torch.tensor(s)).item() for s in steps] == folded
+    # The counters of block e of structure s fill [start, start + atoms * STEP_MUL): the smallest gap between two
+    # starts is the number of atoms per structure up to which no counter repeats (10^9 steps, 64 structures here).
+    starts = np.sort(np.array([(fold_step(e * STEP_MUL) + (s << 32) * STEP_MUL) % 2**64
+                               for e in range(1000) for s in range(64)], dtype=np.uint64))
+    assert np.diff(starts).min() / STEP_MUL > 1.6e7
+
+
+def test_gaudi_noise_matches_across_a_block_boundary():
+    from turbomace.gaudi.md_device import _Noise
+
+    noise = _Noise(4, np.ones(4), 300.0, 5, False, "langevin")
+    start = STEP_MUL - 16
+    drawn = noise._draw(noise.keys, start, 12)
+    for i in (0, 15, 16, noise.BLOCK - 1):
+        np.testing.assert_allclose(drawn[i], hashed_normals(torch.arange(4), start + i, 12).numpy(), rtol=1e-12)
 
 
 # bit patterns (float64 viewed as int64) of hash_uniform(KEYS, step, stream), captured before F03
