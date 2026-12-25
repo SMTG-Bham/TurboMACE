@@ -256,19 +256,22 @@
   second such list in a row it takes the fresh path for the next 1, 2, 4 … 32 calls; a reused list resets the count.
   On a B200 with MPA-0, 4,096-atom 0.05 Å jitter builds 7 lists instead of 29 and goes from 13–14% to 4% slower than
   `skin=0`. The other 52 cases of `bench auto-list-displacement` are unchanged.
+- Finished benchmark drivers and their reports moved to the TurboMACE data store. `turbomace bench` no longer runs
+  `expanded-water`, `grid-hint-store`, `omitted-pairs`, `spline-shells`, `training-graph`, `training-symcon-orders`,
+  `training-trace` or `tune-cache`. Links below to moved files show them at their last revision here.
 - `turbomace bench auto-list-displacement` (`bench/auto_list_displacement.py`) measures the automatic
   `compute(atoms)` neighbour list under larger displacements (#1025,
-  `bench/baselines/b200-auto-list-displacement-1025.md`). On a B200 it saves 29–76% up to 0.05 Å steps at 64 and
+  [`b200-auto-list-displacement-1025.md`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-auto-list-displacement-1025.md)). On a B200 it saves 29–76% up to 0.05 Å steps at 64 and
   512 atoms and costs at most 3.4% at 0.1–0.5 Å. Before backoff, 0.05 Å jitter at 4,096 atoms rebuilt a 0.32 Å list
   29 times without reuse and ran 13–14% slower than `skin=0`.
 - `turbomace bench first-md` (`bench/first_md.py`) times the first native MD trajectory in fresh processes
-  (#1025, `bench/baselines/b200-first-md-1025.md`). On a B200 with warm caches, the first 500-step MPA-0 trajectory
+  (#1025, [`b200-first-md-1025.md`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-first-md-1025.md)). On a B200 with warm caches, the first 500-step MPA-0 trajectory
   costs 49 ms (fp32) and 51 ms (mixed) more than a warm one. A second model instance in the same process still pays
   37–39 ms, so most of the cost is per instance. A kernel cache on GPFS and on local NVMe gives identical times.
   Fully cold compilation adds 3.2–3.7 s for MPA-0, mostly the CUDA driver's JIT.
 - `turbomace bench local-update-breakeven` (`bench/local_update_breakeven.py`) measures when `prepare_local_updates`
   repays its preparation for different mobile-site distributions (#1025,
-  `bench/baselines/b200-local-breakeven-1025.md`). On a B200 with MPA-0, compact sets (one site, clusters up to 128,
+  [`b200-local-breakeven-1025.md`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-local-breakeven-1025.md)). On a B200 with MPA-0, compact sets (one site, clusters up to 128,
   two separated clusters) break even after 2–7 calls in fp64 and 4–16 in mixed, at 3.0–15.6× faster calls. Scattered
   sets that reach the 75% region fallback never break even.
 - The SM100 crystal path (`TM_CRYSTAL_AUTO`) remembers a structure that failed its full repeat test, keyed on the
@@ -276,13 +279,13 @@
   within the mismatch probe's tolerance of a repeat, such as file round trips or `scale_atoms` rebuilds, used to pay
   the full test on every call. On a B200 a warm call on such a structure falls from +34% to +2% over
   `TM_CRYSTAL_AUTO=0` at 4,096 atoms in fp64 (mixed: +64% to +3%; 32,768 atoms: +16% to +1%). Acceptance is
-  unchanged in every build and workflow case of `bench/baselines/b200-crystal-admission-1024.md`.
+  unchanged in every build and workflow case of [`b200-crystal-admission-1024.md`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-crystal-admission-1024.md).
 - `turbomace bench crystal-admission` (`bench/crystal_admission.py`) measures which crystals the exact CUDA crystal
-  path accepts (#1024, `bench/baselines/b200-crystal-admission-1024.md`). On a B200, every direct ASE repeat is
+  path accepts (#1024, [`b200-crystal-admission-1024.md`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-crystal-admission-1024.md)). On a B200, every direct ASE repeat is
   accepted, decimal and unequal edges included. File round trips, `scale_atoms` rescaling, `make_supercell` and fcc
   primitive cells are rejected. The ASE calculator never reaches the path, which stops at 131,072 atoms. A static
   near-exact structure that is rejected costs 0.73–2.6 ms per warm call (16–64%).
-  Its `sequence` study (#1025, `bench/baselines/b200-crystal-sequences-1025.md`) accepts every frame of 200-frame
+  Its `sequence` study (#1025, [`b200-crystal-sequences-1025.md`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-crystal-sequences-1025.md)) accepts every frame of 200-frame
   internal-motion, strain and motif-alternation sequences. Internal motion costs 0.10 ms of verification per frame.
   Strained frames lose the prepared plan and pay about 0.40 ms, half of each accepted frame. Alternating motifs
   rebuild the one-entry basis graph on every switch. Its `defect` study adds two cases. A vacancy hopping in
@@ -291,30 +294,30 @@
   Its `strain` study qualifies `prepare_crystal_strain`'s direct periodic-basis path on uneven, orthorhombic, skew
   primitive, fcc and three-species cells from 4,096 to 20,480 atoms: 8–38× faster than `compute`, and within
   4e-14 eV/atom in fp64. The fcc primitive Al supercell is refused by both the basis path and the classifier.
-- `turbomace bench grid-hint-store` (`bench/grid_hint_store.py`) measures the six-pair CUDA spline grid hints per
-  kernel cache directory (#1024, `bench/baselines/b200-grid-hint-store-1024.md`). On a B200, storing a hint on GPFS
+- `turbomace bench grid-hint-store` ([`grid_hint_store.py`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/grid_hint_store.py)) measures the six-pair CUDA spline grid hints per
+  kernel cache directory (#1024, [`b200-grid-hint-store-1024.md`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-grid-hint-store-1024.md)). On a B200, storing a hint on GPFS
   takes 0.23 ms against 0.03 ms on local NVMe. A first write adds 4.6–5.2 ms, mostly the weight hash in the key
   that hits also pay, and a hit saves 17–22 ms on either filesystem.
 - `bench/skin_stretch_driver.py` gains `--batch`, `--reps`, `--widen` and two variable-cell cases without imposed
-  motion, `compress` and `anneal` (#1025, `bench/baselines/b200-stretch-batches-1025.md`). On a B200 the stretch
+  motion, `compress` and `anneal` (#1025, [`b200-stretch-batches-1025.md`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-stretch-batches-1025.md)). On a B200 the stretch
   check saves 54–57% under imposed motion at 8 structures. It stays dormant, within ±1.2%, in physical NPT. Batches
   above 8 systems or 2,048 atoms would need a multi-block native `cuda_md_stretch`.
 - `bench md-schedule` measures the SM100 fixed-cell schedule forced for other NVT baths and timesteps and for NVE
-  (#1025, `bench/baselines/b200-md-schedule-1025.md`). With MPA-0 on one B200, forcing it helps fp64 and the
+  (#1025, [`b200-md-schedule-1025.md`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-md-schedule-1025.md)). With MPA-0 on one B200, forcing it helps fp64 and the
   CrMnFeCoNi alloy at 0.5 fs (NVE: 2.9–9.8%) and loses at 2 fs. On current main, the shipped Si 512 NVT case
   saves 2.9–3.7% in fp64 but costs 6–12% in fp32 (16% with MP-0 mixed). In fp32 a 0.64 Å skin no longer makes a
   call cheaper, so only its extra rebuilds remain.
-- Omitted-pair reuse on liquids (#1019, `bench/baselines/b200-liquid-omitted-1019.md`): a documented no-go. On one
+- Omitted-pair reuse on liquids (#1019, [`b200-liquid-omitted-1019.md`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-liquid-omitted-1019.md)): a documented no-go. On one
   B200 with MPA-0, the #796 sparse check beats the best fixed width by at most 1.4% (Al 864, Al 500 fp64; water and
   Cu fp64 0.3–0.4%) and loses up to 9.3% elsewhere (Al 256, molten NaCl, Al 500 fp32). Positions wrapped every
   frame defeat it. `bench omitted-pairs --liquids` writes the trajectories.
 - `bench tune-cache` times CUDA calibration cache hits in fresh processes (#1023). On a B200 a first hit costs
   151 ms on GPFS and on local NVMe alike. 93 ms of it is the SHA-256 of the 110.8 MB extension and 47 ms the model
-  fingerprint, which every `autotune` call recomputes (`bench/baselines/b200-tune-cache-1023.md`).
-- `bench/relax_subspace_convergence.py` relaxes variable cells (`--cell frechet`, `--strain`, `--steps`, #1026).
+  fingerprint, which every `autotune` call recomputes ([`b200-tune-cache-1023.md`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-tune-cache-1023.md)).
+- [`relax_subspace_convergence.py`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/relax_subspace_convergence.py) relaxes variable cells (`--cell frechet`, `--strain`, `--steps`, #1026).
   On one B200 with MACE-OMAT-0 fp64, 115–198 batched evaluations per run, compact RFO and trust storage give the
   same steps and energies as dense storage and cut peak PyTorch memory from 1,012 to 142 MiB at 12 × 512 atoms
-  (`bench/baselines/relax-variable-cell-1026.md`).
+  ([`relax-variable-cell-1026.md`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/relax-variable-cell-1026.md)).
 - `turbomace bench cuda-spline-tables` (`bench/cuda_spline_tables.py`) measures CUDA spline tables one fresh process
   per case: the automatic choice against forced cubic, quintic and exact tables (#970), incremental growth of the
   element set (#971) and host builds (#972). It records table bytes, build and first-call times, steady-state time,
@@ -884,10 +887,10 @@
   (#849).
 - `bench.plumed_metad_grid` (`turbomace bench plumed-metad-grid`) measures direct against gridded one-dimensional
   PLUMED METAD at fixed histories: deposition, restart and evaluation cost, energy and force differences and the
-  grid boundary (#851). Results for 15 December are in `bench/baselines/plumed-metad-grid-2026-12-15.md`.
+  grid boundary (#851). Results for 15 December are in [`plumed-metad-grid-2026-12-15.md`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/plumed-metad-grid-2026-12-15.md).
 - `bench.plumed_walkers` (`turbomace bench plumed-walkers`) times PLUMED's per-step cost in `pimd` across walkers,
   beads and devices against the device `DistanceRestraint`, with passthrough inputs, PRINT and METAD variants (#851).
-  Results are in `bench/baselines/plumed-walkers-2026-12-15.md`, with B200 rows: about 20 µs per walker on both devices,
+  Results are in [`plumed-walkers-2026-12-15.md`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/plumed-walkers-2026-12-15.md), with B200 rows: about 20 µs per walker on both devices,
   plus about 0.1 ms per step on CUDA for the copies and synchronisation.
 - Passthrough PLUMED inputs may use `ENERGY` in one-bead PIMD runs. TurboMACE passes the model's energy, forces and,
   under a barostat, dE/dstrain, and keeps only PLUMED's added part, so a bias `B(U)` adds `dB/dU` times the model
