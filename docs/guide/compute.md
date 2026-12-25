@@ -84,9 +84,10 @@ Use `forces=False, stress=False` for energy alone. For repeated small moves of o
 On CUDA the usual force and stress call transfers the new positions and cell.
 The engine applies the current cell to the stored integer images. A change of
 species or periodic flags, a large displacement, or sufficient strain rebuilds
-the list. A list containing one structure preserves the batch axis. For larger
-than 262,144 atoms, dispersion, system inputs or disabled packed transfers,
-CUDA falls back to ordinary computation without a retained skin list.
+the list. A list containing one structure preserves the batch axis. From
+1,048,576 atoms, or with dispersion, system inputs or disabled packed transfers,
+CUDA falls back to ordinary computation without a retained skin list. Above
+262,144 atoms it also does so when `engine.regen_edges = 1` forces edge regeneration.
 
 When you request both forces and stress on a small CUDA system, the engine may evaluate the force rows alongside the virial. A forces-only call follows a different schedule.
 
@@ -341,7 +342,9 @@ using the same outputs. Check [accuracy](../accuracy.md) and measure the
 On A100 and B200, mixed linear kernels depend on the total atom count and the mean
 number of edges per atom across the batch. Four 64-atom structures can reach the
 256-atom A100 threshold in one call. The corresponding B200 threshold is 512.
-Above 64 edges per atom on average, both keep the small-row kernel through 768 atoms.
+Above 64 edges per atom on average, eligible forward products still switch there up to
+80 edges per atom and reverse products up to 128. Others keep the small-row kernel
+through 768 atoms.
 For a single element on a 108-SM A100, eligible mixed-precision message
 products can switch earlier, at 192 atoms in reverse and 216 in the
 forward pass. Set `TM_SM80_MIXED_PRODUCT=0` before loading the model to
@@ -397,7 +400,7 @@ cells. The engine checks the atom and edge counts when the graph changes.
 
 On B200, a 128-channel fp32 model can reuse each ordered edge record for
 two channels in the forward pass. The medium-size schedule applies above
-six and below 24 atoms per streaming multiprocessor (SM) with 32–64
+four and below 24 atoms per streaming multiprocessor (SM) with 32–128
 edges per atom on average. The skin counts unless
 [`TM_SKIN_ROWS`](../reference/configuration.md) leaves it out. No re-export is needed.
 

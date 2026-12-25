@@ -233,7 +233,9 @@ Report time per call across the transition as well as the steady state.
 For dense fixed cells, time the full sequence including both list builds
 before comparing warm calls. For 384 to 2,047 atoms on A100, compare
 automatic skin with a fixed skin over at least 128 calls. Use `skin=1.0`
-below 1,024 atoms and `skin=0.5` from 1,024 atoms. If displacement
+below 1,024 atoms and `skin=0.5` from 1,024 atoms. MP-0 and MPA-0 models can
+have automatic lists of up to 2 Å on A100 and B200. For these, use the width in
+`calc.neighbors.skin` after a call. If displacement
 invalidates the new list soon after call 16, the extra build can cost
 more than it saves. For the [call 128 trial](guide/compute.md#ase-calculator-lists),
 time at least 310 calls and compare with a run that leaves the inner skin
@@ -579,7 +581,7 @@ This changes fp32 rounding. Look for `SM80 scaled forward` with
 the original forward reduction.
 
 For three-element SM100 systems with at least two and fewer than three
-atoms per SM, benchmark the full force call with 32–96 edges per atom.
+atoms per SM, benchmark the full force call with 32–128 edges per atom.
 A receiver in this range divides its edges over five blocks in fp32 or
 three in mixed precision. Each block works on a disjoint set of edges.
 The first layer can also group edges by sender element at these sizes.
@@ -663,7 +665,8 @@ to SM100.
 
 ### Mid-sized mixed graphs
 
-Record the average neighbour count including the skin. The [dense mixed comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/mixed-crossover-2026-12-15.md)
+Record the average neighbour count inside the cutoff, which `TM_DEBUG=1`
+prints as `edges active`. With `TM_SKIN_ROWS=0` include the skin. The [dense mixed comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/mixed-crossover-2026-12-15.md)
 measures the cost of retaining small-row arithmetic for compressed cells.
 
 This paired B200 comparison uses the previous large-graph
