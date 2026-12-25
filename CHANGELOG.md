@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Large fp64 graphs of three elements on B200 use the 32-direction radial
+  basis up to a sampled residual of 1.5e-9 instead of 1e-9. ASE calls on
+  SrTiO3 near its ideal positions take 4 to 5% less time at 5,000 to 40,000
+  atoms. Forces changed by at most 1.4e-8 eV/Å in the newly included cases.
+
 - On A100 and B200, single-structure calls skip the neighbours in the skin.
   Each call moves the edges inside the cutoff to the front of each atom's
   list, and the convolutions stop there. CUDA MD with `skin="auto"` then uses

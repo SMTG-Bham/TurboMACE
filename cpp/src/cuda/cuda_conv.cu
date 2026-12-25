@@ -2523,8 +2523,9 @@ struct CConv : COp {
     CK(cudaStreamSynchronize(E.stream));
     const double err=E.spline_err+1.25*worst;
     // The spline's available slack alone can admit too large a
-    // perturbation of the folded linear map. Impose an independent cap.
-    const bool pass = std::isfinite(err) && err <= E.opt.spline_tol && worst <= 1.e-9;
+    // perturbation of the folded linear map. Impose an independent cap:
+    // measured force changes stay within 4e-8 eV/A up to it and reach 1.1e-7 by 3e-9.
+    const bool pass = std::isfinite(err) && err <= E.opt.spline_tol && worst <= 1.5e-9;
     if (env_flag("TM_DEBUG")) fprintf(stderr,"conv basis: projection pad %.2g used %d/%d err %.10g + 1.25 x %.10g pass %d\n",
       pad,used,nr,E.spline_err,worst,int(pass));
     if(!pass)return false;
