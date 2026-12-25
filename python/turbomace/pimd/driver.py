@@ -1138,6 +1138,7 @@ class _Run:
         self.omega = mode_frequencies(self.P, st.temperature, st.walker, ratios)
         self.coeff = free_ring_coefficients(self.omega, st.masses, self.dt, self.config.free_ring)
         self.bcocb = self.config.splitting == "bcocb"
+        self.ring_dt = 0.5 * self.dt if self.bcocb else self.dt  # the time of one free ring step
         self.coeff_half = free_ring_coefficients(self.omega, st.masses, 0.5 * self.dt, self.config.free_ring) \
             if self.bcocb else None
         self.keys = hashed_keys(mode_keys(_atom_ids(st), st.local, self.P, st.device))
@@ -1417,7 +1418,7 @@ class _Run:
             mu = mu - (x - self.cv_at) / st.walker_sum((g * mg).sum(-1))
         d = mu[st.walker][:, None] * mg
         q.add_(d[None])
-        p.add_((d * st.masses[:, None] / self.dt)[None])
+        p.add_((d * st.masses[:, None] / self.ring_dt)[None])
 
     def _tensors(self):
         st = self.state
