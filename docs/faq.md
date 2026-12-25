@@ -211,6 +211,13 @@ Compare `spline_tables_peak` with `spline_tables` in `model.engine.memory_report
 An explicit [coefficient budget](reference/configuration.md#metal-spline-memory)
 limits each table. Allow extra memory for the overlap and scratch buffers.
 
+## Why does export fail with a missing torch.jit.load?
+
+PyTorch 2.16 removed the loader for the TorchScript modules in MACE
+checkpoints. [Install the export extra](getting-started/installation.md)
+in a separate environment with PyTorch 2.3 through 2.15. You can keep
+your existing environment for calculations with the resulting `.tmace` file.
+
 ## Why did my exported file get smaller?
 
 The [exporter](guide/export.md#compact-symmetric-contractions) can remove

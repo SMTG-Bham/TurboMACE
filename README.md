@@ -29,7 +29,7 @@ pip install "turbomace[export]"
 
 The wheels run on the CPU or NVIDIA CUDA (compute capability 8.0 or newer) on Linux x86_64, and on the CPU or Metal on Apple Silicon macOS. CUDA uses the CUDA 13 libraries of PyPI's default PyTorch, which the `export` extra installs, and needs an NVIDIA driver for CUDA 13 (580 or newer). With a CUDA 12 build of PyTorch, add the CUDA 12 engine with `pip install "turbomace[export,cuda12]"`. For AMD HIP, older NVIDIA GPUs or LAMMPS on the GPU, [build from source](https://turbomace.readthedocs.io/en/latest/getting-started/installation.html#build-from-source).
 
-If you need a particular PyTorch build (CPU-only, a specific CUDA version or your cluster's), [install PyTorch](https://pytorch.org/get-started/locally/) first: pip keeps an existing PyTorch 2.3 or newer.
+If you need a particular PyTorch build (CPU-only, a specific CUDA version or your cluster's), [install PyTorch](https://pytorch.org/get-started/locally/) first. Export requires PyTorch 2.3 through 2.15. For PyTorch 2.16 or later, convert the model in a separate environment and use the resulting `.tmace` file.
 
 ## Quick example
 

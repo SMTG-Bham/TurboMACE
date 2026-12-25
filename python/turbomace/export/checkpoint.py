@@ -36,6 +36,7 @@ def _load_on_cpu(torch, path):
 def export_model_file(path, head=None, polar_pair_repulsion=None, heads=None):
     """Export a local mace-torch model, metatrain MACE training checkpoint or metatomic MACE archive.
 
+    Export requires PyTorch 2.3 through 2.15 for TorchScript support.
     Only load files you trust. This function unpickles the model on the CPU, including the TorchScript modules
     that e3nn generates, so a model saved on a GPU loads and exports on a machine without one. A
     metatrain checkpoint (``.ckpt``) or a scripted metatomic archive written by
@@ -45,6 +46,13 @@ def export_model_file(path, head=None, polar_pair_repulsion=None, heads=None):
     """
     os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
     import torch
+
+    if not callable(getattr(getattr(torch, "jit", None), "load", None)):
+        raise ImportError(
+            f"PyTorch {torch.__version__} lacks torch.jit.load, which MACE checkpoints require. "
+            "Export in a separate environment with 'torch>=2.3,<2.16' and 'turbomace[export]'. "
+            "You can use the exported .tmace file in your current environment."
+        )
 
     from .mace_export import UnsupportedModelError, export_model
 

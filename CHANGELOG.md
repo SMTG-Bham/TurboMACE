@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The `export` and `test` extras select PyTorch 2.3 through 2.15. The exporter explains how to convert a
+  checkpoint if PyTorch lacks `torch.jit.load`. Loading a `.tmace` file is unchanged (#1088).
+
 - `Phonons(..., symmetry=True)` evaluates only the displacements that crystal symmetry does not relate and rebuilds
   the forces of the others: 1 of 12 for diamond silicon, 4 of 30 for cubic SrTiO3. On four CPU cores 4 × 4 × 4
   supercells took 3.5 to 7 times less time. `symprec` sets the tolerance, checkpoints serve runs with and without it,
