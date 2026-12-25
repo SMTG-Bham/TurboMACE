@@ -55,6 +55,23 @@ def test_two_bead_double_well_against_quadrature(tmp_path):
     assert (r.bootstrap_draws, r.bootstrap_disconnected) == (8, 0)
 
 
+def test_bootstrap_blocks_span_vibrational_energy_correlations(tmp_path):
+    """An energy with a slowly varying amplitude has deep minima in its autocorrelation."""
+    from turbomace.pimd import statistical_inefficiency
+
+    windows = UmbrellaWindows.proton_transfer(0, 1, 2, [0.], .2, tmp_path)
+    windows.write()
+    t = np.arange(5000)
+    x = np.where(t % 2, -.5, 0.)
+    dv = .001 * (1 + np.cos(2 * np.pi * t / 400)) * np.cos(np.pi * t / 10) ** 2
+    frames = np.stack([x, dv, np.ones_like(x), np.ones_like(x)], axis=-1)[None]
+    np.savez(tmp_path / "isotope_windows.npz", times=t, frames=frames, centres=windows.centres,
+             kappa=windows.kappa, temperature=300., exchange=False, m0=[1.], m1=[2.])
+    r = umbrella_isotope_effect(windows, [-1., -.1, .1], barrier=0., n_bootstrap=0)
+    assert r.block_lengths[0] == np.ceil(statistical_inefficiency(dv))
+    assert r.block_lengths[0] > 10
+
+
 def test_bootstrap_draws_losing_overlap_preserve_full_data_estimate(tmp_path):
     # The two windows share just the first frame at x=0. Exchange resamples them together,
     # so dropping that frame from a draw leaves the two groups entirely disconnected.

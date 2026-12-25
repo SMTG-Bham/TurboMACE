@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- PIMD uses a second autocorrelation window to avoid underestimating the errors of slowly damped
+  vibrations. Reported errors and resampling blocks can grow, including for isotope windows (#1103).
+
 - `kinetic_isotope_effect` corrects the bootstrap errors for small replica counts. With one replica these
   errors are now `NaN`. The isotope ratios and free energies are unchanged (#1091).
 

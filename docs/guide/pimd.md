@@ -44,6 +44,12 @@ A list of structures launches independent walkers and returns a result per input
 
 `replica_mean` returns the mean of the walkers and its standard error. That error is the larger of two: the walkers' own errors combined, and the scatter between their means. A walker that ran for only a few correlation times gives too small an error of its own, but the scatter stays right. When the scatter is much larger, a warning says that the runs are too short. The free-energy and rate drivers combine their `replicas` in the same way, and `pooled_mean` does it for any other series.
 
+A vibrating molecule can retain energy correlations long after their first dip to zero.
+`statistical_inefficiency` uses the larger of the sum up to the first non-positive correlation
+after the minimum lag and a sum over [Sokal’s window](https://doi.org/10.1007/978-1-4899-0319-8_6)
+of five integrated correlation times. For small systems with weak friction, run many independent
+walkers. Even this longer window can underestimate the error when a run spans only a few damping times.
+
 For a bound reactant or a distance CV, `kinetic_isotope_effect` estimates the ratio error by resampling
 whole walkers at each point. The standard error includes a factor of `sqrt(R / (R - 1))` for `R` replicas.
 A single replica cannot give a bootstrap error, so those errors are `NaN`. Use several independent replicas
