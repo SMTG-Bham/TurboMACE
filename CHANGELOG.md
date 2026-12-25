@@ -11,6 +11,10 @@
   (#1080). The fixed defaults lost accuracy in cells beyond about 30 Å.
   Default energies change. Pass `grid` for the old values.
 
+- `Electrostatics("pme")` corrects the mesh with new weights that remove a
+  bias of about -0.03 meV per atom between unit charges (#1080). PME energies
+  and forces change slightly, also with a fixed `grid`.
+
 - `CRescale(anisotropic=True)` no longer samples too small a volume (#1083).
 
 - `pimd(..., splitting="bcocb", constrain_centroid=...)` no longer loses

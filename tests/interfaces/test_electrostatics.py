@@ -138,8 +138,8 @@ def test_direct_ewald_force_blocks_match_the_primitive_cell():
     np.testing.assert_allclose(repeated["stress"], unit["stress"], atol=1e-8, rtol=0)
 
 
-def ions(length, n=60):
-    rng = np.random.default_rng(3)
+def ions(length, n=60, seed=3):
+    rng = np.random.default_rng(seed)
     at = Atoms(f"Na{n}", positions=rng.uniform(0, length, (n, 3)), cell=[length] * 3, pbc=True)
     at.set_initial_charges(np.where(np.arange(n) % 2, 1.0, -1.0))
     return at
@@ -155,6 +155,25 @@ def test_default_grid_follows_the_cell(method, tolerance, length):
     result = Electrostatics(method).compute(at)
     assert np.sqrt(np.mean((result["forces"] - exact["forces"])**2)) < tolerance  # eV/Å
     assert abs(result["energy"] - exact["energy"]) / len(at) < tolerance
+
+
+@pytest.mark.parametrize("n", [15, 16])
+def test_mesh_smoothing_sums_the_aliases(n):
+    import torch
+    from turbomace.electrostatics import _smoothing
+
+    h = torch.fft.fftfreq(n, d=1/n, dtype=torch.float64)
+    aliases = torch.sinc(h[:, None] / n + torch.arange(-50, 51))**8
+    np.testing.assert_allclose(_smoothing(h, n), aliases.sum(1) / torch.sinc(h / n)**4, rtol=1e-12)
+
+
+@pytest.mark.parametrize("grid,tolerance", [(None, 1e-5), ((32,) * 3, 5e-5)])
+def test_pme_energy_is_unbiased(grid, tolerance):
+    """Old weights lowered every energy (#1080), by 0.03 meV per atom on the default grid and 0.3 at 0.75 Å."""
+    structures = [ions(24.0, seed=seed) for seed in range(4)]
+    exact = Electrostatics("ewald", grid=(16,) * 3).compute(structures, forces=False, stress=False)["energy"]
+    energy = Electrostatics("pme", grid=grid).compute(structures, forces=False, stress=False)["energy"]
+    np.testing.assert_allclose(energy / 60, exact / 60, atol=tolerance, rtol=0)  # eV per atom
 
 
 @pytest.mark.parametrize("method,tolerance", [("ewald", 2e-5), ("pme", 1e-3)])

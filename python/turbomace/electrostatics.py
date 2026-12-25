@@ -48,6 +48,17 @@ def _direct_potential(frac, q, inv_cell, grid, alpha):
     return potential
 
 
+def _smoothing(h, n):
+    """Per axis: what spreading a charge with cubic B-splines multiplies wave ``h`` of an ``n``-point mesh by.
+
+    Spreading and interpolating each scale the wave by ``sinc(x)^4``, ``x = h / n``, and mix in its aliases at
+    ``x + m``. Over charges at random places, the mean square error of the potential is least when the mesh
+    is divided by the square of ``sum_m sinc(x + m)^8 / sinc(x)^4``. The sum over ``m`` has this closed form."""
+    theta = 2 * math.pi * h / n
+    aliases = (1208 + 1191 * theta.cos() + 120 * (2 * theta).cos() + (3 * theta).cos()) / 2520
+    return aliases / torch.sinc(h / n)**4
+
+
 def _mesh_potential(frac, q, inv_cell, grid, alpha):
     # Cubic cardinal B-spline assignment and its adjoint interpolation (Essmann et al., 1995).
     dims = torch.tensor(grid, device=q.device)
@@ -64,9 +75,9 @@ def _mesh_potential(frac, q, inv_cell, grid, alpha):
     rho = torch.fft.fftn(density.reshape(grid))
     axes = [torch.fft.fftfreq(n, d=1/n, device=q.device, dtype=q.dtype) for n in grid]
     h = torch.stack(torch.meshgrid(*axes, indexing="ij"), -1)
-    # Squared inverse of the integer-sampled cubic assignment transform, Eq. 4.4.
-    assignment = ((2 + (2 * math.pi * h / dims).cos()) / 3).prod(-1)
-    field = torch.fft.ifftn(rho * _green(h, inv_cell, alpha) / assignment.square(), norm="forward").real
+    sx, sy, sz = (_smoothing(k, n) for k, n in zip(axes, grid))
+    smoothing = sx[:, None, None] * sy[:, None] * sz
+    field = torch.fft.ifftn(rho * _green(h, inv_cell, alpha) / smoothing.square(), norm="forward").real
     return (field.flatten()[sites] * w).sum(1)
 
 
