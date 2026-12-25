@@ -13,6 +13,8 @@ from .neighbors import build_graph
 
 # e²/(4 pi epsilon_0), eV Å.
 COULOMB = 14.3996454784255
+_MESH_STEP = 0.175  # automatic PME grid: largest spacing times alpha (0.5 Å at alpha = 0.35)
+_GRID_MARGIN = 1.1  # automatic grids fit cells this much longer: MD and relaxation keep the grid of the input cell
 
 
 def _green(indices, inv_cell, alpha):
@@ -72,7 +74,11 @@ class Electrostatics:
     """Fixed-charge potential on CPU or CUDA. Set atomic charges with Atoms.set_initial_charges.
 
     cutoff is in Å and alpha in inverse Å. For ewald, grid gives the maximum positive
-    Fourier index per axis (default 8). For pme it gives the FFT dimensions (default 32).
+    Fourier index per axis. For pme it gives the FFT dimensions. By default each structure
+    gets its own from the lengths of its cell vectors: the ewald sum then converges like the
+    pair sum at the cutoff, and the pme spacing is at most 0.175/alpha, which leaves force
+    errors of about 0.3 meV/Å between unit charges. MD and relaxation keep the grid of the
+    input cell. Set grid to compare energies of one structure at different cell sizes.
     Both use conducting boundaries and a uniform neutralizing background. DSF uses the
     shifted pair energy with zero at the cutoff and no position-independent self offset.
     """
@@ -89,10 +95,8 @@ class Electrostatics:
             raise ValueError("cutoff and alpha must be finite and positive (DSF also accepts alpha=0)")
         if method == "dsf" and grid is not None:
             raise ValueError("DSF has no reciprocal grid")
-        if grid is None:
-            grid = (32,) * 3 if method == "pme" else (8,) * 3
-        self.grid = tuple(operator.index(n) for n in grid)
-        if len(self.grid) != 3 or min(self.grid) < (4 if method == "pme" else 1):
+        self.grid = None if grid is None else tuple(operator.index(n) for n in grid)
+        if grid is not None and (len(self.grid) != 3 or min(self.grid) < (4 if method == "pme" else 1)):
             raise ValueError("grid needs three positive dimensions (at least four for PME)")
         dev = torch.device(device)
         if dev.type not in ("cpu", "cuda"):
@@ -103,6 +107,19 @@ class Electrostatics:
     @staticmethod
     def species_of(numbers):
         return np.asarray(numbers, dtype=np.int32)
+
+    def _grid(self, cell):
+        """The reciprocal grid for a ``cell`` (3, 3): the caller's, or one from the lengths of its vectors.
+
+        Ewald: a term of index ``n`` along a vector of length ``L`` has ``k >= 2 pi n / L``. Stopping at
+        ``k = 2 alpha^2 cutoff`` leaves ``exp(-k^2 / 4 alpha^2)`` as small as the pair term at the cutoff."""
+        if self.grid is not None or self.method == "dsf":
+            return self.grid
+        lengths = _GRID_MARGIN * np.linalg.norm(np.asarray(cell), axis=1)
+        if self.method == "ewald":
+            return tuple(max(1, math.ceil(self.alpha**2 * self.r_max * x / math.pi)) for x in lengths)
+        from scipy.fft import next_fast_len
+        return tuple(next_fast_len(max(4, math.ceil(self.alpha * x / _MESH_STEP)), real=True) for x in lengths)
 
     def _charges(self, at):
         if self.method != "dsf" and (not at.pbc.all() or abs(np.linalg.det(at.cell)) < 1e-10):
@@ -130,7 +147,8 @@ class Electrostatics:
 
             result = self.compute_torch(tensor(g.positions), None, tensor(g.system), tensor(g.sender),
                                         tensor(g.receiver), tensor(g.shifts), 1, forces=forces, virial=stress,
-                                        cells=tensor(cells), charges=tensor(q), counts=[len(at)], node_energy=node_energy)
+                                        cells=tensor(cells), charges=tensor(q), counts=[len(at)],
+                                        node_energy=node_energy, grids=[self._grid(at.cell)])
             energies.append(result["energy"].item())
             if forces:
                 gradients.append(result["forces"].cpu().numpy())
@@ -149,9 +167,10 @@ class Electrostatics:
         return result
 
     def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems, version=-1,
-                      *, cells, charges, counts, forces=True, virial=True, node_energy=False, out=None):
+                      *, cells, charges, counts, forces=True, virial=True, node_energy=False, out=None, grids=None):
         # The virial strains both Cartesian displacements (including periodic images) and
         # the reciprocal cell at fixed fractional coordinates. Return derivatives in eV.
+        # grids: the reciprocal grid of every system (default: chosen from cells).
         with torch.inference_mode(False), torch.set_grad_enabled(forces or virial):
             pos = positions.detach().clone().requires_grad_(forces)
             strain = pos.new_zeros((n_systems, 3, 3), requires_grad=virial)
@@ -175,13 +194,15 @@ class Electrostatics:
             atom = torch.zeros_like(charges).index_add(0, i, pair)
             if self.method != "dsf":
                 reciprocal = _direct_potential if self.method == "ewald" else _mesh_potential
+                if grids is None:
+                    grids = [self._grid(cell) for cell in cells.detach().cpu().numpy()]
                 parts = []
                 for s, (xyz, q) in enumerate(zip(pos.split(counts), charges.split(counts))):
                     cell = cells[s]
                     frac = xyz @ torch.linalg.inv(cell)
                     deformed = cell + cell @ strain[s] if virial else cell
                     volume = torch.linalg.det(deformed).abs()
-                    potential = reciprocal(frac, q, torch.linalg.inv(deformed), self.grid, self.alpha)
+                    potential = reciprocal(frac, q, torch.linalg.inv(deformed), grids[s], self.alpha)
                     parts.append(2 * math.pi / volume * q * potential
                                  - self.alpha / math.sqrt(math.pi) * q.square()
                                  - math.pi / (2 * self.alpha**2 * volume) * q * q.sum())
@@ -210,9 +231,11 @@ class _ChargeEvaluator(BatchedEvaluator):
     def __init__(self, model, structures, *args, **kwargs):
         super().__init__(model, structures, *args, **kwargs)
         self.atomic_charges = [model._charges(at) for at in structures]
+        self.grids = [model._grid(at.cell) for at in structures]  # kept as cells change: no energy jumps
 
     def model_inputs(self, batch, cell):
         if "charges" not in batch.nl:
             q = np.concatenate([self.atomic_charges[it.index] for it in batch.items])
             batch.nl["charges"] = torch.as_tensor(q, device=cell.device, dtype=cell.dtype)
-        return dict(charges=batch.nl["charges"], cells=cell, counts=batch.counts)
+        return dict(charges=batch.nl["charges"], cells=cell, counts=batch.counts,
+                    grids=[self.grids[it.index] for it in batch.items])
