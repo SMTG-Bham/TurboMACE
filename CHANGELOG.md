@@ -234,7 +234,7 @@
 
 - A100 now uses warp reductions to sum the virial and to finish summing
   energies during gradient clearing. Both preserve the order of additions.
-  See the [CUDA reduction measurements](bench/baselines/cuda-sm80-reductions.md).
+  The measurements (`cuda-sm80-reductions.md`) are in the TurboMACE data store.
 
 - On A100, CUDA checks eligible hidden spline bases on the GPU and can
   reuse a projection for identical weights. Wide quintic tables use one
@@ -318,8 +318,7 @@
 - `turbomace bench cuda-spline-tables` (`bench/cuda_spline_tables.py`) measures CUDA spline tables one fresh process
   per case: the automatic choice against forced cubic, quintic and exact tables (#970), incremental growth of the
   element set (#971) and host builds (#972). It records table bytes, build and first-call times, steady-state time,
-  device memory sampled through NVML and host RSS. The B200 results are in
-  [`bench/baselines/b200-spline-tables-970.md`](bench/baselines/b200-spline-tables-970.md):
+  device memory sampled through NVML and host RSS. On B200 (`b200-spline-tables-970.md` in the TurboMACE data store):
   - quintic is 23–27% faster than the exact MLP at 30 elements but 1.5–2.2× slower than cubic;
   - an automatic fallback to quintic first pays for an uncached over-budget cubic search (0.6 s fp32, 1.7 s fp64);
   - adding an element reuses 48–50 of about 60 pair tables at 12 elements but none at 8, and holds the old and new
