@@ -32,7 +32,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-from .._hashrng import STEP_MUL
+from .._hashrng import STEP_MUL, fold_step
 from .._segsum import Segments
 
 
@@ -143,7 +143,8 @@ def hashed_normals(keys, step: int, stream: int):
     from ..domain_decomposition.system import _hash_normal
 
     # ``step`` may be a 0-d int64 device tensor (the captured MD step graphs count steps on the device)
-    return _hash_normal(keys * _STEP_MUL + (step if isinstance(step, torch.Tensor) else int(step)), int(stream))
+    step = step if isinstance(step, torch.Tensor) else int(step)
+    return _hash_normal(keys * _STEP_MUL + fold_step(step), int(stream))
 
 
 def langevin_stream(seed: int) -> int:

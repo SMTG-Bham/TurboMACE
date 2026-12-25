@@ -16,9 +16,10 @@ Pinned by ``tests/test_hashrng.py``.
 import math
 
 MASK = 0x7FFFFFFFFFFFFFFF  # the 63 bits a counter keeps
-STEP_MUL = 1_000_003  # folds a step into a key: ``key * STEP_MUL + step``
+STEP_MUL = 1_000_003  # folds a step into a key: ``key * STEP_MUL + fold_step(step)``
 KEY_MUL, STREAM_MUL, OFFSET = 0x2545F491, 0x632BE5AB, 0x9E3779B9  # counter = key * KEY_MUL + c * STREAM_MUL + OFFSET
 _ROUND_MUL = 0x5851F42D4C957F2D
+_BLOCK_MUL = 0x1E3779B97F4A7C15  # 2^64 / golden ratio, low 62 bits: spreads the step blocks of fold_step evenly
 
 
 def rounds(x, n: int = 3):
@@ -28,6 +29,17 @@ def rounds(x, n: int = 3):
         x = (x * _ROUND_MUL) & MASK
         x = x ^ (x >> 31)
     return x
+
+
+def fold_step(step):
+    """The step's part of a counter ``key * STEP_MUL + fold_step(step)`` (an int, or an int64 tensor or array).
+
+    ``step`` itself in the first ``STEP_MUL`` steps. Each later block of ``STEP_MUL`` steps is moved far away:
+    unmoved, atom ``j + 1`` at step ``s`` would share its counter with atom ``j`` at step ``s + STEP_MUL``. Runs of
+    ``10^9`` steps keep all counters apart up to 1.7e7 atoms per structure and 64 structures. Negative times (the
+    quantum thermal bath's history) are left alone."""
+    block = step // STEP_MUL * (step >= 0)
+    return step + ((block * _BLOCK_MUL) & (MASK >> 1))
 
 
 def unit(x, real):
