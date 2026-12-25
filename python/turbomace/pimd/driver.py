@@ -1200,6 +1200,7 @@ class _Run:
         self.omega_ring = self.omega if st.sampling_masses is None else self.omega * torch.sqrt(st.masses / moving)
         self.coeff = free_ring_coefficients(self.omega_ring, moving, self.dt, self.config.free_ring)
         self.bcocb = self.config.splitting == "bcocb"
+        self.ring_dt = 0.5 * self.dt if self.bcocb else self.dt  # duration of the centroid drift in one ring step
         self.coeff_half = free_ring_coefficients(self.omega_ring, moving, self.dt, self.config.free_ring, half=True) \
             if self.bcocb else None
         self.keys = hashed_keys(mode_keys(_atom_ids(st), st.local, self.P, st.device))
@@ -1492,7 +1493,7 @@ class _Run:
             mu = mu - (x - self.cv_at) / st.walker_sum((g * mg).sum(-1))
         d = mu[st.walker][:, None] * mg
         q.add_(d[None])
-        p.add_((d * st.momentum_masses[:, None] / self.dt)[None])
+        p.add_((d * st.momentum_masses[:, None] / self.ring_dt)[None])
 
     def _tensors(self):
         st = self.state

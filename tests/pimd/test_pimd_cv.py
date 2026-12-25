@@ -105,6 +105,19 @@ def test_distance_difference_constraint_holds():
         assert r.beads.std(0).mean() > 0.01
 
 
+@pytest.mark.parametrize("splitting,free_ring", [("obabo", "exact"), ("bcocb", "exact"), ("bcocb", "cayley")])
+def test_held_centroid_conserves_energy(splitting, free_ring):
+    """Two free hydrogens held 1 Å apart rotate forever. BCOCB's impulses belong to half steps; with those of whole
+    steps they lost 29% of their energy in this run (#1077)."""
+    h2 = Atoms("HH", positions=[[0, 0, 0], [1.0, 0, 0]])
+    h2.set_velocities([[0, 0.02, 0], [0, -0.02, 0]])
+    res = pimd(h2, HarmonicTrap(0.0), constrain_centroid=(DistanceCV([(0, 1)]), 1.0), beads=1, temperature=300.0,
+               timestep=1.0, steps=1000, thermostat=None, splitting=splitting, free_ring=free_ring, log_interval=100)
+    e = res.log["conserved"]
+    assert e[0] > 0.1
+    np.testing.assert_allclose(e, e[0], rtol=1e-4)
+
+
 def test_restart_keeps_the_constraint(tmp_path):
     """The configuration records the variable and its values: a restart with another value is refused."""
     o = Atoms("OHO", positions=[[-1.1, 0, 0], [0.05, 0.2, 0], [1.0, 0.1, 0]])

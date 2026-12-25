@@ -83,6 +83,33 @@
   agree more closely. With MACE-MP-0 medium the RMS error against `radial="exact"` falls from 1.5 × 10⁻⁹ to
   2.8 × 10⁻¹⁰ eV/atom, and the pressure error by a factor of 3.6. Such energies shift by about 10⁻⁹ eV/atom (#1076).
 
+- Hashed noise (`noise="hash"`, `domains=`, Gaudi, `QTB`, `GLE`, replica
+  exchange) no longer repeats on neighbouring atoms after 1,000,003 steps
+  (#1092). Earlier Langevin runs of crystals beyond that length can have
+  error bars that are too small. Shorter runs are unchanged.
+
+- `Electrostatics` chooses its default Ewald and PME grids from each cell
+  (#1080). The fixed defaults lost accuracy in cells beyond about 30 Å.
+  Default energies change. Pass `grid` for the old values.
+
+- `Electrostatics("pme")` corrects the mesh with new weights that remove a
+  bias of about -0.03 meV per atom between unit charges (#1080). PME energies
+  and forces change slightly, also with a fixed `grid`.
+
+- `Electrostatics` forces and stresses on CUDA avoid a slow backward pass in
+  PyTorch. With default settings on B200, a PME call at 2,000 atoms takes
+  10 ms instead of 271, and DSF 7 ms instead of 267. Values are unchanged.
+
+- `CRescale(anisotropic=True)` no longer samples too small a volume (#1083).
+
+- `pimd(..., splitting="bcocb", constrain_centroid=...)` no longer loses
+  energy (#1077).
+
+- Large fp64 graphs of three elements on B200 use the 32-direction radial
+  basis up to a sampled residual of 1.5e-9 instead of 1e-9. ASE calls on
+  SrTiO3 near its ideal positions take 4 to 5% less time at 5,000 to 40,000
+  atoms. Forces changed by at most 1.4e-8 eV/Å in the newly included cases.
+
 - On A100 and B200, single-structure calls skip the neighbours in the skin.
   Each call moves the edges inside the cutoff to the front of each atom's
   list, and the convolutions stop there. CUDA MD with `skin="auto"` then uses

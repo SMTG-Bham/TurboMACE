@@ -68,6 +68,30 @@ def test_berendsen_scaling_factor():
             assert abs(r.log["temperature"][-1] - temp) < 1e-9
 
 
+@pytest.mark.parametrize("cubic", [False, True], ids=["full", "cubic"])
+def test_full_cell_rescaling_samples_the_ideal_gas_volume(cubic):
+    """``P <V> / kT = N + 1`` for free atoms; symmetrised noise with the full noise's drift gave ``N`` (#1083).
+    ``cubic``: the noise projected on a cubic group, as with ``FixSymmetry``."""
+    from turbomace.md.integrators import crescale_mu_aniso
+
+    n, runs, burn, steps = 4, 4000, 500, 3500
+    gen = torch.Generator().manual_seed(1)
+    kt = torch.ones(runs, dtype=torch.float64)
+    volume, total = torch.full((runs,), n + 1.0, dtype=torch.float64), 0.0
+    zero, eye = torch.zeros((runs, 3, 3), dtype=torch.float64), torch.eye(3, dtype=torch.float64)
+    for step in range(steps):
+        v = torch.randn((runs, n, 3), dtype=torch.float64, generator=gen)
+        k = 0.5 * v.transpose(1, 2) @ v
+        r = torch.randn((runs, 3, 3), dtype=torch.float64, generator=gen)
+        if cubic:
+            k, r = (x.diagonal(dim1=1, dim2=2).mean(1)[:, None, None] * eye for x in (k, r))
+        volume = volume * torch.linalg.det(crescale_mu_aniso(k, zero, volume, kt, 1.0, 0.02, 1.0, 1.0, r))
+        if step >= burn:
+            total = total + volume / (steps - burn)
+    assert float(total.std()) / runs**0.5 < 0.015
+    assert float(total.mean()) == pytest.approx(n + 1, abs=0.06)
+
+
 class CountingThermostat(Thermostat):
     """A toy component with per-system and per-atom state: counts the steps each system took and scales nothing."""
 

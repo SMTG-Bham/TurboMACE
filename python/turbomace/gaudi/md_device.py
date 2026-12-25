@@ -659,7 +659,8 @@ class _Noise:
     BLOCK = 32  # steps of noise drawn per call: one vectorised hash instead of ~30 small numpy ops per step
 
     def _draw(self, keys, b0: int, stream: int) -> np.ndarray:
-        ids = keys[None, :] * self.integ._STEP_MUL + np.arange(b0, b0 + self.BLOCK, dtype=np.int64)[:, None]
+        steps = np.arange(b0, b0 + self.BLOCK, dtype=np.int64)[:, None]
+        ids = keys[None, :] * self.integ._STEP_MUL + self.integ.fold_step(steps)
         return _hash_normals(ids.reshape(-1), int(stream)).reshape(self.BLOCK, len(keys), 3)
 
     def _normals(self, keys, nstep: int, stream: int) -> np.ndarray:

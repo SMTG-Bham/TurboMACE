@@ -65,7 +65,9 @@ total = tm.SumModel(model, coulomb)
 result = total.compute(atoms)
 ```
 
-`cutoff` is in Å and `alpha` in Å⁻¹. `SumModel` runs on CPU and CUDA, with every component on the same device. Use it with `compute`, MD and relaxation. See the [potential API](../reference/modules/turbomace.rst).
+`cutoff` is in Å and `alpha` in Å⁻¹. Ewald and PME choose their reciprocal grid from the cell of each structure, so the accuracy does not depend on its size. Default Ewald forces are converged like the real-space sum at the cutoff. For charges of ±1, default PME forces are within about 0.3 meV/Å and energies within about 0.01 meV per atom. These errors grow with the square of the charges. MD and relaxation keep the grid of the input cell. To compare energies across cell sizes, such as an equation of state, set `grid` yourself so that it does not change between points.
+
+`SumModel` runs on CPU and CUDA, with every component on the same device. Use it with `compute`, MD and relaxation. See the [potential API](../reference/modules/turbomace.rst).
 
 ## CPU performance
 
