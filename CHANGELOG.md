@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `kinetic_isotope_effect` corrects the bootstrap errors for small replica counts. With one replica these
+  errors are now `NaN`. The isotope ratios and free energies are unchanged (#1091).
+
 - The `export` and `test` extras select PyTorch 2.3 through 2.15. The exporter explains how to convert a
   checkpoint if PyTorch lacks `torch.jit.load`. Loading a `.tmace` file is unchanged (#1088).
 

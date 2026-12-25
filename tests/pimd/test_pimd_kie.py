@@ -106,7 +106,7 @@ def test_bound_reactant_classical_and_quantum():
     are returned on the grid."""
     one = kinetic_isotope_effect(hydrogen(), DoubleWell(), {"H": MD}, beads=1, temperature=300.0, replicas=1,
                                  points=11, **BOUND, **dict(KW, steps=200, discard=10.0))
-    assert one.ratio == pytest.approx(np.sqrt(MD / MH), rel=1e-12) and one.error < 1e-12
+    assert one.ratio == pytest.approx(np.sqrt(MD / MH), rel=1e-12) and np.isnan(one.error)
     q = kinetic_isotope_effect(hydrogen(), DoubleWell(), {"H": MD}, beads=8, temperature=300.0, replicas=2,
                                points=11, **BOUND, **dict(KW, steps=3000))
     assert q.ratio > 1.2 * q.prefactor and q.error < 0.2 * q.ratio
@@ -180,17 +180,41 @@ class TransferWell(HarmonicTrap):
         return e, f
 
 
-def test_one_distance_is_the_reduced_mass_ratio():
+def test_replica_bootstrap_uses_the_sample_variance():
+    """For two independent means the variance of their difference is the sum of their variances.
+    Average squared errors over 32 seeds (6,400 draws) so a 6% margin separates the R=2, 4 biases.
+    """
+    from turbomace.pimd.kie import _replica_errors
+
+    for replicas in (2, 4):
+        values = np.array([np.arange(replicas), 2 * np.arange(replicas)], dtype=float)
+
+        def estimate(pick):
+            df = values[np.arange(2)[:, None], pick].mean(axis=1)
+            return df[0] - df[1], 1., df, None
+
+        expected = values.var(axis=1, ddof=1) / replicas
+        errors = np.array([_replica_errors(estimate, 2, replicas, seed) for seed in range(32)])
+        np.testing.assert_allclose((errors ** 2).mean(axis=0), [expected.sum(), *expected], rtol=0.06)
+
+
+@pytest.mark.parametrize("replicas", [1, 2])
+def test_one_distance_is_the_reduced_mass_ratio(replicas):
     """Along one distance ``Z = 1/m_i + 1/m_j`` is constant: at one bead the kinetic isotope effect is the flux
     factors' ratio ``sqrt(mu_D / mu_H)`` of the reduced masses exactly."""
     pair = Atoms("HO", positions=[[0.0, 0.4, 0.0], [-0.6, 0.0, 0.0]])
     r = kinetic_isotope_effect(pair, TransferWell(v0=0.0), {"H": MD}, beads=1, x_reactant=0.5, x_barrier=0.8,
-                               cv=DistanceCV([(0, 1)]), temperature=300.0, replicas=2,
+                               cv=DistanceCV([(0, 1)]), temperature=300.0, replicas=replicas,
                                **dict(KW, steps=400, discard=10.0))
     mo = pair.get_masses()[1]
     exact = np.sqrt((1 / MH + 1 / mo) / (1 / MD + 1 / mo))
     assert r.ratio == pytest.approx(exact, rel=1e-12) and r.prefactor == pytest.approx(exact, rel=1e-12)
-    assert r.error < 1e-12 and r.delta_f_barrier == 0.0
+    assert r.delta_f_barrier == 0.0
+    errors = [r.error, r.delta_f_reactant_error, r.delta_f_barrier_error]
+    if replicas == 1:
+        assert np.isnan(errors).all()
+    else:
+        np.testing.assert_allclose(errors, 0., atol=1e-12)
     assert all(x.config["constrain_centroid"] is not None for x in r.results)
 
 

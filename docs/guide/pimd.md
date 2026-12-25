@@ -44,6 +44,11 @@ A list of structures launches independent walkers and returns a result per input
 
 `replica_mean` returns the mean of the walkers and its standard error. That error is the larger of two: the walkers' own errors combined, and the scatter between their means. A walker that ran for only a few correlation times gives too small an error of its own, but the scatter stays right. When the scatter is much larger, a warning says that the runs are too short. The free-energy and rate drivers combine their `replicas` in the same way, and `pooled_mean` does it for any other series.
 
+For a bound reactant or a distance CV, `kinetic_isotope_effect` estimates the ratio error by resampling
+whole walkers at each point. The standard error includes a factor of `sqrt(R / (R - 1))` for `R` replicas.
+A single replica cannot give a bootstrap error, so those errors are `NaN`. Use several independent replicas
+even when a single long run gives a stable mean.
+
 Walkers started from the same box are not independent at first. Until they have forgotten it, even the scatter is too small. For a liquid, start each walker from its own equilibrated box, or discard more of each run.
 
 For constant pressure, pass `barostat=CentroidBarostat(pressure=0.0)` (GPa), imported from `turbomace.pimd`. It needs fully periodic walkers and a CPU or CUDA model.
