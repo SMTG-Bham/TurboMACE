@@ -2,7 +2,8 @@
 
 The fixtures were recorded with the code before the classes (``tests/fixtures/ensembles_golden/record.py``, which
 lists the old arguments of every case); the inputs are in ``golden_cases``. The FIRE variants, which were later changed to follow the published algorithms, are
-compared with ``relax_45.npz`` (``record_45.py``) instead. Cross-environment
+compared with ``relax_45.npz`` (``record_45.py``) instead, and the full-cell barostat, corrected later, with
+``md_aniso.npz`` (``record_aniso.py``). Cross-environment
 recordings admit FP64 roundoff; repeated runs remain exactly equal (the md repeat runs in speculative chunks,
 ``TM_MD_SYNC=8``, against one sync per step). A subset of the recorded cases is replayed (``MD_NAMES``,
 ``RELAX_NAMES``): every thermostat, barostat mode and noise source pairing, and every optimiser with and without
@@ -72,7 +73,7 @@ def test_md_matches_recording_and_repeats_exactly(name, monkeypatch):
         monkeypatch.setenv("TM_MD_SYNC", str(sync))
         return MD._run_with_options(md_structures(), LJModel(), return_stats=True, **MD_CASES[name], **_md_new()[name])
 
-    ref = np.load(os.path.join(HERE, "md.npz"))
+    ref = np.load(os.path.join(HERE, "md_aniso.npz" if "_aniso_" in name else "md.npz"))
     res, _ = run(1)
     _compare(md_record(name, res), ref, name)
     repeated, st = run(8)
