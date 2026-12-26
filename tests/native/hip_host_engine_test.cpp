@@ -88,6 +88,7 @@ struct BoundaryNative {
   inline static bool direct = false;
   void set_static_io(bool on) { assert(hip_test::current_device == 0); direct = on; }
   void set_image_cells(uintptr_t) {}
+  void set_owned_rows(int64_t n, int64_t N) { assert(n == -1 && N == -1); }
   template <class... Args> void prepare_graph(Args...) {}
   void set_tile_rows(int64_t v) { assert(hip_test::current_device == 0); rows = v; }
   int64_t tile_rows() const { assert(hip_test::current_device == 0); return rows; }
