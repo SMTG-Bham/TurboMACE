@@ -1029,6 +1029,9 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | Setting | Effect |
 | --- | --- |
 | `TM_HIP_RTC_ADD=1` | Opt into the experimental generated addition kernel. `TM_JIT=0` disables it. |
+| `TM_HIP_RTC_SYMCON=1` | Compile [symmetric contractions](../guide/hip-runtime-preparation.md#compile-symmetric-contractions-on-demand) with HIPRTC for eager execution. `TM_JIT=0` disables generation. |
+| `TM_HIP_SYMCON_NODES` | Evaluate one node per channel thread (default) or share coefficients across two adjacent nodes (`2`) in generated kernels. |
+| `TM_SYMCON_JIT_PART`, `TM_SYMCON_JIT_MAX` | Limit walk nodes plus pairs per part and per operation. HIP defaults to 128 per part (64 with paired nodes), 20,000 overall. |
 | `TM_HIP_RTC_LIBRARY` | Absolute path to the required HIPRTC provider. |
 | `TM_HIP_RTC_CACHE` | Absolute persistent-cache directory. Unset for in-memory preparation only. |
 | `TM_HIP_SENDER=wave` | Experimental convolution sender with one channel slab per physical wave. Default `block`. Select before loading. |

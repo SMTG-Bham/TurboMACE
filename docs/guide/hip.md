@@ -619,6 +619,12 @@ polar evaluations, tiling and sender chunks run eagerly. Check
 output copies at this boundary, including warm-up calls. They exclude
 internal kernels and geometry checks. AMD hardware validation is pending.
 
+## Compare symmetric contractions
+
+The [HIPRTC guide](hip-runtime-preparation.md#compile-symmetric-contractions-on-demand)
+covers opt-in generation, shared coefficient loads and the
+`bench.hip --symcon` checks. The default uses the generic walk.
+
 ## Compare convolution senders
 
 Before loading, set `TM_HIP_SENDER=wave` to give one workgroup of 32 or 64 lanes

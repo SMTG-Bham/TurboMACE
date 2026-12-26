@@ -1,6 +1,6 @@
 # Test experimental HIP execution modes
 
-The default HIP engine uses eager execution and generic kernels. The following opt-ins produced correct outputs in scoped MI210 tests. Replay gave at most a 1% gain across the tested sizes. Radeon and wave32 remain unqualified. See [Run on AMD GPUs with HIP](hip.md) for supported inference and the [MI210 measurement notes](https://github.com/SMTG-Bham/TurboMACE/issues/209#issuecomment-7550407168) for test conditions. The MI210 tests passed for fp64 and fp32, each with exact and spline radials. Generated add was 2.8–3.2% slower in the measured cases. Peak-memory qualification remains pending.
+The default HIP engine uses eager execution and generic kernels. The generated add and replay options produced correct outputs in scoped MI210 tests. Replay gave at most a 1% gain across the tested sizes. Radeon and wave32 remain unqualified. See [Run on AMD GPUs with HIP](hip.md) for supported inference and the [MI210 measurement notes](https://github.com/SMTG-Bham/TurboMACE/issues/209#issuecomment-7550407168) for test conditions. The MI210 tests passed for fp64 and fp32, each with exact and spline radials. Generated add was 2.8–3.2% slower in the measured cases. Peak-memory qualification remains pending.
 
 ## Try a generated node-add kernel
 
@@ -8,9 +8,92 @@ Set `TM_HIP_RTC_ADD=1` and point `TM_HIP_RTC_LIBRARY` to the absolute path of th
 
 Check `model.engine.memory_report()["rtc_add_launches"]` after running a model containing the operation. Compare outputs with the default engine. A successful call can use a generic fallback, so a positive launch count is necessary to demonstrate coverage. The provider and its required embedded compilation inputs must stay fixed over a run.
 
+## Compile symmetric contractions on demand
+
+This experimental path needs an absolute `TM_HIP_RTC_LIBRARY` as above.
+It uses HIPRTC to specialise the depth-first walk (DFS) to the model's
+monomials, components and output slots. Enable it before loading a model.
+
+```bash
+export TM_HIP_RTC_LIBRARY=/opt/rocm/lib/libhiprtc.so
+export TM_HIP_RTC_CACHE="$HOME/.cache/turbomace/hiprtc"
+export TM_HIP_RTC_SYMCON=1
+export TM_HIP_SYMCON_NODES=1
+```
+
+One thread evaluates a channel of one node. Set `TM_HIP_SYMCON_NODES=2`
+to share each coefficient load across two adjacent nodes with the same
+element slot. A different slot runs separately. A missing second node
+produces no store. Every forward and backward kernel uses 128 threads
+per block. Use eager execution for these tests. Opting into HIPRTC
+disables experimental graph replay.
+
+The engine prepares and resolves every part in both directions before
+launching any of them. The first part writes all outputs. For input
+gradients, it respects the planner's overwrite decision. Later parts
+add partial sums in walk order. The engine reads current coefficient
+and element-slot pointers on every launch. A failed launch propagates
+to the caller, since replay could add a partial gradient twice.
+
+A missing compiler, rejected program or source limit selects the generic
+implementation and records a notice. Check `model.engine.memory_report()`
+for `rtc_symcon_preparations`, `rtc_symcon_launches`, `rtc_symcon_nodes`,
+`rtc_symcon_fallbacks`, cache hits and `rtc_symcon_retained_code_bytes`.
+The byte count covers retained host code objects. Driver allocations and
+loaded modules need an external profiler. Allocation errors and lost
+device contexts propagate.
+
+The walk must satisfy the ordinary DFS limits. There are at most 64
+input components, 64 output components, 64 coefficient pointers, 32 parts
+and 20,000 walk nodes plus output pairs. A monomial and its pairs must
+fit together. The compiler accepts at most 1 MiB of source per part and
+direction, and 16 MiB per operation. `TM_SYMCON_JIT_MAX` can lower the
+20,000 limit. `TM_SYMCON_JIT_PART` sets the target nodes plus pairs per
+part, capped at 2,000. It defaults to 128 for one node per thread and
+64 for two. Use the same value on both runs to isolate coefficient reuse.
+`TM_JIT=0` disables generation. `TM_SYMCON_DFS=0` selects the per-block
+implementation.
+
+### Qualify the generated programs
+
+Use a separate process for each setting. The first command checks
+overwrites, mixed species, tails, failures, repeats, workspace release
+and the CPU and MACE references. Check the skip summary and repeat it
+with `TM_HIP_SYMCON_NODES=2`. The benchmark checks timed submissions,
+including in the separate event-profile process. It rejects silent
+fallbacks. Run on the same idle card with fixed clocks and CPU affinity.
+
+```bash
+python -m pytest -m hip -rs tests/backends/hip/test_hip_inference.py \
+    -k 'symcon or all_variants_against_cpu_and_oracle'
+export TM_SYMCON_JIT_PART=64
+for mode in block walk rtc pair
+do
+    python -m bench.hip --symcon "$mode" --scopes graph --repeats 1 2 \
+        --variants residual density att scalar --event-calls 2 \
+        --require-controlled --output "symcon-$mode.json"
+done
+python -m bench.suite compare symcon-walk.json symcon-rtc.json \
+    --compare-hip-symcon --require-controlled
+python -m bench.suite compare symcon-rtc.json symcon-pair.json \
+    --compare-hip-symcon --require-controlled
+```
+
+For a trained model pass `--model model.tmace` with one variant.
+Compare cold and warmed wall time, atom-steps/s, per-operation events,
+peak device memory and host RSS. Investigate any slowdown above 3%.
+Check occupancy, memory bandwidth and spills on device.
+
+ROCm 6.3.4 compiled the two OMAT-0-medium layers for gfx90a and gfx1100.
+With the default part sizes the compiler reported zero vector-register
+spills and zero private segment bytes for all 248 code objects across
+the two targets, both precisions and both node counts. These are offline
+compiler results. Device accuracy and performance remain open in #226
+and #239.
+
 ## Test graph replay
 
-`TM_HIP_EXPERIMENTAL_GRAPH=1` enables an experimental replay path for untiled inference without polar ops, halos, per-atom virials, node inputs, profiling or HIPRTC add. `TM_GRAPH=0` disables it. The first eligible call warms resources. Other schedules use eager execution. Check `experimental_graph_captures` and `experimental_graph_replays` in `memory_report()` and compare changing geometry against eager results. A graph launch failure propagates to the caller.
+`TM_HIP_EXPERIMENTAL_GRAPH=1` enables an experimental replay path for untiled inference without polar ops, halos, per-atom virials, node inputs, profiling or HIPRTC kernels. `TM_GRAPH=0` disables it. The first eligible call warms resources. Other schedules use eager execution. Check `experimental_graph_captures` and `experimental_graph_replays` in `memory_report()` and compare changing geometry against eager results. A graph launch failure propagates to the caller.
 
 ## Check batched bead forces
 
