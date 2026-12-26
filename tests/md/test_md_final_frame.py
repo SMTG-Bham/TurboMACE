@@ -162,3 +162,62 @@ def test_retry_does_not_repeat_the_last_step(monkeypatch, count, persistent):
         check_calculator(model, out)
         np.testing.assert_array_equal(out.trajectory, old.trajectory)
         np.testing.assert_array_equal(out.atoms.get_velocities(), old.atoms.get_velocities())
+
+
+@pytest.mark.parametrize("error", ["runaway", "unrelated"])
+def test_only_the_failed_endpoint_is_lost(monkeypatch, error):
+    from turbomace.md import driver
+
+    model = load(PROGRAM, radial="exact")
+    md = config(model, CRescale())
+    reference = md.run(frames(), steps=5, temperature=200.)
+    original = driver._BatchedMDRun.evaluate
+
+    def evaluate(run, batch, *args, **kwargs):
+        if kwargs.get("final") and batch.S == 2:
+            if error == "unrelated":
+                raise RuntimeError("unexpected readout failure")
+            batch.runaway_error = "rejected endpoint"
+            batch.bad = batch.energy.new_tensor([True, False]) > 0
+            raise driver._Runaway("rejected endpoint")
+        return original(run, batch, *args, **kwargs)
+
+    monkeypatch.setattr(driver._BatchedMDRun, "evaluate", evaluate)
+    if error == "unrelated":
+        with pytest.raises(RuntimeError, match="unexpected readout failure"):
+            md.run(frames(), steps=5, temperature=200.)
+        return
+    with pytest.warns(UserWarning, match="rejected endpoint"):
+        (bad, good), stats = md.run(frames(), steps=5, temperature=200., return_stats=True)
+    assert bad.failed and bad.steps == good.steps == 5
+    assert stats.atom_steps == 5 * sum(map(len, frames())) and not stats.oom_retries
+    check_calculator(model, good)
+    np.testing.assert_array_equal(good.trajectory, reference[1].trajectory)
+    np.testing.assert_array_equal(good.atoms.get_velocities(), reference[1].atoms.get_velocities())
+
+
+def test_shared_walkers_stay_together_on_endpoint_oom(monkeypatch, tmp_path):
+    from turbomace.md import driver
+
+    model = load(PROGRAM, radial="exact")
+    history = tmp_path / "HILLS"
+    bias = Metadynamics(Distance(0, 1), .2, .01, 200., 5., 2, hills=[history], walkers=[0, 0])
+    md = config(model, CRescale())
+    original = driver._BatchedMDRun.evaluate
+
+    class AllocError(RuntimeError):
+        device_oom = True
+
+    def evaluate(run, batch, *args, **kwargs):
+        if kwargs.get("final"):
+            raise AllocError("endpoint allocation")
+        return original(run, batch, *args, **kwargs)
+
+    monkeypatch.setattr(driver._BatchedMDRun, "evaluate", evaluate)
+    with pytest.warns(UserWarning, match="replica group"):
+        results, stats = md.run(frames(), steps=5, temperature=200., bias=bias, return_stats=True)
+    assert all(item.failed and item.steps == 5 for item in results)
+    assert stats.oom_retries == 1 and stats.batches == 1
+    assert not history.exists()  # failed walkers cannot publish a successful restart history
+    for item in results:
+        np.testing.assert_array_equal(item.log["step"], np.arange(6))
