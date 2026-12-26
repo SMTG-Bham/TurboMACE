@@ -835,7 +835,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_CONV_FWD_BOUNDS=n` | Set the occupancy launch bound for specialised CUDA forward convolutions (normally 4 blocks in fp32 and 2 in fp64). For eligible ten-path mixed layers on B200, automatic tuning omits the bound on the unpaired forward kernel to avoid a compilation retry. The paired kernel keeps its own bound. Use 0 to omit the configurable bound. |
 | `TM_CONV_GHBUF=0/1` | Disable (0) or request (1) buffering of per-edge input gradients on CUDA. Automatic selection depends on free memory and checkpointing. `TM_CONV_GHBUF_MIN` and `TM_CONV_GHBUF_SUB` tune eligibility and subdivision. |
 | `TM_CONV_GHSKIP=0` | Store and sum the zero gradient rows of skin edges outside the cutoff in CUDA's buffered convolution. |
-| `TM_CONV_FIXED=0` | With `TM_DETERMINISTIC=1` or `TM_CONV_ATOMIC=0`, sum fp64 input gradients from per-edge rows instead of fixed-point integers. |
+| `TM_CONV_FIXED` | With `TM_DETERMINISTIC=1` or `TM_CONV_ATOMIC=0`, select per-edge input-gradient rows (`0`) or fixed-point sums (`1`). The default is `0` for fp32 and `1` for fp64. The fp32 option is experimental and requires an eligible untiled JIT receiver. Mixed precision, halo exchange and weighted repeated graphs keep their existing paths. |
 | `TM_CONV_L0=0` | Use the general kernels for the first CUDA convolution instead of those for scalar inputs. |
 | `TM_CONV_LOC=0` | Recompute spline lookup locations in each specialised CUDA convolution. This also disables direct ordered reads in the SM100 paired fp32 and mixed forward kernels. |
 | `TM_CONV_ORDER=0` | Walk each atom's edges in list order in the CUDA convolution forward. The default walks them in spline-table order, so neighbouring edges read neighbouring table rows (rounding-level change). |
@@ -1053,6 +1053,19 @@ batches use the host integrator. The direct `md_nve`, `md_nvt` and `relax_fire` 
 The other Gaudi2 variables are listed in [Run on Intel Gaudi2](../guide/gaudi.md).
 
 </details>
+
+### Deterministic CUDA sender sums
+
+For fp32 the optional integer receiver uses one 64-bit sum per sender component
+instead of storing a row for each edge. Values are rounded to the nearest
+multiple of `2^-36`. A bound based on all graph slots, including inactive
+neighbours, protects the sum even if every edge points to one sender. A
+non-finite or out-of-range contribution makes the engine discard that call,
+repeat it with per-edge rows and keep using rows for that convolution.
+`TM_DEBUG=1` reports the selected path and retries. Check `conv_gx` and
+`conv_gh_edge` in `engine.memory_report()` for the allocated bytes.
+The two paths can differ by rounding. Compare forces and stress on your
+model against fp64 before using the experimental option.
 
 ## Tunnelling splittings
 

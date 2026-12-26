@@ -184,7 +184,7 @@ from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 
-tm = load(export_model(make_model(**VARIANTS["chebyshev_basis"])), device="cuda", precision="fp64", radial="spline")
+tm = load(export_model(make_model(**VARIANTS["chebyshev_basis"])), device="cuda", precision=sys.argv[2], radial="spline")
 out = {}
 for copies in (1, 60):
     for skin in (0.0, 1.0):
@@ -199,7 +199,8 @@ np.savez(sys.argv[1], **out)
 OVER = "fixed-point dE/dH out of range"
 
 
-def test_recv_k_fp64_fixed_point_large_contributions(tmp_path):
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_recv_k_fixed_point_large_contributions(tmp_path, precision):
     """#766: the unscaled Chebyshev radial basis (r_max 3) gives dE/dH contributions far past the fixed-point pass's
     range (forces about 1e29). The pass flags them, and compute recomputes that first call with those convs on the
     per-edge rows, which they keep: the forces are finite and equal the rows' (TM_CONV_FIXED=0) bit for bit, with the
@@ -213,8 +214,10 @@ def test_recv_k_fp64_fixed_point_large_contributions(tmp_path):
             if k.startswith(("TM_CONV_", "TM_RECV_", "TM_DEBUG", "TM_GRAPH", "TM_DETERMINISTIC")):
                 env.pop(k)
         env.update(extra, TM_DETERMINISTIC="1", TM_DEBUG="1")
+        if precision == "fp32":
+            env.setdefault("TM_CONV_FIXED", "1")
         path = tmp_path / f"cheb_{tag}.npz"
-        r = run_python(CHEB_SCRIPT, path, cwd=ROOT, env=env, timeout=1800)
+        r = run_python(CHEB_SCRIPT, path, precision, cwd=ROOT, env=env, timeout=1800)
         assert (FIXED in r.stderr) == (tag != "rows"), r.stderr[-2000:]
         res[tag], errs[tag] = dict(np.load(path)), r.stderr
     calls = errs["fixed"].split("CALL ")
@@ -230,6 +233,35 @@ def test_recv_k_fp64_fixed_point_large_contributions(tmp_path):
 def _mem(err):
     """memory_report per model of a run: {model: (per-edge dE/dH row bytes, fixed-point sum bytes)}"""
     return {w[1]: (int(w[2]), int(w[3])) for w in (line.split() for line in err.splitlines()) if w[:1] == ["MEMREP"]}
+
+
+def test_recv_k_fp32_fixed_point():
+    """#1062. One int64 per component for the opt-in path. Check the allocation
+    and the direct, captured and replayed results in two fresh processes."""
+    _cuda()
+    options = {**DET, "TM_CONV_FIXED": "1", "TM_RECV_SPILL_OK": "1"}
+    got, err = _run("fp32", options)
+    assert FIXED in err and "planned but not taken" not in err and OVER not in err, err[-2000:]
+    rows, row_log = _run("fp32", DET)
+    assert FIXED not in row_log and all(gh and not gx for gh, gx in _mem(row_log).values())
+    _close(got, rows, 2e-5)
+    again, _ = _run("fp32", options, again=True)
+    for k, value in got.items():
+        assert np.array_equal(value, again[k]), k
+        if "/run" in k:
+            assert np.array_equal(value, got[k.rsplit("/run", 1)[0]]), k
+
+    _, log64 = _run("fp64", {**DET, "TM_RECV_SPILL_OK": "1"})
+    mem, mem64 = _mem(err), _mem(log64)
+    assert len(mem) == len(NAMES) and mem.keys() == mem64.keys()
+    for k, (gh, gx) in mem.items():
+        assert gh == 0 and gx > 0 and gx * 2 == mem64[k][1], (k, gh, gx, mem64[k])
+
+    tiled, tile_log = _run("fp32", options, 7)
+    assert FIXED not in tile_log and all(gh and not gx for gh, gx in _mem(tile_log).values())
+    _close(got, tiled, 2e-5)
+    _, atomic = _run("fp32", {**options, "TM_CONV_ATOMIC": "1"})
+    assert FIXED not in atomic
 
 
 def test_recv_k_fp64_fixed_point_plans_no_rows():
