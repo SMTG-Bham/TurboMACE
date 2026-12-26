@@ -10,7 +10,7 @@ Check `model.engine.memory_report()["rtc_add_launches"]` after running a model c
 
 ## Test graph replay
 
-`TM_HIP_EXPERIMENTAL_GRAPH=1` enables an experimental replay path for untiled inference without halos, per-atom virials, node inputs, profiling or HIPRTC add. `TM_GRAPH=0` disables it. The first eligible call warms resources. Other schedules use eager execution. Check `experimental_graph_captures` and `experimental_graph_replays` in `memory_report()` and compare changing geometry against eager results. A graph launch failure propagates to the caller.
+`TM_HIP_EXPERIMENTAL_GRAPH=1` enables an experimental replay path for untiled inference without polar ops, halos, per-atom virials, node inputs, profiling or HIPRTC add. `TM_GRAPH=0` disables it. The first eligible call warms resources. Other schedules use eager execution. Check `experimental_graph_captures` and `experimental_graph_replays` in `memory_report()` and compare changing geometry against eager results. A graph launch failure propagates to the caller.
 
 ## Check batched bead forces
 

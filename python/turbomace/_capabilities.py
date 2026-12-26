@@ -75,8 +75,9 @@ FEATURES = (
         cuda=_c("yes", "tiled up to the long-range stage; also mace-torch's box around an open structure (as on the CPU): "
                        "its k-vectors follow the positions, so such a call reads the positions back, rebuilds "
                        "them and runs no CUDA graph; refused under a domain decomposition"),
-        hip=_c("no", "not in the HIP build; loading a polar model raises `ValueError` naming the first polar op",
-               _src("build_tools/hip_transpile.py", "polar (long-range) models are not supported by the HIP backend")),
+        hip=_c("partial", "experimental MACE-POLAR with `TM_HIP_POLAR=1`, eager execution and fp64 electrostatics. "
+                          "Hardware qualification pending (#555)",
+               _src("build_tools/hip_transpile.py", "TM_HIP_POLAR")),
         metal=_c("yes", "the six polar ops run on the host in fp64, synchronising the GPU before each"))),
     dict(id="macefield", group="model", label="MACEField models (uniform electric field: polarisation, Born charges, susceptibility)",
          cells=dict(
@@ -347,8 +348,9 @@ _GAUDI = dict(
                                                        "splined GTO radial integrals are not supported")),
     radial_spline=_c("yes", "the default spline options"),
     radial_exact=_c("no", "`ValueError`", _src(_M, "device='hpu' supports radial='spline' with the default spline_tol only")),
-    polar=_c("no", "`NotImplementedError` at load: unsupported op kinds (#190)",
-             _src(_G, "the Gaudi backend cannot run this program yet")),
+    polar=_c("partial", "experimental `GaudiPolarModel` with a float64 PyTorch host readout. "
+                        "Hardware qualification pending (#190)",
+             _src("python/turbomace/gaudi/_polar.py", "class GaudiPolarModel:")),
     macefield=_c("no", "`NotImplementedError` at load: unsupported op kinds (#545)",
                  _src(_G, "the Gaudi backend cannot run this program yet")),
     maceles=_c("no", "`NotImplementedError` at load: unsupported op kinds (#544)",

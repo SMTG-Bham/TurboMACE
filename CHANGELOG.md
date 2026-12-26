@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add experimental MACE-POLAR kernels for HIP behind `TM_HIP_POLAR=1`. The AMD qualification
+  runner accepts `--polar-model` to require trained and synthetic checks in both precisions.
+  Hardware qualification is pending (#555).
+
 - Refresh periodic shifts in Gaudi tensor calls when a receiver or its system changes.
   Inference tensors now use the value check without reading PyTorch version counters (#190).
 

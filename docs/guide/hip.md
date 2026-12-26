@@ -18,6 +18,32 @@ Host calls build neighbour lists on CPU and finish device work before returning.
 
 The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons and thermochemistry](vibrations.md) and [Split independent structures across GPUs](multi-gpu.md) inference can use this route. An explicit D2, D3 or D4 correction runs on the host. TurboMACE's native MD, relaxation and PIMD drivers, torch-sim, LAMMPS and domain decomposition have no HIP path. See [Capability matrix](../reference/capabilities.md) for model coverage.
 
+## Check an experimental MACE-POLAR model
+
+Set `TM_HIP_POLAR=1` before loading a [MACE-POLAR export](polar.md). The six polar
+operations run on the GPU, including float64 electrostatics in both precisions.
+These kernels have compiled for gfx90a and gfx1100 with ROCm 6.3.4. Numerical validation
+on AMD hardware is pending (#555). The ordinary loader keeps its refusal without the switch.
+
+The host-array and CPU tensor paths return charges, dipoles and spin-channel densities.
+ROCm tensors use the caller stream for the output columns and the per-system dipole sum.
+Use `cells`, `pbc`, `total_charges`, `total_spins` and `external_fields` with the same
+conventions as on CPU. These small system inputs are staged on the host and may synchronise
+the previous call. Evaluations run eagerly, even with experimental graph replay enabled.
+MACELES and MACEField remain unsupported.
+
+For a hardware check use a local, single-head MACE-POLAR-1-S export. Set the gfx name to the
+architecture of logical device zero.
+
+```bash
+python scripts/hip/validate.py --expected-gfx gfx90a --polar-model polar-1-s.tmace --output build/hip-polar
+```
+
+The report records the model digest. The usual four generic checks and all four POLAR cases
+(synthetic and trained, fp64 and fp32 with exact radial evaluation) must run and pass.
+They compare isolated and batched systems to the fp64 CPU engine, then change fields on a reused
+graph. The two-stream test also runs when ROCm PyTorch is available.
+
 ## Keep tensors on the device
 
 Use a ROCm build of PyTorch that matches the native HIP runtime major and minor versions. PyTorch names a ROCm device `cuda:N` and TurboMACE names the same device `hip:N`.

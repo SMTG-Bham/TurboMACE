@@ -1022,6 +1022,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_HIP_RTC_ADD=1` | Opt into the experimental generated addition kernel. `TM_JIT=0` disables it. |
 | `TM_HIP_RTC_LIBRARY` | Absolute path to the required HIPRTC provider. |
 | `TM_HIP_RTC_CACHE` | Absolute persistent-cache directory. Unset for in-memory preparation only. |
+| `TM_HIP_POLAR=1` | Opt into experimental MACE-POLAR device kernels with float64 electrostatics. These calls run eagerly. |
 | `TM_HIP_EXPERIMENTAL_GRAPH=1` | Opt into graph capture on eligible schedules. `TM_GRAPH=0` disables it. |
 
 Qualification and limitations are in [Test experimental HIP execution modes](../guide/hip-runtime-preparation.md).
