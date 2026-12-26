@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- Return correctly shaped arrays for empty structure batches on CPU,
-  CUDA, Metal and HIP. Keep one empty structure distinct from zero systems
-  in both neighbour graph formats (#1146).
-
 - Add explicit `device hip` selection to the native LAMMPS and KOKKOS pair styles, with host-staged MPI, per-rank profiles and a separate ROCm library. Hardware qualification remains open (#254, #261).
 
 - Add opt-in HIP D3(BJ), ATM and D4 inference for host arrays and resident ROCm tensors, with per-system caches and a separate charge solver profile (#259, #264).
@@ -15,6 +11,10 @@
 - Route distributed MD and relaxation through opt-in HIP domains. Add checks for cross-grid restart, constraint handling, pressure, convergence and per-rank scaling (#265, #266).
 
 - Add experimental short-range ROCm domain evaluation with bounded, host-staged Gloo exchange, collective setup checks and a fixed-size scaling benchmark. AMD device qualification remains open (#260).
+
+- Return correctly shaped arrays for empty structure batches on CPU,
+  CUDA, Metal and HIP. Keep one empty structure distinct from zero systems
+  in both neighbour graph formats (#1146).
 
 - Expose ordered HIP halo exchange on prepared graphs with owned receiver
   rows and bounded column chunks. Validate peer indices and device spans,
