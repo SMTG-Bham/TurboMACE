@@ -232,7 +232,10 @@ def equal_outputs(before, after, periodic):
 def record_radial_status(tm, mode):
     # Preparation is lazy: inspect notices after compute, never just after load.
     mode["notices"] = list(tm.notices)
-    mode["spline_error"] = float(tm.spline_error)
+    error = float(tm.spline_error)
+    if not math.isfinite(error) or error < 0:
+        raise ValueError("invalid stored spline error")
+    mode["spline_error"] = error
     if mode["radial"] == "spline" and any("falling back to the exact radial MLP" in notice for notice in tm.notices):
         raise RuntimeError("spline qualification cannot pass with exact-radial fallback")
 
@@ -272,12 +275,9 @@ def check_radial_path(tm, mode):
                 for key, value in methods.items())
     if not methods or not valid or sum(methods.values()) != size:
         raise RuntimeError(f"expected {mode['radial']} on every radial operation, got {methods} ({size} table bytes)")
-    error = mode["spline_error"]
-    if not math.isfinite(error) or error < 0:
-        raise ValueError("invalid stored spline error")
     # This sample is diagnostic. Absolute oracle, repeatability and derivative gates are unchanged.
     if spline:
-        mode["stored_error_within_tol"] = error <= mode["spline_tol"]
+        mode["stored_error_within_tol"] = mode["spline_error"] <= mode["spline_tol"]
 
 
 def derivatives(tm, atoms, precision, radial):
@@ -334,6 +334,93 @@ def write_report(path, report):
     temporary.replace(path)
 
 
+def save_arrays(directory, stem, values):
+    """Keep lossless arrays and hash their contents independently of ZIP metadata."""
+    import numpy as np
+
+    arrays, manifest = {}, {}
+    for key, value in values.items():
+        array = np.asarray(value)
+        if array.dtype.kind not in "fiu" or not np.isfinite(array).all():
+            raise ValueError(f"invalid array {key} in {stem}")
+        arrays[key] = array
+        manifest[key] = dict(shape=list(array.shape), dtype=array.dtype.str,
+                             sha256=hashlib.sha256(array.tobytes(order="C")).hexdigest())
+    path = directory / f"{stem}.npz"
+    np.savez(path, **arrays)
+    return dict(file=path.name, file_sha256=sha256(path), arrays=manifest, sha256=json_hash(manifest))
+
+
+def graph_cases(cases, values):
+    """Split a raw native result, in the same units and layout as a single Atoms call."""
+
+    n = sum(len(atoms) for _, atoms in cases)
+    for key, shape in (("energy", (len(cases),)), ("forces", (n, 3)), ("node_energy", (n,)),
+                       ("dE_dstrain", (len(cases), 3, 3))):
+        if values[key].shape != shape:
+            raise ValueError(f"graph {key} shape {values[key].shape}, expected {shape}")
+    start = 0
+    for i, (name, atoms) in enumerate(cases):
+        end = start + len(atoms)
+        actual = dict(energy=values["energy"][i], forces=values["forces"][start:end],
+                      node_energy=values["node_energy"][start:end])
+        if atoms.pbc.all():
+            actual["stress"] = values["dE_dstrain"][i] / atoms.get_volume()
+        yield name, atoms, actual
+        start = end
+
+
+def fixed_graph_controls(tm, cases, references, directory, stem, backend):
+    """Use identical host graphs on CPU and HIP. Rebuild metadata on every call."""
+    from dataclasses import replace
+    import numpy as np
+    from turbomace.neighbors import build_graph
+
+    groups = [[case] for case in cases] + [cases[:3]]
+    rows = []
+    for i, group in enumerate(groups):
+        base, _, _ = build_graph([a for _, a in group], tm.r_max, tm.species_of)
+        order = np.random.default_rng(202).permutation(len(base.sender))
+        shuffled = replace(base, sender=base.sender[order], receiver=base.receiver[order],
+                           shifts=base.shifts[order], version=-1)
+        for kind, graph in (("native", base), ("permuted", shuffled)):
+            label = f"{stem}-group-{i}-{kind}"
+            inputs = {key: getattr(graph, key) for key in ("positions", "species", "system", "sender", "receiver", "shifts")}
+            row = dict(order=kind, group=[name for name, _ in group], n_edges=len(graph.sender),
+                       graph=save_arrays(directory, label + "-graph", inputs), cases=[])
+            first = {k: np.array(v, copy=True) for k, v in tm.compute_graph(graph, node_energy=True).items()}
+            row["outputs"] = save_arrays(directory, label, first)
+            for name, atoms, actual in graph_cases(group, first):
+                errors = absolute_errors(references[name], actual, len(atoms), bool(atoms.pbc.all()), backend)
+                row["cases"].append(dict(name=name, errors=errors))
+            repeat = tm.compute_graph(graph, node_energy=True)
+            row["identical_repeat"] = {k: bool(np.array_equal(v, repeat[k])) for k, v in first.items()}
+            if not all(row["identical_repeat"].values()):
+                row["repeat"] = save_arrays(directory, label + "-repeat", repeat)
+            rows.append(row)
+    return rows
+
+
+def float_oracle_control(model, cases, head, references, directory, stem):
+    """Compare the public MACE fp32 forward API with the unchanged fp64 acceptance oracle."""
+    from copy import deepcopy
+    import torch
+
+    rows = []
+    dtype = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float32)
+        diagnostic = deepcopy(model).float().eval()
+        for name, atoms in cases:
+            values = oracle(diagnostic, atoms, head)
+            actual = {k: v[0] if k in ("energy", "stress") else v for k, v in values.items()}
+            errors = absolute_errors(references[name], actual, len(atoms), bool(atoms.pbc.all()), "MACE fp32")
+            rows.append(dict(name=name, errors=errors, outputs=save_arrays(directory, f"{stem}-{name}", values)))
+    finally:
+        torch.set_default_dtype(dtype)
+    return rows
+
+
 def run(args, report, report_path):
     import numpy as np
 
@@ -377,7 +464,13 @@ def run(args, report, report_path):
         program.save(str(program_path))
         report["programs"].append(dict(head=head, path=str(program_path), sha256=sha256(program_path), meta=program.meta))
         references = {name: oracle(model, atoms, head) for name, atoms in cases}
-        for precision, radial, tol in settings(args.extra_spline_tol):
+        stem = f"head-{head_index}"
+        if args.diagnostics:
+            report["programs"][-1]["oracle"] = {
+                name: save_arrays(args.output, f"{stem}-oracle-{name}", value) for name, value in references.items()
+            }
+            write_report(report_path, report)
+        for mode_index, (precision, radial, tol) in enumerate(settings(args.extra_spline_tol)):
             label = f"{head}/{precision}/{radial}"
             if radial == "spline":
                 label += f"/{tol}"
@@ -387,6 +480,7 @@ def run(args, report, report_path):
             write_report(report_path, report)
             print(f"Checking {label}", flush=True)
             tm = None
+            before = len(failures)
             try:
                 tm = load(program, device=args.device, precision=precision, radial=radial, elements=elements,
                           spline_tol=tol, spline_mem_budget=args.spline_mem_budget_mib * 1024**2
@@ -406,18 +500,25 @@ def run(args, report, report_path):
                     passed = passed and all(all(row.values()) for row in [*repeats, released])
                     mode["cases"].append(dict(name=name, errors=errors, stress_applicable=periodic,
                                              identical_repeats=repeats, identical_after_release=released, passed=passed))
+                    if args.diagnostics:
+                        mode["cases"][-1]["outputs"] = save_arrays(args.output, f"{stem}-mode-{mode_index}-{name}", first)
                     if not passed:
                         failures.append(f"{label}/{name}")
                     write_report(report_path, report)
                 mode["derivatives"] = derivatives(tm, dict(cases)["short_triclinic"], precision, radial)
                 mode["derivatives"]["geometry"] = "short_triclinic"
+                if args.diagnostics and precision == "fp32" and radial == "exact":
+                    mode["fixed_graphs"] = fixed_graph_controls(
+                        tm, cases, references, args.output, f"{stem}-fp32-exact", report["backend"])
+                    if any(not all(row["identical_repeat"].values()) for row in mode["fixed_graphs"]):
+                        failures.append(f"{label}/graph-repeat")
                 check_radial_path(tm, mode)
                 mode["memory_report"] = tm.engine.memory_report()
                 if hip is not None:
                     mode["memory_stats"] = hip.memory_stats(device_index)
                 if mode["derivatives"]["passed"] is False:
                     failures.append(f"{label}/derivatives")
-                mode["status"] = "passed" if all(case["passed"] for case in mode["cases"]) and mode["derivatives"]["passed"] is not False else "failed"
+                mode["status"] = "passed" if len(failures) == before else "failed"
             except Exception as error:
                 mode.update(status="failed", error=f"{type(error).__name__}: {error}", traceback=traceback.format_exc())
                 failures.append(f"{label}/exception")
@@ -425,6 +526,14 @@ def run(args, report, report_path):
                 del tm
                 gc.collect()
                 write_report(report_path, report)
+        if args.diagnostics:
+            try:
+                report["programs"][-1]["mace_fp32"] = float_oracle_control(
+                    model, cases, head, references, args.output, f"{stem}-mace-fp32")
+            except Exception as error:
+                report["programs"][-1]["diagnostic_error"] = f"{type(error).__name__}: {error}"
+                failures.append(f"{head}/mace-fp32/exception")
+            write_report(report_path, report)
     report["failures"] = failures
     report["status"] = "failed" if failures else "passed"
     return 1 if failures else 0
@@ -441,6 +550,8 @@ def main(argv=None):
     device.add_argument("--cpu-control", action="store_true", help="write cpu-control.json for a native CPU comparison")
     parser.add_argument("--extra-spline-tol", action="append", type=float, default=[], metavar="TOL",
                         help="also evaluate a tighter fp64 spline setting, repeat for several tolerances")
+    parser.add_argument("--diagnostics", action="store_true",
+                        help="retain arrays, compare MACE fp32 and repeat individual, batched and shuffled fp32 exact graphs")
     parser.add_argument("--profile", choices=("auto", "materials", "organic"), default="auto")
     parser.add_argument("--spline-mem-budget-mib", type=int)
     args = parser.parse_args(argv)
@@ -465,7 +576,7 @@ def main(argv=None):
     command = [sys.executable, sys.argv[0], *(sys.argv[1:] if argv is None else argv)]
     report = dict(schema_version=1, status="running", started=datetime.now(timezone.utc).isoformat(),
                   command=command, units=UNITS,
-                  backend="CPU" if args.cpu_control else "HIP", device=args.device,
+                  diagnostics=args.diagnostics, backend="CPU" if args.cpu_control else "HIP", device=args.device,
                   purpose="cpu_control" if args.cpu_control else "hip_qualification",
                   gate_sources=["docs/accuracy.md", "tests/parity/test_parity_mace_torch.py::REAL_TOL",
                                 "tests/qualification/test_q1_parity.py", "tests/qualification/test_q2_consistency.py"],

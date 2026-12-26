@@ -204,7 +204,7 @@ def test_cpu_control_is_separate_and_keeps_default_cases(tmp_path, monkeypatch):
     dtype, threads = torch.get_default_dtype(), torch.get_num_threads()
     try:
         status = runner.main(["--checkpoint", str(checkpoint), "--checkpoint-sha256", runner.sha256(checkpoint),
-                              "--output", str(output), "--cpu-control", "--extra-spline-tol", "1e-8"])
+                              "--output", str(output), "--cpu-control", "--diagnostics", "--extra-spline-tol", "1e-8"])
     finally:
         torch.set_default_dtype(dtype)
         torch.set_num_threads(threads)
@@ -219,6 +219,47 @@ def test_cpu_control_is_separate_and_keeps_default_cases(tmp_path, monkeypatch):
         assert len(mode["cases"]) == 2 and "derivatives" in mode, mode.get("error")
         assert all(all(c["identical_after_release"].values()) for c in mode["cases"])
         assert bool(mode["spline_bytes"]) == (mode["radial"] == "spline")
+    program = report["programs"][0]
+    assert len(program["mace_fp32"]) == len(program["oracle"]) == 2
+    for name in ("short_triclinic", "cluster"):
+        assert runner.sha256(output / program["oracle"][name]["file"]) == program["oracle"][name]["file_sha256"]
+    graphs = report["modes"][2]["fixed_graphs"]
+    assert len(graphs) == 6
+    assert graphs[-1]["group"] == ["short_triclinic", "cluster"]
+    for row in graphs:
+        assert all(row["identical_repeat"].values())
+        assert [case["name"] for case in row["cases"]] == row["group"]
+        with np.load(output / row["outputs"]["file"], allow_pickle=False) as data:
+            assert set(data) == {"energy", "forces", "dE_dstrain", "node_energy"}
+    native, permuted = [row["graph"] for row in graphs[-2:]]
+    assert native["sha256"] != permuted["sha256"]
+    with np.load(output / native["file"]) as base, np.load(output / permuted["file"]) as shuffled:
+        order = np.random.default_rng(202).permutation(len(base["sender"]))
+        for key in base:
+            expected = base[key][order] if key in ("sender", "receiver", "shifts") else base[key]
+            np.testing.assert_array_equal(expected, shuffled[key])
     # A synthetic checkpoint may miss the trained-model gates. Never relabel those misses as passes.
     assert status == int(any(m["status"] != "passed" for m in report["modes"]))
     assert (report["status"] == "failed") == bool(status)
+
+
+def test_array_hash_includes_layout_and_rejects_corrupt_evidence(tmp_path):
+    array = np.arange(6, dtype=np.float64).reshape(2, 3)
+    save = runner.save_arrays
+    first = save(tmp_path, "a", {"forces": array})
+    assert first["sha256"] == save(tmp_path, "b", {"forces": np.asfortranarray(array)})["sha256"]
+    assert first["sha256"] != save(tmp_path, "c", {"forces": array.ravel()})["sha256"]
+    with pytest.raises(ValueError, match="invalid array"):
+        save(tmp_path, "d", {"forces": [float("inf")]})
+    assert not (tmp_path / "d.npz").exists()
+
+
+def test_graph_result_checks_layout_before_splitting():
+    from ase import Atoms
+
+    frame = Atoms("O", pbc=True, cell=np.eye(3)*2)
+    values = dict(energy=np.zeros(1), forces=np.zeros((1, 3)), node_energy=np.zeros(1), dE_dstrain=np.ones((1, 3, 3)))
+    ((_, _, result),) = runner.graph_cases([("test", frame)], values)
+    np.testing.assert_allclose(result["stress"], np.ones((3, 3))/8)
+    with pytest.raises(ValueError, match="graph dE_dstrain shape"):
+        list(runner.graph_cases([("test", frame)], dict(values, dE_dstrain=np.ones((3, 3)))))
