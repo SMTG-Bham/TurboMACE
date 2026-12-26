@@ -85,6 +85,8 @@ struct BoundaryNative {
       for (size_t k = 0; k < cols.size(); ++k) reinterpret_cast<double*>(dst)[k] = 10 + cols[k];
     });
   }
+  inline static bool direct = false;
+  void set_static_io(bool on) { assert(hip_test::current_device == 0); direct = on; }
   void set_image_cells(uintptr_t) {}
   template <class... Args> void prepare_graph(Args...) {}
   void set_tile_rows(int64_t v) { assert(hip_test::current_device == 0); rows = v; }
@@ -172,9 +174,15 @@ int main() {
     const double x[] = {1, 2, 3}, shifts[] = {0, 0, 0};
     const int32_t indices[] = {0};
     double energy = 0, force[3]{}, virial[9]{}, node = 0;
+    assert(!engine.static_io());
+    engine.set_static_io(true);
+    assert(engine.static_io() && BoundaryNative::direct);
     engine.compute(1, 1, 1, x, indices, indices, indices, indices, shifts, -1, true, true,
                    &energy, force, virial, &node);
     assert(pending.empty() && energy == 7 && node == 9);
+    assert(!BoundaryNative::direct && engine.static_io());  // host arrays stay staged
+    engine.set_static_io(false);
+    assert(!engine.static_io());
     for (int i = 0; i < 3; ++i) assert(force[i] == x[i]);
     for (double v : virial) assert(v == 8);
     assert(hip_test::current_device == 1);

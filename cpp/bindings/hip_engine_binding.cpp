@@ -59,6 +59,7 @@ void bind_hip_engine(nb::module_& m, const char* name) {
       .def_prop_rw("node_virial", &Engine::node_virial, &Engine::set_node_virial)
       .def_prop_rw("keep_narrow", &Engine::keep_narrow, &Engine::set_keep_narrow)
       .def_prop_rw("recompute_inputs", &Engine::recompute_inputs, &Engine::set_recompute_inputs)
+      .def_prop_rw("static_io", &Engine::static_io, &Engine::set_static_io)
       .def_prop_rw("sender_chunk_rows", &Engine::sender_chunk_rows, &Engine::set_sender_chunk_rows)
       .def_prop_rw("tile_rows", &Engine::tile_rows, &Engine::set_tile_rows)
       .def_prop_rw("auto_tile", &Engine::auto_tile, &Engine::set_auto_tile)

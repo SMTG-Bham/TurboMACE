@@ -18,14 +18,14 @@ inline bool experimental_graph_enabled() {
   return enabled;
 }
 
-// Experimental staged engine replay, used only by the explicit HIP opt-in.
+// Experimental staged and direct engine replay, used only by the explicit HIP opt-in.
 // Generic execution does not create graph resources or use automatic thresholds.
 // The key must identify every shape, schedule and device address captured by
 // enqueue(stream). That callback may enqueue device work only; its stream/BLAS
 // bindings must be restored by its own scope guard on both success and failure.
 class GraphReplay {
  public:
-  using Key = std::array<uint64_t, 17>;  // 9 canonical CUDA key fields, 7 staging addresses, epoch
+  using Key = std::array<uint64_t, 18>;  // shape, 7 IO addresses, epoch, direct/staged
   enum class Result { EagerDisabled, EagerWarmup, EagerFallback, Captured, Updated, Reinstantiated, Replayed };
 
   explicit GraphReplay(int device, bool enabled = false) : device_(device), enabled_(enabled) {
