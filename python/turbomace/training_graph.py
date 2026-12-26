@@ -541,7 +541,7 @@ class GraphedSteps:
         print(steps.stats)           # calls, hits, recordings, evictions, record_seconds, pool_bytes, ...
 
     Each call trains exactly one step on its batch. A batch's edges are first padded with :func:`pad_edges` up to the
-    next multiple of ``edge_bucket``, so batches whose edge counts differ by less than a bucket share a recording;
+    next multiple of ``edge_bucket``, so counts rounded to the same multiple can share a recording;
     atom counts and every other entry's shape stay exact, so a batch of another atom count is another shape. A shape
     seen for the first time is recorded with ``train_warmup=False`` (recording trains nothing) and then replayed.
     When ``max_graphs`` recordings are held, the least recently used one is dropped: its graph and memory pool are
@@ -637,11 +637,7 @@ class GraphedSteps:
             return ("value", value)
         return ("object", id(value))
 
-    def __call__(self, batch: dict) -> torch.Tensor:
-        """Pad ``batch``'s edges, then replay the recording of its shape (recording it first if it is new); returns
-        that recording's :attr:`GraphedStep.loss`."""
-        import time
-
+    def _prepare(self, batch):
         if not isinstance(batch, dict):
             raise ValueError("a batch is a dict of tensors")
         e = int(batch["sender"].shape[0])
@@ -651,6 +647,43 @@ class GraphedSteps:
         if self.n_systems is not None:
             n = int(self.n_systems(batch))
             key = key + (("n_systems", n),)
+        return batch, key, n, e
+
+    def plan(self, batches) -> dict:
+        """Predict hits, recordings, evictions and padding for a sequence, starting with an empty cache.
+
+        Use host batches to compare cache sizes and buckets without allocating CUDA graphs. The input
+        sequence must have the same layouts, labels and order as the training batches. This uses the
+        same shape keys and edge padding as training, including a custom ``n_systems`` function. No
+        model, loss or optimizer is called. The live cache and its statistics are unchanged. This
+        predicts counts only and does not check the numerical values or GPU memory requirements.
+        """
+        held = OrderedDict()
+        unique = set()
+        edges = padded = hits = recordings = 0
+        for raw in batches:
+            batch, key, _, e = self._prepare(raw)
+            edges += e
+            padded += int(batch["sender"].shape[0]) - e
+            if key in held:
+                held.move_to_end(key)
+                hits += 1
+            else:
+                if len(held) == self.max_graphs:
+                    held.popitem(last=False)
+                held[key] = None
+                unique.add(key)
+                recordings += 1
+        return dict(calls=hits + recordings, hits=hits, recordings=recordings,
+                    evictions=recordings - len(held), graphs=len(held), unique_shapes=len(unique),
+                    edges=edges, padded_edges=padded)
+
+    def __call__(self, batch: dict) -> torch.Tensor:
+        """Pad ``batch``'s edges, then replay the recording of its shape (recording it first if it is new); returns
+        that recording's :attr:`GraphedStep.loss`."""
+        import time
+
+        batch, key, n, e = self._prepare(batch)
         step = self._held.get(key)
         self.stats["calls"] += 1
         self.stats["edges"] += e
@@ -664,9 +697,14 @@ class GraphedSteps:
                                      f"{count}) to tell it from a batch of the same shapes with another number of "
                                      "systems: add one (the reference energies) or pass n_systems=")
             while len(self._held) >= self.max_graphs:
-                old, _ = self._held.popitem(last=False)
-                if not self.share_pool:  # a shared pool keeps what it has grown to while any recording uses it
+                old, evicted = self._held.popitem(last=False)
+                if self.last is evicted:
+                    self.last = None
+                del evicted  # release before measuring reserved memory or allocating the replacement
+                if not self.share_pool:
                     self._pool.pop(old, None)
+                elif not self._held:  # the last recording using the shared pool just went away
+                    self._pool.clear()
                 self.stats["evictions"] += 1
             device = batch["positions"].device
             torch.cuda.synchronize(device)
@@ -679,8 +717,13 @@ class GraphedSteps:
                                pool=self._pool_handle, **self.kwargs)
             self.stats["record_seconds"] += time.perf_counter() - t0
             torch.cuda.empty_cache()
-            self._pool[key if not self.share_pool else len(self._pool)] = max(
-                0, torch.cuda.memory_reserved(device) - reserved)
+            growth = max(0, torch.cuda.memory_reserved(device) - reserved)
+            if self.share_pool:
+                # One running total for the shared pool. A per-miss entry would grow without
+                # bound and make each later call sum the entire history of evictions.
+                self._pool[None] = self._pool.get(None, 0) + growth
+            else:
+                self._pool[key] = growth
             self._held[key] = step
             self.stats["recordings"] += 1
         else:

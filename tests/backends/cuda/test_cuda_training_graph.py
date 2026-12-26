@@ -484,7 +484,7 @@ def _raw_batches(program, dtype, seeds, pick):
     return out, tm.r_max
 
 
-@pytest.mark.parametrize("max_graphs,share_pool", [(8, False), (1, False), (8, True), (2, True)])
+@pytest.mark.parametrize("max_graphs,share_pool", [(8, False), (1, False), (8, True), (2, True), (1, True)])
 def test_bucketed_steps_train_as_eager_steps_across_shapes(max_graphs, share_pool):
     """GraphedSteps over batches of two atom counts and changing edge counts trains as the eager steps on the
     unpadded batches, step for step: one recording per (atom count, edge bucket), replayed on hits; with
@@ -509,7 +509,7 @@ def test_bucketed_steps_train_as_eager_steps_across_shapes(max_graphs, share_poo
     keys = {(int(b["positions"].shape[0]), -(-int(b["sender"].shape[0]) // 64)) for b, _ in batches}
     if share_pool:  # one pool for all: the second shape's recording reuses the first's working memory
         pools = {s.graph.pool() for s in steps._held.values()}
-        assert len(pools) == 1
+        assert len(pools) == 1 and len(steps._pool) == 1
     assert st["calls"] == len(batches) and st["hits"] + st["recordings"] == st["calls"]
     assert st["graphs"] == min(max_graphs, len(keys)) and st["evictions"] == st["recordings"] - st["graphs"]
     assert st["padded_edges"] > 0 and st["edges"] == sum(int(b["sender"].shape[0]) for b, _ in batches)

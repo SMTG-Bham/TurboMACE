@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Batch readout derivative seeds with `readout_features(..., seed_block=...)`
+  for weights, mixed-size coordinates and stress. Measure both directions
+  with `orientation="timed"` and optionally record the derivative block
+  with `capture=True` on CUDA (#804).
+
+- Bound memory accounting for shared CUDA graph pools when training
+  cycles through more shapes than fit in `GraphedSteps` (#802).
+
 - Keep normal-mode coordinates, momenta and endpoint forces between
   PIMD evaluations with `mode_state=True`. Save the mode state for exact
   continuation of the integration. Combine adjacent local PILE half-steps

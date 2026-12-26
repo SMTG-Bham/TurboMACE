@@ -89,7 +89,10 @@ class _Recording:
         self.example, self.n_systems, self.pool, self.kwargs = example, n_systems, pool, kwargs
 
     def __call__(self, batch):
-        assert {k: v.shape for k, v in batch.items()} == {k: v.shape for k, v in self.example.items()}
+        def shapes(data):
+            return {k: shapes(v) if isinstance(v, dict) else v.shape for k, v in data.items()}
+
+        assert shapes(batch) == shapes(self.example)
         self.loss = batch["energy"].sum()
         return self.loss
 
@@ -125,6 +128,44 @@ def test_graphed_steps_keep_one_recording_per_padded_shape(recordings):
     steps(_sized(4, 9))
     assert {k: steps.stats[k] for k in ("calls", "hits", "recordings", "evictions", "graphs", "edges", "padded_edges")} \
         == dict(calls=7, hits=3, recordings=4, evictions=2, graphs=2, edges=50, padded_edges=22)
+
+
+@pytest.mark.parametrize("slots,shared", [(1, True), (1, False), (3, True), (3, False)])
+def test_pool_bookkeeping_is_bounded_across_evictions(recordings, monkeypatch, slots, shared):
+    import weakref
+
+    steps = GraphedSteps(None, None, None, edge_bucket=None, max_graphs=slots, share_pool=shared)
+    refs = []
+    samples = iter([0, 1024] * 64)
+
+    def reserved(device):
+        # At most slots-1 old recordings survive when the replacement is allocated.
+        assert sum(ref() is not None for ref in refs) < slots
+        return next(samples)
+
+    monkeypatch.setattr(torch.cuda, "memory_reserved", reserved)
+    for i in range(64):
+        steps(_sized(3 + i % (slots + 1), 4))
+        refs.append(weakref.ref(steps.last))
+        assert len(steps._pool) <= (1 if shared else slots)
+    assert steps.stats["recordings"] == 64 and steps.stats["evictions"] == 64 - slots
+    assert steps.stats["pool_bytes"] == 1024 * (64 if shared and slots > 1 else slots)
+
+
+@pytest.mark.parametrize("bucket,slots", [(8, 2), (None, 4), (2, 1)])
+def test_shape_plan_predicts_actual_replay_counts_without_training(recordings, bucket, slots):
+    steps = GraphedSteps(None, None, None, r_max=3., edge_bucket=bucket, max_graphs=slots)
+    batches = [_sized(*size) for size in [(4, 0), (4, 8), (5, 8), (4, 7), (4, 9), (5, 8), (4, 7, 2)]]
+    batches.append(dict(batches[-1], inputs={"head": torch.ones(4, dtype=torch.int64)}))
+    plan = steps.plan(iter(batches))
+    assert not steps._held and steps.last is None and not steps.stats["calls"]
+    for batch in batches:
+        steps(batch)
+    counts = dict(steps.stats)
+    assert all(v == counts[k] for k, v in plan.items() if k in counts)
+    assert plan["unique_shapes"] == (5 if bucket == 8 else 6 if bucket == 2 else 7)
+    assert steps.plan(batches) == plan and steps.stats == counts
+    assert not steps.plan([])["calls"]
 
 
 def test_graphed_steps_tell_system_counts_apart(recordings):
