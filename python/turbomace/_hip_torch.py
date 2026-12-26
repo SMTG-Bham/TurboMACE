@@ -288,7 +288,11 @@ def prepare_graph(model, species, system, sender, receiver, shifts, n_systems, v
                                     ("image_shifts", shifts, (E, 3))):
             tensor(torch, value, name, device, torch.int32, shape)
         stream = torch.cuda.current_stream(device)
+        from ._hip_counts import edge_source
+
         model._prepared = None
+        model._prepared_counts = False
+        model._hip_edge_source = edge_source(sender, receiver, shifts, system, stream)
         model.engine.wait_stream(stream.cuda_stream)
         for value in (species, system, sender, receiver, shifts):
             value.record_stream(stream)

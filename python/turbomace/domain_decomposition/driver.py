@@ -250,6 +250,8 @@ class DomainSystem:
         cmode = os.environ.get("TM_DD_COUNTS", "")
         cuda = getattr(tm, "is_cuda", False) and not getattr(tm, "is_hip", False)
         use_counts = cuda and (cmode == "1" or (cmode != "0" and cells is not None))
+        if self._hip:
+            use_counts = mode == 1 and cmode != "0"
         if cuda and cmode not in ("0", "1") and mode < 0:  # automatic: stored edges where every rank has room
             use_counts = self._counts_only(use_counts, N, n_own, dev)  # (a collective; regen_edges is every rank's)
         if use_counts and cells is None:
@@ -287,7 +289,7 @@ class DomainSystem:
             tm.prepare_graph(self.species, self.system32, snd, rcv, sh, 1, self.version)
             n_edges = int(snd.numel())
             self.atom_edges = torch.bincount(rcv[:n_edges].to(torch.int64), minlength=N)[:n_own]  # work per owned atom
-            if cells:
+            if cells and (not self._hip or n_edges):
                 tm.set_cell_list(cells)
             self.counts_graph = False
         if self.cpu:
