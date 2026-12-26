@@ -105,6 +105,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "centred-energy": Benchmark("bench.centred_energy", STUDY, "force fine-tuning objectives on rMD17: total, centred, per-atom energy and forces only (#805)"),
     "training-graph-buckets": Benchmark("bench.training_graph_buckets", STUDY, "replayed training steps over batches of changing atom and edge counts (GraphedSteps' bounded cache) against eager steps: hit rate, recordings, pools, pass time (#802)"),
     "phonon-bloch": Benchmark("bench.phonon_bloch", STUDY, "exact force constants at any wave vector from the primitive cell (turbomace.bloch) against supercell phonons: time, memory, band error"),
+    "materials-transfer": Benchmark("bench.materials_transfer", STUDY, "compare energy losses, ridge and matrix optimizers on small periodic datasets with held-out stresses"),
     "hybrid-muon": Benchmark("bench.hybrid_muon", STUDY, "force fine-tuning on rMD17 with Adam everywhere against Muon on the channel matrices plus Adam (turbomace.optim)"),
     "qtb-anharmonic": Benchmark("bench.qtb_anharmonic", STUDY, "QTB leakage in a resonant anharmonic two-atom trap"),
     "gle-harmonic": Benchmark("bench.pimd_gle_harmonic", STUDY, "exact finite-timestep harmonic check of a GLE4MD/i-PI thermostat XML"),

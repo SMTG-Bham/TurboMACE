@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 import os
 import time
 
@@ -87,19 +88,43 @@ def _predict(net, data, offset, n):
     return torch.cat(es), torch.cat(fs)
 
 
+def _lr_factor(step, steps, warmup):
+    if warmup is None:
+        return 1.
+    if step <= warmup:
+        return step / warmup
+    # Count the last update too. The rate reaches zero immediately after it.
+    return .5 * (1. + math.cos(math.pi * (step - warmup) / (steps + 1 - warmup)))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("model")
     p.add_argument("data")
     p.add_argument("--molecules", nargs="+", default=["ethanol", "malonaldehyde", "uracil"])
     p.add_argument("--device", default="cuda")
-    p.add_argument("--dtype", default="float32")
+    p.add_argument("--dtype", choices=["float32", "float64"], default="float32")
+    p.add_argument("--arms", choices=["adam", "hybrid", "channels", "radial", "rms", "soap"],
+                   nargs="+", default=["adam", "hybrid"])
+    p.add_argument("--rates", type=float, nargs="+", default=RATES)
+    p.add_argument("--soap-rates", type=float, nargs="+", default=[1.e-5, 3.e-5, 1.e-4])
+    p.add_argument("--frequency", type=int, default=10, help="SOAP basis refresh period")
+    p.add_argument("--max-matrix-dim", type=int)
+    p.add_argument("--channel-fan-in", action="store_true")
+    p.add_argument("--warmup", type=int, help="linear warm-up steps followed by cosine decay, default constant")
     p.add_argument("--json")
     a = p.parse_args(argv)
+    if a.warmup is not None and not 0 < a.warmup < CHECKPOINTS[-1]:
+        p.error("warm-up must be positive and shorter than the fit")
+    if (a.frequency < 1 or a.max_matrix_dim is not None and a.max_matrix_dim < 1
+            or any(not 0 < lr < math.inf for lr in a.rates + a.soap_rates)):
+        p.error("provide finite positive learning rates, frequency and dimension")
+    if len(a.arms) != len(set(a.arms)):
+        p.error("provide each arm only once")
     import torch
 
     from turbomace import load
-    from turbomace.optim import hybrid_optimizer
+    from bench.materials_transfer import _channel_scales, _optimizer, _step, _storage
     from turbomace.program import Program
     from turbomace.training import TrainableProgram
 
@@ -113,23 +138,24 @@ def main(argv=None):
         trf, tre, trF, tid = _load(os.path.join(a.data, f"rmd17_{mol}_train_01.npz"), range(512, 576))
         vaf, vae, vaF, vid = _load(os.path.join(a.data, f"rmd17_{mol}_train_01.npz"), range(576, 608))
         tsf, tse, tsF, sid = _load(os.path.join(a.data, f"rmd17_{mol}_test_01.npz"), range(384, 480))
-        assert not (set(tid) & set(vid) or set(tid) & set(sid) or set(vid) & set(sid)), "frames shared"
+        if len(set(tid) | set(vid) | set(sid)) != len(tid) + len(vid) + len(sid):
+            raise ValueError(f"{mol} has repeated frame IDs")
         train = _Batches(model, trf, tre, trF, a.device, dtype)
         val = _Batches(model, vaf, vae, vaF, a.device, dtype)
         test = _Batches(model, tsf, tse, tsF, a.device, dtype)
         elements = sorted({int(z) for z in trf[0].numbers})
         out = {}
-        for arm in ("adam", "hybrid"):
+        for arm in a.arms:
             per_seed = []
             for seed in SEEDS:
                 best = None
-                times = []
-                for rate in RATES:
+                times, curve = [], []
+                search_start = time.perf_counter()
+                for rate in a.soap_rates if arm == "soap" else a.rates:
                     net = copy.deepcopy(base)
-                    if arm == "adam":
-                        opt = torch.optim.Adam([w for w in net.weights.values()], lr=rate, fused=cuda)
-                    else:
-                        opt = hybrid_optimizer(net, lr=rate, elements=elements, adam_kwargs=dict(fused=cuda))
+                    opt = _optimizer(net, "muon" if arm == "hybrid" else arm, rate, elements, a.frequency,
+                                     a.max_matrix_dim, fused=cuda)
+                    scales = _channel_scales(net) if a.channel_fan_in else []
                     rng = np.random.default_rng(seed)
                     order = [rng.choice(len(trf), 8, replace=False) for _ in range(CHECKPOINTS[-1])]
                     elapsed = 0.0
@@ -143,7 +169,10 @@ def main(argv=None):
                         loss = ((r - r.mean()) ** 2).mean() + ((f - f_ref) ** 2).mean()
                         opt.zero_grad()
                         loss.backward()
-                        opt.step()
+                        if a.warmup is not None:
+                            for group in opt.param_groups:
+                                group["lr"] = rate * _lr_factor(step, len(order), a.warmup)
+                        _step(opt, scales)
                         if cuda:
                             torch.cuda.synchronize()
                         elapsed += time.perf_counter() - t0
@@ -153,13 +182,19 @@ def main(argv=None):
                             ve, vf = _predict(net, val, offset, len(vaf))
                             score = float(((ve.double().cpu().numpy() - vae) ** 2).mean()
                                           + ((vf.double().cpu().numpy() - vaF.reshape(-1, 3)) ** 2).mean())
+                            if not math.isfinite(score):
+                                raise ValueError(f"non-finite validation score on {mol}, {arm}, step {step}")
+                            curve.append(dict(score=score, rate=rate, step=step, training_s=elapsed,
+                                              search_s=time.perf_counter() - search_start,
+                                              state_bytes=_storage(opt.state_dict())))
                             if best is None or score < best[0]:
-                                te, tf = _predict(net, test, offset, len(tsf))
-                                best = (score, rate, step,
-                                        float(np.abs(te.double().cpu().numpy() - tse).mean() * 1e3),
-                                        float(np.abs(tf.double().cpu().numpy() - tsF.reshape(-1, 3)).mean() * 1e3))
+                                best = (score, rate, step, offset, copy.deepcopy(net.state_dict()))
                     times.append(elapsed)
-                per_seed.append(dict(seed=seed, rate=best[1], steps=best[2], energy_mae=best[3], force_mae=best[4],
+                net.load_state_dict(best[4])
+                te, tf = _predict(net, test, best[3], len(tsf))
+                per_seed.append(dict(seed=seed, rate=best[1], steps=best[2], curve=curve,
+                                     energy_mae=float(np.abs(te.double().cpu().numpy() - tse).mean() * 1e3),
+                                     force_mae=float(np.abs(tf.double().cpu().numpy() - tsF.reshape(-1, 3)).mean() * 1e3),
                                      seconds_160=float(np.median(times))))
             out[arm] = per_seed
             med = lambda k: float(np.median([s[k] for s in per_seed]))  # noqa: E731
@@ -168,7 +203,8 @@ def main(argv=None):
         rows.append(dict(molecule=mol, elements=elements, **out))
     if a.json:
         with open(a.json, "w") as fh:
-            json.dump(dict(device=a.device, dtype=a.dtype, torch=torch.__version__, rows=rows), fh, indent=1)
+            json.dump(dict(device=a.device, dtype=a.dtype, torch=torch.__version__, options=vars(a), rows=rows),
+                      fh, indent=1, allow_nan=False)
 
 
 if __name__ == "__main__":

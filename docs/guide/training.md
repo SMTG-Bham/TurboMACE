@@ -208,6 +208,23 @@ an element or a composition direction, its energy offset cannot be predicted and
   - See the baselines [readout-ridge](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/readout-ridge-2026-12-15.md), [readout-sweeps](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/readout-sweeps-2026-12-15.md) and [its memory](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/readout-sweeps-memory-2026-12-19-rtx4080.md).
 - **Limits.** Small penalties give large weight changes: |d| ≈ 460 for ethanol, against weights of order 1. Validation alone picks such fits (λ = 1e-10 to 1e-7 on rMD17), and in 1000 K NVT they broke bonds the base model keeps in 3 of 10 molecules (ethanol, uracil, azobenzene). With a floor of λ = 1e-4, no fit broke a bond the base model keeps, at 1–16 meV more test energy error. Use a floor, or check force stability in hot dynamics, before running dynamics with the result; see the [16 December](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/readout-stability-2026-12-16-b200.md) and [19 December](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/readout-stability-2026-12-19-b200.md) stability baselines. Full fine-tuning reaches lower errors; this is a fast baseline or a starting point.
 
+## Compare fits on periodic systems
+
+Use `turbomace bench materials-transfer MODEL.tmace CASE --loo --json result.json`
+to compare readout ridge, Adam with several energy losses and matrix optimizers.
+The [input format and protocol](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/README.md)
+use separate ASE extended XYZ splits. Fit the reference energies on training
+data and choose the checkpoint on validation errors. Set `--targets` for
+energy per atom (meV), force components (meV/Å) and stress components (GPa)
+before running. The report charges each method for preparing its own fit,
+including ridge feature generation, and records the first time all three
+validation errors meet their targets.
+
+In the [small Ni/Cu and Si/Ge comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/materials-transfer-cpu-2026-12-26.md),
+ridge reached the three targets on both tasks. Its fitted forces changed
+by 65–68 meV/Å on unrelated structures. Include geometries outside the fit
+in `retention.xyz` to check this effect before running dynamics.
+
 ## Muon on the channel matrices
 
 `turbomace.optim.hybrid_optimizer` puts an orthogonalised-momentum (Muon) step on the hidden channel matrices and Adam on every other weight:
@@ -229,11 +246,36 @@ for batch in batches:
   - `"embedding"`, `"radial"`, `"contraction"`: the remaining weights.
 
   For MACE-OMAT-0 medium, Muon takes 25 tensors (35 matrices for H, C and O) and Adam the other 17. `elements` limits the element maps' Muon updates to the data's rows.
+- **Compact models and other roles.** `elements` uses atomic numbers, including after `TrainableProgram(..., elements=...)` has selected compact rows. To include the radial networks, pass `muon_roles=("channel", "element_channel", "radial")`. Scalars and vectors stay with Adam. Set `max_matrix_dim=512` to leave matrices larger than 512 along either dimension with Adam too.
 - **The step.** `ChannelMuon` keeps one momentum per matrix and batches equal shapes through five Newton–Schulz iterations. It scales the step by `0.2 √max(m, n)` to match Adam's update size.
+  - To set the RMS explicitly for each matrix, pass `normalize_rms=True`. Nonzero updates above the norm floor have RMS `lr * scale`.
   - A matrix with a non-finite gradient is skipped, and its momentum is kept.
   - Frozen weights (`requires_grad=False`) are left out.
   - `state_dict()` and `load_state_dict()` resume exactly.
 - **Results.** On #806's held-out rMD17 fine-tuning, the hybrid lowered the median test errors against Adam on every weight. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hybrid-muon-2026-12-15.md) (`turbomace bench hybrid-muon`). It is an option, not the default: three seeds on short, correlated trajectories are weak evidence.
+
+### Try SOAP on the channel matrices
+
+```python
+opt = hybrid_optimizer(net, matrix_optimizer="soap", lr=3e-5, adam_lr=1e-4,
+                       frequency=10, max_matrix_dim=512)
+```
+
+This variant of [SOAP](https://arxiv.org/abs/2409.11321) applies Adam in
+the eigenbases of exponentially averaged left and right gradient products.
+Each element matrix has its own pair of bases. On the first update and
+every `frequency` valid updates after that, a full eigensolve updates
+the bases. The first moment stays in the original coordinates. The
+second moment is diagonal in the moving basis. On refresh, squared
+overlaps of the axes carry that diagonal into the new basis. This
+approximates the covariance by dropping off-diagonal entries.
+
+Use float32 or float64 and tune the rate independently. Eigensolves
+require eager execution and can be expensive. Compare elapsed time and
+memory as well as steps. A nonfinite matrix skips its update and keeps
+its previous moments, bases and count. Save the optimizer state along
+with the model when resuming. Repeated eigenvalues can give different
+axes if they are recomputed from scratch.
 
 ## Choose a device and derivative
 

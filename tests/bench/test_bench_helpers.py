@@ -504,3 +504,156 @@ def test_mixed_readout_sweeps_and_selection_report(tmp_path, monkeypatch):
     assert calls.count("timed") == 2 and calls.count("weights") == calls.count("coordinates") == 2
     with pytest.raises(SystemExit):
         bench.main(["test", str(tmp_path), "--capture"])
+
+
+def test_materials_transfer_uses_only_training_offsets_and_validation_scores(tmp_path, monkeypatch):
+    import json
+
+    import numpy as np
+    from ase import Atoms
+    from ase.calculators.singlepoint import SinglePointCalculator
+    from ase.io import write
+
+    from bench import materials_transfer as bench
+    from support.model_cases import variant_export
+    from turbomace.program import Program
+
+    program = variant_export("residual")
+    monkeypatch.setattr(Program, "load", lambda path: program)
+
+    def sample(d, energy):
+        a = Atoms("H2", [[0., 0., 0.], [d, 0., 0.]], cell=[8.] * 3, pbc=True)
+        a.info["sample_id"] = f"d{d}"
+        a.calc = SinglePointCalculator(a, energy=energy, forces=np.zeros((2, 3)), stress=np.zeros(6))
+        return a
+
+    def save(part, *frames):
+        write(tmp_path / f"{part}.xyz", frames, format="extxyz")
+
+    save("train", sample(.7, 2.), sample(.9, 2.1))
+    save("validation", sample(.8, 2.2))
+    save("test", sample(.85, 2.3))
+    save("retention", sample(1.05, 0.))
+    path = tmp_path / "report.json"
+    args = ["model", str(tmp_path), "--json", str(path), "--loo", "--nve-steps", "2",
+            "--checkpoints", "1", "--rates", "1.e-5", "--soap-rates", "1.e-5"]
+    bench.main(args)
+    data, = json.loads(path.read_text())["results"]
+    assert data["rank"] == 1 and data["ridge"]["folds"] == 2
+    assert data["ridge"]["feature_bytes"] > 0 and len(data["ridge"]["loo_force_mev_a"]) == 2
+    assert set(data["arms"]) == set(bench.ARMS)
+    for name, row in data["arms"].items():
+        assert row["selected"] == np.argmin([r["score"] for r in row["curve"]])
+        assert row["first_hit_s"] == next((r["elapsed_s"] for r in row["curve"] if r["hit"]), None)
+        assert row["nve"]["completed"] == 1 and len(row["nve"]["range_mev_atom"]) == 1
+        assert row["total_s"] >= row["curve"][-1]["elapsed_s"] > 0
+        if name not in ("offset", "ridge"):
+            assert row["curve"][0]["state_bytes"] > 0
+    assert data["arms"]["offset"]["retention"]["force_delta_mev_a"] == 0.
+    save("test", sample(.85, 102.3))
+    bench.main(args + ["--arms", "offset", "ridge", "warm"])
+    other = json.loads(path.read_text())["results"][0]["arms"]
+    for name, new in other.items():
+        old = data["arms"][name]
+        assert new["selected"] == old["selected"]
+        assert new["calibration_ev"] == pytest.approx(old["calibration_ev"])
+        assert new["test"]["energy_mev_atom"] > old["test"]["energy_mev_atom"] + 4.e4
+        assert new["test"]["force_mev_a"] == pytest.approx(old["test"]["force_mev_a"])
+    save("train", sample(.7, 1.))
+    with pytest.raises(ValueError, match="determined by the offset"):
+        bench.main(args)
+    with pytest.raises(SystemExit):
+        bench.main(args + ["--targets", "15", "80", "nan"])
+
+
+def test_materials_transfer_rejects_repeated_frames(tmp_path):
+    from ase import Atoms
+    from ase.io import write
+    from bench.materials_transfer import _read
+
+    a = Atoms("HO", [[1., 2., 3.], [2., 2., 3.]], cell=[6.] * 3, pbc=True, info={"sample_id": "one"})
+    write(tmp_path / "train.xyz", a)
+    b = a[::-1]
+    b.translate([3., .22, 6.])
+    b.wrap()
+    write(tmp_path / "validation.xyz", b)
+    with pytest.raises(ValueError, match="sample_id"):
+        _read(tmp_path)
+    b.info["sample_id"] = "copy"
+    write(tmp_path / "validation.xyz", b)
+    with pytest.raises(ValueError, match="repeated geometry"):
+        _read(tmp_path)
+
+
+def test_materials_transfer_removes_only_composition_directions():
+    import numpy as np
+    from bench.materials_transfer import _projector, _score
+
+    counts = np.array([[2., 0., 0.], [0., 3., 3.], [1., 1., 1.], [4., 0., 0.]])
+    p = _projector(counts)
+    assert np.trace(p) == pytest.approx(2.)
+    np.testing.assert_allclose(p @ p, p, atol=1.e-14)
+    np.testing.assert_allclose(p @ counts, 0., atol=1.e-14)
+    score, hit = _score(dict(energy_mev_atom=5., force_mev_a=20., stress_gpa=.5), [5., 40., 1.])
+    assert hit and score == pytest.approx(1.5)
+
+
+@pytest.mark.parametrize("method", ["adam", "muon", "soap"])
+def test_channel_scaling_matches_explicit_optimizer_coordinates(method):
+    import torch
+    from bench.materials_transfer import _step
+    from turbomace.optim import ChannelMuon, ChannelSOAP
+
+    def make(p):
+        return {"adam": torch.optim.Adam, "muon": ChannelMuon, "soap": ChannelSOAP}[method]([p], lr=.01)
+
+    generator = torch.Generator().manual_seed(714)
+    w = torch.nn.Parameter(torch.randn(3, 5, dtype=torch.float64, generator=generator))
+    scale = 3. ** .5
+    u = torch.nn.Parameter(w.detach() * scale)
+    subject, reference = make(w), make(u)
+    for _ in range(3):
+        gradient = torch.randn(w.shape, dtype=w.dtype, generator=generator)
+        w.grad = gradient.clone()
+        ((u / scale) * gradient).sum().backward()
+        reference.step()
+        reference.zero_grad()
+        _step(subject, [(w, scale)])
+        torch.testing.assert_close(w.grad, gradient)
+        torch.testing.assert_close(w, u / scale)
+
+
+def test_rmd17_matrix_optimizer_search_and_held_out_evaluation(tmp_path, monkeypatch):
+    import json
+    import numpy as np
+    from bench import hybrid_muon as bench
+    from support.model_cases import variant_export
+    from turbomace.program import Program
+
+    program = variant_export("residual")
+    monkeypatch.setattr(Program, "load", lambda path: program)
+    monkeypatch.setattr(bench, "SEEDS", [17])
+    monkeypatch.setattr(bench, "CHECKPOINTS", [1, 2])
+    for k, split in enumerate(["train", "test"]):
+        xyz = np.zeros((620, 2, 3))
+        xyz[:, 1, 0] = np.linspace(.7, .8, len(xyz))
+        np.savez(tmp_path / f"rmd17_h2_{split}_01.npz", nuclear_charges=[1, 1], coords=xyz,
+                 forces=np.zeros_like(xyz), energies=np.zeros(len(xyz)), old_indices=np.arange(len(xyz)) + k * 1000)
+    output = tmp_path / "report.json"
+    args = ["case", str(tmp_path), "--device", "cpu", "--molecules", "h2", "--dtype", "float64",
+            "--arms", "adam", "hybrid", "soap", "--warmup", "1", "--rates", "3e-5", "--soap-rates", "2e-5",
+            "--channel-fan-in", "--json", str(output)]
+    bench.main(args)
+    row, = json.loads(output.read_text())["rows"]
+    for name in ("adam", "hybrid", "soap"):
+        case, = row[name]
+        assert case["rate"] == (2.e-5 if name == "soap" else 3.e-5)
+        assert case["steps"] == min(case["curve"], key=lambda r: r["score"])["step"]
+        first, last = case["curve"]
+        assert first["state_bytes"] > 0 and last["search_s"] > first["search_s"] > 0
+    assert bench._lr_factor(1, 160, None) == 1.
+    assert bench._lr_factor(2, 160, 8) == .25
+    assert bench._lr_factor(8, 160, 8) == 1.
+    assert 0. < bench._lr_factor(160, 160, 8) < .001
+    with pytest.raises(SystemExit):
+        bench.main(args + ["--warmup", "2"])

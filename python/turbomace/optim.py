@@ -1,11 +1,11 @@
-"""Orthogonalised-momentum (Muon) updates on a program's hidden channel maps, Adam on the rest (#806).
+"""Muon or SOAP on a program's hidden channel maps, Adam on the rest (#806).
 
 A program's hidden ``linear`` maps act on channel (multiplicity) space with the same matrix on every magnetic
 component, so each is one natural matrix for a matrix optimiser; an ``elem_linear`` map is one such matrix per
 element. :func:`parameter_roles` sorts a :class:`~turbomace.training.TrainableProgram`'s weights by role from the
-program's data flow; :class:`ChannelMuon` updates the channel matrices, batched over equal shapes; and
-:func:`hybrid_optimizer` pairs it with Adam for every other weight (embedding, radial MLP, symmetric contraction,
-readouts, ``e0``).
+program's data flow. :class:`ChannelMuon` batches channel matrices of equal shapes and :class:`ChannelSOAP`
+uses moving covariance eigenbases. :func:`hybrid_optimizer` pairs either with Adam for every other weight
+(embedding, radial MLP, symmetric contraction, readouts, ``e0``).
 
 The Muon step per matrix ``G`` (the gradient; for an element map, one element's rows): ``M <- mu M + G``, direction
 ``D = G + mu M`` (Nesterov) or ``M``, ``X = D / max(|D|_F, eps)``, five Newton-Schulz iterations ``A = X X^T``,
@@ -19,7 +19,9 @@ from typing import Dict, Iterable, List, Optional, Sequence
 
 import torch
 
-__all__ = ["parameter_roles", "ChannelMuon", "HybridOptimizer", "hybrid_optimizer"]
+from ._channel_soap import ChannelSOAP
+
+__all__ = ["parameter_roles", "ChannelMuon", "ChannelSOAP", "HybridOptimizer", "hybrid_optimizer"]
 
 _NS = (3.4445, -4.7750, 2.0315)
 _CHAIN = {"linear", "elem_linear", "act"}
@@ -104,6 +106,9 @@ class ChannelMuon(torch.optim.Optimizer):
     scale : float
         Update RMS factor: the step is ``lr scale sqrt(max(m, n))`` times the orthogonalised direction (default
         0.2, matching Adam's update RMS).
+    normalize_rms : bool
+        Explicitly scale each nonzero direction to update RMS ``lr * scale`` instead of relying
+        on unit singular values. The norm floor still applies to very small directions.
 
     Notes
     -----
@@ -113,17 +118,23 @@ class ChannelMuon(torch.optim.Optimizer):
     """
 
     def __init__(self, params, lr: float = 1e-4, momentum: float = 0.95, nesterov: bool = True, ns_steps: int = 5,
-                 eps: float = 1e-7, scale: float = 0.2):
+                 eps: float = 1e-7, scale: float = 0.2, normalize_rms: bool = False):
         if lr < 0 or not 0 <= momentum < 1 or ns_steps < 0 or eps <= 0:
             raise ValueError("lr >= 0, 0 <= momentum < 1, ns_steps >= 0 and eps > 0 are required")
         super().__init__(params, dict(lr=lr, momentum=momentum, nesterov=nesterov, ns_steps=ns_steps, eps=eps,
-                                      scale=scale, rows=None))
+                                      scale=scale, rows=None, normalize_rms=normalize_rms))
         for group in self.param_groups:
             for p in group["params"]:
                 if p.dim() not in (2, 3):
                     raise ValueError(f"ChannelMuon takes matrices (2-D) or element maps (3-D), not {tuple(p.shape)}")
         self._nonfinite = 0
         self._rows = {}
+
+    def load_state_dict(self, state_dict):
+        if any("ns_steps" not in g for g in state_dict["param_groups"]):
+            raise ValueError("expected a ChannelMuon optimizer state")
+        super().load_state_dict(state_dict)
+        self._rows.clear()  # the restored groups may select different element rows
 
     @property
     def nonfinite(self) -> int:
@@ -161,10 +172,10 @@ class ChannelMuon(torch.optim.Optimizer):
                                                            dtype=mdtype, device=p.device)
                 buf = state["momentum_buffer"]
                 key = (tuple(g.shape[-2:]), mdtype, p.device, group["momentum"], group["nesterov"],
-                       group["ns_steps"], group["eps"])
+                       group["ns_steps"], group["eps"], group.get("normalize_rms", False))
                 coeff = group["lr"] * group["scale"] * math.sqrt(max(g.shape[-2:]))
                 batches.setdefault(key, []).append((p, rows, g, buf.reshape(-1, *g.shape[-2:]), coeff))
-        for (shape, mdtype, device, mu, nesterov, steps, eps), items in batches.items():
+        for (shape, mdtype, device, mu, nesterov, steps, eps, normalize), items in batches.items():
             G = torch.cat([g for _, _, g, _, _ in items]).to(mdtype)
             B = torch.cat([b for _, _, _, b, _ in items])
             finite = torch.isfinite(G).all(dim=(-1, -2))[:, None, None]
@@ -179,6 +190,8 @@ class ChannelMuon(torch.optim.Optimizer):
             X = _newton_schulz(X if wide else X.transpose(-1, -2), steps)
             if not wide:
                 X = X.transpose(-1, -2)
+            if normalize:
+                X = X * (math.sqrt(min(shape)) / X.norm(dim=(-1, -2), keepdim=True).clamp_min(eps))
             parts = torch._foreach_mul(list(X.split(counts)), [c for _, _, _, _, c in items])
             flat = [(p, u[0]) for (p, rows, _, _, _), u in zip(items, parts) if rows is None]
             if flat:
@@ -191,7 +204,7 @@ class ChannelMuon(torch.optim.Optimizer):
 
 
 class HybridOptimizer:
-    """Several optimisers stepped together (Muon on channel matrices, Adam on the rest): ``step``, ``zero_grad``,
+    """Several optimisers stepped together (Muon or SOAP on channel matrices, Adam on the rest): ``step``, ``zero_grad``,
     ``state_dict`` and ``load_state_dict`` act on each in turn."""
 
     def __init__(self, optimizers: Sequence[torch.optim.Optimizer]):
@@ -223,35 +236,53 @@ class HybridOptimizer:
 
 def hybrid_optimizer(net, lr: float = 1e-4, *, adam_lr: Optional[float] = None, elements: Optional[Iterable[int]] = None,
                      muon_roles: Sequence[str] = ("channel", "element_channel"), adam_kwargs: Optional[dict] = None,
-                     **muon_kwargs) -> HybridOptimizer:
-    """Muon on ``net``'s channel matrices and Adam on every other trainable weight.
+                     max_matrix_dim: Optional[int] = None, matrix_optimizer: str = "muon",
+                     **matrix_kwargs) -> HybridOptimizer:
+    """Muon or SOAP on ``net``'s channel matrices and Adam on every other trainable weight.
 
     Parameters
     ----------
     net : TrainableProgram
         The module; weights with ``requires_grad=False`` are left out (frozen).
     lr : float
-        Muon's learning rate, and Adam's unless ``adam_lr`` is given.
+        The matrix optimizer's learning rate, and Adam's unless ``adam_lr`` is given.
     elements : iterable of int, optional
-        Atomic numbers whose rows of the element maps are updated by Muon (default: every element of the model).
-        Rows of other elements get no Muon update; pass the training data's elements to save work.
+        Atomic numbers whose rows of the element maps receive matrix updates (default: every active element).
+        Pass the training data's elements to save work.
     muon_roles : sequence of str
-        Roles (:func:`parameter_roles`) given to Muon (default the channel matrices). ``()`` gives Adam everywhere.
+        Roles (:func:`parameter_roles`) given to the matrix optimizer, including for SOAP. ``()`` gives Adam everywhere.
     adam_kwargs : dict, optional
         Further arguments of :class:`torch.optim.Adam` (``fused=True`` on CUDA, for example).
-    **muon_kwargs
-        Further arguments of :class:`ChannelMuon`.
+    max_matrix_dim : int, optional
+        Give matrices with either dimension larger than this to Adam. Scalars, vectors and other
+        unsupported shapes always go to Adam, even for a selected role.
+    matrix_optimizer : {"muon", "soap"}
+        Matrix update rule (default Muon).
+    **matrix_kwargs
+        Further arguments of :class:`ChannelMuon` or :class:`ChannelSOAP`.
     """
+    if matrix_optimizer not in ("muon", "soap"):
+        raise ValueError("matrix_optimizer must be 'muon' or 'soap'")
+    matrix_cls = ChannelMuon if matrix_optimizer == "muon" else ChannelSOAP
     roles = parameter_roles(net)
     rows = None
     if elements is not None:
-        numbers = [int(z) for z in net.program.meta["atomic_numbers"]]
-        rows = sorted(numbers.index(int(z)) for z in elements)
+        numbers = list(net.active_numbers or net.program.meta["atomic_numbers"])
+        selected = {int(z) for z in elements}
+        if not selected or not selected.issubset(numbers):
+            raise ValueError(f"elements must be a nonempty subset of the module's active elements {numbers}")
+        rows = sorted(numbers.index(z) for z in selected)
+    if max_matrix_dim is not None and (isinstance(max_matrix_dim, bool) or not isinstance(max_matrix_dim, int)
+                                       or max_matrix_dim < 1):
+        raise ValueError("max_matrix_dim must be a positive integer")
     muon, adam = [], []
     for key, p in net.weights.items():
         if not p.requires_grad:
             continue
-        (muon if roles[key] in muon_roles else adam).append((key, p))
+        eligible = p.dim() == 2 or (p.dim() == 3 and roles[key] == "element_channel")
+        if eligible and max_matrix_dim is not None:
+            eligible = max(p.shape[-2:]) <= max_matrix_dim
+        (muon if eligible and roles[key] in muon_roles else adam).append((key, p))
     groups = []
     flat = [p for k, p in muon if p.dim() == 2]
     if flat:
@@ -261,7 +292,7 @@ def hybrid_optimizer(net, lr: float = 1e-4, *, adam_lr: Optional[float] = None, 
             groups.append({"params": [p], "rows": rows})
     optimizers = []
     if groups:
-        optimizers.append(ChannelMuon(groups, lr=lr, **muon_kwargs))
+        optimizers.append(matrix_cls(groups, lr=lr, **matrix_kwargs))
     if adam:
         optimizers.append(torch.optim.Adam([p for _, p in adam], lr=lr if adam_lr is None else adam_lr,
                                            **(adam_kwargs or {})))

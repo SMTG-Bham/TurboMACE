@@ -102,7 +102,7 @@ the selector flags below.
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | `gaudi` | `gaudi/ef_steps.py` (Gaudi2 card) | `--ab`: `gaudi/ab.py`; `--kernels`: `gaudi/kernel_times.py`; `--timeline`: `gaudi/host_timeline.py`; `--bundles`: `gaudi/bundles.py` |
 | [`cuda-spline-tables`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow`, `host` or `grid`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU: device memory comes from `nvidia-smi`. |
-| studies | `qtb-anharmonic`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`, `mean-force-variance`), `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-changing`, `centred-energy`, `training-graph-buckets`, `phonon-bloch`, `hybrid-muon`, `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
+| studies | `qtb-anharmonic`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`, `mean-force-variance`), `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-changing`, `centred-energy`, `training-graph-buckets`, `phonon-bloch`, `materials-transfer`, `hybrid-muon`, `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`), `gaudi-fixtures` (`gaudi_fixtures.py`), `op-inventory` (`op_inventory.py`), `split-radial` (`split_radial.py`) | |
 
 Every name except `engine` needs this source checkout. The command runs the `bench/` of the checkout the installed
@@ -820,11 +820,55 @@ mesh instead of the path. See the [16 December low-symmetry baseline](https://gi
 
 ## Muon on the channel matrices
 
+`turbomace bench materials-transfer MODEL.tmace CASE [CASE ...] --loo --json result.json`
+compares small periodic fits with exact radial networks in CPU fp64 (#803, #805, #806).
+Provide ASE extended XYZ files `train.xyz`, `validation.xyz` and `test.xyz` in each case
+directory, with energy (eV), forces (eV/Å), and stress (eV/Å³, ASE sign). An optional
+`retention.xyz` needs only geometries. Use distinct `sample_id` values and check independence
+at the source. The command detects repeated IDs and simple geometric duplicates, including
+translated copies with the same cell. Keep entire trajectories together when splitting data.
+
+- The `offset` control fits training-only reference energies. All arms repeat this
+  calibration on the current weights before scoring. `total` uses the initial calibration
+  during Adam updates, `joint` also trains the reference energies, `per-atom` divides
+  each training energy error by the atom count and `weak` scales it by `--weak-weight` (0.1 by default).
+  `forces` drops both energy and stress. The other gradient fits project the full
+  training energy residual off the span of the composition columns (`centred` for Adam).
+  The loss adds the means of the squared energy, force and stress residuals after
+  scaling stress by `--stress-weight`.
+- `ridge` solves for the affine readouts and reference energies. `--loo` times a
+  separate leave-one-structure-out path. `readout` uses Adam on the same affine
+  maps and `warm` uses full Adam starting from the first ridge penalty.
+- `muon` uses channel and element matrices, `channels` only the shared channel matrices,
+  `radial` includes the radial matrices and `rms` calibrates each update. `soap` uses
+  the channel and element matrices, with separate `--soap-rates`. Matrix fits keep Adam
+  on the rest, including matrices above `--max-matrix-dim`.
+  For a scaling sensitivity check, repeat with `--channel-fan-in`. This takes
+  updates in U where each exported channel matrix is W = U / √(input channels).
+  Both runs start from the same function. The rescaling is a controlled change
+  of coordinates, independent of the particular normalisation used upstream.
+- Choose `--targets` in meV/atom, meV/Å and GPa before running. A hit requires all
+  three validation MAEs at once. Selection minimises their summed squared ratios
+  to the targets. The JSON gives cumulative wall time through each checkpoint, including
+  earlier candidates, training calibration and validation. It excludes common input
+  loading and graph building, optional leave-one-out diagnostics and final evaluation.
+  Native inference uses the prepared test graph. Retention measures force and stress
+  changes on unrelated structures relative to the base model. Use a separate process
+  per case for peak RSS. The short NVE runs catch immediate failures only.
+
 `turbomace bench hybrid-muon MODEL.tmace DATA_DIR` reruns the held-out fine-tuning experiment of #806 on rMD17
 molecules (split 01 NPZ files, as for `readout-ridge`). It compares Adam on every weight with
 `turbomace.optim.hybrid_optimizer`, which puts Muon on the channel matrices and Adam on the rest. Both arms start from
 the same weights and see the same batches, over three learning rates, three checkpoints and three seeds. See the
 [15 December baseline](baselines/hybrid-muon-2026-12-15.md).
+
+Use `--arms adam hybrid channels radial rms soap --max-matrix-dim 512` to include
+the other matrix updates from `materials-transfer`. Set `--soap-rates` independently
+and use `--warmup 8` for eight steps of linear warm-up followed by cosine decay
+in all arms. The default keeps the original constant learning rates. The per-seed
+JSON curves give training time at each rate, total search time through validation
+and optimizer tensor storage. The chosen weights are evaluated on the test split
+once after the search.
 
 ## Metal spline memory and throughput
 

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Compare ridge, projected losses and channel optimizers with
+  `turbomace bench materials-transfer` on user-supplied periodic structures
+  (#803, #805, #806).
+
+- Calibrate the RMS of each Muon matrix update with `normalize_rms=True` (#806).
+
+- Add `ChannelSOAP` for eager training with separate channel and element
+  covariances. Save the moving bases and optimizer moments on resume
+  with `hybrid_optimizer(..., matrix_optimizer="soap")` (#806).
+
+- Select compact element rows correctly in `hybrid_optimizer`. Keep
+  scalar and vector weights with Adam when trying additional roles
+  and allow a matrix size limit with `max_matrix_dim` (#806).
+
 - Batch readout derivative seeds with `readout_features(..., seed_block=...)`
   for weights, mixed-size coordinates and stress. Measure both directions
   with `orientation="timed"` and optionally record the derivative block
