@@ -174,3 +174,81 @@ def test_tile_replay_inputs(hip_native, variant_cases, precision, radial, varian
                     assert report["tile_kept_value_bytes"] > 0 and report["tile_replay_ops"] == 0
         e.release_workspace()
         same(expected[0], model.compute_graph(g, features=variants[0], node_energy=True))
+
+
+@pytest.mark.parametrize("precision,radial", [("fp64", "spline"), ("fp32", "exact")])
+def test_tiled_geometry_and_cutoff(hip_native, variant_cases, precision, radial):
+    from ase import Atoms
+    from support.helpers import assert_spline_tables_used, sample_structures
+    from turbomace import load
+    from turbomace.neighbors import build_graph
+
+    m = load(variant_cases("residual")[0][0], device="hip", precision=precision, radial=radial)
+    e = m.engine
+    assert e.tile_geometry == 0 and e.node_virial == 1
+    for option in ("tile_geometry", "node_virial"):
+        with pytest.raises(ValueError, match=option):
+            setattr(e, option, -2)
+    # Skin edges bracket the exact cutoff. The last receiver group is incomplete.
+    atoms = sample_structures() + [Atoms("HH", positions=[[0, 0, 0], [m.r_max + dr, 0, 0]],
+                                         cell=[20] * 3) for dr in (-1.e-6, 0., 1.e-6)]
+    g, _, _ = build_graph(atoms, m.r_max + .1, m.species_of)
+    g.version = 23
+    ref = m.compute_graph(g, node_energy=True)
+    exact_bytes = e.memory_report()["radial_exact_planned"]
+    tol = 1.e-11 if precision == "fp64" else 1.e-5
+    e.tile_rows = 6
+    for mode, lazy in ((1, 0), (0, 0), (-1, 1), (1, 1)):
+        e.tile_geometry, e.lazy_tile_lists = mode, lazy
+        result = m.compute_graph(g, node_energy=True)
+        report = e.memory_report()
+        assert report["tile_rows_active"] == 6
+        assert e.geometry_tiled == bool(report["geometry_tiled"])
+        assert bool(report["harmonics_tiled"]) == (mode != 0)
+        if radial == "spline":
+            assert_spline_tables_used(m)
+            assert e.geometry_tiled == (mode != 0)
+        else:
+            assert not e.geometry_tiled
+            assert exact_bytes == report["radial_exact_planned"] > 0
+        same(result, m.compute_graph(g, node_energy=True))
+        for key in ref:
+            np.testing.assert_allclose(result[key], ref[key], rtol=tol, atol=tol)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("systems", [1, 64, 65])
+def test_hip_tiled_system_virial_limit(hip_native, variant_cases, precision, systems):
+    from support.helpers import assert_spline_tables_used, sample_structures
+    from turbomace import load
+    from turbomace.neighbors import build_graph
+
+    m = load(variant_cases("residual")[0][0], device="hip", precision=precision, radial="spline")
+    examples = sample_structures()
+    atoms = [examples[0]] + [examples[1 + i % 2] for i in range(systems - 1)]
+    g, _, _ = build_graph(atoms, m.r_max, m.species_of)
+    g.version = 91
+    e = m.engine
+    e.tile_rows, e.tile_geometry = 7, 1
+    ref = m.compute_graph(g, node_energy=True)
+    assert_spline_tables_used(m)
+    full = e.memory_report()
+    assert e.geometry_tiled and not full["tile_virial_per_system"]
+    assert full["tile_virial_bytes"] >= 72 * len(g.positions)
+    for mode, lazy in ((0, 0), (-1, 0), (-1, 1), (1, 1)):
+        e.node_virial, e.lazy_tile_lists = mode, lazy
+        out = m.compute_graph(g, node_energy=True)
+        rep = e.memory_report()
+        per_system = systems <= 64 and (mode == 0 or mode < 0 and lazy == 1)
+        assert bool(rep["tile_virial_per_system"]) == per_system
+        if per_system:
+            assert rep["tile_virial_bytes"] < full["tile_virial_bytes"]
+        same(out, m.compute_graph(g, node_energy=True))
+        for key in ref:
+            if key == "dE_dstrain":
+                tol = 1.e-11 if precision == "fp64" else 1.e-6
+                np.testing.assert_allclose(out[key], ref[key], rtol=tol, atol=tol)
+            else:
+                np.testing.assert_array_equal(out[key], ref[key])
+        m.compute_graph(g, forces=False, virial=False)
+        assert not e.memory_report()["tile_virial_per_system"]

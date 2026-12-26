@@ -40,6 +40,12 @@ struct BoundaryNative {
   int compute_calls = 0;
   bool checkpoint = false;
   int checkpoint_mode = 0, checkpoint_sets = 0;
+  int geom_mode = 0, vir_mode = 1;
+  void set_tile_geometry(int v) { assert(hip_test::current_device == 0); geom_mode = v; }
+  int tile_geometry() const { assert(hip_test::current_device == 0); return geom_mode; }
+  bool geometry_tiled() const { return tile_geometry() == 1; }
+  void set_node_virial(int v) { assert(hip_test::current_device == 0); vir_mode = v; }
+  int node_virial() const { assert(hip_test::current_device == 0); return vir_mode; }
   int64_t narrow = 0;
   bool recompute = false;
   void set_keep_narrow(int64_t v) { assert(hip_test::current_device == 0); narrow = v; }
@@ -283,6 +289,16 @@ int main() {
     engine.compute(1, 1, 1, x, indices, indices, indices, indices, shifts, 10, true, true,
                    &energy, force, virial, &node);
     assert(compute2(10) == 6);  // Counts changed even though the public version did not.
+    assert(!engine.geometry_tiled() && engine.tile_geometry() == 0 && engine.node_virial() == 1);
+    for (int v : {-1, 0, 1}) {
+      engine.set_tile_geometry(v);
+      engine.set_node_virial(v);
+      assert(engine.tile_geometry() == v && engine.geometry_tiled() == (v == 1) && engine.node_virial() == v);
+    }
+    for (int v : {-2, 2}) {
+      try { engine.set_tile_geometry(v); assert(false); } catch (const std::invalid_argument&) {}
+      try { engine.set_node_virial(v); assert(false); } catch (const std::invalid_argument&) {}
+    }
     assert(engine.keep_narrow() == 0 && !engine.recompute_inputs());
     engine.set_keep_narrow(64);
     engine.set_recompute_inputs(true);

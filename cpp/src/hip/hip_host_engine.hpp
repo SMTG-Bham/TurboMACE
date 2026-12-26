@@ -180,6 +180,17 @@ class HostEngine {
     DeviceGuard guard(device);
     return native->spline_error();
   }
+  void set_tile_geometry(int mode) {
+    if (mode < -1 || mode > 1) throw std::invalid_argument("tile_geometry must be -1, 0 or 1");
+    update_plan(&Native::set_tile_geometry, mode);
+  }
+  int tile_geometry() const { return plan_setting(&Native::tile_geometry); }
+  bool geometry_tiled() const { return plan_setting(&Native::geometry_tiled); }
+  void set_node_virial(int mode) {
+    if (mode < -1 || mode > 1) throw std::invalid_argument("node_virial must be -1, 0 or 1");
+    update_plan(&Native::set_node_virial, mode);
+  }
+  int node_virial() const { return plan_setting(&Native::node_virial); }
   void set_keep_narrow(int64_t cols) {
     if (cols < 0) throw std::invalid_argument("keep_narrow must be nonnegative");
     update_plan(&Native::set_keep_narrow, cols);

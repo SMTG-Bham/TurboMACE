@@ -88,7 +88,22 @@ Selecting chunks disables experimental graph replay. The memory report records
 
 ## Fit a graph into memory
 
-HIP defaults to untiled execution with checkpointing off. With the arena planner enabled, set a positive `model.engine.tile_rows` to limit receiver rows per tile. `keep_tiles=-1` lets available memory decide whether to retain backward values. `lazy_tile_lists=1` builds lists as needed. Tiling leaves geometry and exact radial buffers at full-graph size.
+HIP defaults to untiled execution with checkpointing off. With the arena planner enabled, set a positive `model.engine.tile_rows` to limit receiver rows per tile. `keep_tiles=-1` lets available memory decide whether to retain backward values. `lazy_tile_lists=1` builds lists as needed. By default geometry and exact radial buffers remain graph-sized.
+
+For eligible layers, `tile_geometry = 1` recomputes edge vectors, distances
+and spherical harmonics per receiver tile. Mode `0` keeps them for the whole
+graph, while `-1` follows the memory estimate or uses tiles with lazy lists.
+The exact radial MLP still materialises graph-sized weights and uses full
+geometry, even when harmonics are tiled. Check `engine.geometry_tiled` and the
+`harmonics_tiled` and `radial_exact_planned` fields of `memory_report()`.
+
+With tiled geometry, `node_virial = 0` replaces the 72-byte per-atom virial
+with tile and system sums for batches of up to 64 systems. The summation
+order changes. Mode `-1` does this only with lazy lists. The default `1`
+and batches above 64 systems use per-atom storage. `tile_virial_per_system`
+reports the last choice and `tile_virial_bytes` the allocated capacity,
+already included in `node_forces`. These modes await AMD hardware checks
+(#231 and #232).
 
 On a replaying layer, `keep_narrow` retains values up to a column count
 and `recompute_inputs` rebuilds eligible graph-sized inputs before the

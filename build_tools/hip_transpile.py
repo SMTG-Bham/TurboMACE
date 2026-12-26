@@ -193,9 +193,16 @@ def adapt(name: str, source: str) -> str:
                       "  E.keep_mode = -1; E.lazy_mode = 0; E.narrow_keep = 0;\n"
                       "  E.recompute_inputs = false; E.regrow_tiles = false; E.grow_tiles = false;\n"
                       "  E.node_virial = 1;  // graph-sized geometry/virials; later HIP qualifications\n")
+        source = once(source, "  if (E.geo_tiled) {  // geometry per tile only",
+                      "  E.vir_per_sys = false;  // clear the last mode on energy-only calls\n"
+                      "  if (E.geo_tiled) {  // geometry per tile only")
         source = once(source, '  m["tile_rows_active"] = E.active_tile_rows;',
                       '  m["tile_rows_active"] = E.active_tile_rows;\n'
                       '  m["hip_sender_width"] = E.hip_sender_width;\n'
+                      '  m["geometry_tiled"] = E.geo_tiled;\n'
+                      '  m["harmonics_tiled"] = E.y_tiled;\n'
+                      '  m["tile_virial_per_system"] = E.geo_tiled && E.vir_per_sys;\n'
+                      '  m["tile_virial_bytes"] = bytes(E.tile_w) + bytes(E.vir_acc) + bytes(E.w_node);\n'
                       '  m["sender_chunks"] = int64_t(E.chunks.size());\n'
                       '  m["sender_chunk_bytes"] = bytes(E.c_snodes) + bytes(E.c_sptr) + bytes(E.c_sedges);\n'
                       '  m["sender_chunk_builds"] = E.hip_chunk_builds;\n'

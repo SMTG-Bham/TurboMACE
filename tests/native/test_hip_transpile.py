@@ -543,3 +543,86 @@ int main() {
     sample, = _event_table("TM_HIP_EVENT_BEGIN 0\n" + output + "TM_HIP_EVENT_END 0\n", 1)["samples"]
     assert sample["ops_ms"] == {"bwd conv": 2.5, "bwd final": 1.25}
     assert sample["parts_ms"] == {"conv send pass": 2.5}
+
+
+def test_tiled_virials_use_local_storage_and_ordered_reduction(translator, tmp_path):
+    """Use the generated kernels on host threads with guarded tile buffers and a nonzero tile offset."""
+    from hip_generic_ops import _function
+
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
+    if not compiler:
+        pytest.skip("requires a C++ compiler")
+    translator.generate(ROOT, tmp_path)
+    engine = (tmp_path / "hip_engine.hip").read_text()
+    assert "E.vir_per_sys ? E.tile_w.p : E.w_node.p" in engine
+    kernels = "".join(_function(engine, marker) for marker in (
+        "__global__ void k_tile_recv_forces(", "template <int NV>\n__device__ void block_reduce(",
+        "__global__ void k_tile_sys_virial("))
+    source = tmp_path / "tile_virial.cpp"
+    exe = tmp_path / "tile_virial"
+    source.write_text(r"""
+#include <array>
+#include <barrier>
+#include <cassert>
+#include <cstdint>
+#include <thread>
+#include <vector>
+#define __global__
+#define __shared__
+#define __device__
+struct Id { int x; };
+thread_local Id threadIdx, blockIdx;
+constexpr int lanes = 8;
+constexpr Id blockDim{lanes};
+std::barrier sync_point(lanes);
+void __syncthreads() { sync_point.arrive_and_wait(); }
+double sh[lanes * 9];
+""" + kernels + r"""
+int main() {
+  constexpr int n0 = 5, nt = 19, n = n0 + nt;
+  double v[3 * nt], dv[3 * nt], f[3 * n] = {}, atoms[9 * n] = {}, tile[9 * n + 2] = {};
+  int64_t ptr[n + 1], perm[n];
+  int32_t sys[n];
+  for (int i = 0; i < n; ++i) {
+    ptr[i] = i;
+    perm[i] = n - 1 - i;
+    sys[i] = i % 3;
+  }
+  ptr[n] = n;
+  for (int i = 0; i < 3 * nt; ++i) { v[i] = i + 1; dv[i] = 3 - i; }
+  for (double& value : tile) value = -1;
+  for (int i = 0; i < nt; ++i) {
+    threadIdx.x = i % lanes;
+    blockIdx.x = i / lanes;
+    k_tile_recv_forces(nt, n0, ptr, n0, v, dv, f, tile + 1, true, perm);
+    k_tile_recv_forces(nt, n0, ptr, n0, v, dv, f, atoms, false, perm);
+    k_tile_recv_forces(nt, n0, ptr, n0, v, dv, f, atoms, false, perm);
+    for (int a = 0; a < 3; ++a) {
+      assert(f[3 * perm[n0 + i] + a] == -3 * dv[3 * i + a]);
+      for (int b = 0; b < 3; ++b) {
+        const int k = 3 * a + b;
+        assert(tile[1 + 9 * i + k] == v[3 * i + a] * dv[3 * i + b]);
+        assert(atoms[9 * (n0 + i) + k] == 2 * tile[1 + 9 * i + k]);
+      }
+    }
+  }
+  assert(tile[0] == -1);
+  for (int k = 9 * nt + 1; k < 9 * n + 2; ++k) assert(tile[k] == -1);
+  double out[27] = {}, want[27] = {};
+  for (int s = 0; s < 3; ++s) {
+    std::vector<std::thread> threads;
+    for (int l = 0; l < lanes; ++l)
+      threads.emplace_back([&, l] {
+        threadIdx.x = l;
+        blockIdx.x = s;
+        k_tile_sys_virial(nt, n0, sys, tile + 1, out);
+      });
+    for (auto& t : threads) t.join();
+  }
+  for (int i = 0; i < nt; ++i)
+    for (int k = 0; k < 9; ++k) want[9 * sys[i + n0] + k] += tile[1 + 9 * i + k];
+  for (int k = 0; k < 27; ++k) assert(out[k] == want[k]);
+}
+""")
+    subprocess.run([compiler, "-std=c++20", "-pthread", str(source), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True, timeout=30)
