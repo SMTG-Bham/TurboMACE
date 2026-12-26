@@ -60,6 +60,18 @@ def adapt(name: str, source: str) -> str:
   void set_tile_host_keep(int mode);
   int tile_host_keep() const;""")
     if name == "cuda_graph.cu":
+        # Reject invalid keys before the partial-bit sort. Invalid high bits
+        # could leave overlapping intervals in the sorted-offset kernel.
+        source = region(source, "  // The check's flags are read with the host copies", "  int* err = nullptr;",
+                        "  constexpr bool fold = false;  // validate before hipCUB reads the keys\n")
+        # Keep requested workspace high-water marks even when the temporary
+        # allocation is local and disappears before memory_report().
+        source = once(source, "struct GS {", "struct GS {\n  DGraph* owner = nullptr;")
+        source = once(source, "    n = std::max<size_t>(n, 1);", """    if (owner && slot == 7) owner->hip_sort_bytes = std::max(owner->hip_sort_bytes, n * sizeof(T));
+    if (owner && slot == 9) owner->hip_scan_bytes = std::max(owner->hip_scan_bytes, n * sizeof(T));
+    n = std::max<size_t>(n, 1);""")
+        source = once(source, "return GS{};", "return GS{&g, nullptr};")
+        source = once(source, "return GS{&g};", "return GS{&g, &g};")
         # Large counts-only graphs and tile-local ids have separate HIP gates.
         source = once(source, _function(source, "static bool local_ids()"),
                       "static bool local_ids() { return false; }\n")
@@ -248,6 +260,12 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       '  m["rtc_add_memory_hits"] = E.rtc_add_context ? E.rtc_add_context->memory_hits.load() : 0;\n'
                       '  m["rtc_add_launches"] = E.rtc_add_context ? E.rtc_add_context->launches.load() : 0;\n'
                       '  m["rtc_add_fallbacks"] = E.rtc_add_context ? E.rtc_add_context->fallbacks.load() : 0;\n'
+                      '  m["hip_device_graph_builds"] = E.hip_device_builds;\n'
+                      '  m["hip_host_graph_builds"] = E.hip_host_builds;\n'
+                      '  m["hip_device_graph_verified"] = E.hip_graph_verified;\n'
+                      '  m["hip_device_graph_rejected"] = E.hip_graph_rejects;\n'
+                      '  m["hip_sort_workspace_max_bytes"] = int64_t(g.hip_sort_bytes);\n'
+                      '  m["hip_scan_workspace_max_bytes"] = int64_t(g.hip_scan_bytes);\n'
                       '  m["experimental_graph_warmups"] = E.hip_graph_warmups;\n'
                       '  m["experimental_graph_captures"] = E.hip_graph_captures;\n'
                       '  m["experimental_graph_updates"] = E.hip_graph_updates;\n'
@@ -272,9 +290,31 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       '  m["tile_replay_ops"] = replay_ops;  // op slots per full sweep, before multiplying by tile count\n'
                       '  m["tile_input_replay_ops"] = input_ops;  // graph-sized input reconstruction\n'
                       '  m["tile_kept_value_bytes"] = kept_bytes;  // logical bytes, overlaps node_values\n')
-        source = region(source, "  static const int64_t device_graph_edges = [] {",
-                        "  bool built = false;",
-                        "  const int64_t device_graph_edges = std::numeric_limits<int64_t>::max();\n")
+        source = region(source, "  // graphs from TM_DEVICE_GRAPH_EDGES", "  bool built = false;", """
+  const auto& hip_policy = hip_detail::DeviceGraphPolicy::environment();
+  const bool hip_sort = rebuild && hip_policy.eligible(N, Ne, S, E.n_elements) &&
+                        !E.split_rows(N) && !E.order_pos && !E.counts_in && !E.srch.built;
+  const int64_t device_graph_edges = hip_sort ? hip_policy.threshold : std::numeric_limits<int64_t>::max();
+""")
+        source = once(source, "  if (built) {", """  const bool hip_check_build = built && hip_sort && hip_policy.verify;
+  if (hip_sort && !built) ++E.hip_graph_rejects;
+  if (built) {
+    if (hip_sort) ++E.hip_device_builds;""")
+        source = once(source, "  if (rebuild && !built) {", """  if (hip_check_build) E.version = std::numeric_limits<int64_t>::min();
+  if (rebuild && (!built || hip_check_build)) {""")
+        start = source.index("    g.N = N;", source.index("    // per-system node / edge lists"))
+        end = source.index("  }\n  auto host_last", start)
+        upload = source[start:end].rstrip().replace("\n", "\n  ")
+        source = source[:start] + """    if (hip_check_build) {
+      ensure_transpose(E);
+      ensure_sys_edges(E);
+      CK(cudaStreamSynchronize(E.stream));
+      hip_detail::verify_device_graph(E, snp, sep, sn_list, se_list);
+      ++E.hip_graph_verified;
+      E.version = nl_version;
+    } else {
+      ++E.hip_host_builds;
+  """ + upload + "\n    }\n" + source[end:]
         source = once(source, "  CB(cublasSetMathMode(E.blas, on ? CUBLAS_TF32_TENSOR_OP_MATH : CUBLAS_DEFAULT_MATH));",
                       '  if (on) throw std::invalid_argument("HIP TF32 is not implemented");')
         # Gate the first long-range op at load time. Models that did not
@@ -357,8 +397,11 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
         source = once(source, "    chunk_key[0] = graph_epoch;",
                       "    ++hip_chunk_builds;\n    chunk_key[0] = graph_epoch;")
         source = once(source, '#include "cuda_resources.hpp"', '#include "hip_nojit.hpp"')
-        source = '#include "hip_graph.hpp"\n#include "hip_rtc_add.hpp"\n' + source
+        source = '#include "hip_graph.hpp"\n#include "hip_device_graph.hpp"\n#include "hip_rtc_add.hpp"\n' + source
+        source = once(source, "  DBuf<char> scr[10];", """  DBuf<char> scr[10];
+  size_t hip_sort_bytes = 0, hip_scan_bytes = 0;""")
         source = once(source, "  cudaGraphExec_t gexec = nullptr;", """  std::unique_ptr<hip_detail::GraphReplay> hip_replay;
+  int64_t hip_device_builds = 0, hip_host_builds = 0, hip_graph_verified = 0, hip_graph_rejects = 0;
   bool hip_graph_drop_deferred = false;
   int64_t hip_graph_warmups = 0, hip_graph_captures = 0, hip_graph_updates = 0;
   int64_t hip_graph_reinstantiates = 0, hip_graph_replays = 0, hip_graph_fallbacks = 0, hip_graph_unsupported = 0;

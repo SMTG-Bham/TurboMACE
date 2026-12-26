@@ -746,3 +746,48 @@ def test_generated_direct_hip_graph_io(tmp_path, translator):
     (tmp_path / "direct_io.inc").write_text(engine[start:end])
     run_native_test(tmp_path, "hip_direct_io_test.cpp", flags=("-Wall", "-Wextra", "-Werror"),
                     includes=("tests/native/hip_stub", "cpp/src/hip", tmp_path))
+
+
+def test_generated_device_graph_arrays_against_host(tmp_path, translator):
+    """Exercise the translated kernels, buffer selection and both offset algorithms."""
+    from support.process_helpers import run_native_test
+    from hip_generic_ops import _function
+
+    translator.generate(ROOT, tmp_path)
+    impl = (tmp_path / "hip_engine_impl.cuh").read_text()
+    graph = (tmp_path / "hip_graph.hip").read_text()
+    engine = (tmp_path / "hip_engine.hip").read_text()
+    assert "hip_policy.eligible(N, Ne, S, E.n_elements)" in engine
+    assert engine.index("verify_device_graph(E,") < engine.index("g.sys_edges.upload(se_list)")
+    code = impl[impl.index("struct DGraph {"):impl.index("// The rows the ops work on:")]
+    code += """
+struct HipNativeEngineImpl {
+  hipStream_t stream = nullptr;
+  int n_elements = 0, hx = 0, owned_rows = 0;
+  bool sm80 = false, sm100 = false;
+  int64_t version = -1;
+  DGraph g;
+  turbomace::Graph hg;
+  std::vector<int64_t> row_ptr_h, node_perm, node_inv, edge_perm;
+  bool split_rows(int64_t) const { return false; }
+};
+template <class F> void launch(int blocks, F f) {
+  for (blockIdx.x = 0; blockIdx.x < blocks; ++blockIdx.x)
+    for (threadIdx.x = 0; threadIdx.x < blockDim.x; ++threadIdx.x) f();
+}
+bool morton_wanted(const HipNativeEngineImpl&, int64_t) { return false; }
+template <class... T> void morton_order(T&&...) { assert(false); }
+"""
+    code += _function(graph, "void require_int32_edges(")
+    code += graph[graph.index("__global__ void k_graph_check("):graph.index("__global__ void k_block_of(")]
+    code += graph[graph.index("int key_bits("):graph.index("}  // namespace", graph.index("int key_bits("))]
+    code += graph[graph.index("static __global__ void k_split_key("):graph.index("// ---- spatial node order")]
+    for name in ("bool build_graph_device(", "void ensure_transpose(", "void ensure_sys_edges("):
+        code += _function(graph, name)
+    code = re.sub(r"(\w+)<<<(nblocks\(.*?\)), 256, 0, [\w.]+>>>\((.*?)\);",
+                  r"launch(\2, [&]{ \1(\3); });", code, flags=re.S)
+    assert "<<<" not in code
+    (tmp_path / "generated-device-graph.hpp").write_text(code)
+    run_native_test(tmp_path, "hip_device_graph_test.cpp", includes=(tmp_path, "tests/native/hip_stub",
+                    "cpp/include", "cpp/src/hip"), sources=("cpp/src/common/graph.cpp",))
+    subprocess.run([tmp_path / "hip_device_graph_test", "local-scratch-and-scan"], check=True, timeout=30)
