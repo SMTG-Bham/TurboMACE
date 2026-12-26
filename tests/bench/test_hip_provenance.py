@@ -172,6 +172,16 @@ def test_hip_worker_uses_requested_boundary_and_native_memory(monkeypatch, scope
         assert not any("torch_peak" in key or key.startswith("cuda") for key in result["memory"])
         assert "HIP host call waits" in result["timing"]["clock"]
     if scope == "resident":
+        with monkeypatch.context() as patch:
+            for k, v in suite.hip_reductions.switches("fold-on", None).items():
+                patch.setenv(k, v)
+            patch.setattr(HostModel.engine, "memory_report",
+                          lambda: {"tile_rows_active": 0, "hip_reduction/zero_multi": events.count("run"),
+                                   "hip_reduction/seed": 0, "hip_reduction/sys_energy": 0})
+            measured = suite._worker(case)["memory"]["hip_timed_reductions"]
+            assert measured["kernels_per_call"] == {"zero_multi": 1}
+            patch.setenv("TM_PROFILE", "1")
+            assert suite._worker(case, hip_events=2)["status"] == "success"
         monkeypatch.setenv("TM_BENCH_HIP_LINEAR", "1")
         monkeypatch.setenv("TM_HIP_LINEAR_ROWS", "32")
         monkeypatch.setenv("TM_HIP_EXPERIMENTAL_GRAPH", "1")

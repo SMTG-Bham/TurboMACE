@@ -20,7 +20,7 @@ from bench import suite
 
 def make_config(*, device="hip:0", precisions=("fp64", "fp32"), radials=("spline", "exact"),
                 scopes=("graph",), repeats=(1, 2), variants=("residual",), threads=1,
-                warmup=3, samples=7, iterations=5, cache=True, batch=1):
+                warmup=3, samples=7, iterations=5, cache=True, batch=1, structure="bulk"):
     return {
         "schema_version": suite.SCHEMA_VERSION,
         "name": "hip-host" if device.startswith("hip") and not {"resident", "torchsim"}.intersection(scopes) else "device-matrix",
@@ -30,7 +30,7 @@ def make_config(*, device="hip:0", precisions=("fp64", "fp32"), radials=("spline
             {"name": f"{variant}-{precision}-{radial}-{scope}-r{repeat}",
              "precision": precision, "radial": radial, "scope": scope,
              "model": {"kind": "synthetic", "variant": variant, "seed": 0},
-             "structure": {"kind": "bulk", "repeat": repeat, "seed": 1}}
+             "structure": {"kind": structure, "repeat": repeat, "seed": 1}}
             for variant in variants for precision in precisions for radial in radials
             for scope in scopes for repeat in repeats
         ],
@@ -106,6 +106,8 @@ def main(argv=None):
     parser.add_argument("--radials", nargs="+", choices=("spline", "exact"), default=["spline", "exact"])
     parser.add_argument("--scopes", nargs="+", choices=("graph", "resident", "e2e", "ase", "torchsim"), default=["graph"])
     parser.add_argument("--repeats", nargs="+", type=int, default=[1, 2])
+    parser.add_argument("--structure", choices=("bulk", "triclinic"), default="bulk",
+                        help="rattled diamond cells or a denser two-atom cell with short contacts for ZBL")
     parser.add_argument("--variants", nargs="+", choices=sorted(suite.VARIANTS), default=["residual"])
     parser.add_argument("--batch", type=int, default=1, help="number of independent systems in each case")
     parser.add_argument("--threads", type=int, default=1)
@@ -118,6 +120,8 @@ def main(argv=None):
                         help="require host or hipCUB construction on every uncached graph or resident call")
     parser.add_argument("--replay", choices=("staged", "direct"),
                         help="require experimental HIP graph replay on every timed resident call")
+    parser.add_argument("--reductions", choices=tuple(suite.hip_reductions.MODES),
+                        help="verify energy, ZBL or force/virial kernel counts, including cached resident replay")
     parser.add_argument("--linear-rows", type=int,
                         help="verify eager HIP small-row launches (1 to 256), or 0 for the hipBLAS control")
     parser.add_argument("--conv", choices=suite.HIP_CONV_MODES,
@@ -140,6 +144,11 @@ def main(argv=None):
     cuda = args.device.startswith("cuda")
     if args.graph_builder and (cuda or args.cache or set(args.scopes) - {"graph", "resident"}):
         parser.error("--graph-builder requires --no-cache and HIP graph or resident cases")
+    if args.reductions and (cuda or not args.cache or set(args.scopes) - {"graph", "resident"}
+                            or args.sender_chunk_rows or args.linear_rows is not None or args.symcon or args.conv
+                            or (args.batch > 1 and args.reductions in ("tail-warp", "tail-fused"))):
+        parser.error("--reductions requires cached HIP graph or resident EFS, no other kernel experiments, "
+                     "and a single system for tail-warp or tail-fused")
     if args.linear_rows is not None and (cuda or args.replay or not 0 <= args.linear_rows <= 256):
         parser.error("--linear-rows requires eager HIP execution and an integer between 0 and 256")
     if args.conv and (cuda or args.replay):
@@ -156,7 +165,7 @@ def main(argv=None):
         parser.error("--output is required unless --list is used")
     config = make_config(**{key: getattr(args, key) for key in (
         "device", "precisions", "radials", "scopes", "repeats", "variants", "threads",
-        "warmup", "samples", "iterations", "cache", "batch")})
+        "warmup", "samples", "iterations", "cache", "batch", "structure")})
     try:
         with tempfile.TemporaryDirectory(prefix="turbomace-hip-config-") as temp:
             path = Path(temp) / "hip.json"
@@ -167,6 +176,8 @@ def main(argv=None):
                 print(f"{suite.case_id(case)}  {case['device']} {case['scope']} {case['radial']} {case['precision']}")
             return 0
         def run(case, env, timeout):
+            if args.reductions:
+                env.update(suite.hip_reductions.switches(args.reductions, args.replay))
             if args.conv:
                 env.update(suite._conv_switches(args.conv, case["precision"]))
                 env["TM_HIP_EXPERIMENTAL_GRAPH"] = "0"

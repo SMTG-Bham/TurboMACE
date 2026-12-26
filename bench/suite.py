@@ -24,6 +24,11 @@ import tempfile
 import time
 import traceback
 
+if __package__:
+    from . import hip_reductions
+else:  # fresh worker invoked by absolute filename
+    import hip_reductions
+
 ROOT = Path(__file__).resolve().parents[1]
 # The checkout whose engine is measured: git revision and build provenance are read there. It differs from ROOT only
 # when bench/cpu_gate.py runs this harness against another build (TM_BENCH_ENGINE_ROOT), so both reports share a runner.
@@ -42,6 +47,9 @@ VARIANTS = {
     "density": {"block": "RealAgnosticDensityResidualInteractionBlock",
                 "first_block": "RealAgnosticDensityInteractionBlock"},
     "agnesi_zbl": {"distance_transform": "Agnesi", "pair_repulsion": True},
+    "density_zbl": {"block": "RealAgnosticDensityResidualInteractionBlock",
+                    "first_block": "RealAgnosticDensityInteractionBlock",
+                    "distance_transform": "Agnesi", "pair_repulsion": True},
     "att": {"block": "RealAgnosticAttResidualInteractionBlock",
             "first_block": "RealAgnosticAttResidualInteractionBlock"},
     "scalar": {"hidden": "16x0e"},
@@ -294,7 +302,8 @@ def _runtime_metadata(torch, core, device, hip_backend=None):
             "TM_HIP_RTC_CONV_FWD", "TM_HIP_RTC_CONV_RECV", "TM_HIP_CONV_GHBUF",
             "TM_HIP_CONV_OUTPUTS", "TM_HIP_CONV_TERMS", "TM_HIP_CONV_GHBUF_BYTES",
             "TM_HIP_RTC_LIBRARY", "TM_BENCH_HIP_REPLAY", "TM_HIP_DEVICE_GRAPH_EDGES",
-            "TM_HIP_DEVICE_GRAPH_CHECK", "TM_GRAPH_SCRATCH", "TM_SORTED_OFFSETS") if key in os.environ}
+            "TM_HIP_DEVICE_GRAPH_CHECK", "TM_GRAPH_SCRATCH", "TM_SORTED_OFFSETS",
+            *hip_reductions.TRACKED) if key in os.environ}
         metadata["hip_extension_sha256"] = _file_hash(hip_backend.__file__)
         metadata["hip_build_provenance"] = _build_provenance(metadata["hip_extension_sha256"])
     extension_sha = _file_hash(core.__file__)
@@ -894,6 +903,7 @@ def _worker(case, *, hip_events=0):
                                or not case["cache"] or hip_events or os.environ.get("TM_GRAPH") == "0"
                                or os.environ.get("TM_HIP_EXPERIMENTAL_GRAPH") != "1"):
         raise ValueError("HIP replay requires cached resident input and enabled experimental graphs without profiling")
+    reductions = hip_reductions.check(case, os.environ) if hip_reductions.MARKER in os.environ else None
     hip_backend = None
     hip_index = int(device.split(":")[1]) if hip and ":" in device else 0
     if hip:
@@ -1050,6 +1060,8 @@ def _worker(case, *, hip_events=0):
             run()
             print(f"TM_HIP_EVENT_END {i}", file=sys.stderr, flush=True)
         after = model.engine.memory_report()
+        if reductions:
+            hip_reductions.timed(reductions, before, after, hip_events, replay, sum(map(len, atoms)), len(atoms))
         if linear is not None:
             _linear_delta(linear, before, after, hip_events, force)
         if conv:
@@ -1078,7 +1090,7 @@ def _worker(case, *, hip_events=0):
             "Torch peaks exclude native engine workspace and cover timed samples only.")
     track_builder = (hip and scope in ("graph", "resident") and not case["cache"]
                      and "TM_HIP_DEVICE_GRAPH_EDGES" in os.environ)
-    if replay or track_builder or symcon or conv or linear is not None:
+    if replay or track_builder or symcon or conv or reductions or linear is not None:
         pre_timing = model.engine.memory_report()
     watch = _EnvironmentWatch(case)
     samples, sample_ns = [], []
@@ -1107,6 +1119,10 @@ def _worker(case, *, hip_events=0):
         memory["hip_engine_memory_report"] = model.engine.memory_report()
         _check_hip_sender(provenance["runtime"], memory["hip_engine_memory_report"],
                           sum(map(len, atoms)) if scope in ("graph", "resident") and force else None)
+        if reductions:
+            memory["hip_timed_reductions"] = hip_reductions.timed(
+                reductions, pre_timing, memory["hip_engine_memory_report"], case["samples"] * case["iterations"],
+                replay, sum(map(len, atoms)), len(atoms))
         if linear is not None:
             memory["hip_timed_linear"] = _linear_delta(
                 linear, pre_timing, memory["hip_engine_memory_report"], case["samples"] * case["iterations"], force)
@@ -1273,7 +1289,7 @@ def _valid_hip_sender(row):
 
 
 def _comparable_provenance(row, compare_hip_sender=False, compare_hip_replay=False, compare_hip_builder=False,
-                           compare_hip_symcon=False, compare_hip_conv=False, compare_hip_linear=False):
+                           compare_hip_symcon=False, compare_hip_conv=False, compare_hip_linear=False, compare_hip_reductions=False):
     provenance = dict(row.get("provenance", {}))
     runtime = dict(provenance.get("runtime", {}))
     # Extension code is expected to change when measuring an optimization.
@@ -1282,6 +1298,10 @@ def _comparable_provenance(row, compare_hip_sender=False, compare_hip_replay=Fal
     if compare_hip_sender and row.get("case", {}).get("device", "").startswith("hip"):
         # A sender-only comparison holds even the HIP extension binary fixed.
         runtime.pop("hip_sender", None)
+    elif compare_hip_reductions:
+        switches = runtime["hip_switches"]
+        varying = hip_reductions.MODES[switches[hip_reductions.MARKER]]
+        runtime["hip_switches"] = {k: v for k, v in switches.items() if k != hip_reductions.MARKER and k not in varying}
     elif compare_hip_linear:
         runtime["hip_switches"] = {k: v for k, v in runtime["hip_switches"].items() if k != "TM_HIP_LINEAR_ROWS"}
     elif compare_hip_conv:
@@ -1404,7 +1424,7 @@ def _report_controlled(rows):
 
 def compare_reports(baseline, candidate, threshold=0.03, require_controlled=False, strict=False, *,
                     compare_hip_sender=False, compare_hip_replay=False, compare_hip_builder=False,
-                    compare_hip_symcon=False, compare_hip_conv=False, compare_hip_linear=False):
+                    compare_hip_symcon=False, compare_hip_conv=False, compare_hip_linear=False, compare_hip_reductions=False):
     """Fail closed on missing cases, failed accuracy or changed benchmark inputs.
 
     Noise rule. Reports from bench/cpu_gate.py carry the median of every interleaved round
@@ -1416,7 +1436,7 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
     without a confirmed controlled environment (including for every interleaved round) incomparable.
     """
     if sum((compare_hip_sender, compare_hip_replay, compare_hip_builder, compare_hip_symcon, compare_hip_conv,
-            compare_hip_linear)) > 1:
+            compare_hip_linear, compare_hip_reductions)) > 1:
         raise ValueError("change only one HIP policy in a comparison")
     if not math.isfinite(threshold) or threshold < 0:
         raise ValueError("threshold must be finite and nonnegative")
@@ -1456,6 +1476,8 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
                                      or left["memory"]["hip_timed_replay"]["staging_bytes"] !=
                                      right["memory"]["hip_timed_replay"]["staging_bytes_avoided"]):
             reason = "HIP replay comparison needs matched staged and direct replays and bitwise repeats"
+        elif compare_hip_reductions and not hip_reductions.comparable(left, right, _valid_hip_replay):
+            reason = "HIP reduction comparison needs verified launches for two modes of the same family and bitwise repeats"
         elif compare_hip_linear and (not _valid_hip_linear(left, True) or not _valid_hip_linear(right, False)):
             reason = "HIP linear comparison needs strict hipBLAS then grouped products and bitwise repeats"
         elif compare_hip_conv and not all(_valid_hip_conv(item) for item in (left, right)):
@@ -1466,9 +1488,9 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
             reason = "HIP graph comparison needs uncached host and device builds and bitwise repeats"
         elif not left.get("provenance") or (
                 _comparable_provenance(left, compare_hip_sender, compare_hip_replay, compare_hip_builder,
-                                       compare_hip_symcon, compare_hip_conv, compare_hip_linear) !=
+                                       compare_hip_symcon, compare_hip_conv, compare_hip_linear, compare_hip_reductions) !=
                 _comparable_provenance(right, compare_hip_sender, compare_hip_replay, compare_hip_builder,
-                                       compare_hip_symcon, compare_hip_conv, compare_hip_linear)):
+                                       compare_hip_symcon, compare_hip_conv, compare_hip_linear, compare_hip_reductions)):
             reason = "model, fixture, dependencies, hardware or build/runtime settings changed"
         elif require_controlled and not all(_environment_controlled(item) for item in (left, right)):
             warnings = _environment_warnings_of(left, right)
@@ -1478,6 +1500,10 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
             row.update(status="incomparable", reason=reason)
             incomparable = True
         else:
+            if compare_hip_reductions:
+                for key, item in (("baseline", left), ("candidate", right)):
+                    row[key + "_peak_bytes"] = item["memory"]["hip_owned_device"]["peak_bytes"]
+                    row[key + "_reductions"] = item["memory"]["hip_timed_reductions"]
             if compare_hip_linear:
                 for key, item in (("baseline", left), ("candidate", right)):
                     row[key + "_peak_bytes"] = item["memory"]["hip_owned_device"]["peak_bytes"]
@@ -1660,6 +1686,8 @@ def main(argv=None):
                          help="require verified control for both measurements of each case")
     compare.add_argument("--compare-hip-conv", action="store_true",
                          help="compare verified convolution schedules on the same HIP binary")
+    compare.add_argument("--compare-hip-reductions", action="store_true",
+                         help="compare two verified HIP energy, fold, tail or ZBL schedules in the same binary")
     compare.add_argument("--compare-hip-linear", action="store_true",
                          help="compare strict hipBLAS with the grouped small-row policy in the same binary")
     compare.add_argument("--compare-hip-symcon", action="store_true",
@@ -1708,7 +1736,8 @@ def main(argv=None):
                                      compare_hip_builder=args.compare_hip_builder,
                                      compare_hip_symcon=args.compare_hip_symcon,
                                      compare_hip_conv=args.compare_hip_conv,
-                                     compare_hip_linear=args.compare_hip_linear)
+                                     compare_hip_linear=args.compare_hip_linear,
+                                     compare_hip_reductions=args.compare_hip_reductions)
             if args.output:
                 _write_json(args.output, result)
             print(json.dumps(result, indent=2))

@@ -940,3 +940,54 @@ def test_linear_comparison_checks_dispatch_and_controls(hip_report):
     assert suite._linear_delta(64, before, forward, 6, False)["counts"]["hip_linear_backward"] == 0
     with pytest.raises(ValueError, match="dispatch"):
         suite._linear_delta(0, before, {**after, "hip_linear_requested": 0, "hip_linear_rows": 0}, 6, True)
+
+
+@pytest.mark.parametrize("replay", [None, "staged"])
+def test_reduction_comparison_verifies_launches_and_replay(hip_report, replay):
+    from bench import hip_reductions as hr
+
+    candidate = deepcopy(hip_report)
+    for report, mode in ((hip_report, "fold-off"), (candidate, "fold-on")):
+        item, = report["results"]
+        item["case"]["scope"] = "resident"
+        item["case_id"] = suite.case_id(item["case"])
+        report["expected_case_ids"] = [item["case_id"]]
+        item.update(atoms=8, systems=1)
+        item["accuracy"]["repeat_bitwise_equal"] = True
+        runtime = item["provenance"]["runtime"]
+        env = runtime["hip_switches"] = hr.switches(mode, replay)
+        memory = item["memory"]
+        launches = {"zero_multi": 1, "seed": int(mode == "fold-off"), "sys_energy": int(mode == "fold-off")}
+        before = {"hip_reduction/" + k: 0 for k in launches}
+        after = {**before, "tile_rows_active": 0}
+        if replay:
+            env["TM_BENCH_HIP_REPLAY"] = replay
+            memory["hip_timed_replay"] = dict(replays=6, direct_replays=0, staging_bytes=1024, staging_bytes_avoided=0)
+            for k, v in launches.items():
+                before["hip_graph_reduction/" + k] = after["hip_graph_reduction/" + k] = v
+        else:
+            after.update({"hip_reduction/" + k: 6 * v for k, v in launches.items()})
+        memory["hip_engine_memory_report"] = after
+        memory["hip_timed_reductions"] = hr.timed(mode, before, after, 6, replay, 8, 1)
+
+    def compare():
+        return suite.compare_reports(hip_report, candidate, compare_hip_reductions=True)
+
+    assert suite.compare_reports(hip_report, candidate)["status"] == "incomparable"
+    assert compare()["status"] == "pass"
+    assert compare()["comparisons"][0]["candidate_reductions"]["kernels_per_call"] == {"zero_multi": 1}
+    assert suite.compare_reports(hip_report, hip_report, compare_hip_reductions=True)["status"] == "incomparable"
+    with pytest.raises(ValueError, match="one HIP policy"):
+        suite.compare_reports(hip_report, candidate, compare_hip_reductions=True, compare_hip_linear=True)
+    item["timing"]["median_seconds"] = 1.031
+    assert compare()["status"] == "fail"
+    for mapping, key, bad in ((runtime, "hip_extension_sha256", "changed"), (env, "TM_TAIL_FOLD", "0"),
+                              (item["accuracy"], "repeat_bitwise_equal", False),
+                              (memory["hip_timed_reductions"], "calls", 7), (after, "hip_reduction/seed", 6)):
+        orig = mapping[key]
+        mapping[key] = bad
+        assert compare()["status"] == "incomparable"
+        mapping[key] = orig
+    if replay:
+        memory["hip_timed_replay"]["replays"] -= 1
+        assert compare()["status"] == "incomparable"
