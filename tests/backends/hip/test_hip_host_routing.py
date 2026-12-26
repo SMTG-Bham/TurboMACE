@@ -486,14 +486,33 @@ def test_hip_host_dispersion_capability_and_geometry_errors(hip_factory, graph, 
 
 
 @pytest.mark.parametrize("kind", ["d3", "d4"])
-def test_hip_recorded_mace_plus_real_host_dispersion(hip_factory, graph, kind):
+@pytest.mark.parametrize("native", [True, False])
+def test_hip_recorded_mace_plus_real_host_dispersion(hip_factory, graph, kind, native, monkeypatch):
     """Real host numerics with a recorded MACE sentinel; this is not GPU parity."""
     from turbomace import Dispersion, _core
     if not getattr(_core, "has_host_dispersion", False):
         pytest.skip("needs compiled host dispersion")
     config = Dispersion(model=kind, method="pbe", atm=True,
                         cutoff={"cn": 4, "disp2": 5, "disp3": 4})
+    monkeypatch.delenv("TM_HIP_DISPERSION", raising=False)
+    if native:
+        from turbomace import _hip_backend
+        from turbomace.dispersion import _host_module
+
+        monkeypatch.setenv("TM_HIP_DISPERSION", "1")
+        with pytest.raises(RuntimeError, match="rebuild"):
+            hip_factory[0](dispersion=config)
+        backend = _hip_backend.load_backend()
+        backend.has_experimental_dispersion = True
+
+        def context(numbers, model, params, device, *args, **kwargs):
+            assert device == 0
+            return _host_module().HostDispersionContext(numbers, model, params, *args, **kwargs)
+
+        backend.DispersionContext = context
     model = hip_factory[0](dispersion=config)
+    assert model._dispersion_state.device == ("hip:0" if native else "cpu")
+    monkeypatch.delenv("TM_HIP_DISPERSION", raising=False)
     cell, pbc = np.eye(3) * 10, [False] * 3
     charge = 0.5 if kind == "d4" else 0.0
     correction = config.create_context([1, 1], device="cpu", charge=charge).evaluate(

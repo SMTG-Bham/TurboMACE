@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import weakref
 
-from ._hip_torch import exclusive, integer, tensor
+from ._hip_torch import exclusive, integer, require_dispersion, tensor
 
 
 class _Search:
@@ -66,6 +66,7 @@ def attach(model, cells, graph=None):
     from ._hip_backend import resident_backend
     from ._memory import _is_oom
 
+    require_dispersion(model)
     with exclusive(model), torch.no_grad():
         device = resident_backend(model, torch, "has_experimental_regen", "has_prepared_graph", "has_caller_streams")
         source = cells.get("_hip_search")

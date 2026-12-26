@@ -48,7 +48,7 @@ struct MemoryStats {
 // the runtime has not confirmed that the allocation was released.
 inline constexpr const char* memory_scope = "process-wide DeviceBuffer allocated capacity per device";
 inline constexpr const char* memory_exclusions =
-    "hipBLAS workspace; runtime/driver allocations; pinned host memory; external buffers; allocation padding";
+    "dispersion contexts; hipBLAS workspace; runtime/driver allocations; pinned host memory; external buffers; allocation padding";
 
 namespace memory_detail {
 struct Registry {

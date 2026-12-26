@@ -115,8 +115,8 @@ FEATURES = (
         metal=_c("no", "CPU and CUDA only", _src("python/turbomace/electrostatics.py", "Electrostatics supports CPU and CUDA")))),
     dict(id="dispersion", group="model", label="D2, D3 and D4 dispersion", cells=dict(
         cpu=_c("yes", "host, fp64"), cuda=_c("yes", "on the GPU"),
-        hip=_c("partial", "host fp64 correction on host-array and CPU-tensor calls; resident tensors raise",
-               _src("python/turbomace/_hip_torch.py", "HIP resident dispersion is not implemented")),
+        hip=_c("partial", "host fp64 by default. `TM_HIP_DISPERSION=1` opts into AMD kernels on host and resident calls",
+               _src("python/turbomace/_hip_torch.py", "HIP resident dispersion needs")),
         metal=_c("yes", "host fp64 correction, also for `mps` tensors"))),
     dict(id="fourier_d3", group="model", label="FourierD3 (reciprocal-space D3(BJ), opt-in, fully periodic)", cells=dict(
         cpu=_c("yes", "native host fp64"), cuda=_c("yes", "native, cuFFT"),
@@ -151,7 +151,7 @@ FEATURES = (
     dict(id="resident", group="engine", label="Device-resident tensors in `compute_torch`", cells=dict(
         cpu=_c("n/a", "CPU tensors"),
         cuda=_c("yes"),
-        hip=_c("partial", "ROCm PyTorch and a rebuilt extension; no dispersion"),
+        hip=_c("partial", "ROCm PyTorch and a rebuilt extension. Dispersion needs `TM_HIP_DISPERSION=1`"),
         metal=_c("yes", "`mps` tensors in fp32"))),
     dict(id="prepare_graph", group="engine", label="`prepare_graph` (engine-owned graph)", cells=dict(
         cpu=_c("yes", "host"), cuda=_c("yes"), hip=_c("partial", "resident tensors, rebuilt extension"),
