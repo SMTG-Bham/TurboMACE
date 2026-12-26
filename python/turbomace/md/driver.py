@@ -1208,6 +1208,9 @@ class _BatchedMDRun:
         # A separate frame releases the batch, step graphs and snapshots before the next batch is allocated.
         b = _Batch(items, self.dev, self.tm.species_of, self.cfg)
         b.md_core = _nve_core(b, self.cfg, self.tm)
+        b.bond_groups = _small_bond_groups(self.kind, b, self.cfg)
+        for group in b.bond_groups:
+            group.explicit = True  # same solver for captured and eager comparisons
         b._trial = self.trial  # state.trial_energy for components that evaluate trial geometries
         self.stats.batches += 1
         self.stats.batch_atoms.append(b.n_atoms)
@@ -2531,6 +2534,24 @@ def _rebuild_cache_on():
     import os
 
     return not os.environ.get("TM_MD_REBUILD_CACHE", "").strip().startswith("0")
+
+
+def _small_bond_groups(kind, b, cfg):
+    """Opt in only to fixed-cell CUDA NVE and ordinary Langevin with pure bond constraints."""
+    if kind != "cuda" or b.constraints is None or os.environ.get("TM_MD_GRAPH_BONDS") != "1":
+        return ()
+    from ..constraints.bonds import _PackedBonds
+
+    ensemble = cfg["ensemble"]
+    if type(ensemble) is not NVE and not (type(ensemble) is NVT and type(ensemble.thermostat) is Langevin
+                                         and not ensemble.thermostat.track_heat):
+        return ()
+    if b.kt_schedule is not None or b.native_bias is not None or cfg.get("plumed") is not None:
+        return ()
+    packed = b.constraints.packed
+    if len(packed) != 1 or not isinstance(packed[0], _PackedBonds):
+        return ()
+    return packed[0].small_groups()
 
 
 def _graph_single_on():
