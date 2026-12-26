@@ -40,6 +40,7 @@ class HostEngine {
   // Owned staging copies, valid only after a successful synchronous host call.
   int64_t host_topology_serial = -1;
   bool last_empty = false;
+  bool direct_io_requested = false;
 
   HostEngine(int nv, int ne, int lmax, double cutoff, int owner)
       : device(owner), n_values(nv), stream(owner), resident(owner) {
@@ -198,6 +199,21 @@ class HostEngine {
   int64_t keep_narrow() const { return plan_setting(&Native::keep_narrow); }
   void set_recompute_inputs(bool on) { update_plan(&Native::set_recompute_inputs, on); }
   bool recompute_inputs() const { return plan_setting(&Native::recompute_inputs); }
+  // Only compute_ptr can lend device buffers to the replay executable.
+  // A host call always uses staging and restores the request on the next
+  // resident call. Changing the request drains earlier borrowed buffers.
+  void set_static_io(bool on) {
+    auto lock = resident.lock();
+    if (on == direct_io_requested) return;
+    DeviceGuard guard(device);
+    resident.finish();
+    native->set_static_io(on);
+    direct_io_requested = on;
+  }
+  bool static_io() const {
+    auto lock = resident.lock();
+    return direct_io_requested;
+  }
   void set_sender_chunk_rows(int64_t rows) {
     auto lock = resident.lock();
     if (rows < 0) throw std::invalid_argument("sender_chunk_rows must be nonnegative");
@@ -355,6 +371,7 @@ class HostEngine {
       }
       return;
     }
+    native->set_static_io(false);
     version = mapped_version(1, N, E, S, version);
     try {
       upload(pos, x, size_t(N) * 3);
@@ -530,6 +547,7 @@ class HostEngine {
                                      "hipMemsetAsync empty outputs");
       } else {
         auto serial = owned ? prepared_serial : mapped_version(cells ? 4 : 2, N, E, S, version);
+        native->set_static_io(direct_io_requested);
         native->set_image_cells(cells);
         native->compute(N, E, S, x, sp, sy, sn, rc, shifts, serial, want_forces, want_virial,
                         en, fo, vi, ne, stream_ptr);

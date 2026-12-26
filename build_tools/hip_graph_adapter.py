@@ -16,16 +16,14 @@ def graph_pipeline(source):
     key = _section(source, "  const int64_t key[9] = {N, Ne, S, nl_version,", "  auto same =")
     key = key.replace("key[9]", "raw_key[9]")
     copies = _section(source, "  if (!sio) CK(cudaMemcpyAsync(E.st_pos.p", "  struct RestoreInputs")
-    # (static IO, sio, is CUDA-only: HIP always stages)
-    copies = copies.replace("if (!sio) CK", "CK").replace("ishift && S && !sio", "ishift && S")
-    copies = copies.replace("Ne && !g.internal_shifts && !sio", "Ne && !g.internal_shifts")
     call = _section(source, "      pipeline(uintptr_t(E.st_pos.p)", "    CK(cudaStreamEndCapture")
-    # This section ends after the staged pipeline call; no CUDA graph API survives.
-    call = call.rstrip() + "\n"
+    # Use the eager pipeline's arguments for the direct HIP callback. Prepared
+    # integer shifts remain owned by the engine across all caller cell changes.
+    # The staged alternative comes from the canonical pipeline below.
+    call = "".join("  " + line for line in call.splitlines(keepends=True)).rstrip() + "\n"
     # (ends before the CUDA path's return to the caller's stream, own_stream: GraphReplay does that)
     output = _section(source, "  if (S && !sio) CK(cudaMemcpyAsync((void*)energy",
                       "  if (own_stream) {\n    CK(cudaEventRecord(E.ev_out")
-    output = output.replace("S && !sio", "S").replace(" && !sio", "")
     return r'''  // Explicit HIP experiment only. TM_GRAPH=0 remains a veto; no CUDA size threshold.
   if (E.lr) lr_prepare(E, (const double*)positions);
   const bool hip_graphs = hip_detail::experimental_graph_enabled();
@@ -43,22 +41,35 @@ def graph_pipeline(source):
     CK(cudaGetLastError());
     return;
   }
+  // Only resident compute_ptr opts in. Node energies retain ordinary staging.
+  // Node inputs already took the eager path above.
+  const bool sio = E.static_io && !node_energy && positions && energy && (g.internal_shifts || shifts || !Ne) &&
+                   (!need_forces || forces) && (!need_virial || virial);
   // Before any staging reallocation, finish work that still holds those addresses.
-  if (E.hip_replay && (3 * size_t(N) > E.st_pos.n || 3 * size_t(Ne) + 1 > E.st_shift.n ||
+  if (!sio && E.hip_replay && (3 * size_t(N) > E.st_pos.n || 3 * size_t(Ne) + 1 > E.st_shift.n ||
       size_t(S) + 1 > E.st_en.n || 3 * size_t(N) + 1 > E.st_fo.n ||
       9 * size_t(S) + 1 > E.st_vi.n || size_t(N) + 1 > E.st_ne.n ||
       (ishift && 9 * size_t(S) > E.st_cells.n))) E.hip_replay->invalidate();
-''' + allocation + copies + key + r'''  hip_detail::GraphReplay::Key hip_key{};
+  if (!sio) {
+''' + "".join("  " + line for line in allocation.splitlines(keepends=True)) + "  }\n" + copies + key + r'''  hip_detail::GraphReplay::Key hip_key{};
   for (size_t i = 0; i < 9; ++i) hip_key[i] = uint64_t(raw_key[i]);
-  hip_key[9] = uintptr_t(E.st_pos.p); hip_key[10] = uintptr_t(E.st_shift.p);
-  hip_key[11] = uintptr_t(E.st_cells.p); hip_key[12] = uintptr_t(E.st_en.p);
-  hip_key[13] = uintptr_t(E.st_fo.p); hip_key[14] = uintptr_t(E.st_vi.p);
-  hip_key[15] = uintptr_t(E.st_ne.p); hip_key[16] = uint64_t(E.graph_epoch);
+  hip_key[9] = sio ? positions : uintptr_t(E.st_pos.p);
+  hip_key[10] = sio ? shifts : uintptr_t(E.st_shift.p);
+  hip_key[11] = sio ? uintptr_t(E.image_cells) : uintptr_t(E.st_cells.p);
+  hip_key[12] = sio ? energy : uintptr_t(E.st_en.p);
+  hip_key[13] = sio ? forces : uintptr_t(E.st_fo.p);
+  hip_key[14] = sio ? virial : uintptr_t(E.st_vi.p);
+  hip_key[15] = sio ? 0 : uintptr_t(E.st_ne.p);
+  hip_key[16] = uint64_t(E.graph_epoch);
+  hip_key[17] = uint64_t(sio);  // never confuse a recycled address with a staging slot
   if (!E.hip_replay) E.hip_replay = std::make_unique<hip_detail::GraphReplay>(E.device, true);
   auto hip_enqueue = [&](cudaStream_t target) {
     E.stream = target;
     try {
       CB(cublasSetStream(E.blas, target));
+      if (sio)
+        pipeline(positions, shifts, uintptr_t(E.image_cells), energy, forces, virial, 0);
+      else
 ''' + call + r'''      CK(cudaGetLastError());
     } catch (...) {
       E.stream = user;
@@ -81,6 +92,18 @@ def graph_pipeline(source):
       E.notify("experimental HIP graph preparation failed; running eagerly for this key");
       break;
     case HipGraphResult::EagerDisabled: break;
+  }
+  // Count transfers across the staging boundary only. The graph still
+  // contains the geometry check and the caller stream still waits for it.
+  const int64_t io_bytes = 24 * N + (g.internal_shifts ? 0 : Ne * (ishift ? 12 : 24)) +
+                           (ishift ? 72 * S : 0) + 8 * S + (node_energy ? 8 * N : 0) +
+                           (need_forces && forces ? 24 * N : 0) + (need_virial && virial ? 72 * S : 0);
+  if (sio) {
+    ++E.hip_graph_direct_calls;
+    if (hip_result == HipGraphResult::Replayed) ++E.hip_graph_direct_replays;
+    E.hip_graph_direct_bytes += io_bytes;
+  } else {
+    E.hip_graph_staged_bytes += io_bytes;
   }
   // A callback may invalidate/drop the graph. Never delete its running helper.
   if (E.hip_graph_drop_deferred) { E.hip_graph_invalidate(true); }

@@ -29,7 +29,7 @@ class Benchmark(NamedTuple):
 BENCHMARKS: Dict[str, Benchmark] = {
     # ---- speed
     "engine": Benchmark("", SPEED, "engine time per call on a SrTiO3 supercell, with an optional parity check against mace-torch (works from a wheel)"),
-    "suite": Benchmark("bench.suite", SPEED, "the reproducible case matrix: 'suite run --config cpu|cuda|metal|smoke|...', 'suite compare BASE CAND' (3% gate), 'suite hip ...' (HIP host-array matrix)"),
+    "suite": Benchmark("bench.suite", SPEED, "the reproducible case matrix: 'suite run --config cpu|cuda|metal|smoke|...', 'suite compare BASE CAND' (3% gate), 'suite hip ...' (HIP or matched CUDA cases), 'suite pair HIP CUDA --output FILE' (cross-device measurements)"),
     "smoke": Benchmark("bench.suite", SPEED, "five quick cases: is the benchmark pipeline working (suite run --config smoke)"),
     "cpu-gate": Benchmark("bench.cpu_gate", SPEED, "controlled CPU gate: a base build against a candidate build, interleaved", needs="two builds (scripts/cluster/cpu_gate.slurm)"),
     "serial": Benchmark("bench.compare_serial", SPEED, "speed-up over serial mace-torch: mace-torch, symmetrix-xl and TurboMACE on the same weights", needs="mace-torch; symmetrix optional"),
@@ -133,7 +133,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
 }
 
 # bench modules that are shared code, not commands (the registry test classifies every bench/**/*.py)
-LIBRARIES = frozenset({"bench", "bench.compare_common", "bench.md_common", "bench.structures", "bench.plan",
+LIBRARIES = frozenset({"bench", "bench.compare_common", "bench.device_pair", "bench.md_common", "bench.structures", "bench.plan",
                        "bench.plan.common", "bench.plan.records", "bench.plan.probe", "bench.plan.compete_report",
                        "bench.domain.collect"})
 SUITE_HIP = "bench.hip"

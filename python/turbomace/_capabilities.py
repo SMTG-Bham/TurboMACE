@@ -181,7 +181,7 @@ FEATURES = (
     dict(id="graph_replay", group="engine", label="GPU graph replay", cells=dict(
         cpu=_c("n/a", "a CUDA feature"),
         cuda=_c("yes", "small systems, `TM_GRAPH`"),
-        hip=_c("partial", "eager by default; experimental opt-in with `TM_HIP_EXPERIMENTAL_GRAPH=1`"),
+        hip=_c("partial", "eager by default. Experimental replay uses `TM_HIP_EXPERIMENTAL_GRAPH=1`. For direct resident buffers also set `engine.static_io=True`"),
         metal=_c("no", "not implemented", _src("cpp/src/cuda/cuda_engine.cu", "TM_GRAPH=1 forces it on")))),
     dict(id="streams", group="engine", label="Order against the caller's torch stream (`compute_torch`)", cells=dict(
         cpu=_c("n/a", "synchronous host calls"),

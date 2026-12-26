@@ -200,7 +200,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
   m["tile_host_keep_pinned"] = E.hk_chunked ? int64_t(E.hip_hk_pinned.load()) : m["tile_host_keep_capacity"];""")
         source = once(source, "    E.hk_copied = 0;", "    E.hk_copied = 0; E.hip_hk_pageable = 0;")
         source = once(source, "void CudaEngineT<Impl>::set_static_io(bool on) { impl->static_io = on; }",
-                      "void CudaEngineT<Impl>::set_static_io(bool on) { impl->drop_graph(); impl->static_io = on; }")
+                      "void CudaEngineT<Impl>::set_static_io(bool on) { if (on != impl->static_io) impl->drop_graph(); impl->static_io = on; }")
         source = once(source, "void CudaEngineT<Impl>::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {\n",
                       "void CudaEngineT<Impl>::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {\n"
                       "  impl->drop_graph();\n")
@@ -253,6 +253,10 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       '  m["experimental_graph_updates"] = E.hip_graph_updates;\n'
                       '  m["experimental_graph_reinstantiates"] = E.hip_graph_reinstantiates;\n'
                       '  m["experimental_graph_replays"] = E.hip_graph_replays;\n'
+                      '  m["experimental_graph_direct_calls"] = E.hip_graph_direct_calls;\n'
+                      '  m["experimental_graph_direct_replays"] = E.hip_graph_direct_replays;\n'
+                      '  m["experimental_graph_staging_bytes_avoided"] = E.hip_graph_direct_bytes;\n'
+                      '  m["experimental_graph_staging_bytes"] = E.hip_graph_staged_bytes;\n'
                       '  m["experimental_graph_fallbacks"] = E.hip_graph_fallbacks;\n'
                       '  m["experimental_graph_unsupported"] = E.hip_graph_unsupported;\n'
                       '  m["tile_keep_mask"] = int64_t(E.tile_keep);\n'
@@ -358,6 +362,8 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
   bool hip_graph_drop_deferred = false;
   int64_t hip_graph_warmups = 0, hip_graph_captures = 0, hip_graph_updates = 0;
   int64_t hip_graph_reinstantiates = 0, hip_graph_replays = 0, hip_graph_fallbacks = 0, hip_graph_unsupported = 0;
+  int64_t hip_graph_direct_calls = 0, hip_graph_direct_replays = 0;
+  int64_t hip_graph_direct_bytes = 0, hip_graph_staged_bytes = 0;
   void hip_graph_invalidate(bool drop) {
     if (!hip_replay) return;
     if (hip_replay->callback_active()) {

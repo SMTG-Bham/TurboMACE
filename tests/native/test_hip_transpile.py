@@ -734,3 +734,15 @@ def test_partial_host_keep_and_registration_lifetime(translator, tmp_path):
     (tmp_path / "host_keep.inc").write_text(body)
     run_native_test(tmp_path, "hip_host_keep_test.cpp", flags=("-O2", "-pthread"),
                     includes=("cpp/src/hip", tmp_path), timeout=30)
+
+
+def test_generated_direct_hip_graph_io(tmp_path, translator):
+    from support.process_helpers import run_native_test
+
+    translator.generate(ROOT, tmp_path)
+    engine = (tmp_path / "hip_engine.hip").read_text()
+    start = engine.index("  // Only resident compute_ptr opts in.")
+    end = engine.index("  } catch (const hip_detail::OutOfMemory&)", start)
+    (tmp_path / "direct_io.inc").write_text(engine[start:end])
+    run_native_test(tmp_path, "hip_direct_io_test.cpp", flags=("-Wall", "-Wextra", "-Werror"),
+                    includes=("tests/native/hip_stub", "cpp/src/hip", tmp_path))

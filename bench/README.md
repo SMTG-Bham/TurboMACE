@@ -165,7 +165,8 @@ Each case declares a scope, which decides what the timer includes:
 
 | Scope | Measurement |
 |---|---|
-| `graph` | Engine inference on a graph prepared before timing |
+| `graph` | Inference on a graph prepared before timing. HIP includes host transfers, CUDA uses resident inputs. Both include output allocation. |
+| `resident` | CUDA and HIP inference using device inputs and reusable device outputs. Wait for the device before and after each sample. |
 | `e2e` | Structure-to-result call, including neighbor-list work |
 | `ase` | ASE calculator calls with calculator caching reset |
 | `torchsim` | Public torch-sim model interface, including its graph/cache policy |
@@ -570,13 +571,65 @@ python -m bench.suite compare bench/results/hip-baseline.json bench/results/hip-
 ```
 
 The default matrix has eight graph cases (fp64/fp32, spline/exact, two sizes), 35 steady-state calls each;
-`--scopes graph e2e ase`, `--variants`, `--repeats` and `--model` change it. HIP timing includes host-to-device
-staging and readback. A report must carry the HIP build, runtime and device provenance and the native owned-device
+`--scopes graph resident e2e ase`, `--variants`, `--repeats` and `--model` change it. The HIP host scopes include
+input staging and readback. A report must carry the HIP build, runtime and device provenance and the native owned-device
 and host-RSS peaks to be comparable; the owned-device peak excludes hipBLAS workspace and runtime allocations, so it
 is not a complete device-memory peak. `scripts/hip/bench_displacements.py` times serial and batched Vibrations and
 Phonons, and `scripts/hip/qualify_foundation.py` checks a trained checkpoint. For opt-in runtime compilation and
 graph replay, keep a generic reference and require positive dispatch counters; see
 [runtime preparation](https://turbomace.readthedocs.io/en/latest/guide/hip-runtime-preparation.html).
+
+For a matched comparison, use the same exported program, source revision,
+driver settings appropriate to each device and the same cases. Run the
+following commands on the respective hosts. The HIP `resident` scope requires
+a compatible ROCm PyTorch build. The host scopes still work with CPU PyTorch.
+
+```bash
+python -m bench.hip --device hip:0 --scopes resident e2e ase --model model.tmace --output bench/results/amd.json
+python -m bench.hip --device cuda:0 --scopes resident e2e ase --model model.tmace --output bench/results/nvidia.json
+```
+
+Copy the two reports to one host. With a clean checkout at the same
+revision on both hosts, pair measurements by configuration, fixture, model
+and validation settings. Record each build with `build_tools/record_build.py`
+before measuring. The exported model can have a different local path when
+its file and loaded program hashes match.
+
+```bash
+python -m bench.suite pair bench/results/amd.json bench/results/nvidia.json --output bench/results/pair.json
+```
+
+Each pair retains the runtime and device records, accuracy errors, first-call
+and warm samples, atom throughput, memory boundaries and environment checks.
+The time ratios divide HIP seconds by CUDA seconds, so values above one mean
+a longer HIP call. A missing oracle, failed case or mismatched manifest
+prevents pairing. Inspect `controlled` and the raw samples before drawing
+conclusions. Host load checks cannot establish exclusive GPU access.
+
+Each resident worker uploads the graph and allocates reusable float64 E/F/virial outputs
+once before the cold call, including for an fp32 engine. Its sample times exclude
+the initial upload and the subsequent accuracy readback. The report records Torch
+peaks during the timed region separately from device-wide snapshots and HIP native
+capacity. Do not sum these measurements. Use the same-device comparison gate for
+regressions only. Cross-device results describe a specific pair of systems.
+
+For the experimental HIP replay A/B, keep the binary, device, input and
+sender settings fixed. Use a fresh process per mode with `TM_GRAPH` unset.
+
+```bash
+python -m bench.hip --scopes resident --replay staged --output bench/results/staged.json
+python -m bench.hip --scopes resident --replay direct --output bench/results/direct.json
+python -m bench.suite compare bench/results/staged.json bench/results/direct.json --compare-hip-replay
+```
+
+Both modes opt in to experimental graphs. The worker brackets the timed
+samples with native counters. Any eager execution, recapture or fallback
+during timing fails the run. `memory.hip_timed_replay` records the number
+of staged or direct replays and bytes staged or avoided, excluding setup,
+warmup and validation. The comparison checks that these byte counts match
+and that both accuracy runs repeat bitwise. Synchronization at the sample
+boundaries is identical. The counters measure logical copy volume and do
+not estimate device bandwidth or time saved.
 
 Add `--event-calls 3` to collect HIP event timings after each successful case.
 The runner launches a fresh worker for the same program, graph and HIP binary

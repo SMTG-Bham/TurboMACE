@@ -121,7 +121,7 @@ def load_config(path, model_override=None):
                 raise ValueError(f"{name}: {key} must be a positive integer")
         if type(case["warmup"]) is not int or case["warmup"] < 1:
             raise ValueError(f"{name}: warmup must be a positive integer")
-        choices = {"scope": {"graph", "mps", "e2e", "ase", "torchsim", "neighbors"},
+        choices = {"scope": {"graph", "resident", "mps", "e2e", "ase", "torchsim", "neighbors"},
                    "radial": {"spline", "exact"}, "precision": {"fp64", "fp32"},
                    "outputs": {"e", "ef", "efs"}, "neighbor_backend": {"native", "vesin"}}
         for key, allowed in choices.items():
@@ -129,6 +129,8 @@ def load_config(path, model_override=None):
                 raise ValueError(f"{name}: invalid {key}: {case[key]}")
         if not isinstance(case["device"], str) or not re.fullmatch(r"cpu|metal|(?:cuda|hip|hpu)(?::[0-9]+)?", case["device"]):
             raise ValueError(f"{name}: device must be cpu, metal, cuda[:index], hip[:index] or hpu[:index]")
+        if case["scope"] == "resident" and not case["device"].startswith(("hip", "cuda")):
+            raise ValueError(f"{name}: resident requires HIP or CUDA")
         if type(case["cache"]) is not bool:
             raise ValueError(f"{name}: cache must be boolean")
         if not isinstance(case["spline_tol"], (int, float)) or not math.isfinite(case["spline_tol"]) or case["spline_tol"] <= 0:
@@ -252,6 +254,7 @@ def _runtime_metadata(torch, core, device, hip_backend=None):
         metadata["cpu_isa"] = _isa.name
         metadata["cpu_extension_sha256"] = _file_hash(_isa.cpu.__file__)
     if device.startswith("cuda"):
+        metadata["cuda_static_io"] = os.environ.get("TM_STATIC_IO")
         prop = torch.cuda.get_device_properties(device)
         metadata["gpu"] = {"name": prop.name, "total_memory_bytes": prop.total_memory,
                            "compute_capability": [prop.major, prop.minor],
@@ -278,13 +281,14 @@ def _runtime_metadata(torch, core, device, hip_backend=None):
             hip_backend = load_backend()
         index = int(device.split(":")[1]) if ":" in device else 0
         metadata["gpu"] = {"backend": "hip", **hip_backend.device_info(index)}
+        metadata["torch_hip"] = getattr(torch.version, "hip", None)
         metadata["hip_build_info"] = hip_backend.build_info()
         metadata["hip_runtime_version"] = hip_backend.runtime_version()
         metadata["hip_sender"] = {"sender": os.environ.get("TM_HIP_SENDER") or "block",
                                   "chunk_rows": int(os.environ.get("TM_BENCH_HIP_CHUNK_ROWS", "0"))}
         metadata["hip_switches"] = {key: os.environ[key] for key in (
             "TM_HIP_EXPERIMENTAL_GRAPH", "TM_HIP_POLAR", "TM_HIP_RTC_ADD", "TM_HIP_RTC_CACHE",
-            "TM_HIP_RTC_LIBRARY") if key in os.environ}
+            "TM_HIP_RTC_LIBRARY", "TM_BENCH_HIP_REPLAY") if key in os.environ}
         metadata["hip_extension_sha256"] = _file_hash(hip_backend.__file__)
         metadata["hip_build_provenance"] = _build_provenance(metadata["hip_extension_sha256"])
     extension_sha = _file_hash(core.__file__)
@@ -634,6 +638,26 @@ def _profile_pass(model, run, sync, calls):
     return profile_table(record, wall_ns, calls) if record["calls"] else None
 
 
+def _resident_call(torch, model, graph, device, force, stress):
+    """Prepare equal device-resident inputs and reusable output buffers on ROCm and CUDA."""
+    import numpy as np
+
+    tensors = [torch.as_tensor(np.ascontiguousarray(value), device=device, dtype=dtype)
+               for value, dtype in ((graph.positions, torch.float64), (graph.species, torch.int32),
+                                    (graph.system, torch.int32), (graph.sender, torch.int32),
+                                    (graph.receiver, torch.int32), (graph.shifts, torch.float64))]
+    systems = graph.n_systems
+    outputs = (torch.empty((systems,), device=device, dtype=torch.float64),
+               torch.empty((len(graph.positions), 3), device=device, dtype=torch.float64) if force else None,
+               torch.empty((systems, 3, 3), device=device, dtype=torch.float64) if stress else None)
+
+    def run():
+        return model.compute_torch(*tensors, systems, version=graph.version, forces=force, virial=stress,
+                                   out=outputs, check_geometry=False)
+
+    return run
+
+
 def _worker(case, *, hip_events=0):
     import numpy as np
     import torch
@@ -660,11 +684,21 @@ def _worker(case, *, hip_events=0):
         if case["scope"] in ("neighbors", "mps", "torchsim"):
             raise UnsupportedCase(f"scope {case['scope']} is not supported on hpu")
     hip = device.startswith("hip")
+    resident = case["scope"] == "resident"
+    if resident and not (hip or cuda):
+        raise UnsupportedCase("resident requires HIP or CUDA")
+    replay = os.environ.get("TM_BENCH_HIP_REPLAY")
+    if replay is not None and (replay not in ("staged", "direct") or not hip or not resident
+                               or not case["cache"] or hip_events or os.environ.get("TM_GRAPH") == "0"
+                               or os.environ.get("TM_HIP_EXPERIMENTAL_GRAPH") != "1"):
+        raise ValueError("HIP replay requires cached resident input and enabled experimental graphs without profiling")
     hip_backend = None
     hip_index = int(device.split(":")[1]) if hip and ":" in device else 0
     if hip:
-        if case["scope"] not in {"graph", "e2e", "ase"}:
-            raise UnsupportedCase("HIP benchmarks support host graph, e2e and ASE scopes only")
+        if case["scope"] not in {"graph", "resident", "e2e", "ase"}:
+            raise UnsupportedCase("HIP benchmarks support graph, resident, e2e and ASE scopes only")
+        if resident and (not getattr(torch.version, "hip", None) or not torch.cuda.is_available()):
+            raise UnsupportedCase("HIP resident benchmarks require ROCm PyTorch and a usable GPU")
         from turbomace._hip_backend import load_backend
         try:
             hip_backend = load_backend()
@@ -676,7 +710,7 @@ def _worker(case, *, hip_events=0):
             raise
         if hip_backend.device_count() <= hip_index:
             raise UnsupportedCase(f"HIP device {hip_index} is unavailable")
-    if cuda and (not core.has_cuda or not torch.cuda.is_available()):
+    if cuda and (not core.has_cuda or getattr(torch.version, "hip", None) or not torch.cuda.is_available()):
         raise UnsupportedCase("CUDA build and usable CUDA device are required")
     if metal and (not getattr(core, "has_metal", False) or not core.metal_devices()):
         raise UnsupportedCase("Metal build and a Metal device are required")
@@ -695,10 +729,10 @@ def _worker(case, *, hip_events=0):
             raise ValueError("HIP event collection requires a HIP device and TM_PROFILE=1")
     elif "TM_PROFILE" in os.environ:
         raise ValueError("TM_PROFILE changes synchronization/timing; unset it for benchmark runs")
-    if cuda:
-        torch.cuda.set_device("cuda:0" if device == "cuda" else device)
-    if cuda:
-        sync = lambda: torch.cuda.synchronize(device)  # noqa: E731
+    torch_device = f"cuda:{hip_index}" if hip and resident else device
+    if cuda or resident:
+        torch.cuda.set_device("cuda:0" if torch_device == "cuda" else torch_device)
+        sync = lambda: torch.cuda.synchronize(torch_device)  # noqa: E731
     elif case["scope"] in ("mps", "torchsim") and metal:
         sync = torch.mps.synchronize
     else:
@@ -711,6 +745,8 @@ def _worker(case, *, hip_events=0):
     model = turbomace.load(program, device=device, radial=case["radial"],
                           precision=case["precision"], spline_tol=case["spline_tol"])
     if hip:
+        if replay:
+            model.engine.static_io = replay == "direct"
         chunk_rows = int(os.environ.get("TM_BENCH_HIP_CHUNK_ROWS", "0"))
         if chunk_rows:
             model.engine.sender_chunk_rows = chunk_rows
@@ -726,7 +762,12 @@ def _worker(case, *, hip_events=0):
     force, stress = case["outputs"] != "e", case["outputs"] == "efs"
     scope = case["scope"]
     scope_description = ""
-    if scope == "mps":
+    if resident:
+        run = _resident_call(torch, model, graph, torch_device, force, stress)
+        scope_description = ("resident device tensors, reusable outputs and synchronized samples. "
+                             "Excludes initial transfers, output allocation and neighbor construction. "
+                             "Graph metadata " + ("cached" if case["cache"] else "rebuilt per call"))
+    elif scope == "mps":
         tensors = [torch.as_tensor(np.ascontiguousarray(value)).to(device="mps", dtype=dtype)
                    for value, dtype in ((graph.positions, torch.float32), (graph.species, torch.int32),
                                         (graph.system, torch.int32), (graph.sender, torch.int32),
@@ -814,11 +855,16 @@ def _worker(case, *, hip_events=0):
         run()
     sync()
     memory = {}
-    if cuda:
-        torch.cuda.reset_peak_memory_stats(device)
-        free, total = torch.cuda.mem_get_info(device)
-        memory.update({"cuda_device_used_before_timing_bytes": total - free,
-                       "cuda_memory_note": "device-wide snapshots include other processes and native cudaMalloc; they are not a process peak. Torch peaks exclude engine cudaMalloc workspace."})
+    if cuda or resident:
+        torch.cuda.reset_peak_memory_stats(torch_device)
+        free, total = torch.cuda.mem_get_info(torch_device)
+        platform_key = "hip" if hip else "cuda"
+        memory[platform_key + "_device_used_before_timing_bytes"] = total - free
+        memory["torch_memory_note" if hip else "cuda_memory_note"] = (
+            "Device-wide snapshots include other processes and native allocations. "
+            "Torch peaks exclude native engine workspace and cover timed samples only.")
+    if replay:
+        pre_timing = model.engine.memory_report()
     watch = _EnvironmentWatch(case)
     samples, sample_ns = [], []
     for _ in range(case["samples"]):
@@ -831,11 +877,13 @@ def _worker(case, *, hip_events=0):
         sample_ns.append(elapsed)
         samples.append(elapsed * 1e-9 / case["iterations"])
     environment_check = watch.finish()
-    if cuda:
-        free, total = torch.cuda.mem_get_info(device)
-        memory.update({"cuda_device_used_after_timing_bytes": total - free,
-                       "torch_peak_allocated_bytes": torch.cuda.max_memory_allocated(device),
-                       "torch_peak_reserved_bytes": torch.cuda.max_memory_reserved(device)})
+    if cuda or resident:
+        free, total = torch.cuda.mem_get_info(torch_device)
+        memory.update({platform_key + "_device_used_after_timing_bytes": total - free,
+                       "torch_peak_allocated_bytes": torch.cuda.max_memory_allocated(torch_device),
+                       "torch_peak_reserved_bytes": torch.cuda.max_memory_reserved(torch_device)})
+    if resident:
+        model.engine.check_geometry()
     if hpu:
         rep = model.memory_report()
         memory.update({"gaudi_named_buffers_bytes": rep["total"], "gaudi_buffers_by_owner": rep["by_owner"],
@@ -843,7 +891,10 @@ def _worker(case, *, hip_events=0):
     if hip:
         memory["hip_engine_memory_report"] = model.engine.memory_report()
         _check_hip_sender(provenance["runtime"], memory["hip_engine_memory_report"],
-                          sum(map(len, atoms)) if scope == "graph" and force else None)
+                          sum(map(len, atoms)) if scope in ("graph", "resident") and force else None)
+        if replay:
+            memory["hip_timed_replay"] = _replay_delta(
+                pre_timing, memory["hip_engine_memory_report"], replay, case["samples"] * case["iterations"])
         memory["hip_owned_device"] = hip_backend.memory_stats(hip_index)
         memory["hip_memory_note"] = ("owned DeviceBuffer allocations in this isolated worker on the selected device; "
                                      "peak includes setup, cold call and timing, before the accuracy oracle; "
@@ -898,6 +949,7 @@ def _worker(case, *, hip_events=0):
                    "warmup_calls": case["warmup"], "first_call_seconds": first_call_seconds,
                    "setup_seconds": setup_seconds, "scope_description": scope_description,
                    "clock": "perf_counter_ns; CUDA synchronized before/after each sample" if cuda else
+                            "perf_counter_ns; HIP synchronized before/after each sample" if hip and resident else
                             "perf_counter_ns; each Metal call waits for its command buffer" if metal else
                             "perf_counter_ns; each HIP host call waits for device completion" if hip else "perf_counter_ns"})
     return {"status": "success" if accuracy["passed"] else "error",
@@ -919,6 +971,44 @@ def _check_hip_sender(runtime, report, n):
             raise ValueError("HIP sender chunks did not run")
 
 
+def _replay_delta(before, after, policy, calls):
+    """Bracket only the timed samples. A capture, fallback or eager run loses the comparison."""
+    delta = {}
+    for key in ("replays", "direct_replays", "staging_bytes", "staging_bytes_avoided"):
+        name = "experimental_graph_" + key
+        a, b = before.get(name), after.get(name)
+        if type(a) is not int or type(b) is not int or not 0 <= a <= b:
+            raise ValueError(f"invalid HIP graph counter {name}")
+        delta[key] = b - a
+    if not _replayed(delta, policy, calls):
+        raise ValueError(f"expected {calls} {policy} HIP replays, got {delta}")
+    return delta
+
+
+def _replayed(delta, policy, calls):
+    if (policy not in ("staged", "direct") or type(calls) is not int or calls < 1 or not isinstance(delta, dict)
+            or any(type(delta.get(key)) is not int for key in
+                   ("replays", "direct_replays", "staging_bytes", "staging_bytes_avoided"))):
+        return False
+    direct = policy == "direct"
+    return (delta["replays"] == calls and delta["direct_replays"] == (calls if direct else 0)
+            and (delta["staging_bytes_avoided"] > 0 and delta["staging_bytes"] == 0 if direct else
+                 delta["staging_bytes"] > 0 and delta["staging_bytes_avoided"] == 0))
+
+
+def _valid_hip_replay(row, policy):
+    case = row["case"]
+    runtime = row["provenance"]["runtime"]
+    switches = runtime.get("hip_switches")
+    memory = row.get("memory", {})
+    return (case["device"].startswith("hip") and case.get("scope") == "resident" and case.get("cache") is True
+            and type(case.get("samples")) is int and type(case.get("iterations")) is int
+            and min(case["samples"], case["iterations"]) > 0 and isinstance(switches, dict)
+            and switches.get("TM_HIP_EXPERIMENTAL_GRAPH") == "1" and switches.get("TM_BENCH_HIP_REPLAY") == policy
+            and _replayed(memory.get("hip_timed_replay"), policy, case["samples"] * case["iterations"])
+            and row["accuracy"].get("repeat_bitwise_equal") is True)
+
+
 def _valid_hip_sender(row):
     policy = row["provenance"]["runtime"].get("hip_sender")
     return (isinstance(policy, dict) and set(policy) == {"sender", "chunk_rows"}
@@ -926,7 +1016,7 @@ def _valid_hip_sender(row):
             and policy["chunk_rows"] >= 0 and row["accuracy"].get("repeat_bitwise_equal") is True)
 
 
-def _comparable_provenance(row, compare_hip_sender=False):
+def _comparable_provenance(row, compare_hip_sender=False, compare_hip_replay=False):
     provenance = dict(row.get("provenance", {}))
     runtime = dict(provenance.get("runtime", {}))
     # Extension code is expected to change when measuring an optimization.
@@ -935,6 +1025,8 @@ def _comparable_provenance(row, compare_hip_sender=False):
     if compare_hip_sender and row.get("case", {}).get("device", "").startswith("hip"):
         # A sender-only comparison holds even the HIP extension binary fixed.
         runtime.pop("hip_sender", None)
+    elif compare_hip_replay:
+        runtime["hip_switches"] = {k: v for k, v in runtime["hip_switches"].items() if k != "TM_BENCH_HIP_REPLAY"}
     else:
         runtime.pop("hip_extension_sha256", None)
     # Which cores a job was given differs from job to job on a shared node; the count is what matters.
@@ -1046,7 +1138,7 @@ def _report_controlled(rows):
 
 
 def compare_reports(baseline, candidate, threshold=0.03, require_controlled=False, strict=False, *,
-                    compare_hip_sender=False):
+                    compare_hip_sender=False, compare_hip_replay=False):
     """Fail closed on missing cases, failed accuracy or changed benchmark inputs.
 
     Noise rule. Reports from bench/cpu_gate.py carry the median of every interleaved round
@@ -1057,6 +1149,8 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
     reports without rounds (a single process per case), use the plain median rule. `require_controlled` makes a case
     without a confirmed controlled environment (including for every interleaved round) incomparable.
     """
+    if compare_hip_replay and compare_hip_sender:
+        raise ValueError("change only one HIP policy in a comparison")
     if not math.isfinite(threshold) or threshold < 0:
         raise ValueError("threshold must be finite and nonnegative")
     if baseline.get("schema_version") != SCHEMA_VERSION or candidate.get("schema_version") != SCHEMA_VERSION:
@@ -1091,8 +1185,13 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
         elif compare_hip_sender and (not left.get("case", {}).get("device", "").startswith("hip") or
                                      not all(_valid_hip_sender(item) for item in (left, right))):
             reason = "HIP sender comparison needs recorded policies and bitwise repeats on both sides"
-        elif not left.get("provenance") or (_comparable_provenance(left, compare_hip_sender) !=
-                                            _comparable_provenance(right, compare_hip_sender)):
+        elif compare_hip_replay and (not _valid_hip_replay(left, "staged") or not _valid_hip_replay(right, "direct")
+                                     or left["memory"]["hip_timed_replay"]["staging_bytes"] !=
+                                     right["memory"]["hip_timed_replay"]["staging_bytes_avoided"]):
+            reason = "HIP replay comparison needs matched staged and direct replays and bitwise repeats"
+        elif not left.get("provenance") or (
+                _comparable_provenance(left, compare_hip_sender, compare_hip_replay) !=
+                _comparable_provenance(right, compare_hip_sender, compare_hip_replay)):
             reason = "model, fixture, dependencies, hardware or build/runtime settings changed"
         elif require_controlled and not all(_environment_controlled(item) for item in (left, right)):
             warnings = _environment_warnings_of(left, right)
@@ -1102,6 +1201,10 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
             row.update(status="incomparable", reason=reason)
             incomparable = True
         else:
+            if compare_hip_replay:
+                row["timed_staging_bytes_avoided"] = right["memory"]["hip_timed_replay"]["staging_bytes_avoided"]
+                for key, item in (("baseline", left), ("candidate", right)):
+                    row[key + "_peak_bytes"] = item["memory"]["hip_owned_device"]["peak_bytes"]
             if compare_hip_sender:
                 for key, item in (("baseline", left), ("candidate", right)):
                     row[key + "_sender"] = item["provenance"]["runtime"]["hip_sender"]
@@ -1251,6 +1354,10 @@ def main(argv=None):
         import qtb_water
 
     qtb_water.add_arguments(commands.add_parser("qtb-water", help="time quantum thermal baths and compare water observables"))
+    pair = commands.add_parser("pair", help="match HIP and CUDA reports without applying a regression threshold")
+    pair.add_argument("hip")
+    pair.add_argument("cuda")
+    pair.add_argument("--output", required=True)
     compare = commands.add_parser("compare")
     compare.add_argument("baseline")
     compare.add_argument("candidate")
@@ -1258,6 +1365,8 @@ def main(argv=None):
     compare.add_argument("--strict", action="store_true", help="plain median rule: ignore the round medians of cpu_gate reports")
     compare.add_argument("--require-controlled", action="store_true",
                          help="require verified control for both measurements of each case")
+    compare.add_argument("--compare-hip-replay", action="store_true",
+                         help="compare staged and direct HIP replay, holding the HIP binary fixed")
     compare.add_argument("--compare-hip-sender", action="store_true",
                          help="allow only the HIP sender schedule to differ, holding the HIP binary fixed")
     compare.add_argument("--output")
@@ -1279,10 +1388,22 @@ def main(argv=None):
         if args.command == "qtb-water":
             qtb_water.run(args)
             return 0
+        if args.command == "pair":
+            if __package__:
+                from . import device_pair
+            else:
+                import device_pair
+            if Path(args.output).resolve() in (Path(args.hip).resolve(), Path(args.cuda).resolve()):
+                raise ValueError("keep both original device reports")
+            result = device_pair.pair(json.loads(Path(args.hip).read_text()), json.loads(Path(args.cuda).read_text()))
+            _write_json(args.output, result)
+            print(f"Matched {len(result['pairs'])} workloads. No cross-device regression threshold applies.")
+            return 0
         if args.command == "compare":
             result = compare_reports(json.loads(Path(args.baseline).read_text()),
                                      json.loads(Path(args.candidate).read_text()), args.threshold,
-                                     args.require_controlled, args.strict, compare_hip_sender=args.compare_hip_sender)
+                                     args.require_controlled, args.strict, compare_hip_sender=args.compare_hip_sender,
+                                     compare_hip_replay=args.compare_hip_replay)
             if args.output:
                 _write_json(args.output, result)
             print(json.dumps(result, indent=2))
