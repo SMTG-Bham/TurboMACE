@@ -252,7 +252,33 @@ def test_phonon_displacements_reports_every_strategy_against_the_first(tmp_path,
     assert every["force_constant_error"] == 0 and distinct["force_constant_error"] < 1e-9
     assert distinct["energy_error_mev"] < 1e-3 and distinct["seconds"] > 0
     assert abs(distinct["heat_capacity_error"]) < 1e-6 and distinct["estimated_error"] is None
+    assert set(distinct["heat_capacity_errors"]) == {"30", "100", "300"}
+    assert distinct["heat_capacity_errors"]["300"] == distinct["heat_capacity_error"]
+    assert distinct["acoustic_error"] < 1e-10 and distinct["samples_s"] == [distinct["seconds"]]
+    assert distinct["stabilized"] == distinct["destabilized"] == 0
     assert sum(" structures " in line for line in capsys.readouterr().out.splitlines()) == 2
+
+
+def test_phonon_displacements_flag_missing_soft_modes_and_net_force():
+    import numpy as np
+
+    from bench.phonon_displacements import acoustic_error, heat_capacity, mode_errors
+
+    # The small signed translation at the origin must not count as an instability.
+    exact = np.array([[-.005, -.00001, .007, .05]])
+    shifted = np.array([[.004, .00002, -.002, .05]])
+    row = mode_errors(shifted, exact)
+    assert row["unstable_modes"] == row["stabilized"] == row["destabilized"] == 1
+    assert row["lowest_mev"] == -2 and row["energy_error_mev"] == pytest.approx(9)
+    assert mode_errors(shifted, -np.abs(exact))["heat_capacity_error"] is None
+    with np.errstate(over="raise"):
+        assert heat_capacity(np.array([100.]), temperature=30) == 0.
+    blocks = np.zeros((2, 6, 6))
+    blocks[0, 4, 0] = .125
+    blocks[1, 4, 3] = -.125
+    assert acoustic_error(blocks) == 0.
+    blocks[1, 4, 3] += .01
+    assert acoustic_error(blocks) == pytest.approx(.01)
 
 
 def test_readout_stability_graph_test_has_hysteresis():
@@ -305,3 +331,50 @@ def test_metal_transition_excludes_earlier_lifetime_peak(monkeypatch):
     assert sample["before_bytes"] == 20
     assert sample["sampled_peak_bytes"] == sample["after_bytes"] == 30
     assert sample["lifetime_peak_bytes"] == 100
+
+
+def test_molecular_umbrella_overlap_and_effective_samples():
+    """Five harmonic windows of 4000 samples. Slow amplitudes can hide behind fast bond oscillations."""
+    import json
+
+    import numpy as np
+
+    from bench.umbrella_md import _sample_metrics
+
+    rng = np.random.default_rng(962)
+    centres = np.linspace(.94, 1.06, 5)
+    k = np.full(5, 30.)
+    # The sign decorrelates quickly, but each window keeps the amplitude for 20 frames.
+    radii = np.repeat(np.abs(rng.normal(0., .029, (5, 200))), 20, axis=1)
+    samples = centres[:, None] + radii * rng.choice([-1, 1], radii.shape)
+    row, curve = _sample_metrics(samples, centres, k, seconds=4.)
+    json.dumps(row, allow_nan=False)
+    assert len(row["overlap"]) == 4 and min(row["overlap"]) == row["min_overlap"] > .05
+    assert len(curve) == 40 and row["core_bins"] >= 20
+    assert row["max_mbar_wham_mev"] < 5.
+    assert row["distance_ess_per_s"] == pytest.approx(sum(row["distance_ess"]) / 4)
+    assert row["variance_ess_per_s"] == pytest.approx(sum(row["variance_ess"]) / 4)
+    assert 0 < row["variance_ess_per_s"] < row["distance_ess_per_s"] / 5
+    assert all(0 < n <= samples.shape[1] for n in row["retained"])
+
+
+def test_molecular_umbrella_checks_packed_prefix_and_common_grid(tmp_path, capsys):
+    import json
+
+    from bench.umbrella_md import main
+    from support.helpers import make_model
+    from support.model_cases import VARIANTS
+    from turbomace.export.mace_export import export_model
+
+    model = tmp_path / "small.tmace"
+    export_model(make_model(**VARIANTS["residual"])).save(str(model))
+    capsys.readouterr()
+    args = ["--model", str(model), "--molecule", "H2O", "--windows", "5", "--repeats", "2"]
+    with pytest.raises(SystemExit):
+        main([*args, "--steps", "23"])
+    main([*args, "--steps", "80"])
+    head, prefix, first, second, comparison = map(json.loads, capsys.readouterr().out.splitlines())
+    assert head["molecule"] == "H2O" and prefix["prefix_steps"] == 80
+    assert max(prefix["max_difference"].values()) < 1e-9
+    assert first["seed"] != second["seed"] and first["grid"] == second["grid"]
+    assert comparison["common_bins"] > 0 and comparison["rms_from_first_mev"][0] > 0

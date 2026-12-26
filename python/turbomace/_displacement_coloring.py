@@ -62,9 +62,30 @@ def _supports(atoms, cutoff, delta, radius):
 
 def _colors(masks, sites):
     """Greedy packing without constructing a dense intersection graph."""
+    sites = list(sites)
     groups = _first_fit(masks, sorted(sites, key=lambda i: -masks[i].bit_count()))
     # Refilling them from the last group backwards never needs more groups, and often a few less.
-    return _first_fit(masks, [site for group in reversed(groups) for site in group])
+    best = _first_fit(masks, [site for group in reversed(groups) for site in group])
+    if len(best) < 2:
+        return best
+    # Along a repeated cell the first fit can leave a short tail that cannot
+    # pair across the periodic boundary. Interleave equally spaced sections of
+    # the input order. Even the smallest mask takes up this many rows, so at
+    # most 'width' sites can fit. A second try pairs opposite halves when
+    # irregular supports leave more than half the sites in separate groups.
+    n = len(sites)
+    width = len(masks) // min(masks[i].bit_count() for i in sites)
+    if width < 2:
+        return best
+    for count in dict.fromkeys((min(width, n), 2)):
+        stride = (n + count - 1) // count
+        if stride >= len(best):
+            continue
+        order = (sites[j] for i in range(stride) for j in range(i, n, stride))
+        trial = _first_fit(masks, order)
+        if len(trial) < len(best):
+            best = trial
+    return best
 
 
 def _first_fit(masks, sites):

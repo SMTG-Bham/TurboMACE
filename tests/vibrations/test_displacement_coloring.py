@@ -82,7 +82,7 @@ def test_truncated_supports_report_the_error_they_make(reach):
     np.testing.assert_allclose(exact.get_force_constants(), ref, atol=1e-10, rtol=0)
     assert exact.coloring_error is None
     # a truncated support loses the couplings of the next hop, and lets those of the other sites in
-    for hops, groups, error in ((3, 41, .004), (2, 32, .02)):
+    for hops, groups, error in ((3, 33, .004), (2, 22, .02)):
         out, stats = Phonons(reach, coloring=True, coloring_hops=hops, **RAW).run(chain(), return_stats=True)
         assert np.abs(out.get_force_constants() - ref).max() == pytest.approx(error, rel=1e-6)
         assert out.coloring_error == pytest.approx(error, rel=1e-6)
@@ -149,7 +149,7 @@ def test_truncated_supports_with_symmetry(reach, tmp_path):
     # the groups of all displacements differ, and so do their truncated columns: a resumed run takes none of the others
     resumed, stats = every.run(a, checkpoint_dir=tmp_path, return_stats=True)
     np.testing.assert_array_equal(resumed.get_force_constants(), every.run(a).get_force_constants())
-    assert stats.color_groups == 3 * 32
+    assert stats.color_groups == 3 * 22
 
 
 def test_truncated_supports_of_a_molecule_and_an_ineligible_input(local):
@@ -254,7 +254,10 @@ def test_resume_only_two_missing_signs(local, tmp_path):
     np.testing.assert_array_equal(out.get_force_constants(), ref.get_force_constants())
 
 
-@pytest.mark.parametrize("real_failure, hops, evaluations", [(False, None, 201), (True, None, 0), (False, 2, 202)])
+@pytest.mark.parametrize("real_failure, hops, evaluations", [
+    (False, None, 1 + 6 * 33 + 2), (True, None, 0),
+    (False, 2, 1 + 6 * 22 + 6 + 3),  # one check site plus a retry for each of the three sites
+])
 def test_group_failure_is_retried_per_displacement(local, real_failure, hops, evaluations):
     a = chain()
     evaluate = local.evaluate
@@ -283,6 +286,24 @@ def test_first_disjoint_periodic_pair(local):
     assert coloring.plan(local, chain(65), range(65), .01) is None
     _, groups = coloring.plan(local, chain(66), range(66), .01)
     assert sorted(map(sorted, groups)) == [[i, i + 33] for i in range(33)]
+
+
+@pytest.mark.parametrize("n, hops, size", [(66, 2, 3), (66, 3, 2), (95, 4, 2), (109, 4, 3)])
+def test_interleaving_avoids_unpaired_tails_on_periodic_chains(n, hops, size):
+    masks = coloring._supports(chain(n), 6., 0.01, hops)
+    groups = coloring._colors(masks, range(n))
+    assert len(groups) == (n + size - 1) // size
+    assert sorted(i for group in groups for i in group) == list(range(n))
+    for group in groups:
+        assert all(not masks[i] & masks[j] for i in group for j in group if i != j)
+
+
+def test_interleaving_keeps_exact_force_constants(local):
+    a = chain(95)
+    ref = Phonons(local, **RAW).run(a)
+    out, stats = Phonons(local, coloring=True, **RAW).run(a, return_stats=True)
+    assert stats.color_groups == 3 * 48
+    np.testing.assert_allclose(out.get_force_constants(), ref.get_force_constants(), rtol=0, atol=1e-10)
 
 
 def test_refilling_the_groups_needs_no_more_of_them():
