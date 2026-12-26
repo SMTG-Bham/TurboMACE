@@ -234,7 +234,8 @@
   compressed cells and document fp32 force and stress errors (#1119).
 
 - Document the height dependence of polar slab energies and how to compare slabs at a common
-  origin. The trained-model tests check the effect against mace-torch (#1079).
+  origin. The trained-model tests check the effect against mace-torch and the
+  centred force convention in batches of different slab sizes (#1079).
 
 - `FixSymmetry` checks that the operations form a group, matches unwrapped atoms in fractional
   coordinates and uses one fitted cell for all rotations. This keeps the projector and its
