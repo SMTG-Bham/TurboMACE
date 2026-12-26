@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `turbomace.md.stiffness_masses` for classical sampling of solids. Report the
+  estimated harmonic Verlet limits before and after redistributing mass by
+  element stiffness (#1101).
+
 - Add `sscha(..., average=True)` for opposite displacements, averaging late trial
   crystals and estimating energy and stress from the pooled populations. The default
   retains sample reuse and existing checkpoints (#1090).

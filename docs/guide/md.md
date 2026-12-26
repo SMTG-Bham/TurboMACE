@@ -139,6 +139,43 @@ half kicks, using the velocities already in the integrator. No extra
 model evaluation is needed. Other barostats, including `CRescale`, lack
 this heat accounting. Avoid the estimator for those runs.
 
+## Choose masses for equilibrium sampling in solids
+
+For static classical averages, a solid with light, stiffly bound atoms can benefit
+from moving mass onto them. Start from a relaxed, unconstrained supercell.
+`stiffness_masses` estimates the average Cartesian force constant for each
+element by displacing all atoms together in random directions. It assigns
+one mass per element in proportion to that stiffness, keeping the total mass
+fixed. Two short Lanczos runs estimate the highest vibrational frequencies.
+
+```python
+from turbomace.md import stiffness_masses
+
+report = stiffness_masses(atoms, model, seed=42)
+print(report.old_limit_fs, report.new_limit_fs, report.gain)
+print(report.relative_residuals)
+sampling_cell = report.atoms if report.worthwhile else atoms
+```
+
+The two limits are estimates of the harmonic stability threshold
+$2/\omega_{\max}$ for velocity Verlet at this geometry. A gain below 1.2
+sets `worthwhile=False`. Finite differences use fp64 most reliably. Increase
+`probes` if the masses vary between seeds and `lanczos_steps` if either relative
+residual is large. The limits can be optimistic in an anharmonic crystal.
+Start well below the limit and compare a shorter timestep. Check the energy,
+volume and pair distributions and the number of independent samples per
+force evaluation for the observable of interest.
+
+For example, in relaxed 20-atom Mg(OH)₂ with MACE-MP-0b2 small, the estimated
+limit rose from 2.84 to 7.30 fs. In eight-atom NaCl it fell from 64.54 to
+64.22 fs. Both estimates use 32 probes and 16 Lanczos steps in fp64.
+
+The copy keeps any initial velocities. Rethermalize at the new masses or
+remove the momenta with `sampling_cell.set_momenta(None)` on a copy to draw
+fresh velocities. Use physical masses for diffusion, spectra and other
+dynamics, and for quantum statistics. For hydrogen-rich molecules see
+[hydrogen mass repartitioning](constraints.md).
+
 ## Neighbour-list skin
 
 The list reaches `r_max + skin` and lasts until an atom has moved half the

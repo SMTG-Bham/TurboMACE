@@ -27,7 +27,7 @@ from .expanded import MultiThermal, MultiThermalMultiBaric, OPESExpanded
 from .gle import GLE
 from .hill_grid import GridMetadynamics
 from .hma import HMA
-from .hmr import repartition_masses
+from .hmr import StiffnessMasses, repartition_masses, stiffness_masses
 from .melchionna import Melchionna, MelchionnaThermostat
 from .montecarlo import MonteCarloBarostat
 from .mtk import MTK, IsotropicMTK, MaskedMTK
@@ -48,6 +48,7 @@ __all__ = [
     "MDFrame", "MDResult", "MDStats", "Melchionna", "MelchionnaThermostat", "Metadynamics", "MonteCarloBarostat",
     "MovingRestraint", "MTK", "MultiThermal", "MultiThermalMultiBaric", "NativeBias", "NoseHooverChain", "NPT", "NVE",
     "NVT", "OPES", "OPESExpanded", "QTB", "QuarticNVE", "Ramp", "repartition_masses", "ReplicaExchange", "Restraint",
+    "stiffness_masses", "StiffnessMasses",
     "ShellSurrogate", "Stage", "SurrogateSwapMonteCarlo", "SurrogateSwapResult", "SwapMonteCarlo", "SwapResult",
     "Thermostat", "VECLangevin", "Wall",
 ]
