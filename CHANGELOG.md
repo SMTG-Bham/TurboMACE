@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Estimate two-well tunnelling splittings with `pimd_splitting`, mixed closing springs and independent replicas per quadrature point (#1089).
+
 - Add `GrandCanonicalMonteCarlo` for rigid guests in fixed periodic hosts with optional corrected blocks of cheap trials (#1102).
 
 - `SurrogateSwapMonteCarlo.run(region_radius=...)` accepts independent regions in one evaluation, with optional CPU message updates and whole-cell mixing (#1099, #1059).

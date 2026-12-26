@@ -5,11 +5,19 @@ cyclic springs. Only the odd coordinates need new normal modes. This includes
 the closing spring in the free dynamics, even at intermediate coupling.
 """
 
+import math
+import operator
+import warnings
+from dataclasses import dataclass
+
 import numpy as np
 
 from .. import units
+from .._validation import count, number
+from .._warn import TurboMACEWarning
 from . import normal_modes
-from .state import resolve_pbc
+from .state import RingPolymerState, resolve_masses, resolve_pbc
+from .statistics import mean_and_error, pooled_mean
 
 
 def _mixed_modes(beads, xi):
@@ -137,3 +145,167 @@ class _Modes:
         q, p = self.a * q + self.c * p, self.a * p + self.b * q
         p = self.damp * p + self.sigma * self.project(noise)
         return self.a * q + self.c * p, self.a * p + self.b * q
+
+
+@dataclass
+class PIMDSplitting:
+    """Two-level splitting and its propagated standard error in eV.
+
+    ``log_ratio`` is log(Z_twisted / Z) with standard error ``log_ratio_error``.
+    The quadrature nodes ``xi`` and ``weights`` integrate ``integrand``, the mean
+    derivative of the spring energy divided by the bead count (eV), with
+    standard errors ``integrand_error``. The errors describe sampling at fixed
+    bead count, quadrature and timestep. A nonnegative log ratio gives NaN for
+    the unresolved splitting and its error.
+    """
+
+    splitting: float
+    error: float
+    log_ratio: float
+    log_ratio_error: float
+    xi: np.ndarray
+    weights: np.ndarray
+    integrand: np.ndarray
+    integrand_error: np.ndarray
+
+
+def _estimate(values, xi, weights, kT):
+    averages = []
+    for x, walkers in zip(xi, values):
+        stats = [mean_and_error(trace) for trace in walkers]
+        averages.append(pooled_mean(stats, f"closing spring at xi={x:.4f}"))
+    mean, error = np.asarray(averages).T
+    log_r = float(-weights @ mean / kT)
+    log_err = float(np.linalg.norm(weights * error) / kT)
+    if log_r + log_err >= 0:
+        warnings.warn("the twisted partition ratio is not resolved below one within its error. "
+                      "Check equilibration, temperature and quadrature and increase the sample size",
+                      TurboMACEWarning, stacklevel=3)
+    splitting = uncertainty = math.nan
+    if log_r < 0:
+        # 2 kT atanh(exp(log_r)), also when exp(log_r) rounds to one.
+        ratio = math.exp(log_r)
+        log_complement = math.log(-math.expm1(log_r)) if ratio > .5 else math.log1p(-ratio)
+        splitting = kT * (math.log1p(ratio) - log_complement)
+        uncertainty = 2 * kT * ratio * log_err / -math.expm1(2 * log_r)
+    return PIMDSplitting(splitting, uncertainty, log_r, log_err, xi, weights, mean, error)
+
+
+def _sample(state, forces, modes, dt, steps, skip, seed):
+    import torch
+
+    generator = torch.Generator(device=state.device).manual_seed(seed)
+    noise = torch.empty_like(state.q)
+    n = modes.n
+    q = modes.modes((state.q.view(-1, n, 3) - modes.centre) * modes.sqrt_m)
+    p = math.sqrt(modes.kT) * modes.project(noise.normal_(generator=generator))
+    trace = state.q.new_empty((steps - skip, modes.points, modes.replicas))
+
+    def kick(rebuild):
+        _, f, _ = forces(state, rebuild=rebuild)
+        if not bool(torch.isfinite(f).all()):
+            raise ValueError("non-finite force in pimd_splitting")
+        return (.5 * dt) * modes.modes(f.view(-1, n, 3) / modes.sqrt_m)
+
+    half = kick(True)
+    for i in range(steps):
+        q, p = modes.step(q, p + half, noise.normal_(generator=generator))
+        derivative = modes.positions(q, state.q)
+        if not bool(torch.isfinite(state.q).all()):
+            raise ValueError("non-finite positions in pimd_splitting")
+        # A one-atom walker's self images do not change under translation.
+        half = kick(n > 1 and float(forces.skin_bound(state)) >= forces.skin)
+        p += half
+        if i >= skip:
+            trace[i - skip] = derivative
+    return trace.permute(1, 2, 0).cpu().numpy()
+
+
+def pimd_splitting(left, model, beads, temperature, *, steps, permutation=None, rotation=None,
+                   origin=(0., 0., 0.), images=None, points=10, replicas=1, timestep=.25, discard=0.,
+                   tau=10., free_ring="cayley", masses=None, seed=0, skin=1., max_atoms=None):
+    """Estimate a tunnelling splitting from ordinary and symmetry-twisted rings.
+
+    Supply an involution exchanging two equivalent wells. For row coordinates
+    ``x``, the image of site ``i`` is ``(x[permutation[i]] - origin) @ rotation.T
+    + origin + images[i] @ cell``. The operation must preserve the Hamiltonian,
+    including external fields. The assumed two-state relation requires higher
+    levels to be thermally inaccessible. Use a bound coordinate or a fixed
+    frame. There is no rotational projection for freely rotating molecules.
+
+    Parameters
+    ----------
+    left : ase.Atoms
+        One well, isolated or fully periodic. ASE FixAtoms may hold a host fixed.
+    model : object or str
+        Potential or file name as for :func:`pimd`.
+    beads : int
+        At least two beads per walker.
+    temperature : float
+        Physical temperature in K.
+    steps : int
+        Steps per walker including equilibration.
+    permutation : array_like, optional
+        Zero-based indices of exchanged atoms. Defaults to the identity.
+    rotation : array_like, optional
+        Orthogonal 3 by 3 matrix squaring to the identity. Mirrors, inversion
+        and half turns are allowed. Defaults to the identity.
+    origin : array_like, optional
+        Fixed point of the Cartesian operation in Å.
+    images : array_like, optional
+        Integer lattice shifts of shape (atoms, 3) after the operation.
+    points, replicas : int, optional
+        Gauss–Legendre points and independent walkers per point, batched together.
+    timestep, discard, tau : float, optional
+        Timestep, equilibration time to discard and longest thermostat time in fs.
+        The friction in each mode is the larger of twice its frequency and 1/tau.
+    free_ring : {"cayley", "exact"}, optional
+        Two half steps of the mixed free ring around the thermostat.
+    masses : dict or array_like, optional
+        Isotope masses in amu, preserving the permutation.
+    seed : int, optional
+        Nonnegative seed for a private random generator.
+    skin : float, optional
+        Neighbour list skin in Å.
+    max_atoms : int, optional
+        Atom limit per force microbatch.
+
+    Returns
+    -------
+    PIMDSplitting
+        Splitting, statistical uncertainty and integration data.
+    """
+    import torch
+
+    from ..model import resolve_potential
+    from .forces import BeadForces, bead_inputs
+
+    beads, steps = count("beads", beads), count("steps", steps)
+    if beads < 2:
+        raise ValueError("pimd_splitting needs at least two beads")
+    points, replicas = count("points", points), count("replicas", replicas)
+    temperature, timestep = number("temperature", temperature), number("timestep", timestep)
+    discard = number("discard", discard, positive=False, minimum=0.)
+    skip = max(0, math.ceil(discard / timestep) - 1)
+    if steps - skip < 2:
+        raise ValueError("discard must leave at least two observations per walker")
+    tau = number("tau", tau)
+    seed = operator.index(seed)
+    if seed < 0:
+        raise ValueError("seed must be nonnegative")
+    mass = resolve_masses(left, masses)
+    symmetry = _Symmetry(left, mass, permutation, rotation, origin, images)
+    tm = resolve_potential(model, "pimd_splitting", needs=(("compute_torch", "engine"),))
+    device = torch.device(tm.device) if getattr(tm, "is_cuda", False) else torch.device("cpu")
+    nodes, weights = np.polynomial.legendre.leggauss(points)
+    xi, weights = .5 * (nodes + 1), .5 * weights
+    walkers = points * replicas
+    state = RingPolymerState.build([left.positions] * walkers, [left.numbers] * walkers, [mass] * walkers,
+                                   [left.cell.array] * walkers, [resolve_pbc(left)] * walkers, np.arange(walkers),
+                                   np.full(walkers, temperature), beads, device)
+    kT, dt = units.kB * temperature, units.fs * timestep
+    modes = _Modes(symmetry, mass, beads, xi, replicas, kT, dt, units.fs * tau, free_ring, device)
+    forces = BeadForces(tm, state, skin=skin, max_atoms=max_atoms, **bead_inputs(tm, [left] * walkers))
+    with torch.no_grad():
+        values = _sample(state, forces, modes, dt, steps, skip, seed)
+    return _estimate(values, xi, weights, kT)
