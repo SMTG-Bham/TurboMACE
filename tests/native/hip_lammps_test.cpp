@@ -41,6 +41,7 @@ struct Probe {
 
   Probe(int, int, int, double, int owner) { assert(owner == 1); }
   void set_stage_hook(std::function<void(int)> hook) { tick = hook; }
+  void set_host_symmetric(bool) {}
   void set_static_io(bool) {}
   void set_image_cells(uintptr_t) {}
   void check_geometry() {

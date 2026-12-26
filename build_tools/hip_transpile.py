@@ -105,7 +105,8 @@ def adapt(name: str, source: str) -> str:
     if name == "cuda_engine.hpp":
         source = once(source, "  bool host_offload_active() const;", """  bool host_offload_active() const;
   void set_tile_host_keep(int mode);
-  int tile_host_keep() const;""")
+  int tile_host_keep() const;
+  void set_host_symmetric(bool on);""")
     if name == "cuda_graph.cu":
         # Installation may follow preparation on a different or already released stream.
         halo = _function(source, "void CudaEngineT<Impl>::set_halo(")
@@ -339,6 +340,9 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
   m["tile_host_keep_pageable_transfers"] = E.hip_hk_pageable;
   m["tile_host_keep_pinned"] = E.hk_chunked ? int64_t(E.hip_hk_pinned.load()) : m["tile_host_keep_capacity"];""")
         source = once(source, "    E.hk_copied = 0;", "    E.hk_copied = 0; E.hip_hk_pageable = 0;")
+        source = once(source, "template <class Impl> void CudaEngineT<Impl>::set_static_io(",
+                      "template <class Impl> void CudaEngineT<Impl>::set_host_symmetric(bool on) { impl->hip_symmetric = on; }\n"
+                      "template <class Impl> void CudaEngineT<Impl>::set_static_io(")
         source = once(source, "void CudaEngineT<Impl>::set_static_io(bool on) { impl->static_io = on; }",
                       "void CudaEngineT<Impl>::set_static_io(bool on) { if (on != impl->static_io) impl->drop_graph(); impl->static_io = on; }")
         source = once(source, "void CudaEngineT<Impl>::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {\n",
@@ -638,6 +642,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
   hip_detail::LinearProfile hip_linear_profile;
   int hip_linear_requested = 0, hip_linear_rows = 0;
   int64_t hip_linear_forward = 0, hip_linear_backward = 0, hip_linear_products = 0, hip_linear_fallbacks = 0;
+  bool hip_symmetric = false;
   int hip_sender_width = 0;  // zero selects the conservative block sender
   bool rtc_add_context_tried = false, rtc_add_notice = false;
   std::vector<std::unique_ptr<COp>> ops;""")

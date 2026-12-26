@@ -63,6 +63,7 @@ struct ResidentNative {
   int64_t narrow = 0;
   bool recompute = false;
   bool direct = false;
+  void set_host_symmetric(bool) {}
   void set_static_io(bool value) { direct = value; }
   void set_keep_narrow(int64_t value) { assert_drained(); narrow = value; }
   int64_t keep_narrow() const { return narrow; }
