@@ -154,6 +154,8 @@ def main(argv=None):
         parser.error("--linear-rows requires eager HIP execution and an integer between 0 and 256")
     if args.conv and (cuda or args.replay):
         parser.error("--conv needs eager HIP execution")
+    if args.conv == "locations" and (set(args.radials) != {"spline"} or set(args.scopes) - {"graph", "resident"}):
+        parser.error("--conv locations needs --radials spline and graph or resident scopes")
     if args.symcon and (cuda or args.replay):
         parser.error("--symcon needs eager HIP execution")
     if args.replay and (cuda or args.scopes != ["resident"] or not args.cache or args.event_calls):

@@ -74,6 +74,15 @@ def test_bench_hip_profiles_only_after_timing(monkeypatch, tmp_path, mismatch):
         assert row["hip_event_profile"]["linear_shapes"] == [{"kind": "gemm", "calls": 4}]
 
 
+def test_conv_location_scope_and_radial(capsys):
+    for flags in ([], ["--radials", "exact"], ["--radials", "spline", "--scopes", "ase"]):
+        with pytest.raises(SystemExit):
+            hip.main(["--conv", "locations", "--list", *flags])
+        assert "--conv locations needs" in capsys.readouterr().err
+    assert hip.main(["--conv", "locations", "--radials", "spline", "--scopes", "graph", "resident", "--list"]) == 0
+    assert "spline" in capsys.readouterr().out
+
+
 def test_linear_shapes_exclude_warmup_and_omit_unavailable_counts():
     a = "hip_linear_shape/0/1/0/1/3/5/2/2/2/5/1"
     b = "hip_linear_shape/1/0/0/0/1/5/0/0/0/5/1"
