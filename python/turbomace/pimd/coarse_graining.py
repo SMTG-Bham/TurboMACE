@@ -182,3 +182,110 @@ def replica_force_series(result, model, weights, *, replica=0):
         physical = tm.compute(frames, forces=True, stress=False)["forces"].reshape(path.shape)
         labels.append(replica_mean_force(path, physical, masses, temperature, weights, replica=replica))
     return np.stack(labels)
+
+
+def conditional_paths(atoms, model, beads, temperature, *, replica=None, walkers=1, steps, refresh=0.3,
+                      interval=1, seed=0):
+    """Sample Trotter paths with the centroid or one bead held at the supplied geometry.
+
+    This Monte Carlo diagnostic for small systems mixes each path with
+    a free Gaussian ring (preconditioned Crank–Nicolson). The spring density
+    cancels in the Metropolis ratio. Times in the chain have no dynamical
+    interpretation. Every bead starts at the target. Discard equilibration
+    and compare independent walkers. Repeat at representative targets to
+    measure noise across a distribution.
+
+    Parameters
+    ----------
+    atoms : ase.Atoms
+        Unconstrained geometry with physical isotope masses. Isolated
+        structures or fixed periodic cells with continuous zero-winding paths.
+    model : object or str
+        Potential accepting batches in ``compute``, or a model file.
+    beads : int
+        Number of beads, at least two.
+    temperature : float
+        Physical temperature in kelvin.
+    replica : int or None, optional
+        Hold this zero-based bead fixed, or the centroid if omitted.
+    walkers, steps : int
+        Independent chains at the same geometry and proposals per chain.
+    refresh : float, optional
+        Amplitude of the new free path in (0, 1]. Reduce for poor acceptance.
+    interval : int, optional
+        Record each multiple of this step, including repeated paths on rejection.
+    seed : int, optional
+        Seed for a private NumPy generator.
+
+    Returns
+    -------
+    positions, forces : numpy.ndarray
+        Continuous positions in Å and physical forces in eV/Å, each of
+        shape (walkers, steps // interval, beads, atoms, 3).
+    acceptance : numpy.ndarray
+        Fraction of proposals accepted per walker over the whole chain.
+    """
+    from .._validation import count, number
+    from .state import resolve_masses, resolve_pbc
+
+    beads, steps = count("beads", beads), count("steps", steps)
+    walkers, interval = count("walkers", walkers), count("interval", interval)
+    if beads < 2 or interval > steps:
+        raise ValueError("conditional_paths needs at least two beads and interval <= steps")
+    if replica is not None and (isinstance(replica, bool) or not isinstance(replica, (int, np.integer))
+                                or not 0 <= replica < beads):
+        raise ValueError("replica must be a bead index or None")
+    if not len(atoms) or atoms.constraints or not np.isfinite(atoms.positions).all():
+        raise ValueError("conditional_paths needs a finite, nonempty, unconstrained geometry")
+    resolve_pbc(atoms)
+    mass = resolve_masses(atoms, None)
+    kT = units.kB * number("temperature", temperature)
+    refresh = number("refresh", refresh, maximum=1.)
+    carry = np.sqrt((1 - refresh) * (1 + refresh))
+    rng = np.random.default_rng(seed)
+    tm = resolve_potential(model, "conditional_paths", needs=("compute",))
+    n = len(atoms)
+    frames = [atoms.copy() for _ in range(walkers * beads)]
+    target = np.asarray(atoms.positions, dtype=float)
+    shape = (walkers, beads, n, 3)
+
+    def evaluate(q):
+        for frame, pos in zip(frames, q.reshape(-1, n, 3)):
+            frame.positions = pos
+        out = tm.compute(frames, forces=True, stress=False)
+        energy, force = np.asarray(out["energy"], dtype=float), np.asarray(out["forces"], dtype=float)
+        if energy.shape != (len(frames),) or force.shape != (len(frames) * n, 3):
+            raise ValueError("expected one energy per bead and one force vector per atom")
+        if not (np.isfinite(energy).all() and np.isfinite(force).all()):
+            raise ValueError("non-finite conditional energy or force")
+        # The model may return views into buffers it overwrites on the next call.
+        return energy.reshape(walkers, beads).copy(), force.reshape(shape).copy()
+
+    positions = np.empty((walkers, steps // interval, beads, n, 3))
+    forces = np.empty_like(positions)
+    accepted = np.zeros(walkers, dtype=int)
+    q = np.broadcast_to(target, shape).copy()
+    energy, force = evaluate(q)
+    # The P Gaussian increments of variance P kT / (m omega_P^2)
+    # conditioned on zero sum form a Brownian bridge around the ring.
+    sigma = units.hbar / np.sqrt(beads * kT * mass[:, None])
+    for step in range(1, steps + 1):
+        inc = rng.standard_normal(shape)
+        inc -= inc.mean(axis=1, keepdims=True)
+        offset = carry * (q - target) + refresh * sigma * np.cumsum(inc, axis=1)
+        if replica is None:
+            offset -= offset.mean(axis=1, keepdims=True)
+        else:
+            offset -= offset[:, int(replica), None].copy()
+        trial = target + offset
+        e, f = evaluate(trial)
+        # Each walker makes one decision. Subtract before summing so
+        # large per-element offsets cancel bead by bead.
+        log_ratio = (energy - e).mean(axis=1) / kT
+        take = np.log1p(-rng.random(walkers)) < log_ratio
+        accepted += take
+        q[take], energy[take], force[take] = trial[take], e[take], f[take]
+        if step % interval == 0:
+            j = step // interval - 1
+            positions[:, j], forces[:, j] = q, force
+    return positions, forces, accepted / steps

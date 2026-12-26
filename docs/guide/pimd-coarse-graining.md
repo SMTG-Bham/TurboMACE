@@ -25,6 +25,40 @@ Every weight vector that starts with 1 gives the same mean, and the weights set 
 - **Fixed weights:** the trap's harmonic part, bead 0 alone or all ones are noisier, and lose more as `P` grows.
 - **Not measured:** the weights are shared by every atom and direction. Compare the weightings on the system itself: their differences in noise are the differences in the label's mean square.
 
+### Measure noise at one geometry
+
+For a molecule, binning by every Cartesian coordinate is impractical. Instead, hold one
+bead or the centroid exactly at a chosen geometry. Two independent labels there have
+mean squared difference twice the conditional variance. The example uses four disjoint
+pairs so that neither a time average nor a fitted force field has to stand in for the mean.
+
+```python
+from ase.build import molecule
+import numpy as np
+from turbomace.pimd.coarse_graining import conditional_paths
+
+water = molecule("H2O")
+for anchor in (None, 0):  # centroid, then bead 0
+    q, f, acceptance = conditional_paths(water, model, 8, 600, replica=anchor,
+                                          walkers=8, steps=1500, refresh=0.4, seed=534)
+    label = f[:, 300:].mean(axis=2)  # bead average, (chains, samples, atoms, 3)
+    variance = ((label[:4] - label[4:])**2).mean(axis=(1, 2, 3)) / 2
+    print(anchor, acceptance, variance.mean(), variance.std(ddof=1) / 2)
+```
+
+Use `replica_mean_force` with independent fitted weights to try other labels on the
+**bead-conditioned** paths. The centroid and bead targets generally have different
+means. The variance here is per Cartesian component, in (eV/Å)², at this geometry only.
+Repeat at equilibrium geometries drawn separately from each target distribution for
+an average over that distribution.
+
+The sampler mixes the current path with a Gaussian ring of the same masses and
+temperature, then accepts or rejects each whole ring using its change in mean
+potential energy. This preserves the finite-bead equilibrium density without a
+timestep. It stores repeated paths on rejection. Decrease `refresh` if acceptance
+is low and check equilibration and mixing between chains. This is a small-system
+diagnostic. An extended system may hardly ever accept a whole-ring proposal.
+
 ## Fit and compare the spectrum
 
 Fit the force residual with mace-torch, export the resulting checkpoint and evaluate it with the original potential. This example uses a small model for elemental water.
