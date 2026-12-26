@@ -448,3 +448,57 @@ def test_run_many_return_only_empty_and_invalid_inputs():
     shell = ShellSurrogate(_two_regions(), shells=1, cutoff=1.1)
     with pytest.raises(ValueError, match="site count"):
         mc.run_many([at], **{**kw, "surrogate": shell})
+
+
+@pytest.mark.parametrize("variant", ["density", "agnesi_zbl"])
+def test_separate_swaps_follow_serial_acceptances_on_the_same_draws(variant):
+    """One uniformly drawn pair per sphere, compared to full energies after each previous decision."""
+    from md.test_md_swap import chain
+    from support.model_cases import variant_export
+    from turbomace import load
+    from turbomace.md._swap_regions import _Regions
+    from turbomace.md._swap_sums import SiteGraph
+
+    model = load(variant_export(variant))
+    at, seed, temperature = chain(24), 71, 850.
+    zero = ShellSurrogate(at, shells=1, cutoff=2.1)
+    kw = dict(surrogate=zero, temperature=temperature, blocks=24, steps=1,
+              region_radius=2.4, global_interval=6, observe=lambda z: z.copy())
+    sampler = SurrogateSwapMonteCarlo(model, seed=seed)
+    full = sampler.run(at, **kw)
+    stored = sampler.run(at, local=True, **kw)
+    layout = _Regions(at, SiteGraph(model, at), 2, zero, kw["region_radius"])
+    geometry = np.random.default_rng([seed, 0, 3])
+    stream = np.random.default_rng([seed, 0, 4])
+    state = at.copy()
+
+    def energy(x):
+        return float(model.compute(x, forces=False, stress=False)["energy"])
+
+    initial = energy(state)
+    attempts = proposed = accepted = mixed = 0
+    for b in range(kw["blocks"]):
+        whole = (b + 1) % kw["global_interval"] == 0
+        groups = [layout.all] if whole else [g for g, _ in layout.choose(geometry)]
+        attempts += len(groups)
+        pairs = [stream.choice(g, size=2) for g in groups]
+        outcomes = set()
+        for i, j in pairs:
+            if state.numbers[i] == state.numbers[j]:
+                continue
+            proposed += 1
+            trial = state.copy()
+            trial.numbers[[i, j]] = state.numbers[[j, i]]
+            after = energy(trial)
+            accept = after - initial < -kB * temperature * np.log(stream.random())
+            if accept:
+                state, initial = trial, after
+                accepted += 1
+            outcomes.add(bool(accept))
+        mixed += len(outcomes) == 2
+        for out in (full, stored):
+            np.testing.assert_array_equal(out.observations[b], state.numbers)
+            assert out.energies[b] == pytest.approx(initial, rel=0., abs=1.e-9)
+    assert 0 < accepted < proposed < attempts and mixed >= 1
+    for out in (full, stored):
+        assert (out.region_attempts, out.region_proposals, out.region_accepted) == (attempts, proposed, accepted)
