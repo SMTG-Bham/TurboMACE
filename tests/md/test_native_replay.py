@@ -76,6 +76,34 @@ def _skip_without_opes(exc):
     raise exc
 
 
+def test_grid_run_replays_against_direct_sum(tmp_path):
+    from turbomace.md import GridMetadynamics
+
+    # Adjacent nodes are 1/20 and 1/100 sigma apart. Check the accumulated
+    # interpolation error in the hills and the bias, including a restart.
+    errors = []
+    for n, atol in [(401, 1e-7), (2001, 1e-9)]:
+        files = [tmp_path / f"COLVAR.{j}" for j in range(2)]
+        hills = tmp_path / "HILLS"
+        def make(file):
+            return GridMetadynamics(Distance(0, 1), 0.2, 0.004, 300., 5., 3, capacity=64,
+                                    axes=[np.linspace(2., 6., n)], hills=hills, colvar=file)
+
+        start, end = map(make, files)
+        first = _run(start, 30)
+        end.load_state_dict(start.state_dict())
+        assert not _run(end, 30, 30, first.atoms).failed
+        r = assert_native_replays(end, files, hills, DT, tmp_path / str(n), grid_atol=atol)
+        errors.append(np.max(np.abs(r["trace_run"] - r["trace_replay"])))
+    assert errors[0] > errors[1]
+    # An energy tolerance must not hide a change of deposition centre.
+    data = np.loadtxt(hills)
+    data[-1, 1] += 1e-6
+    np.savetxt(hills, data, header="! FIELDS time cv sigma_cv height biasf", comments="#")
+    with pytest.raises(AssertionError, match="column 1"):
+        assert_native_replays(end, files, hills, DT, tmp_path / "mutant", grid_atol=0.01)
+
+
 def test_native_metad_run_replays(tmp_path):
     bias = _metad(tmp_path)
     out = _run(bias)
