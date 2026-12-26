@@ -18,12 +18,12 @@ class _Tensor(ctypes.Structure):
 
 
 def _signature(source):
-    """(tensor names, scalar names) of a kernel's ``void main(...)``."""
+    """Tensor names, scalar names and the set of floating-point scalars in a kernel."""
     args = [a.split() for a in re.search(r"void main\((.*?)\)\s*\{", source, re.S).group(1).split(",")]
     tensors = [name for kind, name in args if kind == "tensor"]
-    scalars = [name for kind, name in args if kind == "int"]
+    scalars = [name for kind, name in args if kind in ("int", "float")]
     assert len(tensors) + len(scalars) == len(args), args
-    return tensors, scalars
+    return tensors, scalars, {name for kind, name in args if kind == "float"}
 
 
 class Kernels:
@@ -33,11 +33,15 @@ class Kernels:
         compiler = shutil.which(os.environ.get("CXX", "c++"))
         if compiler is None:
             pytest.skip("a C++ compiler is required to run the generated kernels")
-        self.signatures = {name: _signature(src) for name, src in sources.items()}
-        code = ['#include "tpc_shim.hpp"']
+        self.signatures = {}
+        code = ['#include <bit>', '#include "tpc_shim.hpp"']
         for name, src in sources.items():
-            tensors, scalars = self.signatures[name]
-            call = [f"t[{i}]" for i in range(len(tensors))] + [f"k[{i}]" for i in range(len(scalars))]
+            tensors, scalars, floats = _signature(src)
+            self.signatures[name] = tensors, scalars
+            # The Synapse launch interface packs float parameters as int32 bit patterns.
+            call = [f"t[{i}]" for i in range(len(tensors))]
+            call += [f"std::bit_cast<float>(k[{i}])" if key in floats else f"k[{i}]"
+                     for i, key in enumerate(scalars)]
             code.append(f"namespace ns_{name} {{\n{src.replace('void main(', 'void kernel(', 1)}}}\n"
                         f'extern "C" int run_{name}(const tensor* t, const int* k, int space) {{\n'
                         f"    shim_space = space; shim_bad_reads = 0;\n"
@@ -51,7 +55,7 @@ class Kernels:
 
     def run(self, name, space, **arguments):
         """Run a kernel over ``space`` index-space members. Tensors are C-ordered arrays (rows, lanes) or (lanes,),
-        float32 or int32, written in place."""
+        float32 or int32, written in place. Pass float scalar parameters as int32 bit patterns."""
         tensors, scalars = self.signatures[name]
         assert set(arguments) == set(tensors) | set(scalars), (name, tensors, scalars)
         packed = []

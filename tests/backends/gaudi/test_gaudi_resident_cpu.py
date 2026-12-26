@@ -99,3 +99,118 @@ def test_close_waits_for_thermostat_and_releases_prefetched_blocks():
         np.testing.assert_array_equal(noise.langevin(32), expected)
     finally:
         noise.close()
+
+
+
+class _Runtime:
+    """Execute the actual generated integrator kernels with the test suite's CPU intrinsics."""
+
+    def __init__(self, directory):
+        from support.tpc_kernels import Kernels
+
+        sources = dict(kick=md_device.generate_kick(False)[0], drift=md_device.generate_kick(True)[0],
+                       langevin=md_device.generate_kick_langevin()[0], scale=md_device.generate_kick_scaled()[0],
+                       batch=md_device.generate_kick_scaled(True)[0])
+        self.names = {source: name for name, source in sources.items()}
+        self.compiled = Kernels(directory, sources)
+        self.launches = 0
+
+    def kernel(self, source):
+        return self.names[source]
+
+    def node(self, kernel, space, scalars, types, count):
+        return kernel, space[0], scalars, types
+
+    def launch(self, node, buffers):
+        kernel, space, scalars, types = node
+        tensors, params = self.compiled.signatures[kernel]
+        assert len(tensors) == len(buffers) == len(types) and len(params) == len(scalars)
+        args = {k: a.reshape(shape[::-1]) for k, a, (shape, _) in zip(tensors, buffers, types)}
+        self.compiled.run(kernel, space, **args, **dict(zip(params, scalars)))
+        self.launches += 1
+
+    def h2d(self, src, dst):
+        dst[:] = src.ravel()
+
+    def d2h(self, src, dst):
+        dst[:] = src.reshape(dst.shape)
+        return dst
+
+
+class _Buffers(dict):
+    def get(self, key, size):
+        if key not in self or self[key].nbytes != size:
+            self[key] = np.empty(size // 4, dtype=np.float32)
+        return self[key]
+
+
+@pytest.fixture(scope="module")
+def runtime(tmp_path_factory):
+    return _Runtime(tmp_path_factory.mktemp("resident"))
+
+
+def _potential(runtime):
+    """A harmonic test potential with element-sorted host geometry and float32 force buffers."""
+    from support.pimd_helpers import HarmonicTrap
+
+    class Model(HarmonicTrap):
+        dispersion = node_inputs = host_ops = edge_sums = None
+        resident_fast_replay = device_geometry = False
+        resident_async_rebuild = True
+        r_max = 2.
+
+        def group_skin_list(self, pos, species, *args):
+            perm = np.argsort(species, kind="stable")
+            return dict(perm=perm, species=species[perm], E=len(args[0]))
+
+        def _graph_edges_host(self, pos, species, *args, **kw):
+            perm = self._topo["perm"]
+            return perm, species[perm], pos[perm]
+
+        def _step(self, pos, species, need_grad):
+            assert need_grad
+            f = self.buf.get("F", 12 * len(pos)).reshape(-1, 3)
+            f[:] = -self.k0 * pos
+            e = .5 * self.k0 * (pos * pos).sum(1)
+            w = -f[:, :, None] * pos[:, None, :]
+            return e, f, w[:, [0, 1, 2, 1, 0, 0], [0, 1, 2, 2, 2, 1]].astype(np.float32)
+
+    model = Model(.2)
+    model.rt, model.buf = runtime, _Buffers()
+    return model
+
+
+def _parts():
+    rng = np.random.default_rng(11)
+    result = [Atoms("OH2"), Atoms("HON2")]
+    for a in result:
+        a.positions = rng.uniform(.5, 2., (len(a), 3))
+        a.set_velocities(rng.normal(0, .12, a.positions.shape))
+    return result
+
+
+@pytest.mark.parametrize("count", [0, 1, 2])
+@pytest.mark.parametrize("kind", ["nve", "langevin", "bussi"])
+def test_resident_kernels_through_rebuilds(runtime, kind, count):
+    from turbomace.md import MD, NVE, NVT, Bussi, Langevin
+
+    model = _potential(runtime)
+    structures = _parts()[:max(1, count)]
+    direct = [a.copy() for a in structures]
+    arg = direct if count else direct[0]
+    bath = {"langevin": Langevin(friction=.05), "bussi": Bussi(tau=20.), "nve": None}[kind]
+    kw = dict(steps=36, timestep=.5, skin=.1, log_interval=8)
+    if bath is None:
+        logs = md_device.nve(model, arg, **kw)
+    else:
+        logs = md_device.nvt(model, arg, thermostat=bath, temperature_K=500., seed=5, fix_com=False, **kw)
+    if not count:
+        logs = [logs]
+    assert model.last_resident_stats["async_swaps"] > 0
+    ref = MD(model, ensemble=NVE() if bath is None else NVT(bath), seed=5, timestep=.5, fix_com=False,
+             noise="hash", skin=.1, log_interval=8).run(structures, steps=36, temperature=500.)
+    for a, log, result in zip(direct, logs, ref):
+        np.testing.assert_allclose(a.positions, result.atoms.positions, rtol=0, atol=3.e-6)
+        np.testing.assert_allclose(a.get_velocities(), result.atoms.get_velocities(), rtol=0, atol=3.e-6)
+        np.testing.assert_allclose(log, np.stack([result.log[key][1:] for key in ("step", "energy", "kinetic")], 1),
+                                   rtol=0, atol=5.e-6)
