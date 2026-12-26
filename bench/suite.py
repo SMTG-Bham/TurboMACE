@@ -1354,6 +1354,10 @@ def main(argv=None):
         import qtb_water
 
     qtb_water.add_arguments(commands.add_parser("qtb-water", help="time quantum thermal baths and compare water observables"))
+    pair = commands.add_parser("pair", help="match HIP and CUDA reports without applying a regression threshold")
+    pair.add_argument("hip")
+    pair.add_argument("cuda")
+    pair.add_argument("--output", required=True)
     compare = commands.add_parser("compare")
     compare.add_argument("baseline")
     compare.add_argument("candidate")
@@ -1383,6 +1387,17 @@ def main(argv=None):
     try:
         if args.command == "qtb-water":
             qtb_water.run(args)
+            return 0
+        if args.command == "pair":
+            if __package__:
+                from . import device_pair
+            else:
+                import device_pair
+            if Path(args.output).resolve() in (Path(args.hip).resolve(), Path(args.cuda).resolve()):
+                raise ValueError("keep both original device reports")
+            result = device_pair.pair(json.loads(Path(args.hip).read_text()), json.loads(Path(args.cuda).read_text()))
+            _write_json(args.output, result)
+            print(f"Matched {len(result['pairs'])} workloads. No cross-device regression threshold applies.")
             return 0
         if args.command == "compare":
             result = compare_reports(json.loads(Path(args.baseline).read_text()),

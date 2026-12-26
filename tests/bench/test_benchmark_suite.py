@@ -630,3 +630,99 @@ def test_replay_comparison_requires_equal_bytes_and_verified_mode(hip_report):
         obj[key] = previous
     with pytest.raises(ValueError, match="only one"):
         suite.compare_reports(hip_report, other, compare_hip_replay=True, compare_hip_sender=True)
+
+
+@pytest.fixture
+def device_reports(hip_report):
+    row = hip_report["results"][0]
+    row["provenance"].update(fixture_sha256="1" * 64, program_sha256="2" * 64, model_source={"file_sha256": "3" * 64})
+    row["provenance"]["runtime"]["gpu"]["name"] = "AMD fixture"
+    row["provenance"]["runtime"]["torch_hip"] = "6.2"
+    row["memory"].update(torch_peak_allocated_bytes=1024, torch_peak_reserved_bytes=2048)
+    row["accuracy"].update(oracle="fp64", repeat_bitwise_equal=True, units={"energy_per_atom": "eV/atom"},
+                           max_absolute_error={"energy_per_atom": 1e-10}, absolute_tolerances={"energy_per_atom": 1e-8})
+    row.update(atoms=8, systems=1, edges_at_cutoff=40)
+    row["timing"].update(setup_seconds=10, first_call_seconds=2.0, iterations_per_sample=2, warmup_calls=1)
+    hip_report["metadata"].update(commit="a" * 40, runner_sha256="b" * 64, dirty=False, status="")
+    cuda_report = deepcopy(hip_report)
+    cuda = cuda_report["results"][0]
+    runtime = cuda["provenance"]["runtime"]
+    for key in list(runtime):
+        if "hip" in key:
+            runtime.pop(key)
+    runtime.update(gpu={"compute_capability": [8, 0], "name": "NVIDIA fixture"}, torch_cuda="12.9", cuda_build=True)
+    runtime["build_provenance"]["settings"].update(
+        cache={"CMAKE_CUDA_ARCHITECTURES": "80"}, compiler_versions={"CMAKE_CUDA_COMPILER": "fixture"})
+    cuda["memory"].pop("hip_owned_device")
+    cuda["timing"].update(suite.timing_stats([.25] * 3, 8, 1), first_call_seconds=1.5)
+    for report, backend in ((hip_report, "hip"), (cuda_report, "cuda")):
+        measurement = report["results"][0]
+        measurement["case"].update(device=backend + ":0", scope="resident", outputs="e",
+                                   model={"kind": "program", "path": f"/{backend}/model.tmace"})
+        measurement["case_id"] = suite.case_id(measurement["case"])
+        report["expected_case_ids"] = [measurement["case_id"]]
+    return hip_report, cuda_report
+
+
+def test_device_pair_reports_observations_without_regression_gate(tmp_path, device_reports):
+    from bench.device_pair import pair
+    left, right = device_reports
+    old = deepcopy(device_reports)
+    result = pair(left, right)
+    assert "status" not in result and "threshold" not in result and result["controlled"] is False
+    assert result["pairs"][0]["hip_over_cuda_median_time"] == 4
+    assert result["pairs"][0]["hip_over_cuda_first_call"] == pytest.approx(4 / 3)
+    assert result["pairs"][0]["hip"]["memory"]["hip_owned_device"]["peak_bytes"] == 2048
+    assert device_reports == old
+    assert suite.compare_reports(left, right)["status"] == "incomparable"
+    a, b, out = (tmp_path / name for name in ("hip.json", "cuda.json", "pair.json"))
+    a.write_text(json.dumps(left))
+    b.write_text(json.dumps(right))
+    assert suite.main(["pair", str(a), str(b), "--output", str(out)]) == 0
+    assert json.loads(out.read_text()) == result
+    with pytest.raises(SystemExit):
+        suite.main(["pair", str(a), str(b), "--output", str(a)])
+    assert json.loads(a.read_text()) == left
+
+
+@pytest.mark.parametrize("field", ["dirty", "commit", "runner_sha256", "manifest", "duplicate", "program_sha256",
+                                   "fixture_sha256", "file", "oracle", "tolerance", "error", "scope", "threads",
+                                   "throughput", "memory", "compiler", "runtime", "failure", "hidden-case-change"])
+def test_device_pair_rejects_unmatched_or_incomplete_evidence(device_reports, field):
+    from bench.device_pair import pair
+    left, right = device_reports
+    row = right["results"][0]
+    if field in ("commit", "runner_sha256", "dirty"):
+        right["metadata"][field] = True if field == "dirty" else "c" * len(right["metadata"][field])
+    elif field == "manifest":
+        right["expected_case_ids"].clear()
+    elif field == "duplicate":
+        right["results"].append(deepcopy(row))
+    elif field in ("program_sha256", "fixture_sha256"):
+        row["provenance"][field] = "0" * 64
+    elif field == "file":
+        row["provenance"]["model_source"]["file_sha256"] = "0" * 64
+    elif field == "oracle":
+        row["accuracy"].pop("max_absolute_error")
+    elif field == "tolerance":
+        row["accuracy"]["absolute_tolerances"]["energy_per_atom"] = 1e-7
+    elif field == "error":
+        row["accuracy"]["max_absolute_error"]["energy_per_atom"] = 1.0
+    elif field in ("scope", "threads"):
+        row["case"][field] = "graph" if field == "scope" else 2
+        row["case_id"] = suite.case_id(row["case"])
+        right["expected_case_ids"] = [row["case_id"]]
+    elif field == "throughput":
+        row["timing"]["atoms_per_second"] *= 2
+    elif field == "memory":
+        row["memory"].pop("torch_peak_allocated_bytes")
+    elif field == "compiler":
+        row["provenance"]["runtime"]["build_provenance"]["settings"]["compiler_versions"].clear()
+    elif field == "runtime":
+        left["results"][0]["provenance"]["runtime"].pop("torch_hip")
+    elif field == "failure":
+        row["status"] = "error"
+    else:
+        row["case"]["precision"] = "fp32"
+    with pytest.raises(ValueError):
+        pair(left, right)

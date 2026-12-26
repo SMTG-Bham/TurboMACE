@@ -589,6 +589,23 @@ python -m bench.hip --device hip:0 --scopes resident e2e ase --model model.tmace
 python -m bench.hip --device cuda:0 --scopes resident e2e ase --model model.tmace --output bench/results/nvidia.json
 ```
 
+Copy the two reports to one host. With a clean checkout at the same
+revision on both hosts, pair measurements by configuration, fixture, model
+and validation settings. Record each build with `build_tools/record_build.py`
+before measuring. The exported model can have a different local path when
+its file and loaded program hashes match.
+
+```bash
+python -m bench.suite pair bench/results/amd.json bench/results/nvidia.json --output bench/results/pair.json
+```
+
+Each pair retains the runtime and device records, accuracy errors, first-call
+and warm samples, atom throughput, memory boundaries and environment checks.
+The time ratios divide HIP seconds by CUDA seconds, so values above one mean
+a longer HIP call. A missing oracle, failed case or mismatched manifest
+prevents pairing. Inspect `controlled` and the raw samples before drawing
+conclusions. Host load checks cannot establish exclusive GPU access.
+
 Each resident worker uploads the graph and allocates reusable float64 E/F/virial outputs
 once before the cold call, including for an fp32 engine. Its sample times exclude
 the initial upload and the subsequent accuracy readback. The report records Torch
