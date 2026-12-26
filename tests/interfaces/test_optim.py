@@ -250,3 +250,135 @@ def test_channel_rows_refresh_when_loading_a_different_selection():
     before = p.detach().clone()
     opt.step()
     assert torch.equal(p[:2], before[:2]) and not torch.equal(p[2], before[2])
+
+
+def test_soap_matches_independent_diagonal_transport_on_a_rectangular_matrix():
+    from turbomace.optim import ChannelSOAP
+
+    p = torch.nn.Parameter(torch.zeros((3, 4), dtype=torch.float64))
+    opt = ChannelSOAP([p], frequency=3, lr=.05, covariance_decay=.7, betas=(.8, .97), eps=1.e-4)
+    value = np.zeros((3, 4))
+    first, second = np.zeros_like(value), np.zeros_like(value)
+    left, right = np.zeros((3, 3)), np.zeros((4, 4))
+    u, v = np.eye(3), np.eye(4)
+    rng = np.random.default_rng(157)
+    for i in range(1, 10):
+        g = rng.normal(size=value.shape)
+        left, right = .7 * left + .3 * (g @ g.T), .7 * right + .3 * (g.T @ g)
+        if (i - 1) % 3 == 0:
+            # Transport using the full covariance matrix of the vectorized gradient.
+            old = np.kron(u, v)
+            u, v = np.linalg.eigh(left)[1], np.linalg.eigh(right)[1]
+            rotate = np.kron(u, v).T @ old
+            second = np.diag(rotate @ np.diag(second.ravel()) @ rotate.T).reshape(value.shape)
+        first = .8 * first + .2 * g
+        second = .97 * second + .03 * (u.T @ g @ v) ** 2
+        scaled = (u.T @ first @ v / (1 - .8 ** i)) / (np.sqrt(second / (1 - .97 ** i)) + 1.e-4)
+        value -= .05 * (u @ scaled @ v.T)
+        p.grad = torch.from_numpy(g)
+        assert opt.step(lambda: i) == i
+        np.testing.assert_allclose(p.detach(), value, atol=1.e-10, rtol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+def test_soap_element_rows_skip_invalid_samples_and_resume_between_refreshes(dtype):
+    from turbomace.optim import ChannelSOAP
+
+    def make(param):
+        return ChannelSOAP([{"params": [param], "rows": [3, 1]}], frequency=3, lr=.02)
+
+    gen = torch.Generator().manual_seed(201)
+    p = torch.nn.Parameter(torch.randn(4, 4, 3, dtype=dtype, generator=gen))
+    before = p.detach().clone()
+    opt = make(p)
+    opt.step()
+    assert p not in opt.state
+    for i in range(10):
+        p.grad = torch.randn(p.shape, dtype=dtype, generator=gen)
+        if i == 2:
+            p.grad.zero_()
+        if i in (1, 3):
+            old = {k: v[0].clone() for k, v in opt.state[p].items()}
+            saved = p[3].detach().clone()
+            p.grad[3].fill_(float("nan") if i == 1 else torch.finfo(dtype).max)
+        opt.step()
+        if i in (1, 3):
+            assert torch.equal(saved, p[3])
+            for k, v in opt.state[p].items():
+                assert torch.equal(v[0], old[k]), k
+        if i == 4:
+            q = torch.nn.Parameter(p.detach().clone())
+            resumed = make(q)
+            resumed.load_state_dict(copy.deepcopy(opt.state_dict()))
+        if i > 4:
+            q.grad = p.grad.clone()
+            resumed.step()
+            assert torch.equal(p, q)
+            for k, v in opt.state[p].items():
+                assert torch.equal(v, resumed.state[q][k]), k
+    assert opt.nonfinite == 2 and torch.isfinite(p).all()
+    assert torch.equal(p[[0, 2]], before[[0, 2]])
+    assert opt.state[p]["step"].tolist() == [8, 10]
+
+
+def test_soap_groups_validation_and_checkpoint_kind():
+    from turbomace.optim import ChannelSOAP
+
+    p = torch.nn.Parameter(torch.ones(2, 4))
+    for invalid in (dict(frequency=0), dict(frequency=True), dict(betas=(.9, 1.)), dict(eps=0),
+                    dict(covariance_decay=-.1), dict(lr=float("nan"))):
+        with pytest.raises(ValueError):
+            ChannelSOAP([p], **invalid)
+    for invalid in (torch.ones(2), torch.ones(1, 1, 1, 1), torch.ones(2, 2, dtype=torch.float16)):
+        with pytest.raises(ValueError, match="matrices"):
+            ChannelSOAP([invalid])
+    for rows in ([], [0, 0], [2], [-1]):
+        with pytest.raises(ValueError, match="rows"):
+            ChannelSOAP([{"params": [torch.ones(2, 2, 2)], "rows": rows}])
+    with pytest.raises(ValueError, match="ChannelSOAP"):
+        ChannelSOAP([p]).load_state_dict(ChannelMuon([p]).state_dict())
+    with pytest.raises(ValueError, match="ChannelMuon"):
+        ChannelMuon([p]).load_state_dict(ChannelSOAP([p]).state_dict())
+    net = TrainableProgram(variant_export("residual"), elements=[1, 8])
+    with pytest.raises(ValueError, match="matrix_optimizer"):
+        hybrid_optimizer(net, matrix_optimizer="bad")
+    soap, adam = hybrid_optimizer(net, matrix_optimizer="soap", elements=[1, 8]).optimizers
+    assert isinstance(soap, ChannelSOAP) and isinstance(adam, torch.optim.Adam)
+
+
+@pytest.mark.parametrize("method", ["muon", "soap"])
+def test_matrix_updates_preserve_rotations_and_conservative_forces_on_export(method):
+    from scipy.spatial.transform import Rotation
+
+    program, args = _setup("residual")
+    net = TrainableProgram(program)
+    opt = hybrid_optimizer(net, matrix_optimizer=method, muon_roles=("channel", "element_channel", "radial"),
+                           max_matrix_dim=32)
+    e, f, strain = net.energy_forces_strain(*args)
+    (e.square().mean() + f.square().mean() + strain.square().mean()).backward()
+    opt.step()
+    tm = load(net.to_program(), radial="exact")
+
+    def evaluate(atom):
+        graph, _, _ = build_graph([atom], tm.r_max, tm.species_of)
+        return tm.compute_graph(graph)
+
+    atom = sample_structures()[1]  # periodic triclinic cell, including image edges
+    ref = evaluate(atom)
+    assert abs(ref["energy"][0] - float(e.detach()[1])) > 1.e-8
+    rot = Rotation.from_rotvec([.23, -.44, .71]).as_matrix()
+    moved = atom.copy()
+    moved.positions[:] = atom.positions @ rot
+    moved.set_cell(atom.cell.array @ rot)
+    after = evaluate(moved)
+    np.testing.assert_allclose(after["energy"], ref["energy"], atol=1.e-10, rtol=1.e-10)
+    np.testing.assert_allclose(after["forces"], ref["forces"] @ rot, atol=1.e-10, rtol=1.e-10)
+    np.testing.assert_allclose(after["dE_dstrain"], rot.T @ ref["dE_dstrain"] @ rot, atol=1.e-10, rtol=1.e-10)
+    direction = np.random.default_rng(73).normal(size=atom.positions.shape)
+    h = 1.e-5
+    energies = []
+    for sign in (-1, 1):
+        moved = atom.copy()
+        moved.positions += sign * h * direction
+        energies.append(float(evaluate(moved)["energy"][0]))
+    assert (energies[1] - energies[0]) / (2 * h) == pytest.approx(-np.sum(direction * ref["forces"]), abs=1.e-7)

@@ -236,6 +236,29 @@ for batch in batches:
   - `state_dict()` and `load_state_dict()` resume exactly.
 - **Results.** On #806's held-out rMD17 fine-tuning, the hybrid lowered the median test errors against Adam on every weight. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/hybrid-muon-2026-12-15.md) (`turbomace bench hybrid-muon`). It is an option, not the default: three seeds on short, correlated trajectories are weak evidence.
 
+### Try SOAP on the channel matrices
+
+```python
+opt = hybrid_optimizer(net, matrix_optimizer="soap", lr=3e-5, adam_lr=1e-4,
+                       frequency=10, max_matrix_dim=512)
+```
+
+This variant of [SOAP](https://arxiv.org/abs/2409.11321) applies Adam in
+the eigenbases of exponentially averaged left and right gradient products.
+Each element matrix has its own pair of bases. On the first update and
+every `frequency` valid updates after that, a full eigensolve updates
+the bases. The first moment stays in the original coordinates. The
+second moment is diagonal in the moving basis. On refresh, squared
+overlaps of the axes carry that diagonal into the new basis. This
+approximates the covariance by dropping off-diagonal entries.
+
+Use float32 or float64 and tune the rate independently. Eigensolves
+require eager execution and can be expensive. Compare elapsed time and
+memory as well as steps. A nonfinite matrix skips its update and keeps
+its previous moments, bases and count. Save the optimizer state along
+with the model when resuming. Repeated eigenvalues can give different
+axes if they are recomputed from scratch.
+
 ## Choose a device and derivative
 
 - CPU and CUDA are tested in float64 and float32. Move `net` and every input to the same device. Floating inputs must match the model dtype.

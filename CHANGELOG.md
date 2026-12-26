@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `ChannelSOAP` for eager training with separate channel and element
+  covariances. Save the moving bases and optimizer moments on resume
+  with `hybrid_optimizer(..., matrix_optimizer="soap")` (#806).
+
 - Select compact element rows correctly in `hybrid_optimizer`. Keep
   scalar and vector weights with Adam when trying additional roles
   and allow a matrix size limit with `max_matrix_dim` (#806).
