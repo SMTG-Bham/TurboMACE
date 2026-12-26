@@ -63,6 +63,7 @@ class CRescale(Barostat):
     """
 
     stages = (Stage.POST_STEP,)
+    refresh_final = True  # the returned geometry was scaled after the last force call
     mps_state = True
     params = ("pressure", "compressibility", "tau", "anisotropic")
 
@@ -165,6 +166,7 @@ class BerendsenBarostat(Barostat):
     """
 
     stages = (Stage.POST_STEP,)
+    refresh_final = True  # the returned geometry was scaled after the last force call
     mps_state = True
     params = ("pressure", "compressibility", "tau", "mode")
     MODES = ("isotropic", "orthorhombic", "anisotropic")

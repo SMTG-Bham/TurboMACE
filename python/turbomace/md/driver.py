@@ -102,7 +102,9 @@ class MDResult:
         forces and (fully periodic structures) the potential stress. Positions are not wrapped
         into the cell. A failed structure is returned with its input geometry and velocities.
     energy : float
-        Final potential energy in eV (NaN if ``failed``).
+        Final potential energy in eV (NaN if ``failed``). After ``CRescale`` or ``BerendsenBarostat``
+        rescales the cell, the calculator uses the resulting geometry. The last log row still
+        reports the energy used for integration, which can differ from this value.
     failed : bool
         The structure blew up: a non-finite energy or force, positions non-finite or beyond 1e7 Angstrom,
         or an atom moving more than 10 Angstrom in one step (``|v| dt``; finite energies do not save such
@@ -223,6 +225,7 @@ class _Item:
     comp_state: Optional[list] = None  # per ensemble component: {name: this structure's rows} (state_tags)
     rng_state: Optional[torch.Tensor] = None  # generator before an interrupted single-structure step
     eval_state: Optional[tuple] = None  # retained host energy/forces/virial/volume for NpT retry
+    final_only: bool = False  # the last step committed, retry just its calculator readout
     schedule: Optional[tuple] = None  # (start kt, end kt (eV), hold, length) of a moving target temperature
     cons: list = field(default_factory=list)  # [(constraint, data)] (turbomace.constraints)
     com: bool = True  # fix_com applies (no constraint anchors the structure)
@@ -1038,7 +1041,8 @@ def _admit(queue, budget, max_systems, units=None):
         n = sum(b.n for b in block)
         # A first-step failure can requeue a survivor with a step-zero log before
         # untouched windows. Keep them separate so each initial row is emitted once.
-        if taken and (it.steps_done != taken[0].steps_done or atoms + n > budget
+        if taken and (it.steps_done != taken[0].steps_done or it.final_only != taken[0].final_only
+                      or atoms + n > budget
                       or (it.steps_done == 0 and bool(it.log) != bool(taken[0].log))
                       or (max_systems is not None and len(taken) + k > max_systems)):
             break
@@ -1213,7 +1217,7 @@ class _BatchedMDRun:
         if plumed is not None:
             plumed.start(b, self.results)
         try:
-            self.evaluate(b, True, b.any_periodic, log=True, initial=True)
+            self.evaluate(b, True, b.any_periodic, log=True, initial=True, final=items[0].final_only)
             if plumed is not None:
                 plumed.started(b.step)
         except _Runaway:  # a structure came in already blown up: it finishes as failed, the rest start again
@@ -1558,6 +1562,29 @@ class _BatchedMDRun:
                 single = True
                 continue
             last_sync, plan_k = _plan_chunk(last_sync, b.step, float(status[2 * k - 2]), float(status[2 * k]), self.cfg)
+        if (steps and outcome in ("done", "stopped") and not items[0].final_only
+                and getattr(self.cfg["ensemble"].barostat, "refresh_final", False)):
+            # A post-step cell rescaling deliberately retains the kick forces for
+            # integration. The returned ASE calculator belongs to the new geometry.
+            # Preserve the committed log, component history and number of steps.
+            self.flush(b)
+            previous_bad = _bad_of(b) if b.bad is None else b.bad
+            try:
+                rebuild = self.cfg["skin"] <= 0
+                if not rebuild:
+                    self.stats.host_syncs += 1
+                    rebuild = not bool(self.bound_of(b) < self.cfg["skin"])
+                self.evaluate(b, rebuild, b.any_periodic, log=True, step=b.step, final=True)
+                b.bad = b.bad | previous_bad
+            except _Runaway:
+                # Failed geometry at the endpoint. Preserve completed neighbours
+                # at the current step, never rewind the already committed step.
+                return self.requeue_final(b, bad=b.bad | previous_bad)
+            except RuntimeError as exc:
+                if not _is_cuda_oom(self.kind, exc):
+                    raise
+                self.stats.oom_retries += 1
+                return self.requeue_final(b, bad=previous_bad, oom=True)
         if outcome == "done":
             self.harvest(b)
         elif outcome == "stopped":
@@ -1576,22 +1603,44 @@ class _BatchedMDRun:
                 self.requeue(b, _halved_budget(b.n_atoms))
         return outcome == "oom"
 
+    def requeue_final(self, b, *, bad, oom=False):
+        """Only final results remain, so a retry starts at the committed geometry."""
+        if oom:
+            if b.S > 1:
+                self.budget = _halved_budget(b.n_atoms)
+            else:
+                self.oom_at[b.items[0].index] = b.step  # one retry per step, also for readout
+            if hasattr(self.tm, "engine") and hasattr(self.tm.engine, "release_workspace"):
+                self.tm.engine.release_workspace()
+        items = self.to_items(b, b.pos, b.vel)
+        if oom and self.one_unit(b):
+            self.fail_unit(b, items)
+        else:
+            plumed = self.cfg.get("plumed")
+            stopped = plumed.stops() if plumed is not None else ()
+            for j, it in enumerate(items):
+                it.final_only = b.step == self.cfg["steps"] or j in stopped
+            self.requeue_good(b, items, bad)
+        return oom
+
     def one_unit(self, b):
         """The batch is one replica group, which cannot be split into smaller batches."""
         units = self.cfg.get("units")
         return bool(units) and len({units.get(it.index) for it in b.items}) == 1 and b.items[0].index in units
 
-    def fail_unit(self, b):
+    def fail_unit(self, b, items=None):
         """A replica group alone did not fit in device memory: its structures finish as failed."""
         import warnings
 
-        items = self.to_items(b, b.x0, b.v0, b.c0, b.cs0)
+        if items is None:
+            items = self.to_items(b, b.x0, b.v0, b.c0, b.cs0)
         warnings.warn(f"MD: replica group of structures {[it.index for it in items]} does not fit in device memory "
                       "as one batch; its structures finish as failed")
         for it in items:
             self.finish(it, True)
 
-    def evaluate(self, b, rebuild, virial, exact=True, probe=True, out=None, log=False, step=None, initial=False):
+    def evaluate(self, b, rebuild, virial, exact=True, probe=True, out=None, log=False, step=None, initial=False,
+                 final=False):
         """Forces at the current positions. ``exact=False`` (inside a speculative chunk) leaves ``b.bad`` to
         :func:`_bad_of` and returns a cheap non-finite probe instead (a 0-d tensor that is non-finite if the energy
         or a force is; it may also overflow for huge finite values, which only costs a replay). ``out``: the step
@@ -1629,13 +1678,18 @@ class _BatchedMDRun:
         b.node_energy = res.get("node_energy") if node else None
         if plumed is not None:  # (eager steps only: a host bias turns speculation off)
             plumed.apply(b, b.step if step is None else step)
+            if final:
+                plumed.discard_readout()
         if b.native_bias is not None and out is None:
             # Graphed steps add this same bias to the static outputs inside the post graph.
             b.energy, b.forces = b.energy.clone(), b.forces.clone()
             if b.W is not None:
                 b.W = b.W.clone()
             number = b.step if initial else b.nstep if step is None else step
-            b.native_bias.apply(b, number, b.energy, b.forces, b.W, initial=initial)
+            if final:
+                b.final_bias = b.native_bias.readout(b, b.energy, b.forces, b.W)
+            else:
+                b.native_bias.apply(b, number, b.energy, b.forces, b.W, initial=initial)
         if b.constraints is not None:
             b.energy, b.forces = b.energy.clone(), b.forces.clone()
             self.stepper.constrain_forces(b)
@@ -1681,9 +1735,12 @@ class _BatchedMDRun:
     def drop_bad(self, b):
         """Finish the structures ``b.bad`` marks as failed and put the others back at the front of the queue from
         the state before the abandoned step (``b.x0``, ``b.v0``, ``b.c0``, ``b.cs0``)."""
-        bad = b.bad.cpu().numpy()
+        self.requeue_good(b, self.to_items(b, b.x0, b.v0, b.c0, b.cs0), b.bad)
+
+    def requeue_good(self, b, items_now, bad):
+        """Finish failed rows and retry the others from the supplied state."""
+        bad = bad.cpu().numpy()
         self.stats.host_syncs += 1
-        items_now = self.to_items(b, b.x0, b.v0, b.c0, b.cs0)
         keep, failed = [], []
         for j, it in enumerate(items_now):
             if bad[j]:
@@ -1910,7 +1967,7 @@ class _BatchedMDRun:
         e, f = b.energy.cpu().numpy().astype(np.float64), b.forces.cpu().numpy().astype(np.float64)
         # a PLUMED bias: the results are those of the biased run, result.bias the bias's part of the energy
         if b.native_bias is not None:
-            bias_e = b.comp_state[-1]["energy"].cpu().numpy()
+            bias_e = getattr(b, "final_bias", b.comp_state[-1]["energy"]).cpu().numpy()
         else:
             bias_e = b.bias_energy.cpu().numpy() if self.cfg.get("plumed") is not None else [None] * b.S
         if b.node_energy is not None:  # float32 state: the last (log) step's energies summed in float64
