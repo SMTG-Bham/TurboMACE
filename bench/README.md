@@ -485,6 +485,7 @@ between beads (compare full-step time before enabling it); the `contraction` sub
 on fewer beads and at the centroid, and `--cases 4/8` evaluates it on 4 beads at every eighth step.
 
 For timestep studies, compare static averages at the same physical times.
+The same options are available through `turbomace bench pimd-water`.
 
 ```bash
 python -m bench.pimd water --model model.tmace --device cuda --beads 32 \

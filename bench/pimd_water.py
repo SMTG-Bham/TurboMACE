@@ -242,3 +242,7 @@ def main(argv=None):
             save(args.output, report)
             print(f"{key[:12]} {name} at {beads} beads took {run['wall_s']:.3f} s", flush=True)
     return report
+
+
+if __name__ == "__main__":
+    main()
