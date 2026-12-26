@@ -24,6 +24,7 @@ from typing import Optional, Sequence
 import numpy as np
 import torch
 
+from ._readout_sweeps import Sweep, voigt as _voigt
 from .program import Program
 from .reference.executor import ReferenceExecutor
 
@@ -102,7 +103,7 @@ class ReadoutFeatures:
 
 def readout_features(program, structures, *, forces: bool = True, stress: bool = False,
                      names: Optional[Sequence[str]] = None, batch_size: int = 32, dtype=torch.float64, device=None,
-                     head: Optional[str] = None, orientation: str = "auto") -> ReadoutFeatures:
+                     head: Optional[str] = None, orientation: str = "auto", seed_block: int = 1) -> ReadoutFeatures:
     """Evaluate ``E_base``, ``F_base``, ``phi = dE/dw`` and ``J = dF/dw`` for the readout weights.
 
     Each structure gets its own zero-valued copy of the readout weights, so one backward pass gives ``phi`` of every
@@ -131,6 +132,9 @@ def readout_features(program, structures, *, forces: bool = True, stress: bool =
         The head of a multi-head program.
     orientation : {"auto", "weights", "coordinates"}
         How ``J`` is swept (see above); the results agree to rounding.
+    seed_block : int
+        Number of derivative seeds to evaluate together with batched vector-Jacobian products. The default
+        of one minimises intermediate storage. Larger blocks can use more memory and depend on operator support.
     """
     import time
 
@@ -149,6 +153,11 @@ def readout_features(program, structures, *, forces: bool = True, stress: bool =
         raise ValueError(f"{bad} are not readout weights of this program (the energy is not affine in them)")
     if orientation not in ("auto", "weights", "coordinates"):
         raise ValueError('orientation must be "auto", "weights" or "coordinates"')
+    for key, value in (("batch_size", batch_size), ("seed_block", seed_block)):
+        if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
+            raise ValueError(f"{key} must be a positive integer")
+    if len(set(names)) != len(names):
+        raise ValueError("readout names must be distinct")
     structures = list(structures)
     if not structures:
         raise ValueError("no structures")
@@ -176,6 +185,7 @@ def readout_features(program, structures, *, forces: bool = True, stress: bool =
         pos = t(g.positions).requires_grad_(forces)
         shifts = t(g.shifts)
         x = pos
+        volume = None
         if stress:  # a homogeneous strain per system, at zero: dE/d(strain) is the virial
             strain = torch.zeros(S, 3, 3, dtype=dtype, device=device, requires_grad=True)
             x = pos + torch.einsum("ni,nij->nj", pos, strain[system])
@@ -204,43 +214,14 @@ def readout_features(program, structures, *, forces: bool = True, stress: bool =
         sweeps = 3 * int(counts.max()) + (6 if stress else 0)
         way = orientation if orientation != "auto" else ("coordinates" if sweeps < P else "weights")
         used[way] += 1
-        if way == "weights":
-            cols, scols = [], []
-            for k in range(P):
-                got = torch.autograd.grad(phi[:, k].sum(), wrt, retain_graph=True, allow_unused=True)
-                cols.append(torch.zeros_like(pos) if got[0] is None else -got[0])  # dF/dw_k = -d/dx dE/dw_k
-                if stress:
-                    sc = torch.zeros_like(strain) if got[1] is None else got[1]
-                    scols.append(_voigt(sc / volume[:, None, None]).reshape(-1))
-            JAC.append(torch.stack(cols, -1).reshape(-1, P).double().cpu().numpy())
-            if stress:
-                SJAC.append(torch.stack(scols, -1).double().cpu().numpy())
-        else:
-            # u = sum_s c_s . phi_s with c = 1: its coordinate gradient q is linear in c, and seeding q at one
-            # local coordinate of every structure gives, as d/dc, row s = d phi_s / d x_s,k for all s at once.
-            c = torch.ones(S, P, dtype=dtype, device=device, requires_grad=True)
-            q = torch.autograd.grad((c * phi).sum(), wrt, create_graph=True)
-            offsets = np.concatenate([[0], np.cumsum(counts)])[:-1]
-            jac = torch.zeros(3 * len(pos), P, dtype=dtype, device=device)
-            local = torch.as_tensor(np.arange(len(pos)) - offsets[np.asarray(g.system)], device=device)
-            for k in range(3 * int(counts.max())):
-                atom, comp = divmod(k, 3)
-                seed = torch.zeros_like(pos)
-                rows = (local == atom).nonzero().reshape(-1)  # this local atom in every structure that has it
-                seed[rows, comp] = 1.0
-                got, = torch.autograd.grad(q[0], c, grad_outputs=seed, retain_graph=True)
-                members = system[rows]
-                jac[3 * rows + comp] = -got[members]  # dF = -d(dE)/dx
-            JAC.append(jac.double().cpu().numpy())
-            if stress:
-                sj = torch.zeros(S, 6, P, dtype=dtype, device=device)
-                for v, (i, j) in enumerate(((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))):
-                    seed = torch.zeros_like(strain)
-                    seed[:, i, j] = 0.5
-                    seed[:, j, i] += 0.5  # the symmetrised component, as _voigt
-                    got, = torch.autograd.grad(q[1], c, grad_outputs=seed, retain_graph=True)
-                    sj[:, v] = got / volume[:, None]
-                SJAC.append(sj.reshape(-1, P).double().cpu().numpy())
+        if phi.requires_grad:
+            force_jac, stress_jac = Sweep(phi, wrt, counts, volume, way, seed_block).run()
+        else:  # a constant feature (for example, a bias-only fit)
+            force_jac = phi.new_zeros((3 * len(pos), P))
+            stress_jac = phi.new_zeros((6 * S, P))
+        JAC.append(force_jac.double().cpu().numpy())
+        if stress:
+            SJAC.append(stress_jac.double().cpu().numpy())
     out = ReadoutFeatures(names, shapes, np.concatenate(E), np.concatenate(F) if forces else None,
                           np.concatenate(PHI), np.concatenate(JAC) if forces else None, numbers,
                           time.perf_counter() - t0, np.concatenate(SIG) if stress else None,
@@ -278,12 +259,6 @@ class _ReadoutExecutor(ReferenceExecutor):
             if C is not None:
                 outs[bo] = outs[bo] + C[self._system].reshape(len(self._system), 1, -1)
         return outs
-
-
-def _voigt(m):
-    """``(..., 3, 3)`` -> ``(..., 6)``, symmetrised (xx, yy, zz, yz, xz, xy)."""
-    s = 0.5 * (m + m.transpose(-1, -2))
-    return torch.stack([s[..., 0, 0], s[..., 1, 1], s[..., 2, 2], s[..., 1, 2], s[..., 0, 2], s[..., 0, 1]], -1)
 
 
 def _species_of(program):

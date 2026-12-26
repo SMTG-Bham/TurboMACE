@@ -486,3 +486,37 @@ def test_leave_out_refusals_and_one_stoichiometry():
     fit = ridge_path(ft, ft.energy + 1., lambdas=[1e-3], leave_one_out=True)[0]
     assert fit.null_directions.shape == (1, 2)
     np.testing.assert_allclose(fit.loo_energy, 0, atol=1e-10)
+
+
+@pytest.mark.parametrize("way,dtype,stress", [("coordinates", torch.float64, True),
+                                             ("weights", torch.float64, True),
+                                             ("coordinates", torch.float32, False),
+                                             ("weights", torch.float32, False)])
+def test_batched_seeds_match_independent_products_with_an_uneven_tail(way, dtype, stress):
+    program = variant_export("nonlinear_mixed")
+    pair = sample_structures()[:2]  # 16 and 2 atoms
+    structures = pair + [sample_structures(seed=5)[1]]
+    options = dict(orientation=way, dtype=dtype, stress=stress, batch_size=2)
+    scalar = readout_features(program, structures, **options)
+    packed = readout_features(program, structures, seed_block=5, **options)
+    tol = 2.e-12 if dtype == torch.float64 else 3.e-5
+    for field in ("energy", "forces", "phi", "jac", "stress", "sjac"):
+        a, b = getattr(scalar, field), getattr(packed, field)
+        if a is None:
+            assert b is None
+        else:
+            np.testing.assert_allclose(b, a, atol=tol * max(1., np.abs(a).max()), rtol=0, err_msg=field)
+    fit = _random_fit(scalar)
+    for a, b in zip(fit.predict(scalar), fit.predict(packed)):
+        np.testing.assert_allclose(a, b, atol=tol * max(1., np.abs(a).max()), rtol=0)
+
+
+def test_sweep_options_reject_invalid_counts_and_repeated_columns():
+    program = variant_export("residual")
+    inputs = sample_structures()[:1]
+    for name in ("seed_block", "batch_size"):
+        for invalid in (0, -1, 2.1, True):
+            with pytest.raises(ValueError, match=name):
+                readout_features(program, inputs, **{name: invalid})
+    with pytest.raises(ValueError, match="distinct"):
+        readout_features(program, inputs, names=readout_weights(program)[:1] * 2)

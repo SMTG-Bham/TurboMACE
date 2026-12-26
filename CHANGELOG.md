@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Batch readout derivative seeds with `readout_features(..., seed_block=...)`
+  for weights, mixed-size coordinates and stress (#804).
+
 - Bound memory accounting for shared CUDA graph pools when training
   cycles through more shapes than fit in `GraphedSteps` (#802).
 
