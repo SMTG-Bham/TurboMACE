@@ -290,7 +290,7 @@ def pimd_splitting(left, model, beads, temperature, *, steps, permutation=None, 
     import torch
 
     from ..model import resolve_potential
-    from .forces import BeadForces, bead_inputs
+    from .forces import _bead_device, BeadForces, bead_inputs
 
     beads, steps = count("beads", beads), count("steps", steps)
     if beads < 2:
@@ -310,7 +310,7 @@ def pimd_splitting(left, model, beads, temperature, *, steps, permutation=None, 
     mass = resolve_masses(left, masses)
     symmetry = _Symmetry(left, mass, permutation, rotation, origin, images)
     tm = resolve_potential(model, "pimd_splitting", needs=(("compute_torch", "engine"),))
-    device = torch.device(tm.device) if getattr(tm, "is_cuda", False) else torch.device("cpu")
+    device = _bead_device(tm)
     nodes, weights = np.polynomial.legendre.leggauss(points)
     xi, weights = .5 * (nodes + 1), .5 * weights
     walkers = points * replicas

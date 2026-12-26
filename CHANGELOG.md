@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Run the shared path-integral sampler on a single ROCm device with
+  `TM_HIP_PIMD=1`. Add resident bead, microbatch, restart and socket checks
+  for AMD qualification (#269).
+
 - Add opt-in batched MD and relaxation on one ROCm device with
   `TM_HIP_SIMULATION=1`. Use device neighbour lists and tensor integration,
   and fence the HIP stream before retrying an allocation (#256, #257).
