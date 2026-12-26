@@ -413,3 +413,44 @@ def test_native_binding_rejects_invalid_in_place_outputs(hip_native, engine_clas
         outputs[field] = value
         with pytest.raises(ValueError, match=message):
             engine.compute(*inputs, **outputs)
+
+
+@pytest.fixture(scope="module")
+def sender_program():
+    # One live lane in the final slab of both wave32 and wave64.
+    from support.helpers import make_model
+    from turbomace.export.mace_export import export_model
+
+    return export_model(make_model(hidden="65x0e+65x1o", max_ell=2, correlation=2))
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("radial", ["exact", "spline"])
+def test_hip_wave_sender(hip_native, sender_program, monkeypatch, precision, radial):
+    from support.helpers import assert_spline_tables_used, sample_structures
+    from turbomace import load
+    from turbomace.neighbors import build_graph
+
+    opts = dict(device="hip:0", precision=precision, radial=radial)
+    monkeypatch.setenv("TM_HIP_SENDER", "block")
+    block = load(sender_program, **opts)
+    monkeypatch.setenv("TM_HIP_SENDER", "wave")
+    wave = load(sender_program, **opts)
+    assert block.engine.memory_report()["hip_sender_width"] == 0
+    assert wave.engine.memory_report()["hip_sender_width"] == hip_native.device_info(0)["wave_size"]
+    g, _, _ = build_graph(sample_structures(), wave.r_max, wave.species_of)
+    degrees = np.bincount(g.sender, minlength=len(g.positions))
+    assert degrees.min() == 0 and degrees.max() > 64 and np.any(degrees % 2)
+    for rows, lazy in ((0, 0), (7, 0), (7, 1)):
+        for m in (block, wave):
+            m.engine.tile_rows = rows
+            m.engine.lazy_tile_lists = lazy
+        expected = block.compute_graph(g, node_energy=True)
+        actual = wave.compute_graph(g, node_energy=True)
+        repeat = wave.compute_graph(g, node_energy=True)
+        for key in expected:
+            np.testing.assert_array_equal(actual[key], repeat[key])
+            np.testing.assert_array_equal(actual[key], expected[key])
+    if radial == "spline":
+        for m in (block, wave):
+            assert_spline_tables_used(m)

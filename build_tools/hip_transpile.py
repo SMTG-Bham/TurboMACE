@@ -174,6 +174,16 @@ def adapt(name: str, source: str) -> str:
         source = once(source, "void CudaEngineT<Impl>::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {\n",
                       "void CudaEngineT<Impl>::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {\n"
                       "  impl->drop_graph();\n")
+        source = once(source, "  CB(cublasCreate(&E.blas));", """  if (const char* mode = std::getenv("TM_HIP_SENDER")) {
+    if (!std::strcmp(mode, "wave")) {
+      CK(hipDeviceGetAttribute(&E.hip_sender_width, hipDeviceAttributeWarpSize, E.device));
+      if (!hip_detail::supported_wave(E.hip_sender_width))
+        throw std::runtime_error("HIP wave sender requires 32 or 64 lanes");
+    } else if (*mode && std::strcmp(mode, "block")) {
+      throw std::invalid_argument("TM_HIP_SENDER must be block or wave");
+    }
+  }
+  CB(cublasCreate(&E.blas));""")
         source = once(source, "  CB(cublasCreate(&E.blas));",
                       "  CB(cublasCreate(&E.blas));\n"
                       "  CB(hipblasSetPointerMode(E.blas, HIPBLAS_POINTER_MODE_HOST));\n"
@@ -185,6 +195,7 @@ def adapt(name: str, source: str) -> str:
                       "  E.node_virial = 1;  // graph-sized geometry/virials; later HIP qualifications\n")
         source = once(source, '  m["tile_rows_active"] = E.active_tile_rows;',
                       '  m["tile_rows_active"] = E.active_tile_rows;\n'
+                      '  m["hip_sender_width"] = E.hip_sender_width;\n'
                       '  m["rtc_add_preparations"] = E.rtc_add_context ? E.rtc_add_context->preparations.load() : 0;\n'
                       '  m["rtc_add_cache_hits"] = E.rtc_add_context ? E.rtc_add_context->cache_hits.load() : 0;\n'
                       '  m["rtc_add_memory_hits"] = E.rtc_add_context ? E.rtc_add_context->memory_hits.load() : 0;\n'
@@ -316,6 +327,7 @@ def adapt(name: str, source: str) -> str:
                       "  void abort_compute(cudaStream_t user) noexcept {\n    hip_graph_abort();\n")
         source = once(source, "  ~CudaEngineImpl() {\n", "  ~CudaEngineImpl() {\n    hip_graph_abort();\n")
         source = once(source, "  std::vector<std::unique_ptr<COp>> ops;", """  std::shared_ptr<hip_detail::rtc::AddContext> rtc_add_context;
+  int hip_sender_width = 0;  // zero selects the conservative block sender
   bool rtc_add_context_tried = false, rtc_add_notice = false;
   std::vector<std::unique_ptr<COp>> ops;""")
         source = once(source, '#include "cuda_compile.hpp"', '#include "hip_subgroup.hpp"')

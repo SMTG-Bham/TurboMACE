@@ -439,6 +439,9 @@ def test_receiver_tiles_keep_only_qualified_generic_policies(tmp_path, translato
     # no divergent barrier/slab kernel is reintroduced by policy exposure.
     assert "k_conv_bwd_send_blk<<<" in conv and "k_conv_bwd_send<<<" not in conv
     assert "__syncwarp" not in conv and "E.gv" in conv
+    assert "k_conv_bwd_send_wave<32><<<grid, 32" in conv
+    assert "k_conv_bwd_send_wave<64><<<grid, 64" in conv
+    assert "hipDeviceAttributeWarpSize" in engine and "hip_detail::supported_wave" in engine
     assert "lazy_lists" in plan and "tile_keep" in plan
     # Exact radial weights remain full-graph; receiver tiling cannot budget
     # these as though they only covered the active receiver slice.

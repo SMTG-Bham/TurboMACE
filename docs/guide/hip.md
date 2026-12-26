@@ -68,6 +68,15 @@ Geometry is float64 and indices are int32. Increment the version when species, s
 
 Calls enqueue on the current PyTorch stream. Order external producers and consumers with events or `wait_stream`. Warm, untiled calls with cached topology and `check_geometry=False` can enqueue asynchronously. Graph preparation, feature checks and geometry checks may synchronize. Use `model.engine.check_geometry()` to check the last call. Serialize calls sharing a model.
 
+## Compare convolution senders
+
+Before loading, set `TM_HIP_SENDER=wave` to give one workgroup of 32 or 64 lanes
+a slab of a sender's channels. Each slab follows the original edge order.
+The default `block` uses a workgroup per sender. Check
+`model.engine.memory_report()["hip_sender_width"]` for the physical width
+(zero for `block`). Both schedules use deterministic gathers. The wave
+schedule needs accuracy and performance checks on both AMD families (#211).
+
 ## Fit a graph into memory
 
 HIP defaults to untiled execution with checkpointing off. With the arena planner enabled, set a positive `model.engine.tile_rows` to limit receiver rows per tile. `keep_tiles=-1` lets available memory decide whether to retain backward values. `lazy_tile_lists=1` builds lists as needed. Tiling leaves geometry and exact radial buffers at full-graph size.
