@@ -598,14 +598,11 @@ class ReferenceExecutor:
                     for w in range(K):
                         Kmat = self._rs_kernel(PR, P, ownR, own, a["rs_tau"][w], C)
                         sc.append(Kmat @ Q)  # [n * (4 or 1)]
-                    sc = torch.stack(sc, 1)
+                    sc = torch.stack(sc, 1).reshape(len(idx), nf, K)
                     f = torch.zeros(len(idx), K * nf, dtype=pos.dtype)
                     l0 = torch.as_tensor(a["rs_l0"], dtype=pos.dtype, device=pos.device)
-                    if lf == 0:
-                        f[:, :K] = l0 * sc
-                    else:
-                        sc = sc.reshape(len(idx), 4, K)
-                        f[:, :K] = l0 * sc[:, 0]
+                    f[:, :K] = l0 * sc[:, 0]
+                    if lf:
                         l1 = torch.as_tensor(a["rs_l1"], dtype=pos.dtype, device=pos.device)
                         for m, sub in enumerate((2, 3, 1)):  # y, z, x displaced receivers
                             f[:, K + m::3] = l1 * (sc[:, sub] - sc[:, 0])
