@@ -213,6 +213,14 @@ def test_npt_restraint_matches_the_same_hookean_spring(tmp_path, barostat):
     got = MD(LJModel(), constraints=None, **kw).run(at, steps=25, temperature=40.0,
                                                     bias=PlumedBias(restraint(tmp_path)))
     assert not got.failed and got.steps == 25
+    if barostat == "crescale":
+        # PLUMED must see this geometry without committing another output row.
+        distance = got.atoms.get_distance(0, 1, mic=True)
+        assert got.bias == pytest.approx(.5 * K * distance**2, rel=1e-10)
+        assert got.energy == pytest.approx(ref.energy, abs=1e-9)
+        np.testing.assert_allclose(got.atoms.get_forces(), ref.atoms.get_forces(), rtol=0, atol=1e-9)
+        np.testing.assert_allclose(got.atoms.get_stress(), ref.atoms.get_stress(), rtol=0, atol=1e-9)
+        assert len(table(tmp_path / "COLVAR")) == len(got.log)
     assert abs(got.log["volume"][-1] - got.log["volume"][0]) > 1e-6  # the cell moved
     np.testing.assert_allclose(got.log["volume"], ref.log["volume"], rtol=1e-10)
     np.testing.assert_allclose(got.atoms.cell.array, ref.atoms.cell.array, rtol=0, atol=1e-10)

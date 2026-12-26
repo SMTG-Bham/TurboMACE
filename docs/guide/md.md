@@ -87,6 +87,13 @@ molecular scaling and PLUMED.
 
 `result.atoms` holds the final positions and velocities, with a calculator holding the final energy and forces. Positions are not wrapped into the cell.
 
+`CRescale` and `BerendsenBarostat` rescale the cell after the last force evaluation
+of each step. At the end of the run, MD evaluates the model once more at the
+returned positions and cell, including in domain-decomposed runs. This gives
+`result.energy` and the calculator's forces and potential stress. The last log
+row still reports the energy used to integrate the step, so the two energies
+can differ. The extra evaluation adds no step, log row, callback or bias update.
+
 `result.log` is a NumPy structured array with one row every `log_interval` steps (default 10) and at the last step. Its fields are `step`, `energy` (potential, eV), `kinetic` (eV), `temperature` (K), `pressure` (GPa), `volume` (Å³), `conserved` (eV) and `target_temperature` (K). Pressure and volume are NaN unless the structure is periodic in all three directions. `conserved` adds the thermostat and barostat energy to the total energy, so it should stay constant for `NVE()` and Nosé–Hoover chains. Pass `log_stress=True` to `MD` to add the 3×3 `stress` tensor in GPa.
 
 A committee also logs the largest force deviation among its members

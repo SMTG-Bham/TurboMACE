@@ -233,6 +233,11 @@ class Session:
         self.stale = True
         return torch.as_tensor(energy).to(b.energy.device, b.energy.dtype)
 
+    def discard_readout(self):
+        """Drop the pending no-update calculation at the committed final geometry."""
+        for i in self.batch:
+            self._discard(i)
+
     def started(self, step):
         """After a batch's first evaluation: update PLUMED at a fresh start, not at a step it already has."""
         for i in self.batch:

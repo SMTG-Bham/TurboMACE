@@ -207,6 +207,16 @@ class BoundBias:
             for term, evaluate in self.terms
         )
 
+    def readout(self, b, energy, forces, strain):
+        """Apply the current restraint without advancing the saved work protocol."""
+        from copy import copy
+
+        view = copy(b)
+        state = {name: value.clone() for name, value in b.comp_state[-1].items()}
+        view.comp_state = [*b.comp_state[:-1], state]
+        self.apply(view, b.step, energy, forces, strain, initial=True)
+        return state["energy"]
+
     def apply(self, b, step, energy, forces, strain, *, initial=False):
         """The buffers belong to this evaluation. Trial evaluations leave all work counters alone."""
         state = b.comp_state[-1]
