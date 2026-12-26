@@ -559,7 +559,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          log_stress: bool = False, barostat=None, exchange=None, fd_epsilon=None, hma=None,
          sampling_masses=None, device=None,
          precision=None, radial=None, spline_tol=None, dispersion=None, elements=None, spline_mem_budget=None,
-         num_threads=None, head=None):
+         num_threads=None, head=None, *, split_beads=False):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
     Parameters
@@ -574,6 +574,11 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         The potential (a ``.tmace`` path is loaded with the load options below: CPU fp64 by default).
     beads : int
         ``P``, the same for every walker (1 is classical dynamics).
+    split_beads : bool
+        With a CUDA :class:`~turbomace.multi_gpu.MultiGPU` pool, divide the bead forces of each ring among
+        its devices. The first device owns the complete path, bias and exchange decisions. Uses a single
+        flat checkpoint and reports aggregate stats under the first device. Full-bead Trotter or Eco
+        forces only. By default the pool assigns whole walkers and keeps exchange groups together.
     temperature : float or sequence of float
         Physical temperature (K), one or one per walker.
     timestep : float
@@ -770,6 +775,16 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
             raise ValueError("no HMA production frames remain after discard")
         beads_in_trajectory = True
     omega_max = _path_integral(path_integral, omega_max)
+    shared = None
+    if not isinstance(split_beads, (bool, np.bool_)):
+        raise TypeError("split_beads must be a boolean")
+    if split_beads:
+        from .parallel import _bead_models
+
+        if contraction is not None or path_integral == "suzuki-chin":
+            raise ValueError("split_beads requires full-bead Trotter or Eco forces")
+        shared = _bead_models(model, int(beads), checkpoint_dir=checkpoint_dir)
+        model = shared[0]
     fixed_list, com_list = _check_inputs(items)
     if path_integral == "suzuki-chin":
         from .._validation import number
@@ -943,7 +958,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
                checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
                freeze=freeze, callback=callback, constraint=cons, fixed=fixed, fix_com=fix_com, barostat=barostat,
                exchange=None if exchange is None else (exchange.interval, ex_plan["kind"], ex_plan["groups"]),
-               contraction=correction, sampling=slist)
+               contraction=correction, sampling=slist, shared=shared)
     try:
         results = run.execute()
     finally:
@@ -954,6 +969,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
             if not result.failed:
                 result.hma = hma.analyze(result, tm, max_atoms=max_atoms)
     out = results[0] if single else results
+    if shared is not None and return_stats:
+        return out, {str(tm.device): run.stats}
     return (out, run.stats) if return_stats else out
 
 
@@ -1065,7 +1082,7 @@ class _Run:
 
     def __init__(self, tm, state, config, thermostat, items, masses, skin, max_atoms, checkpoint_dir, keep, stats,
                  bias=None, freeze=None, callback=None, constraint=None, contraction=None, fixed=None,
-                 barostat=None, exchange=None, fix_com=None, sampling=None):
+                 barostat=None, exchange=None, fix_com=None, sampling=None, shared=None):
         import torch
 
         self.freeze = freeze  # walker id -> [n, 3] bool, or None
@@ -1086,6 +1103,7 @@ class _Run:
 
             self.ex_balance = balance_rows(state.W, state.device)  # turbomace.md.exchange's balance, per pair
         self.constraint = constraint  # (cv, walker id -> value), or None
+        self.shared = shared
         self.contraction = contraction  # (full model, P2, interval) of a contracted run, or None
         # The correction acts at multiples of this step (there is none when both models are the same object).
         self.every = 1 if contraction is None or contraction[0] is tm else contraction[2]
@@ -1166,6 +1184,10 @@ class _Run:
         if self.config.path_integral == "suzuki-chin":
             self.sc = SuzukiChinForces(self.tm, st, self.config.fd_epsilon, **options, **bead_inputs(self.tm, items))
             self.forces = self.sc
+        elif self.shared is not None:
+            from .parallel import _BeadShards
+
+            self.forces = _BeadShards(self.shared, st, items, **options, fixed_cell=self.baro is None)
         else:
             self.forces = path_forces(self.tm, st, items, self.contraction, **options, fixed_cell=self.baro is None)
         self.E = self.forces.energy.view(self.P, st.W)  # the adapter's buffers, rewritten by every force call

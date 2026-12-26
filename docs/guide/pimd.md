@@ -42,7 +42,7 @@ Input structures must be isolated or fully periodic. For a slab, pad a fully per
 | Periodic pressure and stress | Set `log_stress=True` on fully periodic walkers. Read `pressure_cv` and `stress_cv_xx` through `stress_cv_xy` in GPa from the log. |
 | Mean across independent walkers | Pass their results to `turbomace.pimd.replica_mean(results, "kinetic_cv", discard=250)`. |
 
-A list of structures launches independent walkers and returns a result per input. `temperature` can be one value or one per walker. `max_atoms` limits the number of bead-atoms per force call. CPU, CUDA and Metal models support PIMD. Metal evaluates forces on the Apple GPU and advances the ring polymers on the CPU. See [Split independent structures across GPUs](multi-gpu.md) for distributing whole walkers across CUDA devices.
+A list of structures launches independent walkers and returns a result per input. `temperature` can be one value or one per walker. `max_atoms` limits the number of bead-atoms per force call. CPU, CUDA and Metal models support PIMD. Metal evaluates forces on the Apple GPU and advances the ring polymers on the CPU. See [Split independent structures across GPUs](multi-gpu.md) for distributing whole walkers or sharing the forces of one ring with `split_beads=True` on CUDA.
 
 `replica_mean` returns the mean of the walkers and its standard error. That error is the larger of two: the walkers' own errors combined, and the scatter between their means. A walker that ran for only a few correlation times gives too small an error of its own, but the scatter stays right. When the scatter is much larger, a warning says that the runs are too short. The free-energy and rate drivers combine their `replicas` in the same way, and `pooled_mean` does it for any other series.
 

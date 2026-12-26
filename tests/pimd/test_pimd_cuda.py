@@ -470,3 +470,27 @@ def test_cuda_plumed_overlap_matches_the_blocking_path(synthetic, tmp_path, monk
     np.testing.assert_allclose(a.beads, b.beads, rtol=0, atol=1e-10)
     np.testing.assert_allclose(a.log["volume"], b.log["volume"], rtol=1e-12)
     np.testing.assert_allclose(a.log["bias"], b.log["bias"], rtol=1e-12, atol=1e-14)
+
+
+def test_one_ring_across_two_devices_and_restart(synthetic, tmp_path):
+    """Uneven bead ranges use both models. Check the trajectory and restart against one physical GPU."""
+    from turbomace import load
+    from turbomace.multi_gpu import MultiGPU
+
+    if torch.cuda.device_count() < 2:
+        pytest.skip("needs two CUDA devices")
+    atoms = _walkers()[0]
+    opts = dict(beads=7, timestep=.2, temperature=300., seed=1070, log_interval=2, init="free",
+                trajectory_interval=2, structure_ids=[59], beads_in_trajectory=True)
+    one = pimd(atoms, load(synthetic, device="cuda:0"), steps=20, **opts)
+    pool = MultiGPU.load(synthetic, devices=["cuda:0", "cuda:1"])
+    two, stats = pimd(atoms, pool, split_beads=True, steps=20, return_stats=True, **opts)
+    assert stats["cuda:0"].force_batches == 2 and not two.failed
+    pool.pimd(atoms, split_beads=True, steps=9, checkpoint_dir=tmp_path, **opts)
+    resumed, again = pool.pimd(atoms, split_beads=True, steps=20, checkpoint_dir=tmp_path,
+                               return_stats=True, **opts)
+    assert again["cuda:0"].restarted_from == 9 and not resumed.failed
+    for result in (two, resumed):
+        np.testing.assert_allclose(result.beads, one.beads, rtol=0, atol=1.e-9)
+        np.testing.assert_allclose(result.trajectory, one.trajectory, rtol=0, atol=1.e-9)
+        np.testing.assert_allclose(result.log["kinetic_cv"], one.log["kinetic_cv"], rtol=1.e-8)
