@@ -4,7 +4,8 @@ The plugin and the run command come from the same variables as the LAMMPS tests 
 ``TM_LAMMPS_PLUGIN`` / ``TM_LAMMPS_RUN`` for the plain plugin, ``TM_LAMMPS_KK_PLUGIN`` / ``TM_LAMMPS_KK_RUN`` for the
 KOKKOS one; the run command is a template with ``{n}`` for the rank count, e.g.
 ``TM_LAMMPS_RUN="mpirun -np {n} lmp"``. ``--plugin`` and ``--run`` override them. Variants as in the tests: ``plain``
-(CUDA, GPU-aware MPI), ``staged`` (CUDA, host-staged), ``kk`` / ``kk_staged`` (KOKKOS), ``cpu``, ``metal``.
+(CUDA, GPU-aware MPI), ``staged`` (CUDA, host-staged), ``kk`` / ``kk_staged`` (KOKKOS), ``cpu``, ``metal`` and
+``hip`` (host-staged, TM_LAMMPS_HIP_PLUGIN and TM_LAMMPS_HIP_RUN).
 
 Each (variant, ranks) runs ``--warmup`` steps and then ``--steps`` timed steps in one LAMMPS process; the rate is
 from LAMMPS's own "Loop time" line of the timed run (setup, model load and first-call compiles are in the warm-up).
@@ -34,8 +35,27 @@ VARIANTS = {
     "kk_staged": ("TM_LAMMPS_KK_PLUGIN", "TM_LAMMPS_KK_RUN", "", " gpu/aware off", {}),
     "cpu": ("TM_LAMMPS_PLUGIN", "TM_LAMMPS_RUN", "device cpu", "", {}),
     "metal": ("TM_LAMMPS_PLUGIN", "TM_LAMMPS_RUN", "device metal", "", {}),
+    "hip": ("TM_LAMMPS_HIP_PLUGIN", "TM_LAMMPS_HIP_RUN", "device hip", "", {"TM_LAMMPS_PROFILE": "1"}),
 }
 LOOP = re.compile(r"Loop time of ([0-9.eE+-]+) on (\d+) procs for (\d+) steps with (\d+) atoms")
+
+
+def hip_rank_profiles(stderr, ranks, precision):
+    """Require a complete, unambiguous diagnostic from each rank."""
+    pattern = re.compile(r"\[turbomace lammps profile\] hip-(fp32|fp64) "
+                         r"rank (\d+) device (\d+) calls (\d+) builds (\d+) owned (\d+) ghosts (\d+) edges (\d+) "
+                         r"peak_device_buffer_bytes (\d+) pinned_bytes (\d+) mpi_staged_bytes (\d+) peak_rss_bytes (-?\d+)")
+    fields = ("rank", "device", "calls", "builds", "owned", "ghosts", "edges", "peak_device_buffer_bytes",
+              "pinned_bytes", "mpi_staged_bytes", "peak_rss_bytes")
+    profiles = []
+    for actual, *values in pattern.findall(stderr):
+        if actual != precision:
+            raise ValueError(f"HIP LAMMPS ran {actual}, expected {precision}")
+        profiles.append(dict(zip(fields, map(int, values))))
+    profiles.sort(key=lambda p: p["rank"])
+    if [p["rank"] for p in profiles] != list(range(ranks)):
+        raise ValueError("missing or duplicate HIP rank profile, check TM_LAMMPS_PROFILE and the plugin version")
+    return profiles
 
 
 def write_data(path, cells):
@@ -76,7 +96,7 @@ def run_case(args, variant, ranks, workdir):
         raise SystemExit(f"variant {variant}: set {plugin_var} (an existing plugin) and {run_var} (a run command with "
                          "{n}), or pass --plugin and --run")
     with open(os.path.join(workdir, "in.lmp"), "w") as fh:
-        fh.write(script(plugin, os.path.abspath(args.model), args.precision, extra, args.warmup, args.steps))
+        fh.write(script(os.path.abspath(plugin), os.path.abspath(args.model), args.precision, extra, args.warmup, args.steps))
     env = dict(os.environ, OMP_NUM_THREADS=str(args.threads), **env_extra)
     cmd = shlex.split((run + suffix).format(n=ranks)) + ["-in", "in.lmp"]
     out = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, timeout=args.timeout, env=env)
@@ -86,10 +106,15 @@ def run_case(args, variant, ranks, workdir):
                          f"{(out.stdout + out.stderr)[-3000:]}")
     seconds, procs, steps, atoms = loops[-1]  # LAMMPS's "procs" counts MPI ranks x OpenMP threads
     seconds, steps, atoms = float(seconds), int(steps), int(atoms)
-    return {"variant": variant, "ranks": ranks, "threads": args.threads, "lammps_procs": int(procs), "atoms": atoms,
-            "steps": steps, "loop_s": seconds,
-            "atom_steps_per_s": atoms * steps / seconds, "ms_per_step": 1e3 * seconds / steps,
-            "warmup_loop_s": float(loops[-2][0])}
+    row = {"variant": variant, "ranks": ranks, "threads": args.threads, "lammps_procs": int(procs), "atoms": atoms,
+           "steps": steps, "loop_s": seconds, "atom_steps_per_s": atoms * steps / seconds,
+           "ms_per_step": 1e3 * seconds / steps, "warmup_loop_s": float(loops[-2][0])}
+    if variant == "hip":
+        profiles = hip_rank_profiles(out.stderr, ranks, args.precision)
+        if sum(p["owned"] for p in profiles) != atoms or any(not p["calls"] for p in profiles):
+            raise ValueError("HIP LAMMPS ownership or call counts disagree with the timed run")
+        row["rank_profiles"] = profiles
+    return row
 
 
 def main(argv=None):

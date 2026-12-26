@@ -7,6 +7,7 @@
 # LAMMPS_HEADER_DIR is the src directory of the LAMMPS version the plugin runs in (it needs lammpsplugin.h,
 # version.h and the core headers; scripts/lammps/fetch_headers.sh gets them for a release tag). The plugin
 # links libturbomace_lammps.so (built with TurboMACE; CPU engines always, the CUDA engine with the CUDA backend,
+# or the separate libturbomace_lammps_hip.so for explicit HIP selection,
 # the Metal engine on macOS, where it is libturbomace_lammps.dylib), which reads .tmace files natively and runs
 # the engine through the C table in cpp/include/turbomace/lammps_api.h: no Python at run time.
 #

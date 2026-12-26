@@ -39,6 +39,8 @@
 
 using namespace LAMMPS_NS;
 
+// Optional extension, separate from the versioned CPU/CUDA/Metal table.
+extern "C" __attribute__((weak)) const tm_lammps_hip_api *turbomace_lammps_hip_api(void);
 // weak: an older libturbomace_lammps (without the ISA variants) lacks it
 extern "C" __attribute__((weak)) const char *turbomace_lammps_cpu_isa(void);
 // weak: an older one lacks it (the log then does not name the library's version and commit)
@@ -132,7 +134,7 @@ void PairTurboMACE::settings(int narg, char **arg)
 {
   if (narg < 1)
     error->all(FLERR, "Illegal pair_style turbomace command: pair_style turbomace model.tmace [head NAME] [precision fp32|fp64|mixed] "
-                      "[chunk N] [device cuda|metal|cpu|auto] [gpu_aware yes|no|auto] [ghbuf yes|no|auto] "
+                      "[chunk N] [device cuda|hip|metal|cpu|auto] [gpu_aware yes|no|auto] [ghbuf yes|no|auto] "
                       "[charge Q] [spin S] [efield EX EY EZ]");
   model_path = arg[0];
   model_head.clear();  // a re-issued pair_style without a head takes the new file's default
@@ -161,8 +163,9 @@ void PairTurboMACE::settings(int narg, char **arg)
         error->all(FLERR, "pair_style turbomace: precision must be fp32, fp64 or mixed");
     } else if (std::strcmp(arg[i], "device") == 0) {
       device_kind = arg[i + 1];
-      if (device_kind != "cuda" && device_kind != "metal" && device_kind != "cpu" && device_kind != "auto")
-        error->all(FLERR, "pair_style turbomace: device must be cuda, metal, cpu or auto");
+      if (device_kind != "cuda" && device_kind != "hip" && device_kind != "metal" &&
+          device_kind != "cpu" && device_kind != "auto")
+        error->all(FLERR, "pair_style turbomace: device must be cuda, hip, metal, cpu or auto");
     } else if (std::strcmp(arg[i], "gpu_aware") == 0) {
       gpu_aware_opt = arg[i + 1];
       if (gpu_aware_opt != "yes" && gpu_aware_opt != "no" && gpu_aware_opt != "auto")
@@ -369,7 +372,12 @@ void PairTurboMACE::load_model()
   int local_rank = 0;
   MPI_Comm_rank(local, &local_rank);
   MPI_Comm_free(&local);
-  const int ngpu = device_kind == "cuda" || device_kind == "auto" ? api->cuda_devices() : 0;
+  // HIP is explicit. Auto retains the established CUDA, Metal and CPU order.
+  on_hip = device_kind == "hip";
+  const auto *hip = on_hip && turbomace_lammps_hip_api ? turbomace_lammps_hip_api() : nullptr;
+  const bool have_hip = hip && hip->version == TM_LAMMPS_HIP_API_VERSION && hip->devices && hip->load_head;
+  const int ngpu = on_hip ? (have_hip ? hip->devices() : 0) :
+      (device_kind == "cuda" || device_kind == "auto" ? api->cuda_devices() : 0);
   // Failures every rank reports alike end the run with error->all; error->one would abort the MPI job (fatal to a
   // library caller such as Python, and the other ranks would wait). A failure that may be rank-local (a device that
   // is missing on one node, a file one rank cannot read) is agreed on first, so every rank reaches error->all.
@@ -380,6 +388,18 @@ void PairTurboMACE::load_model()
       error->all(FLERR, "{}", failed ? msg : std::string("pair_style turbomace: the model could not be set up on "
                                                            "another rank"));
   };
+  if (on_hip) {
+    agree(!have_hip, "pair_style turbomace: device hip needs libturbomace_lammps_hip with HIP API v1");
+    agree(ngpu == 0, "pair_style turbomace: no HIP device (device hip)");
+    if (gpu_aware_opt == "yes")
+      error->all(FLERR, "pair_style turbomace: device hip requires host-staged MPI (gpu_aware no)");
+    if (precision == "mixed" || fd3_on)
+      error->all(FLERR, "pair_style turbomace: device hip requires fp32 or fp64 without fourier_d3");
+#ifndef TM_KOKKOS_HIP
+    if (kokkos_variant)
+      error->all(FLERR, "pair_style turbomace/kk: device hip requires a HIP Kokkos build");
+#endif
+  }
   agree(device_kind == "cuda" && ngpu == 0, "pair_style turbomace: no CUDA device (device cuda)");
   // Metal: fp32 (Apple GPUs have no float64). Several ranks exchange the layer features through host memory.
   // They share the one GPU of a Mac, so one rank is fastest, but several Metal ranks still beat several CPU ranks,
@@ -406,12 +426,23 @@ void PairTurboMACE::load_model()
                on_metal ? "Metal GPU" : "CPU");
   device = on_metal ? TM_LOAD_METAL : on_cpu ? -1 : local_rank % ngpu;
   if (const int kk = kokkos_device(); kk >= 0 && !on_cpu && !on_metal) device = kk;
-  if (const char *d = std::getenv("TM_LAMMPS_DEVICE"); d && !on_cpu && !on_metal) device = std::atoi(d);
+  if (const char *d = std::getenv("TM_LAMMPS_DEVICE"); d && !on_cpu && !on_metal) {
+    if (on_hip) {
+      char *end = nullptr;
+      const long id = std::strtol(d, &end, 10);
+      device = *d && !*end && id >= 0 && id < ngpu ? int(id) : -1;
+    } else device = std::atoi(d);
+  }
+  if (on_hip) {
+    agree(device < 0 || device >= ngpu, "pair_style turbomace: invalid HIP ordinal in TM_LAMMPS_DEVICE");
+    agree(kokkos_device() >= 0 && kokkos_device() != device,
+          "pair_style turbomace/kk: HIP ordinal must match the Kokkos device");
+  }
   // The exchange with other ranks straight from device buffers needs a CUDA-aware MPI *transport*: OpenMPI built
   // with CUDA reports support (MPIX_Query_cuda_support) but its default single-node path (pml ob1) segfaults on
   // device pointers; pml ucx works. So it is opt-in: gpu_aware yes, or auto (trust the MPI's report).
   gpu_aware = false;
-  const bool on_cuda = !on_cpu && !on_metal;
+  const bool on_cuda = !on_cpu && !on_metal && !on_hip;
   if (on_cuda && gpu_aware_opt == "yes") gpu_aware = true;
 #if defined(MPIX_CUDA_AWARE_SUPPORT) && MPIX_CUDA_AWARE_SUPPORT
   if (on_cuda && gpu_aware_opt == "auto") gpu_aware = MPIX_Query_cuda_support() == 1;
@@ -421,8 +452,12 @@ void PairTurboMACE::load_model()
   free_shared_tables();
   tables_tried = false;
   char err[1024] = {0};
-  state = api->load_head(model_path.c_str(), model_head.c_str(), precision != "fp64", device, 0.0, 0, err, sizeof(err));
+  const auto load = on_hip ? hip->load_head : api->load_head;
+  state = load(model_path.c_str(), model_head.c_str(), precision != "fp64", device, 0.0, 0, err, sizeof(err));
   agree(!state, fmt::format("pair_style turbomace: loading {} failed: {}", model_path, err));
+  if (on_hip)
+    agree(api->set_option(state, "mpi_rank", comm->me, err, sizeof(err)) != 0,
+          "pair_style turbomace: cannot identify the HIP rank");
   if (precision == "mixed")
     agree(api->set_option(state, "mixed", 1, err, sizeof(err)) != 0,
           fmt::format("pair_style turbomace: precision mixed: {}", err));
@@ -482,9 +517,9 @@ void PairTurboMACE::load_model()
                           "exchange)\n",
                      model_path, precision, r_max, model_z.size(), comm->nprocs);
     else
-      utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, CUDA device {} on rank 0, {} exchange\n",
-                     model_path, precision, r_max, model_z.size(), device,
-                     kokkos_variant ? "KOKKOS gpu/aware" : gpu_aware ? "GPU-aware MPI" : "host-staged MPI");
+      utils::logmesg(lmp, "TurboMACE: {} ({}), cutoff {} A, {} elements, {} device {} on rank 0, {} exchange\n",
+                     model_path, precision, r_max, model_z.size(), on_hip ? "HIP" : "CUDA", device,
+                     on_hip ? "host-staged MPI" : kokkos_variant ? "KOKKOS gpu/aware" : gpu_aware ? "GPU-aware MPI" : "host-staged MPI");
   }
 }
 
@@ -536,7 +571,7 @@ void PairTurboMACE::init_style()
   // Large CUDA runs: the engine finds the neighbours itself at every rebuild, so LAMMPS builds no list. Its list has
   // the same pairs unless it leaves some out (exclusions, bonded neighbours, NULL types, hybrid).
   engine_search = false;
-  if (turbomace_lammps_search && turbomace_lammps_set_box) {
+  if (!on_hip && turbomace_lammps_search && turbomace_lammps_set_box) {
     bool all = force->pair == this && atom->molecular == Atom::ATOMIC && neighbor->nex_type == 0 &&
         neighbor->nex_group == 0 && neighbor->nex_mol == 0;
     for (int t = 1; t <= atom->ntypes; ++t) all = all && species_of_type[size_t(t)] >= 0;
