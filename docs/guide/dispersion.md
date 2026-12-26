@@ -38,7 +38,7 @@ Real-space terms use images along each periodic axis. D4's charge equilibration 
 
 ## Devices and graph inputs
 
-CUDA evaluates the correction on the GPU. CPU, Metal and HIP models add it on the host. The correction is computed in float64 for both model precisions. HIP models support dispersion with host arrays and CPU tensors, not resident GPU tensors. Per-atom virials (`atom_virial=True`) are unavailable with a dispersion correction. See the [capabilities](../reference/capabilities.md) for details.
+CUDA evaluates the correction on the GPU. CPU and Metal use the host. HIP uses the host by default for host arrays and CPU tensors. Set `TM_HIP_DISPERSION=1` before loading a HIP model to use [experimental AMD kernels](hip.md#try-amd-dispersion) with host arrays or resident ROCm tensors. The correction uses float64 for both model precisions. Per-atom virials (`atom_virial=True`) are unavailable with a dispersion correction. See the [capabilities](../reference/capabilities.md) for details.
 
 On an Intel Gaudi2 card (`device="hpu"`, in development), D3(BJ) without the three-body term runs on the card in float32 (about 1e-7 eV/atom and 2e-7 eV/Å from the float64 host code); D4 and the three-body term run on the host on a thread during the card's step. `TM_GAUDI_D3=host` keeps D3 on the host. See the [Gaudi2 guide](gaudi.md).
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add opt-in HIP D3(BJ), ATM and D4 inference for host arrays and resident ROCm tensors, with per-system caches and a separate charge solver profile (#259, #264).
+
 - Add opt-in HIP counts-only graphs and tile regeneration for resident inference and drivers. Include a stored-graph comparison and memory benchmark (#258).
 
 - Route distributed MD and relaxation through opt-in HIP domains. Add checks for cross-grid restart, constraint handling, pressure, convergence and per-rank scaling (#265, #266).

@@ -16,7 +16,7 @@ print(out["energy"], out["forces"].shape)
 
 By default, host calls build neighbour lists on CPU and finish device work before returning. Geometry and outputs are float64 at both feature precisions. `max_atoms` bounds batches of independent structures. A typed allocation failure can trigger a smaller batch. An individual structure must still fit.
 
-The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons and thermochemistry](vibrations.md) and [Split independent structures across GPUs](multi-gpu.md) inference can use this route. An explicit D2, D3 or D4 correction runs on the host. Native MD, relaxation and [path-integral MD](hip-runtime-preparation.md#check-batched-bead-forces) have opt-in paths on ROCm. Short-range [domain decomposition](#test-multiple-rocm-ranks) is experimental. LAMMPS has no HIP path. See [Capability matrix](../reference/capabilities.md) for model coverage.
+The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons and thermochemistry](vibrations.md) and [Split independent structures across GPUs](multi-gpu.md) inference can use this route. D2, D3 and D4 use the host by default, with [optional GPU dispersion](#try-amd-dispersion). Native MD, relaxation and [path-integral MD](hip-runtime-preparation.md#check-batched-bead-forces) have opt-in paths on ROCm. Short-range [domain decomposition](#test-multiple-rocm-ranks) is experimental. LAMMPS has no HIP path. See [Capability matrix](../reference/capabilities.md) for model coverage.
 
 ## Check an experimental MACE-POLAR model
 
@@ -64,9 +64,89 @@ version = tm.next_graph_version()
 out = model.compute_torch(*inputs, g.n_systems, version=version, check_geometry=True)
 ```
 
-Geometry is float64 and indices are int32. Increment the version when species, system assignments, edges or image indices change. When using integer image shifts, supply current cells as well. `prepare_graph` can retain the topology across calls. Position derivatives use `torch_op.energy`. Resident calls exclude host dispersion.
+Geometry is float64 and indices are int32. Increment the version when species, system assignments, edges or image indices change. When using integer image shifts, supply current cells as well. `prepare_graph` can retain the topology across calls. Position derivatives use `torch_op.energy`. Resident calls with dispersion require the AMD kernels.
 
 Calls enqueue on the current PyTorch stream. Order external producers and consumers with events or `wait_stream`. Warm, untiled calls with cached topology and `check_geometry=False` can enqueue asynchronously. Graph preparation, feature checks and geometry checks may synchronize. Use `model.engine.check_geometry()` to check the last call. Serialize calls sharing a model.
+
+## Try AMD dispersion
+
+Build with `TURBOMACE_HIP=ON` and `TURBOMACE_DISPERSION=ON`. The second
+option is on by default. To run an experimental D3(BJ) or D4 correction
+on the selected AMD card, set `TM_HIP_DISPERSION=1` before loading the
+model. This selects the device implementation for host arrays as well as
+resident ROCm tensors. The host-array API returns synchronously.
+
+```python
+import os
+import turbomace as tm
+
+os.environ["TM_HIP_DISPERSION"] = "1"
+correction = tm.Dispersion(model="d4", method="pbe", atm=True, skin=0.5)
+model = tm.load("model.tmace", device="hip:0", dispersion=correction)
+result = model.compute_torch(
+    positions, species, system, sender, receiver, shifts, n_systems,
+    version, cells=cells, pbc=pbc, total_charges=charges, node_energy=True,
+)
+print(model.dispersion_stats)
+```
+
+Use a model whose training targets exclude that correction. The correction
+uses float64 at either feature precision. Give a total charge for each
+system for D4. A charge set at configuration time rejects conflicting
+values. D3 ignores the polar model's charge. The dispersion pair and ATM
+terms use the requested periodic axes. For a periodic slab or wire the D4
+charge model uses a fully periodic Ewald sum and needs a nonsingular cell.
+
+Dispersion uses the same positions and cell as MACE. Its usually longer
+cutoff needs its own neighbour list. Each system keeps a context with the
+indices of its atoms in the batch, including interleaved systems. Supply a
+fresh graph version after changing membership or species. Keep the version
+for motion within the short-range skin. The dispersion list checks its own
+skin on every call. The validity decision synchronizes and a rebuild reads
+positions on the host. Cell metadata, periodic flags and charge updates
+also use host data. D4 uses a device LU solve for small systems or when
+cooperative launch is unavailable. The MINRES path checks convergence
+and reports errors to the host. Physical outputs accumulate on the
+calling stream. Never capture these calls inside an external graph.
+
+For a standalone correction,
+`correction.create_context(atoms.numbers, device="hip:0")` explicitly
+selects AMD. Inspect `context.stats` for allocations, retained device
+bytes, evaluations and rebuilds. The raw pointer interface requires
+contiguous float64 device buffers and the caller's stream. Prefer
+`compute_torch` for checked tensor shapes and lifetimes.
+
+### Measure dispersion and the charge solver
+
+Use a fresh process per configuration on an idle card. Keep the model,
+precision, atom count, cutoffs and periodicity fixed across comparisons.
+
+```bash
+python -m pytest -m hip tests/dispersion/test_dispersion_cuda.py tests/backends/hip/test_hip_dispersion.py
+for scope in short-range dispersion combined; do
+  python -m bench.hip_dispersion --model model.tmace --kind d4 --scope "$scope" --output "$scope.json"
+done
+python -m bench.hip_dispersion --scope dispersion --kind d4 --profile --output stages.json
+```
+
+The benchmark repeats water cells with fixed geometry and reports synchronized
+wall time, atom-steps/s, RSS, device memory by allocator and deviations from CPU.
+The short-range graph is prebuilt. Use `--kind d3`, `--no-atm`, `--charge 0.5`
+for D4, `--geometry slab` or `--geometry cluster` for other controls.
+`--skin 0` forces a dispersion rebuild each time. Use `--path host` to
+include host-array transfers. Compare with `--scope combined --path
+host-correction` on the same GPU to time the default CPU correction.
+Use `--path host --device cpu` for an independent CPU run. Vary `--reps` to cross from small LU to MINRES on devices with
+cooperative launch.
+
+The separate `--profile` run sets `TM_HIP_DISPERSION_PROFILE=1` at context
+creation. Each sample reports device stage times in nanoseconds, including
+`eeq_setup_ns`, `eeq_solve_ns` and `eeq_adjoint_ns` for D4, plus the EEQ
+matrix size, solver choice and iteration counts. Profiling adds a stream
+synchronization. Use ordinary runs for throughput. Engine and PyTorch
+peaks, process RSS and retained dispersion bytes are separate quantities.
+Use a device profiler for transient library allocations and transfer
+traces. Validation on both AMD wave sizes remains open.
 
 ## Try the ROCm cell-list search
 
