@@ -36,7 +36,17 @@ CELLS = {
 }
 
 
+# Each batch has four Si128 systems. Keep the compressed structure
+# at position zero identical as ambient neighbours are replaced.
+DENSITY = {f"Si-batch-{k}": k for k in range(5)}
+DENSITY.update({"Si-compressed": 1, "Si-contact": 1})
+
+
 def matrix(section):
+    if section == "mixed-density":
+        return [Case(f"Si-batch-{k}", 128, "static", "device_graph", "efs+node", batch=4) for k in range(5)] + [
+            Case("Si-contact", 512, "static", "device_graph", "efs+node"),
+            *(Case("Si-compressed", n, "static", "device_graph", "efs+node") for n in (512, 1000, 4096))]
     if section == "scale":
         return [Case("MgO", n) for n in CELLS]
     if section == "systems":
@@ -102,6 +112,13 @@ def fixture(c, j=0):
     from ase.build import bulk, graphene
 
     s, n = c.system, c.n
+    if s in DENSITY:
+        a = bulk("Si", "diamond", a=4.20 if j < DENSITY[s] else 5.43, cubic=True) * CELLS[n]
+        a.rattle(.02, seed=917 + j)
+        if s == "Si-contact":
+            delta = a.positions[1] - a.positions[0]
+            a.positions[1] = a.positions[0] + delta * (1.30 / np.linalg.norm(delta))
+        return a
     if s in ("Si", "MgO", "sheared", "LiH", "vacancies"):
         material = "MgO" if s in ("sheared", "vacancies") else s
         size = {60: 64, 480: 512, 960: 1000, 3840: 4096}.get(n, n)
@@ -205,6 +222,47 @@ def errors(x, y):
     if not np.isfinite(values).all():
         raise ValueError("nonfinite outputs")
     return values
+
+
+def _density_values(out, c, volumes):
+    """Preserve system boundaries for both local quantities and virials."""
+    n, b = c.n, c.batch
+    energy, site, forces, virial = (np.asarray(out[k]) for k in ("energy", "node_energy", "forces", "dE_dstrain"))
+    if (energy.shape, site.shape, forces.shape, virial.shape) != ((b,), (b*n,), (b*n, 3), (b, 3, 3)):
+        raise ValueError("unexpected density output shape")
+    values = (energy[:, None] / n, site.reshape(b, n), forces.reshape(b, 3*n), virial.reshape(b, 9) / volumes[:, None])
+    if not all(np.isfinite(a).all() for a in values):
+        raise ValueError("nonfinite density outputs")
+    return tuple(a.copy() for a in values)
+
+
+def density_case(model, oracle, c, repeats=3):
+    """Accuracy only. Use the same ordered graph for both precisions."""
+    from turbomace.neighbors import build_graph
+
+    aa = [fixture(c, j) for j in range(c.batch)]
+    volumes = np.array([a.get_volume() for a in aa])
+    g, *_ = build_graph(aa, model.r_max + .015, model.species_of)
+    counts = np.bincount(g.system[g.receiver], minlength=c.batch)
+    if not (g.system[g.sender] == g.system[g.receiver]).all():
+        raise ValueError("edge crosses systems in a density batch")
+    h = hashlib.sha256()
+    for a in (g.positions, g.species, g.system, g.sender, g.receiver, g.shifts, volumes):
+        h.update(a.tobytes())
+    ref_graph = oracle.device_graph(g, repeated=False)
+    ref = _density_values(oracle.compute_graph(ref_graph, node_energy=True), c, volumes)
+    dg = model.device_graph(g, repeated=False)
+    trials = []
+    for _ in range(repeats):
+        got = _density_values(model.compute_graph(dg, node_energy=True), c, volumes)
+        # A close contact in one system must not dilute errors in the others.
+        trials.append([np.max(np.abs(x - y), axis=1) for x, y in zip(got, ref)])
+    peak = np.max(trials, axis=0)
+    keys = ("energy_ev_atom", "site_ev", "force_ev_a", "stress_ev_a3")
+    return dict(**asdict(c), atoms=c.n*c.batch, edges=len(g.sender), fixture=h.hexdigest(),
+                edges_per_atom=len(g.sender)/(c.n*c.batch), edges_by_system=counts.tolist(), volume_a3=volumes.tolist(),
+                repeats=repeats, max_abs_error={key: v.tolist() for key, v in zip(keys, peak)},
+                spline_error=model.spline_error, notices=list(model.notices))
 
 
 def case_run(model, c, competitor=None, oracle=None, blocks=None):
@@ -384,13 +442,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, type=Path)
     parser.add_argument("--section", required=True, nargs="+")
-    parser.add_argument("--precision", default="fp32", choices=("fp32", "fp64"))
+    parser.add_argument("--precision", default="fp32", choices=("fp32", "fp64", "mixed"))
     parser.add_argument("--radial", default="spline", choices=("spline", "exact"))
     parser.add_argument("--public-model", type=Path)
     parser.add_argument("--systems", nargs="+", help="limit to listed fixture names")
     parser.add_argument("--blocks", type=int)
     parser.add_argument("--revision", required=True)
     args = parser.parse_args()
+    density = "mixed-density" in args.section
+    if density and (len(args.section) != 1 or args.precision != "mixed" or args.radial != "spline"):
+        parser.error("run mixed-density separately with --precision mixed --radial spline")
     public = [s.startswith("public") for s in args.section]
     if any(public) != bool(args.public_model) or (any(public) and not all(public)):
         parser.error("run public sections separately and supply --public-model for these only")
@@ -410,15 +471,23 @@ def main():
 
         sx = MACEFoundation(str(args.public_model), device="cuda", dtype="float32")
         meta.update(public_sha=digest(args.public_model), public_version=version("symmetrix"))
+    if density:
+        switches = ("TM_LIN_SMALL_N", "TM_MX_BFWD", "TM_MX_K32", "TM_DETERMINISTIC", "TM_CONV_ATOMIC", "TM_GRAPH")
+        meta.update(reference="CUDA fp64 exact", selectors={k: os.getenv(k) for k in switches})
     print(json.dumps({"metadata": meta}), flush=True)
     oracle = None
-    if "precision" in args.section:
+    if density:
+        oracle = turbomace.load(str(args.model), device="cuda", precision="fp64", radial="exact")
+    elif "precision" in args.section:
         oracle = turbomace.load(str(args.model), device="cpu", precision="fp64", radial="exact")
     failures = 0
     for section, c in cases:
         try:
-            result = case_run(model, c, sx if section.startswith("public") else None,
-                              oracle if section == "precision" else None, args.blocks)
+            if density:
+                result = density_case(model, oracle, c, args.blocks or 3)
+            else:
+                result = case_run(model, c, sx if section.startswith("public") else None,
+                                  oracle if section == "precision" else None, args.blocks)
             print(json.dumps(dict(section=section, **result), allow_nan=False), flush=True)
         except Exception as exc:
             failures += 1
