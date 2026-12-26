@@ -135,7 +135,9 @@ def crystal_free_energy(reference, model, beads, temperature=300.0, *, points=4,
     runs as a walker of a batch. The classical walkers sample the linearly mixed potential at fixed COM.
     Free translation is restored in the harmonic reference. The quantum excess of a translationally invariant
     potential is independent of the centroid COM and is sampled with a free centroid. The stages use independent
-    noise streams and resume under `run_dir`. Times are in fs. The default thermostat is PILE-L.
+    noise streams and resume under `run_dir`. Both estimates use multiples of `sample_interval` at times
+    of at least `discard`. An extra final log row between samples is excluded. Times are in fs.
+    The default thermostat is PILE-L.
 
     The result describes one labelled, localized crystal basin in the supplied cell. Symmetry, permutation and
     disorder multiplicities depend on the chosen physical phase. Converge timestep, quadrature orders, bead
@@ -172,7 +174,8 @@ def crystal_free_energy(reference, model, beads, temperature=300.0, *, points=4,
         for r in results[i * replicas:(i + 1) * replicas]:
             if r.failed:
                 raise RuntimeError("a classical integration walker stopped with non-finite energy or force")
-            rows = r.log[r.log["time"] >= discard]
+            # The log also includes the last step. Match the uniform grid used by the quantum stage.
+            rows = r.log[(r.log["step"] % cadence == 0) & (r.log["time"] >= discard)]
             series.append(mean_and_error(-rows["bias"] / (1.0 - node)))
         mean, err = pooled_mean(series, f"anharmonic integrand at lambda = {node:.3g}")
         integrand.append(mean)
