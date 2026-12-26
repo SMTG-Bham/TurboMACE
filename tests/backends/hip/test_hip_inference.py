@@ -160,14 +160,22 @@ def test_generated_convolution_modes(hip_native, variant_cases, monkeypatch, tmp
             assert stats[f"rtc_conv_{stage}_fallbacks"] == 0
             assert (stats[f"rtc_conv_{stage}_launches"] > 0) == enabled
             assert (stats[f"hip_conv_{stage}_generic"] == 0) == enabled
+            assert (stats[f"hip_conv_{stage}_parts"] > 0) == enabled
 
 
-def test_generated_convolution_missing_compiler(hip_native, variant_cases, monkeypatch, tmp_path):
+@pytest.mark.parametrize("cause", ["missing_compiler", "part_limits"])
+def test_generated_convolution_fallback(hip_native, variant_cases, monkeypatch, tmp_path, cause):
     from support.helpers import sample_structures
     from turbomace import load
 
     program, _ = variant_cases("residual")[0]
-    monkeypatch.setenv("TM_HIP_RTC_LIBRARY", str(tmp_path / "missing.so"))
+    if cause == "missing_compiler":
+        monkeypatch.setenv("TM_HIP_RTC_LIBRARY", str(tmp_path / "missing.so"))
+    else:
+        if not os.environ.get("TM_HIP_RTC_LIBRARY"):
+            pytest.skip("convolution partition validation follows HIPRTC provider selection")
+        monkeypatch.setenv("TM_HIP_CONV_OUTPUTS", "0")
+        monkeypatch.setenv("TM_HIP_CONV_TERMS", "1")
     monkeypatch.setenv("TM_HIP_RTC_CONV_FWD", "1")
     monkeypatch.setenv("TM_HIP_RTC_CONV_RECV", "1")
     monkeypatch.setenv("TM_JIT", "0")
@@ -183,6 +191,7 @@ def test_generated_convolution_missing_compiler(hip_native, variant_cases, monke
         assert stats[f"rtc_conv_{stage}_fallbacks"] > 0
         assert stats[f"rtc_conv_{stage}_launches"] == 0
         assert stats[f"hip_conv_{stage}_generic"] > 0
+        assert stats[f"hip_conv_{stage}_parts"] == 0
         assert sum(f"HIPRTC convolution {label} uses generic fallback" in n for n in model.engine.notices) == 1
 
 

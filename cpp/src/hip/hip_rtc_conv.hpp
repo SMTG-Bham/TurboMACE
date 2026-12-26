@@ -23,15 +23,18 @@ class ConvKernels {
       const auto p = detail::pack_conv_schedule<Real>(op.host);
       threads_ = conv::block_threads(op.host);
       slabs_ = unsigned((op.host.C + threads_ - 1) / threads_);
+      const int outputs = conv::partition_size(std::getenv("TM_HIP_CONV_OUTPUTS"), 32, 16);
+      if (p.nco > 32 * outputs) throw std::invalid_argument("too many HIPRTC forward parts");
       Kernels staged;
-      for (int first = 0; first < p.nco; first += 16) {
-        auto src = conv::forward(op.host, p, math, layout, first, std::min(p.nco, first + 16));
+      for (int first = 0; first < p.nco; first += outputs) {
+        auto src = conv::forward(op.host, p, math, layout, first, std::min(p.nco, first + outputs));
         if (src.size() > (size_t(1) << 20)) throw std::invalid_argument("HIPRTC convolution source exceeds 1 MiB");
         Request request{std::move(src), "tm_conv_fwd.hip", context.target,
                         sizeof(Real) == 4 ? "fp32" : "fp64", {}, context.runtime};
         staged.push_back(std::make_unique<PreparedKernel>(context, E.device, std::move(request), "tm_conv_fwd"));
       }
       forward_ = std::move(staged);
+      E.hip_conv_fwd_parts += int64_t(forward_.size());
     });
     tried_fwd_ = true;
   }
@@ -43,7 +46,11 @@ class ConvKernels {
     E.rtc_conv_recv.prepare(E, "convolution receiver", [&](ProgramContext& context) {
       conv::validate(op.host);
       ny_ = int(E.val(op.in[1]).cols);
-      const auto parts = conv::receiver_parts(op.host, 128);
+      // The larger fp64 program spills on gfx1100. Keep each weight
+      // derivative within a single part and accumulate the remaining
+      // gradients across parts in the order of the model instructions.
+      const int terms = conv::partition_size(std::getenv("TM_HIP_CONV_TERMS"), 2048, sizeof(Real) == 8 ? 56 : 128);
+      const auto parts = conv::receiver_parts(op.host, terms);
       Kernels staged;
       for (auto [first, last] : parts) {
         auto src = conv::receiver<Real>(op.host, ny_, math, layout, first, last);
@@ -53,6 +60,7 @@ class ConvKernels {
         staged.push_back(std::make_unique<PreparedKernel>(context, E.device, std::move(request), "tm_conv_recv"));
       }
       receiver_ = std::move(staged);
+      E.hip_conv_recv_parts += int64_t(receiver_.size());
     });
     tried_recv_ = true;
   }

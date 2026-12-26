@@ -4,6 +4,7 @@
 // shares the harmonic contractions across the entire block.
 #include "../conv_schedule.hpp"
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <limits>
 #include <locale>
@@ -13,6 +14,16 @@
 #include <type_traits>
 
 namespace turbomace::hip_detail::rtc::conv {
+
+inline int partition_size(const char* raw, int maximum, int fallback) {
+  if (!raw || !*raw) return fallback;
+  const char* end = raw + std::char_traits<char>::length(raw);
+  int result = 0;
+  auto parsed = std::from_chars(raw, end, result);
+  if (parsed.ec != std::errc() || parsed.ptr != end || result < 1 || result > maximum)
+    throw std::invalid_argument("invalid HIPRTC convolution partition size");
+  return result;
+}
 
 struct Layout {
   int segments;

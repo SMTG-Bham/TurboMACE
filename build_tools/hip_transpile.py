@@ -351,8 +351,10 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       '  m["rtc_add_fallbacks"] = E.rtc_add_context ? E.rtc_add_context->fallbacks.load() : 0;\n'
                       '  E.rtc_conv_recv.report(m, "rtc_conv_recv");\n'
                       '  m["hip_conv_recv_generic"] = E.hip_conv_recv_generic;\n'
+                      '  m["hip_conv_recv_parts"] = E.hip_conv_recv_parts;\n'
                       '  E.rtc_conv_fwd.report(m, "rtc_conv_fwd");\n'
                       '  m["hip_conv_fwd_generic"] = E.hip_conv_fwd_generic;\n'
+                      '  m["hip_conv_fwd_parts"] = E.hip_conv_fwd_parts;\n'
                       '  E.rtc_symcon.report(m, "rtc_symcon");\n'
                       '  m["rtc_symcon_nodes"] = E.hip_symcon_nodes;\n'
                       '  m["hip_symcon_walk"] = E.hip_symcon_walk;\n'
@@ -534,6 +536,7 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
         source = once(source, "  std::vector<std::unique_ptr<COp>> ops;", """  std::shared_ptr<hip_detail::rtc::AddContext> rtc_add_context;
   hip_detail::rtc::Family rtc_conv_fwd, rtc_conv_recv;
   int64_t hip_conv_fwd_generic = 0, hip_conv_recv_generic = 0;
+  int64_t hip_conv_fwd_parts = 0, hip_conv_recv_parts = 0;
   hip_detail::rtc::Family rtc_symcon;
   int hip_symcon_nodes = 0;
   int64_t hip_symcon_walk = 0, hip_symcon_block = 0;
