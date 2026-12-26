@@ -5,6 +5,18 @@ from dataclasses import replace
 import numpy as np
 
 
+def _fp32_live(w):
+    """Test round-to-nearest-even without flushing representable subnormals."""
+    if w.dtype.kind == "f" and w.itemsize == 4:
+        # Arithmetic (including a comparison with zero) can treat a stored
+        # fp32 subnormal as zero when the caller enabled denormal flushing.
+        bits = w.view(np.dtype("u4").newbyteorder(w.dtype.byteorder))
+        return (bits & 0x7fff_ffff) != 0
+    # Half the smallest positive fp32 is normal in float64. The exact tie
+    # rounds to zero. Keep non-finite inputs visible to the full path.
+    return ~(np.abs(w.astype(np.float64, copy=False)) <= 2.0**-150)
+
+
 def prune_zero_projection(program):
     """Build a private lowering view for conv -> linear -> scalar symcon.
 
@@ -46,9 +58,8 @@ def prune_zero_projection(program):
             if w.shape != (l.attrs["irreps_in"][j][0], ir[paths[j][1]][0]):
                 break
             # No numerical threshold. Even a single surviving subnormal prevents pruning.
-            with np.errstate(under="ignore", over="ignore"):
-                if w.astype(np.float32).any():
-                    break
+            if _fp32_live(w).any():
+                break
         else:
             mono, idx, val = (program.tensors[s.params[key]] for key in ("mono0", "uidx0", "uval0"))
             if (mono.ndim != 2 or idx.ndim != 2 or idx.shape[1] != 3 or val.shape != (len(idx),)
@@ -152,8 +163,7 @@ def pack_angular_channels(program):
                                 for op, n in ((left, 4), (sym, 2), (right, 2)))
         if any(v.shape != (128, 128) for v in proj + output) or any(v.shape[-1] != 128 for v in middle):
             continue
-        with np.errstate(under="ignore", over="ignore"):
-            live = np.logical_or.reduce([v.astype(np.float32).any(axis=0) for v in proj[1:]])
+        live = np.logical_or.reduce([_fp32_live(v).any(axis=0) for v in proj[1:]])
         if live.sum() > 40 or not live[40:].any():
             continue
         order = np.r_[np.flatnonzero(live), np.flatnonzero(~live)]
