@@ -21,6 +21,10 @@ def add_arguments(parser):
     parser.add_argument("--friction", type=float, default=0.002)
     parser.add_argument("--segment", type=int, default=256)
     parser.add_argument("--cutoff", type=float, default=5000.)
+    parser.add_argument("--group-by", choices=["atom", "element"], default="atom")
+    parser.add_argument("--rate", type=float, default=0.03)
+    parser.add_argument("--memory", type=float, default=0.9)
+    parser.add_argument("--smooth", action="store_true", help="use the smooth noise filter on both baths")
     parser.add_argument("--reference-beads", type=int, nargs="*", default=[])
     parser.add_argument("--output", type=Path, required=True)
 
@@ -46,12 +50,14 @@ def run(args):
     out = {"model": str(args.model), "device": args.device, "precision": args.precision,
            "temperature_K": 300., "molecules": args.molecules, "timestep_fs": args.timestep,
            "steps": args.steps, "discard": args.discard, "stride": args.stride, "friction_per_fs": args.friction,
-           "segment": args.segment, "cutoff_cm_inv": args.cutoff, "smooth": False,
+           "segment": args.segment, "cutoff_cm_inv": args.cutoff, "smooth": args.smooth,
+           "group_by": args.group_by, "rate": args.rate, "memory": args.memory,
            "rdf_r_A": (0.5*(edges[:-1]+edges[1:])).tolist(),
            "runs": {}}
     # Reproduce the published water comparison with its original noise filter.
-    baths = [Langevin(args.friction), QTB(args.friction, args.cutoff, args.segment, smooth=False),
-             AdaptiveQTB(args.friction, args.cutoff, args.segment, smooth=False)]
+    baths = [Langevin(args.friction), QTB(args.friction, args.cutoff, args.segment, smooth=args.smooth),
+             AdaptiveQTB(args.friction, args.cutoff, args.segment, smooth=args.smooth, group_by=args.group_by,
+                         rate=args.rate, memory=args.memory)]
     # The model initialises spline tables and graph kernels on its first call.
     MD(model, ensemble=NVT(baths[0]), timestep=args.timestep).run(box, steps=2)
     for scheme in [type(b).__name__ for b in baths] + list(args.reference_beads):

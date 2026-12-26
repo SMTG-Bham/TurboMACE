@@ -219,16 +219,24 @@ def sample_pimd(beads, replicas, steps, seed):
     return np.array(rows)
 
 
-def sample(bath, replicas, steps, seed, *, coupling=COUPLING):
-    """Independent atom pairs under the MD mid-step component, with tensorized analytic force kicks."""
+def sample(bath, replicas, steps, seed, *, coupling=COUPLING, pairs_per_system=1):
+    """Independent systems of resonant pairs with tensorized analytic force kicks.
+
+    Each system has two site types (high and low frequency). When several
+    pairs share feedback, average them before estimating the standard error.
+    """
+    if pairs_per_system < 1 or replicas % pairs_per_system:
+        raise ValueError("pairs_per_system must divide replicas")
+    systems = replicas // pairs_per_system
     st = MDState()
     st.timestep = 0.5
     st.dt = st.timestep * units.fs
-    st.kt = torch.tensor([TEMPERATURE * units.kB], dtype=torch.float64)
+    st.kt = torch.full((systems,), TEMPERATURE * units.kB, dtype=torch.float64)
     st.keys = torch.arange(2 * replicas)
-    st.system = torch.zeros_like(st.keys)
+    st.system = st.keys // (2 * pairs_per_system)
+    st.items = [SimpleNamespace(numbers=np.tile([1, 2], pairs_per_system)) for _ in range(systems)]
     st.mass = st.inv_mass = torch.ones(2 * replicas, dtype=torch.float64)
-    st.S, st.seed, st.fix_com = 1, seed, False
+    st.S, st.seed, st.fix_com = systems, seed, False
     rng = np.random.default_rng(10)
     shape = (replicas, 2, 3)
     positions = torch.tensor(rng.normal(size=shape) * LENGTHS[None, :, None] / np.sqrt(2))
@@ -253,7 +261,7 @@ def sample(bath, replicas, steps, seed, *, coupling=COUPLING):
             distance = torch.linalg.vector_norm(positions[:, 0] - positions[:, 1], dim=1).numpy()
             obs[:, 3:] += distance[:, None] < RADII
             frames += 1
-    return obs / frames
+    return (obs / frames).reshape(systems, pairs_per_system, -1).mean(axis=1)
 
 
 def main():
@@ -265,6 +273,8 @@ def main():
     parser.add_argument("--friction", type=float, nargs="+", default=[0.002, 0.01])
     parser.add_argument("--rate", type=float, default=0.09)
     parser.add_argument("--memory", type=float, default=0.8)
+    parser.add_argument("--element-pairs", type=int, default=0,
+                        help="also test element feedback shared across this many pairs per independent system")
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--position-correction", action="store_true",
                         help="also test harmonic finite-friction compensation of the random force")
@@ -276,6 +286,9 @@ def main():
     args = parser.parse_args()
     if args.steps < 32 or args.replicas < 2:
         parser.error("use at least 32 steps and two replicas to estimate uncertainty")
+    if args.element_pairs and (args.element_pairs < 1 or args.replicas % args.element_pairs
+                               or 2 * args.element_pairs > args.replicas):
+        parser.error("--element-pairs must divide --replicas into at least two independent systems")
     if args.pimd_beads and (args.pimd_steps < 32 or args.pimd_replicas < 2):
         parser.error("PIMD needs two replicas and at least 32 steps")
     reference = {str(n): quantum_reference(n).tolist() for n in (12, 16)}
@@ -286,6 +299,9 @@ def main():
     def summarize(rows):
         return dict(mean=rows.mean(axis=0).tolist(), se=(rows.std(axis=0, ddof=1) / np.sqrt(len(rows))).tolist())
 
+    if args.element_pairs:
+        result["pairs_per_system"] = args.element_pairs
+        result["independent_systems"] = args.replicas // args.element_pairs
     if args.harmonic_control:
         harmonic = harmonic_reference()
         quantum_shift = reference["16"] - harmonic
@@ -305,15 +321,20 @@ def main():
         baths = [QTB(**common), AdaptiveQTB(**common, **feedback)]
         if args.position_correction:
             baths.append(PositionCorrectedAdaptiveQTB(**common, **feedback))
+        if args.element_pairs:
+            baths.append(AdaptiveQTB(**common, **feedback, group_by="element"))
         for bath in baths:
-            name = type(bath).__name__
-            rows = sample(bath, args.replicas, args.steps, seed=args.seed)
+            name = "AdaptiveQTB_element" if getattr(bath, "group_by", None) == "element" else type(bath).__name__
+            runs = dict(seed=args.seed, pairs_per_system=args.element_pairs or 1)
+            rows = sample(bath, args.replicas, args.steps, **runs)
             values[name] = rows
             if args.harmonic_control:
-                control = sample(bath, args.replicas, args.steps, seed=args.seed, coupling=0.)
+                control = sample(bath, args.replicas, args.steps, coupling=0., **runs)
                 values[name + "_harmonic_error"] = control - harmonic
                 values[name + "_coupling_shift_error"] = rows - control - quantum_shift
         values["paired_adaptive_minus_qtb"] = values["AdaptiveQTB"] - values["QTB"]
+        if args.element_pairs:
+            values["paired_element_minus_atom"] = values["AdaptiveQTB_element"] - values["AdaptiveQTB"]
         result["baths"][str(friction)] = {name: summarize(v) for name, v in values.items()}
     print(json.dumps(result, indent=2))
 

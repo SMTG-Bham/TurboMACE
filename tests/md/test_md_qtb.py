@@ -269,6 +269,22 @@ def test_harmonic_bath_control_pairs_noise_and_removes_only_the_interaction():
     np.testing.assert_allclose(f * length, -q * torch.tensor(bench.QUANTA)[None, :, None])
 
 
+def test_element_feedback_benchmark_keeps_independent_systems():
+    from bench.qtb_anharmonic import sample
+
+    atom = AdaptiveQTB(segment=32, rate=.2)
+    element = AdaptiveQTB(segment=32, rate=.2, group_by="element")
+    # One pair per system gives the two site types one atom each.
+    single = sample(atom, 8, 192, seed=25)
+    np.testing.assert_array_equal(sample(element, 8, 192, seed=25), single)
+    grouped = sample(atom, 8, 192, seed=25, pairs_per_system=4)
+    np.testing.assert_allclose(grouped, single.reshape(2, 4, -1).mean(1), atol=1e-14)
+    shared = sample(element, 8, 192, seed=25, pairs_per_system=4)
+    assert shared.shape == grouped.shape and not np.allclose(grouped, shared)
+    with pytest.raises(ValueError, match="divide"):
+        sample(atom, 8, 192, seed=25, pairs_per_system=3)
+
+
 def test_finite_friction_position_correction_against_harmonic_impulse_response():
     from bench.qtb_anharmonic import correct_position_spectrum
 
