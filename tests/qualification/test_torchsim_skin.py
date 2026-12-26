@@ -1,8 +1,9 @@
 """Energy, force and configurational-pressure parity across live torch-sim cell and batch changes.
 
-Set TM_TORCHSIM_QUAL_STEPS to extend the CUDA runs on qualification hardware.
+Set TM_TORCHSIM_QUAL_STEPS to extend the GPU runs on qualification hardware.
 """
 
+import inspect
 import os
 from pathlib import Path
 
@@ -25,6 +26,20 @@ def _integrate_crescale(inputs, model, seed, **kwargs):
         return ts.integrate(state, model, integrator=ts.Integrator.npt_crescale_isotropic, **kwargs)
     return ts.integrate(inputs, model, integrator=ts.Integrator.npt_isotropic_crescale,
                         init_kwargs={"seed": seed}, **kwargs)
+
+
+def _cell_filter():
+    options = {"cell_filter": ts.CellFilter.frechet}
+    return {"init_kwargs": options} if "init_kwargs" in inspect.signature(ts.optimize).parameters else options
+
+
+def _check_device(device, monkeypatch):
+    if device == "cuda":
+        skip_unless_cuda()
+    if device == "hip":
+        if not getattr(torch.version, "hip", None) or not torch.cuda.is_available():
+            pytest.skip("requires ROCm PyTorch and an AMD GPU")
+        monkeypatch.setenv("TM_HIP_TORCHSIM", "1")
 
 
 class CheckedSkin(TorchSimModel):
@@ -54,13 +69,13 @@ class CheckedSkin(TorchSimModel):
         return actual
 
 
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.cuda),
+                                    pytest.param("hip", marks=pytest.mark.hip)])
 @pytest.mark.parametrize("workflow", ["npt", "cell-filter"])
 @pytest.mark.filterwarnings("ignore:Optimize has reached max steps:UserWarning")
-def test_autobatched_changing_cells_match_fresh_graphs(device, workflow):
-    if device == "cuda":
-        skip_unless_cuda()
-    steps = int(os.environ.get("TM_TORCHSIM_QUAL_STEPS", "6")) if device == "cuda" else 6
+def test_autobatched_changing_cells_match_fresh_graphs(device, workflow, monkeypatch):
+    _check_device(device, monkeypatch)
+    steps = int(os.environ.get("TM_TORCHSIM_QUAL_STEPS", "6")) if device != "cpu" else 6
     checkpoint = Path(__file__).resolve().parents[2] / "python/turbomace_doctor/data/doctor.tmace"
     cached = load(checkpoint, device=device, precision="fp64", radial="exact")
     fresh = TorchSimModel(load(checkpoint, device=device, precision="fp64", radial="exact"), skin=0)
@@ -80,7 +95,7 @@ def test_autobatched_changing_cells_match_fresh_graphs(device, workflow):
                              external_pressure=0.0)
     else:
         batches = ts.InFlightAutoBatcher(model, **budget)
-        final = ts.optimize(inputs, model, optimizer=ts.Optimizer.fire, init_kwargs={"cell_filter": ts.CellFilter.frechet},
+        final = ts.optimize(inputs, model, optimizer=ts.Optimizer.fire, **_cell_filter(),
                             max_steps=steps, steps_between_swaps=1, autobatcher=batches,
                             convergence_fn=ts.generate_force_convergence_fn(0., include_cell_forces=True))
     assert model.batch_sizes == {(2,), (3,)}
@@ -108,21 +123,22 @@ def _water(n_molecules, seed, density=0.95):
     return Atoms(sym, positions=np.concatenate(pos), cell=np.eye(3) * a, pbc=True)
 
 
-@pytest.mark.cuda
+@pytest.mark.parametrize("device", [pytest.param("cuda", marks=pytest.mark.cuda),
+                                    pytest.param("hip", marks=pytest.mark.hip)])
 @pytest.mark.skipif(not os.environ.get("TM_TORCHSIM_QUAL_MODEL"),
                     reason="set TM_TORCHSIM_QUAL_MODEL to a trained water .tmace (e.g. MACE-OFF23 small)")
 @pytest.mark.parametrize("workflow", ["npt", "cell-filter"])
 @pytest.mark.filterwarnings("ignore:Optimize has reached max steps:UserWarning")
-def test_trained_water_autobatched_runs_match_fresh_graphs(workflow):
+def test_trained_water_autobatched_runs_match_fresh_graphs(device, workflow, monkeypatch):
     """The same check as above with a trained model on liquid-density water boxes: three boxes of 27, 27
     (strained) and 64 molecules, a memory budget that fits one large or two small boxes, so the autobatchers
     regroup them, and every call's energy, forces, stress and pressure against a separately loaded zero-skin
     model. ``TM_TORCHSIM_QUAL_STEPS`` sets the length (default 200)."""
-    skip_unless_cuda()
+    _check_device(device, monkeypatch)
     steps = int(os.environ.get("TM_TORCHSIM_QUAL_STEPS", "200"))
     path = os.environ["TM_TORCHSIM_QUAL_MODEL"]
-    cached = load(path, device="cuda", precision="fp64", radial="exact")
-    fresh = TorchSimModel(load(path, device="cuda", precision="fp64", radial="exact"), skin=0)
+    cached = load(path, device=device, precision="fp64", radial="exact")
+    fresh = TorchSimModel(load(path, device=device, precision="fp64", radial="exact"), skin=0)
     model = CheckedSkin(cached, fresh)
     a = _water(27, seed=1)
     b = a.copy()
@@ -137,7 +153,7 @@ def test_trained_water_autobatched_runs_match_fresh_graphs(workflow):
                              external_pressure=0.0)
     else:
         batches = ts.InFlightAutoBatcher(model, **budget)
-        final = ts.optimize(inputs, model, optimizer=ts.Optimizer.fire, init_kwargs={"cell_filter": ts.CellFilter.frechet},
+        final = ts.optimize(inputs, model, optimizer=ts.Optimizer.fire, **_cell_filter(),
                             max_steps=steps, steps_between_swaps=1, autobatcher=batches,
                             convergence_fn=ts.generate_force_convergence_fn(0., include_cell_forces=True))
     assert {(81,), (192,)} <= model.batch_sizes or {(81, 81), (192,)} <= model.batch_sizes, model.batch_sizes
