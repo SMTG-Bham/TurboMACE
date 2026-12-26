@@ -5,7 +5,7 @@ steps. A step is: half kick and drift on the card, the displacements read back f
 per atom), the force evaluation through the device-geometry launch plan (#167) reading u where it lies,
 and the second half kick. Positions are x0 + u, with x0 the float64 positions at the last rebuild on the host and u
 in float32 (its length stays below half the skin, so its float32 rounding is ~1e-8 A). At a rebuild u and the velocities
-come back to the host, the skin list is rebuilt from x0 + u and u restarts from zero; by default the next list is
+are referred to the new list without reordering the velocities. By default the next list is
 prepared on a background thread and swapped in at a fixed displacement (_Resident.step_list).
 
 Thermostats (:func:`nvt`): ``turbomace.md.Langevin`` (BAOAB: the Ornstein-Uhlenbeck step between the two half drifts,
@@ -19,7 +19,7 @@ degrees of freedom.
 Units are ASE's (positions in A, velocities in A / ASE time, masses in amu, energies in eV); timestep in fs.
 Skin lists with fewer than ``DGEO_MAX_EDGES`` listed edges use the device geometry (``GaudiModel.device_geometry``)
 as above. Larger lists, or every list with the device geometry off, take the host-geometry path: u and v still stay
-on the card and the integrators run there, but each force step reads u back, forms the live edges on the host from
+on the card and the integrators run there. Each force step reuses u from the skin check, forms live edges from
 x0 + u through the list's stored grouping (``GaudiModel._graph_edges_host``) and uploads them. The asynchronous
 rebuild works on both: on the host-geometry path the thread only groups the next list
 (``GaudiModel.group_skin_list``, which writes no model state, so the steps it overlaps need no replay), and the
@@ -324,14 +324,17 @@ class _Resident:
         r[:, :3] = a[self.perm]
         return r
 
-    def forces(self) -> float:
-        """The force step (forces stay on the card, in the model's ``F`` buffer); returns the potential energy."""
+    def forces(self, u_sorted) -> float:
+        """Compute forces in the card's ``F`` buffer and return the potential energy.
+
+        On the host geometry path reuse the skin check's displacements (FIRE supplies the rows it just
+        uploaded). The force step itself already returns pinned force and virial rows to the host.
+        """
         model = self.model
         if self.host_geometry:
-            # above DGEO_MAX_EDGES: the edge vectors (live edges only) are formed on the host from x0 + u, with u
-            # read back from the card (the integrators keep it there), through the stored grouping of this list
             g = self.graph
-            _, sp, up = model._graph_edges_host(self.positions(), g.species, g.sender, g.receiver, g.shifts,
+            pos = self.positions_from(u_sorted)
+            _, sp, up = model._graph_edges_host(pos, g.species, g.sender, g.receiver, g.shifts,
                                                 version=int(g.version))
             node_e, self.force_rows, self.virial_rows = model._step(up, sp, True)
             self.node_e = np.asarray(node_e, np.float64)
@@ -346,13 +349,9 @@ class _Resident:
         self.node_e = np.asarray(node_e, np.float64)
         return float(self.node_e.sum())
 
-    def u_sorted(self) -> np.ndarray:
-        return self.rt.d2h(self.dU, np.empty((self.N, 4), np.float32))[:, :3].astype(np.float64)
-
-    def positions(self) -> np.ndarray:
-        pos = np.empty((self.N, 3))
-        pos[self.perm] = self.x0 + self.u_sorted()
-        return pos
+    def relative_to_list(self, pos):
+        """Sorted displacement uploaded by install, including the float32 rounding after a swap."""
+        return (pos[self.perm] - self.x0).astype(np.float32)
 
 
 def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, temperature_K=None, seed=0, fix_com=True,
@@ -383,12 +382,19 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
         vel = noise.without_com(vel)
     rebuild, to_sorted, forces = R.rebuild, R.to_sorted, R.forces
 
+    u = np.zeros((N, 3), np.float32)
+    vs = None
+
     def host_state():
-        pos = R.positions()
-        v = rt.d2h(dV, np.empty((N, 4), np.float32))[:, :3].astype(np.float64)
+        nonlocal vs
+        pos = R.positions_from(u)
+        if vs is None:
+            vs = rt.d2h(dV, vbuf)[:, :3].astype(np.float64)
+            if driver is not None:
+                driver.reads += 1
         vv = np.empty((N, 3))
         a = state.get("alpha", 1.0)  # Bussi: the factor not yet applied on the card (per atom for a batch)
-        vv[R.perm] = v * (a[:, None] if np.ndim(a) else a)
+        vv[R.perm] = vs * (a[:, None] if np.ndim(a) else a)
         return pos, vv
 
     rebuild(np.concatenate([np.asarray(a.positions, np.float64) for a in R.parts]))
@@ -396,8 +402,13 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
     im[:, :3] = (1.0 / masses[R.perm])[:, None]
     rt.h2d(im, dIM)
     rt.h2d(to_sorted(vel), dV)
-    epot = forces()
     F_addr = b.get("F", 3 * N * 4)
+    if driver is None:
+        forces(u)
+    else:
+        # The initial driver evaluation already computed the forces. Its output
+        # is in input order, and the resident list has no node padding.
+        rt.h2d(np.ascontiguousarray(driver.b.forces.numpy()[R.perm], np.float32), F_addr)
     space = [G]
     t3, t4 = ([3, N], "f32"), ([4, N], "f32")
     if kind == "langevin":
@@ -442,9 +453,12 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
             u = rt.d2h(dU, ubuf)[:, :3].astype(np.float64)
             if driver is not None:
                 driver.drift(R, u)
-            R.step_list(u, skin)  # v stays: the atom order never changes
-            epot = forces()
+            pos = R.step_list(u, skin)  # v stays: the atom order never changes
+            if pos is not None:
+                u = R.relative_to_list(pos)
+            epot = forces(u)
             rt.launch(nd_k, [F_addr, dIM, dV])
+            vs = None
             if kind == "bussi":  # rescaled by the next step's first kernel (or by host_state)
                 vs = rt.d2h(dV, vbuf)[:, :3].astype(np.float64)
                 if batch:
@@ -527,7 +541,6 @@ class _DriverOutput:
         # Positions use the current list's reference. Velocities include
         # the Bussi scale that the next half kick will apply on the card.
         pos, vel = host_state()
-        self.reads += 2
         if not np.einsum("ij,ij->i", vel, vel).max() * cfg["dt"]**2 <= _RUNAWAY_STEP**2:
             raise _RetryOnHost
         b.pos, b.vel = torch.from_numpy(pos), torch.from_numpy(vel)
@@ -613,8 +626,8 @@ def _hash_normals(ids: np.ndarray, seed: int, dim: int = 3) -> np.ndarray:
 
 def fire(model, atoms, fmax: float = 0.01, steps: int = 1500, optimizer=None, skin: float = 0.5) -> dict:
     """Relax ``atoms`` (fixed cell; positions updated in place) with ``turbomace.relax.FIRE`` (default parameters, or
-    the instance ``optimizer``), the displacements u resident on the card. Each step reads the forces back (12 bytes
-    per atom: the convergence test and FIRE's power and norms need them), takes the FIRE step on the host in
+    the instance ``optimizer``), the displacements u resident on the card. Each step uses the force evaluation's
+    pinned rows for the convergence test and FIRE's power and norms, takes the FIRE step on the host in
     float64 exactly as ``Relaxation(model, optimizer=FIRE(), cell=NoCell())`` does for one structure (unit masses,
     the step norm capped at ``maxstep``), and uploads u (16 bytes per atom); skin lists as in
     :meth:`_Resident.step_list`. Stops when the largest atomic force is below ``fmax`` or after ``steps`` steps.
@@ -632,14 +645,14 @@ def fire(model, atoms, fmax: float = 0.01, steps: int = 1500, optimizer=None, sk
     R = _Resident(model, atoms, skin, "relax_fire")
     rt, N = model.rt, len(atoms)
     R.rebuild(np.asarray(atoms.positions, np.float64))
-    fbuf, urow = np.empty((N, 3), np.float32), np.zeros((N, 4), np.float32)
+    urow = np.zeros((N, 4), np.float32)
     u, v = np.zeros((N, 3)), np.zeros((N, 3))  # element-sorted order, as on the card
     dt, a, n, fresh = float(opt.dt0), float(opt.astart), 0, True
     k, converged = 0, False
     try:
         while True:
-            energy = R.forces()
-            f = rt.d2h(model.buf.get("F", 12 * N), fbuf).astype(np.float64)  # the force step's buffer (after it ran)
+            energy = R.forces(urow[:, :3])
+            f = R.force_rows.astype(np.float64)
             fa = float(np.sqrt(np.einsum("ij,ij->i", f, f).max())) if N else 0.0
             if not (np.isfinite(energy) and np.isfinite(fa)):
                 break
@@ -670,6 +683,7 @@ def fire(model, atoms, fmax: float = 0.01, steps: int = 1500, optimizer=None, sk
                 rt.h2d(urow, R.dU)
             else:  # a new list: u (already on the card) is relative to its reference; v stays (same atom order)
                 u = pos[R.perm] - R.x0
+                urow[:, :3] = u
     finally:
         R.close()
     pos, forces = np.empty((N, 3)), np.empty((N, 3))
@@ -691,15 +705,15 @@ def _fire_batch(model, structures, fmax, steps, opt, skin) -> list:
     R.rebuild(np.concatenate([np.asarray(a.positions, np.float64) for a in structures]))
     sys_sorted = R.system[R.perm]
     rows = [np.nonzero(sys_sorted == s)[0] for s in range(len(structures))]
-    fbuf, urow = np.empty((N, 3), np.float32), np.zeros((N, 4), np.float32)
+    urow = np.zeros((N, 4), np.float32)
     u, v = np.zeros((N, 3)), np.zeros((N, 3))  # element-sorted order, as on the card
     st = [{"dt": float(opt.dt0), "a": float(opt.astart), "n": 0, "fresh": True, "k": 0, "live": True,
            "converged": False, "energy": float("nan"), "fmax": float("nan"), "forces": None} for _ in structures]
     try:
         while True:
-            R.forces()
+            R.forces(urow[:, :3])
             energies = R.system_energies()
-            f = rt.d2h(model.buf.get("F", 12 * N), fbuf).astype(np.float64)
+            f = R.force_rows.astype(np.float64)
             moved = False
             for s, r in enumerate(rows):
                 x = st[s]
@@ -743,6 +757,7 @@ def _fire_batch(model, structures, fmax, steps, opt, skin) -> list:
                 rt.h2d(urow, R.dU)
             else:  # a new list: u (already on the card) is relative to its reference; v stays (same atom order)
                 u = pos[R.perm] - R.x0
+                urow[:, :3] = u
     finally:
         R.close()
     pos, forces = np.empty((N, 3)), np.empty((N, 3))

@@ -111,7 +111,7 @@ class _Runtime:
                        batch=md_device.generate_kick_scaled(True)[0])
         self.names = {source: name for name, source in sources.items()}
         self.compiled = Kernels(directory, sources)
-        self.launches = 0
+        self.launches = self.downloads = 0
 
     def kernel(self, source):
         return self.names[source]
@@ -131,6 +131,7 @@ class _Runtime:
         dst[:] = src.ravel()
 
     def d2h(self, src, dst):
+        self.downloads += 1
         dst[:] = src.reshape(dst.shape)
         return dst
 
@@ -156,6 +157,9 @@ def _potential(runtime):
         _try_resident_md = GaudiModel._try_resident_md
         resident_md = resident_fast_replay = device_geometry = False
         resident_async_rebuild = True
+        DGEO_MAX_EDGES = 1 << 17
+        _replay_last = None
+        replays = evaluations = 0
         r_max = 2.
 
         def group_skin_list(self, pos, species, *args):
@@ -163,11 +167,25 @@ def _potential(runtime):
             return dict(perm=perm, species=species[perm], E=len(args[0]))
 
         def _graph_edges_host(self, pos, species, *args, **kw):
+            if self.device_geometry:
+                perm = np.argsort(species, kind="stable")
+                return perm, species[perm], (dict(x0=pos[perm]),)
             perm = self._topo["perm"]
             return perm, species[perm], pos[perm]
 
+        def _replay_resident(self, up, species):
+            if self._replay_last is None or self._replay_last[0] is not up:
+                return None
+            self.replays += 1
+            return self._step(up, species, True)
+
         def _step(self, pos, species, need_grad):
             assert need_grad
+            self.evaluations += 1
+            if self.device_geometry:
+                assert self._dg_resident
+                self._replay_last = pos, self.evaluations
+                pos = pos[0]["x0"] + self.buf["dg_ures"].reshape(-1, 4)[:, :3]
             f = self.buf.get("F", 12 * len(pos)).reshape(-1, 3)
             f[:] = -self.k0 * pos
             e = .5 * self.k0 * (pos * pos).sum(1)
@@ -233,6 +251,7 @@ def test_md_driver_matches_host_outputs_and_ids(runtime, kind, max_systems):
     model.resident_md = True
     results, stats = driver.run(structures, **kw)
     assert runtime.launches - before == 2 * 39 * reference.batches
+    assert model.evaluations == 39 * reference.batches  # reuse MD's initial force evaluation
     assert stats.steps == reference.steps and stats.atom_steps == reference.atom_steps
     assert stats.batches == reference.batches and stats.rebuilds >= stats.batches
     for start, untouched, out, ref in zip(structures, original, results, expected):
@@ -315,3 +334,43 @@ def test_md_driver_discards_partial_logs_and_frames_before_retry(runtime, failur
         np.testing.assert_array_equal(result.atoms.positions, ref.atoms.positions)
         np.testing.assert_array_equal(result.atoms.get_velocities(), ref.atoms.get_velocities())
         np.testing.assert_array_equal(result.atoms.get_forces(), ref.atoms.get_forces())
+
+
+@pytest.mark.parametrize("operation", ["nve", "bussi", "langevin", "fire", "batch_fire"])
+def test_no_extra_downloads_for_host_geometry_or_repeated_logs(runtime, operation):
+    from turbomace.md import Bussi, Langevin
+
+    expected = None
+    for device in (False, True):
+        model = _potential(runtime)
+        model.device_geometry = model.resident_fast_replay = device
+        parts = _parts()
+        kw = dict(steps=36, skin=.1)
+        reads = runtime.downloads
+        if operation.endswith("fire"):
+            if operation == "fire":
+                parts = parts[:1]
+                info = [md_device.fire(model, parts[0], **kw)]
+            else:
+                info = md_device.fire(model, parts, **kw)
+            logs = [[x["energy"], x["fmax"], x["steps"]] for x in info]
+            assert runtime.downloads == reads  # force evaluations return their own pinned rows
+        else:
+            kw.update(timestep=.5, log_interval=6)
+            if operation == "nve":
+                logs = md_device.nve(model, parts, **kw)
+            else:
+                bath = Bussi(20.) if operation == "bussi" else Langevin(.02)
+                logs = md_device.nvt(model, parts, thermostat=bath, temperature_K=500.,
+                                     seed=5, fix_com=False, **kw)
+            # Skin displacement every step, velocities every log (Bussi needs them every step).
+            assert runtime.downloads - reads == 36 + (36 if operation == "bussi" else 6)
+        assert model.last_resident_stats["rebuilds"] > 0
+        if device:
+            assert model.replays > 0
+        out = [np.array(logs)] + [x for a in parts for x in (a.positions, a.get_velocities())]
+        if expected is None:
+            expected = out
+        else:
+            for x, y in zip(out, expected):
+                np.testing.assert_array_equal(x, y)
