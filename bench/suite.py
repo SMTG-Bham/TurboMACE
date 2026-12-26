@@ -25,8 +25,9 @@ import time
 import traceback
 
 if __package__:
-    from . import cuda_spline_tables, hip_reductions
+    from . import cuda_spline_policy, cuda_spline_tables, hip_reductions
 else:  # fresh worker invoked by absolute filename
+    import cuda_spline_policy
     import cuda_spline_tables
     import hip_reductions
 
@@ -1155,6 +1156,10 @@ def _worker(case, *, hip_events=0):
                        "torch_peak_reserved_bytes": torch.cuda.max_memory_reserved(torch_device)})
     if resident or hip_torch:
         model.engine.check_geometry()
+    if cuda and case["structure"]["kind"] == "spline_alloy":
+        provenance["runtime"]["cuda_spline"] = cuda_spline_policy.provenance(
+            model, torch.cuda.get_device_properties(torch_device))
+        memory["cuda_radial"] = cuda_spline_policy.tables(model)
     if hpu:
         rep = model.memory_report()
         memory.update({"gaudi_named_buffers_bytes": rep["total"], "gaudi_buffers_by_owner": rep["by_owner"],
@@ -1334,11 +1339,17 @@ def _valid_hip_sender(row):
 
 
 def _comparable_provenance(row, compare_hip_sender=False, compare_hip_replay=False, compare_hip_builder=False,
-                           compare_hip_symcon=False, compare_hip_conv=False, compare_hip_linear=False, compare_hip_reductions=False):
+                           compare_hip_symcon=False, compare_hip_conv=False, compare_hip_linear=False, compare_hip_reductions=False,
+                           compare_cuda_quintic=False):
     provenance = dict(row.get("provenance", {}))
     runtime = dict(provenance.get("runtime", {}))
     # Extension code is expected to change when measuring an optimization.
-    runtime.pop("extension_sha256", None)
+    if compare_cuda_quintic:
+        policy = runtime["cuda_spline"]
+        switches = {k: v for k, v in policy["switches"].items() if k != "TM_CUDA_QUINTIC"}
+        runtime["cuda_spline"] = {**policy, "switches": switches}
+    else:
+        runtime.pop("extension_sha256", None)
     runtime.pop("cpu_extension_sha256", None)
     if compare_hip_sender and row.get("case", {}).get("device", "").startswith("hip"):
         # A sender-only comparison holds even the HIP extension binary fixed.
@@ -1469,7 +1480,8 @@ def _report_controlled(rows):
 
 def compare_reports(baseline, candidate, threshold=0.03, require_controlled=False, strict=False, *,
                     compare_hip_sender=False, compare_hip_replay=False, compare_hip_builder=False,
-                    compare_hip_symcon=False, compare_hip_conv=False, compare_hip_linear=False, compare_hip_reductions=False):
+                    compare_hip_symcon=False, compare_hip_conv=False, compare_hip_linear=False, compare_hip_reductions=False,
+                    compare_cuda_quintic=False):
     """Fail closed on missing cases, failed accuracy or changed benchmark inputs.
 
     Noise rule. Reports from bench/cpu_gate.py carry the median of every interleaved round
@@ -1481,8 +1493,8 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
     without a confirmed controlled environment (including for every interleaved round) incomparable.
     """
     if sum((compare_hip_sender, compare_hip_replay, compare_hip_builder, compare_hip_symcon, compare_hip_conv,
-            compare_hip_linear, compare_hip_reductions)) > 1:
-        raise ValueError("change only one HIP policy in a comparison")
+            compare_hip_linear, compare_hip_reductions, compare_cuda_quintic)) > 1:
+        raise ValueError("change only one HIP policy or one CUDA policy in a comparison")
     if not math.isfinite(threshold) or threshold < 0:
         raise ValueError("threshold must be finite and nonnegative")
     if baseline.get("schema_version") != SCHEMA_VERSION or candidate.get("schema_version") != SCHEMA_VERSION:
@@ -1514,6 +1526,8 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
             reason = "case configuration changed"
         elif _provenance_problem(left) or _provenance_problem(right):
             reason = _provenance_problem(left) or _provenance_problem(right)
+        elif compare_cuda_quintic and (problem := cuda_spline_policy.problem(left, right, _accuracy_limits)):
+            reason = problem
         elif compare_hip_sender and (not left.get("case", {}).get("device", "").startswith("hip") or
                                      not all(_valid_hip_sender(item) for item in (left, right))):
             reason = "HIP sender comparison needs recorded policies and bitwise repeats on both sides"
@@ -1533,9 +1547,11 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
             reason = "HIP graph comparison needs uncached host and device builds and bitwise repeats"
         elif not left.get("provenance") or (
                 _comparable_provenance(left, compare_hip_sender, compare_hip_replay, compare_hip_builder,
-                                       compare_hip_symcon, compare_hip_conv, compare_hip_linear, compare_hip_reductions) !=
+                                       compare_hip_symcon, compare_hip_conv, compare_hip_linear, compare_hip_reductions,
+                                       compare_cuda_quintic) !=
                 _comparable_provenance(right, compare_hip_sender, compare_hip_replay, compare_hip_builder,
-                                       compare_hip_symcon, compare_hip_conv, compare_hip_linear, compare_hip_reductions)):
+                                       compare_hip_symcon, compare_hip_conv, compare_hip_linear, compare_hip_reductions,
+                                       compare_cuda_quintic)):
             reason = "model, fixture, dependencies, hardware or build/runtime settings changed"
         elif require_controlled and not all(_environment_controlled(item) for item in (left, right)):
             warnings = _environment_warnings_of(left, right)
@@ -1545,6 +1561,12 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
             row.update(status="incomparable", reason=reason)
             incomparable = True
         else:
+            if compare_cuda_quintic:
+                for key, item in (("baseline", left), ("candidate", right)):
+                    row[key + "_radial"] = item["memory"]["cuda_radial"]
+                    row[key + "_first_seconds"] = item["timing"]["first_call_seconds"]
+                    row[key + "_peak_rss_bytes"] = item["memory"]["process_peak_rss_before_validation_bytes"]
+                    row[key + "_device_used_bytes"] = item["memory"]["cuda_device_used_after_timing_bytes"]
             if compare_hip_reductions:
                 for key, item in (("baseline", left), ("candidate", right)):
                     row[key + "_peak_bytes"] = item["memory"]["hip_owned_device"]["peak_bytes"]
@@ -1729,6 +1751,8 @@ def main(argv=None):
     compare.add_argument("--strict", action="store_true", help="plain median rule: ignore the round medians of cpu_gate reports")
     compare.add_argument("--require-controlled", action="store_true",
                          help="require verified control for both measurements of each case")
+    compare.add_argument("--compare-cuda-quintic", action="store_true",
+                         help="compare cubic-only and automatic tables on the same CUDA alloy fixtures and binary")
     compare.add_argument("--compare-hip-conv", action="store_true",
                          help="compare verified convolution schedules on the same HIP binary")
     compare.add_argument("--compare-hip-reductions", action="store_true",
@@ -1782,7 +1806,8 @@ def main(argv=None):
                                      compare_hip_symcon=args.compare_hip_symcon,
                                      compare_hip_conv=args.compare_hip_conv,
                                      compare_hip_linear=args.compare_hip_linear,
-                                     compare_hip_reductions=args.compare_hip_reductions)
+                                     compare_hip_reductions=args.compare_hip_reductions,
+                                     compare_cuda_quintic=args.compare_cuda_quintic)
             if args.output:
                 _write_json(args.output, result)
             print(json.dumps(result, indent=2))
