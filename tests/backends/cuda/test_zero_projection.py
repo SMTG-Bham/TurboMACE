@@ -349,3 +349,67 @@ def test_mp0_packed_projection(monkeypatch, precision, removed):
     assert abs(ref["energy"] - got["energy"]) / len(atoms) < 1.e-6
     for key, tol in (("forces", 1.e-5), ("stress", 1.e-7)):
         np.testing.assert_allclose(got[key], ref[key], atol=tol, rtol=0.)
+
+
+def test_fp32_live_rounding_and_sign():
+    tie = 2.**-150
+    values = np.array([0., np.nextafter(tie, 0.), tie, np.nextafter(tie, 1.), 2.**-149, np.inf, np.nan])
+    for sign in (1, -1):
+        np.testing.assert_array_equal(zp._fp32_live(sign * values), [0, 0, 0, 1, 1, 1, 1])
+    for order in ("<", ">"):
+        bits = np.array([0, 0x80000000, 1, 0x80000001, 0x7f800000, 0x7fc00000], dtype=order + "u4")
+        np.testing.assert_array_equal(zp._fp32_live(bits.view(order + "f4")), [0, 0, 1, 1, 1, 1])
+
+
+def _packed_fixture():
+    p = Program(meta={}, ops=[], tensors={})
+    ir = [[128, j, (-1)**j] for j in range(4)]
+    p.add_op("conv", ["h", "Y", "R"], "conv", {}, {})
+    for src, dst, count in (("conv", "left", 4), ("sym", "right", 2)):
+        weights = {f"w{k}": p.add_tensor("w", np.zeros((128, 128))) for k in range(count)}
+        p.add_op("linear", [src], dst,
+                 dict(irreps_in=ir[:count], irreps_out=ir[:count], paths=[[k, k] for k in range(count)]), weights)
+        if count == 4:
+            p.add_op("symcon", ["left"], "sym", dict(irreps_in=ir, irreps_out=ir[:2]),
+                     {f"w{k}": p.add_tensor("w", np.ones((1, 3, 128))) for k in range(2)})
+    p.tensors[p.ops[1].params["w1"]][0, 117] = 2.**-149
+    return p
+
+
+def test_pack_angular_live_subnormal():
+    p = _packed_fixture()
+    q = zp.pack_angular_channels(p)
+    assert q is not p
+    assert q.tensors[q.ops[1].params["w1"]][0, 0] == 2.**-149
+    assert p.tensors[p.ops[1].params["w1"]][0, 117] == 2.**-149
+    assert zp.pack_angular_channels(q) is q
+
+
+def test_projection_decisions_with_denormal_flushing():
+    """Change the floating-point mode only in a fresh interpreter."""
+    from support.process_helpers import python_env, run_python
+
+    pytest.importorskip("torch")
+    result = run_python("""
+import runpy
+import sys
+import numpy as np
+import torch
+from turbomace import _zero_projection as zp
+
+fixtures = runpy.run_path(sys.argv[1])
+p = fixtures["_program"]()
+q = fixtures["_packed_fixture"]()
+if not torch.set_flush_denormal(True):
+    print("unsupported")
+    sys.exit()
+key = p.ops[1].params["w1"]
+for values in (np.full((2, 2), 2.**-149), np.ones((2, 2), dtype=np.uint32).view(np.float32)):
+    p.tensors[key] = values
+    assert zp.prune_zero_projection(p) is p
+assert zp.pack_angular_channels(q) is not q
+p.tensors[key] = np.full((2, 2), 2.**-150)
+assert zp.prune_zero_projection(p) is not p
+""", __file__, env=python_env())
+    if "unsupported" in result.stdout:
+        pytest.skip("torch.set_flush_denormal is unavailable on this machine")
