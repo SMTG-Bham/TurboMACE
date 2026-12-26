@@ -1158,7 +1158,7 @@ class GaudiModel:
         self._plan_pf: Dict[tuple, object] = {}  # keys not fused yet -> their recipe prefetch (Runtime.plan_prefetch)
         self._rec_split = None
         self._topo = None  # receiver/sender grouping of the last skin list (see _graph_edges_host)
-        self._shift_cache = None  # (key, shift tensor, private host copy) of the last compute_torch call
+        self._shift_cache = None  # (versions, input tensors, private Cartesian copy)
         # a call that runs out of device memory releases the workspace kept from earlier calls and is repeated once,
         # if the release freed memory held before the call (#403); not under a halo (the other ranks are mid-exchange)
         self.oom_retry = True
@@ -1169,6 +1169,7 @@ class GaudiModel:
         self._n_owned = None  # set_owned_rows: atoms 0..n_owned-1 are owned, the rest ghosts (energy seed)
         self._halo_perm = None  # input order of the device's real nodes for the current domain-decomposed call
         self._prepared = None  # prepare_graph: (species, system, sender, receiver, image shifts, S, version)
+        self._polar_call = None  # GaudiPolarModel: host readout and additional gradient seeds (#190)
         self.reuse_topology = True
         self._dgeo_step = False  # the last _upload took the device-geometry path (#167); part of the plan key
         self.live_edges = True  # skin lists: only edges inside r_max reach the card (_graph_edges_host)
@@ -2205,9 +2206,11 @@ class GaudiModel:
             rt.sync()
             return self._energies(e_op, e_bufs, species)
 
+        # The polar host calculation needs the forward values even in energy-only calls.
+        # Its seeds share the existing accumulator with the local energy derivatives.
+        grads: Dict[str, int] = self._polar_call(self, vals, need_grad) if self._polar_call is not None else {}
         if not need_grad:
             return energies()
-        grads: Dict[str, int] = {}
         n_acc = [0]
 
         def acc(name, addr):
@@ -2574,7 +2577,8 @@ class GaudiModel:
         rt = self.rt
         if not self.host_malloc_tuned and up[2] >= self.MALLOC_MIN_EDGES:
             self.host_malloc_tuned = tune_host_malloc()
-        if not (self.plans and self._halo is None and need_grad and 0 < up[2] < self.PLAN_MAX_EDGES):
+        if not (self.plans and self._halo is None and self._polar_call is None and need_grad
+                and 0 < up[2] < self.PLAN_MAX_EDGES):
             self._upload(*up)
             return self._evaluate(species, need_grad)
         self._replay_last = None
@@ -3136,15 +3140,19 @@ class GaudiModel:
         # value, because the drivers form a new shift tensor every step even when the cell is fixed: matching by
         # identity re-permuted 334k shifts on every step of a relaxation (9.4 ms at 4,284 atoms, #409); the
         # comparison costs about 1 ms there. An unchanged tensor (same object and version) skips it.
-        key = (id(shifts), getattr(shifts, "_version", None), None if cells is None else id(cells),
-               getattr(cells, "_version", None))
+        # Integer images also depend on the receiver-to-system map. Keep the objects alive for
+        # identity checks. Inference tensors and NumPy inputs can change without a version bump.
+        images = isinstance(shifts, torch.Tensor) and not shifts.is_floating_point()
+        inputs = (shifts, cells, system, receiver) if images else (shifts,)
+        tracked = all(isinstance(t, torch.Tensor) and not t.is_inference() for t in inputs)
+        key = tuple(t._version for t in inputs) if tracked else None
         last = self._shift_cache
-        if last is not None and last[0] == key and last[1] is shifts:
+        if (last is not None and key is not None and last[0] == key
+                and all(x is y for x, y in zip(last[1], inputs))):
             sh = last[2]
         else:
-            sh = host(shifts, np.float64 if not (isinstance(shifts, torch.Tensor) and not shifts.is_floating_point())
-                      else np.int64).reshape(-1, 3)
-            if sh.dtype != np.float64:  # image indices: Cartesian shifts from the receiver's cell
+            sh = host(shifts, np.int64 if images else np.float64).reshape(-1, 3)
+            if images:  # image indices: Cartesian shifts from the receiver's cell
                 if cells is None:
                     raise ValueError("integer shifts need cells")
                 c = host(cells, np.float64).reshape(-1, 3, 3)
@@ -3153,7 +3161,7 @@ class GaudiModel:
                 sh = last[2]
             else:
                 sh = np.array(sh, np.float64, order="C")  # a private copy: the caller may reuse its tensor's memory
-            self._shift_cache = (key, shifts, sh)
+            self._shift_cache = (key, inputs if tracked else (), sh)
         disp = None
         if self.dispersion is not None:
             dcells = cells if host_cells is None else host_cells
@@ -3273,6 +3281,8 @@ class GaudiModel:
         perm, sp_sorted, up = self._graph_edges_host(pos, sp, snd, rcv, sh, version=version)
         # device rows of the owned atoms and of the halo, made in _run once the device graph (self.g) exists
         self._halo_perm = perm if self._halo is not None else None  # owned-only seed only while a halo is set
+        if self._polar_call is not None:
+            self._polar_call.geometry = (perm, pos, sp, sys_)
         if self.node_inputs:
             self.set_features(sys_[perm], S, features)
         job = None

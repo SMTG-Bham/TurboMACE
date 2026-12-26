@@ -703,6 +703,33 @@ class ReferenceExecutor:
         return out
 
 
+def _long_range_systems(program, positions, cell, c, batch, sym, S, pbc, total_charge, total_spin, external_field):
+    """Per-system data shared by the reference executor and the Gaudi host stage.
+
+    ``cell`` is unstrained and ``c`` includes the symmetric strain ``sym``. The open box is fixed for positional
+    derivatives and strained with the atoms for cell derivatives.
+    """
+    systems = {
+        "cell": c,
+        "pbc": (np.asarray(pbc, dtype=bool).reshape(S, 3) if pbc is not None
+                else np.abs(np.asarray(cell).reshape(S, 9)).sum(1, keepdims=True).repeat(3, 1) > 0),
+        "charge": np.zeros(S) if total_charge is None else np.asarray(total_charge, dtype=np.float64).reshape(S),
+        "spin": np.ones(S) if total_spin is None else np.asarray(total_spin, dtype=np.float64).reshape(S),
+        "field": (np.zeros((S, 3)) if external_field is None
+                  else np.asarray(external_field, dtype=np.float64).reshape(S, 3)),
+    }
+    # mace-torch's box around an open system (extent + 2 r_max + 1 along x, y, z), which its k-space sum takes
+    # under pbc_handling "pbc" / "slab" by default: fixed for the forces, strained with the atoms
+    b_np, pos_np, r_max = batch.numpy(), np.asarray(positions, dtype=np.float64).reshape(-1, 3), program.meta["r_max"]
+    systems["box"] = [None] * S
+    for s in range(S):
+        if not systems["pbc"][s].any() and (b_np == s).any():
+            ps = pos_np[b_np == s]
+            b0 = torch.diag(torch.as_tensor(ps.max(0) - ps.min(0) + 2 * float(r_max) + 1, dtype=torch.float64))
+            systems["box"][s] = b0 + b0 @ sym[s]
+    return systems
+
+
 def compute(program: Program, positions, species, edge_index, shifts_unit, cell, batch,
             n_systems, compute_stress=True, features=None, pbc=None, total_charge=None, total_spin=None,
             external_field=None, node_energy=False):
@@ -734,25 +761,8 @@ def compute(program: Program, positions, species, edge_index, shifts_unit, cell,
     p = pos + torch.einsum("ni,nij->nj", pos, sym[batch])
     c = cell + torch.einsum("sij,sjk->sik", cell, sym)
     shifts = torch.einsum("ei,eij->ej", us, c[batch[ei[0]]])
-    S = n_systems
-    ex.systems = {
-        "cell": c,
-        "pbc": (np.asarray(pbc, dtype=bool).reshape(S, 3) if pbc is not None
-                else np.abs(np.asarray(cell).reshape(S, 9)).sum(1, keepdims=True).repeat(3, 1) > 0),
-        "charge": np.zeros(S) if total_charge is None else np.asarray(total_charge, dtype=np.float64).reshape(S),
-        "spin": np.ones(S) if total_spin is None else np.asarray(total_spin, dtype=np.float64).reshape(S),
-        "field": (np.zeros((S, 3)) if external_field is None
-                  else np.asarray(external_field, dtype=np.float64).reshape(S, 3)),
-    }
-    # mace-torch's box around an open system (extent + 2 r_max + 1 along x, y, z), which its k-space sum takes
-    # under pbc_handling "pbc" / "slab" by default: fixed for the forces, strained with the atoms
-    b_np, pos_np, r_max = batch.numpy(), np.asarray(positions, dtype=np.float64).reshape(-1, 3), program.meta["r_max"]
-    ex.systems["box"] = [None] * S
-    for s in range(S):
-        if not ex.systems["pbc"][s].any() and (b_np == s).any():
-            ps = pos_np[b_np == s]
-            b0 = torch.diag(torch.as_tensor(ps.max(0) - ps.min(0) + 2 * float(r_max) + 1, dtype=torch.float64))
-            ex.systems["box"][s] = b0 + b0 @ sym[s]
+    ex.systems = _long_range_systems(program, positions, cell, c, batch, sym, n_systems, pbc,
+                                     total_charge, total_spin, external_field)
     E = ex.energy(p, torch.as_tensor(species, dtype=torch.long), ei, shifts, batch, n_systems)
     gpos, geps = torch.autograd.grad(E.sum(), [pos, eps])
     vol = torch.abs(torch.linalg.det(cell))

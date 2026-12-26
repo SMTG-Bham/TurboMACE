@@ -7,6 +7,8 @@ Evaluate models and run dynamics on Gaudi2 cards. The backend is in development.
 
 .. autoclass:: GaudiModel
 
+.. autoclass:: GaudiPolarModel
+
 .. autoclass:: MultiHPU
 
 turbomace.gaudi.md_device
