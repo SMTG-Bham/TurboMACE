@@ -100,3 +100,75 @@ def test_chunks_with_stress_fixed_atoms_and_pile_g(monkeypatch):
         many, st = run(monkeypatch, 16, [w.copy() for w in walkers], model, **kw)
         same(one, many)
         assert st.chunks > 0
+
+
+@pytest.mark.parametrize("order,scheme,thermostat", [
+    ("obabo", "exact", PILE(tau=17.)), ("bcocb", "exact", PILE(tau=17.)),
+    ("bcocb", "cayley", PILE(tau=17., centroid="global")), ("obabo", "cayley", None),
+])
+def test_persistent_modes_match_beads_and_restart_exactly(monkeypatch, tmp_path, order, scheme, thermostat):
+    walkers = [Atoms("H3", positions=[[0, 0, 0], [.4, 0, 0], [0, .4, 0]]),
+               Atoms("H2", positions=[[0., 0., 0.], [0., 0., .3]])]
+    kw = dict(beads=7, temperature=[250., 340.], timestep=.4, seed=6, log_interval=5,
+              init="free", structure_ids=[3, 9], thermostat=thermostat, skin=.15,
+              trajectory_interval=4, beads_in_trajectory=True, sampling_masses={"H": 2.},
+              splitting=order, free_ring=scheme)
+    ref, _ = run(monkeypatch, 1, walkers, HarmonicTrap(1.), steps=60, **kw)
+    opt = dict(kw, mode_state=True)
+    modes, _ = run(monkeypatch, 1, walkers, HarmonicTrap(1.), steps=60, **opt)
+    for x, y in zip(ref, modes, strict=True):
+        assert not y.failed and y.config["mode_state"]
+        np.testing.assert_allclose(x.beads, y.beads, atol=2.e-12, rtol=0)
+        np.testing.assert_allclose(x.bead_momenta, y.bead_momenta, atol=2.e-12, rtol=0)
+        for field in ("potential", "kinetic_md", "kinetic_cv", "conserved"):
+            np.testing.assert_allclose(x.log[field], y.log[field], atol=1.e-11, rtol=0)
+        np.testing.assert_allclose(x.centroid_momenta, y.centroid_momenta, atol=1.e-12, rtol=0)
+    run(monkeypatch, 8, walkers, HarmonicTrap(1.), steps=25, checkpoint_dir=tmp_path, checkpoint_interval=9, **opt)
+    with pytest.raises(ValueError, match="mode_state"):
+        pimd(walkers, HarmonicTrap(1.), steps=60, checkpoint_dir=tmp_path, **kw)
+    resumed, _ = run(monkeypatch, 8, walkers, HarmonicTrap(1.), steps=60, checkpoint_dir=tmp_path, **opt)
+    same(modes, resumed)
+
+
+def test_persistent_modes_keep_survivors_after_a_failed_force(monkeypatch):
+    atoms = [Atoms("H2", positions=[[0, 0, 0], [.3, 0, 0]]), Atoms("HeH", positions=[[0, 0, 0], [.3, 0, 0]])]
+    opts = dict(beads=3, steps=40, temperature=300., timestep=.5, seed=1, log_interval=3,
+                trajectory_interval=4, thermostat=PILE(tau=20.), mode_state=True)
+    one, _ = run(monkeypatch, 1, atoms, NaNBeyond(.25), **opts)
+    chunked, st = run(monkeypatch, 8, atoms, NaNBeyond(.25), **opts)
+    assert [r.failed for r in chunked] == [False, True] and st.replays > 0
+    same(one, chunked)
+
+
+def test_mode_state_checks_and_exchange(monkeypatch):
+    from ase.constraints import FixAtoms
+    from turbomace.pimd import ReplicaExchange
+
+    a = Atoms("H2", positions=[[0., 0., 0.], [0., 0., .35]])
+    opts = dict(beads=6, seed=9, temperature=[240., 290., 330.], exchange=ReplicaExchange(3), steps=36,
+                log_interval=2, trajectory_interval=2, init="free", mode_state=True)
+    one, _ = run(monkeypatch, 1, [a]*3, HarmonicTrap(.5), **opts)
+    many, _ = run(monkeypatch, 8, [a]*3, HarmonicTrap(.5), **opts)
+    assert [w.exchanges for w in one] == [w.exchanges for w in many] and sum(w.exchanges[1] for w in one)
+    same(one, many)
+    with pytest.raises(TypeError, match="mode_state"):
+        pimd(a, HarmonicTrap(1.), beads=4, mode_state=1)
+    a.set_constraint(FixAtoms([0]))
+    with pytest.raises(ValueError, match="unconstrained"):
+        pimd(a, HarmonicTrap(1.), beads=4, mode_state=True)
+
+
+def test_mode_checkpoint_rejects_missing_and_corrupt_arrays(tmp_path):
+    from turbomace.pimd.checkpoint import latest
+
+    opts = dict(beads=4, steps=3, checkpoint_dir=tmp_path, mode_state=True)
+    atom = Atoms("H")
+    pimd(atom, HarmonicTrap(1.), **opts)
+    path = latest(tmp_path) / "mode_p.npy"
+    for data in (np.zeros((4, 1)), np.full((4, 1, 3), np.nan), None):
+        if data is None:
+            path.unlink()
+        else:
+            np.save(path, data)
+        with pytest.raises(ValueError, match="mode_p"):
+            pimd(atom, HarmonicTrap(1.), **opts)

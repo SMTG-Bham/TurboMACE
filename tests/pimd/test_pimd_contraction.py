@@ -272,12 +272,14 @@ def test_interval_keeps_the_energy_and_the_pressure():
 
 
 @pytest.mark.parametrize("calls, saved", [(10, 6), (12, 8), (14, 10)])
-def test_interval_continues_from_any_checkpoint(calls, saved, tmp_path):
+@pytest.mark.parametrize("mode_state", [False, True])
+def test_interval_continues_from_any_checkpoint(calls, saved, tmp_path, mode_state):
     """A checkpoint between two applications of the correction, or at one, continues bit for bit."""
     from turbomace.pimd.checkpoint import latest, read_meta
 
     kw = dict(beads=4, temperature=300.0, timestep=0.5, steps=16, thermostat=PILE(tau=20.0), seed=4, init="free",
               log_interval=4, contraction=Contraction(HarmonicTrap(K1 + K2), beads=2, interval=4))
+    kw.update(mode_state=mode_state)
     ref = pimd(_hydrogens(), HarmonicTrap(K1), **kw)
     kw.update(checkpoint_dir=tmp_path, checkpoint_interval=2)
     with pytest.raises(Crash):

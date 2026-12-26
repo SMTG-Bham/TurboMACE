@@ -179,6 +179,17 @@ Compare with a shorter step if the shift is significant. This tests time
 integration. Check bead convergence separately. See the [MD
 example](md.md#estimate-timestep-bias) for the sign, units and limitations.
 
+## Keep the ring in normal modes
+
+For an unbiased, unconstrained fixed-cell run, try
+`pimd(atoms, model, beads=32, mode_state=True)`. This option keeps
+positions and momenta in normal modes between force calls. One
+transform supplies the bead positions and another returns the forces
+to modes. Observations and exchanges also transform momenta. This can
+save time for a batch of many small walkers. It uses three extra
+bead-sized arrays and changes rounding, so keep the same setting on
+restart. Checkpoints include the mode coordinates and momenta.
+
 ## Checkpoints and restarts
 
 Pass `checkpoint_dir="water-run"` and `checkpoint_interval=500` to save bead positions, momenta, force and thermostat state, logs and frames. Repeat the call with the same settings to resume. Increase `steps` to extend the run to a new **total** length. A checkpoint written with a different model, ensemble or seed raises `ValueError`. Each independent calculation needs its own checkpoint directory. `read_log(checkpoint_dir, structure_id)` and `read_trajectory(checkpoint_dir, structure_id)` read a walker's files from disk.

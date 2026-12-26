@@ -31,13 +31,16 @@ def _walkers():
     return [bulk_structures(16, 1, (1, 6, 8), seed=2)[0], mol]
 
 
-def test_cuda_follows_the_cpu_engine(synthetic, tmp_path):
-    """fp64 CUDA and CPU runs (periodic crystal and molecule, P = 4, a centroid restraint) agree step by step, and a
+@pytest.mark.parametrize("mode_state", [False, True])
+def test_cuda_follows_the_cpu_engine(synthetic, tmp_path, mode_state):
+    """fp64 CUDA and CPU runs (periodic crystal and molecule, P = 4, with and without bias) agree step by step, and a
     CUDA restart continues the CUDA run."""
     from turbomace import load
 
     kw = dict(beads=4, temperature=300.0, timestep=0.25, steps=20, seed=1, log_interval=5, init="free",
               thermostat=PILE(tau=50.0), bias=DistanceRestraint(0, 1, 1.5, 2.0))
+    if mode_state:
+        kw.update(mode_state=True, bias=None)
     cpu = pimd(_walkers(), load(synthetic), **kw)
     gpu = pimd(_walkers(), load(synthetic, device="cuda"), **kw)
     for a, b in zip(cpu, gpu):
