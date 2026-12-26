@@ -13,6 +13,7 @@ shows as a far larger difference.
 Exit status 1 when a check fails."""
 import argparse
 import json
+import math
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -23,9 +24,8 @@ from bench.domain.collect import MARK, parse  # noqa: E402
 DEFAULT_TOL = 1e-8  # eV/atom: well above the summation-order rounding difference
 
 
-def load(sources):
-    """The DD records with energies from records files and job logs: dicts with source, tag, gpus, atoms, energy."""
-    runs = []
+def records(sources):
+    """Yield each DD record with its source, including older runs without an energy trace."""
     for src in sources:
         path = Path(src)
         lines = path.read_text(errors="replace").splitlines()
@@ -42,11 +42,45 @@ def load(sources):
                 if not m or m.group(1) != "DD":
                     continue
                 data, where = parse(m.group(2)), path.name
-            if "energy" not in data or "atoms" not in data:
-                continue
-            runs.append(dict(source=where, tag=data.get("tag", ""), gpus=int(data["gpus"]), atoms=int(data["atoms"]),
-                             energy={int(s): float(e) for s, e, *_ in data["energy"]}))
-    return runs
+            if not isinstance(data, dict) or "raw" in data:
+                raise ValueError(f"{where} contains an unreadable DD record")
+            yield data, where
+
+
+def energy_run(data, where):
+    """Validate before reducing a trace. A duplicate step must never hide a bad energy."""
+    for key in ("atoms", "gpus"):
+        if type(data.get(key)) is not int or data[key] <= 0:
+            raise ValueError(f"{where} needs a positive integer for {key}")
+    trace = data.get("energy")
+    if not isinstance(trace, list) or not trace:
+        raise ValueError(f"{where} needs a nonempty energy trace")
+    energy = {}
+    for row in trace:
+        if not isinstance(row, list) or len(row) < 2:
+            raise ValueError(f"{where} contains an invalid energy row")
+        step, value = row[:2]
+        if type(step) is not int or step < 0 or step in energy:
+            raise ValueError(f"{where} contains an invalid or duplicate energy step {step!r}")
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError(f"{where} needs a finite energy at step {step}")
+        energy[step] = float(value)
+    return dict(source=where, tag=data.get("tag", ""), gpus=data["gpus"], atoms=data["atoms"], energy=energy)
+
+
+def load(sources):
+    """Read energy traces, skipping historical DD records that did not log energies."""
+    return [energy_run(data, where) for data, where in records(sources) if "energy" in data]
+
+
+def counts(text):
+    try:
+        result = tuple(int(g) for g in text.split(","))
+    except ValueError:
+        result = ()
+    if not result or min(result) <= 0 or len(result) != len(set(result)):
+        raise argparse.ArgumentTypeError("expected distinct, positive GPU counts separated by commas")
+    return result
 
 
 def check(runs, tol=DEFAULT_TOL):
@@ -62,7 +96,7 @@ def check(runs, tol=DEFAULT_TOL):
         for r in group:
             steps = set(r["energy"]) & set(ref["energy"])
             if not steps:
-                continue
+                raise ValueError(f"{r['source']} and {ref['source']} share no energy steps for {atoms:,} atoms")
             d = max(abs(r["energy"][s] - ref["energy"][s]) for s in steps) / atoms
             if r["gpus"] not in per or d > per[r["gpus"]][0]:
                 per[r["gpus"]] = (d, r)
@@ -74,14 +108,20 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("sources", nargs="+", help="collect.py records (.jsonl) or job logs")
     ap.add_argument("--tol", type=float, default=DEFAULT_TOL, help="largest difference, eV per atom (default 1e-8)")
-    ap.add_argument("--require", default="", help="GPU counts one structure must cover, e.g. 1,3,6,9")
+    ap.add_argument("--require", type=counts, default=(), help="GPU counts one structure must cover, e.g. 1,3,6,9")
     a = ap.parse_args(argv)
-    need = {int(g) for g in a.require.split(",") if g}
-    runs = load(a.sources)
+    if not math.isfinite(a.tol) or a.tol < 0:
+        ap.error("--tol must be finite and nonnegative")
+    need = set(a.require)
+    try:
+        runs = load(a.sources)
+        res = check(runs, a.tol)
+    except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+        print("FAIL", exc)
+        return 1
     if not runs:
         print("no DD records with energies")
         return 1
-    res = check(runs, a.tol)
     failed, covered = [], []
     print(f"{'atoms':>10}  reference          " + "  per GPU count: largest |dE| per atom (eV)")
     for atoms, r in res.items():
