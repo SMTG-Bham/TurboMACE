@@ -289,6 +289,8 @@ def _runtime_metadata(torch, core, device, hip_backend=None):
         metadata["hip_switches"] = {key: os.environ[key] for key in (
             "TM_HIP_EXPERIMENTAL_GRAPH", "TM_HIP_TORCHSIM", "TM_HIP_POLAR", "TM_HIP_SIMULATION", "TM_HIP_MD_GRAPH",
             "TM_HIP_MD_FUSED", "TM_HIP_RTC_ADD", "TM_HIP_RTC_CACHE",
+            "TM_HIP_RTC_SYMCON", "TM_HIP_SYMCON_NODES", "TM_SYMCON_DFS", "TM_BENCH_HIP_SYMCON",
+            "TM_SYMCON_JIT_MAX", "TM_SYMCON_JIT_PART",
             "TM_HIP_RTC_LIBRARY", "TM_BENCH_HIP_REPLAY", "TM_HIP_DEVICE_GRAPH_EDGES",
             "TM_HIP_DEVICE_GRAPH_CHECK", "TM_GRAPH_SCRATCH", "TM_SORTED_OFFSETS") if key in os.environ}
         metadata["hip_extension_sha256"] = _file_hash(hip_backend.__file__)
@@ -660,6 +662,49 @@ def _resident_call(torch, model, graph, device, force, stress):
     return run
 
 
+HIP_SYMCON = {
+    name: {"TM_BENCH_HIP_SYMCON": name, "TM_SYMCON_DFS": "0" if name == "block" else "1",
+           "TM_HIP_RTC_SYMCON": "1" if name in ("rtc", "pair") else "0",
+           "TM_HIP_SYMCON_NODES": "2" if name == "pair" else "1"}
+    for name in ("block", "walk", "rtc", "pair")
+}
+
+
+def _symcon_delta(mode, before, after, calls):
+    """Exclude earlier calls. A single fallback or an inactive switch invalidates the run."""
+    counters = {"block": "hip_symcon_block", "walk": "hip_symcon_walk", "rtc": "rtc_symcon_launches"}
+    expected = "rtc" if mode == "pair" else mode
+    nodes = {"pair": 2, "rtc": 1}.get(mode, 0)
+    if (mode not in HIP_SYMCON or calls < 1 or after.get("rtc_symcon_nodes") != nodes
+            or after.get("rtc_symcon_fallbacks") != 0):
+        raise ValueError("HIP symmetric contraction schedule unavailable or fell back")
+    delta = {}
+    for name, key in counters.items():
+        a, b = before.get(key), after.get(key)
+        if (type(a) is not int or type(b) is not int or a < 0
+                or (b - a < calls if name == expected else b != a)):
+            raise ValueError(f"unexpected HIP symmetric contraction count for {name}")
+        delta[name] = b - a
+    return {"mode": mode, "calls": calls, "counts": delta,
+            "before": {key: before[key] for key in counters.values()}}
+
+
+def _valid_hip_symcon(row):
+    try:
+        case = row["case"]
+        switches = row["provenance"]["runtime"]["hip_switches"]
+        mode = switches["TM_BENCH_HIP_SYMCON"]
+        memory = row["memory"]
+        saved = memory["hip_timed_symcon"]
+        return (case["device"].startswith("hip") and row["accuracy"]["repeat_bitwise_equal"] is True
+                and switches["TM_HIP_EXPERIMENTAL_GRAPH"] == "0"
+                and all(switches[k] == v for k, v in HIP_SYMCON[mode].items())
+                and saved == _symcon_delta(mode, saved["before"], memory["hip_engine_memory_report"],
+                                           case["samples"] * case["iterations"]))
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def _worker(case, *, hip_events=0):
     import numpy as np
     import torch
@@ -690,6 +735,10 @@ def _worker(case, *, hip_events=0):
     hip_torch = hip and case["scope"] in ("resident", "torchsim")
     if resident and not (hip or cuda):
         raise UnsupportedCase("resident requires HIP or CUDA")
+    symcon = os.environ.get("TM_BENCH_HIP_SYMCON")
+    if symcon is not None and (not hip or symcon not in HIP_SYMCON or os.environ.get("TM_HIP_EXPERIMENTAL_GRAPH") != "0"
+                               or any(os.environ.get(k) != v for k, v in HIP_SYMCON[symcon].items())):
+        raise ValueError("invalid HIP symmetric contraction benchmark switches")
     replay = os.environ.get("TM_BENCH_HIP_REPLAY")
     if replay is not None and (replay not in ("staged", "direct") or not hip or not resident
                                or not case["cache"] or hip_events or os.environ.get("TM_GRAPH") == "0"
@@ -845,10 +894,14 @@ def _worker(case, *, hip_events=0):
         # Fresh process with event profiling. Emit no timing samples or peaks.
         for _ in range(1 + case["warmup"]):
             run()
+        if symcon:
+            before = model.engine.memory_report()
         for i in range(hip_events):
             print(f"TM_HIP_EVENT_BEGIN {i}", file=sys.stderr, flush=True)
             run()
             print(f"TM_HIP_EVENT_END {i}", file=sys.stderr, flush=True)
+        if symcon:
+            _symcon_delta(symcon, before, model.engine.memory_report(), hip_events)
         return {"status": "success", "provenance": provenance}
     # Cold execution includes engine allocation, spline generation and CUDA JIT.
     sync()
@@ -870,7 +923,7 @@ def _worker(case, *, hip_events=0):
             "Torch peaks exclude native engine workspace and cover timed samples only.")
     track_builder = (hip and scope in ("graph", "resident") and not case["cache"]
                      and "TM_HIP_DEVICE_GRAPH_EDGES" in os.environ)
-    if replay or track_builder:
+    if replay or track_builder or symcon:
         pre_timing = model.engine.memory_report()
     watch = _EnvironmentWatch(case)
     samples, sample_ns = [], []
@@ -899,6 +952,9 @@ def _worker(case, *, hip_events=0):
         memory["hip_engine_memory_report"] = model.engine.memory_report()
         _check_hip_sender(provenance["runtime"], memory["hip_engine_memory_report"],
                           sum(map(len, atoms)) if scope in ("graph", "resident") and force else None)
+        if symcon:
+            memory["hip_timed_symcon"] = _symcon_delta(
+                symcon, pre_timing, memory["hip_engine_memory_report"], case["samples"] * case["iterations"])
         if replay:
             memory["hip_timed_replay"] = _replay_delta(
                 pre_timing, memory["hip_engine_memory_report"], replay, case["samples"] * case["iterations"])
@@ -1055,7 +1111,8 @@ def _valid_hip_sender(row):
             and policy["chunk_rows"] >= 0 and row["accuracy"].get("repeat_bitwise_equal") is True)
 
 
-def _comparable_provenance(row, compare_hip_sender=False, compare_hip_replay=False, compare_hip_builder=False):
+def _comparable_provenance(row, compare_hip_sender=False, compare_hip_replay=False, compare_hip_builder=False,
+                           compare_hip_symcon=False):
     provenance = dict(row.get("provenance", {}))
     runtime = dict(provenance.get("runtime", {}))
     # Extension code is expected to change when measuring an optimization.
@@ -1064,6 +1121,8 @@ def _comparable_provenance(row, compare_hip_sender=False, compare_hip_replay=Fal
     if compare_hip_sender and row.get("case", {}).get("device", "").startswith("hip"):
         # A sender-only comparison holds even the HIP extension binary fixed.
         runtime.pop("hip_sender", None)
+    elif compare_hip_symcon:
+        runtime["hip_switches"] = {k: v for k, v in runtime["hip_switches"].items() if k not in HIP_SYMCON["walk"]}
     elif compare_hip_replay or compare_hip_builder:
         switch = "TM_BENCH_HIP_REPLAY" if compare_hip_replay else "TM_HIP_DEVICE_GRAPH_EDGES"
         runtime["hip_switches"] = {k: v for k, v in runtime["hip_switches"].items() if k != switch}
@@ -1178,7 +1237,8 @@ def _report_controlled(rows):
 
 
 def compare_reports(baseline, candidate, threshold=0.03, require_controlled=False, strict=False, *,
-                    compare_hip_sender=False, compare_hip_replay=False, compare_hip_builder=False):
+                    compare_hip_sender=False, compare_hip_replay=False, compare_hip_builder=False,
+                    compare_hip_symcon=False):
     """Fail closed on missing cases, failed accuracy or changed benchmark inputs.
 
     Noise rule. Reports from bench/cpu_gate.py carry the median of every interleaved round
@@ -1189,7 +1249,7 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
     reports without rounds (a single process per case), use the plain median rule. `require_controlled` makes a case
     without a confirmed controlled environment (including for every interleaved round) incomparable.
     """
-    if sum((compare_hip_sender, compare_hip_replay, compare_hip_builder)) > 1:
+    if sum((compare_hip_sender, compare_hip_replay, compare_hip_builder, compare_hip_symcon)) > 1:
         raise ValueError("change only one HIP policy in a comparison")
     if not math.isfinite(threshold) or threshold < 0:
         raise ValueError("threshold must be finite and nonnegative")
@@ -1229,11 +1289,13 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
                                      or left["memory"]["hip_timed_replay"]["staging_bytes"] !=
                                      right["memory"]["hip_timed_replay"]["staging_bytes_avoided"]):
             reason = "HIP replay comparison needs matched staged and direct replays and bitwise repeats"
+        elif compare_hip_symcon and not all(_valid_hip_symcon(item) for item in (left, right)):
+            reason = "HIP symmetric contraction comparison needs verified schedules and bitwise repeats"
         elif compare_hip_builder and (not _valid_hip_builder(left, False) or not _valid_hip_builder(right, True)):
             reason = "HIP graph comparison needs uncached host and device builds and bitwise repeats"
         elif not left.get("provenance") or (
-                _comparable_provenance(left, compare_hip_sender, compare_hip_replay, compare_hip_builder) !=
-                _comparable_provenance(right, compare_hip_sender, compare_hip_replay, compare_hip_builder)):
+                _comparable_provenance(left, compare_hip_sender, compare_hip_replay, compare_hip_builder, compare_hip_symcon) !=
+                _comparable_provenance(right, compare_hip_sender, compare_hip_replay, compare_hip_builder, compare_hip_symcon)):
             reason = "model, fixture, dependencies, hardware or build/runtime settings changed"
         elif require_controlled and not all(_environment_controlled(item) for item in (left, right)):
             warnings = _environment_warnings_of(left, right)
@@ -1243,6 +1305,10 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
             row.update(status="incomparable", reason=reason)
             incomparable = True
         else:
+            if compare_hip_symcon:
+                for key, item in (("baseline", left), ("candidate", right)):
+                    row[key + "_peak_bytes"] = item["memory"]["hip_owned_device"]["peak_bytes"]
+                    row[key + "_symcon"] = item["memory"]["hip_timed_symcon"]
             if compare_hip_builder:
                 for key, item in (("baseline", left), ("candidate", right)):
                     row[key + "_peak_bytes"] = item["memory"]["hip_owned_device"]["peak_bytes"]
@@ -1411,6 +1477,8 @@ def main(argv=None):
     compare.add_argument("--strict", action="store_true", help="plain median rule: ignore the round medians of cpu_gate reports")
     compare.add_argument("--require-controlled", action="store_true",
                          help="require verified control for both measurements of each case")
+    compare.add_argument("--compare-hip-symcon", action="store_true",
+                         help="compare verified symmetric contraction schedules on the same HIP binary")
     compare.add_argument("--compare-hip-builder", action="store_true",
                          help="compare uncached host and hipCUB graph construction with the same HIP binary")
     compare.add_argument("--compare-hip-replay", action="store_true",
@@ -1452,7 +1520,8 @@ def main(argv=None):
                                      json.loads(Path(args.candidate).read_text()), args.threshold,
                                      args.require_controlled, args.strict, compare_hip_sender=args.compare_hip_sender,
                                      compare_hip_replay=args.compare_hip_replay,
-                                     compare_hip_builder=args.compare_hip_builder)
+                                     compare_hip_builder=args.compare_hip_builder,
+                                     compare_hip_symcon=args.compare_hip_symcon)
             if args.output:
                 _write_json(args.output, result)
             print(json.dumps(result, indent=2))

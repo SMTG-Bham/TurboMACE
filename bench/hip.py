@@ -116,6 +116,8 @@ def main(argv=None):
                         help="require host or hipCUB construction on every uncached graph or resident call")
     parser.add_argument("--replay", choices=("staged", "direct"),
                         help="require experimental HIP graph replay on every timed resident call")
+    parser.add_argument("--symcon", choices=tuple(suite.HIP_SYMCON),
+                        help="verify block, generic walk, one-node HIPRTC or paired HIPRTC symmetric contractions")
     parser.add_argument("--sender", choices=("block", "wave"), help="override TM_HIP_SENDER before loading")
     parser.add_argument("--sender-chunk-rows", type=int, default=0, help="receivers per sender pass (zero for one pass)")
     parser.add_argument("--event-calls", type=int, default=0,
@@ -132,6 +134,8 @@ def main(argv=None):
     cuda = args.device.startswith("cuda")
     if args.graph_builder and (cuda or args.cache or set(args.scopes) - {"graph", "resident"}):
         parser.error("--graph-builder requires --no-cache and HIP graph or resident cases")
+    if args.symcon and (cuda or args.replay):
+        parser.error("--symcon needs eager HIP execution")
     if args.replay and (cuda or args.scopes != ["resident"] or not args.cache or args.event_calls):
         parser.error("--replay needs cached HIP --scopes resident without --event-calls")
     if cuda and ("graph" in args.scopes or args.sender or args.sender_chunk_rows or args.event_calls):
@@ -153,6 +157,9 @@ def main(argv=None):
                 print(f"{suite.case_id(case)}  {case['device']} {case['scope']} {case['radial']} {case['precision']}")
             return 0
         def run(case, env, timeout):
+            if args.symcon:
+                env.update(suite.HIP_SYMCON[args.symcon])
+                env["TM_HIP_EXPERIMENTAL_GRAPH"] = "0"
             if args.sender:
                 env["TM_HIP_SENDER"] = args.sender
             if not cuda:

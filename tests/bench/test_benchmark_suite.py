@@ -789,3 +789,41 @@ def test_builder_counts_require_timed_dispatch_at_threshold():
     for bad in ({}, report(3, 7), report(2, 9), report(2, 3)):
         with pytest.raises(ValueError, match="graph build count"):
             suite._builder_delta(before, bad, 100, 100, 5)
+
+@pytest.mark.parametrize("baseline,candidate", [("block", "walk"), ("walk", "rtc"), ("rtc", "pair")])
+def test_symcon_comparison_requires_timed_calls_and_matching_binary(hip_report, baseline, candidate):
+    other = deepcopy(hip_report)
+    for report, mode in ((hip_report, baseline), (other, candidate)):
+        item, = report["results"]
+        item["accuracy"]["repeat_bitwise_equal"] = True
+        runtime = item["provenance"]["runtime"]
+        runtime["hip_switches"] = {**suite.HIP_SYMCON[mode], "TM_HIP_EXPERIMENTAL_GRAPH": "0",
+                                   "TM_SYMCON_JIT_PART": "64"}
+        before = {"hip_symcon_block": 0, "hip_symcon_walk": 0, "rtc_symcon_launches": 0}
+        key = "hip_symcon_" + mode if mode in ("block", "walk") else "rtc_symcon_launches"
+        before[key] = 12
+        after = {**before, key: 24, "rtc_symcon_fallbacks": 0, "rtc_symcon_nodes": {"rtc": 1, "pair": 2}.get(mode, 0)}
+        item["memory"]["hip_engine_memory_report"] = after
+        item["memory"]["hip_timed_symcon"] = suite._symcon_delta(mode, before, after, 6)
+
+    def compare():
+        return suite.compare_reports(hip_report, other, compare_hip_symcon=True)
+
+    assert suite.compare_reports(hip_report, other)["status"] == "incomparable"
+    assert compare()["status"] == "pass"
+    assert compare()["comparisons"][0]["candidate_symcon"]["mode"] == candidate
+    with pytest.raises(ValueError, match="one HIP policy"):
+        suite.compare_reports(hip_report, other, compare_hip_symcon=True, compare_hip_sender=True)
+    item["timing"]["median_seconds"] = 1.031
+    assert compare()["status"] == "fail"
+    for mapping, field, change in ((runtime, "hip_extension_sha256", "rebuilt"),
+                                   (runtime["hip_switches"], "TM_SYMCON_JIT_PART", "128"),
+                                   (runtime["hip_switches"], "TM_HIP_EXPERIMENTAL_GRAPH", "1"),
+                                   (item["accuracy"], "repeat_bitwise_equal", False),
+                                   (item["memory"]["hip_timed_symcon"], "calls", 5),
+                                   (after, key, 12), (after, "hip_symcon_block", 1),
+                                   (after, "rtc_symcon_fallbacks", 1), (after, "rtc_symcon_nodes", 4)):
+        previous = mapping[field]
+        mapping[field] = change
+        assert compare()["status"] == "incomparable", field
+        mapping[field] = previous

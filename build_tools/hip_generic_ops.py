@@ -236,10 +236,13 @@ def _symcon(source: str) -> str:
     fields += "  hip_detail::rtc::SymconKernels rtc_symcon;\n"
     prepare = _replace(prepare, "    if (dfs && walk_ok) upload_walk();",
                        "    if (dfs && walk_ok) upload_walk();\n    rtc_symcon.prepare(E, *this, sizeof(fp) == 4);")
-    forward = _replace(forward, "    if (use_walk()) {",
-                       "    if (rtc_symcon.launch(E, *this, true)) return;\n    if (use_walk()) {")
-    backward = _replace(backward, "    if (use_walk()) {",
-                        "    if (rtc_symcon.launch(E, *this, false)) return;\n    if (use_walk()) {")
+    def with_dispatch(body, direction):
+        return _replace(body, "    if (use_walk()) {", f"""    if (rtc_symcon.launch(E, *this, {direction})) return;
+    ++(use_walk() ? E.hip_symcon_walk : E.hip_symcon_block);
+    if (use_walk()) {{""")
+
+    forward = with_dispatch(forward, "true")
+    backward = with_dispatch(backward, "false")
     return kernels + fields + members + prepare + forward + """
   bool use_walk() const { return dfs && walk_ok; }
 """ + backward + """
