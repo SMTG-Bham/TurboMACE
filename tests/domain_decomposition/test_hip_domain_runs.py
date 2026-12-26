@@ -91,6 +91,44 @@ def _check_md(result, ref, resumed=False):
     result.domain.close()
 
 
+def _relaxations(model, one, atoms, dims):
+    from ase import Atoms
+    from turbomace.constraints import FixAtoms
+    from turbomace.relax import (BFGS, BFGSLineSearch, CellAwareBFGS, ExpCell, FIRE, FIRE2, FrechetCell,
+                                 LBFGS, LBFGSLineSearch, MDMin, NoCell, Relaxation, StrainCell, UnitCell)
+
+    # A nonstationary dimer straddles the cut. Run to convergence as well as checking truncated trajectories.
+    pair = Atoms("CC", positions=[[5.15, 3., 3.], [6.85, 3., 3.]], cell=[12., 7., 7.], pbc=True)
+    expected = Relaxation(one, optimizer=LBFGS(), skin=0.1).run(pair, steps=20, fmax=1e-5)
+    done = Relaxation(model, optimizer=LBFGS(), domains=dims, skin=0.1).run(pair, steps=20, fmax=1e-5)
+    assert done.converged and expected.converged and 0 < done.steps == expected.steps
+    np.testing.assert_allclose(done.atoms.positions, expected.atoms.positions, atol=1e-9, rtol=0)
+    assert np.linalg.norm(done.atoms.get_forces(), axis=1).max() < 1e-5
+    done.domain.close()
+    cases = [(FIRE(), NoCell()), (FIRE2(), UnitCell(pressure=0.2)), (MDMin(), StrainCell()),
+             (LBFGS(), ExpCell(pressure=0.1)), (CellAwareBFGS(), ExpCell()), (BFGS(), NoCell()),
+             (BFGSLineSearch(), FrechetCell()), (LBFGSLineSearch(), ExpCell())]
+    for opt, cell in cases:
+        fixed = isinstance(cell, NoCell)
+        options = dict(optimizer=opt, cell=cell, skin=0.01, halo_buffer_mb=0.003,
+                       constraints=[FixAtoms([0, 8])] if fixed else None)
+        got, stats = Relaxation(model, domains=dims, **options).run(atoms, steps=3, fmax=1e-8, return_stats=True)
+        ref = Relaxation(one, **options).run(atoms, steps=3, fmax=1e-8)
+        assert not got.failed and (got.steps, got.converged) == (ref.steps, ref.converged)
+        assert got.energy == pytest.approx(ref.energy, abs=1e-9, rel=0)
+        assert stats.rebuilds >= 1 and got.domain._hip
+        dom = got.domain
+        assert dom.stats["halo_buffer_bytes"] <= 2 * max(0.003 * 2**20, max(dom.send_off[-1], dom.recv_off[-1]) * 8)
+        np.testing.assert_allclose(got.atoms.positions, ref.atoms.positions, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(got.atoms.cell.array, ref.atoms.cell.array, rtol=0, atol=1e-8)
+        np.testing.assert_allclose(got.atoms.get_forces(), ref.atoms.get_forces(), rtol=0, atol=1e-8)
+        if fixed:
+            np.testing.assert_allclose(got.atoms.positions[[0, 8]], atoms.positions[[0, 8]], rtol=0, atol=1e-10)
+        else:
+            np.testing.assert_allclose(got.atoms.get_stress(), ref.atoms.get_stress(), rtol=0, atol=1e-8)
+        got.domain.close()
+
+
 def _worker(rank, size, port, out, native):
     os.environ.update(RANK=str(rank), WORLD_SIZE=str(size), LOCAL_RANK=str(rank), MASTER_ADDR="127.0.0.1",
                       MASTER_PORT=str(port), OMP_NUM_THREADS="1", TM_HIP_DOMAINS="1", TM_HIP_SIMULATION="1")
@@ -132,6 +170,14 @@ def _worker(rank, size, port, out, native):
                     assert bool((result.domain.atoms.ids == 0).any()) == (rank == 1)
                 ref = _dynamics(one, case).run(atoms, steps=4)
                 _check_md(result, ref)
+            if not native:
+                from turbomace.relax import Relaxation
+
+                model.reject = rank == 0
+                with pytest.raises((ValueError, RuntimeError), match="injected|another"):
+                    Relaxation(model, domains="auto").run(atoms, steps=2)
+                model.reject = False
+            _relaxations(model, one, atoms, (2, 1, 1))
             part = _dynamics(model, "gle", (2, 1, 1)).run(atoms, steps=2, checkpoint_dir=out, checkpoint_interval=2)
             assert not part.failed
             part.domain.close()
@@ -144,6 +190,7 @@ def _worker(rank, size, port, out, native):
                 resumed = _dynamics(model, "gle", "auto").run(atoms, steps=4, checkpoint_dir=out)
                 assert resumed.domain.grid.P == 1 and list(resumed.log["step"]) == [3, 4]
                 _check_md(resumed, ref, resumed=True)
+                _relaxations(model, one, atoms, (1, 1, 1))
     finally:
         if dist.is_initialized():
             dist.destroy_process_group()
