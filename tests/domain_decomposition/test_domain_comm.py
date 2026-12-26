@@ -279,3 +279,26 @@ def test_shm_halo_rejects_mismatched_segments_and_cleans_up_on_peer_failure(tmp_
     with pytest.raises(RuntimeError, match="lost peer"):
         halo.setup([0, 1], [1], [0, 1], [1], 8)
     assert not list(tmp_path.iterdir())
+
+
+def test_hip_ranks_map_visible_devices_and_stage_over_gloo(fake_init, monkeypatch):
+    import torch
+    from turbomace.domain_decomposition import init_from_slurm
+
+    monkeypatch.setenv("RANK", "6")
+    monkeypatch.setenv("WORLD_SIZE", "8")
+    monkeypatch.setenv("LOCAL_RANK", "2")
+    with pytest.raises(ValueError, match="gloo"):
+        init_from_slurm("nccl", device="hip")
+    monkeypatch.setattr(torch.version, "hip", None)
+    with pytest.raises(RuntimeError, match="ROCm"):
+        init_from_slurm("gloo", device="hip")
+    monkeypatch.setattr(torch.version, "hip", "6.3")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    assert init_from_slurm("gloo", device="hip") == (6, 8, "cuda:2")
+    assert fake_init.device == "cuda:2" and "device_id" not in fake_init.init[1]
+    fake_init.gpus = 2
+    with pytest.raises(ValueError, match="local rank"):
+        init_from_slurm("gloo", device="hip")
+    fake_init.gpus = 1  # a scheduler can expose only this rank's GPU
+    assert init_from_slurm("gloo", device="hip") == (6, 8, "cuda:0")

@@ -60,6 +60,10 @@ def init_from_slurm(backend: str = "nccl", connect_timeout_s: Optional[float] = 
     example ``srun -n 2 -c 48 --cpu-bind=cores`` on a two-socket node, ``OMP_NUM_THREADS=48``,
     ``OMP_PLACES=cores``, ``OMP_PROC_BIND=close``). ``None`` (default): this process's GPU.
 
+    On ROCm, use ``init_from_slurm("gloo", device="hip")``. This returns
+    ``cuda:<index>`` for PyTorch tensors. Load the TurboMACE model on
+    ``hip:<index>`` using the same rank-local index.
+
     The ranks first meet at ``MASTER_ADDR:MASTER_PORT`` (rank 0 hosts the store). On newly allocated nodes the first
     ``import torch``/``turbomace`` from a slow shared file system can take minutes, so they wait up to
     ``connect_timeout_s`` (default ``TM_DD_CONNECT_TIMEOUT``, else 30 minutes) for each other, instead of
@@ -77,8 +81,17 @@ def init_from_slurm(backend: str = "nccl", connect_timeout_s: Optional[float] = 
     local = int(env.get("LOCAL_RANK", rank) if explicit else env.get("SLURM_LOCALID", rank))
     os.environ.setdefault("MASTER_ADDR", "127.0.0.1")
     os.environ.setdefault("MASTER_PORT", "29517")
-    if device is not None and device != "cpu":
-        raise ValueError(f"device must be None (this process's GPU) or 'cpu', not {device!r}")
+    hip = device == "hip"
+    if device is not None and device != "cpu" and not hip:
+        raise ValueError(f"device must be None, 'cpu' or 'hip', got {device!r}")
+    if hip:
+        if backend != "gloo":
+            raise ValueError("HIP ranks need backend='gloo' for host-staged transfers")
+        if not torch.version.hip or not torch.cuda.is_available():
+            raise RuntimeError("HIP ranks require ROCm PyTorch and a visible AMD device")
+        count = torch.cuda.device_count()
+        if local < 0 or (count > 1 and local >= count):
+            raise ValueError("HIP local rank exceeds visible devices, select one GPU per process")
     if device == "cpu":
         if backend != "gloo":
             raise ValueError("CPU ranks need backend='gloo'")
@@ -87,7 +100,7 @@ def init_from_slurm(backend: str = "nccl", connect_timeout_s: Optional[float] = 
         torch.cuda.set_device(device)
     if not dist.is_initialized():
         kw = dict(rank=rank, world_size=size)
-        if device != "cpu":
+        if device != "cpu" and not hip:
             kw["device_id"] = torch.device(device)
         if "TORCHELASTIC_RUN_ID" in env:  # torchrun's agent already serves the store at MASTER_PORT
             dist.init_process_group(backend, **kw)
@@ -108,7 +121,8 @@ class Comm:
         self.group = group
         self.rank = dist.get_rank(group)
         self.size = dist.get_world_size(group)
-        self.nccl = dist.get_backend(group) == "nccl"
+        self.backend = dist.get_backend(group)
+        self.nccl = self.backend == "nccl"
 
     def _global(self, r: int) -> int:
         import torch.distributed as dist

@@ -72,17 +72,24 @@ class DomainSystem:
         neighbour-list rebuild after a call that ran in tiles. ``TM_HALO_OVERLAP`` overrides it (``0`` off). The two
         orders agree to rounding.
     halo_transport : str, optional
-        Gaudi2 only. The default (``None`` or ``"host"``) stages feature rows through Gloo. ``"hccl"``
+        Experimental HIP domains (``TM_HIP_DOMAINS=1``) require synchronous host staging with Gloo
+        and a short-range model on the rank's current device. Use ``None`` or ``"host"``.
+        On Gaudi2, the default (``None`` or ``"host"``) stages feature rows through Gloo. ``"hccl"``
         uses the optional HCCL library for supported layers and keeps Gloo for the others and for
         reductions. Select the same transport on every rank and call :meth:`close` before teardown.
     """
+
+    _hip = False
 
     def __init__(self, model, atoms, comm, skin: float = 0.0, halo_buffer_mb: float = 256.0, features=None,
                  polar=None, halo_overlap: bool | None = None, halo_transport: str | None = None):
         if not getattr(model, "supports_domains", True):
             raise NotImplementedError(f"{type(model).__name__} does not support domain decomposition")
-        if getattr(model, "is_hip", False):
-            raise NotImplementedError("HIP domain decomposition and halo exchange are not implemented")
+        self._hip = getattr(model, "is_hip", False)
+        if self._hip:
+            from ._hip import validate
+
+            validate(model, atoms, comm, halo_transport, halo_overlap, polar, halo_buffer_mb)
         # the CPU engine (its Python-bound halo): one process per domain, rows exchanged through host memory
         self.cpu = str(getattr(model, "device", "")).split(":")[0] == "cpu" and not getattr(model, "is_metal", False)
         if getattr(model, "is_metal", False):
@@ -125,11 +132,15 @@ class DomainSystem:
                 from ..gaudi.hccl import _HcclHalo
 
                 self._hccl = _HcclHalo(engine.rt, comm)
-        elif halo_transport is not None:
-            raise ValueError("halo_transport is specific to Gaudi2 models")
+        elif halo_transport is not None and not self._hip:
+            raise ValueError("halo_transport is specific to Gaudi2 or HIP models")
 
     def close(self):
-        """Release this system's optional HCCL communicator. Subsequent calls use host staging."""
+        """Release the optional HCCL communicator or the current HIP domain graph."""
+        if self._hip and self.version is not None:
+            self.tm.engine.clear_halo()
+            self.tm.engine.set_owned_rows(-1, -1)
+            self.version = None
         if self._hccl is not None:
             self._hccl.close()
             self._hccl = None
@@ -150,8 +161,6 @@ class DomainSystem:
         """Ghosts, local neighbour list, prepared graph and engine halo for the current positions."""
         import torch
 
-        from .._graph_version import next_graph_version
-        from ..neighbors import batched_neighbor_list
 
         at, tm, dev = self.atoms, self.tm, self.atoms.device
         if self._auto_overlap and self.version is not None:  # (here only: the graph's node order depends on it)
@@ -189,6 +198,39 @@ class DomainSystem:
         self.send_off = [0] + np.cumsum([len(x) for x in send_rows]).tolist()
         self.recv_off = [0] + np.cumsum(rc).tolist()
 
+        if self._hip:
+            from ._hip import collective_setup
+
+            try:
+                with collective_setup(self.comm, "graph preparation"):
+                    n_edges = self._prepare_local(ghost_pos, recv_num)
+                self._set_halo()
+            except Exception:
+                self.close()
+                raise
+        else:
+            n_edges = self._prepare_local(ghost_pos, recv_num)
+            if not self.cpu:
+                self._set_halo()
+        self.stats = dict(owned=n_own, ghosts=n_gh, edges=n_edges)
+        # spread over the ranks (max / mean; 1 is perfect balance)
+        tot = torch.tensor([n_own, n_gh, n_edges], dtype=torch.float64, device=dev)
+        mx = tot.clone()
+        self.comm.allreduce(tot)
+        self.comm.allreduce(mx, "max")
+        self._global_owned = int(tot[0])
+        P = self.comm.size
+        for k, name in enumerate(("owned", "ghosts", "edges")):
+            self.stats[f"{name}_imbalance"] = float(mx[k] * P / tot[k]) if float(tot[k]) > 0 else 1.0
+
+    def _prepare_local(self, ghost_pos, recv_num):
+        import torch
+
+        from .._graph_version import next_graph_version
+        from ..neighbors import batched_neighbor_list
+
+        at, tm, dev = self.atoms, self.tm, self.atoms.device
+        n_own, n_gh = len(at), len(ghost_pos)
         pos = torch.cat([at.positions, ghost_pos]).contiguous()
         numbers = torch.cat([at.numbers, recv_num])
         N = n_own + n_gh
@@ -232,6 +274,8 @@ class DomainSystem:
             # One domain has no ghosts and nothing to exchange: the engine runs it as a plain periodic structure
             # (basis kernels, graph replay). The long-range models still sum through the halo's all-reduce.
             self._alone = self.comm.size == 1 and n_gh == 0 and self.polar is None and dev.type == "cuda"
+            if self._hip and not N:
+                self._alone = True  # no segments to send or receive on this rank
             # ghosts after the owned atoms: tiled layers skip them
             tm.engine.set_owned_rows(*((-1, -1) if self._alone else (n_own, N)))
         if snd is None:  # counts-only (an empty list falls back to the arrays)
@@ -253,18 +297,7 @@ class DomainSystem:
         if large and dev.type == "cuda":
             torch.cuda.empty_cache()
         self.pos, self.cell_t, self.n_own, self.n_gh = pos, cell_t, n_own, n_gh
-        if not self.cpu:
-            self._set_halo()
-        self.stats = dict(owned=n_own, ghosts=n_gh, edges=n_edges)
-        # spread over the ranks (max / mean; 1 is perfect balance)
-        tot = torch.tensor([n_own, n_gh, n_edges], dtype=torch.float64, device=dev)
-        mx = tot.clone()
-        self.comm.allreduce(tot)
-        self.comm.allreduce(mx, "max")
-        self._global_owned = int(tot[0])
-        P = self.comm.size
-        for k, name in enumerate(("owned", "ghosts", "edges")):
-            self.stats[f"{name}_imbalance"] = float(mx[k] * P / tot[k]) if float(tot[k]) > 0 else 1.0
+        return n_edges
 
     def _counts_only(self, wanted: bool, n_rows: int, n_own: int, dev) -> bool:
         """The automatic choice of a counts-only graph (``TM_DD_COUNTS`` unset, ``regen_edges`` automatic), made the
@@ -325,10 +358,14 @@ class DomainSystem:
 
         tm, dev = self.tm, self.atoms.device
         width = int(tm.engine.halo_width)
+        if self._hip:
+            width = max(1, width)  # zero exchanges for a one-layer model
         rows = int(max(self.send_off[-1], self.recv_off[-1], 1))
         hd = getattr(tm.engine, "halo_dtype", None)  # Gaudi (#178): float32 features in host buffers
         dtype = (getattr(torch, hd) if isinstance(hd, str) else
                  torch.float32 if type(tm.engine).__name__.endswith("F32") else torch.float64)
+        if self._hip:
+            dtype = torch.float32 if tm.precision == "fp32" else torch.float64
         cols = width
         if self.halo_buffer_mb > 0:  # column chunks that fit the budget (at least one column per row)
             # Every rank must exchange the same column chunks: a message round per chunk, and each segment's
@@ -343,7 +380,18 @@ class DomainSystem:
         if self.cpu:
             self._set_halo_cpu(cols if self.halo_buffer_mb > 0 else 0)
             return
-        need = rows * cols
+        if self._hip:
+            from ._hip import collective_setup
+
+            with collective_setup(self.comm, "halo allocation"):
+                self._allocate_halo(rows * cols, dtype)
+        else:
+            self._allocate_halo(rows * cols, dtype)
+
+    def _allocate_halo(self, need, dtype):
+        import torch
+
+        tm, dev = self.tm, self.atoms.device
         # the engine takes cap // (its rows) columns per round: exactly `cols` on every rank
         self._halo_cap = need
         if self._bufs is None or self._bufs[0].numel() < need or self._bufs[0].dtype != dtype:
@@ -368,8 +416,8 @@ class DomainSystem:
             # while it queues the interior rows; the transfer goes on a stream of its own (on this rank's device: the
             # thread's current device may be another) and only that stream is waited for (a device synchronisation
             # would wait for the interior rows too)
-            overlap = cuda and _halo_overlap(tm)
-            if cuda and not overlap:
+            overlap = cuda and not self._hip and _halo_overlap(tm)
+            if cuda and not overlap and not self._hip:
                 torch.cuda.synchronize(dev)
             t0 = time.perf_counter()
             on_side = torch.cuda.stream(side) if overlap and side is not None else contextlib.nullcontext()
@@ -378,9 +426,9 @@ class DomainSystem:
                     comm.exchange(segments(sendbuf, so, w), self.send_rank, segments(recvbuf, ro, w), self.recv_rank)
                 else:  # ghost rows' gradients back to their owners
                     comm.exchange(segments(sendbuf, ro, w), self.recv_rank, segments(recvbuf, so, w), self.send_rank)
-                if overlap:
+                if overlap or (cuda and self._hip):
                     torch.cuda.current_stream(dev).synchronize()
-            if cuda and not overlap:
+            if cuda and not overlap and not self._hip:
                 torch.cuda.synchronize(dev)
             self._wait += time.perf_counter() - t0
 
@@ -551,7 +599,11 @@ class DomainSystem:
         tm = self.tm
         sendbuf, recvbuf = self._bufs
         # the halo lives only for this call: the model can be used elsewhere in between
-        if self._alone:
+        if self._hip:
+            from ._hip import install
+
+            install(self, forces, stress)
+        elif self._alone:
             pass
         elif getattr(tm.engine, "halo_host", False):  # Gaudi (#178): host tensors, the model moves the rows
             tm.engine.set_halo(list(self.send_off), self._send_idx, list(self.recv_off), self._recv_idx, sendbuf,
@@ -571,7 +623,7 @@ class DomainSystem:
                          external_fields=[list(self.polar.get("external_field", (0.0, 0.0, 0.0)))])
         dev = self.pos.device
         cuda = dev.type == "cuda"
-        if cuda:
+        if cuda and not self._hip:
             torch.cuda.synchronize(dev)
         self._wait, t0 = 0.0, time.perf_counter()
         try:
@@ -579,12 +631,18 @@ class DomainSystem:
                                    forces=forces, virial=stress, features=self.features, node_energy=True,
                                    cells=self.cell_t, **polar)
             if cuda:
-                torch.cuda.synchronize(dev)
+                if self._hip:
+                    torch.cuda.current_stream(dev).synchronize()
+                else:
+                    torch.cuda.synchronize(dev)
         finally:
             tm.engine.clear_halo()
         elapsed = time.perf_counter() - t0
         self._elapsed += elapsed
         self._busy += elapsed - self._wait
+        if self._hip:
+            self.stats.update(halo_buffer_bytes=2 * sendbuf.numel() * sendbuf.element_size(),
+                              halo_exchange_ms=1e3 * self._wait, evaluation_ms=1e3 * elapsed)
         return res
 
     def _allreduce_host(self, ptr, n):
