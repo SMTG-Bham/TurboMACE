@@ -112,6 +112,33 @@ Langevin and its G-JF equivalent. Heat accounting alone does not establish
 the estimator's accuracy for non-splitting VEC dynamics, constraints,
 changing targets or time-dependent biases.
 
+### Include a Langevin piston
+
+For NpT with a G-JF thermostat and a Langevin piston, turn on heat tracking
+for **both** components. Pass the same ensemble when analysing the log.
+Use a window long enough for volume and particle velocities to relax.
+
+```python
+from turbomace.md import GJF, MD, NPT, LangevinPiston, timestep_error
+
+ensemble = NPT(GJF(0.01, track_heat=True),
+               LangevinPiston(pressure=0.1, tau=400, track_heat=True))
+run = MD(model, ensemble=ensemble, timestep=1.0, log_interval=10)
+result = run.run(atoms, steps=50000, temperature=300)
+report = timestep_error(result.log[500:], timestep=1.0, ensemble=ensemble, window=1200)
+print(report["volume"].shift, report["volume"].shift_error)  # Å³
+```
+
+The piston contributes its kinetic energy, its bath heat and
+`P V - N kT ln V` with V in Å³. Here N is one third of the degrees of
+freedom in its force. In molecular mode the piston counts the translating
+centres while the particle kinetic energy still includes rotations.
+The three length pistons in anisotropic mode share the same log-volume
+term. Each bath cancels the kinetic energy change between deterministic
+half kicks, using the velocities already in the integrator. No extra
+model evaluation is needed. Other barostats, including `CRescale`, lack
+this heat accounting. Avoid the estimator for those runs.
+
 ## Neighbour-list skin
 
 The list reaches `r_max + skin` and lasts until an atom has moved half the

@@ -164,6 +164,10 @@ accept two scaling options.
 to include energy transferred to the thermostat in the MD log's `conserved`
 column. The default is `False`. See [heat accounting](../guide/md.md#track-heat-exchanged-with-the-bath).
 
+`LangevinPiston` also accepts `track_heat=False` by default. For [NpT timestep
+diagnostics](../guide/md.md#include-a-langevin-piston), set `track_heat=True`
+on both the piston and `GJF`.
+
 ## Quantum thermal baths
 
 `QTB` and `AdaptiveQTB` use `smooth=True` by default. The noise amplitude rolls off from

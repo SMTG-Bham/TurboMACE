@@ -32,7 +32,7 @@ class TimestepError:
     window: float
 
 
-def _log_scales(log, timestep, temperature, beads):
+def _log_scales(log, timestep, temperature, beads, ensemble):
     names = log.dtype.names
     if log.ndim != 1 or not names or not {"step", "conserved"}.issubset(names) or len(log) < 3:
         raise ValueError("expected a structured MD or PIMD log with step, conserved and at least three rows")
@@ -69,13 +69,21 @@ def _log_scales(log, timestep, temperature, beads):
     if "volume" in names:
         volume = log["volume"]
         if np.isfinite(volume).any() and not np.allclose(volume, volume[0], rtol=1e-12, atol=0.):
-            raise ValueError("timestep_error requires a fixed volume")
+            from .md import GJF, LangevinPiston, NPT
+
+            if ("kinetic" not in names or not isinstance(ensemble, NPT)
+                    or not isinstance(ensemble.thermostat, GJF) or not ensemble.thermostat.track_heat
+                    or not isinstance(ensemble.barostat, LangevinPiston) or not ensemble.barostat.track_heat):
+                raise ValueError("a variable volume requires the GJF and LangevinPiston ensemble with "
+                                 "track_heat=True on both components")
+            if not np.isfinite(volume).all() or (volume <= 0).any():
+                raise ValueError("the volume must be positive and finite")
     return n, dt * stride[0], kt * p
 
 
 def timestep_error(log, *, timestep=None, temperature=None, beads=None, friction=None, window=None,
-                   blocks=8, observables=None):
-    """Estimate timestep shifts and their uncertainty from a stationary, fixed-volume run.
+                   blocks=8, observables=None, ensemble=None):
+    """Estimate timestep shifts and their uncertainty from a stationary run.
 
     For each observable f, compute its covariance with the increase in the heat-inclusive
     conserved energy over the preceding window, divided by kT (P kT with P beads).
@@ -104,6 +112,10 @@ def timestep_error(log, *, timestep=None, temperature=None, beads=None, friction
     observables : mapping, optional
         Names and arrays with one value per log row, for example a bond length.
         By default use all finite floating-point observables except time, target and conserved energy.
+    ensemble : turbomace.md.NPT, optional
+        For a changing volume, supply the actual ensemble used to record the log. Only G-JF with
+        a Langevin piston and heat tracking on both components is supported. Include the piston
+        relaxation in the window.
 
     Returns
     -------
@@ -111,7 +123,7 @@ def timestep_error(log, *, timestep=None, temperature=None, beads=None, friction
         One :class:`~turbomace.md.TimestepError` per observable. Tensor columns are treated component by component.
     """
     log = np.asarray(log)
-    n, spacing, scale = _log_scales(log, timestep, temperature, beads)
+    n, spacing, scale = _log_scales(log, timestep, temperature, beads, ensemble)
     if window is None:
         window = 2 / number("friction", friction)
     samples = number("window", window) / spacing

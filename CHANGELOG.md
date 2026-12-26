@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Track heat and effective energy for isotropic and anisotropic Langevin pistons, including
+  molecular scaling. The timestep estimator accepts NpT logs with tracking on both G-JF
+  and the piston (#1098).
+
 - `timestep_error` estimates first-order shifts and block errors from heat-inclusive
   MD and PIMD logs, including user-supplied observables (#1084).
 
