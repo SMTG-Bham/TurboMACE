@@ -297,6 +297,19 @@ def test_corrected_resident_rejects_before_runtime_or_state_changes(monkeypatch,
     assert model._prepared == (17, 2, 2, 1)
 
 
+def test_reject_alias_of_dispersion_charge_before_output_writes(resident_standin):
+    model, device = resident_standin
+    model.dispersion = object()
+    model._hip_dispersion = True
+    x = device(torch.zeros((2, 3), dtype=torch.float64))
+    indices = device(torch.zeros(2, dtype=torch.int32))
+    charge = device(torch.ones(1, dtype=torch.float64))
+    with pytest.raises(ValueError, match="overlap"):
+        resident.compute(model, x, indices, indices, indices, indices, x, 1, 2, False, False, None, False, False,
+                         None, (charge, None, None), total_charges=charge)
+    assert model.engine.calls is None
+
+
 def test_resident_polar_system_inputs_and_readback(resident_standin):
     from turbomace.model import TurboMACE
 

@@ -1,4 +1,4 @@
-"""Optional DFT-D2, D3 and D4 corrections (CUDA, or host OpenMP float64 with CPU/HIP inference).
+"""Optional DFT-D2, D3 and D4 corrections on the host, CUDA or experimental HIP.
 
 Public geometry and cutoffs use Angstrom. Damping parameters retain the
 published atomic-unit convention (in particular, ``a2`` is in bohr).
@@ -66,7 +66,7 @@ def _method_key(name: str, model: str) -> str:
 
 @dataclass(frozen=True)
 class Dispersion:
-    """Configure an additive correction (CUDA, CPU, or HIP host-array models).
+    """Configure an additive correction for CPU, CUDA, Metal or HIP models.
 
     ``model`` is ``"d3"``, ``"d4"`` or ``"d2"`` (DFT-D2, Grimme 2006). D3 takes ``damping="bj"`` (default,
     Becke-Johnson), ``"zero"`` (zero damping, Grimme 2010), ``"zerom"`` (D3M(0)) or ``"bjm"`` (D3M(BJ); Smith et
@@ -225,18 +225,33 @@ class Dispersion:
     def create_context(self, numbers, device=0, *, charge=None, indices=None):
         """Create a persistent native context for standalone checks or a batch system.
 
-        ``device`` is a CUDA device index, or ``"cpu"`` for the host (OpenMP, float64) context.
+        ``device`` is a CUDA device index, ``"cpu"`` for the host (OpenMP, float64)
+        or ``"hip:N"`` for an experimental AMD context on device N. HIP host
+        evaluations are synchronous. Resident calls use the caller's ROCm stream.
         """
         from . import _core
 
-        host = isinstance(device, str)
+        hip = isinstance(device, str) and (device == "hip" or device.startswith("hip:"))
+        host = isinstance(device, str) and not hip
         native_model = "d4" if self.model == "d4" else "d3"  # DFT-D2 and the D3 dampings share the D3 context
         if host and device != "cpu":
-            raise ValueError("device must be 'cpu' or a nonnegative int32-sized CUDA device index")
-        native = _host_module() if host else _core
+            raise ValueError("device must be 'cpu', 'hip:N' or a nonnegative int32-sized CUDA device index")
+        if hip:
+            from ._hip_backend import initialize_loaded_torch, load_backend
+
+            index = "0" if device == "hip" else device[4:]
+            if not index.isascii() or not index.isdecimal() or int(index) > _INT32_MAX:
+                raise ValueError("device must be hip or hip:N with a nonnegative int32 index")
+            device = int(index)
+            initialize_loaded_torch()
+            native = load_backend()
+            if not getattr(native, "has_experimental_dispersion", False):
+                raise RuntimeError("rebuild the HIP extension with dispersion enabled")
+        else:
+            native = _host_module() if host else _core
         if host and not getattr(native, "has_host_dispersion", False):
             raise RuntimeError("turbomace was built without dispersion support (TURBOMACE_DISPERSION=OFF)")
-        if not host and not getattr(_core, "has_dispersion", False):
+        if not host and not hip and not getattr(_core, "has_dispersion", False):
             raise RuntimeError("turbomace was built without CUDA dispersion support")
         numbers = np.asarray(numbers)
         if (numbers.ndim != 1 or numbers.dtype.kind not in "iu"
@@ -271,7 +286,7 @@ class Dispersion:
             return native.HostDispersionContext(
                 np.ascontiguousarray(numbers, dtype=np.int32), native_model, self.resolved_parameters,
                 self.skin, total_charge, self.ewald, indices=indices)
-        return _core.DispersionContext(
+        return native.DispersionContext(
             np.ascontiguousarray(numbers, dtype=np.int32), native_model, self.resolved_parameters,
             device_index, self.skin, total_charge, self.ewald, indices=indices)
 
@@ -353,7 +368,8 @@ class _DispersionState:
             raise ValueError("dispersion cells must be finite with shape (n_systems, 3, 3)")
         if periodic.shape != (n_systems, 3) or periodic.dtype.kind != "b":
             raise ValueError("dispersion pbc must be boolean with shape (n_systems, 3) or (3,)")
-        charges = self.config.total_charges(n_systems, total_charges)
+        # A polar model may itself use a nonzero total charge with D2 or D3.
+        charges = self.config.total_charges(n_systems, total_charges if self.config.model == "d4" else None)
         key = (version, len(species), n_systems)
         rebuild = version < 0 or key != self._graph_key
         if rebuild:
@@ -391,8 +407,9 @@ class _DispersionState:
             self._input_numbers = numbers.copy()
             self._graph_key = key
         if self.config.model == "d4":
+            previous, self._charges = self._charges, None  # a failed batch must retry every charge
             for s, context in enumerate(self.contexts):
-                if self._charges is None or s >= len(self._charges) or charges[s] != self._charges[s]:
+                if previous is None or s >= len(previous) or charges[s] != previous[s]:
                     context.set_charge(float(charges[s]))
         self._charges = charges.copy()
         return self.contexts, np.ascontiguousarray(cell), np.ascontiguousarray(periodic)
@@ -402,7 +419,21 @@ class _DispersionState:
         return [context.stats for context in self.contexts]
 
     def add_host(self, contexts, cells, pbc, positions, energy, forces=None, virial=None, node_energy=None):
-        """Add each system's host dispersion to float64 C-contiguous NumPy outputs in place."""
+        """Add each system's dispersion to float64 C-contiguous NumPy outputs in place."""
+        if isinstance(self.device, str) and self.device.startswith("hip:"):
+            # Host-array calls use the native synchronous evaluation. Never pass
+            # a NumPy address to a resident context's device entry point.
+            for s, (idx, context) in enumerate(zip(self._system_indices, contexts)):
+                result = context.evaluate(positions[idx], cells[s], pbc[s].tolist(),
+                                          forces is not None, virial is not None, node_energy is not None)
+                energy[s] += result["energy"]
+                if forces is not None:
+                    forces[idx] += result["forces"]
+                if virial is not None:
+                    virial[s] += result["virial"]
+                if node_energy is not None:
+                    node_energy[idx] += result["node_energy"]
+            return
         ptr = lambda a: 0 if a is None else a.ctypes.data  # noqa: E731
         pos, e, f, w, ne = ptr(positions), ptr(energy), ptr(forces), ptr(virial), ptr(node_energy)
         for s, context in enumerate(contexts):

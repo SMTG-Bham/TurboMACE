@@ -162,6 +162,41 @@ def test_batch_contexts_preserve_interleaved_systems_and_update_charge(monkeypat
     assert refreshed[1] is reused[1]
 
 
+def test_partial_charge_update_reapplies_previous_batch(monkeypatch):
+    from types import SimpleNamespace
+
+    def create(*args, **kwargs):
+        context = SimpleNamespace(charge=kwargs["charge"])
+        context.set_charge = lambda value: setattr(context, "charge", value)
+        return context
+
+    monkeypatch.setattr(Dispersion, "create_context", create)
+    state = _DispersionState(Dispersion(model="d4", method="pbe"), [1], "cpu")
+    args = (np.zeros(2, dtype=int), np.arange(2), 2, 7, np.zeros((2, 3, 3)), [False] * 3)
+    ctx, _, _ = state.prepare(*args, total_charges=[0., -1.])
+
+    def fail(value):
+        raise RuntimeError("charge upload failed")
+
+    with monkeypatch.context() as update:
+        update.setattr(ctx[1], "set_charge", fail)
+        with pytest.raises(RuntimeError, match="upload failed"):
+            state.prepare(*args, total_charges=[.5, 1.])
+    assert ctx[0].charge == .5
+    retry, _, _ = state.prepare(*args, total_charges=[0., -1.])
+    assert retry[0] is ctx[0] and [c.charge for c in retry] == [0., -1.]
+
+
+def test_polar_charge_independent_d3_context(monkeypatch):
+    created = []
+    monkeypatch.setattr(Dispersion, "create_context", lambda *args, **kwargs: created.append(kwargs["charge"]))
+    state = _DispersionState(Dispersion(model="d3", method="pbe"), [1], "cpu")
+    for version, charge in [(7, .5), (7, 0.), (8, -2.)]:
+        state.prepare(np.zeros(2, dtype=int), np.zeros(2, dtype=int), 1, version, np.eye(3), [False] * 3,
+                      total_charges=[charge])
+    assert created == [0.]
+
+
 def _cuda_program(**kwargs):
     import torch
     if not getattr(_core, "has_dispersion", False) or not torch.cuda.is_available():

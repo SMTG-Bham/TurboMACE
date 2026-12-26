@@ -12,9 +12,15 @@ from support.dispersion_helpers import (BOHR, HARTREE, FIXTURES, fixture_config 
 from turbomace import Dispersion, _core
 
 
-pytestmark = [pytest.mark.cuda, pytest.mark.skipif(
-    not (getattr(_core, "has_dispersion", False) and torch.cuda.is_available()),
-    reason="needs native CUDA dispersion build and device")]
+@pytest.fixture(params=[pytest.param("cuda", marks=pytest.mark.cuda), pytest.param("hip", marks=pytest.mark.hip)])
+def gpu(request):
+    if request.param == "hip":
+        if not torch.version.hip or not torch.cuda.is_available():
+            pytest.skip("needs ROCm PyTorch and an AMD device")
+        return f"hip:{torch.cuda.current_device()}"
+    if torch.version.hip or not getattr(_core, "has_dispersion", False) or not torch.cuda.is_available():
+        pytest.skip("needs native CUDA dispersion build and device")
+    return torch.cuda.current_device()
 
 
 def _fixture(model, group, name, parameter_set):
@@ -77,12 +83,12 @@ ORACLE_CASES = [
 
 @pytest.mark.parametrize("model,group,name,parameter_set", ORACLE_CASES,
                          ids=["-".join(case) for case in ORACLE_CASES])
-def test_native_and_resident_match_pinned_dispersion_oracles(model, group, name, parameter_set):
+def test_native_and_resident_match_pinned_dispersion_oracles(model, group, name, parameter_set, gpu):
     row = _fixture(model, group, name, parameter_set)
     config = _fixture_config(model, row)
     positions, cell, pbc = _geometry(row)
-    host = config.create_context(row["numbers"]).evaluate(positions, cell, pbc, True, True, True)
-    actual = _resident(config.create_context(row["numbers"]), positions, cell, pbc, charges=model == "d4")
+    host = config.create_context(row["numbers"], device=gpu).evaluate(positions, cell, pbc, True, True, True)
+    actual = _resident(config.create_context(row["numbers"], device=gpu), positions, cell, pbc, charges=model == "d4")
     reference = {"energy": row["energy"] * HARTREE,
                  "forces": -np.array(row["gradient"]) * HARTREE / BOHR,
                  "virial": np.array(row["virial"]) * HARTREE}
@@ -95,10 +101,10 @@ def test_native_and_resident_match_pinned_dispersion_oracles(model, group, name,
 
 
 @pytest.mark.parametrize("model", ["d3", "d4"])
-def test_explicit_neighbor_invalidation_preserves_skin_capacity_and_outputs(model):
+def test_explicit_neighbor_invalidation_preserves_skin_capacity_and_outputs(model, gpu):
     row = _fixture(model, "molecules", "water_dimer", "P2" if model == "d3" else "Q2")
     positions, cell, pbc = _geometry(row)
-    context = _fixture_config(model, row, skin=1.0).create_context(row["numbers"])
+    context = _fixture_config(model, row, skin=1.0).create_context(row["numbers"], device=gpu)
     expected = _resident(context, positions, cell, pbc, charges=model == "d4")
     initial = _stats(context)
     assert initial["rebuilds"] == 1
@@ -123,12 +129,12 @@ def test_explicit_neighbor_invalidation_preserves_skin_capacity_and_outputs(mode
 
 
 @pytest.mark.parametrize("model", ["d3", "d4"])
-def test_changing_cell_cache_matches_forced_rebuild_and_survives_output_changes(model):
+def test_changing_cell_cache_matches_forced_rebuild_and_survives_output_changes(model, gpu):
     """A barostat strain may reuse edges, but must update physical cell values."""
     row = _fixture(model, "periodic", "skewed_triclinic", "P1" if model == "d3" else "Q1")
     positions, cell, pbc = _geometry(row)
-    cached = _fixture_config(model, row, skin=1.0).create_context(row["numbers"])
-    rebuilt = _fixture_config(model, row, skin=0).create_context(row["numbers"])
+    cached = _fixture_config(model, row, skin=1.0).create_context(row["numbers"], device=gpu)
+    rebuilt = _fixture_config(model, row, skin=0).create_context(row["numbers"], device=gpu)
     for step in range(5):
         strain = np.array([[1 + step * 1e-5, step * 3e-6, 0], [0, 1 - step * 1e-5, 0], [0, 0, 1]])
         moved = positions @ strain + step * 1e-4 * np.sin(np.arange(positions.size).reshape(positions.shape))
@@ -146,12 +152,12 @@ def test_changing_cell_cache_matches_forced_rebuild_and_survives_output_changes(
 
 @pytest.mark.parametrize("model", ["d3", "d4"])
 @pytest.mark.parametrize("forces,virial,node_energy", [(False, False, False), (True, True, True)])
-def test_optional_device_outputs_and_nondefault_stream(model, forces, virial, node_energy):
+def test_optional_device_outputs_and_nondefault_stream(model, forces, virial, node_energy, gpu):
     row = _fixture(model, "molecules", "water_dimer", "P2" if model == "d3" else "Q2")
     positions, cell, pbc = _geometry(row)
     config = _fixture_config(model, row)
-    expected = config.create_context(row["numbers"]).evaluate(positions, cell, pbc, True, True, True)
-    context = config.create_context(row["numbers"])
+    expected = config.create_context(row["numbers"], device=gpu).evaluate(positions, cell, pbc, True, True, True)
+    context = config.create_context(row["numbers"], device=gpu)
     stream = torch.cuda.Stream()
     for _ in range(2):
         actual = _resident(context, positions, cell, pbc, forces=forces, virial=virial,
@@ -161,19 +167,19 @@ def test_optional_device_outputs_and_nondefault_stream(model, forces, virial, no
 
 
 @pytest.mark.parametrize("model", ["d3", "d4"])
-def test_context_can_alternate_streams_with_pending_output_consumers(model):
+def test_context_can_alternate_streams_with_pending_output_consumers(model, gpu):
     """Workspace reuse must wait for scatter on the preceding caller stream."""
     row = _fixture(model, "molecules", "water_dimer", "P2" if model == "d3" else "Q2")
     positions, cell, pbc = _geometry(row)
     config = _fixture_config(model, row)
-    context = config.create_context(row["numbers"])
+    context = config.create_context(row["numbers"], device=gpu)
     streams = [torch.cuda.Stream(), torch.cuda.Stream()]
     variants, references = [], []
     for step in range(2):
         moved = positions.copy()
         moved[0, 0] += step * .03
         variants.append(moved)
-        references.append(config.create_context(row["numbers"]).evaluate(moved, cell, pbc, True, True, True))
+        references.append(config.create_context(row["numbers"], device=gpu).evaluate(moved, cell, pbc, True, True, True))
     pending = []
     for stream, moved, expected in zip(streams, variants, references):
         with torch.cuda.stream(stream):
@@ -193,15 +199,15 @@ def test_context_can_alternate_streams_with_pending_output_consumers(model):
 
 
 @pytest.mark.parametrize("model", ["d3", "d4"])
-def test_index_gather_scatter_and_accumulation_preserve_other_systems(model):
+def test_index_gather_scatter_and_accumulation_preserve_other_systems(model, gpu):
     row = _fixture(model, "molecules", "water", "P2" if model == "d3" else "Q2")
     positions, cell, pbc = _geometry(row)
     config = _fixture_config(model, row)
-    expected = config.create_context(row["numbers"]).evaluate(positions, cell, pbc, True, True, True)
+    expected = config.create_context(row["numbers"], device=gpu).evaluate(positions, cell, pbc, True, True, True)
     indices = np.array([5, 1, 3], dtype=np.int32)
     global_positions = np.zeros((7, 3))
     global_positions[indices] = positions
-    context = config.create_context(row["numbers"], indices=indices)
+    context = config.create_context(row["numbers"], device=gpu, indices=indices)
     actual = _resident(context, global_positions, cell, pbc, charges=model == "d4", initial=.25, accumulate=True)
     for key in ("energy", "virial"):
         np.testing.assert_allclose(actual[key], np.asarray(expected[key]) + .25, rtol=2e-10, atol=2e-9)
@@ -216,10 +222,10 @@ def test_index_gather_scatter_and_accumulation_preserve_other_systems(model):
 
 
 @pytest.mark.parametrize("model", ["d3", "d4"])
-def test_nonfinite_device_geometry_rejected_without_poisoning_context(model):
+def test_nonfinite_device_geometry_rejected_without_poisoning_context(model, gpu):
     row = _fixture(model, "molecules", "water", "P1" if model == "d3" else "Q1")
     positions, cell, pbc = _geometry(row)
-    context = _fixture_config(model, row).create_context(row["numbers"])
+    context = _fixture_config(model, row).create_context(row["numbers"], device=gpu)
     expected = _resident(context, positions, cell, pbc)
     for value in (np.nan, np.inf):
         broken = positions.copy()
@@ -230,10 +236,10 @@ def test_nonfinite_device_geometry_rejected_without_poisoning_context(model):
 
 
 @pytest.mark.parametrize("model", ["d3", "d4"])
-def test_host_metadata_validation_and_device_context_reuse(model):
+def test_host_metadata_validation_and_device_context_reuse(model, gpu):
     row = _fixture(model, "molecules", "water", "P1" if model == "d3" else "Q1")
     positions, cell, pbc = _geometry(row)
-    context = _fixture_config(model, row).create_context(row["numbers"])
+    context = _fixture_config(model, row).create_context(row["numbers"], device=gpu)
     with pytest.raises((ValueError, RuntimeError)):
         context.evaluate(positions[:-1], cell, pbc, True, True, False)
     with pytest.raises((ValueError, RuntimeError)):
@@ -248,7 +254,7 @@ def test_host_metadata_validation_and_device_context_reuse(model):
     _assert_outputs(actual, host, keys=("energy", "forces", "node_energy"))
 
 
-def test_d4_minres_charge_update_and_resident_parity():
+def test_d4_minres_charge_update_and_resident_parity(gpu):
     """120 atoms selects MINRES rather than the <=111-atom shared-memory LU."""
     row = _fixture("d4", "molecules", "water", "Q1")
     water, cell, pbc = _geometry(row)
@@ -256,30 +262,30 @@ def test_d4_minres_charge_update_and_resident_parity():
     positions = (water[None] + offsets[:, None]).reshape(-1, 3)
     numbers = np.tile(row["numbers"], 40)
     config = Dispersion(model="d4", method="pbe", atm=False, cutoff={"cn": 6, "disp2": 8, "disp3": 5})
-    context = config.create_context(numbers, charge=.5)
+    context = config.create_context(numbers, device=gpu, charge=.5)
     for charge in (.5, -1.0):
         context.set_charge(charge)
-        expected = config.create_context(numbers, charge=charge).evaluate(positions, cell, pbc, True, True, True)
+        expected = config.create_context(numbers, device=gpu, charge=charge).evaluate(positions, cell, pbc, True, True, True)
         actual = _resident(context, positions, cell, pbc, charges=True)
         _assert_outputs(actual, expected, keys=actual.keys(), atol=5e-9)
         np.testing.assert_allclose(actual["charges"].sum(), charge, rtol=0, atol=1e-10)
 
 
-def test_d4_resident_partial_periodicity_matches_the_host():
+def test_d4_resident_partial_periodicity_matches_the_host(gpu):
     """A slab through the resident (device) path equals the host evaluation."""
     row = _fixture("d4", "molecules", "water", "Q1")
     positions, _, _ = _geometry(row)
     cell, pbc = np.eye(3) * 15, [True, True, False]
     config = _fixture_config("d4", row)
     host = config.create_context(row["numbers"], device="cpu").evaluate(positions, cell, pbc, True, True, True)
-    actual = _resident(config.create_context(row["numbers"]), positions, cell, pbc, charges=True)
+    actual = _resident(config.create_context(row["numbers"], device=gpu), positions, cell, pbc, charges=True)
     for key in ("energy", "forces", "virial", "node_energy"):
         np.testing.assert_allclose(actual[key], host[key], rtol=1e-9, atol=1e-10, err_msg=key)
 
 
 @pytest.mark.parametrize("model", ["d3", "d4"])
-def test_resident_empty_system_has_zero_outputs(model):
-    context = Dispersion(model=model, method="pbe").create_context(np.array([], dtype=np.int32))
+def test_resident_empty_system_has_zero_outputs(model, gpu):
+    context = Dispersion(model=model, method="pbe").create_context(np.array([], dtype=np.int32), device=gpu)
     actual = _resident(context, np.empty((0, 3)), np.zeros((3, 3)), [False] * 3, charges=model == "d4")
     assert actual["energy"] == 0
     np.testing.assert_array_equal(actual["virial"], np.zeros((3, 3)))

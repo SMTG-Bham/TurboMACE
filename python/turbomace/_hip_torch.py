@@ -141,11 +141,18 @@ def _embedding(model, torch, system, S, features, device):
     return act(x @ weight(spec["proj"]), spec["proj_act"]).contiguous(), per_system, keep
 
 
+def require_dispersion(model):
+    if getattr(model, "dispersion", None) is None:
+        return False
+    if not getattr(model, "_hip_dispersion", False):
+        raise NotImplementedError("HIP resident dispersion needs TM_HIP_DISPERSION=1 at model load")
+    return True
+
+
 def compute(model, positions, species, system, sender, receiver, shifts, n_systems, version,
             forces, virial, features, node_energy, check_geometry, cells, out, *, pbc=None, host_cells=None,
-            total_charges=None, total_spins=None, external_fields=None):
-    if getattr(model, "dispersion", None) is not None:
-        raise NotImplementedError("HIP resident dispersion is not implemented; use explicit host-array evaluation")
+            total_charges=None, total_spins=None, external_fields=None, atomic_numbers=None):
+    dispersion = require_dispersion(model)
     import torch
     from ._hip_backend import resident_backend
     with exclusive(model), torch.no_grad():
@@ -208,19 +215,17 @@ def compute(model, positions, species, system, sender, receiver, shifts, n_syste
         for value in feature_inputs:
             tensor(torch, value, "resident feature", device, value.dtype)
         polar = getattr(model, "is_polar", False)
-        if polar:
-            # Eager electrostatics uses small host inputs even on a caller stream. The
-            # native setter drains the previous call before replacing these arrays.
-            from .polar import set_inputs
-
+        if polar or dispersion:
             hcells = cells if host_cells is None else host_cells
             extras = (hcells, pbc, total_charges, total_spins, external_fields)
-            for t in extras:
+            for t in extras + (atomic_numbers,):
                 if isinstance(t, torch.Tensor) and t.device.type != "cpu":
-                    tensor(torch, t, "resident polar input", device, t.dtype)
+                    tensor(torch, t, "resident system input", device, t.dtype)
                     reads.append(t)
         no_alias(reads + feature_inputs, writes)
         if polar:
+            from .polar import set_inputs
+
             set_inputs(model.engine, S, *extras)
         stream = torch.cuda.current_stream(device)
         # Register ownership before embedding can queue any consumer and then fail
@@ -229,8 +234,12 @@ def compute(model, positions, species, system, sender, receiver, shifts, n_syste
             if value.device.type == "cuda":
                 value.record_stream(stream)
         model.engine.wait_stream(stream.cuda_stream)
-        submitted = False
+        needs_fence = True
         try:
+            if dispersion:
+                # Validate the whole batch and set charges before any result can be written.
+                prepared_dispersion = model._dispersion_state.prepare(
+                    species, system, S, version, hcells, pbc, atomic_numbers, total_charges)
             hx, per_system, keep = _embedding(model, torch, system, S, features, device)
             if hx is not None:
                 model._hx_cache = None  # a later host call must upload its own rows again
@@ -244,16 +253,25 @@ def compute(model, positions, species, system, sender, receiver, shifts, n_syste
                                      ptr(receiver), ptr(shifts), version, forces, virial,
                                      ptr(outputs[0]), ptr(outputs[1]), ptr(outputs[2]), ptr(ne), stream.cuda_stream,
                                      ptr(cells) if image else 0)
-            submitted = True
+            needs_fence = False
             model._hip_pending_stream = stream  # keep caller stream wrapper alive for explicit checks
             if not owned:
                 model._prepared = None
             if check_geometry:
                 model.engine.check_geometry()
+            if dispersion:
+                # The engine's event covers short-range inference only. Extend it
+                # through every scatter, including partial submissions on failure.
+                needs_fence = True
+                contexts, cell_h, pbc_h = prepared_dispersion
+                for s, context in enumerate(contexts):
+                    context.compute_ptr(ptr(positions), cell_h[s], pbc_h[s].tolist(), ptr(outputs[0]) + 8 * s,
+                                        ptr(outputs[1]), ptr(outputs[2]) + 72 * s if virial else 0,
+                                        ptr(ne), 0, stream.cuda_stream, True)
             model._flush_notices()
         finally:
-            if not submitted:
-                # Include embedding work even when pointer validation/submission failed.
+            if needs_fence:
+                # Also fence partial embedding work if pointer validation or submission failed.
                 model.engine.record_stream(stream.cuda_stream)
         result = {"energy": outputs[0]}
         if forces:
@@ -268,8 +286,7 @@ def compute(model, positions, species, system, sender, receiver, shifts, n_syste
 
 
 def prepare_graph(model, species, system, sender, receiver, shifts, n_systems, version):
-    if getattr(model, "dispersion", None) is not None:
-        raise NotImplementedError("HIP resident dispersion is not implemented; use explicit host-array evaluation")
+    require_dispersion(model)
     import torch
     from ._hip_backend import resident_backend
     with exclusive(model):

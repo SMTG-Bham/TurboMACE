@@ -407,11 +407,11 @@ class TurboMACE:
         through its radial basis (see the accuracy documentation). Positions, shifts and outputs remain
         float64 on CPU/CUDA/HIP and the Metal host-array path; resident MPS tensors are float32.
     dispersion : Dispersion, optional
-        Optional DFT-D2, D3 (BJ, zero, D3M) or D4 correction (CUDA, or float64 OpenMP on the host for
-        CPU/HIP/Metal).
-        Geometry and outputs remain in Angstrom/eV. CUDA adds the correction
-        within its native evaluation call. HIP completes output readback, then
-        adds the host correction synchronously before returning the combined result.
+        Optional DFT-D2, D3 (BJ, zero, D3M) or D4 correction. Geometry and outputs
+        remain in Angstrom/eV. CUDA adds the correction within its native call.
+        CPU and Metal use float64 OpenMP. HIP defaults to a synchronous host
+        correction for host arrays. Set ``TM_HIP_DISPERSION=1`` before loading
+        to use AMD kernels for host arrays and resident tensors.
     num_threads : int, optional
         CPU models: OpenMP threads of this model's engine calls (default ``None``: ``OMP_NUM_THREADS``); see
         :attr:`num_threads`.
@@ -516,6 +516,9 @@ class TurboMACE:
 
             initialize_loaded_torch()
             hip_backend = load_backend()
+        self._hip_dispersion = self.is_hip and dispersion is not None and os.environ.get("TM_HIP_DISPERSION") == "1"
+        if self._hip_dispersion and not getattr(hip_backend, "has_experimental_dispersion", False):
+            raise RuntimeError("rebuild the HIP extension with dispersion enabled")
         self.dispersion = dispersion
         self.precision = precision
         if self.is_cuda or self.is_hip:
@@ -659,8 +662,8 @@ class TurboMACE:
         self._dispersion_state = None
         if dispersion is not None:
             from .dispersion import _DispersionState
-            self._dispersion_state = _DispersionState(dispersion, self.atomic_numbers,
-                                                      idx if self.is_cuda else "cpu")
+            target = self.device if self._hip_dispersion else (idx if self.is_cuda else "cpu")
+            self._dispersion_state = _DispersionState(dispersion, self.atomic_numbers, target)
         if elements is not None:
             self.engine.set_present_elements(self.species_of(elements).tolist())
             prepare = getattr(self.engine, "prepare", None) if self.is_cuda else None
@@ -1240,13 +1243,14 @@ class TurboMACE:
             CPU and Metal always validate geometry, independently of this option.
         cells, pbc : array_like, optional
             Required with integer ``shifts`` or an engine-owned graph: ``cells`` as a contiguous float64
-            tensor ``(S, 3, 3)`` on the model's device (CUDA or CPU; on Metal float64 on the CPU or float32 on
+            tensor ``(S, 3, 3)`` on the model's device (CUDA, HIP or CPU; on Metal float64 on the CPU or float32 on
             ``mps``). Required with dispersion:
             row-vector cells in Angstrom, shape ``(S, 3, 3)``, and boolean periodic flags ``(S, 3)`` or ``(3,)``. Host arrays avoid an extra
             device-to-host transfer. D4 takes slabs and wires in a cell of non-zero volume (its charge model sums
-            images in three dimensions for any periodic system). Metal and HIP models add the
-            correction on the host in float64; with resident MPS tensors it is computed from the float32 positions
-            and added to the float32 outputs.
+            images in three dimensions for any periodic system). Metal computes the correction
+            on the host in float64 and adds it to float32 outputs for MPS tensors. HIP resident
+            tensors require ``TM_HIP_DISPERSION=1`` at load time. The neighbour reuse decision and
+            charge solve can synchronize the caller stream.
         atomic_numbers : array_like, optional
             Atomic numbers in input atom order. If omitted, reconstructed from the model's
             species table on graph rebuild. Explicit values must agree with that table.
@@ -1263,7 +1267,7 @@ class TurboMACE:
             MD step graphs pass buffers that keep their addresses, together with the same ``positions`` and
             ``cells`` tensors every call: the engine's captured graph then uses them directly (no staging copies).
             Experimental ROCm additionally accepts a fourth reusable ``node_energy`` buffer when requested;
-            it currently uses eager execution, not HIP graph capture.
+            dispersion runs outside graph capture and may synchronize the stream.
         atom_virial : bool, keyword-only, optional
             Also return per-atom virials (default ``False``; CPU, CUDA and Metal models without polar terms or
             dispersion). Not together with ``out``.
@@ -1347,7 +1351,7 @@ class TurboMACE:
             return compute(self, positions, species, system, sender, receiver, shifts, n_systems, version,
                            forces, virial, features, node_energy, check_geometry, cells, out, pbc=pbc,
                            host_cells=host_cells, total_charges=total_charges, total_spins=total_spins,
-                           external_fields=external_fields)
+                           external_fields=external_fields, atomic_numbers=atomic_numbers)
         if self.is_hip:
             if any(isinstance(t, torch.Tensor) and t.device.type != "cpu"
                    for t in (positions, species, system, sender, receiver, shifts, cells)):
@@ -2433,7 +2437,7 @@ class TurboMACE:
 
     def _add_host_dispersion(self, positions, species, system, S, version, cells, pbc, atomic_numbers,
                              total_charges, energy, F, W, NE):
-        """CPU/HIP/Metal host-array models: add each system's host correction to NumPy outputs in place."""
+        """CPU/HIP/Metal host-array models: add each system's correction to NumPy outputs in place."""
         state = self._dispersion_state
         contexts, host_cells, host_pbc = state.prepare(species, system, S, version, cells, pbc,
                                                        atomic_numbers, total_charges)
