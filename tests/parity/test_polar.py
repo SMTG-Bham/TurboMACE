@@ -977,7 +977,16 @@ def test_mace_polar_1(size, device, precision):
     tol_q = 1e-10 if precision == "fp64" else 5e-5
     if size != "S" and precision == "fp64":  # the larger models add up to 6e-9 eV per structure (A100 and CPU alike)
         tol_e, tol_f, tol_q = 2e-9, 2e-8, 2e-9
-    for at in (nacl, ion, water):
+    frames = [nacl, ion, water]
+    if device == "cpu" and (precision == "fp64" or size == "S"):
+        # Compressed H/O checks for the reference path and the small model.
+        # The separate 25-frame FP32_CONTRACT sweep in bench.polar_precision
+        # still reports the failing M and L cases in #1119.
+        from bench.polar_precision import compressed_cells
+
+        cells = dict(compressed_cells())
+        frames.extend((cells["base"], cells["rattle-0.02-seed-2"], cells["scale-1.2"]))
+    for at in frames:
         res = []
         for calc in (mc, tc):
             a = at.copy()

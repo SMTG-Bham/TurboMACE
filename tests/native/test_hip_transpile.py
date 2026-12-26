@@ -428,6 +428,11 @@ def test_hiprtc_convolution_shares_the_weight_view_and_disables_capture(tmp_path
     assert "!hip_detail::rtc::conv_recv_enabled() && !E.rtc_conv_recv.tried" in engine
     assert 'E.rtc_conv_recv.report(m, "rtc_conv_recv")' in engine
     assert 'E.rtc_conv_buffer.report(m, "rtc_conv_buffer")' in engine
+    assert 'conv_location_bytes<fp, CConv, HipRadial>' in conv
+    assert 'k_hip_conv_locations<<<' in conv and 'weights.Wm' in conv
+    assert engine.index("conv_loc_prepare(E, Ne,") < engine.index("E.plan(N, grads,")
+    assert engine.index("E.plan(N, grads,") < engine.index("reserve_conv_locations<") < engine.index("++E.loc_seq")
+    assert all(f'm["hip_loc_{key}"]' in engine for key in ("budget", "fills", "hits", "refusals"))
     assert 'm["hip_conv_ops"] = std::count_if(E.ops.begin()' in engine
     assert "hip_detail::plan_conv_buffer<fp>(E, N, Ne, grads)" in engine
     allocation = engine.split("if (E.gh_active && !E.gh_edge.p)", 1)[1].split("E.stale_graph()", 1)[0]
@@ -546,6 +551,60 @@ def test_polar_kind_list_change_fails_closed(tmp_path, translator, monkeypatch):
     monkeypatch.setattr(translator, "POLAR_KINDS", translator.POLAR_KINDS[:-1])
     with pytest.raises(ValueError, match="make_cuda_polar_op kinds changed"):
         translator.generate(ROOT, tmp_path)
+
+
+@pytest.mark.parametrize("scalar", ["float", "double"])
+def test_hip_radial_storage_breakdown(translator, tmp_path, scalar):
+    """Compile the generated accounting with unequal capacities and multiple operators."""
+    from hip_generic_ops import _function
+
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
+    if not compiler:
+        pytest.skip("requires a C++ compiler")
+    translator.generate(ROOT, tmp_path)
+    radial = (tmp_path / "hip_radial.hip").read_text()
+    for name in ("Wm", "dWm", "staged final"):
+        assert f'E.mark("  radial {name}");' in radial
+    source = tmp_path / "storage.cpp"
+    exe = tmp_path / "storage"
+    source.write_text(r"""
+#include <cassert>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+using fp = SCALAR;
+struct Buffer { size_t n = 0; };
+struct COp { virtual ~COp() = default; };
+struct CRadial : COp { struct { Buffer Wm, dWm, Vm, dVm; } R; };
+struct HipNativeEngineImpl { Buffer rex_scratch; std::vector<std::unique_ptr<COp>> ops; };
+""".replace("SCALAR", scalar) + _function(radial, "int64_t rex_held(") + r"""
+int main() {
+  HipNativeEngineImpl E;
+  std::map<std::string, int64_t> m;
+  assert(rex_held(E, &m) == 0);
+  assert(m.size() == 4);
+  E.rex_scratch.n = 17;
+  E.ops.emplace_back(std::make_unique<COp>());
+  for (int i = 1; i <= 2; ++i) {
+    auto p = std::make_unique<CRadial>();
+    p->R.Wm.n = i;
+    p->R.dWm.n = 2 * i;
+    p->R.Vm.n = 3 * i;
+    p->R.dVm.n = 4 * i;
+    E.ops.emplace_back(std::move(p));
+  }
+  const int64_t total = rex_held(E, &m);
+  assert(rex_held(E, nullptr) == total && total == 47 * sizeof(fp));
+  assert(m.at("radial_graph_weights") == 3 * sizeof(fp));
+  assert(m.at("radial_graph_derivatives") == 6 * sizeof(fp));
+  assert(m.at("radial_view_weights") == 9 * sizeof(fp));
+  assert(m.at("radial_view_derivatives") == 12 * sizeof(fp));
+}
+""")
+    subprocess.run([compiler, "-std=c++20", str(source), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
 
 
 def test_hip_profile_format_matches_benchmark_parser(translator, tmp_path):

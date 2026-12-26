@@ -195,7 +195,10 @@ def test_tiled_geometry_and_cutoff(hip_native, variant_cases, precision, radial)
     g, _, _ = build_graph(atoms, m.r_max + .1, m.species_of)
     g.version = 23
     ref = m.compute_graph(g, node_energy=True)
-    exact_bytes = e.memory_report()["radial_exact_planned"]
+    initial = e.memory_report()
+    exact_bytes = initial["radial_exact_planned"]
+    graph_bytes = initial["radial_graph_weights"]
+    assert (graph_bytes > 0) == (radial == "exact")
     tol = 1.e-11 if precision == "fp64" else 1.e-5
     e.tile_rows = 6
     for mode, lazy in ((1, 0), (0, 0), (-1, 1), (1, 1)):
@@ -204,6 +207,9 @@ def test_tiled_geometry_and_cutoff(hip_native, variant_cases, precision, radial)
         report = e.memory_report()
         assert report["tile_rows_active"] == 6
         assert e.geometry_tiled == bool(report["geometry_tiled"])
+        assert report["radial_graph_weights"] == report["radial_graph_derivatives"] == graph_bytes
+        assert report["radial_view_weights"] == report["radial_view_derivatives"] == 0
+        assert report["radial_exact_held"] == report["radial_exact_scratch"] + 2 * graph_bytes
         assert bool(report["harmonics_tiled"]) == (mode != 0)
         if radial == "spline":
             assert_spline_tables_used(m)

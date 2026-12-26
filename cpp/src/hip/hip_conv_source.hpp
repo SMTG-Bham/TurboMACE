@@ -28,7 +28,31 @@ inline int partition_size(const char* raw, int maximum, int fallback) {
 struct Layout {
   int segments;
   size_t spline_bytes, weights_bytes, rows_bytes;
+  bool locations = false;
 };
+
+// Optional leading arguments keep both direct kernel signatures intact.
+// A prepared program can still run directly when a call exceeds the budget.
+inline const char* location_args(Layout layout) {
+  return layout.locations ? "const int* loc_q, const fp* loc_t, " : "";
+}
+
+inline std::string location_lookup(Layout layout, const char* distance) {
+  std::ostringstream o;
+  if (layout.locations) {
+    o << R"RTC(    if (loc_q) {
+      const int q=loc_q[e];
+      if (q<0) continue;
+      row=sp.table+4LL*q*sp.n_out;
+      t=loc_t[2*e];
+      ih=loc_t[2*e+1];
+    } else )RTC";
+  } else {
+    o << "    ";
+  }
+  o << "if (!ws.Wm && !sp.locate(species[s],species_r[n]," << distance << ",row,t,ih)) continue;\n";
+  return o.str();
+}
 
 template <class Real>
 void prelude(std::ostringstream& o, const char* math, Layout layout) {
@@ -101,7 +125,7 @@ std::string forward(const Host& host, const detail::PackedConvSchedule<Real>& p,
   o << "0};\n";
   const int B = block_threads(host);
   o << "extern \"C\" __global__ __launch_bounds__(" << B << ") void tm_conv_fwd(\n"
-    << "    long long N, long long NH, Spline sp, Weights ws, RowRange rows,\n"
+    << "    " << location_args(layout) << "long long N, long long NH, Spline sp, Weights ws, RowRange rows,\n"
     << "    const int* snd, const int* species, const int* species_r, const double* r,\n"
     << "    const fp* Y, int nY, const fp* H, fp* O) {\n"
     << "  constexpr int C=" << host.C << ", B=" << B << ", slabs=(C+B-1)/B;\n"
@@ -112,7 +136,7 @@ std::string forward(const Host& host, const detail::PackedConvSchedule<Real>& p,
   o << "  for (long long e=rows.begin[n];e<rows.end[n];++e) {\n"
     << "    const long long s=snd[e];\n"
     << "    const fp* row=nullptr; fp t=0,ih=0;\n"
-    << "    if (!ws.Wm && !sp.locate(species[s],species_r[n],r[e],row,t,ih)) continue;\n"
+    << location_lookup(layout, "r[e]")
     << "    for (int j=threadIdx.x;j<" << nt << ";j+=B) {\n"
     << "      fp sum=0;\n"
     << "      for (int k=offsets[j];k<offsets[j+1];++k) sum+=cg[k]*Y[e*nY+harmonic[k]];\n"

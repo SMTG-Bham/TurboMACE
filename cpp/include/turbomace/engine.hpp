@@ -178,6 +178,8 @@ struct Op {
   // per-call buffers the op keeps between calls (sized by the graph): reported by memory_report, freed by
   // release_workspace (the next call reallocates them)
   virtual size_t workspace_bytes() const { return 0; }
+  // Active radial interpolation and coefficient bytes, shared rows included (memory_report).
+  virtual const char* radial_mode(size_t&) const { return nullptr; }
   virtual void release_workspace() {}
   // values whose *data* backward() reads, besides those it always may: the planner keeps them alive until
   // then. The default is conservative (every input and the output); ops that read less say so.

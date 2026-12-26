@@ -113,6 +113,8 @@ and sender kernels. For a controlled trial, configure an absolute
 | `TM_HIP_CONV_TERMS` | Receiver budget per launch, 1 to 2048. Each instruction costs one plus its number of coefficients. Defaults are 56 for fp64 and 128 for fp32. |
 | `TM_HIP_CONV_GHBUF=1` | With the generated receiver, store input gradients per edge for an ordered sender sum. |
 | `TM_HIP_CONV_GHBUF_BYTES` | Optional limit on extra edge storage in bytes. Zero refuses every allocation. |
+| `TM_HIP_CONV_LOC=1` | Share cubic spline locations between the generated forward and receiver. Requires both directions. |
+| `TM_HIP_CONV_LOC_BYTES` | Limit extra location storage in bytes. Defaults to 64 MiB. Zero refuses every allocation. |
 
 The forward kernel assigns each output component to a single launch.
 Every lane participates in both shared-memory barriers, including the
@@ -129,6 +131,48 @@ overlapping weight ranges in the receiver, programs over 1 MiB per
 part or schedules requiring more than 32 parts select the corresponding
 fallback. `TM_JIT=0` disables generation. Use eager execution for these
 trials. A launch error propagates to the caller.
+
+### Measure location reuse
+
+The [A100 measurements in #124](https://github.com/SMTG-Bham/TurboMACE/issues/124)
+put the standalone lookup pass at 0.56 ms in a 216.6 ms call. The HIP
+control performs the lookup inside **each** generated part. Splitting to
+avoid spills can repeat the species gather and interval arithmetic.
+The experiment trades these reads and calculations for an extra launch
+and a write followed by reads of 12 bytes per edge in fp32 or 20 in fp64.
+The balance depends on partition count, wave size and memory traffic.
+
+The first consumer computes the row, local coordinate and inverse spacing
+using the same shared or per-pair grid as a direct lookup. At and beyond
+the cutoff, the row is negative. All parts keep their existing coefficient
+layout and accumulation order. The cache expires at every new geometry,
+even with an unchanged neighbour-list version. Only full, untiled passes
+with a single cubic provider qualify. Exact and materialised weights,
+halos, mixed precision, checkpointing and allocation refusals keep direct
+lookup. The generic kernels and sender are unchanged.
+
+Set the HIPRTC library path as above. Start on one idle card, with the
+same pinned CPU, extension, compiler, model and graph in both processes.
+
+```bash
+python -m pytest -m hip -rs tests/backends/hip/test_hip_inference.py -k convolution_locations
+for mode in both locations
+do
+    python -m bench.hip --conv "$mode" --radials spline --scopes graph \
+        --variants residual density --repeats 1 2 --event-calls 2 \
+        --require-controlled --output "lookup-$mode.json"
+done
+python -m bench.suite compare lookup-both.json lookup-locations.json \
+    --compare-hip-conv --require-controlled
+```
+
+The benchmark checks `hip_loc_fills`, `hip_loc_hits` and `hip_loc_refusals`
+across the timed calls. Each cached call must fill once and reuse that
+result on every other forward or receiver pass. `conv_spline_loc` gives
+the retained bytes. Check the energy, force and virial errors, compare
+wall time, atom-steps/s, peak device memory and host RSS, then repeat
+with a local trained model. Keep direct lookup as the default pending
+results on Instinct and Radeon. Investigate regressions above 3%.
 
 ### Measure the sender memory tradeoff
 

@@ -373,6 +373,11 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       "  E.keep_mode = -1; E.lazy_mode = 0; E.narrow_keep = 0;\n"
                       "  E.recompute_inputs = false; E.regrow_tiles = false; E.grow_tiles = false;\n"
                       "  E.node_virial = 1;  // graph-sized geometry/virials; later HIP qualifications\n")
+        source = once(source, "  E.geometry_error.ensure(1);", """  E.geometry_error.ensure(1);
+  if (E.hip_loc_rows && !E.loc_q.p) {
+    hip_detail::rtc::check_prior_error();
+    hip_detail::reserve_conv_locations<hip_detail::OutOfMemory>(E);
+  }""")
         # The generated receiver owns full edge rows only. Re-evaluate the
         # budget before each call and release excess capacity after a shrink.
         source = once(source, "!(E.active_tile_rows && grads && conv_whole_all(E)) && E.choose_ghbuf(N, Ne, grads)",
@@ -422,6 +427,10 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       '  m["rtc_add_launches"] = E.rtc_add_context ? E.rtc_add_context->launches.load() : 0;\n'
                       '  m["rtc_add_fallbacks"] = E.rtc_add_context ? E.rtc_add_context->fallbacks.load() : 0;\n'
                       '  m["hip_conv_ops"] = std::count_if(E.ops.begin(), E.ops.end(), [](const auto& op) { return op->tag == "conv"; });\n'
+                      '  m["hip_loc_budget"] = E.hip_loc_budget;\n'
+                      '  m["hip_loc_fills"] = E.hip_loc_fills;\n'
+                      '  m["hip_loc_hits"] = E.hip_loc_hits;\n'
+                      '  m["hip_loc_refusals"] = E.hip_loc_refusals;\n'
                       '  E.rtc_conv_buffer.report(m, "rtc_conv_buffer");\n'
                       '  m["hip_conv_buffer_parts"] = E.hip_conv_buffer_parts;\n'
                       '  m["hip_gh_gathers"] = E.hip_gh_gathers;\n'
@@ -615,6 +624,8 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
         source = once(source, "  std::vector<std::unique_ptr<COp>> ops;", """  std::shared_ptr<hip_detail::rtc::AddContext> rtc_add_context;
   hip_detail::rtc::Family rtc_conv_fwd, rtc_conv_recv, rtc_conv_buffer;
   int64_t hip_gh_budget = 0, hip_gh_gathers = 0, hip_gh_refusals = 0, hip_conv_buffer_parts = 0;
+  int64_t hip_loc_budget = -1, hip_loc_rows = 0;
+  int64_t hip_loc_fills = 0, hip_loc_hits = 0, hip_loc_refusals = 0;
   int64_t hip_conv_fwd_generic = 0, hip_conv_recv_generic = 0;
   int64_t hip_conv_fwd_parts = 0, hip_conv_recv_parts = 0;
   hip_detail::rtc::Family rtc_symcon;

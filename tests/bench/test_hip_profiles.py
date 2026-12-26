@@ -55,6 +55,7 @@ def test_bench_hip_profiles_only_after_timing(monkeypatch, tmp_path, mismatch):
             if mismatch:
                 p["runtime"]["hip_extension_sha256"] = "other"
             return dict(deepcopy(row), stderr_tail=_sample(0), timing={"median_seconds": 99},
+                        hip_radial_layout={"n_edges": 11, "radial 3 exact": 0},
                         hip_linear_shapes=[{"kind": "gemm", "calls": 4}])
         return dict(row, timing={"median_seconds": .25})
 
@@ -72,6 +73,16 @@ def test_bench_hip_profiles_only_after_timing(monkeypatch, tmp_path, mismatch):
     else:
         assert status == 0 and row["hip_event_profile"]["calls"] == 1
         assert row["hip_event_profile"]["linear_shapes"] == [{"kind": "gemm", "calls": 4}]
+        assert row["hip_event_profile"]["radial_layout"] == {"n_edges": 11, "radial 3 exact": 0}
+
+
+def test_conv_location_scope_and_radial(capsys):
+    for flags in ([], ["--radials", "exact"], ["--radials", "spline", "--scopes", "ase"]):
+        with pytest.raises(SystemExit):
+            hip.main(["--conv", "locations", "--list", *flags])
+        assert "--conv locations needs" in capsys.readouterr().err
+    assert hip.main(["--conv", "locations", "--radials", "spline", "--scopes", "graph", "resident", "--list"]) == 0
+    assert "spline" in capsys.readouterr().out
 
 
 def test_linear_shapes_exclude_warmup_and_omit_unavailable_counts():
@@ -90,3 +101,38 @@ def test_linear_shapes_exclude_warmup_and_omit_unavailable_counts():
         suite._hip_linear_shapes({**old, a: 2}, old)
     with pytest.raises(ValueError, match="too many"):
         suite._hip_linear_shapes(old, {**old, "hip_linear_dropped": 1})
+
+
+def test_estimate_hip_radial_bytes_on_cpu(tmp_path):
+    from bench import hip_radial
+    from turbomace import load
+    from turbomace._testing import make_model
+    from turbomace.export import export_model
+
+    program = export_model(make_model())
+    source, output = tmp_path / "r.tmace", tmp_path / "estimate.json"
+    program.save(str(source))
+    args = ["--estimate", str(source), "--repeats", "1", "2", "--batch", "2", "--output", str(output)]
+    assert hip_radial.main(args) == 0
+    result = json.loads(output.read_text())
+    assert result["batch"] == 2
+    width = sum(op.attrs["n_out"] for op in program.ops if op.op == "radial")
+    assert sum(result["widths"].values()) == width > 0
+    model = load(program, radial="exact")
+    for repeat, item in zip((1, 2), result["estimates"], strict=True):
+        atoms = suite._structures({"structure": {"kind": "bulk", "repeat": repeat, "seed": 1}, "batch": 2},
+                                  program.meta["atomic_numbers"])
+        model.compute(atoms)
+        edges = model.engine.memory_report()["n_edges"]
+        assert item["edges"] == edges > 0
+        assert item["atoms"] == 16 * repeat**3
+        assert item["fp32_weight_and_derivative_bytes"] == edges * width * 8
+        assert item["fp64_weight_and_derivative_bytes"] == edges * width * 16
+    with pytest.raises(ValueError, match="positive"):
+        hip_radial.estimate(source, [0], 1)
+    with pytest.raises(SystemExit):
+        hip_radial.main([str(output), "--repeats", "1", "--output", str(tmp_path / "wrong")])
+    program.meta["embedding"] = {"extra": 1}
+    program.save(str(source))
+    with pytest.raises(ValueError, match="graph inputs"):
+        hip_radial.estimate(source, [1], 1)

@@ -343,6 +343,8 @@ struct COp {
   virtual void poll_jit(CudaEngineImpl&, int64_t /*nodes*/) {}
   virtual void forward(CudaEngineImpl&) = 0;
   virtual void backward(CudaEngineImpl&) {}
+  // Active radial interpolation and coefficient bytes (memory_report).
+  virtual const char* radial_mode(size_t&) const { return nullptr; }
   virtual size_t workspace_bytes() const { return 0; }  // buffers that grow with the graph (memory_report)
   // An optional buffer outside the plan's estimate that the op holds between calls when it is large (CConv's basis
   // products): its bytes (0: none), and freeing it. The op does without it, or allocates it again.
@@ -1598,7 +1600,7 @@ bool mx_gemms(CudaEngineImpl& E, const std::vector<MxGemm>& g, int64_t hoff, con
 // exact radial MLP (cuda_radial.cu): is op an exact-mode radial; planned and held bytes (see rex_scratch)
 bool radial_exact(const COp& op);
 int64_t rex_need(const CudaEngineImpl& E, int64_t Ne);
-int64_t rex_held(const CudaEngineImpl& E);
+int64_t rex_held(const CudaEngineImpl& E, std::map<std::string, int64_t>* report = nullptr);
 // per-view exact radial weights (TM_REX_VIEW): on (env); planned bytes for `edges` tile edges,
 // using `Ne` for providers with an untiled consumer (plan sets view_full); the weights of
 // columns [c0, c1) (widened to whole groups) for the edges of E.gv, indexed by the global edge id and the absolute

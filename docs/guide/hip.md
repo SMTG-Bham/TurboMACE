@@ -728,6 +728,23 @@ The exact radial MLP still materialises graph-sized weights and uses full
 geometry, even when harmonics are tiled. Check `engine.geometry_tiled` and the
 `harmonics_tiled` and `radial_exact_planned` fields of `memory_report()`.
 
+For exact evaluation, `radial_graph_weights` and
+`radial_graph_derivatives` give the retained capacities in bytes. They
+already count towards `op_workspaces`. Both `radial_view_weights` and
+`radial_view_derivatives` remain zero on HIP. The `radial_exact_held`
+total includes all four and the shared `radial_exact_scratch`. Keep these
+overlapping counters separate when interpreting peaks.
+
+Estimate the two graph-sized buffers before allocating a device. The CPU
+command builds the same bulk graphs as `bench.hip`. It counts two scalars
+per directed edge per output column across the radial operators. The
+estimate excludes activations, scratch, skin edges, allocator rounding and
+other model or graph buffers.
+
+```bash
+python -m bench.hip_radial --estimate model.tmace --repeats 1 2 4 8 --output sizes.json
+```
+
 With tiled geometry, `node_virial = 0` replaces the 72-byte per-atom virial
 with tile and system sums for batches of up to 64 systems. The summation
 order changes. Mode `-1` does this only with lazy lists. The default `1`

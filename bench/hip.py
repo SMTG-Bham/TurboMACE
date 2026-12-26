@@ -93,6 +93,8 @@ def _add_profile(row, case, env, timeout, calls):
                 left["hip_extension_sha256"] != right["hip_extension_sha256"]):
             raise ValueError("profile worker provenance changed")
         row["hip_event_profile"] = _event_table(prof["stderr_tail"], calls)
+        if "hip_radial_layout" in prof:
+            row["hip_event_profile"]["radial_layout"] = prof["hip_radial_layout"]
         if prof.get("hip_linear_shapes") is not None:
             row["hip_event_profile"]["linear_shapes"] = prof["hip_linear_shapes"]
     except (KeyError, ValueError) as exc:
@@ -154,6 +156,8 @@ def main(argv=None):
         parser.error("--linear-rows requires eager HIP execution and an integer between 0 and 256")
     if args.conv and (cuda or args.replay):
         parser.error("--conv needs eager HIP execution")
+    if args.conv == "locations" and (set(args.radials) != {"spline"} or set(args.scopes) - {"graph", "resident"}):
+        parser.error("--conv locations needs --radials spline and graph or resident scopes")
     if args.symcon and (cuda or args.replay):
         parser.error("--symcon needs eager HIP execution")
     if args.replay and (cuda or args.scopes != ["resident"] or not args.cache or args.event_calls):

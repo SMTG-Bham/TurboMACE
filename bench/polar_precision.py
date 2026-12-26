@@ -1,4 +1,4 @@
-"""Check MACE-POLAR fp32 on compressed periodic H/O cells against the fp64 reference executor.
+"""Check MACE-POLAR on compressed periodic H/O cells against the fp64 reference executor.
 
 Run from the checkout with an exported model, for example
 python -m bench.polar_precision --model polar-L.tmace --output polar-precision.json
@@ -60,27 +60,66 @@ def compare(actual, reference, n):
     return result
 
 
-def run(program, device, radial):
+def _radial_path(model, radial):
+    """Check each prepared operator. Even one exact fallback invalidates a spline run."""
+    notices = list(model.notices)
+    if model.device == "hpu":
+        # Gaudi only implements spline evaluation. Its per-convolution device
+        # buffers cannot be compared to the native per-radial coefficient counts.
+        providers, total = {}, None
+        matched = model.radial == radial == "spline"
+    else:
+        memory = model.engine.memory_report()
+        providers = {k: int(v) for k, v in memory.items() if k.startswith("radial ")}
+        total = memory.get("spline_tables")
+        matched = bool(providers) and sum(providers.values()) == total
+        for name, size in providers.items():
+            mode = name.split()[-1]
+            if radial == "exact":
+                matched &= mode == "exact" and size == 0
+            else:
+                matched &= mode in ("cubic", "quintic", "xtable") and size > 0
+    if radial == "spline" and any("falling back to the exact radial MLP" in n for n in notices):
+        matched = False
+    error = model.spline_error
+    return {
+        "passed": matched, "operators": providers, "spline_table_bytes": total,
+        "spline_tol": model.spline_tol,
+        "spline_mem_budget": getattr(model, "spline_mem_budget", None),
+        "sampled_spline_error": error if np.isfinite(error) else None, "notices": notices,
+    }
+
+
+def run(program, device, radial, precision="fp32", spline_tol=1e-7, spline_mem_budget=None):
     from turbomace import load
     from turbomace.reference.executor import compute_atoms
 
     if "polar" not in program.meta:
         raise ValueError("expected an exported MACE-POLAR model")
-    model = load(program, device=device, precision="fp32", radial=radial)
+    if not np.isfinite(spline_tol) or spline_tol <= 0:
+        raise ValueError("spline_tol must be finite and positive")
+    model = load(program, device=device, precision=precision, radial=radial,
+                 spline_tol=spline_tol, spline_mem_budget=spline_mem_budget)
     rows = {}
     for label, atoms in compressed_cells():
         ref = compute_atoms(program, [atoms])
         rows[label] = compare(model.compute([atoms]), ref, len(atoms))
     failures = {k: sum(not row[k]["passed"] for row in rows.values()) for k in LIMITS}
-    return {"device": device, "precision": "fp32", "radial": radial, "oracle": "reference-fp64",
-            "limits": LIMITS, "frames": rows, "failures": failures, "passed": not any(failures.values())}
+    path = _radial_path(model, radial)
+    return {"device": device, "precision": precision, "radial": radial, "oracle": "reference-fp64",
+            "radial_check": path, "contract": "FP32_CONTRACT", "limits": LIMITS, "frames": rows,
+            "failures": failures, "passed": path["passed"] and not any(failures.values())}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, type=Path, help="exported MACE-POLAR .tmace file")
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--precision", choices=("fp32", "fp64"), default="fp32",
+                        help="native precision. Both runs check the same fp32 limits")
     parser.add_argument("--radial", choices=("exact", "spline"), default="exact")
+    parser.add_argument("--spline-tol", type=float, default=1e-7)
+    parser.add_argument("--spline-mem-budget", type=int, help="coefficient limit in bytes per radial operator")
     parser.add_argument("--output", type=Path, help="write all frame errors as JSON")
     args = parser.parse_args(argv)
     from turbomace import Program
@@ -88,10 +127,18 @@ def main(argv=None):
     from bench.suite import _file_hash
 
     digest = _file_hash(args.model)
-    report = run(Program.load(str(args.model)), args.device, args.radial)
+    report = run(Program.load(str(args.model)), args.device, args.radial, args.precision,
+                 args.spline_tol, args.spline_mem_budget)
     report["model_sha256"] = digest
     if args.output:
         args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    path = report["radial_check"]
+    print(f"{args.precision} {args.radial} vs reference-fp64  limits {report['contract']}")
+    if path["spline_table_bytes"] is not None:
+        print(f"spline coefficients {path['spline_table_bytes']} bytes  {path['operators']}")
+    if not path["passed"]:
+        print(f"FAILED to verify {args.radial} evaluation for every radial operator. "
+              "Check the engine notices and rebuild the native extension if the report lacks radial entries.")
     for key in LIMITS:
         frames = report["frames"]
         errors = {name: row[key]["scaled_error"] for name, row in frames.items()}
