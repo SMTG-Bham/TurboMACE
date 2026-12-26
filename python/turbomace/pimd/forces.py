@@ -12,8 +12,8 @@ By default one microbatch holds everything, so the engine owns its graph between
 does not fit in memory by itself), and only an out-of-memory error splits it. Each microbatch keeps a Verlet-skin
 neighbour list; all are rebuilt together when any of them could have missed a pair
 (:func:`turbomace.neighbors.skin_bound`). An out-of-memory error
-on CUDA halves the microbatch and evaluates the same coordinates again: the retry is a pure force evaluation (no
-random numbers, no bias, no state change), so it does not change the trajectory.
+on CUDA or HIP halves the microbatch and evaluates the same coordinates again. The retry uses no random
+numbers and leaves the bias and sampler state unchanged.
 
 Model inputs are wrapped per ring polymer: at each rebuild every atom gets the lattice translation that brings its
 centroid into the cell, and all of its beads are shifted by it (``state.image``). The paths in ``q`` stay
@@ -31,12 +31,24 @@ import os
 
 import numpy as np
 
-from .._batching import _is_cuda_oom
+from .._batching import _is_device_oom
 from .._driver_graph import build_graph, graph_inputs
 from .._threads import omp_threads
 from .normal_modes import contract, contraction, expand_forces
 
 __all__ = ["BeadForces", "ContractedForces", "Contraction"]
+
+
+def _bead_device(tm):
+    """Resolve the state device before allocating any bead or propagator tensors."""
+    import torch
+
+    if getattr(tm, "is_hip", False):
+        from .._hip_sim import require_opt_in, simulation_device
+
+        require_opt_in("TM_HIP_PIMD", "path-integral runs on HIP models")
+        return simulation_device(tm, torch, "path-integral sampling")
+    return torch.device(tm.device) if getattr(tm, "is_cuda", False) else torch.device("cpu")
 
 
 def bead_inputs(model, structures):
@@ -98,16 +110,12 @@ class BeadForces:
         from ..model import resolve_potential
 
         tm = resolve_potential(model, "BeadForces", needs=(("compute_torch", "engine"),))
-        if getattr(tm, "is_hip", False):
-            # Without this a HIP model fell through to the CPU-tensor path below, unqualified.
-            raise NotImplementedError("path-integral runs do not support HIP models yet (not qualified on AMD); "
-                                      "load the model on the CPU or CUDA")
         self.tm = tm
-        # A Metal model takes the CPU path: float64 host tensors (the state stays on the CPU), explicit edges with
-        # Cartesian shifts (Metal has no engine-owned graph, see graph_inputs), evaluated in float32 on the GPU
-        # through unified memory. Only CUDA allocation failures halve a microbatch.
-        self.kind = "cuda" if tm.is_cuda else "metal" if getattr(tm, "is_metal", False) else "cpu"
-        self.device = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
+        self.device = _bead_device(tm)
+        # ROCm PyTorch uses cuda:N but owns an independent graph and allocator.
+        # Metal uses float64 host tensors and explicit edges through unified memory.
+        self.kind = ("hip" if getattr(tm, "is_hip", False) else "cuda" if tm.is_cuda
+                     else "metal" if getattr(tm, "is_metal", False) else "cpu")
         if state.device != self.device:
             raise ValueError(f"the state is on {state.device}, the model on {self.device}")
         if not (np.isfinite(skin) and skin >= 0):
@@ -246,9 +254,35 @@ class BeadForces:
             p["graph"] = None
         self._centroid = None
         self._centroid = self._centroid_list(state, x)
-        for p in self.parts:
-            self._build(p, x)
+        i = 0
+        while i < len(self.parts):
+            try:
+                self._build(self.parts[i], x)
+            except RuntimeError as exc:
+                if self.kind != "hip" or not self._split_oom(i, exc):
+                    raise
+                continue
+            i += 1
         self.rebuilds += 1
+
+    def _split_oom(self, i, exc):
+        """Replace only the failed interval, preserving bead-major output offsets."""
+        import torch
+
+        s0, s1 = self.parts[i]["s"]
+        if s1 - s0 == 1 or not _is_device_oom(self.kind, exc):
+            return False
+        if self.kind == "hip":
+            from .._hip_sim import release_for_retry
+
+            release_for_retry(self.tm)
+        self.parts[i]["graph"] = None
+        torch.cuda.empty_cache()
+        mid = (s0 + s1) // 2
+        self.parts[i:i + 1] = [self._part(s0, mid), self._part(mid, s1)]
+        self.budget = max(1, min(self.budget, int(self.sys_rows[mid] - self.sys_rows[s0])))
+        self.retries += 1
+        return True
 
     def _centroid_list(self, state, x):
         """One candidate search per walker. Large spreads and counts-only-sized calls use per-bead searches.
@@ -350,19 +384,12 @@ class BeadForces:
         while i < len(self.parts):
             p = self.parts[i]
             try:
+                if p["graph"] is None:  # a split interval now needs its own explicit edges
+                    self._build(p, x)
                 res = self._call(p, x, virial)
-            except Exception as exc:  # noqa: BLE001 - only CUDA allocation failures are retried
-                (s0, s1) = p["s"]
-                if not _is_cuda_oom(self.kind, exc) or s1 - s0 == 1:
+            except Exception as exc:  # noqa: BLE001 - only allocation failures are retried
+                if not self._split_oom(i, exc):
                     raise
-                torch.cuda.empty_cache()
-                mid = (s0 + s1) // 2
-                halves = [self._part(s0, mid), self._part(mid, s1)]
-                self.parts[i:i + 1] = halves  # two or more parts pass their edges explicitly from now on
-                for h in halves:
-                    self._build(h, x)
-                self.budget = max(1, min(self.budget, int(self.sys_rows[mid] - self.sys_rows[s0])))
-                self.retries += 1
                 continue
             (s0, s1), (r0, r1) = p["s"], p["r"]
             if self.polar:

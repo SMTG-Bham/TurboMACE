@@ -268,10 +268,11 @@ def test_force_only_retry_after_oom():
         BeadForces(tiny, state, max_atoms=10_000)(state)
 
 
-def test_hip_models_are_rejected():
+def test_hip_models_require_opt_in(monkeypatch):
     """A HIP model raises instead of falling through to the CPU-tensor path, unqualified."""
     from ase.build import molecule
 
+    monkeypatch.delenv("TM_HIP_PIMD", raising=False)
     trap = HarmonicTrap(1.0)
     trap.is_hip = True
     state = state_from([molecule("H2O")], P=2)

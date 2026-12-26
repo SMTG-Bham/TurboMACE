@@ -66,7 +66,8 @@ class NativeCentroidBias(CentroidBias):
         if self.history and state.q.is_cuda and not os.getenv("TM_PIMD_GRAPH", "").strip().startswith("0"):
             import torch
 
-            self.side = torch.cuda.Stream(state.device)
+            if not torch.version.hip:
+                self.side = torch.cuda.Stream(state.device)
 
     def rollback_tensors(self):
         # History is append-only. Restoring count also undoes versioned OPES merges.

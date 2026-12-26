@@ -16,7 +16,7 @@ print(out["energy"], out["forces"].shape)
 
 By default, host calls build neighbour lists on CPU and finish device work before returning. Geometry and outputs are float64 at both feature precisions. `max_atoms` bounds batches of independent structures. A typed allocation failure can trigger a smaller batch. An individual structure must still fit.
 
-The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons and thermochemistry](vibrations.md) and [Split independent structures across GPUs](multi-gpu.md) inference can use this route. An explicit D2, D3 or D4 correction runs on the host. Native MD and relaxation have a separate opt-in path on ROCm. PIMD, LAMMPS and domain decomposition have no HIP path. See [Capability matrix](../reference/capabilities.md) for model coverage.
+The ASE calculator, host-driven ASE MD and optimisation, [Vibrations, phonons and thermochemistry](vibrations.md) and [Split independent structures across GPUs](multi-gpu.md) inference can use this route. An explicit D2, D3 or D4 correction runs on the host. Native MD, relaxation and [path-integral MD](hip-runtime-preparation.md#check-batched-bead-forces) have opt-in paths on ROCm. LAMMPS and domain decomposition have no HIP path. See [Capability matrix](../reference/capabilities.md) for model coverage.
 
 ## Check an experimental MACE-POLAR model
 

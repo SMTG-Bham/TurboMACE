@@ -39,7 +39,7 @@ from .estimators import FIELDS, STRESS_LOG_FIELDS, estimators, kinetic_cv_atoms,
 from .barostat import CentroidBarostat
 from .bias import CentroidBias, DistanceRestraint
 from .exchange import ReplicaExchange
-from .forces import bead_input_identity, bead_inputs, path_forces, resolve_contraction
+from .forces import _bead_device, bead_input_identity, bead_inputs, path_forces, resolve_contraction
 from .hma import HMA, HarmonicEstimates
 from .parallel import dispatch_pimd
 from .noise import (BAROSTAT, INIT_MOMENTA, INIT_POSITIONS, THERMOSTAT, counter_tag, hashed_keys, mode_keys,
@@ -632,7 +632,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         not accepted otherwise. Take it at or above the highest frequency of the system (about 4000 for O-H
         stretches), not at a band centre.
     max_atoms : int, optional
-        Atoms per force call (default: every bead of every walker in one call; a CUDA out-of-memory error halves
+        Atoms per force call (default: every bead of every walker in one call; a CUDA or HIP allocation error halves
         it); larger runs are split into microbatches of whole beads.
     log_interval : int
         Log every this many steps (at least 1), and at the start and the end, as :meth:`turbomace.md.MD.run`.
@@ -824,7 +824,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     tm = resolve_potential(model, "pimd", needs=(("compute_torch", "engine"),), device=device, precision=precision,
                            radial=radial, spline_tol=spline_tol, dispersion=dispersion, elements=elements, spline_mem_budget=spline_mem_budget,
                            num_threads=num_threads, head=head)
-    dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
+    dev = _bead_device(tm)
     W = len(items)
     temps = _temperatures(temperature, W)
     if isinstance(thermostat, PIGLET):
@@ -1030,7 +1030,10 @@ class _StepGraphs:
     def __init__(self, device):
         import os
 
-        self.enabled = device.type == "cuda" and not os.environ.get("TM_PIMD_GRAPH", "").strip().startswith("0")
+        import torch
+
+        self.enabled = (device.type == "cuda" and not torch.version.hip
+                        and not os.environ.get("TM_PIMD_GRAPH", "").strip().startswith("0"))
         self.entries = {}
         self.warm = set()
         self.side = self.pool = None
@@ -1152,7 +1155,7 @@ class _Run:
         self.seedtag = seed_tag(config.seed)
         self.n_t = torch.zeros((), dtype=torch.int64, device=state.device)  # steps completed, on the device
         self.graphs = _StepGraphs(state.device)
-        self.kmax = _sync_interval(state.device.type)
+        self.kmax = _sync_interval("hip" if getattr(tm, "is_hip", False) else state.device.type)
         self.chunks_ok = (self.kmax > 1 and skin > 0
                           and (bias is None or (bias.on_device and bias.chunk_safe)))
         self.plan = {"s": 0, "b": 0.0, "reb": 0, "iv": 0, "g": 0.0}

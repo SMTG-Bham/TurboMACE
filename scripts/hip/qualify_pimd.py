@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Qualify the HIP host-batch force route on bead paths saved by CPU PIMD."""
+"""Check frozen PIMD bead forces and optionally run the resident ROCm sampler."""
 from __future__ import annotations
 
 import argparse
@@ -53,7 +53,7 @@ def reference_frames(cpu):
                                                result.kinetic_cv_atoms[frame])
     if any(not np.isfinite(values["forces"]).all() for values in single.values()):
         raise RuntimeError("nonfinite CPU reference")
-    return frames, single, observables, settings
+    return frames, single, observables, settings, structures, results
 
 
 def check_batch(model, frames, reference, observables, settings, *, max_atoms, precision):
@@ -120,13 +120,97 @@ def qualify_mode(model, frames, reference, observables, settings, precision, rep
                 bead_atom_force_evaluations_per_second=repeats * total_atoms / seconds)
 
 
+def check_sampler(actual, reference, precision):
+    """Cross-check every walker and saved bead on the short seeded trajectory."""
+    import numpy as np
+
+    limits = qualification.LIMITS[precision, "exact"]
+    # Additional short-trajectory bounds in Angstrom and ASE momentum units.
+    state_limit = 1e-8 if precision == "fp64" else 1e-5
+    maxima = {}
+
+    def check(name, value, expected, atol):
+        if not np.isfinite(value).all() or not np.isfinite(expected).all():
+            raise AssertionError(f"nonfinite {name}")
+        np.testing.assert_allclose(value, expected, atol=atol, rtol=0, err_msg=name)
+        maxima[name] = max(maxima.get(name, 0.), float(np.abs(value - expected).max()))
+
+    for a, b in zip(actual, reference, strict=True):
+        if a.structure_id != b.structure_id or a.failed or a.steps != b.steps:
+            raise AssertionError("changed walker identity or incomplete PIMD run")
+        np.testing.assert_array_equal(a.trajectory_steps, b.trajectory_steps)
+        np.testing.assert_array_equal(a.log["step"], b.log["step"])
+        n = b.beads.shape[1]
+        check("potential_eV_per_atom", a.log["potential"] / n, b.log["potential"] / n, limits["E"])
+        check("trajectory_angstrom", a.trajectory, b.trajectory, state_limit)
+        check("final_beads_angstrom", a.beads, b.beads, state_limit)
+        check("final_momenta_ase", a.bead_momenta, b.bead_momenta, state_limit)
+        check("centroid_force_eV_per_angstrom", a.centroid_forces, b.centroid_forces, limits["F"])
+        check("kinetic_cv_atoms_eV", a.kinetic_cv_atoms, b.kinetic_cv_atoms, limits["E"])
+    return maxima
+
+
+def resident_mode(model, structures, reference, settings, precision, repeats):
+    """Time complete sampler calls separately from parity, checkpoint and split checks."""
+    from dataclasses import asdict
+    import resource
+    import statistics
+    import torch
+    from turbomace.pimd import pimd
+
+    def run(**options):
+        return pimd(structures, model, return_stats=True, **{**settings, **options})
+
+    def sync():
+        if model.is_hip:
+            torch.cuda.synchronize(device)
+
+    if model.is_hip:
+        device = torch.device("cuda", int(model.device.split(":")[1]))
+        torch.cuda.set_device(device)
+        torch.cuda.reset_peak_memory_stats(device)
+    full, warmup = run()
+    errors = dict(full=check_sampler(full, reference, precision))
+    split, split_stats = run(max_atoms=1)
+    if split_stats.force_batches != len(structures) * settings["beads"]:
+        raise AssertionError("expected one microbatch per bead and walker")
+    errors["microbatches"] = check_sampler(split, reference, precision)
+    with tempfile.TemporaryDirectory() as path:
+        run(steps=2, checkpoint_dir=path)
+        resumed, stats = run(checkpoint_dir=path)
+    if stats.restarted_from != 2:
+        raise AssertionError("expected a restart from step two")
+    errors["checkpoint"] = check_sampler(resumed, reference, precision)
+    elapsed, counters = [], []
+    for _ in range(repeats):
+        sync()
+        start = time.perf_counter()
+        actual, stats = run()
+        sync()
+        elapsed.append(time.perf_counter() - start)
+        counters.append(asdict(stats))
+        check_sampler(actual, full, precision)
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    memory = dict(process_peak_rss_bytes=int(peak if sys.platform == "darwin" else peak * 1024))
+    if model.is_hip:
+        memory.update(torch_peak_allocated_bytes=torch.cuda.max_memory_allocated(device),
+                      torch_peak_reserved_bytes=torch.cuda.max_memory_reserved(device))
+    steps = settings["beads"] * sum(map(len, structures)) * settings["steps"]
+    return dict(max_absolute_errors=errors, wall_seconds=elapsed, warmup=asdict(warmup),
+                microbatches=asdict(split_stats), counters=counters, memory=memory,
+                bead_atom_steps_per_second=steps / statistics.median(elapsed))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, type=Path, help="local .tmace program supporting H and O")
     parser.add_argument("--device", required=True, help="hip, hip:<index>, or cpu to qualify only the reference")
     parser.add_argument("--output", type=Path, required=True, help="new report directory")
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--resident", action="store_true", help="also test the shared sampler and restart")
     args = parser.parse_args(argv)
+    if args.resident:
+        os.environ["TM_HIP_PIMD"] = "1"
     if args.repeats < 1:
         parser.error("--repeats must be positive")
     try:
@@ -150,7 +234,11 @@ def main(argv=None):
             report.update(qualification.provenance(hip, index))
         report["model"] = dict(path=str(args.model.resolve()), sha256=qualification.sha256(args.model))
         cpu = load(args.model, device="cpu", precision="fp64", radial="exact", elements=[1, 8])
-        frames, reference, observables, settings = reference_frames(cpu)
+        frames, reference, observables, settings, structures, expected = reference_frames(cpu)
+        if args.resident:
+            report["scope"] += " plus the shared four-bead sampler"
+            if cpu_only:
+                report["cpu_sampler"] = resident_mode(cpu, structures, expected, settings, "fp64", args.repeats)
         report["pimd"] = settings
         report["cpu_checkpoint"] = dict(split_step=2, final_step=4, identical=True)
         report["frames"] = [qualification.geometry_record(f"step-{step}-bead-{bead}-walker-{walker}", at)
@@ -168,6 +256,10 @@ def main(argv=None):
                     raise RuntimeError("qualification requires the requested native HIP engine")
                 mode.update(qualify_mode(model, frames, reference, observables, settings, precision, args.repeats))
                 mode["native_device_memory"] = hip.memory_stats(index)
+                if args.resident:
+                    hip.reset_peak_memory_stats(index)
+                    mode["resident"] = resident_mode(model, structures, expected, settings, precision, args.repeats)
+                    mode["resident"]["memory"]["hip_owned"] = hip.memory_stats(index)
                 mode["status"] = "passed"
             except Exception as error:
                 mode.update(status="failed", error=f"{type(error).__name__}: {error}")

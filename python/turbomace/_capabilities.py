@@ -228,8 +228,8 @@ FEATURES = (
         metal=_c("yes", "float32 `mps` state from 1024 atoms per call (MD), 6144 (relaxation) and 192 (BFGS); float64 host state below that, for polar models and MACELES and for the components without an `mps` path (`TM_METAL_STATE`)"))),
     dict(id="pimd", group="frontends", label="Path-integral MD", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"),
-        hip=_c("no", "`NotImplementedError`: not qualified on AMD",
-               _src("python/turbomace/pimd/forces.py", "path-integral runs do not support HIP models yet")),
+        hip=_c("partial", "experimental `TM_HIP_PIMD=1` on one ROCm device with a single-head short-range "
+               "model without dispersion", _src("python/turbomace/pimd/forces.py", "TM_HIP_PIMD")),
         metal=_c("yes", "state on the host"))),
     dict(id="vibrations", group="frontends", label="Vibrations and phonons", cells=dict(
         cpu=_c("yes"), cuda=_c("yes"), hip=_c("yes", "host-batched forces"), metal=_c("yes"))),
