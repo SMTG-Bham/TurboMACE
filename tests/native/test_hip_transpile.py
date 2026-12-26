@@ -46,7 +46,8 @@ def test_generated_engine_has_no_nvidia_execution_paths(tmp_path, translator):
     assert "E.gemm(" in node and "lsm::" not in node
     assert "k_conv_bwd_send_blk" in (tmp_path / "hip_conv.hip").read_text()
     manifest = json.loads((tmp_path / "source-manifest.json").read_text())
-    assert len(manifest) == len(translator.STAGES) * 2 + 5
+    assert len(manifest) == len(translator.STAGES) * 2 + 6
+    assert "cpp/src/cuda/cuda_neighbors.cu" in manifest
     assert all(len(value) == 64 for value in manifest.values())
 
 
@@ -746,3 +747,135 @@ def test_generated_direct_hip_graph_io(tmp_path, translator):
     (tmp_path / "direct_io.inc").write_text(engine[start:end])
     run_native_test(tmp_path, "hip_direct_io_test.cpp", flags=("-Wall", "-Wextra", "-Werror"),
                     includes=("tests/native/hip_stub", "cpp/src/hip", tmp_path))
+
+
+def test_generated_device_graph_arrays_against_host(tmp_path, translator):
+    """Exercise the translated kernels, buffer selection and both offset algorithms."""
+    from support.process_helpers import run_native_test
+    from hip_generic_ops import _function
+
+    translator.generate(ROOT, tmp_path)
+    impl = (tmp_path / "hip_engine_impl.cuh").read_text()
+    graph = (tmp_path / "hip_graph.hip").read_text()
+    engine = (tmp_path / "hip_engine.hip").read_text()
+    assert "hip_policy.eligible(N, Ne, S, E.n_elements)" in engine
+    assert engine.index("verify_device_graph(E,") < engine.index("g.sys_edges.upload(se_list)")
+    code = impl[impl.index("struct DGraph {"):impl.index("// The rows the ops work on:")]
+    code += """
+struct HipNativeEngineImpl {
+  hipStream_t stream = nullptr;
+  int n_elements = 0, hx = 0, owned_rows = 0;
+  bool sm80 = false, sm100 = false;
+  int64_t version = -1;
+  DGraph g;
+  turbomace::Graph hg;
+  std::vector<int64_t> row_ptr_h, node_perm, node_inv, edge_perm;
+  bool split_rows(int64_t) const { return false; }
+};
+template <class F> void launch(int blocks, F f) {
+  for (blockIdx.x = 0; blockIdx.x < blocks; ++blockIdx.x)
+    for (threadIdx.x = 0; threadIdx.x < blockDim.x; ++threadIdx.x) f();
+}
+bool morton_wanted(const HipNativeEngineImpl&, int64_t) { return false; }
+template <class... T> void morton_order(T&&...) { assert(false); }
+"""
+    code += _function(graph, "void require_int32_edges(")
+    code += graph[graph.index("__global__ void k_graph_check("):graph.index("__global__ void k_block_of(")]
+    code += graph[graph.index("int key_bits("):graph.index("}  // namespace", graph.index("int key_bits("))]
+    code += graph[graph.index("static __global__ void k_split_key("):graph.index("// ---- spatial node order")]
+    for name in ("bool build_graph_device(", "void ensure_transpose(", "void ensure_sys_edges("):
+        code += _function(graph, name)
+    code = re.sub(r"(\w+)<<<(nblocks\(.*?\)), 256, 0, [\w.]+>>>\((.*?)\);",
+                  r"launch(\2, [&]{ \1(\3); });", code, flags=re.S)
+    assert "<<<" not in code
+    (tmp_path / "generated-device-graph.hpp").write_text(code)
+    run_native_test(tmp_path, "hip_device_graph_test.cpp", includes=(tmp_path, "tests/native/hip_stub",
+                    "cpp/include", "cpp/src/hip"), sources=("cpp/src/common/graph.cpp",))
+    subprocess.run([tmp_path / "hip_device_graph_test", "local-scratch-and-scan"], check=True, timeout=30)
+
+
+def test_neighbor_buffers_and_logical_lane_order(tmp_path, translator):
+    from support.process_helpers import run_native_test
+
+    translator.generate(ROOT, tmp_path)
+    source = (tmp_path / "hip_neighbors.hip").read_text()
+    assert "hip_detail::subgroup::shuffle_up32" in source
+    assert "constexpr int kPairsBlock = 32;" in source
+    assert "supports_pair_buffer" not in source and "k_nl_prep_small" not in source
+    run_native_test(tmp_path, "hip_neighbor_buffers_test.cpp", flags=("-Wall", "-Wextra", "-Werror"),
+                    includes=(tmp_path, "tests/native/hip_stub", "cpp/src/hip", "cpp/include"))
+
+
+def test_generated_neighbor_search_on_host(tmp_path, translator, monkeypatch):
+    """Use the Python search driver and generated geometry with CPU tensors and a serial prefix."""
+    import ctypes as ct
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from ase import Atoms
+    import numpy as np
+    import torch
+    from turbomace import _hip_backend, neighbors
+
+    compiler = shutil.which(os.environ.get("CXX", "c++"))
+    if not compiler:
+        pytest.skip("native tests require a C++ compiler")
+    translator.generate(ROOT, tmp_path)
+    src = (tmp_path / "hip_neighbors.hip").read_text()
+    code = (src[src.index("__device__ __forceinline__ int floor_div"):src.index("__global__ void k_nl_assign")] +
+            src[src.index("constexpr int kPairsBlock"):src.index("template <bool FILL,")])
+    (tmp_path / "generated-neighbor-search.hpp").write_text(code)
+    so = tmp_path / "search.so"
+    subprocess.run([compiler, "-std=c++20", "-shared", "-fPIC", "-ffp-contract=off", "-I", tmp_path,
+                    ROOT / "tests/native/hip_neighbor_search_host.cpp", "-o", so], check=True, timeout=60)
+    kernels = ct.CDLL(str(so))
+    kernels.host_assign.argtypes = [ct.c_int64] + [ct.c_void_p] * 8 + [ct.c_int64]
+    kernels.host_pairs.argtypes = ([ct.c_bool, ct.c_int64] + [ct.c_void_p] * 8 + [ct.c_double, ct.c_bool] +
+                                   [ct.c_void_p] * 7 + [ct.c_int64] * 4)
+    kernels.host_assign.restype = kernels.host_pairs.restype = None
+    shim = SimpleNamespace(has_experimental_neighbors=True, _nl_assign=kernels.host_assign, _nl_pairs=kernels.host_pairs)
+    monkeypatch.setattr(_hip_backend, "load_backend", lambda: shim)
+    monkeypatch.setattr(_hip_backend, "check_tensor_runtime", lambda *args: None)
+    monkeypatch.setattr(torch.version, "hip", "6.3", raising=False)
+    monkeypatch.setattr(torch.cuda, "device", lambda d: nullcontext())
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda d: SimpleNamespace(cuda_stream=0))
+    monkeypatch.setattr(torch.Tensor, "record_stream", lambda *args: None)
+
+    def run(x, cell, pbc, sysidx, cutoff, limit=-1, self=False):
+        return neighbors._cuda_nl_core(torch.as_tensor(x, dtype=torch.float64), np.asarray(cell, dtype=float),
+                                       np.asarray(pbc, dtype=bool), cutoff, torch.as_tensor(sysidx, dtype=torch.int64),
+                                       self_interaction=self, receiver_limit=limit)
+
+    def triples(edges):
+        i, j, s = (v.tolist() for v in edges)
+        return list(zip(i, j, map(tuple, s)))
+
+    cells = np.array([[[3., .7, .1], [0., 2.6, .2], [0., 0., 3.1]],
+                      [[2.5, 0., .2], [.4, 2.9, 0.], [0., 0., 0.]], np.zeros((3, 3))])
+    pbc = [[1, 1, 1], [1, 1, 0], [0, 0, 0]]
+    x = np.random.default_rng(42).uniform(-5., 5., (33, 3))
+    systems = np.arange(len(x)) % 3
+    for radius in (.4, 1.7, 3.7):
+        ref = []
+        for k in range(3):
+            indices = np.flatnonzero(systems == k)
+            atoms = Atoms(numbers=[1] * len(indices), positions=x[indices], cell=cells[k], pbc=pbc[k])
+            i, j, s = neighbors._single_nl(atoms, radius, "native", images=True)
+            ref.extend(triples((indices[i], indices[j], s)))
+        args = x, cells, pbc, systems, radius
+        actual = triples(run(*args))
+        assert sorted(actual) == sorted(ref)
+        assert actual == triples(run(*args))
+        assert [edge for edge in actual if edge[1] < 11] == triples(run(*args, limit=11))
+        assert sorted(triples(run(*args, self=True))) == sorted(ref + [(i, i, (0, 0, 0)) for i in range(len(x))])
+    line = np.array([[0., 0., 0.], [1., 0., 0.]])
+    spec = cells[2:], pbc[2:], [0, 0], 1.
+    assert not triples(run(line, *spec))
+    line[1, 0] = np.nextafter(1., 0.)
+    assert len(triples(run(line, *spec))) == 2
+    with pytest.raises(RuntimeError, match="coincident"):
+        run(line * 0, *spec)
+    with pytest.raises(ValueError, match="system_idx"):
+        run(line, cells[2:], pbc[2:], [0, 1], 1.)
+    line[0, 0] = np.nan
+    with pytest.raises(RuntimeError, match="nonfinite"):
+        run(line, *spec)

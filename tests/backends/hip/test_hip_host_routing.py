@@ -617,3 +617,49 @@ def test_simulation_and_domains_fail_before_device_or_halo_work(hip_factory):
         config._resolve_model()
     with pytest.raises(NotImplementedError, match="domain decomposition"):
         DomainSystem(model, None, None)
+
+
+def test_ase_opt_in_hip_list_uses_selected_device_and_skin_versions(hip_factory, monkeypatch):
+    from ase import Atoms
+    from turbomace import neighbors
+    from turbomace.ase import TurboMACECalculator
+
+    calls = []
+
+    def search(atoms, cutoff, *, images, device):
+        calls.append((device, cutoff))
+        assert images
+        return neighbors._single_nl(atoms, cutoff, "native", images=True)
+
+    model = hip_factory[0](device="hip:2")
+    atoms = Atoms("H2", positions=[[0., 0., 0.], [1., 0., 0.]], cell=[6, 6, 6], pbc=True)
+    monkeypatch.setattr(neighbors, "_hip_nl_numpy", search)
+    atoms.calc = TurboMACECalculator(model, neighbor_backend="hip", skin=.5)
+    assert atoms.get_potential_energy() == 7.
+    builder = atoms.calc.neighbors
+    first = builder.version
+    atoms.positions[1, 0] += .01
+    atoms.get_forces()
+    assert builder.version == first and calls == [(2, model.r_max + .5)]
+    atoms.positions[1, 0] += .6
+    atoms.get_forces()
+    assert builder.version != first and calls == [(2, model.r_max + .5)] * 2
+    atoms.pbc = [True, True, False]
+    atoms.get_forces()
+    assert builder.n_builds == 3
+
+
+def test_hip_neighbor_selection_fails_before_nvidia_access(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from turbomace import neighbors
+
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: pytest.fail("NVIDIA access"))
+    assert neighbors.torchsim_neighbor_list("hip") is neighbors.hip_neighbor_list
+    with pytest.raises(RuntimeError, match="ROCm PyTorch"):
+        neighbors.hip_neighbor_list(None, None, None, 2., None)
+    with pytest.raises(RuntimeError, match="ROCm PyTorch"):
+        neighbors._single_nl(None, 2., "hip")
+    monkeypatch.setattr(torch.version, "hip", "6.3")
+    with pytest.raises(ValueError, match="ROCm positions"):
+        neighbors.hip_neighbor_list(torch.zeros(2, 3), None, None, 2., None)

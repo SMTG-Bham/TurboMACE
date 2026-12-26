@@ -726,3 +726,50 @@ def test_device_pair_rejects_unmatched_or_incomplete_evidence(device_reports, fi
         row["case"]["precision"] = "fp32"
     with pytest.raises(ValueError):
         pair(left, right)
+
+
+def test_graph_builder_comparison_requires_actual_dispatch(hip_report):
+    before = hip_report["results"][0]
+    before["case"].update(scope="resident", cache=False, samples=2, iterations=3)
+    before["case_id"] = suite.case_id(before["case"])
+    hip_report["expected_case_ids"] = [before["case_id"]]
+    before["accuracy"]["repeat_bitwise_equal"] = True
+    before["provenance"]["runtime"]["hip_switches"] = {"TM_HIP_DEVICE_GRAPH_EDGES": "0"}
+    before["memory"]["hip_timed_graph_builds"] = {"host": 6, "device": 0}
+    other = deepcopy(hip_report)
+    after = other["results"][0]
+    runtime = after["provenance"]["runtime"]
+    runtime["hip_switches"]["TM_HIP_DEVICE_GRAPH_EDGES"] = "1"
+    after["memory"]["hip_timed_graph_builds"] = {"host": 0, "device": 6}
+    assert suite.compare_reports(hip_report, other)["status"] == "incomparable"
+
+    def compare():
+        return suite.compare_reports(hip_report, other, compare_hip_builder=True)
+
+    result = compare()
+    assert result["status"] == "pass"
+    assert result["comparisons"][0]["candidate_builds"] == {"host": 0, "device": 6}
+    after["timing"]["median_seconds"] = 1.031
+    assert compare()["status"] == "fail"
+    for obj, key, bad in [(after["memory"], "hip_timed_graph_builds", {"host": 1, "device": 5}),
+                          (runtime, "hip_extension_sha256", "rebuilt"),
+                          (runtime, "hip_switches", {"TM_HIP_DEVICE_GRAPH_EDGES": "1", "TM_SORTED_OFFSETS": "0"}),
+                          (before["accuracy"], "repeat_bitwise_equal", False)]:
+        old, obj[key] = obj[key], bad
+        assert compare()["status"] == "incomparable"
+        obj[key] = old
+    for row in (before, after):
+        row["provenance"]["runtime"]["hip_switches"]["TM_HIP_DEVICE_GRAPH_CHECK"] = "1"
+    assert compare()["status"] == "incomparable"
+
+
+def test_builder_counts_require_timed_dispatch_at_threshold():
+    def report(h, d):
+        return {"hip_host_graph_builds": h, "hip_device_graph_builds": d}
+    before = report(2, 3)
+    assert suite._builder_delta(before, report(7, 3), 99, 100, 5) == dict(host=5, device=0)
+    assert suite._builder_delta(before, report(2, 8), 100, 100, 5) == dict(host=0, device=5)
+    assert suite._builder_delta(before, report(7, 3), 100, 0, 5) == dict(host=5, device=0)
+    for bad in ({}, report(3, 7), report(2, 9), report(2, 3)):
+        with pytest.raises(ValueError, match="graph build count"):
+            suite._builder_delta(before, bad, 100, 100, 5)
