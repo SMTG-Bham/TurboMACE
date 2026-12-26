@@ -19,7 +19,7 @@ from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # the repository root, however this is started
-from bench.domain.collect import MARK, parse  # noqa: E402
+from bench.domain.collect import MARK, job_of, parse  # noqa: E402
 
 DEFAULT_TOL = 1e-8  # eV/atom: well above the summation-order rounding difference
 
@@ -36,14 +36,20 @@ def records(sources):
                 rec = json.loads(line)
                 if rec.get("kind") != "DD":
                     continue
-                data, where = rec["data"], f"{rec.get('log', path.name)} (job {rec.get('job')})"
+                data, job, where = rec["data"], rec.get("job"), rec.get("log", path.name)
             else:
                 m = MARK.search(line)
                 if not m or m.group(1) != "DD":
                     continue
-                data, where = parse(m.group(2)), path.name
+                data, where, job = parse(m.group(2)), path.name, job_of(path)
             if not isinstance(data, dict) or "raw" in data:
                 raise ValueError(f"{where} contains an unreadable DD record")
+            # Prefer the engine's job id to collect.py's filename guess.
+            # A numeric suffix on a log can also be a timestamp.
+            job = data.get("job") or job
+            if job:
+                data["job"] = str(job)
+                where = f"{where} (job {job})"
             yield data, where
 
 

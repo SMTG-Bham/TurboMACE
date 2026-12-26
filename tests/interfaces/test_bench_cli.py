@@ -68,6 +68,7 @@ def test_selectors_and_shortcuts_resolve_to_the_right_driver():
     assert resolve("pimd", ["--dispersion"], ROOT)[0] == "bench.pimd_dispersion"
     water = ["--piglet-xml", "fit.xml", "--output", "study.json"]
     assert resolve("pimd-water", water, ROOT) == ("bench.pimd_water", water)
+    assert resolve("domain", ["--scaling", "x.jsonl"], ROOT) == ("bench.domain.scaling", ["x.jsonl"])
     assert resolve("domain", ["--check", "x.jsonl"], ROOT) == ("bench.domain.check_energies", ["x.jsonl"])
     module, args = resolve("suite", ["run", "--config", "cpu", "--output", "o.json"], ROOT)
     assert module == "bench.suite" and args[2] == str(ROOT / "bench" / "configs" / "cpu.json")
