@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a matched resident benchmark for CUDA and ROCm PyTorch with reusable outputs, explicit synchronization and separate native and Torch memory measurements (#216).
+
 - Allow experimental HIP graph replay to use stable resident input and output buffers with `engine.static_io=True`. Report direct replays and staging bytes in `memory_report()` (#249).
 
 - Add opt-in fixed-point sender sums for deterministic fp32 CUDA inference (`TM_DETERMINISTIC=1 TM_CONV_FIXED=1`). Out-of-range contributions trigger a retry with per-edge rows. The default stays unchanged pending device measurements (#1062).

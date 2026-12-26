@@ -1,7 +1,8 @@
-"""HIP host-array benchmark matrix using the standard reproducible suite reports.
+"""Benchmark HIP with host arrays or resident ROCm tensors.
 
-Requires an installed HIP extension and AMD device. Does not use torch.cuda,
-resident tensors, graphs or JIT. Run ``python -m bench.suite compare`` on the
+Host scopes need the HIP extension and an AMD GPU. The resident scope also
+requires ROCm PyTorch. For matched runs select CUDA and the same resident,
+e2e or ASE scopes on a second machine. Run ``python -m bench.suite compare`` on the
 resulting baseline/candidate reports; see bench/README.md for memory scope.
 """
 
@@ -22,7 +23,7 @@ def make_config(*, device="hip:0", precisions=("fp64", "fp32"), radials=("spline
                 warmup=3, samples=7, iterations=5, cache=True):
     return {
         "schema_version": suite.SCHEMA_VERSION,
-        "name": "hip-host",
+        "name": "hip-host" if device.startswith("hip") and "resident" not in scopes else "device-matrix",
         "defaults": {"device": device, "threads": threads, "warmup": warmup,
                      "samples": samples, "iterations": iterations, "cache": cache},
         "cases": [
@@ -101,7 +102,7 @@ def main(argv=None):
     parser.add_argument("--device", default="hip:0")
     parser.add_argument("--precisions", nargs="+", choices=("fp64", "fp32"), default=["fp64", "fp32"])
     parser.add_argument("--radials", nargs="+", choices=("spline", "exact"), default=["spline", "exact"])
-    parser.add_argument("--scopes", nargs="+", choices=("graph", "e2e", "ase"), default=["graph"])
+    parser.add_argument("--scopes", nargs="+", choices=("graph", "resident", "e2e", "ase"), default=["graph"])
     parser.add_argument("--repeats", nargs="+", type=int, default=[1, 2])
     parser.add_argument("--variants", nargs="+", choices=sorted(suite.VARIANTS), default=["residual"])
     parser.add_argument("--threads", type=int, default=1)
@@ -123,8 +124,11 @@ def main(argv=None):
         parser.error("--event-calls must be nonnegative")
     if args.sender_chunk_rows < 0:
         parser.error("--sender-chunk-rows must be nonnegative")
-    if not args.device.startswith("hip"):
-        parser.error("this matrix requires device hip or hip:index")
+    cuda = args.device.startswith("cuda")
+    if cuda and ("graph" in args.scopes or args.sender or args.sender_chunk_rows or args.event_calls):
+        parser.error("CUDA comparisons require resident, e2e or ASE scopes without HIP-specific options")
+    if not (args.device.startswith("hip") or cuda):
+        parser.error("this matrix requires HIP or a matched CUDA configuration")
     if not args.list and not args.output:
         parser.error("--output is required unless --list is used")
     config = make_config(**{key: getattr(args, key) for key in (
@@ -142,7 +146,8 @@ def main(argv=None):
         def run(case, env, timeout):
             if args.sender:
                 env["TM_HIP_SENDER"] = args.sender
-            env["TM_BENCH_HIP_CHUNK_ROWS"] = str(args.sender_chunk_rows)
+            if not cuda:
+                env["TM_BENCH_HIP_CHUNK_ROWS"] = str(args.sender_chunk_rows)
             row = suite.run_worker(case, env, timeout)
             if args.event_calls and row["status"] == "success":
                 _add_profile(row, case, env, timeout, args.event_calls)

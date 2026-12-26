@@ -63,8 +63,8 @@ def test_hip_metadata_reads_native_api_without_torch_cuda(tmp_path, monkeypatch)
     assert runtime["hip_build_provenance"]["status"] == "unrecorded"
 
 
-@pytest.mark.parametrize("scope", ["graph", "e2e", "ase"])
-def test_hip_worker_uses_synchronous_host_boundary_and_native_memory(monkeypatch, scope):
+@pytest.mark.parametrize("scope", ["graph", "e2e", "ase", "resident"])
+def test_hip_worker_uses_requested_boundary_and_native_memory(monkeypatch, scope):
     np = pytest.importorskip("numpy")
     torch = pytest.importorskip("torch")
     from ase import Atoms
@@ -72,12 +72,18 @@ def test_hip_worker_uses_synchronous_host_boundary_and_native_memory(monkeypatch
     from turbomace import _hip_backend
     from turbomace.program import Program
 
+    events = []
     # This fake only verifies orchestration. It executes no numerical inference.
     class HostModel:
         r_max = 2.0
         is_polar = False  # bench.suite asks for stress only where the model can give it
         spline_error = {}
-        engine = SimpleNamespace(memory_report=lambda: {"node_values": 64, "value 1": 64, "n_nodes": 2})
+        engine = SimpleNamespace(memory_report=lambda: {"node_values": 64, "value 1": 64, "n_nodes": 2},
+                                 check_geometry=lambda: events.append("geometry"))
+
+        def compute_torch(self, *tensors, out, **kwargs):
+            events.append("run")
+            return {key: t.zero_() for key, t in zip(("energy", "forces", "dE_dstrain"), out)}
 
         def species_of(self, numbers):
             return np.zeros(len(numbers), dtype=np.int32)
@@ -97,7 +103,21 @@ def test_hip_worker_uses_synchronous_host_boundary_and_native_memory(monkeypatch
                           device_count=lambda: 1, memory_stats=lambda index: {
                               "current_bytes": 64, "peak_bytes": 96, "scope": "test-owned-allocations"})
     monkeypatch.setattr(_hip_backend, "import_module", lambda name: hip)
-    monkeypatch.setattr(torch, "cuda", SimpleNamespace())
+    if scope == "resident":
+        monkeypatch.setattr(torch.version, "hip", "6.3", raising=False)
+        monkeypatch.setattr(torch, "cuda", SimpleNamespace(
+            is_available=lambda: True, set_device=events.append, synchronize=lambda dev: events.append("sync"),
+            reset_peak_memory_stats=lambda dev: events.append("reset"), mem_get_info=lambda dev: (100, 400),
+            max_memory_allocated=lambda dev: 10, max_memory_reserved=lambda dev: 12))
+        prepare = suite._resident_call
+
+        def resident(torch, model, graph, device, *args):
+            assert device == "cuda:0"
+            return prepare(torch, model, graph, "cpu", *args)
+
+        monkeypatch.setattr(suite, "_resident_call", resident)
+    else:
+        monkeypatch.setattr(torch, "cuda", SimpleNamespace())
     program = Program(meta={"atomic_numbers": [1]}, ops=[], tensors={})
     HostModel.program, HostModel.dispersion, HostModel.device = program, None, "hip:0"
     monkeypatch.setattr(suite, "_model", lambda case: (program, None, {"synthetic": "test"}))
@@ -110,7 +130,8 @@ def test_hip_worker_uses_synchronous_host_boundary_and_native_memory(monkeypatch
         return HostModel()
 
     monkeypatch.setattr(turbomace, "load", load)
-    monkeypatch.setattr(suite, "_runtime_metadata", lambda torch, core, device, backend: {"test": backend is hip})
+    monkeypatch.setattr(suite, "_runtime_metadata", lambda torch, core, device, backend: {
+        "test": backend is hip, "hip_sender": {"sender": "block", "chunk_rows": 0}})
     monkeypatch.setattr(torch, "set_num_interop_threads", lambda threads: None)
     if scope == "ase":
         # Keep the calculator contract under test without requiring isinstance(HostModel, TurboMACE).
@@ -122,5 +143,13 @@ def test_hip_worker_uses_synchronous_host_boundary_and_native_memory(monkeypatch
     assert result["status"] == "success"
     assert result["memory"]["hip_owned_device"]["peak_bytes"] == 96
     assert result["memory"]["hip_engine_memory_report"]["n_nodes"] == 2
-    assert not any("torch_peak" in key or key.startswith("cuda") for key in result["memory"])
-    assert "HIP host call waits" in result["timing"]["clock"]
+    if scope == "resident":
+        assert events == ["cuda:0", "sync", "sync", "run", "sync", "run", "sync", "reset",
+                          "sync", "run", "sync", "geometry", "run", "run"]
+        assert result["memory"]["torch_peak_allocated_bytes"] == 10
+        assert result["memory"]["torch_peak_reserved_bytes"] == 12
+        assert result["memory"]["hip_device_used_after_timing_bytes"] == 300
+        assert "HIP synchronized" in result["timing"]["clock"]
+    else:
+        assert not any("torch_peak" in key or key.startswith("cuda") for key in result["memory"])
+        assert "HIP host call waits" in result["timing"]["clock"]
