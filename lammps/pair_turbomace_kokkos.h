@@ -2,7 +2,8 @@
 
    pair_style turbomace/kk model.tmace [precision fp32|fp64] [chunk N]     (run with -k on g N -sf kk)
 
-   Device resident: positions are read from the KOKKOS device view in place, the edges are built on the GPU
+   On AMD use device hip and -pk kokkos gpu/aware off. Positions stay on the device, packed into row-major
+   order only if needed. The edges are built on the GPU
    from the KOKKOS neighbour list (rebuilt only with it), and forces and per-atom energies stay on the device.
    The per-layer exchange with other ranks goes through device buffers when the MPI is GPU-aware
    (-pk kokkos gpu/aware on, the KOKKOS default when detected) and through pinned host memory otherwise.
@@ -46,6 +47,9 @@ class PairTurboMACEKokkos : public PairTurboMACE {
   DAT::ttransform_kkacc_1d k_eatom;
   Kokkos::View<int *, DeviceType> d_species_of_type, d_active_of_type, d_species, d_sender, d_receiver;
   Kokkos::View<double *, DeviceType> d_frc, d_ne;
+#ifdef TM_KOKKOS_HIP
+  Kokkos::View<double *, DeviceType> d_xyz;
+#endif
   int64_t n_edges = 0;
 };
 

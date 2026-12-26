@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add explicit `device hip` selection to the native LAMMPS and KOKKOS pair styles, with host-staged MPI, per-rank profiles and a separate ROCm library. Hardware qualification remains open (#254, #261).
+
 - Add opt-in HIP D3(BJ), ATM and D4 inference for host arrays and resident ROCm tensors, with per-system caches and a separate charge solver profile (#259, #264).
 
 - Add opt-in HIP counts-only graphs and tile regeneration for resident inference and drivers. Include a stored-graph comparison and memory benchmark (#258).

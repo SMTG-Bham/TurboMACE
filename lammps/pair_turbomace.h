@@ -1,6 +1,6 @@
 /* LAMMPS pair style for TurboMACE.
 
-   pair_style turbomace model.tmace [head NAME] [precision fp32|fp64|mixed] [chunk N] [device cuda|metal|cpu|auto]
+   pair_style turbomace model.tmace [head NAME] [precision fp32|fp64|mixed] [chunk N] [device cuda|hip|metal|cpu|auto]
               [gpu_aware yes|no|auto] [ghbuf yes|no|auto] [charge Q] [spin S]
    pair_coeff * * El1 El2 ...      (one element symbol per atom type; NULL for a type another style of pair_style
                                     hybrid handles: it has no edges and no energy here)
@@ -16,7 +16,7 @@
    run on CUDA in a box periodic in all three directions, without an external field; the box is read every step.
 
    The .tmace file is read natively (libturbomace_lammps.so, no Python) onto the rank's GPU; each step runs the
-   CUDA engine on the rank's owned and ghost atoms through the C table of turbomace/lammps_api.h. Before every
+   selected engine on the rank's owned and ghost atoms through the C table of turbomace/lammps_api.h. Before every
    interaction layer after the first the ghosts' features arrive from their owners (periodic images of the
    rank's own atoms are copied on the GPU, other ranks' rows go by MPI) and their gradients go back after that
    layer's backward. On macOS, device metal runs the Metal engine: on one rank the ghosts folded onto their owners
@@ -84,7 +84,7 @@ class PairTurboMACE : public Pair {
   void give_box();  // this step's box to the engine, before every compute
 
   std::string model_path, model_head, precision = "fp32", device_kind = "auto", gpu_aware_opt = "no", ghbuf_opt = "auto";
-  bool on_cpu = false, on_metal = false, gpu_aware = false;
+  bool on_cpu = false, on_metal = false, on_hip = false, gpu_aware = false;
   bool kokkos_variant = false;  // turbomace/kk: the exchange follows -pk kokkos gpu/aware
   bool long_range = false;      // a polar model: set_polar every step (any engine; CPU and Metal on one rank)
   bool engine_search = false;   // the engine finds the neighbours, LAMMPS builds no list (init_style decides)

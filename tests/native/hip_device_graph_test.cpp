@@ -23,7 +23,6 @@ Id blockIdx{0}, blockDim{256}, threadIdx{0};
 int nblocks(int64_t n, int size) { return int((n + size - 1) / size); }
 void atomicOr(int* p, int x) { *p |= x; }
 void atomicAdd(int* p, int x) { *p += x; }
-constexpr int hipMemcpyDeviceToDevice = 2;
 hipError_t hipStreamSynchronize(hipStream_t) { return hipSuccess; }
 hipError_t hipMemcpyAsync(void* dst, const void* src, size_t bytes, int, hipStream_t) {
   std::memcpy(dst, src, bytes);

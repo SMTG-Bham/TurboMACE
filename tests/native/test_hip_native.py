@@ -16,3 +16,8 @@ def test_hip_native_contracts(tmp_path, source):
 def test_hip_runtime_discovery(tmp_path):
     run_native_test(tmp_path, "hip_runtime_test.cpp", flags=("-Wall", "-Wextra", "-Werror"),
                     includes=("tests/native/hip_stub", "cpp/src/hip", "cpp/include"))
+
+
+def test_hip_lammps_boundary(tmp_path):
+    run_native_test(tmp_path, "hip_lammps_test.cpp", flags=("-Wall", "-Wextra", "-Werror", "-pthread"),
+                    includes=("tests/native/hip_stub", "cpp/src/hip", "cpp/bindings", "cpp/include"))

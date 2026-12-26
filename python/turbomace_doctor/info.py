@@ -69,7 +69,7 @@ def extension_files(pkg: str) -> List[Dict[str, Any]]:
     the NVRTC helper, each with its size and provenance."""
     out = []
     patterns = ["_core*.so", "_core*.pyd", "_core*.dylib", "_hip*.so", "libturbomace_lammps.*",
-                "libturbomace_lammps_v*.so", "turbomace-nvrtc-helper"]
+                "libturbomace_lammps_v*.so", "libturbomace_lammps_hip.so", "turbomace-nvrtc-helper"]
     seen = set()
     for pat in patterns:
         for p in sorted(glob.glob(os.path.join(pkg, pat))):

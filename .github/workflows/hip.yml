@@ -60,6 +60,13 @@ jobs:
           hip_build = next(e["build"] for e in report["extensions"] if e["file"].startswith("_hip"))
           from turbomace import _core, _hip
           assert _hip.has_experimental_md and _hip.MdPreArgs().langevin == 0
+          import ctypes
+          from pathlib import Path
+          lib = Path(_hip.__file__).with_name("libturbomace_lammps_hip.so")
+          assert any(e["file"] == lib.name and e["build"] == hip_build for e in report["extensions"])
+          native = ctypes.CDLL(str(lib))
+          native.turbomace_lammps_hip_api.restype = ctypes.POINTER(ctypes.c_int)
+          assert native.turbomace_lammps_hip_api()[0] == 1
           assert _hip.has_experimental_halo
           assert _hip.has_experimental_regen and _hip.has_experimental_dispersion
           assert all(hasattr(_hip.DispersionContext, key) for key in ("evaluate", "compute_ptr", "set_charge"))
