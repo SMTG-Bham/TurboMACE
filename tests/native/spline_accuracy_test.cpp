@@ -220,6 +220,14 @@ void check_metal_budgets() {
   assert(rows == cubic);
   build(c - 1, c, nullptr, true);
   assert(rows == quintic);
+  // Adding one element crosses the quintic limit even though the previous grid fits exactly.
+  // Invalidate the reusable rows on fallback. Restoring the budget must reproduce a fresh build.
+  const int64_t subset = build(0, q, nullptr, true, 2);
+  assert(0 < subset && subset < q);
+  build(0, subset, nullptr, true, 2);
+  assert(build(0, subset, nullptr, false) == 0);
+  build(0, q, nullptr, true);
+  assert(rows == quintic);
   build(0, q, nullptr, true, 2);
   build(0, q, nullptr, true);
   assert(rows == quintic);

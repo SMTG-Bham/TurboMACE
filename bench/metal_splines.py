@@ -62,10 +62,54 @@ def _memory(tm):
 
 
 def _mode(memory):
-    modes = [key.split()[-1] for key in memory if key.startswith("radial ")]
-    if len(modes) != 1:
+    methods = [(key.split()[-1], value) for key, value in memory.items() if key.startswith("radial ")]
+    if len(methods) != 1:
         raise ValueError("expected the MACE-MPA-0 medium export with one radial operator")
-    return modes[0]
+    mode, size = methods[0]
+    valid = size == 0 if mode == "exact" else mode in ("cubic", "quintic") and size > 0
+    if not valid or size != memory["spline_tables"]:
+        raise ValueError(f"inconsistent Metal radial allocation: {memory}")
+    return mode
+
+
+def _transition(memory, previous, quintic_budget):
+    mode = _mode(memory)
+    size = memory["spline_tables"]
+    if size > (CUBIC if mode == "cubic" else quintic_budget):
+        raise RuntimeError(f"{mode} table exceeds its budget")
+    if memory["spline_tables_peak"] != previous + size:
+        raise RuntimeError("unexpected overlap for a single radial operator")
+    return mode
+
+
+def _outputs(result, count):
+    """Hash all components before another call can reuse the output buffers."""
+    import numpy as np
+
+    arrays = {}
+    for key, shape in (("energy", (1,)), ("forces", (count, 3)), ("stress", (1, 3, 3))):
+        array = np.asarray(result[key])
+        if array.shape != shape or not np.isfinite(array).all():
+            raise ValueError(f"invalid Metal {key}, expected finite values with shape {shape}")
+        arrays[key] = array
+    return suite._array_hash(arrays)
+
+
+def _compare_fresh(rows):
+    """Pair a grown engine with the isolated worker for the very same final cell."""
+    fresh = {len(r["case"]["elements"]): r for r in rows if not r["case"]["initial"] and "md" not in r}
+    for row in rows:
+        if not row["case"]["initial"]:
+            continue
+        control = fresh[len(row["case"]["elements"])]
+        same_inputs = all(row["provenance"][k] == control["provenance"][k]
+                          for k in ("program_sha256", "fixture_sha256"))
+        same_allocation = row["mode"] == control["mode"] and (
+            row["released"]["spline_tables"] == control["released"]["spline_tables"])
+        same_outputs = row["outputs_sha256"] == control["outputs_sha256"]
+        row["accuracy"].update(matches_fresh_inputs=same_inputs, matches_fresh_allocation=same_allocation,
+                               matches_fresh_outputs=same_outputs)
+        row["accuracy"]["passed"] &= same_inputs and same_allocation and same_outputs
 
 
 def _cases(initial, final, threads, samples, md_steps):
@@ -99,16 +143,18 @@ def _worker(model, initial, final, budget, threads, samples, md_steps):
         frame = at if n == final else _fixture(n)
         actual, measurement = _measure(lambda: tm.compute([frame]))
         memory = _memory(tm)
-        if memory["spline_tables_peak"] != previous + memory["spline_tables"]:
-            raise RuntimeError("unexpected overlap for a single radial operator")
-        transitions.append(dict(elements=n, memory=memory, **measurement))
+        mode = _transition(memory, previous, tm.spline_mem_budget)
+        transitions.append(dict(elements=n, mode=mode, previous_table_bytes=previous,
+                                memory=memory, **measurement))
         previous = memory["spline_tables"]
-    mode = _mode(memory)
+    digest = _outputs(actual, len(at))
     tm.engine.release_workspace()
     released = _memory(tm)
-    if released["spline_tables"] != previous or released["op_workspaces"]:
+    if _mode(released) != mode or released["spline_tables"] != previous or released["op_workspaces"]:
         raise RuntimeError("release_workspace changed coefficients or retained scratch buffers")
-    for _ in range(3):
+    # The first of the existing three warmups doubles as a release/rebuild check.
+    after_release = _outputs(tm.compute([at]), len(at))
+    for _ in range(2):
         tm.compute([at])
     times = []
     for _ in range(samples):
@@ -116,6 +162,7 @@ def _worker(model, initial, final, budget, threads, samples, md_steps):
         tm.compute([at])
         times.append(time.perf_counter() - start)
     row = dict(case=case, case_id=suite.case_id(case), provenance=provenance, status="success",
+               outputs_sha256=digest, after_release_sha256=after_release,
                timing=suite.timing_stats(times, len(at), 1), transitions=transitions, released=released,
                mode=mode, cubic_budget=CUBIC, quintic_budget=tm.spline_mem_budget)
     rows = [row]
@@ -134,20 +181,43 @@ def _worker(model, initial, final, budget, threads, samples, md_steps):
     if mode != "exact":
         os.environ["TM_METAL_QUINTIC"] = "1" if mode == "quintic" else "0"
     forced = load(model, radial="exact" if mode == "exact" else "spline", **kwargs)
-    check = suite._accuracy(actual, forced.compute([at]), [at], case, "forced Metal " + mode)
+    control = forced.compute([at])
+    check = suite._accuracy(actual, control, [at], case, "forced Metal " + mode)
+    check["identical"] = _outputs(control, len(at)) == digest
     if _mode(_memory(forced)) != mode:
         raise RuntimeError("forced path differs from measured path")
     del forced
     ref = load(model, device="cpu", precision="fp64", radial="exact").compute([at])
     accuracy = suite._accuracy(actual, ref, [at], case, "CPU fp64 exact")
     accuracy["forced_path"] = check
-    accuracy["passed"] &= check["passed"]
+    accuracy["identical_after_release"] = digest == after_release
+    accuracy["passed"] &= check["passed"] and check["identical"] and accuracy["identical_after_release"]
     for result_row in rows:
         result_row["accuracy"] = accuracy
     return rows
 
 
-def main():
+def _worker_results(path, model, request, env, expected):
+    # A signal or a zero exit without a write must never pick up data from a previous invocation.
+    suite._write_json(path, dict(status="running", request=request))
+    command = [sys.executable, "-m", "bench.metal_splines", str(model), "--worker", str(path)]
+    worker = subprocess.run(command, input=json.dumps(request), text=True, env=env)
+    if worker.returncode:
+        raise subprocess.CalledProcessError(worker.returncode, command)
+    rows = json.loads(path.read_text())
+    expected_ids = [suite.case_id(case) for case in expected]
+    if not isinstance(rows, list) or len(rows) != len(expected_ids):
+        raise ValueError(f"{path.name} does not contain the requested benchmark cases")
+    for key, row in zip(expected_ids, rows):
+        if not isinstance(row, dict) or row.get("status") != "success":
+            raise ValueError(f"{path.name} did not complete {key}")
+        case = row.get("case")
+        if row.get("case_id") != key or not isinstance(case, dict) or suite.case_id(case) != key:
+            raise ValueError(f"{path.name} returned a different case for {key}")
+    return rows
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path, help="MACE-MPA-0 medium .tmace")
     parser.add_argument("--output", type=Path, default=Path("bench/results/metal-splines"))
@@ -155,7 +225,7 @@ def main():
     parser.add_argument("--samples", type=int, default=30)
     parser.add_argument("--md-steps", type=int, default=1000)
     parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.worker:
         suite._write_json(args.worker, _worker(str(args.model.resolve()), **json.load(sys.stdin)))
         return
@@ -164,6 +234,8 @@ def main():
     env = suite.worker_env(vars(args))
     for key in ("TM_METAL_QUINTIC", "TM_PROFILE"):
         env.pop(key, None)
+    comparison_path = args.output / "comparison.json"
+    suite._write_json(comparison_path, dict(status="running"))
     metadata = suite._source_metadata()
     metadata["runner_sha256"] = suite._digest([metadata["runner_sha256"], suite._file_hash(__file__)])
     manifest = [suite.case_id(case) for start, final in GROWTH for initial in (0, start)
@@ -172,6 +244,7 @@ def main():
     for policy in ("512", "auto"):
         reports[policy] = dict(schema_version=suite.SCHEMA_VERSION, metadata=metadata, policy=policy,
                                results=[], expected_case_ids=manifest, status="running")
+        suite._write_json(args.output / f"{policy}.json", reports[policy])
     for start, final in GROWTH:
         for initial in (0, start):
             for policy, report in reports.items():
@@ -180,29 +253,27 @@ def main():
                 request = dict(initial=initial, final=final,
                                budget=CUBIC if policy == "512" else None, threads=args.threads,
                                samples=args.samples, md_steps=args.md_steps)
-                command = [sys.executable, "-m", "bench.metal_splines", str(args.model), "--worker", str(path)]
-                worker = subprocess.run(command, input=json.dumps(request), text=True, env=env)
-                if worker.returncode:
-                    return worker.returncode
-                rows = json.loads(path.read_text())
+                expected = _cases(initial, final, args.threads, args.samples, args.md_steps)
+                try:
+                    rows = _worker_results(path, args.model, request, env, expected)
+                except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                    failure = dict(status="fail", policy=policy, request=request, error=str(error),
+                                   worker_returncode=getattr(error, "returncode", None))
+                    report.update(status="fail", failure=failure)
+                    suite._write_json(args.output / f"{policy}.json", report)
+                    suite._write_json(comparison_path, failure)
+                    print(f"Failed {path.name}: {error}", file=sys.stderr)
+                    return 1
                 report["results"].extend(rows)
+                suite._write_json(args.output / f"{policy}.json", report)
     for policy, report in reports.items():
-        # Each growth run has a separate process prepared for its final set as a control.
-        fresh = {len(r["case"]["elements"]): r for r in report["results"] if not r["case"]["initial"]
-                 and "md" not in r}
-        for row in report["results"]:
-            if row["case"]["initial"]:
-                control = fresh[len(row["case"]["elements"])]
-                matches = row["mode"] == control["mode"] and (
-                    row["released"]["spline_tables"] == control["released"]["spline_tables"])
-                row["accuracy"]["matches_fresh_allocation"] = matches
-                row["accuracy"]["passed"] &= matches
+        _compare_fresh(report["results"])
         report["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         report["status"] = "pass" if all(r["accuracy"]["passed"] for r in report["results"]) else "fail"
         suite._write_json(args.output / f"{policy}.json", report)
     comparison = suite.compare_reports(reports["512"], reports["auto"], threshold=0.03, strict=True)
-    suite._write_json(args.output / "comparison.json", comparison)
-    print(args.output / "comparison.json", comparison["status"])
+    suite._write_json(comparison_path, comparison)
+    print(comparison_path, comparison["status"])
     return int(comparison["status"] != "pass")
 
 
