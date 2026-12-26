@@ -416,10 +416,15 @@ def test_hiprtc_convolution_shares_the_weight_view_and_disables_capture(tmp_path
     assert fwd.count("wsrc(E)") == 1
     assert fwd.index("E.halo_exchange") < fwd.index("rtc_conv.forward") < fwd.index("k_conv_fwd<<<")
     assert "hip_conv_math" in conv and "static constexpr char hip_conv_math[]" in conv
+    recv = conv.split("  void backward(", 1)[1].split("    E.unmark();", 1)[0]
+    assert recv.count("wsrc(E)") == 1
+    assert recv.index("rtc_conv.receiver") < recv.index("++E.hip_conv_recv_generic") < recv.index("k_conv_bwd_recv<")
     assert "rtc_conv.prepare<fp>" in conv and "RadialOp::kSeg" in conv
     engine = (tmp_path / "hip_engine.hip").read_text()
     assert "!hip_detail::rtc::conv_fwd_enabled() && !E.rtc_conv_fwd.tried" in engine
     assert 'E.rtc_conv_fwd.report(m, "rtc_conv_fwd")' in engine
+    assert "!hip_detail::rtc::conv_recv_enabled() && !E.rtc_conv_recv.tried" in engine
+    assert 'E.rtc_conv_recv.report(m, "rtc_conv_recv")' in engine
     math = (tmp_path / "hip_math.cuh").read_text()
     assert "pair_ab" not in translator.convolution_types(math)
     with pytest.raises(ValueError, match="conditional"):

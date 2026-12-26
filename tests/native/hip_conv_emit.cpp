@@ -1,6 +1,6 @@
 // A shape with two paths, three output components, repeated input channels
 // and a component with no terms. Emit the production kernels for CPU replay.
-#include "hip_conv_source.hpp"
+#include "hip_conv_receiver.hpp"
 #include <cassert>
 #include <iostream>
 
@@ -46,8 +46,25 @@ template <class Real> void emit(int c) {
   for (int i : {0,1}) {
     std::cout << "// part\n" << src::forward(h,p,math,layout,i,i ? 3 : 1);
   }
+  auto pieces = src::receiver_parts(h,4);
+  assert(pieces.size() == 2);
+  for (auto [a,b] : pieces)
+    std::cout << "// receiver\n" << src::receiver<Real>(h,4,math,layout,a,b);
   bool rejected = false;
   try { (void)src::forward(h,p,math,layout,1,4); }
+  catch (const std::invalid_argument&) { rejected = true; }
+  assert(rejected);
+  rejected = false;
+  try { (void)src::receiver_parts(h,3); }
+  catch (const std::invalid_argument&) { rejected = true; }
+  assert(rejected);
+  rejected = false;
+  try { (void)src::receiver<Real>(h,1,math,layout,0,2); }
+  catch (const std::invalid_argument&) { rejected = true; }
+  assert(rejected);
+  h.ins[1].w_off = c - 1;
+  rejected = false;
+  try { (void)src::receiver_parts(h,128); }
   catch (const std::invalid_argument&) { rejected = true; }
   assert(rejected);
   h.ins[0].w_off = -1;

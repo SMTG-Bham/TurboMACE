@@ -133,6 +133,11 @@ def _conv(source: str) -> str:
     backward = _replace(backward, "    const bool hx = E.hx_now;  // TM_HALO_OVERLAP: this op may return the ghost rows' dE/dH itself\n"
                         "    E.hx_now = false;\n", "    E.hx_now = false;  // (TM_HALO_OVERLAP)\n")
     recv = _span(backward, "    const int Jp = J >= 8", "#undef TM_RECV") + "#undef TM_RECV\n"
+    recv = _replace(recv, "c, spl(E), wsrc(E), E.gv.rows()", "c, spl(E), receiver_weights, E.gv.rows()")
+    recv = """    const auto receiver_weights = wsrc(E);
+    if (!rtc_conv.has_receiver() || !rtc_conv.receiver(E, *this, hi, spl(E), receiver_weights, J)) {
+      ++E.hip_conv_recv_generic;
+""" + recv + "    }\n"
     sender = _span(backward, "        k_conv_bwd_send_blk<<<", "    }\n  }")
     # All variants consume the same lists and view offsets as the canonical block launch.
     for old, new in (("E.gv.n_snd", "ns"), ("E.gv.snodes.p", "snodes"),

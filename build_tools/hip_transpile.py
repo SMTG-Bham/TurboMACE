@@ -349,6 +349,8 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       '  m["rtc_add_memory_hits"] = E.rtc_add_context ? E.rtc_add_context->memory_hits.load() : 0;\n'
                       '  m["rtc_add_launches"] = E.rtc_add_context ? E.rtc_add_context->launches.load() : 0;\n'
                       '  m["rtc_add_fallbacks"] = E.rtc_add_context ? E.rtc_add_context->fallbacks.load() : 0;\n'
+                      '  E.rtc_conv_recv.report(m, "rtc_conv_recv");\n'
+                      '  m["hip_conv_recv_generic"] = E.hip_conv_recv_generic;\n'
                       '  E.rtc_conv_fwd.report(m, "rtc_conv_fwd");\n'
                       '  m["hip_conv_fwd_generic"] = E.hip_conv_fwd_generic;\n'
                       '  E.rtc_symcon.report(m, "rtc_symcon");\n'
@@ -530,8 +532,8 @@ template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
                       "  void abort_compute(cudaStream_t user) noexcept {\n    hip_graph_abort();\n")
         source = once(source, "  ~CudaEngineImpl() {\n", "  ~CudaEngineImpl() {\n    hip_graph_abort();\n")
         source = once(source, "  std::vector<std::unique_ptr<COp>> ops;", """  std::shared_ptr<hip_detail::rtc::AddContext> rtc_add_context;
-  hip_detail::rtc::Family rtc_conv_fwd;
-  int64_t hip_conv_fwd_generic = 0;
+  hip_detail::rtc::Family rtc_conv_fwd, rtc_conv_recv;
+  int64_t hip_conv_fwd_generic = 0, hip_conv_recv_generic = 0;
   hip_detail::rtc::Family rtc_symcon;
   int hip_symcon_nodes = 0;
   int64_t hip_symcon_walk = 0, hip_symcon_block = 0;

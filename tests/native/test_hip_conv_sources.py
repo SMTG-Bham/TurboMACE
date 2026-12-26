@@ -34,7 +34,9 @@ def emitter(tmp_path_factory):
 def test_hip_convolution_partitions(emitter, tmp_path, precision, channels):
     compiler, program = emitter
     source = subprocess.check_output([program, precision, str(channels)], text=True, timeout=10)
-    parts = source.split("// part\n")[1:]
+    forward, *receivers = source.split("// receiver\n")
+    assert len(receivers) == 2
+    parts = forward.split("// part\n")[1:]
     assert len(parts) == 2
     tables = "__device__ __constant__ int offsets"
     header = parts[0][:parts[0].index(tables)]
@@ -47,6 +49,11 @@ def test_hip_convolution_partitions(emitter, tmp_path, precision, channels):
         code.append(f"namespace part{i} {{\n{body}}}\n")
     code.append("template<class... Args> void run_forward(Args... args) {\n"
                 "  part0::forward_0(args...); __syncthreads(); part1::forward_1(args...);\n}")
+    for i, part in enumerate(receivers):
+        assert part.startswith(header) and "__shfl_down(v,d,32)" in part
+        code.append(part[len(header):].replace("tm_conv_recv(", f"receiver_{i}("))
+    code.append("template<class... Args> void run_receiver(Args... args) {\n"
+                "  receiver_0(args...); __syncthreads(); receiver_1(args...);\n}")
     (tmp_path / "kernels.inc").write_text("\n".join(code))
     replay = tmp_path / "replay"
     subprocess.run([compiler, "-std=c++20", "-pthread", "-I", str(tmp_path), f"-DTEST_CHANNELS={channels}",
