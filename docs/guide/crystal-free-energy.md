@@ -29,6 +29,8 @@ print(result.free_energy, result.error)  # eV per supercell
 
 `beads` is the number of ring-polymer beads, the imaginary-time copies of each atom in the quantum stage. `points` and `mass_points` are the Gauss–Legendre quadrature orders of the two integrations. `replicas` sets the independent walkers at each quadrature point. Each walker runs 20000 steps of 0.5 fs by default, and the first 1000 fs are discarded (`steps`, `timestep` and `discard`, in fs). Temperature is in K.
 
+Both integrations use multiples of `sample_interval` steps at or after `discard`. A final step between samples appears in the classical log and is excluded from the estimate. Keep the default PILE-L thermostat or supply a canonical sampler. Both crystal drivers reject PIGLET before creating a checkpoint because the mass integration requires a canonical distribution.
+
 The result also holds the parts of the total: `harmonic`, `anharmonic` and `quantum.delta_f`, all in eV per supercell. `error` combines the sampling errors of the two integrations. Check bead count, quadrature, timestep and supercell size separately. Reuse a run directory to resume the same calculation. Use a separate directory for each phase and convergence setting. Each result describes one labelled basin, so include relevant degeneracies when comparing phases. For the method, see [Crystal free-energy method](https://pmc.ncbi.nlm.nih.gov/articles/PMC8832981/).
 
 ## Isotropic Gibbs free energy from a volume grid

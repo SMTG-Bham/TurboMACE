@@ -10,6 +10,7 @@ from .. import units
 from .._validation import count, finite, positive
 from .bias import CentroidBias, original_walkers
 from .config import array_digest
+from .gle import require_canonical
 from .isotopes import QuantumExcess, gauss_legendre, quantum_excess_free_energy
 from .noise import stage_seed
 from .rpmd import _stages
@@ -156,6 +157,7 @@ def crystal_free_energy(reference, model, beads, temperature=300.0, *, points=4,
     discard = finite("discard", discard)
     if discard < 0 or discard > (steps // cadence) * cadence * timestep or steps < cadence:
         raise ValueError("discard and sample_interval must leave production samples")
+    require_canonical(thermostat, "crystal_free_energy")
     bath = PILE() if thermostat is None else thermostat
     atoms = reference.atoms.copy()
     atoms.set_constraint(FixCom())
@@ -310,6 +312,7 @@ def crystal_gibbs_free_energy(references, model, beads, temperature, pressure, *
                 and np.array_equal(atoms.get_masses(), ref.atoms.get_masses())
                 and np.allclose(ref.atoms.cell.array / np.cbrt(v), shape, rtol=1e-8, atol=1e-10)):
             raise ValueError("volume references must have the same cell shape, atoms and masses")
+    require_canonical(options.get("thermostat"), "crystal_gibbs_free_energy")
     stage = _stages(run_dir, "crystal_gibbs_free_energy",
                     dict(volumes=volumes, geometries=[array_digest(r.atoms.positions, r.hessian) for r in refs],
                          beads=beads, temperature=temperature, seed=seed, **options))

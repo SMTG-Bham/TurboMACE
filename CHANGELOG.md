@@ -218,6 +218,10 @@
   estimated harmonic Verlet limits before and after redistributing mass by
   element stiffness (#1101).
 
+- Use the same sampling grid for the classical and quantum parts of crystal
+  free energies. Keep off-grid final steps in the log only. Reject PIGLET
+  before recording the run configuration for either crystal driver (#535).
+
 - Add `sscha(..., average=True)` for opposite displacements, averaging late trial
   crystals and estimating energy and stress from the pooled populations. The default
   retains sample reuse and existing checkpoints (#1090).
