@@ -27,6 +27,22 @@ struct ResidentNative {
   std::function<void(int, int64_t)> exchange;
   int64_t owned = -1, total = -1;
   bool reject_setup = false;
+  int regen = 0, attached = 0;
+  void set_regen_edges(int mode) { assert_drained(); regen = mode; }
+  int regen_edges() const { return regen; }
+  void prepare_graph_counts(int64_t n, int64_t edges, int64_t s, uintptr_t, uintptr_t, uintptr_t degrees,
+                            int64_t serial, uintptr_t user, uintptr_t ghost) {
+    assert(n == 2 && edges == 2 && s == 1 && degrees && !ghost);
+    ++preparations;
+    version = serial;
+    stream = reinterpret_cast<hipStream_t>(user);
+  }
+  void set_cell_list(int64_t n, int64_t s, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                     uintptr_t, uintptr_t, uintptr_t, int64_t length, double cutoff, bool self, uintptr_t user) {
+    assert(n == 2 && s == 1 && length == 2 && cutoff == 4. && !self && user);
+    ++attached;
+    if (reject_setup) throw turbomace::hip_detail::OutOfMemory("injected cell copy failure");
+  }
   int64_t halo_width() const { return 7; }
   void set_owned_rows(int64_t n, int64_t N) { assert_drained(); owned = n; total = N; }
   void set_halo(const std::vector<int64_t>&, uintptr_t, const std::vector<int64_t>&, uintptr_t, uintptr_t,
@@ -207,11 +223,66 @@ void test_halo() {
   invalid([&]{ run(uintptr_t(energy.p)); });
 }
 
+void test_cell_list() {
+  using namespace turbomace::hip_detail;
+  Stream first(0), second(0);
+  DeviceBuffer<double> xyz, cells, energy, tab;
+  DeviceBuffer<int32_t> ii, wrap;
+  DeviceBuffer<int64_t> index;
+  xyz.ensure(6); cells.ensure(9); energy.ensure(1); tab.ensure(30);
+  ii.ensure(2); wrap.ensure(6); index.ensure(2);
+  HostEngine<ResidentNative> e(5, 1, 1, 4., 0);
+  auto attach = [&](bool counts, int64_t version = 3, uintptr_t table = 0, int64_t limit = 2) {
+    const auto id = uintptr_t(ii.p), idx = uintptr_t(index.p);
+    e.prepare_cells(2, 2, 1, counts ? id : 0, counts ? id : 0, counts ? idx : 0, idx, table ? table : uintptr_t(tab.p),
+                    idx, uintptr_t(wrap.p), uintptr_t(xyz.p), idx, idx, 2, 4., false, limit, version, uintptr_t(first.handle));
+  };
+  auto run = [&] {
+    e.compute_ptr(2, 2, 1, uintptr_t(xyz.p), uintptr_t(ii.p), uintptr_t(ii.p), 0, 0, 0,
+                  3, false, false, uintptr_t(energy.p), 0, 0, 0, uintptr_t(second.handle), uintptr_t(cells.p));
+  };
+  auto invalid = [](auto fn) {
+    try { fn(); assert(false); } catch (const std::invalid_argument&) {}
+  };
+  invalid([&] { attach(true); });
+  invalid([&] { e.set_regen_edges(2); });
+  e.set_regen_edges(1);
+  invalid([&] { attach(false); });
+  invalid([&] { attach(true, -1); });
+  invalid([&] { attach(true, 3, uintptr_t(tab.p + tab.n - 29)); });
+  invalid([&] { attach(true, 3, 0, 1); });
+  assert(!e.native->attached && !e.native->preparations);
+  attach(true);
+  const auto serial = e.native->version;
+  run();
+  e.synchronize();
+  assert(energy.p[0] == 7 && e.native->attached == 1);
+  invalid([&] { attach(false); });
+  e.native->reject_setup = true;
+  try { attach(true); assert(false); } catch (const OutOfMemory&) {}
+  invalid(run);
+  e.native->reject_setup = false;
+  attach(true);
+  assert(e.native->version > serial);
+  run();
+  e.set_regen_edges(0);
+  invalid(run);
+  e.set_regen_edges(1);
+  e.prepare_graph(2, 2, 1, uintptr_t(ii.p), uintptr_t(ii.p), uintptr_t(ii.p), uintptr_t(ii.p),
+                  uintptr_t(wrap.p), 3, uintptr_t(second.handle));
+  invalid([&] { attach(false, 4); });
+  attach(false);
+  run();
+  e.synchronize();
+  assert(e.native->attached == 4 && e.native->preparations == 4);
+}
+
 int main() {
   using namespace turbomace::hip_detail;
   hip_test::current_device = 0;
   test_halo<float>();
   test_halo<double>();
+  test_cell_list();
   {
     Stream first(0), second(0), foreign(1);
     DeviceBuffer<double> positions, shifts, energy, force, virial, node, cells;

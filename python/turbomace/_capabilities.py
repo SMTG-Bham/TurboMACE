@@ -159,7 +159,8 @@ FEATURES = (
     dict(id="counts_only", group="engine", label="Counts-only graphs (`prepare_graph_counts`, `set_cell_list`)", cells=dict(
         cpu=_c("no", "`ValueError`", ("probe", "counts_only_rejected")),
         cuda=_c("yes", "for fully tiled plans that regenerate edges"),
-        hip=_c("no", "`NotImplementedError`", _src(_M, "HIP counts-only graphs are not implemented")),
+        hip=_c("partial", "experimental `engine.regen_edges = 1` with compact ROCm searches below INT32_MAX",
+               _src("python/turbomace/_hip_counts.py", "has_experimental_regen")),
         metal=_c("no", "`NotImplementedError`: the engine is not tiled", ("probe", "counts_only_rejected")))),
     dict(id="device_neighbors", group="engine", label="Neighbour list and graph built on the device", cells=dict(
         cpu=_c("n/a", "host lists"),

@@ -36,6 +36,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "native": Benchmark("bench.compare_native", SPEED, "warm single-call timings on matched TurboMACE and Symmetrix exports", needs="CUDA and Symmetrix"),
     "cuda-workloads": Benchmark("bench.cuda_workloads", SPEED, "single-GPU inference by system size, motion, model and interface", needs="CUDA"),
     "cuda-simulation": Benchmark("bench.cuda_simulation", SPEED, "complete NVE and FIRE runs on the CUDA workload matrix", needs="CUDA"),
+    "hip-regen": Benchmark("bench.hip_regen", SPEED, "compare stored HIP edges, attached cells and counts-only graph peaks", needs="ROCm"),
     "hip-domains": Benchmark("bench.hip_domains", SPEED, "measure distributed short-range inference under torchrun", needs="Gloo and CPU or ROCm"),
     "hip-halo": Benchmark("bench.hip_halo", SPEED, "measure local halo exchange against a periodic reference", needs="CPU or ROCm"),
     "hip-simulation": Benchmark("bench.hip_simulation", SPEED, "measure complete ROCm MD and relaxation steps with final-state checks", needs="ROCm"),

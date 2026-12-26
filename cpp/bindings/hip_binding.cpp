@@ -26,6 +26,7 @@ NB_MODULE(_hip, m) {
   m.attr("resident_api_version") = 1;
   m.attr("has_resident") = true;
   m.attr("has_prepared_graph") = true;
+  m.attr("has_experimental_regen") = true;
   m.attr("has_caller_streams") = true;
   nb::exception<turbomace::hip_detail::OutOfMemory>(m, "OutOfMemoryError", PyExc_RuntimeError);
   bind_hip_engines(m);
@@ -48,7 +49,8 @@ NB_MODULE(_hip, m) {
   m.attr("has_experimental_halo") = true;
   m.attr("has_experimental_neighbors") = true;
   m.def("_nl_assign", &turbomace::hip_detail::neighbor_assign, nb::call_guard<nb::gil_scoped_release>());
-  m.def("_nl_pairs", &turbomace::hip_detail::neighbor_pairs, nb::call_guard<nb::gil_scoped_release>());
+  m.def("_nl_pairs", &turbomace::hip_detail::neighbor_pairs<false>, nb::call_guard<nb::gil_scoped_release>());
+  m.def("_nl_receiver_counts", &turbomace::hip_detail::neighbor_pairs<true>, nb::call_guard<nb::gil_scoped_release>());
   m.def("build_info", [] {
     nb::dict info;
     info["backend"] = "hip";
@@ -59,6 +61,7 @@ NB_MODULE(_hip, m) {
     info["resident_api_version"] = 1;
     info["has_resident"] = true;
     info["has_prepared_graph"] = true;
+    info["has_experimental_regen"] = true;
     info["has_experimental_neighbors"] = true;
     info["has_caller_streams"] = true;
     info["compiled_hip_version"] = hip::compiled_hip_version();

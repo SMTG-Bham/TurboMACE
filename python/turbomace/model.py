@@ -1044,13 +1044,17 @@ class TurboMACE:
         return int(E)
 
     def set_cell_list(self, cells: dict):
-        """Hand the engine the cell list of the CUDA neighbour search that built the prepared graph (the
+        """Hand the engine the cell list of the CUDA or HIP neighbour search that built the prepared graph (the
         ``cells`` dict filled by :func:`turbomace.neighbors.batched_neighbor_list`), so that with
         ``engine.regen_edges = 1`` fully tiled plans can drop the stored senders and image shifts and rebuild
         each tile's in the same order."""
         _check_pending_result(self)
         if self.is_hip:
-            raise NotImplementedError("HIP device cell lists are not implemented; use host neighbour lists")
+            if not hasattr(self.engine, "_prepare_cells"):
+                raise NotImplementedError("rebuild the HIP extension for device cell lists")
+            from ._hip_counts import attach
+
+            return attach(self, cells)
         if self.is_metal:
             raise NotImplementedError("Metal engines keep their edges (no per-tile edge regeneration); a cell list "
                                       "is not needed")
@@ -1068,18 +1072,24 @@ class TurboMACE:
                                   bool(cells["self_interaction"]), stream)
 
     def prepare_graph_counts(self, species, system, cells, n_systems: int, version: int, positions=None):
-        """CUDA: build the engine's graph from the neighbour search's degrees alone (no edge arrays), then hand it the
-        cell list.
+        """Build a CUDA or HIP graph from the neighbour degrees and cell list, without explicit edge arrays.
+
+        For HIP set ``engine.regen_edges = 1`` before the search and pass its original, unmodified dictionary.
+        The search counts receiver degrees directly. Empty lists return stored arrays and use :meth:`prepare_graph`.
 
         ``cells`` is the dict ``batched_neighbor_list(..., cells=cells, counts_only=True)`` filled: the per-atom
-        degree (``counts``; also the receiver degree of the symmetric list) gives ``row_ptr`` (20 bytes per edge of pair
+        degree (``counts``) gives ``row_ptr`` (20 bytes per edge of pair
         arrays and 24 of sort scratch are never allocated), and every edge is regenerated per tile from the cell list
         (``set_cell_list`` follows at once). A plan that is not fully tiled materialises the edges by regeneration
         first. Later ``compute_torch`` calls with ``version`` pass no edge arrays, as after :meth:`prepare_graph`.
         """
         _check_pending_result(self)
         if self.is_hip:
-            raise NotImplementedError("HIP counts-only graphs are not implemented; use compute_graph")
+            if not hasattr(self.engine, "_prepare_cells"):
+                raise NotImplementedError("rebuild the HIP extension for counts-only graphs")
+            from ._hip_counts import attach
+
+            return attach(self, cells, (species, system, n_systems, version))
         if self.is_metal:
             raise NotImplementedError(
                 "Metal has no counts-only graph: it exists so that fully tiled CUDA plans can regenerate every "

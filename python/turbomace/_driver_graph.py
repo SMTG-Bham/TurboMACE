@@ -145,12 +145,13 @@ def _regen_cells(tm, n_atoms, gate=True):
     """True when the skin graph keeps the search's cell list for per-tile edge regeneration (large CUDA systems,
     as :meth:`TurboMACE.compute`); ``TM_MD_REGEN=0`` never. See :func:`_counts_only` for the counts-only graph.
 
-    ``gate`` (the drivers): ``TM_MD_REGEN=0`` and anything but a CUDA :class:`TurboMACE` give ``False`` before the
+    ``gate`` (the drivers): ``TM_MD_REGEN=0`` and anything but a CUDA or HIP :class:`TurboMACE` give ``False`` before the
     engine is read. :meth:`TurboMACE.compute` passes ``False`` for its own CUDA model: the plan's ``regen_edges``
     alone decides (1 always, negative from ``_CUDA_RELEASE_CACHE_ATOMS`` atoms)."""
     from .model import _CUDA_RELEASE_CACHE_ATOMS, TurboMACE
 
-    if gate and (env_off("TM_MD_REGEN") or not isinstance(tm, TurboMACE) or not tm.is_cuda):
+    if gate and (env_off("TM_MD_REGEN") or not isinstance(tm, TurboMACE)
+                 or not (tm.is_cuda or getattr(tm, "is_hip", False))):
         return False
     mode = int(getattr(tm.engine, "regen_edges", 0))
     return mode == 1 or (mode < 0 and n_atoms >= _CUDA_RELEASE_CACHE_ATOMS)
@@ -164,12 +165,12 @@ _MD_COUNTS_ATOMS = 1 << 21
 def _counts_only(tm, n_atoms):
     """The ``counts_only`` argument of the skin search: ``False`` (stored edges), ``True`` or a callable of the edge
     count (decided after the count pass). ``TM_MD_REGEN=1`` always, ``0`` never, ``TM_COUNTS_GRAPH=0`` never;
-    default: from 2^21 atoms (always tiled) always, from 2^20 as :meth:`TurboMACE.compute` decides (the last call
+    HIP uses counts for all sizes when regeneration is enabled. CUDA default: from 2^21 atoms (always tiled) always, from 2^20 as :meth:`TurboMACE.compute` decides (the last call
     was tiled, or the stored list and graph, 36 bytes per edge, would not fit). The stored list is no faster than
     regenerating it, and its arena stays allocated beside the search; the stored path cannot run MD beyond about 16M atoms (W1)."""
     if not _regen_cells(tm, n_atoms) or env_off("TM_COUNTS_GRAPH"):
         return False
-    if env_is("TM_MD_REGEN", "1") or n_atoms >= _MD_COUNTS_ATOMS:
+    if getattr(tm, "is_hip", False) or env_is("TM_MD_REGEN", "1") or n_atoms >= _MD_COUNTS_ATOMS:
         return True
     return tm._counts_graph(n_atoms, True)
 
@@ -244,7 +245,8 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
                                                        lin=lin if lin is not None and lin[1] is not None else None,
                                                        ws=ws)
     counts_done = cells is not None and cells.get("counts") is not None  # the search may have decided itself
-    if cells is not None and not counts_done and not env_is("TM_MD_REGEN", "1"):
+    if cells is not None and not counts_done and (not env_is("TM_MD_REGEN", "1") or
+                                                  (getattr(tm, "is_hip", False) and not snd.numel())):
         cells = None  # stored edges: no regeneration (the default; the cell list is dropped with the search)
     dev = pos.device
     out = {"version": next_graph_version(),
@@ -319,12 +321,12 @@ def graph_inputs(tm, graph, species, system, cell, n_systems, own=True, position
                      esys=None, shifts_idx=images.to(torch.int32).contiguous())
     if graph.get("counts_only"):  # counts-only graph (``_counts_only``): prepared once, then the engine owns it
         if not own:
-            raise NotImplementedError("a counts-only graph (about 1M atoms per force call or more) has no edges to "
+            raise NotImplementedError("a counts-only graph has no edges to "
                                       "pass explicitly; use fewer, larger microbatches (max_atoms) or TM_MD_REGEN=0")
-        cells = graph.pop("cells", None)
+        cells = graph.get("cells")
         if cells is not None:
             tm.prepare_graph_counts(species, system, cells, n_systems, graph["version"], **_order_kw(tm, positions))
-            del cells
+            del graph["cells"], cells
             _release_cached(tm, species)
         return (None, None, None), {"cells": cell.contiguous()}
     if "engine_search" in graph and _engine_search(tm, graph, species, system, n_systems):
@@ -335,9 +337,10 @@ def graph_inputs(tm, graph, species, system, cell, n_systems, own=True, position
             images = images.to(torch.int32).contiguous()
         tm.prepare_graph(species, system, graph["sender"], graph["receiver"], images, n_systems, graph["version"],
                          **_order_kw(tm, positions))
-        cells = graph.pop("cells", None)
+        cells = graph.get("cells")
         if cells:  # the search's cell list: fully tiled plans regenerate each tile's edges instead of storing them
             tm.set_cell_list(cells)
+        graph.pop("cells", None)
         del cells
         for name in ("sender", "receiver", "shifts_idx", "esys"):
             del graph[name]
