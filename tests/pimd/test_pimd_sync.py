@@ -130,10 +130,11 @@ def test_persistent_modes_match_beads_and_restart_exactly(monkeypatch, tmp_path,
     same(modes, resumed)
 
 
-def test_persistent_modes_keep_survivors_after_a_failed_force(monkeypatch):
+@pytest.mark.parametrize("combined", [False, True])
+def test_persistent_modes_keep_survivors_after_a_failed_force(monkeypatch, combined):
     atoms = [Atoms("H2", positions=[[0, 0, 0], [.3, 0, 0]]), Atoms("HeH", positions=[[0, 0, 0], [.3, 0, 0]])]
     opts = dict(beads=3, steps=40, temperature=300., timestep=.5, seed=1, log_interval=3,
-                trajectory_interval=4, thermostat=PILE(tau=20.), mode_state=True)
+                trajectory_interval=4, thermostat=PILE(tau=20.), mode_state=True, combine_thermostat=combined)
     one, _ = run(monkeypatch, 1, atoms, NaNBeyond(.25), **opts)
     chunked, st = run(monkeypatch, 8, atoms, NaNBeyond(.25), **opts)
     assert [r.failed for r in chunked] == [False, True] and st.replays > 0
@@ -172,3 +173,80 @@ def test_mode_checkpoint_rejects_missing_and_corrupt_arrays(tmp_path):
             np.save(path, data)
         with pytest.raises(ValueError, match="mode_p"):
             pimd(atom, HarmonicTrap(1.), **opts)
+
+
+@pytest.mark.parametrize("beads,tau", [(1, 2.), (7, 3.), (8, None)])
+def test_joined_pile_matches_two_separate_ou_steps(monkeypatch, beads, tau):
+    """Generate both independent half-step noises explicitly, including at every observation."""
+    from turbomace.pimd.driver import _Run
+    from turbomace.pimd.noise import THERMOSTAT, normals
+
+    def two_halves(self, p, heat, counter):
+        c, sigma = self.ocoeff
+        i = int(counter)
+
+        def noise(j):
+            return normals(self.keys, self.config.seed, THERMOSTAT, j, hashed=True)
+
+        if i == 2:
+            xi = noise(i)
+        elif i % 2:  # step n ends with the first of the two halves
+            xi = (c * noise(i + 1) + noise(i)) / (1 + c.square()).sqrt()
+        else:  # step n+1 starts with the complementary independent draw
+            xi = (noise(i) - c * noise(i - 1)) / (1 + c.square()).sqrt()
+        q = c * p + sigma * xi
+        heat.add_((p.square() - q.square()).sum(-1).sum(0) * self.half_inv_mass)
+        return q
+
+    atoms = [Atoms("OH", positions=[[0., 0., 0.], [0., 0., .9]]), Atoms("H")]
+    kw = dict(beads=beads, steps=40, log_interval=1, trajectory_interval=1, mode_state=True, init="free",
+              temperature=[275., 360.], seed=221, thermostat=PILE(tau=tau), sampling_masses={"H": 3.})
+    joined, _ = run(monkeypatch, 1, atoms, HarmonicTrap(.7), combine_thermostat=True, **kw)
+    monkeypatch.setattr(_Run, "_o_modes", two_halves)
+    separate, _ = run(monkeypatch, 1, atoms, HarmonicTrap(.7), **kw)
+    for ref, actual in zip(separate, joined, strict=True):
+        np.testing.assert_allclose(actual.beads, ref.beads, atol=1.e-13, rtol=0)
+        np.testing.assert_allclose(actual.bead_momenta, ref.bead_momenta, atol=1.e-13, rtol=0)
+        np.testing.assert_allclose(actual.centroid_momenta, ref.centroid_momenta, atol=1.e-13, rtol=0)
+        for k in ("conserved", "temperature", "kinetic_md", "potential"):
+            np.testing.assert_allclose(actual.log[k], ref.log[k], atol=1.e-11, rtol=0)
+
+
+def test_joined_pile_sampling_is_independent_of_output_and_restarts(monkeypatch, tmp_path):
+    from turbomace.pimd.checkpoint import latest, load
+
+    atoms = [Atoms("H2", positions=[[0., 0., 0.], [0., 0., .75]]), Atoms("O")]
+    kw = dict(beads=6, seed=66, init="free", log_interval=5, trajectory_interval=8,
+              mode_state=True, combine_thermostat=True, thermostat=PILE(tau=5.), skin=.12)
+    runs, _ = run(monkeypatch, 1, atoms, HarmonicTrap(0.), steps=96, **kw)
+    sparse, stats = run(monkeypatch, 12, atoms, HarmonicTrap(0.), steps=96,
+                        **dict(kw, log_interval=100, trajectory_interval=0))
+    assert stats.chunks > 0 and stats.replays > 0
+    for a, b in zip(runs, sparse, strict=True):
+        np.testing.assert_array_equal(a.beads, b.beads)
+        np.testing.assert_array_equal(a.bead_momenta, b.bead_momenta)
+        np.testing.assert_array_equal(a.log[[0, -1]], b.log)
+        assert np.ptp(a.log["conserved"]) < 1.e-11
+    kw.update(checkpoint_interval=9, checkpoint_dir=tmp_path)
+    cut, _ = run(monkeypatch, 12, atoms, HarmonicTrap(0.), steps=35, **kw)
+    with pytest.raises(ValueError, match="combine_thermostat"):
+        pimd(atoms, HarmonicTrap(0.), steps=96, **dict(kw, combine_thermostat=False))
+    arrays, _ = load(latest(tmp_path))
+    np.testing.assert_array_equal(arrays["p"], np.concatenate([r.bead_momenta for r in cut], axis=1))
+    for i, result in enumerate(cut):
+        end = result.log[-1]
+        assert arrays["heat"][i] == pytest.approx(end["conserved"] - end["kinetic_md"] - end["spring"])
+    resumed, _ = run(monkeypatch, 12, atoms, HarmonicTrap(0.), steps=96, **kw)
+    same(runs, resumed)
+
+
+def test_joined_pile_requires_local_obabo_without_exchange():
+    from turbomace.pimd import ReplicaExchange
+
+    args = dict(mode_state=True, combine_thermostat=True, beads=4, steps=1)
+    for invalid in (dict(mode_state=False), dict(splitting="bcocb"), dict(thermostat=None),
+                    dict(thermostat=PILE(centroid="global")), dict(exchange=ReplicaExchange(2))):
+        with pytest.raises(ValueError, match="combine_thermostat"):
+            pimd(Atoms("H"), HarmonicTrap(1.), **dict(args, **invalid))
+    with pytest.raises(TypeError, match="combine_thermostat"):
+        pimd(Atoms("H"), HarmonicTrap(1.), **dict(args, combine_thermostat=1))

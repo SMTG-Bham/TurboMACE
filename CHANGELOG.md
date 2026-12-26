@@ -4,7 +4,8 @@
 
 - Keep normal-mode coordinates, momenta and endpoint forces between
   PIMD evaluations with `mode_state=True`. Save the mode state for exact
-  continuation of the integration (#1071).
+  continuation of the integration. Combine adjacent local PILE half-steps
+  in OBABO with `combine_thermostat=True` for sparse output (#1071).
 
 - Share the bead force calculations of a ring or exchange group across
   CUDA devices with `MultiGPU.pimd(..., split_beads=True)`. Keep a

@@ -559,7 +559,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          log_stress: bool = False, barostat=None, exchange=None, fd_epsilon=None, hma=None,
          sampling_masses=None, device=None,
          precision=None, radial=None, spline_tol=None, dispersion=None, elements=None, spline_mem_budget=None,
-         num_threads=None, head=None, *, split_beads=False, mode_state=False):
+         num_threads=None, head=None, *, split_beads=False, mode_state=False, combine_thermostat=False):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
 
     Parameters
@@ -709,6 +709,10 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         Retain positions, momenta and forces in normal modes between calls. Only transform the new positions
         and forces at each step, plus momenta at observations. For unbiased, unconstrained fixed-cell runs.
         Changes the last bits of the path. Keep the same setting on restart.
+    combine_thermostat : bool
+        In OBABO with ``mode_state=True``, local PILE and no exchanges, combine consecutive thermostat
+        half-steps. Draw the intermediate momentum only for output. The output frequency does not affect
+        the path. This changes the noise for a given seed. Keep the same setting on restart.
     constrain_centroid : (CartesianCV or DistanceCV, float or sequence of float), optional
         A pair ``(cv, at)``: the collective variable ``cv`` of every walker's centroid stays at ``at`` (one value or
         one per structure), by RATTLE on the centroid. The centroid momentum along ``M^-1 grad xi`` is removed after
@@ -809,6 +813,11 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     elif fd_epsilon is not None:
         raise ValueError("fd_epsilon applies to path_integral='suzuki-chin' only")
     thermostat = check_thermostat(thermostat)
+    if not isinstance(combine_thermostat, (bool, np.bool_)):
+        raise TypeError("combine_thermostat must be a boolean")
+    if combine_thermostat and (not mode_state or splitting != "obabo" or not isinstance(thermostat, PILE)
+                               or thermostat.rescales or exchange is not None):
+        raise ValueError("combine_thermostat requires mode_state=True, OBABO and local PILE without exchanges")
     if bias is not None and not isinstance(bias, CentroidBias):
         raise TypeError(f"bias must be a turbomace.pimd CentroidBias, got {bias!r}")
     skin = PIMD_AUTO_SKIN if isinstance(check_skin(skin), str) else skin
@@ -944,6 +953,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         trajectory_interval=int(trajectory_interval), beads_in_trajectory=bool(beads_in_trajectory),
         checkpoint_interval=int(checkpoint_interval), bias=None if bias is None else bias.describe_run(items),
         free_ring=str(free_ring), splitting=str(splitting), mode_state=bool(mode_state),
+        combine_thermostat=bool(combine_thermostat),
         cayley_half_step="square root" if free_ring == "cayley" and splitting == "bcocb" else None,
         sampling_masses=None if slist is None else array_digest(np.concatenate(slist)),
         initial_beads=None if initial_beads is None else array_digest(*q0),
@@ -1250,6 +1260,11 @@ class _Run:
             self.gle = ModeGLE(self.thermostat, st, delta / units.fs)
         elif self.thermostat is not None:
             self.ocoeff = self.thermostat.coefficients(self.omega_ring, moving, st.kt_atom(), self.P, delta)
+        self.joined = None
+        if self.config.combine_thermostat:
+            from ._mode_state import JoinedPILE
+
+            self.joined = JoinedPILE(*self.ocoeff)
         self.half_inv_mass = 0.5 / moving
         self.gterms = None  # PILE-G
         if self.thermostat is not None and self.thermostat.rescales:
@@ -1385,7 +1400,7 @@ class _Run:
         tag = counter_tag(self.seedtag, counter)
         xi = normals_tagged(self.keys, tag, THERMOSTAT)
         if self.gle is None:
-            c, sigma = self.ocoeff
+            c, sigma = self.ocoeff if self.joined is None else self.joined.coefficients(counter)
             Pm.mul_(c).add_(xi * sigma)
         else:
             heat.add_(self.gle.aux_kinetic())
@@ -1522,7 +1537,7 @@ class _Run:
         """B(dt/2) O(dt/2) of step ``n_t`` (BCOCB: B(dt/2))."""
         if self.modes is not None:
             self.modes.kick(self.h, F)
-            if not self.bcocb and self.thermostat is not None:
+            if not self.bcocb and self.thermostat is not None and self.joined is None:
                 self.modes.p.copy_(self._o_modes(self.modes.p, heat, 2 * n_t + 1))
             return
         if self.bcocb:
@@ -1851,6 +1866,14 @@ class _Run:
         self.syncs += 1
         return torch.nonzero(bad).flatten().tolist() if bool(bad.any()) else []
 
+    def _output_heat(self):
+        """Include the last half-step in reported heat while integration stays at the preceding kick."""
+        if self.joined is None or not self.state.step or not self.state.W:
+            return self.heat
+        # The orthogonal transform preserves each atom's kinetic energy.
+        delta = (self.modes.p.square() - self.state.p.square()).sum(-1).sum(0) * self.half_inv_mass
+        return self.heat + self.state.walker_sum(delta)
+
     def _record(self, n):
         """Log row and trajectory frame of step ``n`` as device tensors (no host sync), if due."""
         cfg = self.config
@@ -1858,9 +1881,13 @@ class _Run:
         log = n % cfg.log_interval == 0 or n == cfg.steps
         frame = cfg.trajectory_interval and n % cfg.trajectory_interval == 0
         if self.modes is not None and n and (log or frame or self._checkpoint_due(n)):
-            self.state.p.copy_(self.modes.momenta())
+            if self.joined is None:
+                self.state.p.copy_(self.modes.momenta())
+            else:
+                mid = self.joined.midpoint(self.modes.p, self.keys, self.seedtag, self.n_t)
+                self.state.p.copy_(from_modes(self.C, mid, self.blocks))
         if log:
-            est = estimators(self.state, self.E, self.F, self.heat, None if self.bias is None else self.B,
+            est = estimators(self.state, self.E, self.F, self._output_heat(), None if self.bias is None else self.B,
                              springs=self.spring_terms, free=self.free, com=self.com_w,
                              stress=self._pressure_tensor() if self.virial else None,
                              volume=None if self.baro is None else self.state.cells.det().abs())
@@ -1990,7 +2017,7 @@ class _Run:
         for p in self._traj_files():
             outputs[str(p.relative_to(self.dir))] = p.stat().st_size
         arrays = {"q": st.q, "p": st.p, "masses": st.masses, "image": st.image, "cells": st.cells,
-                  "temperature": st.temperature, "energy": self.E, "forces": self.F, "heat": self.heat,
+                  "temperature": st.temperature, "energy": self.E, "forces": self.F, "heat": self._output_heat(),
                   "heat_base": self.heat_atom_base, "heat_atom": self.heat_atom,
                   "bias_energy": self.B, "bias_forces": self.Fb}
         if self.modes is not None and st.W:

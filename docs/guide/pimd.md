@@ -190,6 +190,15 @@ save time for a batch of many small walkers. It uses three extra
 bead-sized arrays and changes rounding, so keep the same setting on
 restart. Checkpoints include the mode coordinates and momenta.
 
+With OBABO, local PILE and no replica exchange, also try
+`combine_thermostat=True`. This joins the two Langevin half-steps
+across each step boundary. It uses one noise draw per step between
+outputs. A log row, trajectory frame or checkpoint reconstructs the
+intermediate momentum and heat using a second independent normal
+and the next step's noise. Sparse output saves work. Writing every
+step can be slower. The same seed now gives a different trajectory,
+but changing the output interval or restarting preserves that path.
+
 ## Checkpoints and restarts
 
 Pass `checkpoint_dir="water-run"` and `checkpoint_interval=500` to save bead positions, momenta, force and thermostat state, logs and frames. Repeat the call with the same settings to resume. Increase `steps` to extend the run to a new **total** length. A checkpoint written with a different model, ensemble or seed raises `ValueError`. Each independent calculation needs its own checkpoint directory. `read_log(checkpoint_dir, structure_id)` and `read_trajectory(checkpoint_dir, structure_id)` read a walker's files from disk.

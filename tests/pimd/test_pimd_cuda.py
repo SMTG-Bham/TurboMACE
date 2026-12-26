@@ -66,7 +66,8 @@ def test_cuda_fp32_runs_and_stays_close(synthetic):
         np.testing.assert_allclose(b.beads, a.beads, rtol=0, atol=1e-4)
 
 
-def test_cuda_graphs_and_chunks_are_bit_identical(synthetic, monkeypatch):
+@pytest.mark.parametrize("combined", [False, True])
+def test_cuda_graphs_and_chunks_are_bit_identical(synthetic, monkeypatch, combined):
     """CUDA-graph replay of the half steps and speculative chunks (the defaults on CUDA) give the trajectory of
     single, directly launched steps bit for bit, with neighbour-list rebuilds and a device restraint."""
     from turbomace import load
@@ -76,6 +77,8 @@ def test_cuda_graphs_and_chunks_are_bit_identical(synthetic, monkeypatch):
               init="free", skin=0.2, thermostat=PILE(tau=50.0), bias=DistanceRestraint(0, 1, 1.5, 2.0))
     monkeypatch.setenv("TM_PIMD_GRAPH", "0")
     monkeypatch.setenv("TM_PIMD_SYNC", "1")
+    if combined:
+        kw.update(mode_state=True, combine_thermostat=True, bias=None)
     plain, s1 = pimd(_walkers(), model, return_stats=True, **kw)
     monkeypatch.delenv("TM_PIMD_GRAPH")
     monkeypatch.delenv("TM_PIMD_SYNC")

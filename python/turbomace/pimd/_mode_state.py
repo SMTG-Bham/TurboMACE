@@ -56,3 +56,34 @@ class ModeState:
 
     def momenta(self):
         return from_modes(self.C, self.p, self.blocks)
+
+
+class JoinedPILE:
+    """An OBABO boundary as one full Ornstein-Uhlenbeck step, with an optional midpoint.
+
+    With half-step coefficients c and sigma and independent normals x, y, take the two
+    half-step noises as (c x + y) / sqrt(1+c²) and (x - c y) / sqrt(1+c²). This orthogonal
+    change preserves their joint law. The two updates compose to c² p + sigma sqrt(1+c²) x.
+    Only the intermediate momentum needs y. Reusing the next full step's x here keeps
+    the trajectory independent of observations and of the length of the run.
+    """
+
+    def __init__(self, c, sigma):
+        self.c, self.sigma = c, sigma
+        self.full_c = c * c
+        self.scale = (1 + self.full_c).sqrt()
+        self.full_sigma = self.scale * sigma
+
+    def coefficients(self, counter):
+        import torch
+
+        # Counter 2 starts step 1 and has no preceding O. Keep this branch on device for CUDA graphs.
+        first = counter == 2
+        return torch.where(first, self.c, self.full_c), torch.where(first, self.sigma, self.full_sigma)
+
+    def midpoint(self, p, keys, seedtag, step):
+        from .noise import THERMOSTAT, counter_tag, normals_tagged
+
+        x = normals_tagged(keys, counter_tag(seedtag, 2 * step + 2), THERMOSTAT)
+        y = normals_tagged(keys, counter_tag(seedtag, 2 * step + 1), THERMOSTAT)
+        return self.c * p + self.sigma * ((self.c * x + y) / self.scale)
