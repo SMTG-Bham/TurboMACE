@@ -392,6 +392,9 @@ class _Batch(MDState):
     def trial_energy(self, pos, cell):
         return self._trial(self, pos, cell)  # set by the driver (_BatchedMDRun.run_batch)
 
+    def trial_derivatives(self, pos, cell):
+        return self._trial(self, pos, cell, derivatives=True)
+
     def request_forces(self, which):
         pend = getattr(self, "forces_pending", None)
         self.forces_pending = which if pend is None else pend | which
@@ -719,8 +722,9 @@ class MD(_SimulationConfig):
             from .montecarlo import MonteCarloBarostat
 
             barostat = self.ensemble.barostat
-            if isinstance(barostat, MonteCarloBarostat) and barostat.anisotropic:
-                raise NotImplementedError("anisotropic MonteCarloBarostat does not support PLUMED or native biases")
+            if isinstance(barostat, MonteCarloBarostat) and (barostat.anisotropic or barostat.aimed):
+                raise NotImplementedError("anisotropic or aimed MonteCarloBarostat does not support PLUMED "
+                                          "or native biases")
             from .bias import NativeBias
             if isinstance(bias, NativeBias):
                 if self.domains is not None or type(self.model).__name__ == "MultiGPU":
@@ -1699,14 +1703,16 @@ class _BatchedMDRun:
             return torch.full((), float("inf"), dtype=b.pos.dtype, device=b.pos.device)
         return skin_bound(b.pos, b.cell, b.nl["ref"], self.r_list, fixed_cell=not self.varies_cell)
 
-    def trial(self, b, pos, cell):
-        """Potential energy of every system at trial positions and cells (``state.trial_energy``): no forces,
-        no virial. The batch's list serves when the trial geometry is within its skin (a scaled cell moves the bound
+    def trial(self, b, pos, cell, derivatives=False):
+        """Trial energies, optionally with forces and virials for a guided move without constraints or biases.
+        The batch's list serves when the trial geometry is within its skin (a scaled cell moves the bound
         by the strain term); otherwise the batch's list is rebuilt at the trial geometry (one sync for the decision),
         as a list for the trial alone would leave the engine's own graph (CUDA) unprepared for the next evaluation.
         A rejected move then meets the usual skin test."""
         ok = self.cfg["skin"] > 0 and bool(skin_bound(pos, cell, b.nl["ref"], self.r_list, fixed_cell=False) < self.cfg["skin"])
-        res = self.evaluator.evaluate(b, pos, cell, rebuild=not ok, virial=False, forces=False)
+        res = self.evaluator.evaluate(b, pos, cell, rebuild=not ok, virial=derivatives, forces=derivatives)
+        if derivatives:
+            return res["energy"], res["forces"], res["dE_dstrain"]
         energy = res["energy"]
         if self.cfg.get("plumed") is not None:  # the bias at the trial geometry (no PLUMED update)
             energy = energy + self.cfg["plumed"].trial_energy(b, pos, cell, int(b.nstep))
@@ -2503,8 +2509,9 @@ def check_npt_constraints(ensemble, bound, domains=False):
 
     from .montecarlo import MonteCarloBarostat
 
-    if isinstance(ensemble.barostat, MonteCarloBarostat) and ensemble.barostat.anisotropic:
-        raise NotImplementedError("anisotropic MonteCarloBarostat needs unconstrained atoms without restraints")
+    if isinstance(ensemble.barostat, MonteCarloBarostat) and (ensemble.barostat.anisotropic or ensemble.barostat.aimed):
+        raise NotImplementedError("anisotropic or aimed MonteCarloBarostat needs unconstrained atoms "
+                                  "without restraints")
 
     # barostats that scale the bonded clusters as rigid bodies: the Monte-Carlo move and the time-stepping barostats
     # with molecular=True

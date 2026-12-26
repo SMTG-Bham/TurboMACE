@@ -113,6 +113,10 @@ class MDState:
         raise NotImplementedError("this MD driver does not evaluate trial geometries (MonteCarloBarostat runs on "
                                   "one device, without domains=)")
 
+    def trial_derivatives(self, pos, cell):
+        """Return trial energy, force and strain derivative together for a guided cell move."""
+        raise NotImplementedError("this MD driver does not evaluate trial forces and virials")
+
     def request_forces(self, which):
         """Ask the driver for a force evaluation at the current geometry before the next step (``which``: per system,
         a bool tensor; the driver re-evaluates the whole batch when any is set)."""

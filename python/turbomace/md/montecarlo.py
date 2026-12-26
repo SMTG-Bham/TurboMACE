@@ -30,8 +30,9 @@ clusters plus the atoms in none. They combine with atom-pair restraints but not 
 constraints (fixed atoms, lines, planes, the centre of mass: a fixed atom inside a moving cluster has no meaning).
 ``FixSymmetry`` is refused (not tested with the move).
 
-Unlike the other barostats it needs no virial, so the force evaluations of the dynamics run without it; each move
-costs one energy-only evaluation (the forward pass) plus, when accepted, one full evaluation.
+The random proposal costs an energy-only evaluation plus, when accepted, a full evaluation. The optional
+virial-guided proposal needs the virial at both endpoints. The driver retains the trial forces and virial
+on acceptance, so this costs one additional full evaluation per attempt.
 """
 
 from __future__ import annotations
@@ -71,15 +72,41 @@ def _deform(st, step, basis):
     return pos, st.cell @ transform
 
 
-def _draw(st, dimensions):
+def _draw(st, dimensions, normal):
     """One trial per system with a separate uniform for the Metropolis test."""
-    if not st.hash_noise:
-        return torch.rand((st.S, dimensions + 1), dtype=torch.float64, device=st.vel.device, generator=st.gen)
-    keys = st.sys_keys
-    if dimensions == 6:
-        keys = (3 * keys[:, None] + torch.arange(3, device=keys.device)).reshape(-1)
-    r = integ.hashed_normals(keys, st.nstep, integ.mc_barostat_stream(st.seed)).reshape(st.S, -1)
-    return 0.5 * (1.0 + torch.erf(r[:, :dimensions + 1] / 2.0 ** 0.5))
+    if st.hash_noise:
+        keys = st.sys_keys
+        if dimensions == 6:
+            keys = (3 * keys[:, None] + torch.arange(3, device=keys.device)).reshape(-1)
+        r = integ.hashed_normals(keys, st.nstep, integ.mc_barostat_stream(st.seed)).reshape(st.S, -1)
+        u = 0.5 * (1.0 + torch.erf(r[:, :dimensions + 1] / 2.0 ** 0.5))
+    elif normal:
+        r = torch.randn((st.S, dimensions), dtype=torch.float64, device=st.vel.device, generator=st.gen)
+        u = torch.rand((st.S, 1), dtype=torch.float64, device=st.vel.device, generator=st.gen)
+    else:
+        u = torch.rand((st.S, dimensions + 1), dtype=torch.float64, device=st.vel.device, generator=st.gen)
+    return (r[:, :dimensions] if normal else 2.0 * u[:, :-1] - 1.0), u[:, -1]
+
+
+def _strain_force(virial, pressure_volume, entropy, basis):
+    """Negative derivative of U + PV - (N+1) kT ln V for a local strain at this endpoint."""
+    force = -torch.einsum("sij,kij->sk", virial.to(basis.dtype), basis)
+    force[:, 0] += entropy - pressure_volume
+    return force
+
+
+def _learn_stiffness(cs, step, change, usable, moves):
+    """Diagonal secant fit over the warmup, using rejected as well as accepted trials."""
+    k = cs["stiffness"]
+    learn = cs["tries"][:, None] < moves
+    mask = learn & usable[:, None]
+    cs["strain2"] += torch.where(mask, step.square(), 0.)
+    cs["work"] -= torch.where(mask, step * change, 0.)
+    # Keep the estimate positive even when the local curvature is negative. Limit
+    # the change per move to a factor of two, stiffening unusably large proposals.
+    fit = cs["work"] / cs["strain2"]
+    fit = torch.minimum(torch.maximum(fit, .5 * k), 2 * k)
+    cs["stiffness"] = torch.where(learn, torch.where(mask, fit, 2 * k), k)
 
 
 class MonteCarloBarostat(Barostat):
@@ -94,33 +121,41 @@ class MonteCarloBarostat(Barostat):
     max_dv : float
         Initial largest change of ``ln V`` per move (about the relative volume change; default 0.01).
     adapt : bool
-        Adapt each system's step towards half of the moves accepted (default ``True``).
+        Tune random moves towards half acceptance or learn the stiffness for aimed moves
+        from changes in the strain force (default ``True``).
     anisotropic : bool
-        Also propose five shape changes (default False). Each traceless strain component
-        and the log-volume change are sampled independently up to the current step.
+        Also propose five shape changes (default False). Random moves sample the traceless
+        strain components and the log-volume change independently up to the current step.
         Use only for solids with a restoring force on cell shape, without constraints
         or biases. Cell and positions are right-multiplied by the exponential of the
         symmetric strain. Successive moves can rotate the box.
+    aimed : bool
+        Use Gaussian proposals centred on the current strain force divided by an
+        estimated stiffness. The initial standard deviation is ``max_dv``. The
+        reverse proposal is included in the acceptance probability. This requests
+        the virial during MD and evaluates energy, forces and virial once per trial.
+        Use only without constraints and biases.
     adapt_moves : int, optional
-        Stop adaptation after this many attempted moves. The default is 100 when
-        changing the shape. Ordinary isotropic moves retain continuous adaptation.
+        Stop adaptation after this many attempted moves. The default is 100 for
+        shape or aimed moves. Ordinary isotropic moves retain continuous adaptation.
         Discard the adaptation period before computing equilibrium averages.
     """
 
     stages = (Stage.POST_STEP,)
     params = ("pressure", "interval", "max_dv", "adapt")
     needs_virial = False
-    evaluates = True  # asks the driver for energies at trial geometries (state.trial_energy)
+    evaluates = True  # asks the driver for trial energies or derivatives
     # speculative chunks and step graphs end before every move step (the driver's chunk cap): inside them
     # apply() has nothing to do
     graph_safe = True
     state_tags = {"dlnv": "sys", "tries": "sys", "accepted": "sys", "window_tries": "sys", "window_accepted": "sys"}
 
     anisotropic = False
+    aimed = False
     adapt_moves = None
 
     def __init__(self, pressure: float = 0.0, interval: int = 25, max_dv: float = 0.01, adapt: bool = True, *,
-                 anisotropic=False, adapt_moves=None):
+                 anisotropic=False, aimed=False, adapt_moves=None):
         self.pressure = finite("pressure", pressure)
         self.interval = count("interval", interval, types=int)
         self.max_dv = positive("max_dv", max_dv)
@@ -132,8 +167,14 @@ class MonteCarloBarostat(Barostat):
         if anisotropic:
             self.anisotropic = True
             self.params = (*self.params, "anisotropic")
-            if adapt_moves is None:
-                adapt_moves = 100
+        if not isinstance(aimed, bool):
+            raise ValueError("aimed must be True or False")
+        if aimed:
+            self.aimed = self.needs_virial = True
+            self.params = (*self.params, "aimed")
+            self.state_tags = dict(self.state_tags, stiffness="sys", strain2="sys", work="sys")
+        if adapt_moves is None and (anisotropic or aimed):
+            adapt_moves = 100
         if adapt_moves is not None:
             self.adapt_moves = count("adapt_moves", adapt_moves)
             self.params = (*self.params, "adapt_moves")
@@ -141,8 +182,14 @@ class MonteCarloBarostat(Barostat):
     def init_state(self, st):
         f64, dev = torch.float64, st.cell.device
         z = torch.zeros(st.S, dtype=f64, device=dev)
-        return {"dlnv": torch.full((st.S,), self.max_dv, dtype=f64, device=dev), "tries": z.clone(),
-                "accepted": z.clone(), "window_tries": z.clone(), "window_accepted": z.clone()}
+        cs = {"dlnv": torch.full((st.S,), self.max_dv, dtype=f64, device=dev), "tries": z.clone(),
+              "accepted": z.clone(), "window_tries": z.clone(), "window_accepted": z.clone()}
+        if self.aimed:
+            # One pseudo-observation per component stabilizes the first secant.
+            initial = st.kt[:, None].expand(-1, 6 if self.anisotropic else 1)
+            cs.update(stiffness=initial / self.max_dv**2, strain2=torch.full_like(initial, self.max_dv**2),
+                      work=initial.clone())
+        return cs
 
     def moves_at(self, nstep: int) -> bool:
         """Whether step ``nstep`` makes a volume move (the driver takes those steps alone)."""
@@ -158,12 +205,34 @@ class MonteCarloBarostat(Barostat):
         if int(st.nstep) % self.interval:
             return
         cs, f64 = st.cstate, torch.float64
-        u = _draw(st, 6 if self.anisotropic else 1)
-        step = cs["dlnv"][:, None] * (2.0 * u[:, :-1] - 1.0)
-        dln = step[:, 0]
         rigid = st.constraints is not None and st.constraints.has_bonds
+        # N of the acceptance rule: the atoms per system, or with position constraints and restraints the position
+        # degrees of freedom they leave over three (each free Cartesian coordinate scales with V^(1/3), a fixed atom,
+        # line or plane coordinate stays at its place in the reference frame of the cell)
+        # (with bonded clusters: the scaled centres, the clusters plus the atoms in none)
+        n = st.cached("mc_n_atoms", lambda: st.sum(torch.ones_like(st.mass)) if st.constraints is None
+                      else st.constraints.scaled_centres(st).to(st.mass.dtype) if rigid
+                      else st.constraints.configuration_dof().to(st.mass.dtype) / 3.0)
+        dimensions = 6 if self.anisotropic else 1
+        noise, uniform = _draw(st, dimensions, self.aimed)
+        pressure = self.pressure * units.GPa
+        entropy = (n + 1.0) * st.kt
+        if self.anisotropic or self.aimed:
+            basis = st.cached("mc_strain_basis", lambda: _strain_basis(st.cell))[:dimensions]
+        if self.aimed:
+            k = cs["stiffness"]
+            force = _strain_force(st.W, pressure * st.volume, entropy, basis)
+            sigma = torch.sqrt(st.kt[:, None] / k)
+            step = force / k + sigma * noise
+        else:
+            step = cs["dlnv"][:, None] * noise
+        if self.anisotropic or self.aimed:
+            # Reject extreme strains instead of building a nearly singular neighbour list.
+            # The rejection region is invariant under the reverse move step -> -step.
+            safe = (step[:, 0].square() / 3. + step[:, 1:].square().sum(1)) <= 1.
+            step = torch.where(safe[:, None], step, 0.)
+        dln = step[:, 0]
         if self.anisotropic:
-            basis = st.cached("mc_strain_basis", lambda: _strain_basis(st.cell))
             pos_t, cell_t = _deform(st, step, basis)
         else:
             scale = torch.exp(dln / 3.0)
@@ -173,20 +242,28 @@ class MonteCarloBarostat(Barostat):
                 pos_t = st.pos * scale[st.system][:, None]
             cell_t = st.cell * scale[:, None, None]
         vol_t = st.volume * torch.exp(dln)
-        e_t = st.trial_energy(pos_t, cell_t)
-        # N of the acceptance rule: the atoms per system, or with position constraints and restraints the position
-        # degrees of freedom they leave over three (each free Cartesian coordinate scales with V^(1/3), a fixed atom,
-        # line or plane coordinate stays at its place in the reference frame of the cell)
-        # (with bonded clusters: the scaled centres, the clusters plus the atoms in none)
-        n = st.cached("mc_n_atoms", lambda: st.sum(torch.ones_like(st.mass)) if st.constraints is None
-                      else st.constraints.scaled_centres(st).to(st.mass.dtype) if rigid
-                      else st.constraints.configuration_dof().to(st.mass.dtype) / 3.0)
-        w = e_t - st.energy + self.pressure * units.GPa * (vol_t - st.volume) - (n + 1.0) * st.kt * dln
-        acc = u[:, -1] < torch.exp(torch.clamp(-w / st.kt, max=0.0))
+        if self.aimed:
+            e_t, f_t, W_t = st.trial_derivatives(pos_t, cell_t)
+            reverse = _strain_force(W_t, pressure * vol_t, entropy, basis)
+            back = (-step - reverse / k) / sigma
+            # The covariance is identical in both directions. Hold it fixed until
+            # both densities have been evaluated, including during adaptation.
+            log_ratio = .5 * (noise.square() - back.square()).sum(1)
+            safe &= torch.isfinite(W_t).all(dim=(1, 2)) & torch.isfinite(e_t)
+            safe &= st.sum((~torch.isfinite(f_t)).any(1).to(st.mass.dtype)) == 0
+            if self.adapt:
+                _learn_stiffness(cs, step, reverse - force, safe, self.adapt_moves)
+        else:
+            e_t = st.trial_energy(pos_t, cell_t)
+            log_ratio = 0.
+        w = e_t - st.energy + pressure * (vol_t - st.volume) - entropy * dln
+        acc = uniform < torch.exp(torch.clamp(-w / st.kt + log_ratio, max=0.0))
         acc = acc & torch.isfinite(e_t)
+        if self.anisotropic or self.aimed:
+            acc &= safe
         cs["tries"] += 1.0
         cs["accepted"] += acc.to(f64)
-        if self.adapt:
+        if self.adapt and not self.aimed:
             learning = 1.0 if self.adapt_moves is None else (cs["tries"] <= self.adapt_moves).to(f64)
             cs["window_tries"] += learning
             cs["window_accepted"] += acc.to(f64) * learning
@@ -199,4 +276,9 @@ class MonteCarloBarostat(Barostat):
             cs["window_accepted"] = torch.where(full, torch.zeros_like(rate), cs["window_accepted"])
         st.pos.copy_(torch.where(acc[st.system][:, None], pos_t, st.pos))
         st.set_cell(torch.where(acc[:, None, None], cell_t, st.cell), torch.where(acc, vol_t, st.volume))
-        st.request_forces(acc)
+        if self.aimed:
+            st.energy = torch.where(acc, e_t, st.energy)
+            st.forces = torch.where(acc[st.system][:, None], f_t, st.forces)
+            st.W = torch.where(acc[:, None, None], W_t, st.W)
+        else:
+            st.request_forces(acc)

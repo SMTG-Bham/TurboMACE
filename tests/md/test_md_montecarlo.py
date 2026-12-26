@@ -296,6 +296,10 @@ def _elastic_gas(barostat, runs=256, n=4, seed=173):
         def trial_energy(self, pos, cell):
             return self.evaluate(cell)[0]
 
+        def trial_derivatives(self, pos, cell):
+            energy, virial = self.evaluate(cell)
+            return energy, torch.zeros_like(pos), virial
+
         def evaluate(self, cell):
             metric = cell.mT @ cell / torch.linalg.det(cell)[:, None, None]**(2/3)
             trace = metric.diagonal(dim1=1, dim2=2).sum(1)
@@ -317,6 +321,7 @@ def _elastic_gas(barostat, runs=256, n=4, seed=173):
     st.cell = torch.eye(3, dtype=torch.float64)[None] * st.volume[:, None, None]**(1/3)
     st.pos = torch.rand((n * runs, 3), dtype=torch.float64, generator=st.gen)
     st.vel = torch.zeros_like(st.pos)
+    st.forces = torch.zeros_like(st.pos)
     st.request_forces(None)
     st.cstate = barostat.init_state(st)
     return st
@@ -338,10 +343,12 @@ def test_symmetric_strain_inverse_and_volume_for_skew_cells():
         torch.testing.assert_close(initial, back, rtol=1.e-13, atol=1.e-14)
 
 
-def test_shape_moves_sample_the_free_atom_volume_law():
+@pytest.mark.parametrize("shape, aimed", [(True, False), (True, True), (False, True)])
+def test_shape_moves_sample_the_free_atom_volume_law(shape, aimed):
     import torch
 
-    baro = MonteCarloBarostat(1 / units.GPa, interval=1, anisotropic=True, max_dv=.24, adapt=False)
+    baro = MonteCarloBarostat(1 / units.GPa, interval=1, anisotropic=shape, aimed=aimed, max_dv=.24,
+                             adapt=aimed, adapt_moves=100)
     st = _elastic_gas(baro)
     volumes = []
     for st.nstep in range(1, 1101):
@@ -352,7 +359,8 @@ def test_shape_moves_sample_the_free_atom_volume_law():
     v = torch.stack(volumes)
     assert abs(float(v.mean()) - 5.) < .14
     assert abs(float(v.var()) - 5.) < .6
-    assert float(st.cell[:, 0, 1].std()) > .1
+    if shape:
+        assert float(st.cell[:, 0, 1].std()) > .1
     torch.testing.assert_close(st.cell.det(), st.volume, atol=2.e-10, rtol=2.e-11)
 
 
@@ -383,15 +391,101 @@ def test_random_shape_trials_use_native_batches_and_keep_hash_noise_local():
     assert torch.equal(st.cstate["dlnv"], frozen)
 
 
-def test_shape_rejects_incompatible_constraints_and_bias():
+@pytest.mark.parametrize("options", [dict(anisotropic=True), dict(aimed=True)])
+def test_shape_rejects_incompatible_constraints_and_bias(options):
     from turbomace.md import FixBondLengths
 
-    baro = MonteCarloBarostat(anisotropic=True)
+    baro = MonteCarloBarostat(**options)
     npt = NPT(Langevin(.02), baro)
     with pytest.raises(NotImplementedError, match="unconstrained"):
         MD(IdealGasModel(), ensemble=npt, constraints=[FixBondLengths([(0, 1)])]).run(_gas(), steps=1)
     with pytest.raises(NotImplementedError, match="PLUMED"):
         MD(IdealGasModel(), ensemble=npt).run(_gas(), steps=1, bias=object())
-    for kw in [dict(anisotropic=1), dict(adapt_moves=0), dict(adapt_moves=True)]:
+    for kw in [dict(anisotropic=1), dict(aimed=1), dict(adapt_moves=0), dict(adapt_moves=True)]:
         with pytest.raises(ValueError):
             MonteCarloBarostat(**kw)
+
+
+def test_exact_harmonic_aim_accepts_independent_draws_and_learns_only_in_warmup():
+    import torch
+
+    k = 100.
+    baro = MonteCarloBarostat(interval=1, max_dv=k**-.5, aimed=True, adapt=False)
+    st = _elastic_gas(baro, runs=512)
+    eye = torch.eye(3, dtype=torch.float64)
+
+    def derivatives(pos, cell):
+        x = (cell.det() / 5).log()
+        # Cancel the V^(N+1) factor. The target in x is a zero-mean Gaussian.
+        energy = .5 * k * x**2 + 5 * x
+        stress = (k * x + 5)[:, None, None] * eye
+        return energy, torch.zeros_like(pos), stress
+
+    st.trial_derivatives = derivatives
+    st.energy, st.forces, st.W = derivatives(st.pos, st.cell)
+    samples = []
+    for st.nstep in range(1, 32):
+        baro.apply(st, None)
+        samples.append((st.volume / 5.).log())
+    x = torch.stack(samples)
+    assert torch.equal(st.cstate["tries"], st.cstate["accepted"])
+    assert abs(float(x.mean())) < .003
+    assert float(x.var()) == pytest.approx(1/k, rel=.04)
+    assert abs(float((x[:-1] * x[1:]).mean()) * k) < .04
+
+    # Start much too stiff, learn from the local force change, then freeze.
+    fit = MonteCarloBarostat(interval=1, max_dv=.05, aimed=True, adapt_moves=30)
+    st.cstate = fit.init_state(st)
+    for st.nstep in range(1, 31):
+        fit.apply(st, None)
+    learned = {key: st.cstate[key].clone() for key in ("work", "strain2", "stiffness")}
+    assert float(learned["stiffness"].mean()) == pytest.approx(k, rel=.05)
+    for st.nstep in range(31, 61):
+        fit.apply(st, None)
+    for key, value in learned.items():
+        assert torch.equal(st.cstate[key], value)
+
+
+@pytest.mark.parametrize("anisotropic", [False, True])
+def test_aimed_trials_use_one_extra_call_and_keep_the_corresponding_forces(anisotropic):
+    from support.relax_helpers import LJCalculator
+
+    frames = [thermal_argon(seed=i, temperature=60.) for i in range(3)]
+    model = CountingLJ()
+    baro = MonteCarloBarostat(.05, interval=2, max_dv=.01, anisotropic=anisotropic, aimed=True, adapt_moves=8)
+    ensemble = NPT(Langevin(.02), baro)
+    assert baro.needs_virial and ensemble_from_dict(ensemble.to_dict()) == ensemble
+    opts = dict(temperature=60., timestep=3., steps=40, log_interval=2, noise="hash", seed=23, ensemble=ensemble)
+    results = md(frames, model, **opts)
+    assert len(model.flags) == 1 + 40 + 20
+    assert all(force and virial for force, virial in model.flags)
+    for i, result in enumerate(results):
+        assert not result.failed
+        alone = md([frames[i]], LJModel(), structure_ids=[i], **opts)[0]
+        np.testing.assert_allclose(result.atoms.positions, alone.atoms.positions, atol=1.e-10)
+        np.testing.assert_allclose(result.log["volume"], alone.log["volume"], atol=1.e-9)
+        reference = result.atoms.copy()
+        reference.calc = LJCalculator()
+        assert reference.get_potential_energy() == pytest.approx(result.energy, abs=1.e-11)
+        np.testing.assert_allclose(result.atoms.get_forces(), reference.get_forces(), atol=1.e-10)
+
+
+def test_nonfinite_guided_trials_leave_rejected_systems_untouched():
+    import torch
+
+    baro = MonteCarloBarostat(interval=1, max_dv=.02, aimed=True)
+    st = _elastic_gas(baro, runs=3)
+    initial = [x.clone() for x in (st.pos, st.cell, st.volume, st.energy, st.forces, st.W)]
+
+    def invalid(pos, cell):
+        energy, virial = st.evaluate(cell)
+        forces = torch.ones_like(pos)
+        energy[0], forces[4, 0], virial[2, 2, 2] = float("nan"), float("inf"), float("nan")
+        return energy, forces, virial
+
+    st.trial_derivatives = invalid
+    st.nstep = 1
+    baro.apply(st, None)
+    for old, new in zip(initial, (st.pos, st.cell, st.volume, st.energy, st.forces, st.W)):
+        assert torch.equal(old, new)
+    assert all(torch.isfinite(v).all() for v in st.cstate.values())

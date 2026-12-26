@@ -66,9 +66,22 @@ production = result.log[result.log["step"] > 1000]
 
 Here `max_dv` sets the initial width of each strain component. The proposal
 adapts for 100 attempts, so discard at least the first 1,000 steps. Use
-`adapt=False` to keep the width fixed. Anisotropic moves require unconstrained
-atoms and no PLUMED or native bias. Standard isotropic volume moves retain
-support for rigid molecular scaling and PLUMED.
+`adapt=False` to keep the width fixed.
+
+With `aimed=True`, the virial guides the trial volume and, if requested,
+the five shape components. The Gaussian proposal has initial standard
+deviation `max_dv`. During warmup each strain component learns its stiffness
+from changes in the strain force, including on rejected trials. The acceptance
+test includes the probability of proposing the reverse move. The driver
+computes the virial during MD and makes one extra force call at each trial,
+keeping its forces on acceptance. The random method needs an energy call
+per trial and a fresh force evaluation on acceptance. Compare independent
+volume samples per second when choosing between them.
+
+Both new modes reject strains whose Frobenius norm exceeds one and default
+to a warmup of 100 attempts. They require unconstrained atoms and no PLUMED
+or native bias. Standard isotropic random moves retain support for rigid
+molecular scaling and PLUMED.
 
 ## Logs and trajectories
 

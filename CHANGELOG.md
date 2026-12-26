@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add virial-guided Monte Carlo cell moves with `aimed=True`. Learn the
+  stiffness during equilibration and reuse forces on accepted trials (#1100).
+
 - Sample the six strains of a solid with `MonteCarloBarostat(anisotropic=True)`.
   `adapt_moves` limits adaptation to the specified number of trials (#1100).
 

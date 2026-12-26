@@ -77,11 +77,12 @@ def test_second_oom_at_the_same_step_stops(monkeypatch, injected_oom, at_call):
 
 @pytest.mark.parametrize("at_call", [3, 4, 39, 40],
                          ids=["first-trial", "first-accepted-forces", "adapted-trial", "adapted-accepted-forces"])
-def test_montecarlo_oom_retry_preserves_the_whole_step(injected_oom, at_call):
-    # Tiny moves are accepted: initial forces, then forces/trial/accepted-forces per step. Calls 39/40 follow
-    # the first adaptation window, so the retry must retain component state as well as the random stream.
+@pytest.mark.parametrize("aimed", [False, True])
+def test_montecarlo_oom_retry_preserves_the_whole_step(injected_oom, at_call, aimed):
+    # With guided proposals each step takes two calls. With random proposals tiny moves are accepted,
+    # so the third call restores forces. Late retries must retain both adaptation and random state.
     model = LJModel()
-    ensemble = NPT(Langevin(), MonteCarloBarostat(interval=1, max_dv=1e-8))
+    ensemble = NPT(Langevin(), MonteCarloBarostat(interval=1, max_dv=.005 if aimed else 1e-8, aimed=aimed))
     sim = MD(model, ensemble=ensemble, noise="torch", seed=2, log_interval=5, trajectory_interval=1)
     atoms = thermal_argon((1, 1, 1))
     ref = sim.run(atoms, steps=20)
