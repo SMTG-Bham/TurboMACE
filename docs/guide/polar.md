@@ -31,11 +31,16 @@ An export can instead specify a fixed electrostatic treatment. For a fully open 
 
 ## Compare polar slabs
 
-With the slab dipole correction, the potential seen by each atom depends on its absolute
-height. For a slab with a dipole, shifting the whole structure along z can change the
-predicted charges and energy, and the forces along z can have a nonzero sum. TurboMACE
-preserves the convention of the released models. This affects `auto`, `slab` and
-`mixed_periodic` when they apply that correction. See [#1079](https://github.com/SMTG-Bham/TurboMACE/issues/1079).
+The slab dipole correction in graph_longrange 0.4.4 uses absolute height for
+the potential at each atom. Translating a neutral slab with a dipole along z
+adds a constant to these potentials. The correction energy for **fixed**
+neutral charges is invariant, but the model uses those potentials to predict
+new charges. Its total energy can change and its z forces can have a nonzero
+sum. See the [upstream report](https://github.com/WillBaldwin0/graph_electrostatics/issues/11)
+and the [measurements on water on MgO](https://github.com/SMTG-Bham/TurboMACE/issues/1079).
+
+TurboMACE preserves the released models' convention. This affects `auto`,
+`slab` and `mixed_periodic` when they apply the slab correction.
 
 For single-point comparisons, use a common origin such as zero mean height. For a neutral
 xy slab with no applied field, the following defines a centred energy and its forces.
@@ -49,11 +54,29 @@ forces = out["forces"].copy()
 forces[:, 2] -= forces[:, 2].mean()
 ```
 
-The last line differentiates the subtraction of the mean height. Use that line only
-when evaluating the energy at centred coordinates for every configuration.
-Centring the initial positions alone allows a free trajectory to drift again.
-This convention changes the energy function and needs separate validation for the
-observable of interest. A fully periodic calculation also changes the boundary conditions.
+The last line applies the chain rule. Moving one atom along z also moves the
+origin by that displacement divided by the atom count. For a batch, subtract
+a separate mean for each structure, both before and after evaluation.
+
+```python
+import numpy as np
+
+inputs = [slab.copy() for slab in slabs]
+for a in inputs:
+    a.positions[:, 2] -= a.positions[:, 2].mean()
+out = model.compute(inputs, stress=False)
+cuts = np.cumsum([len(a) for a in inputs])[:-1]
+forces = np.split(out["forces"].copy(), cuts)
+for f in forces:
+    f[:, 2] -= f[:, 2].mean()
+```
+
+Use these projected forces only with the centred energy evaluated at **every**
+configuration. Centring the initial positions alone allows a free trajectory
+to drift again. This convention changes the energy function and needs separate
+validation for the observable of interest. It does not address the separate
+charged-slab energy terms discussed upstream or define a stress correction.
+Full periodicity changes the boundary conditions.
 
 <a id="polar-field-response"></a>
 
