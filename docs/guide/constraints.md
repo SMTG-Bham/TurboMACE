@@ -31,6 +31,8 @@ Import native constraints from `turbomace.constraints`. `FixCartesian`, `FixedLi
 
 Fix all three pair distances to hold the starting geometry of an isolated water molecule. The solver uses SHAKE/RATTLE, and the thermostat accounts for the constrained degrees of freedom.
 
+Each connected group of up to eight bonds is solved together. Equal-sized groups share a batch. A Newton update restores the lengths along the original bond directions, and a single linear solve projects the velocities. Atoms held by `FixAtoms` have zero weight. Longer chains, singular systems and corrections that still exceed the tolerance after four rounds use the iterative bond sweeps. A warning means the sweeps also missed the tolerance. Check the timestep and the compatibility of the constrained distances.
+
 ```python
 from ase.build import molecule
 from turbomace.constraints import FixBondLengths

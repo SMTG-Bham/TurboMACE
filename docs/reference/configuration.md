@@ -158,6 +158,12 @@ accept two scaling options.
 | `cell_factor` | `None` | Multiply the cell variable by the atom count N, by a given positive number or by 2√N with `"sqrt"`. Only `"sqrt"` rescales the stopping test back to the default per-atom units. |
 | `max_strain` | `None` | Positive dimensionless limit on a trial change in log strain or linear deformation, in the optimiser's norm. When omitted, `"sqrt"` uses 0.05 and other factors retain the optimiser's limit on scaled rows. |
 
+## Umbrella analysis
+
+`free_energy_profile` and `umbrella_pmf` default to `n_bootstrap=None`
+for [uncertainty from fitted weights](../guide/pimd.md#read-an-umbrella-profile-and-its-uncertainty).
+Set `n_bootstrap=100` to request the previous resampling default or zero to skip errors.
+
 ## Heat in stochastic dynamics
 
 `Langevin`, `GJF`, `VECLangevin`, `Andersen` and `Bussi` accept `track_heat=True`

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Solve small connected sets of fixed bonds together for SHAKE and RATTLE.
+  Long chains and unsuccessful solves keep the iterative sweep path (#1085).
+
+- Add `turbomace.md.stiffness_masses` for classical sampling of solids. Report the
+  estimated harmonic Verlet limits before and after redistributing mass by
+  element stiffness (#1101).
+
+- Add `sscha(..., average=True)` for opposite displacements, averaging late trial
+  crystals and estimating energy and stress from the pooled populations. The default
+  retains sample reuse and existing checkpoints (#1090).
+
+- Speed up polar phonon bands and densities of states by balancing the Ewald sum in the
+  dielectric metric and reusing image blocks across wavevectors (#1086).
+
+- Estimate umbrella profile errors from the fitted weights by default. For the previous
+  bootstrap calculation, pass `n_bootstrap=100`. Include the last histogram edge in MBAR
+  and compute WHAM overlap on its fitted bins (#1087).
+
+- WHAM uses counted MBAR Newton updates. `mbar` accepts fractional column counts and warns
+  when the solver stops before convergence. WHAM now accounts for uneven bin widths (#1087).
+
 - Coordinate PLUMED GREX setup failures before collective initialisation and test
   four-rank exchange restarts across an attempted swap (#856).
 

@@ -59,6 +59,48 @@ def test_ewald_sum_does_not_depend_on_its_split(spring, q):
     np.testing.assert_allclose(ref, ref.conj().T, atol=1e-12 * np.abs(ref).max())  # Hermitian
 
 
+def test_folded_wave_and_unwrapped_basis_share_the_same_ewald_sum(spring, monkeypatch):
+    from turbomace.phonons import _DipoleSum
+
+    atoms, z = spring.atoms.copy(), np.stack([Z, -Z])
+    eps = EPS + np.diag([1., 8., 14.])
+    recip = 2 * np.pi * np.linalg.inv(atoms.cell.array).T
+    q = np.array([.21, -.43, 1.19]) @ recip
+    ref = _dipole_dipole(atoms, z, eps, q)
+    shifted = q + np.array([3, -2, 1]) @ recip
+    np.testing.assert_allclose(_dipole_dipole(atoms, z, eps, shifted), ref, atol=1e-12, rtol=1e-12)
+    base = np.sqrt(np.pi) * np.linalg.det(eps)**(1 / 6) / atoms.get_volume()**(1 / 3)
+    for multiple in (.6, 1.6):
+        val = _dipole_dipole(atoms, z, eps, q, lam=multiple * base)
+        np.testing.assert_allclose(val, ref, atol=1e-12, rtol=1e-12)
+    translation = np.array([12, 40, -27]) @ atoms.cell.array
+    atoms.positions[1] += translation
+    phase = np.repeat([1., np.exp(-1j * (translation @ q))], 3)
+    expected = ref * phase[:, None] * phase.conj()
+    np.testing.assert_allclose(_dipole_dipole(atoms, z, eps, q), expected, atol=1e-12, rtol=1e-12)
+    monkeypatch.setattr(_DipoleSum, "cache_bytes", 0)
+    np.testing.assert_allclose(_dipole_dipole(atoms, z, eps, q), expected, atol=1e-12, rtol=1e-12)
+
+
+def test_response_cache_respects_in_place_changes(spring):
+    from dataclasses import replace
+
+    result = replace(spring, atoms=spring.atoms.copy())
+    z, eps = np.stack([Z, -Z]), EPS.copy()
+    first = result._nac(z, eps)
+    again = result._nac(z.copy(), eps.copy())
+    assert again._dipoles is first._dipoles
+    z *= 1.1
+    charges = result._nac(z, eps)
+    assert charges._dipoles is not first._dipoles
+    np.testing.assert_allclose(charges._dd([.2, .1, .4]), 1.21 * first._dd([.2, .1, .4]), atol=1e-12)
+    eps[1, 1] += .5
+    medium = result._nac(z, eps)
+    assert medium._dipoles is not charges._dipoles
+    result.atoms.positions[0, 1] += .03
+    assert result._nac(z, eps)._dipoles is not medium._dipoles
+
+
 def test_small_q_approaches_the_gamma_limit(spring):
     """Along a fixed direction, q -> 0 gives ``gamma_limit`` for the optical modes (the remaining terms are analytic in
     q, so the gap shrinks at least linearly)."""

@@ -202,3 +202,96 @@ def test_md_with_repartitioned_masses_and_rigid_hydrogen_bonds():
     assert np.allclose(m, box.get_masses())
     v = r.atoms.get_velocities()
     assert abs(0.5 * (m[:, None] * v * v).sum() - r.log["kinetic"][-1]) < 1e-8 * max(1.0, r.log["kinetic"][-1])
+
+
+def test_stiffness_masses_equalize_frequencies_and_preserve_state():
+    from ase.units import fs
+    from support.vibration_helpers import HarmonicModel
+    from turbomace.md import stiffness_masses
+
+    atoms = Atoms("MgH2", masses=[24., 2., 1.], positions=[[0., 0., 0.], [1., 0., 0.], [-1., 0., 0.]])
+    atoms.set_velocities(np.arange(9).reshape(-1, 3) * .001)
+    model = HarmonicModel(stiffness=[[2.]*3, [5.]*3, [5.]*3])
+    result = stiffness_masses(atoms, model, probes=4, max_batch=3, max_atoms=7, seed=4)
+    np.testing.assert_allclose(result.stiffness, [2., 5., 5.], atol=1.e-11)
+    np.testing.assert_allclose(result.atoms.get_masses(), np.array([2., 5., 5.])*27./12.)
+    np.testing.assert_array_equal(atoms.get_masses(), [24., 2., 1.])
+    np.testing.assert_array_equal(result.atoms.positions, atoms.positions)
+    np.testing.assert_allclose(result.atoms.get_velocities(), atoms.get_velocities())
+    assert result.old_limit_fs == pytest.approx(2 / (fs * np.sqrt(5.)), rel=1.e-10)
+    assert result.new_limit_fs == pytest.approx(2 * np.sqrt(27./12.) / fs, rel=1.e-10)
+    assert result.worthwhile and result.gain == pytest.approx(np.sqrt(5.*27./12.))
+    assert max(result.relative_residuals) < 1.e-9
+    assert result.evaluations == model.evaluations
+    assert all(sum(batch) <= 7 for batch in model.calls)
+
+
+def test_stiffness_masses_match_coupled_hessian():
+    from ase.units import fs
+    from support.vibration_helpers import BatchPotential
+    from turbomace.md import stiffness_masses
+
+    rng = np.random.default_rng(634)
+    A = rng.normal(size=(15, 15))
+    H = A.T @ A + np.eye(15)
+
+    class Coupled(BatchPotential):
+        def evaluate(self, atoms):
+            x = atoms.positions.ravel()
+            return .5 * x @ H @ x, -(H @ x).reshape(-1, 3)
+
+    atoms = Atoms("SrTiO3", positions=rng.uniform(-1, 1, (5, 3)), pbc=True, cell=[4., 4., 4.])
+    result = stiffness_masses(atoms, Coupled(), probes=16, seed=11)
+    expected = H.diagonal().reshape(-1, 3).mean(1)
+    expected[2:] = expected[2:].mean()
+    np.testing.assert_allclose(result.stiffness, expected, rtol=1e-12)
+    assert not result.atoms.has("momenta")
+    assert result.atoms.get_masses().sum() == pytest.approx(atoms.get_masses().sum())
+    for frame, limit in [(atoms, result.old_limit_fs), (result.atoms, result.new_limit_fs)]:
+        v = np.repeat(frame.get_masses()**-.5, 3)
+        w2 = np.linalg.eigvalsh(v[:, None] * H * v)[-1]
+        assert limit == pytest.approx(2 / (fs * np.sqrt(w2)), rel=1e-10)
+
+
+def test_stiffness_masses_limited_probes_and_no_gain():
+    from support.vibration_helpers import HarmonicModel
+    from turbomace.md import stiffness_masses
+
+    atoms = Atoms("Cu64")
+    small = stiffness_masses(atoms, HarmonicModel(), probes=5, lanczos_steps=4)
+    assert not small.worthwhile and small.gain == pytest.approx(1.)
+    assert small.evaluations <= 2 * (5 + 2 * 4)
+    np.testing.assert_allclose(small.stiffness, 10./3.)
+
+
+@pytest.mark.parametrize("options, match", [
+    (dict(probes=2.5), "probes"), (dict(lanczos_steps=0), "lanczos_steps"),
+    (dict(seed=True), "seed"), (dict(seed=-1), "seed"), (dict(delta=0.), "delta"),
+    (dict(delta=np.inf), "delta"), (dict(max_batch=0), "max_batch"),
+])
+def test_stiffness_masses_reject_invalid_settings(options, match):
+    from support.vibration_helpers import HarmonicModel
+    from turbomace.md import stiffness_masses
+
+    with pytest.raises(ValueError, match=match):
+        stiffness_masses(Atoms("Si2"), HarmonicModel(), **options)
+
+
+def test_stiffness_masses_reject_bad_reference_and_forces():
+    from ase.constraints import FixAtoms
+    from support.vibration_helpers import HarmonicModel
+    from turbomace.md import stiffness_masses
+
+    a = Atoms("Cu2")
+    with pytest.raises(ValueError, match="unconstrained"):
+        stiffness_masses(Atoms("Cu2", constraint=FixAtoms(indices=[0])), HarmonicModel())
+    with pytest.raises(ValueError, match="nonempty"):
+        stiffness_masses(Atoms(), HarmonicModel())
+    with pytest.raises(ValueError, match="positive and finite"):
+        stiffness_masses(Atoms("Cu2", masses=[0., 1.]), HarmonicModel())
+    with pytest.raises(ValueError, match="nonpositive"):
+        stiffness_masses(a, HarmonicModel(stiffness=[0.]*3))
+    model = HarmonicModel()
+    model.nan_element = 29
+    with pytest.raises(ValueError, match="non-finite force"):
+        stiffness_masses(a, model)

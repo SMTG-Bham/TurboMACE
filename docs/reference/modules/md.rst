@@ -177,4 +177,9 @@ Harmonic mapping, masses and integration stages
 
 .. autofunction:: repartition_masses
 
+.. autofunction:: stiffness_masses
+
+.. autoclass:: StiffnessMasses
+   :members:
+
 .. autoclass:: Stage

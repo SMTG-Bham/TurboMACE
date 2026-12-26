@@ -52,6 +52,8 @@ Phonons require full periodicity, three positive repeats and unconstrained atoms
 
 In a polar insulator, long-range dipole interactions split longitudinal and transverse optical modes near Γ, the zero-wavevector point. To include this, supply Born effective charges and a clamped-ion relative permittivity as `becs=...` and `dielectric=...` to `get_band_structure` or `get_dos`. For the directional limit at Γ itself, call `phonons.gamma_limit(q_cart, becs=..., dielectric=...)` with a Cartesian direction `q_cart`. The cell must be neutral, and the force constants must represent the short-circuit limit. See [Run a MACE-POLAR model](polar.md) for the response conventions.
 
+The dipole correction uses an Ewald sum in the dielectric metric. On a given result, bands and DOS share the real-space image blocks and supercell correction when the geometry and response tensors match. The cache holds one response. If the image blocks alone would exceed 64 MiB, the sum evaluates them a pair at a time for each wavevector.
+
 ### Use crystal symmetry
 
 In a symmetric crystal, most displaced cells are rotated or mirrored copies of a few others. With `symmetry=True` only those few are evaluated, and their forces give the rest:

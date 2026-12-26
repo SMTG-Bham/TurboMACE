@@ -84,7 +84,9 @@ def test_requested_crystal_symmetry_projects_the_update(monkeypatch):
 
 
 @pytest.mark.parametrize("gruneisen, temperature", [(0., 100.), (1.2, 100.), (1.2, 0.)])
-def test_stress_matches_free_translation_and_quantum_free_energy_strain(gruneisen, temperature, tmp_path, monkeypatch):
+@pytest.mark.parametrize("average", [False, True])
+def test_stress_matches_free_translation_and_quantum_free_energy_strain(gruneisen, temperature, average,
+                                                                       tmp_path, monkeypatch):
     import torch
     from turbomace.pimd.crystal import HarmonicCrystal
 
@@ -124,7 +126,7 @@ def test_stress_matches_free_translation_and_quantum_free_energy_strain(gruneise
     rest, _, E0 = parameters(cell)
     harmonic = HarmonicCrystal(at, ref.hessian, E0)
     tm = Lattice()
-    opts = dict(temperature=temperature, population=512, seed=3, run_dir=tmp_path)
+    opts = dict(temperature=temperature, population=512, seed=3, run_dir=tmp_path, average=average)
     assert sscha(harmonic, tm, **opts).stress is None  # an earlier energy-only cache can be upgraded
     result = sscha(harmonic, tm, stress=True, **opts)
     h = 1e-5
@@ -360,3 +362,100 @@ def test_non_finite_population_results_are_refused():
         sscha(crystal(), PairCrystal(quartic=float("nan")), 200., population=8)
     with pytest.raises(ValueError, match="non-finite SSCHA population stress"):
         sscha(crystal(), NaNStress(), 200., population=8, stress=True)
+
+
+def test_averaged_free_energy_error_tracks_scatter_between_seeds():
+    ref, model = crystal(), PairCrystal(quartic=1.)
+    target, k = exact(ref, 300., model.quartic)
+    runs = [sscha(ref, model, population=64, iterations=12, seed=i, average=True) for i in range(64)]
+    errors = np.array([r.free_energy - target for r in runs])
+    reported = np.mean([r.error for r in runs])
+    assert abs(errors.mean()) < 4 * errors.std(ddof=1) / np.sqrt(len(runs))
+    assert .5 < reported / errors.std(ddof=1) < 1.6
+    assert sum(r.converged for r in runs) >= .9 * len(runs)
+    for r in runs:
+        assert r.iterations == 12 and np.all(r.effective_samples == 64)
+        assert 6 * 64 < r.pooled_samples <= 7 * 64
+        assert r.curvature_error > 0
+        # A reflection-symmetric potential has zero centroid step for each opposite pair.
+        np.testing.assert_allclose(r.auxiliary.atoms.positions, ref.atoms.positions, atol=1.e-14, rtol=0)
+    assert np.mean([r.auxiliary.omega2[-1] for r in runs]) == pytest.approx(k / (2/3), rel=.025)
+
+
+def test_opposite_pairs_are_independent_units_for_errors():
+    from turbomace.sscha import _paired_statistics
+
+    values = np.array([1., 2., 3., 0., 4., 1., 0., -1., -2., 2., 0., 3.])
+    estimates = values.reshape(2, 2, 3).mean(1).ravel()
+    mean, error = _paired_statistics(values, np.ones(len(values)) / len(values), 6)
+    assert mean == pytest.approx(estimates.mean())
+    assert error == pytest.approx(estimates.std(ddof=1) / np.sqrt(len(estimates)))
+
+
+def test_pool_uses_normalized_density_and_virial_about_the_final_centroid():
+    from scipy.stats import multivariate_normal
+    from turbomace.sscha import _Population, _pool
+
+    ref = crystal()
+    modes = ref.modes[:, 3:]
+    cart, basis = modes.T / ref.sqrt_mass, ref.sqrt_mass[:, None] * modes
+    volume = ref.atoms.get_volume()
+    rng = np.random.default_rng(551)
+    groups, densities, forces = [], [], []
+    for n in [4, 8, 6]:
+        U = np.linalg.qr(rng.normal(size=(3, 3)))[0]
+        var = rng.uniform(.05, .5, 3)
+        y = rng.normal(0., .1, 3)
+        densities.append(multivariate_normal(mean=y, cov=(U * var) @ U.T))
+        z = densities[-1].rvs(n, random_state=rng)
+        # Even a force with a translation component gives the same change in stress.
+        f = rng.normal(size=(n, 2, 3))
+        forces.append(f)
+        u = ((z - y) @ cart).reshape(n, 2, 3)
+        tensor = np.einsum("nia,nib->nab", f, u) / volume
+        groups.append(_Population(y, U, var, z, np.arange(n), f.reshape(n, -1) @ cart.T, np.zeros(n),
+                                  (tensor + tensor.transpose(0, 2, 1)) / 2))
+    z, _, _, stress, w, ess = _pool(groups, basis, cart, volume)
+    ratio = densities[-1].pdf(z) / sum(len(g.z) * d.pdf(z) for g, d in zip(groups, densities))
+    np.testing.assert_allclose(w, ratio / ratio.sum(), rtol=2e-14)
+    assert ess == pytest.approx(1 / (w @ w))
+    u = ((z - groups[-1].centre) @ cart).reshape(-1, 2, 3)
+    direct = np.einsum("nia,nib->nab", np.concatenate(forces), u) / volume
+    np.testing.assert_allclose(stress, (direct + direct.transpose(0, 2, 1)) / 2, atol=2e-17, rtol=1e-14)
+
+
+def test_averaged_populations_resume_and_respect_symmetry(tmp_path, monkeypatch):
+    from ase.spacegroup import symmetrize
+
+    reflection = np.diag([1., -1., 1.])
+    monkeypatch.setattr(symmetrize, "prep_symmetry", lambda atoms, symprec:
+                        ([np.eye(3), reflection], [np.zeros(3)] * 2, [[0, 1], [0, 1]]))
+    ref, tm = crystal(), PairCrystal(quartic=1.)
+    opts = dict(population=64, iterations=8, run_dir=tmp_path, symprec=1e-5)
+    first = sscha(ref, tm, **opts, average=True)
+    second = sscha(ref, tm, **opts, average=True)
+    assert first.free_energy == second.free_energy
+    operation = np.kron(np.eye(2), reflection)
+    np.testing.assert_allclose(operation @ first.auxiliary.hessian @ operation.T,
+                               first.auxiliary.hessian, atol=5e-14)
+    assert len(list(tmp_path.glob("population-*.npz"))) == 9
+    with pytest.raises(ValueError, match="average"):
+        sscha(ref, tm, **opts)
+
+
+@pytest.mark.parametrize("kw, error", [(dict(average=1), TypeError), (dict(population=2), ValueError),
+                                        (dict(population=17), ValueError)])
+def test_invalid_averaging_settings(kw, error):
+    with pytest.raises(error, match="average"):
+        sscha(crystal(), PairCrystal(), **{"average": True, **kw})
+
+
+def test_unstable_average_is_rejected():
+    # Strongly negative local quartic gives an indefinite undamped estimate. A one-step
+    # budget leaves the starting trial as the last positive-definite reference.
+    ref = crystal()
+    result = sscha(ref, PairCrystal(quartic=-50.), average=True, iterations=1, population=128, seed=3)
+    assert not result.converged
+    np.testing.assert_allclose(result.auxiliary.omega2, ref.omega2, atol=1.e-14)
+    np.testing.assert_array_equal(result.auxiliary.atoms.positions, ref.atoms.positions)
+    assert np.isfinite(result.free_energy)
