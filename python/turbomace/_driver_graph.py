@@ -44,7 +44,9 @@ def _release_for_rebuild(tm, n_atoms, per_atom=0):
                 return
             _release_for_list(tm.engine, n_atoms, tm.device, per_atom)  # kept when the list fits beside it (W2)
         elif getattr(tm, "is_hip", False):
-            tm.engine.release_workspace()
+            from ._hip_sim import release_for_retry
+
+            release_for_retry(tm)
         else:
             _release_cpu_for_list(tm.engine, n_atoms)  # the same rule in host memory
 
@@ -211,7 +213,7 @@ def build_graph(tm, pos, cell, pbc, system, n_systems, r_list, *, fixed_cell=Fal
                 "engine_search": (pos, cell, pbc, system, float(r_list), held, cache["nl"])}
     counts_only = _counts_only(tm, len(pos)) if cells is not None else False
     _release_for_rebuild(tm, len(pos), _COUNTS_SEARCH_BYTES_PER_ATOM if counts_only is True else 0)
-    engine_graph = isinstance(tm, TurboMACE) and tm.is_cuda  # the engine takes image indices: no per-edge system
+    engine_graph = isinstance(tm, TurboMACE) and (tm.is_cuda or getattr(tm, "is_hip", False))  # compact images
     ws = ws if engine_graph else None  # (edges that the engine copies at once; anything else keeps its own arrays)
     # one host copy of the cells and flags serves the search and the skin reference (the reference took its
     # determinants and inverses on the device: ~37 launches and a sync; TM_SKIN_HOST=0); fixed-cell MD keeps both in

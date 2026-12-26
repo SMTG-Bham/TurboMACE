@@ -35,6 +35,8 @@ def _validate_batch_limits(**limits):
 
 def _atom_budget(max_atoms, dev, kind, tm) -> int:
     """Atoms per batch: ``max_atoms`` if given, else the device default (native free memory on CUDA/HIP)."""
+    if kind == "hip":
+        dev = tm.device  # the owning engine fixes the native ordinal
     return int(max_atoms) if max_atoms else _auto_max_atoms(dev, kind, tm)
 
 
@@ -51,7 +53,15 @@ def _is_device_oom(kind, exc: BaseException) -> bool:
     if kind == "hip":
         from ._hip_backend import load_backend
 
-        return isinstance(exc, getattr(load_backend(), "OutOfMemoryError", ()))
+        if isinstance(exc, getattr(load_backend(), "OutOfMemoryError", ())):
+            return True
+        # The resident drivers also allocate tensors. Host inference does
+        # not require torch or a ROCm environment.
+        import sys
+
+        torch = sys.modules.get("torch")
+        return bool(torch is not None and getattr(torch.version, "hip", None)
+                    and isinstance(exc, torch.cuda.OutOfMemoryError))
     return _is_cuda_oom(kind, exc)
 
 

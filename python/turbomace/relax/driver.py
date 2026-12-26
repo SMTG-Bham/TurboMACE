@@ -54,11 +54,11 @@ import numpy as np
 import torch
 
 from .._batching import (_atom_budget, _element_groups, _halved_budget,
-                         _is_cuda_oom, _set_present_elements, _structure_list, _validate_batch_limits)
+                         _is_device_oom, _set_present_elements, _structure_list, _validate_batch_limits)
 from .._driver_graph import EngineReserve, _release_for_optimizer, optimizer_work_bytes
 from .._evaluation import BatchedEvaluator, make_evaluator
 from .._segsum import Segments
-from .._simulation import BatchGeometry, _SimulationConfig, state_device
+from .._simulation import BatchGeometry, _SimulationConfig, driver_kind, state_device
 from .._stress import voigt6
 from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, skin_bound
 from ._fused import fused_step
@@ -68,7 +68,7 @@ from .optimizers import LBFGS, Layout, Optimizer, StepContext
 
 LOOKAHEAD = 64           # queued structures examined past one that does not fit
 BFGS_BUDGET = 2 << 30    # bytes of padded inverse Hessians per batch
-_STEP_OVERHEAD = {"cuda": 3e-3, "cpu": 1e-3}  # prior for the fixed part of a step (s), until fitted
+_STEP_OVERHEAD = {"cuda": 3e-3, "hip": 3e-3, "cpu": 1e-3}  # prior for the fixed part of a step (s), until fitted
 
 
 @dataclass
@@ -743,7 +743,7 @@ class Relaxation(_SimulationConfig):
         dense = any(tag == "dense" for tag in optimizer.tags.values())
         dev, real = state_device(tm, _mps_unsupported(tm, optimizer, cell, bound), n_call,
                                  MPS_STATE_ATOMS_DENSE if dense else MPS_STATE_ATOMS)
-        kind = "cuda" if dev.type == "cuda" else "cpu"  # (Metal state on mps runs the CPU kind's control flow)
+        kind = driver_kind(tm, dev)
         stats = RelaxStats()
         t0 = time.perf_counter()
         results: list = [None] * len(items)
@@ -834,7 +834,9 @@ _REFILL_MODEL = {
 
 def _refill_model(kind, precision):
     """``(a, b, refill, rebuild)`` of :data:`_REFILL_MODEL` for the device kind and precision."""
-    a, b, refill, rebuild = _REFILL_MODEL[(kind, "fp32" if precision in ("fp32", "mixed") else "fp64")]
+    # Share only the initial queue policy until refill costs are measured on AMD.
+    prior = "cuda" if kind == "hip" else kind
+    a, b, refill, rebuild = _REFILL_MODEL[(prior, "fp32" if precision in ("fp32", "mixed") else "fp64")]
     tune = os.environ.get("TM_REFILL_COST", "").strip()
     if tune:  # "refill_ms,rebuild_ms": the two host costs (tuning)
         refill, rebuild = (1e-3 * float(v) for v in tune.split(","))
@@ -882,7 +884,7 @@ class _BatchedRelaxRun:
         self.stats.max_atoms = self.budget
         # skin="auto": by the atoms of an engine call of this run (all of them, or a batch within the limits)
         n_call = call_atoms((it.n for it in self.items), self.budget, self.max_systems)
-        self.skin = resolve_skin(self.skin, n_call, self.kind == "cuda")
+        self.skin = resolve_skin(self.skin, n_call, self.kind in ("cuda", "hip"))
         self.stats.skin = self.skin
         self.bfgs = any(tag == "dense" for tag in opt.tags.values())
         r_list = self.tm.r_max + self.skin
@@ -1042,9 +1044,11 @@ class _BatchedRelaxRun:
                     **({"out": fused.out} if fused is not None and type(evaluator) is BatchedEvaluator else {}),
                 )
             except RuntimeError as exc:
-                if not _is_cuda_oom(self.kind, exc):
+                if not _is_device_oom(self.kind, exc):
                     raise
                 self.stats.oom_retries += 1
+                if self.kind == "hip":
+                    self.release(b.n_atoms, retry=b)
                 if len(b.counts) == 1:  # a single structure that does not fit: report it as failed
                     b.failed[:] = True
                     b.done[:] = True
@@ -1094,14 +1098,21 @@ class _BatchedRelaxRun:
                 lay,
                 self.fmax,
                 self.max_steps,
-                on_oom=lambda: self.release(b.n_atoms),
+                on_oom=lambda: self.release(b.n_atoms, retry=b),
                 model=self.tm,
                 restraint_virial=restraint_virial,
             )
         _flush(pending, self.structures, self.results, self.relax_cell, self.dev)
         return self.results
 
-    def release(self, n_atoms):
+    def release(self, n_atoms, retry=None):
+        if self.kind == "hip" and retry is not None:
+            from .._hip_sim import release_for_retry
+
+            release_for_retry(self.tm)
+            retry.nl = None
+            self.stats.workspace_releases += 1
+            return True
         if _release_for_optimizer(self.tm, n_atoms):
             self.stats.workspace_releases += 1
             return True
@@ -1204,7 +1215,8 @@ def _advance(b: _Batch, res, pos, cell, opt, lay, fmax, max_steps, on_oom=None, 
     try:
         return _advance_once(b, res, pos, cell, opt, lay, fmax, max_steps, model, restraint_virial)
     except RuntimeError as exc:
-        if not _is_cuda_oom("cuda", exc) or not on_oom():
+        backend = "hip" if getattr(model, "is_hip", False) else "cuda"
+        if not _is_device_oom(backend, exc) or not on_oom():
             raise
     for k, v in fields.items():
         setattr(b, k, v)

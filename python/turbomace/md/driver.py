@@ -31,13 +31,13 @@ import numpy as np
 import torch
 
 from .._batching import (_atom_budget, _element_groups, _halved_budget,
-                         _is_cuda_oom, _set_present_elements, _structure_list, _validate_batch_limits)
+                         _is_device_oom, _set_present_elements, _structure_list, _validate_batch_limits)
 from .._driver_graph import EngineReserve
 from .._env import env_off, env_set
 from .._evaluation import make_evaluator
 from .._segsum import Segments
 from .._threads import omp_threads
-from .._simulation import BatchGeometry, _SimulationConfig, has_constraints, state_device, sync_interval
+from .._simulation import BatchGeometry, _SimulationConfig, driver_kind, has_constraints, state_device, sync_interval
 from .._stress import voigt6
 from ..neighbors import AUTO_SKIN_ATOMS, _mp_program, call_atoms, check_skin, packed_skin, resolve_skin, skin_bound
 from . import integrators as integ
@@ -939,7 +939,7 @@ class MD(_SimulationConfig):
         n_call = max([call_atoms((it.n for it in items), _atom_budget(max_atoms, None, "cpu", tm), max_systems),
                       *(it.n for it in items)])  # (a structure beyond the budget is one call of its own)
         dev, real = state_device(tm, _mps_unsupported(tm, ensemble, bound, self.hma, rex), n_call, MPS_STATE_ATOMS)
-        kind = "cuda" if dev.type == "cuda" else "cpu"  # (Metal state on mps runs the CPU kind's control flow)
+        kind = driver_kind(tm, dev)
         if bias is not None and real != torch.float64:
             raise NotImplementedError("a PLUMED bias needs float64 MD state (not Metal's float32 state)")
         session = None if bias is None else plumed_mod.Session(bias, len(items), timestep, units.kB, first_step)
@@ -1127,7 +1127,7 @@ class _BatchedMDRun:
             n_call = max([n_call, *group.values()])
         tuned = _fixed_cell_tuning(self.cfg, self.items, self.dev, self.tm) if len(self.structures) == 1 else None
         self.tuned_fixed_cell = tuned is not None
-        width = tuned if self.tuned_fixed_cell else resolve_skin(self.cfg["skin"], n_call, self.kind == "cuda")
+        width = tuned if self.tuned_fixed_cell else resolve_skin(self.cfg["skin"], n_call, self.kind in ("cuda", "hip"))
         width = max(width, _packed_skin(self.cfg, self.items, self.dev, self.tm))
         self.cfg = dict(self.cfg, skin=width)
         self.stats.skin = self.cfg["skin"]
@@ -1161,6 +1161,10 @@ class _BatchedMDRun:
         while self.queue:
             if self.run_batch(_admit(self.queue, self.budget, self.max_systems, self.cfg.get("units"))):
                 # Release cached blocks after the failed batch and its graphs leave the stack.
+                if self.kind == "hip":
+                    from .._hip_sim import release_for_retry
+
+                    release_for_retry(self.tm)
                 torch.cuda.empty_cache()
 
     def retry_alone(self, it, rng_state, eval_state=None):
@@ -1173,7 +1177,7 @@ class _BatchedMDRun:
         it.rng_state = rng_state
         if eval_state is not None:
             it.eval_state = tuple(None if t is None else t.cpu().numpy().copy() for t in eval_state)
-        if hasattr(self.tm, "engine") and hasattr(self.tm.engine, "release_workspace"):
+        if self.kind != "hip" and hasattr(self.tm, "engine") and hasattr(self.tm.engine, "release_workspace"):
             self.tm.engine.release_workspace()
         self.queue.appendleft(it)
         return True
@@ -1220,7 +1224,7 @@ class _BatchedMDRun:
             self.drop_bad(b)
             return False
         except RuntimeError as exc:
-            if not _is_cuda_oom(self.kind, exc):
+            if not _is_device_oom(self.kind, exc):
                 raise
             self.stats.oom_retries += 1
             if b.S == 1:
@@ -1329,7 +1333,7 @@ class _BatchedMDRun:
                     except _Runaway:  # structures blew up in this step: from before it, without them
                         outcome = "bad"
                     except RuntimeError as exc:
-                        if not _is_cuda_oom(self.kind, exc):
+                        if not _is_device_oom(self.kind, exc):
                             raise
                         outcome = "oom"
                     if outcome in ("oom", "bad"):
@@ -1408,7 +1412,7 @@ class _BatchedMDRun:
                     outcome = "bad"
                     break
                 except RuntimeError as exc:
-                    if not _is_cuda_oom(self.kind, exc):
+                    if not _is_device_oom(self.kind, exc):
                         raise
                     outcome = "oom"
                     break
@@ -1479,7 +1483,7 @@ class _BatchedMDRun:
                     fail = 0
                     b.runaway_error = None
                 except RuntimeError as exc:
-                    if not _is_cuda_oom(self.kind, exc):
+                    if not _is_device_oom(self.kind, exc):
                         raise
                     fail = 0  # back to the chunk's start
                     outcome = "oom"
@@ -1541,7 +1545,7 @@ class _BatchedMDRun:
                 single = True
                 continue
             except RuntimeError as exc:
-                if not _is_cuda_oom(self.kind, exc):
+                if not _is_device_oom(self.kind, exc):
                     raise
                 self.undo(b, snaps[0])  # requeue from the chunk's start
                 if len(snaps) > 1 or k > 1:  # the snapshots did not fit: shorter chunks from here, the same trajectory
@@ -1663,7 +1667,7 @@ class _BatchedMDRun:
             b.runaway_error = (f"positions non-finite or beyond {_RUNAWAY_DIST:g} A; the neighbour search raised "
                                f"{type(exc).__name__}: {exc}")
             raise _Runaway("structures ran away (positions non-finite or beyond 1e7 A)") from exc
-        if _is_cuda_oom(self.kind, exc) or not any(s in str(exc) for s in _GEOMETRY_ERRORS + _CELL_ERRORS):
+        if _is_device_oom(self.kind, exc) or not any(s in str(exc) for s in _GEOMETRY_ERRORS + _CELL_ERRORS):
             return
         bad = None
         if any(s in str(exc) for s in _CELL_ERRORS):  # polar or D4 refused an open singular cell
@@ -1951,7 +1955,7 @@ class _BatchedMDRun:
         position, velocity, energy, force or virial, or a periodic cell that is not finite or is singular), mark them
         in ``b.bad`` and raise :class:`_Runaway`, as :meth:`blew_up` does; otherwise return (the caller raises
         ``exc``). Failure path only."""
-        if isinstance(exc, _Runaway) or _is_cuda_oom(self.kind, exc):
+        if isinstance(exc, _Runaway) or _is_device_oom(self.kind, exc):
             return
         bad = _broken_of(b)
         if not bool(bad.any()):
