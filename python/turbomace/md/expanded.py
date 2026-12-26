@@ -169,6 +169,15 @@ class OPESExpanded(SamplingBias):
         super().start(n, first, 0, timestep)
         self.nrows = max(1, (last - self.end) // self.pace + 1)
 
+    def _check_history(self, index, step, row, records, grid, obs):
+        count = step // self.pace if step < self.end else 1 + (step - self.end) // self.pace
+        if row["count"] != count or (self.records is not None and len(grid) and len(records) != count):
+            raise ValueError(f"inconsistent expanded history count at step {step}")
+        if len(records):
+            times = (self.end + np.arange(count) * self.pace) * self.timestep
+            if len(records) != count or not np.allclose(records[:, 0], times, atol=0, rtol=1e-6):
+                raise ValueError(f"invalid expanded deposition steps at step {step}")
+
     def bind(self, b):
         return _Expanded(self, b)
 
@@ -356,9 +365,20 @@ class _Expanded:
             self.records[:, 0, 0] = s.end * s.timestep
             self.records[:, 0, 2:] = df
 
-    def save(self, b):
+    def _energy(self, state, u, volume):
+        if self.obs is not None:
+            return torch.zeros_like(u)
+        logits = state["df"][:, : self.a.size(1)] / self.spec.kt - self.a * u[:, None] + self.mask
+        if self.spec.expansion.baric:
+            logits.sub_(self.c * volume[:, None])
+        return self.spec.kt * (self.log_n - logits.logsumexp(1))
+
+    def save(self, b, *, endpoint=True):
         if self.observation_end == b.step:
             self.initialize(b)
+        if endpoint:
+            state = b.comp_state[-1]
+            after = self._energy(state, state["U"], state.get("Vol")).detach().cpu().numpy()
         for j, it in enumerate(b.items):
             row = {
                 k: v[j].detach().cpu().numpy().copy()
@@ -376,12 +396,19 @@ class _Expanded:
                 if self.records is not None
                 else np.empty((0, len(grid) + 2))
             )
+            if endpoint:
+                row["_after"], row["_dt"] = after[j], self.spec.timestep
+                self.spec._check_history(it.index, b.step, row, data, grid, obs)
             self.spec.rows[it.index] = b.step, row, data, grid, obs
 
     def apply(self, b, step, energy, forces, strain, *, initial=False):
         s = self.spec
         state = b.comp_state[-1]
         u = state["U"]
+        if initial and s.rows and b.step:
+            # A post-step barostat can change the cell after the last model
+            # evaluation. Use the thermodynamic inputs saved with that kick.
+            s._check_endpoint(b, self._energy(state, u, state.get("Vol")))
         u.copy_(energy)
         volume = b.volume
         if s.expansion.baric:

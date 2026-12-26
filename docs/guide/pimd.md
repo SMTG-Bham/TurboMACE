@@ -332,6 +332,10 @@ before a restart. History updates run on the device after the second kick. If th
 driver retries a chunk, it restores the previous counters and forces before replay.
 To resume, use the same bias parameters and checkpoint directory. The checkpoint
 contains the full history and moving-restraint state, so no text files are needed.
+For native metadynamics and OPES, new checkpoints also record the energy of the
+committed history at the saved centroids. On restart the driver checks deposition
+times and recomputes this energy before continuing. The kick for the next step
+still uses the forces calculated before the last deposit.
 
 On CUDA, direct metadynamics and OPES replay evaluation and history updates as
 separate CUDA graphs. The step counter advances outside capture so that a retry

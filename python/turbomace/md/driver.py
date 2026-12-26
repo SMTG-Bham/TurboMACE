@@ -1826,7 +1826,7 @@ class _BatchedMDRun:
         if comp_state is not None:
             b.comp_state = comp_state
         if hasattr(b.native_bias, "save"):
-            b.native_bias.save(b)
+            b.native_bias.save(b, endpoint=comp_state is None)
         out = []
         for j, it in enumerate(b.items):
             sl = slice(b.offsets[j], b.offsets[j + 1])

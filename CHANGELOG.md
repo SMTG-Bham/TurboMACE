@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Compare PLUMED contexts, sparse output and checkpoint costs across MD and
+  PIMD in the bench CLI, with optional separate profiles and traces (#851).
+
+- Check native MD and PIMD bias histories for repeated deposits and verify the
+  energy of the committed bias on restart (#735).
+
 - `AdaptiveQTB(group_by="element")` optionally pools spectra before adapting, separately for each system and atomic number (#532).
 
 - `harmonic_replica_force` uses a reference Hessian to reduce single-bead force noise in coupled vibrational modes (#534).

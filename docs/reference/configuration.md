@@ -1079,6 +1079,9 @@ paths in the same input order. See [the worked example](../guide/md.md#batch-ind
   Suzuki-Chin and PIGLET sampling, and Takahashi-Imada reweighting.
 - **Cost.** A bias adds about 0.7 ms per MD step on a B200 and 0.2 ms on eight CPU threads
   ([benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/plumed-md-2026-12-16.md)).
+  The [CPU comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/plumed-cpu-2026-12-26.md)
+  covers individual walkers, complete MD and PIMD runs, and the effect of
+  grid spacing on METAD bias energies and forces.
 
 ### Coordinate MPI ranks
 

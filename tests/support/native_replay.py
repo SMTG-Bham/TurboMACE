@@ -14,8 +14,8 @@ shows up as a different deposition list or trace, without a reference run.
 Conventions, as in ``tests/md/test_sampling_oracle.py``: energies are given to PLUMED as numbers in eV (kT through
 ``--kt``, heights and barriers in eV), so PLUMED's internal energy unit stands for the eV; the driver's time step is the
 run's in fs, so deposition times match the native records. The run must log every step a deposition can happen on
-(``log_interval`` dividing ``pace``), and a continued run's COLVAR files are given in order: rows that a later file
-repeats (the restart step) must agree, and are kept once.
+(``log_interval`` dividing ``pace``, every step for adaptive OPES), and a continued run's files are given in order.
+A repeat of the restart step must agree and is kept once.
 """
 
 from __future__ import annotations
@@ -56,7 +56,6 @@ def plumed_action(bias) -> tuple[str, dict[str, str]]:
     """The PLUMED input reproducing ``bias`` (label ``metad`` or ``opes``, on the last line) and the outputs to compare:
     PLUMED's name of each and its column in the run's COLVAR."""
     from turbomace.md import OPES, Metadynamics, OPESExpanded
-    from turbomace.md.hill_grid import GridMetadynamics
 
     if isinstance(bias, OPESExpanded):
         return _expanded_action(bias), {"opes.bias": "bias"}
@@ -73,36 +72,41 @@ def plumed_action(bias) -> tuple[str, dict[str, str]]:
                 + ",".join(repr(float(minimum)) for _ in bias.names) + (" FIXED_SIGMA" if fixed else ""))
         return line, {k: k for k in ("opes.bias", "opes.rct", "opes.zed", "opes.neff", "opes.nker")}
     if isinstance(bias, Metadynamics):
-        if isinstance(bias, GridMetadynamics):
-            raise ValueError("GridMetadynamics interpolates its bias: replay the direct sum it approximates with "
-                             "test_grid_against_direct_plumed's tolerances instead")
+        # For a native grid use the independent direct sum as the oracle.
+        # c(t) depends on the choice of quadrature so only compare the bias.
         sigma = ",".join(repr(float(s)) for s in bias.sigma)
         line = (f"metad: METAD ARG={args} SIGMA={sigma} HEIGHT={float(bias.height)!r} PACE={bias.pace} "
                 f"BIASFACTOR={float(bias.gamma)!r}")
-        if bias.grid is not None:
-            raise ValueError("a Metadynamics with a c(t) grid has fields PLUMED's METAD computes differently")
         return line, {"metad.bias": "metad.bias"}
     raise TypeError(f"no PLUMED replay for {type(bias).__name__}")
 
 
 def _rows(colvars):
     """The rows of a run's COLVAR files in order, each step once (a later file's repeat of a step must agree)."""
+    if not colvars:
+        raise ValueError("give at least one COLVAR file")
     out = None
     for path in colvars:
         part = read_colvar(path)
+        if not len(part) or "time" not in part.dtype.names:
+            raise ValueError(f"{path}: need COLVAR rows with a time field")
+        if not all(np.isfinite(part[k]).all() for k in part.dtype.names):
+            raise ValueError(f"{path}: non-finite COLVAR value")
+        if np.any(np.diff(part["time"]) <= 0):
+            raise ValueError(f"{path}: COLVAR times must increase strictly")
         if out is None:
             out = part
             continue
         if part.dtype.names != out.dtype.names:
             raise ValueError(f"{path}: other fields than the earlier COLVAR files")
         last = out["time"][-1]
-        repeat = part[part["time"] <= last]
-        for row in repeat:
-            k = np.flatnonzero(out["time"] == row["time"])
-            if len(k) != 1 or any(out[name][k[0]] != row[name] for name in out.dtype.names):
-                raise ValueError(f"{path}: its row at time {row['time']} repeats a time of the earlier files with "
-                                 "other values (give a continued run's COLVAR files in order)")
-        out = np.concatenate([out, part[part["time"] > last]])
+        if part["time"][0] < last or part["time"][-1] <= last:
+            raise ValueError(f"{path}: give a continued run's COLVAR files in order")
+        if part["time"][0] == last:
+            if part[0] != out[-1]:
+                raise ValueError(f"{path}: repeated COLVAR row at time {last} has other values")
+            part = part[1:]
+        out = np.concatenate([out, part])
     return out
 
 
@@ -117,18 +121,30 @@ def replay_native(bias, colvars, history, timestep_fs, workdir, *, walkers=False
     walkers as the first axis."""
     action, fields = plumed_action(bias)
     cols = [_rows([c] if isinstance(c, (str, Path)) else list(c)) for c in (colvars if walkers else [colvars])]
+    if not cols:
+        raise ValueError("give at least one walker")
+    if not np.isfinite(timestep_fs) or timestep_fs <= 0:
+        raise ValueError("timestep_fs must be positive and finite")
     t = cols[0]["time"]
     if any(not np.array_equal(col["time"], t) for col in cols):
         raise ValueError("the walkers' COLVAR files hold different steps")
-    steps = np.rint(t / timestep_fs).astype(np.int64)
-    if len(t) and steps[0] != 0:
+    # The driver reads rows with IGNORE_TIME, so verify the original clock
+    # before rounding. A sub-step shift otherwise replays successfully.
+    steps = np.rint(t / timestep_fs)
+    if t[0] != 0:
         raise ValueError("the COLVAR does not start at step 0 (the replay starts from an empty history)")
+    if not np.isfinite(steps).all() or not np.allclose(t, steps * timestep_fs, rtol=4 * np.finfo(float).eps, atol=0):
+        raise ValueError("the COLVAR times must lie on integer steps")
     stride = int(steps[1] - steps[0]) if len(t) > 1 else 1
+    if stride < 1:
+        raise ValueError("the COLVAR rows must be on distinct steps")
+    if stride != 1 and getattr(bias, "adaptive", 0):
+        raise ValueError("adaptive OPES needs every step of the COLVAR")
     if len(t) > 1 and not np.array_equal(np.diff(steps), np.full(len(t) - 1, stride)):
         raise ValueError("the COLVAR rows are not evenly spaced in steps")
     if bias.pace % stride:
         raise ValueError(f"pace {bias.pace} is not a multiple of the logged stride {stride}")
-    work = Path(workdir)
+    work = Path(workdir).resolve()
     work.mkdir(parents=True, exist_ok=True)
     inputs = getattr(bias, "names", bias.fields)  # an expanded ensemble reads the energy and volume it logs
     header = ["#! FIELDS time " + " ".join(inputs)]
@@ -166,18 +182,25 @@ def replay_native(bias, colvars, history, timestep_fs, workdir, *, walkers=False
                 trace_replay=b)
 
 
-def assert_native_replays(bias, colvars, history, timestep_fs, workdir, rtol=1e-10, *, walkers=False):
+def assert_native_replays(bias, colvars, history, timestep_fs, workdir, rtol=1e-10, *, walkers=False, grid_atol=0.):
     """``AssertionError`` unless the run's depositions and its bias fields at every logged step agree with PLUMED's
     replay: deposition count and times exactly, the rest to ``rtol`` (``atol`` ``rtol`` times each column's largest
-    magnitude, or kT for the free energies of an expanded ensemble); OPES's kernel count exactly."""
+    magnitude, or kT for the free energies of an expanded ensemble); OPES's kernel count exactly.
+
+    For a GridMetadynamics replay against the direct sum, an absolute interpolation tolerance in eV can be
+    supplied for the bias and the resulting well-tempered heights only. Choose it for the grid and CV range."""
+    if not np.isfinite(grid_atol) or grid_atol < 0 or (grid_atol and not hasattr(bias, "grid_axes")):
+        raise ValueError("grid_atol must be nonnegative and is only for GridMetadynamics")
     r = replay_native(bias, colvars, history, timestep_fs, workdir, walkers=walkers)
     floor = 1e-300 if hasattr(bias, "cvs") else bias.kt  # the reference point's free energy is zero but for rounding
     a, b = r["run"], r["replay"]
     assert a.shape == b.shape, f"the run deposited {len(a)} times and the replay {len(b)}"
-    np.testing.assert_array_equal(a[:, 0], b[:, 0], err_msg="deposition times")
+    if len(a):
+        np.testing.assert_array_equal(a[:, 0], b[:, 0], err_msg="deposition times")
     for j in range(1, a.shape[1]):
         scale = max(floor, float(np.abs(b[:, j]).max(initial=0.0)))
-        np.testing.assert_allclose(a[:, j], b[:, j], rtol=rtol, atol=rtol * scale, err_msg=f"depositions, column {j}")
+        atol = rtol * scale + (grid_atol if j == a.shape[1] - 2 else 0.)
+        np.testing.assert_allclose(a[:, j], b[:, j], rtol=rtol, atol=atol, err_msg=f"depositions, column {j}")
     x, y = r["trace_run"], r["trace_replay"]
     assert x.shape == y.shape, f"the run logged {x.shape[-2]} rows and the replay {y.shape[-2]}"
     for j, name in enumerate(r["fields"]):
@@ -185,5 +208,5 @@ def assert_native_replays(bias, colvars, history, timestep_fs, workdir, rtol=1e-
             np.testing.assert_array_equal(x[..., j], y[..., j], err_msg=name)
             continue
         scale = max(floor, float(np.abs(y[..., j]).max(initial=0.0)))
-        np.testing.assert_allclose(x[..., j], y[..., j], rtol=rtol, atol=rtol * scale, err_msg=name)
+        np.testing.assert_allclose(x[..., j], y[..., j], rtol=rtol, atol=rtol * scale + grid_atol, err_msg=name)
     return r

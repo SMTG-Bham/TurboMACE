@@ -52,7 +52,9 @@ def driver_env():
 def read_hills(path):
     """Rows of a HILLS file (``#!`` header and comment lines skipped) as a float array."""
     rows = [line.split() for line in Path(path).read_text().splitlines() if line.strip() and not line.startswith("#")]
-    return np.array([[float(x) for x in r] for r in rows]).reshape(len(rows), -1)
+    if not rows:
+        return np.empty((0, 0))
+    return np.array([[float(x) for x in r] for r in rows])
 
 
 def _metad_and_print(text):
@@ -124,7 +126,8 @@ def assert_replays(input_path, kt_ev, timestep_fs, workdir, rtol=1e-10):
     for label, r in replay_metad(input_path, kt_ev, timestep_fs, workdir).items():
         a, b = r["run"], r["replay"]
         assert a.shape == b.shape, f"{label}: the run has {len(a)} hills and the replay {len(b)}"
-        np.testing.assert_array_equal(a[:, 0], b[:, 0], err_msg=f"{label}: hill times")
+        if len(a):
+            np.testing.assert_array_equal(a[:, 0], b[:, 0], err_msg=f"{label}: hill times")
         np.testing.assert_allclose(a[:, 1:], b[:, 1:], rtol=rtol, atol=0, err_msg=f"{label}: hills")
         assert len(r["bias_run"]) == len(r["bias_replay"]), f"{label}: COLVAR rows"
         scale = max(1e-300, float(np.abs(r["bias_replay"]).max(initial=0.0)))

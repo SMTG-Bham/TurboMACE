@@ -76,6 +76,34 @@ def _skip_without_opes(exc):
     raise exc
 
 
+def test_grid_run_replays_against_direct_sum(tmp_path):
+    from turbomace.md import GridMetadynamics
+
+    # Adjacent nodes are 1/20 and 1/100 sigma apart. Check the accumulated
+    # interpolation error in the hills and the bias, including a restart.
+    errors = []
+    for n, atol in [(401, 1e-7), (2001, 1e-9)]:
+        files = [tmp_path / f"COLVAR.{j}" for j in range(2)]
+        hills = tmp_path / "HILLS"
+        def make(file):
+            return GridMetadynamics(Distance(0, 1), 0.2, 0.004, 300., 5., 3, capacity=64,
+                                    axes=[np.linspace(2., 6., n)], hills=hills, colvar=file)
+
+        start, end = map(make, files)
+        first = _run(start, 30)
+        end.load_state_dict(start.state_dict())
+        assert not _run(end, 30, 30, first.atoms).failed
+        r = assert_native_replays(end, files, hills, DT, tmp_path / str(n), grid_atol=atol)
+        errors.append(np.max(np.abs(r["trace_run"] - r["trace_replay"])))
+    assert errors[0] > errors[1]
+    # An energy tolerance must not hide a change of deposition centre.
+    data = np.loadtxt(hills)
+    data[-1, 1] += 1e-6
+    np.savetxt(hills, data, header="! FIELDS time cv sigma_cv height biasf", comments="#")
+    with pytest.raises(AssertionError, match="column 1"):
+        assert_native_replays(end, files, hills, DT, tmp_path / "mutant", grid_atol=0.01)
+
+
 def test_native_metad_run_replays(tmp_path):
     bias = _metad(tmp_path)
     out = _run(bias)
@@ -191,7 +219,7 @@ def test_walkers_that_share_a_history_replay(tmp_path, kind, split):
 
 
 @pytest.mark.parametrize("damage", ["lost", "repeated", "late"])
-@pytest.mark.parametrize("kind", ["metad", "expanded"])
+@pytest.mark.parametrize("kind", ["metad", "opes", "expanded"])
 def test_damaged_history_fails_the_replay(tmp_path, kind, damage):
     """Mutation check: a deposition lost (as at a restart that dropped one), repeated (as at an undone chunk
     deposited again) or moved to another step is caught."""
@@ -216,6 +244,26 @@ def test_damaged_history_fails_the_replay(tmp_path, kind, damage):
             assert_native_replays(bias, tmp_path / "COLVAR", path, DT, tmp_path / "replay")
     except RuntimeError as exc:
         _skip_without_opes(exc)
+
+
+def test_clock_mutations_are_refused_before_invoking_the_driver(tmp_path):
+    bias = _opes(tmp_path, False, 1., 6)
+    colvar = tmp_path / "COLVAR"
+    for times, reason in [([], "need COLVAR rows"), ([0., 1., 1.], "increase strictly"),
+                          ([0., 1.2, 2.], "integer steps"), ([0., np.nan], "non-finite"),
+                          ([0., 3., 6.], "every step")]:
+        np.savetxt(colvar, times, comments="#! FIELDS ", header="time")
+        with pytest.raises(ValueError, match=reason):
+            assert_native_replays(bias, colvar, tmp_path / "KERNELS", DT, tmp_path / "replay")
+
+
+def test_run_before_first_deposition_replays_in_relative_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    bias = _metad(tmp_path)
+    assert not _run(bias, steps=2).failed
+    r = assert_native_replays(bias, "COLVAR", "HILLS", DT, "replay")
+    assert len(r["run"]) == len(r["replay"]) == 0
+    assert r["trace_run"].shape == (3, 1)
 
 
 def test_an_incomplete_or_misordered_colvar_set_is_refused(tmp_path):

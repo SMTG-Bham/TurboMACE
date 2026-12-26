@@ -960,13 +960,18 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
 RESTORED_BIAS_RTOL = 1e-10  # the bias re-evaluated at a checkpoint against the energy the checkpoint saved
 
 
-def _check_restored_bias(again, saved, step, walker_ids):
+def _check_restored_bias(again, saved, step, walker_ids, *, allow_nan=True):
     """Raise unless a restarted bias reproduces, at the checkpoint's coordinates, the bias energy the checkpoint
-    saved (NaN entries of ``again`` are not compared): a history lost, repeated or taken from another walker at the
+    saved (by default NaN entries of ``again`` are not compared): a history lost, repeated or taken from another walker at the
     restart shows up here, before the run continues on it."""
     import torch
 
-    ok = torch.isnan(again) | ((again - saved).abs() <= RESTORED_BIAS_RTOL * torch.clamp(saved.abs(), min=1.0))
+    if again.shape != saved.shape:
+        raise ValueError(f"wrong checkpoint bias energy shape at step {step}")
+    ok = torch.isfinite(again) & torch.isfinite(saved)
+    ok &= (again - saved).abs() <= RESTORED_BIAS_RTOL * torch.clamp(saved.abs(), min=1.0)
+    if allow_nan:
+        ok |= torch.isnan(again)
     if not bool(ok.all()):
         bad = [i for i, good in enumerate(ok.tolist()) if not good]
         detail = ", ".join(f"walker {walker_ids[i]}: {float(again[i]):.12g} eV against {float(saved[i]):.12g} eV"
@@ -1733,22 +1738,28 @@ class _Run:
                 if f"failed_ex_balance_{wid}" in arrays:
                     self.ex_balance[self.ex_row[wid]] = torch.as_tensor(arrays[f"failed_ex_balance_{wid}"], device=dev)
         self.B = torch.zeros(st.W, dtype=torch.float64, device=dev)
-        ckpt.truncate_outputs({str(self.dir / k): v for k, v in meta.get("outputs", {}).items()})
-        for p in self._traj_files():  # frames written after the checkpoint, in files it did not know
-            if str(p.relative_to(self.dir)) not in meta.get("outputs", {}):
-                p.unlink()
         if self.bias is not None:
             files = {f.name: f for f in (path / "files").iterdir()} if (path / "files").is_dir() else {}
             again = self.bias.restore(files, meta.get("bias_outputs", {}), st.step, st, self.config.timestep,
                                       alive=np.array([i not in failed and i not in stopped for i in self.all_ids]))
             for key, tensor in self.bias.checkpoint_tensors().items():
-                tensor.copy_(torch.as_tensor(arrays["centroid_" + key], device=dev))
+                data = torch.as_tensor(arrays["centroid_" + key], device=dev)
+                if data.shape != tensor.shape:
+                    raise ValueError(f"wrong checkpoint shape for centroid bias {key} at step {st.step}")
+                tensor.copy_(data)
+            if hasattr(self.bias, "_validate_checkpoint"):
+                self.bias._validate_checkpoint(st, arrays)
             self.B = torch.as_tensor(arrays["bias_energy"], device=dev)  # the bootstrap's forces are discarded
             if again is not None:
                 _check_restored_bias(again.to(self.B), self.B, st.step, [int(w) for w in st.walker_ids])
             self.Fb.copy_(torch.as_tensor(arrays["bias_forces"], device=dev))
             if self.Sb is not None:
                 self.Sb.copy_(torch.as_tensor(arrays["bias_strain"], device=dev))
+        # Leave the run's logs and trajectories alone if bias validation failed.
+        ckpt.truncate_outputs({str(self.dir / k): v for k, v in meta.get("outputs", {}).items()})
+        for p in self._traj_files():  # frames written after the checkpoint, in files it did not know
+            if str(p.relative_to(self.dir)) not in meta.get("outputs", {}):
+                p.unlink()
         self.forces.rebuild(st, wrap=False)
         self.plan = {"s": st.step, "b": 0.0, "reb": st.step, "iv": 0, "g": 0.0}
         if self.stats is not None:
@@ -1920,6 +1931,10 @@ class _Run:
             arrays["bias_strain"] = self.Sb
         if self.bias is not None:
             arrays.update({"centroid_" + k: v for k, v in self.bias.checkpoint_tensors().items()})
+            if hasattr(self.bias, "_checkpoint_energy"):
+                after = self.bias._checkpoint_energy(st)
+                if after is not None:
+                    arrays["centroid_after"] = after
         arrays = {k: v.detach().cpu().numpy() for k, v in arrays.items()}
         if self.exchange is not None:
             counts = self.ex_counts.cpu().numpy()
