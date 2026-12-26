@@ -485,6 +485,10 @@ struct CudaEngineImpl {
   } fwd_schedule;
   int replay_warm_calls = 0;  // consecutive uses of gwarm for the extended replay window
   // CUDA graph replay of the whole pipeline (stable staged inputs/outputs); see CudaEngine::compute
+  // Lifetime host counters. Capturing a graph records sender selections once.
+  // Reusing its executable increments graph_replays without entering backward.
+  int64_t graph_captures = 0, graph_replays = 0;
+  int64_t sender_fixed = 0, sender_atomic = 0, sender_rows = 0, sender_other = 0, sender_overflows = 0;
   cudaGraphExec_t gexec = nullptr;
   cudaStream_t gstream = nullptr;  // capture needs a non-default stream
   cudaEvent_t ev_in = nullptr, ev_out = nullptr;

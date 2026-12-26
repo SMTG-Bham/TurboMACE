@@ -38,6 +38,8 @@ for step in range(8):
             limit = 1e-9
         error = np.max(np.abs(a - b))
         assert error <= limit * max(1, np.max(np.abs(a))), (key, step, precision, error)
+report = gpu.engine.memory_report()
+assert report["cuda_graph_captures"] == 1 and report["cuda_graph_replays"] > 0, report
 """
 
 

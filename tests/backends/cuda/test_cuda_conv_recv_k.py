@@ -44,6 +44,8 @@ for name, radial, path in NAMES:
     runs = [tm.compute_graph(g, node_energy=True) for _ in range(3)]  # direct, captured, replayed
     rep = tm.engine.memory_report()
     print(f"MEMREP {name}{radial} {int(rep['conv_gh_edge'])} {int(rep.get('conv_gx', -1))}", file=sys.stderr)
+    print("SENDREP", name+radial, *(rep["cuda_sender_"+k] for k in ("fixed", "atomic", "rows", "other", "overflows")),
+          file=sys.stderr)
     for k, v in runs[0].items():
         out[f"{name}{radial}/{k}"] = v
         for i in (1, 2):
@@ -63,7 +65,7 @@ def _cuda():
 
 
 def _env(env_extra):
-    env = python_env()
+    env = python_env(remove=("TM_PROFILE",))
     for k in list(env):
         if k.startswith(("TM_CONV_", "TM_RECV_", "TM_DEBUG", "TM_GRAPH")):
             env.pop(k)
@@ -209,7 +211,7 @@ def test_recv_k_fixed_point_large_contributions(tmp_path, precision):
     res, errs = {}, {}
     for tag, extra in (("fixed", {"TM_RECV_SPILL_OK": "1"}), ("again", {"TM_RECV_SPILL_OK": "1"}),
                        ("rows", {"TM_CONV_FIXED": "0"})):
-        env = python_env()
+        env = python_env(remove=("TM_PROFILE",))
         for k in list(env):
             if k.startswith(("TM_CONV_", "TM_RECV_", "TM_DEBUG", "TM_GRAPH", "TM_DETERMINISTIC")):
                 env.pop(k)
@@ -235,6 +237,18 @@ def _mem(err):
     return {w[1]: (int(w[2]), int(w[3])) for w in (line.split() for line in err.splitlines()) if w[:1] == ["MEMREP"]}
 
 
+def _check_sender(log, mode):
+    names = set()
+    selected = ("fixed", "atomic", "rows").index(mode)
+    for row in log.splitlines():
+        fields = row.split()
+        if fields[:1] == ["SENDREP"]:
+            names.add(fields[1])
+            counts = list(map(int, fields[2:]))
+            assert len(counts) == 5 and counts.pop(selected) > 0 and not any(counts), row
+    assert names == {name + radial for name, radial in NAMES}
+
+
 def test_recv_k_fp32_fixed_point():
     """#1062. One int64 per component for the opt-in path. Check the allocation
     and the direct, captured and replayed results in two fresh processes."""
@@ -242,7 +256,9 @@ def test_recv_k_fp32_fixed_point():
     options = {**DET, "TM_CONV_FIXED": "1", "TM_RECV_SPILL_OK": "1"}
     got, err = _run("fp32", options)
     assert FIXED in err and "planned but not taken" not in err and OVER not in err, err[-2000:]
+    _check_sender(err, "fixed")
     rows, row_log = _run("fp32", DET)
+    _check_sender(row_log, "rows")
     assert FIXED not in row_log and all(gh and not gx for gh, gx in _mem(row_log).values())
     _close(got, rows, 2e-5)
     again, _ = _run("fp32", options, again=True)
@@ -262,6 +278,7 @@ def test_recv_k_fp32_fixed_point():
     _close(got, tiled, 2e-5)
     _, atomic = _run("fp32", {**options, "TM_CONV_ATOMIC": "1"})
     assert FIXED not in atomic
+    _check_sender(atomic, "atomic")
 
 
 def test_recv_k_fp64_fixed_point_plans_no_rows():
