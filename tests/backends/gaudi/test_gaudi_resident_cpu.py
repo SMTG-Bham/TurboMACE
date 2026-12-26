@@ -51,3 +51,51 @@ def test_empty_batch_member_is_rejected_before_any_upload():
                             species_of=np.asarray)
     with pytest.raises(ValueError, match="empty structure"):
         md_device._Resident(model, [Atoms("H"), Atoms()], .5, "md_nvt")
+
+
+
+def _resident():
+    model = SimpleNamespace(dispersion=None, node_inputs=None, host_ops=None, edge_sums=None,
+                            species_of=np.asarray, rt=None, r_max=2., resident_fast_replay=False,
+                            buf=SimpleNamespace(get=lambda *a: 0), resident_async_rebuild=True)
+    obj = md_device._Resident(model, Atoms("H2", positions=[[0., 0., 0.], [1., 0., 0.]]), .5, "test")
+    obj.host_geometry = True
+    obj.perm, obj.x0 = np.array([1, 0]), np.zeros((2, 3))
+    obj.rebuilds = 1
+    return obj
+
+
+@pytest.mark.parametrize("during_swap", [False, True])
+def test_pending_rebuild_failure_is_reported_once_and_closes_worker(during_swap):
+    obj = _resident()
+
+    def fail(pos, pure):
+        raise ValueError("bad geometry")
+
+    obj.prepare = fail
+    obj.start(obj.x0)
+    pool = obj._pool
+    with pytest.raises(ValueError, match="bad geometry"):
+        if during_swap:
+            obj.step_list(np.ones((2, 3)), .5)
+        else:
+            obj.close()
+    obj.close()
+    assert obj._pool is obj.pending is None
+    with pytest.raises(RuntimeError):
+        pool.submit(lambda: 1)
+
+
+def test_close_waits_for_thermostat_and_releases_prefetched_blocks():
+    noise = md_device._Noise(7, np.ones(7), 300., 7, False, "langevin")
+    noise.c1 = .99
+    try:
+        expected = noise.langevin(32)
+        assert len(noise._blk) == 2
+    finally:
+        noise.close()
+    assert not noise._blk and noise._pool is None
+    try:
+        np.testing.assert_array_equal(noise.langevin(32), expected)
+    finally:
+        noise.close()

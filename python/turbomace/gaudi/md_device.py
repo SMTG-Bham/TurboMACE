@@ -284,7 +284,8 @@ class _Resident:
                                             and self.model._replay_last[0] is self.up))):
             self.start(self.positions_from(u_sorted))
         if self.pending is not None and 2.0 * umax >= self.ASYNC_SWAP * skin:
-            prepared, self.pending = self.pending.result(), None
+            pending, self.pending = self.pending, None
+            prepared = pending.result()
             pos = self.positions_from(u_sorted)
             if 2.0 * self.install(prepared, pos) < skin:
                 self.swaps += 1
@@ -309,12 +310,14 @@ class _Resident:
 
     def close(self) -> None:
         self.model.last_resident_stats = {"rebuilds": self.rebuilds - 1, "async_swaps": self.swaps}
-        if self.pending is not None:
-            self.pending.result()
-            self.pending = None
-        if self._pool is not None:
-            self._pool.shutdown(wait=True)
-            self._pool = None
+        pending, self.pending = self.pending, None
+        pool, self._pool = self._pool, None
+        try:
+            if pending is not None:
+                pending.result()
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True)
 
     def to_sorted(self, a) -> np.ndarray:
         r = np.zeros((self.N, 4), np.float32)
@@ -456,9 +459,11 @@ def _run(model, atoms, steps, timestep, skin, log_interval, thermostat=None, tem
                 else:
                     log.append((step, epot, 0.5 * float((masses[:, None] * v * v).sum())))
     finally:
-        R.close()
-    if noise is not None:
-        noise.close()
+        try:
+            R.close()
+        finally:
+            if noise is not None:
+                noise.close()
     pos, v = host_state()
     for a, o0, o1 in zip(R.parts, R.offsets[:-1], R.offsets[1:]):
         a.positions = pos[o0:o1]
@@ -686,6 +691,7 @@ class _Noise:
         if getattr(self, "_pool", None) is not None:
             self._pool.shutdown(wait=True)
             self._pool = None
+        self._blk.clear()
 
     def langevin(self, nstep: int) -> np.ndarray:
         """The Ornstein-Uhlenbeck step's additive part sigma xi [N, 3] (input order), with its centre-of-mass
