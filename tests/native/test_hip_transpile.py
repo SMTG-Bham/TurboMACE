@@ -699,3 +699,23 @@ def test_hip_tile_budget_under_external_pressure(translator, tmp_path):
     plan = (tmp_path / "hip_plan.hip").read_text()
     (tmp_path / "tile_chooser.inc").write_text(_function(plan, "int64_t HipNativeEngineImpl::choose_tile_rows("))
     run_native_test(tmp_path, "hip_tile_budget_test.cpp", includes=("cpp/src/hip", tmp_path))
+
+
+@pytest.mark.parametrize("single", [False, True])
+def test_offload_registration_fallback_and_prefetch(translator, tmp_path, single):
+    from hip_generic_ops import _function
+    from support.process_helpers import run_native_test
+
+    translator.generate(ROOT, tmp_path)
+    source = (tmp_path / "hip_offload.hip").read_text()
+    assert "hipDeviceAttributeCanUseHostPointerForRegisteredMem" not in source
+    kernels = source[source.index("constexpr int kHBlocks"):source.index("// distinct senders of one tile")]
+    kernels += "".join(_function(source, "__global__ void k_hc_" + name + "(")
+                       for name in ("mark", "free", "flist", "assign", "copy", "remap"))
+    alloc = _function(source, "void* hk_pinned_alloc(size_t bytes, int device, unsigned flags) {")
+    alloc += "".join(_function(source, name + "(") for name in (
+        "void HipNativeEngineImpl::h_release_pinned", "void HipNativeEngineImpl::h_free_host",
+        "bool HipNativeEngineImpl::h_ensure_host"))
+    (tmp_path / "hip_offload.inc").write_text(alloc + kernels)
+    flags = ["-O2", "-pthread", "-fno-strict-aliasing"] + (["-DSINGLE"] if single else [])
+    run_native_test(tmp_path, "hip_offload_test.cpp", flags=flags, includes=("cpp/src/hip", tmp_path))

@@ -169,6 +169,11 @@ def adapt(name: str, source: str) -> str:
                       "  CK(cudaSetDevice(E.device));\n"
                       "  if (E.hip_replay && E.stream != user) E.hip_graph_invalidate(false);\n"
                       "  E.stream = user;")
+        source = once(source, "  impl->h_mode = mode;", "  impl->h_mode = mode;\n  impl->forget_choices();")
+        source = once(source, "  impl->release_workspace();", """  impl->release_workspace();
+  if (impl->h_host) impl->h_free_host();
+  impl->h_list.clear();
+  impl->forget_choices();""")
         source = once(source, "void CudaEngineT<Impl>::set_static_io(bool on) { impl->static_io = on; }",
                       "void CudaEngineT<Impl>::set_static_io(bool on) { impl->drop_graph(); impl->static_io = on; }")
         source = once(source, "void CudaEngineT<Impl>::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {\n",
@@ -205,6 +210,7 @@ def adapt(name: str, source: str) -> str:
                       '  m["tile_budget_available"] = E.hip_tile_budget.available;\n'
                       '  m["tile_budget_reserved"] = E.reserve_ext;\n'
                       '  m["tile_regrow_checked"] = E.regrown;\n'
+                      '  m["host_offload_refusals"] = E.hip_offload_refusals;\n'
                       '  m["geometry_tiled"] = E.geo_tiled;\n'
                       '  m["harmonics_tiled"] = E.y_tiled;\n'
                       '  m["tile_virial_per_system"] = E.geo_tiled && E.vir_per_sys;\n'
@@ -354,6 +360,7 @@ def adapt(name: str, source: str) -> str:
         source = once(source, "  ~CudaEngineImpl() {\n", "  ~CudaEngineImpl() {\n    hip_graph_abort();\n")
         source = once(source, "  std::vector<std::unique_ptr<COp>> ops;", """  std::shared_ptr<hip_detail::rtc::AddContext> rtc_add_context;
   hip_detail::TileBudget hip_tile_budget;
+  int64_t hip_offload_refusals = 0;
   int hip_sender_width = 0;  // zero selects the conservative block sender
   bool rtc_add_context_tried = false, rtc_add_notice = false;
   std::vector<std::unique_ptr<COp>> ops;""")
@@ -364,7 +371,29 @@ def adapt(name: str, source: str) -> str:
         # device/*.cuh implementation header paths.
         source = re.sub(r'#include <cub/device/[^>]+>\n', '', source)
         source = '#include <hipcub/hipcub.hpp>\n' + source
+    if name == "cuda_offload.cu":
+        # Always ask HIP for a device mapping. Adjacent registrations need
+        # not alias their host addresses or even share a device address range.
+        source = '#include "hip_pinned.hpp"\n' + source
+        source = region(source, '  static const bool chunked = env_on("TM_H_CHUNKED");',
+                        "  p = nullptr;\n  bool reg = false;", "  CK(hipPeekAtLastError());\n")
+        source = once(source, "  if (avail < 0) return true;  // unknown: the pinned allocation decides",
+                      "  if (avail < 0) return false;  // no safe host budget")
+        source = once(source, "cudaHostAlloc(&p, abytes, cudaHostAllocMapped)",
+                      "hipHostMalloc(&p, abytes, hipHostMallocMapped)")
+        source = once(source, "cudaHostGetDevicePointer(&d, p, 0) != cudaSuccess",
+                      "cudaHostGetDevicePointer(&d, p, 0) != cudaSuccess || !d")
+        alloc = _function(source, "void* hk_pinned_alloc(size_t bytes, int device, unsigned flags) {")
+        source = once(source, alloc, region(alloc,
+            "  const unsigned hw = std::max(1u, std::thread::hardware_concurrency());",
+            "  if (cudaSetDevice(device) != cudaSuccess", "  hip_detail::first_touch(p, bytes);\n"))
     if name == "cuda_plan.cu":
+        source = once(source, "    h_offload = false;\n    return plan(N, grads, tr, dry);",
+                      """    ++hip_offload_refusals;
+    h_offload = false;
+    if (auto_tile && tile_rows == 0)
+      throw hip_detail::OutOfMemory("HIP automatic tile plan requires unavailable pinned host memory");
+    return plan(N, grads, tr, dry);""")
         # Change only the opt-in automatic HIP chooser. Keep the canonical 15% margin
         # at the first call. Never attempt CUDA's over-budget fallback allocation.
         source = once(source, "  int64_t* key = choose_key;", """  size_t hip_free = 0, hip_total = 0;

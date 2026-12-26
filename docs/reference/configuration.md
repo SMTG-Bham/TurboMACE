@@ -268,7 +268,7 @@ Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) 
 | `keep_narrow` | CUDA `64`, HIP `0` | Retain local values with at most this many columns while replaying a tiled layer. Zero replays all widths. |
 | `recompute_inputs` | CUDA `True`, HIP `False` | Rebuild graph-derived inputs just before a replaying tiled layer's backward pass. |
 | `keep_tiles` | Automatic | Keep (1) or recompute (0) intermediate values in tiled CUDA or HIP runs. |
-| `host_offload` | CUDA `-1` | Move eligible tiled inputs to pinned host memory automatically (−1), never (0) or whenever eligible (1). |
+| `host_offload` | CUDA `-1`, HIP `0` | Move eligible tiled inputs to pinned host memory automatically (−1), never (0) or whenever eligible (1). |
 | `memory_report()` | — | Inspect engine allocations by category. Some diagnostics overlap. |
 | `release_workspace()` | — | Release per-call buffers. The next evaluation allocates the buffers it needs. |
 | `set_options(spline, tol, budget, rmin=0.4)` | — | Change radial mode and table options after loading. |
@@ -473,12 +473,12 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_COUNTS_REGEN=0` | Limit edge regeneration after offload materialisation to lazy tile lists. |
 | `TM_DD_COUNTS=0/1` | Use stored (0) or counts-only (1) graphs for CUDA domain decomposition. By default, ranks that keep a cell list for edge regeneration (from 2^20 rows) store their edges when every such rank has room for them (36 bytes per edge plus 2 GiB), and use counts-only graphs from 2^21 rows or when any rank lacks room. |
 | `TM_ENGINE_RESERVE=0` | Disable reservations for memory needed by MD and relaxation alongside the CUDA engine. |
-| `TM_H_ALLOC=1` | Use cudaHostAlloc for pinned offload buffers. |
-| `TM_H_CHUNKED=0`, `TM_H_CHUNK_KB=n` | Disable chunked host-offload registration or choose its chunk size in KiB (default 128 MiB). |
-| `TM_H_COPY_BLOCKS=n` | Set CUDA row-copy thread blocks during host offload (default 16). |
+| `TM_H_ALLOC=1` | Use `cudaHostAlloc` or `hipHostMalloc` for pinned offload buffers. |
+| `TM_H_CHUNKED=0`, `TM_H_CHUNK_KB=n` | Disable CUDA chunked host-offload registration or choose its chunk size in KiB (default 128 MiB). |
+| `TM_H_COPY_BLOCKS=n` | Set CUDA or HIP row-copy thread blocks during host offload (default 16). |
 | `TM_H_OFFLOAD=0/1` | Disable (0) or force (1) CUDA host offload of tiled layer inputs. Automatic mode checks device and host memory. |
-| `TM_H_PREFETCH=0` | Fetch CUDA offload data immediately before each tile executes. |
-| `TM_H_STREAM_FWD=1` | Opt into streaming eligible tiled CUDA forward outputs to pinned host memory with host offload. The next convolution fetches sender rows from there. Default off. Extra transfers can slow the calculation. |
+| `TM_H_PREFETCH=0` | Fetch CUDA or HIP offload data immediately before each tile executes. |
+| `TM_H_STREAM_FWD=1` | Opt into streaming eligible tiled CUDA or HIP forward outputs to pinned host memory with host offload. The next convolution fetches sender rows from there. Default off. Extra transfers can slow the calculation. |
 | `TM_HK_PROGRESSIVE=0`, `TM_HK_CHUNK_MB=n` | Disable progressive registration of host-keep buffers or choose the registration chunk size in MiB. |
 | `TM_HK_SYNC=0` | Prepare large pinned host-keep buffers in the background. |
 | `TM_HOST_RANKS=n` | Set the number of local ranks sharing host memory for CUDA halo offload. The default comes from the launcher. |

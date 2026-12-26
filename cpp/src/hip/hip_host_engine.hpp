@@ -237,6 +237,12 @@ class HostEngine {
     update_plan(&Native::set_reserve_external, bytes);
   }
   int64_t reserve_external() const { return plan_setting(&Native::reserve_external); }
+  void set_host_offload(int mode) {
+    if (mode < -1 || mode > 1) throw std::invalid_argument("host_offload must be -1, 0 or 1");
+    update_plan(&Native::set_host_offload, mode);
+  }
+  int host_offload() const { return plan_setting(&Native::host_offload); }
+  bool host_offload_active() const { return plan_setting(&Native::host_offload_active); }
   void set_keep_tiles(int mode) {
     auto lock = resident.lock();
     if (mode < -1 || mode > 1) throw std::invalid_argument("keep_tiles must be -1, 0 or 1");

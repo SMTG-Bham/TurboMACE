@@ -283,3 +283,41 @@ def test_hip_reservation_exhaustion_and_recovery(hip_native, variant_cases):
     after = e.memory_report()
     assert after["tile_budget_checks"] > before["tile_budget_checks"] and after["tile_budget_reserved"] == 0
     assert e.keep_tiles == -1 and not after["tile_keep_fallback_active"]
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("prefetch", ["0", "1"])
+def test_mapped_host_offload(hip_native, variant_cases, precision, prefetch, monkeypatch):
+    """Force a mapped input cache with and without prefetch. A silent fallback fails this test."""
+    from support.helpers import sample_structures
+    from turbomace import load
+    from turbomace.neighbors import build_graph
+
+    monkeypatch.setenv("TM_H_PREFETCH", prefetch)
+    model = load(variant_cases("three_layers")[0][0], device="hip", precision=precision, radial="spline")
+    graph, _, _ = build_graph(sample_structures() * 3, model.r_max, model.species_of)
+    e = model.engine
+    assert e.host_offload == 0 and not e.host_offload_active
+    with pytest.raises(ValueError, match="host_offload"):
+        e.host_offload = 2
+    for rows, keep in ((7, 0), (40, 1)):
+        e.tile_rows, e.keep_tiles, e.host_offload = rows, keep, 0
+        expected = model.compute_graph(graph, node_energy=True)
+        assert not e.host_offload_active
+        e.host_offload = 1
+        for _ in range(3):
+            same(expected, model.compute_graph(graph, node_energy=True))
+            assert e.host_offload_active
+            report = e.memory_report()
+            assert report["host_offload_pinned"] > 0 and report["host_offload_cache"] > 0
+            assert report["host_offload_refusals"] == 0
+        e.release_workspace()
+        assert not e.host_offload_active and e.memory_report()["host_offload_pinned"] == 0
+        same(expected, model.compute_graph(graph, node_energy=True))
+        assert e.host_offload_active
+    e.host_offload = -1
+    same(expected, model.compute_graph(graph, node_energy=True))
+    assert not e.host_offload_active and e.memory_report()["host_offload_pinned"] == 0
+    e.tile_rows, e.host_offload = 0, 1
+    model.compute_graph(graph)
+    assert not e.host_offload_active

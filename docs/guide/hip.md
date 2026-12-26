@@ -120,6 +120,21 @@ tiled call, using the lower of current and previously measured free memory.
 and adjusted bytes. The choice is a planning estimate. It cannot guarantee
 that another process will leave the memory free (#244).
 
+With receiver tiling, `host_offload = 1` requests mapped pinned host memory
+for eligible convolution inputs. The backward pass caches sender rows on
+device and can prefetch them while the previous tile runs. Mode `-1`
+requests offload only under device pressure. The default is `0`. Set
+`TM_H_PREFETCH=0` before loading to compare serial transfers.
+
+HIP asks the runtime for one contiguous device mapping. The host budget
+reserves the larger of 4 GiB and 10% of available RAM, accounting for
+Linux cgroup limits. With unknown headroom or failed mapping, fixed tiles
+fall back to device storage if it fits. An automatic plan that needs the
+host allocation raises `OutOfMemoryError`. Check `host_offload_active`,
+`host_offload_refusals` (cumulative), `host_offload_cache` (device bytes)
+and `host_offload_pinned` (host bytes). `release_workspace()` also returns
+the mapped buffer. Transfer overlap and capacity still need AMD tests (#229).
+
 On a replaying layer, `keep_narrow` retains values up to a column count
 and `recompute_inputs` rebuilds eligible graph-sized inputs before the
 backward pass. Both are experimental on AMD and off by default (#243 and #245).

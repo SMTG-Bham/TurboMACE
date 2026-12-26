@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Allow tiled HIP layers to cache inputs in mapped host memory with optional prefetch. `host_offload` defaults to off pending hardware tests (#229).
+
 - Refresh automatic HIP tile plans when memory pressure changes. External reservations and conservative tile regrowth are opt-in (#244).
 
 - Size GPU receiver tiles and pinned input caches from the latest topology, also when two unversioned graphs have the same atom and edge counts (#229, #232).
