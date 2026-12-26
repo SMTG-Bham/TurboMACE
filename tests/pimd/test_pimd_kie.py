@@ -6,6 +6,8 @@ variable (``cv=``): a distance (constant blue-moon metric), and a bond-distance 
 centroid density or a proton-transfer double well.
 """
 
+import json
+
 import numpy as np
 import pytest
 import torch
@@ -274,3 +276,24 @@ def test_paired_rpmd_shooting_uses_the_barrier_frames_and_restarts(tmp_path):
     heavier = kinetic_isotope_effect(a, Eckart(), {"H": MD}, **args)
     assert 1 <= heavier.transmission.heavy_effective_samples <= args["replicas"]
     np.testing.assert_allclose(heavier.transmission.ratio, 1., atol=1e-14)  # before any recrossing
+
+
+def test_weights_after_sampling_with_other_masses(tmp_path):
+    """``sampling_masses`` act on the sampling alone: the weights ``Z^(-1/2)`` of the flux factors and of the shooting
+    trajectories undo the surface that these masses sampled, and the shooting itself has the physical masses."""
+    moving = np.array([3.0, 8.0, 5.0])
+    r = kinetic_isotope_effect(ohn(), TransferWell(v0=0.0), {"H": MD}, beads=1, x_reactant=-0.3, x_barrier=0.2, cv=XI3,
+                               temperature=300.0, replicas=6, shooting_steps=2, sampling_masses=moving,
+                               run_dir=tmp_path, **dict(KW, steps=100, discard=5.0, trajectory_interval=20))
+    surface = r.results[-6:]
+    w = np.array([XI3.metric(x.trajectory[-1], moving)[0] ** -0.5 for x in surface])
+    assert np.ptp(w) > 0.01 * w.mean()
+    assert r.transmission.heavy_effective_samples == pytest.approx(w.sum() ** 2 / (w @ w), rel=1e-12)
+    frames = np.concatenate([x.trajectory[x.trajectory_steps * KW["timestep"] >= 5.0] for x in surface])
+    light = ohn().get_masses()
+    w, z0, z1 = (XI3.metric(frames, m) for m in (moving, light, np.where(light < 2, MD, light)))
+    assert r.prefactor == pytest.approx(np.sum((z0 / w) ** 0.5) / np.sum((z1 / w) ** 0.5), rel=1e-12)
+    used = {f.relative_to(tmp_path).parts[0]: json.loads(f.read_text())["config"]["sampling_masses"]
+            for f in tmp_path.rglob("meta.json")}
+    assert used.pop("shooting_light") is None and used.pop("shooting_heavy") is None
+    assert len(used) == 1 and used.popitem()[1] is not None

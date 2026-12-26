@@ -5,6 +5,7 @@ derivatives: the mace parameters move along V, the program tensors along the exp
 Hessian-vector products against mace-torch, the second derivatives of the other op kinds by central differences
 (positions and a weight direction), and the trained weights round-trip into the exact-radial engine."""
 
+import functools
 import types
 
 import numpy as np
@@ -17,7 +18,8 @@ from turbomace import load
 from turbomace.export.mace_export import export_model
 from turbomace.neighbors import build_graph
 from turbomace.program import Op, Program
-from turbomace.training import CompositionOffsets, TrainableProgram, centred_energy_mse, composition_counts
+from turbomace.training import (CompositionOffsets, OneShift, TrainableProgram, centred_energy_mse,
+                                composition_counts)
 
 
 def _graph(program, structures):
@@ -513,6 +515,19 @@ def _ddp_setup(path):
     return net, [_graph(program, s[:2])[2], _graph(program, s[2:])[2]]
 
 
+def _shifted_steps(wrapped, net, args, rank):
+    """The weight gradients of two steps of ``OneShift`` on one rank's half."""
+    e, f = (t.detach() for t in net.energy_forces(*args, create_graph=False))
+    shift = OneShift(wrapped, generator=torch.Generator().manual_seed(rank))
+    out = []
+    for step in range(2):
+        net.zero_grad(set_to_none=True)
+        shift.backward(lambda energy, forces: (energy - e - 0.1).square().mean()
+                       + (forces - (0.9 - 0.2 * step) * f).square().mean(), *args)
+        out.append(torch.cat([p.grad.flatten() for p in net.parameters() if p.requires_grad]))
+    return out
+
+
 def _ddp_worker(rank, size, port, path, out):
     import os
 
@@ -531,6 +546,7 @@ def _ddp_worker(rank, size, port, path, out):
                 loss = _ddp_losses(ddp, halves[rank], rank, step)
                 loss.backward(inputs=trainable) if restrict else loss.backward()
                 got[f"{int(restrict)}_{step}"] = torch.cat([p.grad.flatten() for p in trainable]).numpy()
+        got.update((f"shift_{i}", g.numpy()) for i, g in enumerate(_shifted_steps(ddp, net, halves[rank], rank)))
         np.savez(f"{out}/rank{rank}.npz", **got)
     finally:
         dist.destroy_process_group()
@@ -540,7 +556,7 @@ def test_backward_restricted_to_the_parameters_under_distributed_data_parallel(t
     """Under ``DistributedDataParallel`` (two gloo ranks, one half of the batch each, energies through the wrapper and
     forces by ``torch.autograd.grad``), ``loss.backward(inputs=trainable)`` triggers the same gradient all-reduce as
     ``loss.backward()``: on both ranks and over two steps every weight gradient is the mean of the two halves'
-    single-process gradients (#800)."""
+    single-process gradients (#800). So it is for both passes of ``OneShift`` with the wrapper (#1073)."""
     import socket
 
     import torch.multiprocessing as mp
@@ -564,6 +580,270 @@ def test_backward_restricted_to_the_parameters_under_distributed_data_parallel(t
         for rank in range(2):
             for restrict in (0, 1):
                 _same_gradient(torch.from_numpy(ranks[rank][f"{restrict}_{step}"]), mean, (rank, restrict, step))
+    alone = [_shifted_steps(net, net, halves[rank], rank) for rank in range(2)]
+    for step in range(2):
+        mean = (alone[0][step] + alone[1][step]) / 2
+        for rank in range(2):
+            _same_gradient(torch.from_numpy(ranks[rank][f"shift_{step}"]), mean, (rank, "shift", step))
+
+
+# ------------------------------------------------------------- the gradient from two first-order passes (#1073)
+
+SHIFTED = {  # variant, keywords of the module, features
+    "residual": ("residual", {}, None),
+    "density": ("density", dict(train_density_norm=True, train_e0=True), None),
+    "embedding": ("embedding", {}, {k: np.asarray(v) for k, v in FEATURES.items()}),
+}
+
+
+def _targets(net, args, features=None):
+    """An energy, force and stress loss with errors of 0.05 eV, 0.1 eV/A and 1 eV, on three systems."""
+    gen = torch.Generator().manual_seed(8)
+    refs = [t.detach() + scale * torch.randn(t.shape, generator=gen, dtype=t.dtype) for t, scale in
+            zip(net.energy_forces_strain(*args, features=features, create_graph=False), (0.05, 0.1, 1.0))]
+    return lambda *found: sum(w * (a - b).square().mean() for a, b, w in zip(found, refs, (1.0, 10.0, 0.01)))
+
+
+def _flat(net):
+    return torch.cat([p.grad.flatten() for p in net.parameters() if p.requires_grad and p.grad is not None])
+
+
+@pytest.mark.parametrize("name", list(SHIFTED))
+def test_one_shift_averages_to_the_central_difference(name):
+    """The mean of the estimates with all signs swapped is the central difference of the weight gradient, evaluated
+    here term by term, in float64: ``a [G(+h) + G(-h)] / 2 + [G(+h) - G(-h)] / (2 h)`` for each system, with ``G(h)`` at
+    the positions moved by ``h v`` and strained by ``h u``. Its distance from the exact gradient falls as ``h^2``, that
+    of one estimate as ``h``, and the loss is the exact one."""
+    variant, options, features = SHIFTED[name]
+    program = variant_export(variant)
+    _, _, args = _graph(program, sample_structures())
+    net = TrainableProgram(program, **options)
+    net.weights[next(iter(net.weights))].requires_grad_(False)
+    trainable = [p for p in net.parameters() if p.requires_grad]
+    loss_fn = _targets(net, args, features)
+    pos, species, system, sender, receiver, shifts, n = args
+    found = net.energy_forces_strain(*args, features=features)
+    loss = loss_fn(*found)
+    a, minus_v, u = torch.autograd.grad(loss, found, retain_graph=True)
+    net.zero_grad(set_to_none=True)
+    loss.backward(inputs=trainable)
+    exact = _flat(net)
+    largest = max(float(minus_v[system == i].norm(dim=1).max()) + program.meta["r_max"] * float(u[i].norm())
+                  for i in range(n))
+    signs = torch.tensor([1.0, -1.0, 1.0], dtype=torch.float64)
+    errors = []
+    for step in (0.01, 0.005):
+        estimates = []
+        for flip in (1.0, -1.0):
+            shift = OneShift(net, step=step, strain=True)
+            shift._signs = lambda n, like, flip=flip: flip * signs
+            net.zero_grad(set_to_none=True)
+            got = shift.backward(loss_fn, *args, features=features)
+            assert not got.requires_grad and float(got) == pytest.approx(float(loss), rel=1e-12)
+            estimates.append(_flat(net))
+        h = step / largest
+        central = 0.0
+        for sign in (1.0, -1.0):
+            moved, strain = pos - sign * h * minus_v, sign * h * u[system.long()]
+            energy = net(moved + torch.einsum("ni,nij->nj", moved, strain), species, system, sender, receiver,
+                         shifts + torch.einsum("ei,eij->ej", shifts, strain[sender.long()]), n, features=features)
+            net.zero_grad(set_to_none=True)
+            (energy * (a / 2 + sign / (2 * h))).sum().backward(inputs=trainable)
+            central = central + _flat(net)
+        mean = (estimates[0] + estimates[1]) / 2
+        assert (mean - central).norm() < 1e-9 * exact.norm()
+        errors.append([float((g - exact).norm() / exact.norm()) for g in (mean, estimates[0])])
+    (both, one), (both_half, one_half) = errors
+    assert both < 1e-3 and one < 0.1
+    assert both / both_half == pytest.approx(4.0, rel=0.05) and one / one_half == pytest.approx(2.0, rel=0.05)
+
+
+def test_one_shift_adds_to_the_gradients_like_backward():
+    """A loss of the energies alone moves nothing and gives the exact gradient, also of ``e0``. Gradients add up over
+    batches; a penalty on the weights enters once and exactly; the inputs of the batch get no gradient; and losses of
+    the forces or the strain derivatives alone work, in float32 too."""
+    program = variant_export("residual")
+    net = TrainableProgram(program, train_e0=True)
+    parts = [_graph(program, s)[2] for s in (sample_structures()[:2], sample_structures()[2:])]
+    shift = OneShift(net, strain=True)
+    for args in parts:
+        (3.0 * net(*args).square().mean() + 0.1 * sum(w.square().sum() for w in net.parameters())).backward()
+    exact = _flat(net)
+    net.zero_grad(set_to_none=True)
+    for args in parts:
+        pos, shifts = args[0].clone().requires_grad_(True), args[5].clone().requires_grad_(True)
+        shift.backward(lambda e, f, g: 3.0 * e.square().mean() + 0.1 * sum(w.square().sum() for w in net.parameters()),
+                       pos, *args[1:5], shifts, args[6], inputs=net.prepare_inputs(args[2], args[6]))
+        assert pos.grad is None and shifts.grad is None
+    _same_gradient(_flat(net), exact, "energy")
+    assert shift.limited == 0
+    for dtype in (torch.float64, torch.float32):
+        net = TrainableProgram(program).to(dtype=dtype)
+        args = [a.to(dtype) if torch.is_tensor(a) and a.is_floating_point() else a for a in parts[0]]
+        for loss_fn in (lambda e, f, g: f.square().sum(), lambda e, f, g: g.square().sum()):
+            net.zero_grad(set_to_none=True)
+            loss_fn(*net.energy_forces_strain(*args)).backward()
+            exact = _flat(net)
+            mean = 0.0
+            for sign in (1.0, -1.0):
+                shift = OneShift(net, step=0.003, strain=True)
+                shift._signs = lambda n, like, sign=sign: sign * torch.ones(n, dtype=like.dtype)
+                net.zero_grad(set_to_none=True)
+                shift.backward(loss_fn, *args)
+                mean = mean + _flat(net) / 2
+            assert mean.dtype == dtype and (mean - exact).norm() < 1e-3 * exact.norm()
+
+
+class _Wrapper:
+    """A wrapper with the module as ``module``, like ``DistributedDataParallel``, that keeps the last positions."""
+
+    def __init__(self, net):
+        self.module = net
+
+    def __call__(self, positions, *args, **kw):
+        self.positions = positions.detach()
+        return self.module(positions, *args, **kw)
+
+
+def test_one_shift_moves_the_atoms_by_the_step_and_holds_outliers_back():
+    """The step belongs to the largest force error of the earlier batches: a batch like them moves an atom by ``step``
+    at most, one with three times the error by three steps, and the expected error falls by a tenth per call. A system
+    that would move further than ``limit`` steps moves that far, its gradient shrinks in proportion and ``limited``
+    counts it."""
+    program = variant_export("residual")
+    net = TrainableProgram(program)
+    _, _, args = _graph(program, sample_structures())
+    system = args[2].long()
+    f = net.energy_forces(*args, create_graph=False)[1]
+    noise = torch.randn(f.shape, generator=torch.Generator().manual_seed(1), dtype=f.dtype)
+    noise /= torch.stack([noise[system == i].norm(dim=1).max() for i in range(3)])[system][:, None]
+    wrapped, step = _Wrapper(net), 1e-3
+    shift = OneShift(wrapped, step=step, limit=4.0)
+
+    def moves(*errors):  # the largest force error in each system
+        error = torch.tensor(errors, dtype=f.dtype)[system][:, None] * noise
+        net.zero_grad(set_to_none=True)
+        shift.backward(lambda _, forces: (forces - f + error).square().sum() / 2, *args)
+        moved = (wrapped.positions - args[0]).norm(dim=1)
+        return [float(moved[system == i].max()) / step for i in range(3)]
+
+    assert moves(1.0, 0.5, 0.25) == pytest.approx([1.0, 0.5, 0.25], rel=1e-9)
+    assert moves(3.0, 0.5, 0.25) == pytest.approx([3.0, 0.5, 0.25], rel=1e-9)
+    assert moves(0.3, 0.3, 0.3) == pytest.approx([0.1, 0.1, 0.1], rel=1e-9)
+    assert moves(2.7, 2.7, 2.7) == pytest.approx([1.0, 1.0, 1.0], rel=1e-9) and shift.limited == 0
+    saved, mean = shift.state_dict(), 0.0
+    for sign in (1.0, -1.0):
+        shift.load_state_dict(saved)
+        shift._signs = lambda n, like, sign=sign: sign * torch.ones(n, dtype=like.dtype)
+        assert moves(2.7, 2.7, 270.0) == pytest.approx([1.0, 1.0, 4.0], rel=1e-9) and shift.limited == 1
+        mean = mean + _flat(net) / 2
+    assert moves(270.0, 0.0, 0.0) == pytest.approx([1.0, 0.0, 0.0], rel=1e-9)
+    net.zero_grad(set_to_none=True)
+    share = torch.tensor([2.7, 2.7, 270.0 * 4 / 100], dtype=f.dtype)[system][:, None]
+    (net.energy_forces(*args)[1] * share * noise).sum().backward()
+    assert (mean - _flat(net)).norm() < 1e-3 * _flat(net).norm()
+
+
+def test_one_shift_resumes_and_refuses(tmp_path):
+    """A run resumed from ``state_dict`` gives the gradients of an unbroken one, and the first batch's loss is evaluated
+    twice. A loss that is not finite leaves the expected size alone. Float32 with TF32 matrix products and bad options
+    are refused."""
+    program = variant_export("residual")
+    _, _, args = _graph(program, sample_structures())
+    net = TrainableProgram(program)
+    calls = []
+
+    def loss_fn(e, f, scale=1.0):
+        calls.append(scale)
+        return scale * (e.square().mean() + f.square().mean())
+
+    def gradient(shift, scale=1.0):
+        net.zero_grad(set_to_none=True)
+        shift.generator = torch.Generator().manual_seed(3)
+        shift.backward(lambda e, f: loss_fn(e, f, scale), *args)
+        return _flat(net)
+
+    whole, first = OneShift(net), OneShift(net)
+    gradient(whole), gradient(first)
+    assert len(calls) == 4
+    torch.save(first.state_dict(), tmp_path / "shift.pt")
+    second = OneShift(net)
+    second.load_state_dict(torch.load(tmp_path / "shift.pt", weights_only=True))
+    _same_gradient(gradient(second, 0.5), gradient(whole, 0.5), "resumed")
+    assert len(calls) == 6
+    assert not torch.isfinite(gradient(whole, float("nan"))).all()
+    assert torch.isfinite(gradient(whole)).all() and whole.limited == 0
+
+    single = TrainableProgram(program).float()
+    small = [a.float() if torch.is_tensor(a) and a.is_floating_point() else a for a in args]
+    matmul = torch.backends.cuda.matmul
+    switches = [(torch.set_float32_matmul_precision, "high", "highest"),
+                (functools.partial(setattr, matmul, "allow_tf32"), True, False)]
+    if hasattr(matmul, "fp32_precision"):  # PyTorch 2.9
+        switches.append((functools.partial(setattr, matmul, "fp32_precision"), "tf32", "none"))
+    for switch, on, off in switches:
+        switch(on)
+        try:
+            with pytest.raises(ValueError, match="TF32"):
+                OneShift(single).backward(loss_fn, *small)
+            gradient(OneShift(net))
+        finally:
+            switch(off)
+        OneShift(single).backward(loss_fn, *small)
+    with pytest.raises(ValueError, match="not both"):
+        OneShift(net).backward(loss_fn, *args, features={}, inputs={})
+    for bad in (dict(step=0.0), dict(step=float("nan")), dict(limit=0.5)):
+        with pytest.raises(ValueError, match=next(iter(bad))):
+            OneShift(net, **bad)
+
+
+def test_training_with_one_shift_ends_like_training_with_exact_gradients():
+    """Sixty Adam steps towards another model's energies and forces lower the loss a hundredfold, to within 20% of where
+    exact gradients take it."""
+    program = variant_export("residual")
+    teacher, gen = TrainableProgram(program), torch.Generator().manual_seed(4)
+    with torch.no_grad():
+        for w in teacher.parameters():
+            w.mul_(1 + 0.1 * torch.randn(w.shape, generator=gen, dtype=w.dtype))
+    batches = []
+    for i in range(6):
+        structures = [a.copy() for a in sample_structures()[1:]]
+        for a in structures:
+            a.rattle(0.05, seed=10 + i)
+        args = _graph(program, structures)[2]
+        batches.append((args, [t.detach() for t in teacher.energy_forces(*args, create_graph=False)]))
+
+    def train(estimate):
+        net = TrainableProgram(program)
+        opt = torch.optim.Adam(net.parameters(), lr=3e-3)
+        shift = OneShift(net, generator=torch.Generator().manual_seed(0))
+        losses = []
+        for args, (e_ref, f_ref) in batches * 11:  # the last round only evaluates the losses
+            def loss_fn(e, f, e_ref=e_ref, f_ref=f_ref):
+                return (e - e_ref).square().mean() + 10 * (f - f_ref).square().mean()
+
+            opt.zero_grad(set_to_none=True)
+            if len(losses) >= 60 or not estimate:
+                loss = loss_fn(*net.energy_forces(*args))
+                loss.backward()
+            else:
+                loss = shift.backward(loss_fn, *args)
+            if len(losses) < 60:
+                opt.step()
+            losses.append(float(loss))
+        return losses[0], np.mean(losses[60:])
+
+    (start, exact), (_, estimated) = train(False), train(True)
+    assert exact < start / 100 and estimated < 1.2 * exact
+
+
+def test_one_shift_signs():
+    """Half of the signs are positive, or one more or less of an odd number, and each system's sign is fair."""
+    shift = OneShift(None, generator=torch.Generator().manual_seed(0))
+    for n in (1, 2, 5, 8):
+        signs = torch.stack([shift._signs(n, torch.zeros((), dtype=torch.float64)) for _ in range(2000)])
+        assert set(signs.unique().tolist()) == {-1.0, 1.0} and signs.sum(1).abs().max() == n % 2
+        assert signs.mean(0).abs().max() < 4 / 2000 ** 0.5
 
 
 def _conformers(m, seed=0):

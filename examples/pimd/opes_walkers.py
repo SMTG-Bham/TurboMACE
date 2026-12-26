@@ -1,4 +1,4 @@
-"""Share a PLUMED OPES bias on the water bending angle across MPI ranks."""
+"""Share a PLUMED OPES or metadynamics bias on the water bending angle across MPI ranks."""
 
 from pathlib import Path
 
@@ -9,8 +9,15 @@ from _common import load_model, parser
 from turbomace.pimd import PlumedBias, PlumedReplicas
 
 
+HISTORIES = {
+    "opes": "OPES_METAD ARG=angle SIGMA=0.05 PACE=5 BARRIER=0.1 WALKERS_MPI FILE={folder}/KERNELS",
+    "metad": "METAD ARG=angle SIGMA=0.05 PACE=5 HEIGHT=0.005 BIASFACTOR=4 WALKERS_MPI FILE={folder}/HILLS",
+}
+
+
 def main():
     p = parser(__doc__, steps=100)
+    p.add_argument("--bias", choices=HISTORIES, default="opes", help="metad needs no OPES module")
     p.add_argument("--run-dir", type=Path, required=True, help="new shared directory without spaces")
     p.add_argument("--beads", type=int, default=8)
     args = p.parse_args()
@@ -21,8 +28,8 @@ def main():
         folder.mkdir(parents=True)
         (folder / "plumed.dat").write_text(f"""UNITS LENGTH=A ENERGY=eV TIME=fs
 angle: ANGLE ATOMS=2,1,3 NOPBC
-opes: OPES_METAD ARG=angle SIGMA=0.05 PACE=5 BARRIER=0.1 WALKERS_MPI FILE={folder}/KERNELS
-PRINT ARG=angle,opes.bias FILE={folder}/COLVAR STRIDE=1
+history: {HISTORIES[args.bias].format(folder=folder)}
+PRINT ARG=angle,history.bias FILE={folder}/COLVAR STRIDE=1
 """)
     comm.Barrier()
     atoms = molecule("H2O")

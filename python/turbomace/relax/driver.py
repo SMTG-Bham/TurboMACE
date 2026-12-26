@@ -48,7 +48,7 @@ import os
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import List, Optional, Sequence
+from typing import List, Optional
 
 import numpy as np
 import torch
@@ -64,7 +64,7 @@ from ..neighbors import AUTO_SKIN_ATOMS, call_atoms, check_skin, resolve_skin, s
 from ._fused import fused_step
 from .cell import inv33
 from .filters import ExpCell, _LinearCell, as_cell_filter
-from .optimizers import BFGS, LBFGS, Layout, Optimizer, StepContext
+from .optimizers import LBFGS, Layout, Optimizer, StepContext
 
 LOOKAHEAD = 64           # queued structures examined past one that does not fit
 BFGS_BUDGET = 2 << 30    # bytes of padded inverse Hessians per batch

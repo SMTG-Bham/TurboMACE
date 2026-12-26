@@ -36,7 +36,7 @@ from typing import Optional
 import numpy as np
 
 from .. import units
-from .statistics import _pooled, mean_and_error
+from .statistics import mean_and_error, pooled_mean
 
 __all__ = ["RPMDRate", "rpmd_rate"]
 
@@ -164,7 +164,7 @@ def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_ba
     from .cv import CartesianCV, CentroidCV
 
     for key in ("bias", "checkpoint_dir", "thermostat", "initial_beads", "init", "structure_ids", "freeze_centroid",
-                "constrain_centroid", "log_interval", "barostat", "exchange"):
+                "constrain_centroid", "log_interval", "barostat", "exchange", "sampling_masses"):
         if key in pimd_kwargs:
             raise ValueError(f"rpmd_rate does not accept {key!r}")
     from .rpmd import check_trotter
@@ -271,7 +271,8 @@ def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_ba
     prof = constrained(nodes, int(replicas), int(seed), "profile")
     force, force_err = np.zeros(len(nodes)), np.zeros(len(nodes))
     for j in range(len(nodes)):
-        force[j], force_err[j] = _pooled([node_force(r) for r in prof[j * replicas:(j + 1) * replicas]])
+        force[j], force_err[j] = pooled_mean([node_force(r) for r in prof[j * replicas:(j + 1) * replicas]],
+                                             f"mean force at {nodes[j]:.4g}")
     profile = None
     surface = constrained([x_barrier], int(shooting), stage_seed(seed, 1), "surface")
     if general is None:
@@ -280,7 +281,7 @@ def rpmd_rate(atoms, model, atom=None, axis=None, x_reactant: float = None, x_ba
     else:  # (2 pi beta)^(-1/2) <Z^(1/2)> on the surface = (2 pi beta)^(-1/2) / <Z^(-1/2)> in the constrained runs
         zs = [general.metric(r.trajectory[r.trajectory_steps * timestep >= discard], masses) ** -0.5 for r in surface]
         zinv = float(np.mean(np.concatenate(zs)))
-        zerr = float(np.sqrt(np.sum([mean_and_error(z)[1] ** 2 for z in zs])) / len(zs))
+        zerr = pooled_mean([mean_and_error(z) for z in zs], "flux factor")[1]
         prefactor = np.sqrt(1.0 / (2 * np.pi * beta)) / zinv * units.fs
         flux_rel_err = zerr / zinv
     if reactant == "unbound":

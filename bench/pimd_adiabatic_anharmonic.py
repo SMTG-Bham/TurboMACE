@@ -61,10 +61,10 @@ def centroid_velocity(grid, force, c, v, steps, dt, stride):
 
 
 def velocities(c, y, v, normal, spring, omega, steps, dt, stride, rng):
-    """BCOCB with two half Cayley spring steps and exact internal Langevin O."""
+    """BCOCB with exact internal Langevin O; each C is the square root of the Cayley spring step."""
     mass = (spring / omega)**2
     w = normal / np.sqrt(mass)
-    angle = 2 * np.arctan(omega * dt / 4)
+    angle = np.arctan(omega * dt / 2)
     cosine, sine = np.cos(angle), np.sin(angle)
     decay = np.exp(-omega * dt)
     noise = np.sqrt(-np.expm1(-2 * omega * dt) / mass)

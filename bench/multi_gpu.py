@@ -19,7 +19,6 @@ def main():
     ap.add_argument("--relax-steps", type=int, default=20)
     args = ap.parse_args()
 
-    import numpy as np
     import torch
 
     from memory_breakdown import perovskite

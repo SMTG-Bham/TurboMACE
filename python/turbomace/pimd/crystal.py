@@ -14,7 +14,7 @@ from .isotopes import QuantumExcess, gauss_legendre, quantum_excess_free_energy
 from .noise import stage_seed
 from .rpmd import _stages
 from .state import resolve_pbc
-from .statistics import _pooled, mean_and_error
+from .statistics import mean_and_error, pooled_mean
 
 
 class HarmonicCrystal:
@@ -174,7 +174,7 @@ def crystal_free_energy(reference, model, beads, temperature=300.0, *, points=4,
                 raise RuntimeError("a classical integration walker stopped with non-finite energy or force")
             rows = r.log[r.log["time"] >= discard]
             series.append(mean_and_error(-rows["bias"] / (1.0 - node)))
-        mean, err = _pooled(series)
+        mean, err = pooled_mean(series, f"anharmonic integrand at lambda = {node:.3g}")
         integrand.append(mean)
         errors.append(err)
     anharmonic = float(weights @ integrand)

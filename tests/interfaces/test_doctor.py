@@ -11,7 +11,6 @@ import sys
 
 import pytest
 
-import turbomace_doctor
 from turbomace_doctor import info
 
 

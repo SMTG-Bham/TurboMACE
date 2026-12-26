@@ -100,16 +100,17 @@ def test_umbrella_windows_with_exchange_give_the_same_pmf():
 
 
 def test_swaps_are_booked_and_runs_repeat(tmp_path, monkeypatch):
-    """Without a thermostat the logged ``conserved`` stays continuous across swaps (their jumps go into the heat); a
-    crashed run restarts bit for bit, a run extended from a checkpoint equals the longer run, and speculative chunks
-    give the single-step bits."""
+    """Without a thermostat the logged ``conserved`` stays continuous across swaps (their jumps go into the heat), also
+    with ``sampling_masses``; a crashed run restarts bit for bit, a run extended from a checkpoint equals the longer
+    run, and speculative chunks give the single-step bits."""
     kw = dict(beads=8, temperature=list(LADDER), timestep=0.25, seed=6, init="free", log_interval=5,
               exchange=ReplicaExchange(interval=10))
-    nve = pimd(hydrogens(4), HarmonicTrap(K), steps=400, thermostat=None, **kw)
-    for r in nve:
-        jumps = np.abs(np.diff(r.log["conserved"]))
-        assert jumps.max() < 0.02 * np.std(r.log["potential"]), jumps.max()
-    assert sum(r.exchanges[1] for r in nve) > 0
+    for moving in (None, {"H": 4.0}):
+        nve = pimd(hydrogens(4), HarmonicTrap(K), steps=400, thermostat=None, sampling_masses=moving, **kw)
+        for r in nve:
+            jumps = np.abs(np.diff(r.log["conserved"]))
+            assert jumps.max() < 0.02 * np.std(r.log["potential"]), jumps.max()
+        assert sum(r.exchanges[1] for r in nve) > 0
     kw["thermostat"] = PILE(tau=20.0)
     ref = pimd(hydrogens(4), HarmonicTrap(K), steps=60, **kw)
     d = tmp_path / "crash"
@@ -147,6 +148,10 @@ def test_refusals():
     with pytest.raises(ValueError, match="same atoms"):
         pimd([h[0], hydrogens(1, 3)[0]], HarmonicTrap(K), beads=2, steps=1, temperature=[300.0, 330.0],
              exchange=ReplicaExchange())
+    n = len(h[0])
+    with pytest.raises(ValueError, match="same sampling_masses"):
+        pimd(h, HarmonicTrap(K), beads=2, steps=1, temperature=[300.0, 330.0], exchange=ReplicaExchange(),
+             sampling_masses=[np.full(n, 2.0), np.full(n, 3.0)])
     with pytest.raises(ValueError, match="one temperature"):
         pimd(h, HarmonicTrap(K), beads=2, steps=1, temperature=[300.0, 330.0], exchange=ReplicaExchange(),
              bias=DistanceRestraint(0, 1, [0.5, 0.6], 1.0))

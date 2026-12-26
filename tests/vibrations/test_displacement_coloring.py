@@ -1,11 +1,13 @@
 """Local finite differences, conservative coloring and independent force caches."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from ase import Atoms
 from ase.constraints import FixAtoms
 
-from support.vibration_helpers import HarmonicModel
+from support.vibration_helpers import BatchPotential, HarmonicModel
 from turbomace import _displacement_coloring as coloring
 from turbomace._displacement_store import ForceStore
 from turbomace.phonons import Phonons
@@ -40,6 +42,126 @@ def local(monkeypatch):
     # contract in production and must take the ordinary path.
     monkeypatch.setattr(coloring, "_radius", lambda model: 4)
     return Local()
+
+
+class Reach(BatchPotential):
+    """Springs in the ring of :func:`chain` between atoms up to four hops (16 atoms) apart, weaker with each hop."""
+
+    r_max = 6.0
+    stiffness = (1., .1, .02, .004)  # eV/Angstrom^2, for one to four hops
+
+    def __init__(self, atoms):
+        super().__init__()
+        self.start, self.length = atoms.positions.copy(), atoms.cell[0, 0]
+        apart = np.abs(np.subtract.outer(np.arange(len(atoms)), np.arange(len(atoms))))
+        shell = (np.minimum(apart, len(atoms) - apart) + 3) // 4
+        self.springs = np.array([0., *self.stiffness, *[0.] * len(atoms)])[shell]
+
+    def evaluate(self, atoms):
+        u = atoms.positions - self.start
+        u[:, 0] -= self.length * np.rint(u[:, 0] / self.length)
+        forces = self.springs @ u - self.springs.sum(1)[:, None] * u
+        return -.5 * float((u * forces).sum()), forces
+
+    def checkpoint_fingerprint(self):
+        return {"potential": "reach", "stiffness": list(self.stiffness)}
+
+
+@pytest.fixture
+def reach(monkeypatch):
+    monkeypatch.setattr(coloring, "_radius", lambda model: 4)
+    return Reach(chain())
+
+
+RAW = dict(supercell=(1, 1, 1), method="standard", symmetrize=0, acoustic=False)
+
+
+def test_truncated_supports_report_the_error_they_make(reach):
+    ref = Phonons(reach, **RAW).run(chain()).get_force_constants()
+    exact = Phonons(reach, coloring=True, **RAW).run(chain())
+    np.testing.assert_allclose(exact.get_force_constants(), ref, atol=1e-10, rtol=0)
+    assert exact.coloring_error is None
+    # a truncated support loses the couplings of the next hop, and lets those of the other sites in
+    for hops, groups, error in ((3, 41, .004), (2, 32, .02)):
+        out, stats = Phonons(reach, coloring=True, coloring_hops=hops, **RAW).run(chain(), return_stats=True)
+        assert np.abs(out.get_force_constants() - ref).max() == pytest.approx(error, rel=1e-6)
+        assert out.coloring_error == pytest.approx(error, rel=1e-6)
+        assert stats.colored_columns == 198 and stats.color_groups == 3 * groups
+        assert stats.evaluations == 1 + 2 * stats.color_groups + 6  # and one carbon alone along x, y and z
+
+
+def test_truncated_records_resume_exactly_and_never_reach_an_exact_run(reach, tmp_path):
+    a = chain()
+    first, second = tmp_path / "first", tmp_path / "second"
+    calc = Phonons(reach, coloring=True, coloring_hops=2, **RAW)
+    ref = calc.run(a, checkpoint_dir=first)
+    exact = Phonons(reach, coloring=True, **RAW)
+    with pytest.raises(ValueError, match="manifest"):
+        exact.run(a, checkpoint_dir=first)
+    # sites of one group are lost: the whole group moves again, or the others would be missing from their forces
+    group = next(g for g in coloring.plan(reach, a, range(66), .01, hops=2)[1] if len(g) == 3)
+    for lost in (1, 2):
+        for site in group[:lost]:
+            file, = (first / "forces").glob(f"force-2hops-*-{site}x-.npz")
+            file.unlink()
+        out, stats = calc.run(a, checkpoint_dir=first, return_stats=True)
+        assert stats.evaluations == stats.color_groups == 1 and stats.colored_columns == lost
+        np.testing.assert_array_equal(out.get_force_constants(), ref.get_force_constants())
+        assert out.coloring_error == ref.coloring_error
+    # even among the records of an exact run, a truncated one is not taken for its column
+    exact.run(a, checkpoint_dir=second)
+    wanted = {f.name for f in (second / "forces").iterdir()}
+    for file in (second / "forces").iterdir():
+        file.unlink()
+    for file in (first / "forces").iterdir():
+        assert not (file.name.startswith("force-") and file.name in wanted)
+        file.rename(second / "forces" / file.name)
+    out, stats = exact.run(a, checkpoint_dir=second, return_stats=True)
+    assert stats.cached == 1 and stats.colored_columns == 198  # only the undisplaced structure
+    np.testing.assert_array_equal(out.get_force_constants(),
+                                  Phonons(reach, coloring=True, **RAW).run(a).get_force_constants())
+
+
+def test_the_error_check_takes_one_grouped_atom_of_each_element(reach):
+    a = chain()
+    a.numbers[[9, 40]] = 8
+    support = coloring.plan(reach, a, range(66), .01, hops=2)
+    store = SimpleNamespace(get_by_key=lambda key, natoms: None)
+    stats = SimpleNamespace(cached=0, colored_columns=0, color_groups=0)
+    # along x atom 0 overlaps with both 9 and 57, which move together; along y each atom moves alone
+    wanted = [(i, 0, sign) for i in (0, 9, 57) for sign in (-1, 1)] + [(0, 1, 1), (40, 1, -1)]
+    jobs, checks = coloring.grouped_jobs(0, a, range(66), .01, support, {}, set(), store, stats, wanted, 2)
+    assert sorted(sorted(job.sites) for job in jobs) == [[0], [0], [0], [9, 57], [9, 57], [40]]
+    assert checks == [(9, 0), (57, 0)]
+
+
+def test_truncated_supports_with_symmetry(reach, tmp_path):
+    a = chain()
+    shift = np.random.default_rng(2).uniform(-5e-4, 5e-4, (66, 3))
+    a.positions += shift - shift[-np.arange(66)]  # only inversion through the first atom is left
+    model = Reach(a)
+    ref = Phonons(model, **RAW).run(a).get_force_constants()
+    reduced, every = (Phonons(model, coloring=True, coloring_hops=2, symmetry=on, **RAW) for on in (True, False))
+    out, stats = reduced.run(a, checkpoint_dir=tmp_path, return_stats=True)
+    assert stats.rebuilt == 198 and 0 < stats.color_groups < 100
+    assert np.abs(out.get_force_constants() - ref).max() == pytest.approx(.02, rel=1e-6)
+    assert out.coloring_error == pytest.approx(.02, rel=1e-6)
+    # the groups of all displacements differ, and so do their truncated columns: a resumed run takes none of the others
+    resumed, stats = every.run(a, checkpoint_dir=tmp_path, return_stats=True)
+    np.testing.assert_array_equal(resumed.get_force_constants(), every.run(a).get_force_constants())
+    assert stats.color_groups == 3 * 32
+
+
+def test_truncated_supports_of_a_molecule_and_an_ineligible_input(local):
+    atoms = chain(100, periodic=False)
+    ref = Vibrations(local, max_batch=1).run(atoms)
+    out, stats = Vibrations(local, coloring=True, coloring_hops=2).run(atoms, return_stats=True)
+    assert 0 < stats.color_groups < 300 / 3
+    # a pair potential reaches one hop: nothing is lost
+    np.testing.assert_allclose(out.to_ase().get_hessian_2d(), ref.to_ase().get_hessian_2d(), atol=1e-10)
+    assert out.coloring_error < 1e-10
+    short, stats = Vibrations(local, coloring=True, coloring_hops=2).run(chain(20), return_stats=True)
+    assert stats.color_groups == 0 and short.coloring_error is None  # too small to group: exact
 
 
 def test_periodic_union_and_disjoint_rows():
@@ -132,8 +254,8 @@ def test_resume_only_two_missing_signs(local, tmp_path):
     np.testing.assert_array_equal(out.get_force_constants(), ref.get_force_constants())
 
 
-@pytest.mark.parametrize("real_failure", [False, True])
-def test_group_failure_is_retried_per_displacement(local, real_failure):
+@pytest.mark.parametrize("real_failure, hops, evaluations", [(False, None, 201), (True, None, 0), (False, 2, 202)])
+def test_group_failure_is_retried_per_displacement(local, real_failure, hops, evaluations):
     a = chain()
     evaluate = local.evaluate
 
@@ -145,13 +267,14 @@ def test_group_failure_is_retried_per_displacement(local, real_failure):
         return energy, f
 
     local.evaluate = fail_group_or_column
-    out, stats = Phonons(local, supercell=(1, 1, 1), coloring=True).run(a, return_stats=True)
+    calc = Phonons(local, supercell=(1, 1, 1), coloring=True, coloring_hops=hops)
+    out, stats = calc.run(a, return_stats=True)
     assert out.failed == real_failure
     assert stats.failed == int(real_failure)
     if real_failure:
         assert "0x-" in out.error
     else:
-        assert stats.evaluations == 201
+        assert stats.evaluations == evaluations
 
 
 def test_first_disjoint_periodic_pair(local):
@@ -159,7 +282,17 @@ def test_first_disjoint_periodic_pair(local):
     # 65 has no disjoint pair. With 66 sites diametrically opposite sites fit.
     assert coloring.plan(local, chain(65), range(65), .01) is None
     _, groups = coloring.plan(local, chain(66), range(66), .01)
-    assert groups == [[i, i + 33] for i in range(33)]
+    assert sorted(map(sorted, groups)) == [[i, i + 33] for i in range(33)]
+
+
+def test_refilling_the_groups_needs_no_more_of_them():
+    rng = np.random.default_rng(5)
+    masks = [sum(1 << int(j) for j in rng.choice(80, 7, replace=False)) | 1 << i for i in range(80)]
+    first = coloring._first_fit(masks, sorted(range(80), key=lambda i: -masks[i].bit_count()))
+    groups = coloring._colors(masks, range(80))
+    assert len(groups) < len(first)
+    assert sorted(site for group in groups for site in group) == list(range(80))
+    assert all(not masks[a] & masks[b] for group in groups for a in group for b in group if a < b)
 
 
 def test_dense_and_unsupported_fallbacks(local):
@@ -177,6 +310,11 @@ def test_unverified_model_and_flag_validation():
     assert not result.failed and stats.color_groups == 0 and stats.evaluations == 397
     with pytest.raises(ValueError, match="coloring"):
         Phonons(HarmonicModel(), supercell=(1, 1, 1), coloring=1)
+    for hops in (1, 4, True, 2.5):
+        with pytest.raises(ValueError, match="coloring_hops must be 2 or 3"):
+            Vibrations(HarmonicModel(), coloring=True, coloring_hops=hops)
+    with pytest.raises(ValueError, match="coloring_hops needs coloring=True"):
+        Phonons(HarmonicModel(), supercell=(1, 1, 1), coloring_hops=2)
 
 
 def test_model_guard_is_closed_for_extra_dependencies():

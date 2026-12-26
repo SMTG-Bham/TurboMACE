@@ -1,10 +1,12 @@
 """Replay a finished native sampling run through ``plumed driver --noatoms`` (#735).
 
-A native :class:`~turbomace.md.Metadynamics` or :class:`~turbomace.md.OPES` bias is a function of the CVs it was fed,
-and its run writes them: the COLVAR (``colvar=``, every logged step) holds the CVs and the bias's own outputs, and the
-HILLS or KERNELS file (``hills=`` / ``kernels=``) every deposition at full precision. :func:`replay_native` writes the
-PLUMED action of the bias from its parameters, feeds PLUMED's own METAD or OPES the logged CVs alone (no atoms, no
-trajectory, no checkpoint) and returns both histories and both traces; :func:`assert_native_replays` compares them.
+A native :class:`~turbomace.md.Metadynamics`, :class:`~turbomace.md.OPES` or :class:`~turbomace.md.OPESExpanded` bias
+is a function of the CVs (for an expanded ensemble the potential energy and the volume) it was fed, and its run writes
+them: the COLVAR (``colvar=``, every logged step) holds the CVs and the bias's own outputs, and the HILLS, KERNELS or
+DELTAFS file (``hills=`` / ``kernels=`` / ``deltafs=``) every deposition at full precision. :func:`replay_native` writes
+the PLUMED action of the bias from its parameters, feeds PLUMED's own METAD, OPES or OPES_EXPANDED the logged CVs alone
+(no atoms, no trajectory, no checkpoint) and returns both histories and both traces; :func:`assert_native_replays`
+compares them. Walkers that share a history are replayed together, one MPI rank each (``walkers=True``).
 
 So a deposition repeated when a chunk is undone, a kernel lost at a restart or a history restored from another run
 shows up as a different deposition list or trace, without a reference run.
@@ -19,20 +21,45 @@ repeats (the restart step) must agree, and are kept once.
 from __future__ import annotations
 
 import math
+import os
 import subprocess
 from pathlib import Path
 
 import numpy as np
+from ase.units import GPa, kB
 
 from support.plumed_replay import FULL, driver_env, plumed_binary, read_hills
 from turbomace.pimd.analysis import read_colvar
 
+PLUMED_KB = 0.0083144621  # kJ/mol/K, in PLUMED 2.10
 
-def plumed_action(bias) -> tuple[str, list[str]]:
-    """The PLUMED action reproducing ``bias`` (label ``metad`` or ``opes``) and the bias fields it outputs."""
-    from turbomace.md import OPES, Metadynamics
+
+def _expanded_action(bias) -> str:
+    """The expansion and OPES_EXPANDED actions of an :class:`~turbomace.md.OPESExpanded`. A range without a step count
+    stays one, so PLUMED estimates the number of points itself."""
+    e = bias.expansion
+
+    def axis(name, values, unit, automatic):
+        values = [repr(float(v) * unit) for v in values]
+        return f"{name}_MIN={values[0]} {name}_MAX={values[1]}" if automatic else f"{name}_SET_ALL=" + ",".join(values)
+
+    # temperatures that give PLUMED, with its own k_B, the run's kT in eV
+    ecv = ("ECV_MULTITHERMAL{} ARG=" + ",".join(bias.fields) + " "
+           + axis("TEMP", e.temperatures, kB / PLUMED_KB, e.auto_t))
+    if e.baric:
+        ecv += f" PRESSURE={e.pressure * GPa!r} " + axis("PRESSURE", e.pressures, GPa, e.auto_p)
+    return (f"ecv: {ecv.format('_MULTIBARIC' if e.baric else '')}\n"
+            f"opes: OPES_EXPANDED ARG=ecv.* PACE={bias.pace} OBSERVATION_STEPS={bias.observations} PRINT_STRIDE=1")
+
+
+def plumed_action(bias) -> tuple[str, dict[str, str]]:
+    """The PLUMED input reproducing ``bias`` (label ``metad`` or ``opes``, on the last line) and the outputs to compare:
+    PLUMED's name of each and its column in the run's COLVAR."""
+    from turbomace.md import OPES, Metadynamics, OPESExpanded
     from turbomace.md.hill_grid import GridMetadynamics
 
+    if isinstance(bias, OPESExpanded):
+        return _expanded_action(bias), {"opes.bias": "bias"}
     args = ",".join(bias.names)
     if isinstance(bias, OPES):
         cvs, sigma, gamma, barrier, explore, compression, adaptive, minimum, fixed = bias.parameters
@@ -44,7 +71,7 @@ def plumed_action(bias) -> tuple[str, list[str]]:
         line = (f"opes: {method} ARG={args} PACE={bias.pace} BIASFACTOR={gamma!r} BARRIER={barrier!r} {opts} "
                 f"COMPRESSION_THRESHOLD={compression!r} SIGMA_MIN="
                 + ",".join(repr(float(minimum)) for _ in bias.names) + (" FIXED_SIGMA" if fixed else ""))
-        return line, ["opes." + k for k in ("bias", "rct", "zed", "neff", "nker")]
+        return line, {k: k for k in ("opes.bias", "opes.rct", "opes.zed", "opes.neff", "opes.nker")}
     if isinstance(bias, Metadynamics):
         if isinstance(bias, GridMetadynamics):
             raise ValueError("GridMetadynamics interpolates its bias: replay the direct sum it approximates with "
@@ -54,7 +81,7 @@ def plumed_action(bias) -> tuple[str, list[str]]:
                 f"BIASFACTOR={float(bias.gamma)!r}")
         if bias.grid is not None:
             raise ValueError("a Metadynamics with a c(t) grid has fields PLUMED's METAD computes differently")
-        return line, ["metad.bias"]
+        return line, {"metad.bias": "metad.bias"}
     raise TypeError(f"no PLUMED replay for {type(bias).__name__}")
 
 
@@ -79,18 +106,20 @@ def _rows(colvars):
     return out
 
 
-def replay_native(bias, colvars, history, timestep_fs, workdir):
+def replay_native(bias, colvars, history, timestep_fs, workdir, *, walkers=False):
     """Rebuild ``bias``'s run from its COLVAR files with ``plumed driver --noatoms``.
 
-    ``colvars``: the run's COLVAR path, or its paths in order for a continued run. ``history``: the HILLS or KERNELS
-    file the run wrote. Returns ``{"run": records, "replay": records, "fields": names, "trace_run": ...,
-    "trace_replay": ..., "time": ...}``: both deposition lists and the bias fields at every logged step."""
-    exe = plumed_binary()
-    if exe is None:
-        raise FileNotFoundError("no plumed executable (PLUMED_KERNEL's bin/plumed or PATH)")
+    ``colvars``: the run's COLVAR path, or its paths in order for a continued run. ``history``: the HILLS, KERNELS or
+    DELTAFS file the run wrote. With ``walkers=True``, ``colvars`` has one such entry for each walker that shares this
+    history, in the order of the run, and ``PLUMED_MPI_DRIVER`` runs the replay (see
+    ``tests/md/test_walker_oracle.py``). Returns ``{"run": records, "replay": records, "fields": names, "trace_run":
+    ..., "trace_replay": ..., "time": ...}``: both deposition lists and the bias fields at every logged step, with
+    walkers as the first axis."""
     action, fields = plumed_action(bias)
-    col = _rows([colvars] if isinstance(colvars, (str, Path)) else list(colvars))
-    t = col["time"]
+    cols = [_rows([c] if isinstance(c, (str, Path)) else list(c)) for c in (colvars if walkers else [colvars])]
+    t = cols[0]["time"]
+    if any(not np.array_equal(col["time"], t) for col in cols):
+        raise ValueError("the walkers' COLVAR files hold different steps")
     steps = np.rint(t / timestep_fs).astype(np.int64)
     if len(t) and steps[0] != 0:
         raise ValueError("the COLVAR does not start at step 0 (the replay starts from an empty history)")
@@ -101,48 +130,60 @@ def replay_native(bias, colvars, history, timestep_fs, workdir):
         raise ValueError(f"pace {bias.pace} is not a multiple of the logged stride {stride}")
     work = Path(workdir)
     work.mkdir(parents=True, exist_ok=True)
-    header = ["#! FIELDS time " + " ".join(bias.names)]
-    for name, cv in zip(bias.names, bias.cvs):
+    inputs = getattr(bias, "names", bias.fields)  # an expanded ensemble reads the energy and volume it logs
+    header = ["#! FIELDS time " + " ".join(inputs)]
+    for name, cv in zip(inputs, getattr(bias, "cvs", ())):
         if cv.periodic:
             header += [f"#! SET min_{name} -pi", f"#! SET max_{name} pi"]
-    with open(work / "CV", "w") as f:
-        f.write("\n".join(header) + "\n")
-        for i in range(len(t)):
-            f.write(" ".join(repr(float(col[k][i])) for k in ["time", *bias.names]) + "\n")
-    out = "KERNELS" if fields[0].startswith("opes") else "HILLS"
-    lines = [f"{name}: READ FILE={work}/CV VALUES={name} IGNORE_TIME IGNORE_FORCES" for name in bias.names]
-    lines.append(f"{action} FILE={work}/{out} FMT={FULL}")
+    suffix = [f".{i}" for i in range(len(cols))] if walkers else [""]  # PLUMED's, for the ranks of --multi
+    for col, end in zip(cols, suffix):
+        with open(work / f"CV{end}", "w") as f:
+            f.write("\n".join(header) + "\n")
+            for i in range(len(t)):
+                f.write(" ".join(repr(float(col[k][i])) for k in ["time", *inputs]) + "\n")
+    files = ("@replicas:" if walkers else "") + ",".join(f"{work}/CV{end}" for end in suffix)
+    lines = [f"{name}: READ FILE={files} VALUES={name} IGNORE_TIME IGNORE_FORCES" for name in inputs]
+    lines.append(f"{action} FILE={work}/HISTORY FMT={FULL}" + (" WALKERS_MPI" if walkers else ""))
     lines.append(f"PRINT ARG={','.join(fields)} FILE={work}/COLVAR FMT={FULL}")
     (work / "plumed.dat").write_text("\n".join(lines) + "\n")
-    env = driver_env()
-    cmd = [exe, "driver", "--noatoms", "--plumed", str(work / "plumed.dat"), "--timestep", repr(float(timestep_fs)),
-           "--trajectory-stride", str(stride), "--kt", repr(float(bias.kt))]
-    run = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True)
+    if walkers:  # the wrapper sets its own library path
+        cmd, env = [os.environ["PLUMED_MPI_DRIVER"], "--multi", str(len(cols))], None
+    else:
+        exe, env = plumed_binary(), driver_env()
+        if exe is None:
+            raise FileNotFoundError("no plumed executable (PLUMED_KERNEL's bin/plumed or PATH)")
+        cmd = [exe, "driver"]
+    cmd += ["--noatoms", "--plumed", str(work / "plumed.dat"), "--timestep", repr(float(timestep_fs)),
+            "--trajectory-stride", str(stride), "--kt", repr(float(bias.kt))]
+    run = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=300)
     if run.returncode:
         raise RuntimeError(f"plumed driver failed ({run.returncode}):\n{run.stdout[-2000:]}\n{run.stderr[-2000:]}")
-    rep = read_colvar(work / "COLVAR")
-    return dict(run=read_hills(history), replay=read_hills(work / out), fields=fields, time=t,
-                trace_run=np.column_stack([col[f] for f in fields]),
-                trace_replay=np.column_stack([rep[f] for f in fields]))
+    reps = [read_colvar(work / f"COLVAR{end}") for end in suffix]
+    traces = (np.stack([np.column_stack([c[f] for f in names]) for c in cs])
+              for cs, names in ((cols, fields.values()), (reps, fields)))
+    a, b = traces if walkers else (x[0] for x in traces)
+    return dict(run=read_hills(history), replay=read_hills(work / "HISTORY"), fields=list(fields), time=t, trace_run=a,
+                trace_replay=b)
 
 
-def assert_native_replays(bias, colvars, history, timestep_fs, workdir, rtol=1e-10):
+def assert_native_replays(bias, colvars, history, timestep_fs, workdir, rtol=1e-10, *, walkers=False):
     """``AssertionError`` unless the run's depositions and its bias fields at every logged step agree with PLUMED's
     replay: deposition count and times exactly, the rest to ``rtol`` (``atol`` ``rtol`` times each column's largest
-    magnitude); OPES's kernel count exactly."""
-    r = replay_native(bias, colvars, history, timestep_fs, workdir)
+    magnitude, or kT for the free energies of an expanded ensemble); OPES's kernel count exactly."""
+    r = replay_native(bias, colvars, history, timestep_fs, workdir, walkers=walkers)
+    floor = 1e-300 if hasattr(bias, "cvs") else bias.kt  # the reference point's free energy is zero but for rounding
     a, b = r["run"], r["replay"]
     assert a.shape == b.shape, f"the run deposited {len(a)} times and the replay {len(b)}"
     np.testing.assert_array_equal(a[:, 0], b[:, 0], err_msg="deposition times")
     for j in range(1, a.shape[1]):
-        scale = max(1e-300, float(np.abs(b[:, j]).max(initial=0.0)))
+        scale = max(floor, float(np.abs(b[:, j]).max(initial=0.0)))
         np.testing.assert_allclose(a[:, j], b[:, j], rtol=rtol, atol=rtol * scale, err_msg=f"depositions, column {j}")
     x, y = r["trace_run"], r["trace_replay"]
-    assert x.shape == y.shape, f"the run logged {len(x)} rows and the replay {len(y)}"
+    assert x.shape == y.shape, f"the run logged {x.shape[-2]} rows and the replay {y.shape[-2]}"
     for j, name in enumerate(r["fields"]):
         if name == "opes.nker":
-            np.testing.assert_array_equal(x[:, j], y[:, j], err_msg=name)
+            np.testing.assert_array_equal(x[..., j], y[..., j], err_msg=name)
             continue
-        scale = max(1e-300, float(np.abs(y[:, j]).max(initial=0.0)))
-        np.testing.assert_allclose(x[:, j], y[:, j], rtol=rtol, atol=rtol * scale, err_msg=name)
+        scale = max(floor, float(np.abs(y[..., j]).max(initial=0.0)))
+        np.testing.assert_allclose(x[..., j], y[..., j], rtol=rtol, atol=rtol * scale, err_msg=name)
     return r

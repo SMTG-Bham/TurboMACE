@@ -215,6 +215,77 @@ def test_mixed_batches_follow_the_offsets():
             torch.testing.assert_close(strains[s, k], t[0], rtol=1e-12, atol=1e-15)
 
 
+def _all_pairs(variable, offsets, cells, pbc):
+    """The evaluation with fixed shapes that CUDA graphs capture. The CPU uses it for small clusters."""
+    return cv._Bound(variable, offsets, cells, pbc)
+
+
+@pytest.mark.parametrize("dtype,tol", [(torch.float64, 1e-13), (torch.float32, 1e-5)])
+@pytest.mark.parametrize("mode", ["local", "global"])
+def test_cpu_bonds_equal_the_all_pairs_evaluation(mode, dtype, tol):
+    """Bulk, slab, open and unwrapped batches with subsets of sites and neighbours."""
+    structures = [_disordered(61, 30), _disordered(62, 40)]
+    structures[1].positions[7] += 3 * structures[1].cell[2] - structures[1].cell[0]  # an image far outside the cell
+    offsets = [0, 30, 70]
+    x = torch.tensor(np.concatenate([at.positions for at in structures]), dtype=dtype)
+    cells = torch.tensor(np.stack([at.cell.array for at in structures]), dtype=dtype)
+    switch = dict(l=6, r0=1.3, d0=1.9, cutoff=CUT, mode=mode)
+    subsets = dict(sites=[29, 3, 11, 17], neighbours=list(range(28, 0, -3)))
+    for pbc in (True, [True, True, False], False, [[True] * 3, [False] * 3]):
+        for kw in (dict(sites=list(range(30))), subsets, dict(sites=list(range(30)), mic=False)):
+            variable = cv.Steinhardt(**switch | kw)
+            f = cv._Bonds(variable, offsets, cells, pbc)
+            assert type(variable.bind(offsets, cells, pbc)) is (cv._Bound if kw is subsets else cv._Bonds)
+            for a, b in zip(f(x, cells), _all_pairs(variable, offsets, cells, pbc)(x, cells)):
+                assert a.dtype == dtype and a.shape == b.shape
+                torch.testing.assert_close(a, b, rtol=tol, atol=tol)
+
+
+def test_a_cell_that_shrinks_after_bind_keeps_one_image_per_pair():
+    """A barostat can make a cell narrower than twice the cutoff, which bind refuses: a pair then has two images in
+    reach, of which the closest counts, as in the all-pairs evaluation."""
+    atoms = _disordered(63, 36)
+    variable = cv.Steinhardt(list(range(36)), 1.2, l=6, d0=2.0, cutoff=CUT)
+    x, cell = torch.tensor(atoms.positions), torch.tensor(atoms.cell.array[None])
+    f = variable.bind([0, 36], cell, True)
+    wide = f(x, cell)[0]
+    for scale in (0.85, 1.0, 0.8):
+        now = x * scale, cell * scale
+        assert (cv._periodic_width(now[1], True) < 2 * CUT) == (scale < 1)
+        for a, b in zip(f(*now), _all_pairs(variable, [0, 36], cell, True)(*now)):
+            torch.testing.assert_close(a, b, rtol=1e-13, atol=1e-13)
+    images = _reference(Atoms(atoms.numbers, positions=atoms.positions * 0.8, cell=atoms.cell.array * 0.8, pbc=True),
+                        range(36), range(36), 6, 1.2, d0=2.0, cutoff=CUT)
+    assert abs(f(x * 0.8, cell * 0.8)[0].item() - images) > 1e-6  # counting every image would give another value
+    torch.testing.assert_close(f(x, cell)[0], wide, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("mode", ["local", "global"])
+def test_a_structure_that_blew_up_leaves_the_others_of_its_batch(mode):
+    """It gets NaN, by which the MD and PIMD drivers know it. The search alone would raise an error for the batch."""
+    structures = [_disordered(71, 30), _disordered(72, 34), _disordered(73, 32)]
+    offsets, whole = [0, 30, 64, 96], slice(30, 64)
+    x = torch.tensor(np.concatenate([at.positions for at in structures]))
+    cells = torch.tensor(np.stack([at.cell.array for at in structures]))
+    variable = cv.Steinhardt(list(range(30)), 1.3, l=6, d0=1.9, mode=mode, cutoff=CUT)
+    f = variable.bind(offsets, cells, True)
+    good = f(x, cells)
+    for bad in (np.nan, np.inf, -1e12, "cell"):
+        y, lattice = x.clone(), cells.clone()
+        if bad == "cell":
+            lattice[1, 2, 2] = np.nan
+        else:
+            y[35, 1] = bad
+        value, gradient, strain = f(y, lattice)
+        assert value[1].isnan() and gradient[whole][:30].isnan().all() and strain[1].isnan().all()
+        for kept, structure in ((slice(0, 30), 0), (slice(64, 96), 2)):
+            assert torch.equal(value[structure], good[0][structure]) and torch.equal(gradient[kept], good[1][kept])
+            assert torch.equal(strain[structure], good[2][structure])
+    y = x.clone()
+    y[62] = np.nan  # not one of the atoms that take part
+    assert torch.equal(f(y, cells)[0], good[0])
+
+
 def test_empty_neighbourhoods_and_vanishing_order_give_zero_without_nan():
     cell = np.eye(3) * 40.0
     # three atoms in a bonded row and one isolated site

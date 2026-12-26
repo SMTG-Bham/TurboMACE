@@ -29,8 +29,9 @@ log.lammps
 *.out
 *.stats
 slurm-*
-# Local benchmark results and archives.
-/bench/baselines/
+# Local benchmark results and archives. The reports that the documentation links to are tracked.
+/bench/baselines/*
+!/bench/baselines/*.md
 /archive/
 
 # Local coding-agent instructions, not part of the repository

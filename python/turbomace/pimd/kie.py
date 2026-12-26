@@ -25,13 +25,14 @@ from it plus ``dF`` at every node, and the ratio of the two integrals replaces t
 For a general collective variable ``xi(q_c)`` (``cv=DistanceCV(...)``, for example a bond-distance difference of a
 proton transfer) the reactant and barrier ensembles are held by RATTLE on the centroid, as in
 :func:`~turbomace.pimd.rpmd_rate`, which samples the surface with the blue-moon weight ``Z^(1/2)``,
-``Z = sum_i |grad_i xi|^2 / m_i`` at ``m0``. Every average is then reweighted by ``Z_m0^(-1/2)``: the exponential
+``Z = sum_i |grad_i xi|^2 / m_i`` at ``m0`` (or at the ``sampling_masses``, which then replace ``m0`` in the weight
+``Z_m0^(-1/2)`` below). Every average is then reweighted by ``Z_m0^(-1/2)``: the exponential
 averages of ``dF``, the mean force of a bound reactant's profile (with the Jacobian term), and the flux factor. The
 mass-scaled paths keep their centroids, so the heavy isotope's averages at fixed ``xi`` are the light isotope's
 weighted by ``exp(-beta dV)``. The prefactor ``sqrt(m1_a / m0_a)`` becomes the ratio of the flux factors
 ``<Z^(1/2)>`` on the dividing surface, each in its isotope's ensemble:
 
-``<Z_m0^(1/2)>_m0 / <Z_m1^(1/2)>_m1``, with ``<Z_m0^(1/2)>_m0 = 1 / <Z_m0^(-1/2)>_c`` and
+``<Z_m0^(1/2)>_m0 / <Z_m1^(1/2)>_m1``, with ``<Z_m0^(1/2)>_m0 = <Z_m0^(-1/2) Z_m0^(1/2)>_c / <Z_m0^(-1/2)>_c`` and
 ``<Z_m1^(1/2)>_m1 = <Z_m0^(-1/2) Z_m1^(1/2) exp(-beta dV)>_c / <Z_m0^(-1/2) exp(-beta dV)>_c``
 
 (``<>_c`` the constrained runs' averages). For one distance ``Z = 1/m_i + 1/m_j`` is constant and the prefactor is
@@ -169,7 +170,8 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
     **pimd_kwargs
         Passed to :func:`~turbomace.pimd.pimd` (``timestep``, ``thermostat``, ``max_atoms``, ``path_integral``,
         ...). ``bias``, ``checkpoint_dir``, ``freeze_centroid``, ``constrain_centroid``, ``initial_beads``,
-        ``structure_ids``, ``beads_in_trajectory`` and ``masses`` are not accepted.
+        ``structure_ids``, ``beads_in_trajectory`` and ``masses`` are not accepted. ``sampling_masses`` act on the
+        sampling only, not on ``shooting_steps``.
 
     Raises
     ------
@@ -183,9 +185,9 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
     import inspect
 
     from .cv import CartesianCV, CentroidCV
-    from .driver import pimd
+    from .driver import _per_structure_masses, pimd
     from .gle import require_canonical
-    from .isotopes import _bead_evaluator, _check_frames, exponential_average
+    from .isotopes import _bead_evaluator, _check_frames, _normalised_weights, exponential_average
     from .rates import _set_coordinate
     from .rpmd import _stages
     from .state import check_mass_elements, resolve_masses
@@ -240,6 +242,10 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
             check_mass_elements(m, [atoms])
     m0 = resolve_masses(atoms, initial_masses)
     m1 = resolve_masses(atoms, masses)
+    moving = m0  # the masses of the momenta during the sampling, which enter the blue-moon weight
+    if pimd_kwargs.get("sampling_masses") is not None:
+        given, = _per_structure_masses(pimd_kwargs["sampling_masses"], [atoms], True, "sampling_masses")
+        moving = resolve_masses(atoms, given, base=m0, name="sampling_masses")
     R = int(replicas)
     record = dict(atoms=atoms, masses=masses, beads=beads, x_reactant=x_reactant, x_barrier=x_barrier)
     if general is None:
@@ -286,10 +292,10 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
     if shooting_steps is not None:
         surface_cv = general if general is not None else CartesianCV(atom, axis)
         transmission = _shoot_isotopes(model, walkers[-R:], results[-R:], [v[-1] for v in dvs[-R:]],
-                                       surface_cv, x_barrier, np.sign(x_barrier - x_reactant), m0, m1,
+                                       surface_cv, x_barrier, np.sign(x_barrier - x_reactant), m0, m1, moving,
                                        temperature, beads, timestep, shooting_steps, seed, stage, pimd_kwargs)
     if general is not None:
-        result = _general(general, results, dvs, nodes, R, m0, m1, beta, timestep, discard, reactant, seed)
+        result = _general(general, results, dvs, nodes, R, m0, m1, moving, beta, timestep, discard, reactant, seed)
         result.transmission = transmission
         return result
     prefactor = float(np.sqrt(m1[atom] / m0[atom]))
@@ -307,7 +313,7 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
 
     def ratio_of(pick):
         force = np.array([np.mean([forces[j][i] for i in pick[j]]) for j in range(len(nodes))])
-        df = np.array([exponential_average([series[j][i] for i in pick[j]], beta)[0] for j in range(len(nodes))])
+        df = np.array([_normalised_weights([series[j][i] for i in pick[j]], beta)[0] for j in range(len(nodes))])
         g0 = _barrier_profile(nodes, force)
         g1 = g0 + df - df[-1]
         return prefactor * _boltzmann_integral(nodes, g1, beta) / _boltzmann_integral(nodes, g0, beta), g0, df
@@ -324,7 +330,7 @@ def kinetic_isotope_effect(atoms, model, masses, beads: int, x_reactant: float, 
                                 delta_f_profile=df - df[-1], transmission=transmission)
 
 
-def _shoot_isotopes(model, atoms, surface, dv, cv, barrier, sign, m0, m1, temperature, beads, timestep,
+def _shoot_isotopes(model, atoms, surface, dv, cv, barrier, sign, m0, m1, moving, temperature, beads, timestep,
                    steps, seed, stage, options):
     from .driver import pimd
     from .noise import stage_seed
@@ -335,8 +341,10 @@ def _shoot_isotopes(model, atoms, surface, dv, cv, barrier, sign, m0, m1, temper
     scaled = centre + np.sqrt(m0 / m1)[None, None, :, None] * (q - centre)
     log_w = -np.asarray(dv) / (units.kB * temperature)
     reweight = np.exp(log_w - log_w.max())
-    # RATTLE sampled delta(xi-barrier) sqrt(Z_light). Both ensembles originate in that same measure.
-    blue_moon = cv.metric(centre[:, 0], m0) ** -0.5
+    # RATTLE sampled delta(xi-barrier) sqrt(Z), with Z of the light isotope or of its sampling masses. Both ensembles
+    # originate in that same measure.
+    blue_moon = cv.metric(centre[:, 0], moving) ** -0.5
+    options = {k: v for k, v in options.items() if k != "sampling_masses"}  # physical dynamics
     opts = dict(options, timestep=timestep, thermostat=None, steps=steps, trajectory_interval=1,
                 log_interval=steps, seed=stage_seed(seed, 3), beads=beads, temperature=temperature)
     coefficients, influences = [], []
@@ -367,32 +375,32 @@ def _shoot_isotopes(model, atoms, surface, dv, cv, barrier, sign, m0, m1, temper
     return IsotopeTransmission(timestep * np.arange(1, steps + 1), light, heavy, ratio, se, ess)
 
 
-def _general(cv, results, dvs, nodes, R, m0, m1, beta, timestep, discard, reactant, seed):
+def _general(cv, results, dvs, nodes, R, m0, m1, moving, beta, timestep, discard, reactant, seed):
     """:func:`kinetic_isotope_effect` along a collective variable held by RATTLE (module docstring): the
-    exponential averages, mean forces and flux factors reweighted by ``Z_m0^(-1/2)``, with a bootstrap over the
-    replicas at every point."""
+    exponential averages, mean forces and flux factors reweighted by ``Z^(-1/2)`` with the masses ``moving`` of the
+    sampled momenta (``m0`` without ``sampling_masses``), with a bootstrap over the replicas at every point."""
     from .rates import _cv_force_and_weight
 
     kt = 1.0 / beta
-    frames = []  # per walker: dV, the weight Z_m0^(-1/2), Z_m1^(1/2), and the mean-force term
+    frames = []  # per walker: dV, the weight Z^(-1/2), Z_m0^(1/2), Z_m1^(1/2), and the mean-force term
     for r, dv in zip(results, dvs):
         keep = r.trajectory_steps * timestep >= discard
         qc = r.trajectory[keep].mean(1)  # the centroids [F, n, 3]
-        y, w = _cv_force_and_weight(cv, qc, r.centroid_forces[keep], m0, kt)
-        frames.append((dv, w, cv.metric(qc, m1) ** 0.5, y))
+        y, w = _cv_force_and_weight(cv, qc, r.centroid_forces[keep], moving, kt)
+        frames.append((dv, w, cv.metric(qc, m0) ** 0.5, cv.metric(qc, m1) ** 0.5, y))
     J = len(nodes)
 
     def estimate(pick):
         """``(ratio, prefactor, dF at every point, profile)`` from the replicas ``pick[j]`` of every point."""
         df, force = np.zeros(J), np.zeros(J)
         for j in range(J):
-            dv, w, z1, y = (np.concatenate([frames[j * R + i][k] for i in pick[j]]) for k in range(4))
+            dv, w, z0, z1, y = (np.concatenate([frames[j * R + i][k] for i in pick[j]]) for k in range(5))
             a = -beta * dv
             e = np.exp(a - a.max())
             df[j] = -(np.log((w * e).sum() / w.sum()) + a.max()) / beta
             force[j] = (w * y).sum() / w.sum()
             if j == J - 1:  # the dividing surface: the flux factors' ratio
-                prefactor = (len(w) / w.sum()) / ((w * z1 * e).sum() / (w * e).sum())
+                prefactor = ((w * z0).sum() / w.sum()) / ((w * z1 * e).sum() / (w * e).sum())
         if reactant == "unbound":
             return prefactor * float(np.exp(-beta * (df[0] - df[-1]))), prefactor, df, None
         g0 = _barrier_profile(nodes, force)

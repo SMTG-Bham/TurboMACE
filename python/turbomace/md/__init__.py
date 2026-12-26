@@ -16,22 +16,39 @@ ASE's values to the last bit.
 from ..constraints import (Constraint, ExternalForce, FixAtoms, FixBondLengths, FixCartesian, FixCom, FixInternals, FixedLine,
                            FixedPlane, Hookean)
 from .barostats import Barostat, BerendsenBarostat, CRescale, LangevinPiston
+from .bias import MovingRestraint, NativeBias, Restraint, Wall
 from .component import Stage
 from .contour import Contour, ContourExploration
 from .driver import LOG_DTYPE, MD, MDFrame, MDResult, MDStats
 from .ensembles import NPT, NVE, NVT, Ensemble, ensemble_from_dict
+from .exchange import ReplicaExchange
+from .expanded import MultiThermal, MultiThermalMultiBaric, OPESExpanded
 from .gle import GLE
+from .hill_grid import GridMetadynamics
 from .hma import HMA
 from .hmr import repartition_masses
 from .melchionna import Melchionna, MelchionnaThermostat
 from .montecarlo import MonteCarloBarostat
 from .mtk import MTK, IsotropicMTK, MaskedMTK
-from .exchange import ReplicaExchange
+from .opes import OPES
 from .quartic import QuarticNVE
+from .sampling import Metadynamics
 from .schedule import Ramp
 from .surrogate_swap import ShellSurrogate, SurrogateSwapMonteCarlo, SurrogateSwapResult
 from .swap import SwapMonteCarlo, SwapResult
 from .thermostats import AdaptiveQTB, GJF, QTB, Andersen, Berendsen, Bussi, Langevin, NoseHooverChain, Thermostat, VECLangevin
+
+__all__ = [
+    "AdaptiveQTB", "Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "checkpoint_ensemble",
+    "Constraint", "Contour", "ContourExploration", "CRescale", "Ensemble", "ensemble_from_dict", "ExternalForce",
+    "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixedLine", "FixedPlane", "FixInternals", "GJF", "GLE",
+    "GridMetadynamics", "HMA", "Hookean", "IsotropicMTK", "Langevin", "LangevinPiston", "LOG_DTYPE", "MaskedMTK", "MD",
+    "MDFrame", "MDResult", "MDStats", "Melchionna", "MelchionnaThermostat", "Metadynamics", "MonteCarloBarostat",
+    "MovingRestraint", "MTK", "MultiThermal", "MultiThermalMultiBaric", "NativeBias", "NoseHooverChain", "NPT", "NVE",
+    "NVT", "OPES", "OPESExpanded", "QTB", "QuarticNVE", "Ramp", "repartition_masses", "ReplicaExchange", "Restraint",
+    "ShellSurrogate", "Stage", "SurrogateSwapMonteCarlo", "SurrogateSwapResult", "SwapMonteCarlo", "SwapResult",
+    "Thermostat", "VECLangevin", "Wall",
+]
 
 
 def checkpoint_ensemble(checkpoint_dir):
@@ -40,20 +57,3 @@ def checkpoint_ensemble(checkpoint_dir):
 
     saved = read_checkpoint_ensemble(checkpoint_dir)
     return None if saved is None else ensemble_from_dict(saved["ensemble"])
-
-
-from .bias import MovingRestraint, NativeBias, Restraint, Wall
-
-from .opes import OPES
-from .expanded import MultiThermal, MultiThermalMultiBaric, OPESExpanded
-from .sampling import Metadynamics
-
-__all__ = ["MultiThermal", "MultiThermalMultiBaric", "OPESExpanded", "OPES", "Metadynamics", "MovingRestraint", "NativeBias", "Restraint", "Wall", "AdaptiveQTB", "Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "CRescale", "Constraint", "Contour",
-           "ContourExploration", "Ensemble",
-           "ExternalForce", "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixInternals", "FixedLine", "FixedPlane", "GJF", "GLE",
-           "HMA", "Hookean", "IsotropicMTK", "LOG_DTYPE", "Langevin", "LangevinPiston", "MDFrame", "MDResult", "MDStats", "MTK",
-           "MaskedMTK", "Melchionna", "MelchionnaThermostat", "MonteCarloBarostat", "NPT", "NVE", "NVT", "NoseHooverChain", "QTB", "QuarticNVE", "Ramp", "ReplicaExchange", "ShellSurrogate", "Stage", "SurrogateSwapMonteCarlo", "SurrogateSwapResult", "SwapMonteCarlo", "SwapResult", "Thermostat", "VECLangevin",
-           "checkpoint_ensemble", "ensemble_from_dict", "MD", "repartition_masses"]
-
-from .hill_grid import GridMetadynamics
-__all__.append("GridMetadynamics")

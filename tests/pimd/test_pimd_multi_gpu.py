@@ -23,7 +23,8 @@ def test_walker_dispatch_preserves_identity_and_restart(monkeypatch, tmp_path):
     items = [Atoms("H" * n, positions=np.arange(n * 3).reshape(n, 3) * .1) for n in (2, 3, 2)]
     ids, centres = [27, 32, 11], [.5, .7, .8]
     opts = dict(temperature=[200., 300., 260.], structure_ids=ids, seed=2, log_interval=1, trajectory_interval=1,
-                masses=[np.full(len(a), 1. + i) for i, a in enumerate(items)])
+                masses=[np.full(len(a), 1. + i) for i, a in enumerate(items)],
+                sampling_masses=[np.full(len(a), 5. - i) for i, a in enumerate(items)])
     def restraint():
         return DistanceRestraint(0, 1, centres, 2.)
     one = pimd(items, HarmonicTrap(2.), beads=4, steps=6, bias=restraint(), **opts)
@@ -153,6 +154,36 @@ def test_generated_exchange_windows_keep_their_plumed_files(exchange_pool, tmp_p
         cv = np.linalg.norm(b.trajectory[:, 0] - b.trajectory[:, 1], axis=1)
         cv -= np.linalg.norm(b.trajectory[:, 2] - b.trajectory[:, 1], axis=1)
         np.testing.assert_allclose(col["pt"], cv, atol=6e-7)
+
+
+def test_split_plumed_bias_keeps_each_walkers_charges(exchange_pool, tmp_path):
+    """Every device's PLUMED contexts get the charges of their own walkers, on a resumed run too."""
+    from turbomace.pimd import PlumedBias
+    from turbomace.pimd.analysis import read_colvar
+    from turbomace.pimd.plumed import plumed_kernel
+
+    pytest.importorskip("plumed")
+    if not plumed_kernel():
+        pytest.skip("requires PLUMED_KERNEL")
+    ids = [57, 8, 6, 45]
+    atoms, paths, charges = [], [], []
+    for i, wid in enumerate(ids):
+        atoms.append(Atoms("H2", positions=[[0, 0, 0], [1. + .1 * i, 0, 0]]))
+        charges.append([-1. - i, 1. + i])
+        paths.append(tmp_path / f"{wid}.dat")
+        paths[-1].write_text("UNITS LENGTH=A ENERGY=eV TIME=fs\np: DIPOLE GROUP=1,2 NOPBC\n"
+                             f"PRINT ARG=p FILE={tmp_path}/dipole{wid} FMT=%20.15f\n")
+    opts = dict(beads=2, temperature=250., structure_ids=ids, timestep=.1, checkpoint_dir=tmp_path / "ck",
+                trajectory_interval=1)
+    for steps, resume in ((3, False), (8, True)):
+        bias = PlumedBias(paths, charges=charges, policy="passthrough", continuation=resume)
+        results = pimd(atoms, exchange_pool, steps=steps, bias=bias, **opts)
+        for i, r in enumerate(results):
+            assert r.structure_id == ids[i] and not r.failed
+            rows = read_colvar(tmp_path / f"dipole{ids[i]}")
+            dipole = (i + 1) * np.linalg.norm(r.trajectory[:, 1] - r.trajectory[:, 0], axis=1)
+            np.testing.assert_allclose(rows["p"], dipole, rtol=0, atol=1e-12)
+            np.testing.assert_allclose(rows["time"], .1 * np.arange(steps + 1), rtol=0, atol=1e-12)
 
 
 def test_single_ladder_uses_one_device_and_constraints_are_checked_globally(exchange_pool, tmp_path):

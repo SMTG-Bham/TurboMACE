@@ -109,20 +109,25 @@ def test_ranks_split_vibrations_and_each_returns_the_full_result(size):
     assert sum(counts) == 6 * len(atoms) + 1 and max(counts) - min(counts) <= 1  # each rank its share
 
 
-def test_ranks_split_phonons_and_a_failure_reaches_every_rank():
+@pytest.mark.parametrize("symmetry", [False, True])
+def test_ranks_split_phonons_and_a_failure_reaches_every_rank(symmetry):
     model = SpringLatticeModel()
     cell = lattice_cell(model, basis=2)
-    one = Phonons(SpringLatticeModel(), supercell=(2, 2, 2), max_atoms=1000).run(cell)
+    options = dict(supercell=(2, 2, 2), max_atoms=1000)
+    one = Phonons(SpringLatticeModel(), **options).run(cell)
     models = [SpringLatticeModel() for _ in range(2)]
     results = _ranks(2, lambda comm: run_displacements(
-        Phonons(models[comm.rank], supercell=(2, 2, 2), max_atoms=1000), cell.copy(), kind="phonons", _comm=comm))
+        Phonons(models[comm.rank], symmetry=symmetry, **options), cell.copy(), kind="phonons", _comm=comm))
     for res in results:
         assert not res.failed
         np.testing.assert_allclose(res.get_force_constants(), one.get_force_constants(), rtol=1e-12, atol=1e-12)
+    # the two atoms are equivalent and alternate along x: that axis and one across it, or 12 displacements, and two
+    # undisplaced cells
+    assert sum(m.evaluations for m in models) == (4 if symmetry else 14)
     models = [SpringLatticeModel() for _ in range(2)]
     models[1].nan_element = int(cell.numbers[0])  # rank 1's share comes back as NaN
     results = _ranks(2, lambda comm: run_displacements(
-        Phonons(models[comm.rank], supercell=(2, 2, 2), max_atoms=1000), cell.copy(), kind="phonons", _comm=comm))
+        Phonons(models[comm.rank], symmetry=symmetry, **options), cell.copy(), kind="phonons", _comm=comm))
     assert all(res.failed for res in results)
 
 

@@ -44,7 +44,7 @@ from .. import units
 from .._validation import count
 from .state import check_mass_elements, resolve_masses, resolve_pbc
 from .normal_modes import transform
-from .statistics import mean_and_error
+from .statistics import mean_and_error, pooled_mean
 
 __all__ = ["IsotopeFEP", "IsotopeFEPComparison", "IsotopeTI", "QuantumExcess", "isotope_fep", "isotope_free_energy", "mass_path",
            "quantum_excess_free_energy"]
@@ -229,13 +229,9 @@ def isotope_free_energy(atoms, model, masses, beads: int, temperature: float = 3
     integrand, error = np.zeros(points), np.zeros(points)
     for j in range(points):
         coeff = 2.0 * np.sqrt(path[j]) * dmu  # [n]
-        means, errs = [], []
-        for r in results[j * replicas:(j + 1) * replicas]:
-            mean, err, _ = mean_and_error((r.kinetic_cv_atoms @ coeff)[r.trajectory_steps * timestep >= discard])
-            means.append(mean)
-            errs.append(err)
-        integrand[j] = np.mean(means)
-        error[j] = np.sqrt(np.sum(np.square(errs))) / replicas
+        stats = [mean_and_error((r.kinetic_cv_atoms @ coeff)[r.trajectory_steps * timestep >= discard])
+                 for r in results[j * replicas:(j + 1) * replicas]]
+        integrand[j], error[j] = pooled_mean(stats, f"mass integrand at lambda = {lam[j]:.3g}")
     return IsotopeTI(delta_f=float(wts @ integrand), error=float(np.sqrt(wts ** 2 @ error ** 2)),
                      delta_f_classical=float(_classical(atoms, m0, m1, temperature).sum()), lambdas=lam, weights=wts,
                      integrand=integrand, integrand_error=error, masses=path, m0=m0, m1=m1, results=results)
@@ -337,8 +333,6 @@ class IsotopeFEP:
         on the equilibrium frames at m0. With fourth-order reweighting it uses the sampling-mass TI
         weights too. The reverse direction requires equilibrium frames at m1.
         """
-        from .statistics import _pooled
-
         changed = np.flatnonzero(self.m0 != self.m1)
         if len(changed) != 2 or not np.array_equal(self.m0[changed], self.m1[changed][::-1]):
             raise ValueError("swap_acceptance requires the exchange of two distinct isotope masses")
@@ -355,10 +349,10 @@ class IsotopeFEP:
             prefactor *= run.config["beads"]
         accept = [np.exp(-np.maximum(dv + prefactor, 0.) / kt) for dv in self.delta_v]
         if self.ti_reference is None:
-            return _pooled([mean_and_error(a) for a in accept])
+            return pooled_mean([mean_and_error(a) for a in accept], "swap acceptance")
         _, weights = _normalised_weights(self.ti_reference, 1 / kt)
         mean = np.mean([np.mean(w * a) for w, a in zip(weights, accept)])
-        _, error = _pooled([mean_and_error(w * (a - mean)) for w, a in zip(weights, accept)])
+        _, error = pooled_mean([mean_and_error(w * (a - mean)) for w, a in zip(weights, accept)], "swap acceptance")
         return float(mean), error
 
     def _group(self, sites):
@@ -422,18 +416,18 @@ def _normalised_weights(series, beta):
 
 
 def _log_ratio_error(numerator, denominator, kt):
-    errors = [mean_and_error(kt * (n - d))[1] for n, d in zip(numerator, denominator)]
-    return float(np.linalg.norm(errors) / len(errors))
+    return pooled_mean([mean_and_error(kt * (n - d)) for n, d in zip(numerator, denominator)],
+                       "logarithm of a weight ratio")[1]
 
 
 def exponential_average(series, beta: float):
     """``(-kB T ln <exp(-beta dV)>, error)`` (eV) over the replicas' series ``dV`` (a list of arrays, eV): the mean of
-    the replicas' correlation-aware means of ``exp(-beta (dV - shift))``, its error propagated to the logarithm."""
+    the replicas' means of ``exp(-beta (dV - shift))``, with its error (:func:`~turbomace.pimd.pooled_mean`)
+    propagated to the logarithm."""
     kt = 1.0 / beta
     shift = min(float(d.min()) for d in series)
     stats = [mean_and_error(np.exp(-beta * (d - shift))) for d in series]
-    mean = float(np.mean([m for m, _, _ in stats]))
-    err = float(np.sqrt(np.sum([e * e for _, e, _ in stats])) / len(stats))
+    mean, err = pooled_mean(stats, "exp(-dV / kT)")
     return shift - kt * np.log(mean), kt * err / mean
 
 
@@ -533,14 +527,9 @@ def quantum_excess_free_energy(atoms, model, beads: int, temperature: float = 30
         raise RuntimeError("a walker stopped on a non-finite energy or force; the integrand is incomplete")
     integrand, error = np.zeros(int(points)), np.zeros(int(points))
     for j in range(int(points)):
-        means, errs = [], []
-        for r in results[j * int(replicas):(j + 1) * int(replicas)]:
-            excess = (r.kinetic_cv_atoms - 0.5 * dof * kt).sum(1) * (2.0 / lam[j])
-            mean, err, _ = mean_and_error(excess[r.trajectory_steps * timestep >= discard])
-            means.append(mean)
-            errs.append(err)
-        integrand[j] = np.mean(means)
-        error[j] = np.sqrt(np.sum(np.square(errs))) / int(replicas)
+        stats = [mean_and_error(((r.kinetic_cv_atoms - 0.5 * dof * kt).sum(1) * (2.0 / lam[j]))[
+                 r.trajectory_steps * timestep >= discard]) for r in results[j * int(replicas):(j + 1) * int(replicas)]]
+        integrand[j], error[j] = pooled_mean(stats, f"quantum integrand at lambda = {lam[j]:.3g}")
     return QuantumExcess(delta_f=float(wts @ integrand), error=float(np.sqrt(wts ** 2 @ error ** 2)), lambdas=lam,
                          weights=wts, integrand=integrand, integrand_error=error, masses=path, m=m, results=results)
 

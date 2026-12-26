@@ -399,23 +399,37 @@ class Contraction:
     centroid. Fixed-cell runs; with ``pimd(..., log_stress=True)`` the strain derivative of the difference on the
     ``P2`` beads is added like its energy (the contraction is linear in the positions, so it commutes with a strain).
 
+    ``interval=M`` applies the difference at every ``M``-th step only, with ``M`` times its force (multiple time
+    stepping; Tuckerman, Berne and Martyna, J. Chem. Phys. 97, 1990 (1992)). The steps between call ``model`` alone.
+    Energies, pressures and logged forces hold the difference once, at the steps that evaluate it, so ``steps`` and the
+    intervals of the log, of the trajectory and of replica exchange must be multiples of ``M``. ``M`` timesteps must
+    stay well below half a period of the fastest motion that the difference acts on: 4.5 fs for an O-H stretch.
+
     Parameters
     ----------
     full : TurboMACE, str or os.PathLike
         The model whose difference from ``model`` is contracted, on the same device.
     beads : int
         ``P2``, between 1 and the run's ``P``.
+    interval : int
+        ``M``: steps between two evaluations of the difference (default 1, every step).
     """
 
-    def __init__(self, full, beads: int):
-        if isinstance(beads, bool) or not isinstance(beads, (int, np.integer)) or int(beads) < 1:
-            raise ValueError(f"beads must be a positive integer, got {beads!r}")
+    def __init__(self, full, beads: int, interval: int = 1):
+        for name, value in (("beads", beads), ("interval", interval)):
+            if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or int(value) < 1:
+                raise ValueError(f"{name} must be a positive integer, got {value!r}")
         self.full = full
         self.beads = int(beads)
+        self.interval = int(interval)
 
     def to_dict(self):
         """Stage-manifest arguments. The sampling checkpoint also verifies the full program and its inputs."""
-        return {"type": "Contraction", "beads": self.beads}
+        return {"type": "Contraction", "beads": self.beads, **self._every()}
+
+    def _every(self):
+        """The interval as a record, empty for every step as in checkpoints from before there was one."""
+        return {} if self.interval == 1 else {"interval": self.interval}
 
     def describe(self, base, full, structures) -> dict:
         """Record both sides of the correction for checkpoint validation."""
@@ -423,7 +437,7 @@ class Contraction:
         from ..embedding import driver_features, select_features
         from .config import array_digest, dispersion_identity, model_identity
 
-        record = {"beads": self.beads, "full": model_identity(full)}
+        record = {"beads": self.beads, **self._every(), "full": model_identity(full)}
         for role, model in (("base", base), ("full", full)):
             inputs = select_features(driver_features(model, structures), slice(None)) or {}
             if inputs:
@@ -456,10 +470,14 @@ class ContractedForces:
     ``model`` on the ``P`` beads (its own adapter); ``full`` and a twin of ``model`` on the ``P2`` contracted beads
     (a second state of ``P2`` beads that follows the run's positions), their energy and force differences mapped
     back with :func:`~turbomace.pimd.normal_modes.expand_forces`. Each bead's energy gets the mean contracted
-    difference, so the bead sum is the contracted potential. Neighbour lists of all three are rebuilt together."""
+    difference, so the bead sum is the contracted potential. Neighbour lists of all three are rebuilt together.
+
+    With ``interval`` above 1 a call that names its ``step`` evaluates the difference at multiples of it only, and
+    ``kicks`` holds the forces of the integrator: those of ``model`` plus ``interval`` times the difference, or plus
+    nothing. The returned energies and forces have the difference once, or not at all between those steps."""
 
     def __init__(self, model, full, state, beads: int, skin: float = 1.0, max_atoms=None,
-                 base_inputs=None, full_inputs=None):
+                 base_inputs=None, full_inputs=None, interval: int = 1):
         import dataclasses
 
         import torch
@@ -475,9 +493,14 @@ class ContractedForces:
         self.st2 = dataclasses.replace(state, q=q2, p=torch.zeros_like(q2), extra={},
                                        image=None if state.image is None else state.image.clone())
         self.full = BeadForces(full, self.st2, **options, **(full_inputs or {}))
-        self.fast = BeadForces(_twin(self.main.tm), self.st2, **options, **(base_inputs or {}))
+        # On all beads the difference is to the values of ``main`` itself.
+        self.fast = self.main if self.P2 == self.P else BeadForces(_twin(self.main.tm), self.st2, **options,
+                                                                   **(base_inputs or {}))
+        self.levels = (self.main, self.full) + (() if self.fast is self.main else (self.fast,))
         self.polar = self.main.polar or self.full.polar
         self.energy, self.forces = self.main.energy, self.main.forces  # the driver's views (rewritten each call)
+        self.interval = int(interval)
+        self.kicks = self.forces if self.interval == 1 else torch.zeros_like(self.forces)
 
     @property
     def rebuilds(self):
@@ -485,11 +508,11 @@ class ContractedForces:
 
     @property
     def retries(self):
-        return self.main.retries + self.full.retries + self.fast.retries
+        return sum(level.retries for level in self.levels)
 
     @property
     def n_parts(self):
-        return self.main.n_parts + self.full.n_parts + self.fast.n_parts
+        return sum(level.n_parts for level in self.levels)
 
     def centroid_dipole(self, state):
         """Dipole consistent with the split potential: base on P beads, plus full minus base on P2."""
@@ -503,25 +526,37 @@ class ContractedForces:
         import torch
 
         self._follow(state)
-        return torch.stack([self.main.skin_bound(state), self.full.skin_bound(self.st2),
-                            self.fast.skin_bound(self.st2)]).amax()
+        return torch.stack([self.main.skin_bound(state)] + [level.skin_bound(self.st2)
+                                                            for level in self.levels[1:]]).amax()
 
     def rebuild(self, state, wrap: bool = True):
         self.main.rebuild(state, wrap=wrap)
         self._follow(state)
         # Contraction preserves each centroid, including its saved periodic image on restart.
         self.st2.image = state.image
-        self.full.rebuild(self.st2, wrap=False)
-        self.fast.rebuild(self.st2, wrap=False)
+        for level in self.levels[1:]:
+            level.rebuild(self.st2, wrap=False)
 
-    def __call__(self, state, virial: bool = False, rebuild: bool = False):
-        if rebuild or any(p["graph"] is None for a in (self.main, self.full, self.fast) for p in a.parts):
+    def __call__(self, state, virial: bool = False, rebuild: bool = False, step=None):
+        """Energies, forces and strain derivative of ``state``. ``step`` is the step they are for: between two
+        multiples of ``interval`` they leave the difference out. Without it they are the full values, and ``kicks``
+        does not change."""
+        if rebuild or any(p["graph"] is None for level in self.levels for p in level.parts):
             self.rebuild(state)
         energy, forces, strain = self.main(state, virial=virial)
+        kicks = self.kicks.view_as(forces) if self.interval > 1 and step is not None else None
+        if kicks is not None:
+            kicks.copy_(forces)
+            if step % self.interval:
+                return energy, forces, strain
         self._follow(state)
         e_full, f_full, w_full = self.full(self.st2, virial=virial)
-        e_fast, f_fast, w_fast = self.fast(self.st2, virial=virial)
-        forces.add_(expand_forces(self.T, f_full - f_fast, self.blocks))
+        e_fast, f_fast, w_fast = (energy, forces, strain) if self.fast is self.main else \
+            self.fast(self.st2, virial=virial)
+        change = expand_forces(self.T, f_full - f_fast, self.blocks)
+        if kicks is not None:
+            kicks.add_(change * self.interval)
+        forces.add_(change)
         energy.add_((e_full - e_fast).sum(0, keepdim=True) / self.P2)  # [P, W] += the mean difference per walker
         if virial:  # the contraction is linear in the bead positions, so it commutes with a strain
             strain.add_((w_full - w_fast).sum(0, keepdim=True) / self.P2)
@@ -529,7 +564,7 @@ class ContractedForces:
 
 
 def resolve_contraction(model, setting, beads):
-    """Resolve a contraction on the same device with the base model's path-loading defaults."""
+    """``(full, P2, interval)`` of a contraction on the same device, with the base model's path-loading defaults."""
     from ..model import load
 
     if setting is None:
@@ -544,16 +579,17 @@ def resolve_contraction(model, setting, beads):
                     radial=getattr(model, "radial", "spline"), spline_tol=getattr(model, "spline_tol", 1e-7))
     if str(full.device) != str(model.device):
         raise ValueError("the contraction's full model must be on the run's device")
-    return full, setting.beads
+    return full, setting.beads, setting.interval
 
 
 def path_forces(model, state, structures, correction=None, *, skin=1.0, max_atoms=None, fixed_cell=True):
     """The same Trotter/Eco force and energy adapter for integration and scaled-path estimators."""
     if correction is not None:
-        full, count = correction
-        if count < state.P and full is not model:
-            return ContractedForces(model, full, state, count, skin=skin, max_atoms=max_atoms,
-                                    base_inputs=bead_inputs(model, structures), full_inputs=bead_inputs(full, structures))
+        full, count, interval = correction
+        if (count < state.P or interval > 1) and full is not model:
+            return ContractedForces(model, full, state, count, skin=skin, max_atoms=max_atoms, interval=interval,
+                                    base_inputs=bead_inputs(model, structures),
+                                    full_inputs=bead_inputs(full, structures))
         model = full
     return BeadForces(model, state, skin=skin, max_atoms=max_atoms, fixed_cell=fixed_cell,
                       **bead_inputs(model, structures))

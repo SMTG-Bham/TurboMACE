@@ -5,7 +5,8 @@ checked on every variant in tests/qualification/test_q1_parity.py."""
 import numpy as np
 import pytest
 
-from support.model_cases import ENERGY_ONLY
+from support.model_cases import ENERGY_ONLY, variant_export
+from support.process_helpers import python_env, run_python
 from turbomace.program import Program
 from turbomace.reference.executor import compute
 
@@ -44,3 +45,26 @@ def test_reference_matches_mace(name, tmp_path, variant_cases):
             continue
         assert np.abs(o["forces"] - r["forces"]).max() < 1e-9 * sf
         assert np.abs(o["stress"][:2] - r["stress"][:2]).max() < 1e-10 * ss  # periodic
+
+
+FRESH = """
+import sys, torch
+from ase import Atoms
+from turbomace.bloch import force_constants
+allowed = getattr(torch.serialization, "get_safe_globals", list)
+if sys.argv[2] == "True":
+    torch.serialization.add_safe_globals([slice])
+before = set(allowed())
+force_constants(sys.argv[1], Atoms("HO", positions=[[0, 0, 0], [1, 1, 1]], cell=[3, 3, 3], pbc=True), [[0, 0, 0]])
+assert set(allowed()) == before
+"""
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_a_fresh_process_needs_no_override_of_weights_only_loading(allowed, tmp_path):
+    """e3nn 0.4 unpickles its own constants on import, which PyTorch 2.6 refuses by default. The tests run with
+    TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD, a user's process does not. PyTorch's allowed globals stay the caller's."""
+    if allowed and not hasattr(__import__("torch").serialization, "add_safe_globals"):
+        pytest.skip("PyTorch without allowed globals")
+    variant_export("residual").save(tmp_path / "model.tmace")
+    run_python(FRESH, tmp_path / "model.tmace", allowed, env=python_env(remove=["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"]))

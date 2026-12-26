@@ -12,7 +12,6 @@ evaluates the shared layers once: the mean energy, forces and stress in one pass
 
 import numpy as np
 
-from ._batching import _structure_list
 from .composition import _SumEvaluator, _sum_outputs
 from ._evaluation import make_evaluator
 from ._committee_mean import CommitteeMergeError, mean_program

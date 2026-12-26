@@ -94,6 +94,7 @@ the selector flags below.
 | `cg-reuse` | `cg_reuse.py` | `--sass`: `cg_reuse_sass.py` (two `TM_KERNEL_CACHE` directories, cuobjdump) |
 | `polar` | `polar.py` | `--outputs`: `polar_outputs.py`; `--cpu`: `polar_cpu.py` |
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
+| `phonon-displacements` | `phonon_displacements.py` | `--strategies`: `all`, `symmetry`, `coloring`, `both`, `hops3`, `hops2` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
@@ -477,7 +478,7 @@ included, with one warmed driver per arm.
 replicas, and reports host syncs, per-stage times and three memory figures (engine buffers, Torch allocator,
 device-wide change). `--plumed` adds a restraint per walker; `--neighbor-list centroid` shares centroid candidates
 between beads (compare full-step time before enabling it); the `contraction` subcommand compares D3 on all beads,
-on fewer beads and at the centroid.
+on fewer beads and at the centroid, and `--cases 4/8` evaluates it on 4 beads at every eighth step.
 
 ```bash
 python -m bench.pimd --model ~/.cache/mace/MACE-OFF23_small.tmace --device cuda --precision fp32 \
@@ -648,7 +649,8 @@ in memory: the bytes kept, the solve times and the largest difference between th
 
 `turbomace bench training-changing MODEL.tmace` times the whole update (forward, force loss, backward and Adam) on a
 new rattled SrTiO₃ structure every step, from 40 to 8,640 atoms; see the
-[19 December baseline](baselines/training-changing-2026-12-19-b200.md).
+[19 December baseline](baselines/training-changing-2026-12-19-b200.md). `--ways projected one-shift` compares exact
+gradients with those of `OneShift`, from two first-order passes (#1073).
 
 `turbomace bench training-graph-buckets MODEL.tmace DATA_DIR` trains a pass over batches of eight rMD17 molecules
 drawn at random from ethanol, malonaldehyde and uracil, so atom and edge counts change from batch to batch, eagerly and
@@ -661,6 +663,15 @@ padding fraction.
 `turbomace bench centred-energy MODEL.tmace DATA_DIR` fine-tunes MACE-OMAT-0 on rMD17 molecules with four energy
 terms (total, centred, per-atom, none) plus the force MSE, using #805's second-subset protocol. It reports the
 median test MAE per objective. See the [16 December baseline](baselines/centred-energy-2026-12-16.md).
+
+## Distinct phonon displacements
+
+`turbomace bench phonon-displacements MODEL.tmace [--device cuda]` runs `Phonons` on five ideal crystals (diamond Si,
+MgO, cubic SrTiO3, rutile TiO2 and ZnO) with every displacement and with `symmetry=True` (#1061). It reports the
+structures evaluated, the wall time of the whole call, the largest differences in force constants and phonon energies,
+and the change in the heat capacity. `--strategies` adds `coloring=True`, alone and combined with symmetry, and its
+truncated supports (`hops3` and `hops2`, #1060). Those group the atoms of one large cell: pass it with
+`--structure FILE --supercells 1`.
 
 ## Phonons at any wave vector
 

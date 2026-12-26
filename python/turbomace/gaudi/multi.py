@@ -299,7 +299,7 @@ class MultiHPU(MultiGPU):
 
     Parameters
     ----------
-    program : str, path or turbomace.Program
+    program : str, os.PathLike or turbomace.Program
         The model (a ``.tmace`` file, or a program, which is pickled to each worker).
     cards : sequence of int, optional
         Indices of the job's cards to use (as in ``device="hpu:N"``). Default: every assigned card.
@@ -317,6 +317,8 @@ class MultiHPU(MultiGPU):
     **model_kwargs
         Passed to :class:`turbomace.gaudi.GaudiModel` in each worker (``dispersion``, ``radial_path``, ...).
 
+    Notes
+    -----
     Batches are split by estimated card work (:func:`work_estimate`: atoms plus expected edges within r_max, #408);
     set ``pool.balance = "atoms"`` to split by atom counts as before. With ``pool.relax_chunks = c`` > 1, relaxations
     go out as c chunks per card from a shared queue, so a card whose structures converge early takes the next chunk;

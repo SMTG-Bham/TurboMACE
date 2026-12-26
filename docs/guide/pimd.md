@@ -42,7 +42,65 @@ Input structures must be isolated or fully periodic. For a slab, pad a fully per
 
 A list of structures launches independent walkers and returns a result per input. `temperature` can be one value or one per walker. `max_atoms` limits the number of bead-atoms per force call. CPU, CUDA and Metal models support PIMD. Metal evaluates forces on the Apple GPU and advances the ring polymers on the CPU. See [Split independent structures across GPUs](multi-gpu.md) for distributing whole walkers across CUDA devices.
 
+`replica_mean` returns the mean of the walkers and its standard error. That error is the larger of two: the walkers' own errors combined, and the scatter between their means. A walker that ran for only a few correlation times gives too small an error of its own, but the scatter stays right. When the scatter is much larger, a warning says that the runs are too short. The free-energy and rate drivers combine their `replicas` in the same way, and `pooled_mean` does it for any other series.
+
+Walkers started from the same box are not independent at first. Until they have forgotten it, even the scatter is too small. For a liquid, start each walker from its own equilibrated box, or discard more of each run.
+
 For constant pressure, pass `barostat=CentroidBarostat(pressure=0.0)` (GPa), imported from `turbomace.pimd`. It needs fully periodic walkers and a CPU or CUDA model.
+
+## Choose a timestep
+
+For static averages, such as energies, structures and free energies, change the order of the step and the way it moves the springs:
+
+```python
+result = pimd(
+    water, model, beads=32, temperature=300, timestep=1.0, steps=10000,
+    splitting="bcocb", free_ring="cayley",
+)
+```
+
+With the default step, stiff vibrations such as the O–H stretch make the energies too high. The table gives the errors for separate water molecules with 32 beads at 300 K, against `bcocb` with `cayley` at 0.25 fs. The bonds and angles are those of q-TIP4P/F. Statistical errors are about 0.05% for `kinetic_cv` and 0.1% for `potential`.
+
+| Timestep (fs) | Default, `kinetic_cv` | Default, `potential` | `bcocb` and `cayley`, `kinetic_cv` | `bcocb` and `cayley`, `potential` |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.25 | +0.5% | +0.9% | reference | reference |
+| 0.5 | +2.5% | +3.7% | −0.1% | −0.1% |
+| 1.0 | +14% | +21% | 0.0% | −0.1% |
+| 1.5 | +62% | +104% | +0.8% | +0.7% |
+
+A model of the whole liquid has more motions than this, so compare your observable with a run at half the timestep.
+
+- **Many beads.** The default ring step, `free_ring="exact"`, becomes unstable when the fastest ring mode turns half a circle per step. That happens at `beads × temperature × timestep` of about 12,000 K fs, for example with 80 beads at 300 K and 0.5 fs. `pimd` warns from 95% of this limit. `"cayley"` has no such limit.
+- **Logged temperature.** At long timesteps `bcocb` gives the right positions, but the momenta are too cold. The runs above logged 298 K at 0.5 fs and 291 K at 1 fs instead of 300 K. Judge such a run by `kinetic_cv` and `potential`, not by `temperature` or `kinetic_md`.
+- **Dynamics.** `rpmd` takes `free_ring="cayley"` too. `splitting` makes no difference without a thermostat.
+- **Restarts.** Checkpoints record both options, so continue a run with the ones it started with.
+
+### Heavier hydrogens
+
+Hydrogens set the longest timestep. For static averages they can move with a larger mass, because only the springs between the beads carry the quantum effects:
+
+```python
+result = pimd(
+    water, model, beads=32, temperature=300, timestep=2.0, steps=5000,
+    splitting="bcocb", free_ring="cayley", sampling_masses={"H": 4.032},
+)
+```
+
+`sampling_masses` are the masses of the momenta, in amu. The springs and the energies keep the physical masses, so averages of positions, `potential` and `kinetic_cv` do not change. These are the errors for the same water molecules, against the same reference:
+
+| Timestep (fs) | `kinetic_cv` | `potential` |
+| ---: | ---: | ---: |
+| 1.0 | −0.1% | 0.0% |
+| 2.0 | +0.1% | 0.0% |
+| 3.0 | +1.1% | +1.4% |
+| 4.0 | stops | stops |
+
+With the physical masses the run stops at 2 fs.
+
+- **Gain.** Hydrogens with four times the mass move half as fast, so at twice the timestep they move as far per force call as before. Whole molecules slow down by only 13%, so they move 1.7 times as far.
+- **Motion.** The path in time has no physical meaning. `rpmd` and `rpmd_rate` therefore refuse `sampling_masses`. `masses` is different: it changes the isotope, and with it the averages.
+- **Momenta.** `temperature`, `kinetic_md`, `bead_momenta` and `centroid_momenta` belong to the sampling masses. The momenta of `result.atoms` are scaled to the physical ones.
+- **Constraints.** A centroid held by `constrain_centroid` samples the weight `Z^(1/2)` with the sampling masses. `kinetic_isotope_effect` corrects for it.
 
 ## Checkpoints and restarts
 
@@ -56,13 +114,40 @@ Pass `checkpoint_dir="water-run"` and `checkpoint_interval=500` to save bead pos
 | Approximate quantum effects in ordinary MD at the cost of one bead | Use a [quantum thermal bath](quantum-thermal-bath.md), then check it against a converged PIMD reference. |
 | Compute a vibrational spectrum | Call `rpmd(atoms, model, beads=..., method="rpmd")` or `method="trpmd"`. It prepares the starting paths with a thermostatted run and returns centroid correlation functions; pass their `times` and `velocity` to `spectrum`. PIMD sampling time alone has no real-time interpretation. |
 | Change isotope or estimate free energies | Use `masses` for a substitution, `isotope_free_energy` (mass integration) or `isotope_fep` (perturbation from one run) for its free energy, or [Crystal free energies](crystal-free-energy.md) for a localised solid. |
-| Reduce the cost of dispersion | Import `Contraction` from `turbomace.pimd.forces`. Use `contraction=Contraction(full, beads=...)` to evaluate the difference between a full and a base potential on fewer beads for a fixed cell. Compare with all-bead results. |
+| Reduce the cost of dispersion | Import `Contraction` from `turbomace.pimd.forces`. Use `contraction=Contraction(full, beads=...)` to evaluate the difference between a full and a base potential on fewer beads for a fixed cell. [`interval=`](#evaluate-a-correction-every-few-steps) also skips steps. Compare with all-bead results. |
 | Fit a classical model to centroid forces | Follow [Centroid force matching for water](pimd-coarse-graining.md). |
 | Bias a centroid or sample rare events | Use `UmbrellaWindows`, `umbrella` and `umbrella_pmf` for umbrella sampling, or `rpmd_rate` for RPMD rate constants. Use `instanton_rate` for semiclassical rates and `instanton_splitting` for ground-state tunnelling splittings. |
 
 Drivers with several stages (`rpmd`, `rpmd_rate`, `isotope_free_energy`, `isotope_fep`, `quantum_excess_free_energy`, `kinetic_isotope_effect` and `crystal_free_energy`) take `run_dir` instead of `checkpoint_dir`. Call them again with the same arguments to resume.
 
 The [PIMD API](../reference/modules/pimd.rst) describes constraints, constant-pressure sampling, estimators, biases and restart compatibility. The [worked PIMD examples](https://github.com/SMTG-Bham/TurboMACE/tree/main/examples/pimd) cover classical versus quantum water, isotope substitution and kinetic isotope effects, spectra, and umbrella sampling with restarts; run each script with `--help`.
+
+## Evaluate a correction every few steps
+
+A smooth and costly correction, such as D3 dispersion, does not need every step. This run of a periodic `box` with a PBE model evaluates it on 4 of 32 beads at every fourth step:
+
+```python
+from turbomace.pimd.forces import Contraction
+
+base = tm.load("model.tmace", device="cuda")
+full = tm.load("model.tmace", device="cuda", dispersion=tm.Dispersion(model="d3", method="pbe"))
+result = pimd(
+    box, base, beads=32, temperature=300, timestep=0.5, steps=20000, log_interval=20,
+    contraction=Contraction(full, beads=4, interval=4),
+)
+```
+
+Every fourth step adds four times the force of the difference, and the steps between use the base potential alone. Energies are complete at those steps only, so `steps` and the intervals of the log, the trajectory and replica exchange must be multiples of `interval`.
+
+`interval × timestep` must stay well below half a period of the fastest motion that the difference acts on. That is 4.5 fs for an O–H stretch. The ring modes of the contracted beads set a second limit, `25 fs / beads` at 300 K, or 6 fs for 4 beads. This table gives the mean potential energy of separate water molecules in meV per molecule, for three different corrections with a timestep of 1 fs. The errors are 0.2–0.5.
+
+| Correction, on 4 of 32 beads | Every step | Every 4 steps | Every 8 steps |
+| --- | ---: | ---: | ---: |
+| A smooth well of 100 cm⁻¹ for every atom | 350.4 | 350.7 | 358.0 |
+| 20% of the bending force | 276.8 | 278.5 | – |
+| 4% of the O–H stretching force | 275.8 | 285.3 | – |
+
+The smooth correction is still right at 4 fs, but not at 8 fs. A difference in the bonded forces is already wrong at 4 fs, so correct only what is smooth, and compare a short run with one that uses `interval=1`.
 
 ## Use a native centroid bias
 
@@ -137,19 +222,31 @@ The bias acts on the centroid. Inputs may use `UNITS`, `DISTANCE`, `COMBINE`, `R
   - keep the same inputs.
 - **The potential energy:** an `ENERGY` action works in one-bead runs (classical sampling with `beads=1`). TurboMACE passes the model's energy, forces and, under a barostat, its strain derivative, so a bias `B(U)` adds `dB/dU` times the model force. With several beads it raises: a bias on the bead-averaged potential is not defined here.
 - **Atomic charges:** for actions that read charges, such as `DIPOLE`, pass fixed partial charges in elementary charges with `PlumedBias(..., charges=[q_walker0, q_walker1, ...])`: one array per input, one value per atom in the walker's atom order. TurboMACE refuses a net charge, non-finite values, the wrong length and charges that depend on the model (a tensor that requires gradients). A restart refuses different charges. Without them, such an input fails at its first step and the error points to `charges=`.
-- **Stop requests:** a `COMMITTOR` that reaches a basin (without `NOSTOP`) ends that walker at that step. Its result has `stopped=True` (not `failed`): its `steps`, `beads`, `energy` and log are its state at the stop. The other walkers go on, and the run ends when none is left. A checkpoint keeps the stopped walkers, so a resumed run returns them as they were. PLUMED latches the request at its calculation, so a calculation that is later discarded or retaken still counts. Replica exchange and shared OPES groups cannot lose a walker, so a stop request there raises. Classical MD follows stop requests the same way ([MD guide](md.md#bias-a-run-with-plumed)).
+- **Stop requests:** a `COMMITTOR` that reaches a basin (without `NOSTOP`) ends that walker at that step. Its result has `stopped=True` (not `failed`): its `steps`, `beads`, `energy` and log are its state at the stop. The other walkers go on, and the run ends when none is left. A checkpoint keeps the stopped walkers, so a resumed run returns them as they were. PLUMED latches the request at its calculation, so a calculation that is later discarded or retaken still counts. Replica exchange and shared histories cannot lose a walker, so a stop request there raises. Classical MD follows stop requests the same way ([MD guide](md.md#bias-a-run-with-plumed)).
 - **Not supported:** TurboMACE makes no exact-recovery claim, such as `umbrella_pmf`, for these inputs.
 
-## Share an OPES bias across MPI walkers
+The [support table](../reference/configuration.md#what-each-driver-supports) compares `pimd` with classical MD and `PlumedReplicas`.
+
+**Several walkers.** PLUMED biases can be coordinated in four ways:
+
+| Walkers | How | PLUMED kernel | To continue |
+| --- | --- | --- | --- |
+| Independent | `pimd` with one `PlumedBias` input per walker | Any | Checkpoints. Passthrough inputs also need `continuation=True` |
+| `METAD` walkers that read each other's files | Passthrough inputs with `WALKERS_N`, `WALKERS_ID` and `WALKERS_DIR` | Any | As for other passthrough inputs |
+| [One shared `OPES_METAD` or `METAD` history](#share-a-plumed-history-across-mpi-walkers) | `PlumedReplicas(comm).run`, one walker per MPI rank | Built with MPI | Checkpoints on every rank and the shared files |
+| [Windows that exchange their paths](#exchange-windows-between-mpi-ranks) | `PlumedReplicas(comm).run` with `exchange=` | Any | Checkpoints on every rank |
+
+## Share a PLUMED history across MPI walkers
 
 `PlumedReplicas(comm).run` runs one walker per rank. Each walker contributes to the same
-PLUMED `OPES_METAD` history and feels its bias at its own collective variable. Each rank
-holds one model and a complete ring polymer. Use `beads=1` for classical sampling or
-more beads for a centroid bias. The walkers keep their own coordinates.
+PLUMED `OPES_METAD` or `METAD` history and feels its bias at its own collective variable.
+Each rank holds one model and a complete ring polymer. Use `beads=1` for classical sampling
+or more beads for a centroid bias. The walkers keep their own coordinates.
 
 Use the same MPI implementation for the launcher, `mpi4py` and PLUMED. With the MPI
 compilers on your path, run the [water angle example](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/pimd/opes_walkers.py)
 from the checkout with a model for H and O and a new directory on a shared filesystem.
+Its `--bias metad` option shares metadynamics hills, which need no OPES module.
 
 ```bash
 python -m pip install mpi4py
@@ -171,29 +268,32 @@ result = group.run(atoms, model, beads=8, bias=bias, temperature=300,
                    timestep=0.25, steps=1000, seed=23)
 ```
 
-- Supply a single trusted input containing one `OPES_METAD` with `WALKERS_MPI` and an
-  absolute `FILE` path. Keep the file contents, model, atom order, masses, cell,
+- Supply a single trusted input containing one `OPES_METAD` or `METAD` with `WALKERS_MPI`
+  and an absolute `FILE` path. Keep the file contents, model, atom order, masses, cell,
   temperature, timestep, bead count, steps and seed the same across ranks.
   Starting positions and GPU indices can differ. The group rank separates the random streams.
   Before the first force call, ranks compare the checkpoint identities of the model,
   model inputs, dispersion and any contraction correction. For TurboMACE this includes
   the program and weights. For a stand-in without a program, only its class name
   and cutoff identify the model. Check any other stand-in parameters yourself.
-- In the example PLUMED writes one `KERNELS` file and separate `COLVAR.0` and
+- In the example PLUMED writes one `KERNELS` or `HILLS` file and separate `COLVAR.0` and
   `COLVAR.1` files. TurboMACE appends `.rank0`, `.rank1`, etc. to the logs.
   For independent groups use `MPI.COMM_WORLD.Split` and a separate directory
   and seed for each group. The caller owns the communicator.
-- Use fixed-cell runs with the Python PLUMED backend. Replica exchange, dropping
-  a walker and splitting a walker across GPUs are unsupported.
+- Use fixed-cell runs with the Python PLUMED backend. Dropping a walker, splitting
+  a walker across GPUs and replica exchange within the group are unsupported.
   Do not use `INCLUDE`, `LOAD` or restart directives. A failed walker stops the group
   at a coordination point with `ReplicaError`. A lost rank or failure inside a native
   collective may still require the MPI launcher to terminate the job.
 
-### Resume a shared OPES run
+### Resume a shared history
 
-Give each rank its own checkpoint directory and all ranks the same two absolute
-paths for the kernel list and the OPES state. Start with unused paths. For example,
-after defining the collective variable `angle` in radians with energies in eV, use
+Give each rank its own checkpoint directory and all ranks the same absolute paths
+for the shared files. Start with unused paths. PLUMED skips deposition on the first
+update after a restart, and the settings below place that update between depositions.
+
+For OPES, name the kernel list and the state. For example, after defining the
+collective variable `angle` in radians with energies in eV, use
 
 ```text
 opes: OPES_METAD ARG=angle SIGMA=0.05 PACE=5 BARRIER=0.1 WALKERS_MPI FILE=/shared/run/KERNELS STATE_WFILE=/shared/run/STATE STATE_RFILE=/shared/run/STATE STATE_WSTRIDE=100
@@ -201,8 +301,18 @@ opes: OPES_METAD ARG=angle SIGMA=0.05 PACE=5 BARRIER=0.1 WALKERS_MPI FILE=/share
 
 Use an explicit `SIGMA`, `PACE` of at least two and a positive `STATE_WSTRIDE`
 divisible by `PACE`. Make the final step and checkpoint interval multiples of
-`STATE_WSTRIDE`. PLUMED skips deposition on the first update after restart.
-These settings place that update between depositions.
+`STATE_WSTRIDE`.
+
+`METAD` restarts from its hills alone:
+
+```text
+metad: METAD ARG=angle SIGMA=0.05 PACE=5 HEIGHT=0.005 BIASFACTOR=4 WALKERS_MPI FILE=/shared/run/HILLS
+```
+
+Use `PACE` of at least two, and make the final step and checkpoint interval multiples
+of `PACE`. The keywords of the managed `METAD` are supported apart from `FMT`, with
+`GRID_MIN`, `GRID_MAX`, `GRID_BIN`, `GRID_SPACING`, `CALC_RCT` and `RCT_USTRIDE`.
+Other options, such as adaptive widths, keep state that the hills lack and are refused.
 
 ```python
 options = dict(beads=8, temperature=300, timestep=0.25, seed=23,
@@ -213,15 +323,40 @@ result = group.run(atoms, model, steps=1000, bias=resume, **options)
 ```
 
 The second call advances another 500 steps. Keep the original rank ordering,
-input files and model. The driver checks the common checkpoint step, group size,
-SHA-256 of `STATE` and byte count of `KERNELS`. A kernel list alone cannot
-restore OPES. PLUMED owns both files and any printed records. Save matching
-copies if you need to roll back. TurboMACE neither repairs those files nor
-guarantees an atomic checkpoint across ranks after a crash.
+input files and model. The driver checks the common checkpoint step, the group size and
+the shared files: the SHA-256 of `STATE` with the byte count of `KERNELS`, or the
+SHA-256 of `HILLS`. A kernel list alone cannot restore OPES. PLUMED owns these files
+and any printed records. If a job stopped after its last checkpoint, its list holds
+later records, and the error names the size to cut it back to, for example with
+`truncate -s`. TurboMACE neither repairs those files nor guarantees an atomic checkpoint
+across ranks after a crash. Save matching copies if you need to roll back.
 
 ## Replica exchange
 
 Pass `exchange=ReplicaExchange(interval=100)` to `pimd` for a temperature ladder, with one temperature per walker. For window exchange, pass it to `pimd` with a `DistanceRestraint` that has one centre per walker, or to `umbrella` with `UmbrellaWindows.proton_transfer` windows. Import both classes from `turbomace.pimd`. Each exchange group needs the same atoms, masses and cell. Each walker keeps its temperature or window and logs the configurations it receives. `result.exchanges` gives the attempted and accepted swaps between each walker and the next one up its group. `result.exchange_balance` gives the exchange balance of the same pair, as for molecular dynamics (see [Check the exchange balance](md.md#check-the-exchange-balance)): `downhill`, `uphill_acceptance` and `balance_z`. At equilibrium the first two agree within error, and a `TurboMACEWarning` names a pair with `|z| > 6`. Check acceptance and the uncertainty of the target observable.
+
+### Exchange windows between MPI ranks
+
+`PlumedReplicas` also exchanges windows that run on separate MPI ranks, for example with one GPU each. Start this script with `mpiexec -n 4 python -m mpi4py run.py`:
+
+```python
+from mpi4py import MPI
+from turbomace.pimd import PlumedBias, PlumedReplicas, ReplicaExchange
+
+group = PlumedReplicas(MPI.COMM_WORLD)
+result = group.run(atoms, model, beads=8, temperature=300, timestep=0.25, steps=1000,
+                   bias=PlumedBias(f"window{group.rank}.dat"),
+                   exchange=ReplicaExchange(interval=100), seed=23,
+                   checkpoint_dir=f"ck-{group.rank}", checkpoint_interval=100)
+```
+
+- **Inputs.** Give each rank its own input with at least one `RESTRAINT`, in the managed subset without `METAD`. The logs and output files need different paths on each rank.
+- **Order.** Neighbouring ranks form the pairs, so give the ranks their windows in order along the collective variable.
+- **Agreement.** The ranks compare their atoms, masses, cell, model, temperature and run settings before the first force call. Only the restraints and starting positions may differ.
+- **Results.** The same windows in one `pimd` call follow the same trajectories to rounding. A swap moves the forces with the path, so it needs no extra model evaluation.
+- **Kernel.** Any PLUMED kernel works, but `mpi4py` is required.
+- **Continue.** Call `run` again with the same directories and a larger `steps`. If a crash left the ranks with checkpoints of different steps, the run raises and lists them.
+- **Not supported.** Fixed atoms, centroid constraints, contraction and a barostat.
 
 ## Driving i-PI with TurboMACE forces
 
@@ -280,8 +415,14 @@ bond inside the cutoff contributes zero with a zero gradient, as does a site
 whose q_lm all vanish (an icosahedron for l = 4), where the magnitude has no
 derivative. One bond gives q_l = 1 whatever its weight, so choose a cutoff
 that keeps several neighbours. Each pair takes one periodic image, so `bind`
-refuses periodic cells narrower than twice the cutoff. Cost and memory grow as
-the number of sites times the number of neighbours.
+refuses periodic cells narrower than twice the cutoff.
+
+On CUDA the cost and memory grow as the number of sites times the number of
+neighbours, because a captured graph needs fixed shapes. The CPU evaluates only
+the pairs inside the cutoff. On four cores, Q6 over every atom of a 500-atom
+copper cell takes about 15 ms in fp32, next to 45 ms for energy, forces and
+stress with MACE-MP-0b2 small. The benchmark `python -m
+bench.collective_variables --steinhardt 500` compares the two for your model.
 
 For a vector of `d` CVs, call `cv.bind_many(variables, offsets, cells, pbc)`
 once. The resulting callable takes the current positions and cells and returns

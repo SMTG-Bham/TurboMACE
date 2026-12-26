@@ -88,20 +88,19 @@ def system(kind: str, molecules: int):
 
 def precision_report(series, steps, atoms, discard, target, wall, active, total_steps):
     """Precision of mean K_cv in meV/atom. Walkers are independent and have the same sampling grid."""
-    from turbomace.pimd.statistics import mean_and_error
+    from turbomace.pimd.statistics import mean_and_error, pooled_mean
 
     keep = np.asarray(steps) > discard
     if keep.sum() < 2:
         raise ValueError("target SEM needs at least two logged steps after discard")
     stats = [mean_and_error(np.asarray(values)[keep] * (1000.0 / atoms)) for values in series]
-    means, errors, inefficiencies = np.asarray(stats).T
     if not np.isfinite(stats).all():
         raise ValueError("nonfinite kinetic-energy precision estimate")
-    sem = float(np.linalg.norm(errors) / len(stats))
+    mean, sem = pooled_mean(stats, "kinetic_cv")
     production = active * (1 - discard / total_steps)
     fixed = wall - production
-    return dict(observable="kinetic_cv", mean_meV_per_atom=float(means.mean()), sem_meV_per_atom=sem,
-                effective_samples_per_walker=(keep.sum() / inefficiencies).tolist(),
+    return dict(observable="kinetic_cv", mean_meV_per_atom=mean, sem_meV_per_atom=sem,
+                effective_samples_per_walker=[float(keep.sum() / g) for _, _, g in stats],
                 samples_per_walker=int(keep.sum()), discard_steps=discard, target_sem_meV_per_atom=target,
                 measured_wall_s=wall, setup_and_discard_s=fixed,
                 projected_wall_s=fixed + production * (sem / target)**2)

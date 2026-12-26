@@ -324,6 +324,9 @@ class Engine {
   // call or release_workspace.
   void add_output(int id);
   void node_output(int id, double* out, const std::vector<int>& cols = {}) const;
+  // The same rows in the feature type, scattered into the caller's out [m, width]: node j (caller's order) goes to row
+  // rows[j], and is skipped where rows[j] < 0. The rows must be distinct.
+  void node_output_rows(int id, real* out, int64_t m, const int64_t* rows) const;
   // Gradient readback (MACEField's field_input value): add_grad_output keeps the gradient of node value id to
   // the end of a call that runs the backward pass (forces or virial); grad_system_sums then writes the sums of its
   // rows over each system's atoms to out [S, width] (float64): dE/dfield for the field_input value. It throws when the
@@ -339,6 +342,21 @@ class Engine {
       system_inputs.insert(id);
     else
       system_inputs.erase(id);
+  }
+  // A node_input value read from the caller's arrays during the next compute calls, not copied: node j (caller's
+  // order) takes row rows[j] of values [m, width], or zeros where rows[j] < 0. `keep` holds the arrays' owner.
+  // Replaces set_input for this value until values is null.
+  struct InputRows {
+    const real* values = nullptr;
+    const int64_t* rows = nullptr;
+    int64_t m = 0, n = 0;
+    std::shared_ptr<void> keep;
+  };
+  void set_input_rows(int id, const real* values, int64_t m, const int64_t* rows, int64_t n,
+                      std::shared_ptr<void> keep = {});
+  const InputRows* input_rows(int id) const {
+    auto it = row_inputs.find(id);
+    return it == row_inputs.end() ? nullptr : &it->second;
   }
   bool input_per_system(int id) const { return system_inputs.count(id) != 0; }
   const std::vector<real>& input(int id) const {
@@ -365,6 +383,17 @@ class Engine {
   void set_halo(const std::vector<int64_t>& send_off, const int32_t* send_rows, const std::vector<int64_t>& recv_off,
                 const int32_t* recv_rows, int64_t max_cols, HaloFn callback);
   void clear_halo() { halo = Halo{}; }
+  // Only the caller's first n nodes receive edges in the next compute calls (-1: any node). The others only send: the
+  // row-local ops after the first interaction layer skip them, as a halo's ghosts, and their node energies are 0
+  // (TM_SKIP_GHOSTS=0: they are evaluated as isolated atoms). Energies only, without a halo or long-range ops.
+  void set_owned_rows(int64_t n) {
+    if (n != receivers_) graph_version = -1;
+    receivers_ = n < 0 ? -1 : n;
+  }
+  // Read radial value `id` from value `source_id` of another engine instead of this engine's own op: engines cut from
+  // one program then hold one set of tables, which the source prepares for the elements of both. The source must
+  // outlive this engine, and the two must not run at the same time. (cpu/radial.cpp)
+  void share_radial(int id, Engine& source, int source_id);
   // OpenMP threads of this engine's calls: 0 (default) uses the calling thread's count (OMP_NUM_THREADS), n > 0
   // runs every compute / prepare_graph call with n threads. Set on the calling thread for the call and restored after
   // it, so other engines, NumPy and torch keep their own counts. Results do not depend on it beyond what the thread
@@ -530,6 +559,7 @@ class Engine {
   std::vector<double> g_vec;                 // dE/dvec per internal edge
   double* atom_vir_out_ = nullptr;           // set_atom_virial_output
   std::map<int, std::vector<real>> inputs;
+  std::map<int, InputRows> row_inputs;  // set_input_rows
   std::set<int> system_inputs;  // inputs given per system (set_input per_system)
   bool prepared = false;
   int num_threads_ = 0;  // set_num_threads
@@ -561,6 +591,7 @@ class Engine {
   std::vector<double> alch_user_wn, alch_user_we;  // the weights as given (caller's order)
   std::vector<double> sys_cells, sys_charge, sys_spin, sys_field;
   std::vector<uint8_t> sys_pbc;
+  int64_t receivers_ = -1;  // set_owned_rows
   int64_t owned_rows = -1;  // with ghosts sorted after the owned rows: their count (-1: not sorted)
   bool split_built = false; // the graph was built while skip_ghosts() held
   std::vector<int32_t> split_rows;  // the halo's receive rows when it was (they set its node order)

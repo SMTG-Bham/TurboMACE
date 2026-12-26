@@ -105,14 +105,18 @@ def test_distance_difference_constraint_holds():
         assert r.beads.std(0).mean() > 0.01
 
 
-@pytest.mark.parametrize("splitting,free_ring", [("obabo", "exact"), ("bcocb", "exact"), ("bcocb", "cayley")])
-def test_held_centroid_conserves_energy(splitting, free_ring):
+@pytest.mark.parametrize("splitting,free_ring,moving", [
+    ("obabo", "exact", None), ("bcocb", "exact", None), ("bcocb", "cayley", None),
+    ("bcocb", "cayley", {"H": 4.032}),
+])
+def test_held_centroid_conserves_energy(splitting, free_ring, moving):
     """Two free hydrogens held 1 Å apart rotate forever. BCOCB's impulses belong to half steps; with those of whole
-    steps they lost 29% of their energy in this run (#1077)."""
+    steps they lost 29% of their energy in this run (#1077). Each impulse uses the masses of the momenta."""
     h2 = Atoms("HH", positions=[[0, 0, 0], [1.0, 0, 0]])
     h2.set_velocities([[0, 0.02, 0], [0, -0.02, 0]])
     res = pimd(h2, HarmonicTrap(0.0), constrain_centroid=(DistanceCV([(0, 1)]), 1.0), beads=1, temperature=300.0,
-               timestep=1.0, steps=1000, thermostat=None, splitting=splitting, free_ring=free_ring, log_interval=100)
+               timestep=1.0, steps=1000, thermostat=None, splitting=splitting, free_ring=free_ring, log_interval=100,
+               sampling_masses=moving)
     e = res.log["conserved"]
     assert e[0] > 0.1
     np.testing.assert_allclose(e, e[0], rtol=1e-4)
@@ -209,17 +213,30 @@ def _gaussian_centroids(n, seed=0, kt=units.kB * 300.0):
     return ohn_centroids(n, np.random.default_rng(seed), kt)
 
 
-def test_constraint_samples_the_blue_moon_weight():
+@pytest.mark.parametrize("moving", [None, np.array([2.0, 8.0, 3.0])])
+def test_constrained_dynamics_conserve_the_energy(moving):
+    """Without a thermostat RATTLE keeps the ring polymer's energy, which needs the right impulse for each move back
+    onto the surface, also with other masses ``moving`` of the momenta. (Traps at the origin, far from the start, so
+    that the atoms move a long way along the surface.)"""
+    r = pimd(ohn(), HarmonicTrap(K3), beads=4, temperature=300.0, timestep=0.25, steps=2400, seed=3, init="free",
+             thermostat=None, log_interval=8, constrain_centroid=(XI3, 0.3), sampling_masses=moving)
+    assert np.ptp(r.log["conserved"]) < 0.1 * np.std(4 * r.log["potential"])
+
+
+# slow with other masses of the momenta: the energy check above covers the constraint's use of them
+@pytest.mark.parametrize("moving", [None, pytest.param(np.array([2.0, 8.0, 3.0]), marks=pytest.mark.slow)])
+def test_constraint_samples_the_blue_moon_weight(moving):
     """RATTLE samples the surface with the weight ``Z^(1/2)``, the premise of the reweighting: in the constrained runs
     ``<Z^(-1/2)>_c = 1 / <Z^(1/2)>`` on the surface, with the right side from the exact Gaussian centroid density.
     Along ``r_OH - r_HN`` with the H trap off the O-N axis the angle at H changes, and with it ``Z``: the
-    expectation rises by 36% from ``s = 0`` to ``s = 1.1``, and the runs follow it to 2%."""
+    expectation rises by 36% from ``s = 0`` to ``s = 1.1``, and the runs follow it to 2%. With other masses ``moving``
+    of the momenta, ``Z`` is that of these masses."""
     values = [0.0, 0.6, 1.1]
     n = 32
     res = pimd([ohn()] * (n * len(values)), SpeciesTraps(K3, C3), beads=2, temperature=300.0, timestep=0.5,
                steps=3000, seed=3, trajectory_interval=10,
-               constrain_centroid=(XI3, [v for v in values for _ in range(n)]))
-    m = ohn().get_masses()
+               constrain_centroid=(XI3, [v for v in values for _ in range(n)]), sampling_masses=moving)
+    m = ohn().get_masses() if moving is None else moving
     x = _gaussian_centroids(4_000_000)
     s = XI3.value(x)
     for j, v in enumerate(values):

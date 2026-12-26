@@ -40,7 +40,7 @@ from .replicas import PlumedReplicas
 from .rates import RPMDRate, rpmd_rate
 from .rpmd import RPMDCorrelation, rpmd, spectrum
 from .splitting import InstantonSplitting, instanton_splitting
-from .statistics import mean_and_error, replica_mean, statistical_inefficiency, subsample
+from .statistics import mean_and_error, pooled_mean, replica_mean, statistical_inefficiency, subsample
 from .thermostats import PILE
 from .umbrella import UmbrellaWindows, umbrella, umbrella_pmf
 from .umbrella_isotopes import UmbrellaIsotopeEffect, umbrella_isotope_effect
@@ -53,6 +53,7 @@ __all__ = [
     "QuantumExcess", "RPMDCorrelation", "RPMDRate",
     "ReplicaExchange", "UmbrellaIsotopeEffect", "UmbrellaWindows", "crystal_free_energy", "crystal_gibbs_free_energy", "free_energy_profile",
     "instanton_rate", "instanton_splitting", "isotope_fep", "isotope_free_energy", "kinetic_isotope_effect",
-    "mean_and_error", "pimd", "quantum_excess_free_energy", "read_colvar", "read_log", "read_trajectory", "replica_mean",
-    "rpmd", "rpmd_rate", "spectrum", "statistical_inefficiency", "subsample", "umbrella", "umbrella_isotope_effect", "umbrella_pmf",
+    "mean_and_error", "pimd", "pooled_mean", "quantum_excess_free_energy", "read_colvar", "read_log", "read_trajectory",
+    "replica_mean", "rpmd", "rpmd_rate", "spectrum", "statistical_inefficiency", "subsample", "umbrella",
+    "umbrella_isotope_effect", "umbrella_pmf",
 ]

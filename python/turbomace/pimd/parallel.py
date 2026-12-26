@@ -81,6 +81,10 @@ def run(pool, structures, beads, options):
     temps = _temperatures(options.get("temperature", 300.), n)
     masses = _per_structure_masses(options.get("masses"), items, single)
     per_walker = dict(temperature=temps, masses=[resolve_masses(a, m) for a, m in zip(items, masses)])
+    if options.get("sampling_masses") is not None:
+        given = _per_structure_masses(options["sampling_masses"], items, single, "sampling_masses")
+        per_walker["sampling_masses"] = [resolve_masses(a, s, base=m, name="sampling_masses")
+                                         for a, m, s in zip(items, per_walker["masses"], given)]
     per_walker["structure_ids"] = ids
     for name in ("freeze_centroid", "initial_beads"):
         if options.get(name) is not None:
@@ -120,6 +124,7 @@ def run(pool, structures, beads, options):
         elif type(bias) is PlumedBias:
             kw["bias"] = PlumedBias([bias.inputs[i] for i in idx], logs=[bias.logs[i] for i in idx],
                                     kernel=bias.kernel_path, policy=bias.policy, continuation=bias.continuation,
+                                    charges=None if bias.charges is None else [bias.charges[i] for i in idx],
                                     backend=bias.backend)
         if constraint is not None:
             kw["constrain_centroid"] = (deepcopy(cv), targets[idx])

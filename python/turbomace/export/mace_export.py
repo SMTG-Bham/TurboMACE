@@ -54,10 +54,6 @@ def _np(t: torch.Tensor) -> np.ndarray:
     return t.detach().cpu().to(torch.float64).numpy()
 
 
-def _blocks_match(a, b) -> bool:
-    return a[1] == b[1] and a[2] == b[2]
-
-
 def _dense_to_paths(
     M: np.ndarray, irreps_in: Irreps, irreps_out: Irreps, tol: float = 1e-11
 ) -> List[Tuple[int, int, np.ndarray]]:

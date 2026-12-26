@@ -22,8 +22,9 @@ def variance_error(springs, physical, omega, dt, scheme, splitting):
     Coordinates (Q, p), physical mass one and P kBT one, with frequencies in rad/fs.
     The reference variance of Q is 1 / (spring**2 + physical**2).
     """
-    delta = dt / 2 if splitting == "bcocb" else dt
-    theta = omega * delta if scheme == "exact" else 2 * np.arctan(omega * delta / 2)
+    theta = omega * dt if scheme == "exact" else 2 * np.arctan(omega * dt / 2)
+    if splitting == "bcocb":  # each half is the square root of the whole step
+        theta /= 2
     c, s = np.cos(theta), np.sin(theta)
     kick = np.array([[1, 0], [-physical**2 * dt / 2, 1]])
     decay = np.exp(-omega * (dt if splitting == "bcocb" else dt / 2))

@@ -513,6 +513,34 @@ void RadialOp::prepare_tables(int n_elements, const Options& opt, const std::vec
       }
     }
   }
+  // The column scale can hide interpolation errors in weak Bessel tails, and a shell near the cutoff repeats such an
+  // error many times in the energy and stress. Like the CUDA builder (cuda_table_device.cuh), try a finer grid in the
+  // coarse segments of a shared fp64 table if the additional rows fit the budget and 1% of the table (#1076).
+  if (std::is_same_v<real, double> && !store_float && !quintic && P == 1 && !pair_dependent &&
+      basis == BASIS_BESSEL && transform == TRANSFORM_NONE && apply_cutoff && eng.opt.spline_tol == 1e-7) {
+    constexpr int32_t kFloor = 16;
+    std::vector<int> coarse;
+    int64_t rows = 0, extra = 0;
+    for (int s = 0; s < NS; ++s) {
+      rows += nseg[size_t(s)];
+      if (nseg[size_t(s)] >= kFloor || (s + 1) * SL <= rmin) continue;
+      coarse.push_back(s);
+      extra += kFloor - nseg[size_t(s)];
+    }
+    if (extra <= rows / 100 && (rows + extra) * row_bytes_all <= eng.opt.spline_mem_budget) {
+#if defined(TURBOMACE_OPENMP) || defined(TM_RADIAL_TABLE_OPENMP)
+#pragma omp parallel for schedule(dynamic, 1)
+#endif
+      for (int64_t i = 0; i < int64_t(coarse.size()); ++i) {
+        const int s = coarse[size_t(i)];
+        SearchScratch sc;
+        const double e = seg_err(s, kFloor, pairs[0], sc);
+        if (!(e <= eng.opt.spline_tol && e < gerr[size_t(s)])) continue;
+        nseg[size_t(s)] = kFloor;
+        gerr[size_t(s)] = e;
+      }
+    }
+  }
   for (double e : gerr) err_all = std::max(err_all, e);
   if (!std::isfinite(err_all))
     throw std::runtime_error("radial spline preparation encountered nonfinite values or derivatives");

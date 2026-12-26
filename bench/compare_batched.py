@@ -240,7 +240,6 @@ def make_runner(spec, systems, args, locals_):
     tool = spec["tool"]
     rng = np.random.default_rng(0)
     jitter = args.jitter
-    batch = len(systems)
 
     if tool in ("mace-serial", "turbomace-serial"):
         atoms = [a.copy() for a in systems]

@@ -39,6 +39,8 @@ Reuse graphs with a neighbour-list skin
 
 .. autofunction:: resolve_skin
 
+.. autofunction:: packed_skin
+
 .. autofunction:: check_skin
 
 .. autofunction:: skin_reference

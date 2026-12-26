@@ -119,6 +119,16 @@ turbomace.neighbors
 
    Atom-count threshold for choosing the automatic CUDA neighbour-list skin.
 
+.. py:data:: PACKED_SKIN
+             PACKED_SKIN_NEIGHBOURS
+
+   Widest automatic skin (Å) where the CUDA engine reads only the edges inside the cutoff, and the largest average
+   number of neighbours per atom that this skin may give the list.
+
+.. py:data:: PACKED_SKIN_GPUS
+
+   Compute capabilities, as (major, minor), of the GPUs that use this skin by default.
+
 turbomace.polar
 ---------------
 

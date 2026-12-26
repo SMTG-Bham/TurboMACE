@@ -315,7 +315,7 @@ print(result.log["energy"], result.log["bias"])
 - **Logs and results.** The log's `energy` is the potential without the bias, the new `bias` column is the bias energy, and `conserved` includes both. `result.energy`, its forces and stress are those of the biased run; `result.bias` is the bias's part of `result.energy`.
 - **Example.** [`examples/water_metad_md.py`](https://github.com/SMTG-Bham/TurboMACE/blob/main/examples/water_metad_md.py) runs well-tempered METAD on eight water molecules in one batch.
 - **Cost.** On a B200 a bias adds about 0.7 ms per step at one structure (0.4 ms of it the lost speculation) and 0.8 ms at 32 structures. PLUMED runs on the host while the device computes the model's forces. On a CPU it is within a few percent ([benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/plumed-md-2026-12-16.md)).
-- **What is supported.** Independent structures under `NVE`, a thermostat, a continuous barostat (which reads the bias's virial; PLUMED gets the moving box at every step) or `MonteCarloBarostat` (its trial volumes include the bias, and PLUMED is calculated again at the accepted geometry before its update), fully periodic or isolated, at constant temperatures, on one device. Each structure keeps its own PLUMED context, so the run may split into several batches. A `Ramp` target temperature works with managed inputs without `METAD` (a static bias does not depend on the temperature).
+- **What is supported.** (See the [support table](../reference/configuration.md#what-each-driver-supports) for MD and PIMD side by side.) Independent structures under `NVE`, a thermostat, a continuous barostat (which reads the bias's virial; PLUMED gets the moving box at every step) or `MonteCarloBarostat` (its trial volumes include the bias, and PLUMED is calculated again at the accepted geometry before its update), fully periodic or isolated, at constant temperatures, on one device. Each structure keeps its own PLUMED context, so the run may split into several batches. A `Ramp` target temperature works with managed inputs without `METAD` (a static bias does not depend on the temperature).
 - **What is refused, and why.** Each of these raises before PLUMED opens a file (#991):
   - **`METAD` or a passthrough input with a `Ramp` target temperature.** PLUMED takes kBT once, at setup (`setKbT`), and has no command to change it after `init`. Well-tempered `METAD` and OPES read it, so their bias would stay at the starting temperature while the thermostat follows the ramp.
   - **`domains=` and `MultiGPU`.** A structure split over ranks would need its positions gathered on one rank for PLUMED, and the bias forces and virial scattered back, at every step. Each structure's PLUMED context would also have to follow it across a `MultiGPU` split. Neither exists yet.
@@ -390,17 +390,25 @@ sample = sampler.run(alloy, temperature=300, cycles=20, swaps_per_cycle=200, pre
 
 ### Local energy changes in large cells
 
-A swap changes the energies of atoms near the two swapped sites only. With `local=True` the sampler evaluates just that neighbourhood. It caches the walker's neighbour graph and per-atom energies. For each proposal it then recomputes the atoms within two message-passing hops of either site, from the part of the graph within four hops.
+A swap changes the energies of atoms near the two swapped sites only. With `local=True` the sampler evaluates just what changes, from a cache of the walker, so the cost of a swap does not grow with the cell.
 
 ```python
 sample = sampler.run(big_alloy, temperature=1000, cycles=10, swaps_per_cycle=2000, local=True)
 ```
 
+There are two methods. `local=True` uses stored sums on the CPU and patches on CUDA. Pass a name to choose one.
+
+| `local=` | What a swap evaluates | Cache per walker |
+| --- | --- | --- |
+| `"sums"` (CPU only) | The messages that change, added to the stored message sums of each layer | Graph, features and message sums: about 43 kB per atom in fp64 and 24 kB in fp32 with 128 channels |
+| `"patch"` | The atoms within two message-passing hops of either site, from the part of the graph within four hops | Graph and per-atom energies: about 2.5 kB per atom |
+
 - **Same decisions.** The energy changes equal full evaluations to about 1e-11 eV in fp64, and to fp32's own rounding in fp32. A decision within `recheck` of its Metropolis threshold is made again from two full evaluations. So in fp64 the chain is that of full evaluations. In fp32 a decision within rounding of the threshold can still differ, as with `prefetch`, although none did in runs of 3,000 swaps at 19,652 and 42,592 atoms. The returned energies are full evaluations of the final structures.
-- **When it pays.** The neighbourhood of a swap in an fcc metal is about 6,000 atoms with MACE-OMAT-0 medium (6 Å cutoff). On 12 CPU threads a swap costs 5.4× less at 19,652 atoms and 3.1× less at 10,976. A B200 evaluates whole cells so quickly that local evaluation helps only from about 20,000 atoms (2.1× at 42,592). A walker whose neighbourhood is more than 60% of its cell (a third on CUDA) keeps the full path. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/swap-local-2026-12-15.md).
-- **Costs.** The cache is rebuilt after every MD block, which costs about one full evaluation plus some host work (0.1–0.9 s at 20,000 atoms). It holds the graph, about 50 MiB at 20,000 atoms.
+- **When it pays on the CPU.** On four cores with MACE-MPA-0 medium in fp64, a swap in fcc CuNi takes about 35 ms with stored sums. Patches take about 340 ms, and full evaluations 0.4 s at 5,324 atoms and 3 s at 42,592. Stored sums break even at about 250 atoms and are about twice as fast at 500. A walker whose swaps change more than 70% of its features keeps the full path. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/swap-sums-2026-12-24.md).
+- **When it pays on CUDA.** The neighbourhood of a swap in an fcc metal is about 6,000 atoms with a 6 Å cutoff. A B200 evaluates whole cells so quickly that patches help only from about 20,000 atoms (2.1× at 42,592). A walker whose patch is more than a third of its cell keeps the full path. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/swap-local-2026-12-15.md).
+- **Costs.** The cache is built again after every MD block, which costs one or two full evaluations plus some host work. Rounding errors collect in stored sums, so they also start again after about 1,000 updates per atom.
 - **Models.** It needs a TurboMACE model whose energy is a sum of local per-atom energies. Dispersion, charges, fields, multi-head selection, attention and gated readouts keep the full path with a warning, as do wrappers and other calculators.
-- It combines with `prefetch`: the prefetched candidates' neighbourhoods go to the model in one call.
+- **With `prefetch`.** Prefetched candidates' patches go to the model in one call. Stored sums take one swap at a time, so `prefetch` does nothing there.
 
 ### Blocks of cheap swaps with one corrected energy
 

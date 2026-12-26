@@ -21,7 +21,7 @@ and pass their paths. The six-bead 300 K fit of the PIGLET guide (``docs/guide/p
     curl -O $base/piglet/pigle-6_20_8_t.a -O $base/piglet/pigle-6_20_8_t.c -O $base/optimal/kh_8-4.a
     python -m bench.piglet_xml pigle-6_20_8_t.a pigle-6_20_8_t.c kh_8-4.a --beads 6 --temperature 300 \\
         --hw-kt 20 --centroid-max 4000 --decades 4 --output water-6beads.xml
-    python -m bench.pimd_gle_harmonic water-6beads.xml --temperature 300   # the guide's harmonic table
+    python -m bench.pimd_gle_harmonic water-6beads.xml --temperature 300   # its error for harmonic vibrations
     curl -O $base/quantum/qt-20_6.a -O $base/quantum/qt-20_6.c
     python -m bench.piglet_xml qt-20_6.a qt-20_6.c --quantum --temperature 300 --hw-kt 20 --output qt-300K.xml
 """

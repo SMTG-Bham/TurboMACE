@@ -14,11 +14,19 @@ from .embedding import features_from_atoms
 from ._displacement_store import (
     ASEForceCache, atoms_identity, checkpoint_store, geometry_key, model_identity,
 )
+from ._displacement_symmetry import (
+    SymmetricForces, crystal_operations, displacement_name, displacement_symmetry, repeated_cell,
+)
 
 
-def validate_settings(delta, max_atoms, max_batch, method, coloring=False):
+def validate_settings(delta, max_atoms, max_batch, method, coloring=False, coloring_hops=None):
     if not isinstance(coloring, (bool, np.bool_)):
         raise ValueError("coloring must be a boolean")
+    if coloring_hops is not None:
+        if isinstance(coloring_hops, (bool, np.bool_)) or coloring_hops not in (2, 3):
+            raise ValueError("coloring_hops must be 2 or 3, or None for the exact support")
+        if not coloring:
+            raise ValueError("coloring_hops needs coloring=True")
     if isinstance(delta, (bool, np.bool_)) or not isinstance(delta, (int, float, np.integer, np.floating)):
         raise ValueError("delta must be positive and finite")
     if not math.isfinite(delta) or delta <= 0:
@@ -122,17 +130,36 @@ def _supercell_info(info, repeats):
     return out
 
 
-def _phonon_geometries(atoms, repeats, delta):
-    """ASE's two-point, first-reference-cell recipe, without its private cache API."""
+def _phonon_geometries(atoms, repeats, delta, displacements=None):
+    """ASE's two-point, first-reference-cell recipe, without its private cache API. ``displacements`` restricts it to
+    the given ``(atom, axis, sign)``."""
     supercell = atoms.repeat(repeats)
     supercell.info = _supercell_info(atoms.info, repeats)
     yield "eq", supercell
-    for atom in range(len(atoms)):
-        for axis in range(3):
-            for sign in (-1, 1):
-                displaced = supercell.copy()
-                displaced.positions[atom, axis] += sign * delta
-                yield f"{atom}{'xyz'[axis]}{'+' if sign > 0 else '-'}", displaced
+    if displacements is None:
+        displacements = ((atom, axis, sign) for atom in range(len(atoms)) for axis in range(3) for sign in (-1, 1))
+    for atom, axis, sign in displacements:
+        displaced = supercell.copy()
+        displaced.positions[atom, axis] += sign * delta
+        yield displacement_name(atom, axis, sign), displaced
+
+
+def _alone(eq, columns, delta):
+    """The displaced structures that check grouped ``columns`` (atom, axis), under names that ASE does not read."""
+    for atom, axis in columns:
+        for sign in (-1, 1):
+            displaced = eq.copy()
+            displaced.positions[atom, axis] += sign * delta
+            yield f"{displacement_name(atom, axis, sign)} alone", displaced
+
+
+def _column_error(cache, atom, axis, delta):
+    """Largest difference (eV/Angstrom^2) in the raw force constants of one column between its grouped evaluation and
+    the one alone."""
+    minus, plus = (displacement_name(atom, axis, sign) for sign in (-1, 1))
+    grouped = cache[minus]["forces"] - cache[plus]["forces"]
+    alone = cache[f"{minus} alone"]["forces"] - cache[f"{plus} alone"]["forces"]
+    return float(np.abs(grouped - alone).max()) / (2 * delta)
 
 
 GATHER_JOBS = 256  # displacements per all-reduce when the results are gathered over MPI ranks
@@ -174,16 +201,23 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
     if (getattr(program, "meta", None) or {}).get("embedding"):
         features_from_atoms(program, atoms_list)
 
+    # symmetry decides which records are evaluated, not what they hold: a checkpoint serves runs with and without it
     physical_options = {k: v for k, v in config._options.items()
-                        if k not in ("max_atoms", "max_batch", "domains") and (k != "coloring" or v)}
+                        if k not in ("max_atoms", "max_batch", "domains", "symmetry", "symprec")
+                        and (k not in ("coloring", "coloring_hops") or v)}
     manifest = dict(kind=kind, ase=ase.__version__, settings=physical_options,
                     structures=[atoms_identity(atoms) for atoms in atoms_list], indices=selections)
     if checkpoint_dir is not None:
         manifest["model"] = model_identity(reference_model)
 
     with checkpoint_store(checkpoint_dir, manifest) as store:
-        analyses, records = [], []
+        analyses, records, symmetries = [], [], []
+        checks = [[] for _ in atoms_list]  # with truncated supports: the columns that are evaluated alone as well
         for i, (atoms, selected, bases) in enumerate(zip(atoms_list, selections, plans)):
+            symmetries.append(None)
+            if kind == "phonons" and config.symmetry:
+                operations = crystal_operations(atoms, model=reference_model, symprec=config.symprec)
+                symmetries[i] = displacement_symmetry(operations, *repeated_cell(len(atoms), config.supercell))
             working = atoms.copy()
             working.info = deepcopy(atoms.info)
             # ASE uses this name for its cache identity; the read-only adapter
@@ -224,17 +258,23 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
                         header = []
                     else:
                         # Only the first reference cell contributes active phonon columns.
-                        active = range(len(atoms))
-                        geometries = _phonon_geometries(atoms, config.supercell, config.delta)
+                        symmetry = symmetries[parent]
+                        wanted = None if symmetry is None else symmetry.computed
+                        active = range(len(atoms)) if wanted is None else sorted({site for site, _, _ in wanted})
+                        if wanted is not None:
+                            stats.rebuilt += 6 * len(atoms) - len(wanted)
+                        geometries = _phonon_geometries(atoms, config.supercell, config.delta, wanted)
                         header = [("reference", atoms)]
                     if eligible:
                         label, eq = next(geometries)
                         header.append((label, eq))
-                        support = plan(model, eq, active, config.delta)
+                        hops = config.coloring_hops
+                        support = plan(model, eq, active, config.delta, hops)
                         if support is not None:
-                            grouped = grouped_jobs(parent, eq, active, config.delta, support,
-                                                   records[parent], seen, store, stats)
-                            geometries = ()
+                            grouped, checks[parent] = grouped_jobs(
+                                parent, eq, active, config.delta, support, records[parent], seen, store, stats,
+                                None if kind == "vibrations" else wanted, hops)
+                            geometries = _alone(eq, checks[parent], config.delta)
                     geometries = chain(header, geometries)
                 for label, image in geometries:
                     if parent in failed:
@@ -268,7 +308,7 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
                     finish(job.parent, job.key, len(job.atoms), energy, forces)
                     continue
                 if not np.isfinite(energy):
-                    if len(job.members) == 1:
+                    if len(job.sites) == 1:
                         finish(job.parent, job.key, len(job.atoms), energy, forces, force_only=True)
                         continue
                     # The batch evaluator marks a failed group with NaNs. Retry
@@ -324,8 +364,14 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
             # readers consume fresh force copies directly from bounded storage;
             # no second displacement pass or per-displacement JSON is needed.
             analysis.cache = ASEForceCache(store, records[parent], store.directory)
+            if symmetries[parent] is not None:
+                analysis.cache = SymmetricForces(analysis.cache, symmetries[parent])
             atoms.calc = SinglePointCalculator(atoms, energy=energy, forces=forces)
+            grouping_error = None
             try:
+                if checks[parent]:
+                    grouping_error = max(_column_error(analysis.cache, *column, config.delta)
+                                         for column in checks[parent])
                 if hasattr(analysis, "assemble"):  # ConstrainedPlan: the reduced Hessian
                     def forces_of(label, records=records[parent]):
                         got = store.get_by_key(*records[label]) if label in records else None
@@ -350,6 +396,7 @@ def run_displacements(config, structures, *, kind, indices=None, return_stats=Fa
                 # Results own their assembled arrays, never the raw force store
                 # or its temporary spill files (also when analysis fails).
                 analysis.cache = {}
+            result.coloring_error = grouping_error
             results.append(result)
     result = results[0] if single else results
     return (result, stats) if return_stats else result

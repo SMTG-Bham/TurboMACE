@@ -67,7 +67,7 @@ taking their shorter path. Packing can change reduction order.
 | `device` | `"cpu"` | Choose `"cpu"`, `"cuda"`, `"hip"`, `"metal"` or `"hpu"`. CUDA, HIP and Gaudi2 accept an index such as `"cuda:1"`, defaulting to 0. `"hpu"` (Intel Gaudi2, in development) returns a `turbomace.gaudi.GaudiModel`; it needs `precision="fp32"`, the default spline options and no `spline_mem_budget`, and raises `NotImplementedError` at load for unsupported programs. See [Run on Intel Gaudi2](../guide/gaudi.md). |
 | `precision` | `"fp64"` | `"fp32"` or `"fp64"` network values. Metal requires fp32. `"mixed"` (CUDA only) is fp32 with faster, compensated half-precision linears and a float64 energy sum; see [Accuracy and validation](../accuracy.md#mixed-precision-cuda). |
 | `radial` | `"spline"` | Use `"exact"` to evaluate the radial network directly. |
-| `spline_tol` | `1e-7` | Relative interpolation target for each spline column. On eligible CUDA fp64 Bessel tables, the default also permits up to 1% more intervals within the table budget. See [CUDA Bessel tables](../accuracy.md#cuda-bessel-tables). |
+| `spline_tol` | `1e-7` | Relative interpolation target for each spline column. On eligible fp64 Bessel tables, the default also permits up to 1% more intervals within the table budget. See [Bessel tables](../accuracy.md#bessel-tables). |
 | `spline_mem_budget` | Device dependent | Table budget in bytes. CPU uses 4 GiB. [Metal](#metal-spline-memory) tries cubic tables up to 512 MiB, then quintic up to 1/16 of unified memory, bounded to 512 MiB–4 GiB. CUDA and HIP use 1/16 of device memory, bounded to 512 MiB–4 GiB. The optional B200 density copy must fit with the padded table and is capped at 1 MiB. Each interval takes 32 bytes in fp32 and mixed precision or 64 bytes in fp64. |
 | `elements` | `None` | Atomic numbers to prepare in advance. Otherwise the model prepares tables as elements appear. |
 | `head` | `None` | Select a head by name or index. With multiple heads, CPU can read each structure's `atoms.info["head"]`. Other engines use the file's default head and warn unless you select one. |
@@ -372,7 +372,8 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `PLUMED_KERNEL=path` | PLUMED kernel library for MD and PIMD biases. An explicit `PlumedBias(..., kernel=)` takes precedence. |
 | `PLUMED_OPES=1`, `PLUMED_SYMFUNC=1`, `PLUMED_MPI=1` | Build switches of `build_tools/install_plumed.sh`: add PLUMED's OPES module, add its symmetry functions (`Q4`, `Q6`, ... with the `adjmat`, `volumes` and `clusters` modules; the `Steinhardt` CV oracle), or build with the MPI compilers. All off by default. |
 | `TM_DET_SUM=0` | Use CUDA atomic per-system reductions for MD, relaxation and constraints. This changes repeatability. |
-| `TM_PLUMED_MPI_KERNEL=path` | Enable the shared OPES integration test with an MPI and OPES enabled PLUMED kernel. `MPIEXEC` selects the launcher (default `mpiexec`). |
+| `TM_PLUMED_MPI_KERNEL=path` | Enable the MPI test of shared histories and replica exchange, with a PLUMED kernel built with MPI and OPES. `MPIEXEC` selects the launcher (default `mpiexec`). |
+| `PLUMED_MPI_DRIVER=path` | Enable the tests of native walkers that share a history, with a wrapper that runs `mpirun -np 2 plumed driver "$@"` from such a kernel. |
 | `TM_IPI=path`, `TM_PIMD_MODEL=path` | Choose the reference i-PI executable and model for path-integral comparison tests. |
 | `TM_MD_FUSED=0` | Use tensor operations for captured MD half steps. On SM100 this also disables direct initial mass and index uploads, native CUB reductions, joint step counter reset, fused status checks and standard logging for eligible single-system NVE runs up to 32,768 atoms. |
 | `TM_MD_STRETCH=0` | Disable the automatic check for [collective motion](../guide/md.md#collective-motion) after frequent CUDA MD rebuilds or rollbacks. Deterministic mode also disables it. |
@@ -915,7 +916,7 @@ transposed products and exclude tiling, halos, alchemy, repeated weights and che
 | `TM_LAMMPS_SEARCH=0/1` | Whether the CUDA engine finds the neighbours of a LAMMPS run itself, without a LAMMPS neighbour list: never (0) or at any size (1). By default it does from 2^21 atoms per rank. Long-range models, `pair_style hybrid`, NULL types, `neigh_modify exclude`, molecular atom styles and `TM_LAMMPS_FOLD=0` always use the LAMMPS list. |
 | `TM_LAMMPS_STORE_EDGES=0/1` | When the engine finds the neighbours of a LAMMPS run, recompute the edges of every tile at each step (0) or store them (1, up to 2^31 - 1 edges). By default they are stored while they take less than 40% of the device memory (25% in fp64). |
 | `TM_SHARE_TABLES=0` | Keep one copy of the CPU spline tables per LAMMPS rank instead of one per NUMA node. |
-| `TM_SKIP_GHOSTS=0` | Process ghost rows in every layer of CPU or Metal halo runs. |
+| `TM_SKIP_GHOSTS=0` | Process ghost rows in every layer of CPU or Metal halo runs, and the sites that only send in swap Monte Carlo with stored message sums. |
 
 </details>
 
@@ -999,14 +1000,45 @@ paths in the same input order. See [the worked example](../guide/md.md#batch-ind
 | `kernel`, `logs` | `None` | Override the kernel (default `PLUMED_KERNEL`) and the per-input log paths. |
 | `charges` | `None` | Fixed atomic charges in elementary charges, one array per input. |
 
-For [a shared OPES history](../guide/pimd.md#share-an-opes-bias-across-mpi-walkers), pass an
+### What each driver supports
+
+| | `MD.run` | `pimd` | `PlumedReplicas.run` |
+| --- | --- | --- | --- |
+| Managed inputs | [Tested subset](../guide/pimd.md#use-a-plumed-centroid-bias) | Tested subset | With `exchange=`: `RESTRAINT`, no `METAD` |
+| Passthrough inputs | Any action in the kernel | Any action in the kernel | One shared `OPES_METAD` or `METAD` history |
+| `backend` | `"python"` or `"native"` | `"python"` or `"native"` | `"python"`; either with `exchange=` |
+| Extra kernel modules | Those the input uses, such as `PLUMED_OPES=1` | Those the input uses | `PLUMED_MPI=1` for a shared history |
+| `ENERGY` (passthrough) | Yes | With `beads=1` | Not tested |
+| Changing cell | Continuous barostats and `MonteCarloBarostat` | Centroid barostat | No |
+| Temperature `Ramp` | Managed inputs without `METAD` | No | No |
+| Replica exchange | Managed inputs; `METAD` not under `MonteCarloBarostat` | No: use `DistanceRestraint` or `PlumedReplicas` | With `exchange=` |
+| Several GPUs | No | `MultiGPU`, whole walkers | One per rank |
+| Continue a managed run | No | From its checkpoints | From every rank's checkpoints |
+| Continue a passthrough run | `first_step` and `continuation=True` | Checkpoints and `continuation=True` | Checkpoints, the shared files and `continuation=True` |
+| `COMMITTOR` stop request | Ends that structure | Ends that walker | Refused |
+
+- **Devices.** Tested on the CPU and CUDA. MD refuses Metal, whose state is float32. `MultiGPU.pimd` keeps each walker
+  on one device.
+- **Also refused.** In MD: `domains=`, HMA, structures that are periodic in some directions only, and Monte Carlo moves
+  other than `MonteCarloBarostat`. The [MD guide](../guide/md.md#bias-a-run-with-plumed) gives the reasons. In `pimd`:
+  Suzuki-Chin and PIGLET sampling, and Takahashi-Imada reweighting.
+- **Cost.** A bias adds about 0.7 ms per MD step on a B200 and 0.2 ms on eight CPU threads
+  ([benchmark](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/plumed-md-2026-12-16.md)).
+
+### Coordinate MPI ranks
+
+For [a shared OPES or metadynamics history](../guide/pimd.md#share-a-plumed-history-across-mpi-walkers), pass an
 `mpi4py` intracommunicator of at least two ranks to `PlumedReplicas`. Its `run` method takes
 one ASE structure, one model, `bias=PlumedBias(..., policy="passthrough", backend="python")`
 and fixed-cell `pimd` options per rank. It assigns `structure_ids` by group rank.
 Model identities and inputs must match across ranks. Device placement may differ.
-For [coordinated continuation](../guide/pimd.md#resume-a-shared-opes-run), set
+For [coordinated continuation](../guide/pimd.md#resume-a-shared-history), set
 `continuation=True` only when all per-rank checkpoints and the shared PLUMED
-files match. The driver reads the state paths from the OPES action.
+files match. The driver reads the paths from the action that holds the history.
+
+With `exchange=ReplicaExchange(interval)`, `run` instead takes one managed input with fixed restraints per rank
+and [exchanges paths between neighbouring ranks](../guide/pimd.md#exchange-windows-between-mpi-ranks). Either
+backend and any PLUMED kernel work.
 
 The native context is built only with `-DTURBOMACE_PLUMED_ROOT=/path/to/plumed` at CMake configuration; see
 [the build instructions](https://github.com/SMTG-Bham/TurboMACE/blob/main/build_tools/README.md#optional-native-plumed-context-852).

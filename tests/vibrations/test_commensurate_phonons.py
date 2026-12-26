@@ -5,55 +5,11 @@ from itertools import product
 
 import numpy as np
 import pytest
-from ase import Atoms, units
+from ase import Atoms
 from ase.build import bulk
-from ase.neighborlist import neighbor_list
 
-from support.vibration_helpers import BatchPotential
+from support.vibration_helpers import PHONON_ENERGY, MorsePairs
 from turbomace.phonons import CommensuratePhonons, Phonons, commensurate_supercell
-
-FACTOR = units._hbar * 1e10 / np.sqrt(units._e * units._amu)
-
-
-class MorsePairs(BatchPotential):
-    """A Morse pair potential with a hard cutoff, over every periodic image (anharmonic, any cell)."""
-
-    def __init__(self, depth=0.4, width=1.3, r0=2.4, cutoff=5.0):
-        super().__init__()
-        self.depth, self.width, self.r0, self.r_max = depth, width, r0, cutoff
-
-    def derivatives(self, r):
-        e = np.exp(-self.width * (r - self.r0))
-        return (self.depth * (1 - e) ** 2 - self.depth, 2 * self.depth * self.width * e * (1 - e),
-                2 * self.depth * self.width**2 * e * (2 * e - 1))
-
-    def evaluate(self, atoms):
-        i, j, d = neighbor_list("ijD", atoms, self.r_max)
-        r = np.linalg.norm(d, axis=1)
-        v, dv, _ = self.derivatives(r)
-        forces = np.zeros((len(atoms), 3))
-        np.add.at(forces, i, (dv / r)[:, None] * d)
-        return 0.5 * float(v.sum()), forces
-
-    def checkpoint_fingerprint(self):
-        return {"potential": "morse-pairs", "params": [self.depth, self.width, self.r0, self.r_max]}
-
-    def energies(self, atoms, q):
-        """Exact harmonic phonon energies (eV, signed) at scaled q: the lattice sum of the analytic Hessian."""
-        i, j, d, s = neighbor_list("ijDS", atoms, self.r_max)
-        r = np.linalg.norm(d, axis=1)
-        _, dv, d2v = self.derivatives(r)
-        u = d / r[:, None]
-        k = d2v[:, None, None] * u[:, :, None] * u[:, None, :] + (dv / r)[:, None, None] * (
-            np.eye(3) - u[:, :, None] * u[:, None, :])
-        n = len(atoms)
-        dyn = np.zeros((n, 3, n, 3), dtype=complex)
-        for a, b, kk, ss in zip(i, j, k, s):
-            dyn[a, :, b, :] -= kk * np.exp(-2j * np.pi * (q @ ss))
-            dyn[a, :, a, :] += kk
-        m = np.repeat(atoms.get_masses() ** -0.5, 3)
-        w2 = np.linalg.eigvalsh(dyn.reshape(3 * n, 3 * n) * m[:, None] * m[None, :])
-        return FACTOR * np.sign(w2) * np.sqrt(np.abs(w2))
 
 
 def skew_crystal(a=2.5):
@@ -122,7 +78,7 @@ def test_gamma_soft_modes_degeneracies_and_modes():
         d = res.dynamical_matrix(i)
         v = res.modes[i].reshape(6, 6) * np.sqrt(np.repeat(atoms.get_masses(), 3))
         np.testing.assert_allclose(v @ v.conj().T, np.eye(6), atol=1e-10)
-        w2 = np.sign(res.energies[i]) * (res.energies[i] / FACTOR) ** 2
+        w2 = np.sign(res.energies[i]) * (res.energies[i] / PHONON_ENERGY) ** 2
         np.testing.assert_allclose(d @ v.T, v.T * w2, atol=1e-8)
     # a stretched cubic lattice beyond the Morse inflection is unstable: signed (negative) energies, degenerate pairs
     cubic = Atoms("Ar", cell=np.eye(3) * 3.4, pbc=True)
@@ -178,7 +134,57 @@ def test_symmetry_copies_agree_with_direct_points():
         sym.dynamical_matrix(1)
 
 
+def test_hexagonal_rotations_relate_the_right_points():
+    """In a cell with a 120 degree angle, a rotation acts on wave vectors by its inverse and not by its transpose."""
+    zno = bulk("ZnO", "wurtzite", a=3.28, c=5.28, u=0.379)
+    model = MorsePairs(r0=1.9, cutoff=4.1)
+    mesh = [[i / 4, j / 4, 0.] for i in range(4) for j in range(4)][1:]
+    out = CommensuratePhonons(model, delta=1e-3).run(zno, mesh)
+    direct = CommensuratePhonons(model, delta=1e-3, symmetry=False).run(zno, mesh)
+    assert len(set(out.equivalent.tolist())) == 3  # M, half way to M, and three quarters of the way to K
+    np.testing.assert_allclose(out.energies, direct.energies, atol=1e-6)
+
+
+def perovskite(a=3.94):
+    return Atoms("SrTiO3", scaled_positions=[[0, 0, 0], [.5, .5, .5], [.5, .5, 0], [.5, 0, .5], [0, .5, .5]],
+                 cell=[a] * 3, pbc=True)
+
+
+def test_isotopes_and_per_atom_arrays_distinguish_wave_vectors():
+    """The three X points of a cubic perovskite are equivalent until one oxygen is an isotope or carries its own input."""
+    atoms, model = perovskite(), MorsePairs(r0=1.9, cutoff=4.1)
+    qs = [[0.5, 0, 0], [0, 0.5, 0], [0, 0, 0.5]]
+    assert CommensuratePhonons(model).plan(atoms, qs)[1].tolist() == [0, 0, 0]
+    labelled = atoms.copy()
+    labelled.new_array("site_charge", np.array([0., 0., 1., 0., 0.]))  # on the oxygen of the xy plane
+    assert CommensuratePhonons(model).plan(labelled, qs)[1].tolist() == [0, 0, 2]
+    masses = atoms.get_masses()
+    masses[2] = 17.999
+    atoms.set_masses(masses)
+    out = CommensuratePhonons(model).run(atoms, qs)
+    assert out.equivalent.tolist() == [0, 0, 2]
+    direct = CommensuratePhonons(model, symmetry=False).run(atoms, qs)
+    np.testing.assert_allclose(out.energies, direct.energies, atol=1e-9)
+    assert np.abs(direct.energies[0] - direct.energies[2]).max() > 1e-3  # eV: the isotope matters here
+
+
+def test_the_automatic_plan_counts_the_displacements_that_symmetry_leaves():
+    """X, M and R of a cubic crystal: a cell of 4 and one of 2 have fewer atoms than one 2 x 2 x 2 cell, but they are
+    less symmetric and need more displacements each."""
+    atoms, model = perovskite(), MorsePairs(r0=1.9, cutoff=4.1)
+    qs = [[0.5, 0, 0], [0.5, 0.5, 0], [0.5, 0.5, 0.5]]
+    auto = CommensuratePhonons(model).run(atoms, qs)
+    small = CommensuratePhonons(model, plan="nondiagonal").run(atoms, qs)
+    assert [c.size for c in auto.supercells] == [8] and [c.size for c in small.supercells] == [4, 2]
+    assert auto.evaluations == 4 and auto.atoms_evaluated < small.atoms_evaluated
+    np.testing.assert_allclose(auto.energies, small.energies, atol=2e-6)
+    every = CommensuratePhonons(model, symmetry=False).run(atoms, qs)
+    assert [c.size for c in every.supercells] == [4, 2] and every.evaluations == 60
+
+
 def test_rejects_bad_settings():
+    with pytest.raises(ValueError, match="symprec"):
+        CommensuratePhonons(MorsePairs(), symprec=0)
     with pytest.raises(ValueError, match="plan"):
         CommensuratePhonons(MorsePairs(), plan="smallest")
     with pytest.raises(ValueError, match="delta"):

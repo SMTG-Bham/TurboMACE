@@ -35,12 +35,10 @@ import argparse
 import json
 import os
 import platform
-import re
 import signal
 import socket
 import statistics
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -378,7 +376,6 @@ def load_tm(case, m=None):
 def build_tm(case):
     import numpy as np
     import torch
-    import turbomace
 
     m = resolve(case["model"])
     if m["tm"] is None:
@@ -463,8 +460,6 @@ def ase_runner(at, calc, want_f, want_s):
 
 
 def build_mt(case, cueq=False, force_dtype=None, oeq=False):
-    import numpy as np
-    import torch
     from mace import data as mace_data
     from mace.tools import torch_geometric, torch_tools
 
@@ -573,7 +568,6 @@ def _ts_runner(case, model, dtype):
     """torch-sim ``ModelInterface`` forward on a SimState of the batch; positions are replaced by one of 8
     jittered copies (1e-3 A, inside any Verlet skin) each call, so a model that reuses its neighbour list
     does so as it would in dynamics."""
-    import numpy as np
     import torch
     import torch_sim as ts
 

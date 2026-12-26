@@ -677,7 +677,6 @@ class Runtime:
         n = int(L.tmg_plan_size(plan))
         kinds = [L.tmg_plan_kind(plan, i) for i in range(n)]
         launches = [i for i, k in enumerate(kinds) if k == 0]
-        parts, i, n_rec, n_fused = [], 0, 0, 0
 
         def try_fuse(i0, i1):
             sub = L.tmg_plan_slice(plan, i0, i1)
@@ -733,8 +732,7 @@ class Runtime:
     def _plan_fuse_search(self, plan: int, n: int, launches, min_run: int, try_fuse):
         """plan_fuse_greedy's search: ((new plan, recipes, launches fused), runs)."""
         L = self.L
-        parts, i, n_rec, n_fused, runs = [], 0, 0, 0, []
-
+        parts, n_rec, n_fused, runs = [], 0, 0, []
         start = 0
         while start < len(launches):
             i0 = launches[start] if start else 0  # commands before the first launch join the first run
@@ -755,13 +753,11 @@ class Runtime:
                 n_rec += 1
                 n_fused += best[3]
                 start = best[1] + 1
-                i = best[2]
             else:
                 end = launches[start + 1] if start + 1 < len(launches) else n
                 parts.append(L.tmg_plan_slice(plan, i0, end))
                 runs.append([i0, end, 0])
                 start += 1
-                i = end
         if not n_rec:
             for p in parts:
                 L.tmg_plan_free(p)

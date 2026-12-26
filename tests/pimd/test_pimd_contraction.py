@@ -12,9 +12,10 @@ import pytest
 import torch
 from ase import Atoms
 
-from support.pimd_helpers import HarmonicTrap
+from support.pimd_helpers import Crash, HarmonicTrap, NaNBeyond, VolumeEinstein, crash_after
 from support.devices import cuda_available
-from turbomace.pimd import PILE, pimd
+from turbomace import units
+from turbomace.pimd import PILE, CentroidBias, ReplicaExchange, pimd
 from turbomace.pimd.forces import Contraction
 
 from turbomace.pimd.normal_modes import contract, contraction, expand_forces, transform
@@ -141,6 +142,15 @@ def test_equilibrium_report_pairs_walkers_for_uncertainty():
     assert paired_comparisons(runs)["four"]["kinetic_cv_meV_per_molecule"] == dict(mean=10.0, sem=None)
 
 
+def test_equilibrium_cases_name_beads_and_interval():
+    from examples.pimd.dispersion_contraction import contraction_case
+
+    assert [contraction_case(c) for c in ("base", "full", "4", "32", "4/8")] == ["base", "full", "4", "32", "4/8"]
+    for bad in ("0", "33", "4/", "4/0", "/4", "x", "4/x", "-1"):
+        with pytest.raises(ValueError, match="a case is"):
+            contraction_case(bad)
+
+
 def test_fixed_path_screen_matches_analytic_centroid_contraction():
     from examples.pimd.dispersion_contraction import screen_path
 
@@ -196,6 +206,177 @@ def test_contraction_arguments_are_checked():
         pimd(_hydrogens(1), HarmonicTrap(K1), beads=4, steps=1, contraction=Contraction(HarmonicTrap(K1), beads=8))
     with pytest.raises(TypeError, match="Contraction"):
         pimd(_hydrogens(1), HarmonicTrap(K1), beads=4, steps=1, contraction=2)
+
+
+@pytest.mark.parametrize("P2, interval", [(1, 4), (2, 3), (8, 4)])
+def test_interval_is_multiple_time_stepping(P2, interval):
+    """Kicks with ``interval`` times the correction at its multiples and without it between them (#1069), against the
+    harmonic ring propagated with a matrix exponential. The logged energies and forces hold the correction once."""
+    from scipy.linalg import expm
+
+    P, T, dt, steps = 8, 300.0, 0.4, 24
+    kw = dict(beads=P, temperature=T, timestep=dt, thermostat=None, seed=6, init="free", log_interval=interval,
+              trajectory_interval=interval, beads_in_trajectory=True)
+    base, full = HarmonicTrap(K1), HarmonicTrap(K1 + K2)
+    start = pimd(_hydrogens(), HarmonicTrap(K1), steps=0, **kw)
+    res = pimd(_hydrogens(), base, steps=steps, contraction=Contraction(full, beads=P2, interval=interval), **kw)
+    # The correction costs one call of each model on its beads, or of the full model alone on all beads.
+    assert full.calls == steps // interval + 1
+    assert base.calls == steps + 1 + (full.calls if P2 < P else 0)
+
+    m, one, zero = _hydrogens()[0].get_masses()[0], np.eye(P), np.zeros((P, P))
+    ring = m * (P * units.kB * T / units.hbar) ** 2 * (2 * one - np.roll(one, 1, 0) - np.roll(one, -1, 0))
+    free = expm(dt * units.fs * np.block([[zero, one / m], [-ring, zero]]))
+    T2 = contraction(P, P2)
+    change = K2 * P / P2 * T2.T @ T2
+
+    def kick(n):
+        k = K1 * one + (0 if n % interval else interval) * change
+        return np.block([[one, zero], [-0.5 * dt * units.fs * k, one]])
+
+    total = np.eye(2 * P)
+    for n in range(steps):
+        total = kick(n + 1) @ free @ kick(n) @ total
+    for a, b in zip(res, start):
+        expected = total @ np.concatenate([b.beads, b.bead_momenta]).reshape(2 * P, -1)
+        np.testing.assert_allclose(np.concatenate([a.beads, a.bead_momenta]).reshape(2 * P, -1), expected,
+                                   atol=1e-10)
+        q = a.trajectory  # [frames, P, atoms, 3]
+        f = -np.einsum("st,ftia->fsia", K1 * one + change, q)
+        np.testing.assert_allclose(a.log["potential"], -0.5 * (q * f).sum((1, 2, 3)) / P, rtol=1e-11)
+        virial = 0.5 * ((q - q.mean(1, keepdims=True)) * f).sum((1, 2, 3)) / P
+        np.testing.assert_allclose(a.log["kinetic_cv"], 4.5 * units.kB * T - virial, rtol=1e-11)
+        np.testing.assert_allclose(a.centroid_forces, f.mean(1), atol=1e-11)
+
+
+def test_interval_keeps_the_energy_and_the_pressure():
+    """Without a thermostat the logged ``conserved`` is flatter with the correction every 4 steps of 0.1 fs than with
+    every force at steps of 0.4 fs. The last row of energies and pressures is that of the same path on its own."""
+    kw = dict(beads=8, temperature=300.0, thermostat=None, seed=6, init="free")
+    spread = []
+    for M in (1, 4):
+        run, = pimd(_hydrogens(1), HarmonicTrap(K1), contraction=Contraction(HarmonicTrap(K1 + K2), 2, M),
+                    timestep=0.4 / M, steps=500 * M, log_interval=5 * M, **kw)
+        spread.append(np.ptp(run.log["conserved"]))
+    assert spread[1] < 0.5 * spread[0], spread
+
+    sites = 2.5 * (np.indices((2, 2, 2)).reshape(3, -1).T + 0.25)
+    crystal = Atoms("H8", positions=sites, cell=5 * np.eye(3), pbc=True)
+    weak, strong = (VolumeEinstein(k, 1.5, sites, crystal.cell.array) for k in (K1, K1 + K2))
+    kw = dict(beads=4, temperature=300.0, timestep=0.5, init="free", thermostat=PILE(tau=20.0), log_interval=4,
+              log_stress=True)
+    run = pimd(crystal, weak, steps=8, contraction=Contraction(strong, beads=2, interval=4), **kw)
+    alone = pimd(crystal, weak, steps=0, contraction=Contraction(strong, beads=2), initial_beads=[run.beads], **kw)
+    for name in ("potential", "kinetic_cv", "kinetic_prim", "ti_correction", "pressure_cv", "stress_cv_xy"):
+        np.testing.assert_allclose(run.log[name][-1], alone.log[name][0], rtol=1e-9, atol=1e-12)
+
+
+@pytest.mark.parametrize("calls, saved", [(10, 6), (12, 8), (14, 10)])
+def test_interval_continues_from_any_checkpoint(calls, saved, tmp_path):
+    """A checkpoint between two applications of the correction, or at one, continues bit for bit."""
+    from turbomace.pimd.checkpoint import latest, read_meta
+
+    kw = dict(beads=4, temperature=300.0, timestep=0.5, steps=16, thermostat=PILE(tau=20.0), seed=4, init="free",
+              log_interval=4, contraction=Contraction(HarmonicTrap(K1 + K2), beads=2, interval=4))
+    ref = pimd(_hydrogens(), HarmonicTrap(K1), **kw)
+    kw.update(checkpoint_dir=tmp_path, checkpoint_interval=2)
+    with pytest.raises(Crash):
+        pimd(_hydrogens(), crash_after(HarmonicTrap(K1), calls), **kw)
+    assert read_meta(latest(tmp_path))["step"] == saved
+    with pytest.raises(ValueError, match="different contraction"):
+        pimd(_hydrogens(), HarmonicTrap(K1), **dict(kw, contraction=Contraction(HarmonicTrap(K1 + K2), beads=2)))
+    for a, b in zip(pimd(_hydrogens(), HarmonicTrap(K1), **kw), ref):
+        np.testing.assert_array_equal(a.beads, b.beads)
+        np.testing.assert_array_equal(a.bead_momenta, b.bead_momenta)
+        np.testing.assert_array_equal(a.log, b.log)
+
+
+class _StopsWalkerZero(CentroidBias):
+    """No bias. The first of three walkers asks to stop at step ``at``."""
+
+    def __init__(self, at):
+        self.at, self.asks = at, []
+
+    def describe(self):
+        return {"type": "stop", "at": self.at}
+
+    def evaluate(self, step, state, checkpoint=False, centroids=None):
+        return torch.zeros(state.W), torch.zeros(state.A, 3), None
+
+    def commit(self, step):
+        self.asks = [0] if step == self.at else []
+
+    def stopped(self):
+        return self.asks
+
+    def drop(self, walkers):
+        self.asks = []
+
+
+@pytest.mark.parametrize("sync", [1, 8])
+def test_interval_when_walkers_end(sync, monkeypatch):
+    """Walkers that fail or stop, between two applications of the correction or at one, leave the others' bits alone. A
+    stopped walker's energy holds the correction."""
+    monkeypatch.setenv("TM_PIMD_SYNC", str(sync))
+    kw = dict(beads=4, temperature=300.0, timestep=0.5, steps=24, thermostat=PILE(tau=20.0), seed=4, init="free",
+              log_interval=4, contraction=Contraction(HarmonicTrap(K1 + K2), beads=2, interval=4))
+    good = _hydrogens(3)
+    ref = pimd(good, HarmonicTrap(K1), structure_ids=[1, 2, 3], **kw)
+    ended = []
+    for radius in (0.38, 0.39, 0.41):
+        walkers = [Atoms("HeH2", positions=good[0].positions + 0.1)] + good
+        failed, *rest = pimd(walkers, NaNBeyond(radius, K1), structure_ids=[0, 1, 2, 3], **kw)
+        assert failed.failed
+        ended.append(failed.steps + 1)
+        for a, b in zip(rest, ref):
+            np.testing.assert_array_equal(a.beads, b.beads)
+            np.testing.assert_array_equal(a.log["energy"], b.log["energy"])
+    assert {n % 4 == 0 for n in ended} == {True, False}, ended  # failures at both kinds of step
+    for at in (6, 8):
+        stopped, *rest = pimd(good, HarmonicTrap(K1), structure_ids=[1, 2, 3], bias=_StopsWalkerZero(at), **kw)
+        assert stopped.stopped and stopped.steps == at
+        q, q2 = stopped.beads, np.einsum("st,tia->sia", contraction(4, 2), stopped.beads)
+        assert stopped.energy == pytest.approx(0.5 * K1 * (q * q).sum() / 4 + 0.5 * K2 * (q2 * q2).sum() / 2, rel=1e-12)
+        for a, b in zip(rest, ref[1:]):
+            np.testing.assert_array_equal(a.beads, b.beads)
+
+
+def test_interval_with_replica_exchange():
+    """After a swap both walkers go on with the correction of their new paths: ``conserved`` stays continuous, and the
+    logged energies are those of the paths."""
+    kw = dict(beads=4, temperature=[240.0, 300.0, 340.0], timestep=0.1, seed=10, init="free", steps=80, log_interval=4,
+              thermostat=None, trajectory_interval=4, beads_in_trajectory=True, exchange=ReplicaExchange(interval=8))
+    res = pimd(_hydrogens(3), HarmonicTrap(K1), contraction=Contraction(HarmonicTrap(K1 + K2), 1, interval=4), **kw)
+    assert sum(r.exchanges[1] for r in res) > 3
+    for r in res:
+        q, centroid = r.trajectory, r.trajectory.mean(1)
+        energy = 0.5 * K1 * (q ** 2).sum((-1, -2)).mean(1) + 0.5 * K2 * (centroid ** 2).sum((-1, -2))
+        np.testing.assert_allclose(r.log["potential"], energy, rtol=1e-12)
+        assert np.ptp(r.log["conserved"]) < 0.01 * r.log["conserved"].mean()
+
+
+def test_interval_arguments_are_checked():
+    full = HarmonicTrap(K1 + K2)
+    for bad in (0, 1.5, True):
+        with pytest.raises(ValueError, match="interval must be a positive integer"):
+            Contraction(full, beads=1, interval=bad)
+    kw = dict(beads=4, steps=8, log_interval=4, contraction=Contraction(full, beads=1, interval=4))
+    for name, value in (("steps", 6), ("log_interval", 2), ("trajectory_interval", 6)):
+        with pytest.raises(ValueError, match=f"{name} must be a multiple"):
+            pimd(_hydrogens(1), HarmonicTrap(K1), **dict(kw, **{name: value}))
+    with pytest.raises(ValueError, match="exchange interval must be a multiple"):
+        pimd(_hydrogens(2), HarmonicTrap(K1), temperature=[300.0, 330.0], exchange=ReplicaExchange(interval=2), **kw)
+
+    class ReadsTheEnergy(_StopsWalkerZero):
+        def evaluate_with_model(self, step, state, energy, forces, checkpoint=False, centroids=None):
+            return self.evaluate(step, state)
+
+    with pytest.raises(ValueError, match="one bead with a bias"):
+        pimd(_hydrogens(1), HarmonicTrap(K1), bias=ReadsTheEnergy(0), **dict(kw, beads=1))
+    same = [pimd(_hydrogens(1), full, **dict(kw, contraction=c))[0].beads for c in (None, Contraction(full, 1, 4))]
+    np.testing.assert_array_equal(*same)  # one model is its own correction
+    assert "interval" not in Contraction(full, beads=1).to_dict()  # as in manifests from before there was one
+    assert Contraction(full, beads=1, interval=4).to_dict()["interval"] == 4
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.cuda)])

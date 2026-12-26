@@ -7,7 +7,6 @@ energies for the forces and the strain derivative, and the unchanged D3(BJ) bits
 
 import json
 import itertools
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -156,7 +155,6 @@ def test_d2_forces_and_strain_derivative_by_finite_differences():
 
 def test_d2_has_no_coordination_number_dependence_and_rejects_heavy_elements():
     numbers, positions = _atoms()
-    cell = _cell()
     config = Dispersion(model="d2", method="b3lyp", cutoff=CUT)
     pair = _evaluate(config, numbers[:2], positions[:2], np.zeros((3, 3)), pbc=(False,) * 3)
     far = _evaluate(config, numbers[:2] + [6], np.vstack([positions[:2], [[30.0, 0, 0]]]), np.zeros((3, 3)),

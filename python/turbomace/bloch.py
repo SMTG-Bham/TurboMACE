@@ -29,7 +29,7 @@ import torch
 from .program import Program
 from .reference.executor import ReferenceExecutor
 
-__all__ = ["BlochHessian", "force_constants", "dynamical_matrices"]
+__all__ = ["BlochHessian", "force_constants", "dynamical_matrices", "gamma_limit"]
 
 # ops whose gathers from senders are routed through ReferenceExecutor._sender, and which need no per-structure inputs
 _OPS = {"embed", "radial", "zbl", "linear", "elem_linear", "conv", "edge_sum", "node_div", "add", "act", "edge_mlp",
@@ -194,3 +194,36 @@ def dynamical_matrices(program, atoms, qpoints, masses: Optional[np.ndarray] = N
     eig = np.linalg.eigvalsh(D)  # eV / (A^2 amu)
     scale = _hbar * math.sqrt(_e / _amu) * 1e10 / _e  # hbar sqrt(eV / (A^2 amu)) in eV
     return D, np.sign(eig) * np.sqrt(np.abs(eig)) * scale
+
+
+def gamma_limit(program, atoms, direction, *, becs, dielectric, modes=False, **kw):
+    """Phonon energies of a polar insulator as ``q`` approaches Gamma along a Cartesian ``direction``.
+
+    Message passing reaches a few cutoffs, so ``Phi(q)`` of a local model is continuous at Gamma and has no splitting of
+    longitudinal and transverse optical modes. This adds the dipole-dipole term of the limit to ``Phi(0)``, in the same
+    conventions as :meth:`turbomace.phonons.PhononResult.gamma_limit`. No other wave vector is corrected.
+
+    Parameters
+    ----------
+    program, atoms
+        As for :class:`BlochHessian`. The cell must be neutral; its masses enter the modes.
+    direction : array_like
+        Nonzero Cartesian direction (3,). For fractional reciprocal coordinates use ``hkl @ atoms.cell.reciprocal()``.
+    becs : array_like
+        Born effective charges (n, 3, 3) in e, field axis first, that sum to zero over the atoms.
+    dielectric : array_like
+        Clamped-ion relative dielectric tensor (3, 3).
+    modes : bool
+        Also return Cartesian displacements (3n, n, 3), normalised to unit mass norm.
+    **kw
+        ``dtype`` and ``device`` of :class:`BlochHessian`.
+
+    Returns
+    -------
+    energies : numpy.ndarray
+        ``(3n,)`` in eV, ascending; an unstable mode is negative.
+    """
+    from .phonons import _gamma_limit
+
+    return _gamma_limit(atoms, lambda: force_constants(program, atoms, [[0.0, 0.0, 0.0]], **kw)[0].real, direction,
+                        becs, dielectric, modes)

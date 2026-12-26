@@ -405,7 +405,7 @@ class GaudiConv:
         """Receiver pass (and segment sum) from dE/dout at device address Ga. The per-edge dE/dY and
         dE/dt stay on the card in ``self.gyr`` ([64, E], lanes ``self.lanes``) for the dE/dvec kernel;
         returns the device address of dE/dH (or None)."""
-        m, rt, s, g = self.m, self.m.rt, self.spec, self.m.g
+        m, s, g = self.m, self.spec, self.m.g
         N, E, C = g["N"], g["E"], self.C
         self.gyr = gyr = self.buf.get("gyr", E * 64 * 4)
         if self.z:
@@ -535,7 +535,7 @@ class GaudiSymcon:
         return g["N"], s.C, g["nnch"]
 
     def forward_dev(self, Xa: int) -> int:
-        rt, s, m = self.m.rt, self.spec, self.m
+        s, m = self.spec, self.m
         N, C, nn = self._common()
         self.xa = Xa
         out = self.buf.get("out", N * s.rows_out * C * 4)
@@ -2440,7 +2440,7 @@ class GaudiModel:
 
     def _node_div_bwd(self, op, k, g: int) -> int:
         """dE/dx = g / den (row scale) and, for the host, per-row sums of g * x (dE/drho, see _host_terms)."""
-        rt, b, N = self.rt, self.buf, self.g["N"]
+        rt, b = self.rt, self.buf
         name = op.inputs[0]
         ctx = self._nd[op.output]
         _, den, sa, x, R, _, rownode, col, _ = ctx

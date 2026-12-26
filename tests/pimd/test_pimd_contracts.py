@@ -308,7 +308,8 @@ def test_top_level_namespace_is_the_user_api():
         "pimd", "PIMDResult", "PIMDStats", "LOG_DTYPE", "read_log", "PILE", "CentroidBias", "DistanceRestraint",
         "NativeCentroidBias", "PlumedBias", "PlumedReplicas", "ReplicaError",
         "UmbrellaWindows", "umbrella", "umbrella_pmf", "PMF", "free_energy_profile", "read_colvar",
-        "mean_and_error", "statistical_inefficiency", "subsample", "isotope_free_energy", "IsotopeTI", "isotope_fep",
+        "mean_and_error", "pooled_mean", "statistical_inefficiency", "subsample", "isotope_free_energy", "IsotopeTI",
+        "isotope_fep",
         "IsotopeFEP", "IsotopeFEPComparison", "rpmd", "RPMDCorrelation", "rpmd_rate", "RPMDRate", "PIMDFrame", "read_trajectory",
         "replica_mean", "CartesianCV", "DistanceCV", "spectrum", "kinetic_isotope_effect", "KineticIsotopeEffect",
         "CentroidBarostat", "quantum_excess_free_energy", "QuantumExcess",
@@ -343,6 +344,27 @@ def test_cayley_free_ring_step_is_a_slower_rotation():
     torch.testing.assert_close(e1[1:], e0[1:], rtol=1e-12, atol=0)
     with pytest.raises(ValueError, match="free_ring"):
         free_ring_coefficients(omega, mass, dt, "trotter")
+
+
+@pytest.mark.parametrize("scheme", ["exact", "cayley"])
+def test_two_half_steps_make_one_free_ring_step(scheme):
+    """``half=True`` is the square root of the step, however stiff the mode. Two Cayley steps over ``dt/2`` are not
+    one over ``dt``, and turn the stiffest modes by more than half a circle (#1065)."""
+    P, dt = 8, 0.7
+    omega = torch.as_tensor(np.outer(frequencies(P), [0.5, 30.0]))
+    mass = torch.tensor([1.008, 2.014], dtype=torch.float64)
+
+    def matrix(*args, **kw):
+        a, b, c = (x[..., 0] for x in free_ring_coefficients(*args, scheme, **kw))
+        return torch.stack([torch.stack([a, b], -1), torch.stack([c, a], -1)], -2)
+
+    step, half = matrix(omega, mass, dt), matrix(omega, mass, dt, half=True)
+    torch.testing.assert_close(half @ half, step, rtol=1e-12, atol=1e-12)
+    assert (half[..., 0, 0] > 0).all() or scheme == "exact"  # a Cayley half step stays below a quarter turn
+    if scheme == "cayley":
+        other = matrix(omega, mass, 0.5 * dt)
+        assert (other @ other - step).abs().max() > 0.1
+        assert (torch.acos(other[..., 0, 0]) > math.pi / 2).any()
 
 
 

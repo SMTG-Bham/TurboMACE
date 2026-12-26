@@ -290,16 +290,27 @@ on a miss. Native lookup rejects a missing segment. When a smaller table fits
 `spline_mem_budget` and a full table would exceed it, the two settings can use
 different radial methods and produce different round-off and interpolation errors.
 
-## CUDA Bessel tables
+## Bessel tables
 
 An interpolation error near the cutoff can accumulate when many neighbours
-have similar distances. At `spline_tol=1e-7` the fp64 device builder
-rechecks coarse active segments of a single shared, untransformed Bessel
-table with a cutoff. It proposes 16 intervals for segments with fewer
-than 16. The full proposal must fit `spline_mem_budget` and add at most
-1% to the interval count. Only segments whose sampled errors decrease
-and meet the tolerance change. Plain fp32, mixed and pair-dependent
-tables keep their original grids.
+have similar distances. At `spline_tol=1e-7` the fp64 table builders of
+the CPU and the GPUs recheck coarse active segments of a single shared,
+untransformed Bessel table with a cutoff. They propose 16 intervals for
+segments with fewer than 16. The full proposal must fit
+`spline_mem_budget` and add at most 1% to the interval count. Only
+segments whose sampled errors decrease and meet the tolerance change.
+Plain fp32, mixed and pair-dependent tables keep their original grids.
+
+The table lists RMS errors against `radial="exact"` on the CPU, over
+eight crystals at 61 volumes each, from 0.94 to 1.08 times the lattice
+constant. MACE-MP-0 small would need 2.4% more intervals, so its grid
+does not change.
+
+| Model | Intervals | Energy (eV/atom) | Pressure (eV/Å³) |
+| --- | ---: | ---: | ---: |
+| MACE-MP-0 medium, not refined | 7,408 | 1.5 × 10⁻⁹ | 3.5 × 10⁻⁸ |
+| MACE-MP-0 medium | 7,464 | 2.8 × 10⁻¹⁰ | 9.6 × 10⁻⁹ |
+| MACE-MP-0 small | 3,272 | 3.2 × 10⁻⁹ | 7.6 × 10⁻⁸ |
 
 The sampled error test does not bound the total energy, forces or stress.
 Validate strongly distorted and compressed structures against a float64
@@ -859,19 +870,27 @@ offline checks are independent of the runtime guards. Verify new observables and
 longer trajectories against full-force controls. Passing endpoint energy checks alone
 cannot establish agreement of dynamical observables.
 
-## Shared OPES walkers
+## PLUMED walkers on MPI ranks
 
 With `TM_PLUMED_MPI_KERNEL` set to the MPI and OPES enabled kernel, run
 `python -m pytest -q tests/pimd/test_plumed_replicas.py`. The integration test
-uses four CPU ranks in two groups. For one and eight beads, each group replays
-the measured centroids directly through PLUMED. It checks the bias within
-1e-11 eV, the bias forces within 1e-10 eV/Å, and the times and centres of
-the shared kernels. Each walker's bias must also differ from an independent
-replay. Resuming after step four must reproduce the bias, beads and kernel
-records through step eight. The test also rejects a model cutoff mismatch before
-the first force call, a missing rank checkpoint,
-an altered state and a kernel list with extra records.
-This tests the interface on a harmonic model. It does not establish
+uses four CPU ranks.
+
+- **Shared histories.** Two groups of two ranks share an OPES and a metadynamics
+  history, with one and eight beads. Each group replays the measured centroids
+  directly through PLUMED. The test checks the bias within 1e-11 eV, the bias forces
+  within 1e-10 eV/Å, and the times and centres of the shared kernels or hills. Each
+  walker's bias must also differ from an independent replay. Resuming after step four
+  must reproduce the bias, beads, printed values and shared records through step
+  eight. The test also rejects a model cutoff mismatch before the first force call,
+  a missing rank checkpoint, an altered history and one with extra records.
+- **Replica exchange.** Four windows on four ranks must match the same windows in one
+  process: the same swaps, with the beads within 1e-12 Å and the logs within 1e-10.
+  At every attempt, PLUMED's own GREX interface must give both bias differences
+  within 1e-12 eV. `tests/pimd/test_opes_protocol.py` repeats the comparison without
+  MPI, and with a restart on, after and before an exchange.
+
+This tests the interface on harmonic models. It does not establish
 free-energy convergence.
 
 ## Classical umbrella sampling

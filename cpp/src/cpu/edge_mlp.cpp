@@ -598,20 +598,35 @@ struct NodeInputOp : Op {
     eng.val(out).kind = Kind::NodeFeat;
     eng.val(out).ir = ir;
   }
+  // One atom's row [D] (its blocks side by side, null: zeros) to node j of the block-major value
+  void put(real* o, int64_t N, int64_t j, const real* row) const {
+    for (size_t b = 0; b < ir.b.size(); ++b) {
+      const int64_t w = ir.block_dim(int(b)), off = ir.b[b].off;
+      if (row) std::memcpy(o + N * off + j * w, row + off, size_t(w) * sizeof(real));
+      else std::fill(o + N * off + j * w, o + N * off + (j + 1) * w, real(0));
+    }
+  }
   void forward(Engine& eng, const Graph& g) override {
     const auto& src = eng.input(out);
     const auto& perm = eng.internal_to_user_nodes();
     const int64_t D = ir.dim;
     real* o = eng.val(out).data.data();
+    if (const auto* R = eng.input_rows(out)) {  // rows of the caller's array (Engine::set_input_rows)
+      if (R->n != g.N) throw std::runtime_error("node_input: set_input_rows needs one row index per node");
+      TM_PARALLEL_FOR
+      for (int64_t j = 0; j < g.NA; ++j) {
+        const int64_t r = R->rows[perm[size_t(j)]];
+        put(o, g.N, j, r < 0 ? nullptr : R->values + r * D);
+      }
+      return;
+    }
     if (eng.input_per_system(out)) {  // one row per system, gathered by the graph's system index
       if (int64_t(src.size()) != g.S * D) throw std::runtime_error("node_input: missing or wrong-size input");
-      for (int64_t j = 0; j < g.N; ++j)
-        std::memcpy(o + j * D, src.data() + int64_t(g.system[size_t(j)]) * D, size_t(D) * sizeof(real));
+      for (int64_t j = 0; j < g.N; ++j) put(o, g.N, j, src.data() + int64_t(g.system[size_t(j)]) * D);
       return;
     }
     if (int64_t(src.size()) != g.N * D) throw std::runtime_error("node_input: missing or wrong-size input");
-    for (int64_t j = 0; j < g.N; ++j)
-      std::memcpy(o + j * D, src.data() + perm[j] * D, size_t(D) * sizeof(real));
+    for (int64_t j = 0; j < g.N; ++j) put(o, g.N, j, src.data() + perm[size_t(j)] * D);
   }
 };
 

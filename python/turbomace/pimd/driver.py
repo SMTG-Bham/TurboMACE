@@ -67,6 +67,9 @@ _DEFAULT_THERMOSTAT = PILE(tau=100.0)
 #: The skin ``skin="auto"`` (and the default) gives a path-integral run: twice the MD skin of large calls, since
 #: beads move about ``sqrt(P)`` times faster than atoms.
 PIMD_AUTO_SKIN = 1.0
+# half circles the fastest ring mode may turn per exact step: a 3700 cm^-1 vibration makes the step unstable from 0.99
+# at 0.5 fs and from 0.95 at 1 fs, for both splittings and any friction
+_RESONANCE = 0.95
 _LOG_NAME = "log.csv"
 _TRAJ_DIR = "trajectory"
 _TRAJ_SHAPE = "shape.json"
@@ -85,7 +88,8 @@ class PIMDResult:
     Attributes
     ----------
     atoms : ase.Atoms
-        The input structure at the final centroid positions, with the masses used and the centroid momenta.
+        The input structure at the final centroid positions, with the masses used and the centroid momenta (after a
+        run with ``sampling_masses`` scaled to the physical masses at the same temperature).
         ``atoms.calc`` is ``None``: the potential is evaluated at the beads, not at the centroid (use
         ``energy``). A failed walker is returned with its input geometry, as in :class:`turbomace.md.MDResult`.
     energy : float
@@ -109,7 +113,8 @@ class PIMDResult:
         to the walker's ``kinetic_cv`` at that step. Its mean gives ``dF/dm_i = -<K_i>/m_i`` (isotope effects).
     centroid_momenta : numpy.ndarray or None
         Centroid momenta ``[frames, n, 3]`` (ASE units, as ``atoms.get_momenta()``) at the trajectory frames: the
-        bead average of the momenta, so the centroid velocity is ``centroid_momenta / mass``.
+        bead average of the momenta, so the centroid velocity is ``centroid_momenta / mass``. These and
+        ``bead_momenta`` belong to the ``sampling_masses`` of a run that has them.
     centroid_forces : numpy.ndarray or None
         Bead average of the potential's forces ``[frames, n, 3]`` (eV/A, no bias) at the trajectory frames: the
         force on the centroid (its mean along a frozen centroid coordinate is minus the centroid free-energy
@@ -347,7 +352,7 @@ def _centroid_surfaces(state, mlist, freeze, constraint, fix_com):
     return surfaces
 
 
-def _exchange_plan(exchange, items, mlist, temps, ids, bias, models, fixed, barostat, surfaces):
+def _exchange_plan(exchange, items, mlist, temps, ids, bias, models, fixed, barostat, surfaces, slist=None):
     """Record the groups in ladder order and the physical inputs that exchange must preserve."""
     from .umbrella import _PlumedWindowBias
 
@@ -375,6 +380,8 @@ def _exchange_plan(exchange, items, mlist, temps, ids, bias, models, fixed, baro
             if (len(a) != len(ref) or not np.array_equal(a.numbers, ref.numbers)
                     or not np.array_equal(mlist[i], mlist[g[0]]) or not np.array_equal(a.pbc, ref.pbc)):
                 raise ValueError("replica exchange needs walkers with the same atoms, masses and cell in a group")
+            if slist is not None and not np.array_equal(slist[i], slist[g[0]]):
+                raise ValueError("replica exchange needs walkers with the same sampling_masses in a group")
             if barostat is not None and not np.allclose(cells[i], cells[g[0]], rtol=1e-12, atol=1e-12):
                 raise ValueError("replica exchange with an isotropic barostat needs the same normalized cell shape")
             if barostat is None and not np.array_equal(cells[i], cells[g[0]]):
@@ -422,22 +429,23 @@ def _temperatures(temperature, W):
     return temps
 
 
-def _per_structure_masses(masses, items, single):
-    """``masses`` as one entry per structure: ``None``, a dict (its elements checked against the structures), or one
-    array per structure (one array alone is accepted for a single ``ase.Atoms``)."""
+def _per_structure_masses(masses, items, single, name="masses"):
+    """``masses`` as one entry per structure: ``None``, a dict (its elements checked against the structures), one
+    array per structure, or one array for all of them. ``name`` is the argument's."""
     from .state import check_mass_elements
 
     W = len(items)
     if masses is None:
         return [None] * W
     if isinstance(masses, dict):
-        check_mass_elements(masses, items)
+        check_mass_elements(masses, items, name)
         return [masses] * W
-    if single and np.ndim(masses) == 1 and not isinstance(masses[0], (list, tuple, np.ndarray)):
-        return [masses]
+    if not isinstance(masses, (str, bytes)) and hasattr(masses, "__len__") and len(masses) and \
+            np.ndim(masses[0]) == 0 and (single or all(len(at) == len(masses) for at in items)):
+        return [masses] * W
     if isinstance(masses, (str, bytes)) or not hasattr(masses, "__len__") or len(masses) != W or \
             any(np.ndim(m) != 1 for m in masses):
-        raise ValueError(f"masses must be None, a dict, or one array of atom masses per structure ({W})")
+        raise ValueError(f"{name} must be None, a dict, or one array of atom masses per structure ({W})")
     return list(masses)
 
 
@@ -545,7 +553,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
          return_stats: bool = False, initial_beads=None, freeze_centroid=None,
          callback: Optional[Callable[[PIMDFrame], None]] = None, constrain_centroid=None, splitting: str = "obabo",
          contraction=None, path_integral: str = "trotter", omega_max=None, kinetic_cv_tensors: bool = False,
-         log_stress: bool = False, barostat=None, exchange=None, fd_epsilon=None, hma=None, device=None,
+         log_stress: bool = False, barostat=None, exchange=None, fd_epsilon=None, hma=None,
+         sampling_masses=None, device=None,
          precision=None, radial=None, spline_tol=None, dispersion=None, elements=None, spline_mem_budget=None,
          num_threads=None, head=None):
     """Path-integral MD of one structure or many, each a ring polymer of ``beads`` beads.
@@ -572,9 +581,14 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         PILE-L (default ``PILE(tau=100)``, tau in fs) or ``None`` for constant ``H_P``.
     masses : None, dict or sequence of arrays
         ``None``: ``atoms.get_masses()`` (honours ``atoms.set_masses``); ``{symbol or Z: amu}``: isotope masses by
-        element (for every walker; every element must occur in some walker); one array per walker (or one array
-        for a single ``ase.Atoms``): every atom's mass. The atomic numbers, and so the
-        potential, are unchanged.
+        element (for every walker; every element must occur in some walker); one array per walker, or one array
+        for all of them: every atom's mass. The atomic numbers, and so the potential, are unchanged.
+    sampling_masses : None, dict or sequence of arrays
+        Masses of the momenta (amu), given as in ``masses``; atoms that a dict leaves out keep their mass. The
+        springs and the estimators keep the physical masses, so averages of positions, potential energy and
+        ``kinetic_cv`` stay the same, while heavier hydrogens allow longer timesteps. The motion in time has no
+        physical meaning then. ``kinetic_md``, ``temperature``, ``bead_momenta`` and ``centroid_momenta`` belong to
+        these masses.
     seed : int
         Seed of the initial momenta and the thermostat noise.
     init : str
@@ -583,14 +597,16 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     free_ring : str
         The free ring-polymer step: ``"exact"`` (default) or ``"cayley"``, the Cayley-modified step that stays
         stable at timesteps where the exact one resonates with the highest internal modes (
-        :func:`~turbomace.pimd.normal_modes.free_ring_coefficients`).
+        :func:`~turbomace.pimd.normal_modes.free_ring_coefficients`). The exact step resonates when the fastest mode
+        turns half a circle per step, at ``beads * temperature * timestep`` of about 12,000 K fs, and warns from 95%
+        of that.
     skin : float or "auto"
         Verlet skin (Angstrom). The default, also what ``"auto"`` gives, is 1.0, twice :class:`turbomace.md.MD`'s
         large-call skin: bead momenta have variance ``m P kB T``, so beads move about ``sqrt(P)`` times faster than
         atoms and a 0.5 A skin is used up in a few steps.
     contraction : Contraction, optional
-        Evaluate the difference between the full model and the supplied model on fewer beads
-        (see :class:`~turbomace.pimd.forces.Contraction`).
+        Evaluate the difference between the full model and the supplied model on fewer beads, and with its
+        ``interval`` at every few steps only (see :class:`~turbomace.pimd.forces.Contraction`).
     path_integral : str
         The ring-polymer springs: ``"trotter"`` (default; ``omega_k = 2 omega_P sin(pi k/P)``) or ``"eco"``, the
         economised path integral of Zeng and Manolopoulos (2026): internal-mode frequencies fitted to the exact
@@ -641,7 +657,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         neighbours swap their paths. Generated PLUMED proton-transfer windows support this through
         :func:`~turbomace.pimd.umbrella`. Exchange supports contraction and identical fixed coordinates within a
         group, including identical centroid constraints. An isotropic barostat swaps the cell with the path and
-        includes the pressure-volume work in temperature exchange.
+        includes the pressure-volume work in temperature exchange. :class:`~turbomace.pimd.PlumedReplicas` exchanges
+        windows between MPI ranks.
     checkpoint_dir : str or os.PathLike, optional
         Write checkpoints and per-walker logs here; if it holds a checkpoint the run resumes from it.
     checkpoint_interval : int
@@ -664,9 +681,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     initial_beads : sequence of arrays, optional
         Bead positions ``[P, n, 3]`` (Angstrom, continuous paths) to start each walker from, for example the final
         ``beads`` of a thermostatted run (RPMD starting points). They replace ``init``; the momenta are drawn fresh
-        from the Maxwell-Boltzmann distribution at ``P T`` with the physical masses, keyed by ``seed``. A run that
-        resumes from a checkpoint continues from it instead, after checking (by a digest in the configuration) that
-        these are the paths it started from.
+        from the Maxwell-Boltzmann distribution at ``P T`` with the physical masses (or the ``sampling_masses``),
+        keyed by ``seed``. A run that resumes from a checkpoint continues from it instead, after checking (by a digest
+        in the configuration) that these are the paths it started from.
     freeze_centroid : sequence of arrays, optional
         One boolean ``[n, 3]`` mask per walker: these centroid coordinates stay at their initial values. The centroid
         momentum along them is removed after every kick and thermostat step, so the ring polymer samples (or moves
@@ -676,9 +693,9 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         centroid kinetic energy. The configuration records the masks, so a restart refuses other ones.
     splitting : str
         Order of the parts of a step: ``"obabo"`` (default; O(dt/2) B(dt/2) A(dt) B(dt/2) O(dt/2)) or ``"bcocb"``
-        (B(dt/2) C(dt/2) O(dt) C(dt/2) B(dt/2), with C the free ring-polymer step of ``free_ring`` over half a step;
-        Korol, Bou-Rabee and Miller 2019, Rosa-Raices et al. 2021). BCOCB, BAOAB-like, has a much smaller timestep
-        error in configurational averages (``potential``, ``kinetic_cv``, the radius of gyration); without a
+        (B(dt/2) C O(dt) C B(dt/2), with C the square root of the free ring-polymer step of ``free_ring``, so that
+        two make one step; Korol et al. 2020, Rosa-Raices et al. 2021). BCOCB, BAOAB-like, has a much smaller
+        timestep error in configurational averages (``potential``, ``kinetic_cv``, the radius of gyration); without a
         thermostat the two are the same velocity Verlet (to rounding). The configuration records it.
     constrain_centroid : (CartesianCV or DistanceCV, float or sequence of float), optional
         A pair ``(cv, at)``: the collective variable ``cv`` of every walker's centroid stays at ``at`` (one value or
@@ -686,7 +703,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         every kick and thermostat step, and after each free ring-polymer step the centroid moves back onto the
         surface along that direction (three Newton steps, no host synchronisation); the internal modes are free.
         The starting paths are moved rigidly onto the surface. The sampled ensemble carries the blue-moon weight
-        ``Z^(1/2)``, ``Z = sum_i |grad_i xi|^2 / m_i``, relative to the surface (see
+        ``Z^(1/2)``, ``Z = sum_i |grad_i xi|^2 / m_i`` with the ``sampling_masses`` if set, relative to the surface (see
         :mod:`turbomace.pimd.cv`; :func:`~turbomace.pimd.rpmd_rate` reweights by it). Isolated structures only, not
         with ``freeze_centroid``; the configuration records ``cv`` and ``at``, so a restart refuses other ones.
     device, precision, radial, spline_tol, dispersion, elements, spline_mem_budget, num_threads, head : optional
@@ -708,7 +725,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         ``keep`` or ``max_atoms`` that is not a positive integer, negative or non-integer ``steps``, a ``timestep``
         that is not positive and finite, a ``log_interval`` below 1, negative intervals, a ``temperature`` that is
         not positive and finite or not one value or one per structure, ``masses`` that are not ``None``, a dict of
-        element symbols or atomic numbers present in the structures, or one positive array per structure,
+        element symbols or atomic numbers present in the structures, or one positive array per structure (nor
+        ``sampling_masses``, which PIGLET refuses),
         ``checkpoint_interval`` or ``keep`` without ``checkpoint_dir``, a checkpoint beyond ``steps`` or written
         with a different configuration, repeated ``structure_ids``, malformed ``initial_beads``,
         ``freeze_centroid`` or ``constrain_centroid``, or both of the last two, a ``path_integral`` other than
@@ -716,7 +734,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         ``"trotter"``, ``kinetic_cv_tensors`` without ``trajectory_interval``, ``log_stress`` with fixed atoms,
         ``freeze_centroid`` or ``constrain_centroid``, or a barostat with an isolated walker, fixed atoms,
         ``freeze_centroid``, ``constrain_centroid`` or ``contraction`` (or a bias that returns no ``dB/dstrain``),
-        or replica exchange between
+        ``steps`` or an interval that is not a multiple of the contraction's ``interval``, or replica exchange between
         walkers that differ in atoms, masses or cell, with repeated temperatures (or windows at different
         temperatures), with a bias other than a ``DistanceRestraint``, or with the features it refuses, or
         ``FixCom`` on a single atom, with fixed atoms, a barostat, ``freeze_centroid`` or ``constrain_centroid``,
@@ -733,7 +751,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     import torch
 
     from ..model import resolve_potential
-    from .replicas import _SharedBias
+    from .replicas import _RankBias, _WindowBias
 
     items, single = _structure_list(structures)
     if not items:
@@ -785,6 +803,13 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
     mlist = [resolve_masses(at, m) for at, m in zip(items, _per_structure_masses(masses, items, single))]
     state = RingPolymerState.build([at.positions for at in items], [at.numbers for at in items], mlist,
                                    np.array([at.cell.array for at in items]), pbc, ids, temps, int(beads), dev)
+    slist = None
+    if sampling_masses is not None:
+        if isinstance(thermostat, PIGLET):
+            raise ValueError("sampling_masses change the frequencies of the ring, which a PIGLET fit depends on")
+        slist = [resolve_masses(at, s, base=m, name="sampling_masses") for at, m, s in
+                 zip(items, mlist, _per_structure_masses(sampling_masses, items, single, "sampling_masses"))]
+        state.sampling_masses = torch.as_tensor(np.concatenate(slist), dtype=torch.float64, device=dev)
     if initial_beads is not None:
         if len(initial_beads) != W:
             raise ValueError(f"initial_beads needs one [P, n, 3] array per structure ({W}), got {len(initial_beads)}")
@@ -856,11 +881,25 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         _place_on_surface(state, cons, mlist)
     correction = resolve_contraction(tm, contraction, beads)
     full_tm = None if correction is None else correction[0]
+    if correction is not None and correction[2] > 1:
+        every = correction[2]
+        for name, value in (("steps", steps), ("log_interval", log_interval),
+                            ("trajectory_interval", trajectory_interval),
+                            ("the exchange interval", 0 if exchange is None else exchange.interval)):
+            if value % every:
+                raise ValueError(f"{name} must be a multiple of the contraction's interval ({every}), since energies "
+                                 f"are complete at those steps only; got {value}")
+        if (beads == 1 and bias is not None
+                and type(bias).evaluate_with_model is not CentroidBias.evaluate_with_model):
+            raise ValueError("a contraction interval above 1 is not supported for one bead with a bias that can read "
+                             "the potential energy at every step (a PLUMED bias)")
     ex_plan = None
-    if exchange is not None:
+    if isinstance(bias, _WindowBias):  # the other walkers are on other ranks
+        ex_plan = bias.plan(exchange)
+    elif exchange is not None:
         surfaces = _centroid_surfaces(state, mlist, freeze, cons, fix_com)
         ex_plan = _exchange_plan(exchange, items, mlist, temps, ids, bias, (("base", tm), ("full", full_tm)),
-                                 fixed_list, barostat, surfaces)
+                                 fixed_list, barostat, surfaces, slist)
     model_record = model_identity(tm)
     if getattr(tm, "is_polar", False):
         from ..polar import inputs_from_atoms
@@ -878,6 +917,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         trajectory_interval=int(trajectory_interval), beads_in_trajectory=bool(beads_in_trajectory),
         checkpoint_interval=int(checkpoint_interval), bias=None if bias is None else bias.describe_run(items),
         free_ring=str(free_ring), splitting=str(splitting),
+        cayley_half_step="square root" if free_ring == "cayley" and splitting == "bcocb" else None,
+        sampling_masses=None if slist is None else array_digest(np.concatenate(slist)),
         initial_beads=None if initial_beads is None else array_digest(*q0),
         freeze_centroid=None if freeze is None else array_digest(*[freeze[int(i)] for i in ids]),
         constrain_centroid=None if cons is None else
@@ -889,8 +930,8 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
         barostat=None if barostat is None else barostat.to_dict(),
         exchange=ex_plan,
         fix_com=None if fix_com is None else [int(ids[i]) for i, c in enumerate(com_list) if c])
-    if isinstance(bias, _SharedBias):
-        bias.check_model(config)
+    if isinstance(bias, _RankBias):
+        bias.check_config(config)
     if hma is not None:
         hma._check_ensemble(config.to_dict())
         for at, m in zip(items, mlist):
@@ -899,7 +940,7 @@ def pimd(structures, model, beads: int, temperature=300.0, timestep: float = 0.5
                checkpoint_dir=checkpoint_dir, keep=int(keep), stats=PIMDStats() if return_stats else None, bias=bias,
                freeze=freeze, callback=callback, constraint=cons, fixed=fixed, fix_com=fix_com, barostat=barostat,
                exchange=None if exchange is None else (exchange.interval, ex_plan["kind"], ex_plan["groups"]),
-               contraction=correction)
+               contraction=correction, sampling=slist)
     try:
         results = run.execute()
     finally:
@@ -1016,7 +1057,7 @@ class _Run:
 
     def __init__(self, tm, state, config, thermostat, items, masses, skin, max_atoms, checkpoint_dir, keep, stats,
                  bias=None, freeze=None, callback=None, constraint=None, contraction=None, fixed=None,
-                 barostat=None, exchange=None, fix_com=None):
+                 barostat=None, exchange=None, fix_com=None, sampling=None):
         import torch
 
         self.freeze = freeze  # walker id -> [n, 3] bool, or None
@@ -1037,11 +1078,13 @@ class _Run:
 
             self.ex_balance = balance_rows(state.W, state.device)  # turbomace.md.exchange's balance, per pair
         self.constraint = constraint  # (cv, walker id -> value), or None
-        self.contraction = contraction  # (full model, P2) of a contracted run, or None
+        self.contraction = contraction  # (full model, P2, interval) of a contracted run, or None
+        # The correction acts at multiples of this step (there is none when both models are the same object).
+        self.every = 1 if contraction is None or contraction[0] is tm else contraction[2]
         self.callback = callback
 
         self.tm, self.state, self.config, self.thermostat, self.items = tm, state, config, thermostat, items
-        self.masses, self.bias = masses, bias
+        self.masses, self.sampling, self.bias = masses, sampling, bias  # sampling: the momenta's masses, or None
         self._bias_virial = bias is not None and "virial" in inspect.signature(bias.evaluate_with_model).parameters
         self.skin, self.max_atoms, self.keep, self.stats = skin, max_atoms, keep, stats
         self.dir = None if checkpoint_dir is None else Path(checkpoint_dir).absolute()
@@ -1074,6 +1117,16 @@ class _Run:
         self.B = torch.zeros(state.W, dtype=torch.float64, device=state.device)  # physical bias per walker
         self.springs = self._eco_springs()
         self._setup()
+        turn = float(self.omega_ring.max()) * self.dt / math.pi  # of the fastest ring mode, half circles per step
+        if config.free_ring == "exact" and turn > _RESONANCE:
+            import warnings
+
+            from .._warn import TurboMACEWarning
+
+            warnings.warn(f"the fastest ring mode turns {turn:.2f} half circles per step. Near one or more the exact "
+                          "ring step resonates with the vibrations and becomes unstable. Use free_ring='cayley', which "
+                          "has no such limit, with splitting='bcocb' for static averages, or a shorter timestep",
+                          TurboMACEWarning, stacklevel=3)
 
     def _eco_springs(self):
         """The Eco tables of an Eco run (``None`` for Trotter springs), seeded from the latest checkpoint when it was
@@ -1109,6 +1162,8 @@ class _Run:
             self.forces = path_forces(self.tm, st, items, self.contraction, **options, fixed_cell=self.baro is None)
         self.E = self.forces.energy.view(self.P, st.W)  # the adapter's buffers, rewritten by every force call
         self.F = self.forces.forces.view(self.P, st.A, 3)
+        # The forces of the kicks: the same buffer, unless a contracted correction acts every few steps.
+        self.Fk = getattr(self.forces, "kicks", self.forces.forces).view(self.P, st.A, 3)
         self.Fb = torch.zeros((st.A, 3), dtype=torch.float64, device=st.device)  # bias force on each centroid
         # dB/dstrain of each walker's bias, which the barostat's pressure adds once
         self.Sb = (torch.zeros((st.W, 3, 3), dtype=torch.float64, device=st.device)
@@ -1121,25 +1176,32 @@ class _Run:
             x0 = np.concatenate([self.items[self.all_ids.index(int(i))].positions for i in st.walker_ids])
             self.free = torch.as_tensor((~mask).astype(np.float64), device=st.device)
             self.qfix = torch.as_tensor(np.where(mask, x0, 0.0), device=st.device)
+        moving = st.momentum_masses
         self.com_w = None  # FixCom: m_i / M of each atom of a walker with it, 0 elsewhere [A]
+        self.com_p = None  # its projection of the momenta, (com_p, m / m'), with masses m' of the momenta
         if self.fix_com is not None and any(self.fix_com[int(i)] for i in st.walker_ids):
             on = torch.as_tensor([float(self.fix_com[int(i)]) for i in st.walker_ids], dtype=torch.float64,
                                  device=st.device)
             self.com_w = (st.masses / st.walker_sum(st.masses)[st.walker]) * on[st.walker]
+            if st.sampling_masses is not None:
+                ratio = st.masses / moving
+                self.com_p = (st.masses / st.walker_sum(st.masses * ratio)[st.walker] * on[st.walker], ratio)
         self.cv = None if self.constraint is None else self.constraint[0]
         if self.cv is not None:
             self.cv_base = torch.as_tensor(st.offsets[:-1], dtype=torch.int64, device=st.device)
             self.cv_at = torch.as_tensor([self.constraint[1][int(i)] for i in st.walker_ids], dtype=torch.float64,
                                          device=st.device)
-            self.inv_mass = (1.0 / st.masses)[:, None]
+            self.inv_mass = (1.0 / moving)[:, None]
             self.cv.torch_terms(st.q.mean(0), self.cv_base)  # device copies of its indices, before any graph capture
         ratios = None if self.springs is None else torch.as_tensor(
             self.springs.ratios(st.temperature.cpu().numpy()), dtype=torch.float64, device=st.device)
         self.omega = mode_frequencies(self.P, st.temperature, st.walker, ratios)
-        self.coeff = free_ring_coefficients(self.omega, st.masses, self.dt, self.config.free_ring)
+        # The springs m omega^2 are physical; with masses m' of the momenta the modes turn at omega sqrt(m/m').
+        self.omega_ring = self.omega if st.sampling_masses is None else self.omega * torch.sqrt(st.masses / moving)
+        self.coeff = free_ring_coefficients(self.omega_ring, moving, self.dt, self.config.free_ring)
         self.bcocb = self.config.splitting == "bcocb"
-        self.ring_dt = 0.5 * self.dt if self.bcocb else self.dt  # the time of one free ring step
-        self.coeff_half = free_ring_coefficients(self.omega, st.masses, 0.5 * self.dt, self.config.free_ring) \
+        self.ring_dt = 0.5 * self.dt if self.bcocb else self.dt  # duration of the centroid drift in one ring step
+        self.coeff_half = free_ring_coefficients(self.omega_ring, moving, self.dt, self.config.free_ring, half=True) \
             if self.bcocb else None
         self.keys = hashed_keys(mode_keys(_atom_ids(st), st.local, self.P, st.device))
         delta = self.dt if self.bcocb else 0.5 * self.dt
@@ -1148,8 +1210,8 @@ class _Run:
         if isinstance(self.thermostat, PIGLET):
             self.gle = ModeGLE(self.thermostat, st, delta / units.fs)
         elif self.thermostat is not None:
-            self.ocoeff = self.thermostat.coefficients(self.omega, st.masses, st.kt_atom(), self.P, delta)
-        self.half_inv_mass = 0.5 / st.masses
+            self.ocoeff = self.thermostat.coefficients(self.omega_ring, moving, st.kt_atom(), self.P, delta)
+        self.half_inv_mass = 0.5 / moving
         self.gterms = None  # PILE-G
         if self.thermostat is not None and self.thermostat.rescales:
             gmask = torch.ones((st.A, 3), dtype=torch.float64, device=st.device)
@@ -1210,6 +1272,8 @@ class _Run:
                                       "not support (its groups would lose a member): remove the stop request "
                                       "(COMMITTOR ... NOSTOP) or run the walkers without exchange")
         q, p = st.q.cpu().numpy(), st.p.cpu().numpy()
+        if n % self.every:  # the step left a contracted correction out of the energy
+            self.forces(st)
         potential = (self.E.mean(0) if self.sc is None else self.sc.potential(self.E)).detach().cpu().numpy()
         cells = st.cells.detach().cpu().numpy()
         for w, wid in zip(stops, ids):
@@ -1228,6 +1292,7 @@ class _Run:
         aidx = torch.as_tensor(np.concatenate([np.arange(st.offsets[w], st.offsets[w + 1]) for w in keep])
                                if keep else np.zeros(0, dtype=np.int64), dtype=torch.int64, device=st.device)
         heat, E, F, Fb, B = self.heat[widx], self.E[:, widx], self.F[:, aidx], self.Fb[aidx], self.B[widx]
+        Fk = self.Fk[:, aidx]
         Wv = None if self.Wv is None else self.Wv[:, widx]
         Sb = None if self.Sb is None else self.Sb[widx]
         sc_odd = None if self.sc is None else self.sc.odd_force[:, aidx]
@@ -1243,9 +1308,10 @@ class _Run:
             if self.forces.polar:
                 # A new adapter has empty multipole buffers, including every level of a contraction.
                 # This step may write a surviving walker's dipole before its next force evaluation.
-                self._evaluate(False)
+                self._evaluate(False, self.state.step)
             self.E.copy_(E)
             self.F.copy_(F)
+            self.Fk.copy_(Fk)
             self.Fb.copy_(Fb)
             self.B = B
             if aux is not None:
@@ -1277,7 +1343,7 @@ class _Run:
         if self.free is not None:
             Pm.mul_(self.free)  # the fixed coordinates' noise is drawn and discarded
         if self.com_w is not None:  # FixCom: the centroid mode's total momentum (its noise) is removed
-            Pm[0].sub_(self.com_w[:, None] * self.state.walker_sum(Pm[0])[self.state.walker])
+            Pm[0].sub_(self._com_momentum(Pm[0]))
         heat.sub_((Pm * Pm).sum(-1).sum(0) * self.half_inv_mass)  # ... minus after
         p.copy_(from_modes(self.C, Pm, self.blocks))
 
@@ -1297,7 +1363,7 @@ class _Run:
         p0.mul_(bussi_alpha(k, nf, kt, c, chi, r1)[st.walker][:, None])
 
     def _pre_fn(self, q, p, F, Fb, heat, n_t):
-        """O(dt/2) B(dt/2) A(dt) of step ``n_t + 1`` (BCOCB: B(dt/2) C(dt/2) O(dt) C(dt/2))."""
+        """O(dt/2) B(dt/2) A(dt) of step ``n_t + 1`` (BCOCB: B(dt/2) C O(dt) C, with C the square root of A(dt))."""
         n_t.add_(1)
         if self.baro is not None:
             self._rescale_cells(q, n_t)
@@ -1361,8 +1427,17 @@ class _Run:
         """FixCom: each walker's total centroid momentum removed, ``m_i/M`` of it from every bead of atom
         ``i`` (the same shift on every bead, so the internal modes are untouched)."""
         if self.com_w is not None:
-            st = self.state
-            p.sub_((self.com_w[:, None] * st.walker_sum(p.mean(0))[st.walker])[None])
+            p.sub_(self._com_momentum(p.mean(0))[None])
+
+    def _com_momentum(self, p):
+        """The part of centroid momenta ``p`` [A, 3] that moves the centre of mass: ``m_i/M`` of their sum for atom
+        ``i``. With masses ``m'`` of the momenta it is ``m_i sum_j (m_j/m'_j) p_j / sum_j (m_j^2/m'_j)``, so that the
+        centre of the physical masses stays."""
+        st = self.state
+        if self.com_p is None:
+            return self.com_w[:, None] * st.walker_sum(p)[st.walker]
+        along, ratio = self.com_p
+        return along[:, None] * st.walker_sum(ratio[:, None] * p)[st.walker]
 
     def _kick(self, q, p, F, Fb):
         """B(dt/2), then no momentum along fixed coordinates, no centroid centre-of-mass momentum (FixCom) and no
@@ -1418,11 +1493,11 @@ class _Run:
             mu = mu - (x - self.cv_at) / st.walker_sum((g * mg).sum(-1))
         d = mu[st.walker][:, None] * mg
         q.add_(d[None])
-        p.add_((d * st.masses[:, None] / self.ring_dt)[None])
+        p.add_((d * st.momentum_masses[:, None] / self.ring_dt)[None])
 
     def _tensors(self):
         st = self.state
-        return (st.q, st.p, self.F, self.Fb, self.heat_atom, self.n_t)
+        return (st.q, st.p, self.Fk, self.Fb, self.heat_atom, self.n_t)
 
     def _written(self):
         """What the half steps write besides their arguments: a barostat's cells and the force adapter's copy."""
@@ -1493,11 +1568,13 @@ class _Run:
         return self.dir is not None and ((cfg.checkpoint_interval and n % cfg.checkpoint_interval == 0)
                                          or n == cfg.steps)
 
-    def _evaluate(self, rebuild):
+    def _evaluate(self, rebuild, n):
+        """The forces of step ``n`` at the current positions, into ``self.E``, ``self.F`` and ``self.Fk``."""
         t0 = self._tick()
         if rebuild:
             self._note_rebuild(self.state.step + 1)
-        out = self.forces(self.state, virial=self.virial, rebuild=rebuild)  # into self.E, self.F
+        kw = {} if self.every == 1 else {"step": n}
+        out = self.forces(self.state, virial=self.virial, rebuild=rebuild, **kw)
         if self.virial:
             self.Wv.copy_(out[2])
         self._tock("forces", t0)
@@ -1505,7 +1582,6 @@ class _Run:
     def _probe(self):
         """0-d tensor that is non-finite when the last evaluation (model or bias) gave a non-finite value or a
         runaway force (above ``RUNAWAY_FORCE``)."""
-        import torch
 
         x = self._model_probe()
         if self.bias is not None:
@@ -1552,7 +1628,7 @@ class _Run:
             st.q.copy_(from_modes(self.C, Q, self.blocks))
         xi = normals(self.keys, self.config.seed, INIT_MOMENTA, 0, hashed=True)
         if self.gle is None:
-            Pm = xi * torch.sqrt(m * self.P * kt)[None, :, None]
+            Pm = xi * torch.sqrt(st.momentum_masses * self.P * kt)[None, :, None]
         else:
             Pm = self.gle.initialise(xi, self.keys, counter_tag(self.seedtag, self.n_t - 1))
         st.p.copy_(from_modes(self.C, Pm, self.blocks))
@@ -1564,7 +1640,7 @@ class _Run:
             self._cv_project(st.q, st.p)
         st.step = 0
         self.n_t.fill_(0)
-        self._evaluate(rebuild=True)
+        self._evaluate(True, 0)
         if self.bias is not None:  # startup: one evaluation and one update at step 0
             self.bias.setup(st, self.config.timestep, restart=False)
             self._bias_eval(0, checkpoint=False)
@@ -1586,7 +1662,9 @@ class _Run:
             # Other old records have only endpoint evaluations as evidence of these two fields.
             bad = [field for field in bad if field not in ("dispersion", "walker_inputs")]
         if bad:
-            raise ValueError(f"the checkpoint in {path.parent} was written with a different {', '.join(bad)}; "
+            why = (" (the half steps of earlier versions were unstable for stiff rings)" if bad == ["cayley_half_step"]
+                   else "")
+            raise ValueError(f"the checkpoint in {path.parent} was written with a different {', '.join(bad)}{why}; "
                              "use a new checkpoint_dir for a different run")
         failed = {int(k): int(v) for k, v in meta.get("failed", {}).items()}
         stopped = {int(k): v for k, v in meta.get("stopped", {}).items()}  # (none before #850)
@@ -1633,6 +1711,8 @@ class _Run:
         self.heat_atom = torch.as_tensor(arrays["heat_atom"], device=dev)
         self.E.copy_(torch.as_tensor(arrays["energy"], device=dev))
         self.F.copy_(torch.as_tensor(arrays["forces"], device=dev))
+        if self.every > 1:
+            self.Fk.copy_(torch.as_tensor(arrays["kick_forces"], device=dev))
         if self.sc is not None:
             self.sc.odd_force.copy_(torch.as_tensor(arrays["sc_odd_force"], device=dev))
         if self.virial and "strain" in arrays:
@@ -1827,6 +1907,8 @@ class _Run:
                   "bias_energy": self.B, "bias_forces": self.Fb}
         if self.gle is not None:
             arrays["gle_aux"] = self.gle.aux
+        if self.every > 1:
+            arrays["kick_forces"] = self.Fk
         if self.sc is not None:
             arrays["sc_odd_force"] = self.sc.odd_force
         if self.virial:
@@ -1909,7 +1991,7 @@ class _Run:
             bound = float(self.forces.skin_bound(st))
             self.syncs += 1
             self._tock("neighbours", t0)
-            self._evaluate(bound >= self.skin)
+            self._evaluate(bound >= self.skin, n)
             if bound < self.skin:
                 self._after_sync(n, bound)
             self._bias_eval(n, self._checkpoint_due(n))
@@ -1940,6 +2022,8 @@ class _Run:
         out = {}
         for ids in self.exchange[2]:
             for m, wid in enumerate(ids[:-1]):
+                if wid not in self.ex_row:
+                    continue  # another MPI rank's
                 down, up, z = balance_summary(rows[self.ex_row[wid]], f"walker {wid} and walker {ids[m + 1]}")
                 out[wid] = {"downhill": down, "uphill_acceptance": up, "balance_z": z}
         return out
@@ -1949,7 +2033,7 @@ class _Run:
         st = self.state
         Pm = to_modes(self.C, st.p, self.blocks)
         Q = to_modes(self.C, st.q, self.blocks)
-        h = st.walker_sum(0.5 * (Pm * Pm).sum(-1).sum(0) / st.masses
+        h = st.walker_sum(0.5 * (Pm * Pm).sum(-1).sum(0) / st.momentum_masses
                           + 0.5 * st.masses * (self.omega * self.omega * (Q * Q).sum(-1)).sum(0)) + self.E.sum(0)
         return h if self.bias is None else h + self.P * self.B
 
@@ -1962,6 +2046,9 @@ class _Run:
 
         st = self.state
         interval, kind, groups = self.exchange
+        if kind == "ranks":
+            self.bias.exchange(self, n)
+            return
         attempt = n // interval
         where = {int(w): i for i, w in enumerate(st.walker_ids)}
         pairs = []  # (key, lower walker position, upper walker position, lower walker id)
@@ -2002,7 +2089,7 @@ class _Run:
             if cells0 is not None:
                 st.cells.copy_(cells0[wperm])
                 self.forces.set_cells(st.cells)
-            self._evaluate(True)
+            self._evaluate(True, n)
             v0, v1 = E0.sum(0), self.E.sum(0)
             delta = beta[wa] / self.P * (v0[wa] - v1[wa]) + beta[wb] / self.P * (v0[wb] - v1[wb])
             if cells0 is not None:
@@ -2039,7 +2126,7 @@ class _Run:
             self.forces.set_cells(st.cells)
         self.forces.rebuild(st)  # the lists of the walkers' new (or restored) paths
         if self.forces.polar or self.contraction is not None:
-            self._evaluate(False)  # reconstruct multipoles and all contraction levels on the selected paths
+            self._evaluate(False, n)  # reconstruct multipoles and all contraction levels on the selected paths
         if self.bias is not None:
             if not self.bias.on_device:  # exclusively the generated, stateless PLUMED window
                 self.bias.discard_evaluation(n)
@@ -2081,9 +2168,9 @@ class _Run:
             bound = float(bound_t)
             self.syncs += 1
             rebuilt = bound >= self.skin
-            self._evaluate(rebuilt)
+            self._evaluate(rebuilt, n)
         else:
-            self._evaluate(False)
+            self._evaluate(False, n)
         if staged:
             checkpoint = self._checkpoint_due(n)
             copied.synchronize()
@@ -2098,7 +2185,7 @@ class _Run:
                 self.syncs += 1
                 if rebuilt or host[-1] < self.skin:
                     break
-                self._evaluate(True)  # the predicted list was stale for these positions: rebuild, evaluate again
+                self._evaluate(True, n)  # the predicted list was stale for these positions: rebuild, evaluate again
                 rebuilt = True
                 self.bias.discard_evaluation(n)
                 out = self._bias_host(n, checkpoint, view, cent)
@@ -2114,7 +2201,7 @@ class _Run:
             self.syncs += 1
             if rebuilt or host[-1] < self.skin:
                 break
-            self._evaluate(True)  # the predicted list was stale for these positions: rebuild and evaluate again
+            self._evaluate(True, n)  # the predicted list was stale for these positions: rebuild and evaluate again
             rebuilt = True
         if host[-1] > 0.0:
             self._after_sync(n, float(host[-1]))
@@ -2162,7 +2249,7 @@ class _Run:
             n = s0 + j + 1
             self._pre()
             bounds.append(self.forces.skin_bound(st))
-            self._evaluate(False)
+            self._evaluate(False, n)
             self._bias_eval(n, False)
             probes.append(self._probe())
             self._post()
@@ -2184,10 +2271,10 @@ class _Run:
             self.forces.set_cells(st.cells)
         st.step = s0
         self.n_t.fill_(s0)
-        self._evaluate(False)  # the forces at the start: the same list, so the same bits as before the chunk
+        self._evaluate(False, s0)  # the forces at the start: the same list, so the same bits as before the chunk
         for j in range(bad):
             self._pre()
-            self._evaluate(False)
+            self._evaluate(False, s0 + j + 1)
             self._bias_eval(s0 + j + 1, False)
             self._post()
             self._bias_commit(s0 + j + 1)
@@ -2249,6 +2336,7 @@ class _Run:
             failed, stopped = wid in self.failed, wid in self.stopped
             energy = float("nan")
             a.set_masses(self.masses[i])
+            scale = 1.0 if self.sampling is None else np.sqrt(self.masses[i] / self.sampling[i])[:, None]
             if failed:  # MDResult convention: the input geometry; the beads keep the failure positions
                 step, qb, pb = self.failed[wid]
             elif stopped:  # PLUMED asked it to stop: its state at that step
@@ -2256,7 +2344,7 @@ class _Run:
                 if self.baro is not None:
                     a.set_cell(cell)
                 a.positions = qb.mean(0)
-                a.set_momenta(pb.mean(0))
+                a.set_momenta(pb.mean(0) * scale)
             else:
                 w = int(np.nonzero(st.walker_ids == wid)[0][0])
                 a0, a1 = st.offsets[w], st.offsets[w + 1]
@@ -2265,7 +2353,7 @@ class _Run:
                 if self.baro is not None:  # before the positions: set_cell keeps Cartesian positions
                     a.set_cell(cells_now[w])
                 a.positions = qb.mean(0)
-                a.set_momenta(pb.mean(0))
+                a.set_momenta(pb.mean(0) * scale)
             log = np.array(self.logs[wid], dtype=self.log_dtype)
             if self.dir is not None and self._log_path(wid).exists():
                 log = read_log(self.dir, wid)

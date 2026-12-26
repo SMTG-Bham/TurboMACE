@@ -52,6 +52,32 @@ Phonons require full periodicity, three positive repeats and unconstrained atoms
 
 In a polar insulator, long-range dipole interactions split longitudinal and transverse optical modes near Γ, the zero-wavevector point. To include this, supply Born effective charges and a clamped-ion relative permittivity as `becs=...` and `dielectric=...` to `get_band_structure` or `get_dos`. For the directional limit at Γ itself, call `phonons.gamma_limit(q_cart, becs=..., dielectric=...)` with a Cartesian direction `q_cart`. The cell must be neutral, and the force constants must represent the short-circuit limit. See [Run a MACE-POLAR model](polar.md) for the response conventions.
 
+### Use crystal symmetry
+
+In a symmetric crystal, most displaced cells are rotated or mirrored copies of a few others. With `symmetry=True` only those few are evaluated, and their forces give the rest:
+
+```python
+calc = Phonons(model, supercell=(4, 4, 4), symmetry=True)
+phonons, stats = calc.run(crystal, return_stats=True)
+print(stats.evaluations, stats.rebuilt)
+```
+
+| Crystal | All displacements | Distinct, n × n × n | Distinct, 2 × 2 × 1 | Time, 4 × 4 × 4 |
+|---|---:|---:|---:|---:|
+| Si, diamond | 12 | 1 | 3 | 0.30 → 0.08 s |
+| MgO, rock salt | 12 | 2 | 4 | 0.53 → 0.14 s |
+| SrTiO₃, cubic | 30 | 4 | 9 | 2.7 → 0.37 s |
+| TiO₂, rutile | 36 | 5 | 5 | 3.5 → 0.58 s |
+| ZnO, wurtzite | 24 | 6 | 6 | 1.3 → 0.38 s |
+
+The times are for MACE-MPA-0 medium in fp64 on four CPU cores (`turbomace bench phonon-displacements`). They have not been measured on CUDA, where displaced cells already share batches. `stats.evaluations` also counts two undisplaced cells.
+
+- **Supercell.** An operation counts only if it maps the supercell lattice onto itself too, so a 2 × 2 × 1 cell of a cubic crystal has more distinct displacements than a 2 × 2 × 2 cell.
+- **Tolerance.** `symprec` (default 1e-5 Å) is the largest distance between an atom and the image an operation maps onto it. A crystal further from symmetry than that falls back to all its displacements. Relax it with [`FixSymmetry`](constraints.md) or raise `symprec`. For atoms 1e-3 Å from their symmetric positions, `symprec=1e-2` changed phonon energies by up to 0.35 meV and force constants by up to 0.12 eV/Å², about 1% of the largest.
+- **Accuracy.** In fp64, force constants of ideal crystals agree with those from all displacements to about 1e-11 eV/Å². In fp32 they agree to 1e-3 eV/Å², the rounding of the forces divided by `2 * delta`. In trigonal and hexagonal crystals some directions are combined from rotated ones. The finite-displacement error then differs slightly: by 1e-3 eV/Å² and 1e-3 meV for ZnO, falling with `delta²`.
+- **What breaks symmetry.** In an external field all displacements are evaluated. Atoms that differ in a per-atom model input, such as a spin, are not treated as equivalent. A potential of your own must give the same energy for rotated, mirrored and translated structures, and any extra array on the atoms counts as an input to it.
+- **Checkpoints and colouring.** You can switch `symmetry` or `symprec` on resume. With `coloring=True`, only the distinct displacements are grouped.
+
 ## Phonons at a few wave vectors
 
 A diagonal supercell of n × n × n cells serves every point of an n × n × n grid. If you need only a few commensurate points, `CommensuratePhonons` uses the smallest cell that contains each point's phases instead: q = (1, 2, 1)/5 needs a cell of 5 input cells, not 125. The same cell also serves every multiple of the point, including −q.
@@ -67,9 +93,9 @@ print([c.size for c in result.supercells], result.atoms_evaluated)
 
 The coordinates are scaled reciprocal coordinates, as for `band_structure`, and each must be a fraction with a denominator of at most 64. At these points the result is the harmonic dynamical matrix up to the finite displacement, with no interpolation.
 
-- **Planning.** By default, points related by the crystal's rotations or by time reversal are computed once (`symmetry=True`). Points join one cell when that cell is no larger than their separate cells. If a single diagonal cell commensurate with every point would hold fewer atoms, that cell is used instead (`plan="auto"`). `calc.plan(crystal, qpoints)` shows the cells without running them.
-- **Modes.** `run(..., modes=True)` also returns displacement patterns. It computes every point directly, without symmetry, and `result.dynamical_matrix(i)` gives the matrix.
-- **When to use it.** For silicon with MACE-OMAT-0 medium on the CPU, 48 points of a 5 × 5 × 5 grid took 67 ms in four 10-atom cells, against 197 ms in one 250-atom cell. Without symmetry, all 124 nonzero points need 31 cells and 3,720 atom evaluations, more than the diagonal cell's 3,000. Energies on a mesh are only energies at its points. For a smooth band structure or a DOS on a denser mesh, use `Phonons`, which interpolates its force constants anywhere. See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/phonon-commensurate-2026-12-15.md).
+- **Planning.** By default, points related by the crystal's rotations or by time reversal are computed once, and each cell evaluates only its [distinct displacements](#use-crystal-symmetry) (`symmetry=True`, with the same `symprec`). Points join one cell when that cell is no larger than their separate cells. If a single diagonal cell commensurate with every point needs fewer atoms evaluated, that cell is used instead (`plan="auto"`). `calc.plan(crystal, qpoints)` shows the cells without running them.
+- **Modes.** `run(..., modes=True)` also returns displacement patterns. It computes every point directly instead of relating them by symmetry, and `result.dynamical_matrix(i)` gives the matrix.
+- **When to use it.** It helps most for a few points, and for crystals with little symmetry. The small cells are less symmetric than a diagonal one, so in a crystal like silicon they gain little for many points. With MACE-MPA-0 medium on four CPU cores, 48 points of a 5 × 5 × 5 grid took 87 ms in eight 10-atom cells and 85 ms in one 250-atom cell, but 18 points with denominator 8 along a band path took 125 ms against 264 ms in one 1,024-atom cell. An [earlier comparison](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/phonon-commensurate-2026-12-15.md) shows the plans with all displacements evaluated. Energies on a mesh are only energies at its points. For a smooth band structure or a DOS on a denser mesh, use `Phonons`, which interpolates its force constants anywhere.
 - **Conventions.** Masses come from the input cell. `acoustic=True` (the default) imposes the translational sum rule in each supercell, so Gamma has three zero modes. The polar non-analytic correction vanishes at every commensurate point except Gamma, so for its directional limit use `PhononResult.gamma_limit`.
 
 ## Force constants at any wave vector
@@ -94,9 +120,11 @@ phi = BlochHessian("model.tmace", crystal, [[0.01, 0, 0]]).matrices()  # force c
   | 6 × 6 × 6 | 0.05 meV | 0.7 meV |
 
   See the [baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/phonon-bloch-2026-12-15.md) (`turbomace bench phonon-bloch`).
+- **Against finite displacements.** Central differences of the engine's forces approach the exact result with `delta²`. For a distorted SrTiO₃ cell in MACE-MPA-0 medium, the largest gap at Γ is 0.02 eV/Å² (of 15) at the default `delta=0.01`. Below 0.001 Å the engine's radial splines keep it near 4e-4 eV/Å². To go further, load the model with `spline_tol=1e-11`.
+- **Polar insulators.** Without long-range interactions, `Φ(q)` is continuous at Γ and does not split longitudinal from transverse optical modes. `turbomace.bloch.gamma_limit("model.tmace", crystal, direction, becs=..., dielectric=...)` gives the phonon energies as q approaches Γ along a Cartesian direction, with the inputs and conventions of [`phonons.gamma_limit`](#periodic-phonons). No other wave vector is corrected.
 - **Cost.** It runs the reference executor (PyTorch, exact radial MLP), not the engine. It is slower than supercell phonons whenever a supercell converges, at about 50 ms per wave vector on a B200 for a 2–5-atom cell (0.2–2.8 s on 12 CPU threads). Memory grows with the number of wave vectors in one call (about 0.3 GB each for 2 atoms and 1.2 GB for 5), so evaluate a long path in pieces.
 - **Use it for:** long wavelengths, exact soft-mode wave vectors, and checking supercell convergence.
-- **Limits:** local, single-head models only, with no long-range, field or joint-embedding inputs. The cell must be fully periodic. There is no non-analytic correction; add one to `Φ(q)` yourself for a polar insulator.
+- **Limits:** local, single-head models only, with no long-range, field or joint-embedding inputs. The cell must be fully periodic.
 
 ## Group distant displacements
 
@@ -133,6 +161,36 @@ zero on fallback. `evaluations` includes equilibrium and retries. A failed
 group is retried one displacement at a time. Check small or imaginary
 frequencies against a displacement sweep because the order of floating-point
 reductions can differ between batches.
+
+### Accept approximate groups
+
+A displacement can change forces up to four message-passing hops away, as far as 24 Å, so exact groups only help in cells much longer than that. With `coloring_hops=2` or `3`, `coloring=True` assumes that it changes only the forces within that many hops. More atoms then share a group, and the force constants become approximate:
+
+```python
+calc = Phonons(model, supercell=(1, 1, 1), coloring=True, coloring_hops=2)
+result, stats = calc.run(crystal, return_stats=True)
+print(stats.evaluations, result.coloring_error)  # largest error found, eV/Å²
+```
+
+Couplings beyond those hops are dropped, which causes nearly all of the error. The forces within them also respond, weakly, to the other atoms of the group. To estimate the error, the run also displaces one grouped atom of each element alone along x, y and z. `coloring_error` is the largest difference this finds in the raw force constants. It is `None` when the run was exact, for example because it fell back to ordinary batching.
+
+| Cell | Hops | Structures | Largest error, eV/Å² | Phonon energies, largest (mean) error, meV | Heat capacity at 30, 100 and 300 K |
+|---|---|---:|---:|---:|---:|
+| Albite, 364 atoms, 100 Å long | 4, exact | 1,093 | 0 | 0 | 0 |
+| | 3 | 1,117 | 0.0005 | 0.00 (0.00) | 0.0, 0.0, 0.0% |
+| | 2 | 613 | 0.057 | 0.34 (0.04) | +1.6, +0.2, 0.0% |
+| SrTiO₃, 520 atoms, 102 Å long | 4, exact | 1,573 | 0 | 0 | 0 |
+| | 3 | 1,423 | 0.0024 | 0.18 (0.01) | +0.2, 0.0, 0.0% |
+| | 2 | 841 | 0.17 | 5.85 (0.47) | −4.2, −0.3, +0.6% |
+| MOF-5, 848 atoms, 36 Å long | 4, exact | 5,089 | 0 | 0 | 0 |
+| | 2 | 1,261 | 0.008 | 0.07 (0.01) | −0.1, 0.0, 0.0% |
+
+These runs used MACE-MPA-0 medium in fp64 at `delta=0.01`. The largest force constants are 53, 19 and 58 eV/Å². `coloring_error` found the whole of the largest error in four of the five approximate runs and two thirds of it in the other. On four CPU cores, albite took 238 s without groups, 129 s with exact ones, 139 s with three hops and 67 s with two, always with a peak memory of 1.5 GB. It has not been timed on CUDA.
+
+- **Do not use it for soft or unstable modes.** Two hops made the octahedral rotations of cubic SrTiO₃ stable: from −5.5, −4.0 and −2.8 meV they went to +4.0, +5.5 and +6.3 meV. Three hops kept all of its unstable modes. Expect the same of other polar oxides.
+- **Use a smaller repeating cell if there is one.** The three crystals above have one. It gave their exact force constants in 3 to 11 s with [`symmetry=True`](#use-crystal-symmetry).
+- **Sum rule.** Raw approximate force constants miss the acoustic sum rule, by up to 0.7 eV/Å² for SrTiO₃ with two hops. Keep `acoustic=True`, the default of `Phonons`, which restores it.
+- **Checkpoints.** Approximate and exact records never mix. A checkpoint resumes only with the same `coloring_hops`, and a group with a missing record is evaluated again as a whole.
 
 ## ASE thermochemistry
 

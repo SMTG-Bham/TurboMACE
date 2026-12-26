@@ -137,7 +137,7 @@ def test_argument_checks():
     atoms, model = atoms_at_origin(2), HarmonicTrap(K_TRAP)
     for kw in ({"method": "cmd"}, {"thermostat": None}, {"bias": object()}, {"checkpoint_dir": "x"},
                {"steps": 10, "sample_interval": 3}, {"trajectories": 0}, {"temperature": [300.0, 310.0]},
-               {"max_lag": 99}):
+               {"max_lag": 99}, {"sampling_masses": {"H": 4.0}}):
         args = dict(beads=2, steps=12, equilibration=0, trajectories=2)
         args.update(kw)
         with pytest.raises(ValueError):

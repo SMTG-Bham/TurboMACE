@@ -11,7 +11,7 @@ import re
 import numpy as np
 import pytest
 
-from support.process_helpers import ROOT, python_env, run_python
+from support.process_helpers import python_env, run_python
 
 CHILD = r"""
 import json, sys, warnings

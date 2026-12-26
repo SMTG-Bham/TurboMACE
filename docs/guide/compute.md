@@ -538,7 +538,7 @@ unset to retain automatic selection.
 ## Preparing a CUDA model
 
 CUDA can spend a little more time preparing an fp64 model with an
-untransformed Bessel radial basis. The [accuracy guide](../accuracy.md#cuda-bessel-tables)
+untransformed Bessel radial basis. The [accuracy guide](../accuracy.md#bessel-tables)
 describes when it refines the spline grid and how to check the result.
 
 For a single species in one system of up to 768 atoms, eligible fp32 and

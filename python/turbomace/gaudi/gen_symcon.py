@@ -71,6 +71,7 @@ def block_weights(program, op, b: int):
 
 
 def symcon_spec(program, op_index: int) -> SymconSpec:
+    """Build a SymconSpec from an exported program's symcon op."""
     op = program.ops[op_index]
     if op.op != "symcon":
         raise ValueError(f"op {op_index} is {op.op}, not symcon")

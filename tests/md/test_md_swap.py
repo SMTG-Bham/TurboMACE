@@ -300,24 +300,93 @@ def test_local_changes_equal_full_evaluations_through_accepted_swaps(variant, la
     assert smallest < len(at) // 2  # the targets were a strict part of the cell
 
 
-def test_local_runs_make_the_full_decisions(monkeypatch):
-    """local=True with prefetch, several walkers, a zero-temperature walker, max_atoms batches and MD blocks makes the
-    decisions of the full path; the returned energies are full evaluations."""
+@pytest.mark.parametrize("variant,layers", [("residual", 2), ("density", 2), ("agnesi_zbl", 2), ("one_layer", 1),
+                                            ("three_layers", 3)])
+def test_stored_sums_equal_full_evaluations_through_accepted_swaps(variant, layers):
+    """Energy changes from stored message sums equal the differences of full evaluations for close, distant and image
+    pairs. Rejected changes leave no trace, and after the accepted ones the stored values are those of a fresh
+    evaluation (#1059)."""
+    from support.model_cases import variant_export
+    from turbomace import load
+    from turbomace.md._swap_sums import Stages, StoredSums
+
+    model = load(variant_export(variant))
+    at = chain()
+    stages = Stages(model)
+    assert len(stages.layers) == layers
+    sites = StoredSums(stages, at)
+    energy = SwapMonteCarlo(model)._energies
+    current = energy([at])[0]
+    assert sites.site_energy.sum() == pytest.approx(current, abs=1e-9)
+    pairs = unlike_pairs(at, 10, 3) + [(0, 1), (0, len(at) - 1)]
+    for k, (i, j) in enumerate(pairs):
+        rejected = unlike_pairs(at, 1, 50 + k)[0]
+        for a, b in (rejected, (i, j)):
+            trial = energy([SwapMonteCarlo._swapped(at, a, b)])[0]
+            assert sites.change(a, b) == pytest.approx(trial - current, abs=1e-9)
+        sites.accept(i, j)
+        at.positions[[i, j]] = at.positions[[j, i]]
+        current = trial
+    with pytest.raises(RuntimeError, match="do not hold the change"):  # it was committed
+        sites.accept(i, j)
+    fresh = StoredSums(stages, SwapMonteCarlo._swapped(at, 0, 0))
+    order = fresh.site_of[np.argsort(sites.site_of)]  # the fresh sites are in atom order
+    assert set(fresh.values) == set(sites.values)
+    for name, values in fresh.values.items():
+        np.testing.assert_allclose(sites.values[name][:len(at)], values[order], rtol=0, atol=1e-11, err_msg=name)
+    np.testing.assert_allclose(sites.site_energy, fresh.site_energy[order], rtol=0, atol=1e-10)
+
+
+def test_stored_sums_in_fp32_stay_near_the_model_and_start_again(monkeypatch):
+    """After long fp32 chains the energy changes are as close to the fp64 model as those of full fp32 evaluations, and
+    the sums are evaluated again after the set number of updates per site."""
+    from support.model_cases import variant_export
+    from turbomace import load
+    from turbomace.md import _swap_sums
+    from turbomace.md._swap_sums import Stages, StoredSums
+
+    program = variant_export("residual")
+    single, double = load(program, precision="fp32"), load(program, precision="fp64")
+    at = chain(8)
+    rebuilds = []
+    rebuild = StoredSums.rebuild
+    monkeypatch.setattr(StoredSums, "rebuild",
+                        lambda self: rebuilds.append(getattr(self, "updated", 0) / self.n) or rebuild(self))
+    monkeypatch.setattr(_swap_sums, "REBUILD", 30)
+    sites = StoredSums(Stages(single), at)
+    assert all(v.dtype == np.float32 for v in sites.values.values())
+    for i, j in unlike_pairs(at, 150, 9):
+        sites.change(i, j)
+        sites.accept(i, j)
+        at.positions[[i, j]] = at.positions[[j, i]]
+    assert len(rebuilds) > 2 and rebuilds[0] == 0 and all(30 <= updates < 31 for updates in rebuilds[1:])
+    pairs = unlike_pairs(at, 8, 10)
+    stack = [at] + [SwapMonteCarlo._swapped(at, i, j) for i, j in pairs]
+    full = SwapMonteCarlo(double)._energies(stack)
+    np.testing.assert_allclose([sites.change(i, j) for i, j in pairs], full[1:] - full[0], rtol=0, atol=2e-5)
+
+
+@pytest.mark.parametrize("local", ["patch", "sums"])
+def test_local_runs_make_the_full_decisions(local, monkeypatch):
+    """Local energy changes with prefetch, several walkers, a zero-temperature walker, max_atoms batches and MD blocks
+    make the decisions of the full path; the returned energies are full evaluations."""
     from support.model_cases import variant_export
     from turbomace import load
 
     from turbomace.md import swap
 
     model = load(variant_export("residual"))
-    structures = [chain(48, 1), chain(12, 2), chain(8, 3)]  # patches on the first, the full path on the others
+    # patches on the first or stored sums on the first two, the full path on the others
+    structures = [chain(48, 1), chain(12, 2), chain(4, 3)]
     kw = dict(temperature=[3000, 600, 0], swaps_per_cycle=12, cycles=2, md_steps=2, structure_ids=[4, 1, 7])
-    sizes = []
-    patch = swap._Sites.patch
+    sizes, moves = [], []
+    patch, change = swap._Sites.patch, swap.StoredSums.change
     monkeypatch.setattr(swap._Sites, "patch", lambda self, i, j: sizes.append(len(patch(self, i, j)[0]) / self.n)
                         or patch(self, i, j))
+    monkeypatch.setattr(swap.StoredSums, "change", lambda self, i, j: moves.append((i, j)) or change(self, i, j))
     for prefetch, max_atoms in ((1, None), (4, 200)):
         ref = SwapMonteCarlo(model, seed=2, max_atoms=max_atoms).run(structures, prefetch=prefetch, **kw)
-        out = SwapMonteCarlo(model, seed=2, max_atoms=max_atoms).run(structures, prefetch=prefetch, local=True, **kw)
+        out = SwapMonteCarlo(model, seed=2, max_atoms=max_atoms).run(structures, prefetch=prefetch, local=local, **kw)
         assert 0 < sum(r.accepted for r in ref) < 72
         for a, b in zip(out, ref):
             assert a.accepted == b.accepted
@@ -325,7 +394,10 @@ def test_local_runs_make_the_full_decisions(monkeypatch):
             np.testing.assert_array_equal(a.atoms.numbers, b.atoms.numbers)
             assert a.energy == pytest.approx(b.energy, abs=1e-9)
             assert a.atoms.get_potential_energy() == a.energy
-    assert min(sizes) < 0.5 < max(sizes)
+    if local == "patch":
+        assert min(sizes) < 0.5 < max(sizes) and not moves
+    else:
+        assert not sizes and len(moves) == 2 * 48  # each attempt of the first two once, whatever the prefetch
 
 
 def test_local_rechecks_near_threshold_and_falls_back(monkeypatch):
@@ -341,9 +413,17 @@ def test_local_rechecks_near_threshold_and_falls_back(monkeypatch):
                         lambda self, at, move: calls.append(move) or original(self, at, move))
     kw = dict(temperature=900, swaps_per_cycle=10, structure_ids=[3])
     ref = SwapMonteCarlo(model, seed=1).run([chain(48)], **kw)
-    out = SwapMonteCarlo(model, seed=1).run([chain(48)], local=True, recheck=np.inf, **kw)
-    assert len(calls) == 10 and out[0].accepted == ref[0].accepted
-    np.testing.assert_allclose(out[0].atoms.positions, ref[0].atoms.positions, atol=1e-9)
+    for local in ("patch", True):  # True: stored sums on the CPU
+        calls.clear()
+        out = SwapMonteCarlo(model, seed=1).run([chain(48)], local=local, recheck=np.inf, **kw)
+        assert len(calls) == 10 and out[0].accepted == ref[0].accepted
+        np.testing.assert_allclose(out[0].atoms.positions, ref[0].atoms.positions, atol=1e-9)
+    with pytest.raises(ValueError, match="local must be"):
+        SwapMonteCarlo(model).run([chain()], temperature=300, local="sites")
+    monkeypatch.setattr(model, "is_cuda", True)
+    with pytest.raises(ValueError, match="needs a CPU model"):
+        SwapMonteCarlo(model).run([chain()], temperature=300, local="sums")
+    monkeypatch.undo()
     with pytest.raises(ValueError, match="recheck"):
         SwapMonteCarlo(model).run([chain()], temperature=300, local=True, recheck=-1.0)
     with pytest.warns(RuntimeWarning, match="local=True needs"):

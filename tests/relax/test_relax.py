@@ -695,7 +695,6 @@ def test_fast_refill_equals_the_previous_path(monkeypatch):
 def test_auto_refill_does_not_read_the_clock(monkeypatch):
     """``refill="auto"`` decides from modelled costs: the same batches whatever the (here wildly jumping) step
     times are, so repeated runs agree. ``TM_REFILL_RULE=timed`` is the earlier rule that measures them."""
-    import time
 
     import turbomace.relax.driver as drv
 
