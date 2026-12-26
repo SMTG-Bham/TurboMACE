@@ -154,6 +154,9 @@ def main(argv=None):
         parser.error("--linear-rows requires eager HIP execution and an integer between 0 and 256")
     if args.conv and (cuda or args.replay):
         parser.error("--conv needs eager HIP execution")
+    if args.conv in suite.HIP_REVERSE_MODES and (set(args.radials) != {"spline"} or args.scopes != ["graph"]
+                                                 or not args.cache or args.sender_chunk_rows):
+        parser.error(f"--conv {args.conv} needs --radials spline --scopes graph with caching and no sender chunks")
     if args.conv == "locations" and (set(args.radials) != {"spline"} or set(args.scopes) - {"graph", "resident"}):
         parser.error("--conv locations needs --radials spline and graph or resident scopes")
     if args.symcon and (cuda or args.replay):

@@ -74,6 +74,18 @@ def test_bench_hip_profiles_only_after_timing(monkeypatch, tmp_path, mismatch):
         assert row["hip_event_profile"]["linear_shapes"] == [{"kind": "gemm", "calls": 4}]
 
 
+@pytest.mark.parametrize("mode", ["separate", "reverse"])
+def test_conv_reverse_requires_cached_host_splines(mode, capsys):
+    args = ["--conv", mode, "--list"]
+    for flags in ([], ["--radials", "exact"], ["--radials", "spline", "--no-cache"],
+                  ["--radials", "spline", "--scopes", "resident"], ["--radials", "spline", "--sender-chunk-rows", "1"]):
+        with pytest.raises(SystemExit):
+            hip.main([*args, *flags])
+        assert f"--conv {mode} needs" in capsys.readouterr().err
+    assert hip.main([*args, "--radials", "spline", "--scopes", "graph"]) == 0
+    assert "spline" in capsys.readouterr().out
+
+
 def test_conv_location_scope_and_radial(capsys):
     for flags in ([], ["--radials", "exact"], ["--radials", "spline", "--scopes", "ase"]):
         with pytest.raises(SystemExit):
