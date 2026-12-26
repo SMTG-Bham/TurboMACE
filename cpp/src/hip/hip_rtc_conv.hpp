@@ -1,5 +1,6 @@
 #pragma once
 #include "hip_conv_buffer.hpp"
+#include "hip_conv_locations.hpp"
 #include "hip_conv_receiver.hpp"
 #include "hip_rtc_program.hpp"
 
@@ -11,7 +12,7 @@ inline bool conv_recv_enabled() { return enabled("TM_HIP_RTC_CONV_RECV"); }
 class ConvKernels {
   using Kernels = std::vector<std::unique_ptr<PreparedKernel>>;
   Kernels forward_, receiver_, buffered_;
-  bool tried_fwd_ = false, tried_recv_ = false;
+  bool tried_fwd_ = false, tried_recv_ = false, locations_ = false;
   int ny_ = 0;
   unsigned threads_ = 0, slabs_ = 0;
 
@@ -42,6 +43,12 @@ class ConvKernels {
 
   template <class Real, class Engine, class Op>
   void prepare(Engine& E, const Op& op, const char* math, conv::Layout layout) {
+    if (!tried_fwd_ && !tried_recv_ && conv_fwd_enabled() && conv_recv_enabled() && enabled("TM_HIP_CONV_LOC")) {
+      constexpr const char* option = "TM_HIP_CONV_LOC_BYTES";
+      E.hip_loc_budget = conv_buffer_budget(std::getenv(option), option, 64LL << 20);
+      locations_ = true;
+    }
+    layout.locations = locations_;
     prepare_forward<Real>(E, op, math, layout);
     if (tried_recv_ || !conv_recv_enabled()) return;
     auto prepare_variant = [&](ProgramContext& context, bool buffered) {
@@ -77,6 +84,7 @@ class ConvKernels {
     tried_recv_ = true;
   }
 
+  bool uses_locations() const { return locations_ && has_forward() && has_receiver(); }
   bool has_receiver() const { return !receiver_.empty(); }
 
   template <class Engine, class Op, class Input, class Spline, class Weights>
@@ -100,12 +108,13 @@ class ConvKernels {
       if (E.gh_edge.n < count) throw std::logic_error("HIP gradient buffer underallocated");
       check_hip(hipMemsetAsync(E.gh_edge.p, 0, count * sizeof(*E.gh_edge.p), E.stream), "zero edge gradients");
     }
-    void* args[] = {&n, &hi.NH, &sp, &ws, &rows, &hi.snd, &hi.sp, &E.gv.species.p,
+    auto loc = op.locations(E, hi, sp, ws);
+    void* args[] = {&loc.first, &loc.second, &n, &hi.NH, &sp, &ws, &rows, &hi.snd, &hi.sp, &E.gv.species.p,
                     &E.gv.r.p, &y.data.p, &groups, &hi.H, &E.val(op.out).grad.p, &y.grad.p, &E.val(E.r_id).grad.p,
                     &E.gh_edge.p};
     auto& family = buffered ? E.rtc_conv_buffer : E.rtc_conv_recv;
     for (auto& kernel : buffered ? buffered_ : receiver_)
-      kernel->launch(*family.context, unsigned(n * groups), threads, args, E.stream);
+      kernel->launch(*family.context, unsigned(n * groups), threads, args + (locations_ ? 0 : 2), E.stream);
     gather = buffered;
     return true;
   }
@@ -121,10 +130,11 @@ class ConvKernels {
     auto rows = E.gv.rows();
     auto& y = E.val(op.in[1]);
     int ny = int(y.cols);
-    void* args[] = {&n, &hi.NH, &sp, &ws, &rows, &hi.snd, &hi.sp, &E.gv.species.p,
+    auto loc = op.locations(E, hi, sp, ws);
+    void* args[] = {&loc.first, &loc.second, &n, &hi.NH, &sp, &ws, &rows, &hi.snd, &hi.sp, &E.gv.species.p,
                     &E.gv.r.p, &y.data.p, &ny, &hi.H, &E.val(op.out).data.p};
     for (auto& kernel : forward_)
-      kernel->launch(*E.rtc_conv_fwd.context, unsigned(n * slabs_), threads_, args, E.stream);
+      kernel->launch(*E.rtc_conv_fwd.context, unsigned(n * slabs_), threads_, args + (locations_ ? 0 : 2), E.stream);
     return true;
   }
 };

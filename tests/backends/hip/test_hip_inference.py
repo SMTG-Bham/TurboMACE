@@ -165,6 +165,59 @@ def test_generated_convolution_modes(hip_native, variant_cases, monkeypatch, tmp
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("radial", ["spline", "exact"])
+def test_generated_convolution_locations(hip_native, variant_cases, monkeypatch, tmp_path, precision, radial):
+    from support.helpers import sample_structures
+    from turbomace import load, next_graph_version
+    from turbomace.neighbors import build_graph
+
+    if not os.environ.get("TM_HIP_RTC_LIBRARY"):
+        pytest.skip("set an absolute TM_HIP_RTC_LIBRARY for generated convolution")
+    program, _ = variant_cases("residual")[0]
+    monkeypatch.setenv("TM_HIP_RTC_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setenv("TM_JIT", "1")
+    monkeypatch.setenv("TM_HIP_RTC_CONV_FWD", "1")
+    monkeypatch.setenv("TM_HIP_RTC_CONV_RECV", "1")
+    monkeypatch.setenv("TM_HIP_CONV_GHBUF", "0")
+    reference = []
+    for mode in ("direct", "cached", "pressure"):
+        monkeypatch.setenv("TM_HIP_CONV_LOC", "0" if mode == "direct" else "1")
+        monkeypatch.setenv("TM_HIP_CONV_LOC_BYTES", "1" if mode == "pressure" else str(1 << 20))
+        model = load(program, device="hip", precision=precision, radial=radial)
+        cutoff = model.r_max
+        atoms = sample_structures()[-1]
+        atoms.positions[1] = [cutoff, 0., 0.]
+        graph, _, _ = build_graph([atoms], cutoff + .25, model.species_of)
+        graph.version = next_graph_version()
+        for i, distance in enumerate((cutoff - .1, np.nextafter(cutoff, 0.), cutoff,
+                                      np.nextafter(cutoff, np.inf), cutoff - .2)):
+            graph.positions[1, 0] = distance
+            before = model.engine.memory_report()
+            actual = model.compute_graph(graph, node_energy=True)
+            stats = model.engine.memory_report()
+            repeat = model.compute_graph(graph, node_energy=True)
+            if mode == "direct":
+                reference.append(actual)
+            for key, values in actual.items():
+                np.testing.assert_array_equal(values, repeat[key])
+                tolerance = 1e-9 if precision == "fp64" else 2e-5
+                np.testing.assert_allclose(values, reference[i][key], rtol=tolerance, atol=tolerance)
+            assert stats["rtc_conv_fwd_fallbacks"] == stats["rtc_conv_recv_fallbacks"] == 0
+            fills = stats["hip_loc_fills"] - before["hip_loc_fills"]
+            hits = stats["hip_loc_hits"] - before["hip_loc_hits"]
+            if mode == "cached" and radial == "spline":
+                assert fills == 1 and hits == 2 * stats["hip_conv_ops"] - 1
+                assert stats["conv_spline_loc"] == len(graph.sender) * (12 if precision == "fp32" else 20)
+                assert stats["hip_loc_refusals"] == 0
+            else:
+                assert not (fills or hits or stats["conv_spline_loc"])
+                if mode != "direct":
+                    assert stats["hip_loc_refusals"] > before["hip_loc_refusals"]
+        model.engine.release_workspace()
+        assert model.engine.memory_report()["conv_spline_loc"] == 0
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("variant,radial", [("residual", "spline"), ("residual", "exact"), ("att", "exact")])
 def test_buffered_convolution_gradients(hip_native, variant_cases, monkeypatch, tmp_path,
                                         precision, variant, radial):
