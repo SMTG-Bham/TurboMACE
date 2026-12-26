@@ -589,3 +589,59 @@ def test_stress_loss_replays_as_the_eager_step():
         _close(steps.last.de_dstrain, de, 1e-10)
     _same_training(net_e, opt_e, net_g, opt_g)
     assert steps.stats["recordings"] < steps.stats["calls"]
+
+
+@pytest.mark.parametrize("strain", [False, True])
+def test_one_shift_replay_shares_estimate_across_shapes_and_restores_warmup(strain):
+    """Draw the same signs as eager calls with a separate generator. Two graphs read
+    the same mutable shift scale, even after training-free warm-up on a second shape.
+    """
+    from turbomace.training import OneShift
+
+    program = variant_export("residual")
+    batches, n = _batches(program, torch.float64, k=3)
+    small, ns = _batches(program, torch.float64, k=3, pick=slice(0, 2))
+    net_e, opt_e, net_g, opt_g = _pair(program)
+    generator = None
+    if strain and hasattr(torch.cuda.CUDAGraph, "register_generator_state"):
+        generator = torch.Generator(device="cuda").manual_seed(9)
+    stream = generator or torch.cuda.default_generators[torch.cuda.current_device()]
+    other = torch.Generator(device="cuda")
+    other.set_state(stream.get_state())
+    eager = OneShift(net_e, strain=strain, generator=other)
+    replay = OneShift(net_g, strain=strain, generator=generator)
+
+    def loss(e, f, batch, *d):
+        return _loss(e, f, batch) + (.01 * d[0].square().mean() if strain else 0.)
+
+    def record(batch, count):
+        before = stream.get_state()
+        step = GraphedStep(net_g, opt_g, loss, batch, n_systems=count, warmup=2, train_warmup=False,
+                           one_shift=replay, strain=strain, skip_nonfinite=True)
+        assert torch.equal(before, stream.get_state())
+        return step
+
+    big = record(batches[0], n)
+    for i, (b, size) in enumerate([(batches[0], n), (small[0], ns), (batches[1], n), (small[1], ns)]):
+        if i == 1:
+            little = record(b, size)
+        step = big if size == n else little
+        opt_e.zero_grad(set_to_none=True)
+        args = tuple(b[k] for k in ("positions", "species", "system", "sender", "receiver", "shifts"))
+        ref = eager.backward(lambda e, f, *d: loss(e, f, b, *d), *args, size)
+        opt_e.step()
+        _close(step(b), ref, 1.e-8)
+        assert not step.skipped
+        assert replay.limited == eager.limited
+        _close(replay.state_dict()["size"], eager.state_dict()["size"], 1.e-8)
+    _same_training(net_e, opt_e, net_g, opt_g, tol=1.e-7)
+
+    saved = replay.state_dict()
+    bad = {**batches[-1], "forces": torch.full_like(batches[-1]["forces"], float("nan"))}
+    big(bad)
+    assert big.skipped
+    torch.testing.assert_close(saved, replay.state_dict(), rtol=0, atol=0)
+    _same_training(net_e, opt_e, net_g, opt_g, tol=1.e-7)
+    replay.load_state_dict(saved)
+    with pytest.raises(ValueError, match="OneShift"):
+        big(batches[0])

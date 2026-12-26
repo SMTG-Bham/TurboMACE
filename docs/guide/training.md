@@ -85,7 +85,7 @@ opt.step()
 - **Precision.** float32 is enough. TF32 matrix products are not, because the method subtracts two nearly equal gradients, so `backward` refuses them.
 - **Several GPUs.** Under `DistributedDataParallel`, pass the wrapper: `OneShift(ddp)`.
 - **Checkpoints.** Save `shift.state_dict()` with the optimiser's.
-- `GraphedStep` below records exact gradients only.
+- Pass the same estimator as `one_shift=shift` to `GraphedStep` or `GraphedSteps` below to record both passes.
 
 ### One composition: leave the energy offset free
 
@@ -241,7 +241,7 @@ for batch in batches:
 
 ## Replay a step as a CUDA graph
 
-On a GPU, a small batch's training step is mostly kernel launches: MACE-OMAT-0 medium takes about 35 ms per step on a B200 for one ethanol molecule or for sixteen. `GraphedStep` records one whole step as a CUDA graph and replays it for each new batch of the same shape. The step covers clearing the gradients, energies and forces with `create_graph=True`, the loss, the backward pass to the parameters and the optimiser step.
+On a GPU, a small batch's training step is mostly kernel launches: MACE-OMAT-0 medium takes about 35 ms per step on a B200 for one ethanol molecule or for sixteen. `GraphedStep` records one whole step as a CUDA graph and replays it for each new batch of the same shape. The default step covers clearing the gradients, energies and forces with `create_graph=True`, the loss, the backward pass to the parameters and the optimiser step.
 
 ```python
 import torch
@@ -265,6 +265,7 @@ for batch in batches:
 
 - **Speed.** On a B200, replay is 4.9× faster for one ethanol in fp32 (7.2 ms against 35.1 ms), 3.6× for 8 and 2.7× for 16 ([baseline](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/training-graph-2026-12-16.md)). Recording takes about 60 ms.
 - **Fixed shapes.** Every batch must have the recorded shapes, dtypes and number of systems. Features and heads are fixed too, unless every batch carries its own `"inputs"` from `net.prepare_inputs(system, n_systems, features)`; those are copied in per replay, so each batch can use its own heads. Fixed per-system values (heads, per-system features such as total charge and spin) belong to the system index: each batch's atoms take their own system's rows inside the step, however the atoms are split between systems. Per-atom features stay with the example's atoms, row for row. A batch carrying `"inputs"` when the step was recorded with `features` is refused, since they would not be read. `pad_edges` brings batches to one edge count. Its extra edges join atom 0 to itself beyond the cutoff, so they change no energy, force or gradient.
+- **Record both passes of OneShift.** Use `one_shift=OneShift(net)` to estimate the gradient on replay. Match `strain=True` on both objects for stress losses. Use one estimator per net across all recorded shapes. The scale and outlier count stay at fixed addresses. A new estimator gets its first scale from the first example even with `train_warmup=False`. With that setting warm-up restores the scale, count and random stream. A skipped nonfinite step restores the estimator but consumes its random signs. Capture with the default CUDA generator, or supply a generator on the same device if PyTorch supports registering it with the graph. Load the estimator state and random stream before recording a resumed run. TF32 remains unsupported.
 - **Warm-up steps train by default.** `GraphedStep` runs `warmup` ordinary steps (default 3) on the example batch before recording, as PyTorch's capture needs, so the weights move. With `train_warmup=False` it puts the weights and the optimiser state back afterwards, so recording trains nothing. State the optimiser first creates during the warm-up goes back to zeros, Adam's and AdamW's initial state. For another optimiser, take one ordinary step first.
 - **Optimiser and loss.** The optimiser must step on the device: create Adam or AdamW with `capturable=True`. The loss function must not synchronise with the host, so no `.item()` and no boolean indexing.
 - **Learning rate.** A float learning rate is recorded as a constant, so a later change wouldn't reach the replay. `GraphedStep` raises `ValueError` if one changes. To schedule the rate, pass a device tensor as `lr` and change it in place; PyTorch's schedulers do this for tensor rates.

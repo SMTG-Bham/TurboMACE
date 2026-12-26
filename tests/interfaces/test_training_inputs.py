@@ -202,3 +202,66 @@ def test_constants_follow_device_and_dtype_and_ignore_later_program_edits():
         np.testing.assert_array_equal(v, ref_net.to_program().tensors[k], err_msg=k)
     doubled = TrainableProgram(edited)  # made after the edit: it does see it
     assert not torch.allclose(_ef(doubled, b, n)[0], ref[0])
+
+
+@pytest.mark.parametrize("strain,accumulate", [(False, 1), (True, 2)])
+def test_one_shift_recording_body_matches_eager_and_rolls_back_nonfinite_steps(strain, accumulate):
+    """Run the unrecorded body on CPU, including accumulation, output tensors and the skip decision."""
+    from turbomace.training import OneShift
+
+    program = variant_export("residual")
+    nets = [TrainableProgram(program) for _ in range(2)]
+    shifts = [OneShift(net, strain=strain, generator=torch.Generator().manual_seed(54)) for net in nets]
+    opts = [torch.optim.SGD(net.parameters(), lr=1.e-5) for net in nets]
+    batches = []
+    for seed in range(accumulate):
+        b, n, _ = _batch(program, sample_structures(seed=seed))
+        b["target"] = torch.ones(n, dtype=torch.float64) * (.2 + .1 * seed)
+        batches.append(b)
+
+    def loss(e, f, batch, *d):
+        result = (e - batch["target"]).square().mean() + .1 * f.square().mean()
+        return result + .02 * d[0].square().mean() if strain else result
+
+    # Only the recording and replay require CUDA. Compare the same body and
+    # static storage against separate calls to the public estimator.
+    step = GraphedStep.__new__(GraphedStep)
+    step.net, step.one_shift, step.optimizer, step.loss_fn = nets[0], shifts[0], opts[0], loss
+    step.n_systems, step.strain = n, strain
+    step._static, step._rows = batches, None
+    step._inputs = [step.net.prepare_inputs(b["system"], n) for b in batches]
+    step._params = [p for p in step.net.parameters() if p.requires_grad]
+    step.skip_nonfinite = True
+    step._live = step._params
+    step._kept = [p.detach().clone() for p in step._live]
+    step.skipped, step.skips = torch.tensor(False), torch.tensor(0)
+    step._shifted(batches[0], step._inputs[0], prime=True)
+    fingerprint = step._fingerprint()
+    for _ in range(2):
+        predicted = step._step()
+        assert not step.skipped and step.skips == 0
+        opts[1].zero_grad(set_to_none=True)
+        losses = []
+        for i, b in enumerate(batches):
+            args = [b[key] for key in training_graph._GRAPH]
+            evaluate = nets[1].energy_forces_strain if strain else nets[1].energy_forces
+            true = evaluate(*args, n)
+            for out, ref in zip(predicted[1:], true):
+                torch.testing.assert_close(out[i] if accumulate > 1 else out, ref, rtol=1.e-11, atol=1.e-12)
+            losses.append(shifts[1].backward(lambda e, f, *d: loss(e, f, b, *d) / accumulate, *args, n))
+        torch.testing.assert_close(predicted[0], torch.stack(losses).sum())
+        opts[1].step()
+        for p, ref in zip(nets[0].parameters(), nets[1].parameters()):
+            torch.testing.assert_close(p, ref, rtol=0, atol=0)
+        torch.testing.assert_close(shifts[0].state_dict(), shifts[1].state_dict(), rtol=0, atol=0)
+        assert step._fingerprint() == fingerprint
+
+    saved = shifts[0].state_dict()
+    batches[-1]["target"].fill_(float("nan"))
+    step._step()
+    assert step.skipped and step.skips == 1
+    torch.testing.assert_close(shifts[0].state_dict(), saved, rtol=0, atol=0)
+    for p, ref in zip(nets[0].parameters(), nets[1].parameters()):
+        torch.testing.assert_close(p, ref, rtol=0, atol=0)
+    shifts[0].load_state_dict(saved)
+    assert step._fingerprint() != fingerprint
