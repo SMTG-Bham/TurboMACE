@@ -76,6 +76,21 @@ def driver(request, monkeypatch):
     return load(CHECKPOINT, device=f"hip:{torch.cuda.current_device()}", radial="exact"), None
 
 
+def test_large_hip_rebuild_fences_before_releasing(monkeypatch):
+    from turbomace._driver_graph import _release_for_rebuild
+    from turbomace.model import _CUDA_RELEASE_CACHE_ATOMS
+
+    model, observed = host_policy(monkeypatch)
+    saved = object()
+    model._prepared = model._hip_hx_keep = model._hx_cache = saved
+    _release_for_rebuild(model, _CUDA_RELEASE_CACHE_ATOMS - 1)
+    assert observed.released == []
+    assert model._prepared is model._hip_hx_keep is model._hx_cache is saved
+    _release_for_rebuild(model, _CUDA_RELEASE_CACHE_ATOMS)
+    assert observed.released == ["wait", "release"]
+    assert model._prepared is model._hip_hx_keep is model._hx_cache is None
+
+
 def dynamics(model, ensemble, **options):
     return MD(model, ensemble=ensemble, timestep=.1, seed=37, skin=.5, log_interval=1,
               trajectory_interval=1, log_stress=True, noise="hash", **options)
