@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep MACE-POLAR field coefficients in double precision in the reference
+  executor when PyTorch defaults to float32 (#1119).
+
 - Run the shared path-integral sampler on a single ROCm device with
   `TM_HIP_PIMD=1`. Add resident bead, microbatch, restart and socket checks
   for AMD qualification (#269).
