@@ -166,6 +166,8 @@ def test_layout_cli_keeps_hash_processes_out_of_timing(tmp_path, monkeypatch):
     class DummySampler:
         samples = [(0, 20)]
         method = "test"
+        uuid = "GPU-test"
+        name = "test"
         stopped = False
 
         def stop(self):
@@ -209,3 +211,106 @@ def test_layout_cli_keeps_hash_processes_out_of_timing(tmp_path, monkeypatch):
     sampler.stopped = False
     assert study.main(args) == 1 and sampler.stopped
     assert "differs" in json.loads(path.read_text())["cases"][-1]["error"]
+
+
+@pytest.mark.parametrize("study", ["grow", "host", "layout"])
+def test_reject_duplicate_addition_in_every_growth_study(study):
+    from bench import cuda_spline_tables as tables
+
+    with pytest.raises(ValueError, match="starting set"):
+        list(cases(study, [8], ["fp32"], _args(add=38)))
+    with pytest.raises(SystemExit):
+        tables.main([study, "m.tmace", "--sets", "8", "12", "--add", "8"])
+
+
+@pytest.mark.parametrize("study,option", [("select", "--add"), ("grid", "--budget"), ("grow", "--add"),
+                                           ("host", "--budget")])
+def test_reject_irrelevant_or_negative_options(study, option):
+    from bench import cuda_spline_tables as tables
+
+    with pytest.raises(SystemExit):
+        tables.main([study, "m.tmace", option, "-1"])
+
+
+def test_sampler_resolves_the_visible_gpu_by_uuid(monkeypatch):
+    import ctypes
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    import torch
+    from bench import cuda_spline_tables as tables
+
+    uid = UUID("12345678-1234-5678-9abc-def012345678")
+    name = f"GPU-{uid}"
+    for value in (uid, uid.bytes, name, str(uid)):
+        assert tables._gpu_uuid(value) == name
+    for value in (None, "GPU-0", UUID(int=0), b""):
+        with pytest.raises(ValueError, match="UUID"):
+            tables._gpu_uuid(value)
+
+    calls = []
+    lib = SimpleNamespace(nvmlInit_v2=lambda: 0,
+                          nvmlDeviceGetHandleByUUID=lambda value, handle: calls.append(value) or 0,
+                          nvmlShutdown=lambda: calls.append("shutdown"))
+    monkeypatch.setattr(ctypes, "CDLL", lambda path: lib)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "5,1")
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda index: SimpleNamespace(name="A100", uuid=uid))
+    monkeypatch.setattr(tables.Sampler, "_poll", lambda self, dt: None)
+    sampler = tables.Sampler()
+    sampler.stop()
+    assert sampler.method == "nvml-1ms" and calls == [name.encode(), "shutdown"]
+    lib.nvmlDeviceGetHandleByUUID = lambda value, handle: 1
+    process = SimpleNamespace(stdout=["unparseable", "2026/11/20 12:00:00.000, 123"],
+                              terminate=lambda: calls.append("terminate"), wait=lambda: None)
+    monkeypatch.setattr(tables.subprocess, "Popen", lambda args, **kw: calls.append(args[:3]) or process)
+    sampler = tables.Sampler()
+    sampler.stop()
+    assert sampler.method == "nvidia-smi-20ms"
+    assert calls[-3:] == ["shutdown", ["nvidia-smi", "-i", name], "terminate"]
+    assert [v for t, v in sampler.samples] == [123.0]
+
+
+def test_grid_control_does_not_inherit_trial_settings(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from bench import cuda_spline_tables as tables
+
+    monkeypatch.setenv("TM_GRID_STEPS", "3")
+    monkeypatch.setenv("TM_TABLE_DEVICE", "0")
+    monkeypatch.setattr(tables.time, "sleep", lambda seconds: None)
+    seen = []
+
+    def run(args, env, **kw):
+        seen.append(env)
+        stamps = dict(start=1., loaded=2., first=3., steady=4., end=5.)
+        return SimpleNamespace(stdout=json.dumps(dict(stamps=stamps)), stderr="", returncode=0)
+
+    monkeypatch.setattr(tables.subprocess, "run", run)
+    sampler = SimpleNamespace(samples=[(4.1, 25.)], peak=lambda start, end: 33.)
+    spec = dict(model="m.tmace", structure="si64")
+    assert tables.run_case(spec, {}, sampler, 12.)["retained_vram_steady_mib"] == 13.
+    assert "TM_GRID_STEPS" not in seen[0] and "TM_TABLE_DEVICE" not in seen[0]
+    sampler.samples = []
+    assert "error" in tables.run_case(spec, {"TM_GRID_STEPS": 3}, sampler, 12.)
+    assert seen[-1]["TM_GRID_STEPS"] == "3"
+
+
+@pytest.mark.parametrize("failure", ["no samples", "warm-up", "case"])
+def test_sampler_stops_after_errors(monkeypatch, failure):
+    from types import SimpleNamespace
+    from bench import cuda_spline_tables as tables
+
+    sampler = SimpleNamespace(samples=[] if failure == "no samples" else [(0, 10.)], uuid="GPU-test",
+                              method="test", name="test", stopped=False)
+    sampler.stop = lambda: setattr(sampler, "stopped", True)
+    monkeypatch.setattr(tables, "Sampler", lambda: sampler)
+    monkeypatch.setattr(tables.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(tables, "run_case",
+                        lambda spec, *args: {"error": failure} if failure == "warm-up" or "structure" in spec else {})
+    args = ["grid", "m.tmace", "--precision", "fp64", "--structures", "si64"]
+    if failure == "no samples":
+        with pytest.raises(RuntimeError, match="no GPU memory"):
+            tables.main(args)
+    else:
+        assert tables.main(args) == 1
+    assert sampler.stopped

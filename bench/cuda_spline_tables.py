@@ -35,6 +35,7 @@ import subprocess
 import sys
 import threading
 import time
+from uuid import UUID
 from datetime import datetime
 
 # Fixed element sets. 8 is the perovskite set of default_spline_budget's docstring; the rest extend it.
@@ -193,11 +194,32 @@ def child(spec: dict) -> dict:
             "atoms": len(at), "stamps": stamps, **({"outputs": signatures} if signatures else {})}
 
 
+def _gpu_uuid(value):
+    """Resolve CUDA ordinal zero to the same physical board for NVML and nvidia-smi."""
+    try:
+        if isinstance(value, bytes):
+            uid = UUID(bytes=value)
+        else:
+            uid = UUID(str(value).removeprefix("GPU-"))
+    except ValueError as exc:
+        raise ValueError("cannot identify CUDA device 0 by its GPU UUID") from exc
+    if not uid.int:
+        raise ValueError("CUDA device 0 has a zero GPU UUID")
+    return f"GPU-{uid}"
+
+
 class Sampler:
     """Device memory used (MiB, with timestamps) every ``ms`` milliseconds: NVML through ctypes when the library
     loads (about 1 ms), else ``nvidia-smi -lms`` (20 ms, which misses short transients)."""
 
     def __init__(self, ms=1):
+        import torch
+
+        # Driver order, scheduler masks and CUDA ordinals need not agree with
+        # NVML indices. Never substitute a physical index on a lookup failure.
+        props = torch.cuda.get_device_properties(0)
+        self.uuid = _gpu_uuid(getattr(props, "uuid", None))
+        self.name = props.name
         self.samples = []
         self._stop = threading.Event()
         try:
@@ -206,9 +228,8 @@ class Sampler:
             self.t = threading.Thread(target=self._poll, args=(ms / 1000.0,), daemon=True)
             self.p = None
         except OSError:
-            gpu = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
             self.method = "nvidia-smi-20ms"
-            self.p = subprocess.Popen(["nvidia-smi", "-i", gpu, "--query-gpu=timestamp,memory.used",
+            self.p = subprocess.Popen(["nvidia-smi", "-i", self.uuid, "--query-gpu=timestamp,memory.used",
                                        "--format=csv,noheader,nounits", "-lms=20"],
                                       stdout=subprocess.PIPE, text=True)
             self.t = threading.Thread(target=self._read, daemon=True)
@@ -224,9 +245,9 @@ class Sampler:
         if lib.nvmlInit_v2() != 0:
             raise OSError("nvmlInit failed")
         handle = ctypes.c_void_p()
-        # CUDA_VISIBLE_DEVICES is a cgroup-filtered index here; the job sees one device
-        if lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(handle)) != 0:
-            raise OSError("no NVML device")
+        if lib.nvmlDeviceGetHandleByUUID(self.uuid.encode("ascii"), ctypes.byref(handle)) != 0:
+            lib.nvmlShutdown()
+            raise OSError(f"no NVML device for {self.uuid}")
         self._lib, self._handle, self._mem = lib, handle, Memory()
 
     def _poll(self, dt):
@@ -251,7 +272,9 @@ class Sampler:
         if self.p is not None:
             self.p.terminate()
             self.p.wait()
-        self.t.join(timeout=2)
+        self.t.join()
+        if self.p is None:
+            self._lib.nvmlShutdown()
 
     def peak(self, t0, t1):
         vals = [m for t, m in self.samples if t0 <= t <= t1]
@@ -263,6 +286,8 @@ def run_case(spec: dict, env: dict, sampler: Sampler, base_mib: float) -> dict:
     for k in ("TM_CUDA_QUINTIC", "TM_TABLE_INCR", "TM_TABLE_DEVICE", "TM_TABLE_CACHE", "TM_DEBUG",
               "TM_TABLE_DIRECT", "TM_TABLE_PAR", "TM_TABLE_HASH"):
         e.pop(k, None)
+    if spec.get("structure"):
+        e.pop("TM_GRID_STEPS", None)
     e.update({k: str(v) for k, v in env.items()})
     e["TM_PROFILE"] = "1"
     p = subprocess.run([sys.executable, "-m", "bench.cuda_spline_tables", "--child", json.dumps(spec)],
@@ -281,6 +306,8 @@ def run_case(spec: dict, env: dict, sampler: Sampler, base_mib: float) -> dict:
     for name in ("loaded", "first", "steady"):  # the last sample of each hold: what the phase kept
         vals = [m for t, m in sampler.samples if st[name] <= t <= st[name] + HOLD]
         res[f"retained_vram_{name}_mib"] = vals[-1] - base_mib if vals else None
+    if res["peak_vram_total_mib"] is None or res["retained_vram_steady_mib"] is None:
+        res["error"] = "missing GPU memory samples for this case"
     res.update(parse_profile(p.stderr))
     res["spec"] = {k: v for k, v in spec.items() if k != "model"}
     res["env"] = env
@@ -301,8 +328,10 @@ def cases(study, sets, precisions, args):
     for p in precisions:
         for n in sets:
             nums = SETS[n]
-            if study != "select" and args.add:  # the first n-1 elements of the set, then args.add as the last
-                nums = tuple(z for z in nums[:-1] if z != args.add) + (args.add,)
+            if study != "select" and args.add is not None:
+                if args.add in nums[:-1]:
+                    raise ValueError("the added element is already in the starting set")
+                nums = nums[:-1] + (args.add,)
             if study == "select":
                 yield (f"{p} {n} auto", {**common, "precision": p, "numbers": nums}, {})
                 yield (f"{p} {n} cubic", {**common, "precision": p, "numbers": nums, "budget": BIG},
@@ -399,20 +428,35 @@ def main(argv=None):
         ap.error("--quintic is specific to layout")
     if args.study == "layout" and "mixed" in args.precision:
         ap.error("layout compares fp32 with an unchanged fp64 control")
-    if args.study == "layout" and args.add and any(args.add in SETS[n][:-1] for n in args.sets):
-        ap.error("the added element is already in a requested starting set")
+    if args.add is not None:
+        if args.study in ("select", "grid") or not 1 <= args.add <= 118:
+            ap.error("--add needs a valid atomic number for grow, host or layout")
+        if any(args.add in SETS[n][:-1] for n in args.sets):
+            ap.error("the added element is already in a requested starting set")
+    if args.budget is not None and (args.budget < 0 or args.study in ("select", "grid")):
+        ap.error("--budget needs a nonnegative byte count for grow, host or layout")
     sampler = Sampler()
+    try:
+        return _study(args, sampler)
+    finally:
+        sampler.stop()
+
+
+def _study(args, sampler):
     time.sleep(0.5)
-    base = min(m for _, m in sampler.samples) if sampler.samples else 0.0
+    if not sampler.samples:
+        raise RuntimeError(f"no GPU memory samples for {sampler.uuid} from {sampler.method}")
+    base = min(m for _, m in sampler.samples)
     # warm the kernel cache once so first calls measure the tables, not NVRTC
     warm = {"model": args.model, "atoms": args.atoms, "warmup": 0, "calls": 1, "precision": args.precision[0],
             "numbers": SETS[2]}
     for p in args.precision:
-        run_case({**warm, "precision": p}, {}, sampler, base)
+        first = run_case({**warm, "precision": p}, {}, sampler, base)
+        if "error" in first:
+            print(f"cache warm-up failed for {p} {first['error'][-300:]}", file=sys.stderr)
+            return 1
     out = {"study": args.study, "model": os.path.basename(args.model), "base_vram_mib": base, "cases": [],
-           "vram_sampler": sampler.method}
-    import torch
-    out["device"] = torch.cuda.get_device_name(0)
+           "vram_sampler": sampler.method, "device": sampler.name, "gpu_uuid": sampler.uuid}
     out["revision"] = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
                                      cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))).stdout.strip()
     out["grid_cache"] = not args.no_grid_cache
@@ -437,7 +481,6 @@ def main(argv=None):
             if "error" in r:
                 print(f"{label:28s} ERROR {r['error'][-300:]}", flush=True)
                 if args.study == "layout":
-                    sampler.stop()
                     return 1
                 continue
             if spec.get("verify"):
@@ -448,8 +491,7 @@ def main(argv=None):
                   f"VRAM peak {r['peak_vram_total_mib'] or 0:7.0f} kept {r['retained_vram_steady_mib'] or 0:7.0f} MiB  "
                   f"RSS {r['peak_rss_mb']:6.0f} MB  pairs {r.get('reused', '-')}/{r.get('pairs', '-')} reused",
                   flush=True)
-    sampler.stop()
-    return 0
+    return int(any("error" in r for r in out["cases"]))
 
 
 if __name__ == "__main__":
