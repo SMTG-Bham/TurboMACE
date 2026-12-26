@@ -578,6 +578,22 @@ Phonons, and `scripts/hip/qualify_foundation.py` checks a trained checkpoint. Fo
 graph replay, keep a generic reference and require positive dispatch counters; see
 [runtime preparation](https://turbomace.readthedocs.io/en/latest/guide/hip-runtime-preparation.html).
 
+For a sender-only comparison on one idle GPU use the same binary and fixtures.
+
+```bash
+python -m bench.hip --sender block --output bench/results/block.json
+python -m bench.hip --sender wave --output bench/results/wave.json
+python -m bench.hip --sender wave --sender-chunk-rows 7 --output bench/results/chunks.json
+python -m bench.suite compare bench/results/block.json bench/results/wave.json --compare-hip-sender
+python -m bench.suite compare bench/results/wave.json bench/results/chunks.json --compare-hip-sender
+```
+
+The ordinary comparator rejects changed settings. `--compare-hip-sender`
+allows the two sender settings to differ and requires identical HIP binaries and
+bitwise repeats for each policy. Results include the two sender-list footprints
+and owned allocation peaks. A prebuilt graph with fewer rows than a chunk runs one pass.
+Use `--require-controlled` for the host checks and separately verify that the GPU is idle.
+
 ## Publishing results
 
 Put the result JSON files and their `manifest.json` in one directory, then run `python -m bench.report --set <dir>`.

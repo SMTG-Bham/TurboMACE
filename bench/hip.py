@@ -48,10 +48,15 @@ def main(argv=None):
     parser.add_argument("--iterations", type=int, default=5)
     parser.add_argument("--cache", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--model", help="trusted local checkpoint or .tmace program; never downloads")
+    parser.add_argument("--sender", choices=("block", "wave"), help="override TM_HIP_SENDER before loading")
+    parser.add_argument("--sender-chunk-rows", type=int, default=0, help="receivers per sender pass (zero for one pass)")
+    parser.add_argument("--require-controlled", action="store_true")
     parser.add_argument("--output")
     parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument("--list", action="store_true", help="list cases without importing numerical packages")
     args = parser.parse_args(argv)
+    if args.sender_chunk_rows < 0:
+        parser.error("--sender-chunk-rows must be nonnegative")
     if not args.device.startswith("hip"):
         parser.error("this matrix requires device hip or hip:index")
     if not args.list and not args.output:
@@ -68,7 +73,14 @@ def main(argv=None):
             for case in config["cases"]:
                 print(f"{suite.case_id(case)}  {case['device']} {case['scope']} {case['radial']} {case['precision']}")
             return 0
-        return suite.run_suite(config, args.output, args.timeout, require_all=True)
+        def run(case, env, timeout):
+            if args.sender:
+                env["TM_HIP_SENDER"] = args.sender
+            env["TM_BENCH_HIP_CHUNK_ROWS"] = str(args.sender_chunk_rows)
+            return suite.run_worker(case, env, timeout)
+
+        return suite.run_suite(config, args.output, args.timeout, require_all=True,
+                               require_controlled=args.require_controlled, case_runner=run)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
 

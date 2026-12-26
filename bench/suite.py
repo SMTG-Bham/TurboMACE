@@ -280,6 +280,11 @@ def _runtime_metadata(torch, core, device, hip_backend=None):
         metadata["gpu"] = {"backend": "hip", **hip_backend.device_info(index)}
         metadata["hip_build_info"] = hip_backend.build_info()
         metadata["hip_runtime_version"] = hip_backend.runtime_version()
+        metadata["hip_sender"] = {"sender": os.environ.get("TM_HIP_SENDER") or "block",
+                                  "chunk_rows": int(os.environ.get("TM_BENCH_HIP_CHUNK_ROWS", "0"))}
+        metadata["hip_switches"] = {key: os.environ[key] for key in (
+            "TM_HIP_EXPERIMENTAL_GRAPH", "TM_HIP_POLAR", "TM_HIP_RTC_ADD", "TM_HIP_RTC_CACHE",
+            "TM_HIP_RTC_LIBRARY") if key in os.environ}
         metadata["hip_extension_sha256"] = _file_hash(hip_backend.__file__)
         metadata["hip_build_provenance"] = _build_provenance(metadata["hip_extension_sha256"])
     extension_sha = _file_hash(core.__file__)
@@ -702,6 +707,10 @@ def _worker(case):
     atoms = _structures(case, program.meta["atomic_numbers"])
     model = turbomace.load(program, device=device, radial=case["radial"],
                           precision=case["precision"], spline_tol=case["spline_tol"])
+    if hip:
+        chunk_rows = int(os.environ.get("TM_BENCH_HIP_CHUNK_ROWS", "0"))
+        if chunk_rows:
+            model.engine.sender_chunk_rows = chunk_rows
     graph, cells, pbcs = build_graph(atoms, model.r_max, model.species_of,
                                     backend=case["neighbor_backend"])
     graph.version = 1 if case["cache"] else -1
@@ -821,6 +830,8 @@ def _worker(case):
                        "gaudi_memory_note": "named device buffers only; recipe workspaces and kernel binaries excluded"})
     if hip:
         memory["hip_engine_memory_report"] = model.engine.memory_report()
+        _check_hip_sender(provenance["runtime"], memory["hip_engine_memory_report"],
+                          sum(map(len, atoms)) if scope == "graph" and force else None)
         memory["hip_owned_device"] = hip_backend.memory_stats(hip_index)
         memory["hip_memory_note"] = ("owned DeviceBuffer allocations in this isolated worker on the selected device; "
                                      "peak includes setup, cold call and timing, before the accuracy oracle; "
@@ -884,13 +895,36 @@ def _worker(case):
             "spline_error": model.spline_error, "environment_check": environment_check, "profile": profile}
 
 
-def _comparable_provenance(row):
+def _check_hip_sender(runtime, report, n):
+    """Refuse an unrecognised switch or a candidate silently running the block baseline."""
+    sender = runtime["hip_sender"]
+    width = runtime["gpu"]["wave_size"] if sender["sender"] == "wave" else 0
+    if sender["sender"] not in ("block", "wave") or report.get("hip_sender_width", 0) != width:
+        raise ValueError("HIP sender width does not match the requested policy")
+    rows = sender["chunk_rows"]
+    if n and rows and rows < n:
+        if report.get("sender_chunks") != (n + rows - 1) // rows or not report.get("sender_chunk_bytes"):
+            raise ValueError("HIP sender chunks did not run")
+
+
+def _valid_hip_sender(row):
+    policy = row["provenance"]["runtime"].get("hip_sender")
+    return (isinstance(policy, dict) and set(policy) == {"sender", "chunk_rows"}
+            and policy["sender"] in ("block", "wave") and type(policy["chunk_rows"]) is int
+            and policy["chunk_rows"] >= 0 and row["accuracy"].get("repeat_bitwise_equal") is True)
+
+
+def _comparable_provenance(row, compare_hip_sender=False):
     provenance = dict(row.get("provenance", {}))
     runtime = dict(provenance.get("runtime", {}))
     # Extension code is expected to change when measuring an optimization.
     runtime.pop("extension_sha256", None)
     runtime.pop("cpu_extension_sha256", None)
-    runtime.pop("hip_extension_sha256", None)
+    if compare_hip_sender and row.get("case", {}).get("device", "").startswith("hip"):
+        # A sender-only comparison holds even the HIP extension binary fixed.
+        runtime.pop("hip_sender", None)
+    else:
+        runtime.pop("hip_extension_sha256", None)
     # Which cores a job was given differs from job to job on a shared node; the count is what matters.
     if isinstance(runtime.get("cpu_affinity"), list):
         runtime["cpu_affinity"] = len(runtime["cpu_affinity"])
@@ -999,7 +1033,8 @@ def _report_controlled(rows):
     return bool(measured) and all(_environment_controlled(row) for row in measured)
 
 
-def compare_reports(baseline, candidate, threshold=0.03, require_controlled=False, strict=False):
+def compare_reports(baseline, candidate, threshold=0.03, require_controlled=False, strict=False, *,
+                    compare_hip_sender=False):
     """Fail closed on missing cases, failed accuracy or changed benchmark inputs.
 
     Noise rule. Reports from bench/cpu_gate.py carry the median of every interleaved round
@@ -1041,7 +1076,11 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
             reason = "case configuration changed"
         elif _provenance_problem(left) or _provenance_problem(right):
             reason = _provenance_problem(left) or _provenance_problem(right)
-        elif not left.get("provenance") or _comparable_provenance(left) != _comparable_provenance(right):
+        elif compare_hip_sender and (not left.get("case", {}).get("device", "").startswith("hip") or
+                                     not all(_valid_hip_sender(item) for item in (left, right))):
+            reason = "HIP sender comparison needs recorded policies and bitwise repeats on both sides"
+        elif not left.get("provenance") or (_comparable_provenance(left, compare_hip_sender) !=
+                                            _comparable_provenance(right, compare_hip_sender)):
             reason = "model, fixture, dependencies, hardware or build/runtime settings changed"
         elif require_controlled and not all(_environment_controlled(item) for item in (left, right)):
             warnings = _environment_warnings_of(left, right)
@@ -1051,6 +1090,12 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
             row.update(status="incomparable", reason=reason)
             incomparable = True
         else:
+            if compare_hip_sender:
+                for key, item in (("baseline", left), ("candidate", right)):
+                    row[key + "_sender"] = item["provenance"]["runtime"]["hip_sender"]
+                    row[key + "_peak_bytes"] = item["memory"]["hip_owned_device"]["peak_bytes"]
+                    row[key + "_sender_list_bytes"] = item["memory"].get("hip_engine_memory_report", {}).get(
+                        "sender_chunk_bytes", 0)
             old = left.get("timing", {}).get("median_seconds", 0)
             new = right.get("timing", {}).get("median_seconds", 0)
             if not isinstance(old, (int, float)) or not isinstance(new, (int, float)) or not math.isfinite(old) or not math.isfinite(new) or min(old, new) <= 0:
@@ -1141,7 +1186,8 @@ def run_worker(case, env, timeout, *, python=None, prefix=(), cwd=ROOT, tail=400
         return row
 
 
-def run_suite(config, output, timeout=300, require_all=False, require_controlled=False, profile_calls=3):
+def run_suite(config, output, timeout=300, require_all=False, require_controlled=False, profile_calls=3, *,
+              case_runner=None):
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("timeout must be finite and positive")
     report = {"schema_version": SCHEMA_VERSION, "name": config["name"],
@@ -1153,7 +1199,7 @@ def run_suite(config, output, timeout=300, require_all=False, require_controlled
         env = worker_env(case)
         env["TM_BENCH_PROFILE_CALLS"] = str(profile_calls)
         row = {"case_id": case_id(case), "case": case}
-        row.update(run_worker(case, env, timeout))
+        row.update((case_runner or run_worker)(case, env, timeout))
         report["results"].append(row)
         _write_json(output, report)
         detail = row.get("timing", {}).get("median_seconds")
@@ -1198,6 +1244,8 @@ def main(argv=None):
     compare.add_argument("--strict", action="store_true", help="plain median rule: ignore the round medians of cpu_gate reports")
     compare.add_argument("--require-controlled", action="store_true",
                          help="require verified control for both measurements of each case")
+    compare.add_argument("--compare-hip-sender", action="store_true",
+                         help="allow only the HIP sender schedule to differ, holding the HIP binary fixed")
     compare.add_argument("--output")
     worker = commands.add_parser("_worker", help=argparse.SUPPRESS)
     worker.add_argument("input")
@@ -1219,7 +1267,7 @@ def main(argv=None):
         if args.command == "compare":
             result = compare_reports(json.loads(Path(args.baseline).read_text()),
                                      json.loads(Path(args.candidate).read_text()), args.threshold,
-                                     args.require_controlled, args.strict)
+                                     args.require_controlled, args.strict, compare_hip_sender=args.compare_hip_sender)
             if args.output:
                 _write_json(args.output, result)
             print(json.dumps(result, indent=2))
