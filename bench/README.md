@@ -98,6 +98,7 @@ the selector flags below.
 | `phonon-displacements` | `phonon_displacements.py` | `--strategies`: `all`, `symmetry`, `coloring`, `both`, `hops3`, `hops2` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
 | `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
+| `liquid-mts` | `liquid_mts.py` | Fit a conservative split and check residuals and CPU costs on held-out liquid trajectories |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | `gaudi` | `gaudi/ef_steps.py` (Gaudi2 card) | `--ab`: `gaudi/ab.py`; `--kernels`: `gaudi/kernel_times.py`; `--timeline`: `gaudi/host_timeline.py`; `--bundles`: `gaudi/bundles.py` |
 | [`cuda-spline-tables`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow`, `host` or `grid`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU: device memory comes from `nvidia-smi`. |
@@ -583,6 +584,41 @@ for the binding. Both check that every grown history has the expected
 number of hills, times, centres, widths and bias factor. Use `--workdir`
 to retain PLUMED files after the comparison. See the
 [15 December comparison](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/plumed-metad-grid-2026-12-15.md).
+
+## Screen a liquid force split
+
+Give `turbomace bench liquid-mts` independent training and held-out
+trajectories at different temperatures. Use one file per trajectory.
+Each NPZ holds `numbers` in the same atom order, a fixed diagonal
+`cell` in Å, scalar `dt_fs`, and finite `positions` (Å) and `forces`
+(eV/Å) of shape (frames, atoms, 3), equally spaced in time.
+Use the same periodic cell in every file and keep sampling intervals
+equal when comparing force changes.
+
+```sh
+turbomace bench liquid-mts --train train-320.npz train-400.npz \
+    --test test-280.npz test-365.npz --cutoff 3 --model MODEL.tmace \
+    --output bench/results/liquid --ratios 2 3 4 5 6 8
+```
+
+The fit uses one cubic force spline per element pair. It minimises the
+squared error in force components plus `--change-weight` (default 4)
+times that in their changes between consecutive frames, with a ridge
+penalty of 0.0001. Use a weight of zero for the control. Integrating
+the spline gives its potential. The cutoff must fit inside half the
+shortest box side. This all-pairs implementation is for small cells.
+
+Each `residual-K.npz` contains the held-out force difference, one-sided
+Hann-windowed power of the full force and residual, and linear normalised
+autocorrelation of the residual for each atom and axis. The JSON lines
+give RMS, tail, lag-one correlation, and residual power divided by full
+power above the Nyquist frequency of each proposed outer step.
+With `--model`, the command checks three frames of labels per file and
+times both force calls. For ratio m the speed bound uses the full cost
+divided by (inner cost + full cost / m), relative to full dynamics at
+the **inner** step. Divide that bound by the timestep gain of the best
+valid full-force baseline, and include time for generating labels and
+fitting before deciding to pursue a split.
 
 ## Independent classical umbrella windows
 

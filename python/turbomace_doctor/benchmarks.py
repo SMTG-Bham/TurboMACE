@@ -93,6 +93,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "umbrella-md": Benchmark("bench.umbrella_md", SPEED, "independent against batched umbrella windows"),
     # ---- physics studies (accuracy, not speed)
     "metal-splines": Benchmark("bench.metal_splines", STUDY, "Metal spline growth, peak memory and MD against the 512 MiB policy", needs="Apple GPU and MACE-MPA-0 medium .tmace"),
+    "liquid-mts": Benchmark("bench.liquid_mts", STUDY, "fit a short-range pair force and measure held-out liquid residuals and costs on CPU (#1021)"),
     "quartic-validation": Benchmark("bench.quartic_validation", STUDY,
                                     "validate opt-in quartic NVE on diamond Si or Ge", needs="CUDA and fp64 MPA-0"),
     "readout-sweeps": Benchmark("bench.readout_sweeps", STUDY, "readout force features by weight sweeps against coordinate sweeps seeded across a batch (#804)"),

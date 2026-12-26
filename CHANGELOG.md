@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fit a short-range conservative pair potential to saved liquid forces
+  and their changes, and check residual spectra and CPU costs with
+  `turbomace bench liquid-mts` (#1021).
+
 - Check overlap, independent free-energy profiles and sampling rates for
   two molecular bonds with `turbomace bench umbrella-md --molecule` (#1026).
 
