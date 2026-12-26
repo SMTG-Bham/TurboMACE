@@ -119,7 +119,7 @@ class StepGraph:
             lang = None
             if mid:
                 pre_ok = (pre_ok and len(mid) == 1 and type(mid[0][1]) is Langevin and not b.hash_noise
-                          and b.gen is not None and stepper.split_drift)
+                          and b.gen is not None and stepper.split_drift and not mid[0][1].track_heat)
                 lang = mid[0][1] if pre_ok else None
             offs = b.segments.offsets
             counts = b.counts

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `track_heat=True` adds the energy removed by Langevin, Bussi, Andersen, G-JF and VEC
+  Langevin to the logged conserved energy. The default logs are unchanged (#1084).
+
 - Stop Langevin spectrum deconvolution at a supplied noise norm and avoid forming the dense
   normal matrix (#1082).
 

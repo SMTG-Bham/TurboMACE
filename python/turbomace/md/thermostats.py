@@ -37,7 +37,34 @@ from .schedule import check_positive
 __all__ = ["AdaptiveQTB", "QTB", "Andersen", "Berendsen", "Bussi", "GJF", "Langevin", "NoseHooverChain", "Thermostat", "VECLangevin"]
 
 
-class Langevin(Thermostat):
+class _Heat:
+    """Accumulate energy removed by the stochastic substep, in the component's checkpoint state."""
+
+    def _set_heat(self, track_heat):
+        if not isinstance(track_heat, bool):
+            raise ValueError("track_heat must be True or False")
+        self.track_heat = track_heat
+        if track_heat:  # preserve old serialisations and the stateless path otherwise
+            self.params = (*self.params, "track_heat")
+            self.state_tags = dict(self.state_tags, heat="sys")
+
+    def init_state(self, st):
+        return {"heat": torch.zeros_like(st.kt)} if self.track_heat else {}
+
+    def energy(self, st):
+        return st.cstate["heat"] if self.track_heat else None
+
+    @staticmethod
+    def _exchange(st, before, after):
+        if st.constraints is not None:
+            # The stepper projects after the stage. Measure only the admissible velocity change.
+            after = after.clone()
+            st.constraints.project(st, after, st.pos)
+        delta = ((before - after) * (before + after)).sum(1)
+        st.cstate["heat"].add_(0.5 * st.sum(st.mass * delta))
+
+
+class Langevin(_Heat, Thermostat):
     """Langevin dynamics with the BAOAB splitting (Leimkuhler and Matthews 2013).
 
     Between the two half drifts the velocities take the exact Ornstein-Uhlenbeck step
@@ -48,6 +75,8 @@ class Langevin(Thermostat):
     ----------
     friction : float
         Friction coefficient gamma in 1/fs (default 0.01); ``1/friction`` is the velocity relaxation time.
+    track_heat : bool, optional
+        Include the cumulative kinetic energy removed by the bath in ``conserved`` (default False).
     """
 
     stages = (Stage.MID,)
@@ -55,7 +84,8 @@ class Langevin(Thermostat):
     params = ("friction",)
     graph_safe = True
 
-    def __init__(self, friction: float = 0.01):
+    def __init__(self, friction: float = 0.01, *, track_heat=False):
+        self._set_heat(track_heat)
         self.friction = positive("friction", friction)
 
     def scales(self, st):
@@ -68,15 +98,19 @@ class Langevin(Thermostat):
 
     def apply(self, st, stage):
         c1, sigma = self.scales(st)
+        if self.track_heat:
+            before = st.vel.clone()
         if st.hash_noise:
             integ.langevin_o_hash(st.vel, c1, sigma, st.keys, st.nstep, st.seed)
         else:
             integ.langevin_o(st.vel, c1, sigma, st.gen)
         if st.fix_com:
             st.remove_com_velocity()
+        if self.track_heat:
+            self._exchange(st, before, st.vel)
 
 
-class Bussi(Thermostat):
+class Bussi(_Heat, Thermostat):
     """Stochastic velocity rescaling (Bussi, Donadio and Parrinello 2007).
 
     After each velocity-Verlet step the kinetic energy of every system is rescaled by the factor of their eq. A7
@@ -87,6 +121,8 @@ class Bussi(Thermostat):
     ----------
     tau : float
         Time constant in fs (default 100).
+    track_heat : bool, optional
+        Include the cumulative kinetic energy removed by the bath in ``conserved`` (default False).
     """
 
     stages = (Stage.POST_STEP,)
@@ -94,7 +130,8 @@ class Bussi(Thermostat):
     params = ("tau",)
     graph_safe = True
 
-    def __init__(self, tau: float = 100.0):
+    def __init__(self, tau: float = 100.0, *, track_heat=False):
+        self._set_heat(track_heat)
         self.tau = positive("tau", tau)
 
     def apply(self, st, stage):
@@ -106,7 +143,9 @@ class Bussi(Thermostat):
             alpha = integ.bussi_alpha(k, st.dof, st.kt, c, st.sum(chi_atom), r1)
             st.vel.mul_(alpha[st.system][:, None])
         else:
-            integ.bussi_rescale(st.vel, st.mass, st.segments, st.S, st.dof, st.kt, c, st.chi_mask, st.gen)
+            k, alpha = integ.bussi_rescale(st.vel, st.mass, st.segments, st.S, st.dof, st.kt, c, st.chi_mask, st.gen)
+        if self.track_heat:
+            st.cstate["heat"].add_((1 - alpha.square()) * k)
 
 
 class Berendsen(Thermostat):
@@ -232,7 +271,7 @@ class NoseHooverChain(Thermostat):
         return _chain.energy(st.cstate["xi"], st.cstate["p_xi"], self._masses(st), st.dof, st.kt)
 
 
-class Andersen(Thermostat):
+class Andersen(_Heat, Thermostat):
     """Andersen thermostat: stochastic collisions with a heat bath (Andersen 1980, constant-temperature MD).
 
     Every atom collides with the bath as a Poisson process of rate ``collision_frequency`` (nu): after each
@@ -258,13 +297,16 @@ class Andersen(Thermostat):
     ----------
     collision_frequency : float
         Collision rate nu per atom in 1/fs (default 0.01); ``1/nu`` is the mean time between an atom's collisions.
+    track_heat : bool, optional
+        Include the cumulative kinetic energy removed by the bath in ``conserved`` (default False).
     """
 
     stages = (Stage.POST_STEP,)
     mps_state = True
     params = ("collision_frequency",)
 
-    def __init__(self, collision_frequency: float = 0.01):
+    def __init__(self, collision_frequency: float = 0.01, *, track_heat=False):
+        self._set_heat(track_heat)
         self.collision_frequency = positive("collision_frequency", collision_frequency)
 
     def apply(self, st, stage):
@@ -278,10 +320,14 @@ class Andersen(Thermostat):
             n = st.vel.shape[0]
             u = torch.rand((n,), dtype=st.vel.dtype, device=st.vel.device, generator=st.gen)
             z = torch.randn((n, 3), dtype=st.vel.dtype, device=st.vel.device, generator=st.gen)
+        if self.track_heat:
+            before = st.vel.clone()
         integ.andersen_collide(st.vel, u < p, z, sigma, st.mass, st.sum, st.system, bool(st.fix_com))
+        if self.track_heat:
+            self._exchange(st, before, st.vel)
 
 
-class GJF(Thermostat):
+class GJF(_Heat, Thermostat):
     """Langevin dynamics with the Gronbech-Jensen-Farago (G-JF) integrator (Mol. Phys. 111, 983 (2013)).
 
     One step of their eqs. 19-20,
@@ -314,6 +360,8 @@ class GJF(Thermostat):
     ----------
     friction : float
         Friction coefficient gamma in 1/fs (default 0.01); ``gamma dt`` must be below 2.
+    track_heat : bool, optional
+        Include the cumulative kinetic energy removed by the bath in ``conserved`` (default False).
     """
 
     stages = (Stage.AFTER_KICK, Stage.POST_STEP)
@@ -321,11 +369,12 @@ class GJF(Thermostat):
     params = ("friction",)
     state_tags = {"dv": "step"}  # u - w, written after the first half kick, added after the second
 
-    def __init__(self, friction: float = 0.01):
+    def __init__(self, friction: float = 0.01, *, track_heat=False):
+        self._set_heat(track_heat)
         self.friction = positive("friction", friction)
 
     def init_state(self, st):
-        return {"dv": torch.zeros_like(st.vel)}
+        return dict(super().init_state(st), dv=torch.zeros_like(st.vel))
 
     def apply(self, st, stage):
         if stage is Stage.POST_STEP:
@@ -347,9 +396,12 @@ class GJF(Thermostat):
         if st.fix_com:
             st.remove_com_velocity()
         st.cstate["dv"] = st.vel - w
+        if self.track_heat:
+            # The O step takes w to 2u-w. The second kick is deterministic.
+            self._exchange(st, w, st.vel + st.cstate["dv"])
 
 
-class VECLangevin(Thermostat):
+class VECLangevin(_Heat, Thermostat):
     """Langevin dynamics with the second-order scheme of Vanden-Eijnden and Ciccotti (Chem. Phys. Lett. 429, 310
     (2006)), the velocity-Verlet-like (non-splitting) Langevin integrator.
 
@@ -376,6 +428,8 @@ class VECLangevin(Thermostat):
     ----------
     friction : float
         Friction coefficient gamma in 1/fs (default 0.01); ``gamma dt`` must be below 1.
+    track_heat : bool, optional
+        Include the cumulative kinetic energy removed by the bath in ``conserved`` (default False).
     """
 
     stages = (Stage.AFTER_KICK, Stage.POST_STEP)
@@ -383,11 +437,12 @@ class VECLangevin(Thermostat):
     params = ("friction",)
     state_tags = {"dv": "step"}
 
-    def __init__(self, friction: float = 0.01):
+    def __init__(self, friction: float = 0.01, *, track_heat=False):
+        self._set_heat(track_heat)
         self.friction = positive("friction", friction)
 
     def init_state(self, st):
-        return {"dv": torch.zeros_like(st.vel)}
+        return dict(super().init_state(st), dv=torch.zeros_like(st.vel))
 
     def apply(self, st, stage):
         if stage is Stage.POST_STEP:
@@ -415,3 +470,12 @@ class VECLangevin(Thermostat):
         if st.fix_com:
             st.remove_com_velocity()
         st.cstate["dv"] = w - g * v0 + sig * xi - gam * a_h - st.vel
+        if self.track_heat:
+            after = st.vel + st.cstate["dv"]
+            if st.fix_com:
+                # The final velocity has its centre-of-mass motion removed.
+                momentum = st.sum(st.mass[:, None] * after)
+                if st.com_mask is not None:
+                    momentum = momentum * st.com_mask[:, None]
+                after.sub_((momentum / st.total_mass[:, None])[st.system])
+            self._exchange(st, w, after)

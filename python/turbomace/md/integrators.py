@@ -90,7 +90,7 @@ def bussi_rescale(vel, mass, system, n_systems, dof, kt, c, chi_mask, generator)
 
     ``dof`` and ``kt`` are per system; ``chi_mask`` ``(N, 3)`` selects ``dof - 1`` velocity
     components of each system, whose squared normals give the chi-square variate. Systems with no
-    degrees of freedom or no kinetic energy are left unchanged.
+    degrees of freedom or no kinetic energy are left unchanged. Return the initial energies and scale factors.
     """
     seg = system if isinstance(system, Segments) else Segments(system, n_systems)
     k = kinetic_energy(vel, mass, seg, n_systems)
@@ -100,6 +100,7 @@ def bussi_rescale(vel, mass, system, n_systems, dof, kt, c, chi_mask, generator)
     r1 = torch.randn((n_systems,), dtype=vel.dtype, device=vel.device, generator=generator)
     alpha = bussi_alpha(k, dof, kt, c, chi, r1)
     vel.mul_(alpha[seg.index][:, None])
+    return k, alpha
 
 
 def chi_square_mask(counts, dof):

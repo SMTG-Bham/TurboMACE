@@ -158,6 +158,12 @@ accept two scaling options.
 | `cell_factor` | `None` | Multiply the cell variable by the atom count N, by a given positive number or by 2√N with `"sqrt"`. Only `"sqrt"` rescales the stopping test back to the default per-atom units. |
 | `max_strain` | `None` | Positive dimensionless limit on a trial change in log strain or linear deformation, in the optimiser's norm. When omitted, `"sqrt"` uses 0.05 and other factors retain the optimiser's limit on scaled rows. |
 
+## Heat in stochastic dynamics
+
+`Langevin`, `GJF`, `VECLangevin`, `Andersen` and `Bussi` accept `track_heat=True`
+to include energy transferred to the thermostat in the MD log's `conserved`
+column. The default is `False`. See [heat accounting](../guide/md.md#track-heat-exchanged-with-the-bath).
+
 ## Quantum thermal baths
 
 `QTB` and `AdaptiveQTB` use `smooth=True` by default. The noise amplitude rolls off from

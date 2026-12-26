@@ -104,7 +104,8 @@ class Component(Params):
 
         Called at log steps with ``state.cstate`` set, after the step is complete. The drivers log
         ``conserved = potential + kinetic + sum of the components' energies``, which a deterministic extended
-        system (Nose-Hoover chains) conserves; components without extended variables return ``None``."""
+        system (Nose-Hoover chains) conserves. Stochastic thermostats can return the accumulated heat
+        they have removed. Components with no contribution return ``None``."""
         return None
 
     @classmethod

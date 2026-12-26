@@ -58,6 +58,23 @@ committee implementation for this check.
 
 With `trajectory_interval=N`, `result.trajectory` holds the positions every N steps as an array of shape (frames, atoms, 3) in Å. `result.trajectory_steps` gives each frame's step number. Frames store positions only, not the cell.
 
+## Track heat exchanged with the bath
+
+Set `track_heat=True` on `Langevin`, `GJF`, `VECLangevin`, `Bussi` or `Andersen`
+to add the heat the bath **removes** to `conserved`. With this option, a
+free gas at fixed volume keeps a constant sum even as its kinetic energy
+fluctuates. Heat is accumulated at every step, including between log rows.
+For G-JF the kinetic energies bracket the noise update, excluding the two
+force kicks. Bussi uses the kinetic energy times one minus the squared velocity
+scale factor.
+
+The option is off by default to preserve existing logs and avoid extra
+per-step reductions. Tracked Langevin runs use the general pre-step in
+CUDA graphs. A new single-device call, including `first_step`, starts the heat
+sum at zero. Analyse each uninterrupted segment separately. Domain checkpoints
+include the sum. A temperature ramp, changing bias or untracked barostat
+can still add work to the system.
+
 ## Neighbour-list skin
 
 The list reaches `r_max + skin` and lasts until an atom has moved half the
