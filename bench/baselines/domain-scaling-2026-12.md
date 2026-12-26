@@ -1,0 +1,101 @@
+# Domain MD scaling on B200 and A100
+
+The eight-GPU B200 runs missed all three [#120](https://github.com/SMTG-Bham/TurboMACE/issues/120)
+targets. Strong scaling reached **60.72%** at 15k atoms per GPU (target 70%)
+and **89.38%** at 172k (target 90%). Weak scaling at a million atoms per GPU
+reached **86.92%** (target 95%). The largest gap is in the smallest domains.
+
+These tables recompute the rates from archived runs. Both studies used
+MACE-OMAT-0 medium fp32, rattled SrTiO₃, NVT Langevin at 300 K with a
+2 fs step, 0.5 Å skin, one rank per GPU and NCCL. Timings cover step 10
+through the last log, including neighbour rebuilds. They use the original
+rank-zero interval. New runs record the maximum interval across ranks.
+Keep the two timing protocols in separate reports.
+
+Each row shows the median step time and the median global rate across
+unprofiled repeats. Rate/GPU divides the global rate by GPU count.
+Efficiency divides that result by the one-GPU rate for the same series.
+Spread is the rate range divided by its median. The Sulis archive also
+reports means, so the last digits can differ. The workloads, memory
+modes and connections differ between studies. Compare each series to
+its own single-GPU result.
+
+## One B200 node, 11 December 2026
+
+Baskerville NCR, eight B200 GPUs with NVLink 5, build `da058107`, CUDA
+13.3, PyTorch 2.9.1 and NCCL 2.27.7. Job 1003954 used automatic memory
+planning. Each point has two repeats. The strong cases have 100 and
+50 timed steps respectively, and the weak case has 30.
+
+| Workload | GPUs | Nodes | Atoms/GPU | ms/step | Atom-steps/s | Rate/GPU | Efficiency | Spread |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Strong, 121,945 atoms | 1 | 1 | 121,945 | 100.50 | 1,213,371 | 1,213,371 | 100.00% | 0.02% |
+| Strong, 121,945 atoms | 2 | 1 | 60,972 | 55.95 | 2,179,788 | 1,089,894 | 89.82% | 0.01% |
+| Strong, 121,945 atoms | 4 | 1 | 30,486 | 30.88 | 3,949,430 | 987,357 | 81.37% | 0.06% |
+| Strong, 121,945 atoms | 8 | 1 | 15,243 | 20.70 | 5,893,839 | 736,730 | 60.72% | 0.05% |
+| Strong, 1,373,125 atoms | 1 | 1 | 1,373,125 | 1,107.44 | 1,239,914 | 1,239,914 | 100.00% | 0.21% |
+| Strong, 1,373,125 atoms | 2 | 1 | 686,562 | 606.89 | 2,262,558 | 1,131,279 | 91.24% | 0.11% |
+| Strong, 1,373,125 atoms | 4 | 1 | 343,281 | 305.29 | 4,497,849 | 1,124,462 | 90.69% | 0.22% |
+| Strong, 1,373,125 atoms | 8 | 1 | 171,641 | 154.88 | 8,866,040 | 1,108,255 | 89.38% | 0.09% |
+| Weak, 1M atoms/GPU | 1 | 1 | 975,560 | 786.93 | 1,239,707 | 1,239,707 | 100.00% | 0.16% |
+| Weak, 1M atoms/GPU | 2 | 1 | 1,013,060 | 917.36 | 2,208,654 | 1,104,327 | 89.08% | 0.16% |
+| Weak, 1M atoms/GPU | 4 | 1 | 1,005,446 | 918.90 | 4,376,722 | 1,094,180 | 88.26% | 0.16% |
+| Weak, 1M atoms/GPU | 8 | 1 | 1,001,008 | 928.99 | 8,620,146 | 1,077,518 | 86.92% | 0.10% |
+
+## Sulis A100 nodes, 18–23 November 2026
+
+Three A100 PCIe 40 GB GPUs per node, 100 Gb/s InfiniBand, build `hx-site-w`,
+halo overlap enabled, three repeats of 30 timed steps. The 345k strong
+and 170k weak cases use untiled execution. The 1M weak case uses
+`tiled-keep`. Jobs 2295043 and 2295044 supplied the six- and nine-GPU
+points after the earlier startup failures.
+
+| Workload | GPUs | Nodes | Atoms/GPU | ms/step | Atom-steps/s | Rate/GPU | Efficiency | Spread |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Strong, 344,605 atoms | 1 | 1 | 344,605 | 753.28 | 457,475 | 457,475 | 100.00% | 0.51% |
+| Strong, 344,605 atoms | 2 | 1 | 172,302 | 409.66 | 841,206 | 420,603 | 91.94% | 1.81% |
+| Strong, 344,605 atoms | 3 | 1 | 114,868 | 264.43 | 1,303,185 | 434,395 | 94.95% | 0.31% |
+| Strong, 344,605 atoms | 6 | 2 | 57,434 | 149.54 | 2,304,357 | 384,060 | 83.95% | 0.14% |
+| Strong, 344,605 atoms | 9 | 3 | 38,289 | 108.95 | 3,162,821 | 351,425 | 76.82% | 0.57% |
+| Weak, 170k atoms/GPU | 1 | 1 | 163,840 | 355.33 | 461,095 | 461,095 | 100.00% | 2.03% |
+| Weak, 170k atoms/GPU | 2 | 1 | 172,302 | 408.02 | 844,588 | 422,294 | 91.59% | 2.64% |
+| Weak, 170k atoms/GPU | 3 | 1 | 173,038 | 397.38 | 1,306,342 | 435,447 | 94.44% | 0.43% |
+| Weak, 170k atoms/GPU | 6 | 2 | 171,149 | 413.50 | 2,483,438 | 413,906 | 89.77% | 0.06% |
+| Weak, 170k atoms/GPU | 9 | 3 | 167,091 | 412.30 | 3,647,387 | 405,265 | 87.89% | 0.15% |
+| Weak, 1M atoms/GPU | 1 | 1 | 975,560 | 2,655.94 | 367,313 | 367,313 | 100.00% | 0.66% |
+| Weak, 1M atoms/GPU | 2 | 1 | 1,013,060 | 2,924.49 | 692,811 | 346,406 | 94.31% | 0.49% |
+| Weak, 1M atoms/GPU | 3 | 1 | 987,840 | 2,879.33 | 1,029,238 | 343,079 | 93.40% | 0.71% |
+| Weak, 1M atoms/GPU | 6 | 2 | 992,513 | 2,943.44 | 2,023,172 | 337,195 | 91.80% | 0.13% |
+| Weak, 1M atoms/GPU | 9 | 3 | 984,201 | 2,932.86 | 3,020,190 | 335,577 | 91.36% | 0.14% |
+
+## Verification and reproduction
+
+The largest absolute potential-energy difference across the selected
+strong-scaling repeats and GPU counts was 3.99 × 10⁻⁹ eV/atom on B200
+and 1.78 × 10⁻⁹ eV/atom on A100. Weak-scaling repeats of each cell
+agreed to the precision of the log. Different weak cell sizes have
+different trajectories and require separate references.
+
+Use the archived `records.jsonl` files under `bench/baselines/` in the
+TurboMACE data store. The B200 file is in `b200-dd-2026-12-11` (Git blob
+`233b567ec914454698ce3eca811b576102ab7af1`). The A100 file is in
+`sulis-dd-2026-11` (Git blob `7213f63aed5fc696ae0e4678a03627b981d198a2`).
+Set `B200` and `SULIS` to those files. These records predate automatic
+model and binary hashes. The associated run notes identify the builds.
+
+```bash
+turbomace bench domain --scaling "$B200" --jobs 1003954 --tag 'strong15-rep[12]'
+turbomace bench domain --scaling "$B200" --jobs 1003954 --tag 'strong170-rep[12]'
+turbomace bench domain --scaling "$B200" --jobs 1003954 --tag 'weak1M-rep[12]' --weak-atoms 1000000
+
+sulis=(--jobs 2292731 2292732 2295043 2295044 --gpus 1,2,3,6,9 --repeats 3)
+turbomace bench domain --scaling "$SULIS" "${sulis[@]}" --tag 's345k-r[123]'
+turbomace bench domain --scaling "$SULIS" "${sulis[@]}" --tag 'w170k-r[123]' --weak-atoms 170000
+turbomace bench domain --scaling "$SULIS" "${sulis[@]}" --tag 'w1M-r[123]' --weak-atoms 1000000
+```
+
+For an updated B200 comparison, start with the same two strong cells
+and separate the halo wait from transfer time using `--prof`. Recheck
+the weak case on the same build. Record ghost rows, energy differences,
+host RSS and device memory in addition to throughput. Keep Gloo and
+NCCL in separate series.

@@ -218,6 +218,63 @@ def test_generated_convolution_locations(hip_native, variant_cases, monkeypatch,
 
 
 @pytest.mark.parametrize("precision", ["fp64", "fp32"])
+@pytest.mark.parametrize("radial", ["spline", "exact"])
+def test_reverse_convolution_gradients(hip_native, variant_cases, monkeypatch, tmp_path, precision, radial):
+    from copy import deepcopy
+
+    from support.helpers import sample_structures
+    from turbomace import load, next_graph_version
+    from turbomace.neighbors import build_graph
+
+    if not os.environ.get("TM_HIP_RTC_LIBRARY"):
+        pytest.skip("set an absolute TM_HIP_RTC_LIBRARY for reverse-edge receivers")
+    program, _ = variant_cases("residual")[0]
+    monkeypatch.setenv("TM_HIP_RTC_CACHE", str(tmp_path / "cache"))
+    for switch in ("TM_JIT", "TM_HIP_RTC_CONV_FWD", "TM_HIP_RTC_CONV_RECV"):
+        monkeypatch.setenv(switch, "1")
+    for switch in ("TM_HIP_CONV_LOC", "TM_HIP_CONV_GHBUF", "TM_HIP_EXPERIMENTAL_GRAPH"):
+        monkeypatch.setenv(switch, "0")
+    monkeypatch.setenv("TM_HIP_CONV_TERMS", "32")
+    reference = []
+    for reverse in (False, True):
+        monkeypatch.setenv("TM_HIP_CONV_REVERSE", str(int(reverse)))
+        model = load(program, device="hip", precision=precision, radial=radial)
+        # Include periodic self images, mixed species, batches and an isolated atom.
+        graph, _, _ = build_graph(sample_structures(), model.r_max, model.species_of)
+        graph.version = next_graph_version()
+        asymmetric = deepcopy(graph)
+        asymmetric.shifts[0, 0] += .01
+        resized = deepcopy(graph)
+        resized.shifts *= 1.01  # Shift values are live under the same topology version.
+        cases = [(graph, True), (asymmetric, False), (resized, True)]
+        for index in (slice(1, None), np.r_[0:len(graph.sender), 0, 1]):
+            invalid = deepcopy(graph)
+            invalid.version = next_graph_version()
+            for key in ("sender", "receiver", "shifts"):
+                setattr(invalid, key, np.ascontiguousarray(getattr(graph, key)[index]))
+            cases.append((invalid, False))
+        cases.append((graph, True))
+        for i, (current, paired) in enumerate(cases):
+            before = model.engine.memory_report()
+            result = model.compute_graph(current, node_energy=True)
+            stats = model.engine.memory_report()
+            repeat = model.compute_graph(current, node_energy=True)
+            if not reverse:
+                reference.append(result)
+            for key, values in result.items():
+                np.testing.assert_array_equal(values, repeat[key])
+                tol = 1e-9 if precision == "fp64" else 2e-5
+                np.testing.assert_allclose(values, reference[i][key], rtol=tol, atol=tol)
+            used = reverse and paired and radial == "spline"
+            assert stats["rtc_conv_reverse_fallbacks"] == stats["rtc_conv_recv_fallbacks"] == 0
+            assert stats["hip_reverse_checks"] - before["hip_reverse_checks"] == int(reverse)
+            assert stats["hip_reverse_rejected"] - before["hip_reverse_rejected"] == int(reverse and not paired)
+            assert (stats["hip_reverse_passes"] > before["hip_reverse_passes"]) == used
+            assert (stats["rtc_conv_reverse_launches"] > before["rtc_conv_reverse_launches"]) == used
+            assert stats["conv_gh_edge"] == 0
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
 @pytest.mark.parametrize("variant,radial", [("residual", "spline"), ("residual", "exact"), ("att", "exact")])
 def test_buffered_convolution_gradients(hip_native, variant_cases, monkeypatch, tmp_path,
                                         precision, variant, radial):

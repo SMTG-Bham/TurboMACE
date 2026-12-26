@@ -97,11 +97,11 @@ the selector flags below.
 | `phonons` | `phonon_frontends.py` | `--sweep`: `phonon_sweep.py` |
 | `phonon-displacements` | `phonon_displacements.py` | `--strategies`: `all`, `symmetry`, `coloring`, `both`, `hops3`, `hops2` |
 | `pimd` | `pimd.py` | `--multi-gpu`: `pimd_multi_gpu.py`; `--dispersion`: `pimd_dispersion.py` |
-| `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py` |
+| `domain` | `domain/dd.py` | `--capacity`: `domain/cap_dd.py`; `--check`: `domain/check_energies.py`; `--scaling`: `domain/scaling.py` |
 | `liquid-mts` | `liquid_mts.py` | Fit a conservative split and check residuals and CPU costs on held-out liquid trajectories |
 | [`quartic-validation`](baselines/b200-quartic-nve-780.md) | `quartic_validation.py` | `--model PATH --element Si --temperature 450 --seed 13107 --ps 96` compares the public driver with full-force controls. Use the same equilibrated start in every arm. |
 | `gaudi` | `gaudi/ef_steps.py` (Gaudi2 card) | `--ab`: `gaudi/ab.py`; `--kernels`: `gaudi/kernel_times.py`; `--timeline`: `gaudi/host_timeline.py`; `--bundles`: `gaudi/bundles.py` |
-| [`cuda-spline-tables`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow`, `host`, `layout` or `grid`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU: device memory comes from `nvidia-smi`. |
+| [`cuda-spline-tables`](https://github.com/SMTG-Bham/TurboMACE/blob/b884fcb5/bench/baselines/b200-spline-tables-970.md) | `cuda_spline_tables.py` | `select`, `grow`, `host`, `layout` or `grid`, then `MODEL.tmace --sets 8 12 30 --precision fp32 fp64 --output OUT.json`. One process per case, run twice (the first can compile kernels). Needs an unshared GPU. NVML or `nvidia-smi` samples CUDA device zero by GPU UUID. |
 | studies | `qtb-anharmonic`, `gle-harmonic`, `pimd-adiabatic` (`--cost`: `pimd_adiabatic_cost.py`, `mean-force-variance`), `md-thermostat`, `plumed-metad-grid`, `plumed-walkers`, `plumed-md`, `surrogate-swap`, `readout-ridge`, `readout-stability`, `readout-sweeps`, `readout-stream`, `training-changing`, `centred-energy`, `training-graph-buckets`, `phonon-bloch`, `materials-transfer`, `hybrid-muon`, `native-sampling` (`--deposition`: `sampling_deposition.py`), `sampling-statistics`, `shared-walkers` | |
 | tools | `report` (`report.py`), `stats` (`repeat_stats.py`), `piglet-xml` (`piglet_xml.py`), `gaudi-fixtures` (`gaudi_fixtures.py`), `op-inventory` (`op_inventory.py`), `split-radial` (`split_radial.py`) | |
 
@@ -661,6 +661,35 @@ rank runs the command, one per GPU; rank 0 prints a `DD {json}` line that `colle
 MASTER_ADDR=$(hostname) MASTER_PORT=29500 srun -n 3 --gres=gpu:3 turbomace bench domain 41 60 --model omat.tmace
 ```
 
+The first 10 steps are warm-up. Request at least 20 steps. The steady-state
+time is the largest rank interval from step 10 to the last complete log
+step, including neighbour rebuilds. Use `--backend gloo` to compare
+host-staged transfers against the default NCCL. Keep profiling and timing
+in separate jobs. The report records the largest rank RSS and PyTorch
+allocator peak separately from the device-wide memory in use at the end.
+The device snapshot includes other processes and driver allocations.
+
+Collect the job logs and check strong scaling for a fixed cell with
+matching labels on each rank count. Quote the tag pattern to keep the
+shell from expanding it.
+
+```bash
+python -m bench.domain.collect records.jsonl logs/*.log
+turbomace bench domain --scaling records.jsonl --tag 'strong170-rep[12]' \
+    --gpus 1,2,4,8 --target 90 --output strong.json
+```
+
+Use `--weak-atoms 1000000` to request a fixed load per GPU. Choose the
+cubic repeat immediately below or above the ideal side at each count.
+The report checks the energy at every log step against the reference
+of the same size, including repeats. It requires two runs per count by
+default. Use `--repeats 1` for exploratory runs. A single weak-scaling
+run at a given cell size has no energy comparison. `--target` checks the
+efficiency at the largest requested GPU count, in percent. A missed
+target still writes the table and returns a failure status.
+For the archived results and exact selection commands, see
+[domain scaling](baselines/domain-scaling-2026-12.md).
+
 **Device memory (CUDA).** `python -m bench.memory_breakdown model.tmace --sizes 6 12 20 --precision fp32 fp64
 --output mem.json` prints the engine's device memory per atom by category for rattled SrTiO3 cells.
 
@@ -850,6 +879,43 @@ For the benchmark-only neighbour prefetch experiment, compare
 The [HIP guide](../docs/guide/hip.md#measure-neighbour-rebuild-overlap)
 explains the second stream, the handover checks, how to count wasted
 searches and how to interpret the event timings.
+
+### Check incremental CUDA spline tables
+
+On a single idle CUDA device, compare adding Li to the seven- and
+eleven-element starting sets of MACE-OMAT-0 medium. For MACE-MPA-0
+also try the thirty-element set. Do not use `--add 3` with that set,
+which already contains Li.
+
+```bash
+python -m bench.cuda_spline_tables grow "$TM_OMAT_TMACE" --verify-growth --sets 8 12 --add 3 --repeats 4 --output omat-growth.json
+python -m bench.cuda_spline_tables grow "$TM_REPEATED_MPA0" --verify-growth --sets 8 12 30 --repeats 4 --output mpa-growth.json
+```
+
+Each precision and composition starts with three profiled processes.
+One adds the last element with reuse enabled, one rebuilds with
+`TM_TABLE_INCR=0` and one sees the full set for the first time. The
+logical device tables, stored errors and deterministic energy, forces
+and stress must agree. The profile includes column scaling, search and
+fill times. An exact or host fallback stops this comparison. Zero reused
+pairs is a valid measurement, for example when the grid or polynomial
+order changes. Check the `reused` and `built` counts in `summary`.
+
+Timed processes alternate which growth path goes first and include a
+fresh control per round. They disable profiling and table hashing, keep
+the preparation trace and fingerprint the first result outside timing.
+Both phases use cold interval searches, warm kernel caches, fp32 or
+fp64, deterministic execution and `TM_CONV_ATOMIC=0`. Use even
+`--repeats`. For normal cache behaviour run `grow` separately without
+`--verify-growth`.
+
+The report includes the model and extension hashes, device UUID and
+checkout revision. Inspect `load_s` for preparation and `first_s` for
+the addition or fresh call. Compare the steady median, atom-steps/s,
+peak RSS and sampled peak and retained VRAM. A median slowdown above 3%
+for the adding call or steady time against the forced rebuild exits
+nonzero. Overlapping rounds give `inconclusive` in that case. Repeat
+noisy comparisons on controlled hardware. Sampling can miss short peaks.
 
 ### Compare CUDA host spline layouts
 

@@ -37,6 +37,8 @@ def test_hip_convolution_partitions(emitter, tmp_path, precision, channels, loca
     options = ["locations"] if locations else []
     source = subprocess.check_output([program, precision, str(channels), *options], text=True, timeout=10)
     assert ("loc_q" in source) == locations
+    source, *reverse = source.split("// reverse\n")
+    assert len(reverse) == (0 if locations else 2)
     source, *buffered = source.split("// buffered\n")
     assert len(buffered) == 2
     forward, *receivers = source.split("// receiver\n")
@@ -66,6 +68,12 @@ def test_hip_convolution_partitions(emitter, tmp_path, precision, channels, loca
         code.append(part[len(header):].replace("tm_conv_recv(", f"buffered_{i}("))
     code.append("template<class... Args> void run_buffered(Args... args) {\n"
                 "  buffered_0(args...); __syncthreads(); buffered_1(args...);\n}")
+    if reverse:
+        for i, part in enumerate(reverse):
+            assert part.startswith(header) and "partial[" in part and "edge_grad" not in part
+            code.append(part[len(header):].replace("tm_conv_recv(", f"reverse_{i}("))
+        code.append("template<class... Args> void run_reverse(Args... args) {\n"
+                    "  reverse_0(args...); __syncthreads(); reverse_1(args...);\n}")
     generated = "\n".join(code)
     if locations:
         generated = generated.replace("(args...)", "(cached_q,cached_t,args...)")

@@ -3,6 +3,8 @@ count, and the check fails on a difference a halo error would make."""
 import json
 from pathlib import Path
 
+import pytest
+
 from bench.domain import check_energies as ce
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,6 +51,35 @@ def test_job_logs_are_read(tmp_path):
     log.write_text("=== case\nDD " + json.dumps(d)[:-1] + "\nDD " + json.dumps(dict(d, gpus=3)) + "\n")
     runs = ce.load([str(log)])
     assert sorted(r["gpus"] for r in runs) == [1, 3]
+
+
+@pytest.mark.parametrize("field,value", [
+    ("atoms", 0), ("gpus", 1.5), ("energy", []), ("energy", [[10]]), ("energy", [[-1, 0.]]),
+    ("energy", [[10, float("nan")]]), ("energy", [[10, float("inf")]]), ("energy", [[10, False]]),
+    ("energy", [[10, 10.0], [10, 1.0]]), ("energy", [[20, 1.0]]), ("raw", "truncated"),
+])
+def test_invalid_repeat_cannot_hide_behind_a_passing_run(tmp_path, capsys, field, value):
+    rec = json.loads(_rec(2, 100, [1.]))
+    rec["data"][field] = value
+    path = _write(tmp_path, [_rec(1, 100, [1.]), _rec(2, 100, [1.]), json.dumps(rec)])
+    assert ce.main([path, "--require", "1,2"]) == 1
+    assert "FAIL" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flag,value", [("--require", "1,0"), ("--require", "x"), ("--require", "2,2"),
+                                         ("--tol", "inf"), ("--tol", "nan"), ("--tol", "-1")])
+def test_invalid_gate_arguments(flag, value):
+    with pytest.raises(SystemExit):
+        ce.main(["records.jsonl", flag, value])
+
+
+def test_ignore_uninstrumented_runs_and_report_unreadable_input(tmp_path):
+    old = json.loads(_rec(1, 10, [0.]))
+    del old["data"]["energy"]
+    assert ce.main([_write(tmp_path, [json.dumps(old)])]) == 1
+    path = _write(tmp_path, [json.dumps(old), _rec(1, 10, [0.]), _rec(2, 10, [0.])])
+    assert ce.main([path, "--require", "1,2", "--tol", "0"]) == 0
+    assert ce.main([_write(tmp_path, ["{"])]) == 1
 
 
 def test_sulis_set_agrees_on_1_3_6_9_gpus():

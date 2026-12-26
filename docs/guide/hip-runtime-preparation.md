@@ -113,6 +113,7 @@ and sender kernels. For a controlled trial, configure an absolute
 | `TM_HIP_CONV_TERMS` | Receiver budget per launch, 1 to 2048. Each instruction costs one plus its number of coefficients. Defaults are 56 for fp64 and 128 for fp32. |
 | `TM_HIP_CONV_GHBUF=1` | With the generated receiver, store input gradients per edge for an ordered sender sum. |
 | `TM_HIP_CONV_GHBUF_BYTES` | Optional limit on extra edge storage in bytes. Zero refuses every allocation. |
+| `TM_HIP_CONV_REVERSE=1` | Try a single backward traversal of reciprocal edges on synchronous host inputs. Requires the generated receiver. |
 | `TM_HIP_CONV_LOC=1` | Share cubic spline locations between the generated forward and receiver. Requires both directions. |
 | `TM_HIP_CONV_LOC_BYTES` | Limit extra location storage in bytes. Defaults to 64 MiB. Zero refuses every allocation. |
 
@@ -233,6 +234,58 @@ for its receiver. With the defaults the compiler reported zero for
 all three forward and both receiver parts. The extra launches need
 device measurements to establish the overall cost. Device accuracy,
 race checks, memory traffic and throughput remain open.
+
+### Test reverse edges on a bounded graph
+
+The CUDA experiment in [#124](https://github.com/SMTG-Bham/TurboMACE/issues/124)
+found that extra registers could outweigh the cost of a separate sender
+pass. This HIP trial uses a different schedule. Two 32-lane groups in a
+workgroup each traverse one complete receiver row. For an edge from
+`s` to `n`, the reverse contribution to the input derivative at `n` uses
+the output derivative at `s`. The radial weight is the same and each
+harmonic of odd degree changes sign. Each lane accumulates its channels
+in a private column of shared memory. This avoids an atomic sum and
+uses at most 32 KiB of shared memory per workgroup. A wave64 can lose
+utilisation when the two rows have different lengths.
+
+The CPU checks for a unique partner with swapped endpoints and opposite
+Cartesian shift, including periodic self images. It retains two index
+arrays for up to 1,048,576 edges (8 MiB). It rechecks pairs on **every**
+call because a cell update can change the shifts at the same graph
+version. A new version or a changed ordering requires sorting again.
+Only reciprocal spline tables and complete, untiled graphs qualify.
+Missing or duplicate edges, asymmetric shifts, exact or materialised
+weights, halo exchange, checkpointing, alchemical weights and borrowed
+device inputs retain the separate sender. Leave gradient buffering and
+location reuse off for this trial.
+
+On ROCm 6.3.4 the initial fully unrolled OMAT-0-medium fp64 experiment
+reported up to 648 vector spills on gfx90a and 940 on gfx1100. With
+lane-private shared storage, a loop over channel slabs and at most 32
+terms per reverse part, the compiler reported zero spills for both
+precisions on both targets for OMAT-0-medium and MP-0b2-small. The
+extra launches, shared memory traffic and host checks can still be
+costly. These are compiler observations only.
+
+```bash
+python -m pytest -m hip -rs tests/backends/hip/test_hip_inference.py -k reverse_convolution
+for mode in separate reverse
+do
+    python -m bench.hip --conv "$mode" --radials spline --scopes graph \
+        --repeats 1 2 --event-calls 2 --require-controlled --output "edges-$mode.json"
+done
+python -m bench.suite compare edges-separate.json edges-reverse.json \
+    --compare-hip-conv --require-controlled
+```
+
+Both modes cap the receiver at 32 terms. Repeat with `--model` and a
+trusted local checkpoint. Check `hip_reverse_host_bytes`, the number
+of validated graphs, and the passes and launches per timed call. Any
+re-sort, rejection or fallback during timing invalidates the comparison.
+Keep this off by default. Require matching energies, forces and virials,
+bitwise repeats and an end-to-end improvement above 3% including host
+work before considering wider trials. Report atom-steps/s, peak device
+memory and RSS alongside profiles and wall time.
 
 ## Compare grouped linear maps
 

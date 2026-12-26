@@ -6,6 +6,11 @@
   using the original alloy fixtures on the same device. Linux CUDA workers
   now record host load and pinning (#970).
 
+- Add a gated HIPRTC reverse-edge backward experiment for reciprocal host
+  graphs. Compare `bench.hip --conv separate` and `--conv reverse` with
+  matched partitions and verified dispatch. The default keeps a separate
+  sender pass (#247).
+
 - Add an opt-in, byte-limited HIPRTC spline lookup cache shared by the
   convolution forward and receiver passes. Compare it with direct lookup
   using `bench.hip --conv locations --radials spline` and verify the number
@@ -36,6 +41,11 @@
 - Add opt-in HIP D3(BJ), ATM and D4 inference for host arrays and resident ROCm tensors, with per-system caches and a separate charge solver profile (#259, #264).
 
 - Add opt-in HIP counts-only graphs and tile regeneration for resident inference and drivers. Include a stored-graph comparison and memory benchmark (#258).
+
+- Check all logged energies and summarise strong and weak GPU scaling
+  with `turbomace bench domain --scaling`. Domain benchmarks now record
+  the slowest rank, allocator peaks, process RSS, transport, model and
+  build. Compare NCCL with host-staged Gloo using `--backend` (#120).
 
 - Route distributed MD and relaxation through opt-in HIP domains. Add checks for cross-grid restart, constraint handling, pressure, convergence and per-rank scaling (#265, #266).
 
@@ -86,6 +96,7 @@
 
 - Add an experimental SM75 CUDA source build with cuBLAS linear maps, shared-memory checks and device diagnostics. Linux wheels still require SM80 or newer (#981).
 
+- Verify incremental CUDA spline tables against rebuilds and fresh engines with `cuda-spline-tables grow --verify-growth`. Match VRAM samples to the selected device by UUID and separate profiled checks from paired timings (#971).
 - Restore the previous parallel fp32 spline layout conversion as a CUDA host benchmark control, `TM_TABLE_DIRECT=0`. Report layout and upload times separately under `TM_PROFILE=1` (#972).
 
 - Add opt-in HIP host storage for tile intermediates, with progressive pinning and byte counters for pageable transfers (#242).

@@ -38,7 +38,7 @@ std::vector<std::pair<int, int>> receiver_parts(const Host& host, size_t budget)
 // the spherical harmonics with all coefficients for that (M, m1).
 template <class Real, class Path>
 void input_derivative(std::ostringstream& o, const Path& path, int64_t in, int64_t out,
-                      int64_t width, int ny) {
+                      int64_t width, int ny, int reverse_channels = 0) {
   for (int m = 0; m < path.d1; ++m) {
     if (path.mm_ptr[m] == path.mm_ptr[m+1]) continue;
     o << "        { fp gh=0;\n";
@@ -49,20 +49,31 @@ void input_derivative(std::ostringstream& o, const Path& path, int64_t in, int64
         const int y = path.sh_off + path.tm2[j];
         if (y < 0 || y >= ny) throw std::invalid_argument("invalid HIPRTC pair harmonic");
         o << "            contraction+=(";
-        constant(o, Real(path.tcg[j]));
+        // The receiver row contains s -> n. For n -> s each real
+        // spherical harmonic changes sign exactly when its l is odd.
+        int l = 0;
+        while ((l+1)*(l+1) <= y) ++l;
+        constant(o, Real(path.tcg[j]) * (reverse_channels && (l & 1) ? -1 : 1));
         o << ")*y[" << y << "];\n";
       }
-      o << "            gh+=contraction*GO[" << index("N",out,"n",path.d2,path.pM[p]) << "]; }\n";
+      o << "            gh+=contraction*GO[" << index("N",out,reverse_channels ? "s" : "n",path.d2,path.pM[p]) << "]; }\n";
     }
-    o << "          edge_grad[e*" << width << "LL+" << in << "LL+" << m << "*C+u]+=w*gh; }\n";
+    if (reverse_channels)
+      o << "          partial[" << in / reverse_channels + m << "][slab][threadIdx.x]+=w*gh; }\n";
+    else
+      o << "          edge_grad[e*" << width << "LL+" << in << "LL+" << m << "*C+u]+=w*gh; }\n";
   }
 }
 
 template <class Real, class Host>
 std::string receiver(const Host& host, int ny, const char* math, Layout layout, int first, int last,
-                     bool buffered = false) {
+                     bool buffered = false, bool reverse = false) {
   if (first < 0 || first >= last || last > int(host.ins.size()) || ny < 1 || ny > 64)
     throw std::invalid_argument("invalid HIPRTC receiver range");
+  if (reverse && (buffered || layout.locations || host.C < 1 || host.C > 128 ||
+                  host.ir_in.dim < 1 || host.ir_in.dim % host.C ||
+                  host.ir_in.dim / host.C > 64 / ((host.C + 31) / 32)))
+    throw std::invalid_argument("unsupported HIPRTC reverse edge schedule");
   std::ostringstream o;
   prelude<Real>(o, math, layout);
   // Two independent logical groups per workgroup. A wave64 also runs the
@@ -73,12 +84,29 @@ extern "C" __global__ __launch_bounds__(64) void tm_conv_recv(
     )RTC" << location_args(layout) << R"RTC(long long N, long long NH, Spline sp, Weights ws, RowRange rows,
     const int* snd, const int* species, const int* species_r, const double* r,
     const fp* Y, int groups, const fp* H, const fp* GO, fp* gY, fp* gr)RTC"
-    << (buffered ? ", fp* edge_grad" : "") << ") {\n";
-  o << "  constexpr int C=" << host.C << ", NY=" << ny << ";\n"
-    << R"RTC(  const long long n=blockIdx.x/groups;
+    << (buffered ? ", fp* edge_grad" : reverse ? ", fp* GH" : "") << ") {\n";
+  o << "  constexpr int C=" << host.C << ", NY=" << ny << ";\n";
+  if (reverse) {
+    // Each logical group owns all edges of one receiver, including
+    // the contributions to its input gradient through reverse edges.
+    // The slab loop needs a dynamic index. Keep the accumulator in
+    // lane-private columns of LDS (<=32 KiB), without barriers or
+    // unrolling all channel slabs into the same register allocation.
+    const int components = host.ir_in.dim / host.C;
+    o << "  __shared__ fp partial[" << components << "][(C+31)/32][64];\n"
+      << "  for (int j=0;j<" << components << ";++j) for (int k=0;k<(C+31)/32;++k) partial[j][k][threadIdx.x]=0;\n";
+    o << R"RTC(  const long long n=2LL*blockIdx.x+(threadIdx.x>>5);
+  if (n>=N) return;
+  const int lane=threadIdx.x&31, index=0;
+  const long long stride=1, end=rows.end[n];
+)RTC";
+  } else {
+    o << R"RTC(  const long long n=blockIdx.x/groups;
   const int lane=threadIdx.x&31, index=2*(blockIdx.x%groups)+(threadIdx.x>>5);
   const long long stride=2*groups, end=rows.end[n];
-  long long e=rows.begin[n]+index;
+)RTC";
+  }
+  o << R"RTC(  long long e=rows.begin[n]+index;
   if (e>=end) return;
   int next_s=snd[e];
   const bool read_r=)RTC" << (layout.locations ? "!loc_q && " : "") << R"RTC(!ws.Wm;
@@ -95,9 +123,16 @@ extern "C" __global__ __launch_bounds__(64) void tm_conv_recv(
 )RTC" << location_lookup(layout, "distance") << R"RTC(    const fp* y=Y+e*NY;
     fp radial=0;
     fp dy[NY]={};
-#pragma unroll 1
-    for (int u=lane;u<C;u+=32) {
 )RTC";
+  if (reverse) {
+    o << R"RTC(#pragma unroll 1
+    for (int slab=0;slab<(C+31)/32;++slab) {
+      const int u=32*slab+lane;
+      if (u>=C) continue;
+)RTC";
+  } else {
+    o << "#pragma unroll 1\n    for (int u=lane;u<C;u+=32) {\n";
+  }
   for (int k = first; k < last; ++k) {
     const auto& path = host.ins[k];
     const auto in = host.ir_in.b[path.in_block].off;
@@ -123,7 +158,7 @@ extern "C" __global__ __launch_bounds__(64) void tm_conv_recv(
         }
         if (!ws.Wm || ws.dWm) radial+=gw*dw;
 )RTC";
-    if (buffered) input_derivative<Real>(o, path, in, out, host.ir_in.dim, ny);
+    if (buffered || reverse) input_derivative<Real>(o, path, in, out, host.ir_in.dim, ny, reverse ? host.C : 0);
     o << "      }\n";
   }
   o << "    }\n";
@@ -134,7 +169,20 @@ extern "C" __global__ __launch_bounds__(64) void tm_conv_recv(
     o << "      #pragma unroll\n      for (int d=16;d>0;d>>=1) v+=__shfl_down(v,d,32);\n";
     o << "      if (lane==0) " << (m == ny ? "gr[e]" : "gY[e*NY+" + std::to_string(m) + "]") << "+=v; }\n";
   }
-  o << "  }\n}\n";
+  o << "  }\n";
+  if (reverse) {
+    o << "#pragma unroll\n  for (int slab=0;slab<(C+31)/32;++slab) {\n"
+      << "    const int u=32*slab+lane;\n    if (u>=C) continue;\n";
+    for (const auto& block : host.ir_in.b) {
+      const int d = 2*block.l+1;
+      if (block.off < 0 || block.off % host.C || block.off / host.C > host.ir_in.dim / host.C - d)
+        throw std::invalid_argument("invalid reverse input block");
+      for (int m = 0; m < d; ++m)
+        o << "    GH[" << index("N",block.off,"n",d,m) << "]+=partial[" << block.off/host.C+m << "][slab][threadIdx.x];\n";
+    }
+    o << "  }\n";
+  }
+  o << "}\n";
   return o.str();
 }
 

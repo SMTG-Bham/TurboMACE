@@ -420,7 +420,9 @@ def test_hiprtc_convolution_shares_the_weight_view_and_disables_capture(tmp_path
     assert recv.count("wsrc(E)") == 1
     assert recv.index("rtc_conv.receiver") < recv.index("++E.hip_conv_recv_generic") < recv.index("k_conv_bwd_recv<")
     assert "rtc_conv.prepare<fp>" in conv and "RadialOp::kSeg" in conv
-    assert conv.index("bool gather = false;") < conv.index("if (gather)") < conv.index("k_conv_gather<<<")
+    assert (conv.index("bool gather = false, reversed = false;") < conv.index("if (reversed ||")
+            < conv.index("if (gather)") < conv.index("k_conv_gather<<<"))
+    assert "hip_detail::reciprocal_spline" in conv and "if (!E.hip_symmetric" in conv
     assert conv.index("k_conv_gather<<<") < conv.index("auto send =")
     engine = (tmp_path / "hip_engine.hip").read_text()
     assert "!hip_detail::rtc::conv_fwd_enabled() && !E.rtc_conv_fwd.tried" in engine
@@ -428,6 +430,8 @@ def test_hiprtc_convolution_shares_the_weight_view_and_disables_capture(tmp_path
     assert "!hip_detail::rtc::conv_recv_enabled() && !E.rtc_conv_recv.tried" in engine
     assert 'E.rtc_conv_recv.report(m, "rtc_conv_recv")' in engine
     assert 'E.rtc_conv_buffer.report(m, "rtc_conv_buffer")' in engine
+    assert 'E.rtc_conv_reverse.report(m, "rtc_conv_reverse")' in engine
+    assert 'set_host_symmetric(bool on)' in engine
     assert 'conv_location_bytes<fp, CConv, HipRadial>' in conv
     assert 'k_hip_conv_locations<<<' in conv and 'weights.Wm' in conv
     assert engine.index("conv_loc_prepare(E, Ne,") < engine.index("E.plan(N, grads,")

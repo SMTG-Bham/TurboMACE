@@ -313,7 +313,7 @@ def _runtime_metadata(torch, core, device, hip_backend=None):
             "TM_SYMCON_JIT_MAX", "TM_SYMCON_JIT_PART", "TM_BENCH_HIP_CONV",
             "TM_HIP_RTC_CONV_FWD", "TM_HIP_RTC_CONV_RECV", "TM_HIP_CONV_GHBUF",
             "TM_HIP_CONV_OUTPUTS", "TM_HIP_CONV_TERMS", "TM_HIP_CONV_GHBUF_BYTES",
-            "TM_HIP_CONV_LOC", "TM_HIP_CONV_LOC_BYTES",
+            "TM_HIP_CONV_LOC", "TM_HIP_CONV_LOC_BYTES", "TM_HIP_CONV_REVERSE",
             "TM_HIP_RTC_LIBRARY", "TM_BENCH_HIP_REPLAY", "TM_HIP_DEVICE_GRAPH_EDGES",
             "TM_HIP_DEVICE_GRAPH_CHECK", "TM_GRAPH_SCRATCH", "TM_SORTED_OFFSETS",
             *hip_reductions.TRACKED) if key in os.environ}
@@ -700,20 +700,23 @@ def _resident_call(torch, model, graph, device, force, stress):
     return run
 
 
-HIP_CONV_MODES = ("generic", "forward", "receiver", "both", "unsplit", "buffered", "locations")
+HIP_REVERSE_MODES = ("separate", "reverse")
+HIP_CONV_MODES = ("generic", "forward", "receiver", "both", "unsplit", "buffered", "locations", *HIP_REVERSE_MODES)
 
 
 def _conv_switches(mode, precision):
     if mode not in HIP_CONV_MODES or precision not in ("fp32", "fp64"):
         raise ValueError("unknown HIP convolution schedule")
+    terms = "2048" if mode == "unsplit" else "128" if precision == "fp32" else "56"
     return {
         "TM_BENCH_HIP_CONV": mode,
+        "TM_HIP_CONV_REVERSE": "1" if mode == "reverse" else "0",
         "TM_HIP_RTC_CONV_FWD": "0" if mode in ("generic", "receiver") else "1",
         "TM_HIP_RTC_CONV_RECV": "0" if mode in ("generic", "forward") else "1",
         "TM_HIP_CONV_GHBUF": "1" if mode == "buffered" else "0",
         "TM_HIP_CONV_LOC": "1" if mode == "locations" else "0",
         "TM_HIP_CONV_OUTPUTS": "64" if mode == "unsplit" else "16",
-        "TM_HIP_CONV_TERMS": "2048" if mode == "unsplit" else "128" if precision == "fp32" else "56",
+        "TM_HIP_CONV_TERMS": "32" if mode in HIP_REVERSE_MODES else terms,
     }
 
 
@@ -725,7 +728,8 @@ def _conv_delta(mode, before, after, calls, precision):
         raise ValueError("missing HIP convolution calls")
     keys = ("hip_conv_fwd_generic", "hip_conv_recv_generic", "rtc_conv_fwd_launches",
             "rtc_conv_recv_launches", "rtc_conv_buffer_launches", "hip_gh_gathers", "hip_gh_refusals",
-            "hip_loc_fills", "hip_loc_hits", "hip_loc_refusals")
+            "hip_loc_fills", "hip_loc_hits", "hip_loc_refusals", "rtc_conv_reverse_launches",
+            "hip_reverse_checks", "hip_reverse_sorts", "hip_reverse_rejected", "hip_reverse_passes")
     delta = {}
     for key in keys:
         a, b = before.get(key), after.get(key)
@@ -734,24 +738,27 @@ def _conv_delta(mode, before, after, calls, precision):
         delta[key] = b - a
     parts = {}
     for stage, switch in (("fwd", "TM_HIP_RTC_CONV_FWD"), ("recv", "TM_HIP_RTC_CONV_RECV"),
-                          ("buffer", "TM_HIP_CONV_GHBUF")):
+                          ("buffer", "TM_HIP_CONV_GHBUF"), ("reverse", "TM_HIP_CONV_REVERSE")):
         active = switches[switch] == "1"
         count = after.get(f"hip_conv_{stage}_parts")
         launched = delta[f"rtc_conv_{stage}_launches"]
-        required = 1 if stage == "buffer" else ops
+        required = ops if stage in ("fwd", "recv") else 1
         if (after.get(f"rtc_conv_{stage}_fallbacks") != 0 or type(count) is not int
                 or (active and count < required) or (not active and count)
                 or (mode == "unsplit" and active and count != ops)):
             raise ValueError(f"unavailable HIP convolution parts for {stage}")
         parts[stage] = count
-        if stage != "buffer":
+        if stage in ("fwd", "recv"):
             generic = delta[f"hip_conv_{stage}_generic"]
             if (active and generic) or (not active and generic < calls * ops):
                 raise ValueError(f"unexpected generic HIP convolution count for {stage}")
         if stage == "recv" and mode == "buffered":
             # Layers whose input requires no derivative keep their ordinary receiver.
             launched += delta["rtc_conv_buffer_launches"]
-        if (active and launched < calls * count) or (not active and launched):
+        if stage == "recv" and mode == "reverse":
+            # Both schedules use the same 32-term parts. Count each exactly once.
+            launched += delta["rtc_conv_reverse_launches"]
+        if launched < calls * count or (launched > calls * count and (not active or mode in HIP_REVERSE_MODES)):
             raise ValueError(f"unexpected generated HIP convolution count for {stage}")
     edge_bytes = after.get("conv_gh_edge")
     gathers = delta["hip_gh_gathers"]
@@ -767,8 +774,20 @@ def _conv_delta(mode, before, after, calls, precision):
             or (locations and (not 0 < held <= budget or held != edges * (12 if precision == "fp32" else 20)))
             or (not locations and (held or budget != -1))):
         raise ValueError("unexpected HIP convolution spline locations")
+    reverse = mode == "reverse"
+    host_bytes = after.get("hip_reverse_host_bytes")
+    reverse_ops = after.get("hip_reverse_ops")
+    if (type(host_bytes) is not int or type(reverse_ops) is not int
+            or delta["hip_reverse_checks"] != (calls if reverse else 0)
+            or delta["hip_reverse_sorts"] or delta["hip_reverse_rejected"]
+            or delta["hip_reverse_passes"] != calls * reverse_ops
+            or (reverse and not (0 < reverse_ops <= min(ops, parts["reverse"])
+                                  and 0 < edges * 8 <= host_bytes <= 8 << 20))
+            or (not reverse and (host_bytes or reverse_ops))):
+        raise ValueError("unexpected HIP reverse edge validation or dispatch")
     return {"mode": mode, "calls": calls, "ops": ops, "counts": delta, "parts": parts,
-            "edge_bytes": edge_bytes, "location_bytes": held, "before": {key: before[key] for key in keys}}
+            "edge_bytes": edge_bytes, "location_bytes": held, "reverse_host_bytes": host_bytes,
+            "reverse_ops": reverse_ops, "before": {key: before[key] for key in keys}}
 
 
 def _valid_hip_conv(row):
@@ -784,6 +803,8 @@ def _valid_hip_conv(row):
                 and switches["TM_HIP_EXPERIMENTAL_GRAPH"] == "0"
                 and all(switches[k] == v for k, v in _conv_switches(mode, case["precision"]).items())
                 and (mode != "locations" or case["radial"] == "spline")
+                and (mode not in HIP_REVERSE_MODES or (case["scope"] == "graph" and case["radial"] == "spline"
+                                                        and case["cache"] is True))
                 and saved == _conv_delta(mode, saved["before"], memory["hip_engine_memory_report"],
                                          case["samples"] * case["iterations"], case["precision"]))
     except (KeyError, ValueError, TypeError, AttributeError):
@@ -1541,6 +1562,10 @@ def compare_reports(baseline, candidate, threshold=0.03, require_controlled=Fals
             reason = "HIP linear comparison needs strict hipBLAS then grouped products and bitwise repeats"
         elif compare_hip_conv and not all(_valid_hip_conv(item) for item in (left, right)):
             reason = "HIP convolution comparison needs verified schedules and bitwise repeats"
+        elif compare_hip_conv and (
+                any(item["memory"]["hip_timed_conv"]["mode"] in HIP_REVERSE_MODES for item in (left, right))
+                and tuple(item["memory"]["hip_timed_conv"]["mode"] for item in (left, right)) != HIP_REVERSE_MODES):
+            reason = "HIP reverse comparison needs separate then reverse with matching partitions"
         elif compare_hip_symcon and not all(_valid_hip_symcon(item) for item in (left, right)):
             reason = "HIP symmetric contraction comparison needs verified schedules and bitwise repeats"
         elif compare_hip_builder and (not _valid_hip_builder(left, False) or not _valid_hip_builder(right, True)):

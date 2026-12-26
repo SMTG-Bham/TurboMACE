@@ -1,6 +1,7 @@
 #pragma once
 #include "hip_conv_buffer.hpp"
 #include "hip_conv_locations.hpp"
+#include "hip_conv_reverse.hpp"
 #include "hip_conv_receiver.hpp"
 #include "hip_rtc_program.hpp"
 
@@ -11,7 +12,7 @@ inline bool conv_recv_enabled() { return enabled("TM_HIP_RTC_CONV_RECV"); }
 
 class ConvKernels {
   using Kernels = std::vector<std::unique_ptr<PreparedKernel>>;
-  Kernels forward_, receiver_, buffered_;
+  Kernels forward_, receiver_, buffered_, reverse_;
   bool tried_fwd_ = false, tried_recv_ = false, locations_ = false;
   int ny_ = 0;
   unsigned threads_ = 0, slabs_ = 0;
@@ -51,17 +52,18 @@ class ConvKernels {
     layout.locations = locations_;
     prepare_forward<Real>(E, op, math, layout);
     if (tried_recv_ || !conv_recv_enabled()) return;
-    auto prepare_variant = [&](ProgramContext& context, bool buffered) {
+    auto prepare_variant = [&](ProgramContext& context, bool buffered, bool reverse = false) {
       conv::validate(op.host);
       ny_ = int(E.val(op.in[1]).cols);
       // The larger fp64 program spills on gfx1100. Keep each weight
       // derivative within a single part and accumulate the remaining
       // gradients across parts in the order of the model instructions.
       const int terms = conv::partition_size(std::getenv("TM_HIP_CONV_TERMS"), 2048, sizeof(Real) == 8 ? 56 : 128);
-      const auto parts = conv::receiver_parts(op.host, terms);
+      // On gfx1100, larger reverse parts still spill with OMAT-0-medium.
+      const auto parts = conv::receiver_parts(op.host, reverse ? std::min(terms, 32) : terms);
       Kernels staged;
       for (auto [first, last] : parts) {
-        auto src = conv::receiver<Real>(op.host, ny_, math, layout, first, last, buffered);
+        auto src = conv::receiver<Real>(op.host, ny_, math, layout, first, last, buffered, reverse);
         if (src.size() > (size_t(1) << 20)) throw std::invalid_argument("HIPRTC receiver source exceeds 1 MiB");
         Request request{std::move(src), "tm_conv_recv.hip", context.target,
                         sizeof(Real) == 4 ? "fp32" : "fp64", {}, context.runtime};
@@ -81,6 +83,13 @@ class ConvKernels {
         E.hip_conv_buffer_parts += int64_t(buffered_.size());
       });
     }
+    if (!receiver_.empty() && reverse_requested() && !locations_ && E.val(op.in[0]).needs_grad) {
+      E.rtc_conv_reverse.prepare(E, "reverse-edge convolution", [&](ProgramContext& context) {
+        reverse_ = prepare_variant(context, false, true);
+        E.hip_conv_reverse_parts += int64_t(reverse_.size());
+        ++E.hip_reverse_ops;
+      });
+    }
     tried_recv_ = true;
   }
 
@@ -88,7 +97,7 @@ class ConvKernels {
   bool has_receiver() const { return !receiver_.empty(); }
 
   template <class Engine, class Op, class Input, class Spline, class Weights>
-  bool receiver(Engine& E, Op& op, Input hi, Spline sp, Weights ws, int splits, bool& gather) {
+  bool receiver(Engine& E, Op& op, Input hi, Spline sp, Weights ws, int splits, bool& gather, bool& reversed) {
     if (receiver_.empty()) return false;
     check_prior_error();
     int64_t n = E.gv.N;
@@ -98,6 +107,7 @@ class ConvKernels {
     if (y.cols != ny_ || op.gen_rthreads != 32 || n <= 0 ||
         uint64_t(n) > UINT32_MAX / threads / unsigned(groups)) return false;
     auto rows = E.gv.rows();
+    const bool reverse = !reverse_.empty() && !ws.Wm && op.reverse_eligible(E);
     const bool buffered = !buffered_.empty() && E.gh_active && E.gh_edge.p && E.gv.E == E.gh_rows &&
         E.gv.n0 == 0 && E.gv.NH == n && E.gv.n_snd > 0 && E.gv.send_base == 0 &&
         E.chunks.empty() && E.val(op.in[0]).needs_grad && op.c.in_dim <= E.gh_cols;
@@ -111,10 +121,13 @@ class ConvKernels {
     auto loc = op.locations(E, hi, sp, ws);
     void* args[] = {&loc.first, &loc.second, &n, &hi.NH, &sp, &ws, &rows, &hi.snd, &hi.sp, &E.gv.species.p,
                     &E.gv.r.p, &y.data.p, &groups, &hi.H, &E.val(op.out).grad.p, &y.grad.p, &E.val(E.r_id).grad.p,
-                    &E.gh_edge.p};
-    auto& family = buffered ? E.rtc_conv_buffer : E.rtc_conv_recv;
-    for (auto& kernel : buffered ? buffered_ : receiver_)
-      kernel->launch(*family.context, unsigned(n * groups), threads, args + (locations_ ? 0 : 2), E.stream);
+                    reverse ? &E.val(op.in[0]).grad.p : &E.gh_edge.p};
+    auto& family = reverse ? E.rtc_conv_reverse : buffered ? E.rtc_conv_buffer : E.rtc_conv_recv;
+    const unsigned blocks = reverse ? unsigned((n+1)/2) : unsigned(n * groups);
+    for (auto& kernel : reverse ? reverse_ : buffered ? buffered_ : receiver_)
+      kernel->launch(*family.context, blocks, threads, args + (locations_ ? 0 : 2), E.stream);
+    if (reverse) ++E.hip_reverse_passes;
+    reversed = reverse;
     gather = buffered;
     return true;
   }

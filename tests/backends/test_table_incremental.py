@@ -27,7 +27,9 @@ kw = dict(VARIANTS[%(variant)r]); kw["zs"] = (1, 6, 7, 8, 9)
 prog = export_model(make_model(**kw))
 tm = load(prog, device=%(device)r, radial="spline", precision=%(precision)r, spline_mem_budget=8 << 30)
 out = []
-for zs in %(stages)r:
+for zs, budget in zip(%(stages)r, %(budgets)r, strict=True):
+    if budget is not None:
+        tm.engine.set_options(True, tm.spline_tol, budget)
     pos = np.array([[0.0, 0, 0], [1.1, 0.2, 0.1], [0.3, 1.2, 0.1], [1.4, 1.5, 0.3], [2.6, 0.1, 1.0], [0.2, 2.5, 1.9]])
     at = Atoms(numbers=(list(zs) * 3)[:6], positions=pos[:6] * 1.1, cell=[4.2, 4.4, 4.6], pbc=True)
     r = tm.compute(at, forces=True, stress=True)
@@ -41,9 +43,9 @@ STAGES = [(1, 6), (1, 6, 8), (1, 6, 7, 8), (1, 6, 7, 8, 9)]
 DEVICES = ["cpu", pytest.param("cuda", marks=[pytest.mark.cuda, requires_cuda])]
 
 
-def run(device, variant, precision, env):
+def run(device, variant, precision, env, stages=STAGES, budgets=None):
     code = CHILD % {"tests": str(ROOT / "tests"), "device": device, "variant": variant, "precision": precision,
-                    "stages": STAGES}
+                    "stages": stages, "budgets": budgets or [None] * len(stages)}
     env = dict(env, TM_TABLE_HASH="1", TM_PROFILE="1")
     if device == "cuda":
         env.setdefault("TM_TABLE_DEVICE", "0")
@@ -104,15 +106,28 @@ def test_cuda_device_reuse(precision):
     """Device reuse follows the full grid search and must retain the measured error."""
     import numpy as np
 
-    def prepared(incr):
-        return run("cuda", "nonlinear", precision, {"TM_TABLE_DEVICE": "1", "TM_TABLE_INCR": incr})
+    def prepared(incr, stages=STAGES, budgets=None):
+        return run("cuda", "nonlinear", precision,
+                   {"TM_TABLE_DEVICE": "1", "TM_TABLE_INCR": incr, "TM_TABLE_CACHE": "0",
+                    "TM_CONV_ATOMIC": "0", "TM_DETERMINISTIC": "1"}, stages, budgets)
 
-    ref, _, old_counts = prepared("0")
-    out, _, counts = prepared("1")
+    ref, old_hashes, old_counts = prepared("0")
+    out, hashes, counts = prepared("1")
+    assert len(hashes) == len(STAGES) and hashes == old_hashes
+    assert all(len(signature) == 64 for signature, *_ in hashes)  # SHA-256 of the logical device rows
+    # The final table must also match an engine that never owned the smaller
+    # sets, even when the input supplies the same elements in reverse order.
+    # Repeat the final geometry after a one-byte budget forced exact
+    # evaluation. Restoring the budget must invalidate the exact graph.
+    final = STAGES[-1]
+    replay, fresh, no_reuse = prepared("1", [final[::-1], final, final, final], [None, None, 1, 8 << 30])
+    assert fresh == hashes[-1:] * 2 and no_reuse == [0, 0]
+    assert float.fromhex(replay[2]["serr"]) == 0 and float.fromhex(replay[3]["serr"]) > 0
+    assert replay[1] == replay[3]
     assert len(counts) == len(STAGES) and not any(old_counts)
     assert counts[0] == 0 and any(counts)
     tol = 1e-12 if precision == "fp64" else 1e-6
-    for actual, expected in zip(out, ref, strict=True):
+    for actual, expected in zip(out + [replay[1]], ref + [ref[-1]], strict=True):
         for key in ("e", "f", "s", "serr"):
             def values(row):
                 return [float.fromhex(x) for x in np.atleast_1d(row[key])]

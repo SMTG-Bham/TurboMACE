@@ -961,10 +961,11 @@ def test_symcon_comparison_requires_timed_calls_and_matching_binary(hip_report, 
         mapping[field] = previous
 
 
-@pytest.mark.parametrize("mode", ["forward", "receiver", "both", "unsplit", "buffered", "locations"])
+@pytest.mark.parametrize("mode", ["forward", "receiver", "both", "unsplit", "buffered", "locations", "reverse"])
 def test_conv_comparison_verifies_each_launch_and_gradient_buffer(hip_report, mode):
     other = deepcopy(hip_report)
-    for report, selected in ((hip_report, "generic"), (other, mode)):
+    control = "separate" if mode == "reverse" else "generic"
+    for report, selected in ((hip_report, control), (other, mode)):
         item, = report["results"]
         item["accuracy"]["repeat_bitwise_equal"] = True
         runtime = item["provenance"]["runtime"]
@@ -974,16 +975,25 @@ def test_conv_comparison_verifies_each_launch_and_gradient_buffer(hip_report, mo
         recv = selected not in ("generic", "forward")
         buffered = selected == "buffered"
         locations = selected == "locations"
+        reverse = selected == "reverse"
+        assert switches["TM_HIP_CONV_REVERSE"] == str(int(reverse))
+        if selected in ("separate", "reverse"):
+            assert switches["TM_HIP_CONV_TERMS"] == suite._conv_switches(selected, "fp32")["TM_HIP_CONV_TERMS"] == "32"
         assert switches["TM_HIP_CONV_LOC"] == str(int(locations))
         parts = 2 if selected == "unsplit" else 4
         after = dict(hip_conv_ops=2, hip_conv_fwd_parts=parts if fwd else 0,
                      hip_conv_recv_parts=parts if recv else 0, hip_conv_buffer_parts=2 if buffered else 0,
                      rtc_conv_fwd_fallbacks=0, rtc_conv_recv_fallbacks=0, rtc_conv_buffer_fallbacks=0,
+                     hip_conv_reverse_parts=2 if reverse else 0, rtc_conv_reverse_fallbacks=0,
+                     hip_reverse_ops=1 if reverse else 0, hip_reverse_host_bytes=128 if reverse else 0,
                      conv_gh_edge=4096 if buffered else 0, n_edges=16,
                      conv_spline_loc=320 if locations else 0, hip_loc_budget=1024 if locations else -1)
         deltas = dict(hip_conv_fwd_generic=0 if fwd else 12, hip_conv_recv_generic=0 if recv else 12,
                       rtc_conv_fwd_launches=6 * after["hip_conv_fwd_parts"],
-                      rtc_conv_recv_launches=12 if buffered else 6 * after["hip_conv_recv_parts"],
+                      rtc_conv_recv_launches=12 if buffered or reverse else 6 * after["hip_conv_recv_parts"],
+                      rtc_conv_reverse_launches=6 * after["hip_conv_reverse_parts"],
+                      hip_reverse_checks=6 if reverse else 0, hip_reverse_passes=6 if reverse else 0,
+                      hip_reverse_sorts=0, hip_reverse_rejected=0,
                       rtc_conv_buffer_launches=6 * after["hip_conv_buffer_parts"],
                       hip_gh_gathers=6 if buffered else 0, hip_gh_refusals=0, hip_loc_refusals=0,
                       hip_loc_fills=6 if locations else 0, hip_loc_hits=18 if locations else 0)
@@ -1021,6 +1031,10 @@ def test_conv_comparison_verifies_each_launch_and_gradient_buffer(hip_report, mo
                                    (after, "hip_gh_refusals", 11), (after, "hip_gh_gathers", 11),
                                    (after, "hip_loc_refusals", 11), (after, "hip_loc_fills", 15),
                                    (after, "hip_loc_hits", 27), (after, "conv_spline_loc", 40),
+                                   (after, "hip_reverse_sorts", 11), (after, "hip_reverse_checks", 15),
+                                   (after, "hip_reverse_rejected", 11), (after, "hip_reverse_passes", 15),
+                                   (after, "hip_reverse_host_bytes", 10), (after, "hip_reverse_ops", 3),
+                                   (after, "rtc_conv_reverse_fallbacks", 1), (after, "rtc_conv_reverse_launches", 23),
                                    (after, "hip_loc_budget", 1), (after, "conv_gh_edge", 0 if buffered else 12)):
         previous = mapping[field]
         mapping[field] = change
@@ -1037,6 +1051,18 @@ def test_conv_comparison_verifies_each_launch_and_gradient_buffer(hip_report, mo
                 suite._conv_delta(mode, before, {**after, field: value}, 6, "fp64")
         for_fp32 = suite._conv_delta(mode, before, {**after, "conv_spline_loc": 192}, 6, "fp32")
         assert for_fp32["location_bytes"] == 192
+    if reverse:
+        assert suite.compare_reports(other, hip_report, compare_hip_conv=True)["status"] == "incomparable"
+        for field, value in (("scope", "resident"), ("radial", "exact"), ("cache", False)):
+            assert not suite._valid_hip_conv({**item, "case": {**item["case"], field: value}})
+        for field, value in (("hip_reverse_host_bytes", 0), ("hip_reverse_host_bytes", (8 << 20) + 1),
+                             ("hip_reverse_ops", None), ("hip_reverse_ops", 0)):
+            with pytest.raises(ValueError, match="reverse edge"):
+                suite._conv_delta(mode, before, {**after, field: value}, 6, "fp64")
+        # Recomputing a missing part with the regular receiver is still a fallback.
+        with pytest.raises(ValueError, match="convolution count"):
+            suite._conv_delta(mode, before, {**after, "rtc_conv_reverse_launches": 21,
+                                             "rtc_conv_recv_launches": 23}, 6, "fp64")
     if mode == "unsplit":
         with pytest.raises(ValueError, match="parts"):
             suite._conv_delta(mode, before, {**after, "hip_conv_recv_parts": 3}, 6, "fp64")

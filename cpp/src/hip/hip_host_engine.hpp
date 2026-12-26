@@ -4,6 +4,7 @@
 // Host neighbour construction is explicit. Every inference op runs on the GPU;
 // staging buffers, graph metadata and the native arena are reused between calls.
 #include "hip_resources.hpp"
+#include "hip_conv_reverse.hpp"
 #include "hip_resident.hpp"
 #include "hip_halo.hpp"
 #include "turbomace/hip_native_engine.hpp"
@@ -42,6 +43,8 @@ class HostEngine {
   int64_t prepared_version = -1, prepared_serial = -1, cell_serial = -1;
   // Owned staging copies, valid only after a successful synchronous host call.
   int64_t host_topology_serial = -1;
+  const bool try_reverse = reverse_requested();
+  ReversePairs reverse_pairs;
   bool last_empty = false;
   bool direct_io_requested = false;
   int64_t owned_rows = -1, owned_total = -1;
@@ -362,6 +365,7 @@ class HostEngine {
     DeviceGuard guard(device);
     resident.finish();
     output_rows = -1;
+    reverse_pairs.release();
     native->release_workspace();
     // The automatic chooser caches fixed-size calls. Releasing workspace after
     // an allocation failure must reconsider changed external memory pressure.
@@ -382,6 +386,10 @@ class HostEngine {
     for (const auto& entry : inputs) bytes += entry.second.bytes();
     report["host staging device buffers"] = int64_t(bytes);
     report["halo_buffer_bytes"] = int64_t(halo.send.bytes + halo.recv.bytes);
+    report["hip_reverse_host_bytes"] = reverse_pairs.bytes();
+    report["hip_reverse_checks"] = reverse_pairs.checks;
+    report["hip_reverse_sorts"] = reverse_pairs.sorts;
+    report["hip_reverse_rejected"] = reverse_pairs.rejected;
     report["tile_keep_fallbacks"] = tile_keep_fallbacks;
     report["tile_keep_fallback_active"] = tile_keep_fallback_active ? 1 : 0;
     return report;
@@ -419,6 +427,8 @@ class HostEngine {
     }
     native->set_static_io(false);
     version = mapped_version(1, N, E, S, version);
+    if (try_reverse)
+      native->set_host_symmetric((want_forces || want_virial) && reverse_pairs.check(version, N, E, sn, rc, sh));
     try {
       upload(pos, x, size_t(N) * 3);
       if (previous_topology_serial != version) {
@@ -672,6 +682,7 @@ class HostEngine {
                                      "hipMemsetAsync empty outputs");
       } else {
         auto serial = owned ? prepared_serial : mapped_version(cells ? 4 : 2, N, E, S, version);
+        if (try_reverse) native->set_host_symmetric(false);  // No host proof for borrowed device arrays.
         native->set_static_io(direct_io_requested);
         native->set_image_cells(cells);
         native->compute(N, E, S, x, sp, sy, sn, rc, shifts, serial, want_forces, want_virial,

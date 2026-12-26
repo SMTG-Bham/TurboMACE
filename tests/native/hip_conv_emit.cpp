@@ -63,7 +63,14 @@ template <class Real> void emit(int c, bool locations) {
     std::cout << "// receiver\n" << src::receiver<Real>(h,4,math,layout,a,b);
   for (auto [a,b] : pieces)
     std::cout << "// buffered\n" << src::receiver<Real>(h,4,math,layout,a,b,true);
+  if (!locations)
+    for (auto [a,b] : pieces)
+      std::cout << "// reverse\n" << src::receiver<Real>(h,4,math,layout,a,b,false,true);
   bool rejected = false;
+  try { (void)src::receiver<Real>(h,4,math,layout,0,2,true,true); }
+  catch (const std::invalid_argument&) { rejected = true; }
+  assert(rejected);
+  rejected = false;
   try { (void)src::forward(h,p,math,layout,1,4); }
   catch (const std::invalid_argument&) { rejected = true; }
   assert(rejected);

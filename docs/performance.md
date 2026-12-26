@@ -920,6 +920,12 @@ The domain-scaling runs of November 2026 used one to thirty 40 GB A100 GPUs conn
 
 Strong scaling keeps the total system size fixed. Weak scaling keeps the work per GPU fixed.
 
+The [domain scaling tables](https://github.com/SMTG-Bham/TurboMACE/blob/main/bench/baselines/domain-scaling-2026-12.md)
+compare repeated SrTiO₃ runs within a single B200 node and across A100 nodes.
+On eight B200s, strong-scaling efficiency reached 89.38% at 172k atoms per
+GPU and 60.72% at 15k. Weak scaling at 1M atoms per GPU reached 86.92%.
+Use `turbomace bench domain --scaling` to check energy traces and reproduce the rates.
+
 ## CPU engine
 
 On AVX-512, compare force and stress calls with the default and
@@ -982,5 +988,7 @@ Measure a force call on a fresh composition and again after another composition 
 For displacements include graph searches and unpacking. For constrained relaxation time the full run to the same force threshold and record rebuilds. For large CUDA systems report device memory, host pinned memory and elapsed time separately. Streamed offload trades additional transfers for a smaller node arena.
 
 For CUDA device builds, compare element additions with and without `TM_TABLE_INCR=0`. The profile reports how many pair tables were copied. Include both buffers in peak VRAM measurements.
+
+For MACE-OMAT-0 medium, run `python -m bench.cuda_spline_tables grow "$TM_OMAT_TMACE" --verify-growth --sets 8 12 --add 3 --repeats 4 --output growth.json` on an idle CUDA device. This compares the same final element set across incremental preparation, a forced rebuild and a fresh engine. It checks logical coefficients and deterministic outputs separately before timing. Both growth paths search the grid from scratch. Inspect the reuse count even when the timing comparison passes.
 
 Compare CUDA table choices with `TM_CUDA_QUINTIC=0`, `=1` and the default. Use the same element sequence, report time spent on both searches and include the materialised per-edge weights in peak memory. Check `TM_DEBUG=1` for the selected polynomial and coefficient bytes.

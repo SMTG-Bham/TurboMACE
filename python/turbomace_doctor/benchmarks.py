@@ -79,9 +79,10 @@ BENCHMARKS: Dict[str, Benchmark] = {
                        ("--dispersion", "bench.pimd_dispersion", "share of a PIMD step spent in D3/D4"))),
     "pimd-ipi": Benchmark("bench.pimd_ipi", SPEED, "i-PI served by turbomace-ipi clients against turbomace.pimd", needs="i-PI"),
     "qtb": Benchmark("bench.qtb_water", SPEED, "classical MD, QTB and adaptive QTB on liquid water, optionally against PIMD"),
-    "domain": Benchmark("bench.domain.dd", SPEED, "MD over domains (NCCL, one rank per GPU); launch every rank with srun or torchrun",
+    "domain": Benchmark("bench.domain.dd", SPEED, "MD over domains (NCCL or Gloo, one rank per GPU), launch every rank with srun or torchrun",
                         (("--capacity", "bench.domain.cap_dd", "largest system per memory mode"),
-                         ("--check", "bench.domain.check_energies", "energies of one structure agree on every GPU count")),
+                         ("--check", "bench.domain.check_energies", "energies of one structure agree on every GPU count"),
+                         ("--scaling", "bench.domain.scaling", "check and summarise strong or weak scaling records")),
                         needs="several CUDA GPUs, NCCL"),
     "gaudi": Benchmark("bench.gaudi.ef_steps", SPEED, "Gaudi2: GaudiModel step times and accuracy against the CPU references on the G0 fixtures",
                        (("--ab", "bench.gaudi.ab", "in-process interleaved A/B of two GaudiModel configurations (3% gate)"),
@@ -131,7 +132,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
                                  needs="CUDA"),
     "sampling-statistics": Benchmark("bench.sampling_statistics", STUDY, "seeded local Metropolis tests of native sampling updates on finite CV grids (#731)"),
     "shared-walkers": Benchmark("bench.shared_walkers", STUDY, "shared OPES walker histories: time to a water hydrogen-exchange symmetry error (#732)", needs="CUDA"),
-    "cuda-spline-tables": Benchmark("bench.cuda_spline_tables", STUDY, "CUDA spline tables: automatic against forced cubic, quintic and exact (select), incremental growth (grow), host builds (host) and fixed single-pair grids (grid), one process per case (#970-#972, #1024)", needs="CUDA, nvidia-smi"),
+    "cuda-spline-tables": Benchmark("bench.cuda_spline_tables", STUDY, "CUDA spline tables: automatic against forced cubic, quintic and exact (select), incremental growth (grow, optionally --verify-growth), host builds (host, layout) and fixed single-pair grids (grid), one process per case (#970-#972, #1024)", needs="CUDA, NVML or nvidia-smi"),
     "plumed-md": Benchmark("bench.plumed_md", STUDY, "what a PLUMED bias costs MD and PIMD end to end, against unbiased, one-sync and device-restraint runs", needs="PLUMED (PLUMED_KERNEL and the plumed binding)"),
     # ---- tools
     "split-radial": Benchmark("bench.split_radial", TOOL, "write an experimental MPA-0 model with a separate final radial grid"),
@@ -144,7 +145,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
 
 # bench modules that are shared code, not commands (the registry test classifies every bench/**/*.py)
 LIBRARIES = frozenset({"bench", "bench.compare_common", "bench.device_pair", "bench.hip_rebuild",
-                       "bench.md_common", "bench.structures", "bench.plan",
+                       "bench.cuda_spline_growth", "bench.md_common", "bench.structures", "bench.plan",
                        "bench.plan.common", "bench.plan.records", "bench.plan.probe", "bench.plan.compete_report",
                        "bench.domain.collect", "bench.hip_reductions", "bench.cuda_spline_policy"})
 SUITE_HIP = "bench.hip"

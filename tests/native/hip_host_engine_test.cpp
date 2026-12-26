@@ -87,6 +87,8 @@ struct BoundaryNative {
     });
   }
   inline static bool direct = false;
+  void set_host_symmetric(bool on) { symmetric = on; }
+  bool symmetric = false;
   void set_static_io(bool on) { assert(hip_test::current_device == 0); direct = on; }
   void set_image_cells(uintptr_t) {}
   void set_owned_rows(int64_t n, int64_t N) { assert(n == -1 && N == -1); }
@@ -315,6 +317,31 @@ int main() {
       return host_uploads - before;
     };
     assert(compute2(10) == 6 && compute2(10) == 2);
+    assert(!engine.native->symmetric);
+    {
+      setenv("TM_HIP_CONV_REVERSE","1",1);
+      setenv("TM_HIP_RTC_CONV_RECV","1",1);
+      setenv("TM_JIT","1",1);
+      unsetenv("TM_HIP_CONV_GHBUF");
+      unsetenv("TM_HIP_CONV_LOC");
+      HostEngine<BoundaryNative> reverse(5, 2, 1, 4., 0);
+      unsetenv("TM_HIP_CONV_REVERSE");
+      unsetenv("TM_HIP_RTC_CONV_RECV");
+      const int32_t dst[] = {1,0};
+      double images[] = {1.,0.,0.,-1.,0.,0.};
+      auto run = [&] {
+        reverse.compute(2,2,1,x2,idx2,sys2,idx2,dst,images,10,true,true,&energy,f2,virial,n2);
+      };
+      run();
+      assert(reverse.native->symmetric);
+      run();
+      assert(reverse.memory_report().at("hip_reverse_sorts") == 1);
+      images[3] = 0;
+      run();
+      assert(!reverse.native->symmetric && reverse.memory_report().at("hip_reverse_rejected") == 1);
+      reverse.release_workspace();
+      assert(reverse.memory_report().at("hip_reverse_host_bytes") == 0);
+    }
     engine.compute(1, 1, 1, x, indices, indices, indices, indices, shifts, 10, true, true,
                    &energy, force, virial, &node);
     assert(compute2(10) == 6);  // Counts changed even though the public version did not.
