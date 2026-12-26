@@ -147,7 +147,10 @@ groups sites only when their possible force responses share no atom.
 Unaffected rows come from equilibrium. Each displacement gets its own
 raw force record before ASE applies any corrections. Checkpoints keep
 these records without assigning the group's energy to individual sites.
-Keep the coloring setting unchanged on resume.
+Keep the coloring setting unchanged on resume. The planner also tries
+interleaving distant sections of the input order, which can reduce the
+number of groups in repeated cells. It checks the same disjoint force
+rows for every ordering. If several plans tie, it keeps the first.
 
 The optimization accepts the local two-interaction MP-0 and MPA-0 operator
 sequences at a 6 Å cutoff, fp64 on a single CPU or CUDA model, and

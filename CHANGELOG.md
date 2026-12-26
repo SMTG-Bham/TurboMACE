@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reduce the number of displacement groups on periodic chains and repeated
+  cells by testing interleaved site orders with the same support checks (#1060).
+
 - Compare PLUMED contexts, sparse output and checkpoint costs across MD and
   PIMD in the bench CLI, with optional separate profiles and traces (#851).
 
