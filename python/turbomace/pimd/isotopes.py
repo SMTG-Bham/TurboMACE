@@ -563,12 +563,12 @@ def _bead_observables(tm, atoms, max_atoms, correction, beads, chunk=256, *, for
     """Per-bead energies and optionally the bead-averaged squared force per atom and frame."""
     import torch
 
-    from .forces import path_forces
+    from .forces import _bead_device, path_forces
     from .state import RingPolymerState
 
     chunk = count("chunk", chunk)
     periodic = resolve_pbc(atoms)
-    dev = torch.device(tm.device) if tm.is_cuda else torch.device("cpu")
+    dev = _bead_device(tm)
     beads = np.asarray(beads, dtype=np.float64)
     F, P, n = beads.shape[:3]
     out = np.zeros((F, P))

@@ -87,12 +87,12 @@ def _evaluate(tm, atoms, X, masses, max_atoms=None, *, strain=False):
     """Batched energies [S] (eV), forces [S, n, 3] and, if requested, affine strain derivatives [S, 3, 3] (eV)."""
     import torch
 
-    from .forces import BeadForces, bead_inputs
+    from .forces import _bead_device, BeadForces, bead_inputs
     from .state import RingPolymerState, resolve_pbc
 
     X = np.asarray(X, dtype=np.float64)
     S, n = X.shape[:2]
-    dev = torch.device(tm.device) if getattr(tm, "is_cuda", False) else torch.device("cpu")
+    dev = _bead_device(tm)
     st = RingPolymerState.build([atoms.positions] * S, [atoms.numbers] * S, [masses] * S,
                                 np.repeat(atoms.cell.array[None], S, 0), [resolve_pbc(atoms)] * S, np.arange(S),
                                 np.full(S, 300.0), 1, dev)
