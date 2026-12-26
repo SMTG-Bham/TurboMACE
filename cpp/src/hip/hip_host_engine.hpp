@@ -5,18 +5,20 @@
 // staging buffers, graph metadata and the native arena are reused between calls.
 #include "hip_resources.hpp"
 #include "hip_resident.hpp"
+#include "hip_halo.hpp"
 #include "turbomace/hip_native_engine.hpp"
 
 #include <map>
 #include <memory>
 #include <cmath>
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include <optional>
 
 namespace turbomace::hip_detail {
 
-template <class Native>
+template <class Native, class Feature = double>
 class HostEngine {
  public:
   const int device;
@@ -41,6 +43,8 @@ class HostEngine {
   int64_t host_topology_serial = -1;
   bool last_empty = false;
   bool direct_io_requested = false;
+  int64_t owned_rows = -1, owned_total = -1;
+  HaloBuffers halo;
 
   HostEngine(int nv, int ne, int lmax, double cutoff, int owner)
       : device(owner), n_values(nv), stream(owner), resident(owner) {
@@ -67,6 +71,7 @@ class HostEngine {
   void set_system_inputs(int64_t S, const double* cells, const double* pbc, const double* charge,
                          const double* spin, const double* field) {
     auto lock = resident.lock();
+    if (halo.active()) throw std::invalid_argument("HIP halo exchange supports short-range models only");
     counts(0, 0, S);
     DeviceGuard guard(device);
     resident.finish();
@@ -312,8 +317,61 @@ class HostEngine {
     buffer.upload(data, size);
     native->set_input_ptr(id, uintptr_t(buffer.p), int64_t(size), per_system);
   }
+  int64_t halo_width() const { return plan_setting(&Native::halo_width); }
+
+  void set_owned_rows(int64_t owned, int64_t total) {
+    auto lock = resident.lock();
+    if (halo.active()) throw std::runtime_error("clear the HIP halo before changing owned rows");
+    if (!(owned == -1 && total == -1) && (owned < 0 || owned > total || total > INT32_MAX))
+      throw std::invalid_argument("HIP owned rows require 0 <= owned <= total <= INT32_MAX or (-1, -1)");
+    if (owned_rows == owned && owned_total == total) return;
+    DeviceGuard guard(device);
+    resident.finish();
+    native->set_owned_rows(owned, total);
+    owned_rows = owned;
+    owned_total = total;
+    // The permutation changes when the owned prefix changes, even at the same public graph version.
+    graph_kind = 0;
+    prepared_serial = prepared_version = host_topology_serial = -1;
+    output_rows = -1;
+  }
+
+  void set_halo(const std::vector<int64_t>& send_off, uintptr_t send_idx, const std::vector<int64_t>& recv_off,
+                uintptr_t recv_idx, uintptr_t sendbuf, uintptr_t recvbuf, int64_t capacity,
+                std::function<void(int, int64_t)> callback, uintptr_t user) {
+    auto lock = resident.lock();
+    if (halo.active()) throw std::runtime_error("clear the HIP halo before replacing it");
+    if (owned_rows < 0 || graph_n <= 0 || graph_kind != 3 || prepared_serial != graph_serial || owned_total != graph_n)
+      throw std::invalid_argument("HIP halo needs set_owned_rows and a matching prepared graph");
+    if (input_systems) throw std::invalid_argument("HIP halo exchange supports short-range models only");
+    if (!callback) throw std::invalid_argument("HIP halo requires an exchange callback");
+    DeviceGuard guard(device);
+    auto caller = resident.caller(user);
+    resident.finish();
+    const auto checked = check_halo<Feature>(device, caller, owned_rows, owned_total, send_off, send_idx,
+                                             recv_off, recv_idx, sendbuf, recvbuf, capacity);
+    try {
+      native->set_halo(send_off, send_idx, recv_off, recv_idx, sendbuf, recvbuf, capacity, std::move(callback), user);
+      halo = checked;
+    } catch (...) {
+      (void)hipStreamSynchronize(caller);
+      native->clear_halo();
+      throw;
+    }
+  }
+
+  void clear_halo() {
+    auto lock = resident.lock();
+    if (!halo.active()) return;
+    DeviceGuard guard(device);
+    resident.finish();  // both the external buffers and the callback may be released on return
+    native->clear_halo();
+    halo = {};
+  }
+
   void release_workspace() {
     auto lock = resident.lock();
+    if (halo.active()) throw std::runtime_error("clear the HIP halo before releasing workspace");
     host_topology_serial = -1;
     DeviceGuard guard(device);
     resident.finish();
@@ -337,6 +395,7 @@ class HostEngine {
                    node_energy.bytes() + readback.bytes() + species.bytes() + system.bytes() + sender.bytes() + receiver.bytes();
     for (const auto& entry : inputs) bytes += entry.second.bytes();
     report["host staging device buffers"] = int64_t(bytes);
+    report["halo_buffer_bytes"] = int64_t(halo.send.bytes + halo.recv.bytes);
     report["tile_keep_fallbacks"] = tile_keep_fallbacks;
     report["tile_keep_fallback_active"] = tile_keep_fallback_active ? 1 : 0;
     return report;
@@ -346,6 +405,7 @@ class HostEngine {
                const int32_t* sn, const int32_t* rc, const double* sh, int64_t version, bool want_forces,
                bool want_virial, double* en, double* fo, double* vi, double* ne) {
     auto lock = resident.lock();
+    if (owned_rows >= 0) throw std::runtime_error("clear HIP owned rows before host-array inference");
     const auto previous_topology_serial = host_topology_serial;
     host_topology_serial = -1;  // Every exceptional exit fails closed, including validation.
     begin_call(S);
@@ -478,6 +538,9 @@ class HostEngine {
     output_rows = -1;
     counts(N, E, S);
     if (version < 0) throw std::invalid_argument("HIP prepare_graph needs a nonnegative version");
+    if (halo.active()) throw std::runtime_error("clear the HIP halo before replacing its graph");
+    if (owned_rows >= 0 && (N != owned_total || (!owned_rows && E)))
+      throw std::invalid_argument("HIP graph incompatible with owned rows");
     DeviceGuard guard(device);
     auto stream = resident.caller(stream_ptr);
     device_span(sp, size_t(N) * 4, 4, device);
@@ -513,6 +576,8 @@ class HostEngine {
     DeviceGuard guard(device);
     auto stream = resident.caller(stream_ptr);
     const bool owned = cells && !sn && !rc && !shifts;
+    if (owned_rows >= 0 && (!owned || (owned_rows < owned_total && !halo.active())))
+      throw std::invalid_argument("HIP domain inference requires its prepared graph and halo");
     if (owned && (prepared_version != version || prepared_serial != graph_serial || graph_kind != 3 ||
                   N != graph_n || E != graph_e || S != graph_s))
       throw std::invalid_argument("HIP prepared graph version or dimensions changed");
@@ -533,6 +598,10 @@ class HostEngine {
     if (want_forces) writes.push_back(device_span(fo, size_t(N) * 24, 8, device));
     if (want_virial) writes.push_back(device_span(vi, size_t(S) * 72, 8, device));
     if (ne) writes.push_back(device_span(ne, size_t(N) * 8, 8, device));
+    if (halo.active()) {
+      for (auto span : reads) halo.check_disjoint(span);
+      for (auto span : writes) halo.check_disjoint(span);
+    }
     for (size_t i = 0; i < writes.size(); ++i) {
       for (auto input : reads) if (overlaps(writes[i], input)) throw std::invalid_argument("HIP output aliases an input");
       for (size_t j = 0; j < i; ++j)

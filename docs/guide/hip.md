@@ -121,6 +121,51 @@ the start of the timed block, including returned tensors. Other allocators
 and driver workspaces need a separate device profiler. RSS includes setup
 and excludes the subsequent reference run.
 
+## Check a domain halo on one AMD device
+
+The experimental engine API exchanges a layer's input features and then
+returns the gradients to the owners in peer order (#252). The callback
+finishes one column chunk before returning. There is no overlap with the
+local convolution. The short-range path handles the attention sender
+features through the same ordered exchanges.
+
+1. Call `engine.set_owned_rows(n_owned, n_total)` before `prepare_graph`.
+   Put owned atoms first, followed by ghosts. Only owned rows receive edges.
+2. Supply `engine.set_halo(send_off, send_idx, recv_off, recv_idx, sendbuf,
+   recvbuf, capacity, callback, stream)` after preparation. Each offset list
+   starts at zero and contains one endpoint per peer. Indices are addresses
+   of contiguous device int32 rows in input order. An owned row may be sent
+   once to each peer. Every ghost must appear exactly once in the receives.
+3. Provide two disjoint device buffers in the engine feature precision and
+   keep them alive through `clear_halo()`. Capacity counts elements per
+   buffer. For `c` columns use `max(send_off[-1], recv_off[-1], 1) * c`.
+   `engine.halo_width` gives the widest exchange. Pass the caller's current
+   ROCm stream handle for setup, including when using a side stream.
+4. Run `compute_torch` on the prepared graph. The synchronous callback
+   receives `(direction, columns)`. Direction 0 moves features from owned
+   rows to ghosts. Direction 1 reverses the transfer for gradients. The
+   send buffer always holds outgoing data. Finish all receive writes before
+   returning. The engine zeros ghost energies. Fold ghost forces back to
+   their owners before comparing with the periodic graph.
+5. In a `finally` block call `clear_halo()` and reset the prefix with
+   `set_owned_rows(-1, -1)` before returning to ordinary inference.
+   Rebuild a failed graph before reinstalling its exchange.
+
+Run the following from the repository root with a model supporting H, C and O.
+
+```bash
+python -m bench.hip_halo --device 0 --model MODEL.tmace --columns 7 --output halo.json
+python -m pytest -m hip tests/backends/hip/test_hip_halo.py
+```
+
+Repeat with `--tile-rows 32` and a different output file. The benchmark checks
+repeated outputs and the periodic reference, records each exchange width,
+and reports full evaluation time separately from setup. Inspect
+`halo_buffer_bytes`, `halo_index_bytes`, `halo_cb_us` and
+`halo_gap_fwd_us` / `halo_gap_bwd_us` alongside throughput and peak memory.
+`--device cpu` exercises the host control. This local copy measures no
+interconnect traffic. Numerical and timing qualification on AMD is pending.
+
 ## Try MD and relaxation on ROCm
 
 Install a compatible ROCm PyTorch and rebuild the HIP extension with caller

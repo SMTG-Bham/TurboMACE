@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Expose ordered HIP halo exchange on prepared graphs with owned receiver
+  rows and bounded column chunks. Validate peer indices and device spans,
+  suppress ghost energies, and compare folded forces with a periodic
+  reference in `bench.hip_halo` (#252).
+
 - Add experimental fused ROCm MD kernels for velocity Verlet, pre-drawn
   Langevin noise, centre-of-mass removal, snapshot and skin checks, and
   single-system NVE controls. Enable with `TM_HIP_MD_FUSED=1` and verify

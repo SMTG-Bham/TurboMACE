@@ -45,6 +45,7 @@ NB_MODULE(_hip, m) {
   m.def("_md_stretch", &turbomace::hip_md_stretch);
   m.def("_hip_cv_images", &turbomace::hip_cv_images);
   m.def("_hip_cv_rotation", &turbomace::hip_cv_rotation);
+  m.attr("has_experimental_halo") = true;
   m.attr("has_experimental_neighbors") = true;
   m.def("_nl_assign", &turbomace::hip_detail::neighbor_assign, nb::call_guard<nb::gil_scoped_release>());
   m.def("_nl_pairs", &turbomace::hip_detail::neighbor_pairs, nb::call_guard<nb::gil_scoped_release>());

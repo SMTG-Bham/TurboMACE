@@ -806,6 +806,31 @@ def test_neighbor_buffers_and_logical_lane_order(tmp_path, translator):
                     includes=(tmp_path, "tests/native/hip_stub", "cpp/src/hip", "cpp/include"))
 
 
+@pytest.mark.parametrize("precision", ["float", "double"])
+def test_generated_halo_exchange_on_host(tmp_path, translator, precision):
+    from support.process_helpers import run_native_test
+
+    translator.generate(ROOT, tmp_path)
+    source = (tmp_path / "hip_graph.hip").read_text()
+    start = source.index("struct HaloBlocks {")
+    kernels = source[start:source.index("static __global__ void k_mark_ghost", start)]
+    (tmp_path / "generated-halo-kernels.hpp").write_text(kernels)
+    method = source[source.index("void HipNativeEngineImpl::halo_exchange("):]
+    loop = (method[method.index("  const int64_t ns = halo.send_off.back()"):method.index("  // The host waits")] +
+            method[method.index("  fp* const v_data = "):method.index("  if (during && !ran)")])
+    # Replace only the launch syntax. Include a tail lane for the kernels' bounds checks.
+    loop, count = re.subn(r"(k_halo_(?:un)?pack)<<<nblocks\((\w+) \* cw, 256\), 256, 0, stream>>>",
+                          r"for (threadIdx.x = 0; threadIdx.x <= \2 * cw; ++threadIdx.x) \1", loop)
+    assert count == 4
+    (tmp_path / "generated-halo-loop.hpp").write_text(loop)
+    engine = (tmp_path / "hip_engine.hip").read_text()
+    assert "E.halo.on && E.owned_total == N ? E.owned_rows" in engine
+    assert "E.row_ptr_h.at(size_t(E.owned_rows)) != Ne" in engine
+    assert 'getenv("TM_HALO_OVERLAP")' not in engine
+    run_native_test(tmp_path, "hip_halo_host.cpp", includes=(tmp_path,),
+                    flags=("-O2", "-Wall", "-Wextra", "-Werror", f"-DHIP_TEST_FEATURE={precision}"))
+
+
 def test_generated_md_on_host(tmp_path, translator):
     """Run both integrator halves with real block barriers and a logical 32-lane shuffle on the host."""
     from support.process_helpers import run_native_test

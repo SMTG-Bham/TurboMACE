@@ -60,6 +60,9 @@ jobs:
           hip_build = next(e["build"] for e in report["extensions"] if e["file"].startswith("_hip"))
           from turbomace import _core, _hip
           assert _hip.has_experimental_md and _hip.MdPreArgs().langevin == 0
+          assert _hip.has_experimental_halo
+          for cls in (_hip.HipEngine, _hip.HipEngineF32):
+              assert all(hasattr(cls, key) for key in ("set_owned_rows", "set_halo", "clear_halo", "halo_width"))
           for entry in ("md_pre", "md_pre_split", "md_post", "md_begin", "md_com", "md_com_split",
                         "md_flags", "md_status", "md_twice_ke", "md_sum", "md_log"):
               assert callable(getattr(_hip, entry)), entry

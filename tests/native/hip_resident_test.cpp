@@ -24,6 +24,21 @@ hipError_t hipMemcpyAsync(void* dst, const void* src, size_t bytes, hipMemcpyKin
 
 struct ResidentNative {
   uintptr_t input = 0, cells = 0;
+  std::function<void(int, int64_t)> exchange;
+  int64_t owned = -1, total = -1;
+  bool reject_setup = false;
+  int64_t halo_width() const { return 7; }
+  void set_owned_rows(int64_t n, int64_t N) { assert_drained(); owned = n; total = N; }
+  void set_halo(const std::vector<int64_t>&, uintptr_t, const std::vector<int64_t>&, uintptr_t, uintptr_t,
+                uintptr_t, int64_t, std::function<void(int, int64_t)> cb, uintptr_t user) {
+    assert_drained();
+    assert(owned == 2 && total == 4 && synchronized.back() == reinterpret_cast<hipStream_t>(user));
+    exchange = std::move(cb);
+    if (reject_setup) throw std::runtime_error("halo setup");
+  }
+  void clear_halo() { assert_drained(); exchange = {}; }
+  std::map<std::string, int64_t> memory_report() const { return {}; }
+  template <class... Args> void set_system_inputs(Args...) { assert(false); }
   int calls = 0, preparations = 0;
   int allocation_failures = 0;
   int64_t version = -1;
@@ -82,6 +97,10 @@ struct ResidentNative {
                uintptr_t, int64_t serial, bool forces, bool virial, uintptr_t en, uintptr_t fo,
                uintptr_t vi, uintptr_t ne, uintptr_t stream_ptr) {
     ++calls;
+    if (exchange) {
+      exchange(0, 1);
+      exchange(1, 1);
+    }
     if (allocation_failures) { --allocation_failures; throw turbomace::hip_detail::OutOfMemory("injected host retention failure"); }
     version = serial;
     stream = reinterpret_cast<hipStream_t>(stream_ptr);
@@ -94,9 +113,98 @@ struct ResidentNative {
   }
 };
 
+template <class Feature>
+void test_halo() {
+  using namespace turbomace::hip_detail;
+  Stream first(0), second(0), foreign(1);
+  HostEngine<ResidentNative, Feature> e(5, 1, 1, 4., 0);
+  DeviceBuffer<int32_t> index, sent, received;
+  DeviceBuffer<double> xyz, cells, energy;
+  DeviceBuffer<Feature> send, recv;
+  index.ensure(4); sent.ensure(2); received.ensure(2);
+  xyz.ensure(12); cells.ensure(9); energy.ensure(1);
+  send.ensure(2); recv.ensure(2);
+  auto prepare = [&] {
+    e.prepare_graph(4, 0, 1, uintptr_t(index.p), uintptr_t(index.p), 0, 0, 0, 23, uintptr_t(first.handle));
+  };
+  auto run = [&](uintptr_t out) {
+    e.compute_ptr(4, 0, 1, uintptr_t(xyz.p), uintptr_t(index.p), uintptr_t(index.p), 0, 0, 0,
+                  23, false, false, out, 0, 0, 0, uintptr_t(first.handle), uintptr_t(cells.p));
+  };
+  std::vector<int64_t> so{0, 1, 2}, ro{0, 1, 2};
+  sent.p[0] = 0; sent.p[1] = 0;  // shared by two peers
+  received.p[0] = 3; received.p[1] = 2;
+  std::vector<int> calls;
+  bool callback_error = false;
+  auto install = [&](int64_t capacity = 2, uintptr_t output = 0, hipStream_t stream = nullptr) {
+    e.set_halo(so, uintptr_t(sent.p), ro, uintptr_t(received.p), uintptr_t(send.p),
+               output ? output : uintptr_t(recv.p), capacity, [&](int reverse, int64_t width) {
+                 assert(width == 1);
+                 calls.push_back(reverse);
+                 if (callback_error) throw std::runtime_error("transport");
+               }, uintptr_t(stream ? stream : second.handle));
+  };
+  auto invalid = [](auto fn) {
+    try { fn(); assert(false); } catch (const std::invalid_argument&) {}
+  };
+  invalid([&]{ install(); });
+  invalid([&]{ e.set_owned_rows(5, 4); });
+  assert(e.halo_width() == 7);
+  e.set_owned_rows(2, 4);
+  prepare();
+  invalid([&]{ run(uintptr_t(energy.p)); });
+  invalid([&]{ install(1); });  // no column fits
+  invalid([&]{ install(3); });  // stated capacity exceeds allocation
+  invalid([&]{ install(2, uintptr_t(send.p)); });
+  invalid([&]{ install(2, 0, foreign.handle); });
+  for (auto bad : {std::vector<int64_t>{}, {1, 1, 2}, {0, 2, 1}, {0, 2}, {0, 2, 2}}) {
+    so = bad;
+    invalid([&]{ install(); });
+  }
+  so = {0, 1, 2};
+  received.p[0] = 2;
+  invalid([&]{ install(); });  // repeated ghost
+  received.p[0] = 1;
+  invalid([&]{ install(); });  // a receive overwrites an owned row
+  received.p[0] = 3;
+  sent.p[1] = 2;
+  invalid([&]{ install(); });  // a ghost cannot be an owner
+  queued[second.handle].push_back([&]{ sent.p[1] = 0; });  // validated on the supplied stream
+  e.native->reject_setup = true;
+  try { install(); assert(false); } catch (const std::runtime_error&) {}
+  assert(!e.native->exchange);
+  e.native->reject_setup = false;
+  install();
+  assert(e.memory_report().at("halo_buffer_bytes") == int64_t(4 * sizeof(Feature)));
+  assert(received.p[0] == 3 && received.p[1] == 2);
+  invalid([&]{ e.set_system_inputs(1, nullptr, nullptr, nullptr, nullptr, nullptr); });
+  try { prepare(); assert(false); } catch (const std::runtime_error&) {}
+  try { e.set_owned_rows(-1, -1); assert(false); } catch (const std::runtime_error&) {}
+  invalid([&]{ run(uintptr_t(send.p)); });
+  run(uintptr_t(energy.p));
+  assert((calls == std::vector<int>{0, 1}));
+  e.clear_halo();
+  assert(queued[first.handle].empty() && !e.native->exchange && !e.memory_report().at("halo_buffer_bytes"));
+  install();
+  callback_error = true;
+  try { run(uintptr_t(energy.p)); assert(false); }
+  catch (const std::runtime_error& error) { assert(std::string(error.what()) == "transport"); }
+  e.clear_halo();
+  invalid([&]{ install(); });  // failed calls invalidate the prepared version
+  prepare();
+  install();
+  callback_error = false;
+  run(uintptr_t(energy.p));
+  e.clear_halo();
+  e.set_owned_rows(-1, -1);
+  invalid([&]{ run(uintptr_t(energy.p)); });
+}
+
 int main() {
   using namespace turbomace::hip_detail;
   hip_test::current_device = 0;
+  test_halo<float>();
+  test_halo<double>();
   {
     Stream first(0), second(0), foreign(1);
     DeviceBuffer<double> positions, shifts, energy, force, virial, node, cells;

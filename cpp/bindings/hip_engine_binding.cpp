@@ -2,9 +2,9 @@
 #include "../src/hip/hip_host_engine.hpp"
 
 namespace {
-template <class Native>
+template <class Native, class Feature = double>
 void bind_hip_engine(nb::module_& m, const char* name) {
-  using Engine = turbomace::hip_detail::HostEngine<Native>;
+  using Engine = turbomace::hip_detail::HostEngine<Native, Feature>;
   using namespace turbomace;
   nb::class_<Engine>(m, name)
       .def(nb::init<int, int, int, double, int>(), nb::arg("n_values"), nb::arg("n_elements"),
@@ -73,6 +73,20 @@ void bind_hip_engine(nb::module_& m, const char* name) {
       .def_prop_ro("tile_lists_lazy", &Engine::tile_lists_lazy)
       .def("release_workspace", &Engine::release_workspace, nb::call_guard<nb::gil_scoped_release>())
       .def("memory_report", &Engine::memory_report)
+      .def("set_owned_rows", &Engine::set_owned_rows, nb::arg("n_owned"), nb::arg("n_total"))
+      .def_prop_ro("halo_width", &Engine::halo_width)
+      .def("set_halo", [](Engine& e, const std::vector<int64_t>& send_off, uintptr_t send_idx,
+                          const std::vector<int64_t>& recv_off, uintptr_t recv_idx, uintptr_t sendbuf,
+                          uintptr_t recvbuf, int64_t capacity, nb::callable callback, uintptr_t stream) {
+        // compute_ptr runs without the GIL. Installation and removal of the callback hold it.
+        e.set_halo(send_off, send_idx, recv_off, recv_idx, sendbuf, recvbuf, capacity,
+                   [cb = std::move(callback)](int kind, int64_t cols) {
+                     nb::gil_scoped_acquire gil;
+                     cb(kind, cols);
+                   }, stream);
+      }, nb::arg("send_off"), nb::arg("send_idx"), nb::arg("recv_off"), nb::arg("recv_idx"),
+         nb::arg("sendbuf"), nb::arg("recvbuf"), nb::arg("capacity"), nb::arg("callback"), nb::arg("stream") = 0)
+      .def("clear_halo", &Engine::clear_halo)
       .def("set_input_ptr", &Engine::set_input_ptr, nb::arg("value_id"), nb::arg("ptr"), nb::arg("n"),
            nb::arg("per_system") = false)
       .def("wait_stream", &Engine::wait_stream)
@@ -106,5 +120,5 @@ void bind_hip_engine(nb::module_& m, const char* name) {
 
 void bind_hip_engines(nb::module_& m) {
   bind_hip_engine<turbomace::HipNativeEngine>(m, "HipEngine");
-  bind_hip_engine<turbomace::HipNativeEngineF32>(m, "HipEngineF32");
+  bind_hip_engine<turbomace::HipNativeEngineF32, float>(m, "HipEngineF32");
 }
