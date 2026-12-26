@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Speed up polar phonon bands and densities of states by balancing the Ewald sum in the
+  dielectric metric and reusing image blocks across wavevectors (#1086).
+
 - Estimate umbrella profile errors from the fitted weights by default. For the previous
   bootstrap calculation, pass `n_bootstrap=100`. Include the last histogram edge in MBAR
   and compute WHAM overlap on its fitted bins (#1087).

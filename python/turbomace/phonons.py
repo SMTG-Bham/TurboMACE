@@ -36,6 +36,7 @@ class PhononResult:
     _analysis: object = field(default=None, repr=False)
     _dos_scales: dict = field(default_factory=dict, repr=False)
     _projected_dos_supported: bool | None = field(default=None, repr=False)
+    _nac_cache: tuple | None = field(default=None, init=False, repr=False, compare=False)
 
     def _require_analysis(self):
         if self.failed or self._analysis is None:
@@ -312,12 +313,119 @@ def _real_array(value, shape, name):
     return value.astype(float, copy=False)
 
 
-def _lattice_points(cell, radius):
-    """Integer triples n whose translation n @ cell can lie within ``radius`` of the origin (a superset)."""
-    recip = np.linalg.inv(cell).T  # rows: b_i / (2 pi)
-    bound = np.ceil(radius * np.linalg.norm(recip, axis=1)).astype(int) + 1
+def _lattice_points(basis, radius, padding):
+    """Integer coefficients in a metric ball, enlarged by a fractional shift along each basis vector."""
+    bound = np.floor(radius * np.linalg.norm(np.linalg.inv(basis), axis=0) + padding).astype(int)
     axes = [np.arange(-b, b + 1) for b in bound]
     return np.stack(np.meshgrid(*axes, indexing="ij"), -1).reshape(-1, 3)
+
+
+class _DipoleSum:
+    """Ewald sum for one structure and response, shared by the supercell grid and requested waves."""
+
+    # The force constants themselves can be large. Stream the images for unusually large bases
+    # instead of allocating a further (translations, 3N, 3N) array without a bound.
+    cache_bytes = 64 << 20
+
+    def __init__(self, atoms, z, eps, lam=None, tol=36.):
+        self.cell = atoms.cell.array.copy()
+        self.positions = np.array(atoms.positions, dtype=float)
+        self.z, self.eps = z.copy(), eps.copy()
+        self.n, self.tol = len(z), tol
+        self.volume = abs(np.linalg.det(self.cell))
+        self.inv = np.linalg.inv(eps)
+        self.root_det = np.sqrt(np.linalg.det(eps))
+        # In the isotropic Ewald coordinates eps^(-1/2) r the volume is V / sqrt(det eps).
+        self.lam = np.sqrt(np.pi) * (self.root_det / self.volume) ** (1 / 3) if lam is None else lam
+        self.recip = 2 * np.pi * np.linalg.inv(self.cell).T
+        # Wrap even unwrapped inputs to keep the image list bounded. Restore their phase at the end.
+        fractional = self.positions @ (self.recip.T / (2 * np.pi))
+        offsets = np.floor(fractional)
+        self.translations = offsets @ self.cell if offsets.any() else None
+        self.pos = self.positions if self.translations is None else self.positions - self.translations
+        # For all q folded into [-1/2, 1/2]^3, the same reciprocal lattice list suffices.
+        metric = self.recip @ np.linalg.cholesky(eps)
+        self.g = _lattice_points(metric, 2 * self.lam * np.sqrt(tol), .5) @ self.recip
+        transform = np.linalg.cholesky(self.inv)
+        metric = self.cell @ transform
+        width = np.ptp(fractional - offsets, axis=0)
+        radius = np.sqrt(tol) / self.lam
+        lattice = _lattice_points(metric, radius, width)
+        # Discard corners of the bounding box unreachable by any basis pair.
+        diameter = np.linalg.norm(np.ptp(self.pos @ transform, axis=0))
+        keep = np.linalg.norm(lattice @ metric, axis=1) <= radius + diameter
+        self.shifts = lattice[keep] @ self.cell
+        self.images = None
+        size = 3 * self.n
+        if len(self.shifts) * size**2 * 8 <= self.cache_bytes:
+            blocks = np.zeros((len(self.shifts), self.n, 3, self.n, 3))
+            for a, b, sel, value in self._blocks():
+                blocks[sel, a, :, b, :] = value
+                if a != b:  # Phi_ba(-R) = Phi_ab(R)^T, and the lattice list is inversion symmetric
+                    blocks[sel[::-1], b, :, a, :] = value[::-1].transpose(0, 2, 1)
+            self.images = blocks.reshape(len(self.shifts), -1)
+        self.self_term = (4 * self.lam**3 / (3 * np.sqrt(np.pi) * self.root_det)) * (
+            self.z.transpose(0, 2, 1) @ self.inv @ self.z)
+
+    def matches(self, atoms, z, eps):
+        """Compare values rather than object identities because callers can edit arrays in place."""
+        return (np.array_equal(self.cell, atoms.cell.array) and np.array_equal(self.positions, atoms.positions)
+                and np.array_equal(self.z, z) and np.array_equal(self.eps, eps))
+
+    def _blocks(self):
+        """Real-space remainder, projected onto the displacement axes with the Born charges."""
+        from scipy.special import erfc
+
+        for a in range(self.n):
+            for b in range(a, self.n):
+                r = self.shifts + (self.pos[b] - self.pos[a])
+                u = r @ self.inv
+                d2 = (r * u).sum(1)
+                sel = (d2 > 1e-20) & (d2 < self.tol / self.lam**2)
+                if not sel.any():
+                    continue
+                d, u = np.sqrt(d2[sel]), u[sel]
+                x = self.lam * d
+                ec = erfc(x)
+                gauss = (2 * self.lam / np.sqrt(np.pi)) * np.exp(-x * x)
+                h1 = -ec / d**2 - gauss / d  # first and second derivatives of erfc(lam D)/D
+                h2 = 2 * ec / d**3 + gauss * (2 / d**2 + 2 * self.lam**2)
+                # Negative Hessian in the dielectric metric.
+                f = -((h2 - h1 / d) / d**2)[:, None, None] * (u[:, :, None] * u[:, None, :])
+                f -= (h1 / d)[:, None, None] * self.inv
+                yield a, b, sel, (self.z[a].T @ f @ self.z[b]) / self.root_det
+
+    def __call__(self, q_cart):
+        from .electrostatics import COULOMB
+
+        q = q_cart - np.rint(self.cell @ q_cart / (2 * np.pi)) @ self.recip
+        k = q + self.g
+        kek = ((k @ self.eps) * k).sum(1)
+        keep = (kek > 1.e-24) & (kek < 4 * self.lam**2 * self.tol)
+        k, kek = k[keep], kek[keep]
+        w = (4 * np.pi / self.volume) * np.exp(-kek / (4 * self.lam**2)) / kek
+        v = np.einsum("ka,iab->kib", k, self.z) * np.exp(-1j * (k @ self.pos.T))[:, :, None]
+        modes = (np.sqrt(w)[:, None, None] * v).reshape(len(k), 3 * self.n)
+        out = modes.T @ modes.conj()
+        angle = self.shifts @ q
+        if self.images is not None:
+            # Keep the large block array real. The only q dependence is exp(-i q.R).
+            real, imag = np.stack((np.cos(angle), -np.sin(angle))) @ self.images
+            out += (real + 1j * imag).reshape(out.shape)
+        else:
+            phase = np.exp(-1j * angle)
+            for a, b, sel, value in self._blocks():
+                block = np.einsum("r,rab->ab", phase[sel], value)
+                i, j = slice(3 * a, 3 * a + 3), slice(3 * b, 3 * b + 3)
+                out[i, j] += block
+                if a != b:
+                    out[j, i] += block.conj().T
+        i = np.arange(self.n)
+        out.reshape(self.n, 3, self.n, 3)[i, :, i, :] -= self.self_term
+        if self.translations is not None:
+            phase = np.repeat(np.exp(-1j * (self.translations @ q)), 3)
+            out *= phase[:, None] * phase.conj()
+        return COULOMB * out
 
 
 def _dipole_dipole(atoms, z, eps, q_cart, lam=None, tol=36.0):
@@ -331,62 +439,7 @@ def _dipole_dipole(atoms, z, eps, q_cart, lam=None, tol=36.0):
     (``exp(-tol)``). The ``K = 0`` term is left out, so ``q`` equal to a reciprocal lattice vector gives the
     analytic (zero-field) part.
     """
-    from math import erfc, sqrt, pi
-
-    from .electrostatics import COULOMB
-
-    cell = np.asarray(atoms.cell.array, dtype=float)
-    pos = np.asarray(atoms.positions, dtype=float)
-    n = len(atoms)
-    volume = abs(np.linalg.det(cell))
-    if lam is None:
-        lam = sqrt(pi) / volume ** (1 / 3)
-    eps_inv = np.linalg.inv(eps)
-    det = np.linalg.det(eps)
-    lo, hi = np.linalg.eigvalsh(eps)[[0, -1]]
-    out = np.zeros((n, 3, n, 3), dtype=complex)
-
-    # reciprocal sum: K = q + G with K.eps.K / (4 lam^2) < tol
-    kmax = 2 * lam * sqrt(tol / lo)
-    recip = 2 * pi * np.linalg.inv(cell).T  # rows b_i
-    g = _lattice_points(recip, kmax + np.linalg.norm(q_cart)) @ recip
-    k = q_cart + g
-    kek = np.einsum("ka,ab,kb->k", k, eps, k)
-    keep = (kek > 1e-24) & (kek / (4 * lam**2) < tol)
-    k, kek = k[keep], kek[keep]
-    w = (4 * pi / volume) * np.exp(-kek / (4 * lam**2)) / kek  # [K]
-    v = np.einsum("ka,iab->kib", k, z) * np.exp(-1j * (k @ pos.T))[:, :, None]  # (K.Z_a) e^{-i K.tau_a}
-    out += np.einsum("k,kai,kbj->aibj", w, v, v.conj())
-
-    # real-space sum over r = R + tau_b - tau_a, D(r) < tol^(1/2) / lam, excluding r = 0
-    rmax = sqrt(tol) / lam * sqrt(hi)
-    shifts = _lattice_points(cell, rmax + np.ptp(pos, axis=0).max() + 1.0) @ cell
-    rnorm = 1.0 / sqrt(det)
-    for a in range(n):
-        for b in range(n):
-            r = shifts + (pos[b] - pos[a])
-            d2 = np.einsum("ra,ab,rb->r", r, eps_inv, r)
-            sel = (d2 > 1e-20) & (d2 < tol / lam**2)
-            if not sel.any():
-                continue
-            rs, d = r[sel], np.sqrt(d2[sel])
-            phase = np.exp(-1j * ((rs - (pos[b] - pos[a])) @ q_cart))  # exp(-i q.R)
-            x = lam * d
-            ec = np.array([erfc(t) for t in x])
-            gauss = (2 * lam / sqrt(pi)) * np.exp(-x * x)
-            h1 = -ec / d**2 - gauss / d                       # d/dD [erfc(lam D) / D]
-            h2 = 2 * ec / d**3 + gauss * (2 / d**2 + 2 * lam**2)  # second derivative
-            u = rs @ eps_inv  # eps^-1 r
-            # -d_alpha d_beta of erfc(lam D) / (sqrt(det eps) D)
-            f = -(h2[:, None, None] - h1[:, None, None] / d[:, None, None]) * \
-                np.einsum("ra,rb->rab", u, u) / (d * d)[:, None, None] - (h1 / d)[:, None, None] * eps_inv
-            fq = np.einsum("r,rab->ab", phase, f) * rnorm
-            out[a, :, b, :] += z[a].T @ fq @ z[b]
-    # self term of the Gaussian charge cloud: -(4 lam^3 / (3 sqrt(pi) sqrt(det eps))) eps^-1 per atom
-    self_t = (4 * lam**3 / (3 * sqrt(pi) * sqrt(det))) * eps_inv
-    for a in range(n):
-        out[a, :, a, :] -= z[a].T @ self_t @ z[a]
-    return COULOMB * out.reshape(3 * n, 3 * n)
+    return _DipoleSum(atoms, z, eps, lam=lam, tol=tol)(q_cart)
 
 
 class _NacAnalysis:
@@ -403,7 +456,7 @@ class _NacAnalysis:
         self.indices = analysis.indices
         if len(self.indices) != len(result.atoms):
             raise NotImplementedError("the non-analytic correction needs the force constants of every atom")
-        self._atoms, self._z, self._eps = result.atoms, z, eps
+        self._atoms = result.atoms
         if hasattr(analysis, "get_lattice_vectors"):  # ASE >= 3.30: (cells, 3)
             lattice = analysis.get_lattice_vectors().T
         else:
@@ -420,6 +473,15 @@ class _NacAnalysis:
                                                            else analysis.N_c))
         self._m_inv = np.repeat(self._atoms.get_masses()[self.indices] ** -0.5, 3)
         self._recip = 2 * np.pi * np.linalg.inv(self._atoms.cell.array).T  # rows b_i, q_cart = q_c @ recip
+        # Reuse only the response. Masses and short-range force constants may have changed.
+        if result._nac_cache is not None:
+            dipoles, supercell, lattice, cdd = result._nac_cache
+            if (supercell == self._supercell and np.array_equal(lattice, self._R)
+                    and dipoles.matches(self._atoms, z, eps)):
+                self._dipoles, self._short = dipoles, self._C - cdd
+                return
+            result._nac_cache = None
+        self._dipoles = _DipoleSum(self._atoms, z, eps)
         # the supercell's own dipole-dipole force constants: C_dd[R] = 1/Nq sum_q D_dd(q) exp(+2 pi i q.R)
         grid = np.stack(np.meshgrid(*[np.arange(s) / s for s in self._supercell], indexing="ij"), -1).reshape(-1, 3)
         cdd = np.zeros(self._C.shape, dtype=complex)
@@ -430,9 +492,12 @@ class _NacAnalysis:
         if np.abs(cdd.imag).max() > 1e-8 * max(1.0, np.abs(cdd.real).max()):
             raise RuntimeError("non-analytic correction: the supercell dipole-dipole force constants are not real")
         self._short = self._C - cdd.real
+        images = self._dipoles.images
+        if images is not None and images.nbytes + cdd.real.nbytes <= self._dipoles.cache_bytes:
+            result._nac_cache = self._dipoles, self._supercell, self._R.copy(), cdd.real.copy()
 
     def _dd(self, q_c):
-        return _dipole_dipole(self._atoms, self._z, self._eps, np.asarray(q_c, dtype=float) @ self._recip)
+        return self._dipoles(np.asarray(q_c, dtype=float) @ self._recip)
 
     def dynamical_matrix(self, q_c):
         """The mass-weighted dynamical matrix (eV / Angstrom^2 / amu) at scaled q, with the correction, in the
