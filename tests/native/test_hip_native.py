@@ -10,7 +10,7 @@ from support.process_helpers import run_native_test
                                     "hip_host_engine_test.cpp", "hip_memory_test.cpp", "hip_resident_test.cpp"])
 def test_hip_native_contracts(tmp_path, source):
     run_native_test(tmp_path, source, flags=("-Wall", "-Wextra", "-Werror", "-pthread"),
-                    includes=("tests/native/hip_stub", "cpp/src/hip"))
+                    includes=("tests/native/hip_stub", "cpp/src/hip", "cpp/include"))
 
 
 def test_hip_runtime_discovery(tmp_path):

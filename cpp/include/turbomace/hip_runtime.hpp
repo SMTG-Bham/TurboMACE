@@ -22,6 +22,9 @@ struct MemoryInfo {
 
 int device_count();
 DeviceInfo device_info(int index);
+// Require a loadable kernel image for this logical device. Discovery stays
+// available even for devices that cannot execute this particular build.
+void check_device(int index);
 MemoryInfo mem_get_info(int index);
 int runtime_version();
 int compiled_hip_version();

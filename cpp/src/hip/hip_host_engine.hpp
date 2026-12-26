@@ -7,6 +7,7 @@
 #include "hip_resident.hpp"
 #include "hip_halo.hpp"
 #include "turbomace/hip_native_engine.hpp"
+#include "turbomace/hip_runtime.hpp"
 
 #include <map>
 #include <memory>
@@ -50,11 +51,8 @@ class HostEngine {
       : device(owner), n_values(nv), stream(owner), resident(owner) {
     if (nv < 3 || ne <= 0 || lmax < 0 || !std::isfinite(cutoff) || cutoff <= 0)
       throw std::invalid_argument("invalid HIP engine dimensions or cutoff");
+    hip_backend::check_device(device);
     DeviceGuard guard(device);
-    hipDeviceProp_t properties{};
-    check_hip(hipGetDeviceProperties(&properties, device), "hipGetDeviceProperties");
-    if (properties.warpSize != 32 && properties.warpSize != 64)
-      throw std::runtime_error("HIP engine requires wave32 or wave64");
     native = std::make_unique<Native>(nv, ne, lmax, cutoff, device);
   }
 

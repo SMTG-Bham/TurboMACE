@@ -249,6 +249,60 @@ Resident tensors need ROCm PyTorch with the same HIP major and minor runtime as 
 the native engine, and never route its `cuda:N` pointers to the NVIDIA helpers in `_core`. The host-only route
 loads without PyTorch.
 
+### Build and check a Linux HIP wheel
+
+The CI profile uses a portable CPU build, both LAMMPS libraries, dispersion
+and an explicit target list. Use a clean checkout so that the embedded
+commit and dirty flag identify the source. A build from a source archive
+reports an unknown commit. Retain the archive checksum in that case.
+Keep the wheel, its SHA-256 digest and the contents of `build/provenance/`
+together with the CMake cache and the generated source manifest.
+
+```bash
+export ROCM_PATH=/opt/rocm-6.3.4
+export CMAKE_PREFIX_PATH="$ROCM_PATH" LD_LIBRARY_PATH="$ROCM_PATH/lib"
+export TURBOMACE_HIP=ON TURBOMACE_CUDA=OFF TURBOMACE_NATIVE=OFF TURBOMACE_DISPERSION=ON
+mkdir -p build
+dest=$(mktemp -d build/hip-wheel.XXXXXX)
+python3.12 -m venv "$dest/builder"
+builder="$dest/builder/bin/python"
+"$builder" -m pip install 'scikit-build-core>=0.10,<0.12' 'nanobind>=2.4,<3' numpy safetensors
+"$builder" -m pip wheel --no-deps --no-build-isolation . -w "$dest" -Cbuild-dir="$dest/cmake" \
+    -Ccmake.define.CMAKE_HIP_COMPILER="$ROCM_PATH/llvm/bin/clang++" \
+    -Ccmake.define.CMAKE_HIP_ARCHITECTURES='gfx90a;gfx1100' -Ccmake.define.TURBOMACE_ISA_VARIANTS=OFF
+"$builder" -m pip install --no-deps "$dest"/*.whl
+"$builder" build_tools/record_build.py --build-dir "$dest/cmake"
+(cd "$dest" && sha256sum *.whl > SHA256SUMS && sha256sum --check SHA256SUMS)
+python3.12 -m venv "$dest/runtime"
+runtime="$dest/runtime/bin/python"
+"$runtime" -m pip install "$dest"/*.whl
+"$runtime" -m pip check
+"$runtime" -I build_tools/check_hip_wheel.py --targets gfx90a gfx1100
+```
+
+Set `ROCM_PATH` to your installation and adjust both target lists together.
+Keep the same Python ABI and compatible glibc, C++ runtime, OpenMP and
+BLAS libraries on the destination host. This Linux wheel uses system
+libraries. In particular, the AMD extension and the HIP LAMMPS library
+need the corresponding HIP runtime and hipBLAS along with their ROCm
+dependencies. Keep the runtime's architecture-specific BLAS data installed.
+For the ROCm 6.3.4 build the direct GPU dependencies are
+`libamdhip64.so.6` and `libhipblas.so.2`. Inspect the resolved paths with
+`ldd` on the installed libraries. The CPU extension and CPU LAMMPS library
+must load independently of those dependencies. Run the last command with
+`--cpu-only` on a host without ROCm. Both checks work without PyTorch or
+GPU access. Use the [hardware runner](#archer2-mi210-validation) for
+numerical qualification including the selected device's kernel image.
+
+| Environment | HIP compiler and targets | Evidence |
+| --- | --- | --- |
+| Ubuntu 24.04 x86-64, Python 3.12, ROCm 6.3.4 | AMD Clang 18, gfx90a and gfx1100 | [Hosted wheel job](../.github/workflows/hip.yml). Compilation, metadata and isolated imports |
+| Debian 13 x86-64, Python 3.12, GCC 14, ROCm 6.3.4 | AMD Clang 18, gfx90a and gfx1100 | Source archive and clean wheel install, CPU inference and HIP loading without a GPU |
+| ARCHER2 Linux, GNU host compiler, ROCm 6.3.4 | AMD Clang, MI210 gfx90a | [Earlier on-device results and trained-model exceptions](https://github.com/SMTG-Bham/TurboMACE/issues/202). Repeat qualification for each new wheel |
+
+Radeon runtime testing remains open in [#199](https://github.com/SMTG-Bham/TurboMACE/issues/199).
+Keep other architectures experimental until tested on those devices.
+
 ### ARCHER2 MI210 validation
 
 Use the direct GNU compiler and explicit CPU LibSci paths below. With GPU modules loaded, the Cray `CC` wrapper
@@ -322,7 +376,7 @@ allocation and the same-hardware 3% gate.
 ### Continuous integration
 
 The GitHub `HIP qualification` workflow compiles and links a Python 3.12 wheel on Ubuntu 24.04 with ROCm 6.3.4 for
-`gfx90a` and `gfx1100`, checks imports in both precisions, and archives the extension hashes, linked libraries,
+`gfx90a` and `gfx1100`, checks a clean install and CPU isolation, and archives the extension hashes, linked libraries,
 generated source manifest, CMake cache, build log and wheel checksum.
 
 To enable hardware checks, register an x64 Linux runner labelled `mi210` with an AMD driver and Docker access to

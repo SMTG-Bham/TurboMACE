@@ -40,8 +40,16 @@ def test_enabled_hip_rejects_unimplemented_platform(tmp_path, system):
     assert "currently requires Linux" in result.stderr
 
 
-@pytest.mark.parametrize("architectures", [None, "gfx942;native"])
+@pytest.mark.parametrize("architectures", [None, "gfx942;native", "all", "sm_80", "gfx90a,gfx1100", "gfx90a;", "gfx90a:xnack"])
 def test_enabled_hip_requires_explicit_architectures(tmp_path, architectures):
     result = configure_hip(tmp_path, enabled=True, architectures=architectures)
     assert result.returncode != 0
     assert "set CMAKE_HIP_ARCHITECTURES to explicit gfx targets" in result.stderr
+
+
+@pytest.mark.parametrize("architectures", ["gfx90a:sramecc+:xnack-;gfx1100", "gfx9-4-generic"])
+def test_explicit_target_ids_reach_compiler_discovery(tmp_path, architectures):
+    # In script mode this is the intentional stopping point, before looking for ROCm.
+    result = configure_hip(tmp_path, enabled=True, architectures=architectures)
+    assert result.returncode != 0
+    assert "enable_language" in result.stderr

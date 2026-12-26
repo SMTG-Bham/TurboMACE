@@ -6,10 +6,18 @@ endif()
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "turbomace: TURBOMACE_HIP currently requires Linux; native Windows HIP is not supported")
 endif()
-if(NOT CMAKE_HIP_ARCHITECTURES OR "native" IN_LIST CMAKE_HIP_ARCHITECTURES)
+if(NOT CMAKE_HIP_ARCHITECTURES)
   message(FATAL_ERROR
     "turbomace: set CMAKE_HIP_ARCHITECTURES to explicit gfx targets for the experimental HIP build")
 endif()
+# Require one literal processor per list entry. Leave processor support and
+# feature combinations (including generic gfx families) to the HIP compiler.
+foreach(target IN LISTS CMAKE_HIP_ARCHITECTURES)
+  if(NOT target MATCHES "^gfx[0-9][a-z0-9-]*(:[a-z0-9_]+[+-])*$")
+    message(FATAL_ERROR
+      "turbomace: set CMAKE_HIP_ARCHITECTURES to explicit gfx targets. Invalid entry '${target}'")
+  endif()
+endforeach()
 
 enable_language(HIP)
 if(NOT CMAKE_HIP_COMPILER_ID STREQUAL "Clang")
@@ -102,6 +110,7 @@ target_include_directories(_hip PRIVATE "${TM_HIP_GENERATED}" "${PROJECT_SOURCE_
 target_link_libraries(_hip PRIVATE turbomace_hip)
 string(REPLACE ";" "," TM_HIP_TARGETS "${CMAKE_HIP_ARCHITECTURES}")
 set_property(SOURCE "${TM_HIP_GENERATED}/hip_engine.hip" "${TM_HIP_GENERATED}/hip_engine_f32.hip"
+             "${PROJECT_SOURCE_DIR}/cpp/src/hip/hip_runtime.hip"
              APPEND PROPERTY COMPILE_DEFINITIONS TM_HIP_TARGETS="${TM_HIP_TARGETS}")
 target_compile_definitions(_hip PRIVATE TM_HIP_TARGETS="${TM_HIP_TARGETS}")
 install(TARGETS _hip LIBRARY DESTINATION turbomace)

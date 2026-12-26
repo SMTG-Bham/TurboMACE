@@ -1,5 +1,6 @@
 // Pointer ownership and queued-work lifetime stand-in, never GPU qualification.
 #include <hip/hip_runtime.h>
+#include "runtime_fixture.hpp"
 #include <functional>
 #include <map>
 #include <vector>

@@ -1,6 +1,7 @@
 #include "dispersion_binding.hpp"
 #ifdef TURBOMACE_HIP_DISPERSION
 #include "turbomace/hip_dispersion.hpp"
+#include "turbomace/hip_runtime.hpp"
 #include "../src/hip/hip_resident.hpp"
 #endif
 
@@ -71,6 +72,9 @@ void bind_dispersion(nb::module_& m) {
             auto idx = checked_indices(numbers, indices);
             std::vector<int32_t> z(numbers.data(), numbers.data() + numbers.size());
             nb::gil_scoped_release release;
+#ifdef TURBOMACE_HIP_DISPERSION
+            turbomace::hip_backend::check_device(device);
+#endif
             new (self) DispersionContext(std::move(z), model, std::move(parameters), device,
                                         skin, charge, ewald, std::move(idx));
           },

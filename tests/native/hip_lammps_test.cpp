@@ -2,6 +2,7 @@
 // deterministic host arrays in place of the HIP runtime and kernels.
 #define TM_TEST_HIP_LAMMPS
 #include <hip/hip_runtime.h>
+#include "runtime_fixture.hpp"
 #include <functional>
 #include <stdexcept>
 

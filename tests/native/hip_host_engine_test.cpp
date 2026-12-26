@@ -1,5 +1,6 @@
 // Exercise only host staging/lifetime contracts, not HIP execution or inference.
 #include <hip/hip_runtime.h>
+#include "runtime_fixture.hpp"
 
 #include <functional>
 #include <stdexcept>
@@ -141,6 +142,14 @@ int main() {
   using turbomace::hip_detail::HostEngine;
   using turbomace::hip_detail::OutOfMemory;
   hip_test::current_device = 1;
+  hip_test::inject("hipFuncGetAttributes", hipErrorNoBinaryForGpu);
+  bool rejected = false;
+  try { HostEngine<BoundaryNative> engine(5, 1, 1, 4.0, 0); }
+  catch (const turbomace::hip_detail::RuntimeError& e) {
+    rejected = std::string(e.what()).find("hip:0 (Mock AMD GPU 0, gfx90a)") != std::string::npos;
+  }
+  assert(rejected && hip_test::current_device == 1 && hip_test::streams.empty());
+  assert(hip_test::probed_device == 0 && hip_test::last_error == hipSuccess);
   {
     HostEngine<BoundaryNative> engine(5, 1, 1, 4.0, 0);
     assert(hip_test::current_device == 1);
