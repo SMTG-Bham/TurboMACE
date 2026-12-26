@@ -343,6 +343,8 @@ struct COp {
   virtual void poll_jit(CudaEngineImpl&, int64_t /*nodes*/) {}
   virtual void forward(CudaEngineImpl&) = 0;
   virtual void backward(CudaEngineImpl&) {}
+  // Active radial interpolation and coefficient bytes (memory_report).
+  virtual const char* radial_mode(size_t&) const { return nullptr; }
   virtual size_t workspace_bytes() const { return 0; }  // buffers that grow with the graph (memory_report)
   // An optional buffer outside the plan's estimate that the op holds between calls when it is large (CConv's basis
   // products): its bytes (0: none), and freeing it. The op does without it, or allocates it again.

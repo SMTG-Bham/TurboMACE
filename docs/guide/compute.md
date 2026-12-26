@@ -1023,6 +1023,23 @@ per lane and 40 outputs per channel needs 120 KiB per block. If that exceeds
 the device limit, one warp handles the group and sums the edges directly.
 Other layers can still use several warps.
 
+## Inspect radial tables
+
+After a calculation on CPU, CUDA, HIP or Metal, check which radial methods the
+engine prepared. The memory report lists each operator separately, so you can
+spot a single exact fallback even when other tables fit.
+
+```python
+report = model.engine.memory_report()
+print(report["spline_tables"])  # total active coefficient bytes
+print({k: v for k, v in report.items() if k.startswith("radial ")})
+```
+
+Each key gives the radial output index and method (`cubic`, `quintic`,
+`xtable` for a CPU transformed-distance spline, or `exact`). Exact evaluation
+has zero coefficient bytes. Shared tables count in each engine using them.
+These figures exclude metadata, temporary buffers and per-edge weights.
+
 ## CUDA table preparation
 
 CUDA normally prepares radial spline tables on the GPU. If the build needs more scratch memory than is available, it can build on the host and upload the result. This can raise host memory use during the first call.

@@ -255,6 +255,11 @@ def test_all_variants_against_cpu_and_oracle(hip_native, variant_cases, precisio
                 model = load(program, device="hip", radial=radial, precision=precision)
                 cpu = load(program, radial=radial)
             actual = engine_on_oracle_graph(model, oracle, version=19)
+            report = model.engine.memory_report()
+            tables = {k: v for k, v in report.items() if k.startswith("radial ")}
+            assert tables and all(k.endswith(" exact") == (radial == "exact") for k in tables)
+            assert report["spline_tables"] == sum(tables.values())
+            assert (report["spline_tables"] > 0) == (radial == "spline")
             if os.environ.get("TM_HIP_RTC_SYMCON") == "1":
                 stats = model.engine.memory_report()
                 assert stats["rtc_symcon_launches"] > 0 and stats["rtc_symcon_fallbacks"] == 0

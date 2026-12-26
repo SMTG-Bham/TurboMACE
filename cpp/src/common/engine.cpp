@@ -771,8 +771,17 @@ std::map<std::string, int64_t> Engine::memory_report() const {
   m["edge_geometry"] = bytes(g.vec) + bytes(g.r) + bytes(g.unit) + bytes(g_vec);
   m["outputs"] = bytes(final_node_energy);
   m["long_range"] = bytes(pos) + bytes(g_pos) + bytes(g_strain) + lr_geom_bytes(lr.get());
-  int64_t ws = 0;
-  for (const auto& op : ops) ws += int64_t(op->workspace_bytes());
+  int64_t ws = 0, tables = 0;
+  for (const auto& op : ops) {
+    ws += int64_t(op->workspace_bytes());
+    if (!prepared) continue;
+    size_t n = 0;
+    if (const char* mode = op->radial_mode(n)) {
+      m["radial " + std::to_string(op->out) + " " + mode] = int64_t(n);
+      tables += int64_t(n);
+    }
+  }
+  m["spline_tables"] = tables;
   m["op_workspaces"] = ws;
   int64_t inp = 0;
   for (const auto& kv : inputs) inp += bytes(kv.second);

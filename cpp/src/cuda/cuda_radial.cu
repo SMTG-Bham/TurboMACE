@@ -1159,6 +1159,11 @@ struct CRadial : COp {
   DBuf<fp> density;
   bool dv_self() const override { return true; }  // (no backward: the convs take the distances' gradient)
   CudaRadial R;
+  const char* radial_mode(size_t& bytes) const override {
+    // R.exact also covers materialised quintic weights. Only the exact MLP lacks a table.
+    bytes = R.table.n * sizeof(fp);
+    return !R.host.use_spline ? "exact" : quintic ? "quintic" : "cubic";
+  }
 #ifndef __HIPCC__
   TbPrevious previous;
 #endif
