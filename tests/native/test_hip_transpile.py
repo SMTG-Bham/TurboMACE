@@ -291,6 +291,8 @@ def test_polar_blocks_and_geometry(tmp_path, translator):
     assert "k_mlp_row_bwd<<<unsigned(N), 32, 0, E.stream>>>" in body
     assert row.count("__syncthreads();") == 2
     assert row.count("subgroup::shuffle_xor32(") == 3
+    assert "hipMemcpyAsync(G.sys_ptr.data(), E.g.sys_node_ptr.p" in body
+    assert "hipMemcpyDeviceToHost, E.stream));\n      CK(hipStreamSynchronize(E.stream));" in body
     assert "hip_polar.hip" in generated["hip_polar_f32.hip"]
 
 

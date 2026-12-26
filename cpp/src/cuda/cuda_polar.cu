@@ -1893,7 +1893,12 @@ LrGeomC& geometry_host(CudaEngineImpl& E, double kc, int handling, const double*
     G.box = box;
     G.any_box = want_box;
     G.sys_ptr.assign(size_t(S + 1), 0);
-    if (S) CK(cudaMemcpy(G.sys_ptr.data(), E.g.sys_node_ptr.p, sizeof(int64_t) * size_t(S + 1), cudaMemcpyDeviceToHost));
+    if (S) {
+      // Device graph construction can still be writing these offsets on a non-blocking caller stream.
+      CK(cudaMemcpyAsync(G.sys_ptr.data(), E.g.sys_node_ptr.p, sizeof(int64_t) * size_t(S + 1),
+                         cudaMemcpyDeviceToHost, E.stream));
+      CK(cudaStreamSynchronize(E.stream));
+    }
     G.mode.assign(size_t(S), 0);
     G.k0.assign(size_t(S), 0);
     G.nk.assign(size_t(S), 0);

@@ -89,3 +89,33 @@ def test_hip_polar(monkeypatch, precision, trained):
     monkeypatch.setenv("TM_HIP_POLAR", "1")
     model = load(p, device="hip", precision=precision, radial="exact")
     _exercise(model, load(p, device="cpu", precision="fp64", radial="exact"))
+
+
+@pytest.mark.hip
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_hip_polar_caller_stream(monkeypatch, precision):
+    import torch
+
+    if not torch.version.hip or not torch.cuda.is_available():
+        pytest.skip("requires ROCm PyTorch and an AMD GPU")
+    monkeypatch.setenv("TM_HIP_POLAR", "1")
+    p = make_synthetic_polar_program()
+    model = load(p, device="hip:0", precision=precision, radial="exact")
+    ref = load(p, device="cpu", precision="fp64", radial="exact")
+    atoms = with_inputs(structures())
+    g, cells, pbc = build_graph(atoms, ref.r_max, ref.species_of)
+    streams = [torch.cuda.Stream(device=0) for _ in range(2)]
+    previous = []
+    for i, stream in enumerate(streams):
+        atoms[1].info["total_charge"] = float(i)
+        kw = dict(cells=cells, pbc=pbc, **system_inputs(atoms, polar=True))
+        expected = ref.compute_graph(g, virial=False, **kw)
+        with torch.cuda.stream(stream):
+            args = [torch.as_tensor(t, device="cuda:0") for t in
+                    (g.positions, g.species, g.system, g.sender, g.receiver, g.shifts)]
+            actual = model.compute_torch(*args, len(atoms), version=7, virial=False, **kw)
+            previous.append((actual, expected))
+    for stream, (actual, expected) in zip(streams, previous):
+        stream.synchronize()
+        _compare({k: t.cpu().numpy() for k, t in actual.items()}, expected,
+                 np.array([len(a) for a in atoms]), precision)
