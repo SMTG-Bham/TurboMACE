@@ -22,7 +22,7 @@ On AMD GPUs, ROCm PyTorch finds the devices. Without it, pass `devices=["hip:0",
 
 ## Relaxation, MD and PIMD on CUDA
 
-Pass `multi` wherever the drivers take a model. This continues the script above.
+Pass `multi` wherever the drivers take a model. MD with a native or PLUMED bias needs a single device. This continues the script above.
 
 ```python
 from turbomace.md import Langevin, MD, NVT

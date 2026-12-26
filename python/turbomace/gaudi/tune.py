@@ -45,7 +45,7 @@ def bundles(asm: str):
 
 
 def stats(asm: str) -> dict:
-    """Counts of the instructions in the largest basic block of tpc-clang assembly, and its predicted ns per edge."""
+    """Bundle and instruction counts of the largest basic block, with the time per edge they predict (ns)."""
     b = bundles(asm)
     count = lambda pat: sum(1 for g in b for x in g if re.search(pat, x))
     return {"bundles": len(b), "nop": sum(1 for g in b if all(re.match(r"(?i)^nop$", x) for x in g)),

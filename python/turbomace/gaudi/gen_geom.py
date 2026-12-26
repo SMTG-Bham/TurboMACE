@@ -15,7 +15,8 @@ interval and offset (``runtime.graph_prep``). On the card:
   of a receiver are contiguous; a sender's come from the stable transpose ``sedge``, so the sums run
   in a fixed order (deterministic).
 
-Device layouts (dims fastest first, float32 unless noted):
+Device layouts (dims fastest first, float32 unless noted)::
+
     vec   [E, 3]      rows x, y, z: component k of edge e at k * E + e
     Ys    [E, 16]     harmonic m of edge e at m * E + e (transposed to the convs' [16, E] on the card)
     gT_c  [E, k]      the lanes of conv c's per-edge reduction vector that dE/dvec reads, as rows of

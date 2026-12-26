@@ -2,7 +2,11 @@ Gaudi2 kernels and schedules
 ============================
 
 Generate the TPC-C kernels of an exported model and choose how they are divided and launched. These helpers change
-with the backend, which is in development.
+with the backend, which is in development. See :doc:`gaudi` for the public classes.
+
+.. contents:: On this page
+   :local:
+   :depth: 1
 
 turbomace.gaudi.model
 ---------------------

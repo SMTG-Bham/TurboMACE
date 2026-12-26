@@ -1,15 +1,18 @@
 """Generate model-specialised Gaudi2 TPC-C kernels for the symmetric contraction (``symcon`` op).
 
 Math (channelwise, per node n with element s and channel u; x = the node's input components
-concatenated over the irreps blocks, 16 for l <= 3):
+concatenated over the irreps blocks, 16 for l <= 3)::
+
     mv[m]        = prod_{p} x[mono[m][p]]                         (degree 1-3 monomials)
     out_b[M][u] += uval[t] * W_b[s][k][u] * mv[m]                 for each term t = (M, m, k)
+
 Forward: per node and 64-channel block, every monomial is formed once and its terms accumulate
 uval * mv into VLM accumulators A[(M, k)]; then out[M] = sum_k W[s][k] * A[(M, k)].
 Backward: Gk[(M, k)] = W[s][k] * g[M] goes to VLM; per monomial T = sum over its terms of
 uval * Gk[(M, k)]; dE/dx[comp_p] += T * prod_{q != p} x[comp_q] (registers, 16 vectors).
 
-Device layouts (dims fastest first, float32):
+Device layouts (dims fastest first, float32)::
+
     X    [C, N*rows_in]    block b, node n, component m -> row N*roff_b + n*(2l_b+1) + m
     out  [C, N*rows_out]   same convention for the output blocks; G (dE/dout) likewise; dX like X
     W_b  [C, n_el*K_b]     row el*K_b + k
@@ -26,6 +29,8 @@ from typing import Dict, List, Tuple
 
 @dataclass
 class SymconBlock:
+    """One output block of degree ``L``: its monomials and their (M, k, coefficient) terms."""
+
     L: int
     K: int
     monos: List[Tuple[int, ...]]           # component indices of each used monomial
@@ -34,6 +39,8 @@ class SymconBlock:
 
 @dataclass
 class SymconSpec:
+    """Channels, irreps blocks and element count of one symmetric contraction (:func:`symcon_spec`)."""
+
     C: int
     in_l: List[int]
     blocks: List[SymconBlock]
@@ -71,7 +78,7 @@ def block_weights(program, op, b: int):
 
 
 def symcon_spec(program, op_index: int) -> SymconSpec:
-    """Build a SymconSpec from an exported program's symcon op."""
+    """Build a SymconSpec from an exported program's ``symcon`` op."""
     op = program.ops[op_index]
     if op.op != "symcon":
         raise ValueError(f"op {op_index} is {op.op}, not symcon")

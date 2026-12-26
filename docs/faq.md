@@ -129,10 +129,11 @@ evaluation still uses the supplied positions on every step.
 Single structures often start from a [wide automatic skin](guide/md.md#neighbour-list-skin),
 which this tuning leaves alone.
 For at least 1,024 atoms the [SM100 schedule](guide/md.md#fixed-cell-nvt)
-can skip unused virials without changing the skin. Smaller cells keep
-the ordinary schedule for fast initial motion. A numeric skin, logging
-more often than every 10 steps or using a different thermostat from
-Langevin or Bussi also bypasses tuning.
+can skip unused virials without changing the skin. A numeric skin and
+smaller fp32 or mixed cells also keep their width and skip the virials.
+Smaller fp64 cells keep the ordinary schedule for fast initial motion.
+Logging more often than every 10 steps or using a different thermostat
+from Langevin or Bussi bypasses tuning.
 
 ## Why did the NVE run keep its usual skin?
 
@@ -321,7 +322,8 @@ requested byte count.
 ## Why does the fastest CUDA setting depend on system size?
 
 On A100 and B200, eligible mixed layers can switch matrix kernels at 256 and 512 atoms,
-respectively. With more than 64 directed edges per atom on average, they keep the
+respectively. Above 64 directed edges per atom on average, eligible forward products still
+switch there up to 80 edges per atom and reverse products up to 128. Others keep the
 small-row path through 768 atoms. A larger skin can delay the switch.
 Small fp32 and fp64 graphs can change how many warps share a forward sum.
 For repeated fp32 and mixed calls at 1,280–4,096 atoms, the fifth call can include CUDA
