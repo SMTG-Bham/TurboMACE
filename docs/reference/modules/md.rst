@@ -117,6 +117,11 @@ Replica exchange, swaps and contour exploration
 .. autoclass:: ShellSurrogate
    :members: fit, energy, delta, features
 
+.. autoclass:: GrandCanonicalMonteCarlo
+   :members: run
+
+.. autoclass:: GrandCanonicalResult
+
 .. autoclass:: Contour
 
 .. autoclass:: ContourExploration

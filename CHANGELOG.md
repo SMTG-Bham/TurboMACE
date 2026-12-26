@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `GrandCanonicalMonteCarlo` for rigid guests in fixed periodic hosts with optional corrected blocks of cheap trials (#1102).
+
 - `SurrogateSwapMonteCarlo.run(region_radius=...)` accepts independent regions in one evaluation, with optional CPU message updates and whole-cell mixing (#1099, #1059).
 
 - Add virial-guided Monte Carlo cell moves with `aimed=True`. Learn the

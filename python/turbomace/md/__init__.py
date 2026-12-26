@@ -25,6 +25,7 @@ from .ensembles import NPT, NVE, NVT, Ensemble, ensemble_from_dict
 from .exchange import ReplicaExchange
 from .expanded import MultiThermal, MultiThermalMultiBaric, OPESExpanded
 from .gle import GLE
+from .grand_canonical import GrandCanonicalMonteCarlo, GrandCanonicalResult
 from .hill_grid import GridMetadynamics
 from .hma import HMA
 from .hmr import StiffnessMasses, repartition_masses, stiffness_masses
@@ -44,6 +45,7 @@ __all__ = [
     "AdaptiveQTB", "Andersen", "Barostat", "Berendsen", "BerendsenBarostat", "Bussi", "checkpoint_ensemble",
     "Constraint", "Contour", "ContourExploration", "CRescale", "Ensemble", "ensemble_from_dict", "ExternalForce",
     "FixAtoms", "FixBondLengths", "FixCartesian", "FixCom", "FixedLine", "FixedPlane", "FixInternals", "GJF", "GLE",
+    "GrandCanonicalMonteCarlo", "GrandCanonicalResult",
     "GridMetadynamics", "HMA", "Hookean", "IsotropicMTK", "Langevin", "LangevinPiston", "LOG_DTYPE", "MaskedMTK", "MD",
     "MDFrame", "MDResult", "MDStats", "Melchionna", "MelchionnaThermostat", "Metadynamics", "MonteCarloBarostat",
     "MovingRestraint", "MTK", "MultiThermal", "MultiThermalMultiBaric", "NativeBias", "NoseHooverChain", "NPT", "NVE",

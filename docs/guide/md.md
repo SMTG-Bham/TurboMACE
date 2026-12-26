@@ -608,4 +608,35 @@ Monitor `sample.region_attempts`, `sample.region_proposals` (changed endpoints)
 and `sample.region_accepted`, and compare independent samples per second of
 chemical order and long-wavelength concentration as well as energy.
 
+## Adsorption in a fixed host
+
+`GrandCanonicalMonteCarlo` inserts, removes, translates and turns rigid molecules
+in a fully periodic cell at fixed temperature. Supply an isolated guest with
+unwrapped bonds. The run starts with an empty host.
+
+```python
+from ase.build import molecule
+from turbomace.md import GrandCanonicalMonteCarlo
+
+gas = GrandCanonicalMonteCarlo(model, molecule("CO2"), seed=17)
+direct = gas.run(host, temperature=300, pressure=1.0, blocks=5000)
+print(direct.counts[1000:, 0].mean())  # molecules per cell after an illustrative burn-in
+```
+
+Pressure is in bar. For a nonideal reservoir, pass its fugacity in bar. The ideal
+activity times the cell volume is $pV/(k_B T)$. The driver subtracts the energy
+of an isolated guest per molecule in the acceptance test, using the same model
+unless you pass `gas_energy` in eV. Returned energies are absolute model energies.
+Check adsorption energies against a reference, including dispersion where needed.
+
+To screen moves, pass a frozen `surrogate(xyz)` returning an interaction energy
+in eV. The argument has shape `(molecules, atoms_per_guest, 3)` in Å, including
+the empty array. With `steps=8`, for example, the driver makes eight cheap trials
+including null moves and rejections. It evaluates a changed endpoint once. The
+correction uses the change of model interaction energy minus the change of
+surrogate energy. The activity and insertion and deletion factors already enter
+the cheap trials. Hold the surrogate and the number of trials fixed during
+sampling. Check equilibration and correlation times of the loading. Insertion
+into dense phases can be extremely slow even with a good surrogate.
+
 See the [MD API](../reference/modules/md.rst) for every ensemble and option, and [Split independent structures across GPUs](multi-gpu.md) to spread structures over several GPUs.

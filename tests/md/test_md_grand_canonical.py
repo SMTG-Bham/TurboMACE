@@ -1,0 +1,150 @@
+"""Rigid adsorption, ideal gas and Lennard-Jones checks (#1102)."""
+
+import math
+
+import numpy as np
+import pytest
+from ase import Atoms
+from turbomace.md import GrandCanonicalMonteCarlo
+from turbomace.units import GPa, kB
+
+
+class Gas:
+    """An offset per atom and a constant host energy. Offsets must cancel in every move."""
+
+    def __init__(self):
+        self.batches = []
+
+    def energy(self, at):
+        return -3.5 * len(at) - 2. * (at.numbers == 6).sum()
+
+    def compute(self, structures, *, forces, stress, max_atoms):
+        assert not forces and not stress and all(len(a) for a in structures)
+        self.batches.append(len(structures))
+        return {"energy": [self.energy(a) for a in structures]}
+
+
+def box(empty=False):
+    return Atoms("" if empty else "C", cell=[[7., 0., 0.], [1.1, 6., 0.], [0., 1., 5.]], pbc=True)
+
+
+def bar(host, mean, temperature=300.):
+    return mean * kB * temperature / (1.e-4 * GPa * host.get_volume())
+
+
+def _batch_stats(values):
+    batches = values.reshape(24, -1, values.shape[-1]).mean(axis=1)
+    return batches.mean(axis=0), batches.std(axis=0, ddof=1) / math.sqrt(len(batches))
+
+
+def test_ideal_gas_poisson_with_bad_surrogate_and_gas_reference():
+    """Three chains of 4,800 blocks. Eight grouped probabilities and two moments
+    must agree with a Poisson law to five standard errors over 24 batches.
+    """
+    host, guest = box(), Atoms("H2", positions=[[0., 0., 0.], [0., .74, 0.]])
+    target = 2.3
+    model = Gas()
+    trace = []
+    for seed in range(3):
+        model.batches.clear()
+        mc = GrandCanonicalMonteCarlo(model, guest, seed=seed)
+        result = mc.run(host, temperature=300., pressure=bar(host, target), blocks=5000,
+                        surrogate=lambda x: .013 * len(x), steps=5)
+        n = result.counts[:, 0]
+        trace.extend(n[200:])
+        assert result.gas_energy == -7.
+        np.testing.assert_allclose(result.energies[:, 0], -5.5 - 7 * n, atol=1.e-12)
+        assert result.model_calls == len(model.batches) == 1 + result.proposed[0]
+        assert result.evaluations == sum(model.batches) == 2 + result.proposed[0]
+        assert 0 < result.accepted[0] < result.proposed[0] < len(n)
+        assert result.structures[0].get_potential_energy() == result.energies[-1, 0]
+        assert len(result.structures[0]) == len(host) + len(guest) * n[-1]
+    n = np.array(trace)
+    values = np.column_stack([n, (n - target)**2, np.eye(8)[np.minimum(n, 7)]])
+    mean, error = _batch_stats(values)
+    p = [math.exp(-target) * target**i / math.factorial(i) for i in range(7)]
+    expected = np.array([target, target, *p, 1 - sum(p)])
+    assert (np.abs(mean - expected) < 5 * error).all(), (mean - expected) / error
+    assert len(host) == 1 and len(guest) == 2
+
+
+def test_rigid_moves_wrap_centres_and_sample_isotropic_orientations():
+    from turbomace.md.grand_canonical import _Box
+
+    host = box()
+    guest = Atoms("H2O", positions=[[.7, .65, 0.], [-.7, .65, 0.], [0., 0., 0.]])
+    moves = _Box(host, guest)
+    rng = np.random.default_rng(734)
+    xyz = moves.insert(moves.empty, rng)
+    directions = []
+    for _ in range(4000):
+        update, ratio = moves.trial(xyz, 0., 13., rng)
+        if len(update) == 1:
+            assert ratio == 0.
+            xyz = update
+            directions.append((xyz[0, 0] - xyz[0, 1]) / 1.4)
+            fractional = xyz[0].mean(axis=0) @ moves.inverse
+            assert ((fractional >= 0) & (fractional < 1)).all()
+            np.testing.assert_allclose(np.linalg.norm(xyz[0, :2] - xyz[0, 2], axis=1),
+                                       np.hypot(.7, .65), rtol=0, atol=1.e-12)
+    u = np.array(directions)
+    np.testing.assert_allclose(u.mean(axis=0), 0., atol=.08)
+    np.testing.assert_allclose(u.T @ u / len(u), np.eye(3) / 3, atol=.05)
+
+
+def lj(positions):
+    if len(positions) < 2:
+        return 0.
+    d = positions[:, None, :] - positions[None, :, :]
+    d -= 9 * np.rint(d / 9)
+    r2 = np.sum(d*d, axis=-1)
+    x = (4. / np.maximum(r2[np.triu((r2 < 4.5**2), k=1)], 1.e-8))**3
+    return float(.056 * (x * (x - 1)).sum())
+
+
+class LennardJones(Gas):
+    def energy(self, at):
+        return lj(at.positions) - 2. * len(at)
+
+
+def test_lennard_jones_cheap_blocks_match_direct_sampling():
+    """Three independent 4,800-block chains per method. Check mean number, second moment
+    and interaction energy within five combined standard errors from 24 batches.
+    """
+    host, guest = Atoms(cell=[9.]*3, pbc=True), Atoms("Ar")
+    stats = []
+    for steps, cheap in ((1, None), (4, lambda x: .6 * lj(x[:, 0]))):
+        traces = []
+        for i in range(3):
+            model = LennardJones()
+            driver = GrandCanonicalMonteCarlo(model, guest, seed=9 * steps + i, gas_energy=-2.)
+            r = driver.run(host, temperature=300., pressure=bar(host, 3.5), blocks=5200,
+                           steps=steps, surrogate=cheap)
+            n = r.counts[:, 0]
+            traces.append(np.column_stack((n, n*n, r.energies[:, 0] + 2*n))[400:])
+            assert r.evaluations <= r.proposed[0]
+            assert r.energies[-1, 0] == pytest.approx(model.energy(r.structures[0]), abs=1.e-13)
+        stats.append(_batch_stats(np.concatenate(traces)))
+    (direct, de), (cheap, ce) = stats
+    assert 1 < direct[0] < 6
+    assert (np.abs(direct - cheap) < 5 * np.hypot(de, ce)).all(), (direct, cheap, de, ce)
+
+
+def test_rejects_invalid_gas_or_settings():
+    with pytest.raises(ValueError, match="guest"):
+        GrandCanonicalMonteCarlo(Gas(), Atoms())
+    driver = GrandCanonicalMonteCarlo(Gas(), Atoms("Ar"))
+    opts = dict(temperature=300., pressure=2., blocks=3)
+    with pytest.raises(ValueError, match="periodic"):
+        driver.run(Atoms("C"), **opts)
+    with pytest.raises(ValueError, match="volume"):
+        driver.run(Atoms("C", pbc=True), **opts)
+    with pytest.raises(ValueError, match="steps"):
+        driver.run(box(), steps=2, **opts)
+    with pytest.raises(TypeError, match="callable"):
+        driver.run(box(), surrogate=2., **opts)
+    with pytest.raises(ValueError, match="finite"):
+        driver.run(box(), surrogate=lambda x: np.nan, **opts)
+    for key, value in [("temperature", 0), ("pressure", -1), ("shift", np.nan), ("blocks", True)]:
+        with pytest.raises(ValueError, match=key):
+            driver.run(box(), **{**opts, key: value})
