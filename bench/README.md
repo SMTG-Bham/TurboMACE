@@ -484,6 +484,20 @@ device-wide change). `--plumed` adds a restraint per walker; `--neighbor-list ce
 between beads (compare full-step time before enabling it); the `contraction` subcommand compares D3 on all beads,
 on fewer beads and at the centroid, and `--cases 4/8` evaluates it on 4 beads at every eighth step.
 
+To isolate the outer interval, hold the D3 contraction at four beads.
+Use the same four-bead reference for the saved report and the summary.
+
+```bash
+python -m bench.pimd contraction --model model.tmace --device cuda --steps 4000 \
+    --reference 4 --cases 4 4/2 4/4 4/8 --output water-intervals.json
+python -m bench.pimd contraction --summarize water-intervals.json --reference 4
+```
+
+All cases use the same log and trajectory strides. The total step count
+must be divisible by every requested interval. The report includes
+paired walker differences in the two energy estimates and each RDF bin.
+Use `--molecules` for smaller workflow checks.
+
 For equal work across batches, compare `--beads 32 --walkers 1 --molecules 64`
 with `--beads 32 --walkers 64 --molecules 1`. The latter uses independent
 small periodic boxes. Repeat each first with `--mode-state`, then with both

@@ -8,9 +8,11 @@ walker. Corresponding walkers use the same starting box and noise stream in each
 A case such as 4/8 evaluates D3 on 4 beads at every 8th step only.
 Use --fixed-paths to evaluate paired force and estimator differences on new short base-model paths.
 Use --summarize water.json to compute paired differences and speedups from an existing equilibrium report.
+To isolate the interval, use --reference 4 --cases 4 4/2 4/4 4/8, keeping the contracted bead count fixed.
 """
 
 import json
+import math
 import time
 from pathlib import Path
 
@@ -67,8 +69,20 @@ def screen_path(run, base, full, cases, molecules, max_atoms=None):
                 contracted_minus_full=differences)
 
 
-def paired_comparisons(runs):
-    """Compare mean energies and each RDF bin with full D3 using independent walker pairs.
+def _label(case):
+    return {"1": "centroid", "4": "four"}.get(case, case)
+
+
+def common_intervals(cases, steps):
+    """Keep log and trajectory times identical, including with slower D3 kicks."""
+    stride = math.lcm(*(int(case.split("/")[1]) for case in cases if "/" in case))
+    if steps < 1 or steps % stride:
+        raise ValueError(f"--steps must be a positive multiple of {stride} for the requested corrections")
+    return tuple(max(1, min(target, steps) // stride) * stride for target in (4, 80))
+
+
+def paired_comparisons(runs, reference_case="full"):
+    """Compare mean energies and each RDF bin with the chosen case using independent walker pairs.
 
     Older reports stored walkers in increasing ID order without recording the ID.
     A single walker gives a mean difference and an unknown between-walker standard error.
@@ -85,16 +99,17 @@ def paired_comparisons(runs):
         sem = values.std(axis=0, ddof=1) / np.sqrt(len(values)) if len(values) > 1 else None
         return dict(mean=values.mean(axis=0).tolist(), sem=None if sem is None else sem.tolist())
 
-    reference = by_walker(runs["full"])
+    reference = by_walker(runs[reference_case])
     comparisons = {}
     for label, run in runs.items():
-        if label == "full":
+        if label == reference_case:
             continue
         candidate = by_walker(run)
         if candidate.keys() != reference.keys():
-            raise ValueError(f"{label} and full D3 need the same walkers")
+            raise ValueError(f"{label} and {reference_case} need the same walkers")
         pairs = [(sample, reference[i]) for i, sample in candidate.items()]
-        summary = dict(walkers=len(pairs), speedup=runs["full"]["ms_per_step"] / run["ms_per_step"])
+        baseline = runs[reference_case]
+        summary = dict(walkers=len(pairs), speedup=baseline["ms_per_step"] / run["ms_per_step"])
         for key in ("potential_meV_per_molecule", "kinetic_cv_meV_per_molecule"):
             summary[key] = difference([sample[key] - ref[key] for sample, ref in pairs])
         summary["rdf"] = {
@@ -110,6 +125,9 @@ def main(argv=None):
     p.set_defaults(precision="fp32", steps=None)
     p.add_argument("--summarize", type=Path,
                    help="print paired comparisons from an existing equilibrium JSON report and exit")
+    p.add_argument("--reference", type=contraction_case,
+                   help="reference for paired differences, e.g. 4 for an interval sweep at four beads")
+    p.add_argument("--molecules", type=int, default=32, help="number of water molecules in the periodic box")
     p.add_argument("--walkers", type=int, default=4)
     p.add_argument("--walker-batch", type=int, help="maximum concurrent walkers (default: all)")
     p.add_argument("--output", type=Path, help="write timings and per-walker observables as JSON")
@@ -122,16 +140,27 @@ def main(argv=None):
     args = p.parse_args(argv)
     if args.summarize:
         report = json.loads(args.summarize.read_text())
-        if "full" not in report.get("runs", {}):
-            p.error("--summarize needs an equilibrium report containing the full D3 reference")
-        print(json.dumps(paired_comparisons(report["runs"]), indent=1, allow_nan=False))
+        reference = _label(args.reference) if args.reference else report.get("reference") or "full"
+        if reference not in report.get("runs", {}):
+            p.error(f"--summarize needs an equilibrium report containing reference case {reference}")
+        print(json.dumps(paired_comparisons(report["runs"], reference), indent=1, allow_nan=False))
         return
+    args.reference = args.reference or "full"
+    reference = _label(args.reference)
     if args.steps is None:
         args.steps = 8 if args.fixed_paths else 4000
     if args.box_equilibration is None:
         args.box_equilibration = 40 if args.fixed_paths else 4000
     if args.cases is None:
         args.cases = ["8", "16"] if args.fixed_paths else ["base", "full", "4", "1"]
+    if args.molecules < 2:
+        p.error("intermolecular RDFs need at least two water molecules")
+    if args.reference != "full" and (args.fixed_paths or args.reference not in args.cases):
+        p.error("a contracted reference must be an equilibrium case in --cases")
+    try:
+        log_every, stride = common_intervals(args.cases, args.steps)
+    except ValueError as exc:
+        p.error(str(exc))
     if args.fixed_paths and any(not c.isdigit() for c in args.cases):
         p.error("the fixed-path screen uses numeric --cases and always includes the full reference")
     batch = args.walker_batch if args.walker_batch is not None else (1 if args.fixed_paths else args.walkers)
@@ -147,14 +176,14 @@ def main(argv=None):
     base = load_model(args)
     full = load(base.program, device=base.device, precision=base.precision,
                 dispersion=Dispersion(model="d3", method="pbe", skin=2.0))
-    box = water_box(base, 32, 300.0, equilibration=args.box_equilibration)
+    box = water_box(base, args.molecules, 300.0, equilibration=args.box_equilibration)
     box.set_momenta(None)
     dt, beads, seed = 0.25, 32, 7
     kw = dict(beads=beads, temperature=300.0, timestep=dt, thermostat=PILE(tau=100.0),
               init="classical", seed=seed, max_atoms=args.max_atoms)
     report = dict(model="synthetic" if args.synthetic else Path(args.model).name, device=str(base.device),
                   gpu=torch.cuda.get_device_name(base.device) if base.is_cuda else None, precision=base.precision,
-                  beads=beads, molecules=32, walkers=args.walkers, steps=args.steps, timestep_fs=dt,
+                  beads=beads, molecules=args.molecules, walkers=args.walkers, steps=args.steps, timestep_fs=dt,
                   temperature_K=300, seed=seed, walker_batch=min(batch, args.walkers),
                   dispersion="D3(BJ), PBE, skin 2.0 Å", box_equilibration=args.box_equilibration, max_atoms=args.max_atoms)
     if not args.synthetic:
@@ -169,7 +198,7 @@ def main(argv=None):
             for r in results:
                 if r.failed or r.steps != args.steps:
                     raise RuntimeError(f"screen walker {r.structure_id} stopped at step {r.steps}")
-                report["samples"].append(screen_path(r, base, full, counts, 32, args.max_atoms))
+                report["samples"].append(screen_path(r, base, full, counts, args.molecules, args.max_atoms))
         contents = json.dumps(report, indent=1, allow_nan=False)
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -181,10 +210,10 @@ def main(argv=None):
     oxygen, hydrogen = np.flatnonzero(box.numbers == 8), np.flatnonzero(box.numbers == 1)
     pairs = {"OO": (oxygen, oxygen), "OH": (oxygen, hydrogen), "HH": (hydrogen, hydrogen)}
     discard = args.steps * dt / 4
-    stride = min(80, args.steps)  # one saved bead frame per 20 fs in production
-    report.update(discard_fs=discard, trajectory_interval=stride, rdf_edges_A=edges.tolist(), runs={})
+    report.update(discard_fs=discard, log_interval=log_every, trajectory_interval=stride,
+                  reference=reference if args.reference in args.cases else None, rdf_edges_A=edges.tolist(), runs={})
     for case in dict.fromkeys(args.cases):
-        label = {"1": "centroid", "4": "four"}.get(case, case)
+        label = _label(case)
         model = full if case == "full" else base
         corr = Contraction(full, *map(int, case.split("/"))) if case[0].isdigit() else None
         every = corr.interval if corr else 1  # energies are complete at multiples of it
@@ -197,7 +226,7 @@ def main(argv=None):
         for first in range(0, args.walkers, batch):
             ids = list(range(first, min(first + batch, args.walkers)))
             results.extend(pimd([box] * len(ids), model, steps=args.steps, structure_ids=ids, contraction=corr,
-                                log_interval=max(1, min(4, args.steps) // every) * every,
+                                log_interval=log_every,
                                 trajectory_interval=stride, beads_in_trajectory=True, **kw))
         if base.is_cuda:
             torch.cuda.synchronize(base.device)
@@ -208,13 +237,13 @@ def main(argv=None):
                 raise RuntimeError(f"{label} stopped at step {r.steps}")
             frames = r.trajectory[r.trajectory_steps * dt >= discard]
             log = r.log[r.log["time"] >= discard]
-            samples.append(dict(walker=r.structure_id, kinetic_cv_meV_per_molecule=float(log["kinetic_cv"].mean() * 1000 / 32),
-                                potential_meV_per_molecule=float(log["potential"].mean() * 1000 / 32),
+            samples.append(dict(walker=r.structure_id, kinetic_cv_meV_per_molecule=float(log["kinetic_cv"].mean() * 1000 / args.molecules),
+                                potential_meV_per_molecule=float(log["potential"].mean() * 1000 / args.molecules),
                                 frames=len(frames),
                                 rdf={k: water_rdf(frames, a, b, length, edges).tolist() for k, (a, b) in pairs.items()}))
         report["runs"][label] = dict(ms_per_step=ms, samples=samples)
-        if "full" in report["runs"]:
-            report["case_minus_full"] = paired_comparisons(report["runs"])
+        if reference in report["runs"]:
+            report["case_minus_" + reference] = paired_comparisons(report["runs"], reference)
         kinetic = np.mean([s["kinetic_cv_meV_per_molecule"] for s in samples])
         potential = np.mean([s["potential_meV_per_molecule"] for s in samples])
         print(f"{label} took {ms:.2f} ms/step for {args.walkers} walkers, "
