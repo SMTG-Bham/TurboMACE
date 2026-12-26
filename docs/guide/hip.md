@@ -625,6 +625,12 @@ The [HIPRTC guide](hip-runtime-preparation.md#compile-symmetric-contractions-on-
 covers opt-in generation, shared coefficient loads and the
 `bench.hip --symcon` checks. The default uses the generic walk.
 
+## Compare convolution kernels
+
+The [convolution guide](hip-runtime-preparation.md#compile-convolution-kernels-on-demand)
+covers the optional HIPRTC forward and receiver kernels, per-edge input
+gradients, memory limits and timed dispatch checks.
+
 ## Compare convolution senders
 
 Before loading, set `TM_HIP_SENDER=wave` to give one workgroup of 32 or 64 lanes
