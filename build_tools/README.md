@@ -303,6 +303,31 @@ numerical qualification including the selected device's kernel image.
 Radeon runtime testing remains open in [#199](https://github.com/SMTG-Bham/TurboMACE/issues/199).
 Keep other architectures experimental until tested on those devices.
 
+### Check the wrong-architecture refusal
+
+The following small executables compile the production `check_device` code
+once per target. The build script reads each fat binary and requires exactly
+one GPU image matching its label. It needs the ROCm compiler and tools.
+Use a new output directory. On a host with a visible MI210, run both
+controls against logical device zero in separate processes.
+
+```bash
+export ROCM_PATH=/opt/rocm-6.3.4
+bash build_tools/hip_image_probes.sh build/hip-images gfx90a gfx1100
+build/hip-images/probe-gfx90a gfx90a accept
+build/hip-images/probe-gfx1100 gfx90a reject
+```
+
+The second argument after each programme name describes the expected
+outcome. The first names the actual GPU for both commands. On gfx1100
+hardware, use `gfx1100` as the device and reverse the two executables.
+Both commands must exit zero. The rejection check requires the specific
+missing-image diagnostic naming the device and compiled target. Missing
+hardware, a driver error, a signal or accepting the incompatible image
+fails the check. The probe queries kernel attributes without launching
+work. Run `scripts/hip/validate.py` separately for the installed extension
+and numerical checks. The opt-in MI210 job records both probe logs.
+
 ### ARCHER2 MI210 validation
 
 Use the direct GNU compiler and explicit CPU LibSci paths below. With GPU modules loaded, the Cray `CC` wrapper
