@@ -135,6 +135,24 @@ host allocation raises `OutOfMemoryError`. Check `host_offload_active`,
 and `host_offload_pinned` (host bytes). `release_workspace()` also returns
 the mapped buffer. Transfer overlap and capacity still need AMD tests (#229).
 
+For tiled layers that would replay a convolution, set `keep_tiles = 0`
+and `tile_host_keep = 1` to save eligible intermediate values on the host.
+A pair of device slots lets one tile copy while the other computes. Set
+`TM_TILE_HOST_FRAC=0.5` before loading to request half the bytes, rounded
+down to whole tiles. Mode `-1` selects a share from host and device budgets.
+`TM_TILE_HOST_MB` sets an explicit automatic host budget in MiB. The default
+mode `0` disables this path. Input offload takes priority when active.
+
+Large buffers register in 128 MiB chunks on a worker. Each transfer waits
+for its slice. A failed registration leaves the remaining pages available
+for synchronous transfers. If the initial allocation fails, the layer
+replays. `memory_report()` shows host bytes allocated (`tile_host_keep_capacity`),
+registered (`tile_host_keep_pinned`) and transferred synchronously after a
+registration failure (`tile_host_keep_pageable_transfers`, both directions
+in the last call). `tile_host_keep_tiles` counts copied tiles across layers.
+Tiled schedules bypass experimental graph replay. AMD validation is
+pending (#242).
+
 On a replaying layer, `keep_narrow` retains values up to a column count
 and `recompute_inputs` rebuilds eligible graph-sized inputs before the
 backward pass. Both are experimental on AMD and off by default (#243 and #245).

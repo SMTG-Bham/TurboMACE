@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add opt-in HIP host storage for tile intermediates, with progressive pinning and byte counters for pageable transfers (#242).
+
 - Allow tiled HIP layers to cache inputs in mapped host memory with optional prefetch. `host_offload` defaults to off pending hardware tests (#229).
 
 - Refresh automatic HIP tile plans when memory pressure changes. External reservations and conservative tile regrowth are opt-in (#244).

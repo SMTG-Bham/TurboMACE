@@ -268,6 +268,7 @@ Change settings on `model.engine`. Inspect [Capability matrix](capabilities.md) 
 | `keep_narrow` | CUDA `64`, HIP `0` | Retain local values with at most this many columns while replaying a tiled layer. Zero replays all widths. |
 | `recompute_inputs` | CUDA `True`, HIP `False` | Rebuild graph-derived inputs just before a replaying tiled layer's backward pass. |
 | `keep_tiles` | Automatic | Keep (1) or recompute (0) intermediate values in tiled CUDA or HIP runs. |
+| `tile_host_keep` | HIP `0` | Copy replayable tile intermediates to host memory automatically (−1), never (0) or whenever eligible (1). |
 | `host_offload` | CUDA `-1`, HIP `0` | Move eligible tiled inputs to pinned host memory automatically (−1), never (0) or whenever eligible (1). |
 | `memory_report()` | — | Inspect engine allocations by category. Some diagnostics overlap. |
 | `release_workspace()` | — | Release per-call buffers. The next evaluation allocates the buffers it needs. |
@@ -500,7 +501,7 @@ Set these before launching Python. The timing of reads varies by switch. This li
 | `TM_TILE_HOST_FRAC=f` | Set the fraction of tiles copied to host within the safety budget. |
 | `TM_TILE_HOST_MB=n` | Set the automatic host-keep budget in MiB, bounded by available process memory. |
 | `TM_TILE_HOST_SHARE=f` | Set the share of available host memory budgeted for tile values (default 0.25). |
-| `TM_TILE_HOST=0/1` | Disable (0) or request (1) keeping tiled intermediate results in pinned host memory. Automatic mode follows the pinned-memory budget and safety margin. |
+| `TM_TILE_HOST=0/1` | Disable (0) or request (1) keeping tiled CUDA intermediate results in pinned host memory. On HIP set `engine.tile_host_keep`. Automatic mode follows the pinned-memory budget and safety margin. |
 | `TM_TILE_KEEP=0/1` | Force replay (0) or retention (1) of tiled CUDA layer values. The default is automatic. |
 | `TM_TILE_LOCAL_IDS=0` | Store global edge IDs in lazy CUDA tile lists. |
 | `TM_TILE_RESERVE_GB=x` | Set the first-call tile growth reserve in GiB (default 1). |

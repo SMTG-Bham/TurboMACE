@@ -719,3 +719,18 @@ def test_offload_registration_fallback_and_prefetch(translator, tmp_path, single
     (tmp_path / "hip_offload.inc").write_text(alloc + kernels)
     flags = ["-O2", "-pthread", "-fno-strict-aliasing"] + (["-DSINGLE"] if single else [])
     run_native_test(tmp_path, "hip_offload_test.cpp", flags=flags, includes=("cpp/src/hip", tmp_path))
+
+
+def test_partial_host_keep_and_registration_lifetime(translator, tmp_path):
+    from hip_generic_ops import _function
+    from support.process_helpers import run_native_test
+
+    translator.generate(ROOT, tmp_path)
+    source = (tmp_path / "hip_offload.hip").read_text()
+    body = "".join(_function(source, name + "(") for name in (
+        "void HipNativeEngineImpl::hk_select", "void HipNativeEngineImpl::hk_join",
+        "void HipNativeEngineImpl::hk_free_host", "bool HipNativeEngineImpl::hk_ensure_host",
+        "void HipNativeEngineImpl::hk_wait", "void HipNativeEngineImpl::hk_copy"))
+    (tmp_path / "host_keep.inc").write_text(body)
+    run_native_test(tmp_path, "hip_host_keep_test.cpp", flags=("-O2", "-pthread"),
+                    includes=("cpp/src/hip", tmp_path), timeout=30)

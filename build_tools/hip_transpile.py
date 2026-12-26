@@ -55,6 +55,10 @@ def adapt(name: str, source: str) -> str:
         source = once(source, '#include "turbomace/cuda_preload.hpp"\n', "")
         source = once(source, _function(source, "void " + preload), "")
     source = transform(name, source)
+    if name == "cuda_engine.hpp":
+        source = once(source, "  bool host_offload_active() const;", """  bool host_offload_active() const;
+  void set_tile_host_keep(int mode);
+  int tile_host_keep() const;""")
     if name == "cuda_graph.cu":
         # Large counts-only graphs and tile-local ids have separate HIP gates.
         source = once(source, _function(source, "static bool local_ids()"),
@@ -173,7 +177,27 @@ def adapt(name: str, source: str) -> str:
         source = once(source, "  impl->release_workspace();", """  impl->release_workspace();
   if (impl->h_host) impl->h_free_host();
   impl->h_list.clear();
+  impl->hk_join();
+  impl->hk_free_host();
+  impl->hk_fail_n = 0;
+  impl->hk_copied = 0;
+  impl->hip_hk_pageable = 0;
   impl->forget_choices();""")
+        source = once(source, "template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {",
+                      """template <class Impl> void CudaEngineT<Impl>::set_tile_host_keep(int mode) {
+  if (mode < -1 || mode > 1) throw std::invalid_argument("tile_host_keep must be -1, 0 or 1");
+  impl->hk_mode = mode;
+  impl->forget_choices();
+  impl->plan_key[0] = -1;
+  impl->drop_graph();
+}
+template <class Impl> int CudaEngineT<Impl>::tile_host_keep() const { return impl->hk_mode; }
+template <class Impl> void CudaEngineT<Impl>::set_host_offload(int mode) {""")
+        source = once(source, '  m["tile_host_keep_pinned"] = int64_t(E.hk_host_n * sizeof(*E.hk_host));',
+                      """  m["tile_host_keep_capacity"] = int64_t(E.hk_host_n * sizeof(*E.hk_host));
+  m["tile_host_keep_pageable_transfers"] = E.hip_hk_pageable;
+  m["tile_host_keep_pinned"] = E.hk_chunked ? int64_t(E.hip_hk_pinned.load()) : m["tile_host_keep_capacity"];""")
+        source = once(source, "    E.hk_copied = 0;", "    E.hk_copied = 0; E.hip_hk_pageable = 0;")
         source = once(source, "void CudaEngineT<Impl>::set_static_io(bool on) { impl->static_io = on; }",
                       "void CudaEngineT<Impl>::set_static_io(bool on) { impl->drop_graph(); impl->static_io = on; }")
         source = once(source, "void CudaEngineT<Impl>::set_input_ptr(int id, uintptr_t ptr, int64_t n, bool per_system) {\n",
@@ -194,7 +218,7 @@ def adapt(name: str, source: str) -> str:
                       "  CB(hipblasSetPointerMode(E.blas, HIPBLAS_POINTER_MODE_HOST));\n"
                       "  CB(hipblasSetAtomicsMode(E.blas, HIPBLAS_ATOMICS_NOT_ALLOWED));\n"
                       "  E.auto_tile = false; E.ckpt_mode = 0; E.h_mode = 0; E.gh_mode = 0;\n"
-                      "  E.regen_mode = 0; E.hk_mode = 0; E.geo_mode = 0;\n"
+                      "  E.regen_mode = 0; E.hk_mode = 0; E.hk_dev_mode = 0; E.geo_mode = 0;\n"
                       "  E.keep_mode = -1; E.lazy_mode = 0; E.narrow_keep = 0;\n"
                       "  E.recompute_inputs = false; E.regrow_tiles = false; E.grow_tiles = false;\n"
                       "  E.node_virial = 1;  // graph-sized geometry/virials; later HIP qualifications\n")
@@ -361,6 +385,8 @@ def adapt(name: str, source: str) -> str:
         source = once(source, "  std::vector<std::unique_ptr<COp>> ops;", """  std::shared_ptr<hip_detail::rtc::AddContext> rtc_add_context;
   hip_detail::TileBudget hip_tile_budget;
   int64_t hip_offload_refusals = 0;
+  std::atomic<size_t> hip_hk_pinned{0};
+  mutable int64_t hip_hk_pageable = 0;
   int hip_sender_width = 0;  // zero selects the conservative block sender
   bool rtc_add_context_tried = false, rtc_add_notice = false;
   std::vector<std::unique_ptr<COp>> ops;""")
@@ -387,6 +413,45 @@ def adapt(name: str, source: str) -> str:
         source = once(source, alloc, region(alloc,
             "  const unsigned hw = std::max(1u, std::thread::hardware_concurrency());",
             "  if (cudaSetDevice(device) != cudaSuccess", "  hip_detail::first_touch(p, bytes);\n"))
+        source = once(source, "  const int64_t ha = host_available();",
+                      "  const int64_t ha = host_available();\n  if (ha < 0) return false;")
+        source = once(source, "  hk_thread = std::thread([this, bytes, dev] {",
+                      "  try {\n    hk_thread = std::thread([this, bytes, dev] {")
+        source = once(source, "    hk_state = p ? 2 : 3;\n  });", """    hk_state = p ? 2 : 3;
+    });
+  } catch (...) {
+    hk_state = 0;
+    hk_pend_n = 0;
+    return false;
+  }""")
+        source = once(source, "if (sync && progressive && bytes > 2 * chunk)",
+                      "if (sync && progressive && chunk && chunk <= (bytes - 1) / 2)")
+        # Each progressive chunk has its own registration. Preserve the
+        # published prefix on failure. The remaining transfers must wait for
+        # the device ring slot before using ordinary pageable memory.
+        source = region(source, "    hk_prog = std::thread([this, p, bytes, dev] {",
+                        "    stale_graph();\n    if (env_flag(\"TM_DEBUG\"))\n      fprintf(stderr, \"tile host keep: %.2f GiB of pinned memory", """    if (!hip_detail::prepare_tiles(*this, p, bytes, chunk,
+        [dev] { return hipSetDevice(dev) == hipSuccess; },
+        [](void* c, size_t n) { return hipHostRegister(c, n, hipHostRegisterDefault) == hipSuccess; })) {
+      std::free(p);
+      hk_host = nullptr;
+      hk_host_n = 0;
+      hk_chunked = false;
+      hk_fail_n = size_t(elems);
+      return false;
+    }
+""")
+        source = once(source,
+                      "    CK(cudaMemcpyAsync(static_cast<char*>(dst) + done, static_cast<const char*>(src) + done, n, kind, hk_stream));",
+                      """    auto* d = static_cast<char*>(dst) + done;
+    const auto* s = static_cast<const char*>(src) + done;
+    if (off0 + done + n <= hip_hk_pinned.load()) {
+      CK(hipMemcpyAsync(d, s, n, kind, hk_stream));
+    } else {
+      CK(hipStreamSynchronize(hk_stream));
+      CK(hipMemcpy(d, s, n, kind));
+      hip_hk_pageable += int64_t(n);
+    }""")
     if name == "cuda_plan.cu":
         source = once(source, "    h_offload = false;\n    return plan(N, grads, tr, dry);",
                       """    ++hip_offload_refusals;

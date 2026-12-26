@@ -206,8 +206,8 @@ FEATURES = (
                             "layers' inputs in pinned host memory) and `TM_CUDA_ALLOCATOR=torch`"),
              hip=_c("partial", "the four controls, with CUDA's spline default; `max_atoms` bounds batches of "
                                "independent structures and shrinks after a typed allocation failure. Experimental "
-                               "`host_offload` uses mapped pinned host memory, off by default. The torch allocator "
-                               "is unavailable. AMD measurements are pending"),
+                               "`host_offload` and `tile_host_keep` use pinned host memory, off by default. "
+                               "The torch allocator is unavailable. AMD measurements are pending"),
              metal=_c("yes", "cubic up to 512 MiB, then quintic up to 1/16 of unified memory (512 MiB to 4 GiB) "
                              "by default. `max_atoms` per MD or relaxation batch. No host offload"))),
     # ---- frontends and workflows

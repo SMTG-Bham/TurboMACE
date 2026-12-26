@@ -64,6 +64,7 @@ void bind_hip_engine(nb::module_& m, const char* name) {
       .def_prop_rw("auto_tile", &Engine::auto_tile, &Engine::set_auto_tile)
       .def_prop_rw("regrow_tiles", &Engine::regrow_tiles, &Engine::set_regrow_tiles)
       .def_prop_rw("reserve_external", &Engine::reserve_external, &Engine::set_reserve_external)
+      .def_prop_rw("tile_host_keep", &Engine::tile_host_keep, &Engine::set_tile_host_keep)
       .def_prop_rw("host_offload", &Engine::host_offload, &Engine::set_host_offload)
       .def_prop_ro("host_offload_active", &Engine::host_offload_active)
       .def_prop_rw("keep_tiles", &Engine::keep_tiles, &Engine::set_keep_tiles)

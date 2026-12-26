@@ -40,7 +40,9 @@ struct BoundaryNative {
   int compute_calls = 0;
   bool checkpoint = false;
   int checkpoint_mode = 0, checkpoint_sets = 0;
-  int offload = 0;
+  int offload = 0, host_keep = 0;
+  void set_tile_host_keep(int v) { assert(hip_test::current_device == 0); host_keep = v; }
+  int tile_host_keep() const { assert(hip_test::current_device == 0); return host_keep; }
   void set_host_offload(int v) { assert(hip_test::current_device == 0); offload = v; }
   int host_offload() const { assert(hip_test::current_device == 0); return offload; }
   bool host_offload_active() const { return false; }
@@ -298,9 +300,12 @@ int main() {
     engine.compute(1, 1, 1, x, indices, indices, indices, indices, shifts, 10, true, true,
                    &energy, force, virial, &node);
     assert(compute2(10) == 6);  // Counts changed even though the public version did not.
+    assert(engine.tile_host_keep() == 0);
     assert(engine.host_offload() == 0 && !engine.host_offload_active());
     assert(!engine.geometry_tiled() && engine.tile_geometry() == 0 && engine.node_virial() == 1);
     for (int v : {-1, 0, 1}) {
+      engine.set_tile_host_keep(v);
+      assert(engine.tile_host_keep() == v);
       engine.set_host_offload(v);
       assert(engine.host_offload() == v && !engine.host_offload_active());
       engine.set_tile_geometry(v);
@@ -308,6 +313,7 @@ int main() {
       assert(engine.tile_geometry() == v && engine.geometry_tiled() == (v == 1) && engine.node_virial() == v);
     }
     for (int v : {-2, 2}) {
+      try { engine.set_tile_host_keep(v); assert(false); } catch (const std::invalid_argument&) {}
       try { engine.set_host_offload(v); assert(false); } catch (const std::invalid_argument&) {}
       try { engine.set_tile_geometry(v); assert(false); } catch (const std::invalid_argument&) {}
       try { engine.set_node_virial(v); assert(false); } catch (const std::invalid_argument&) {}

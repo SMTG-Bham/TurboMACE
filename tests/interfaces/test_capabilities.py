@@ -252,7 +252,8 @@ def test_memory_and_stream_rows_match_the_gpu_bindings():
     hip = (ROOT / "cpp/bindings/hip_engine_binding.cpp").read_text()
     for name in ("memory_report", "release_workspace", "host_offload"):
         assert f'"{name}"' in cuda, f"the CUDA binding no longer has {name}: update the capability matrix"
-    for name in ("memory_report", "release_workspace", "host_offload", "host_offload_active", "wait_stream", "record_stream"):
+    for name in ("memory_report", "release_workspace", "host_offload", "host_offload_active", "tile_host_keep",
+                 "wait_stream", "record_stream"):
         assert f'"{name}"' in hip, f"the HIP binding no longer has {name}: update the capability matrix"
     assert "`host_offload`" in cap.feature("memory")["cells"]["hip"]["note"]
     assert "TM_CUDA_ALLOCATOR" in (ROOT / "python/turbomace/_cuda_alloc.py").read_text()

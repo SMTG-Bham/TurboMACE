@@ -321,3 +321,49 @@ def test_mapped_host_offload(hip_native, variant_cases, precision, prefetch, mon
     e.tile_rows, e.host_offload = 0, 1
     model.compute_graph(graph)
     assert not e.host_offload_active
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_host_keep_full_partial_replay_and_offload(hip_native, variant_cases, precision, monkeypatch):
+    from support.helpers import sample_structures
+    from turbomace import load
+    from turbomace.neighbors import build_graph
+
+    program = variant_cases("three_layers")[0][0]
+    sizes = []
+    for fraction in ("1", "0.5"):
+        monkeypatch.setenv("TM_TILE_HOST_FRAC", fraction)
+        model = load(program, device="hip", precision=precision, radial="spline")
+        e = model.engine
+        assert e.tile_host_keep == 0
+        with pytest.raises(ValueError, match="tile_host_keep"):
+            e.tile_host_keep = -2
+        graph, _, _ = build_graph(sample_structures() * 3, model.r_max, model.species_of)
+        e.tile_geometry, e.tile_rows, e.keep_tiles = 1, 7, 0
+        expected = model.compute_graph(graph, node_energy=True)
+        assert not e.memory_report()["tile_host_keep_tiles"]
+        e.tile_host_keep = 1
+        for _ in range(3):
+            same(expected, model.compute_graph(graph, node_energy=True))
+            report = e.memory_report()
+            assert report["tile_host_keep_tiles"] > 0 and not report["tile_device_keep_tiles"]
+            assert report["tile_host_keep_capacity"] == report["tile_host_keep_pinned"] > 0
+            assert report["tile_host_keep_pageable_transfers"] == 0
+        sizes.append(report["tile_host_keep_pinned"])
+        e.release_workspace()
+        assert not e.memory_report()["tile_host_keep_capacity"]
+        e.host_offload = 1
+        same(expected, model.compute_graph(graph, node_energy=True))
+        assert e.host_offload_active and not e.memory_report()["tile_host_keep_tiles"]
+        e.host_offload = 0
+        same(expected, model.compute_graph(graph, node_energy=True))
+        assert not e.host_offload_active and e.memory_report()["tile_host_keep_tiles"]
+    assert 0 < sizes[1] <= sizes[0] / 2
+
+    monkeypatch.delenv("TM_TILE_HOST_FRAC")
+    monkeypatch.setenv("TM_TILE_HOST_MB", "0")
+    model = load(program, device="hip", precision=precision, radial="spline")
+    e = model.engine
+    e.tile_geometry, e.tile_rows, e.keep_tiles, e.tile_host_keep = 1, 7, 0, -1
+    same(expected, model.compute_graph(graph, node_energy=True))
+    assert not e.memory_report()["tile_host_keep_capacity"]
