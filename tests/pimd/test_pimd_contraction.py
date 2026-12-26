@@ -134,6 +134,9 @@ def test_equilibrium_report_pairs_walkers_for_uncertainty():
     assert result["speedup"] == 3
     assert result["potential_meV_per_molecule"] == dict(mean=3.0, sem=pytest.approx(2.0))
     np.testing.assert_allclose(result["rdf"]["OO"]["sem"], [0., 2.])
+    reverse = paired_comparisons(runs, "four")["full"]
+    assert reverse["speedup"] == pytest.approx(1/3)
+    assert reverse["potential_meV_per_molecule"] == dict(mean=-3.0, sem=pytest.approx(2.0))
     runs["four"]["samples"].pop()
     with pytest.raises(ValueError, match="same walkers"):
         paired_comparisons(runs)
@@ -409,3 +412,37 @@ def test_charged_dispersion_correction_and_restart(device, variant_cases, tmp_pa
         np.testing.assert_array_equal(r.beads, d.beads)
     with pytest.raises(ValueError, match="contraction"):
         pimd(waters, base, **dict(opts, steps=3, contraction=Contraction(base, beads=1)))
+
+
+def test_common_contraction_intervals():
+    from examples.pimd.dispersion_contraction import common_intervals
+
+    assert common_intervals(["full", "1", "4"], 4000) == (4, 80)
+    assert common_intervals(["4", "4/2", "4/4", "4/8"], 4000) == (8, 80)
+    assert common_intervals(["4/3", "4/4"], 120) == (12, 72)
+    assert common_intervals(["4/2", "4/4"], 8) == (4, 8)
+    with pytest.raises(ValueError, match="multiple of 12"):
+        common_intervals(["4/3", "4/4"], 16)
+
+
+def test_contraction_interval_summary(tmp_path, capsys):
+    import json
+    from examples.pimd.dispersion_contraction import main
+
+    sample = dict(walker=2, potential_meV_per_molecule=10., kinetic_cv_meV_per_molecule=7., rdf={"OO": [0., 1.]})
+    runs = {"four": dict(ms_per_step=8, samples=[sample]),
+            "4/8": dict(ms_per_step=4, samples=[dict(sample, potential_meV_per_molecule=12.)])}
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps({"runs": runs}))
+    main(["--summarize", str(path), "--reference", "4"])
+    result = json.loads(capsys.readouterr().out)
+    assert set(result) == {"4/8"}
+    assert result["4/8"]["speedup"] == 2
+    assert result["4/8"]["potential_meV_per_molecule"] == {"mean": 2., "sem": None}
+    path.write_text(json.dumps({"runs": runs, "reference": "four"}))
+    main(["--summarize", str(path)])
+    assert json.loads(capsys.readouterr().out) == result
+    for options in (["--summarize", str(path), "--reference", "full"], ["--reference", "4", "--cases", "base"],
+                    ["--steps", "13", "--cases", "4/8"], ["--molecules", "1"]):
+        with pytest.raises(SystemExit):
+            main(options)

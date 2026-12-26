@@ -113,6 +113,7 @@ BENCHMARKS: Dict[str, Benchmark] = {
     "materials-transfer": Benchmark("bench.materials_transfer", STUDY, "compare energy losses, ridge and matrix optimizers on small periodic datasets with held-out stresses"),
     "hybrid-muon": Benchmark("bench.hybrid_muon", STUDY, "force fine-tuning on rMD17 with Adam everywhere against Muon on the channel matrices plus Adam (turbomace.optim)"),
     "qtb-anharmonic": Benchmark("bench.qtb_anharmonic", STUDY, "QTB leakage in a resonant anharmonic two-atom trap"),
+    "pimd-water": Benchmark("bench.pimd_water", STUDY, "compare water timesteps and sampling masses at equal physical duration"),
     "gle-harmonic": Benchmark("bench.pimd_gle_harmonic", STUDY, "exact finite-timestep harmonic check of a GLE4MD/i-PI thermostat XML"),
     "pimd-adiabatic": Benchmark("bench.pimd_adiabatic_anharmonic", STUDY, "two-bead anharmonic centroid spectra against the adiabatic limit",
                                 (("--cost", "bench.pimd_adiabatic_cost", "harmonic timestep and force-count study for Te-PIGS"),)),

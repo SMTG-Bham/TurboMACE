@@ -275,3 +275,116 @@ def test_sweep_runs_several_piglet_fits_against_one_reference(tmp_path, monkeypa
     monkeypatch.setattr(sys, "argv", [*run, "--piglet-xml", str(first), str(eighth), "--out", str(fresh)])
     with pytest.raises(SystemExit):
         eco_water.main()
+
+
+def test_sampling_motion_uses_physical_masses_and_periodic_images():
+    from bench.pimd_water import molecular_motion
+    from examples.pimd._common import prepared_water
+
+    box = prepared_water(water())
+    before = box.positions
+    after = before.copy()
+    after[:, 0] += .1
+    after[1::3, 0] += .2
+    # Reimaging individual atoms must not move the molecular centre.
+    after += np.arange(6)[:, None] * np.asarray(box.cell)[1]
+    m = box.get_masses()
+    assert molecular_motion([before, after], box) == pytest.approx(.1 + .2 * m[1] / m[:3].sum())
+
+
+def test_water_timesteps_match_observation_times_and_resume_cases(tmp_path, monkeypatch):
+    from bench import pimd as cli, pimd_water as sweep
+    from examples.pimd._common import prepared_water
+
+    path = tmp_path / "sweep.json"
+    args = ["water", "--synthetic", "--walkers", "2", "--walker-batch", "1", "--beads", "2",
+            "--duration-fs", "12", "--discard-fs", "6", "--sample-fs", "6", "--motion-steps", "2",
+            "--molecules", "2", "--output", str(path)]
+    monkeypatch.setattr(sweep, "load_model", lambda args: HarmonicTrap(0.1))
+    monkeypatch.setattr(sweep, "water_box", lambda *args, **kwargs: prepared_water(water()))
+    original = sweep.run_case
+
+    def interrupt(*a):
+        if a[-1][0] == "bcocb-0.5":
+            raise RuntimeError("interrupted trajectory")
+        return original(*a)
+
+    monkeypatch.setattr(sweep, "run_case", interrupt)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        cli.main(args)
+    partial = json.loads(path.read_text())
+    saved = partial["groups"]["pile"]["runs"]
+    assert list(saved) == ["obabo-0.25", "bcocb-0.25"]
+    monkeypatch.setattr(sweep, "run_case", original)
+    monkeypatch.setattr(sweep, "water_box", lambda *a, **kw: pytest.fail("repeated preparation"))
+    report = cli.main(args)
+    assert report == json.loads(path.read_text())
+    group = report["groups"]["pile"]
+    assert report["settings"]["first_sample_fs"] == 6 and report["settings"]["box_seed"] == 11
+    assert group["reference"] == "obabo-0.25"
+    assert len(group["runs"]) == 6 and len(group["case_minus_reference"]) == 5
+    for key, run in group["runs"].items():
+        if key in saved:
+            assert run == saved[key]
+        assert run["timestep_fs"] * run["steps"] == 12
+        assert run["wall_s"] > 0 and run["bead_atom_steps_per_s"] > 0
+        assert [s["walker"] for s in run["samples"]] == [0, 1]
+        for sample in run["samples"]:
+            assert sample["frames"] == 2 and sample[sweep.MOTION] > 0
+            assert all(len(sample["rdf"][pair]) == 50 for pair in ("OO", "OH", "HH"))
+    heavy = group["runs"]["bcocb-H4-2"]
+    ratio = np.asarray(heavy["sampling_masses"]) / report["box"]["masses_u"]
+    np.testing.assert_equal(ratio, [1, 4, 4, 1, 4, 4])
+    assert heavy["free_ring"] == "cayley"
+    diff = group["case_minus_reference"]["bcocb-H4-2"]
+    assert diff["speedup"] == pytest.approx(saved["obabo-0.25"]["wall_s"] / heavy["wall_s"])
+    assert diff[sweep.MOTION]["sem"] >= 0
+    with pytest.raises(SystemExit):
+        cli.main([*args, "--seed", "17"])
+    assert report == json.loads(path.read_text())
+
+
+def test_water_timestep_piglet_each_fit_has_its_own_reference(tmp_path, monkeypatch):
+    from bench import pimd_water as sweep
+
+    start = tmp_path / "box.traj"
+    write(start, water())
+    inputs = []
+    for p in (2, 4):
+        fit = tmp_path / f"fit-{p}.xml"
+        drift, cov = " ".join(["0.12"] * p), " ".join([str(300*p)] * p)
+        fit.write_text(f'<thermostat mode="nm_gle"><A shape="({p},1,1)" units="inversefemtosecond">{drift}</A>'
+                       f'<C shape="({p},1,1)" units="kelvin">{cov}</C></thermostat>')
+        inputs.append(str(fit))
+    path = tmp_path / "report.json"
+    monkeypatch.setattr(sweep, "load_model", lambda args: HarmonicTrap(.1))
+    args = ["--synthetic", "--walkers", "1", "--structure", str(start), "--piglet-xml", *inputs, *inputs,
+            "--duration-fs", "2", "--discard-fs", "0", "--sample-fs", "1", "--output", str(path)]
+    report = sweep.main(args)
+    assert report["settings"]["first_sample_fs"] == 1
+    assert len(report["groups"]) == 2
+    assert set(report["groups"]) == set(report["settings"]["piglet_sha256"])
+    assert sorted(g["beads"] for g in report["groups"].values()) == [2, 4]
+    for g in report["groups"].values():
+        assert g["reference"] == "obabo-0.1"
+        assert {r["seed"] for r in g["runs"].values()} == {sweep.stage_seed(11, 8 * g["beads"] + 4)}
+        assert [r["steps"] for r in g["runs"].values()] == [20, 8, 4]
+        assert all(r["free_ring"] == "exact" and r["sampling_masses"] is None for r in g["runs"].values())
+        for d in g["case_minus_reference"].values():
+            assert d["potential_meV_per_molecule"]["sem"] is None and sweep.MOTION not in d
+    with pytest.raises(SystemExit):
+        sweep.main([*args, "--beads", "4"])
+    fit.write_text(fit.read_text().replace("1200", "1250"))
+    with pytest.raises(SystemExit):
+        sweep.main(args)
+    assert report == json.loads(path.read_text())
+
+
+@pytest.mark.parametrize("flags", [("--beads", "1"), ("--walker-batch", "0"), ("--max-atoms", "-1"),
+                                    ("--duration-fs", "1801"), ("--sample-fs", "4"), ("--molecules", "1")])
+def test_water_sweep_rejects_bad_settings_before_loading(tmp_path, flags, monkeypatch):
+    from bench import pimd_water as sweep
+
+    monkeypatch.setattr(sweep, "load_model", lambda args: pytest.fail("invalid settings loaded the model"))
+    with pytest.raises(SystemExit):
+        sweep.main(["--synthetic", "--output", str(tmp_path / "water.json"), *flags])
