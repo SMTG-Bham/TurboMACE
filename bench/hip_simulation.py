@@ -58,6 +58,13 @@ def validate(model, results, args):
     return suite._accuracy(actual, expected, frames, case, "final frames, TurboMACE CPU fp64 exact radial")
 
 
+def graph_usage(counters):
+    """Distinguish deliberate eager controls, replay and capture fallback."""
+    replay = all(c["graph_captures"] and c["graph_steps"] and not c["graph_fallbacks"] for c in counters)
+    return dict(replayed_every_run=replay, chunks_every_run=all(c["graph_chunks"] > 0 for c in counters),
+                discarded_steps=sum(c["graph_undone_steps"] for c in counters))
+
+
 def measure(args):
     import torch
     from turbomace import _core, _hip_backend, load
@@ -114,6 +121,7 @@ def measure(args):
                timing=timing, memory=memory, counters_including_cold=counters, final_eV_per_atom=energy,
                accuracy=accuracy, repeat_final_energy_equal=all(row == energy[0] for row in energy[1:]))
     if args.policy in DYNAMICS:
+        out["step_graph"] = graph_usage(counters)
         out["mean_temperature_K"] = [float(np.mean(r.log["temperature"][1:])) for r in results]
     if args.policy == "nve":
         out["max_energy_excursion_eV_per_atom"] = [
@@ -134,8 +142,12 @@ def main():
     parser.add_argument("--radial", choices=("spline", "exact"), default="spline")
     parser.add_argument("--steps", type=int, default=32)
     parser.add_argument("--samples", type=int, default=3)
+    parser.add_argument("--require-graph", action="store_true",
+                        help="fail unless every run used captured integrator graphs without fallback")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.require_graph and (args.policy not in DYNAMICS or args.device == "cpu"):
+        parser.error("--require-graph needs a dynamics policy and an AMD device")
     if args.device != "cpu" and not args.device.isdecimal():
         parser.error("--device requires a nonnegative card index or cpu")
     if min(args.steps, args.samples, args.batch) < 1 or (args.max_atoms is not None and args.max_atoms < 1):
@@ -148,6 +160,8 @@ def main():
     args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     if not report["accuracy"]["passed"]:
         raise SystemExit("final-frame accuracy check failed")
+    if args.require_graph and not report["step_graph"]["replayed_every_run"]:
+        raise SystemExit("requested step replay was absent or fell back to eager execution")
 
 
 if __name__ == "__main__":

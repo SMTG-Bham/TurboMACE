@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add experimental ROCm integrator replay with `TM_HIP_MD_GRAPH=1` and
+  `TM_MD_SYNC` above one. Honour the snapshot limit after eager steps,
+  restore component and generator state on fallback, and preserve the
+  retained forces when an NPT batch needs to split on retry (#262).
+
 - Run the shared path-integral sampler on a single ROCm device with
   `TM_HIP_PIMD=1`. Add resident bead, microbatch, restart and socket checks
   for AMD qualification (#269).

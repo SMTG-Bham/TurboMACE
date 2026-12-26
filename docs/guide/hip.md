@@ -145,13 +145,37 @@ opt = Relaxation(model, optimizer=FIRE(), cell=NoCell(), batching="batched")
 relaxed = opt.run(trajectory.atoms, steps=50, fmax=0.05)
 ```
 
-The drivers use ROCm tensors for integration and optimisation. CUDA-specific
-native step kernels and step graphs are disabled. The driver waits for
+The drivers use ROCm tensors for integration and optimisation. NVIDIA-specific
+kernels stay disabled. Step graphs require a separate opt-in. The driver waits for
 caller-stream work before releasing the workspace after an allocation error.
 For a first check, run
 `python -m pytest -m hip tests/backends/hip/test_hip_drivers.py`.
 Use `python -m bench.hip_simulation --help` to time full runs and compare the
 returned energies, forces and available stresses with CPU fp64 evaluations.
+
+### Compare eager and captured integration
+
+The default on ROCm is one host synchronisation per MD step. Use
+`TM_MD_SYNC=8` for bounded speculative chunks. Add `TM_HIP_MD_GRAPH=1`
+to capture eligible integrator halves in ROCm PyTorch. The force call runs
+between the halves, so rebuilding the neighbour graph does not capture new
+edges into the integrator. The snapshot ring uses the same memory limit
+even when the first step runs eagerly. Capture failure restores the state
+and generator and warns before continuing eagerly.
+
+Constraints, PLUMED, native biases and components without graph support
+stay off the captured path. Set `TM_MD_GRAPH=0` to keep eager chunks or
+`TM_MD_SYNC=1` to disable speculation. Graph replay is experimental (#262).
+
+```bash
+TM_MD_SYNC=8 TM_HIP_MD_GRAPH=1 python -m bench.hip_simulation --model MODEL.tmace --policy nvt --steps 100 --require-graph --output replay.json
+```
+
+For controls, omit `--require-graph` and repeat with `TM_HIP_MD_GRAPH=0`
+and both sync settings. Use a different output file for each case. Inspect
+`graph_setup_seconds`, `graph_captures`, `graph_steps`, `graph_undone_steps`,
+`graph_chunks` and `host_syncs` alongside full-run timing and memory.
+`--require-graph` fails if any run skipped replay or fell back.
 
 ## Run a torch-sim state on ROCm
 
