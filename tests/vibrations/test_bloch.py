@@ -63,7 +63,14 @@ def test_force_constants_equal_the_fourier_sum_of_a_supercell_hessian(variant):
     qs = np.array([[0.5, 1 / 3, 0.0], [0.0, 2 / 3, 0.5], [0.5, 0.0, 0.5]])
     sc = prim.repeat((2, 3, 2))
     H = supercell_hessian(program, sc)
-    phi = force_constants(program, prim, qs)
+    phi = force_constants(program, prim, qs, method="copies")
+    # The tangent path uses one primal, no copies per q. Check complex
+    # directions across batches that split both the seed and wave-vector axes.
+    op = BlochHessian(program, prim, qs, method="tangent", batch_size=4)
+    assert op._positions.shape == (len(prim), 3)
+    rng = np.random.default_rng(54)
+    v = rng.normal(size=(3, 9, 2)) + 1j * rng.normal(size=(3, 9, 2))
+    np.testing.assert_allclose(op.matvec(v), phi @ v, rtol=1.e-11, atol=1.e-11)
     for q, p in zip(qs, phi):
         ref = fourier(H, prim, sc, q)
         scale = np.abs(ref).max()
@@ -109,6 +116,26 @@ def test_square_wavevector_batch_still_builds_all_columns():
                                rtol=0, atol=1.e-11)
 
 
+def test_tangent_reuses_the_force_graph_for_different_directions():
+    at = triclinic()
+    qs = np.array([[.123, .45, .1], [.4, .25, .1]])
+    program = variant_export("residual")
+    ref = BlochHessian(program, at, qs, method="copies")
+    bh = BlochHessian(program, at, qs, method="tangent", batch_size=3)
+    assert bh.energy == pytest.approx(ref.energy, abs=1.e-12)
+    phi = ref.matrices()
+    v = np.eye(9, 2) + 1j * np.eye(9, 2)[::-1]
+    np.testing.assert_allclose(bh.matvec(v), phi @ v, atol=1.e-11)
+    np.testing.assert_array_equal(bh.matvec(np.zeros(9)), np.zeros((2, 9, 1)))
+    np.testing.assert_allclose(bh.matrices(), phi, atol=1.e-11)
+    np.testing.assert_allclose(bh.matvec(v[:, 0])[..., 0], phi @ v[:, 0], atol=1.e-11)
+    op32 = BlochHessian(program, at, qs, method="tangent", dtype=torch.float32, batch_size=1)
+    np.testing.assert_allclose(op32.matvec(v), phi @ v, atol=1.e-4 * np.abs(phi).max())
+    for opts, key in [({"method": "other"}, "method"), ({"batch_size": 0}, "batch_size")]:
+        with pytest.raises(ValueError, match=key):
+            BlochHessian(program, at, qs, **opts)
+
+
 def test_dynamical_matrices_and_refusals():
     """Mass weighting and phonon energies (three zero modes at Gamma, negative for an unstable mode); structures and
     programs the method does not cover are refused."""
@@ -124,7 +151,10 @@ def test_dynamical_matrices_and_refusals():
                                eig * (energies[np.abs(eig) > 0].ravel()[0] ** 2 /
                                       np.abs(eig[np.abs(eig) > 0]).ravel()[0]), rtol=1e-9, atol=1e-12)
     assert np.sort(np.abs(energies[0]))[:3].max() < 1e-6 * np.abs(energies).max()
-    D2, _ = dynamical_matrices(program, prim, qs, masses=2 * prim.get_masses())
+    D2, _ = dynamical_matrices(program, prim, qs, masses=2 * prim.get_masses(), method="tangent")
+    for masses in ([1.], [1., 2., 0.], [1., np.nan, 2.]):
+        with pytest.raises(ValueError, match="masses"):
+            dynamical_matrices(program, prim, qs, masses=masses)
     np.testing.assert_allclose(D2, D / 2, atol=1e-12 * np.abs(D).max())
     with pytest.raises(ValueError, match="periodic"):
         BlochHessian(program, Atoms("HC", positions=[[0, 0, 0], [1, 0, 0]], cell=[5, 5, 5], pbc=[1, 1, 0]), qs)
@@ -197,7 +227,7 @@ def test_polar_limit_at_gamma():
     becs -= becs.mean(axis=0)
     eps = np.array([[3.1, 0.3, -0.6], [0.3, 2.1, 0.2], [-0.6, 0.2, 4.2]])
     response = dict(becs=becs, dielectric=eps)
-    energies, modes = gamma_limit(program, prim, direction, modes=True, **response)
+    energies, modes = gamma_limit(program, prim, direction, modes=True, method="tangent", **response)
     projected = np.einsum("a,iab->ib", direction, becs).ravel()
     phi = force_constants(program, prim, [[0, 0, 0]])[0].real
     dipole = units._e * 1e10 / (units._eps0 * prim.get_volume() * (direction @ eps @ direction))  # eV/A^2/e^2

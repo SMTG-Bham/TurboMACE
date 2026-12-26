@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Batch complex Bloch Hessian products on one primitive-cell force graph with `method="tangent"`. The three-copy reference now uses one product per complex direction (#783).
+
 - Fix incomplete Bloch force constants when the number of wave vectors equals three times the primitive cell atom count (#783).
 
 - Estimate two-well tunnelling splittings with `pimd_splitting`, mixed closing springs and independent replicas per quadrature point (#1089).
