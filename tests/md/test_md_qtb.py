@@ -97,6 +97,47 @@ def test_legacy_noise_records_need_the_original_filter():
     np.testing.assert_array_equal(resumed.atoms.get_momenta(), whole.atoms.get_momenta())
 
 
+def test_element_spectra_pool_periodograms_within_each_structure():
+    # Two H atoms carry unequal powers. Taking the mean of their residuals
+    # instead of pooling the two spectra first would give zero.
+    bath = AdaptiveQTB(friction=.05, cutoff=15000., segment=32, memory=0., rate=.1, group_by="element")
+    st = bath_state(bath, 300., atoms=4)
+    st.items = [Atoms("HOH"), Atoms("H")]
+    st.S = 2
+    st.system[-1] = 1
+    t = torch.arange(bath.segment, dtype=torch.float64)
+    wave = torch.cos(2*np.pi*3*t/bath.segment)
+    st.cstate["velocity"][:] = wave * wave.new_tensor([1., 1., 2., 1.])[:, None, None]
+    st.cstate["noise"][:] = (bath.friction * np.sqrt(st.timestep/(2*bath.friction))
+                             * wave * wave.new_tensor([2., 1., 1., .5])[:, None, None])
+    bath._adapt(st)
+    # For H of the first structure, cross = 2+2 and loss = 1+4.
+    expected = np.array([-1/9, 0., -1/9, -1/3])
+    np.testing.assert_allclose(st.cstate["residual"][:, 3], expected, atol=1e-14)
+    np.testing.assert_allclose(st.cstate["coupling"][:, 3], np.exp(bath.rate * expected), atol=1e-14)
+    for key in ("cross", "power", "residual", "coupling"):
+        assert torch.equal(st.cstate[key][0], st.cstate[key][2])
+    assert "group_by" not in AdaptiveQTB().to_dict()
+    assert not bath._matches_bath(AdaptiveQTB(friction=.05, cutoff=15000., segment=32, memory=0., rate=.1).to_dict())
+    with pytest.raises(ValueError, match="group_by"):
+        AdaptiveQTB(group_by="system")
+
+
+def test_empty_domain_joins_the_element_spectrum_reduction():
+    from types import SimpleNamespace
+    from ase.data import chemical_symbols
+
+    bath = AdaptiveQTB(segment=16, group_by="element")
+    st = bath_state(bath, 300., atoms=0)
+    st.dom = SimpleNamespace(atoms=SimpleNamespace(numbers=torch.empty(0, dtype=torch.int64)))
+    reductions = []
+    st.comm = SimpleNamespace(allreduce=reductions.append)
+    bath._adapt(st)
+    assert len(reductions) == 1
+    assert reductions[0].shape == (len(chemical_symbols), 2 * 9 + 1)
+    assert not reductions[0].any()
+
+
 def test_fdt_update_scales_noise_by_frequency():
     bath = AdaptiveQTB(friction=0.05, cutoff=15000, segment=32, memory=0, rate=0.1)
     st = bath_state(bath, 300.)
@@ -113,9 +154,10 @@ def test_fdt_update_scales_noise_by_frequency():
 
 
 @pytest.mark.parametrize("bath, split", [(QTB(segment=16), 19), (AdaptiveQTB(segment=16), 3),
-                                         (AdaptiveQTB(segment=16), 19)])
+                                         (AdaptiveQTB(segment=16), 19),
+                                         (AdaptiveQTB(segment=16, group_by="element"), 19)])
 def test_single_device_restart_and_batch_independence(tmp_path, bath, split):
-    atoms = Atoms("HHe", positions=[[.14, .07, .23], [.78, -.02, -.15]])
+    atoms = Atoms("HHeH", positions=[[.14, .07, .23], [.78, -.02, -.15], [1.13, 0., -.14]])
     md = MD(HarmonicTrap(2.0), ensemble=NVT(bath), timestep=0.4, seed=11, log_interval=2, fix_com=False)
     assert ensemble_from_dict(md.ensemble.to_dict()) == md.ensemble
     whole = md.run([atoms, atoms.copy()], steps=37, temperature=[200, 300], structure_ids=[8, 20])[1]

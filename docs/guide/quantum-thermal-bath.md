@@ -42,6 +42,15 @@ Anharmonic coupling can transfer too much energy from a stiff vibration to a sof
 
 For continuation, keep the endpoint atoms, thermostat, seed, temperature, timestep, structure ID and centre-of-mass setting. ASE trajectory files preserve the endpoint bath state.
 
+The default bath adapts each atom separately. With
+`AdaptiveQTB(group_by="element")`, atoms of the same element in **one structure**
+share their feedback. The bath averages the velocity power and cross spectra
+before computing the residual. Separate structures never share feedback.
+This can reduce noise when several sites have similar spectra. Chemically distinct
+sites and different isotopes of an element then receive the same multiplier, so
+inspect their observables separately. Domain runs reduce these spectra across
+ranks once per segment. Use the same grouping when restarting.
+
 For a reproducible leakage check, run `python -m bench.qtb_anharmonic` from the repository. In its coupled 700 and 1400 cm⁻¹ oscillator pair at 80 K and friction 0.010 fs⁻¹, adaptive feedback raised the high-mode kinetic energy by 3.93 ± 0.51 meV per Cartesian direction and lowered the low-mode energy by 2.77 ± 0.40 meV. These are paired changes from ordinary QTB, with one standard error across 48 pairs. Both baths retained some leakage.
 
 ## Liquid water: check against path integrals

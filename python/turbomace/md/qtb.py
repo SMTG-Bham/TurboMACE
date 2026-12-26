@@ -152,23 +152,70 @@ class QTB(RestartableBath, Thermostat):
         return atoms, self.segment // 2 + 1
 
 
+def _element_groups(st):
+    """One group per (structure, atomic number), rebuilt when atoms migrate."""
+    from .._segsum import Segments
+
+    if hasattr(st, "dom"):
+        # The domains of a single structure may contain different elements
+        # or no atoms at all. Use the same reduction slots on every rank.
+        from ase.data import chemical_symbols
+
+        return Segments(st.dom.atoms.numbers.long(), len(chemical_symbols))
+
+    import numpy as np
+
+    index, total = [], 0
+    for item in st.items:
+        elements, inverse = np.unique(item.numbers, return_inverse=True)
+        index.append(inverse + total)
+        total += len(elements)
+    host = np.concatenate(index)
+    return Segments.from_host(torch.as_tensor(host, dtype=torch.long, device=st.mass.device), host, total)
+
+
+def _element_spectra(st, cross, power):
+    """Pool the two periodograms before forming their ratio, keeping per-atom state."""
+    plan = st.cached("qtb_elements", lambda: _element_groups(st))
+    sums = plan.sum(torch.cat((cross, power, cross.new_ones((len(cross), 1))), dim=1))
+    if hasattr(st, "dom"):
+        st.comm.allreduce(sums)
+    means = sums[:, :-1] / sums[:, -1:].clamp_min(1)
+    return means[plan.index].chunk(2, dim=1)
+
+
 class AdaptiveQTB(QTB):
-    """Adaptive random-force QTB (adQTB-r) with one spectral coupling per atom, averaged over x/y/z.
+    """Adaptive random-force QTB (adQTB-r) with spectral couplings averaged over x/y/z.
 
     The dissipative friction is constant. Each block updates the positive noise power multiplier
     so Re C_vR = m gamma_r C_vv. ``rate`` controls the maximum logarithmic update per block and
     ``memory`` the weight of earlier spectra in the exponentially averaged periodograms.
+    By default each atom adapts separately. With ``group_by="element"``, average
+    the velocity and cross spectra of atoms of the same element within a system
+    before updating their shared coupling. Isotopes of one element then share
+    a coupling, while separate systems always adapt independently.
     The cutoff and ``smooth`` option are the same as for :class:`QTB`.
     """
 
-    params = QTB.params + ("rate", "memory")
+    params = QTB.params + ("rate", "memory", "group_by")
     state_tags = dict(QTB.state_tags, velocity="atom", coupling="atom", cross="atom", power="atom", residual="atom")
     adaptive = True
 
-    def __init__(self, friction=0.002, cutoff=5000., segment=256, rate=0.03, memory=0.9, *, smooth=True):
+    def __init__(self, friction=0.002, cutoff=5000., segment=256, rate=0.03, memory=0.9, *, smooth=True,
+                 group_by="atom"):
         super().__init__(friction, cutoff, segment, smooth=smooth)
+        if group_by not in ("atom", "element"):
+            raise ValueError("group_by must be 'atom' or 'element'")
+        self.group_by = group_by
         self.rate = number("rate", rate, maximum=1.0)
         self.memory = number("memory", memory, positive=False, minimum=0., maximum=1., open_max=True)
+
+    def to_dict(self):
+        saved = super().to_dict()
+        if self.group_by == "atom":
+            # Domain restarts compare the serialised dictionaries verbatim.
+            del saved["group_by"]
+        return saved
 
     def init_state(self, st):
         data = super().init_state(st)
@@ -183,15 +230,22 @@ class AdaptiveQTB(QTB):
     def _adapt(self, st):
         data = st.cstate
         if not len(st.mass):
+            if self.group_by == "element" and hasattr(st, "dom"):
+                # Empty ranks skip the FFT but must join the same collective.
+                _element_spectra(st, data["cross"], data["power"])
             return
         window = st.cached(("qtb_window", self.segment),
                            lambda: torch.hann_window(self.segment, device=st.vel.device, dtype=st.vel.dtype))
         # u = sqrt(m) v and r = R/sqrt(m); the common FFT normalisation cancels in the residual.
         u = torch.fft.rfft(data["velocity"] * window)
         r = torch.fft.rfft(data["noise"] * window) * math.sqrt(2 * self.friction / st.timestep)
+        cross = (u.conj() * r).real.mean(1)
+        power = u.abs().square().mean(1)
+        if self.group_by == "element":
+            cross, power = _element_spectra(st, cross, power)
         # Exponential averages written out: torch's lerp, like add_(alpha=), is batch-dependent on arm64.
-        data["cross"] = data["cross"] + ((u.conj() * r).real.mean(1) - data["cross"]) * (1 - self.memory)
-        data["power"] = data["power"] + (u.abs().square().mean(1) - data["power"]) * (1 - self.memory)
+        data["cross"] = data["cross"] + (cross - data["cross"]) * (1 - self.memory)
+        data["power"] = data["power"] + (power - data["power"]) * (1 - self.memory)
         loss = self.friction * data["coupling"] * data["power"]
         # Dimensionless FDT imbalance. A positive value means too little energy at this frequency.
         denom = data["cross"].abs() + loss
