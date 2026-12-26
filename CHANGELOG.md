@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add an experimental `turbomace.gaudi.GaudiPolarModel` for single-card parity checks.
+  The local network runs on the card and a float64 PyTorch readout on the host contributes
+  electrostatic energies, charges, dipoles and derivatives. Gaudi2 validation is pending (#190).
+
 - Add experimental Gaudi2 HCCL feature exchange to `DomainSystem`. Both the build flag
   and the per-system transport are opt-in. The default exchange still uses Gloo (#433).
 

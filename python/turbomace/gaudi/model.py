@@ -1169,6 +1169,7 @@ class GaudiModel:
         self._n_owned = None  # set_owned_rows: atoms 0..n_owned-1 are owned, the rest ghosts (energy seed)
         self._halo_perm = None  # input order of the device's real nodes for the current domain-decomposed call
         self._prepared = None  # prepare_graph: (species, system, sender, receiver, image shifts, S, version)
+        self._polar_call = None  # GaudiPolarModel: host readout and additional gradient seeds (#190)
         self.reuse_topology = True
         self._dgeo_step = False  # the last _upload took the device-geometry path (#167); part of the plan key
         self.live_edges = True  # skin lists: only edges inside r_max reach the card (_graph_edges_host)
@@ -2205,9 +2206,11 @@ class GaudiModel:
             rt.sync()
             return self._energies(e_op, e_bufs, species)
 
+        # The polar host calculation needs the forward values even in energy-only calls.
+        # Its seeds share the existing accumulator with the local energy derivatives.
+        grads: Dict[str, int] = self._polar_call(self, vals, need_grad) if self._polar_call is not None else {}
         if not need_grad:
             return energies()
-        grads: Dict[str, int] = {}
         n_acc = [0]
 
         def acc(name, addr):
@@ -2574,7 +2577,8 @@ class GaudiModel:
         rt = self.rt
         if not self.host_malloc_tuned and up[2] >= self.MALLOC_MIN_EDGES:
             self.host_malloc_tuned = tune_host_malloc()
-        if not (self.plans and self._halo is None and need_grad and 0 < up[2] < self.PLAN_MAX_EDGES):
+        if not (self.plans and self._halo is None and self._polar_call is None and need_grad
+                and 0 < up[2] < self.PLAN_MAX_EDGES):
             self._upload(*up)
             return self._evaluate(species, need_grad)
         self._replay_last = None
@@ -3273,6 +3277,8 @@ class GaudiModel:
         perm, sp_sorted, up = self._graph_edges_host(pos, sp, snd, rcv, sh, version=version)
         # device rows of the owned atoms and of the halo, made in _run once the device graph (self.g) exists
         self._halo_perm = perm if self._halo is not None else None  # owned-only seed only while a halo is set
+        if self._polar_call is not None:
+            self._polar_call.geometry = (perm, pos, sp, sys_)
         if self.node_inputs:
             self.set_features(sys_[perm], S, features)
         job = None

@@ -24,7 +24,7 @@ def _split(program: Program):
     state in the local electron energy. Sharing the hidden states avoids sending both their
     projections and the original rows, and keeps small, irregular multipole blocks off the card.
     """
-    if not program.meta.get("polar") or program.ops[-1].op != "energy":
+    if not program.meta.get("polar") or not program.ops or program.ops[-1].op != "energy":
         raise ValueError("expected a MACE-POLAR program ending in a scalar energy")
     ops, energy = program.ops[:-1], program.ops[-1]
     if "n_heads" in energy.attrs:
@@ -67,12 +67,14 @@ def _split(program: Program):
         if host:
             attrs["shift"] = 0.
         final = replace(energy, inputs=terms, attrs=attrs)
-        needed = {v for op in [*sequence, final] for v in op.params.values()}
-        tensors = {k: program.tensors[k] for k in needed}
         if host:  # element baselines and the energy shift belong to the local energy exactly once
+            needed = {v for op in [*sequence, final] for v in op.params.values()}
+            tensors = {k: program.tensors[k] for k in needed}
             key = final.params["e0"]
             tensors[key] = np.zeros_like(tensors[key])
-        return Program(meta, [*sequence, final], tensors)
+        else:  # metadata can also name weights, e.g. for a joint embedding
+            tensors = dict(program.tensors)
+        return replace(program, meta=meta, ops=[*sequence, final], tensors=tensors)
 
     base = part(local, backbone, {k: v for k, v in program.meta.items() if k != "polar"}, False)
     stage = part(extra, tail, dict(program.meta), True)
@@ -85,9 +87,12 @@ class _HostStage:
     def __init__(self, program, layout):
         from ..reference.executor import ReferenceExecutor
 
+        import torch
+
         self.program = program
         self.layout = layout
-        self.consts = ReferenceExecutor(program).consts
+        with torch.inference_mode(False):
+            self.consts = ReferenceExecutor(program).consts
 
     def evaluate(self, values, positions, species, system, cells, pbc, inputs, derivatives):
         import torch
@@ -148,3 +153,202 @@ class _HostStage:
                 seeds[name] = rest[i:i + len(blocks)]
                 i += len(blocks)
         return out, seeds
+
+
+class _PolarCall:
+    """Bridge the element-sorted, channel-padded card layout to the unpadded host readout."""
+
+    def __init__(self, stage, count, cells, pbc, charges, spins, fields):
+        from ..polar import set_inputs
+
+        self.stage = stage
+        set_inputs(self, count, cells, pbc, charges, spins, fields)
+        self.geometry = self.result = None
+        self.stats = {}
+
+    def set_system_inputs(self, count, cells, pbc, charge, spin, field):
+        self.cells = cells.reshape(count, 3, 3)
+        self.pbc = pbc.reshape(count, 3).astype(bool)
+        self.inputs = dict(total_charge=charge, total_spin=spin, external_field=field.reshape(count, 3))
+        if not np.isfinite(cells).all():
+            raise ValueError("non-finite polar cell")
+
+    def __call__(self, model, vals, derivatives):
+        import time
+
+        perm, pos, species, system = self.geometry
+        n = len(perm)
+        if model._node_sel is not None or n != model.g["N"]:
+            raise RuntimeError("Gaudi polar calls require an unpadded atom list")
+        if n == 0 or np.any(system < 0) or np.any(system >= len(self.cells)) or np.any(
+                np.bincount(system, minlength=len(self.cells)) == 0):
+            raise ValueError("Gaudi polar calls need a nonempty structure per system")
+
+        # Queue the downloads together. Each value has one buffer with the blocks back to back.
+        raw = {}
+        for name, blocks in self.stage.layout.items():
+            stored = model.bmeta[name]
+            if len(blocks) != len(stored) or any(c > C or l != L for (c, l), (C, L) in zip(blocks, stored)):
+                raise RuntimeError(f"unexpected layout for Gaudi polar input {name}")
+            buf = model._pinned("polar:" + name, model._size(name), np.float32)
+            raw[name] = model.rt.d2h_async(vals[name], buf)
+        model.rt.sync()
+        start = time.perf_counter()
+        inv = np.empty_like(perm)
+        inv[perm] = np.arange(n)
+        values = {}
+        for name, blocks in self.stage.layout.items():
+            src = model._halo_blocks(name, raw[name])
+            values[name] = [v[inv, :, :c] for v, (c, _) in zip(src, blocks)]
+        self.result, seeds = self.stage.evaluate(values, pos, species, system, self.cells, self.pbc,
+                                                 self.inputs, derivatives)
+        elapsed = time.perf_counter() - start
+        addresses = {}
+        for name, grads in seeds.items():
+            # The downloads have completed. Use their layout for the upload, with zero adjoints
+            # for the artificial channels that pad_channels introduced.
+            target = raw[name]
+            target.fill(0.)
+            for dest, g in zip(model._halo_blocks(name, target), grads):
+                dest[:, :, :g.shape[2]] = g[perm]
+            addresses[name] = model._put_async("polar_seed:" + name, target)
+        total = sum(a.nbytes for a in raw.values())
+        self.stats = dict(host_seconds=elapsed, download_bytes=total, upload_bytes=total if derivatives else 0)
+        return addresses
+
+    def finish(self, local):
+        """The card already differentiated through the hidden states. Add the direct terms once."""
+        extras = self.result
+        if extras is None:
+            raise RuntimeError("the Gaudi polar readout did not run")
+        tensor = hasattr(local["energy"], "detach")
+        if tensor:
+            import torch
+        for key, value in extras.items():
+            if key in ("forces", "dE_dstrain", "node_energy") and key not in local:
+                continue
+            v = torch.from_numpy(value) if tensor else value
+            local[key] = local[key] + v if key in local else v
+        return local
+
+
+class GaudiPolarModel:
+    """Experimental MACE-POLAR evaluator on one Gaudi2, for parity and profiling (#190).
+
+    The card runs the local network in float32. The field readouts and electrostatics run
+    synchronously in float64 on the host via the PyTorch reference executor. No recorded
+    plans, dispersion or domain decomposition. Requires PyTorch on the host.
+
+    Parameters
+    ----------
+    program : Program or path-like
+        Single-head POLAR program or its exported ``.tmace`` file.
+    card : int, optional
+        Gaudi2 module ID, as for :class:`~turbomace.gaudi.GaudiModel`.
+    n_int : int, optional
+        Number of spline intervals for the local network.
+    """
+
+    device, precision, radial = "hpu", "fp32", "spline"
+    dispersion = spline_tol = None
+    is_polar = takes_system_inputs = True
+    is_metal = is_cuda = supports_domains = False
+
+    def __init__(self, program, *, card=None, n_int: int = 4096):
+        from .model import GaudiModel
+
+        self.program = program if isinstance(program, Program) else Program.load(program)
+        base, tail, layout = _split(self.program)
+        self._stage = _HostStage(tail, layout)
+        self._local = GaudiModel(base, card=card, plans=False, n_int=n_int)
+        self.card = self._local.card
+        self.r_max = self._local.r_max
+        self.last_polar_stats = {}
+
+    @property
+    def engine(self):
+        """Expose the usual element-selection and graph-preparation methods to host drivers."""
+        return self._local
+
+    def species_of(self, numbers):
+        """Model element index of each atomic number."""
+        return self._local.species_of(numbers)
+
+    def release_workspace(self):
+        """Release reusable card buffers, returning the number of bytes released."""
+        return self._local.release_workspace()
+
+    def memory_report(self):
+        """Device buffers and their sizes, excluding host autograd storage."""
+        return self._local.memory_report()
+
+    def _evaluate(self, count, cells, pbc, charges, spins, fields, evaluate):
+        if self._local._polar_call is not None:
+            raise RuntimeError("a Gaudi polar evaluation is already in progress")
+        self.last_polar_stats = {}
+        call = _PolarCall(self._stage, count, cells, pbc, charges, spins, fields)
+        self._local._polar_call = call
+        try:
+            out = call.finish(evaluate())
+            self.last_polar_stats = call.stats
+            return out
+        finally:
+            self._local._polar_call = None
+
+    def compute_graph(self, g, forces: bool = True, virial: bool = True, node_energy: bool = False,
+                      features=None, *, cells=None, pbc=None, atomic_numbers=None, total_charges=None,
+                      total_spins=None, external_fields=None) -> dict:
+        """Evaluate a prebuilt graph and per-system polar inputs, returning NumPy arrays.
+
+        As in :meth:`turbomace.TurboMACE.compute_graph`, supply cells and periodic flags
+        even for open systems. The graph uses model species indices and Cartesian shifts.
+        """
+        return self._evaluate(int(g.n_systems), cells, pbc, total_charges, total_spins, external_fields,
+                              lambda: self._local.compute_graph(g, forces, virial, node_energy, features,
+                                                               cells=cells, pbc=pbc))
+
+    def compute_torch(self, positions, species, system, sender, receiver, shifts, n_systems: int,
+                      version: int = -1, forces: bool = True, virial: bool = True, features=None,
+                      node_energy: bool = False, *, check_geometry: bool = False, cells=None, pbc=None,
+                      atomic_numbers=None, total_charges=None, total_spins=None, external_fields=None,
+                      host_cells=None):
+        """Evaluate CPU tensors with the polar inputs of :meth:`turbomace.TurboMACE.compute_torch`."""
+        def evaluate():
+            return self._local.compute_torch(positions, species, system, sender, receiver, shifts, n_systems,
+                                             version, forces, virial, features, node_energy,
+                                             check_geometry=check_geometry, cells=cells, pbc=pbc)
+
+        return self._evaluate(int(n_systems), cells, pbc, total_charges, total_spins, external_fields, evaluate)
+
+    def _compute_built(self, atoms_list, g, cells, pbcs, forces, stress, node_energy, single, features=None,
+                       atom_virial=False):
+        from ..embedding import features_from_atoms
+        from ..model import TurboMACE
+        from ..polar import system_inputs
+
+        if atom_virial:
+            raise NotImplementedError("per-atom virials are not available on the Gaudi backend")
+        if self._local.node_inputs and features is None:
+            features = features_from_atoms(self.program, atoms_list)
+        res = self.compute_graph(g, forces, stress, node_energy, features or None, cells=cells, pbc=pbcs,
+                                 **system_inputs(atoms_list, polar=True))
+        return TurboMACE._finish(self, res, cells, pbcs, forces, stress, node_energy, single)
+
+    def compute(self, atoms_list, forces: bool = True, stress: bool = True, node_energy: bool = False,
+                max_atoms=None, response: bool = False) -> dict:
+        """Evaluate an ASE structure or a batch, reading charge, spin and field from ``atoms.info``.
+
+        Returns the polar outputs of :meth:`turbomace.TurboMACE.compute`. Like GaudiModel,
+        the whole batch is evaluated together regardless of ``max_atoms``.
+        """
+        from ..model import _atoms_sequence
+        from ..neighbors import build_graph
+
+        atoms_list, single = _atoms_sequence(atoms_list)
+        if response:
+            from ..response import compute_with_response
+
+            return compute_with_response(self, atoms_list, single, forces=forces, stress=stress,
+                                         node_energy=node_energy, max_atoms=max_atoms)
+        g, cells, pbcs = build_graph(atoms_list, self.r_max, self.species_of)
+        return self._compute_built(atoms_list, g, cells, pbcs, forces, stress, node_energy, single)

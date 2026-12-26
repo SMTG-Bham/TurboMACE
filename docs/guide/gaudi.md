@@ -489,6 +489,45 @@ and 7,212 atoms in 110 ms per call (66k atom-steps/s): its density normalisation
 98,304 water atoms in 150 ms (655k atom-steps/s). MACE-OMOL-0 extra large: 1,536 atoms in 107 ms (14k
 atom-steps/s).
 
+## Experimental MACE-POLAR evaluation
+
+`GaudiPolarModel` is an explicit opt-in for checking single-head MACE-POLAR programs on one card (#190).
+The usual `tm.load(..., device="hpu")` path still refuses polar programs. Start with small systems
+and compare to the CPU engine before using the results. Parity on a Gaudi2 is pending.
+
+```python
+from turbomace.gaudi import GaudiPolarModel
+
+polar = GaudiPolarModel("polar-1-s.tmace")
+result = polar.compute(atoms, node_energy=True)
+print(result["charges"], result["dipole"])
+print(polar.last_polar_stats)
+```
+
+The local network runs in float32 on the card. Its hidden states cross to the host once, in
+element order with the same channel padding as the device kernels. The host restores the input order
+and evaluates the field readouts and long-range terms in float64 using the PyTorch reference executor.
+For forces or stress it sends the hidden-state derivatives back to the card. The card adds them to
+the local energy derivatives before differentiating through the network. The direct position and strain
+derivatives of the electrostatic stage are added on the host.
+
+`compute` and the ASE calculator read the usual [polar inputs](polar.md) from `atoms.info`.
+Pass `cells`, `pbc`, `total_charges`, `total_spins` and `external_fields` to `compute_graph` or
+`compute_torch` (CPU tensors). The latter three default to zero charge, singlet and zero field.
+The host stage uses autograd even inside inference mode. It runs synchronously for the whole batch.
+Split large batches yourself. Recorded plans, domain decomposition, dispersion and resident MD are
+unavailable on this path.
+
+`last_polar_stats` records `host_seconds` from the completed downloads through the host calculation,
+plus `download_bytes` and `upload_bytes` for the hidden states and their derivatives. Energy-only
+calls have no derivative uploads. These counts exclude the card's ordinary input and output arrays.
+To exercise the crystal, slab, open molecule and tiny-cell cases on a card, run the following after
+building the Gaudi runtime. Omit the environment variable to use the synthetic program.
+
+```bash
+TM_GAUDI_POLAR_MODEL=polar-1-s.tmace python -m pytest -q -m gaudi tests/backends/gaudi/test_gaudi_polar.py
+```
+
 ## Limits
 
 - Programs: one radial op (Bessel, Gaussian or Chebyshev basis; no distance transform, Agnesi or Soft;
@@ -500,7 +539,7 @@ atom-steps/s).
   `check_program()` lists what a program needs that is missing.
 - Channel counts that are not a multiple of 64 run zero-padded to the next multiple (exact; MACE-OFF23 small
   computes 128 channels for its 96), except in gates.
-- Not yet: attention blocks, polar models, harmonics above l = 3, per-atom embedding features (`per: node`, read
+- Unsupported by the standard loader are attention blocks, polar models, harmonics above l = 3 and per-atom embedding features (`per: node`, read
   from `atoms.arrays` on the CPU and CUDA engines since #431; `check_program` lists them and loading raises
   `NotImplementedError`, because the rows come in input order and the card's nodes are sorted by element). Element-pair radials run on
   the R0 path only (no factorised hidden layers).
